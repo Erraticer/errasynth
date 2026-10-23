@@ -154,8 +154,17 @@ namespace osui
             //  synthesizer's own. Same footing as the three above: one variable,
             //  no state that survives a launch, so a comparison run differs from
             //  its control in exactly the thing being compared.
+            //
+            //  `growSourceGiven` is kept because the table plan below moves the
+            //  source to make itself effective, and a run that named its branch
+            //  must keep it - see the TABLE block.
+            bool growSourceGiven = false;
+
             if (const char* growSource = std::getenv ("ERRA_SYNTH_MATCH_GROW_SOURCE"))
+            {
                 growSource_ = sourceFromName (growSource);
+                growSourceGiven = true;
+            }
 
             //  ERRA_SYNTH_MATCH_ALIGN=<frames> lets a candidate slide in time
             //  before it is graded; 0 (or absent) is the strict ruler. Same
@@ -208,38 +217,64 @@ namespace osui
                     growKronecker_ = true;
             }
 
-            //  ERRA_SYNTH_MATCH_TABLE=shapes|sample|splice decides what slot 0's
-            //  frames are built out of before a GROW starts.
+            //  ERRA_SYNTH_MATCH_TABLE=shapes|sample|splice names the same plan
+            //  the TABLE card's strip offers, so a headless run and a hand on
+            //  the strip land on identical state.
             //
             //  `shapes` is the historical behaviour and stays the default: six
             //  static single-cycle waves, blended along the frame axis. It is
             //  also what every number before 18.16 was measured on.
             //
-            //  `sample` builds the table out of the recording's own cycles
-            //  (installSampleTable, one cycle per frame). The reason to want it:
-            //  the worst band of every shapes-grown tree landed at B6/B7
-            //  (2137-10492 Hz) at 12-24 dB - the tree with the best mean of all
-            //  still carried 12.35 dB there - and six harmonic textbook waves
-            //  have nothing in that region to match a plucked string's attack
-            //  noise against. The hole is in the palette, not in the search.
+            //  `sample` - the REC chip - builds the table out of the
+            //  recording's own cycles (installSampleTable, one cycle per
+            //  frame). The reason to want it: the worst band of every
+            //  shapes-grown tree landed at B6/B7 (2137-10492 Hz) at 12-24 dB -
+            //  the tree with the best mean of all still carried 12.35 dB there
+            //  - and six harmonic textbook waves have nothing in that region to
+            //  match a plucked string's attack noise against. The hole is in
+            //  the palette, not in the search.
             //
-            //  `splice` builds it out of consecutive 2048-sample windows with no
-            //  pitch detection. That is the only one of the three that can carry
-            //  material which is not pitched at all - a granular texture, a
-            //  comb-filtered buzz, a noise pad. Asking `sample` to describe those
-            //  is asking for a period that does not exist; detectPitch returns a
-            //  number anyway, and the table ends up a slice of noise.
+            //  `splice` - the SPLICE chip - builds it out of consecutive
+            //  2048-sample windows with no pitch detection. That is the only
+            //  one of the three that can carry material which is not pitched at
+            //  all - a granular texture, a comb-filtered buzz, a noise pad.
+            //  Asking `sample` to describe those is asking for a period that
+            //  does not exist; detectPitch returns a number anyway, and the
+            //  table ends up a slice of noise.
+            //
+            //  The variable names a plan rather than only a mode, so it also
+            //  moves growSource_ - before this, TABLE=sample with the default
+            //  source left the mode inert, because startGrow skips the table
+            //  swap entirely on the sample branch. A switch that is set and
+            //  does nothing is worse than no switch.
+            //
+            //  Except when GROW_SOURCE was given: that is a run that said which
+            //  branch it wants, and it keeps it. `GROW_SOURCE=synth
+            //  TABLE=splice` is the documented pair (synth genome, spliced
+            //  table) and this must not quietly turn it into a shapes run.
             if (const char* table = std::getenv ("ERRA_SYNTH_MATCH_TABLE"))
             {
-                const auto name = juce::String (table).trim().toLowerCase();
+                if (const int plan = tablePlanFromName (juce::String (table)); plan >= 0)
+                {
+                    if (plan == 0)
+                        growTableMode_ = 0;
+                    else if (plan != 4)
+                        growTableMode_ = plan - 1;
 
-                if (name.startsWith ("splice") || name.startsWith ("abstract")
-                    || name.startsWith ("texture"))
-                    growTableMode_ = 2;
-                else if (name.startsWith ("sample") || name.startsWith ("rec"))
-                    growTableMode_ = 1;
-                else if (name.startsWith ("shape"))
-                    growTableMode_ = 0;
+                    if (! growSourceGiven)
+                    {
+                        growSource_ = plan == 0 ? GrowSource::sample
+                                    : plan == 4 ? GrowSource::synth
+                                                : GrowSource::shapes;
+                    }
+
+                    const double hz = previewNoteHz();
+
+                    if (analysed_ && hz > 0.0)
+                        status_ = juce::String ("grow from ") + juce::String (tablePlanName (plan)).toLowerCase()
+                                + juce::String::fromUTF8 ("  \xc2\xb7  note ")
+                                + juce::String (juce::roundToInt (hz)) + " Hz";
+                }
             }
 
             //  ERRA_SYNTH_MATCH_NOTE=<Hz> pins the playback note of a recording
@@ -395,6 +430,30 @@ namespace osui
                  : growSource_ == GrowSource::synth  ? "synth" : "sample";
         }
 
+        //  The TABLE card's plan strip, by name: "build", "shapes", "sample",
+        //  "splice", "synth". The five states a click on the strip lands in,
+        //  reachable without a mouse - same reason setSource and setGrowSource
+        //  exist, and the same seam the control port uses.
+        //
+        //  Returns false for a name it does not know rather than falling back
+        //  to a default: a typo that silently grows a different table is a
+        //  measurement of the wrong thing.
+        bool setTablePlanByName (const juce::String& name)
+        {
+            const int plan = tablePlanFromName (name);
+
+            if (plan < 0)
+                return false;
+
+            setTablePlan (plan);
+            return true;
+        }
+
+        juce::String tablePlanTitle() const
+        {
+            return juce::String (tablePlanName (tablePlan()));
+        }
+
         //  How many frames a candidate may slide before being graded. 0 is the
         //  strict ruler. Clamped rather than trusted: a caller asking for a
         //  second of slack is asking for a different measurement, not a bigger
@@ -462,6 +521,16 @@ namespace osui
                            : growState_ == GrowState::done    ? "done"
                            : growState_ == GrowState::failed  ? "failed" : "idle";
             b["growSource"]  = growSourceName().toStdString();
+
+            //  The TABLE card's strip, read back as the thing it is: which of
+            //  the five plans is lit, and the note the next GROW will play the
+            //  table at. Both are needed - a plan with no note cannot say
+            //  whether the ceiling was sane, and a note with no plan cannot say
+            //  whether it applied at all.
+            b["tablePlan"] = juce::String (tablePlanName (tablePlan())).toLowerCase().toStdString();
+            b["tableMode"] = growTableMode_ == 0 ? "shapes"
+                           : growTableMode_ == 1 ? "sample" : "splice";
+            b["tableNote"] = previewNoteHz();
             b["growAlign"]   = growAlign_;
             b["growTrimFrames"] = growTrimFrames_;
             b["growDone"]    = growDone_;
@@ -1921,6 +1990,15 @@ namespace osui
 
         void mouseDown (const juce::MouseEvent& e) override
         {
+            //  The plan strip first: it is a row of targets inside the TABLE
+            //  card, and a click on it is a click on the strip even if a node's
+            //  hit box from a previous tree happens to overlap the card.
+            if (const int plan = tablePaletteHit (e.getPosition()); plan >= 0)
+            {
+                setTablePlan (plan);
+                return;
+            }
+
             int s = -1, k = -1;
 
             if (pickNodeAt (e.getPosition(), s, k))
@@ -1931,9 +2009,10 @@ namespace osui
         {
             int s = -1, k = -1;
 
-            setMouseCursor (pickNodeAt (e.getPosition(), s, k)
-                              ? juce::MouseCursor::PointingHandCursor
-                              : juce::MouseCursor::NormalCursor);
+            setMouseCursor (tablePaletteHit (e.getPosition()) >= 0
+                              || pickNodeAt (e.getPosition(), s, k)
+                                ? juce::MouseCursor::PointingHandCursor
+                                : juce::MouseCursor::NormalCursor);
         }
 
         void mouseExit (const juce::MouseEvent&) override
@@ -2205,7 +2284,21 @@ namespace osui
 
             paintCard (g, tableR_, frames_ > 0 ? "TABLE  ·  " + juce::String (frames_) + " FRAMES"
                                                : juce::String ("TABLE"), inner);
-            paintStack (g, inner);
+
+            //  The stack gives up the strip's height to the strip. The stack is
+            //  read by thickness and its row height is derived from whatever
+            //  area it is given, so 22 px off the bottom makes it denser rather
+            //  than broken - which is the reason the strip can live here at all.
+            {
+                auto stack = inner;
+
+                if (stack.getHeight() > kPaletteH + 8)
+                    stack = stack.withTrimmedBottom (kPaletteH + 4);
+
+                paintStack (g, stack);
+            }
+
+            paintTablePalette (g, inner);
 
             paintCard (g, readoutR_, "READOUT", inner);
             paintReadout (g, inner);
@@ -2280,6 +2373,11 @@ namespace osui
         static constexpr int kHeaderH  = 18;
         static constexpr int kFootH    = 16;
         static constexpr int kPeakCols = 1024;
+
+        //  Height of the TABLE card's plan strip. Eighteen is what a 10 px
+        //  caption needs to be a target twice over - and what the card can give
+        //  without the frame stack losing a noticeable node.
+        static constexpr int kPaletteH = 18;
 
         // ---- state ---------------------------------------------------------
         ErraSynthAudioProcessor& proc_;
@@ -2484,6 +2582,148 @@ namespace osui
         //  detection at all - the only path that can carry a texture that has
         //  no period. See the env block above.
         int growTableMode_ = 0;   // 0 shapes, 1 one cycle, 2 splice
+
+        // ---- the strip in the TABLE card ------------------------------------
+        //  Five states, because the two knobs above are one decision when seen
+        //  from the page: which table the next GROW builds slot 0 from.
+        //
+        //      BUILD   growSource_ = sample  - slot 0 keeps the cut BUILD made
+        //      SHAPES  shapes + mode 0       - the engine's six static waves
+        //      REC     shapes + mode 1       - the recording, one cycle a frame
+        //      SPLICE  shapes + mode 2       - the recording, raw grains
+        //      SYNTH   synth (mode whatever)- same table, the synth's genome
+        //
+        //  Why a plan rather than two controls: with source left at `sample`
+        //  the mode is dead - startGrow skips installSampleTable entirely on
+        //  that branch - so a mode strip that did not also move the source
+        //  would light a chip and change nothing. The plan is the pair, so
+        //  what is lit is what the next GROW does.
+        //
+        //  The strip is also the only place the table's *note* is said out
+        //  loud. That number is a ceiling, not a setting: a frame holds one
+        //  cycle, so nothing under the note can be in the table at all. comb
+        //  measured f0 1574 Hz while all its energy was under 88 Hz, and the
+        //  grown patch lost 47.9 dB to a note that was two octaves too high.
+        int tablePlan() const
+        {
+            if (growSource_ == GrowSource::sample)
+                return 0;
+
+            if (growSource_ == GrowSource::synth)
+                return 4;
+
+            return 1 + juce::jlimit (0, 2, growTableMode_);
+        }
+
+        static const char* tablePlanName (int plan)
+        {
+            switch (plan)
+            {
+                case 0:  return "BUILD";
+                case 1:  return "SHAPES";
+                case 2:  return "REC";
+                case 3:  return "SPLICE";
+                default: return "SYNTH";
+            }
+        }
+
+        //  The note the next GROW will play the table at, in Hz. Mirrors
+        //  startGrow exactly: a recording palette gets tablePlayF0() (the
+        //  band-derived ceiling), and every other plan plays at the analysed
+        //  f0 the way the page always has.
+        double previewNoteHz() const
+        {
+            if (growSource_ != GrowSource::sample && growTableMode_ != 0)
+                return tablePlayF0();
+
+            return f0_;
+        }
+
+        //  One press. Sets both knobs, says what changed in the foot line, and
+        //  leaves the grown tree alone: the tree on screen was measured with
+        //  the plan it was grown under, and clearing it would throw away the
+        //  only record of that.
+        void setTablePlan (int plan)
+        {
+            plan = juce::jlimit (0, 4, plan);
+
+            const int before = tablePlan();
+
+            if (plan == before)
+                return;
+
+            switch (plan)
+            {
+                case 0:
+                    growSource_ = GrowSource::sample;
+                    break;
+
+                //  Coming from BUILD there is no mode to keep - that branch
+                //  always grew on BUILD's own cut - so SYNTH starts from the
+                //  engine's shapes rather than from whatever mode was left in
+                //  the member by a run that no longer applies.
+                case 4:
+                    growSource_ = GrowSource::synth;
+
+                    if (before == 0)
+                        growTableMode_ = 0;
+                    break;
+
+                default:
+                    growSource_    = GrowSource::shapes;
+                    growTableMode_ = plan - 1;
+                    break;
+            }
+
+            const double hz = previewNoteHz();
+
+            //  The note only means something once there is a recording to take
+            //  it from; before that tablePlayF0() answers 40 Hz for a band set
+            //  of -60s, and a number with nothing behind it is worse than none.
+            //
+            //  fromUTF8 for the middle dot, not juce::String(const char*): that
+            //  constructor reads ASCII and renders U+00B7 as "Â·" - the mistake
+            //  this page has already made once (see the GROW title).
+            status_ = juce::String ("grow from ") + juce::String (tablePlanName (plan)).toLowerCase()
+                    + (analysed_ && hz > 0.0
+                         ? juce::String::fromUTF8 ("  \xc2\xb7  note ")
+                               + juce::String (juce::roundToInt (hz)) + " Hz"
+                         : juce::String());
+
+            repaint (tableR_);
+            repaint (footR_);
+        }
+
+        //  The same five states by name, for the environment and the control
+        //  port. Returns -1 for anything it does not recognise rather than
+        //  guessing.
+        //
+        //  `sample` means REC and not BUILD, because that is what the name has
+        //  meant since docs 18.16: the recording re-cut at the plan's note,
+        //  one cycle per frame. BUILD's own cut is `build`, which is what the
+        //  page does when nobody has said anything.
+        static int tablePlanFromName (const juce::String& name)
+        {
+            const auto n = name.trim().toLowerCase();
+
+            if (n.startsWith ("splice") || n.startsWith ("grain")
+                || n.startsWith ("abstract") || n.startsWith ("texture"))
+                return 3;
+
+            if (n.startsWith ("build") || n.startsWith ("cut") || n.startsWith ("asmade"))
+                return 0;
+
+            if (n.startsWith ("shape"))
+                return 1;
+
+            if (n.startsWith ("synth"))
+                return 4;
+
+            if (n.startsWith ("sample") || n.startsWith ("rec") || n.startsWith ("cycle"))
+                return 2;
+
+            return -1;
+        }
 
         juce::String patchName_;
         juce::String status_;
@@ -2864,6 +3104,128 @@ namespace osui
                 g.drawText ("no table cut yet", area.reduced (10, 8),
                             juce::Justification::centred, false);
             }
+        }
+
+        // ---- the TABLE card's plan strip -------------------------------------
+        //  Where the strip sits, derived from tableR_ rather than cached from a
+        //  paint pass: a hit test that only starts working after the first
+        //  repaint is a hit test that misses the first click - the same rule
+        //  the AI page's chips are laid out under.
+        //
+        //  It sits in the TABLE card because that is the card whose contents
+        //  the choice decides: the stack above it is the frames the plan would
+        //  produce, and after a GROW it is the frames it did produce.
+        juce::Rectangle<int> tablePaletteStrip() const
+        {
+            if (tableR_.isEmpty())
+                return {};
+
+            auto r = tableR_.reduced (10, 8);
+            r.removeFromTop (kHeaderH + 4);
+
+            if (r.getHeight() < kPaletteH + 8)
+                return {};
+
+            return r.removeFromBottom (kPaletteH);
+        }
+
+        std::array<juce::Rectangle<int>, 5> tablePaletteRects() const
+        {
+            std::array<juce::Rectangle<int>, 5> out {};
+
+            const auto strip = tablePaletteStrip();
+
+            if (strip.isEmpty())
+                return out;
+
+            const auto font = labelFont (metrics::kFontCaption);
+            constexpr int kPadX = 8, kChipGap = 3;
+
+            //  Widths from the font, not from a guess: this is the only row on
+            //  the page where five labels and a number share one line, and at
+            //  10 px "SPLICE" and "SHAPES" are close enough that a fixed width
+            //  would clip one of them on some skins.
+            const int captionW = (int) std::ceil (font.getStringWidthFloat ("GROW FROM")) + 10;
+            int x = strip.getX() + captionW;
+
+            for (int i = 0; i < 5; ++i)
+            {
+                const int w = (int) std::ceil (font.getStringWidthFloat (tablePlanName (i)))
+                            + 2 * kPadX;
+
+                out[(size_t) i] = { x, strip.getY(), w, strip.getHeight() };
+                x += w + kChipGap;
+            }
+
+            return out;
+        }
+
+        int tablePaletteHit (juce::Point<int> p) const
+        {
+            const auto rects = tablePaletteRects();
+
+            for (int i = 0; i < 5; ++i)
+                if (rects[(size_t) i].contains (p))
+                    return i;
+
+            return -1;
+        }
+
+        void paintTablePalette (juce::Graphics& g, juce::Rectangle<int> area) const
+        {
+            const auto rects = tablePaletteRects();
+
+            if (area.isEmpty() || rects[0].getWidth() <= 0)
+                return;
+
+            //  Nothing loaded, nothing to grow from: the strip stays legible
+            //  but quiet, the way the rest of the page treats an empty state -
+            //  visible enough to say the choice exists, faint enough not to
+            //  claim it applies to anything yet.
+            const bool ready = analysed_;
+            const int current = tablePlan();
+            const auto tint = kAccentOsc.base;
+
+            g.setFont (labelFont (metrics::kFontCaption));
+            g.setColour (kOffText.withAlpha (ready ? 0.72f : 0.32f));
+            g.drawText ("GROW FROM",
+                        area.withWidth (juce::jmax (0, rects[0].getX() - area.getX() - 10)),
+                        juce::Justification::centredLeft, false);
+
+            for (int i = 0; i < 5; ++i)
+            {
+                const auto chip = rects[(size_t) i].toFloat();
+                const bool on = i == current;
+
+                g.setColour (on ? tint.withAlpha (ready ? 0.20f : 0.09f)
+                                : kPlotBg.withAlpha (ready ? 0.75f : 0.35f));
+                g.fillRoundedRectangle (chip, 4.0f);
+
+                g.setColour (on ? tint.withAlpha (ready ? 0.85f : 0.32f)
+                                : kBorder.withAlpha (ready ? 0.40f : 0.18f));
+                g.drawRoundedRectangle (chip.reduced (0.5f), 4.0f, 1.0f);
+
+                g.setColour (on ? tint.withAlpha (ready ? 0.95f : 0.40f)
+                                : kOffText.withAlpha (ready ? 0.70f : 0.30f));
+                g.drawText (tablePlanName (i), rects[(size_t) i],
+                            juce::Justification::centred, false);
+            }
+
+            //  The note, after the last chip. It belongs to the recording
+            //  rather than to any one chip, but it only exists because the
+            //  recording palettes read it: on BUILD and SHAPES the patch simply
+            //  plays at the analysed f0, which the READOUT already says.
+            auto tail = area.withLeft (rects[4].getRight() + 12);
+
+            if (tail.getWidth() < 40)
+                return;
+
+            const double hz = previewNoteHz();
+
+            g.setColour (kOffText.withAlpha (ready && hz > 0.0 ? 0.80f : 0.30f));
+            g.drawText (ready && hz > 0.0 ? "note " + juce::String (juce::roundToInt (hz)) + " Hz"
+                                          : juce::String ("note --"),
+                        tail, juce::Justification::centredLeft, true);
         }
 
         void paintReadout (juce::Graphics& g, juce::Rectangle<int> area) const

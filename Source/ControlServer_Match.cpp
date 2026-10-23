@@ -140,6 +140,32 @@ juce::String ControlServer::handleMatch (const Json& request, const Json& envelo
         payload["forced"] = force;
     }
 
+    // ---- which table the next GROW builds ---------------------------------
+    //  `table` is the TABLE card's strip, by name: build | shapes | sample |
+    //  splice | synth. It is the five-state plan rather than a bare mode,
+    //  because the mode alone is inert on the sample branch (startGrow skips
+    //  the table swap there) - so a caller setting only the mode would be
+    //  setting nothing at all on the default source.
+    //
+    //  Ordered before `source` on purpose: the plan moves the source to make
+    //  itself effective, so a request that names both means the source it
+    //  named last. `table=sample&source=synth` is therefore "the recording's
+    //  cycles, with the synth's genome" - which is a run worth being able to
+    //  ask for.
+    if (request.count ("table"))
+    {
+        const std::string which = request.value ("table", std::string());
+        bool ok = false;
+
+        if (! onMessageThread ([&] { ok = page->setTablePlanByName (juce::String (which)); }))
+            return fail ("the editor did not answer in time");
+
+        if (! ok)
+            return fail ("table must be \"build\", \"shapes\", \"sample\", \"splice\" or \"synth\"");
+
+        payload["table"] = which;
+    }
+
     // ---- grow the field ---------------------------------------------------
     //  Same footing as `build`: this calls the button's own startGrow(), and the
     //  only difference is that it waits. A tree is 218 renders - half a minute
