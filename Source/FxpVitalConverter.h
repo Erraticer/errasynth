@@ -610,11 +610,18 @@ namespace fxp2vital
     // converter skips them, exactly like serum2vital's Conversion.set() does.
     // `missing` (optional) collects references that no external library could
     // satisfy, so the caller can report which wavetables a preset is short of.
+    // `fallbackTables` / `fallbackNoises` are a second pair of roots searched
+    // only after this library's own ladder is exhausted, and only by basename.
+    // The Serum 2 import has always had the Serum 1 library on that rung; the
+    // Serum 1 import needs the reverse for the packs that were authored against
+    // the Serum 2 layout. Passing nothing keeps the old behaviour exactly.
     inline json convert(const serum::Preset& sp,
                         const juce::File& tablesRoot,
                         const juce::File& noisesRoot = {},
                         std::vector<std::string>* dropped = nullptr,
-                        std::vector<std::string>* missing = nullptr)
+                        std::vector<std::string>* missing = nullptr,
+                        const juce::File& fallbackTables = {},
+                        const juce::File& fallbackNoises = {})
     {
         const auto& P = sp.p;
         json state;
@@ -624,7 +631,7 @@ namespace fxp2vital
         SettingsCtx ctx{ settings, dropped };
         auto set = [&](const std::string& name, float v) { ctx.set(name, v); };
 
-        const RefResolver refs(tablesRoot, noisesRoot);
+        const RefResolver refs(tablesRoot, noisesRoot, {}, fallbackTables, fallbackNoises);
         auto noteMissing = [&](const juce::String& ref)
         {
             if (missing != nullptr) missing->push_back(ref.toStdString());
