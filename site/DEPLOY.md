@@ -62,19 +62,27 @@ python site/deploy.py --root release   # 根页 = 落地页（index.html）
 
 它做四件事：跑一遍 `build.py`、把选中的页面复制成 `_dist/index.html`、
 **只**复制被引用的图片（孤儿截图不传）、写 `_headers` 与 `robots.txt`。
-产出 `_dist/` ≈ **0.55 MB / 10 个文件**。
+产出 `_dist/` ≈ **0.74 MB / 11 个文件**，外加一个 `_dist.zip`（733 KB）供拖拽上传。
 
 ### 方式 A：控制台拖拽（不需要 Node、不需要 token）
 
-1. <https://dash.cloudflare.com> → **Workers & Pages** → **Create** → **Pages**
-   → **Upload assets**
-2. 项目名填 `errasynth`（决定子域：`errasynth.pages.dev`）
-3. 把 **`site/_dist/` 里的东西**（`index.html`、`assets/`、`_headers`、`robots.txt`）
-   拖进去 —— ⚠️ **拖里面的内容，不要拖 `_dist` 这个文件夹本身**，
-   否则根路径会变成 `/_dist/`，`/` 打不开
-4. Deploy，得到 `https://errasynth.pages.dev`
+⚠️ **入口在 2026 年改过名**：左栏已经**没有**「Workers & Pages」这一项了，它搬到了
+**Build → Compute** 下面。文档站上还写着旧名字，照旧名字找会找不到。
 
-以后每次更新重复 1–4（同一个项目，选 **Create new deployment**）。
+1. 直达链接跳过左栏：<https://dash.cloudflare.com/?to=/:account/workers-and-pages>
+   （或左栏 **Compute** / 首页 **Create app**，三条路到同一页）
+2. **Create** → 顶部选 **Pages** 标签 → **Get started / Drag and drop your files**
+   （如果它先问你连 Git，找那行更小的「drag and drop」）
+3. 项目名填 `errasynth`（决定子域：`errasynth.pages.dev`）
+4. 拖 **`site/_dist.zip`**（`deploy.py` 自动打的包，733 KB）—— zip 里面
+   `index.html` 就在根，不会踩到路径坑
+5. Deploy → `https://errasynth.pages.dev`
+
+拖文件夹那条路也能走，但要拖 **`_dist/` 里的东西**（`index.html`、`assets/`、`_headers`、
+`robots.txt`），⚠️ 不能拖 `_dist` 文件夹本身 —— 否则根路径会变成 `/_dist/`，`/` 打不开。
+用 zip 就没有这个歧义。
+
+以后每次更新重复 1–5（同一个项目，选 **Create new deployment**）。
 
 ### 方式 B：命令行（可脚本化，适合以后接进发版流程）
 
