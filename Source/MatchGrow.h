@@ -665,7 +665,12 @@ namespace osgrow
 
     struct Settings
     {
-        int box = 56;                   // Halton points that fill the box
+        //  Points that fill the box. Fifty-six was the old default and 300 is
+        //  what the numbers were finally taken at; 512 does not help, it hurts
+        //  (pluck 3.960 -> 4.933 at starts 5), because a denser box pushes a
+        //  better-scoring point into the top K and descent then walks into a
+        //  worse valley. More points is not more search.
+        int box = 300;
         int nodes = 5;                  // per strand
         int strands = 4;
         float radius = 0.35f;           // how far one full step moves, in [-1,1] units
@@ -687,9 +692,12 @@ namespace osgrow
         int alignFrames = 0;
 
         //  How many of the box's best points get their own descent. 1 is the
-        //  search as it always ran. Raising it is the only change on this list
-        //  that cannot make the result worse.
-        int starts = 1;
+        //  search as it always ran. Raising it cannot make the result worse -
+        //  the old single start is still one of the starts - but it saturates:
+        //  measured at 3 and at 5 on the 25-gene genome with Kronecker fill,
+        //  the result was bit-identical and the extra two descents cost 300
+        //  renders. Three is where it stops paying.
+        int starts = 3;
 
         //  How much better a candidate must be before descent takes the step,
         //  in dB. Zero is the search as it has always run: every improvement,
@@ -705,6 +713,19 @@ namespace osgrow
         //  2.9 dB apart. 0.05 dB is below what a listener hears and above every
         //  drift measured so far.
         float tolerance = 0.05f;
+
+        //  Which low-discrepancy sequence fills the box: false is Halton on
+        //  primes, true is the Kronecker rotation of the same primes.
+        //
+        //  Default is Kronecker, because the measurement is not close. On the
+        //  25-gene genome at 300 points the box is the whole search's starting
+        //  set, and Halton's 2-D projections correlate at |r| = 0.65 there
+        //  (docs 18.13), so much of the box is a tied shuffle that drift
+        //  reorders. Swapping the sequence gave pluck 5.043 -> 3.960 and swell
+        //  5.806 -> 5.154, with repeats bit-identical and the two-directory
+        //  gap down from 2.90 dB to 0.047. ERRA_SYNTH_MATCH_BOXSEQ=halton
+        //  restores the old fill.
+        bool kronecker = true;
     };
 
     //  Which ruler a Settings asks for, and the frame offset the last call
@@ -787,6 +808,26 @@ namespace osgrow
             }
 
             return r;
+        }
+
+        //  Kronecker / Weyl: x_d (i) = frac (i * frac (sqrt (p_d))).
+        //
+        //  Same "one generator per dimension" idea as Halton, but the generator
+        //  is an irrational rotation instead of a digit reversal. Measured on
+        //  the box this search actually fills (25 genes, 300 points, every
+        //  2-D projection correlated), halton-with-48-primes scores
+        //  |r| = 0.65 worst-case and Kronecker 0.17; at 56 points Halton is a
+        //  perfect 1.0 - two of its dimensions are the same variable again -
+        //  and Kronecker holds 0.70. R2 was tried and threw out: its per-axis
+        //  generators decay geometrically, so at fourteen dimensions the last
+        //  axis spans 3e-4 of the box and 300 points land in one cell.
+        inline float kronecker (int index, int prime)
+        {
+            const double root = std::sqrt ((double) prime);
+            const double alpha = root - std::floor (root);
+            const double v = (double) index * alpha;
+
+            return (float) (v - std::floor (v));
         }
 
         //  One prime per dimension: independent uniforms clump in thirteen
@@ -909,7 +950,9 @@ namespace osgrow
             std::vector<float> v ((size_t) D, 0.0f);
 
             for (int d = 0; d < D; ++d)
-                v[(size_t) d] = detail::halton (i + 1, detail::primes()[(size_t) (d % (int) detail::primes().size())])
+                v[(size_t) d] = (set.kronecker
+                                    ? detail::kronecker (i + 1, detail::primes()[(size_t) (d % (int) detail::primes().size())])
+                                    : detail::halton (i + 1, detail::primes()[(size_t) (d % (int) detail::primes().size())]))
                               * 2.0f - 1.0f;
 
             box.emplace_back (judge.eval (v), v);

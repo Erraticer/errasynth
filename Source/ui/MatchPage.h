@@ -192,6 +192,22 @@ namespace osui
                 growTolerance_ = juce::jlimit (0.0f, 1.0f,
                                                (float) juce::String (tol).getDoubleValue());
 
+            //  ERRA_SYNTH_MATCH_BOXSEQ=kronecker|halton picks how the box is
+            //  filled. Kronecker is the default: a rotation of frac (sqrt (p))
+            //  instead of Halton's digit reversal. Both are low-discrepancy,
+            //  but Halton stops being so once the genome is deep - with 300
+            //  points over 25 axes its 2-D projections correlate at |r| = 0.65,
+            //  which was the 2.9 dB basin lottery of docs 18.12 (18.13).
+            if (const char* seq = std::getenv ("ERRA_SYNTH_MATCH_BOXSEQ"))
+            {
+                const auto name = juce::String (seq).trim().toLowerCase();
+
+                if (name.startsWith ("halton"))
+                    growKronecker_ = false;
+                else if (name.startsWith ("kron"))
+                    growKronecker_ = true;
+            }
+
             //  ERRA_SYNTH_MATCH_GENES=CUTOFF,RES,DECAY,SUS keeps only those
             //  genes and drops the rest from the genome.
             //
@@ -1317,6 +1333,7 @@ namespace osui
             settings.box = juce::jlimit (16, 512, growBox_);
             settings.starts = juce::jlimit (1, 8, growStarts_);
             settings.tolerance = growTolerance_;
+            settings.kronecker = growKronecker_;
 
             strandsUi_.clear();
             pickedStrand_ = pickedNode_ = -1;
@@ -2223,24 +2240,26 @@ namespace osui
         //  the LFO was used. docs 17.8.3.
         bool growLfo_ = true;
 
-        //  How many Halton points fill the box. Fifty-six is what every number
-        //  before docs 17.8.6 was measured with; the control that matters is that
-        //  the search descends from exactly one point (the best of them), so this
-        //  number is really "how lucky was the sample". ERRA_SYNTH_MATCH_BOX
-        //  raises it for the experiment.
-        int growBox_ = 56;
+        //  How many points fill the box. Fifty-six was the old default; 300 is
+        //  the baseline the numbers are taken at, and 512 measured worse, not
+        //  better - a denser box reshuffles the top K and descent follows it
+        //  into a worse valley. ERRA_SYNTH_MATCH_BOX overrides.
+        int growBox_ = 300;
 
-        //  How many of the box's best points get their own descent. 1 is the
-        //  search as it always ran; ERRA_SYNTH_MATCH_STARTS raises it. This is
-        //  the only knob on the page that cannot make a tree worse - the old
-        //  single start is still one of the starts.
-        int growStarts_ = 1;
+        //  How many of the box's best points get their own descent. Raising it
+        //  cannot make a tree worse, but it saturates - 3 and 5 came out
+        //  bit-identical on the 25-gene genome, so 5 only buys 300 renders.
+        //  ERRA_SYNTH_MATCH_STARTS overrides.
+        int growStarts_ = osgrow::Settings{}.starts;
 
         //  The drift floor: how much better a step has to be before descent
         //  takes it, in dB. Kept next to the other search knobs because it is
         //  one - ERRA_SYNTH_MATCH_TOL overrides it, 0 restores the old
         //  every-improvement rule.
         float growTolerance_ = osgrow::Settings{}.tolerance;
+
+        //  Which sequence fills the box. ERRA_SYNTH_MATCH_BOXSEQ=kronecker.
+        bool growKronecker_ = osgrow::Settings{}.kronecker;
 
         //  Gene names to keep, empty meaning "all of them". ERRA_SYNTH_MATCH_GENES.
         juce::StringArray growGeneFilter_;
