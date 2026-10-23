@@ -93,6 +93,26 @@ python site/deploy.py --root release   # 根页 = 落地页（index.html）
 
 以后每次更新重复 1、5、6、7（同一个项目，选 **Create new deployment**）。
 
+### 发出去之后怎么核（线上实测，别只看「Success」页）
+
+```bash
+curl -s https://errasynth.pages.dev/ | grep -o '<title>[^<]*</title>'   # 是不是内测页
+curl -s  https://errasynth.pages.dev/robots.txt                        # Disallow: /
+curl -sI https://errasynth.pages.dev/assets/og.png | grep -i content-type
+curl -s  https://errasynth.pages.dev/assets/og.png -o og.png           # 再核 1200x630
+```
+
+| 你以为的 | 实际是什么 |
+|---|---|
+| `_headers` 是个能被下载的文件 | Pages 只把它当配置读，**不对外提供**；`/_headers` 返回的是首页 HTML |
+| 两条规则各写一份 `Cache-Control`，细的那条更「优先」 | Cloudflare 的规则是**叠加**的，同名头的值用逗号拼起来：实测拿到 `public, max-age=604800, public, max-age=0, must-revalidate` —— 自己跟自己打架 |
+| 同一个安全头写两遍没关系 | 响应里真的出现两遍（`x-frame-options` ×2、`referrer-policy` ×2），安全扫描器当成脏头报错 |
+| 访问不存在的路径会 404 | 没有 `404.html` 时，Pages 拿 `index.html` + **200** 兜底，乱敲的 URL 全部落在首页 |
+
+修法是让共享头只出现一次：`/*` 里放安全头 + HTML 的 `Cache-Control`，资产规则先用
+`! Cache-Control` 把它**摘掉**再设自己的值（`!` 是官方语法）。`deploy.py` 现在会在
+打包前自检「同一个头名有没有出现在两条规则里」，重复了就直接 `FAIL`，不会再把脏头发上线。
+
 ### 方式 B：命令行（可脚本化，适合以后接进发版流程）
 
 ```bash

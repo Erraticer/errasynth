@@ -190,14 +190,42 @@ def stage(root):
 
     # --- 6. host config ------------------------------------------------------
     # Cloudflare Pages reads these; other hosts ignore them harmlessly.
+    # Cloudflare Pages JOINS the values of any header that two matching rules
+    # both set -- `/assets/*` + `/*` both naming Cache-Control produced
+    # "max-age=604800, public, max-age=0, must-revalidate" (measured live),
+    # and every security header came back twice.  So the shared headers live
+    # in `/*` only, and the asset rule detaches Cache-Control before setting
+    # its own (the documented `!` syntax).
     sec = ("  X-Content-Type-Options: nosniff\n"
            "  Referrer-Policy: strict-origin-when-cross-origin\n"
            "  X-Frame-Options: SAMEORIGIN\n")
-    open(os.path.join(DIST, "_headers"), "w", encoding="utf-8", newline="\n").write(
-        "/assets/*\n"
-        "  Cache-Control: public, max-age=604800\n" + sec +
-        "\n/*\n"
-        "  Cache-Control: public, max-age=0, must-revalidate\n" + sec)
+    headers = ("/assets/*\n"
+               "  ! Cache-Control\n"
+               "  Cache-Control: public, max-age=604800\n"
+               "\n/*\n"
+               "  Cache-Control: public, max-age=0, must-revalidate\n" + sec)
+    seen, dupes, rule, detached = {}, [], None, set()
+    for line in headers.splitlines():
+        if not line.strip():
+            continue
+        if not line.startswith("  "):
+            rule, detached = line.strip(), set()
+            continue
+        body = line.strip()
+        if body.startswith("!"):
+            detached.add(body.lstrip("! ").split(":", 1)[0].strip().lower())
+            continue
+        name = body.split(":", 1)[0].strip().lower()
+        if name in detached:
+            continue                      # `!` then set = deliberate override
+        if name in seen:
+            dupes.append(f"{name} in {seen[name]} and {rule}")
+        seen.setdefault(name, rule)
+    if dupes:
+        return fail("_headers sets one header in two rules, which Cloudflare "
+                    "Pages comma-joins into an invalid value: "
+                    + "; ".join(dupes))
+    open(os.path.join(DIST, "_headers"), "w", encoding="utf-8", newline="\n").write(headers)
 
     # A beta is a small private group, not something to index.  The release
     # page is the opposite: it is the whole point of having a domain.
