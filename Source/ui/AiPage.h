@@ -3723,6 +3723,45 @@ public:
                         + " name " + (top != nullptr ? top->getName() : juce::String ("-")));
     }
 
+    // A field label and the gap between it and its box. One width for all of
+    // them rather than one each: they are three-letter words and "model", so a
+    // width per word is a width per accident, and four accidents is how the same
+    // word ended up 20px wide in one row and 34px in another.
+    static constexpr int kFieldLabelW = 40;
+    static constexpr int kFieldGap    = 6;
+
+    // One row of "url [box]  model [box]  key [box]", laid out from the right
+    // hand edge inwards.
+    //
+    // Both connection groups draw this row, and before this was one function
+    // each group laid it out with its own copy of the numbers. The copies had
+    // drifted - the labels were 20 / 26 / 34 / 38 pixels for three-letter words,
+    // and the audio row's "cap" label was set flush against its box at the same
+    // x with no gap at all - so the two rows did not share a single column and
+    // the same word sat at a different width depending on which group it was in.
+    //
+    // Taking the labels from the right edge *before* the boxes is what puts each
+    // label before the box it names: the alternative, a label taken off after
+    // its box, prints "url" to the right of the address where it reads as the
+    // name of the next field.
+    static void layoutFieldRow (juce::Rectangle<int> row,
+                                juce::Label& urlLbl, juce::TextEditor& urlBox,
+                                juce::Label& modelLbl, juce::TextEditor& modelBox,
+                                juce::Label& keyLbl, juce::TextEditor& keyBox)
+    {
+        keyBox.setBounds (row.removeFromRight (160));
+        row.removeFromRight (kFieldGap);
+        keyLbl.setBounds (row.removeFromRight (kFieldLabelW));
+        row.removeFromRight (osui::metrics::kGapRow);
+        modelBox.setBounds (row.removeFromRight (180));
+        row.removeFromRight (kFieldGap);
+        modelLbl.setBounds (row.removeFromRight (kFieldLabelW));
+        row.removeFromRight (osui::metrics::kGapRow);
+        urlLbl.setBounds (row.removeFromLeft (kFieldLabelW));
+        row.removeFromLeft (kFieldGap);
+        urlBox.setBounds (row);
+    }
+
     void resized() override
     {
         auto r = getLocalBounds().reduced (osui::metrics::kPageEdgeX);
@@ -3801,27 +3840,8 @@ public:
 
             auto urlRow = openRow (rowH);
             urlRow.removeFromLeft (indent);
-
-            // Right to left, then left to right for what is left over - which is
-            // what puts each label *before* the box it names. Taking a label out
-            // of the right hand edge after its box would print "url" to the right
-            // of the address, where it reads as the name of the next field.
-            //
-            // Each label comes off the row before its box does, so a field pays
-            // for its own label instead of all three paying for one shared slice
-            // - which is how a shared slice ends up too narrow for the label and
-            // too wide for the box.
-            keyEditor_.setBounds (urlRow.removeFromRight (160));
-            urlRow.removeFromRight (4);
-            keyLbl_.setBounds (urlRow.removeFromRight (26));
-            urlRow.removeFromRight (osui::metrics::kGapRow);
-            modelEditor_.setBounds (urlRow.removeFromRight (180));
-            urlRow.removeFromRight (4);
-            modelLbl_.setBounds (urlRow.removeFromRight (38));
-            urlRow.removeFromRight (osui::metrics::kGapRow);
-            urlLbl_.setBounds (urlRow.removeFromLeft (20));
-            urlRow.removeFromLeft (4);
-            endpointEditor_.setBounds (urlRow);
+            layoutFieldRow (urlRow, urlLbl_, endpointEditor_,
+                            modelLbl_, modelEditor_, keyLbl_, keyEditor_);
         }
 
         if (hintH > 0)
@@ -3840,33 +3860,38 @@ public:
         }
 
         {
+            // The audio group has one field the chat group does not - its own
+            // ceiling - and that was the whole of the crowding: five things on
+            // one row pushed the three shared ones 82px left of where the row
+            // above put them, so "model" and "key" started at two different x
+            // depending on which service you were looking at.
+            //
+            // The ceiling is a setting for the whole group rather than a
+            // property of the connection, so it moves up to the picker's row,
+            // where it costs the address field nothing and sits where SAVE and
+            // TEST sit in the group above. What is left below is the same three
+            // fields in the same three columns.
+            auto genPickRow = openRow (rowH);
+            genPickRow.removeFromLeft (indent);
+
+            // The label goes with the box, off the right edge in that order, so
+            // the gap between them is the label's own and not the field's.
+            genSeconds_.setBounds (genPickRow.removeFromRight (44));
+            genPickRow.removeFromRight (kFieldGap);
+            genSecondsLabel_.setBounds (genPickRow.removeFromRight (kFieldLabelW));
+            genPickRow.removeFromRight (osui::metrics::kGapField);
+
+            // Wide enough for the longest shipped name without the box having to
+            // ellipsise it: the picker has a row to itself now, and a name the
+            // user cannot read is a pick they cannot check.
+            genBox_.setBounds (genPickRow.removeFromLeft (juce::jmin (300, genPickRow.getWidth())));
+        }
+
+        {
             auto genRow = openRow (rowH);
             genRow.removeFromLeft (indent);
-            // The dropdown leads the row at the same fixed width the chat row's
-            // has, so the two are flush on the left and neither widens with the
-            // number of entries. What it costs the address field is about a
-            // fifth of it, and that is the field with room to spare:
-            // "https://openspeech.bytedance.com" is the longest shipped one and
-            // it still fits twice over.
-            genBox_.setBounds (genRow.removeFromLeft (juce::jmin (196, genRow.getWidth())));
-            genRow.removeFromLeft (osui::metrics::kGapRow);
-            // The cap field is a number, so it gets a number's width and sits
-            // where the key does above; the label in front of it is what stops
-            // "8" from being read as a port or a version.
-            genSeconds_.setBounds (genRow.removeFromRight (44));
-            genSecondsLabel_.setBounds (genRow.removeFromRight (34));
-            genRow.removeFromRight (osui::metrics::kGap);
-            genKeyEditor_.setBounds (genRow.removeFromRight (160));
-            genRow.removeFromRight (4);
-            genKeyLbl_.setBounds (genRow.removeFromRight (26));
-            genRow.removeFromRight (osui::metrics::kGapRow);
-            genModelEditor_.setBounds (genRow.removeFromRight (180));
-            genRow.removeFromRight (4);
-            genModelLbl_.setBounds (genRow.removeFromRight (38));
-            genRow.removeFromRight (osui::metrics::kGapRow);
-            genUrlLbl_.setBounds (genRow.removeFromLeft (20));
-            genRow.removeFromLeft (4);
-            genEndpointEditor_.setBounds (genRow);
+            layoutFieldRow (genRow, genUrlLbl_, genEndpointEditor_,
+                            genModelLbl_, genModelEditor_, genKeyLbl_, genKeyEditor_);
         }
 
         openGap (osui::metrics::kGapChip);
