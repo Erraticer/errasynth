@@ -36,6 +36,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <utility>                   // std::move
 
 using namespace errasynth_control;
 
@@ -122,21 +123,72 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
             // from before the envelope existed), the Vital library's, and the
             // .wav one-shots that load like a table - the three things
             // wavetable_load accepts back.
-            const char* pattern = (library == "vital")      ? "*.vitaltable"
-                                 : (library == "errasynth") ? "*.errawt;*.vitaltable;*.wav"
-                                 : "*.wav";
+            //
+            // Two passes, our own format first.  One pass over the union with a
+            // cap sorts .errawt wherever its name falls alphabetically, and an
+            // imported Serum/Vital library puts a few hundred .wav tables in
+            // Wavetables/Serum1, Serum2, Vital - all of which sort ahead of most
+            // user names.  So the tables this build actually writes were the
+            // first thing the cap cut, which is the one group that must not go
+            // missing.  Ordered rather than merely prioritised: each group keeps
+            // its own sort, and the listing as a whole still reads A-Z.
+            const bool ours = (library == "errasynth");
             juce::Array<juce::File> found;
-            base.findChildFiles (found, juce::File::findFiles, true, pattern);
+            if (ours)
+            {
+                base.findChildFiles (found, juce::File::findFiles, true, "*.errawt");
+                juce::Array<juce::File> foreign;
+                base.findChildFiles (foreign, juce::File::findFiles, true,
+                                     "*.vitaltable;*.wav");
+                found.addArray (foreign);
+            }
+            else
+            {
+                const char* pattern = (library == "vital") ? "*.vitaltable" : "*.wav";
+                base.findChildFiles (found, juce::File::findFiles, true, pattern);
+            }
 
+            // Sort inside each group, then concatenate: the cap has to be applied
+            // after the ordering, otherwise it cuts by whatever order the
+            // directory walk happened to produce.
             Json tables = Json::array();
             for (auto& f : found)
-            {
-                if ((int) tables.size() >= cap)
-                    break;
                 tables.push_back (f.getRelativePathFrom (root)
                                       .replaceCharacter ('\\', '/').toStdString());
+
+            if (ours)
+            {
+                Json ourTables = Json::array(), others = Json::array();
+                for (auto& t : tables)
+                {
+                    const std::string s = t.get<std::string>();
+                    if (juce::String (s).endsWithIgnoreCase (".errawt"))
+                        ourTables.push_back (s);
+                    else
+                        others.push_back (s);
+                }
+                std::sort (ourTables.begin(), ourTables.end());
+                std::sort (others.begin(), others.end());
+                tables = Json::array();
+                for (auto& t : ourTables)
+                    tables.push_back (t);
+                for (auto& t : others)
+                    tables.push_back (t);
             }
-            std::sort (tables.begin(), tables.end());
+            else
+            {
+                std::sort (tables.begin(), tables.end());
+            }
+
+            if ((int) tables.size() > cap)
+            {
+                // Truncate rather than erase(): the vendored nlohmann predates
+                // some of the array-erase overloads.
+                Json trimmed = Json::array();
+                for (int i = 0; i < cap; ++i)
+                    trimmed.push_back (tables[(size_t) i]);
+                tables = std::move (trimmed);
+            }
 
             Json b;
             b["library"] = library;
@@ -269,6 +321,13 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
             b["name"] = tableName.toStdString();
             b["file"] = written.getFileName().toStdString();
             b["path"] = written.getFullPathName().toStdString();
+            // 'path' is absolute and wavetable_load does not take absolute paths
+            // (resolve() walks the pieces under the library root and refuses
+            // '..'), so a caller that wants to read back what it just wrote needs
+            // the library-relative form - the same strings the 'wavetables'
+            // listing hands out.
+            b["rel"] = written.getRelativePathFrom (root)
+                               .replaceCharacter ('\\', '/').toStdString();
             return reply (b, envelope);
         }
 
