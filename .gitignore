@@ -120,3 +120,5 @@ faust/node_modules/
 # uploaded.  It is derived (build.py renders it), so it is not committed; the
 # source of every byte in it is site/*.template.html plus site/assets/.
 site/_dist/
+# deploy.py also packs _dist.zip for Cloudflare's drag-and-drop route.
+site/_dist.zip

@@ -36,6 +36,10 @@ import sys
 
 SITE = os.path.dirname(os.path.abspath(__file__))
 DIST = os.path.join(SITE, "_dist")
+# Cloudflare's drag-and-drop accepts *either* a folder or a zip, and the folder
+# route has a trap: dropping `_dist` itself makes the site live at `/_dist/`
+# instead of `/`.  A zip whose entries sit at the root cannot be dropped wrong.
+ZIP = os.path.join(SITE, "_dist.zip")
 
 # root name -> (source page, human label)
 ROOTS = {
@@ -85,6 +89,28 @@ def wipe(path):
             shutil.rmtree(p)
         else:
             os.remove(p)
+
+
+def make_zip():
+    """Zip the *contents* of `_dist`, so `index.html` lands at the archive root.
+
+    Zipping `_dist` as a directory would put everything under an `_dist/`
+    prefix, which is the exact mistake the drag-and-drop route is prone to.
+    """
+    import zipfile
+    if os.path.exists(ZIP):
+        os.remove(ZIP)
+    with zipfile.ZipFile(ZIP, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+        for dp, dns, fs in os.walk(DIST):
+            dns.sort()
+            for f in sorted(fs):
+                full = os.path.join(dp, f)
+                rel = os.path.relpath(full, DIST).replace(os.sep, "/")
+                z.write(full, rel)
+    names = zipfile.ZipFile(ZIP).namelist()
+    if "index.html" not in names:
+        return fail("zip does not have index.html at its root")
+    return ZIP
 
 
 def stage(root):
@@ -182,6 +208,7 @@ def stage(root):
 
     total = sum(os.path.getsize(os.path.join(dp, f))
                 for dp, _, fs in os.walk(DIST) for f in fs)
+    zip_path = make_zip()
     print(f"\nstaged {label} as _dist/index.html")
     print(f"  index.html  {len(html.encode('utf-8')):,} B")
     for ref in copied:
@@ -189,6 +216,9 @@ def stage(root):
     print(f"  robots.txt  {'Disallow: /' if root == 'beta' else 'Allow: /'}")
     print(f"  total       {total / 1024 / 1024:.2f} MB  ({len(copied) + 3} files)")
     print(f"\n  -> {DIST}")
+    if zip_path:
+        print(f"  -> {zip_path}  ({os.path.getsize(zip_path):,} B, "
+              f"drag this one into Cloudflare)")
     return 0
 
 
