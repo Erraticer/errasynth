@@ -1950,9 +1950,104 @@ namespace
         }
     }
 
+    //  What one directory read already tells us about a file.  juce's
+    //  DirectoryEntry carries the size and modification time because they come
+    //  back with the read itself (FindFirstFile/FindNextFile on Windows).
+    //
+    //  Asking File for them afterwards is three extra round trips per file:
+    //  existsAsFile() issues a GetFileAttributes, and getSize() and
+    //  getLastModificationTime() each issue their own GetFileAttributesEx
+    //  (juce_Files_windows.cpp).  Measured on this machine (7938 presets):
+    //  those three calls cost 6.6-12.8 s depending on how busy the filter
+    //  drivers are, against 0.4 s for an enumeration that already had the
+    //  answers.  Same data, no second question.
+    struct PresetFileHit
+    {
+        juce::File  file;
+        juce::int64 size       = 0;
+        juce::int64 modifiedMs = 0;
+    };
+
+    //  Forward slashes, lower case.  The two paths being compared come from
+    //  different places - a root as the settings or the default spelled it, a
+    //  link target as the filesystem resolved it - and on Windows one side is
+    //  '\' while the other may not be.  Comparing without folding them is the
+    //  same mistake that made every '..' climb look like an escape in the
+    //  wavetable resolver, where Python could not see it and the real machine
+    //  could.
+    juce::String canonicalPath (const juce::File& f)
+    {
+        return f.getFullPathName().replaceCharacter ('\\', '/').toLowerCase();
+    }
+
+    bool isInsideAnyRoot (const juce::String& path, const juce::StringArray& canonRoots)
+    {
+        for (const auto& r : canonRoots)
+            if (path == r || path.startsWith (r + "/"))
+                return true;
+
+        return false;
+    }
+
+    //  Presets under one root, with size and date taken from the same directory
+    //  read that found them - see PresetFileHit for why.
+    //
+    //  A link pointing back inside a root we are already walking is skipped.
+    //  Serum 2's installer puts one at Presets/S1 Presets aimed at the Serum 1
+    //  library, so without this the 3553 Serum 1 presets are enumerated and
+    //  described twice, listed twice (once under each library), and the browser
+    //  then has to work out which copy is the real one (markDuplicates).  On
+    //  this machine that is 7938 entries for 4385 files - 45% of the scan spent
+    //  on the same files, under a name ("Serum 2/Presets/S1 Presets/...") that
+    //  describes where a link points, not where the preset is.
+    //
+    //  A link pointing outside every root is still followed: that is the user's
+    //  own arrangement, and dropping it would hide presets nothing else reaches.
+    void collectPresets (const juce::File& dir,
+                         std::vector<PresetFileHit>& out,
+                         const juce::StringArray& canonRoots,
+                         std::set<juce::String>& linksFollowed,
+                         int depth)
+    {
+        if (depth > 32)
+            return;                    // pathological nesting, not a library
+
+        for (const auto& entry : juce::RangedDirectoryIterator (
+                                     dir, false, "*",
+                                     juce::File::findFilesAndDirectories))
+        {
+            const auto file = entry.getFile();
+
+            if (entry.isDirectory())
+            {
+                if (file.isSymbolicLink())
+                {
+                    const auto target = canonicalPath (file.getLinkedTarget());
+
+                    if (isInsideAnyRoot (target, canonRoots))
+                        continue;      // already reachable through its own root
+
+                    if (! linksFollowed.insert (target).second)
+                        continue;      // a link leading back to one already taken
+                }
+
+                collectPresets (file, out, canonRoots, linksFollowed, depth + 1);
+                continue;
+            }
+
+            if (hasPresetExtension (file.getFileName()))
+                out.push_back ({ file,
+                                 entry.getFileSize(),
+                                 entry.getModificationTime().toMilliseconds() });
+        }
+    }
+
     // The scan is cached because it is expensive and answered constantly: four
-    // roots and ~7900 presets is a ~750 ms walk, and the preset bar asks for it
-    // on every click - once for the menu, once for each press of prev/next.
+    // roots and ~7900 presets is 12.4 s cold on this machine (2026-10-24,
+    // measured through the control port) and the preset bar asks for it on
+    // every click - once for the menu, once for each press of prev/next.
+    // Almost all of that 12.4 s was the three attribute calls per file that
+    // collectPresets() above no longer makes.
     //
     // The key is the roots, so editing a SETUP path takes effect on the very
     // next call rather than after a timeout.  A file appearing inside an
@@ -2000,17 +2095,23 @@ std::vector<ErraSynthAudioProcessor::PresetEntry> ErraSynthAudioProcessor::scanP
 
     std::vector<PresetEntry> out;
 
+    //  Folded once, so the per-directory link test is a string compare rather
+    //  than a filesystem call.
+    juce::StringArray canonRoots;
+    for (const auto& r : roots)
+        canonRoots.add (canonicalPath (r.dir));
+
     for (const auto& root : roots)
     {
         // One walk per root, not one per extension: the Serum library is 1.4 GB
         // and four recursive passes over it answer the same question four times.
-        juce::Array<juce::File> found;
-        root.dir.findChildFiles (found, juce::File::findFiles, true);
+        std::vector<PresetFileHit> hits;
+        std::set<juce::String> linksFollowed;
+        collectPresets (root.dir, hits, canonRoots, linksFollowed, 0);
 
-        for (const auto& f : found)
+        for (const auto& hit : hits)
         {
-            if (! hasPresetExtension (f.getFileName()))
-                continue;
+            const auto& f = hit.file;
 
             PresetEntry e;
             e.file    = f;
@@ -2025,15 +2126,11 @@ std::vector<ErraSynthAudioProcessor::PresetEntry> ErraSynthAudioProcessor::scanP
             //  entries that make up the serum 1 libraries.
             readPresetMeta (f, e.author, e.description);
 
-            //  Size and date for the browser's two right-hand columns.  Both
-            //  come from one GetFileAttributesEx per file, which the walk above
-            //  has just done anyway - measured at +90 ms on 7916 entries, and
-            //  the result is cached for 5 s like everything else here.
-            if (f.existsAsFile())
-            {
-                e.size       = f.getSize();
-                e.modifiedMs = f.getLastModificationTime().toMilliseconds();
-            }
+            //  Size and date for the browser's two right-hand columns, taken
+            //  from the directory read that found the file - the enumeration
+            //  had them, so nothing here asks the filesystem again.
+            e.size       = hit.size;
+            e.modifiedMs = hit.modifiedMs;
 
             out.push_back (std::move (e));
         }
