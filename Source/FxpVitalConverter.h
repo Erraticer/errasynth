@@ -20,6 +20,7 @@
 #include <string>
 #include <vector>
 #include <map>
+#include <set>
 
 namespace fxp2vital
 {
@@ -328,6 +329,12 @@ namespace fxp2vital
         }
     };
 
+    /// A reference whose file name matched more than one file inside one root.
+    /// Reported with this prefix rather than as "not found": the file is here,
+    /// the importer just refuses to pick between the candidates. See
+    /// RefResolver::index for why picking is the worse outcome.
+    inline constexpr const char* kAmbiguousPrefix = "ambiguous: ";
+
     /// The wav roots a preset library is resolved against: where it keeps its own
     /// tables and samples, and the sibling library to fall back on when it does
     /// not ship the file.
@@ -366,10 +373,10 @@ namespace fxp2vital
               prefixNoises(std::move(subfolders.noises)),
               fbTables(fallbackTables), fbNoises(fallbackNoises), limit(boundary)
         {
-            index(tables, tablesByName);
-            index(noises, noisesByName);
-            index(fbTables, fbTablesByName);
-            index(fbNoises, fbNoisesByName);
+            index(tables, tablesByName, tablesAmb);
+            index(noises, noisesByName, noisesAmb);
+            index(fbTables, fbTablesByName, fbTablesAmb);
+            index(fbNoises, fbNoisesByName, fbNoisesAmb);
         }
 
         RefResolver(const LibraryRoots& roots, Prefixes subfolders = {})
@@ -378,7 +385,10 @@ namespace fxp2vital
         {
         }
 
-        juce::File find(const juce::String& ref, bool wantNoise) const
+        /// `ambiguous`, when given, is set to true if the lookup failed because
+        /// the name matched more than one file instead of matching none.
+        juce::File find(const juce::String& ref, bool wantNoise,
+                        bool* ambiguous = nullptr) const
         {
             const juce::File& root = wantNoise ? noises : tables;
             const juce::String rel = normalise(ref);   // ".." kept, "." dropped
@@ -437,15 +447,28 @@ namespace fxp2vital
                 }
             }
 
+            // A name that appears twice inside one tree cannot pick between the
+            // two files, and every rung below would only guess with less
+            // information. A preset playing the wrong table is broken in a way
+            // nobody can trace back to the import; a missing one gets reported.
+            auto stops = [&](const std::set<juce::String>& amb) -> bool
+            {
+                if (amb.count(baseLower) == 0) return false;
+                if (ambiguous != nullptr) *ambiguous = true;
+                return true;
+            };
+
             const auto& own = wantNoise ? noisesByName : tablesByName;
             auto it = own.find(baseLower);
             if (it != own.end()) return it->second;
+            if (stops(wantNoise ? noisesAmb : tablesAmb)) return {};
 
             // A table can legitimately sit under Noises and the reverse (Serum
             // 1's own folders mix them), so try the sibling index too.
             const auto& other = wantNoise ? tablesByName : noisesByName;
             it = other.find(baseLower);
             if (it != other.end()) return it->second;
+            if (stops(wantNoise ? tablesAmb : noisesAmb)) return {};
 
             // Last resort: the other library's roots, by basename.
             const juce::File& fbRoot = wantNoise ? fbNoises : fbTables;
@@ -457,10 +480,13 @@ namespace fxp2vital
             const auto& fbOwn = wantNoise ? fbNoisesByName : fbTablesByName;
             it = fbOwn.find(baseLower);
             if (it != fbOwn.end()) return it->second;
+            if (stops(wantNoise ? fbNoisesAmb : fbTablesAmb)) return {};
 
             const auto& fbOther = wantNoise ? fbTablesByName : fbNoisesByName;
             it = fbOther.find(baseLower);
-            return it != fbOther.end() ? it->second : juce::File();
+            if (it != fbOther.end()) return it->second;
+            stops(wantNoise ? fbTablesAmb : fbNoisesAmb);
+            return {};
         }
 
         /// Backslashes to slashes, drive letter dropped, empty and "." segments
@@ -530,7 +556,17 @@ namespace fxp2vital
         }
 
     private:
-        static void index(const juce::File& root, std::map<juce::String, juce::File>& into)
+        /// Indexes one tree by lower-cased file name. A name found twice is
+        /// *removed* from the map and remembered in `collided` instead: the map
+        /// is only ever consulted by basename, so keeping the first hit would
+        /// answer a question the data cannot answer - and `emplace` silently
+        /// keeping the first was exactly that. A preset naming a wavetable that
+        /// exists twice would then load whichever copy the directory iterator
+        /// reached first, which is a wrong sound with no visible cause. Refusing
+        /// the name turns it into a reported ambiguity instead.
+        static void index(const juce::File& root,
+                          std::map<juce::String, juce::File>& into,
+                          std::set<juce::String>& collided)
         {
             if (!root.isDirectory()) return;
             // .flac and .aif matter: Serum 2's pack ships 661 flac and 20 aif under
@@ -539,13 +575,24 @@ namespace fxp2vital
             for (const auto& e : juce::RangedDirectoryIterator(root, true,
                                                               "*.wav;*.flac;*.aif;*.aiff;*.ogg",
                                                               juce::File::findFiles))
-                into.emplace(e.getFile().getFileName().toLowerCase(), e.getFile());
+            {
+                const juce::String key = e.getFile().getFileName().toLowerCase();
+                if (collided.count(key) > 0) continue;   // already known to tie
+
+                const auto ins = into.emplace(key, e.getFile());
+                if (! ins.second)
+                {
+                    into.erase(ins.first);
+                    collided.insert(key);
+                }
+            }
         }
 
         juce::File tables, noises, fbTables, fbNoises, limit;
         juce::StringArray prefixTables, prefixNoises;
         std::map<juce::String, juce::File> tablesByName, noisesByName,
                                           fbTablesByName, fbNoisesByName;
+        std::set<juce::String> tablesAmb, noisesAmb, fbTablesAmb, fbNoisesAmb;
     };
 
     // The three wavetable slots Vital expects, in the order it wires them: entry
@@ -566,7 +613,8 @@ namespace fxp2vital
         {
             if (ref.isNotEmpty())
             {
-                auto f = refs.find(ref, false);
+                bool amb = false;
+                auto f = refs.find(ref, false, &amb);
                 if (f.existsAsFile())
                 {
                     json wt;
@@ -578,7 +626,8 @@ namespace fxp2vital
                 }
                 else if (missing != nullptr)
                 {
-                    missing->push_back(ref.toStdString());
+                    missing->push_back((amb ? std::string(kAmbiguousPrefix) : std::string())
+                                       + ref.toStdString());
                 }
             }
             wavetables.push_back(defaultWavetable(fallbackName));
@@ -632,9 +681,11 @@ namespace fxp2vital
         auto set = [&](const std::string& name, float v) { ctx.set(name, v); };
 
         const RefResolver refs(tablesRoot, noisesRoot, {}, fallbackTables, fallbackNoises);
-        auto noteMissing = [&](const juce::String& ref)
+        auto noteMissing = [&](const juce::String& ref, bool amb = false)
         {
-            if (missing != nullptr) missing->push_back(ref.toStdString());
+            if (missing != nullptr)
+                missing->push_back((amb ? std::string(kAmbiguousPrefix) : std::string())
+                                   + ref.toStdString());
         };
 
         // ---- wavetables (osc A, osc B, sub) ----
@@ -728,11 +779,12 @@ namespace fxp2vital
         bool noiseLoaded = false;
         if (sp.noiseRef.isNotEmpty())
         {
-            auto f = refs.find(sp.noiseRef, true);
+            bool amb = false;
+            auto f = refs.find(sp.noiseRef, true, &amb);
             if (f.existsAsFile())
                 noiseLoaded = sampleToJson(f, f.getFileNameWithoutExtension(), sample);
             else
-                noteMissing(sp.noiseRef);
+                noteMissing(sp.noiseRef, amb);
         }
         set("sample_on", (noiseLoaded && p(P, serum_tables::paramIndex ("Osc N On")) > 0.25f) ? 1.0f : 0.0f);
         if (noiseLoaded)

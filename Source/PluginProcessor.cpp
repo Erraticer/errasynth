@@ -1979,6 +1979,27 @@ static juce::File serum2NoiseRoot (const juce::File& s2root)
     return noises.isDirectory() ? noises : s2root.getChildFile ("Samples");
 }
 
+// The converter marks a name that resolved to several files with a prefix in the
+// same vector it reports missing ones in, so the count stays honest. Splitting
+// them here keeps the two apart for the bar and the control port: "not found" and
+// "found twice, refused" are different problems and want different fixes.
+static void splitMissingRefs (const std::vector<std::string>& missing,
+                              std::vector<juce::String>& outMissing,
+                              std::vector<juce::String>& outAmbiguous)
+{
+    outMissing.clear();
+    outAmbiguous.clear();
+    const juce::String prefix (fxp2vital::kAmbiguousPrefix);
+    for (const auto& m : missing)
+    {
+        const juce::String s (m);
+        if (s.startsWith (prefix))
+            outAmbiguous.push_back (s.substring (prefix.length()));
+        else
+            outMissing.push_back (s);
+    }
+}
+
 // Serum 1 .fxp: VST2 preset with a zlib parameter block.
 bool ErraSynthAudioProcessor::importFxp (const juce::File& f)
 {
@@ -2012,8 +2033,9 @@ bool ErraSynthAudioProcessor::importFxp (const juce::File& f)
     lastImportNotes.clear();
     lastImportDropped.clear();
     lastImportMissing.clear();
+    lastImportAmbiguous.clear();
     for (const auto& d : dropped) lastImportDropped.push_back (juce::String (d));
-    for (const auto& m : missing) lastImportMissing.push_back (juce::String (m));
+    splitMissingRefs (missing, lastImportMissing, lastImportAmbiguous);
 
     // SynthBase::loadFromJson only *asks* for a pause - the processBlock already
     // running keeps reading the wavetable we are about to replace. With a large
@@ -2051,9 +2073,11 @@ bool ErraSynthAudioProcessor::importFxp (const juce::File& f)
     juce::String msg = "Serum 1";
     if (! missing.empty())
     {
-        msg << "  [" << (int)missing.size() << " wavetable/sample ref(s) not found";
-        if (root.getChildFile ("Tables").isDirectory())
-            msg << ", closest: " << juce::String (missing.front());
+        msg << "  [" << (int)missing.size() << " wavetable/sample ref(s) unresolved";
+        if (! lastImportAmbiguous.empty())
+            msg << " (" << (int)lastImportAmbiguous.size() << " ambiguous)";
+        if (! lastImportMissing.empty() && root.getChildFile ("Tables").isDirectory())
+            msg << ", closest: " << lastImportMissing.front();
         msg << "]";
     }
     return succeedImport (msg);
@@ -2095,9 +2119,10 @@ bool ErraSynthAudioProcessor::importSerum2 (const juce::File& f)
     lastImportNotes.clear();
     lastImportDropped.clear();
     lastImportMissing.clear();
+    lastImportAmbiguous.clear();
     for (const auto& n : ctx.notes) lastImportNotes.push_back (juce::String (n));
     for (const auto& d : ctx.dropped) lastImportDropped.push_back (juce::String (d));
-    for (const auto& m : missing) lastImportMissing.push_back (juce::String (m));
+    splitMissingRefs (missing, lastImportMissing, lastImportAmbiguous);
     if (! missing.empty())
         traceImport ("  missing refs " + juce::String ((int) missing.size()));
 
@@ -2156,7 +2181,11 @@ bool ErraSynthAudioProcessor::importSerum2 (const juce::File& f)
     if (! ctx.notes.empty())
         msg += "   (" + juce::String ((int) ctx.notes.size()) + " mapping note(s))";
     if (! missing.empty())
-        msg << "   [" << (int) missing.size() << " wavetable ref(s) not found]";
+        msg << "   [" << (int) missing.size() << " wavetable ref(s) unresolved"
+            << (lastImportAmbiguous.empty()
+                    ? juce::String()
+                    : " (" + juce::String ((int) lastImportAmbiguous.size()) + " ambiguous)")
+            << "]";
     refreshGui();
     return succeedImport (msg);
 }
@@ -2195,6 +2224,7 @@ bool ErraSynthAudioProcessor::importPreset (const juce::File& f)
     lastImportNotes.clear();
     lastImportDropped.clear();
     lastImportMissing.clear();
+    lastImportAmbiguous.clear();
     missingWavetables = 0;
 
     bool result = false;
