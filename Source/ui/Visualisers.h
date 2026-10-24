@@ -2439,6 +2439,27 @@ namespace osui
 
         bool nameBarHandedOff() const { return barHandedOff_; }
 
+        //  Drop the cached picture so the next syncFromEngine() re-reads the
+        //  table, whatever the engine's own table version says.
+        //
+        //  That version is the whole reason this exists. `setNumFrames` is the
+        //  only thing that bumps it (wavetable.cpp:38-52) and it returns early
+        //  when the frame count has not changed - so a table edited *in place*
+        //  keeps its old version forever. Every guard below compares
+        //  (frame, frames, version, name), and on a one-frame table an edit
+        //  changes none of the four: the editor rewrites the wave, closes, and
+        //  the column underneath keeps showing the wave from before it opened.
+        //  The editor knows it edited, so it says so through this - see
+        //  ErraSynthEditor::closeWavetablePage.
+        void invalidateTablePicture()
+        {
+            shownFrame_ = -1;
+            shownFrames_ = -1;
+            shownVersion_ = -1;
+            shownName_ = juce::String();
+            repaint();
+        }
+
         void syncFromEngine() override
         {
             // First, before any early return: a test aiming at the name pill

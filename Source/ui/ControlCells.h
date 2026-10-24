@@ -999,7 +999,21 @@ namespace osui
         //   can leave the cell entirely, so `pressed_` is carried here rather
         //   than asked of isMouseOver - which is false exactly when the number
         //   matters most.
-        void mouseEnter (const juce::MouseEvent& e) override { updateReadoutBubble(); juce::Component::mouseEnter (e); }
+        //  The hover is a change of paint, not only of state: paint() draws the
+        //  border at accent 0.60 while the pointer is over the cell and 0.34
+        //  while it is not, and nothing used to repaint on the way in or out -
+        //  so the highlight only ever appeared when something else happened to
+        //  redraw the cell (a modulator moving, the poll seeing a new value, a
+        //  neighbour's frame). On a still parameter it was invisible, which read
+        //  as "this cell does not light up" rather than "this cell is late".
+        //  One line each, on the only two events that can change the answer.
+        void mouseEnter (const juce::MouseEvent& e) override
+        {
+            updateReadoutBubble();
+            if (compact_)
+                repaint();
+            juce::Component::mouseEnter (e);
+        }
         void mouseMove (const juce::MouseEvent& e) override
         {
             //  The cursor answers "what will a drag here do", and it is the same
@@ -1080,7 +1094,13 @@ namespace osui
             juce::Component::mouseDoubleClick (e);
         }
 
-        void mouseExit (const juce::MouseEvent& e) override { updateReadoutBubble(); juce::Component::mouseExit (e); }
+        void mouseExit (const juce::MouseEvent& e) override
+        {
+            updateReadoutBubble();
+            if (compact_)
+                repaint();      // the other half of mouseEnter's border change
+            juce::Component::mouseExit (e);
+        }
 
         void mouseUp (const juce::MouseEvent& e) override
         {

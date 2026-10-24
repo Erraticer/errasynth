@@ -1367,6 +1367,19 @@ namespace osui
             compactRow_ = true;
         }
 
+        //  The wavetable editor has just closed over this column. Whatever it drew
+        //  into the table is a frame this column's picture may be caching, and the
+        //  table's own version cannot report an in-place edit (see
+        //  WaveView::invalidateTablePicture) - so the editor hands the news over
+        //  here instead of waiting for a version that is never going to move.
+        void invalidateWavetablePicture()
+        {
+            //  Only the oscillator columns carry one; envelope, LFO and sample
+            //  columns have a view but not this one.
+            if (waveView_ != nullptr)
+                waveView_->invalidateTablePicture();
+        }
+
         void syncFromEngine()
         {
             // A model change rebuilds the rows before anything reads them: the
@@ -3408,6 +3421,15 @@ namespace osui
             }
 
             buildNameStrip();
+        }
+
+        //  See ModuleColumn::invalidateWavetablePicture. The page is the only
+        //  handle the editor keeps on these columns, so the walk happens here.
+        void invalidateWavetablePictures()
+        {
+            for (auto& column : columns_)
+                if (column != nullptr)
+                    column->invalidateWavetablePicture();
         }
 
         void syncFromEngine()
