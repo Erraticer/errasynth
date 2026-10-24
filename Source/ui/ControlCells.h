@@ -154,6 +154,25 @@ namespace osui
         if (full.endsWith ("transpose_quantize"))
             return "QUANT";
 
+        // "VC" was an abbreviation of an abbreviation, and it read as a version
+        // number rather than as a control. Two rules collide on this one name:
+        // the word table below shortens "voices" to "vc", and the unison rule
+        // further down drops the leading "unison" because the group chip
+        // usually already says it - so "unison_voices", the dial that sets how
+        // many voices the stack has, arrived on screen as "VC".
+        //
+        // The chip does not say it here: this cell sits in the oscillator's
+        // TONE row beside DETUNE and DETUNE PWR, which are the other two unison
+        // dials, and nothing on that panel is captioned "unison". So the word
+        // earns its place - it is what tells the reader which of the three
+        // this dial is.
+        //
+        // Prefix-limited, not a bare "voices" test: `chorus_voices` is a
+        // different parameter on the CHORUS page and has nothing to do with a
+        // unison stack.
+        if (full.endsWith ("unison_voices"))
+            return "UNISON";
+
         // The module's own name comes off the front of a caption, so a cell in
         // the CHORUS panel reads "RATE" rather than "CHORUS RATE". The rule
         // below drops one leading token, which is right for every module whose
