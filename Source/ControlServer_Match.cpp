@@ -184,6 +184,23 @@ juce::String ControlServer::handleMatch (const Json& request, const Json& envelo
 
     Json payload = Json::object();
 
+    // ---- how the input reaches the engine ----
+    //  The two repairs (leading-silence trim, tail extension) are off-by-default
+    //  in the engine because they are repairs, not ports; this page turns them
+    //  on for a person. `raw` is the way back, and the alignment gate needs it:
+    //  with the repairs on, the same recording no longer produces the same
+    //  envelope the native engine produced, and the gate is measuring exactly
+    //  that. Set before `file`, because the conversion starts on load.
+    if (request.count ("raw"))
+    {
+        const bool raw = request.value ("raw", false);
+
+        if (! onMessageThread ([&] { page->setProductInputShaping (! raw); }))
+            return fail ("the editor did not answer in time");
+
+        payload["inputShaping"] = ! raw;
+    }
+
     // ---- load a recording ----
     const std::string file = request.value ("file", std::string());
 

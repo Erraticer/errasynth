@@ -79,6 +79,7 @@ std::vector<float> numpyInterp (const std::vector<float>& in, int outSize)
 
 bool pickWavetable (const float* samples, int numSamples,
                     const std::vector<float>& pitch400,
+                    bool absoluteCut,
                     WavetablePick& out, std::string& error)
 {
     out = WavetablePick{};
@@ -201,7 +202,23 @@ bool pickWavetable (const float* samples, int numSamples,
     //  gives 0.072.  Alignment is the requirement here, so the window index is
     //  used as it is.  See docs/PRESET_ALIGNMENT_PLAN.md W1; leading-silence
     //  handling belongs in front of the analysis, not inside the cut.
-    const int start = relMin;
+    //
+    //  `absoluteCut` is the other answer, and it is the product's: once the
+    //  lead-in has been trimmed the top of the window is silence, and upstream's
+    //  form slices exactly that - measured, a 2.06 s pluck16 with 960 samples of
+    //  lead-in produced a 72-sample period of digital silence and installed 2048
+    //  zeros as a success.  Both forms are kept rather than one replacing the
+    //  other because they answer different questions; see MatchOptions.
+    int start = absoluteCut ? offset + relMin : relMin;
+
+    //  The absolute form can reach past the end when the minimum sits in the last
+    //  window of a short file.  Slide back rather than hand a truncated vector to
+    //  the resampler, which would change the table's shape, not just its phase.
+    if (start + period > numSamples)
+        start = std::max (0, numSamples - period);
+
+    if (start < 0)
+        start = 0;
 
     std::vector<float> wavelet;
     wavelet.reserve ((size_t) period);

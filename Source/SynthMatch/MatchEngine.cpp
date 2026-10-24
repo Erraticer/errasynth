@@ -117,6 +117,49 @@ int findFirstAudibleWindow (const float* x, int n, const MatchOptions& options)
     return 0;
 }
 
+/**
+    Fills window[filled .. target) by looping the last stretch of real audio.
+
+    `filled` samples are already in the window and are left untouched; the loop
+    only ever writes past them, so the cut point (which lives in the first 1600
+    samples) cannot move because of this.  Returns how many samples were added.
+*/
+int extendTail (std::vector<float>& window, int filled, int target,
+                const MatchOptions& options)
+{
+    if (filled <= 0 || filled >= target)
+        return 0;
+
+    const int tailLen = std::min (filled, std::max (2, options.extendTailSamples));
+
+    if (tailLen < 2)
+        return 0;
+
+    const int tailStart = filled - tailLen;
+    const int fade = std::max (1, std::min (options.extendFadeSamples, tailLen / 4));
+
+    //  The last sample of the material, carried into the first seam - and
+    //  refreshed at the end of every loop so each seam ramps from the sample
+    //  that actually precedes it.
+    float last = window[(size_t) (filled - 1)];
+
+    for (int i = filled; i < target; ++i)
+    {
+        const int k = (i - filled) % tailLen;
+        float v = window[(size_t) (tailStart + k)];
+
+        if (k < fade)
+            v = last + (v - last) * ((float) k / (float) fade);
+
+        window[(size_t) i] = v;
+
+        if (k == tailLen - 1)
+            last = v;
+    }
+
+    return target - filled;
+}
+
 } // namespace
 
 bool runMatch (const float* mono16k, int numSamples, MatchResult& out)
@@ -157,11 +200,16 @@ bool runMatch (const float* mono16k, int numSamples,
     }
 
     //  Fixed four-second window, exactly like preprocess(..., signal_length=sr*4).
+    //  Short material is zero-padded - that is upstream's behaviour, and it is
+    //  why the extend knob exists; see MatchOptions::extendToWindowLength.
     std::vector<float> window ((size_t) kAnalysisLength, 0.0f);
     const int copy = std::min (available, kAnalysisLength);
     std::copy (mono16k + start, mono16k + start + copy, window.begin());
 
-    out.sampleCount = copy;
+    out.sampleCount     = copy;
+    out.extendedSamples = options.extendToWindowLength
+                            ? extendTail (window, copy, kAnalysisLength, options)
+                            : 0;
 
     // ---- 1. pitch ---------------------------------------------------------
     PitchTrack pitch;
@@ -188,7 +236,8 @@ bool runMatch (const float* mono16k, int numSamples,
 
     // ---- 3. the wavetable -------------------------------------------------
     WavetablePick pick;
-    if (! pickWavetable (window.data(), kAnalysisLength, onset.monotonized, pick, error))
+    if (! pickWavetable (window.data(), kAnalysisLength, onset.monotonized,
+                         options.cutAtAbsoluteMinimum, pick, error))
     {
         //  Two of this stage's three refusals still know what they refused:
         //  "no pitch at all" and "a period that does not fit the file" are
@@ -202,12 +251,26 @@ bool runMatch (const float* mono16k, int numSamples,
         return false;
     }
 
-    out.wavetable     = pick.table;
-    out.tablePitchHz  = pick.pitchHz;
-    out.periodSamples = pick.periodSamples;
-    out.startSample   = pick.startSample;
+    out.tablePitchHz   = pick.pitchHz;
+    out.periodSamples  = pick.periodSamples;
+    out.startSample    = pick.startSample;
     out.stableRunFound = pick.stableRunFound;
-    out.tableSilent    = pick.silent;
+
+    //  A period was cut, but it holds no dynamic range: every sample in the
+    //  window is the same value, so the table is a flat line whatever the
+    //  normalisation does. Upstream ships it as a success. Measured: a 2.010 s
+    //  pluck16 with 160 samples of lead-in reports "built 1 cycle at 772.4 Hz"
+    //  and installs 2048 zeros, and the preset renders silent - the number on
+    //  screen says the run worked and the ear says nothing came out.
+    if (pick.silent)
+    {
+        out.tableSilent = true;
+        out.error = "the period that was cut holds no signal";
+        return false;
+    }
+
+    out.wavetable     = pick.table;
+    out.tableSilent   = false;
 
     // ---- 4. loudness ------------------------------------------------------
     LoudnessTrack loudness;

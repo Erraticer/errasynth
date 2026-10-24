@@ -110,8 +110,13 @@ def build_and_save(port, case, dest):
         if os.path.exists(wide):
             src = wide
 
+    #  raw=True: the page's two input repairs (leading-silence trim, tail
+    #  extension to four seconds) are off, so the engine sees exactly the samples
+    #  upstream saw. With them on a two-second recording is held for another two
+    #  seconds and the envelope legitimately changes - which is the product
+    #  behaviour, and the opposite of what this gate measures.
     r = call(port, "match", timeout=420,
-                  file=src, build=True, force=True, wait=40, save=dest)
+                  file=src, build=True, force=True, wait=40, save=dest, raw=True)
     return r
 
 

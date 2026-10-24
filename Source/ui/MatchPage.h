@@ -131,6 +131,18 @@ namespace osui
             loadFile (juce::File (path));
         }
 
+        /** Whether the page repairs the input before the engine sees it.
+
+            On for a person, off for a measurement. Both knobs it drives are
+            repairs of upstream behaviour, not ports of it - see
+            MatchOptions::trimLeadingSilence and ::extendToWindowLength - so
+            leaving them on would make this page disagree with the native engine
+            on exactly the material the alignment gate checks. The gate turns
+            them off; the drop gesture leaves them on, because a recording with
+            a tenth of a second of room tone in front of it is an ordinary
+            recording, not a broken one. */
+        void setProductInputShaping (bool on) { productInputShaping_ = on; }
+
         /** The BUILD button, pressable from the control port.
             A wrapper rather than a public definition: the body lives with the
             rest of the conversion, and what a caller outside this page needs is
@@ -203,6 +215,8 @@ namespace osui
             b["onsetCount"] = (int) match_.onsets.size();
             b["onsets"]    = match_.onsets;
             b["trimmedSamples"] = match_.trimmedSamples;
+            b["extendedSamples"] = match_.extendedSamples;
+            b["inputShaping"]   = productInputShaping_;
             b["sampleCount"]    = match_.sampleCount;
 
             b["tablePoints"] = (int) match_.wavetable.size();
@@ -283,6 +297,10 @@ namespace osui
         //  allowed to move it. These three are read back from the table the
         //  engine actually holds.
         bool  tableInstalled_ = false;
+
+        /** See setProductInputShaping: on for the drop gesture, off for the
+            alignment gate. */
+        bool  productInputShaping_ = true;
         float tablePeak_ = 0.0f;
         float tableRms_  = 0.0f;
         double tablePitchHz_ = 0.0;
@@ -389,9 +407,10 @@ namespace osui
             repaint (footR_); repaint (statusR_);
 
             const juce::String path = filePath_;
+            const bool shaping = productInputShaping_;
             juce::Component::SafePointer<MatchPage> safe (this);
 
-            analysisPool_.addJob (new MatchJob ("match-convert", [safe, path]
+            analysisPool_.addJob (new MatchJob ("match-convert", [safe, path, shaping]
             {
                 Outcome out;
                 const juce::File file (path);
@@ -400,9 +419,16 @@ namespace osui
                 out.analysis = ossample::analyzeFile (file);
 
                 if (out.audio.ok && ! out.audio.mono16k.empty())
+                {
+                    ossm::MatchOptions options;
+                    options.trimLeadingSilence    = shaping;
+                    options.extendToWindowLength  = shaping;
+                    options.cutAtAbsoluteMinimum  = shaping;
+
                     out.engineRan = ossm::runMatch (out.audio.mono16k.data(),
                                                     (int) out.audio.mono16k.size(),
-                                                    out.match);
+                                                    options, out.match);
+                }
 
                 juce::MessageManager::callAsync ([safe, out]
                 {
@@ -498,6 +524,15 @@ namespace osui
             if (m.periodSamples <= 1)
                 return "the detected period is longer than the file - record "
                        "more of the note";
+
+            //  A period was found and cut, and everything in it is one value.
+            //  Happens when the stable run sits inside the lead-in silence: the
+            //  cut is then a flat line, which normalises to a silent table. The
+            //  old code reported success here and built a preset that made no
+            //  sound.
+            if (m.tableSilent)
+                return "the cut landed on silence - start the recording on the "
+                       "note itself";
 
             return "no wavetable: " + juce::String (m.error);
         }
