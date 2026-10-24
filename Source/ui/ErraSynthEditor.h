@@ -934,6 +934,13 @@ public:
     // Null when the editor has not built its pages yet; every caller checks.
     osui::MatchPage* matchPage() const { return matchPage_; }
 
+    // Opens a page by the name on its tab. Two callers: a connection's menu,
+    // which should not have to know which index the matrix happens to be, and
+    // the control port's `page` command, which uses it to put a page in front of
+    // a screenshot. Public for the second reason - the tab bar itself is the one
+    // part of this editor that a click cannot be trusted to reach.
+    void showPage (const juce::String& name);
+
     // dropping a preset anywhere on the window loads it
     bool isInterestedInFileDrag (const juce::StringArray& files) override;
     void fileDragEnter (const juce::StringArray& files, int x, int y) override;
@@ -1082,11 +1089,6 @@ private:
     void openWavetablePage (int oscIndex);
     void closeWavetablePage();
     void setDropHintVisible (bool on);
-
-    // Opens a page by the name on its tab. A connection's menu offers to take
-    // you to the matrix row for it, and that menu should not have to know which
-    // tab index the matrix happens to be.
-    void showPage (const juce::String& name);
 
     // Installed on every page so a cell can offer "Show in matrix".
     void setShowInMatrixHandler (std::function<void()> fn);

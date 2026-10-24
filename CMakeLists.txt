@@ -136,6 +136,22 @@ target_sources(ErraSynth PRIVATE
     # line above - <sapi.h> pulls in <windows.h>.
     Source/ui/SapiSpeech.cpp
 
+    # ---- SynthMatch: the Syntheon sample -> preset engine ----
+    # One translation unit per stage so a mismatch can be localised instead of
+    # guessed at: pitch (CREPE), onsets + monotonise (librosa), the wavetable cut,
+    # loudness, and the ADSR head.  MatchEngine.cpp is the only one that knows the
+    # order.  ONNX Runtime is NOT linked - OrtRuntime.cpp resolves OrtGetApiBase
+    # through LoadLibrary, so a missing DLL degrades to "engine unavailable"
+    # instead of the host refusing to load the plug-in (see OrtRuntime.h).
+    Source/SynthMatch/MatchEngine.cpp
+    Source/SynthMatch/PitchTrack.cpp
+    Source/SynthMatch/OnsetTrack.cpp
+    Source/SynthMatch/WavetablePick.cpp
+    Source/SynthMatch/Loudness.cpp
+    Source/SynthMatch/OrtRuntime.cpp
+    Source/SynthMatch/OrtSession.cpp
+    Source/SynthMatch/SynthMatchPaths.cpp
+
     # "Which step of teardown froze the host".  Its own translation unit for
     # exactly the reason two lines up, and this one was learned by breaking the
     # build on 2026-10-07: ErraTrace.h is included from PluginProcessor.cpp and
@@ -870,6 +886,8 @@ endif()
 
 target_include_directories(ErraSynth PRIVATE
     "${ERRA_WASMTIME_DIR}/include"
+    # The ONNX Runtime C API header only; the DLL is loaded at run time.
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/onnxruntime/include"
     # wasm_module_chain.h / UserModulesPage.h include these flat
     Source/usermod)
 
@@ -919,3 +937,38 @@ endif()
 # one whose sources reach Source/ai/AgentKnowledge.h, and the path above is simply
 # empty until the generated header exists.
 add_dependencies(ErraSynth ErraSynthAgentDocs)
+
+# ---- the Syntheon engine's two model files and its runtime ------------------
+#
+# These are files, not compiled-in binary data, and that is deliberate:
+# juce_add_binary_data puts its payload in the module's data section, which the
+# loader maps into the address space *whole*. The CREPE model is 85 MB; a host
+# that never opens MATCH would pay for it in every instance of the plug-in. As
+# files they cost nothing until a conversion runs, and the page degrades to
+# "engine unavailable" when they are missing instead of failing to load.
+#
+# The destination is each format target's own binary directory:
+#   Standalone  .../Standalone/models/           + .../Standalone/onnxruntime.dll
+#   VST3        .../ErraSynth.vst3/Contents/x86_64-win/models/
+#   VST         .../VST/ErraSynth.dll's directory
+# which is exactly the search order in SynthMatch/SynthMatchPaths.cpp and
+# OrtRuntime.cpp. copy_if_different, so a relink does not rewrite 85 MB.
+set(ERRA_SYNTH_MATCH_MODELS "${CMAKE_CURRENT_SOURCE_DIR}/resources/models")
+set(ERRA_ORT_BINARY        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/onnxruntime/lib/onnxruntime.dll")
+
+foreach (erra_format_target ErraSynth_Standalone ErraSynth_VST3 ErraSynth_VST)
+    if (TARGET ${erra_format_target})
+        add_custom_command (TARGET ${erra_format_target} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory
+                    "$<TARGET_FILE_DIR:${erra_format_target}>/models"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${ERRA_SYNTH_MATCH_MODELS}/crepe_model.onnx"
+                    "${ERRA_SYNTH_MATCH_MODELS}/wtsv2_tail.onnx"
+                    "$<TARGET_FILE_DIR:${erra_format_target}>/models/"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${ERRA_ORT_BINARY}"
+                    "$<TARGET_FILE_DIR:${erra_format_target}>/"
+            COMMENT "Syntheon models + onnxruntime next to ${erra_format_target}"
+            VERBATIM)
+    endif ()
+endforeach ()

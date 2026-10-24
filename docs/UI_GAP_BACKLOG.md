@@ -3921,3 +3921,38 @@ SAMPLE 页那片 61px 的槽位在 OSC 页不存在。
 **坑 4（老坑复现）**：非前台窗口的**第一次**按下仍会被 click-to-focus 吞掉（本次第一下
 `zonedot press` = 0）。探针先点一次 App 自己的标题带预热，再对 chip 重试最多 3 次。
 
+
+---
+
+## ★★ 2026-10-24 全编辑器：窗口按逻辑像素开、内容按物理像素画，每页右侧约 1/3 在窗口外
+
+**这一条不是在 MATCH 页发现的，是在给 MATCH 页截图时撞上的。** 装机旧版
+（`D:/errasynth/ErraSynth.exe`）在同样窗口尺寸下 AI 页右侧同样被裁
+（`model deepsee…`、`seed-au…` 都在窗口外），所以**不是哪一轮引入的回归**，
+是从 `uiScale` 落地起就存在的。
+
+### 症状
+
+- 窗口 `getScreenBounds()` 报 **1060 × 701**（逻辑），`PrintWindow` 截出来
+  **1593 × 1052**（物理，150%）。
+- 每个页面自己的布局宽度是 **1060 逻辑**，但屏幕上一行只能显示到第 ~1060 **物理**像素
+  ⇒ 每页右边约 1/3 画到了窗口边界之外，截图上直接看不到。
+
+### 判据（别看窗口，看组件自己）
+
+`PrintWindow` 对 JUCE 窗口返回全黑（`PW_RENDERFULLCONTENT` 也黑），所以这条
+**只能**用组件自己的渲染器量：
+
+```
+{"cmd":"page","name":"MATCH","snapshot":"C://...//pluck16.png"}
+```
+
+出图 **1060 × 567** —— 五张卡完整、BANDS 八带全在。也就是说**布局是对的，
+是窗口没跟着缩放**。
+
+### 待办
+
+`setSize (kWidth, kHeight)` 与 `setResizeLimits (kW, kH, kW, kH)`（min == max，
+见本文 1058 行那条）都写的是**逻辑**尺寸，没有乘 `uiScale`。要么在 `resized()` 里按
+`uiScale` 反算物理尺寸，要么让 `Desktop::getInstance().getDisplays()` 的缩放参与
+`setSize`。**两条都要重测五档 `SIZE`**，所以没塞进 MATCH 那一轮。
