@@ -90,12 +90,9 @@ namespace osui
             //  what starts the conversion, the other two are a copy-out and a
             //  re-run. Heights in resized() say the same thing again, so the
             //  hierarchy survives a skin with no accent colour worth filling.
-            ostheme::skinColour (drop_,  juce::TextButton::buttonColourId,    kAccentOsc.base, 0.90f);
-            ostheme::skinColour (drop_,  juce::TextButton::textColourOffId,   kHeadingText);
-            ostheme::skinColour (save_,  juce::TextButton::buttonColourId,    kFieldBg);
-            ostheme::skinColour (save_,  juce::TextButton::textColourOffId,   kBodyText);
-            ostheme::skinColour (build_, juce::TextButton::buttonColourId,    kPlotBg);
-            ostheme::skinColour (build_, juce::TextButton::textColourOffId,   kOffText);
+            //  Which of the three holds the accent moves with the page's state;
+            //  refreshActionRank() owns that, here and after every outcome.
+            refreshActionRank();
 
             drop_.onClick  = [this] { chooseFile(); };
             build_.onClick = [this] { buildPreset (false); };
@@ -418,6 +415,76 @@ namespace osui
             bandRendered_.fill (-60.0f);
             build_.setEnabled (false);
             save_ .setEnabled (false);
+            refreshActionRank();
+        }
+
+        /** Which of the three buttons carries the accent.
+            OPEN WAV owns it until a table exists, because converting is the
+            only thing to do. Once one does, the next thing anyone wants is the
+            preset out of the page - so the accent moves to SAVE AS and OPEN WAV
+            drops back to a plain field. Before this the page looked the same
+            before and after a successful drop; and BUILD, the button that
+            actually renders, was kOffText on kPlotBg - measured 6.5 levels of
+            contrast against its own background, i.e. it read as disabled while
+            live. "Quiet" is a background here, not a text colour.
+        */
+        void refreshActionRank()
+        {
+            auto rank = [this] (juce::TextButton& b, bool filled)
+            {
+                ostheme::skinColour (b, juce::TextButton::buttonColourId,
+                                     filled ? kAccentOsc.base : kFieldBg, 1.0f);
+                ostheme::skinColour (b, juce::TextButton::textColourOffId,
+                                     filled ? kHeadingText : kBodyText, 1.0f);
+            };
+
+            rank (drop_, ! analysed_);      // converting is the only move with no table
+            rank (save_, rendered_);        // and copying out is the only move with one
+
+            ostheme::skinColour (build_, juce::TextButton::buttonColourId,    kPlotBg,  1.0f);
+            ostheme::skinColour (build_, juce::TextButton::textColourOffId,   kBodyText, 1.0f);
+        }
+
+        /** What a person reads when the engine answers "no".
+            `error` is the stage's own string, and the control port reports it
+            verbatim because it is a stable identifier. It also names the
+            symptom rather than the next step, and every one of the four
+            refusals used to arrive on screen as the same grey sentence.
+
+            The branch is on counters the engine already fills, not on the
+            text: `sampleCount` is set before the pitch stage, `crepeFrames`
+            after it, and the cut leaves `tablePitchHz` / `periodSamples`
+            behind when it refuses. String-matching "no pitch" would also
+            match the word inside a future message.
+        */
+        static juce::String describeFailure (const ossm::MatchResult& m)
+        {
+            if (m.error.empty())
+                return "the engine could not run on this file";
+
+            //  Nothing reached the analysis window: silent, or shorter than
+            //  the trim's first window.
+            if (m.sampleCount <= 0)
+                return "nothing audible in this file - record the note again";
+
+            //  CREPE never produced a frame: the model, the runtime or the
+            //  16 kHz conversion is missing. Not a property of the material,
+            //  so it has to say so.
+            if (m.crepeFrames <= 0)
+                return "engine unavailable: " + juce::String (m.error);
+
+            //  The cut had no period to work with. A drum hit is how most
+            //  people arrive here: its pitch sweeps a fifth in ~50 ms, so no
+            //  single cycle stands for it.
+            if (! (m.tablePitchHz > 0.0))
+                return "no steady pitch - a drum hit has none. Try a held "
+                       "note: bass, lead, keys, voice.";
+
+            if (m.periodSamples <= 1)
+                return "the detected period is longer than the file - record "
+                       "more of the note";
+
+            return "no wavetable: " + juce::String (m.error);
         }
 
         void applyOutcome (const Outcome& out)
@@ -456,11 +523,10 @@ namespace osui
                 //  while the page itself said "model file missing".
                 match_ = out.match;
                 analysed_ = false;
-                status_ = out.match.error.empty()
-                            ? "the engine could not run on this file"
-                            : ("no wavetable: " + juce::String (out.match.error));
+                status_ = describeFailure (out.match);
                 build_.setEnabled (false);
                 build_.setTooltip ("There is no cycle to cut from this recording.");
+                refreshActionRank();
                 repaint();
                 return;
             }
@@ -471,6 +537,7 @@ namespace osui
 
             build_.setEnabled (true);
             build_.setTooltip ("Install the cycle, set the envelope, and measure what came out.");
+            refreshActionRank();
 
             //  The sentence a user reads after a drop, before the preset exists:
             //  what the engine found, in the units it found it in.
@@ -604,6 +671,7 @@ namespace osui
 
             rendered_ = false;
             save_.setEnabled (false);
+            refreshActionRank();
 
             status_ = "built 1 cycle at " + juce::String (match_.tablePitchHz, 1)
                     + juce::String::fromUTF8 (" Hz  \xc2\xb7  measuring ...");
@@ -774,6 +842,7 @@ namespace osui
             bandRendered_ = bands;
             rendered_ = true;
             save_.setEnabled (true);
+            refreshActionRank();
 
             //  Worst band, not the mean: an average lets one dead octave hide
             //  behind seven good ones - and named, because "49 dB off" with no
@@ -1220,21 +1289,32 @@ namespace osui
                 g.setColour (kAccentOsc.base.withAlpha (dragHot_ ? 0.85f : 0.30f));
                 g.fillPath (dashed);
 
-                //  The pair is centred as a pair: stacked around the middle of
-                //  the box, 34 apart, rather than hung off its top and bottom
-                //  edges - which read as two unrelated captions in a tall box.
+                //  Three lines, centred as one block, rather than hung off the
+                //  box edges - which read as unrelated captions in a tall box.
+                //
+                //  "DROP A WAV" was the whole instruction, and it says "any
+                //  audio file". The first thing anyone tries is a drum hit -
+                //  measured: LO-FI Kick (92).wav, 147 ms, pitch sweeping a
+                //  fifth in 50 ms - and this path cannot cut a cycle from
+                //  that. Naming the material is cheaper than naming the error.
                 g.setFont (labelFont (metrics::kFontEmphasis));
                 g.setColour (kOffText.withAlpha (dragHot_ ? 0.98f : 0.55f));
-                g.drawText (dragHot_ ? "DROP IT" : "DROP A WAV",
+                g.drawText (dragHot_ ? "DROP IT" : "DROP A PITCHED NOTE",
                             box.withSizeKeepingCentre (box.getWidth(), 28.0f)
-                               .translated (0.0f, -17.0f),
+                               .translated (0.0f, -30.0f),
                             juce::Justification::centred, false);
 
                 g.setFont (labelFont (metrics::kFontCaption));
                 g.setColour (kOffText.withAlpha (dragHot_ ? 0.78f : 0.38f));
                 g.drawText ("or press OPEN WAV",
                             box.withSizeKeepingCentre (box.getWidth(), 18.0f)
-                               .translated (0.0f, 13.0f),
+                               .translated (0.0f, -2.0f),
+                            juce::Justification::centred, false);
+
+                g.setColour (kOffText.withAlpha (dragHot_ ? 0.62f : 0.30f));
+                g.drawText ("bass / lead / keys / voice - not a drum hit",
+                            box.withSizeKeepingCentre (box.getWidth(), 18.0f)
+                               .translated (0.0f, 16.0f),
                             juce::Justification::centred, false);
                 return;
             }
@@ -1617,8 +1697,8 @@ namespace osui
             //  it is written out rather than left to the button label.
             g.drawFittedText (status_.isNotEmpty()
                                 ? status_
-                                : juce::String ("Drop a wav anywhere on this page - it becomes "
-                                                "a preset and starts playing."),
+                                : juce::String ("Drop a pitched wav anywhere on this page - it "
+                                                "becomes a preset and starts playing."),
                               r, juce::Justification::topLeft, 5, 1.0f);
         }
 
