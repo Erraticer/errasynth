@@ -69,7 +69,27 @@ struct MatchResult
 */
 struct MatchOptions
 {
-    bool   trimLeadingSilence = true;
+    /**
+        Off by default, and that is the point.
+
+        The trim is a repair, not a port.  Upstream hands the raw recording
+        straight to CREPE, and any material with more than ~60 ms of leading
+        silence produces a pitch curve of all zeros, which makes
+        `int(1/pitch*16000)` raise OverflowError in numpy - measured, not
+        assumed: every padded pluck16 and abstract_comb case in probe_trim_fix.py
+        crashed that way.
+
+        But it also moves the window: the pitch grid, the loudness frames and
+        the cut point are all indexed from the trimmed start, so a trimmed run
+        is not comparable with the native one by construction.  With the cut
+        point restored to upstream's form (WavetablePick.cpp), trimming and
+        alignment are mutually exclusive - pick one.
+
+        Alignment won.  Leading silence is to be handled in front of the engine
+        (on the audio buffer) rather than inside it, which keeps this whole file
+        the same chain upstream runs.  See docs/PRESET_ALIGNMENT_PLAN.md W1.
+    */
+    bool   trimLeadingSilence = false;
 
     /** A 64-sample window counts as silence below this fraction of the peak. */
     double trimRelative = 1e-3;

@@ -257,6 +257,28 @@ juce::String ControlServer::handleMatch (const Json& request, const Json& envelo
         payload["forced"] = force;
     }
 
+    // ---- write the set ----
+    //  The same three files SAVE writes, without its file chooser: a modal
+    //  window is the one step a harness cannot take. `path` is required rather
+    //  than defaulted to the library, so a verification run cannot quietly land
+    //  a preset in the user's own collection - the failure mode the QUICK
+    //  environment variable already exists to prevent.
+    const std::string savePath = request.value ("save", std::string());
+
+    if (! savePath.empty())
+    {
+        const juce::File target { juce::String (savePath) };
+        bool written = false;
+
+        if (! onMessageThread ([&] { written = page->saveBundle (target); }))
+            return fail ("the editor did not answer in time");
+
+        if (! written)
+            return fail ("nothing to save: build first, or the page has no table");
+
+        payload["saved"] = target.getFullPathName().toStdString();
+    }
+
     // ---- what the page says now ----
     Json snapshot;
 

@@ -20,6 +20,7 @@
 #include "../MatchTable.h"          // one 2048-point cycle -> osc 0's wavetable
 #include "../SampleAnalyzer.h"      // ossample::analyzeFile: the analyser `sample info` runs
 #include "../SynthMatch/MatchEngine.h"   // ossm::runMatch: the Syntheon chain
+#include "../SynthMatch/PresetWriter.h"   // init.vital + 7 values -> the .vital we save
 #include "json/json.h"              // the nlohmann json vendored with vital
 
 // ============================================================================
@@ -135,6 +136,20 @@ namespace osui
             rest of the conversion, and what a caller outside this page needs is
             one verb, not the option struct the page will grow next. */
         void buildPreset (bool force) { buildInternal (force); }
+
+        /** SAVE, without the file chooser.
+            The chooser is the one part of SAVE a harness cannot drive - it is a
+            modal window owned by the message thread - so the writing half is
+            exposed on its own. Same call the button makes once it has a path.
+            Returns false when there is nothing built to write. */
+        bool saveBundle (const juce::File& file)
+        {
+            if (! rendered_ || match_.wavetable.empty())
+                return false;
+
+            writeBundle (file, false);
+            return true;
+        }
 
         // ---- what the control port reads back --------------------------------
         //  One snapshot rather than a getter per field, because the fields are
@@ -972,15 +987,49 @@ namespace osui
         //  not playing.
         void writeBundle (const juce::File& file, bool loadAfter = false)
         {
-            if (! proc_.savePreset (file))
+            //  A .vital is written from `init.vital`, not from the live state -
+            //  PresetWriter.h has the measurements behind that decision. The two
+            //  other formats have no upstream document to follow, so they keep
+            //  the writer they had.
+            const bool asVital = ! file.hasFileExtension ("errasynth")
+                              && ! file.hasFileExtension ("fxp");
+
+            const juce::File target = asVital ? file.withFileExtension ("vital") : file;
+
+            bool written = false;
+            juce::String why;
+
+            if (asVital)
             {
-                status_ = "could not save " + file.getFileName();
+                ossm::PresetPatch patch;
+                patch.wave      = match_.wavetable;
+                patch.attackSec = match_.attackSec;
+                patch.decaySec  = match_.decaySec;
+                patch.sustain   = match_.sustain;
+                patch.attention = match_.attention;
+
+                written = ossm::writeMatchedVital (BinaryData::init_vital,
+                                                   (size_t) BinaryData::init_vitalSize,
+                                                   patch, target, why);
+            }
+            else
+            {
+                written = proc_.savePreset (target);
+
+                if (! written)
+                    why = proc_.lastImportMessage;
+            }
+
+            if (! written)
+            {
+                status_ = "could not save " + file.getFileName()
+                        + (why.isEmpty() ? juce::String() : " - " + why);
                 repaint (footR_); repaint (statusR_);
                 return;
             }
 
-            const juce::File wavOut  = file.withFileExtension ("wav");
-            const juce::File jsonOut = file.withFileExtension ("match.json");
+            const juce::File wavOut  = target.withFileExtension ("wav");
+            const juce::File jsonOut = target.withFileExtension ("match.json");
 
             bool haveWav = false;
             if (renderWav_ != juce::File() && renderWav_.existsAsFile())
@@ -1005,7 +1054,7 @@ namespace osui
 
             nlohmann::json ex;
             ex["wav"]      = wavOut.getFullPathName().toStdString();
-            ex["preset"]   = file.getFullPathName().toStdString();
+            ex["preset"]   = target.getFullPathName().toStdString();
             ex["json"]     = jsonOut.getFullPathName().toStdString();
             ex["source"]   = filePath_.toStdString();
             ex["saved"]    = true;
@@ -1019,17 +1068,16 @@ namespace osui
             jsonOut.replaceWithText (juce::String (doc.dump (2)));
 
             status_ = haveWav
-                ? "saved " + file.getFileName() + " + .wav + .match.json"
-                : "saved " + file.getFileName() + " - no wav, press BUILD again";
+                ? "saved " + target.getFileName() + " + .wav + .match.json"
+                : "saved " + target.getFileName() + " - no wav, press BUILD again";
 
-            //  One of the three formats cannot carry the table. A .vital and an
-            //  .errasynth both store the creator's state, and for a table built
-            //  from a cycle that state includes the PCM (FileSource::stateToJson
-            //  base64s it). A .fxp is Serum 1's format and keeps a wavetable
-            //  *name*, so it always lands on the other machine as a missing
-            //  table. Saying that in the reply is cheaper than the bug report it
-            //  prevents.
-            const bool tableTravels = ! file.hasFileExtension ("fxp");
+            //  One of the three formats cannot carry the table. A .vital now
+            //  carries a float32 `wave_data` frame (PresetWriter.h) and an
+            //  .errasynth carries the creator's own state. A .fxp is Serum 1's
+            //  format and keeps a wavetable *name*, so it always lands on the
+            //  other machine as a missing table. Saying that in the reply is
+            //  cheaper than the bug report it prevents.
+            const bool tableTravels = ! target.hasFileExtension ("fxp");
             if (! tableTravels)
                 status_ += juce::String::fromUTF8 ("  \xc2\xb7  a .fxp names its table, it does not carry it");
 
@@ -1038,10 +1086,10 @@ namespace osui
             //  the state that happens to still be in memory.
             if (loadAfter)
             {
-                if (proc_.importPreset (file))
+                if (proc_.importPreset (target))
                     status_ = "converted " + juce::String (juce::roundToInt (src_.durationSeconds * 1000.0))
-                            + juce::String::fromUTF8 (" ms  \xe2\x86\x92  \"") + file.getFileNameWithoutExtension()
-                            + juce::String::fromUTF8 ("\"  \xc2\xb7  saved in ") + file.getParentDirectory().getFileName()
+                            + juce::String::fromUTF8 (" ms  \xe2\x86\x92  \"") + target.getFileNameWithoutExtension()
+                            + juce::String::fromUTF8 ("\"  \xc2\xb7  saved in ") + target.getParentDirectory().getFileName()
                             + juce::String::fromUTF8 ("  \xc2\xb7  now playing");
                 else
                     status_ += juce::String::fromUTF8 ("  \xc2\xb7  but the synth could not load it back: ")

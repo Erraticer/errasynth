@@ -186,9 +186,22 @@ bool pickWavetable (const float* samples, int numSamples,
         }
     }
 
-    //  The fix: `relMin` indexes the window, not the file.  Adding the offset
-    //  back is what keeps a table out of the leading silence.
-    const int start = offset + relMin;
+    //  Upstream's cut point, bug included.
+    //
+    //  `relMin` indexes the *window* - `argmin(y[offset:offset+1600])` - and
+    //  model.py:98 then uses it to index the whole recording, so the table comes
+    //  from [relMin, relMin + period) near the top of the file rather than from
+    //  where the minimum was found.  Adding `offset` back is the obvious fix and
+    //  it was ours for a while; it does keep a table out of the leading silence,
+    //  but it shifts every table by the window's own offset, and that is not
+    //  what the model did.
+    //
+    //  Measured on the three reference materials against the native .vital:
+    //  upstream's form gives max|d| 3e-8 (correlation 1.00000), the offset form
+    //  gives 0.072.  Alignment is the requirement here, so the window index is
+    //  used as it is.  See docs/PRESET_ALIGNMENT_PLAN.md W1; leading-silence
+    //  handling belongs in front of the analysis, not inside the cut.
+    const int start = relMin;
 
     std::vector<float> wavelet;
     wavelet.reserve ((size_t) period);
