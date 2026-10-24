@@ -201,7 +201,13 @@ namespace osui
 
             b["silent"] = match_.tableSilent;
             b["stable"] = match_.stableRunFound;
-            b["engineError"] = match_.ok ? std::string() : match_.error;
+
+            //  Not `ok ? "" : error`. The engine can finish the analysis and
+            //  still fail to produce a table - a missing model file is exactly
+            //  that: pitch, onsets and the ADSR are all fine, and only the cut
+            //  has nothing to cut from. Reporting "" there left a caller who
+            //  reads engineError believing the engine was healthy.
+            b["engineError"] = match_.error;
 
             b["worstBandDb"] = worstBandDb_;
             b["worstBand"]   = worstBandIndex_ + 1;
