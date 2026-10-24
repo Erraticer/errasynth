@@ -3885,6 +3885,11 @@ B1 的两个 30 dB / 23 dB 是真实的差异：录音的低频来自整段衰�
 - **`juce::String (const char*)` 走 `CharPointer_ASCII`，即 Latin-1**：
   `\xc2\xb7` 这个中点会显示成 `Â·`。文件里 13 处分隔符全部改成
   `juce::String::fromUTF8`。这个问题在别的页面同样存在，只是那些页面还没人放大看过。
+- **`engineError` 原来只在 `ok` 为假时报**：把 `models/` 挪走后，页面写着
+  `no wavetable: model file missing: crepe_model.onnx`，控制口却回
+  `ok=true, engineError=""` —— 分析确实成功了，只有切表那一步没东西可切。
+  改成无条件报 `match_.error`，且引擎没跑时也要把结果存进 `match_`（原来提前 return，
+  `describe()` 还在报上一个文件）。判据：模型缺席时 `engineError` 必须非空。
 
 ## 19.10 截图这条路是怎么打通的
 
