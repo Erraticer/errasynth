@@ -48,31 +48,32 @@ it is copied into release packages unchanged rather than summarised here.
 | **zstd** (decompressor only) | Simplified BSD | `Source/third_party/zstd/LICENSE`, `.../ZSTD_LICENSE` |
 | **wasmtime 49.0.1** (C API, linked statically) | Apache-2.0 WITH LLVM-exception | `third_party/wasmtime/LICENSE` |
 | **ONNX Runtime 1.x** (C API, `onnxruntime.dll` loaded at run time) | MIT | `third_party/onnxruntime/LICENSE` |
-| **CREPE / torchcrepe** — `resources/models/crepe_model.onnx` | MIT | `resources/models/README.md` records the upstream package |
-| **Syntheon WTSv2** — `resources/models/wtsv2_tail.onnx` | Apache-2.0 | derived from the WTSv2 checkpoint; see `resources/models/README.md` |
+| **Spotify Basic Pitch** — `resources/models/basic_pitch.onnx` | Apache-2.0 (code and weights) | `licences/Apache-2.0.txt`; provenance and checksum in `resources/models/README.md` |
 | **Microsoft Visual C++ Runtime** (3 DLLs, shipped beside each binary) | Microsoft Visual Studio licence terms (redistributable) | — |
 
-### The MATCH page's engine
+### The TRANSCRIBE page's engine
 
-`resources/models/crepe_model.onnx` (85 MB) and `wtsv2_tail.onnx` (17 KB) are the
-two files `Source/SynthMatch/` loads. Neither is compiled in; both are copied
-beside each format's binary by the build. A release carries them in a `models/`
-folder next to `ErraSynth.exe` / the `.vst3` bundle, and `onnxruntime.dll` beside
-the binary that loads it — a build that lacks them still installs and runs, the
-MATCH tab just reports "engine unavailable".
+`resources/models/basic_pitch.onnx` (226 KB) is the one file
+`Source/Transcribe/` loads, through `onnxruntime.dll`. Neither is compiled in;
+both are copied beside each format's binary by the build, and `pack-release.sh`
+carries them into the package's `models/` folder next to `ErraSynth.exe` or
+inside the `.vst3` bundle. A build that lacks them still installs and runs — the
+TRANSCRIBE tab reports "engine unavailable" and nothing else changes.
 
-`crepe_model.onnx` is **MIT**: it is the `full` capacity model shipped inside
-torchcrepeV2, exported to ONNX without modification. CREPE itself is Kim et al.,
-*"CREPE: A Convolutional Representation for Pitch Estimation"* (ICASSP 2018).
+`basic_pitch.onnx` is **Apache-2.0**, code *and* weights: it is `nmp.onnx` from
+`spotify/basic-pitch` (`basic_pitch/saved_models/icassp_2022/`), the tf2onnx
+1.15.1 / opset 15 export, unmodified — no conversion, no quantization.
+Basic Pitch is Bittner et al., *"A Lightweight Instrument-Agnostic Model for
+Polyphonic Note Transcription and Multipitch Estimation"* (ICASSP 2022). The
+file is gitignored rather than committed; `resources/models/README.md` records
+the upstream path, the size, the sha256 and the measured graph I/O.
 
-`wtsv2_tail.onnx` is **derived** from Syntheon's Apache-2.0 `WTSv2` checkpoint:
-the graph keeps only the branches that produce attack / decay / sustain and drops
-the `signal` synthesis branch, whose only consumer was the training loss. The
-derivation script needs the 700 MB upstream checkpoint, which is not ours to
-redistribute, so it lives in the working notes rather than this repo — the model
-is what ships. Agreement with the original PyTorch forward pass is
-`worst_abs_diff = 1.1e-7`; see `docs/SAMPLE2PRESET.md` §19.4 for the end-to-end
-numbers and `resources/models/README.md` for the graph cut.
+**Nothing from the retired MATCH engine ships any more.** `crepe_model.onnx`
+(85 MB, MIT) and `wtsv2_tail.onnx` (17 KB, Apache-2.0, derived from Syntheon's
+`WTSv2` checkpoint) were its two models; MATCH was torn down on 2026-10-24 (tag
+`match-final-20261024`, archive `D:/errasynth-archive/match-feature-20261024`)
+and those files are no longer built, packed or installed. If a release folder
+from before that date is opened, expect them there.
 
 wasmtime's static library is not committed (`.gitignore` excludes `*.lib`); see
 `third_party/wasmtime/README.md` for the exact upstream release and how to fetch

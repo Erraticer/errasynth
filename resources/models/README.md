@@ -1,9 +1,10 @@
 # The transcribe engine's model file
 
-One file, and it is not here yet — it lands in P1 of
-`docs/TRANSCRIBE_PLAN.md`. This README is written first so the file has a
-declared provenance before it has a checksum, which is the order that stops a
-model of unknown origin from being committed "just to make it run".
+One file, and it is gitignored rather than committed (`.gitignore`:
+`resources/models/*.onnx`), so a fresh checkout does not have it and the build
+copies it only when it is there. This README is written first so the file has a
+declared provenance and a checksum to verify against, which is the order that
+stops a model of unknown origin from being committed "just to make it run".
 
 | File | Size | What it is | Licence |
 |---|---|---|---|

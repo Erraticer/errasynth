@@ -202,6 +202,37 @@ else
   echo "         build them first:  cd faust && node build.mjs"
 fi
 
+# ---- the transcribe engine's runtime and model -------------------------------
+# TRANSCRIBE hands its audio to ONNX Runtime, which runs the Basic Pitch graph:
+# one 19 MB DLL and one 226 KB model. Both are reached through LoadLibrary at
+# run time rather than linked, so a package that omits them still loads as a
+# plug-in - the page just says "engine unavailable" and every other tab is
+# unaffected. That degradation is the whole reason the loader is lazy, but it is
+# not what a tester should receive: it turns a working feature into a dead tab
+# that reports no error anywhere.
+#
+# This folder is where the search order in Source/Transcribe/TranscribePaths.cpp
+# begins, so they go beside each binary, next to the CRT DLLs and for the same
+# reason. VST3's copy lands inside the bundle, one level under Contents/, which
+# is where its binary sits.
+#
+# Added 2026-10-24, the day the page started working: until then nothing here
+# carried them, and a packaged build could not transcribe at all.
+ORT_DLL="$SRC_TREE/third_party/onnxruntime/lib/onnxruntime.dll"
+MODEL="$SRC_TREE/resources/models/basic_pitch.onnx"
+if [ -f "$ORT_DLL" ] && [ -f "$MODEL" ]; then
+  for d in "VST3/ErraSynth.vst3/Contents/x86_64-win" "VST" "Standalone"; do
+    cp "$ORT_DLL" "$DIR/$d/onnxruntime.dll"
+    mkdir -p "$DIR/$d/models"
+    cp "$MODEL" "$DIR/$d/models/basic_pitch.onnx"
+  done
+  echo "transcribe deps: onnxruntime.dll + models/basic_pitch.onnx"
+else
+  echo "WARNING: transcribe deps missing - package will not transcribe"
+  echo "         ort:   $ORT_DLL"
+  echo "         model: $MODEL  (gitignored; see resources/models/README.md)"
+fi
+
 # ---- licence texts -----------------------------------------------------------
 # A folder you cannot hand to a stranger is not a release. GPLv3 §6 requires the
 # licence and the corresponding source to travel with the binary; OFL 1.1 and
