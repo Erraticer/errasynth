@@ -606,5 +606,10 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
     // sits in the router's own list above.
     if (auto r = handlePattern    (request, envelope); r.isNotEmpty()) return r;
 
+    //  Transcription writes the pattern, so it sits next to `pattern` rather
+    //  than with the measurements: a reader looking for "what puts notes on the
+    //  roll" should find both in the same place.
+    if (auto r = handleTranscribe (request, envelope); r.isNotEmpty()) return r;
+
     return fail ("unknown cmd: " + juce::String (cmd));
 }
