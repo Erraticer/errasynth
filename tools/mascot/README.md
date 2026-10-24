@@ -16,7 +16,8 @@ python tools/mascot/validate.py "...\我的角色" --quiet    # 只给结论行
 退出码 `0` 合法 / `1` 不合法 / `2` 用法错，可以直接挂进脚本或 CI。
 
 它检查：`mascot.json` 的 `format`/`version`/`canvas`、`idle` 必填（`active` 可选）、
-帧必须是纯数字命名的 PNG、同一状态内帧尺寸一致、帧尺寸是画布的整数倍且横纵倍率相同、
+帧必须是纯数字命名的 PNG（或者一张单图 `source: "sheet"` 按 `cols`/`rows` 切格，
+见格式文档 §5.1）、同一状态内帧尺寸一致、帧尺寸是画布的整数倍且横纵倍率相同、
 有没有 alpha 通道。然后会把切帧公式演一遍（`idx = floor(phase × 帧数)`），
 「画了 8 张但只看得见 1 张」这类问题在这一行就露出来。
 

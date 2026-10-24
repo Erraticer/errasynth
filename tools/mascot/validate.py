@@ -45,6 +45,31 @@ class Report:
             print(s)
 
 
+class Frame:
+    """一帧。两种来源，读出来是同一个东西：
+
+        dir=active/00.png …             → grid 是 None，整张图就是一帧
+        source=sheet + cols/rows        → grid = (cols, rows, col, row)，一格一帧
+
+    格子的切割顺序是**阅读顺序**（先左到右，再上到下），C++ 侧
+    （MascotPack.h:loadClipFrames）与这里必须一致，否则两边播出来的顺序不同。
+    """
+
+    __slots__ = ("path", "grid")
+
+    def __init__(self, path, grid=None):
+        self.path = path
+        self.grid = grid
+
+    @property
+    def label(self):
+        """报错里指名道姓用。sheet 的帧要说清是第几行第几列，不然作者没法定位。"""
+        base = os.path.basename(self.path)
+        if self.grid is None:
+            return base
+        return "%s[r%d c%d]" % (base, self.grid[3], self.grid[2])
+
+
 def read_frames(state_dir, rep, state_name):
     """按**数字顺序**读帧。不要求补零，但补零更整齐。
 
@@ -78,7 +103,8 @@ def read_frames(state_dir, rep, state_name):
     if order != list(range(len(order))):
         rep.warn("%s: 帧号不连续 %s —— 引擎按发现顺序播，不会补洞"
                  % (state_name, order))
-    return [os.path.join(state_dir, seen[i]) for i in order]
+    return [Frame(os.path.join(state_dir, seen[i])) for i in order]
+
 
 
 def png_header(path):
@@ -94,6 +120,134 @@ def png_header(path):
     w = int.from_bytes(head[16:20], "big")
     h = int.from_bytes(head[20:24], "big")
     return w, h, head[25]
+
+
+def not_positive_int(v):
+    """True 表示 v 不是正整数。顺带挡住 bool：JSON 里的 true 在 Python 里也是 int。"""
+    return not isinstance(v, int) or isinstance(v, bool) or v <= 0
+
+
+def read_sheet(pack, spec, state, canvas, rep):
+    """一张单图切成 cols × rows 格。返回 (frames, (格宽, 格高), 颜色类型)。
+
+    三条硬规则，与 C++ 侧逐条对应：
+
+      1. cols / rows 必须是正整数；
+      2. 图宽必须能被 cols 整除、图高能被 rows 整除 —— 否则"切格"就是
+         截断，最后几列像素会被悄悄丢掉；
+      3. 一格必须是画布的整数倍，且横纵倍率相等 —— 与帧序列那条一样，
+         保证两种写法读出来是同一批图。
+
+    规则 2 和 3 合起来就是"cols*rows 与文件实际格数一致"：在一个宽 1728 的
+    8 格图上把 cols 写成 4，格子变成 432 宽，横向 4×、纵向 2×，规则 3 当场
+    报错。单看图是看不出"作者本来画了几格"的，能查的只有几何。
+    """
+    cols, rows = spec.get("cols"), spec.get("rows")
+    if not_positive_int(cols) or not_positive_int(rows):
+        rep.error("%s: cols/rows 必须是正整数，实际 %r / %r" % (state, cols, rows))
+        return None
+
+    name = spec.get("file")
+    if not isinstance(name, str) or not name:
+        rep.error("%s: source=sheet 必须写 file（单图文件名）" % state)
+        return None
+
+    path = os.path.join(pack, name)
+    if not os.path.isfile(path):
+        rep.error("%s: 找不到 %s" % (state, name))
+        return None
+
+    head = png_header(path)
+    if head is None:
+        rep.error("%s: %s 不是可读的 PNG" % (state, name))
+        return None
+
+    w, h, kind = head
+    if w % cols or h % rows:
+        rep.error("%s: %s 是 %dx%d，切不成 %dx%d 个等大的格"
+                  "（宽要能被 cols 整除、高要能被 rows 整除）"
+                  % (state, name, w, h, cols, rows))
+        return None
+
+    cw, ch = w // cols, h // rows
+
+    if cw % canvas[0] or ch % canvas[1]:
+        rep.error("%s: %s 的格是 %dx%d，不是画布 %dx%d 的整数倍"
+                  % (state, name, cw, ch, canvas[0], canvas[1]))
+        return None
+
+    sx, sy = cw // canvas[0], ch // canvas[1]
+    if sx != sy:
+        rep.error("%s: %s 的格是 %dx%d，横纵倍率不一致（%dx vs %dy）"
+                  "—— 格子长宽比必须等于画布 %dx%d"
+                  % (state, name, cw, ch, sx, sy, canvas[0], canvas[1]))
+        return None
+
+    frames = [Frame(path, (cols, rows, c, r))
+              for r in range(rows) for c in range(cols)]
+    return frames, (cw, ch), kind
+
+
+def load_clip(pack, spec, state, canvas, rep):
+    """读一个状态的全部帧，并把这一段的几何检查做完。
+
+    返回 (frames, (交付宽, 交付高), 交付倍率, 颜色类型集合)；出错返回 None
+    （错误已经写进 rep）。两条路径的检查顺序一致：先"有没有帧"，再"每格是
+    不是画布的整数倍"，最后"横纵倍率相等"。
+    """
+    source = spec.get("source", "frames")
+
+    if source == "frames":
+        dir_name = spec.get("dir", state)
+        if not isinstance(dir_name, str) or not dir_name:
+            rep.error("%s: dir 应是非空字符串" % state)
+            return None
+
+        frames = read_frames(os.path.join(pack, dir_name), rep, state)
+        if not frames:
+            return None
+
+        dims, kinds = [], set()
+        for f in frames:
+            head = png_header(f.path)
+            if head is None:
+                rep.error("%s: %s 不是可读的 PNG" % (state, f.label))
+                continue
+            dims.append((f.label, head[:2]))
+            kinds.add(head[2])
+
+        if not dims:
+            return None
+        if len({size for _, size in dims}) != 1:
+            rep.error("%s: 帧尺寸不一致 %s —— 逐张列出：%s"
+                      % (state, sorted({size for _, size in dims}),
+                         ", ".join("%s=%dx%d" % (name, *size)
+                                   for name, size in dims)))
+            return None
+
+        pw, ph = dims[0][1]
+        if pw % canvas[0] or ph % canvas[1]:
+            rep.error("%s: %dx%d 不是画布 %dx%d 的整数倍"
+                      % (state, pw, ph, canvas[0], canvas[1]))
+            return None
+
+        sx, sy = pw // canvas[0], ph // canvas[1]
+        if sx != sy:
+            rep.error("%s: 横纵缩放不一致（%dx vs %dy）" % (state, sx, sy))
+            return None
+
+        return frames, (pw, ph), sx, kinds
+
+    if source == "sheet":
+        r = read_sheet(pack, spec, state, canvas, rep)
+        if r is None:
+            return None
+        frames, (cw, ch), kind = r
+        return frames, (cw, ch), cw // canvas[0], {kind}
+
+    rep.error("%s: source 只认 \"frames\" 或 \"sheet\"，实际 %r"
+              % (state, source))
+    return None
 
 
 def load_manifest(pack, rep):
@@ -185,49 +339,15 @@ def main(argv):
 
             # C++ 在缺少 dir 时用状态名当目录名，这里必须一致，否则同一包
             # 会出现「校验说缺 dir、引擎却读得出来」。
-            dir_name = spec.get("dir", state)
-            if not isinstance(dir_name, str) or not dir_name:
-                rep.error("%s: dir 应是非空字符串" % state)
+            r = load_clip(pack, spec, state, canvas, rep)
+            if r is None:
                 continue
-
-            frames = read_frames(os.path.join(pack, dir_name), rep, state)
-            if not frames:
-                continue
-
-            sizes, kinds = {}, set()
-            for p in frames:
-                h = png_header(p)
-                if h is None:
-                    rep.error("%s: %s 不是可读的 PNG"
-                              % (state, os.path.basename(p)))
-                    continue
-                sizes[h[:2]] = sizes.get(h[:2], 0) + 1
-                kinds.add(h[2])
-
-            if not sizes:
-                continue
-            if len(sizes) != 1:
-                rep.error("%s: 帧尺寸不一致 %s —— 逐张列出：%s"
-                          % (state, sorted(sizes),
-                             ", ".join("%s=%dx%d" % (os.path.basename(p), *png_header(p)[:2])
-                                       for p in frames if png_header(p))))
-                continue
-
-            pw, ph = next(iter(sizes))
+            frames, (pw, ph), sx, kinds = r
 
             if not (kinds & {4, 6}):
                 rep.warn("%s: 帧没有 alpha 通道（colour type %s）——"
                          "透明背景会变成黑块" % (state, sorted(kinds)))
 
-            if pw % canvas[0] or ph % canvas[1]:
-                rep.error("%s: %dx%d 不是画布 %dx%d 的整数倍"
-                          % (state, pw, ph, canvas[0], canvas[1]))
-                continue
-
-            sx, sy = pw // canvas[0], ph // canvas[1]
-            if sx != sy:
-                rep.error("%s: 横纵缩放不一致（%dx vs %dy）" % (state, sx, sy))
-                continue
             # 第一个读到的状态定下倍率，其余与它比。不能先假定 1：缺 idle 时
             # idle 的帧根本没参与比较，那样会把 2x 报成「与 1x 不同」。
             if scale is None:
@@ -262,11 +382,12 @@ def main(argv):
             spec = states[state]
             if not isinstance(spec, dict):
                 continue
-            frames = read_frames(os.path.join(pack, spec.get("dir", state)),
-                                 Report(quiet=True), state)
-            if not frames:
+            # 用同样的读取路径再走一遍（静默版）：sheet 包在这里也要数出
+            # 真正的帧数，不能只按目录里几张 PNG 算。
+            r = load_clip(pack, spec, state, canvas, Report(quiet=True))
+            if r is None:
                 continue
-            n = len(frames)
+            n = len(r[0])
             row = ["#%d" % min(n - 1, int((k / 16.0) * n)) for k in range(17)]
             rep.say("  %-8s n=%-3d %s" % (state, n, "  ".join(row)))
         rep.say()

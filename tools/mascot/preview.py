@@ -27,7 +27,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from validate import read_frames, Report          # 同一套读帧规则，避免两份实现
+from validate import load_clip, Report            # 同一套读帧规则，避免两份实现
 
 # 与 ErraSynthEditor.cpp 的三个常量一致。改引擎时必须一起改，否则预览会开始骗人。
 WINDOW = 120     # kMascotSize
@@ -58,24 +58,43 @@ def load(pack, rep):
     canvas = tuple(man["canvas"])
     clips = {}
 
+    # sheet 包的一整张图被所有帧共用，所以**一张图只内嵌一次**：帧里存的是
+    # 图片在 IMAGES 里的下标 + 格子坐标。否则 8 帧就等于把同一张图抄 8 遍，
+    # HTML 会白白大八倍。
+    ids, images = {}, []
+
+    def image_id(path):
+        if path not in ids:
+            ids[path] = len(images)
+            with open(path, "rb") as fh:
+                images.append(base64.b64encode(fh.read()).decode("ascii"))
+        return ids[path]
+
     for state in STATE_ORDER:
         spec = man.get("states", {}).get(state)
         if not isinstance(spec, dict):
             continue
-        files = read_frames(os.path.join(pack, spec.get("dir", state)),
-                            Report(quiet=True), state)
-        if not files:
+        r = load_clip(pack, spec, state, canvas, rep)
+        if r is None:
             continue
+        frames, (pw, ph), _scale, _kinds = r
+
+        out = []
+        for f in frames:
+            e = {"i": image_id(f.path), "name": f.label}
+            if f.grid is not None:
+                e["g"] = list(f.grid)             # [cols, rows, col, row]
+            out.append(e)
+
         loop = spec.get("loop", {})
         clips[state] = {
-            "frames": [base64.b64encode(open(p, "rb").read()).decode("ascii")
-                       for p in files],
-            "names": [os.path.basename(p) for p in files],
+            "frames": out,
+            "size": [pw, ph],
             "unit": loop.get("unit", "beats"),
             "loop": float(loop.get("value", 1.0)),
         }
 
-    return man, canvas, clips
+    return man, canvas, clips, images
 
 
 HTML = """<!DOCTYPE html>
@@ -109,7 +128,10 @@ HTML = """<!DOCTYPE html>
     outline: 1px dashed %(guide)s; outline-offset: 0;
   }
   .stage.noguide { outline: none; }
-  .stage img { width: 100%%; height: 100%%; object-fit: contain; image-rendering: auto; }
+  /* 一帧一个"取景框"：帧序列版是整张图，sheet 版是图里的一格。
+     两种都用同一个占位盒子，图在里面按格偏移——切格不能有半像素误差。 */
+  .view { position: relative; overflow: hidden; width: 100%%; height: 100%%; }
+  .view img { position: absolute; display: block; }
   .bpm {
     position: absolute; left: %(inset)spx; bottom: %(inset)spx;
     width: %(stage_w)spx; height: %(strip)spx;
@@ -128,9 +150,9 @@ HTML = """<!DOCTYPE html>
   button.on { background: #2b3442; color: #fff; border-color: #2b3442; }
   .strip { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
   .cell { text-align: center; }
-  .cell img { width: 54px; background: var(--card); border-radius: 4px; display: block; }
+  .cell .view { background: var(--card); border-radius: 4px; }
   .cell span { font-size: 11px; color: #8794a8; }
-  .cell.now img { outline: 2px solid #2b3442; }
+  .cell.now .view { outline: 2px solid #2b3442; }
   .cell.now span { color: #2b3442; }
   .warn { color: #a2603a; }
 </style>
@@ -140,7 +162,7 @@ HTML = """<!DOCTYPE html>
 
 <div class="row">
   <div class="window">
-    <div class="stage" id="stage"><img id="pic" alt=""></div>
+    <div class="stage" id="stage"><div class="view" id="pic"></div></div>
     <div class="bpm" id="bpm"></div>
   </div>
 
@@ -169,7 +191,10 @@ HTML = """<!DOCTYPE html>
 
 <script>
 const CLIPS = %(clips)s;
+const IMAGES = %(images)s;      // 每张 PNG 只内嵌一次，帧里存下标
 const ORDER = %(order)s;
+const STAGE_W = %(sw)s, STAGE_H = %(sh)s;   // 108×88 那个舞台的实际像素
+const THUMB_W = 54;
 let bpm = %(bpm)d;
 
 function frameMs(state) {
@@ -192,25 +217,42 @@ const pic = document.getElementById("pic");
 const strip = document.getElementById("strip");
 const stage = document.getElementById("stage");
 
+// 一帧放进 w×h 的框里：等比居中（引擎是 RectanglePlacement::centred）。
+// 帧序列版整张图就是一帧；sheet 版把整张图放大到 cols×rows 倍，再按格子
+// 的坐标平移——所以看到的永远是那一格，且没有半像素缩放。
+function shot(f, c, w, h) {
+  const k = Math.min(w / c.size[0], h / c.size[1]);
+  const dw = c.size[0] * k, dh = c.size[1] * k;
+  const ox = (w - dw) / 2, oy = (h - dh) / 2;
+  const g = f.g || [1, 1, 0, 0];          // [cols, rows, col, row]
+  return '<img src="data:image/png;base64,' + IMAGES[f.i] + '" style="left:' +
+         (ox - g[2] * dw) + 'px;top:' + (oy - g[3] * dh) + 'px;width:' +
+         (dw * g[0]) + 'px;height:' + (dh * g[1]) + 'px">';
+}
+
 function showStrip() {
+  const c = CLIPS[state];
+  const th = THUMB_W * c.size[1] / c.size[0];
   strip.innerHTML = "";
-  CLIPS[state].frames.forEach(function (src, i) {
+  c.frames.forEach(function (f, i) {
     const d = document.createElement("div");
     d.className = "cell" + (i === idx ? " now" : "");
-    d.innerHTML = '<img src="data:image/png;base64,' + src + '"><span>' +
-                  CLIPS[state].names[i] + '</span>';
+    d.innerHTML = '<div class="view" style="width:' + THUMB_W + 'px;height:' +
+                  th + 'px">' + shot(f, c, THUMB_W, th) + '</div><span>' +
+                  f.name + '</span>';
     strip.appendChild(d);
   });
 }
 
 function render() {
-  pic.src = "data:image/png;base64," + CLIPS[state].frames[idx];
-  Array.prototype.forEach.call(strip.children, function (c, i) {
-    c.classList.toggle("now", i === idx);
+  const c = CLIPS[state];
+  pic.innerHTML = shot(c.frames[idx], c, STAGE_W, STAGE_H);
+  Array.prototype.forEach.call(strip.children, function (cell, i) {
+    cell.classList.toggle("now", i === idx);
   });
-  const n = CLIPS[state].frames.length;
+  const n = c.frames.length;
   document.getElementById("timing").textContent =
-      CLIPS[state].unit + " " + CLIPS[state].loop + " → " + n + " 帧 × " + fmt(frameMs(state));
+      c.unit + " " + c.loop + " → " + n + " 帧 × " + fmt(frameMs(state));
   document.getElementById("bpm").textContent = bpm.toFixed(1) + " BPM";
 }
 
@@ -302,7 +344,7 @@ def main(argv):
 
     pack = os.path.abspath(args.pack)
     rep = Report()
-    man, canvas, clips = load(pack, rep)
+    man, canvas, clips, images = load(pack, rep)
 
     if not clips:
         print("ERROR: 这个包一个可用状态都没有，先跑 validate.py 看哪里错了",
@@ -315,12 +357,10 @@ def main(argv):
     stage_w = (WINDOW - INSET * 2) * z
     stage_h = (WINDOW - INSET * 2 - BPM_STRIP) * z
 
-    # 画布比与帧比一致时正好贴满；不一致时 object-fit: contain 会等比留白，
-    # 这和引擎的 RectanglePlacement::centred 是同一个行为。
+    # 画布比与帧比一致时正好贴满；不一致时等比留白，这和引擎的
+    # RectanglePlacement::centred 是同一个行为（见 JS 里的 shot()）。
     first = clips.get("active") or clips["idle"]
-    one = base64.b64decode(first["frames"][0])
-    pw = int.from_bytes(one[16:20], "big")
-    ph = int.from_bytes(one[20:24], "big")
+    pw, ph = first["size"]
 
     html = HTML % {
         "title": man.get("name") or os.path.basename(pack),
@@ -339,6 +379,9 @@ def main(argv):
         "bpm": args.bpm,
         "idle": IDLE_FALLBACK_SECONDS,
         "clips": json.dumps(clips),
+        "images": json.dumps(images),
+        "sw": stage_w,
+        "sh": stage_h,
         "order": json.dumps([s for s in STATE_ORDER if s in clips]),
     }
 
