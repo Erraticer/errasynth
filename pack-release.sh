@@ -242,6 +242,11 @@ TOOL_COUNT=0
 if [ -d "$TOOLS_SRC" ]; then
   mkdir -p "$DIR/tools/mascot"
   cp "$TOOLS_SRC"/*.py "$DIR/tools/mascot/"
+  # The README explains which script does what; a folder of two .py files with no
+  # sentence around them is the version an author opens once and closes.
+  if [ -f "$TOOLS_SRC/README.md" ]; then
+    cp "$TOOLS_SRC/README.md" "$DIR/tools/mascot/"
+  fi
   TOOL_COUNT=$(ls "$DIR/tools/mascot"/*.py 2>/dev/null | wc -l | tr -d ' ')
 else
   # Not fatal: an install without the mascot tools still runs, it just leaves

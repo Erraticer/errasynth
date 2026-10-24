@@ -276,7 +276,7 @@ Source: "{#ReleaseDir}\VERSION.txt"; DestDir: "{app}"; Flags: ignoreversion
 ; They sit at the top of {app} rather than inside any format's folder because they
 ; belong to neither binary - and Documents\ErraSynth\Mascots\README.txt sends the
 ; author to this exact path, so moving it means editing that text too.
-Source: "{#ReleaseDir}\tools\mascot\*.py"; DestDir: "{app}\tools\mascot"; \
+Source: "{#ReleaseDir}\tools\mascot\*"; DestDir: "{app}\tools\mascot"; \
     Flags: ignoreversion
 
 ; Not the release's README.txt: that one is the green package's by-hand copying
