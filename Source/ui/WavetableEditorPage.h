@@ -889,14 +889,14 @@ namespace osui
             constexpr float kBinScale = 1.0f / (float) kAnalysisBins;
 
             // Log frequency axis, the same one our spectrum view uses: bar i
-            // owns the bins between exp2(i / bars * bits) and the next bar's
-            // start, and keeps the loudest of them. Peak-hold rather than
-            // average, because one strong harmonic falling between two bars
-            // would otherwise disappear from the picture. The range comes from
-            // barBinRange() so the editor's write-back cannot disagree with it.
+            // owns the bins barBinRange() gives it - logarithmic above the
+            // bottom third, one bar per harmonic below it - and keeps the
+            // loudest of them. Peak-hold rather than average, because one strong
+            // harmonic falling between two bars would otherwise disappear from
+            // the picture. The range comes from barBinRange() so the editor's
+            // write-back cannot disagree with it.
             for (int i = 0; i < kNumBars; ++i)
             {
-                const float t0 = (float) i / (float) kNumBars;
                 int from = 0, to = 0;
                 barBinRange (i, from, to);
 
@@ -916,9 +916,12 @@ namespace osui
                 }
 
                 const float amp = peakMag * kBinScale;
+                //  The tilt comes from the bar's own bin set (barTiltDb), not from
+                //  its position on the axis: those are two different things now
+                //  that the bottom of the axis is one bar per harmonic, and the
+                //  write-back undoes this line with the same function.
                 const float db = vital::utils::magnitudeToDb (juce::jmax (1.0e-9f, amp))
-                                 + t0 * (float) vital::WaveFrame::kWaveformBits
-                                       * kSpectrumDbPerOctave;
+                                 + barTiltDb (i);
                 ampBars_[(size_t) i] = juce::jlimit (0.0f, 1.0f, (db - kSpectrumMinDb) / kSpectrumDbRange);
                 phaseBars_[(size_t) i] = juce::jlimit (-1.0f, 1.0f,
                                                        peakPhase / juce::MathConstants<float>::pi);
@@ -1908,16 +1911,64 @@ namespace osui
         //  drew with the same shape scaled by a constant - which reads as "every
         //  bar jumped" rather than as the edit the user made.
 
-        // Which bins bar `i` owns. One place, shared with rebuildSpectra(), so the
-        // write-back and the picture cannot disagree about what a bar covers.
+        // Where bar `i` starts, in bins. One place, shared with rebuildSpectra(),
+        // so the write-back and the picture cannot disagree about what a bar
+        // covers.
+        //
+        //  The axis is logarithmic - exp2(t * bits) - because that is how a
+        //  spectrum is read: 1024 bins over ten octaves, the bottom of the
+        //  picture worth as much room as the top. What it cannot do is *address*
+        //  the bottom: 64 bars over ten octaves is 6.4 bars per octave, so the
+        //  first seven bars all rounded into bin 1. Measured on the old code,
+        //  bin 1 was owned by seven bars, bin 2 by five, 51 bins by two bars or
+        //  more, and seven slots were byte-identical targets to their neighbour.
+        //  A drag on slot 7 therefore wrote the fundamental - the same bins slot
+        //  1 had just written - and no slot could ever be the seventh harmonic.
+        //
+        //  So the logarithmic edge is floored at one bin per bar. The bottom
+        //  third becomes one bar per harmonic, the rest keeps the wide view, and
+        //  every bar owns at least one bin no other bar owns.
+        static int barBinEdge (int i)
+        {
+            if (i <= 0)
+                return 1;                       // DC is neither drawn nor editable
+
+            const double t = (double) i / (double) kNumBars;
+            const int logEdge = juce::roundToInt (
+                std::exp2 (t * (vital::WaveFrame::kWaveformBits - 1)));
+            //  i + 1, not i: bar 0 owns bin 1 (the fundamental), so the floor has
+            //  to be one bin further along or bar 1 and bar 2 both land on bin 1 -
+            //  the same collision, one slot over.
+            //
+            //  kSpectrumBins is a legal *edge* (one past the last bin) even though
+            //  it is not a legal bin - the caller subtracts one before using it as
+            //  an inclusive end, which is what keeps the last bin in the picture.
+            return juce::jlimit (1, kSpectrumBins, juce::jmax (i + 1, logEdge));
+        }
+
         static void barBinRange (int i, int& from, int& to)
         {
-            const double t0 = (double) i / (double) kNumBars;
-            const double t1 = (double) (i + 1) / (double) kNumBars;
-            from = juce::jlimit (0, kSpectrumBins - 1,
-                        (int) std::exp2 (t0 * (vital::WaveFrame::kWaveformBits - 1)));
-            to = juce::jlimit (from, kSpectrumBins - 1,
-                        (int) std::exp2 (t1 * (vital::WaveFrame::kWaveformBits - 1)));
+            from = barBinEdge (i);
+            //  Half-open, i.e. bar i stops one bin short of where bar i+1 starts.
+            //  Both ends used to be closed and both were computed from the same
+            //  exp2, so every neighbouring pair shared its boundary bin - two
+            //  bars, one target, and the later write won.
+            to = juce::jmax (from, juce::jlimit (0, kSpectrumBins - 1, barBinEdge (i + 1) - 1));
+        }
+
+        //  The display's 3 dB/octave tilt: a harmonic series falls off as 1/n, and
+        //  without the compensation every picture of a bright wave reads as a
+        //  slope with all its detail crushed into the left edge.
+        //
+        //  It is a property of the *bin* the bar stands for - log2 of that bin is
+        //  the number of octaves above the fundamental - and not of the bar's
+        //  position on the axis. Those two agreed while the axis was pure
+        //  logarithm and stopped agreeing the moment the bottom became linear,
+        //  where a position-based tilt would hand the bottom third up to 16 dB it
+        //  has not earned.
+        static float barTiltDb (int i)
+        {
+            return kSpectrumDbPerOctave * std::log2 ((float) barBinEdge (i));
         }
 
         // A bar's height back to a linear bin amplitude: exactly the inverse of
@@ -1925,9 +1976,7 @@ namespace osui
         // this is 10^(db/20)).
         static float barToAmplitude (int i, float bar)
         {
-            const float t0 = (float) i / (float) kNumBars;
-            const float db = bar * kSpectrumDbRange + kSpectrumMinDb
-                           - t0 * (float) vital::WaveFrame::kWaveformBits * kSpectrumDbPerOctave;
+            const float db = bar * kSpectrumDbRange + kSpectrumMinDb - barTiltDb (i);
             return std::pow (10.0f, db * 0.05f) * (float) kSpectrumBins;
         }
 
@@ -2076,10 +2125,13 @@ namespace osui
                 case 4: for (int i = 1; i < n; i += 2) bars[(size_t) i] = zero; break;
                 case 5: for (int i = 0; i < n; i += 2) bars[(size_t) i] = zero; break;
                 case 6:
-                    // Vital keeps the DC bin out of it (bar_editor.cpp
-                    // randomize(): setY(0, -1) then the rest).
-                    bars[0] = zero;
-                    for (int i = 1; i < n; ++i)
+                    //  Every bar, including bar 0. Vital's own randomize() opens
+                    //  with setY(0, -1) to keep the DC bin out of it
+                    //  (bar_editor.cpp), and this copied that - but on this axis
+                    //  bar 0 is bin 1, the fundamental, while DC is bin 0 and is
+                    //  not on the axis at all. The line it inherited was zeroing
+                    //  the one harmonic that carries the note.
+                    for (int i = 0; i < n; ++i)
                         bars[(size_t) i] = phase ? (random_.nextFloat() * 2.0f - 1.0f)
                                                  : random_.nextFloat();
                     break;

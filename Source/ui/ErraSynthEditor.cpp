@@ -6333,6 +6333,18 @@ void ErraSynthEditor::closeWavetablePage()
 
     wtPage_->setVisible (false);
     wtPage_.reset();
+
+    //  The page covered the column it was opened from and drew into that
+    //  oscillator's table while it was up. The table's version cannot report it -
+    //  `setNumFrames` only bumps it when the frame *count* changes, and drawing
+    //  into a frame does not (see WaveView::invalidateTablePicture) - so on a
+    //  one-frame table every cache key below the page stayed valid and the
+    //  column came back showing the wave from before the editor opened. Only the
+    //  page knows an edit happened, so the close is where it says so.
+    for (auto* page : trainPages_)
+        if (page != nullptr)
+            page->invalidateWavetablePictures();
+
     repaint();
 }
 
