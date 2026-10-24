@@ -17,7 +17,7 @@
 | 分支 / 工作树 | `ws/mascot` @ `D:\errasynth-ws\mascot`（**只在这里动文件**） |
 | 构建树 | `D:\osb-ws_mascot`（**不要**用 `C:\osb`，那是 main 的树，会互相踩） |
 | 本线基线 | `9b2c67f`；写这份文档时 main 已到 `65cc39d` ⇒ **开工先对齐**（§3） |
-| 已完成 | 第 1 段（契约侧）。`a4c9f86` + `3536727`，验收全绿，**未合 main** |
+| 已完成 | 第 1 段（契约侧）。`9e93bcc` + `dbc5fca`，验收全绿，**未合 main** |
 | 下一步 | 第 2 段（sprite sheet）。在 `MascotPack.h` 加读取分支 + 校验器同步 |
 | 出厂角色 | `ensureFactoryMascot()`（`PluginProcessor.cpp:2566`）现在只烘一个 `Default` |
 | 状态机 | `idle` / `active` 两态，**这是前提不是待改项**（`MascotPack.h:28` 有注释） |
@@ -124,7 +124,10 @@ git rev-list --count main..HEAD    # 这条线独有几笔
 
 ### 第 1 段：契约侧 —— 已完成，只读
 
-`a4c9f86`（工具进 git 并随包发）+ `3536727`（README 也随包发）。
+`9e93bcc`（工具进 git 并随包发）+ `dbc5fca`（README 也随包发）。
+
+> hash 变过：这两个提交原先叫 `a4c9f86` / `3536727`，rebase 到 main 后重写了。
+> 按提交标题搜（`git log --oneline --grep="作者工具进 git"`），别按 hash 找。
 
 产出：`tools/mascot/validate.py`（规格的可执行版本，纯标准库，退出码 0/1/2）、
 `tools/mascot/preview.py`（帧序列 → 单个自包含 HTML，双击就播）、
@@ -348,3 +351,26 @@ $PIL _ws/_zip_package.py "<桌面包目录>"
 
 > 若作为**定时任务**跑：每次只做一步（一次只推进一段里的一小块），做完提交并回进度；
 > 遇到 §7 的四处必须停，不要自行扩大范围。
+
+---
+
+## 10. 自己动手时的最小路径
+
+线已经开好了（分支、工作树、构建树都就绪，第 1 段已完成）。你只需要：
+
+```bash
+cd /d/errasynth-ws/mascot          # 别在 main 的树上改
+git merge --ff-only main           # 若落后；独有>0 则 git rebase main
+# 改代码 → 构建（§2 第二条命令）→ 跑验收
+PY="C:/Users/weixi/.workbuddy/binaries/python/versions/3.13.12/python.exe"
+$PY scripts/_acceptance.py         # 必须 4/4
+# 提交（前缀 format:/ui:/docs:/content:）→ 合并 main（§6.3）
+```
+
+三个最容易忘的点：构建树是 `D:\osb-ws_mascot` 不是 `C:\osb`；改完头文件要等真编完
+（看日志里有没有 `error`，别只看退出码）；打包前必须 `-Configure` 一次，否则
+`pack-release.sh` 会以"二进制自报的 commit ≠ HEAD"拒绝你。
+
+第 2 段已经有人试过一版（`ws/mascot-bot-phase2`，三个提交：格式读取 / 校验器与预览 /
+文档），要不要用随你 —— 想接着走就 `git cherry-pick 48ee0ae 66aee93 8ee45ca`，
+不想用就无视，那条分支可以随时删。
