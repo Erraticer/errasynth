@@ -242,7 +242,9 @@ C++ 侧用 `stem.getIntValue()` 排（`MascotPack.h` 里已实现），Python �
 
 三条硬规则，任一条不过 = 整包读不出来，报错会点出文件名：
 
-1. `cols` / `rows` 都是正整数；
+1. `cols` / `rows` 都是正整数 —— **JSON 里必须是整数**。`true`（在 JSON 里也是 1）、
+   `8.0`、`"8"`、`0` 都算非法：C++ 用 `var::isInt()` 判、`validate.py` 用
+   `isinstance(v, int) and not isinstance(v, bool)` 判，两边对这四种给出的结论一致；
 2. 图宽能被 `cols` 整除、图高能被 `rows` 整除 —— 否则"切格"就是**截断**，
    最后几列像素会被悄悄丢掉；
 3. **一格**是画布的整数倍，且横纵倍率相等（与 §6.1 那条同源）。
@@ -466,6 +468,48 @@ OK  idle    4 帧，按 2x2 阅读顺序切格后逐像素相同
 
 `validate.py` 对 A、B 都是 `VERDICT: PASS (0 warn)`、退出码 0；把 B 的 `cols` 改错
 （改成 7 或 4）都是退出码 1，报错点出 `active.png`（原文见 §5.1）。
+
+### 10.5 引擎侧：同一件事在**跑起来的 C++** 里再验一遍（2026-10-24，已跑）
+
+§10.4 比的是"我按这个拼法拼回去还是原图"——验的是**拼法**。它证明不了引擎真的切出
+同一批帧：阅读顺序、行列乘反、`getClippedImage` 的半像素偏移，都只有跑起来才看得见。
+
+所以另做一个可执行文件，**include 的是源码里那个 `Source/ui/MascotPack.h`**（不是副本），
+`loadPack()` 加载两版，再用 `Image::BitmapData` 逐行 `memcmp` 内存里的位图：
+
+| 组 | 素材 | 期望 | 实际 |
+|---|---|---|---|
+| B | Pip，sheet 8×1 / 4×1 | 全同 | `idle 4/4` `active 8/8`，`scale` 2=2，帧选择 66/66 |
+| C | Pip，sheet 4×2 / 2×2 | 全同 | 同上 |
+| G | **非回文**素材，8×1 / 4×1 | 全同 | 同上 |
+| H | **非回文**素材，4×2 / 2×2 | 全同 | 同上 |
+| D | B 整张右移 1 px（反证） | 必须不同 | `idle 0/4` `active 0/8` ✓ |
+| E | B 帧序反着拼（反证） | 必须不同 | `idle 0/4` ✓，`active 8/8` ✗ 无效 |
+| I | G 帧序反着拼（反证） | 必须不同 | `active 0/8` ✓ |
+
+⚠️ **E 那一行的 `active 8/8` 是个真发现，不是通过**：现成的 `Pip` 包帧序是**回文**的
+（active 的 8 帧哈希是 `f1ee 17d3 c3e1 55ce 55ce c3e1 17d3 f1ee`，idle 是 `821d 821d 0650 0650`），
+把它反着拼，像素上根本看不出区别。**拿回文素材验"帧序"等于没验**，所以才补了 F/G/H/I
+这套每帧都不同的素材——`I` 的 `active 0/8` 才是帧序那条规则真正的反证。
+
+同一个可执行文件里还跑了"该拒绝的"（`cols` 写成非正整数，与 `validate.py` 对照）：
+
+```
+J  cols: true   load=0  ... got true and 1      validate.py: exit=1 实际 True / 1
+K  cols: 8.0    load=0  ... got 8.0 and 1       validate.py: exit=1 实际 8.0 / 1
+L  cols: "8"    load=0  ... got "8" and 1       validate.py: exit=1 实际 '8' / 1
+M  cols: 0      load=0  ... got 0 and 1         validate.py: exit=1 实际 0 / 1
+```
+
+⇒ 两边对同一个包给出**相同结论**，这才是"逐条对应"的意思。
+
+```
+VERDICT: PASS   （4 组该同的全同 + 3 组反证全被抓到 + 4 组非法输入全被拒）
+```
+
+复现：`<py> _ws/_sheet_runtime.py`（素材由 `_ws/_sheet_ab.py` 生成）。这两个脚本在
+gitignore 的 `_ws/` 里，不进发布包——它们是维护者验格式用的，`validate.py` / `preview.py`
+才是给作者用的。
 
 ---
 
