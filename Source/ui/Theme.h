@@ -1,6 +1,7 @@
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <array>
+#include <cmath>
 #include <cstdint>
 
 // ============================================================================
@@ -365,6 +366,45 @@ namespace ostheme
         //  direction rather than merely an unfinished one.
         juce::String font       { "misans" };
     };
+
+    // ------------------------------------------------------------------------
+    //  The style's keys, by name.
+    //
+    //  Enumerated rather than left as string compares in three places. The file
+    //  parser, the file writer and the control port all have to agree on the
+    //  spelling of eight keys, and every previous round of "two places decide one
+    //  format" here cost a build cycle to discover. `count` is not a key.
+    // ------------------------------------------------------------------------
+    enum class StyleKey
+    {
+        shape, radius, shadow, depth, lightBias, light, dark, font,
+        count
+    };
+
+    inline const char* styleKeyName (StyleKey k)
+    {
+        switch (k)
+        {
+            case StyleKey::shape:     return "shape";
+            case StyleKey::radius:    return "radius";
+            case StyleKey::shadow:    return "shadow";
+            case StyleKey::depth:     return "depth";
+            case StyleKey::lightBias: return "lightBias";
+            case StyleKey::light:     return "light";
+            case StyleKey::dark:      return "dark";
+            case StyleKey::font:      return "font";
+            case StyleKey::count:
+            default:                  return "";
+        }
+    }
+
+    inline StyleKey styleKeyFromName (const juce::String& name)
+    {
+        for (int i = 0; i < (int) StyleKey::count; ++i)
+            if (name == styleKeyName ((StyleKey) i))
+                return (StyleKey) i;
+        return StyleKey::count;
+    }
 
     // The global shape, and the only mutable one: the parser writes here.
     inline StyleParams& baseStyle()
@@ -878,36 +918,164 @@ namespace ostheme
         }
     }
 
+    // Defined with the writer, below; named here because the style accessors
+    // below speak it and they have to be readable from the control port.
+    inline juce::String hexOf (juce::Colour c);
+
+    // What one key holds, as the same `var` the parser reads.
+    //
+    // A `var` rather than eight typed getters because the one job it has is to be
+    // compared: "did this section name the key itself, or inherit it?" is asked
+    // once per key per live-patch, and eight field compares written out twice is
+    // how `font` would end up missing from one of them.
+    inline juce::var styleValue (const StyleParams& s, StyleKey k)
+    {
+        switch (k)
+        {
+            case StyleKey::shape:     return juce::var (s.neu ? "neu" : "flat");
+            case StyleKey::radius:    return juce::var ((double) s.radius);
+            case StyleKey::shadow:    return juce::var ((double) s.shadow);
+            case StyleKey::depth:     return juce::var ((double) s.depth);
+            case StyleKey::lightBias: return juce::var ((double) s.lightBias);
+            case StyleKey::light:     return juce::var (hexOf (s.neuLight));
+            case StyleKey::dark:      return juce::var (hexOf (s.neuDark));
+            case StyleKey::font:      return juce::var (s.font);
+            case StyleKey::count:
+            default:                  return {};
+        }
+    }
+
+    // The bounds setStyleKey clamps to, in one place.
+    //
+    // A caller that has to *report* a bad number needs the same bounds the
+    // writer enforces, and the port is such a caller: "depth = 10" is either
+    // refused with the range or silently written as 6, and which one it is has to
+    // be one decision rather than two that can drift apart.
+    inline bool styleKeyRange (StyleKey k, float& lo, float& hi)
+    {
+        switch (k)
+        {
+            case StyleKey::radius:    lo = 0.0f; hi = 64.0f; return true;
+            case StyleKey::shadow:    lo = 0.0f; hi = 64.0f; return true;
+            case StyleKey::depth:     lo = 0.0f; hi = 6.0f;  return true;
+            case StyleKey::lightBias: lo = 0.0f; hi = 1.0f;  return true;
+            default:                                          return false;
+        }
+    }
+
+    // Write one key. False means the value was not usable and `s` is untouched -
+    // the same contract colourFromVar has, and the reason both the file parser
+    // and the control port can call this without pre-checking.
+    //
+    // The numeric ranges are clamped here rather than in the two callers, because
+    // an out-of-range value is not a typo to report, it is a value that would
+    // break the picture: `depth` multiplies every shading alpha, so a zero or
+    // negative one silently erases the lighting model - the surfaces are still
+    // there but nothing reads as raised or pressed, which looks like a rendering
+    // bug and not like a skin. Every shipped skin is inside these bounds, so the
+    // clamp is a floor and not a policy; the port reads the same bounds through
+    // styleKeyRange and refuses rather than clamps, because a caller over a socket
+    // can be told, while a file on disk cannot.
+    inline bool setStyleKey (StyleParams& s, StyleKey k, const juce::var& v)
+    {
+        switch (k)
+        {
+            case StyleKey::shape:
+            {
+                const auto how = v.toString().trim();
+                if (how.equalsIgnoreCase ("neu"))  { s.neu = true;  return true; }
+                if (how.equalsIgnoreCase ("flat")) { s.neu = false; return true; }
+                return false;
+            }
+
+            case StyleKey::radius:
+            case StyleKey::shadow:
+            case StyleKey::depth:
+            case StyleKey::lightBias:
+            {
+                if (! v.isDouble() && ! v.isInt())
+                    return false;
+
+                float lo = 0.0f, hi = 0.0f;
+                if (! styleKeyRange (k, lo, hi))
+                    return false;
+
+                const auto value = juce::jlimit (lo, hi, (float) (double) v);
+                if (k == StyleKey::radius)    s.radius    = value;
+                if (k == StyleKey::shadow)    s.shadow    = value;
+                if (k == StyleKey::depth)     s.depth     = value;
+                if (k == StyleKey::lightBias) s.lightBias = value;
+                return true;
+            }
+
+            case StyleKey::light:
+            case StyleKey::dark:
+            {
+                juce::Colour c;
+                if (! colourFromVar (v, c))
+                    return false;
+                if (k == StyleKey::light) s.neuLight = c;
+                else                      s.neuDark  = c;
+                return true;
+            }
+
+            case StyleKey::font:
+            {
+                // Not validated here, for the reason the file parser gives: the
+                // table in UiFont.h owns which ids exist, and an unknown one
+                // resolves to the default family there.
+                const auto want = v.toString().trim();
+                if (want.isEmpty())
+                    return false;
+                s.font = want;
+                return true;
+            }
+
+            case StyleKey::count:
+            default:
+                return false;
+        }
+    }
+
+    // Write one key of the *global* style, carrying the sections with it.
+    //
+    // A section's style is a resolved copy seeded from the global one when the
+    // skin was read (see SectionOverride), so patching the global alone would
+    // leave every section that has a style of its own painting the old radius and
+    // the old light - a bug whose symptom is "the dock did not change".
+    //
+    // The copy cannot say which keys its author named, but it does not need to:
+    // a key whose copy differs from the *old* global value is one the section
+    // named, and a key that matches it is one it inherited. So this compares
+    // before writing. The one case the inference gets wrong is a section that
+    // named a key and gave it the global value - and there the two answers are
+    // the same value, so the picture does not distinguish them either.
+    inline bool patchBaseStyle (StyleKey k, const juce::var& v)
+    {
+        const auto was = styleValue (baseStyle(), k);
+        if (! setStyleKey (baseStyle(), k, v))
+            return false;
+
+        for (auto& sec : sections())
+            if (sec.hasStyle && styleValue (sec.style, k) == was)
+                setStyleKey (sec.style, k, v);
+
+        return true;
+    }
+
     // Likewise one `style` parser. `out` is passed in so the top level patches
     // the global shape and a section patches its own copy.
+    //
+    // A key it cannot read is skipped rather than refused, which is what the
+    // per-key code used to do by hand and what makes a file written against a
+    // later build lossy in one key rather than unloadable.
     inline void applyStyle (const juce::DynamicObject& st, StyleParams& out)
     {
-        const auto shape = st.getProperty ("shape").toString();
-        if (shape.equalsIgnoreCase ("neu"))       out.neu = true;
-        else if (shape.equalsIgnoreCase ("flat")) out.neu = false;
-
-        if (st.hasProperty ("radius"))    out.radius    = (float) (double) st.getProperty ("radius");
-        if (st.hasProperty ("shadow"))    out.shadow    = (float) (double) st.getProperty ("shadow");
-        if (st.hasProperty ("lightBias")) out.lightBias = (float) (double) st.getProperty ("lightBias");
-        // Clamped rather than trusted: `depth` multiplies every shading alpha,
-        // so a zero or negative value silently erases the lighting model - the
-        // surfaces would still be there but nothing would read as raised or
-        // pressed, which looks like a rendering bug and not like a skin.
-        if (st.hasProperty ("depth"))
-            out.depth = juce::jlimit (0.0f, 6.0f, (float) (double) st.getProperty ("depth"));
-
-        juce::Colour c;
-        if (st.hasProperty ("light") && colourFromVar (st.getProperty ("light"), c)) out.neuLight = c;
-        if (st.hasProperty ("dark")  && colourFromVar (st.getProperty ("dark"),  c)) out.neuDark  = c;
-
-        // Not validated here: the table in UiFont.h owns which ids exist, and
-        // an unknown one resolves to the default family there. Checking it in
-        // two places is how the two would disagree.
-        if (st.hasProperty ("font"))
+        for (int i = 0; i < (int) StyleKey::count; ++i)
         {
-            const auto want = st.getProperty ("font").toString().trim();
-            if (want.isNotEmpty())
-                out.font = want;
+            const auto k = (StyleKey) i;
+            if (st.hasProperty (styleKeyName (k)))
+                setStyleKey (out, k, st.getProperty (styleKeyName (k)));
         }
     }
 
@@ -1127,6 +1295,57 @@ namespace ostheme
     //  hand-editor could have written (docs/SKIN_ECOSYSTEM.md D6). There is no
     //  designer-only field, and nothing here knows that a designer exists.
     // ------------------------------------------------------------------------
+    // ------------------------------------------------------------------------
+    //  Ink: which end of the greyscale a mark on `surface` should be drawn in.
+    //
+    //  A widget that hard-codes white text on a pale key is a widget that
+    //  disappears the moment the skin moves under it. Measured on the roll:
+    //  recolouring keyWhite dark left "C3" invisible, because the legend was
+    //  black at 70% over a key that had turned dark. Nothing crashed and nothing
+    //  failed to paint - the mark simply had nothing to contrast against, and a
+    //  pixel diff cannot see it because the pixels did change.
+    //
+    //  `preferred` is what the call site has always used, and it is kept whenever
+    //  it still reads. That is what makes this a repair rather than a restyle: on
+    //  the skin the editor ships with, every call site answers with the colour it
+    //  hard-coded before, so the picture does not move - and on a skin that turned
+    //  the surface pale or dark it flips to the end that still reads.
+    //
+    //  3:1 is WCAG 2.1 AA's threshold for graphical objects and large text, which
+    //  is what every call site is: hairlines, 9px note names, key legends. It is
+    //  deliberately below body copy's 4.5:1, because 4.5 would flip colours the
+    //  current design gets away with and this file is not a redesign.
+    // ------------------------------------------------------------------------
+    inline float relativeLuminance (juce::Colour c)
+    {
+        const auto lin = [] (float v)
+        {
+            return v <= 0.03928f ? v / 12.92f : std::pow ((v + 0.055f) / 1.055f, 2.4f);
+        };
+
+        return 0.2126f * lin (c.getFloatRed())
+             + 0.7152f * lin (c.getFloatGreen())
+             + 0.0722f * lin (c.getFloatBlue());
+    }
+
+    inline float contrastRatio (juce::Colour a, juce::Colour b)
+    {
+        const auto la = relativeLuminance (a);
+        const auto lb = relativeLuminance (b);
+        return (juce::jmax (la, lb) + 0.05f) / (juce::jmin (la, lb) + 0.05f);
+    }
+
+    inline juce::Colour inkOn (juce::Colour surface, juce::Colour preferred,
+                               float alpha = 1.0f)
+    {
+        if (contrastRatio (surface, preferred) >= 3.0f)
+            return preferred.withAlpha (alpha);
+
+        return (contrastRatio (surface, juce::Colours::white)
+                    >= contrastRatio (surface, juce::Colours::black)
+                ? juce::Colours::white : juce::Colours::black).withAlpha (alpha);
+    }
+
     // The file's own spelling: "#aarrggbb", hash included, lower case.
     //
     // Spelled out rather than taken from Colour::toDisplayString, which this JUCE

@@ -1555,7 +1555,7 @@ namespace osui
                                                             track.getWidth() + 6.0f, 9.0f);
                 g.setColour (kAccentOsc.base);
                 g.fillRoundedRectangle (handle, 4.0f);
-                g.setColour (juce::Colours::white.withAlpha (0.85f));
+                g.setColour (ostheme::inkOn (kAccentOsc.base, juce::Colours::white, 0.85f));
                 g.drawRoundedRectangle (handle.reduced (0.5f), 4.0f, 1.0f);
             }
 

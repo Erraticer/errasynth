@@ -1528,7 +1528,8 @@ inline bool toolMutates (const std::string& name)
         || name == "preset_load" || name == "import_preset"
         || name == "pattern_set" || name == "pattern_clear" || name == "pattern_load"
         || name == "library_wavetable_load" || name == "generate_sample"
-        || name == "skin_set" || name == "skin_save" || name == "skin_load";
+        || name == "skin_set" || name == "skin_save" || name == "skin_load"
+        || name == "skin_style";
 }
 
 // Mutating tools whose effect outlives the values they set.
@@ -1608,6 +1609,19 @@ struct UndoSnapshot
     // Object rather than array: the names are the keys the restore writes, and
     // comparing two snapshots is then one == on a map instead of a sort.
     Json skin = Json::object();
+
+    // The shape half of the same skin: the seven writable keys of `style`
+    // (shape / radius / shadow / depth / lightBias / light / dark, with `font`
+    // carried along because the reply includes it).
+    //
+    // A fifth kind of state, for the reason the colours are a fourth: it is not a
+    // control, so no `setMany` reaches it, and it goes back through a different
+    // action (`skin setStyle`). Kept apart from `skin` rather than merged into it
+    // for the same reason - one restore cannot send one command for both.
+    //
+    // Empty means "not read", exactly as an empty `skin` does: a reply without a
+    // `style` object is an older build, and a plan built on it must claim nothing.
+    Json skinStyle = Json::object();
 };
 
 // Build a snapshot from the two replies that between them describe the state:
@@ -1727,17 +1741,32 @@ inline void attachSkin (UndoSnapshot& s, const Json& skinReply)
         return;
 
     const auto v = skinReply.find ("values");
-    if (v == skinReply.end() || ! v->is_object())
-        return;
+    if (v != skinReply.end() && v->is_object())
+        for (auto it = v->begin(); it != v->end(); ++it)
+            if (it.value().is_string())
+                s.skin[it.key()] = it.value();
 
-    for (auto it = v->begin(); it != v->end(); ++it)
-        if (it.value().is_string())
-            s.skin[it.key()] = it.value();
+    // The shape half, from the same reply - `skin get` carries both, so this
+    // costs no extra round trip. Read independently of `values`, because a reply
+    // that has one and not the other is still worth half a snapshot: the two
+    // restores are separate commands and neither depends on the other.
+    const auto st = skinReply.find ("style");
+    if (st != skinReply.end() && st->is_object())
+    {
+        s.skinStyle = Json::object();
+        for (auto it = st->begin(); it != st->end(); ++it)
+            s.skinStyle[it.key()] = it.value();
+    }
 }
 
 // Whether a restore has to send anything for the skin at all: same names, same
 // colours. Compared on the two maps rather than on the numbers behind them, so a
 // slot that was set to the colour it already had does not become a change.
+//
+// Used for both halves of a skin - `before.skin` / `now.skin` for the colours and
+// `before.skinStyle` / `now.skinStyle` for the shape - because the rule is the
+// same one and writing it twice is how the second copy would forget the "not
+// read" case.
 inline bool skinDiffers (const Json& before, const Json& after)
 {
     if (! before.is_object() || before.empty())
@@ -1780,6 +1809,7 @@ struct RestorePlan
     std::size_t links = 0;
     std::size_t patterns = 0;           // 0 or 1: the notes go back whole or not at all
     std::size_t colours = 0;            // skin slots that differ
+    std::size_t styles = 0;             // skin style keys that differ
     bool empty() const noexcept { return commands.empty(); }
 };
 
@@ -1921,6 +1951,35 @@ inline RestorePlan restorePlan (const UndoSnapshot& before, const UndoSnapshot& 
                                             { "values", values } });
     }
 
+    // The shape half, after the colours and through its own action.
+    //
+    // Same "only where they differ" rule, and the same reason: a key already back
+    // where it belongs is work with nothing to show. `font` is skipped because the
+    // port refuses it - it is in the reply so the two sides describe the same
+    // struct, not because a restore could put it back.
+    if (skinDiffers (before.skinStyle, now.skinStyle))
+    {
+        Json values = Json::object();
+        for (auto it = before.skinStyle.begin(); it != before.skinStyle.end(); ++it)
+        {
+            if (it.key() == "font")
+                continue;
+
+            const auto current = now.skinStyle.find (it.key());
+            if (now.skinStyle.is_object() && current != now.skinStyle.end()
+                && *current == it.value())
+                continue;
+
+            values[it.key()] = it.value();
+            ++plan.styles;
+        }
+
+        if (! values.empty())
+            plan.commands.push_back (Json { { "cmd", "skin" },
+                                            { "action", "setStyle" },
+                                            { "values", values } });
+    }
+
     return plan;
 }
 
@@ -1940,10 +1999,15 @@ inline RestorePlan restorePlan (const UndoSnapshot& before, const UndoSnapshot& 
 // do go back one at a time, and it comes after the pattern because the window's
 // appearance is the least of what an undo changes - the sound is what was asked
 // for, and a label that leads with "3 colours" would bury it.
+//
+// `styles` counts the skin's *shape* keys, after the colours for the same reason,
+// and it says "shape" rather than "style" so the label reads as a thing the user
+// can see: "1 colour, a shape" is a rounded corner coming back, not a mode.
 inline std::string undoCounts (std::size_t controls, std::size_t links,
-                               std::size_t patterns = 0, std::size_t colours = 0)
+                               std::size_t patterns = 0, std::size_t colours = 0,
+                               std::size_t styles = 0)
 {
-    if (controls == 0 && links == 0 && patterns == 0 && colours == 0)
+    if (controls == 0 && links == 0 && patterns == 0 && colours == 0 && styles == 0)
         return {};
 
     std::string s;
@@ -1963,6 +2027,8 @@ inline std::string undoCounts (std::size_t controls, std::size_t links,
                            : std::to_string (patterns) + " note patterns");
     if (colours > 0)
         add (colours == 1 ? "a colour" : std::to_string (colours) + " colours");
+    if (styles > 0)
+        add (styles == 1 ? "a shape" : std::to_string (styles) + " shape settings");
     return s;
 }
 
@@ -1975,9 +2041,10 @@ inline std::string undoCounts (std::size_t controls, std::size_t links,
 // explanation goes, because a button that has to be read twice is a button that
 // does not get pressed.
 inline std::string undoLabel (std::size_t controls, std::size_t links, bool partial,
-                              std::size_t patterns = 0, std::size_t colours = 0)
+                              std::size_t patterns = 0, std::size_t colours = 0,
+                              std::size_t styles = 0)
 {
-    const std::string counts = undoCounts (controls, links, patterns, colours);
+    const std::string counts = undoCounts (controls, links, patterns, colours, styles);
     if (counts.empty())
         return {};
     return "undo: " + counts + (partial ? " (partial)" : "");

@@ -6069,6 +6069,36 @@ juce::String ErraSynthEditor::applySkinColours (const juce::StringArray& names,
     return "no such colour: " + refused.joinIntoString (", ");
 }
 
+int ErraSynthEditor::applySkinStyle (const juce::Array<ostheme::StyleKey>& keys,
+                                     const juce::Array<juce::var>& values)
+{
+    const int n = juce::jmin (keys.size(), values.size());
+    int applied = 0;
+
+    for (int i = 0; i < n; ++i)
+    {
+        const auto k = keys[i];
+        if (k == ostheme::StyleKey::count)
+            continue;
+
+        // `font` is filtered by the port, which is where the read-only note
+        // lives; reaching here with it would store a value nothing reads until
+        // the next launch, so it is dropped rather than written.
+        if (k == ostheme::StyleKey::font)
+            continue;
+
+        if (ostheme::patchBaseStyle (k, values[i]))
+            ++applied;
+    }
+
+    // Same rule as the colours: a batch that wrote nothing has not moved the
+    // style, and the tree walk costs more than the reply that says why.
+    if (applied > 0)
+        applySkinChange();
+
+    return applied;
+}
+
 juce::String ErraSynthEditor::saveSkinAs (const juce::String& name,
                                           const juce::String& author,
                                           const juce::String& description)

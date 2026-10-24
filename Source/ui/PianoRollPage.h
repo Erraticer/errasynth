@@ -2511,7 +2511,12 @@ namespace osui
                 const int y = yForPitch (pitch);
                 if (shades && ! roll::pitchInScale (pitch, root, scaleType))
                 {
-                    g.setColour (juce::Colours::black.withAlpha (juce::jmin (0.4f, 0.16f * gain)));
+                    // "Not this one" is one step of contrast away from the grid,
+                    // not one step darker: on a dark plot a black wash adds
+                    // nothing, so the veil flips to a light one and the row still
+                    // reads as excluded.
+                    g.setColour (ostheme::inkOn (kPlotBg, juce::Colours::black,
+                                                 juce::jmin (0.4f, 0.16f * gain)));
                     g.fillRect (kKeysW, y, gridW, rowH);
                 }
                 else if (pitch % 12 == root)
@@ -2538,7 +2543,8 @@ namespace osui
             {
                 if (black[pitch % 12] == inverted)
                     continue;
-                g.setColour (juce::Colours::black.withAlpha (juce::jmin (0.4f, 0.10f * gain)));
+                g.setColour (ostheme::inkOn (kPlotBg, juce::Colours::black,
+                                             juce::jmin (0.4f, 0.10f * gain)));
                 g.fillRect (kKeysW, yForPitch (pitch), gridW, rowH);
             }
         }
@@ -2642,7 +2648,7 @@ namespace osui
             {
                 g.setColour (kAccentOsc.base.withAlpha (0.8f));
                 g.fillRect (2, y + 1, kKeysW - 4, juce::jmax (2, rowH_ - 2));
-                g.setColour (juce::Colours::white.withAlpha (0.5f));
+                g.setColour (ostheme::inkOn (kAccentOsc.base, juce::Colours::white, 0.5f));
                 g.drawRect (2, y + 1, kKeysW - 4, juce::jmax (2, rowH_ - 2), 1);
             }
 
@@ -2655,7 +2661,13 @@ namespace osui
                                     || (labelMode == 3 && ! isBlack);
             if (wantLabel)
             {
-                g.setColour (isBlack ? kKeyLabel : juce::Colours::black.withAlpha (0.7f));
+                // A white key can be recoloured to anything, and this legend was
+                // a hard-coded near-black: on a dark key it vanished, which is
+                // what the skin audit measured (recolour keyWhite and "C3" is
+                // gone, with no pixel diff to show it because the pixels that
+                // changed are the ones behind the text).
+                g.setColour (isBlack ? juce::Colour (kKeyLabel)
+                                     : ostheme::inkOn (kKeyWhite, juce::Colours::black, 0.7f));
                 g.setFont (osui::valueFont (9.0f));
                 g.drawText (PianoRollPage::noteName (pitch),
                             juce::Rectangle<int> (4, y, kKeysW - 8, rowH_),
@@ -2705,7 +2717,7 @@ namespace osui
             // glance instead of by counting rows on the left.
             if (names && r.getWidth() > 36.0f)
             {
-                g.setColour (juce::Colours::white.withAlpha (0.72f));
+                g.setColour (ostheme::inkOn (kAccentOsc.base, juce::Colours::white, 0.72f));
                 g.setFont (osui::valueFont (9.0f));
                 g.drawText (PianoRollPage::noteName (n.pitch),
                             r.withTrimmedLeft (5.0f).toNearestInt(),
@@ -2724,17 +2736,17 @@ namespace osui
             const bool resizing = drag_ == Drag::resize && i == dragIndex_;
             if (held || resizing)
             {
-                g.setColour (juce::Colours::white.withAlpha (0.95f));
+                g.setColour (ostheme::inkOn (kAccentOsc.base, juce::Colours::white, 0.95f));
                 g.drawRoundedRectangle (r.expanded (1.0f), corner, 1.5f);
             }
             else if (isSelected (errasynth::idOf (n)))
             {
-                g.setColour (juce::Colours::white.withAlpha (0.5f));
+                g.setColour (ostheme::inkOn (kAccentOsc.base, juce::Colours::white, 0.5f));
                 g.drawRoundedRectangle (r.expanded (0.5f), corner, 1.0f);
             }
             else if (ph >= 0 && (float) ph >= r.getX() && (float) ph < r.getRight())
             {
-                g.setColour (juce::Colours::white.withAlpha (0.85f));
+                g.setColour (ostheme::inkOn (kAccentOsc.base, juce::Colours::white, 0.85f));
                 g.drawRoundedRectangle (r.reduced (0.5f), corner, 1.0f);
             }
         }

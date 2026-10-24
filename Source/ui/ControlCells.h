@@ -2312,7 +2312,10 @@ namespace osui
                     tick.startNewSubPath (box.getX() + s * 0.27f, box.getY() + s * 0.52f);
                     tick.lineTo (box.getX() + s * 0.43f, box.getY() + s * 0.69f);
                     tick.lineTo (box.getX() + s * 0.75f, box.getY() + s * 0.31f);
-                    g.setColour (juce::Colours::white);
+                    // The tick sits on `fill`, which is the switch's accent and
+                    // therefore a colour the skin owns: a pale accent needs a
+                    // dark tick, not a white one that would vanish into it.
+                    g.setColour (ostheme::inkOn (fill, juce::Colours::white));
                     g.strokePath (tick, juce::PathStrokeType (juce::jmax (1.6f, s * 0.115f),
                                                               juce::PathStrokeType::curved,
                                                               juce::PathStrokeType::rounded));

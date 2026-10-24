@@ -248,6 +248,13 @@ def tool_set_skin_colours(args: dict) -> str:
     return _as_text(result)
 
 
+def tool_set_skin_style(args: dict) -> str:
+    values = _require(args, "values")
+    if not isinstance(values, dict) or not values:
+        raise ValueError("values must be a non-empty object of style key -> value")
+    return _as_text(get_client().skin("setStyle", values=values))
+
+
 def tool_load_skin(args: dict) -> str:
     return _as_text(get_client().skin("load", name=_require(args, "name")))
 
@@ -615,7 +622,9 @@ TOOLS = [
         "name": "list_skin_colours",
         "description": "List the editor's 59 colour slots: the short name of each, its group "
                        "(palette / editor / accents), and the colour it holds now - plus the "
-                       "skins this build can wear and the folder they live in. Read this "
+                       "skins this build can wear, the folder they live in, the window's "
+                       "shape block, and any section overrides the skin pins (a slot that a "
+                       "region keeps for itself says so in `overriddenIn`). Read this "
                        "before setting a colour: those names are the whole vocabulary, and "
                        "one you invent comes back refused by name. pageBg is the page behind "
                        "everything, bodyText is what labels are drawn in, widgetBg is the "
@@ -646,6 +655,30 @@ TOOLS = [
             "additionalProperties": False,
         },
         "handler": tool_set_skin_colours,
+    },
+    {
+        "name": "set_skin_style",
+        "description": "Set the skin's SHAPE - the half no colour list shows. Keys: shape "
+                       "('neu' shades surfaces from a light at the top left, 'flat' draws "
+                       "plain borders), radius, shadow (how far the shading spreads), depth "
+                       "(how dark it is, 0-6), lightBias (0 = light straight above, 1 = 45 "
+                       "degrees from the top left), light and dark (the highlight and shadow "
+                       "colour of every raised surface). list_skin_colours returns the current "
+                       "values and each key's range. A dark skin needs this: with the stock "
+                       "light of #ffffff a dark page keeps a white highlight on every edge, "
+                       "which reads as a rendering fault - pass shape 'flat' and a dark light "
+                       "in the same call. Live and not written to disk; undo takes it back.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "values": {"type": "object",
+                           "description": "style key -> value, e.g. "
+                                          "{\"shape\": \"flat\", \"depth\": 1.5}"},
+            },
+            "required": ["values"],
+            "additionalProperties": False,
+        },
+        "handler": tool_set_skin_style,
     },
     {
         "name": "load_skin",

@@ -620,6 +620,101 @@ save），manifest 登记。`list` 之所以把 `use`（main 上给设计器加�
 它们不是颜色槽，硬塞进 `set` 会让「59 个名字」这个契约破掉。`skin.md` 里写明了
 「shape 不在这个口子」，让模型改了不该改的之前先说话。
 
+> 这一段第二天就被推翻了 —— 见 7.13。
+
+---
+
+### 7.13 A → C → B：shape 开口、墨色翻转、sections 可读（10-24）
+
+用户验完 7.12 的 AI 通路后让我审「还有没有改不了的地方」，审出三类漏口，
+他拍板「A → C → B，开干吧」。三件事按这个顺序落地。
+
+| 档 | 漏口 | 为什么是漏口 |
+|---|---|---|
+| **A** | `style` 那 8 个键没有命令 | 深色皮肤只能「深底 + 白高光」，AI 做不出来 |
+| **C** | 120 处硬编码 `white`/`black` 墨色 | 把 `keyWhite` 刷深，滚轮上的 C3 **直接消失**，而且逐像素 diff 看不见（消失的正是文字自己） |
+| **B** | `sections` 分区覆盖完全不可见 | `set osc` 回 `applied:1`，dock 一动不动，端口里没有一句话解释 |
+
+#### A —— 把 shape 那一半开放
+
+| 加在哪 | 什么 |
+|---|---|
+| `Theme.h` | `StyleKey` 枚举（shape/radius/shadow/depth/lightBias/light/dark/font）、`styleKeyName` / `styleKeyFromName` / `styleKeyRange` / `styleValue` / `setStyleKey` / `patchBaseStyle`；`applyStyle` 从手写七 if 改成逐键循环 |
+| 端口 | 新 action `style`（读，带 8 个键和区间）与 `setStyle`（写）；`list`、`get` 都带上 `style`（`get` 带是为了 undo 快照） |
+| 编辑器 | `ErraSynthEditor::applySkinStyle (keys, values)`，返回**落盘键数**而不是错误串 |
+| 内置 AI | 第五个工具 `skin_style`；undo 第五类状态 `skinStyle`，经 `skin setStyle` 恢复，按钮写 `a shape` / `N shape settings` |
+| MCP | `set_skin_style` |
+
+**两条规则值得记住**：
+
+- `patchBaseStyle` 写全局，然后**只搬那些「继承了该键」的分区副本** —— 判据是「副本值 == 旧全局值」。
+  分区自己命名过的键（比如 dock 的 `radius: 3`）必须留着，否则「dock 比页面圆角小」这件事
+  会被下一次 `setStyle` 悄悄抹平。
+- **`font` 读时给、写时拒**：字族在建窗时解析（`UiFont.h`），写了要重启才生效。拒的时候
+  **按名字拒绝**并说明原因，不能静默吞掉 —— 静默会让模型以为改成了。
+
+`setStyle` 的越界值是**拒绝而不是 clamp**：文件解析器 clamp（写文件的人不在现场），
+端口上的人是活的，`depth` 悄悄变 6 会让模型相信它调暗了某个其实没动的东西。
+
+#### C —— 硬编码的墨色跟着表层翻转
+
+`ostheme::inkOn (surface, preferred, alpha)`：WCAG 相对亮度算对比比，≥ **3:1** 就用
+`preferred`，否则翻到白/黑里更清楚的那一端。3:1 是图形/大字的 AA 门槛，**刻意低于正文的
+4.5:1** —— 这样**出厂皮肤上每个调用点都返回它原来写死的那个颜色，画面一个字都不动**，
+只有被改过色的表层才会翻。
+
+改了 12 处：PianoRoll 的音名 / 音符名 / 播放头 / 试听键描边 / 音阶遮罩（6）、ModDock
+选中标签、Visualisers 两个圆点、Wavetable 滑杆手柄、AiPage 的 ThinkingDots、ControlCells
+开关上的勾。
+
+**剩下的硬编码白都是高光，不是墨**：`FxPedals` 镜面 0.38、`NeuKeyboard` 顶边 0.16、
+旋钮刻度线、`UserModulesPage` 的噪点纹理 —— 高光本来就该是白的（暗面上看不见才是对的）。
+`ImportReportPanel` 的白字画在 `black@0.58` 的遮罩上，那是刻意固定的深底，不动。
+
+**实测**（`_ws/_ink_probe.py`，同一批 y 上量「墨色相对键面往哪边偏」）
+
+| keyWhite | 键面填充 | 笔画在键面**下方** | 笔画在键面**上方** |
+|---|---|---|---|
+| `#fff6f9fd`（出厂） | 249 | **174** | 0 |
+| `#ff2a2f36` | 48 | 0 | **145**（峰值 193 = 0.7×255 + 0.3×48） |
+
+三个 C 行（y474 / y744 / y1014）方向全翻。另一张图里 `plotBg` 刷深后 grid 遮罩的亮度
+跨度 **224**，同一套 `inkOn` 的分区用法也成立。
+
+**判据本身踩了一个坑**：第一版判据是「数 gutter 里的亮像素」，结论**正好反了**（3552 → 2252）。
+浅键面自己就是亮的，把文字淹了 —— 量的东西不对，不是代码不对。改成「行中位数当键面，
+看笔画往哪边偏」才测到真东西。
+
+#### B —— `sections` 只读，但读全
+
+| 字段 | 出现在 | 说什么 |
+|---|---|---|
+| `sectionsInUse` | `list`、`load` | 这个皮肤钉了几个分区。`load` 也带它，因为「皮肤加载了」和「皮肤的分区加载了」是两个问题 |
+| `sections[]` | `list` | 每个分区：`section` / `colours`（按槽名）/ `style` —— **style 只列与全局不同的键**，整份六键结构是噪音 |
+| `overriddenIn` | `list` 的每个槽 | 谁钉了它。**没被钉就不带这个键**，59 行不必各带一个空数组 |
+| `shadowed` | `set` / `setMany` 回复 | 刚写的槽被谁钉住 —— `applied` 算它进去了，但那些像素不会动 |
+| `pinned` | `setStyle` 回复 | 同上，形状键版 |
+
+**写 section 仍然只能改文件再 `load`**：端口上写会让「运行中的窗口」和「盘上的文件」
+对「分区有哪几个」产生分歧。这一半故意留着。
+
+**实测**（`_ws/_sections_probe.py`，临时皮肤 `_SectProbe` = NeuLight + 两个分区，用完即删）
+
+| 断言 | 结果 |
+|---|---|
+| `load` / `list` 的 `sectionsInUse` | 2 |
+| `list.sections` | `['dock', 'roll']` |
+| dock 的 `colours` | `{osc: #ff2255aa, osc2: #ff3366bb}` —— 一对两色都报 |
+| dock 的 `style` | `{radius: 3}` —— 只有它命名的那个键 |
+| `osc` / `osc2` / `plotBg` 的 `overriddenIn` | `['dock']` / `['dock']` / `['roll']`；`border` 不带这个键 |
+| `set osc` | `applied:1` + `shadowed:{osc:['dock']}`；`set border` 无 `shadowed` |
+| `setStyle radius=20` | 全局变 20，`pinned:{radius:['dock']}`，dock 仍是 3 |
+
+**踩到的坑**：夹具第一版写成 `{"dock": {"accentOsc": "#..."}}`，读回来 `sectionsInUse:1`、
+`colours:None`。**不是读取代码的问题** —— `applyColours` 要的是文件自己的分组结构
+（`palette` / `editor` / `accents`），而且 accent 是**两色数组**、槽名是 `osc` 不是
+`accentOsc`。分区是「一份缩小的皮肤」，所以它跟全局一样分组。
+
 ---
 
 **给新会话的第一句**：「读 `docs/SKIN_START.md`，然后我们开始优化皮肤系统。先告诉我今天它长什么样。」

@@ -549,9 +549,10 @@ juce::String ControlServer::reply (Json b, const Json& envelope) const
 //   handleNote        note, watch
 //   handlePattern     pattern (the piano roll's notes: get / set / clear / load / export)
 //   handleDiagnostics diagnostics (plan / collect / open)
-//   handleSkin        skin (the 59 colour slots: list / get / set / setMany /
-//                     reset / save / load - the only family that writes the
-//                     editor's colour table rather than an engine control)
+//   handleSkin        skin (the 59 colour slots and the shape block: list / get /
+//                     set / setMany / reset / save / load / style / setStyle -
+//                     the only family that writes the editor's appearance rather
+//                     than an engine control)
 //
 // A handler returns an empty string when the request is not one of its own, so
 // the order of the calls below decides who sees what. No family claims
