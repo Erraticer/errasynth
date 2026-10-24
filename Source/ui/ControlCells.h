@@ -447,11 +447,12 @@ namespace osui
             if (on != compact_)
             {
                 compact_ = on;
-                //  The cursor is decided per zone in mouseMove: up/down over the
-                //  number, left/right everywhere else. Setting UpDown on the
-                //  whole cell was what made the band look like a vertical drag.
-                setMouseCursor (on ? juce::MouseCursor::LeftRightResizeCursor
-                                   : juce::MouseCursor::NormalCursor);
+                //  No cursor of its own: zoneAt decides one per zone on every
+                //  move. Parking LeftRight here was the idle horizontal double
+                //  arrow every readout bar wore before the pointer had moved at
+                //  all - and on a bar with nothing driving it, that arrow is a
+                //  promise of a drag that does not exist.
+                setMouseCursor (juce::MouseCursor::NormalCursor);
                 resized();
 
                 //  The dial hides, not only stops painting. A visible child keeps
@@ -687,6 +688,11 @@ namespace osui
                 pending_ = std::move (pending);
                 repaint();
 
+                //  The band's drag comes and goes with this list, so the cursor
+                //  that announces it does too - otherwise the arrow stayed away
+                //  until the pointer happened to move again.
+                refreshCursor();
+
                 // Once, when the set of connections here actually changes - not
                 // on every tick. A cell that is modulated is a small minority of
                 // the screen, but "small minority of five hundred cells, twenty
@@ -904,16 +910,22 @@ namespace osui
 
                     //  Two zones that answer different questions. The foot of
                     //  the bar belongs to the connection (drag across = amount);
-                    //  the number's 30px belongs to the value (drag up/down).
-                    //  Everything else stays on the old horizontal value drag.
-                    if (! pending_.empty() && e.getPosition().y >= getHeight() - 9)
+                    //  the number's 30px belongs to the value (drag up/down);
+                    //  everything else stays on the old across-the-bar value
+                    //  drag. Which one this press got is zoneAt's answer, so the
+                    //  hover cursor and the drag cannot disagree.
+                    const auto zone = zoneAt (e.getPosition());
+                    amountSlot_ = -1;
+                    zone_ = 0;
+
+                    if (zone == Zone::amount)
                     {
                         amountSlot_ = pending_.front().slot;
                         amountStart_ = pending_.front().amount;
                         amountNow_ = amountStart_;
                         zone_ = 2;
                     }
-                    else if (e.getPosition().x >= getWidth() - 30)
+                    else if (zone == Zone::valueVertical)
                     {
                         zone_ = 1;
                     }
@@ -935,6 +947,47 @@ namespace osui
                 showMenu (this);
         }
 
+        //  Which part of the bar a point belongs to. One answer, asked by both
+        //  the press and the hover: the two used to work it out separately, and a
+        //  cell whose cursor promises a different drag from the one the press
+        //  starts is worse than a cell with no cursor at all.
+        enum class Zone { valueAcross, valueVertical, amount };
+
+        Zone zoneAt (juce::Point<int> p) const
+        {
+            //  The foot of the bar belongs to the connection only when there is a
+            //  connection: with nothing driving this parameter there is no amount
+            //  to drag and the strip is all value.
+            if (! pending_.empty() && p.y >= getHeight() - 9)
+                return Zone::amount;
+
+            //  The number's own 30px: up and down. Everything left of it is the
+            //  old across-the-bar drag.
+            return p.x >= getWidth() - 30 ? Zone::valueVertical : Zone::valueAcross;
+        }
+
+        //  The horizontal double arrow is the modulation's cursor - the same one a
+        //  dial wears over its collar - so it belongs to the amount band and
+        //  nowhere else. It used to cover the whole strip whenever the pointer was
+        //  off the number, which on an idle bar read as "drag me sideways" over a
+        //  control that is mostly a number, and left the one place it means
+        //  something (the band) indistinguishable from the one place it does not.
+        static juce::MouseCursor cursorFor (Zone zone)
+        {
+            switch (zone)
+            {
+                case Zone::amount:        return juce::MouseCursor::LeftRightResizeCursor;
+                case Zone::valueVertical: return juce::MouseCursor::UpDownResizeCursor;
+                default:                  return juce::MouseCursor::NormalCursor;
+            }
+        }
+
+        void refreshCursor()
+        {
+            if (compact_ && isMouseOver())
+                setMouseCursor (cursorFor (zoneAt (getMouseXYRelative())));
+        }
+
         // The bubble's whole trigger, from five places, because none of them is
         // enough on its own:
         //
@@ -949,17 +1002,10 @@ namespace osui
         void mouseEnter (const juce::MouseEvent& e) override { updateReadoutBubble(); juce::Component::mouseEnter (e); }
         void mouseMove (const juce::MouseEvent& e) override
         {
-            //  The cursor answers "what will a drag here do": up/down over the
-            //  number, left/right over the rest of the strip. The cell used to
-            //  announce UpDown for its whole width, which is what made the
-            //  modulation band look like a vertical control.
+            //  The cursor answers "what will a drag here do", and it is the same
+            //  answer the press gets - see zoneAt.
             if (compact_)
-            {
-                const bool overNumber = e.getPosition().x >= getWidth() - 30
-                                     && e.getPosition().y < getHeight() - 9;
-                setMouseCursor (overNumber ? juce::MouseCursor::UpDownResizeCursor
-                                           : juce::MouseCursor::LeftRightResizeCursor);
-            }
+                setMouseCursor (cursorFor (zoneAt (e.getPosition())));
 
             updateReadoutBubble();
             juce::Component::mouseMove (e);
@@ -1022,6 +1068,13 @@ namespace osui
             {
                 knob_.setValue (knob_.getDoubleClickReturnValue(),
                                 juce::sendNotificationSync);
+
+                //  The bar has no dial to redraw itself, and syncFromEngine only
+                //  repaints when the value it reads *changes* - this write has
+                //  already put the default in the engine, so the next poll sees no
+                //  change and the number sat on the frame from before the
+                //  double-click. Same defect as the drag above, same line.
+                repaint();
                 return;
             }
             juce::Component::mouseDoubleClick (e);
