@@ -487,6 +487,21 @@ namespace osui
                     paintSpectrumTo (phase, barDragIndex_, index, barDragValue_, value);
                     barDragIndex_ = index;
                 }
+                else if (std::abs (value - barDragValue_) > 0.005f)
+                {
+                    //  The same bar, a new height: the up/down drag. It used to
+                    //  write nothing at all, because the only branch that writes
+                    //  was "the pointer crossed into another bar" - so a phase or
+                    //  amplitude could be set by clicking and then only ever
+                    //  changed again sideways, never vertically.
+                    //
+                    //  The value goes in at both ends on purpose:
+                    //  paintSpectrumTo() fills by slope between its two ends and
+                    //  keeps `from` when there is only one bar, so passing the old
+                    //  reading as `from` writes back exactly what is already
+                    //  stored.
+                    paintSpectrumTo (phase, index, index, value, value);
+                }
 
                 barDragValue_ = value;
                 return;
@@ -2241,10 +2256,17 @@ namespace osui
                     // so the two directions get two colours as well as two
                     // directions: colour alone would be unreadable at 11px wide,
                     // and direction alone would be unreadable at 1px tall.
+                    //
+                    //  Up is positive, because that is what the drag says:
+                    //  barValueAt() reads (centre - y), so pulling the pointer up
+                    //  raises the number. Drawn the other way round - positive
+                    //  downward - the bar grew away from the hand that was setting
+                    //  it, which is the one thing a direct-manipulation surface
+                    //  must never do.
                     g.setColour ((v > 0.0f ? kAccentOsc.tip : kAccentOsc.tip.darker (0.35f))
                                      .withAlpha (0.62f));
-                    g.fillRoundedRectangle (v > 0.0f ? juce::Rectangle<float> (x, cy, barW, h)
-                                                     : juce::Rectangle<float> (x, cy - h, barW, h),
+                    g.fillRoundedRectangle (v > 0.0f ? juce::Rectangle<float> (x, cy - h, barW, h)
+                                                     : juce::Rectangle<float> (x, cy, barW, h),
                                             1.0f);
                 }
                 return;
