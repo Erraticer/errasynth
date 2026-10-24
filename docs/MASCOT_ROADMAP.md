@@ -88,17 +88,34 @@
 
 ## 4 内容侧：出厂多角色
 
-现在出厂只有一个 `Default`，而且是从矢量代码烘焙的——想多带几套，得先解决"资产怎么随安装包走"。
+**机制已完成（实测见 §4.1），剩美术。**
 
-- 新目录 `resources/mascots/<Name>/`（与 `resources/skins` 同级），随安装包携带。
-- `ensureFactoryMascot()`：**空库时把全部出厂角色都拷进去**（今天只写一个 Default）。
-  已有任一角色文件夹仍然一个都不动——"删掉就是删掉、不会自己长回来"这条规则不变。
-- `pack-release.sh` 增加一项拷贝；`Mascots/README.txt` 说明出厂送哪几套。
-- 内容：先用 `_ws/_mascot_spike/Mascots/Pip` 的现成素材出一套；另画一套 **啵啵**
+- 新目录 `resources/mascots/<Name>/`（与 `resources/skins` 同级），随安装包携带。 ✅
+- `ensureFactoryMascot()`：**空库时把全部出厂角色都拷进去**（原来只写一个 Default）。
+  已有任一角色文件夹仍然一个都不动——"删掉就是删掉、不会自己长回来"这条规则不变。 ✅
+- `pack-release.sh` 增加一项拷贝；`Mascots/README.txt` 说明出厂送哪几套。 ✅
+- 内容：先用 `_ws/_mascot_spike/Mascots/Pip` 的现成素材出一套 ✅；另画一套 **啵啵** ⬜
   （长毛缅因猫、红项圈金铃铛，`long fluffy fur`，注意别画瘦、别短毛）。
 
-**验收**：把内容目录的 `Mascots` 整个挪走 → 启动 → Character 菜单列出 N 个名字 →
-逐个切换当场生效 → 删掉其中一个 → 重启后**不回来**。
+### 4.1 实测（2026-10-24，构建树 `D:\osb-ws_mascot`，DPI 150%，单屏 2560×1600）
+
+| 项 | 结果 |
+|---|---|
+| 首次启动（库已挪走） | 铺出 `Default`（8+8 帧，烤的）+ `Pip`（8+4）+ 临时测试包 `Probe`（8+4） |
+| README 清单 | 首行写出 `Default / Pip / Probe`，与实际铺进去的一致 |
+| 再启动 | 三套 mtime 不变 —— 没有重铺、没有覆盖 |
+| Character 菜单 | `✓ Default` / `Pip` / `Probe`，当前角色打勾 |
+| 切换当场生效 | 选 `Probe` → 画面从紫团子变绿块，`settings.json` 落盘 `mascotName=Probe`，未重启 |
+| 删掉再开 | 删 `Pip` 重启，`Pip` 没回来（库里还有别的角色） |
+| 没有 `mascots\` 目录 | **未单独实测**。代码路径是"只烤 `Default`"，与改动前一致 |
+
+⚠️ 测切换**不能**用 `Pip`：它就是矢量角色烘出来的帧，跟 `Default` 长得一样，
+切过去画面上一个像素都没变。本机用的是临时合成的高对比包 `Probe`
+（`_ws/_probe_pack.py`，不入库）。
+
+⚠️ 这台机器上用全局键鼠注入驱动菜单**不可靠**：`SetCursorPos(430,472)` 一秒后光标在
+`(583,651)` —— 有人在用鼠标。可靠做法是先等指针连续 1.2 s 不动再注入；并且
+**不要**在右键之后把光标"停到菜单外"（那一步会把 popup 直接关掉，子菜单永远等不到 hover）。
 
 ---
 

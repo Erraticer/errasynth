@@ -105,13 +105,32 @@ Documents\ErraSynth\Mascots\
 |---|---|
 | 触发 | `erraSynthMascotsDir()` 内调 `ensureFactoryMascot()`，**每会话一次**（同 skin / 预设） |
 | 判据 | `Mascots\` 下**一个角色文件夹都没有**才播种。有任何一个 = 这个库是用户的 |
-| 删了会回来吗 | **不会。** 同 `Default.errasynth`：删掉是一次真删除 |
+| 删了会回来吗 | **不会**，只要库里还有别的角色 —— 实测：删掉 `Pip` 重启，`Pip` 没回来。把整个库清空是另一回事：`existing.isEmpty()` 又成立，下次启动会重新铺一遍 |
 | 为什么不留个空目录 | 空目录教不会任何人格式；一份能打开、能照抄、能改的例子才有用 |
 | 颜色 | 用的是**播种当时**的主题色。之后换皮肤这份包不跟着变（§4.4） |
 
 ⚠️ 所以「出厂角色」在**引擎侧有两条实现**：磁盘上有 `Default\` 就读它的帧；
 用户把 `Default\` 删了就回落内置矢量（§4.5）。菜单里 `Default` 这一项**永远在** ——
 跟 `ostheme::listSkins()` 永远把 `Default` 放第一位是同一个形状。
+
+### 3.2 随包角色（`resources/mascots/`）
+
+除了烤出来的 `Default`，发布包还带几套图片角色。来源跟 `Default` **不同**：
+`Default` 是代码画的，这些是画好入库的 PNG。
+
+| 项 | 事实 |
+|---|---|
+| 源 | 仓库 `resources/mascots/<Name>/`，每套一个完整包（`mascot.json` + `active\` + `idle\`） |
+| 打包 | `pack-release.sh` 拷进**三个格式目录**各自的 `mascots\`（与 `Modules\` 同一条规则）。`installer\ErraSynth.iss` 只为 VST2 单列一条 —— Standalone 与 VST3 的条目本来就是整目录递归，会自动带上 |
+| 运行时定位 | `erraSynthFactoryMascotsDir()`，与 `erraSynthFactoryModulesDir()` 同一套：Windows 用 `GetModuleHandleExW` 从本模块里的一个地址反查二进制路径，取父目录下的 `mascots\`。宿主里 `currentApplicationFile` 指的是**宿主**的 exe，JUCE 在这里没有答案 |
+| 播种 | `ensureFactoryMascot()` 在烤完 `Default` **之后**，把该目录里每个带 `mascot.json` 的子文件夹**整体**拷进 `Mascots\`。仍然只在库空时发生 |
+| 没有这个目录 | 合法安装（自己编的树、旧包）。此时只烤 `Default`，跟以前一模一样 |
+| README 里的清单 | 首次写入时列出这个安装实际带了哪几套（`%SHIPPED%`）。README 只写一次，所以删掉角色后那句清单会过时 —— 文案因此说的是"**首次运行**会铺进来" |
+| 为什么不编进 BinaryData | 皮肤是单个文件、进了 BinaryData；角色是**给人打开、复制、改**的帧文件夹，留在磁盘上才符合它的用途。同 `faust/README.md` 对模块的论证 |
+
+⚠️ **`Default` 与随包角色外观可能相同。** `Pip` 就是把现有矢量角色烘成帧的产物，
+所以它和 `Default` 长得一样 —— 拿它去验证"切换生效"等于没验，画面上什么都没变。
+要验切换得用外观明显不同的包（本机验证时用的是临时合成的 `Probe`，未入库）。
 
 ---
 
