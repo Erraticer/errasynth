@@ -292,16 +292,6 @@ public:
     //  recording's period, then lays 257 frames of the recording itself - each
     //  frame one cycle, phase-aligned - along the frame axis. The frame axis
     //  therefore becomes *time through the recording*, which is what makes the
-    //  existing FRAME / DEPTH / F-ATK / F-POW / L-AMT genes meaningful against a
-    //  moving spectrum instead of against six shelves.
-    //
-    //  Built once per GROW, on the message thread, before the search starts -
-    //  not per candidate. Rebuilding a 257-frame table out of an audio file
-    //  inside every render would cost far more than the 46 ms the shapes
-    //  rebuild costs, and the search cannot pay it 858 times.
-    bool installSampleTable (const juce::File& wav, double f0Hz, bool splice,
-                             juce::String& error);
-
     //  What a shape gene would cost. GROW currently renders a candidate in 36 ms;
     //  if moving a wave modifier's keyframe costs more than that, then a genome
     //  that includes waveform shape cannot be searched the way the 13 continuous

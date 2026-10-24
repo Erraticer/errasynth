@@ -7,14 +7,18 @@
 // and a page like that cannot be verified by clicking. A synthetic click that
 // misses by twenty pixels is indistinguishable from a button that does nothing,
 // and this machine's display scaling has already made that mistake once. The
-// page was written with a seam for exactly this (setSource, setAnalysis, with
-// the comment "called from the control port once `match` exists"); this is that
-// command.
+// page was written with a seam for exactly this (setSource, describe); this is
+// that command.
 //
 // What it does not do is decide anything. `build` without `force` is the same
 // call the button's onClick makes, confirmation press and all, so a check of
 // "does it still ask twice" is a check of the same code the user runs. `force`
 // is the verification hook's shortcut and says so in the reply.
+//
+// What it no longer drives: the GROW tree. `table`, `source`, `align`, `grow`
+// and `pickStrand`/`pickNode` all addressed a search that has been removed -
+// answering them with "ok" would be worse than the hard error below, because a
+// caller would then believe it had grown something.
 //
 // Threading: the service loop is its own thread and every component here lives
 // on the message thread, so both directions - the calls in and the state back
@@ -54,8 +58,101 @@ juce::String ControlServer::handleMatch (const Json& request, const Json& envelo
         return reply (payload, envelope);
     }
 
-    if (cmd != "match")
+    if (cmd != "match" && cmd != "page")
         return {};
+
+    // ---- bring a page to the front, so it can be photographed --------------
+    //  The tab bar is the one part of this editor with no seam: injected clicks
+    //  did not reach it (measured - posted messages and a real click, at both
+    //  the physical and the logical coordinate interpretation, all landed on the
+    //  AI page), and "is the table legible at 2048 points" cannot be answered by
+    //  reading a component tree. So the router gets the verb the tab bar uses
+    //  internally, and the check becomes a screenshot of the page it is checking.
+    if (cmd == "page")
+    {
+        const std::string name = request.value ("name", std::string());
+
+        if (name.empty())
+            return fail ("`page` needs `name`: the label on the tab, e.g. \"SAMPLE\"");
+
+        bool moved = false;
+
+        if (! onMessageThread ([&] {
+                if (auto* editor = dynamic_cast<ErraSynthEditor*> (processor.getActiveEditor()))
+                {
+                    editor->showPage (juce::String (name));
+                    moved = true;
+                }
+            }))
+            return fail ("the editor did not answer in time");
+
+        if (! moved)
+            return fail ("no editor window: there are no pages without one");
+
+        //  `snapshot` renders the page itself, not the window it sits in.
+        //  Needed because this build draws at the desktop scale into a window
+        //  that is sized in logical pixels - measured: a 1060x567 page draws at
+        //  1590x850 into a 1062x729 window, so a screenshot of the window shows
+        //  the left two thirds of every page and the right column is never
+        //  drawn at all. That is the whole editor's behaviour and older builds
+        //  do the same, so it is not this page's bug - but it does mean the only
+        //  way to see whether CONVERT / READOUT / BANDS are laid out sensibly is
+        //  to ask the component to draw itself.
+        const std::string snapshot = request.value ("snapshot", std::string());
+
+        if (! snapshot.empty())
+        {
+            juce::String written;
+            juce::String why;
+
+            if (! onMessageThread ([&] {
+                    if (auto* ed = dynamic_cast<ErraSynthEditor*> (processor.getActiveEditor()))
+                    {
+                        if (auto* page = ed->matchPage())
+                        {
+                            const auto image = page->createComponentSnapshot (
+                                page->getLocalBounds(), true, 1.0f);
+
+                            const juce::File file { juce::String (snapshot) };
+                            file.getParentDirectory().createDirectory();
+
+                            juce::FileOutputStream stream (file);
+
+                            if (stream.openedOk())
+                            {
+                                juce::PNGImageFormat png;
+
+                                if (png.writeImageToStream (image, stream))
+                                    written = file.getFullPathName();
+                                else
+                                    why = "the png encoder refused the image";
+                            }
+                            else
+                            {
+                                why = "cannot write " + file.getFullPathName();
+                            }
+                        }
+                        else
+                        {
+                            why = "the editor has no match page";
+                        }
+                    }
+                }))
+                return fail ("the editor did not answer in time");
+
+            if (written.isEmpty())
+                return fail (why.isEmpty() ? juce::String ("the snapshot did not happen") : why);
+
+            Json payload = Json::object();
+            payload["page"] = name;
+            payload["snapshot"] = written.toStdString();
+            return reply (payload, envelope);
+        }
+
+        Json payload = Json::object();
+        payload["page"] = name;
+        return reply (payload, envelope);
+    }
 
     //  The page is the editor's, not the processor's: with no window open there
     //  is nothing to drive. Said plainly rather than answered with an empty
@@ -73,6 +170,17 @@ juce::String ControlServer::handleMatch (const Json& request, const Json& envelo
 
     if (page == nullptr)
         return fail ("the editor has no match page yet");
+
+    //  The removed search, named rather than ignored. A caller that still sends
+    //  one of these is a caller written against the old page, and telling it so
+    //  is cheaper than letting it read a snapshot that cannot contain what it
+    //  asked for.
+    for (const char* retired : { "table", "source", "align", "grow", "pickStrand", "pickNode" })
+        if (request.count (retired))
+            return fail (std::string ("`") + retired
+                         + "` addressed the removed wavetable search; the page now runs the "
+                           "Syntheon engine, which has no search to drive. Send `file`, `wait`, "
+                           "`build` and `force` instead.");
 
     Json payload = Json::object();
 
@@ -98,13 +206,14 @@ juce::String ControlServer::handleMatch (const Json& request, const Json& envelo
         payload["loaded"] = path.toStdString();
     }
 
-    // ---- wait for the analysis, which runs on a pool thread ----
+    // ---- wait for the conversion, which runs on a pool thread ----
     //  A request-supplied number rather than a fixed sleep here: a build that
-    //  starts before the analysis lands is a build that returns immediately, and
-    //  on a slower machine that looks like a random failure. 20 s is the cap
-    //  because a ten-minute take is seconds, and anything past that is a file
+    //  starts before the engine lands is a build that returns immediately, and
+    //  on a slower machine that looks like a random failure. 40 s is the cap
+    //  because it covers the first inference in a debug build on a cold cache -
+    //  CREPE over 400 frames is the slow part - and anything past that is a file
     //  nobody meant to hand over.
-    const double waitSeconds = juce::jlimit (0.0, 20.0, request.value ("wait", 0.0));
+    const double waitSeconds = juce::jlimit (0.0, 40.0, request.value ("wait", 0.0));
 
     if (waitSeconds > 0.0)
     {
@@ -113,12 +222,20 @@ juce::String ControlServer::handleMatch (const Json& request, const Json& envelo
 
         for (;;)
         {
-            bool analysed = false;
+            Json snapshot;
 
-            if (! onMessageThread ([&] { analysed = page->describe().value ("analysed", false); }))
+            if (! onMessageThread ([&] { snapshot = page->describe(); }))
                 return fail ("the editor did not answer in time");
 
-            if (analysed || juce::Time::getMillisecondCounterHiRes() >= deadline)
+            //  Stop on either answer: a finished conversion, or a finished
+            //  attempt that produced no wavetable. Waiting out the full timeout
+            //  on a file the engine refused would make every rejection look like
+            //  a hang.
+            if (snapshot.value ("analysed", false)
+                || snapshot.value ("engineError", std::string()).size() > 0)
+                break;
+
+            if (juce::Time::getMillisecondCounterHiRes() >= deadline)
                 break;
 
             juce::Thread::sleep (50);
@@ -138,116 +255,6 @@ juce::String ControlServer::handleMatch (const Json& request, const Json& envelo
 
         payload["built"]  = true;
         payload["forced"] = force;
-    }
-
-    // ---- which table the next GROW builds ---------------------------------
-    //  `table` is the TABLE card's strip, by name: build | shapes | sample |
-    //  splice | synth. It is the five-state plan rather than a bare mode,
-    //  because the mode alone is inert on the sample branch (startGrow skips
-    //  the table swap there) - so a caller setting only the mode would be
-    //  setting nothing at all on the default source.
-    //
-    //  Ordered before `source` on purpose: the plan moves the source to make
-    //  itself effective, so a request that names both means the source it
-    //  named last. `table=sample&source=synth` is therefore "the recording's
-    //  cycles, with the synth's genome" - which is a run worth being able to
-    //  ask for.
-    if (request.count ("table"))
-    {
-        const std::string which = request.value ("table", std::string());
-        bool ok = false;
-
-        if (! onMessageThread ([&] { ok = page->setTablePlanByName (juce::String (which)); }))
-            return fail ("the editor did not answer in time");
-
-        if (! ok)
-            return fail ("table must be \"build\", \"shapes\", \"sample\", \"splice\" or \"synth\"");
-
-        payload["table"] = which;
-    }
-
-    // ---- grow the field ---------------------------------------------------
-    //  Same footing as `build`: this calls the button's own startGrow(), and the
-    //  only difference is that it waits. A tree is 218 renders - half a minute
-    //  at 0.14 s each - so a caller that came back immediately would be told
-    //  "growing" and could not tell that apart from a search that never
-    //  finished. The wait is capped because the caller's own timeout is longer
-    //  than the longest tree this has ever grown.
-    //
-    //  `source` picks the oscillator every candidate is built on: "sample" (the
-    //  default) grows inside the table cut from the recording, "shapes" puts the
-    //  engine's own wave shapes in slot 0 first and grows against the recording
-    //  instead - same thirteen genes, different table, so the pair of bestDb
-    //  numbers says what the sample is buying. "synth" keeps the shapes table
-    //  and swaps the genome for the synthesizer's own eighteen parameters, which
-    //  is not the same experiment at all: that one asks whether a patch made of
-    //  unison / phase distortion / a filter model can reach the recording.
-    if (request.count ("source"))
-    {
-        const std::string which = request.value ("source", std::string());
-
-        if (which != "sample" && which != "shapes" && which != "synth")
-            return fail ("source must be \"sample\", \"shapes\" or \"synth\"");
-
-        if (! onMessageThread ([&] { page->setGrowSource (juce::String (which)); }))
-            return fail ("the editor did not answer in time");
-
-        payload["source"] = which;
-    }
-
-    //  `align` is the ruler, in frames: how far a candidate may slide in time
-    //  before it is compared. 0 is the strict frame-by-frame distance the search
-    //  was built on; anything else is a different measurement of the same patch,
-    //  not a better one, which is why `snapshot` reports both growBestDb (the
-    //  ruler that ran) and growBestStrictDb (the old ruler on the same render).
-    if (request.count ("align"))
-    {
-        const int frames = juce::jlimit (0, 25, request.value ("align", 0));
-
-        if (! onMessageThread ([&] { page->setGrowAlign (frames); }))
-            return fail ("the editor did not answer in time");
-
-        payload["align"] = frames;
-    }
-
-    if (request.value ("grow", false))
-    {
-        if (! onMessageThread ([&] { page->startGrow(); }))
-            return fail ("the editor did not answer in time");
-
-        const double waitGrow = juce::jlimit (0.0, 180.0, request.value ("growWait", 120.0));
-        const auto deadline = juce::Time::getMillisecondCounterHiRes() + waitGrow * 1000.0;
-        bool running = true;
-
-        while (running && juce::Time::getMillisecondCounterHiRes() < deadline)
-        {
-            if (! onMessageThread ([&] { running = page->describe().value ("growState", std::string())
-                                                        == "running"; }))
-                return fail ("the editor did not answer in time");
-
-            if (running)
-                juce::Thread::sleep (250);
-        }
-
-        payload["grew"]     = true;
-        payload["timedOut"] = running;
-    }
-
-    // ---- audition one node ------------------------------------------------
-    //  The click, minus the mouse. `pickStrand` / `pickNode` are the same
-    //  handler a click lands in - the node is applied, the patch is re-measured,
-    //  the bands and the wav move to it - so a check of "does picking a node
-    //  change the sound" is a check of the path the user takes.
-    if (request.count ("pickStrand") && request.count ("pickNode"))
-    {
-        const int strand = request.value ("pickStrand", 0);
-        const int node   = request.value ("pickNode", 0);
-
-        if (! onMessageThread ([&] { page->pickNode (strand, node); }))
-            return fail ("the editor did not answer in time");
-
-        payload["picked"] = true;
-        payload["pick"] = std::to_string (strand) + ":" + std::to_string (node);
     }
 
     // ---- what the page says now ----

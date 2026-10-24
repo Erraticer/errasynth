@@ -6,14 +6,20 @@
 
 ## 现状
 
+> **2026-10-24：路线已收敛。旧链路（GROW 搜索树、基因组、257 帧堆叠、TABLE 调色板、
+> vital 自带的音频转波表路径）全部拆除，约 2400 行。留下的只有 Syntheon 的
+> sample → preset 一条路。本文第 15–18 章记录的是拆除前的过程与数字，保留作证据，
+> 但不代表现在的代码。现在的链路见 **第 19 章**。**
+
 | 步 | 内容 | 状态 |
 |---|---|---|
-| S1 | 分析器与 `sample` 命令：f0 / periodicity / 逐帧周期 / 描述符 | **已落地** |
-| S2 | MATCH 页接上读数 | **已落地** |
-| S3 | BUILD 切表 + BANDS 双轨对比 | **已落地**，但读数不可重复，见 S5 |
-| S4 | SAVE 成预设 | **已落地** |
-| S5 | 学 Synplant 2 的生长式匹配（21 基因 + 四枝） | **见本文末** |
-| S6 | 前置：一次渲染必须等于一个声音 | **卡在这** |
+| S1 | 分析器与 `sample` 命令：f0 / periodicity / 逐帧周期 / 描述符 | 已被 Syntheon 取代 |
+| S2 | MATCH 页接上读数 | **仍在用**（页面保留，读数换成引擎的输出） |
+| S3 | BUILD 切表 + BANDS 双轨对比 | 改为「一次切一个周期」，见 19.3 |
+| S4 | SAVE 成预设 | **仍在用** |
+| S5 | 学 Synplant 2 的生长式匹配（21 基因 + 四枝） | **已删除** |
+| S6 | 前置：一次渲染必须等于一个声音 | 不再需要——不再搜索，直接估计 |
+| S7 | Syntheon 引擎：CREPE + WTSv2 head → ADSR | **已落地，见 19** |
 
 ## S1：凭什么认为 f0 可信
 
@@ -1495,6 +1501,8 @@ button / status / builtFrom / patch / worstBandDb`——`button` 是按钮上真
 **已完成（2026-10-23）**：搜索搬进 `Source/MatchGrow.h`，MATCH 页长出 GROW
 卡片，四条竖枝、节点可点、点了就换 patch 并重测 band。见第十六节。
 
+> 2026-10-24 追注：`Source/MatchGrow.h` 与整个 GROW 卡片已删除，见 19.2。
+
 ## 15.6 现在能不能对外说"两条路都能保证效果"
 
 **能说的**：
@@ -1523,6 +1531,10 @@ button / status / builtFrom / patch / worstBandDb`——`button` 是按钮上真
 | `pinpoint.py` | 逐参数定位（**本轮作废**：结果与其他三次测量矛盾，需重写后才能用） |
 
 ## 16 GROW 进了界面（2026-10-23）
+
+> 2026-10-24 追注：本节全部内容已作废，`Source/MatchGrow.h` 与 GROW 卡片一并删除，
+> 见 19.2。保留是因为 16.1 那句「为什么搬进引擎」的推理（38.8 s → 0.178 s）
+> 对任何后续批处理仍有参考价值。
 
 `tools/grow.py` 证明的是搜索能跑，代价是它只会在终端里打印一棵树。这一节是
 那棵树变成界面上的东西的一步：搜索搬进 C++（`Source/MatchGrow.h`），MATCH 页
@@ -3708,3 +3720,204 @@ comb 那行就是"存下来一个没有低音的预设"，而且页面当时只�
   30 个调用点各记一个，第 31 个一定是错的。`armed_`（等确认覆盖）优先级最高，压过句子。
 - 折叠是**重排**（`resized()`），不是局部重绘：BANDS 从整页宽变成 46% 的条，本来也覆盖大半页。
 - 隐藏的 `GROW FROM` 芯片，`tablePaletteStrip()` 直接返回空矩形——隐藏的面板不能还有可点的热区。
+
+---
+
+# 十九、Syntheon 落地：旧链路拆除（2026-10-24）
+
+## 19.1 决定
+
+前十八章折腾的是「**搜索**」：拿 21 个基因去猜一组合成器参数，让渲染出来的声音
+贴近录下来的声音。它的天花板不在算力，在**判据**——18.11 已经量过，8 带差连
+「比较本身」都站不住，搜索再快也只是在错误的方向上收敛。
+
+Syntheon 换了一个问题：**不问「哪组参数能逼近它」，问「这段录音本身的包络和波形是什么」**。
+CREPE 直接读基频，切割直接取一个周期，ADSR 由训练好的 head 从响度曲线上回归。
+没有搜索，所以没有收敛问题；有真值，所以每个数字都能对上上游的 PyTorch。
+
+**旧链路整个删掉，不留开关。** 两条路并存意味着每个新数字都要先问「这是哪条路给的」，
+而那正是 18.11–18.13 反复出错的根源。
+
+## 19.2 删了什么
+
+| 文件 / 区域 | 内容 | 处理 |
+|---|---|---|
+| `Source/MatchGrow.h` | 四枝 × 五节点的生长搜索树 | 删除 |
+| `Source/ui/MatchPage.h` GREW/GROW 区块 | 基因组编辑、FOLD 芯片、TABLE 调色条、折叠条 | 删除 |
+| `PluginProcessor` 的 grow/genome 接口 | `growStep()` / `genes()` / `renderFrames()` 等 | 删除 |
+| 257 帧堆叠 | 一次 BUILD 渲染 257 帧再逐帧比 | 删除 |
+| vital 自带的音频转波表路径 | 旧 S1 分析器 + `sample` 命令的 f0/周期输出 | 删除 |
+
+`git diff --stat` 对这七个文件的合计是 **+1097 / −3496**，净 −2399 行。
+`Source/` 里现在没有任何 `osgrow::` / `MatchGrow` 的引用（`grep -r` 为零）。
+
+**保留的**：MATCH 页的骨架（五张卡、拖拽、SAVE/BUILD 的三档按钮）、
+`SAVE` 出口的三个文件、BANDS 的双轨对比。**页面没重写，换的是喂给它的引擎。**
+
+## 19.3 现在这条链
+
+```
+任意采样（44.1k / 48k / 单声道）
+  └─ 重采样到 16 kHz 单声道          MatchInput.h   kResampleTaps = 193, cutoff 0.48
+      └─ CREPE full（ONNX）          400 帧 @ hop 160 → 360 bin 后验
+          ├─ Viterbi + ±4 bin 加权平均 → 逐帧 f0，取中位数 → 连续音高
+          └─ 单调化 + onset 检测（librosa 口径） → onsets
+              └─ 切一个周期，重采样到 2048 点 → 波表
+                  └─ A 加权响度              400 帧
+                      └─ WTSv2 tail（ONNX）  → attack / decay / sustain / attention
+```
+
+一个翻译单元一个阶段（`Source/SynthMatch/` 八个文件），`MatchEngine.cpp` 是唯一
+知道顺序的那个。**ONNX Runtime 不静态链接**：`OrtRuntime.cpp` 用 `LoadLibrary`
+取 `OrtGetApiBase`，DLL 不在就退化成「engine unavailable」，而不是整个插件装不上。
+
+## 19.4 验收一：三个参考素材对上游真值
+
+真值是 `D:/synth-eval/onnx/reference.json`（PyTorch 原版 forward 的输出），不是手记的数字。
+
+**16 kHz 输入**（`match_probe.exe`，单位秒）：
+
+| 素材 | 字段 | 上游 | 本机 | \|差\| |
+|---|---|---|---|---|
+| pluck16 | attack | 0.0129753342 | 0.0129764080 | 1.07e-06 |
+| pluck16 | decay | 0.0419450328 | 0.0419445040 | 5.29e-07 |
+| pluck16 | sustain | 0.0003599152 | 0.0003598928 | 2.24e-08 |
+| abstract_comb | attack | 0.0363489203 | 0.0363497140 | 7.94e-07 |
+| abstract_comb | decay | 0.0691082180 | 0.0691081880 | 3.00e-08 |
+| abstract_comb | sustain | 0.0003714222 | 0.0003713965 | 2.57e-08 |
+| abstract_spark | attack | 0.0197120216 | 0.0197121500 | 1.28e-07 |
+| abstract_spark | decay | 0.0656558946 | 0.0656558280 | 6.66e-08 |
+| abstract_spark | sustain | 0.0003760432 | 0.0003760457 | 2.47e-09 |
+
+**worst |d| = 1.07e-06 s，相对误差 0.008%**（pluck16 的 attack）。
+`reference.json` 里那个 `worst_abs_diff = 1.099e-07` 是 **ONNX 对 PyTorch** 的一致性，
+不是这条链的误差——两个数不能混着报。
+
+**44.1 kHz 原始素材**（走完整插件，含我们自己的重采样）：
+
+| 素材 | attack | 相对上游 | decay | 相对上游 |
+|---|---|---|---|---|
+| pluck16 | 12.98 ms | +0.04% | 41.94 ms | −0.012% |
+| abstract_comb | 36.393 ms | +0.121% | 69.102 ms | −0.009% |
+| abstract_spark | 19.833 ms | **+0.613%** | 65.648 ms | −0.013% |
+
+sustain 三个都在 1e-7 量级，与 16 kHz 路径同水平。**误差只集中在 attack，而且是正的**——
+说明残差是重采样造成的高频损失，不是 head 或图算错。
+
+## 19.5 验收二：修剪必须对齐 CREPE 的 hop
+
+前导静音要被剪掉，但**剪多少不能随便**。CREPE 的帧网格是 hop 160，
+任意长度的修剪会让整张网格相对录音平移，pitch 和 onset 都跟着变。
+
+拿 pluck16 加了 160 / 960 / 1600 个静音样本（都是 160 的整数倍）测：
+
+| 素材 | trimmedSamples | pitch | onsets | tableRms | 三表互相 max\|d\| |
+|---|---|---|---|---|---|
+| pluck16_lead0160 | 0 | 220.0831 | 3 | 0.540342 | — |
+| pluck16_lead0960 | 800 | 220.0831 | 3 | 0.540342 | 0.000000 |
+| pluck16_lead1600 | 1440 | 220.0831 | 3 | 0.540342 | 0.000000 |
+
+三个素材的波表**逐点相同**。`MatchEngine.h` 的 `trimHop = 160` 就是这一条。
+
+同一批实验里还量到一次反例，写在代码注释里了：spark 有 96 个样本的前导，
+按 96 剪会让表偏 **3.3 Hz**（1965.65 vs 上游 1968.92）、onset 从 20 掉到 19。
+96 不是 160 的倍数——这就是判据。
+
+## 19.6 验收三：重采样核，唯一的剩余误差源
+
+16 kHz 输入那条路已经到 1e-6，所以把误差全归给重采样是安全的。
+
+| taps / cutoff | 5–8 kHz 响应 | spark attack |
+|---|---|---|
+| 63 / 0.45 | **−1.2 dB** | 0.0227（**+15%**） |
+| 193 / 0.48 | −0.04 dB（vs soxr_hq 0.037 dB） | 0.01983（**+0.6%**） |
+
+`Source/MatchInput.h` 的 `kResampleTaps = 193` / `cutoff = 0.48` 就是这么定的。
+63 taps 那版不是「差一点」，是**高频整个掉了 1.2 dB**，而 attack 恰恰由起音段的高频决定。
+
+## 19.7 两个真 bug（都是上游口径不一致，不是笔误）
+
+### P0：波表起点算在窗口里，算成了文件里的绝对位置
+
+`argmin` 是在 `offset` 开始的窗口里找最小值，返回的是**窗口内**下标。上游直接拿它
+当文件下标用，等于把表切到了前导静音里。修法一行：
+
+```cpp
+const int start = offset + relMin;   // relMin 是窗口内下标，加回 offset 才是文件位置
+```
+
+### P1：连续音高 ≤ 0 要拦，不能往下算
+
+静音或非周期性录音上，CREPE 的中位数可以是 0 或负。往下走就是
+`1.0 / continuousPitch`，再 `(int) periodF`——得到 0 或荒谬的周期，
+切出来的表看起来"有东西"但全是噪声。现在在 `WavetablePick.cpp:141` 直接返回：
+
+```cpp
+if (! (continuousPitch > 0.0) || ! std::isfinite (continuousPitch))
+    return false;   // "no pitch to cut a wavetable from (silent or unpitched recording)"
+```
+
+## 19.8 八带回归：只作参考，不设判据
+
+| 素材 | worst band | 旧链路基线 |
+|---|---|---|
+| pluck16 | 30.09 dB @ B1 | 4.81 dB @ B6 |
+| abstract_comb | 10.29 dB @ B4 | 14.91 dB @ B4 |
+| abstract_spark | 23.25 dB @ B1 | 1.37 dB @ B8 |
+
+**这两个数不能直接比。** 旧链路的 4.81 是「拿 21 个基因朝着这 8 带拟合出来的」，
+它当然小；新链路一次切一个周期、一次回归出 ADSR，从不看这 8 个带。
+拿拟合结果去比不拟合的结果，只会得出「新链路更差」这个错误结论。
+
+B1 的两个 30 dB / 23 dB 是真实的差异：录音的低频来自整段衰减的共鸣，
+一个周期装不下。**要不要补低频，是下一步的产品决定，不是这轮的 bug。**
+
+## 19.9 页面
+
+五张卡保留，读数换成引擎的输出。12.98 / 41.94 / 0.0003599 与上游一致。
+三处改动值得记：
+
+- **`registerBasicFormats()` 漏了**：`MatchPage` 重写后构造函数没调它，
+  `createReaderFor` 走一个空注册表，于是**任何** wav 都答「not readable」。
+  旧页在同位置调的，所以这个遗漏只在重写后出现。
+- **SUSTAIN 要四位有效数字**：`String(level, 3)` 把 0.00036 打成 `0.000`。
+  现在按量级决定小数位（`≥0.01` 三位，否则补到第四位有效数字）。
+- **`juce::String (const char*)` 走 `CharPointer_ASCII`，即 Latin-1**：
+  `\xc2\xb7` 这个中点会显示成 `Â·`。文件里 13 处分隔符全部改成
+  `juce::String::fromUTF8`。这个问题在别的页面同样存在，只是那些页面还没人放大看过。
+
+## 19.10 截图这条路是怎么打通的
+
+`PrintWindow` 对 JUCE 窗口返回全黑（`PW_RENDERFULLCONTENT` 也黑），
+注入鼠标切 tab 四种坐标解释都失败。最后走的是**组件自己画自己**：
+
+```
+{"cmd":"page","name":"MATCH","snapshot":"C://...//pluck16.png"}
+```
+
+`page` 用 `createComponentSnapshot()` 出图，尺寸是逻辑像素（1060×567），
+不受全编辑器那个 DPI 裁切的影响——顺带说明：**裁切是既有的、全编辑器的问题**
+（桌面 150%，窗口按逻辑像素开，每页右侧约 1/3 画到窗口外），装机旧版同样如此，
+不是这轮引入的。它单独列在 `docs/UI_GAP_BACKLOG.md`。
+
+## 19.11 这轮之后还剩什么
+
+| 项 | 状态 |
+|---|---|
+| 低频（B1）30 dB 的差 | 待产品决定：是否在切表后补一个低频层 |
+| DPI 裁切（全编辑器） | 既有缺陷，与本轮无关 |
+| 分发封装（Inno Setup） | 待做：模型 85 MB + `onnxruntime.dll` 要随包 |
+| 模型进仓库 | `resources/models/` 与 `third_party/onnxruntime/` 已提交，见 19.12 |
+
+## 19.12 为什么 105 MB 二进制进了 git
+
+`resources/models/crepe_model.onnx` 85 MB + `third_party/onnxruntime` 20 MB。
+
+理由和 `faust/out/*.wasm` 被提交是同一条（见 `.gitignore` 里的注释）：
+**装机与打包不能要求目标机器上再有一套导出工具链**。这个仓库有六个 worktree，
+每次 `merge` 到 main 之后要在 `C:/osb` 单独构建一次；模型不在 git 里，
+main 那棵树就缺文件，CMake 的 POST_BUILD 拷贝会失败，装出来的 MATCH 页只会说
+「engine unavailable」——而且是在装机之后才发现。
+
+代价是 `.git` 从 20 MB 涨到 125 MB。如果以后要收回去，正确做法是
+`git rm --cached` + 一个 `scripts/fetch_models.py`，而不是让每个人手工拷。
