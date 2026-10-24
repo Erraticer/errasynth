@@ -1,0 +1,325 @@
+# ErraSynth 产品说明（权威版）
+
+> **这份文件写给谁**：需要准确讲 ErraSynth 是什么的人或程序 —— 客服、自动回复机器人、
+> 写文案的、接手的开发者。
+>
+> **规则**：每个数字只能来自本文标注的真源，不许凭印象补。产品还在内测、几乎每天变，
+> 所以本文只承诺"功能存在与否"，具体数字一律带日期。
+>
+> **最后核对**：2026-10-24，对应 `main` @ `64e2161`；内测包是 `b33fad9`（10-23 构建）。
+> 两者有差异的地方本文都单独标了。
+
+---
+
+## 1. 三句话版本
+
+1. **ErraSynth 是一个 Windows / macOS 的软件合成器**，引擎来自开源的
+   [vital](https://github.com/mtytel/vital)（GPLv3），界面、导入器和控制口是自己的。
+2. **它能把 Serum 1 / Serum 2 / vital 的预设直接读进来**，解析成真实的引擎状态，不是采样、
+   不是近似播放。
+3. **它的每一个参数都能从外部程序改** —— 本机一个 TCP socket，讲 JSON；所以脚本、
+   MCP 客户端、或者编辑器里那个 AI 页面，都能不碰鼠标地调音色、连调制、弹音符。
+
+**它不是**：Serum 的替代品（不读 Serum 的波表以外的东西，也不声称音质一致）、在线服务
+（没有账号、没有云端、没有订阅）、DAW（它是插件 + 独立版）。
+
+**价格：免费。** 不是"免费版"，是整份 GPLv3 自由软件，没有付费档、没有功能锁。
+
+---
+
+## 2. 事实卡
+
+| 项 | 值 | 备注 |
+|---|---|---|
+| 产品名 | ErraSynth | 厂商名 `Erraticer`（插件里显示的作者名） |
+| 版本 | **0.4.0** | `CMakeLists.txt` 的 `project(... VERSION 0.4.0)`；版本号不随每次构建变 |
+| 构建标识 | 形如 `b33fad9` | 安装包文件名里带 commit 短 hash，用于对上是哪次构建 |
+| 许可 | **GPLv3**（整份产品） | 见 §9；引擎 fork 自 vital，所以必须 |
+| 平台 | **Windows 10 / 11（x64）**；macOS 有构建脚本 | **Linux 没有**，从未构建过 |
+| 格式（Windows） | Standalone、**VST3**、**VST2** | 安装时可只装其中一部分 |
+| 格式（macOS） | Standalone、**VST3**、**AU** | **不出 VST2**（也借此避开 Steinberg 头文件的分发限制） |
+| 运行时控制项 | **852** | = 786 引擎本体 + 64 用户模块槽 + 2 零散控制 |
+| 引擎静态参数 | **874** | 宿主（DAW）看到的那张表 |
+| 用户模块槽 | **64** | MODULES 页的机架 |
+| 皮肤色槽 | **59** | 一个 `.erratheme` 覆盖 59 个颜色 |
+| 页面 | **10 个标签页** | AI / OSC / SAMPLE / FX / MODULES / MATRIX / ROLL / REC / MATCH / PRESETS |
+| 效果器 | **10 块踏板** | 见 §5 |
+| 引擎结构 | 3 振荡器 · 2 滤波器 · 6 包络 · 8 LFO · 4 随机源 | 来自引擎常量，非估算 |
+| 控制口 | `127.0.0.1`，从 **9765** 起找第一个空闲端口 | 多开实例会看到 9766、9767… |
+| 上一次内测包 | `ErraSynth_Setup_v0.4.0_b33fad9.exe`，23,772,754 B<br>md5 `0a5ec8eb2743c9943a07af2ab925d2fd` | 只在 QQ 群内测；每次发版都会变，**别背这几个数** |
+
+> **数字怎么记才不出错**：对外说"**852 个控制项，全都能从外部改**"就够了。
+> 想说"宿主能自动化多少"才用 874。**不要**说 772 或 ~770 —— 那是旧文档里的错数，
+> 仓库里 `README.md` 和 `tools/errasynth.py` 的描述段都还留着它，属于已知陈旧文案。
+
+---
+
+## 3. 它解决的问题
+
+用免费合成器的人通常会撞到两堵墙：
+
+**① 别人的预设用不了。** Serum 的 `.fxp` 和 `.SerumPreset` 是闭源格式，vital 读不了；
+vital 的 `.vital` 反过来 Serum 也读不了。买过的音色库、收藏的 preset，换一个合成器就归零。
+ErraSynth 在**加载那一刻**把这三家解析成自己的引擎状态 —— 所以音色是真的在跑，不是
+一段渲染好的采样。
+
+**② 合成器只能用手调。** 想让 AI 帮你调音色，中间没有接口：插件 API 各异、要写胶水代码、
+每个宿主一套。ErraSynth 把每个控制项放到本地 socket 上，**按名字寻址**而不是按编译进去的
+索引，于是"把 cutoff 调到 60"是一句能执行的话，不管调用者是 Python 脚本、MCP agent，
+还是编辑器里的 AI 页面。
+
+---
+
+## 4. 十个页面
+
+标签栏就这十页，没有别的入口。**顺序即产品顺序**：AI 在最左，因为"把乐器交给 agent"
+是这个项目的起点。
+
+| # | 页 | 干什么 |
+|---|---|---|
+| 01 | **AI** | 接自己的模型（OpenAI 兼容端点 + 自己的 key）。它读参数、改参数、连调制矩阵、改皮肤配色、也能让服务生成一段音频放进采样槽 |
+| 02 | **OSC** | 三个振荡器，各自带 wavetable 显示、morph、unison、自己的滤波器路由；双击打开**自研的波表编辑器** |
+| 03 | **SAMPLE** | 采样层，带波形视图与分区编辑，和三个振荡器并列 |
+| 04 | **FX** | 十块踏板，点任意一块展开它自己的面板 |
+| 05 | **MODULES** | 用户模块机架，**64 个槽**；写一个 wasm 文件放进去就出现 |
+| 06 | **MATRIX** | 调制矩阵，按名字连接，每条带曲线与深度 |
+| 07 | **ROLL** | 钢琴卷帘：GRID / SNAP / STAMP / SCALE；整个 pattern 也能从控制口读写 |
+| 08 | **REC** | 录音：录 OUT（合成器自己的输出）或 IN（外部输入），3s / 5s / 10s，裁好送进 SAMPLE |
+| 09 | **MATCH** | 拖进一个 wav，分析后反推一套能靠近它的合成器设置 |
+| 10 | **PRESETS** | 预设浏览；也是三家里外预设的导入入口 |
+
+**十页上的每一项，今天都能从控制口调到。** 这是设计约束，不是顺带实现的：
+界面上的控件是按引擎参数表生成的，所以不存在"只有手能点"的参数。
+
+---
+
+## 5. 引擎与音色能力
+
+引擎 = vital 的 DSP + 调制系统 + 参数树，我们 fork 后打了补丁（第十个效果槽、
+reverb 立体声宽度、EQ 的 dry/wet 等）。
+
+| 类别 | 有什么 |
+|---|---|
+| 振荡器 | **3 个**，每个有 wavetable 位置 / warp / morph、unison（声数、detune、blend）；每个可分别路由到滤波器 1、滤波器 2、两者、效果链或直出 |
+| 采样 | 采样层回放，带波形视图与 zone 编辑 |
+| 滤波器 | **2 个**，型号可选（12 dB / 24 dB、Notch Blend / Spread、B/P/N 等） |
+| 包络 | **6 个** |
+| LFO | **8 个**（可同步 BPM） |
+| 随机源 | **4 个** |
+| 调制 | 调制矩阵 + per-voice 来源：aftertouch、mod wheel、力度、音高；每条连接带曲线与深度 |
+| 效果器 | **10 块踏板**：distortion、chorus、flanger、phaser、compressor、EQ、delay、reverb、frequency shifter、filter FX |
+| 声音设置 | polyphony、voice priority / override、velocity tracking、oversampling、BPM |
+| MPE | 有开关与可调的弯音范围（SYSTEM 组） |
+| 预设自带调制 | 支持；导入 Serum 时若引擎没有对应目的地，导入器会记一条"替代/丢弃"的说明 |
+
+---
+
+## 6. 三条独有能力（用户最常问的三件事）
+
+### 6.1 AI 页面
+
+- 位置：标签栏第一页。
+- 需要什么：一个 **OpenAI 兼容的 HTTP 端点** + **你自己的 API key**。
+  **没有内置账号、没有中间服务、没有我们替你付的额度。** 不填就不联网。
+- 能做什么：读参数、改参数、连/断调制、换肤改色、弹音符试听、离线测量渲染结果、
+  浏览与加载库里的预设和波表、让配置的生成服务出一段音频进采样槽。
+- 它发出的每个工具调用，都被翻译成和控制口同一条 JSON 行 —— 所以**手调能做到的事，
+  AI 也能做到，反之亦然**，包括范围钳制、枚举名称、调制连线。
+
+### 6.2 控制口（给脚本和 agent 用）
+
+- 协议：本机 `127.0.0.1` 上的 TCP，**换行分隔的 JSON**，一问一答。
+- 端口：从 `9765` 起找第一个空闲口；多个实例（独立版 + DAW 里的插件）各占一个。
+  当前端口显示在界面右上角。可用环境变量 `ERRA_SYNTH_PORT` 指定起始端口。
+- 实例发现：每个运行中的实例在 `%APPDATA%\ErraSynth\instances\<pid>.json` 留一张卡。
+- 客户端（仓库自带，零依赖）：
+  - `tools/errasynth.py` —— 命令行。`instances` / `info` / `list` / `get` / `set` /
+    `setmany` / `reset` / `mod` / `import` / `note` / `pattern` / `settings` /
+    `diagnostics` / `watch` / `raw` 等。
+  - `tools/errasynth_mcp.py` —— 同一批命令包成 **MCP 工具**，agent 像调别的工具一样调。
+- 为什么是 socket 而不是插件 API：独立版和 DAW 内插件**行为一样**，不需要 SDK，
+  任何能开 TCP 连接的语言都能用。协议本身就是接口。
+
+### 6.3 预设导入
+
+| 来源 | 扩展名 | 说明 |
+|---|---|---|
+| Serum 1 | `.fxp` | 按**文件内容**派发，不看扩展名 |
+| Serum 2 | `.SerumPreset` | 同上 |
+| vital | `.vital` | 原生 |
+
+- **实测（我们这台机器上的库）**：Serum 2 库 **626 个 preset 全部导入成功、0 失败**；
+  Serum 1 库扫了 3552 个 preset，其中引用到的波表 **81.3% 能解析到**。
+- **导入失败 vs 缺素材是两件事**：Serum 的 preset 只是一张"指向波表 / 噪声文件"的单子。
+  如果这台机器没装对应波表，音色会缺料 —— 那不是导入器的问题，是库里没有那个文件。
+  波表放在 Serum 的 `Tables` 目录里，装过 Serum 就有。
+- **限制（必须照实说）**：Serum 2 的 macro、Serum 2 自己的 LFO、部分 warp 模式、
+  FX bus 路由在引擎里**没有对应物**，导入器会用最接近的设置替代并记一条说明。
+  所以"能读"≠"逐参数一模一样"。要精确复刻某个 Serum 音色，请把它当起点而不是终点。
+
+**原生保存**：从产品里存 preset 默认写 `.errasynth`；在 DAW 里保存工程则由宿主自己存插件状态。
+
+---
+
+## 7. 周边功能
+
+### 皮肤
+
+- 一份皮肤是一个纯文本 `.erratheme` 文件，覆盖 **59 个颜色槽**（明暗、圆角、阴影都在内）。
+- **随装两套**：`NeuLight`（浅色新拟态，网站用的就是它的配色）和 `default`（原始深色外观）。
+- 皮肤放在 `Documents\ErraSynth\Skins\`，换肤即时生效。
+- 也能读旧格式 `.vitalskin`。
+- 59 个槽同样开给 AI：控制口有 `skin` 命令族，AI 页有 `skin_list` / `skin_set` /
+  `skin_save` / `skin_load` 四个工具，改坏有 undo。
+
+### 小人（mascot）
+
+- 一个跟着 BPM 动的小窗口，独立于主界面，无边框、置顶、可拖动。
+- 两个状态：`idle` 待机 / `active` 跟着拍子跳。
+- **用户自己做角色**：一个文件夹 + 一个 `mascot.json` + 一串 PNG 帧，不需要写代码。
+  画布 108×88 逻辑像素（交付 216×176，2 倍）。
+- 右键菜单：`Character ▸`（换角色，**不用重启**）、`Size ▸`（窗口尺寸档位）、隐藏。
+- 出厂角色由程序在首次运行时播种，所以"删掉不会自己长回来"。
+- ⚠️ **`Size ▸` 四档（100/125/150/200%）在 `main` 上，还没进当前内测包 `b33fad9`** ——
+  群里那版右键只有 `Character ▸`。
+
+### 用户模块
+
+- 把 DSP 写成 **wasm** 文件放进 `Documents\ErraSynth\Modules\`，它出现在 MODULES 页的
+  机架槽里（**64 个槽**）。
+- 这是社区最容易发力的地方：不需要 C++、不需要重编插件。
+- 有专门的作者文档（仓库 `guides/ErraSynth_wasm模块作者指南`、`tools/mascot` 同级思路）。
+
+### 波表
+
+- **保存格式 `.errawt`** —— 2026-10-23 起是我们自己的容器：外壳带
+  `format: errasynth.wavetable` / `formatVersion` / `generator` / `created`，
+  里面装的仍是引擎的波表对象。**用普通文本编辑器能打开看。**
+- **读取永远宽容**：`.errawt`、所有旧 `.vitaltable`、`.wav`（2048 帧）都能读。
+  老波表库一个文件都不用动。
+- ⚠️ 反过来不成立：`.errawt` **不能用 Vital 打开**，那是我们的格式了。
+- 有自研波表编辑器：OSC 页双击振荡器的波表视图进入。
+
+### UI 缩放
+
+- 主界面 **5 档**：75% / 100% / 125% / 150% / 200%，整个窗口按比例缩放；选过的档位会记住
+  （写在 `settings.json` 里，下次打开还是那档）。
+
+---
+
+## 8. 安装、目录与迁移
+
+### 安装
+
+- 安装器是**双语**（英文 / 简体中文）、带图标的正式安装器，不是压缩包糊一个 exe。
+- **未做代码签名** → Windows 首次运行会弹 SmartScreen：
+  「更多信息」→「仍要运行」。这是已知情况，不是中毒。
+- 默认装到 `C:\Program Files\ErraSynth`（管理员安装）；
+  选"仅当前用户"时退到 `%LOCALAPPDATA%\Programs\ErraSynth`。
+- **VST3 装成 bundle**（`ErraSynth.vst3` 文件夹），放公共 VST3 目录，
+  因为插件要在自己旁边找 `Modules\`。
+- **VST2 没有标准位置**，安装器会让你选目录（会尝试从宿主配置里猜），
+  装进你选的那个目录下的 `ErraSynth\` 子目录；留空就跳过 VST2。
+
+### 内容目录（用户的东西都在这）
+
+```
+Documents\ErraSynth\
+  Presets\     自己的预设（.errasynth）
+  Wavetables\  波表（.errawt / .vitaltable / .wav）
+  Samples\     采样
+  Skins\       皮肤（.erratheme）
+  Modules\     用户模块（.wasm）
+  Mascots\     小人角色（一个角色一个文件夹）
+  Agent\       给 AI 页用的技能文件
+  MIDI\        导出的 pattern
+  Generated\   生成服务产出的音频
+```
+
+**机器状态不在这里**：设置、实例卡、诊断包都在 `%APPDATA%\ErraSynth\`。
+所以备份/迁移用户内容 = 拷 `Documents\ErraSynth\` 就够。
+
+### 第三方库位置
+
+产品会去读你机器上已有的 Serum / Vital 库（只读）：
+
+- Serum 1：`Documents\Xfer\Serum Presets`（找 `Tables` / `Noises` 子目录）
+- Serum 2：自己的库（同样形状，新表在 `S2 Tables` 里）
+- Vital：`Documents\Vital`
+
+路径可在 **SETUP** 里改，或用环境变量 `ERRA_SYNTH_SERUM_DIR` / `ERRA_SYNTH_SERUM2_DIR` /
+`ERRA_SYNTH_VITAL_DIR` 覆盖。**没装 Serum 也能用**，只是那些引用 Serum 波表的预设会缺料。
+
+---
+
+## 9. 许可（回答"能不能商用/闭源/改"时必须准确）
+
+- **ErraSynth 整份是 GPLv3**，包括我们自己的代码和嵌进来的引擎。
+  原因不是偏好：引擎是 vital 的 fork，vital 是 GPLv3，链接成一个产品后整体必须 GPLv3。
+- **可以**：免费用（个人、商业作品都行）、改、分发、拿它做音乐卖钱。
+- **必须**：分发二进制时一起提供源码（GPLv3 §6），衍生作品也用 GPLv3。
+- **不能**：把它闭源打包卖、声称是你写的。
+- 第三方：JUCE 8 是 **AGPLv3**（不是 GPLv3）；字体是 Apache 2.0 / SIL OFL；
+  VST2 SDK 头文件受 Steinberg 条款限制，**仓库里不包含**（要从源码构建 VST2 得自己提供）。
+- **商标**：Serum 是 Xfer Records 的商标，ErraSynth 与 Xfer 无关联、未获其背书。
+  产品**不使用** vital 的名字或 logo 做品牌，只在署名处写"引擎 fork 自 vital（GPLv3,
+  © Matt Tytel）"。
+
+---
+
+## 10. 系统要求与已知限制
+
+**要求**
+
+- Windows 10 / 11，**64 位**。宿主需要支持 VST3 或 VST2。
+- macOS：仓库里有 `build-macos.sh` 一键构建（Standalone / VST3 / AU，可出 universal）。
+  **⚠️ 但从未在真 Mac 上验证过，内测群也不发 mac 包。** 有人问 mac 版，照实说"要自己编"。
+- 不需要联网、不需要账号、不需要 iLok / 加密狗。
+
+**已知限制（照实说，不要粉饰）**
+
+| 限制 | 说明 |
+|---|---|
+| 未签名 | Windows SmartScreen / macOS Gatekeeper 会警告；这是没买证书，不是文件有问题 |
+| 没有 Linux | 从未构建过，不要承诺 |
+| 无 mac 成品包 | 有脚本、没验证 |
+| Serum 2 导入有损 | macro / S2 LFO / FX bus 等引擎里没有对应物，会替代并记说明 |
+| 缺波表会缺料 | 预设只是"指向表"的清单；没装 Serum 的 Tables 就读不到 |
+| `.errawt` 不是通用的 | Vital 打不开我们的波表 |
+| 多开改端口 | 第二个实例是 9766，写脚本要按实例卡/右上角端口来，别写死 9765 |
+| 内测阶段 | 公开发布尚未开始；包在 QQ 群里发 |
+| 小人尺寸菜单 | 四档在主分支，未进当前内测包 |
+
+---
+
+## 11. 对外措辞纪律（这几条踩过坑）
+
+1. **控制项数字**：说 852（运行期）或 874（宿主可见），**不说 772 / ~770**。
+   `README.md` 和 `tools/errasynth.py` 的描述字符串里那两个数是旧账，随发布前修。
+2. **平台**：Windows 是内测可装；macOS 是"一键脚本构建、未验证"；**Linux 永远写 untested**。
+   也不要写"macOS 安装包已发布"——仓库里一个 mac 产物都没有。
+3. **vital 的名字和 logo**：只能出现在署名句里，不能当品牌、不能进宣传素材
+   （仓库里那批 `vital_*.svg` 是上游标记，不能上页面）。
+4. **Serum**：可以描述性地说"能导入 Serum 预设"，但每次都要带无关联声明；
+   不要用 Serum 的 logo 或模仿它的视觉。
+5. **数字锚在"产物"上**：包名/体积/md5 只对某一次构建成立。写进任何长期文档都要带日期，
+   或者干脆指向"群文件里的最新包"。
+6. **端口不要写死** 9765 —— 同一台机器开两个实例就是 9766。
+
+---
+
+## 12. 真源索引（要核对时去这里）
+
+| 要核对什么 | 去哪 |
+|---|---|
+| 控制数 / 引擎参数 / 导入回归 | `scripts/_acceptance.py`（断言的期望值就是真值） |
+| 站点上出现的每个数字 | `site/facts.json` |
+| 产品能力与文案（中英） | `site/index.template.html`、`site/wip.template.html` |
+| 当前状态表（哪些能用） | `site/wip.template.html` 的 `#status` 十二行 |
+| 预设导入缺什么 | `reports/conversion_gaps.md`、`reports/missing_wavetables.md` |
+| 小人格式 | `docs/MASCOT_FORMAT.md` |
+| 皮肤格式 | `docs/SKIN_FORMAT.md` |
+| 波表容器 | `Source/WavetableFileFormat.h` |
+| 控制口协议 | `tools/errasynth.py`、`Source/ControlServer*.cpp` |
+| 构建与打包 | `scripts/build-line.ps1`、`pack-release.sh`、`pack-installer.sh` |
+| 许可 | `LICENSE`、`NOTICE.md`、`SOURCE.md` |

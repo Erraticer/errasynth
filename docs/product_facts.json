@@ -1,0 +1,224 @@
+{
+  "_comment": "机器可读的产品事实卡。给自动回复机器人 / 客服系统直接注入用。语义与 docs/PRODUCT_BRIEF.md 一致，数字与 site/facts.json 对齐。锚定 2026-10-24 / main @ 64e2161 / 内测包 b33fad9。",
+  "_anchored_at": "2026-10-24",
+  "_source_of_truth": {
+    "counts": "scripts/_acceptance.py 里的期望值",
+    "site_numbers": "site/facts.json",
+    "human_readable": "docs/PRODUCT_BRIEF.md",
+    "bot_script": "docs/SUPPORT_BOT.md"
+  },
+
+  "product": {
+    "name": "ErraSynth",
+    "vendor": "Erraticer",
+    "version": "0.4.0",
+    "one_line": "基于 vital 引擎的软件合成器，能直接读 Serum 预设，每个参数都能从外部程序控制。",
+    "category": "software synthesizer (VST3 / VST2 / AU / standalone)",
+    "price": "free",
+    "licence": "GPLv3",
+    "stage": "closed beta",
+    "distribution": "QQ 群文件（群号以群公告为准）；公开发布尚未开始"
+  },
+
+  "platforms": {
+    "windows": {
+      "supported": true,
+      "versions": "Windows 10 / 11 (x64)",
+      "formats": ["Standalone", "VST3", "VST2"],
+      "status": "内测可装"
+    },
+    "macos": {
+      "supported": "build-from-source-only",
+      "architectures": ["Intel", "Apple Silicon", "universal"],
+      "formats": ["Standalone", "VST3", "AU"],
+      "vst2": false,
+      "status": "仓库里有 build-macos.sh 一键构建脚本，从未在真机上验证过；不发成品包"
+    },
+    "linux": {
+      "supported": false,
+      "status": "untested，从未构建"
+    }
+  },
+
+  "requirements": {
+    "os": "Windows 10/11 64-bit（或可自行构建的 macOS）",
+    "host": "支持 VST3 或 VST2 的 DAW；也可独立运行",
+    "account": false,
+    "internet": "不需要（AI 页与音频生成功能除外，需用户自备端点与 key）",
+    "ilok": false,
+    "code_signed": false,
+    "signing_note": "未签名。Windows SmartScreen 会警告：更多信息 → 仍要运行。"
+  },
+
+  "counts": {
+    "controls_runtime": 852,
+    "engine_parameters": 874,
+    "controls_composition": {
+      "engine_base": 786,
+      "module_slots": 64,
+      "extra_standalone_controls": 2
+    },
+    "engine_static_base": 808,
+    "module_slots": 64,
+    "skin_colour_slots": 59,
+    "pages": 10,
+    "fx_pedals": 10,
+    "ui_scale_steps": 5,
+    "mascot_size_steps": 4,
+    "counts_note": "对外说 852 个控制项；宿主可见参数是 874。不要使用 772 或 ~770（旧文档里的过时数字）。"
+  },
+
+  "engine": {
+    "based_on": "vital（fork，GPLv3，© Matt Tytel 与 vital 贡献者）",
+    "oscillators": 3,
+    "sample_layer": 1,
+    "filters": 2,
+    "envelopes": 6,
+    "lfos": 8,
+    "random_sources": 4,
+    "modulation": "调制矩阵，按名字连接，每条带曲线与深度；另有 aftertouch / mod wheel / 力度 / 音高 等 per-voice 来源",
+    "mpe": true,
+    "settings": ["polyphony", "voice_priority", "voice_override", "velocity_track", "oversampling", "bpm"]
+  },
+
+  "fx_pedals": [
+    "distortion", "chorus", "flanger", "phaser", "compressor",
+    "EQ", "delay", "reverb", "frequency shifter", "filter FX"
+  ],
+
+  "pages": [
+    { "index": 1, "name": "AI", "does": "接自己的 OpenAI 兼容端点；改参数、连调制、改皮肤、弹音符、生成音频" },
+    { "index": 2, "name": "OSC", "does": "三个 wavetable 振荡器；双击波表视图进入自研波表编辑器" },
+    { "index": 3, "name": "SAMPLE", "does": "采样层，波形视图与分区编辑" },
+    { "index": 4, "name": "FX", "does": "十块踏板，点开各自的详情面板" },
+    { "index": 5, "name": "MODULES", "does": "用户 wasm 模块机架，64 个槽" },
+    { "index": 6, "name": "MATRIX", "does": "调制矩阵" },
+    { "index": 7, "name": "ROLL", "does": "钢琴卷帘：GRID / SNAP / STAMP / SCALE，pattern 可从控制口读写" },
+    { "index": 8, "name": "REC", "does": "录 OUT 或 IN，3s/5s/10s，裁完送进 SAMPLE" },
+    { "index": 9, "name": "MATCH", "does": "拖入 wav，反推一套靠近它的合成器设置" },
+    { "index": 10, "name": "PRESETS", "does": "预设浏览与三家外部预设的导入入口" }
+  ],
+
+  "file_formats": {
+    "reads": {
+      "presets": [".fxp (Serum 1)", ".SerumPreset (Serum 2)", ".vital (vital)", ".errasynth (own)"],
+      "wavetables": [".errawt (own)", ".vitaltable (legacy)", ".wav (2048 frames)"],
+      "skins": [".erratheme (own)", ".vitalskin (legacy)"],
+      "modules": [".wasm + .json"],
+      "mascots": "一个文件夹：mascot.json + 每个状态若干 PNG 帧"
+    },
+    "writes": {
+      "preset": ".errasynth",
+      "wavetable": ".errawt",
+      "skin": ".erratheme"
+    },
+    "notes": [
+      "预设按文件内容派发，不靠扩展名。",
+      ".errawt 不能被 Vital 打开（这是我们的格式）。",
+      "旧的全部 .vitaltable 与 .wav 波表仍然能读。"
+    ]
+  },
+
+  "preset_import": {
+    "serum1": {
+      "extension": ".fxp",
+      "measured": "本机库扫描 3552 个 preset；引用波表 81.3% 可解析",
+      "caveat": "缺的波表是机器上没装 Serum 的 Tables，不是导入失败"
+    },
+    "serum2": {
+      "extension": ".SerumPreset",
+      "measured": "626 个 preset 全部导入成功，0 失败"
+    },
+    "vital": { "extension": ".vital" },
+    "lossy": [
+      "Serum 2 macro 无对应物",
+      "Serum 2 自带 LFO 无对应物",
+      "部分 warp 模式被近似",
+      "FX bus 路由无对应物"
+    ],
+    "disclaimer": "Serum is a trademark of Xfer Records. ErraSynth is not affiliated with or endorsed by Xfer Records."
+  },
+
+  "control_port": {
+    "protocol": "127.0.0.1 上的 TCP，换行分隔的 JSON，一问一答",
+    "default_port": 9765,
+    "port_selection": "从 9765 起找第一个空闲端口；多实例会依次 9766、9767…；界面右上角显示当前端口",
+    "port_override_env": "ERRA_SYNTH_PORT",
+    "instance_cards": "%APPDATA%\\ErraSynth\\instances\\<pid>.json",
+    "clients": {
+      "cli": "tools/errasynth.py（零依赖）",
+      "mcp": "tools/errasynth_mcp.py"
+    },
+    "capabilities": ["读参数", "写参数", "调制矩阵", "加载预设", "弹音符", "钢琴卷帘 pattern", "皮肤", "诊断包", "流式监视"]
+  },
+
+  "ai_page": {
+    "requires": "OpenAI 兼容的 base URL + model + 用户自己的 API key",
+    "bundled_account": false,
+    "proxy_service": false,
+    "tools": ["参数读写", "调制矩阵", "皮肤配色", "弹音符试听", "离线测量", "库/预设/波表浏览", "音频生成进采样槽"],
+    "local_model": "只要对方是 OpenAI 兼容接口且支持工具调用，本地服务也能接"
+  },
+
+  "paths": {
+    "user_content": "文档\\ErraSynth\\",
+    "subfolders": ["Presets", "Wavetables", "Samples", "Skins", "Modules", "Mascots", "Agent", "MIDI", "Generated"],
+    "machine_state": "%APPDATA%\\ErraSynth\\（设置、实例卡、诊断包）",
+    "install_admin": "C:\\Program Files\\ErraSynth",
+    "install_per_user": "%LOCALAPPDATA%\\Programs\\ErraSynth",
+    "vst3": "公共 VST3 目录下的 ErraSynth.vst3（bundle，插件在自己旁边找 Modules\\）",
+    "vst2": "安装时用户指定目录下的 ErraSynth\\ 子目录（留空则不装 VST2）",
+    "third_party_libs": {
+      "serum1": "文档\\Xfer\\Serum Presets",
+      "serum2": "Serum 2 自己的库（S2 Tables 子目录）",
+      "vital": "文档\\Vital",
+      "note": "可在 SETUP 里改，或用 ERRA_SYNTH_SERUM_DIR / ERRA_SYNTH_SERUM2_DIR / ERRA_SYNTH_VITAL_DIR 覆盖；没装也能用，只是引用其波表的预设会缺料"
+    }
+  },
+
+  "features": {
+    "ui_scaling": { "steps": [0.75, 1.0, 1.25, 1.5, 2.0], "applies_to": "整个窗口" },
+    "mascot": {
+      "window": "正方形、无边框、置顶、可拖动，独立于主界面",
+      "states": ["idle", "active"],
+      "canvas": "108x88 逻辑像素（交付 216x176）",
+      "menu": ["Character ▸", "Size ▸", "隐藏"],
+      "size_steps": [1.0, 1.25, 1.5, 2.0],
+      "size_available_in_current_beta": false,
+      "size_note": "四档窗口尺寸已在 main（2026-10-24），但当前内测包 b33fad9 里没有"
+    },
+    "skins": {
+      "shipped": ["NeuLight（浅色新拟态）", "default（原始深色）"],
+      "format": "纯文本 .erratheme，59 个颜色槽",
+      "ai_editable": true
+    },
+    "user_modules": { "format": "wasm", "slots": 64 },
+    "rec": { "sources": ["OUT", "IN"], "lengths_s": [3, 5, 10], "output": "送进 SAMPLE" }
+  },
+
+  "accounting_notes": {
+    "controls": "852 = 786 引擎本体 + 64 用户模块槽 + 2 零散控制（eq_mix、mpe_bend_range）",
+    "engine_parameters": "874 = 808 引擎静态参数 + 64 槽 + 2 零散控制",
+    "why_two_numbers": "宿主自动化看到的是静态参数表 874；外部控制口能寻址的是运行期活控件 852"
+  },
+
+  "do_not_say": [
+    "不要说 772 或 ~770 个参数（旧文档里的过时数字，真值是 852 / 874）",
+    "不要说 Linux 有构建（untested，从未构建）",
+    "不要说 macOS 安装包可以发（只有构建脚本，未在真机验证）",
+    "不要把端口写死成 9765 当唯一答案（多开会变）",
+    "不要承诺发布日期或「下个版本会加」",
+    "不要说音色和 Serum 一模一样（导入是有损的）",
+    "不要用 vital 的名字或 logo 当品牌（只能署名引擎来源）",
+    "不要给内部路径、主机名、开发者私人联系方式",
+    "不要让用户在群里贴 API key（提醒打码）"
+  ],
+
+  "fallback": "不确定就直说「这个我不确定，等作者回复」，并让用户把操作步骤、期望、实际结果、宿主与版本、截图发到群里。不要编。",
+
+  "links": {
+    "site": "https://errasynth.pages.dev",
+    "beta_group": "QQ 群（群号以群公告为准）",
+    "source": "公开发布时随 GPLv3 §6 一并提供；目前没有公开仓库地址"
+  }
+}
