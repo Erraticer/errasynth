@@ -2530,6 +2530,19 @@ namespace
 mascot.json 不用动。里面的 "name" 改了，菜单就显示那个名字。
 
 
+【自查】
+
+插件装好后，安装目录下有个 tools\mascot\（绿色便携包是发布目录里的同一份）。
+用 Python 3 跑，不需要装任何额外的库：
+
+  python "安装目录\tools\mascot\validate.py" "这个文件夹\你的角色"
+  python "安装目录\tools\mascot\preview.py"  "这个文件夹\你的角色"
+
+validate 会说哪里不合规 —— 帧尺寸不一致会点名第几张。
+preview 会在角色文件夹里生成 preview.html，双击就看见它动起来，
+还能拖 BPM、逐帧看，确认每一张真的都被播到。
+
+
 【两点容易踩的】
 
 · 画布不是正方形（108 x 88），因为窗口底部有一条 BPM 字条。

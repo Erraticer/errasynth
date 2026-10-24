@@ -272,6 +272,13 @@ Source: "{#ReleaseDir}\licences\*"; DestDir: "{app}\licences"; Flags: ignorevers
 Source: "{#ReleaseDir}\SOURCE.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ReleaseDir}\VERSION.txt"; DestDir: "{app}"; Flags: ignoreversion
 
+; The mascot authoring tools: check a character you drew, and preview it moving.
+; They sit at the top of {app} rather than inside any format's folder because they
+; belong to neither binary - and Documents\ErraSynth\Mascots\README.txt sends the
+; author to this exact path, so moving it means editing that text too.
+Source: "{#ReleaseDir}\tools\mascot\*.py"; DestDir: "{app}\tools\mascot"; \
+    Flags: ignoreversion
+
 ; Not the release's README.txt: that one is the green package's by-hand copying
 ; guide. This is the counterpart for someone who already ran the installer.
 ;

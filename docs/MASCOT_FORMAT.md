@@ -456,8 +456,16 @@ VERDICT: PASS  (编译通过 + 反证报在我的文件上)
 工具：Aseprite（最顺，直接导出帧序列）、Krita、Photoshop 的"导出图层为文件"、GIMP。
 都能导出 `00.png 01.png …` 这种命名。
 
-**自查**（不用装插件）：
+**自查**（不用装插件，也不用装 Python 库 —— 两个脚本都只用标准库）：
 
 ```bash
-<python> _ws/_mascot_spike/validate.py "<你的角色文件夹>"
+python tools/mascot/validate.py "<你的角色文件夹>"    # 合法吗？哪里不合法？
+python tools/mascot/preview.py  "<你的角色文件夹>"    # 生成 preview.html，双击看它动
 ```
+
+脚本随安装包发在 `安装目录\tools\mascot\`（绿色包在发布目录的 `tools\mascot\`），
+源文件在仓库的 `tools/mascot/`。`validate.py` 是**规格的可执行版本**：C++ 那份读取
+（`Source/ui/MascotPack.h`）必须与它逐条一致，两边不一致时以本文档为准。
+
+`preview.html` 是真的在 120×120 的窗口里放：内边距 6、底部 BPM 条 20、剩下的
+108×88 才是画布 —— 所以「角色画到边界外了没有」这件事，肉眼一看就知道。
