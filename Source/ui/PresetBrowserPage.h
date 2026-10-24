@@ -521,13 +521,19 @@ namespace osui
 
     inline void PresetBrowserPage::markDuplicates()
     {
-        //  Two entries can be the same file because the roots overlap: Serum 2
-        //  Presets\Presets\S1 Presets is a junction onto the Serum tree, so the
-        //  walk (which follows it - findChildFiles defaults to that) reports
-        //  every Serum preset a second time under the Serum 2 root. Measured:
-        //  7916 entries, 4363 distinct files, 3553 duplicates, and every one of
-        //  the 3553 groups is the same preset under the names "Serum" and
-        //  "Serum 2" - the Serum 2 side always arriving through "S1 Presets".
+        //  Kept after the scanner started pruning links (collectPresets in
+        //  PluginProcessor.cpp): that fix removes the one overlap this machine
+        //  had, but a root pair can still overlap in ways the scan cannot see -
+        //  two SETUP paths beneath one another, a copy made by hand.  This is
+        //  the net under that, and it now costs nothing because it finds nothing.
+        //
+        //  What it was built for: Serum 2 Presets\Presets\S1 Presets is a
+        //  junction onto the Serum tree, so the walk (findChildFiles follows it
+        //  by default) reported every Serum preset a second time under the
+        //  Serum 2 root.  Measured then: 7916 entries, 4362 distinct files,
+        //  3553 duplicates, and every one of the 3553 groups was the same
+        //  preset under the names "Serum" and "Serum 2" - the Serum 2 side
+        //  always arriving through "S1 Presets".
         //
         //  The test is where the file really is, because the two paths differ
         //  and the names are identical. File::getLinkedTarget() is the one API
