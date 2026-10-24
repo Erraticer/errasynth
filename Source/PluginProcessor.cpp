@@ -1540,6 +1540,56 @@ const juce::File& ErraSynthAudioProcessor::erraSynthFactoryModulesDir()
     return dir;
 }
 
+// Characters ship beside the binary for the same reason the modules do, and are
+// found by the same OS-only lookup: inside a host, currentApplicationFile is the
+// *host's* exe, so JUCE has no answer here.
+//
+// Not compiled in through BinaryData, where the shipped skin lives.  A skin is
+// one file nobody is expected to open; a character is a folder of frames whose
+// whole purpose as an example is to be looked at, copied and edited, and
+// pack-release.sh already walks these folders to place them beside each format.
+// That is the same argument faust/README.md makes for the modules being files.
+//
+// The folder is deliberately not created when absent, for the same reason the
+// factory Modules folder is not: an install that ships no characters is a valid
+// install, and creating an empty folder would turn "not shipped" into "shipped,
+// empty".
+const juce::File& ErraSynthAudioProcessor::erraSynthFactoryMascotsDir()
+{
+    static const juce::File dir = []
+    {
+#if JUCE_WINDOWS
+        HMODULE module = nullptr;
+        // FROM_ADDRESS wants an address inside *this* module; this function's own
+        // address is the shortest way to say that, and UNCHANGED_REFCOUNT means
+        // nothing has to be released afterwards.
+        if (::GetModuleHandleExW (GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                                      | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                  reinterpret_cast<LPCWSTR> (&erraSynthFactoryMascotsDir),
+                                  &module) != 0)
+        {
+            wchar_t path[4096] = {};
+            if (::GetModuleFileNameW (module, path, (DWORD) (sizeof (path) / sizeof (path[0]))) > 0)
+                return juce::File (juce::String (path))
+                           .getParentDirectory()
+                           .getChildFile ("mascots");
+        }
+#elif JUCE_MAC
+        // Inside a VST3 bundle that file is Contents/MacOS/ErraSynth, so this
+        // resolves to Contents/MacOS/mascots - the binary's neighbour, which is
+        // what the Windows branch finds and what pack-release.sh copies into.
+        Dl_info info {};
+        if (::dladdr (reinterpret_cast<const void*> (&erraSynthFactoryMascotsDir), &info) != 0
+            && info.dli_fname != nullptr)
+            return juce::File (juce::String (info.dli_fname))
+                       .getParentDirectory()
+                       .getChildFile ("mascots");
+#endif
+        return juce::File();
+    }();
+    return dir;
+}
+
 // A module's path, as recorded in a project, is absolute.  That makes moving or
 // renaming the folder it lived in break every project that used it, and the only
 // repair is a file picker per module.  The layout, though, is a rule, and a rule
@@ -2501,8 +2551,12 @@ namespace
     //  tree has.
     const char* const kMascotReadmeText = R"MASCOT(ErraSynth  ——  自己做一个小人（mascot）
 
-这个文件夹里，每个子文件夹就是一个小人。插件自带的是 Default。
-（把 Default 删掉，小人会回到内置的那个，而且不会自己长回来。）
+这个文件夹里，每个子文件夹就是一个小人。
+首次运行会铺进来 %SHIPPED%（删掉其中一个，它不会自己长回来；
+把整个文件夹清空，下次启动会重新铺一遍）。
+
+Default 是插件用代码画出来的 —— 画布跟你自己画的一样，最适合当模板复制。
+其余几套是图片素材，风格可能和 Default 不同，也一样可以改。
 
 换小人：右键点小人，选 Character，再选一个。不用重启。
 
@@ -2541,7 +2595,8 @@ namespace
    格子按阅读顺序排：先左到右，再上到下。每格必须正好是画布的整数倍
    （216 x 176 就是 2 倍）。cols / rows 必须是整数，写 8.0 或 true 都不行。
 
-mascot.json 平时不用动。里面的 "name" 改了，菜单就显示那个名字。
+mascot.json 平时不用动。菜单里显示的是**文件夹名**，所以改名就改文件夹名。
+（json 里的 "name" 只给 validate / preview 显示用，不影响菜单。）
 
 
 【自查】
@@ -2566,14 +2621,22 @@ preview 会在角色文件夹里生成 preview.html，双击就看见它动起�
   你画成什么样，它就跑成什么样。
 )MASCOT";
 
-    void writeMascotReadme (const juce::File& rootDir)
+    //  `shipped` is the list of characters this install carries, already spelled
+    //  for a reader ("Default / Pip").  Passed in rather than worked out here so
+    //  this stays a function about writing one file, and so the answer comes from
+    //  the place that had to determine it anyway.  Substituted rather than
+    //  concatenated because the sentence has to stay readable in the source -
+    //  %SHIPPED% is visible where it sits, a string built from three pieces is
+    //  not.
+    void writeMascotReadme (const juce::File& rootDir, const juce::String& shipped)
     {
         const juce::File readme = rootDir.getChildFile ("README.txt");
 
         if (readme.existsAsFile())
             return;
 
-        readme.replaceWithText (juce::String::fromUTF8 (kMascotReadmeText));
+        readme.replaceWithText (juce::String::fromUTF8 (kMascotReadmeText)
+                                    .replace ("%SHIPPED%", shipped));
     }
 } // namespace
 
@@ -2592,17 +2655,53 @@ void ErraSynthAudioProcessor::ensureFactoryMascot()
     if (! dir.isDirectory() && dir.createDirectory().failed())
         return;
 
+    //  Which characters this install carries, worked out first and used twice:
+    //  the readme names them, and the seeding below copies them.  Determined
+    //  before the readme is written because the file that says "these are the
+    //  ones you got" has to be written by whoever knows the answer.
+    //
+    //  A folder counts as a character only if it carries a mascot.json, so a
+    //  stray directory in the shipped tree is neither named in the readme nor
+    //  copied into the user's folder.
+    juce::Array<juce::File> packs;
+    {
+        const juce::File factory = erraSynthFactoryMascotsDir();
+
+        if (factory.isDirectory())
+        {
+            factory.findChildFiles (packs, juce::File::findDirectories, false);
+
+            //  Backwards, because remove() shifts everything after the index.
+            for (int i = packs.size(); --i >= 0;)
+                if (! packs[i].getChildFile ("mascot.json").existsAsFile())
+                    packs.remove (i);
+        }
+    }
+
     //  The readme goes down before the "is this library in use" test below, and
     //  that is deliberate: it is for whoever opens this folder, and the user who
     //  has already drawn a character is exactly the one who might come back to
     //  it for a detail.  It is also the one thing here that *is* restored - a
     //  missing manual is a missing manual, not a statement about the library.
-    writeMascotReadme (dir);
+    {
+        //  Default is listed whether or not this install ships it, because it is
+        //  in the folder by the time anyone reads this either way (drawn below),
+        //  and a readme that named only the shipped packs would leave unexplained
+        //  the one character everybody copies.
+        juce::StringArray names;
+        names.add (osui::mascot::kDefaultPackName);
+
+        for (const auto& pack : packs)
+            if (! pack.getFileName().equalsIgnoreCase (osui::mascot::kDefaultPackName))
+                names.add (pack.getFileName());
+
+        writeMascotReadme (dir, names.joinIntoString (" / "));
+    }
 
     //  Any character folder at all means the folder is in use - a user who drew
     //  one, or renamed ours, owns it and does not need seeding.  This is also
-    //  what makes deleting the shipped character a real deletion rather than
-    //  something that comes back next launch.
+    //  what makes deleting one of the shipped characters a real deletion rather
+    //  than something that comes back next launch.
     {
         juce::Array<juce::File> existing;
         dir.findChildFiles (existing, juce::File::findDirectories, false);
@@ -2611,7 +2710,30 @@ void ErraSynthAudioProcessor::ensureFactoryMascot()
             return;
     }
 
+    //  Default first, and always drawn rather than shipped: it is the one the
+    //  readme points at when it says "copy this folder and rename it", and the
+    //  one thing an install that carries no characters still has to end up with.
+    //  A release that ships characters of its own adds them below; a hand-built
+    //  tree, or an older package, is left with exactly the one character it had
+    //  before this existed.
     writeCharacterPack (dir.getChildFile (osui::mascot::kDefaultPackName));
+
+    //  Then the characters this build carries.  Whole folders, copied one at a
+    //  time so a character cannot arrive as a mascot.json with no frames - the
+    //  loader reads a short pack as a broken one and drops to the built-in
+    //  vector, which would look like "the shipped character is blank" rather than
+    //  like a copy that did not finish.
+    //
+    //  Skipping an existing target cannot normally fire: this whole block is only
+    //  reached when the library was empty.  It is here so that moving this call
+    //  to somewhere less exclusive stays safe.
+    for (const auto& pack : packs)
+    {
+        const juce::File target = dir.getChildFile (pack.getFileName());
+
+        if (! target.exists())
+            pack.copyDirectoryTo (target);
+    }
 }
 
 bool ErraSynthAudioProcessor::savePreset (const juce::File& f){

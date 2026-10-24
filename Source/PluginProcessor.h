@@ -137,6 +137,13 @@ public:
     //  vector character, rendered to PNG with the same geometry the editor draws
     //  it with.  Shipping pre-made PNGs would be a second description of what
     //  the character looks like, free to drift from the first.
+    //
+    //  The packs under resources/mascots/ are a different thing and are copied in
+    //  beside it: they are not a second description of Default, they are *other*
+    //  characters, and no vector code draws them.  So a fresh install now starts
+    //  with Default - still drawn, still the template the readme tells you to
+    //  copy - plus whatever characters the release shipped.  See
+    //  erraSynthFactoryMascotsDir().
     static void ensureFactoryMascot();
 
     // ---- preset save ----
@@ -766,6 +773,16 @@ public:
     // callers must treat that as "no factory modules", never as a reason to
     // fall back to a Documents path.
     static const juce::File& erraSynthFactoryModulesDir();
+
+    // The characters this build ships, found the same way and beside the same
+    // binary - standalone exe, VST2 dll, VST3 bundle.  Same "empty File means
+    // none shipped" contract: callers must read that as "this install carries no
+    // factory characters", never as a reason to look in a Documents path.
+    //
+    // One folder per character, so a character travels as one thing: mascot.json
+    // and both clip folders arrive together or not at all, which is the same
+    // reason the factory modules are copied one folder at a time.
+    static const juce::File& erraSynthFactoryMascotsDir();
 
     // ---- host transport, for the interface --------------------------------
     // processBlock already reads both of these every block, for the engine's own
