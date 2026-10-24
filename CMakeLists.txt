@@ -139,6 +139,10 @@ target_sources(ErraSynth PRIVATE
     # plain-C++ seam and its own translation unit for the same reason as the
     # line above - <sapi.h> pulls in <windows.h>.
     Source/ui/SapiSpeech.cpp
+    # The TRANSCRIBE page: a file in, notes on the roll. Its own translation unit
+    # because it owns real state - the loaded PCM, the selection, a worker thread
+    # - where every other page in this folder is a header the editor includes.
+    Source/ui/TranscribePage.cpp
 
     # ---- Transcribe: the sample -> MIDI infrastructure ----
     # What survived the MATCH teardown, and what it is for now.  ONNX Runtime is

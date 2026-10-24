@@ -30,6 +30,7 @@ namespace ostr
 struct EngineParams
 {
     double bpm = 120.0;             // the transport tempo the ticks are relative to
+    double startSeconds = 0.0;      // where the segment being transcribed begins
     double maxSourceSeconds = 0.0;  // 0 = just the two bars the roll can hold
     bool   mergeHarmonics = true;   // see mergeHarmonicFamilies() in the .cpp
     DecodeParams decode;
@@ -44,6 +45,7 @@ struct EngineResult
     int    droppedOver   = 0;       // notes that fell past the two bars
     int    droppedFull   = 0;       // notes the roll had no room for (kMaxNotes)
     int    frames        = 0;       // posterior frames the model produced
+    double startSeconds  = 0.0;     // where reading actually began (clamped)
     double sourceSeconds = 0.0;     // audio actually fed to the model
     bool   truncated     = false;   // the file was longer than maxSourceSeconds
     double elapsedMs     = 0.0;

@@ -1185,6 +1185,22 @@ float ErraSynthAudioProcessor::samplePreviewPhase() const
     return previewFrom_ + p * (previewTo_ - previewFrom_);
 }
 
+void ErraSynthAudioProcessor::previewTranscribeSegment (const float* pcm, int length, double sourceRate)
+{
+    //  setSource() overwrites whatever the SAMPLE page last pushed, including
+    //  its length, so a press here after a press there cannot leave the two
+    //  spliced together. It also clears the "active" flag before the copy, so
+    //  the audio thread stops reading the old buffer before it is replaced.
+    if (pcm == nullptr || length < 2 || sourceRate <= 0.0)
+    {
+        samplePreview_.reset();
+        return;
+    }
+
+    samplePreview_.setSource (pcm, length, sourceRate);
+    samplePreview_.start();
+}
+
 // ================= external control =================
 void ErraSynthAudioProcessor::ensureControlServer()
 {

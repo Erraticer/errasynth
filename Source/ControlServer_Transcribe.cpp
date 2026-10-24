@@ -66,6 +66,13 @@ juce::String ControlServer::handleTranscribe (const Json& request, const Json& e
         if (request.count ("maxSeconds") && request["maxSeconds"].is_number())
             params.maxSourceSeconds = request["maxSeconds"].get<double>();
 
+        //  Where the segment starts.  Not used by the page in P1 (it always
+        //  sends its selection) but the acceptance probes need it to show that
+        //  a selection really moves the read window instead of just changing
+        //  its length.
+        if (request.count ("startSeconds") && request["startSeconds"].is_number())
+            params.startSeconds = request["startSeconds"].get<double>();
+
         //  Left at 0 by default, which means "exactly the two bars the roll can
         //  hold": decoding 30 s only to drop 169 of the notes is both slower and
         //  a worse answer than not reading them.
@@ -130,6 +137,7 @@ juce::String ControlServer::handleTranscribe (const Json& request, const Json& e
         b["droppedOver"]  = result.droppedOver;
         b["droppedFull"]  = droppedFull;
         b["frames"]       = result.frames;
+        b["startSeconds"] = result.startSeconds;
         b["sourceSeconds"] = result.sourceSeconds;
         b["truncated"]    = result.truncated;
         b["elapsedMs"]    = result.elapsedMs;

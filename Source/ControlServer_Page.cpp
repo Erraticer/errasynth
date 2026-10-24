@@ -28,6 +28,7 @@
 #include "PluginProcessor.h"
 
 #include "ui/ErraSynthEditor.h"      // the editor that owns the pages
+#include "ui/TranscribePage.h"       // `page file=` hands a file to this one
 
 using namespace errasynth_control;
 
@@ -69,6 +70,16 @@ juce::String ControlServer::handlePage (const Json& request, const Json& envelop
     juce::String inFront;
     juce::StringArray known;
 
+    //  Optional: hand a file to the page that just came forward. Only TRANSCRIBE
+    //  takes one today, and it is here rather than in a command of its own
+    //  because it is the same question `snapshot` asks - "what does this page
+    //  look like" - for a page whose empty state is the least interesting thing
+    //  about it. Without it the loaded state has no testable entry point at all:
+    //  injected clicks do not reach this editor (measured, see the banner above)
+    //  and a native file dialog cannot be driven from a check.
+    const std::string loadPath = request.value ("file", std::string());
+    bool fileHanded = false;
+
     if (! onMessageThread ([&] {
             if (auto* editor = dynamic_cast<ErraSynthEditor*> (processor.getActiveEditor()))
             {
@@ -83,6 +94,12 @@ juce::String ControlServer::handlePage (const Json& request, const Json& envelop
                 inFront = editor->currentPageName();
                 known   = editor->pageNames();
                 moved   = true;
+
+                if (! loadPath.empty())
+                    if (auto* page = dynamic_cast<osui::TranscribePage*> (editor->currentPage()))
+                    {
+                        fileHanded = page->loadFile (juce::File (juce::String (loadPath)));
+                    }
             }
         }))
         return fail ("the editor did not answer in time");
@@ -154,10 +171,12 @@ juce::String ControlServer::handlePage (const Json& request, const Json& envelop
         Json payload = Json::object();
         payload["page"] = inFront.toStdString();     // the tab, not the request
         payload["snapshot"] = written.toStdString();
+        payload["fileHanded"] = fileHanded;
         return reply (payload, envelope);
     }
 
     Json payload = Json::object();
     payload["page"] = inFront.toStdString();
+    payload["fileHanded"] = fileHanded;
     return reply (payload, envelope);
 }

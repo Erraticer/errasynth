@@ -177,20 +177,30 @@ EngineResult transcribeInto (const std::string& path,
                                   * (double) errasynth::NotePattern::kTicksPerStep
                                   * (double) errasynth::NotePattern::kStepsPerBeat;
 
-    //  How much audio is worth reading.  The roll holds two bars; anything past
-    //  that is decoded and then thrown away, which is both slower and a lie
-    //  about what the caller got.  Default to exactly the two bars and let a
-    //  caller ask for more (P2 gives the UI a range selector).
+    //  How much audio is worth reading.  The roll only holds kMaxTicks; anything
+    //  past that is decoded and then thrown away, which is both slower and a lie
+    //  about what the caller got.  Default to exactly the roll's span and let a
+    //  caller ask for less - the page does, because the user drags a selection.
     const double maxSeconds = params.maxSourceSeconds > 0.0
                                   ? params.maxSourceSeconds
                                   : (double) errasynth::NotePattern::kMaxTicks / ticksPerSecond;
 
-    //  Read at most maxSeconds, and never more than the file holds.
+    //  Where the segment starts.  The page lets the user drag a selection, and
+    //  "transcribe the part I chose" has to mean the part they chose rather
+    //  than the start of the file with a different length.
     const juce::int64 available = reader->lengthInSamples;
     const juce::int64 wanted    = (juce::int64) std::llround (maxSeconds * sr);
-    const juce::int64 toRead    = available > 0 ? std::min (available, wanted) : wanted;
 
-    result.truncated = available > toRead;
+    const juce::int64 startAt = juce::jlimit<juce::int64> (
+        0,
+        available > 1 ? available - 1 : 0,
+        (juce::int64) std::llround (std::max (0.0, params.startSeconds) * sr));
+
+    const juce::int64 remaining = available > 0 ? available - startAt : wanted;
+    const juce::int64 toRead    = available > 0 ? std::min (remaining, wanted) : wanted;
+
+    result.startSeconds = (double) startAt / sr;
+    result.truncated    = available > 0 && remaining > toRead;
 
     if (toRead <= 0)
     {
@@ -200,7 +210,7 @@ EngineResult transcribeInto (const std::string& path,
 
     juce::AudioBuffer<float> buffer ((int) reader->numChannels, (int) toRead);
 
-    if (! reader->read (&buffer, 0, (int) toRead, 0, true, true))
+    if (! reader->read (&buffer, 0, (int) toRead, startAt, true, true))
     {
         result.error = "read failed: " + file.getFileName().toStdString();
         return result;
