@@ -9,7 +9,7 @@
 #include "RecordingPage.h"          // the REC tab: the synth's own output, captured and edited
 #include "PianoRollPage.h"          // the ROLL tab: the step grid that plays the pattern
 #include "PresetBrowserPage.h"      // the PRESETS tab: the library every other tab loads from
-#include "MatchPage.h"              // the MATCH tab: a piece of audio in, a patch out
+#include "TranscribePage.h"          // the TRANSCRIBE tab: a recording in, notes out
 #include "UserModulesPage.h"
 #include "WavetableEditorOverlay.h"   // ERRA_SYNTH_WT_EDIT=1, see its banner
 #include "WavetableEditorPage.h"      // O-1d: the page a double click opens
@@ -5111,15 +5111,16 @@ void ErraSynthEditor::buildPages()
     presetsPage_ = new osui::PresetBrowserPage (proc_);
     ostheme::tagSection ((*presetsPage_), ostheme::SectionId::presets);
 
-    // ---- MATCH --------------------------------------------------------------
-    //  Audio in, patch out: the page where a recorded sound is measured and
-    //  turned into something the synth can play. It sits just before PRESETS
-    //  because those two are the pair about *where a patch comes from* — one
-    //  finds an existing one, this one makes a new one — while everything to
-    //  the left is about the patch that is already loaded. See the banner in
-    //  MatchPage.h for why it is a page and not a button.
-    matchPage_ = new osui::MatchPage (proc_);
-    ostheme::tagSection ((*matchPage_), ostheme::SectionId::match);
+    // ---- TRANSCRIBE ---------------------------------------------------------
+    //  Audio in, notes out. This slot used to hold MATCH, which made a patch out
+    //  of a recording by cutting one period of it into a wavetable; the engine
+    //  was aligned to the reference presets to the float32 floor and still
+    //  sounded wrong, because the thing being aligned was weak. It is gone -
+    //  tag `match-final-20261024`, archive in D:/errasynth-archive - and the
+    //  page now produces what a recording actually contains. See the banner in
+    //  TranscribePage.h and docs/TRANSCRIBE_PLAN.md.
+    transcribePage_ = new osui::TranscribePage (proc_);
+    ostheme::tagSection ((*transcribePage_), ostheme::SectionId::transcribe);
 
     // ---- the strip -----------------------------------------------------------
     //  The order the pages appear in, written out in one place. It used to be
@@ -5164,7 +5165,7 @@ void ErraSynthEditor::buildPages()
         place ("MATRIX",  matrixPage_);
         place ("ROLL",    rollPage_);
         place ("REC",     recPage_);
-        place ("MATCH",   matchPage_);
+        place ("TRANSCRIBE", transcribePage_);
         place ("PRESETS", presetsPage_);
     }
 
@@ -5365,11 +5366,12 @@ void ErraSynthEditor::timerCallback()
     if (presetsPage_ != nullptr)
         presetsPage_->syncFromEngine();
 
-    // The MATCH page reads the same fact for its foot line, and nothing else:
-    // the source it was handed and the bands it compares are things the user
-    // drove, so they change on a click rather than on a tick.
-    if (matchPage_ != nullptr)
-        matchPage_->syncFromEngine();
+    // The TRANSCRIBE page has nothing to poll yet. It will: the transcription
+    // runs on a pool and the page draws its progress, which is exactly the kind
+    // of fact no click can trigger. Left wired so that arrives as a body here
+    // rather than as a new call site nobody thinks to add.
+    if (transcribePage_ != nullptr)
+        transcribePage_->syncFromEngine();
 
     bar_.refresh();
 
@@ -5411,16 +5413,16 @@ bool ErraSynthEditor::dockAppliesToCurrentPage() const
     // nobody can drag anything onto. The page has 24 rows at 567 high against 13
     // at 311, which is the difference between scrolling and not.
     //
-    // MATCH is the fourth, and for the two reasons at once: it is a page of
-    // readouts and plots carved out of the page's own height, and where it does
-    // carry a control the control is a button rather than a knob to drop a
-    // curve onto. The 256px go to the bands, which is the panel that decides
-    // whether the feature worked.
+    // TRANSCRIBE is the fourth, and for the two reasons at once: it is a page of
+    // a waveform and a note grid carved out of the page's own height, and where
+    // it does carry a control the control is a button rather than a knob to drop
+    // a curve onto. The 256px go to the grid, which is the panel that shows
+    // whether the transcription was right.
     //
     // The keyboard is a separate decision - see keyboardAppliesToCurrentPage().
     const auto* current = tabs_.getCurrentContentComponent();
     return current != aiPage_ && current != rollPage_ && current != presetsPage_
-        && current != matchPage_;
+        && current != transcribePage_;
 }
 
 bool ErraSynthEditor::keyboardAppliesToCurrentPage() const
@@ -5724,6 +5726,20 @@ void ErraSynthEditor::showPage (const juce::String& name)
             return;
         }
     }
+}
+
+juce::StringArray ErraSynthEditor::pageNames() const
+{
+    return tabs_.getTabbedButtonBar().getTabNames();
+}
+
+juce::String ErraSynthEditor::currentPageName() const
+{
+    const auto names = tabs_.getTabbedButtonBar().getTabNames();
+    const int index = tabs_.getTabbedButtonBar().getCurrentTabIndex();
+
+    return juce::isPositiveAndBelow (index, names.size()) ? names[index]
+                                                          : juce::String();
 }
 
 void ErraSynthEditor::openReport()

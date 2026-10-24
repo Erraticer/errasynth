@@ -206,13 +206,14 @@ public:
 
     //  The render above, without the numbers taken off it.
     //
-    //  Two callers: analyseLoadedPreset (which wants the fingerprint) and the
-    //  MATCH page's GROW search (which wants the samples - it renders 218
-    //  candidates and would be paying for a JSON parse and a table of statistics
-    //  it never reads on every one of them). Split rather than copied, because
-    //  the search's distance is only comparable to the page's band numbers if
-    //  both are looking at the same render, and two render paths would drift the
-    //  day one of the quiet-flush or time-zero details is touched.
+    //  Split from analyseLoadedPreset (which wants only the fingerprint) rather
+    //  than copied, so a caller that wants the samples does not pay for a JSON
+    //  parse and a table of statistics it never reads - and so the two cannot
+    //  drift apart the day one of the quiet-flush or time-zero details is
+    //  touched. The samples-wanting caller used to be the MATCH page's GROW
+    //  search; that search and its page are gone (tag `match-final-20261024`),
+    //  so a `dumpTo` caller today is new code and should say why it needs the
+    //  audio rather than the numbers.
     //
     //  `prepare` runs inside the measurement window: after the audio thread is
     //  parked and before the callback lock is taken. That is the only place a

@@ -100,10 +100,10 @@ target_sources(ErraSynth PRIVATE
     Source/ControlServer_Library.cpp
     Source/ControlServer_Generate.cpp
     Source/ControlServer_Note.cpp
-    # drives the MATCH page: load a recording, press its button, read back what
-    # the page says. The only family that needs an editor window, because the
-    # page is the editor's - see the banner in ControlServer_Match.cpp.
-    Source/ControlServer_Match.cpp
+    # the editor itself: `page` brings a tab to the front and renders it (the tab
+    # bar has no seam a synthetic click can reach), and `shapetest` times a wave
+    # shape rebuild. Both outlived the page they used to be filed under.
+    Source/ControlServer_Page.cpp
     # the piano roll's note pattern over the port: get / set / clear / load /
     # export. Its own translation unit like the rest, and the only family that
     # marshals every write to the message thread - the pattern is the editor's
@@ -136,21 +136,18 @@ target_sources(ErraSynth PRIVATE
     # line above - <sapi.h> pulls in <windows.h>.
     Source/ui/SapiSpeech.cpp
 
-    # ---- SynthMatch: the Syntheon sample -> preset engine ----
-    # One translation unit per stage so a mismatch can be localised instead of
-    # guessed at: pitch (CREPE), onsets + monotonise (librosa), the wavetable cut,
-    # loudness, and the ADSR head.  MatchEngine.cpp is the only one that knows the
-    # order.  ONNX Runtime is NOT linked - OrtRuntime.cpp resolves OrtGetApiBase
-    # through LoadLibrary, so a missing DLL degrades to "engine unavailable"
-    # instead of the host refusing to load the plug-in (see OrtRuntime.h).
-    Source/SynthMatch/MatchEngine.cpp
-    Source/SynthMatch/PitchTrack.cpp
-    Source/SynthMatch/OnsetTrack.cpp
-    Source/SynthMatch/WavetablePick.cpp
-    Source/SynthMatch/Loudness.cpp
-    Source/SynthMatch/OrtRuntime.cpp
-    Source/SynthMatch/OrtSession.cpp
-    Source/SynthMatch/SynthMatchPaths.cpp
+    # ---- Transcribe: the sample -> MIDI infrastructure ----
+    # What survived the MATCH teardown, and what it is for now.  ONNX Runtime is
+    # still NOT linked - OrtRuntime.cpp resolves OrtGetApiBase through
+    # LoadLibrary, so a missing DLL degrades to "engine unavailable" instead of
+    # the host refusing to load the plug-in (see OrtRuntime.h).  That property
+    # mattered enough to keep the whole loader across the rewrite.
+    #
+    # The engine itself (audio -> posteriorgrams -> notes) lands here in P1; the
+    # plan and its acceptance criteria are in docs/TRANSCRIBE_PLAN.md.
+    Source/Transcribe/OrtRuntime.cpp
+    Source/Transcribe/OrtSession.cpp
+    Source/Transcribe/TranscribePaths.cpp
 
     # "Which step of teardown froze the host".  Its own translation unit for
     # exactly the reason two lines up, and this one was learned by breaking the
@@ -939,22 +936,28 @@ endif()
 # empty until the generated header exists.
 add_dependencies(ErraSynth ErraSynthAgentDocs)
 
-# ---- the Syntheon engine's two model files and its runtime ------------------
+# ---- the transcribe engine's model file and its runtime ---------------------
 #
 # These are files, not compiled-in binary data, and that is deliberate:
 # juce_add_binary_data puts its payload in the module's data section, which the
-# loader maps into the address space *whole*. The CREPE model is 85 MB; a host
-# that never opens MATCH would pay for it in every instance of the plug-in. As
-# files they cost nothing until a conversion runs, and the page degrades to
-# "engine unavailable" when they are missing instead of failing to load.
+# loader maps into the address space *whole*. Basic Pitch is only 226 KB, so the
+# argument is weaker than it was for MATCH's 85 MB CREPE - but the second half
+# still holds: as files the page degrades to "engine unavailable" when they are
+# missing, instead of the plug-in failing to load for every user who never opens
+# the page.
 #
 # The destination is each format target's own binary directory:
 #   Standalone  .../Standalone/models/           + .../Standalone/onnxruntime.dll
 #   VST3        .../ErraSynth.vst3/Contents/x86_64-win/models/
 #   VST         .../VST/ErraSynth.dll's directory
-# which is exactly the search order in SynthMatch/SynthMatchPaths.cpp and
-# OrtRuntime.cpp. copy_if_different, so a relink does not rewrite 85 MB.
-set(ERRA_SYNTH_MATCH_MODELS "${CMAKE_CURRENT_SOURCE_DIR}/resources/models")
+# which is exactly the search order in Transcribe/TranscribePaths.cpp and
+# OrtRuntime.cpp.
+#
+# The model copy is guarded on existence rather than on a variable so P1 can drop
+# resources/models/basic_pitch.onnx in without touching this file. Nothing is
+# copied today, because nothing is there yet.
+set(ERRA_TRANSCRIBE_MODELS "${CMAKE_CURRENT_SOURCE_DIR}/resources/models")
+set(ERRA_TRANSCRIBE_MODEL  "${ERRA_TRANSCRIBE_MODELS}/basic_pitch.onnx")
 set(ERRA_ORT_BINARY        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/onnxruntime/lib/onnxruntime.dll")
 
 foreach (erra_format_target ErraSynth_Standalone ErraSynth_VST3 ErraSynth_VST)
@@ -963,13 +966,17 @@ foreach (erra_format_target ErraSynth_Standalone ErraSynth_VST3 ErraSynth_VST)
             COMMAND ${CMAKE_COMMAND} -E make_directory
                     "$<TARGET_FILE_DIR:${erra_format_target}>/models"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    "${ERRA_SYNTH_MATCH_MODELS}/crepe_model.onnx"
-                    "${ERRA_SYNTH_MATCH_MODELS}/wtsv2_tail.onnx"
-                    "$<TARGET_FILE_DIR:${erra_format_target}>/models/"
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
                     "${ERRA_ORT_BINARY}"
                     "$<TARGET_FILE_DIR:${erra_format_target}>/"
-            COMMENT "Syntheon models + onnxruntime next to ${erra_format_target}"
+            COMMENT "onnxruntime next to ${erra_format_target}"
             VERBATIM)
+        if (EXISTS "${ERRA_TRANSCRIBE_MODEL}")
+            add_custom_command (TARGET ${erra_format_target} POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                        "${ERRA_TRANSCRIBE_MODEL}"
+                        "$<TARGET_FILE_DIR:${erra_format_target}>/models/"
+                COMMENT "basic_pitch.onnx next to ${erra_format_target}"
+                VERBATIM)
+        endif ()
     endif ()
 endforeach ()

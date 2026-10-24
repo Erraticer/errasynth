@@ -4,7 +4,7 @@
 
 #include "OrtSession.h"
 #include "OrtRuntime.h"
-#include "SynthMatchPaths.h"
+#include "TranscribePaths.h"
 
 #include <windows.h>
 
@@ -12,7 +12,7 @@
 
 #include "onnxruntime_c_api.h"
 
-namespace ossm
+namespace ostr
 {
 namespace
 {
@@ -301,18 +301,11 @@ OrtSession& lazyModel (OrtSession& slot, const char* fileName, bool& tried)
 
 } // namespace
 
-OrtSession& crepeSession()
+OrtSession& basicPitchSession()
 {
     static OrtSession session;
     static bool tried = false;
-    return lazyModel (session, "crepe_model.onnx", tried);
+    return lazyModel (session, kBasicPitchModel, tried);
 }
 
-OrtSession& tailSession()
-{
-    static OrtSession session;
-    static bool tried = false;
-    return lazyModel (session, "wtsv2_tail.onnx", tried);
-}
-
-} // namespace ossm
+} // namespace ostr

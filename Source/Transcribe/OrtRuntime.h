@@ -16,7 +16,7 @@
 struct OrtApi;
 struct OrtApiBase;
 
-namespace ossm
+namespace ostr
 {
 
 class OrtRuntime
@@ -46,4 +46,4 @@ private:
     bool tried_ = false;
 };
 
-} // namespace ossm
+} // namespace ostr

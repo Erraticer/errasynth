@@ -1,58 +1,60 @@
-# The Syntheon engine's two model files
+# The transcribe engine's model file
 
-Both are loaded at conversion time by `Source/SynthMatch/` and both are copied
-next to each format's binary by the build. They are **not** compiled in — see
-`third_party/onnxruntime/README.md` for why an 85 MB model must not be mapped
-into every plugin instance.
+One file, and it is not here yet — it lands in P1 of
+`docs/TRANSCRIBE_PLAN.md`. This README is written first so the file has a
+declared provenance before it has a checksum, which is the order that stops a
+model of unknown origin from being committed "just to make it run".
 
 | File | Size | What it is | Licence |
 |---|---|---|---|
-| `crepe_model.onnx` | 85 MB | CREPE pitch tracker, the `full` capacity model, exported to ONNX | **MIT** (torchcrepeV2 / CREPE) |
-| `wtsv2_tail.onnx` | 17 KB | The ADSR head of Syntheon's WTSv2, cut from the full checkpoint | **Apache-2.0** (Syntheon) |
+| `basic_pitch.onnx` | 230,444 B | Spotify Basic Pitch, ICASSP 2022, the `nmp` graph | **Apache-2.0** (code *and* weights) |
 
-## `crepe_model.onnx`
+## Where it comes from
 
-Taken unmodified from `torchcrepeV2/assets/crepe_model.onnx` (the package the
-Syntheon inference code imports). CREPE itself is Kim et al., *"CREPE:
-A Convolutional Representation for Pitch Estimation"* (ICASSP 2018); the MIT
-licence travels with the torchcrepe implementation.
-
-Input is a block of 1024 samples at 16 kHz, normalised per frame; output is a
-360-bin pitch posterior over 32.70–2006.6 Hz at 20 cents per bin.
-`Source/SynthMatch/PitchTrack.cpp` runs the Viterbi decode and the ±4-bin
-weighted average over it.
-
-## `wtsv2_tail.onnx`
-
-**This one is derived, and the derivation is the point.** Syntheon's `WTSv2`
-checkpoint is a 700 MB+ model whose `forward()` spends most of its cost building
-a `signal` (harmonic + noise) so the *training* loss can compare audio. Nothing
-downstream of `signal` flows back into what a `.vital` preset needs:
+Taken unmodified from `spotify/basic-pitch`, `basic_pitch/saved_models/icassp_2022/nmp.onnx`
+(tf2onnx 1.15.1 export, opset 15). No conversion, no quantization, no layer
+touched — if the checksum ever differs from the one below, the file was not taken
+from there.
 
 ```
-adsr       <- loudness  -> attack_gru / decay_gru / sustain_gru -> *_head
-attention  <- wavetables-> attention_wt1 -> softmax
+sha256  2c3c1d144bfa61ad236e92e169c13535c880469a12a047d4e73451f2c059a0ec
 ```
 
-So the exported graph takes `loudness (1,400,1)` and `wavetables (1,1,512)` and
-returns `attack`, `decay`, `sustain`, `attention`. Measured agreement with the
-original PyTorch forward pass over the three reference materials:
-**max absolute difference 1.1e-7**, i.e. float32 noise.
+That value matches both the official repository and an independent redistribution
+on Hugging Face (`Andremi/audioweb-models`, published as `analysis/basic_pitch_nmp.onnx`),
+which is the check that makes "this is the real model" a measurement rather than
+a claim.
 
-The export script and its reference dump live in the working notes
-(`D:\synth-eval\export_onnx.py`), not in this repo — the model is what ships, and
-re-deriving it needs the upstream checkpoint, which is not ours to redistribute.
+## What it is, measured rather than read
 
-Note that `wavetables` has **no effect** on the ADSR outputs: measured, feeding a
-different wavetable moves attack/decay/sustain by exactly zero. It is still an
-input because the graph's `attention` branch reads it, and `attention` is 1.0 for
-a single-wavetable model regardless of its value (a one-element softmax).
+```
+input    [N, 43844, 1] float32      43844 = 22050 * 2 - 256, i.e. two seconds
+output   [N, 172, 88]               note posteriorgram   (88 keys, A0 27.5 Hz up)
+         [N, 172, 88]               onset posteriorgram
+         [N, 172, 264]              contour, 3 bins per semitone
+params   36,037                     ops: Conv x32, Pad x24, Slice x11, Reshape x67
+speed    13.4 ms per 2-second window (CPU, ONNX Runtime 1.31, this machine)
+```
 
-## If a model is missing
+The graph takes **raw audio** and does its own CQT internally, which is why there
+is no feature extractor in `Source/Transcribe/` — the old pipeline needed CREPE
+(85 MB) plus a hand-cut period; this one needs a 226 KB file and no front end.
 
-`SynthMatch/SynthMatchPaths.cpp` searches, in order: `ERRA_SYNTH_MATCH_DIR`, the
+Which output is which is **not** in the ONNX (they are named
+`StatefulPartitionedCall:0/1/2`). Measured, and it is the opposite of the order
+they are listed in: `:2` is the note posteriorgram, `:1` is onset, `:0` is the
+contour. Getting this backwards produces exactly zero notes on real material, so
+it is written down here instead of being rediscovered.
+
+## If the model is missing
+
+`Transcribe/TranscribePaths.cpp` searches, in order: `ERRA_SYNTH_MATCH_DIR`, the
 binary's own `models/` folder, the VST3 bundle's `Contents/Resources/models/`,
 and six levels up the tree looking for `resources/models/` (so a binary run
 straight out of a build directory finds the repo copy). When none of them holds
-both files, the MATCH page says "engine unavailable" and nothing else changes —
-every other tab keeps working.
+the file, the TRANSCRIBE page says "engine unavailable" and nothing else
+changes — every other tab keeps working.
+
+The environment variable keeps its old `ERRA_SYNTH_MATCH_DIR` name because
+verification harnesses and the capture skill set it; renaming it would break
+them silently for the sake of tidiness.

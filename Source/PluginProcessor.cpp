@@ -3526,7 +3526,7 @@ bool ErraSynthAudioProcessor::renderLoadedNote (double seconds, int note, float 
     //
     //  Bypassed here and nowhere else: playing the patch back still goes through
     //  the chain, which is what a render should do.  Only the diagnostic looks
-    //  past it, and the MATCH page says so.
+    //  past it, and the analysis reply says so.
     struct RackBypass
     {
         explicit RackBypass (vital::UserModuleRack* r) : rack (r)

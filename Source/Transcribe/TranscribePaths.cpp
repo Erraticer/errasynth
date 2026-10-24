@@ -2,13 +2,13 @@
 #define WIN32_LEAN_AND_MEAN
 #define _CRT_SECURE_NO_WARNINGS
 
-#include "SynthMatchPaths.h"
+#include "TranscribePaths.h"
 
 #include <windows.h>
 #include <cstdlib>
 #include <vector>
 
-namespace ossm
+namespace ostr
 {
 namespace
 {
@@ -67,9 +67,6 @@ std::string join (const std::string& a, const char* b)
     out += b;
     return out;
 }
-
-const char* kCrepeModel  = "crepe_model.onnx";
-const char* kWtsTailModel = "wtsv2_tail.onnx";
 
 } // namespace
 
@@ -135,8 +132,7 @@ std::string modelsDirectory()
 
     for (const std::string& dir : candidates)
     {
-        if (fileExists (join (dir, kCrepeModel))
-            && fileExists (join (dir, kWtsTailModel)))
+        if (fileExists (join (dir, kBasicPitchModel)))
             return dir;
     }
 
@@ -153,4 +149,4 @@ std::string modelFile (const char* fileName)
     return fileExists (path) ? path : std::string();
 }
 
-} // namespace ossm
+} // namespace ostr
