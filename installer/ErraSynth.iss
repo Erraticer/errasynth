@@ -265,6 +265,14 @@ Source: "{#ReleaseDir}\VST\Modules\*"; DestDir: "{code:Vst2BaseDir}\ErraSynth\Mo
 Source: "{#ReleaseDir}\VST\*.dll"; DestDir: "{code:Vst2BaseDir}\ErraSynth"; \
     Excludes: "ErraSynth.dll"; Flags: ignoreversion; Check: WantVst2
 
+; The transcribe engine's model, for the VST2 build only. Standalone and VST3 get
+; theirs from the recursive entries above; this format names its files one by
+; one, so models\ has to be named too. Left out, this build alone would report
+; "engine unavailable" while the same binary in the other two formats transcribes
+; - the kind of difference nobody thinks to check, because it is one installer.
+Source: "{#ReleaseDir}\VST\models\*"; DestDir: "{code:Vst2BaseDir}\ErraSynth\models"; \
+    Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist; Check: WantVst2
+
 ; GPLv3 section 6 says the licence and the corresponding-source pointer travel
 ; with the binary. They are small; they go next to it. Note this is the release's
 ; SOURCE.md - installed, but deliberately not shown as a wizard page (decision 5).
