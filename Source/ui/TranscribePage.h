@@ -1,98 +1,204 @@
 #pragma once
+#include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_gui_basics/juce_gui_basics.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <memory>
+#include <string>
+#include <vector>
 
 #include "ErraSynthTheme.h"
 #include "NeuStyle.h"
+#include "NotePattern.h"
 #include "PluginProcessor.h"
+#include "Transcribe/TranscribeEngine.h"
 
 // ============================================================================
 //  TRANSCRIBE — a recording goes in, notes come out.
 //
-//  What this page replaced, and why
-//  --------------------------------
-//  It replaced MATCH, which turned a recording into a *patch*: take the audio,
-//  find one period of it, install that period as oscillator 0's wavetable and
-//  guess an ADSR for it. That engine was faithfully ported from Syntheon's
-//  research code - alignment measured at 2.4e-07 against the reference presets,
-//  float32 floor - and it still sounded wrong, because the parts being aligned
-//  were weak:
+//  It replaced MATCH, which turned a recording into a *patch*: one period cut
+//  out of the file and installed as oscillator 0's wavetable, plus an ADSR
+//  guessed from a loudness curve. Aligning a weak model perfectly still gives a
+//  weak sound, so the feature is gone (tag `match-final-20261024`) and what
+//  stands here produces the thing a recording actually contains: note events.
 //
-//    - the wavetable was not synthesised, it was *cut*: one period lifted out of
-//      the recording. Chords, pads and anything with a moving spectrum cannot
-//      survive that, and upstream labels the routine "VERY BUGGY CODE".
-//    - the ADSR was decided by three GRUs that see one loudness curve and no
-//      spectrum at all, so "pluck" and "pad" differ only in how fast the level
-//      falls.
+//  The one interaction, and why it is shaped this way
+//  --------------------------------------------------
+//  A file comes in two ways — dropped on the page, or picked through the
+//  chooser — and both land in the same place: a waveform with a selection on
+//  it. The selection is the whole point. The model reads one roll's worth at
+//  a time because that is what the roll holds, and on a full mix it hears the bass
+//  line rather than the melody unless the user frames the part they meant. So
+//  the page does not guess: it shows the file, defaults to the whole roll,
+//  and lets the selection be dragged to whatever part the user is actually
+//  after. What is transcribed is what is highlighted.
 //
-//  Aligning a weak model perfectly still gives you a weak sound. So the feature
-//  is gone (tag `match-final-20261024`, archive in D:/errasynth-archive), and
-//  what stands here instead produces the thing a recording actually contains:
-//  note events.
+//  Holding the selection plays it. Not a note — the PCM goes straight into the
+//  output through the SAMPLE page's preview player, so the patch's envelope,
+//  filters and master level are all out of the path and the user hears the
+//  file rather than their instrument. That is the only way to answer "is this
+//  the part I want" before spending a transcription on it.
 //
-//  What it will be
-//  ---------------
-//  Spotify Basic Pitch, as ONNX: 226 KB, 36,037 parameters, raw 22.05 kHz audio
-//  in, three posteriorgrams out (onset / note / contour), polyphonic and CPU
-//  only - measured 13.4 ms per two-second window with the ONNX Runtime already
-//  vendored for the old engine. The model and the decoding rules are Apache-2.0.
-//  Plan and acceptance criteria: docs/TRANSCRIBE_PLAN.md.
+//  Three deliberate omissions
+//  --------------------------
+//    * no .mid export — the roll is the product; an exported file would lose
+//      the pattern edits the user is about to make to it
+//    * no tempo matching — the selection lands at its own speed, and notes
+//      that run past the roll are counted and reported rather than
+//      stretched to fit. A one-bar phrase stretched over four is a wrong
+//      answer that looks like a right one
+//    * no transcription on the message thread — the ONNX call runs on a worker
+//      and only the finished notes cross back, so the roll is written once,
+//      atomically, and the UI is never blocked behind an inference
 //
-//  Three outputs, and they do not have the same limits:
-//    EXPORT .mid   the whole performance, pitch bends included
-//    TO PATTERN    the visible two bars, into the piano roll. NotePattern holds
-//                  256 notes over 768 ticks and Note has no bend field, so this
-//                  is a window onto the performance, not a copy of it.
-//    DRAG OUT      the same .mid, into a DAW
-//
-//  This file is the P0 skeleton: the page exists, the tab exists, the build is
-//  green, and there is no engine behind it yet. P1 puts Basic Pitch behind the
-//  control port, P2 builds the panels above.
+//  Acceptance criteria and the numbers behind them: docs/HANDOFF_TRANSCRIBE.md.
 // ============================================================================
 
 namespace osui
 {
 
-class TranscribePage : public juce::Component
+class TranscribePage : public juce::Component,
+                       public juce::FileDragAndDropTarget,
+                       private juce::Timer
 {
 public:
-    explicit TranscribePage (ErraSynthAudioProcessor& p)
-        : proc_ (p)
-    {
-    }
+    explicit TranscribePage (ErraSynthAudioProcessor& p);
+    ~TranscribePage() override;
 
-    /** The editor's timer. Nothing to poll yet - the page has no state that
-        anything but the user can change. */
-    void syncFromEngine() {}
+    /** The editor's timer. Nothing here polls the engine — a transcription
+        reports back through callAsync — so this only keeps the elapsed readout
+        honest while a job is running. */
+    void syncFromEngine();
 
-    void paint (juce::Graphics& g) override
-    {
-        auto r = getLocalBounds().reduced (osui::metrics::kGapSection, osui::metrics::kGapSection);
+    /** Loads a file as if it had been dropped on the page.
 
-        g.setColour (kHeadingText);
-        g.setFont (juce::Font (juce::FontOptions (16.0f)));
-        g.drawText ("TRANSCRIBE", r.removeFromTop (24), juce::Justification::centredLeft);
+        Public because the control port's `page file=` uses it. Injected clicks
+        do not reach this editor (ControlServer_Page.cpp measured it), so there
+        is no other way for a check to photograph the loaded state - and a page
+        that can only be tested by hand does not get tested. */
+    bool loadFile (const juce::File&);
 
-        g.setColour (kBorder.withAlpha (0.35f));
-        g.fillRect (r.removeFromTop (1));
-        r.removeFromTop (osui::metrics::kGap);
+    void paint (juce::Graphics&) override;
+    void resized() override;
 
-        g.setColour (kBodyText);
-        g.setFont (juce::Font (juce::FontOptions (13.0f)));
-        g.drawText ("A recording goes in, notes come out.",
-                    r.removeFromTop (20), juce::Justification::centredLeft);
+    void mouseMove  (const juce::MouseEvent&) override;
+    void mouseExit  (const juce::MouseEvent&) override;
+    void mouseDown  (const juce::MouseEvent&) override;
+    void mouseDrag  (const juce::MouseEvent&) override;
+    void mouseUp    (const juce::MouseEvent&) override;
 
-        r.removeFromTop (osui::metrics::kGap);
-        g.setColour (kOffText.withAlpha (0.75f));
-        g.drawText ("Engine not wired yet - this is the P0 skeleton.",
-                    r.removeFromTop (20), juce::Justification::centredLeft);
-        g.drawText ("Plan: docs/TRANSCRIBE_PLAN.md",
-                    r.removeFromTop (20), juce::Justification::centredLeft);
-    }
+    //  The JUCE build in this tree predates FileDragAndDropTarget::SourceDetails:
+    //  the file-drop interface here is the StringArray one, which is why these
+    //  four names differ from the DragAndDropTarget family used elsewhere.
+    bool isInterestedInFileDrag (const juce::StringArray&) override;
+    void fileDragEnter (const juce::StringArray&, int, int) override;
+    void fileDragExit  (const juce::StringArray&) override;
+    void filesDropped  (const juce::StringArray&, int, int) override;
 
 private:
-    //  proc_ is unused until P1. Held in the constructor so every call site that
-    //  builds a page with the processor does not have to be found again then.
-    [[maybe_unused]] ErraSynthAudioProcessor& proc_;
+    // ---- state --------------------------------------------------------------
+    enum class State { empty, loaded, running, done, failed };
+
+    //  What the press that is currently down is doing. A press inside the
+    //  selection starts an audition and only becomes a move once it has
+    //  travelled past kMoveSlop — so the two gestures can share the same
+    //  pixels without either of them needing a modifier key.
+    enum class Grab { none, create, leftEdge, rightEdge, move };
+
+    static constexpr float kHandleGrab = 6.0f;   // px either side of an edge
+    static constexpr float kMoveSlop   = 4.0f;   // px before an audition becomes a move
+    static constexpr int   kPeaks      = 2048;   // waveform buckets, not frames
+    static constexpr double kMinSelection = 0.05;
+
+    class Job;
+
+    // ---- file ---------------------------------------------------------------
+    void openChooser();
+    void clearFile();
+    void buildPeaks();
+    void resetSelection();
+
+    // ---- audition -----------------------------------------------------------
+    void startAudition();
+    void stopAudition();
+
+    // ---- transcription ------------------------------------------------------
+    void beginTranscribe();
+    void finishJob (const ostr::EngineResult&, std::vector<errasynth::Note>);
+
+    // ---- layout -------------------------------------------------------------
+    juce::Rectangle<int> content() const;
+    juce::Rectangle<int> headerRow() const;
+    juce::Rectangle<int> dropArea() const;
+    juce::Rectangle<int> fileRow() const;
+    juce::Rectangle<int> waveArea() const;
+    juce::Rectangle<int> selectionRow() const;
+    juce::Rectangle<int> actionRow() const;
+    juce::Rectangle<int> statusRow() const;
+
+    // ---- geometry -----------------------------------------------------------
+    double xToSeconds (float x) const;
+    float  secondsToX (double s) const;
+    double currentBpm() const;
+    double barsSeconds() const;          // the span the roll can hold
+    double maxSelectionSeconds() const;  // min(file, bars)
+    void   clampSelection();
+    bool   overWave (juce::Point<float>) const;
+
+    // ---- paint helpers ------------------------------------------------------
+    void paintHeader (juce::Graphics&);
+    void paintDropArea (juce::Graphics&);
+    void paintFileRow (juce::Graphics&);
+    void paintWave (juce::Graphics&);
+    void paintSelectionRow (juce::Graphics&);
+    void paintActionRow (juce::Graphics&);
+    void paintStatus (juce::Graphics&);
+
+    void dress (juce::TextButton&, bool on);
+
+    //  juce::Timer::timerCallback is pure virtual, so this is not optional.
+    void timerCallback() override;
+
+    // ---- members ------------------------------------------------------------
+    ErraSynthAudioProcessor& proc_;
+
+    std::unique_ptr<juce::FileChooser> chooser_;
+    std::unique_ptr<Job> job_;
+
+    juce::TextButton choose_, clear_, transcribe_;
+
+    juce::File file_;
+    std::vector<float> pcm_;          // mono, at the file's own rate
+    std::vector<float> peaksLo_, peaksHi_;
+    double rate_ = 44100.0;
+    double seconds_ = 0.0;
+
+    double selStart_ = 0.0;
+    double selEnd_ = 0.0;
+
+    //  Drag bookkeeping: the selection as it stood when the press landed, so a
+    //  move applies a delta to a fixed origin instead of accumulating.
+    double dragSelStart_ = 0.0;
+    double dragSelEnd_ = 0.0;
+    double dragAnchor_ = 0.0;
+    float  dragAnchorX_ = 0.0f;
+    bool   dragMoved_ = false;
+
+    Grab   grab_ = Grab::none;
+    bool   auditioning_ = false;
+    bool   dragOver_ = false;
+    bool   hovering_ = false;
+
+    State  state_ = State::empty;
+    juce::String message_;
+
+    int    notesPlaced_ = 0;
+    int    notesDropped_ = 0;
+    juce::String rangeText_;
+    double elapsedMs_ = 0.0;
+    double jobStartedAt_ = 0.0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TranscribePage)
 };

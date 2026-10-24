@@ -109,6 +109,10 @@ target_sources(ErraSynth PRIVATE
     # marshals every write to the message thread - the pattern is the editor's
     # document (see the banner in ControlServer_Pattern.cpp).
     Source/ControlServer_Pattern.cpp
+    # audio file -> notes on the roll; the only family that reads from disk and
+    # runs the model, so it marshals a finished note list onto the message thread
+    # rather than holding the roll while ONNX runs (ControlServer_Transcribe.cpp)
+    Source/ControlServer_Transcribe.cpp
     # plan / collect / open a diagnostics bundle over the port, through the same
     # osui::diagnostics collector the SETUP page's button uses
     Source/ControlServer_Diagnostics.cpp
@@ -135,6 +139,10 @@ target_sources(ErraSynth PRIVATE
     # plain-C++ seam and its own translation unit for the same reason as the
     # line above - <sapi.h> pulls in <windows.h>.
     Source/ui/SapiSpeech.cpp
+    # The TRANSCRIBE page: a file in, notes on the roll. Its own translation unit
+    # because it owns real state - the loaded PCM, the selection, a worker thread
+    # - where every other page in this folder is a header the editor includes.
+    Source/ui/TranscribePage.cpp
 
     # ---- Transcribe: the sample -> MIDI infrastructure ----
     # What survived the MATCH teardown, and what it is for now.  ONNX Runtime is
@@ -148,6 +156,9 @@ target_sources(ErraSynth PRIVATE
     Source/Transcribe/OrtRuntime.cpp
     Source/Transcribe/OrtSession.cpp
     Source/Transcribe/TranscribePaths.cpp
+    Source/Transcribe/BasicPitch.cpp
+    Source/Transcribe/NoteDecoder.cpp
+    Source/Transcribe/TranscribeEngine.cpp
 
     # "Which step of teardown froze the host".  Its own translation unit for
     # exactly the reason two lines up, and this one was learned by breaking the

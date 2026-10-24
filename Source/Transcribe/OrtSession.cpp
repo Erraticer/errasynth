@@ -131,6 +131,8 @@ bool OrtSession::run1 (const char* inputName,
                        const char* outputName,
                        std::vector<float>& out)
 {
+    std::lock_guard<std::mutex> lock (mutex_);
+
     if (session_ == nullptr)
         return false;
 
@@ -197,6 +199,8 @@ bool OrtSession::run2 (const char* inputA, const float* a, const std::vector<int
                        const char* const* outputNames, int numOutputs,
                        std::vector<std::vector<float>>& out)
 {
+    std::lock_guard<std::mutex> lock (mutex_);
+
     if (session_ == nullptr || numOutputs <= 0)
         return false;
 
@@ -265,6 +269,93 @@ bool OrtSession::run2 (const char* inputA, const float* a, const std::vector<int
         api->GetTensorTypeAndShape (outputs[(size_t) i], &shapeInfo);
         size_t count = 1;
         api->GetTensorShapeElementCount (shapeInfo, &count);
+        api->ReleaseTensorTypeAndShapeInfo (shapeInfo);
+
+        float* raw = nullptr;
+        api->GetTensorMutableData (outputs[(size_t) i], (void**) &raw);
+        out[(size_t) i].assign (raw, raw + count);
+
+        api->ReleaseValue (outputs[(size_t) i]);
+    }
+
+    return true;
+}
+
+bool OrtSession::run1N (const char* inputName,
+                        const float* data, const std::vector<int64_t>& shape,
+                        const char* const* outputNames, int numOutputs,
+                        std::vector<std::vector<float>>& out,
+                        std::vector<std::vector<int64_t>>* shapesOut)
+{
+    std::lock_guard<std::mutex> lock (mutex_);
+
+    if (session_ == nullptr || numOutputs <= 0)
+        return false;
+
+    const OrtApi* api = OrtRuntime::shared().api();
+    if (api == nullptr)
+        return false;
+
+    size_t elements = 1;
+    for (int64_t d : shape)
+        elements *= (size_t) d;
+
+    OrtMemoryInfo* info = nullptr;
+    if (api->CreateCpuMemoryInfo (OrtArenaAllocator, OrtMemTypeDefault, &info) != nullptr)
+        return false;
+
+    OrtValue* input = nullptr;
+    OrtStatus* status = api->CreateTensorWithDataAsOrtValue (
+        info, const_cast<float*> (data), elements * sizeof (float),
+        shape.data(), shape.size(), ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &input);
+
+    if (status != nullptr)
+    {
+        error_ = api->GetErrorMessage (status);
+        api->ReleaseStatus (status);
+        api->ReleaseMemoryInfo (info);
+        return false;
+    }
+
+    const char* inNames[] = { inputName };
+    std::vector<OrtValue*> outputs ((size_t) numOutputs, nullptr);
+
+    status = api->Run (session_, nullptr, inNames,
+                       (const OrtValue* const*) &input, 1,
+                       outputNames, numOutputs, outputs.data());
+
+    api->ReleaseValue (input);
+    api->ReleaseMemoryInfo (info);
+
+    if (status != nullptr)
+    {
+        error_ = api->GetErrorMessage (status);
+        api->ReleaseStatus (status);
+        return false;
+    }
+
+    out.assign ((size_t) numOutputs, {});
+
+    if (shapesOut != nullptr)
+        shapesOut->assign ((size_t) numOutputs, {});
+
+    for (int i = 0; i < numOutputs; ++i)
+    {
+        OrtTensorTypeAndShapeInfo* shapeInfo = nullptr;
+        api->GetTensorTypeAndShape (outputs[(size_t) i], &shapeInfo);
+
+        size_t count = 1;
+        api->GetTensorShapeElementCount (shapeInfo, &count);
+
+        if (shapesOut != nullptr)
+        {
+            size_t rank = 0;
+            api->GetDimensionsCount (shapeInfo, &rank);
+            std::vector<int64_t> dims (rank, 0);
+            api->GetDimensions (shapeInfo, dims.data(), rank);
+            (*shapesOut)[(size_t) i] = std::move (dims);
+        }
+
         api->ReleaseTensorTypeAndShapeInfo (shapeInfo);
 
         float* raw = nullptr;

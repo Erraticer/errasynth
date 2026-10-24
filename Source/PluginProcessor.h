@@ -705,6 +705,17 @@ public:
     //  its own cannot say.
     float samplePreviewPeak() const { return samplePreview_.lastPeak(); }
 
+    //  ---- the TRANSCRIBE page's segment audition ----
+    //  The same player, a different source. The page owns the file it read and
+    //  hands over just the selected window, mixed to mono, so holding the
+    //  selection plays exactly the audio that is about to be transcribed - not
+    //  the whole song, and not through any patch. Re-pushed on every press
+    //  rather than cached here: the window is at most two bars, and a copy kept
+    //  in the processor would have to be invalidated whenever the page loads a
+    //  different file.
+    void previewTranscribeSegment (const float* pcm, int length, double sourceRate);
+    void stopTranscribeSegmentPreview() { samplePreview_.stop(); }
+
     // ---- external control (see ControlServer.h) ----
     // Called from the control server thread after it writes a control, so the host's
     // copy of the parameter follows. Deferred to the message thread because

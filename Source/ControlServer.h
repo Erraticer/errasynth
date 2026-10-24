@@ -109,6 +109,11 @@ private:
     // the editor's document. See ControlServer_Pattern.cpp.
     juce::String handlePattern (const nlohmann::json& request, const nlohmann::json& envelope);
 
+    // Audio file -> notes on the roll. Its own family rather than a `pattern`
+    // action because it is the only command that reads from disk and runs the
+    // model; see ControlServer_Transcribe.cpp for the threading split.
+    juce::String handleTranscribe (const nlohmann::json& request, const nlohmann::json& envelope);
+
     // plan / collect / open the diagnostics bundle. Same osui::diagnostics the
     // SETUP page's button calls, so an agent that cannot click still gets the
     // list the user would have seen.

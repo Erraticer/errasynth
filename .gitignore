@@ -122,3 +122,7 @@ faust/node_modules/
 site/_dist/
 # deploy.py also packs _dist.zip for Cloudflare's drag-and-drop route.
 site/_dist.zip
+
+# The transcription model is not vendored: CMake copies it when present and
+# degrades to "engine unavailable" when it is not (see docs/HANDOFF_TRANSCRIBE.md §3.1).
+resources/models/*.onnx
