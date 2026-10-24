@@ -91,16 +91,16 @@ private:
     juce::String handleMod (const nlohmann::json& request, const nlohmann::json& envelope);
     juce::String handlePreset (const nlohmann::json& request, const nlohmann::json& envelope);
     juce::String handleAnalyze (const nlohmann::json& request, const nlohmann::json& envelope);
-    //  A file rather than a render: what the MATCH page reads before there is a
+    //  A file rather than a render: what a recording measures before there is a
     //  patch to analyse. Shares the descriptor definitions with handleAnalyze
     //  (see SampleAnalyzer.h) so the two cannot disagree.
     juce::String handleSample (const nlohmann::json& request, const nlohmann::json& envelope);
     juce::String handleLibrary (const nlohmann::json& request, const nlohmann::json& envelope);
     juce::String handleGenerate (const nlohmann::json& request, const nlohmann::json& envelope);
-    //  Driving the MATCH page: load a file, press its button, read back what it
-    //  says. The page is the editor's, so this is the one family that needs a
-    //  window and fails when there is none - see ControlServer_Match.cpp.
-    juce::String handleMatch (const nlohmann::json& request, const nlohmann::json& envelope);
+    //  The editor, not the instrument: bring a tab to the front and render it,
+    //  and time a wave shape rebuild. The page half needs a window and fails
+    //  when there is none - see ControlServer_Page.cpp.
+    juce::String handlePage (const nlohmann::json& request, const nlohmann::json& envelope);
     juce::String handleNote (const nlohmann::json& request, Client& client, const nlohmann::json& envelope);
 
     // The piano roll's note pattern: get / set / clear / load / export (a .mid).

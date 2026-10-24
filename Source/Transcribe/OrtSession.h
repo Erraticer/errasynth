@@ -1,12 +1,13 @@
 //  A single ONNX session, owned by RAII.
 //
-//  Two models are loaded and both live for the process lifetime: crepe_model.onnx
-//  is 89 MB and re-reading it per analysis would dominate the analysis time, and
-//  wtsv2_tail.onnx is 17 KB so caching it is free.  Loading is lazy and behind
-//  OrtRuntime, so a machine without onnxruntime.dll simply never gets a session.
+//  One model, and it lives for the process lifetime: basic_pitch.onnx is 226 KB,
+//  so re-reading it per transcription would cost more than the transcription
+//  itself.  Loading is lazy and behind OrtRuntime, so a machine without
+//  onnxruntime.dll simply never gets a session - the page says "engine
+//  unavailable" instead of the plug-in refusing to load.
 //
 //  Note the deliberate `::OrtSession` spelling: ONNX Runtime's C API names its
-//  session type OrtSession too, and inside namespace ossm the unqualified name
+//  session type OrtSession too, and inside namespace ostr the unqualified name
 //  would resolve to this class.  Same for the handle typedef below.
 #pragma once
 
@@ -17,7 +18,7 @@
 struct OrtSession;
 struct OrtValue;
 
-namespace ossm
+namespace ostr
 {
 
 using OrtSessionHandle = ::OrtSession;
@@ -68,10 +69,7 @@ private:
     std::string error_;
 };
 
-/** The single process-wide CREPE session, opened on first use. */
-OrtSession& crepeSession();
+/** The single process-wide Basic Pitch session, opened on first use. */
+OrtSession& basicPitchSession();
 
-/** The single process-wide ADSR/attention session, opened on first use. */
-OrtSession& tailSession();
-
-} // namespace ossm
+} // namespace ostr

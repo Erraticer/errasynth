@@ -196,7 +196,7 @@ namespace ostheme
         //  inserting one in the middle would silently move dock / keyboard /
         //  plots onto the wrong slots in every skin already written. Tab order
         //  is decided in ErraSynthEditor's place() list, not here.
-        match,       // the MATCH page: audio in, patch out
+        transcribe,  // the TRANSCRIBE page: audio in, notes out
         count
     };
 
@@ -224,7 +224,7 @@ namespace ostheme
             { "dock",     SectionId::dock     },
             { "keyboard", SectionId::keyboard },
             { "plots",    SectionId::plots    },
-            { "match",    SectionId::match    },
+            { "transcribe", SectionId::transcribe },
         };
         countOut = (int) (sizeof (kKeys) / sizeof (kKeys[0]));
         return kKeys;

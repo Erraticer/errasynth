@@ -3,14 +3,14 @@
 #define _CRT_SECURE_NO_WARNINGS
 
 #include "OrtRuntime.h"
-#include "SynthMatchPaths.h"
+#include "TranscribePaths.h"
 
 #include <windows.h>
 #include <vector>
 
 #include "onnxruntime_c_api.h"
 
-namespace ossm
+namespace ostr
 {
 namespace
 {
@@ -107,4 +107,4 @@ OrtRuntime& OrtRuntime::shared()
     return runtime;
 }
 
-} // namespace ossm
+} // namespace ostr

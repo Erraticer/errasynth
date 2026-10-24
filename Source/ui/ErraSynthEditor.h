@@ -32,7 +32,7 @@ class FxPedalsPage;   // defined in FxPedals.h, owned by the tabs
 class RecordingPage;   // defined in RecordingPage.h, owned by the tabs
 class PianoRollPage;   // defined in PianoRollPage.h, owned by the tabs
 class PresetBrowserPage;   // defined in PresetBrowserPage.h, owned by the tabs
-class MatchPage;   // defined in MatchPage.h, owned by the tabs
+class TranscribePage;   // defined in TranscribePage.h, owned by the tabs
 class UserModulesPage;   // defined in UserModulesPage.h, owned by the tabs
 class WavetableEditorOverlay;   // see WavetableEditorOverlay.h
 class SampleZoneOverlay;        // see SampleZoneOverlay.h
@@ -937,21 +937,24 @@ public:
     // wants to drive it without going through a popup menu.
     void setUiScale (float s);
 
-    // The MATCH page, for the control port. A page whose whole content arrives
-    // through a gesture is a page nothing can verify by clicking: a synthetic
-    // click that misses looks exactly like a feature that does not work. This is
-    // the same reason the page's own setSource/setAnalysis seam exists - they
-    // were written to be driven, and this is the door they were missing.
-    //
-    // Null when the editor has not built its pages yet; every caller checks.
-    osui::MatchPage* matchPage() const { return matchPage_; }
-
     // Opens a page by the name on its tab. Two callers: a connection's menu,
     // which should not have to know which index the matrix happens to be, and
     // the control port's `page` command, which uses it to put a page in front of
     // a screenshot. Public for the second reason - the tab bar itself is the one
     // part of this editor that a click cannot be trusted to reach.
     void showPage (const juce::String& name);
+
+    // The page currently in front, whatever it is. The tab bar's own accessor,
+    // exposed so `page ... snapshot=<path>` can render "whatever the router just
+    // brought forward" instead of naming one page and being wrong about the rest.
+    juce::Component* currentPage() const { return tabs_.getCurrentContentComponent(); }
+
+    // Which tab that is, and what the whole strip holds. `showPage` on a name
+    // that does not exist moves nothing and says nothing, so a caller that only
+    // believes its own request would photograph the page it was already on and
+    // call it a pass.
+    juce::String currentPageName() const;
+    juce::StringArray pageNames() const;
 
     // dropping a preset anywhere on the window loads it
     bool isInterestedInFileDrag (const juce::StringArray& files) override;
@@ -1165,11 +1168,11 @@ private:
     // anything else on purpose: the scan it paints from is 750 ms, so it is paid
     // when the page is opened instead. See the banner in PresetBrowserPage.h.
     osui::PresetBrowserPage* presetsPage_ = nullptr;   // owned by the tabs
-    // The MATCH page: a piece of audio goes in, a patch comes out. Polled for
-    // the same single thing the preset browser is - the loaded patch's name,
-    // which a load from anywhere can move under it. Everything else on the page
-    // changes when the user acts on the page, so nothing else is on the timer.
-    osui::MatchPage* matchPage_ = nullptr;   // owned by the tabs
+    // The TRANSCRIBE page. Nothing on it is polled yet: its content is a file the
+    // user dropped and notes an engine produced, both of which arrive on a click.
+    // It will be polled when the transcription moves to a pool and the page draws
+    // its progress - the point of wiring it now is that the call site exists.
+    osui::TranscribePage* transcribePage_ = nullptr;   // owned by the tabs
     // The mapping report is an overlay inside the editor's own bounds rather
     // than a window of its own - see the note in ImportReportPanel.h.
     std::unique_ptr<osui::ImportReportPanel> reportPanel_;

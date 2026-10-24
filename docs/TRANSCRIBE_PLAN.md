@@ -237,3 +237,40 @@ P0 和 P1 之间没有依赖倒置：P0 先让页面能编译，P1 让引擎出�
 
 拍板后我按 P0 → P1 走，P1 完成先给你一份控制口跑出来的音符对照（合成素材 + 真实素材），
 确认转谱质量可接受再做 UI。
+
+---
+
+## 11. P0 落地记录（2026-10-24）
+
+已执行，构建 `exit=0`、`error C` 零处，产物 `D:/osb-ws_sample2midi`。
+
+**删除**：`MatchPage.h`(1,852) / `ControlServer_Match.cpp`(307) / `SynthMatch` 引擎与切表
+(1,125) / `MatchTable.h`(94) / `MatchInput.h`(208) / `init.vital` / CREPE 85 MB + tail——
+合计 49 个文件、**-11,946 行**（含四份对齐文档与 sample2preset 工具组）。
+
+**保留并改名**：`SynthMatch/{OrtRuntime,OrtSession,SynthMatchPaths}` → `Source/Transcribe/`，
+命名空间 `ossm` → `ostr`，路径头改 `TranscribePaths`；`resampleTo16k` 那套窗口 sinc 随
+`MatchInput.h` 一起归档，P1 以 `TranscribeInput.h` 的形式带着 22050 目标率回来。
+
+**两处原本会被顺手删掉的东西，已单独接住**：
+
+1. `page` / `shapetest` 原挂在 `ControlServer_Match.cpp` 里，与 MATCH 无关。
+   `page` 是**所有截图验证的唯一通道**（tab bar 没有可注入 click 的缝隙），删掉会静默
+   断掉整条验证链。已迁到 `Source/ControlServer_Page.cpp`。
+2. `page ... snapshot` 原来写死渲染 match 页。现在渲染**当前页**（`currentPage()`），
+   并且回**真实的标签名**而不是请求里的名字 —— 实测：改之前 `page MATCH` 回 `ok` 并
+   返回一张 TRANSCRIBE 的图，一个还在用旧标签名的 harness 会把它当成"页还在"。
+
+**验收（在产物上跑，脚本 `_ws/scratch/check_p0.py`）**：
+
+```
+ping                          {"ok": true}
+page TRANSCRIBE + snapshot     写出 PNG，页面渲染正常
+page MATCH                     {"error": "no page named 'MATCH'; the strip holds:
+                                AI, OSC, SAMPLE, FX, MODULES, MATRIX, ROLL, REC,
+                                TRANSCRIBE, PRESETS (in front now: TRANSCRIBE)"}
+match ...                      {"error": "unknown cmd: match"}
+help                           不再列 match，仍列 page
+```
+
+标签栏实测 10 个标签在 1060 逻辑宽下全部完整显示，`TRANSCRIBE` 未被裁切。

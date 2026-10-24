@@ -540,8 +540,8 @@ juce::String ControlServer::reply (Json b, const Json& envelope) const
 //   handleWrite       set, setMany, reset
 //   handleMod         the modulation matrix
 //   handlePreset      import, save, preset
-//   handleMatch       match (sample -> preset through the Syntheon engine) and
-//                     page (bring a tab to the front, for screenshots)
+//   handlePage        page (bring a tab to the front, for screenshots) and
+//                     shapetest (what a wave shape rebuild costs)
 //   handleAnalyze     analyze/render/export - measurements of the loaded patch,
 //                     and the wav + preset + sidecar set built from one render
 //   handleLibrary     the four on-disk sample libraries
@@ -590,9 +590,9 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
     //  Right after analyze: both answer "what does this measure", and the docs
     //  that describe one are the docs a reader checks the other against.
     if (auto r = handleSample     (request, envelope); r.isNotEmpty()) return r;
-    //  `match` sits beside `sample` because it is the same recording seen from
-    //  the other end: sample measures a file, match turns one into a patch.
-    if (auto r = handleMatch      (request, envelope); r.isNotEmpty()) return r;
+    //  The editor comes right after the measurements: `page` is how anything
+    //  visual gets verified, and it is the only command that needs a window.
+    if (auto r = handlePage       (request, envelope); r.isNotEmpty()) return r;
     if (auto r = handleLibrary    (request, envelope); r.isNotEmpty()) return r;
     if (auto r = handleGenerate   (request, envelope); r.isNotEmpty()) return r;
     // Last of the positional families, and the only one that takes no client

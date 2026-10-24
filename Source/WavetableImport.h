@@ -19,10 +19,6 @@
 //          the samples come from a dropped file, and the conversion is chosen
 //          by where in the picture the file was let go
 //
-//      MATCH's BUILD                        (Source/ui/MatchPage.h)
-//          the samples come from the file the analyser measured, and the
-//          conversion is chosen by the periodicity verdict
-//
 //  Copying the ~15 lines that read the reader and call initFromAudioFile() is
 //  how the "kFreqInterpolate because a plain wav has no fade metadata" reasoning
 //  ends up true in one copy and stale in the other - it already happened once
