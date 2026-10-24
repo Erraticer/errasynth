@@ -6,6 +6,7 @@
 #include "FxpImporter.h"
 #include "FxpVitalConverter.h"
 #include "ui/UiSettings.h"
+#include "ui/ModDrag.h"        // osui::moddrag::trace - the preview's source line
 #include "ui/MascotPack.h"      // kDefaultPackName - the factory character's folder
 #include "ai/AgentKnowledge.h"  // the user half of the AI's knowledge lives in Documents
 #include "FxpExporter.h"
@@ -1026,6 +1027,97 @@ bool ErraSynthAudioProcessor::voicesActive()
         return false;
     const float voices = status->value()[0];
     return ! status->isClearValue (voices) && voices > 0.5f;
+}
+
+// ---- the SAMPLE page's audition ------------------------------------------
+//
+//  Holding the picture down plays the selected zone. This function decides
+//  *what* to play; SamplePreview.h decides how it is played and why it is not
+//  a note. Three things are settled here, and each of them is a fact about the
+//  engine rather than a preference:
+//
+//    - which zone: the selected one, because that is the waveform on screen
+//    - which window: [play_start, play_end), the same integers the audio
+//      thread plays, so the result of a trim drag is what gets heard
+//    - which level of the pyramid: the upsampled one, which is what
+//      `buffer()` points at and what the zone window is expressed against
+//      once multiplied by the same factor (sample_source.cpp:733)
+void ErraSynthAudioProcessor::startSamplePreview()
+{
+    if (vital == nullptr || ! vitalInitialised)
+        return;
+
+    auto* sample = vital->getEngine()->getSample();
+    if (sample == nullptr)
+        return;
+
+    const int zoneIndex = sample->selectedZone();
+    if (sample->zoneSampleLength (zoneIndex) <= 0)
+    {
+        //  A zone added but not yet given a file. Nothing to hear, and nothing
+        //  broken: the row is waiting for a drop.
+        samplePreview_.reset();
+        return;
+    }
+
+    const auto& zone = sample->zone (zoneIndex);
+
+    //  ★ The level buffer() points at is the ORIGINAL one, not an upsampled
+    //  one - the name `upsampleLength()` reads like the length of the level
+    //  that is being read, and it is not. Loading inserts the upsampled levels
+    //  at the FRONT of the vector (sample_source.cpp:222), so with
+    //  kUpsampleTimes = 1 the buffer at index 1 is the file's own samples and
+    //  index 0 is the one at twice the density. The audio thread reads through
+    //  `mipIndex()` and multiplies the window by the same factor
+    //  (sample_source.cpp:733); a preview that copied that arithmetic read the
+    //  file's samples at twice the index and ran off the end of the buffer into
+    //  uninitialised memory - which measured as a peak of FLT_MAX, i.e. it
+    //  "worked" by every threshold and was playing garbage.
+    //
+    //  So: file-sample coordinates, the file's own rate, and no factor.
+    const int total = sample->originalLength();
+    const int from  = juce::jlimit (0, juce::jmax (0, total - 2), zone.play_start);
+    const int to    = juce::jlimit (from + 2, total, zone.play_end);
+
+    //  buffer() hands back the level at +1 while the samples themselves start
+    //  at +kBufferSamples - every level is allocated with that much padding for
+    //  the resampler (sample_source.cpp:202). Stepping back by the difference
+    //  is what makes the preview's first sample the one the engine starts a
+    //  note on, rather than three samples into it.
+    //
+    //  Mono on purpose: buffer() is the selected zone's left channel, and the
+    //  stereo pair sits behind a Bank that only the engine's own handshake may
+    //  read (SamplePreview.h explains the copy). An audition is not a mix.
+    const float* pcm = sample->buffer() + (vital::Sample::kBufferSamples - 1);
+
+    const float* begin = pcm + from;
+    const int   count  = to - from;
+
+    //  A last look at what is about to be played, on the thread that owns it.
+    //  This is the check that found the bug above: a wrong offset into the
+    //  engine's PCM does not sound like a wrong offset, it sounds like a click
+    //  or like silence, and the preview's own peak-to-zero test passes either
+    //  way. Reading 0.7 here and 3.4e38 there is the difference between "the
+    //  clip is quiet" and "the clip is not the clip".
+    float worst = 0.0f;
+    if (osui::moddrag::traceEnabled())
+        for (int i = 0; i < count; ++i)
+            worst = juce::jmax (worst, std::abs (begin[i]));
+
+    samplePreview_.setSource (begin, count, (double) sample->sampleRate());
+    samplePreview_.start();
+
+    if (osui::moddrag::traceEnabled())
+        osui::moddrag::trace ("samplepreview src zone " + juce::String (zoneIndex)
+                        + " from " + juce::String (from)
+                        + " to " + juce::String (to)
+                        + " rate " + juce::String (sample->sampleRate())
+                        + " peak " + juce::String (worst, 5));
+}
+
+void ErraSynthAudioProcessor::stopSamplePreview()
+{
+    samplePreview_.stop();
 }
 
 // ================= external control =================
@@ -3764,6 +3856,21 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
         lastSecondsTime += numSamples * sampleTime;
         offset += numSamples;
     }
+
+    // ---- the SAMPLE page's audition ----
+    //  After the engine has written the block, and before the REC tap, for the
+    //  same reason the tap comes last: what gets recorded is what the room
+    //  hears, and the preview is part of that. It also puts the preview on the
+    //  far side of every gain in the engine - envelope, filters, effects, the
+    //  master volume - which is the whole point of it (SamplePreview.h).
+    //
+    //  One or two channels only: a mono host track still gets the preview, on
+    //  the channel it has.
+    const int previewChannels = juce::jmin (numChannels, buffer.getNumChannels());
+    if (previewChannels > 0 && totalSamples > 0)
+        samplePreview_.render (buffer.getWritePointer (0),
+                               previewChannels > 1 ? buffer.getWritePointer (1) : nullptr,
+                               totalSamples, AudioProcessor::getSampleRate());
 
     // The REC page's tap: the finished block, once the engine has written all of
     // it. Read-only, and the last thing this function does - so what gets

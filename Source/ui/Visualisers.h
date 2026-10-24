@@ -6407,7 +6407,15 @@ namespace osui
                 interactive_ = canEdit;
                 setInterceptsMouseClicks (canEdit, true);
                 if (! canEdit)
+                {
                     hover_ = Grip::none;
+                    //  The pointer is most likely still down over the picture
+                    //  when this flips - the zone table is opened by a click,
+                    //  and the waveform stops taking clicks here - so the
+                    //  release that would have stopped the audition is one this
+                    //  component will never see.
+                    stopPreview();
+                }
                 else
                     publishEditRects (true);
             }
@@ -8021,7 +8029,49 @@ namespace osui
             dragging_ = false;
 
             if (pressGrip_ == Grip::none)
+            {
+                //  A press that missed every handle auditions the clip while it
+                //  is held. It is the one gesture on this picture that is not
+                //  an edit, and the only one a click could not have meant:
+                //  nothing was grabbed, so there is nothing for the press to be
+                //  silent about - and holding is what separates "I meant to
+                //  hear this" from "I clicked past the picture".
+                //
+                //  The same `interactive_` gate the grips use is read here
+                //  rather than a second condition: the OSC train's readout, the
+                //  REC page's take and the zone table all stand this editor
+                //  down, and none of them is looking at a zone. The right
+                //  button is left alone so a menu can live there later.
+                if (! e.mods.isPopupMenu() && waveArea().contains (e.position))
+                {
+                    proc_.startSamplePreview();
+                    previewing_ = true;
+                    if (moddrag::traceEnabled())
+                        moddrag::trace ("samplepreview on at "
+                                        + juce::String (juce::roundToInt (e.position.x))
+                                        + "," + juce::String (juce::roundToInt (e.position.y)));
+                }
+                else if (moddrag::traceEnabled())
+                {
+                    //  Written for the refusal rather than for the press: "I
+                    //  held the picture and nothing happened" has three causes -
+                    //  the press never arrived, it arrived outside the picture,
+                    //  or it arrived on the picture and the audition was
+                    //  declined - and the trace before this line can only tell
+                    //  the first from the other two.
+                    const auto p = e.position;
+                    const auto w = waveArea();
+                    moddrag::trace ("samplepreview refused at "
+                                    + juce::String (juce::roundToInt (p.x)) + ","
+                                    + juce::String (juce::roundToInt (p.y))
+                                    + " popup " + juce::String (e.mods.isPopupMenu() ? 1 : 0)
+                                    + " area " + juce::String (juce::roundToInt (w.getX())) + ","
+                                    + juce::String (juce::roundToInt (w.getY())) + ","
+                                    + juce::String (juce::roundToInt (w.getWidth())) + ","
+                                    + juce::String (juce::roundToInt (w.getHeight())));
+                }
                 return;
+            }
 
             // A press that grabs the wrong grip does not look like anything: the
             // edit simply does not change, or changes the wrong way. The name is
@@ -8070,8 +8120,39 @@ namespace osui
 
         void mouseUp (const juce::MouseEvent&) override
         {
+            stopPreview();
             pressGrip_ = Grip::none;
             dragging_ = false;
+        }
+
+        //  One place that ends the audition. The release is the usual caller,
+        //  but the picture can also lose the mouse without one - the zone table
+        //  taking the rectangle, the page changing, the editor closing - and a
+        //  preview left running has no way to be stopped by a hand that is no
+        //  longer holding anything down.
+        void stopPreview()
+        {
+            if (! previewing_)
+                return;
+            previewing_ = false;
+            proc_.stopSamplePreview();
+
+            //  The peak is what makes this line worth reading. "The press was
+            //  heard" and "the press arrived and the preview played nothing"
+            //  look identical in a trace that only records the two events, and
+            //  they are the two ways this feature fails. It is read here rather
+            //  than after the release ramp because the ramp is five
+            //  milliseconds of the tail, and a press that was loud for its whole
+            //  length has already been measured by then.
+            if (moddrag::traceEnabled())
+                moddrag::trace ("samplepreview off peak "
+                                + juce::String (proc_.samplePreviewPeak(), 5));
+        }
+
+        void visibilityChanged() override
+        {
+            if (! isVisible())
+                stopPreview();
         }
 
         void mouseDoubleClick (const juce::MouseEvent& e) override
@@ -8274,6 +8355,10 @@ namespace osui
         int liveSamples_ = 0;
         std::vector<float> liveScratch_;   // the live envelope's second channel
         bool interactive_ = false;      // set from the box's size in resized()
+        //  A press on the picture itself is auditioning it. Kept here as well
+        //  as in the engine so the half that can end the gesture - the release,
+        //  the page going away - knows whether there is one to end.
+        bool previewing_ = false;
         bool dropHot_ = false;          // a file is over the picture (see fileDragEnter)
         Grip hover_ = Grip::none;
         Grip pressGrip_ = Grip::none;

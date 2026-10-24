@@ -25,6 +25,7 @@ class ControlServer;
 // ErraSynth stays free to layer preset import on top.
 #include "wasm_module_chain.h"   // errasynth::WasmModuleChain — the user module DSP
 #include "TakeRecorder.h"        // errasynth::TakeRecorder — the REC page's buffer
+#include "SamplePreview.h"       // errasynth::SamplePreview — the SAMPLE page's audition
 #include "NoteSequencer.h"       // errasynth::NoteSequencer — the piano roll's scheduler
 
 // ================= engine wrapper =================
@@ -671,6 +672,25 @@ public:
     float samplePhase();
     bool voicesActive();       // at least one voice is sounding
 
+    // ---- the SAMPLE page's audition ----
+    //  Plays the selected zone while the picture is held down. Not a note:
+    //  the PCM goes into the output after the engine has written its block,
+    //  so the patch's envelope, filters, effects and master level are all out
+    //  of the path, and the clip plays at its own rate rather than transposed
+    //  from the zone's root. See SamplePreview.h for what that is for.
+    //
+    //  Both are message-thread calls and both are safe to repeat: the page
+    //  starts on a press that missed every handle and stops on the release,
+    //  whichever way the gesture ended.
+    void startSamplePreview();
+    void stopSamplePreview();
+
+    //  The loudest sample that audition produced, 0 when it produced silence.
+    //  The one number that separates "the press never arrived" from "the press
+    //  arrived and drove zeros into the output", which is what a trace line on
+    //  its own cannot say.
+    float samplePreviewPeak() const { return samplePreview_.lastPeak(); }
+
     // ---- external control (see ControlServer.h) ----
     // Called from the control server thread after it writes a control, so the host's
     // copy of the parameter follows. Deferred to the message thread because
@@ -896,6 +916,11 @@ private:
     // everywhere else: it is destroyed before the engine, and it holds no
     // reference to it.
     errasynth::TakeRecorder recorder_;
+    // The SAMPLE page's audition, declared beside the recorder because it is
+    // the second thing processBlock mixes into the block and the same rules
+    // apply: written on the message thread, read on the audio thread, never
+    // both at once.
+    errasynth::SamplePreview samplePreview_;
     // The piano roll's two halves, the same split as above: the pattern is the
     // message thread's document and the sequencer is the audio thread's view of
     // it. Declared together and before the engine, so both die after the audio

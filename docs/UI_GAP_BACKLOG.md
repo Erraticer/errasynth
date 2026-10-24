@@ -3956,3 +3956,88 @@ SAMPLE 页那片 61px 的槽位在 OSC 页不存在。
 见本文 1058 行那条）都写的是**逻辑**尺寸，没有乘 `uiScale`。要么在 `resized()` 里按
 `uiScale` 反算物理尺寸，要么让 `Desktop::getInstance().getDisplays()` 的缩放参与
 `setSize`。**两条都要重测五档 `SIZE`**，所以没塞进 MATCH 那一轮。
+
+## ★★ 2026-10-24 SAMPLE 页：按住波形 = 干净试听（不进 patch）
+
+erra 原话：
+
+> 「长按的时候播放这个功能好做吗，评估一下」→ 选 A1 后又补了一句
+> 「希望这个不过效果，相当于一个小预览那种，希望只点击波形那块的区域生效」
+
+「不过效果」这一句把方案从"发一个 note"推到另一条路上：note 一定过 envelope /
+filter / 效果 / master，而他要的是**文件本身的声音**。
+
+| | 走的路径 | 听到什么 |
+|---|---|---|
+| note（原计划） | `MidiKeyboardState::noteOn` → voice | patch 的声音：envelope 的 attack、filter、效果、master 全在 |
+| 现在 | 直接读 PCM，在 `processBlock` 末尾叠加 | 干声，原速，原调 |
+
+### 三处改动
+
+1. `Source/SamplePreview.h`（新）—— 一个 mix 进输出块的播放器。两条淡变自己做
+   （进 2 ms / 出 6 ms），因为没有 envelope 可以躲在后面。锁的形状照抄
+   `TakeRecorder`：音频线程 `test_and_set` 失败就丢一块，message thread 才等。
+2. `PluginProcessor::startSamplePreview()` —— 决定**播哪一段**：选中 zone 的
+   `[play_start, play_end)`，就是音频线程播的那两个整数，所以刚拖过 trim 再按住听到的是
+   拖完的结果。zone 的 level/gain **不套**：那是配器决策，试听不是混音。
+3. `SampleView::mouseDown` 的 `Grip::none` 分支 —— 只有"一个手柄都没抓到"且
+   `waveArea().contains()` 才触发；右键让开（留给以后的菜单）。结束预览有三条路
+   （松手 / 页面走开 / zone 表接管），都走同一个 `stopPreview()`。
+
+### ★ 一个真实的 bug：`upsampleLength()` 的名字骗人
+
+第一版按 SampleSource 的算术写：`total = upsampleLength()`、`play_start * 2`、
+码率 `× 2`。**读越界了**，读到未初始化内存，peak 报 **3.4e38（FLT_MAX）**。
+
+根因在层的排列：
+
+- 加载时上采样层是 `insert(destination.begin(), ...)` 插到 **vector 头部**
+  （`D:/vital/src/synthesis/producers/sample_source.cpp:222`）；
+- 所以 `kUpsampleTimes = 1` 时，`left_buffers[1]` 是**原始层**，`left_buffers[0]` 才是
+  2× 层；
+- `buffer()` 返回 `left_buffers[kUpsampleTimes]` ⇒ 它指向**原始层**，长度是
+  `originalLength()`；
+- 上游自己的用法就是这么用的：`sample_viewer.cpp:59-60` 拿 `buffer()` 配
+  `originalLength()`。
+
+⇒ 预览用 `originalLength()` + 不乘任何因子 + 文件自己的采样率。修完
+source peak **0.89998**、播放 peak **0.62846** = 0.9 × 0.7（`kGain`）分毫不差。
+
+**这个 bug 是被"再加一条上限"抓出来的，不是被"大于零"抓出来的**：探针原来那条
+`peak > 0.01` 面对 FLT_MAX 是绿灯 —— 又一次"沉默/垃圾都算满足"的老坑，这次换成
+"无穷大也算满足"。
+
+### 验证：`tools/_zt_out/_preview_probe.py`（13/13 PASS）
+
+| 项 | 读数 |
+|---|---|
+| 阳性对照（trim 手柄） | `fxedit press trimIn` 1 条 |
+| 复制的源峰值 | **0.89998**（是采样，不是内存垃圾） |
+| 按住波形 | `samplepreview on at 310,207` |
+| 播放峰值 | **0.62846（−4.0 dBFS）** |
+| 松开 | `samplepreview off` |
+| 右键 / 图案下方的刻度带 | 不触发（`refused` 各 1 条） |
+| 按 trim 手柄 | `fxedit press trimIn`，**不**试听 |
+| `volume = 0`（master 拉到底） | 仍播，peak 0.62846 |
+| `sample_on = 0`（采样振荡器整个关掉） | 仍播，peak 0.62846 |
+
+最后两条是这个功能的**全部意义**：master 归零时 patch 的每一条声道路都是哑的，
+采样振荡器关掉时连 voice 都不存在 —— 换成一个 note，两条都会安静。
+
+### 三个探针坑（都不便宜）
+
+1. **合成按下（`SendMessage WM_LBUTTONDOWN`）在这台机器上不可靠**：同一个坐标、
+   同一个 harness，一次能出 `fxedit press`、下一次什么都不出
+   （`_dbg_press.py` 连打四次，零条）。改用 `SetCursorPos` + `mouse_event` 之后
+   每次都准。代价是**会移动用户的鼠标**。
+2. **右键的 up 码不是 `down + 2`**：左键 0x02→0x04 恰好成立，右键 0x08+2 = **0x0A**
+   不是任何释放事件 ⇒ 右键按了一整轮，之后所有点击的 `e.mods.isPopupMenu()` 都是真，
+   于是"预览全部被拒"。trace 里那串 `refused ... popup 1` 就是这么来的。
+3. 因此探针第一条必须是**阳性对照**（先打一个早就存在的靶子），否则"没有 press 行"
+   分不清"鼠标没到"和"控件坏了"。
+
+### 一个已知的空白：按住时波形上没有播放头
+
+播放头读的是 `proc_.samplePhase()`，而那来自 **voice**（`sample_phase` status output）。
+预览不走 voice，所以按下去有声音、画面上的播放头不动。要补的话得让 `SamplePreview`
+自己发布一个相位，UI 再画一条 —— 没有做。
