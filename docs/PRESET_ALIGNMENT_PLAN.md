@@ -11,6 +11,7 @@
 | 项 | 状态 | 实测 |
 |---|---|---|
 | W1 切点回退 | **已完成** | `WavetablePick.cpp` 用 `relMin`；`trimLeadingSilence` 默认 false |
+| W1b 产品口径 | **已完成**（`b8711af`） | 三个 opt-in 开关，`raw` 关回对齐口径；`check_duration_invariance.py` 6/6 PASS |
 | W2 独立 preset writer | **已完成** | `Source/SynthMatch/PresetWriter.h` + `resources/syntheon/init.vital`（编进 BinaryData，`init_vital` 252,889 B） |
 | W3 BUILD 换 WaveSource | **未做**（不阻塞对齐，见 W3 一节） | 试听仍走 `FileSource`（int16 只在序列化时出现，表本身是 float） |
 | 验收 | **3/3 PASS**（16k 输入） | 见下表 |
@@ -165,6 +166,41 @@ BUILD → loadInitPreset() → installSingleFrameTable() → applyEnvelope() →
    同提交改掉（这条本来就不该存在 —— 上游不抗前导静音）。
 
 **判据**：三参考素材波表与原生 `max|d| ≤ 1e-6`。
+
+#### W1 落地记录（2026-10-24，commit `b8711af`）
+
+W1 本身**没有被动过**：`WavetablePick` 默认仍是 `start = relMin`，
+`trimLeadingSilence` 默认仍是 false，对齐门 3/3 PASS 且 `max|d|` 仍是 2.384e-07。
+
+改的是上面那条预言的结论 —— 「以后要补就在 UI 层切音频、不动引擎坐标系」
+**不成立**。原因就是 W1 自己修的那个错位：切点用的是窗口相对下标，一旦
+window 的起点被平移，`relMin` 就把切点拽回**新 window 的开头**。实测
+`pluck16_lead0960`（2.06 s，前导 960 样本）：trim 裁掉 800，而信号从 940 起，
+于是切出来的 72 样本周期全是 0，`WavetablePick::silent` 为真，装进去 2048 个零，
+界面还报 "built 1 cycle"。在 UI 层切音频救不了这个，切点会跟着新的开头走。
+
+所以补的是**引擎内另一个 opt-in 分支**，两个分支并存：
+
+| 开关 | 默认 | 产品路径 | 作用 |
+|---|---|---|---|
+| `cutAtAbsoluteMinimum` | false（上游） | **true** | `start = offset + relMin`，切到搜索结果真正所在的周期 |
+| `trimLeadingSilence` | false | **true** | 裁前导静音 |
+| `extendToWindowLength` | false | **true** | 尾部循环延展到 4 s，不补零 |
+
+`raw` 参数一次关掉三个（控制口 `match ... raw=1`），`check_alignment.py` 用它。
+产品口径由新门 `tools/check_duration_invariance.py` 覆盖（6/6 PASS），两条门
+互不重叠：一条问「引擎是否等于上游」，一条问「人拿 2 秒素材能不能出预设」。
+
+实测（同一 220 Hz 稳态正弦）：
+
+| | 2 s | 3 s | 4 s |
+|---|---|---|---|
+| 修前 sustain | 0.00041 | 0.00047 | 0.50857 |
+| 修后 sustain | 0.50857 | 0.50858 | 0.50857 |
+
+三个 lead 素材（前导 160 / 960 / 1600 样本）修后结果**完全相同**
+（attack 10.76 ms、decay 65.60 ms、sustain 0.01439、表 rms 0.5403），
+即前导静音长度不再影响输出。
 
 ---
 

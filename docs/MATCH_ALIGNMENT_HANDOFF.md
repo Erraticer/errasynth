@@ -11,6 +11,12 @@
 **`.vital` 文件层已经对齐到底了**（float32 数值地板 + 频谱相关 1.00000 + 电平差 0.01 dB）。
 剩下的问题只有一个：44.1 kHz 输入我们自己的重采样核会污染结果。
 
+> **2026-10-24 补（`b8711af`）**：对齐这件事没变，但页面已经不再只跑对齐口径。
+> 实测发现「2 秒素材」在这条链上会被系统性判死（同一波形 2/3/4 s 的 sustain
+> 0.00041 / 0.00047 / 0.50857），而 `_ws/scratch/src` 全部素材恰好都是 2.000 s。
+> 现在有两条口径：`raw`（= 对齐上游，本文件 §1 的判据全按它）和**产品口径**
+> （三个 opt-in 修复，见 §2.4）。两条门互不重叠，都不许拿对方的数字下结论。
+
 ---
 
 ## 1. 目标与判据
@@ -96,6 +102,27 @@ abstract_spark    SAME   ref −32.55 dBFS  ours −32.54   Δ +0.01 dB   0.9999
 渲染两次当然一致；引擎本身的偏差在这里是共模的，测不出来。要测那一层，得拿
 Vital 官方插件（或 Serum）交叉渲染 —— 目前手上没有，这是明确的能力边界，不要含糊过去。
 
+### 2.4 产品口径（`b8711af`，与 §1 的判据不混用）
+
+页面为一个真人打开三个修复，每个都对应一处实测为坏的上游行为。三个都由
+`MatchOptions` 控制，**默认全关**（所以 `MatchOptions{}` 仍然是"对齐上游"），
+页面 `setProductInputShaping(true)` 一起打开，控制口 `match ... raw=1` 一起关掉。
+
+| 开关 | 修的是什么 | 实测 |
+|---|---|---|
+| `trimLeadingSilence` | 带前导静音的素材不该算坏素材 | 修前 `lead0960` / `lead1600` 直接报 `no pitch`，`trimmedSamples` 恒为 0 —— 这个修复从没上过产品路径 |
+| `extendToWindowLength` | 2 秒音频不是 4 秒音频（尾部循环延展，5 ms 接缝淡化；不补零） | 同一 220 Hz 正弦 2/3/4 s：sustain 修前 0.00041/0.00047/0.50857，修后 0.50857/0.50858/0.50857。衰减 pluck 仍低（0.0079/0.0023），没被误变成 pad |
+| `cutAtAbsoluteMinimum` | 上游切点用窗口相对下标当绝对下标；trim 一开，切点被拽回文件开头 | `lead0160` 表 rms 0.0000 → **0.5403**（素材自身一个周期 0.5446，差 0.8%）；三份 lead 修后结果完全相同 ⇒ 前导长度不再影响输出 |
+
+另修一处**假成功**：切到静音的周期不再装 2048 个零并报 "built 1 cycle"，
+而是明确失败（`MatchResult::tableSilent` + `describeFailure` 专门分支）。
+旧行为在屏幕上说成功了，耳朵什么也听不到。
+
+⚠ **不要用产品口径的数字去对 §1 的 L2/L3 判据。** 三个开关一开，波表必然平移
+（实测 `max|d|` 0.072，那是切点相位不同，不是质量差）。判产品口径用
+`tools/check_duration_invariance.py`（6/6 PASS），判对齐用 `check_alignment.py`
+（3/3 PASS，`max|d|` 2.384e-07）。
+
 ---
 
 ## 3. 唯一没对齐的：D5 输入重采样
@@ -159,16 +186,16 @@ settings["env_1_attack"] = pow(clamp(attackSec, 0, 2), 0.25);   // max_attack_se
 
 ---
 
-## 5. 三条验证命令（照抄即可）
+## 5. 四条验证命令（照抄即可）
 
-三个脚本都在 `tools/`（**已入库**，用项目自己的 `tools/errasynth_client.py`，
+四个脚本都在 `tools/`（**已入库**，用项目自己的 `tools/errasynth_client.py`，
 不依赖任何个人目录）。需要一个带 `numpy` + `soundfile` 的解释器：
 
 ```bash
 PY=/d/synth-eval/venv/Scripts/python.exe      # 或任何装好 numpy/soundfile 的 python
 cd /d/errasynth-ws/sample2preset
 
-# 1) 文件层：三素材、四判据、一条命令（约 50 s）
+# 1) 文件层：三素材、四判据、一条命令（约 50 s）—— 对齐口径（内部传 raw=1）
 $PY tools/check_alignment.py                  # 只跑一个：check_alignment.py pluck16
 
 # 2) 声音层：同一个引擎渲染两边预设，比频谱，自带噪声地板（约 10 s）
@@ -178,7 +205,13 @@ $PY tools/render_compare.py \
 
 # 3) 单文件逐字段（可听性分类器）
 $PY tools/preset_diff.py <ref.vital> <ours.vital> [--json report.json]
+
+# 4) 产品口径：时长无关 + 前导静音不再致命（约 90 s，9 个 case）
+$PY tools/check_duration_invariance.py
 ```
+
+**1 和 4 不能互相替代。** 1 问「引擎是否等于上游」，4 问「人拿 2 秒素材能不能出预设」；
+4 的数字因为三个修复必然与真值不同（波表平移 0.072），拿它去比 §1 的 L2 会得出错误结论。
 
 环境变量可覆盖默认路径：`ERRA_ALIGN_EXE`（默认 `D:\errasynth\ErraSynth.exe`）、
 `ERRA_ALIGN_REF`（真值目录）、`ERRA_ALIGN_OUT`、`ERRA_RENDER_EXE` 等。
@@ -207,7 +240,8 @@ $PY tools/preset_diff.py <ref.vital> <ours.vital> [--json report.json]
 
 **6.5 `trimLeadingSilence` 与切点对齐互斥。** trim 平移整个坐标系（pitch 网格、响度帧、
 切点都从 trim 后的起点算），开了 trim 就算改了切点也测不出对齐。
-默认必须是 `false`，抗前导静音要在**引擎之前**（音频 buffer 上）做。
+默认必须是 `false`。~~抗前导静音要在**引擎之前**（音频 buffer 上）做。~~
+**后半句 2026-10-24 被实测推翻，见 6.11。**
 
 **6.6 `resources/` 是 `file(GLOB)` 且没有 `CONFIGURE_DEPENDS`。** 往里加文件必须 reconfigure
 一次，否则 `init_vital` 符号根本不生成，运行时静默退回"模板没编进来"。
@@ -226,6 +260,25 @@ $PY tools/preset_diff.py <ref.vital> <ours.vital> [--json report.json]
 `build_tree` 字段 —— 用错构建树会得出互相矛盾的结论。
 
 **6.10 `git commit -m` 里的反引号会被 shell 执行。** 用 `git commit -F -` + 引号化 heredoc。
+
+**6.11 ★ 「2 秒素材」在这条链上会被系统性判死，而且 trim 之后切点必落静音。**
+两个坑叠在一起，都不在上一版文档里，是 2026-10-24 用控制口 `match` 跑真实引擎测出来的
+（探针：`_ws/scratch/probe_coupling.py`）。
+
+1. ADSR 头吃的是**固定 4 秒**的 A 加权响度曲线，短素材后半段补零 → 响度必然衰减到 0 →
+   模型判"打击型无延音"。同一 220 Hz 稳态正弦，只改长度：2 s 0.00041 / 3 s 0.00047 /
+   4 s 0.50857。`_ws/scratch/src` **全部 23 个素材都是 2.000 s**，所以整个 golden 集
+   都坐在曲线的坏区里 —— 看到 sustain≈0.0004 不要以为模型坏了，先看素材时长。
+2. 切点用 `relMin`（窗口相对下标）当绝对下标（就是 W1 复刻的那个 bug）。offset≠0 时切点
+   被拽回 window 开头。三参考素材 offset 小、开头就是音符，所以无害；**trim 一开，
+   开头就是静音，切出来的 72 个样本全是 0**，而旧代码照样报 "built 1 cycle"。
+   这就是 6.5 那句"要在引擎之前做"为什么不成立：切点会跟着新开头走。
+   ⇒ 产品路径必须配 `cutAtAbsoluteMinimum`，只在 buffer 层切音频没用。
+
+**6.12 `match` 命令的 `raw` 参数是两条口径的分界线。** 不传 = 产品口径（trim + 延展 +
+绝对切点），传 `raw=1` = 对齐口径。写任何新探针之前先想清楚自己在验哪条，
+两条的数字不能混着比。`describe()` 里 `inputShaping` / `extendedSamples` /
+`trimmedSamples` 三个字段直接用来看当前是哪条。
 
 ---
 
@@ -250,11 +303,21 @@ $PY tools/preset_diff.py <ref.vital> <ours.vital> [--json report.json]
 | P2 | 扩 golden 集 | 长音 / 强颤音 / 复音 / <100 ms / 极低音各 1 个，全部 PASS |
 | P3 | 引擎层交叉验证 | 同一 `.vital` 在 Vital 官方插件渲染，与 ErraSynth 比谱相关（**需要外部资源**） |
 
-### 待拍板
+### 已拍板并落地（2026-10-24）
 
-- **抗前导静音怎么处理。** 用户说过"先不用管，后面有别的办法"。当前实现是
-  `trimLeadingSilence = false`（为了对齐）。如果要做，必须在 `MatchInput` / buffer 层，
-  不能在引擎内 —— 否则切点坐标系一移，对齐就没了。
+- **抗前导静音。** 原记录是"先不用管，要做必须在 `MatchInput` / buffer 层，不能在引擎内"。
+  **后半句被实测推翻了**：切点用的是窗口相对下标（见 §2.4 第三条），window 起点一移，
+  `relMin` 就把切点拽回新 window 的开头 —— 在 buffer 层切音频救不了，切点会跟着新开头走。
+  现在的做法是引擎内多一个 opt-in 分支（`cutAtAbsoluteMinimum`），**不改默认**，
+  所以 W1 的 3/3 PASS 不受影响。详见 `PRESET_ALIGNMENT_PLAN.md` W1 落地记录。
+
+### 仍需拍板
+
+- **`C:\osb` 当前编译不过**，与 MATCH 无关：main 工作区那处未提交的 `SamplePreview` 工作
+  调用了 `osui::moddrag::{traceEnabled,trace}`，而 `HEAD` 版 `PluginProcessor.cpp` 一处都没有
+  （`?? Source/SamplePreview.h` 还没被任何文件 include）。要继续还是回退，需要人定。
+  在那之前，`D:\osb-ws_sample2preset` 的产物与 main 已提交内容等价（fast-forward，无差异），
+  验收可以照常跑。
 
 ---
 
