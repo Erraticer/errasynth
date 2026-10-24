@@ -1117,8 +1117,8 @@ namespace osui
         static constexpr int   kMoreClock       = 1202;
         // The two rows of choices the length and swing buttons used to be, kept
         // as data because the menu builds itself from them.
-        static constexpr int   kGridLenCount    = 4;
-        static constexpr int   kGridLens [kGridLenCount]   { 4, 8, 16, 32 };
+        static constexpr int   kGridLenCount    = 6;
+        static constexpr int   kGridLens [kGridLenCount]   { 4, 8, 16, 32, 64, 128 };
         static constexpr int   kGridSwingCount  = 4;
         static constexpr float kGridSwings [kGridSwingCount] { 0.0f, 0.25f, 0.5f, 0.75f };
 

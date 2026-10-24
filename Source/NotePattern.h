@@ -109,8 +109,8 @@ namespace errasynth
         static constexpr int   kTicksPerStep = kPpq / kStepsPerBeat;  // 24
         static constexpr int   kTicksPerBeat = kPpq;                  // one beat == kPpq ticks
         static constexpr int   kTicksPerBar  = kPpq * kBeatsPerBar;   // 384
-        static constexpr int   kMaxSteps     = 32;                    // nominal ceiling, in steps
-        static constexpr int   kMaxTicks     = kMaxSteps * kTicksPerStep;  // 768 = two bars
+        static constexpr int   kMaxSteps     = 128;                   // nominal ceiling, in steps
+        static constexpr int   kMaxTicks     = kMaxSteps * kTicksPerStep;  // 3072 = eight bars
         static constexpr int   kMaxNotes     = 256;                   // a chord eats several
 
         // What a click with no drag produces: one sixteenth.
