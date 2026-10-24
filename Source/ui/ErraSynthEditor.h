@@ -265,6 +265,15 @@ namespace osui
         // Puts the window back where a new one would start, which is the only
         // way back from a window dragged somewhere that cannot be reached.
         std::function<void()> onResetPosition;
+        // A step from osui::kMascotScales, asked for by the Size menu. The
+        // window owns the size, so it is the one that resizes and persists.
+        std::function<void(float)> onScaleRequest;
+
+        //  The step this body is drawing at. It is the window's size, so the
+        //  body cannot derive it and is told instead - one number, one place it
+        //  is read (MascotWindow::applyMascotScale), no chance of the padding
+        //  and the window disagreeing about which step is in force.
+        void setMascotScale (float s) { scale_ = s; closeHot_ = false; }
 
     private:
         void timerCallback() override;
@@ -301,6 +310,7 @@ namespace osui
         double idlePhase_ = 0.0;    // free-running, for a stopped transport
         bool   moving_ = false;     // did the song position change this tick
         bool   closeHot_ = false;   // is the pointer over the x
+        float  scale_  = 1.0f;      // one of osui::kMascotScales; see setMascotScale
         juce::Point<int> dragFrom_, windowAt_;
     };
 
@@ -325,6 +335,8 @@ namespace osui
         static juce::Rectangle<int> restoredBounds (int size);
 
     private:
+        void applyMascotScale (float scale);
+
         MascotBody* body_ = nullptr;    // owned by setContentOwned
     };
 

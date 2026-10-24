@@ -26,13 +26,57 @@ namespace osui
     // ========================================================================
     namespace
     {
-        constexpr int kMascotSize = 120;    // the window, square
         constexpr int kCloseBox   = 16;     // the x, top-right, hover only
         constexpr int kBpmStrip   = 20;     // the readout along the bottom
         // Item ids in the mascot's right-click menu. 1 and 2 are the two commands
         // this menu shipped with; the character list starts well clear of them
         // because its ids are an index plus this base.
         constexpr int kCharacterItemBase = 100;
+        // The size list gets its own base rather than a slice of the character
+        // one: kCharacterItemBase + i for i up to the number of packs on disk
+        // would eventually walk into a second base placed right after it, and
+        // the click would land on the wrong submenu.  10000 rather than 200 so
+        // that takes ten thousand character folders, not a hundred; the callback
+        // bounds both ranges as well, because "nobody has a hundred characters"
+        // is the kind of assumption that turns into a resize when somebody does.
+        constexpr int kSizeItemBase      = 10000;
+
+        //  The window's geometry, in the terms the format is defined in
+        //  (docs/MASCOT_FORMAT.md 6.1):
+        //
+        //      120 = 6 x 2 + 108        (width)
+        //      120 = 6 x 2 + 88 + 20    (height; 88 of canvas + the BPM strip)
+        //
+        //  Which is why scaling the window is *not* 120 * factor: the padding
+        //  and the strip scale with it. Only multiplying 120 leaves the canvas
+        //  short of the edges at 2.0 and cropped at 1.25 - the two failure modes
+        //  the whole setting is judged by.
+        constexpr int kMascotPad     = 6;
+        constexpr int kMascotCanvasW = 108;
+        constexpr int kMascotCanvasH = 88;
+
+        struct MascotMetrics
+        {
+            int pad, strip, canvasW, canvasH, size;
+        };
+
+        MascotMetrics mascotMetrics (float scale)
+        {
+            MascotMetrics m { };
+            m.pad     = juce::roundToInt ((float) kMascotPad     * scale);
+            m.strip   = juce::roundToInt ((float) kBpmStrip      * scale);
+            m.canvasW = juce::roundToInt ((float) kMascotCanvasW * scale);
+            m.canvasH = juce::roundToInt ((float) kMascotCanvasH * scale);
+
+            //  Width is the authority for the window size; the canvas height is
+            //  then whatever is left above the strip. At every step in
+            //  kMascotScales the two agree exactly (1.25: 151 = 8x2+135, and
+            //  8x2+110+25 = 151), so nothing is letterboxed. Taking the height
+            //  as the authority instead would round the other way and leave a
+            //  one-pixel band of background down one side.
+            m.size = m.pad * 2 + m.canvasW;
+            return m;
+        }
 
         // Where a window with no remembered place goes: inside the bottom-right
         // of the primary display, clear of the taskbar and inset from the corner
@@ -69,7 +113,12 @@ namespace osui
 
     juce::Rectangle<int> MascotBody::closeButtonArea() const
     {
-        return { getWidth() - kCloseBox - 5, 5, kCloseBox, kCloseBox };
+        //  Scaled with the window, because the pointer has to be able to find it:
+        //  at 2.0 a 16 px box in a 240 px window reads as a speck, and the hit
+        //  area is derived from this same function so the two cannot drift.
+        const int box   = juce::roundToInt ((float) kCloseBox * scale_);
+        const int inset = juce::roundToInt (5.0f * scale_);
+        return { getWidth() - box - inset, inset, box, box };
     }
 
     //  Points the window at a character.  Deliberately silent about a name with
@@ -167,6 +216,7 @@ namespace osui
 
     void MascotBody::paint (juce::Graphics& g)
     {
+        const auto m = mascotMetrics (scale_);
         const auto card = getLocalBounds().toFloat().reduced (0.5f);
 
         // An opaque rounded panel rather than a transparent window. A see-through
@@ -175,12 +225,12 @@ namespace osui
         // is a permanent tax. The character also needs something to be seen
         // against.
         g.setColour (osui::kWidgetBg);
-        g.fillRoundedRectangle (card, 10.0f);
+        g.fillRoundedRectangle (card, (float) m.pad + 4.0f);
         g.setColour (osui::kBody.withAlpha (0.4f));
-        g.drawRoundedRectangle (card, 10.0f, 1.0f);
+        g.drawRoundedRectangle (card, (float) m.pad + 4.0f, 1.0f);
 
-        auto stage = getLocalBounds().reduced (6, 6);
-        auto readout = stage.removeFromBottom (kBpmStrip);
+        auto stage = getLocalBounds().reduced (m.pad, m.pad);
+        auto readout = stage.removeFromBottom (m.strip);
 
         // The character: the user's frames when there is a pack, and the
         // built-in drawing when there is not.  Since the shipped character is
@@ -199,7 +249,7 @@ namespace osui
         // number you can watch move when you drag the tempo in the host.
         const double bpm = proc_.uiBpm();
         g.setColour (osui::kBody.withAlpha (0.7f));
-        g.setFont (osui::labelFont (10.5f));
+        g.setFont (osui::labelFont (10.5f * scale_));
         g.drawText (bpm > 0.0 ? juce::String (bpm, 1) + " BPM" : juce::String ("no host"),
                     readout, juce::Justification::centred);
 
@@ -209,12 +259,12 @@ namespace osui
         {
             const auto box = closeButtonArea().toFloat();
             g.setColour (osui::kPageBg.withAlpha (0.85f));
-            g.fillRoundedRectangle (box, 4.0f);
+            g.fillRoundedRectangle (box, 4.0f * scale_);
             g.setColour (osui::kBody);
-            g.drawLine (box.getX() + 5.0f, box.getY() + 5.0f,
-                        box.getRight() - 5.0f, box.getBottom() - 5.0f, 1.5f);
-            g.drawLine (box.getRight() - 5.0f, box.getY() + 5.0f,
-                        box.getX() + 5.0f, box.getBottom() - 5.0f, 1.5f);
+            g.drawLine (box.getX() + 5.0f * scale_, box.getY() + 5.0f * scale_,
+                        box.getRight() - 5.0f * scale_, box.getBottom() - 5.0f * scale_, 1.5f);
+            g.drawLine (box.getRight() - 5.0f * scale_, box.getY() + 5.0f * scale_,
+                        box.getX() + 5.0f * scale_, box.getBottom() - 5.0f * scale_, 1.5f);
         }
     }
 
@@ -357,6 +407,24 @@ namespace osui
                                     names[i] == current);
 
             menu.addSubMenu ("Character", characters);
+
+            //  How big the character is, on the window itself rather than in
+            //  SETUP, for the same reason Character is here: it is a property of
+            //  this window, not of the synth.  Ticked against the setting rather
+            //  than against the current size, so a hand-edited file that snapped
+            //  to a step still shows which step is in force.
+            juce::PopupMenu sizes;
+            const float currentScale = osui::UiSettings::get().mascotScale();
+
+            for (int i = 0; i < (int) osui::kMascotScales.size(); ++i)
+            {
+                const float s = osui::kMascotScales[(size_t) i];
+                const int pct = juce::roundToInt (s * 100.0f);
+                sizes.addItem (kSizeItemBase + i, juce::String (pct) + "%", true,
+                               std::abs (s - currentScale) < 1.0e-4f);
+            }
+
+            menu.addSubMenu ("Size", sizes);
             menu.addItem (2, "Hide the mascot");
 
             juce::Component::SafePointer<MascotBody> safe (this);
@@ -377,7 +445,16 @@ namespace osui
                                         if (safe->onCloseRequest != nullptr)
                                             safe->onCloseRequest();
                                     }
-                                    else if (result >= kCharacterItemBase)
+                                    else if (result >= kSizeItemBase
+                                             && result < kSizeItemBase + (int) osui::kMascotScales.size())
+                                    {
+                                        const int idx = result - kSizeItemBase;
+
+                                        if (idx >= 0 && idx < (int) osui::kMascotScales.size()
+                                            && safe->onScaleRequest != nullptr)
+                                            safe->onScaleRequest (osui::kMascotScales[(size_t) idx]);
+                                    }
+                                    else if (result >= kCharacterItemBase && result < kCharacterItemBase + names.size())
                                     {
                                         const int idx = result - kCharacterItemBase;
 
@@ -485,15 +562,26 @@ namespace osui
         setWantsKeyboardFocus (false);
 
         body_ = new MascotBody (proc);
+        //  The body draws in logical pixels and the window is its host, so the
+        //  size has to be told to both: the window takes it as bounds, the body
+        //  as the numbers it insets by. One setting, read once here.
+        const float startScale = osui::UiSettings::get().mascotScale();
+        const auto  startMetrics = mascotMetrics (startScale);
+        body_->setMascotScale (startScale);
         body_->onCloseRequest  = [this] { if (onCloseRequest != nullptr) onCloseRequest(); };
         body_->onResetPosition = [this]
         {
-            setBounds (defaultMascotBounds (kMascotSize));
+            //  Reset uses the size in force now, not the one the window opened
+            //  at: putting a 2.0 window back into a 1.0-sized corner would leave
+            //  it hanging off the edge it was meant to be clear of.
+            const auto current = mascotMetrics (osui::UiSettings::get().mascotScale());
+            setBounds (defaultMascotBounds (current.size));
             savePosition();
         };
+        body_->onScaleRequest = [this] (float s) { applyMascotScale (s); };
         setContentOwned (body_, false);
 
-        setBounds (restoredBounds (kMascotSize));
+        setBounds (restoredBounds (startMetrics.size));
 
         // Over everything, the host's own window included. That is the whole
         // difference between this and an overlay: an overlay is inside the
@@ -522,6 +610,51 @@ namespace osui
     void MascotWindow::savePosition() const
     {
         osui::UiSettings::get().setMascotPos (getX(), getY());
+    }
+
+    //  Called from the window's own Size menu. Resizes around the top-left
+    //  corner - "make it bigger" on a window the user parked in a corner should
+    //  grow away from that corner, not jump - and then keeps the result on a
+    //  screen: a window with no title bar that grew past the edge has no way
+    //  back, and the 2.0 step is exactly the one large enough to do it on a
+    //  small display.
+    void MascotWindow::applyMascotScale (float s)
+    {
+        s = osui::snapMascotScale (s);
+        osui::UiSettings::get().setMascotScale (s);     // persisted even if the size is unchanged
+
+        const auto m = mascotMetrics (s);
+        body_->setMascotScale (s);
+
+        if (getWidth() == m.size && getHeight() == m.size)
+            return;
+
+        juce::Rectangle<int> next (getX(), getY(), m.size, m.size);
+
+        if (const auto* display = juce::Desktop::getInstance().getDisplays()
+                                      .getDisplayForRect (next))
+        {
+            const auto area = display->userArea;
+            //  jmax on the upper bound so a window wider than the work area
+            //  stays at the area's left/top edge instead of being pushed off it
+            //  by a negative range.
+            next.setX (juce::jlimit (area.getX(),
+                                     juce::jmax (area.getX(), area.getRight() - m.size),
+                                     next.getX()));
+            next.setY (juce::jlimit (area.getY(),
+                                     juce::jmax (area.getY(), area.getBottom() - m.size),
+                                     next.getY()));
+        }
+        else
+        {
+            //  Its remembered corner is on no display at all (the monitor was
+            //  unplugged). Same rule restoredBounds applies at startup.
+            next = defaultMascotBounds (m.size);
+        }
+
+        setBounds (next);
+        savePosition();
+        body_->repaint();
     }
 
     // ========================================================================

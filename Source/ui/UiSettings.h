@@ -76,13 +76,41 @@ namespace osui
         return best;
     }
 
+    //  The mascot window's own steps, and a deliberately shorter table than
+    //  kUiScales: that window is a picture of a character, not a layout of
+    //  controls, so there is nothing to read at 75% and a quarter step buys
+    //  nothing. 1.0 is the size the format was designed at (canvas 108x88,
+    //  216x176 frames delivered at 2x); 2.0 is for the panel across the room,
+    //  which is the whole point of the setting.
+    //
+    //  Independent of uiScale on purpose. The editor's zoom exists to fit
+    //  1060x701 of controls on a screen; pinning the character to it would mean
+    //  someone who zoomed out to fit a laptop also lost the character with it.
+    //  See docs/MASCOT_FORMAT.md 11.
+    inline constexpr std::array<float, 4> kMascotScales { 1.0f, 1.25f, 1.5f, 2.0f };
+
+    //  The nearest step, for the same reasons snapUiScale has: a hand-edited
+    //  file, or one written by a build whose table differed, must land on a
+    //  step the Size menu can tick - a size no menu entry claims is a state the
+    //  menu cannot get the user out of.
+    inline float snapMascotScale (float s)
+    {
+        if (! (s > 0.0f))                       // also catches NaN
+            return 1.0f;
+
+        float best = 1.0f;
+        for (const float c : kMascotScales)
+            if (std::abs (c - s) < std::abs (best - s))
+                best = c;
+        return best;
+    }
+
     class UiSettings
     {
     public:
         static UiSettings& get()
         {
-            static UiSettings instance;
-            return instance;
+            static UiSettings instance;            return instance;
         }
 
         // Whether an import that could not be mapped faithfully says so in the
@@ -388,6 +416,23 @@ namespace osui
             mascotName_ = s; save();
         }
 
+        // ---- how big the mascot window is ------------------------------------
+        //  A step from kMascotScales, not a free number: the window's whole
+        //  geometry scales with it (padding 6, BPM strip 20, canvas 108x88), and
+        //  an arbitrary factor would put the canvas at a fraction of a pixel
+        //  where the frames stop landing on the same edges.
+        //
+        //  A settings file that predates this key reads as 1.0, which is exactly
+        //  what those installs were showing - so nothing moves for them.
+        float mascotScale() const { return mascotScale_; }
+
+        void setMascotScale (float s)
+        {
+            s = snapMascotScale (s);
+            if (s == mascotScale_) return;
+            mascotScale_ = s; save();
+        }
+
         // ---- the ROLL page's display switches --------------------------------
         //  Small choices about how the step grid is drawn and how its edits
         //  snap. They are preferences rather than preset state for the reason
@@ -639,6 +684,8 @@ namespace osui
                 mascotY_ = (int) obj->getProperty ("mascotY");
             if (obj->hasProperty ("mascotName"))
                 mascotName_ = obj->getProperty ("mascotName").toString();
+            if (obj->hasProperty ("mascotScale"))
+                mascotScale_ = snapMascotScale ((float) (double) obj->getProperty ("mascotScale"));
 
             // hasProperty for all three, and it matters most for rollFlags: its
             // default has six bits set, so reading an absent key blind would
@@ -710,6 +757,7 @@ namespace osui
             obj->setProperty ("mascotX", mascotX_);
             obj->setProperty ("mascotY", mascotY_);
             obj->setProperty ("mascotName", mascotName_);
+            obj->setProperty ("mascotScale", mascotScale_);
             obj->setProperty ("rollFlags", rollFlags_);
             obj->setProperty ("rollContrast", rollContrast_);
             obj->setProperty ("rollKeyLabels", rollKeyLabels_);
@@ -758,6 +806,7 @@ namespace osui
         int mascotX_ = -1;      // negative = never placed; the window decides
         int mascotY_ = -1;
         juce::String mascotName_ { "Default" };   // the shipped character's folder
+        float mascotScale_ = 1.0f;                // one of kMascotScales; 1.0 is the designed size
 
         // The piano roll's edit settings. Snap 0 = one step: the grid the page
         // has always drawn, so the model's new precision costs nothing until
