@@ -100,11 +100,35 @@ python site/build.py --check    # 只校验不落盘
 | `assets/shot-*.png` | 被两页共用的真机截图（`shot-osc` / `shot-ai` / `shot-fx` / `shot-rec`） |
 | `assets/logo.png` | 页头 / 页脚的猫头，从 `ErraSynth_alpha.png` 裁到墨迹（977×518，1.89:1） |
 | `assets/icon.png` | 方形 favicon 512×512，与 `resources/branding/ErraSynth.png` 同源 |
-| `assets/icon-16/32/48.png`、`apple-touch-icon.png` | 各尺寸 favicon 与 iOS 桌面图标 |
+| `assets/icon-16/32/48.png`、`apple-touch-icon.png`、`favicon.ico` | favicon 全家桶，**全部由 `make_icons.py` 生成**，别手改。见下面「图标」一节 |
 | `assets/og.png` | 分享卡 1200×630，由 `og.template.html` 截图而来（微信/QQ 抓链接时显示） |
 | `assets/editor-osc.png`、`editor-sample.png` | ⚠️ **对线上两页已无引用** —— 10-07 那版 UI 的深色抓图（没有 ROLL/MATCH/PRESETS）。只有 `_dark.template.html` 还在用，可以删，git 里有历史 |
 | `assets/shot-osc-flat.png` | ⚠️ **孤儿** —— 给旧版双皮肤 A/B 对照用的，10-23 改版后没有页面引用 |
-| `assets/icon-48.png` | 只在重生 `.ico` 的流程里用，页面不引用（保留与否随意） |
+| `assets/icon-48.png` | 现在页面也引用了（`sizes="48x48"`），不再是孤儿 |
+
+## 图标：`make_icons.py`
+
+```bash
+python site/make_icons.py            # 重生成 16/32/48/180 + favicon.ico
+python site/make_icons.py --check    # 只量不写，比例被压扁就 exit 1
+```
+
+母版是 `resources/branding/ErraSynth_alpha.png`（1024²，画本身 953×494 = **1.93:1**）。
+
+⚠️ **踩过的坑：把 1.93:1 的画 `resize((n, n))` 塞进正方形**，脸会被横向压成 0.73:1，
+在标签栏里像被踩过一样。10-24 前的 16/32/48/180 全是这么来的（`--check` 当时会报
+`SQUASHED`）。现在的做法：
+
+| 尺寸 | 做法 | 为什么 |
+|---|---|---|
+| 512 `icon.png` | 保持原样（整幅 + 胡须 + 波形） | 已经是正确比例，也是品牌全貌 |
+| 48 / 32 | 裁到**头部**（含耳尖），左右各留 8% 让胡须自然收尾，再按比例缩 | 直接缩整幅时头只有 18px，糊 |
+| 180 `apple-touch` | 同上，压白底 | iOS 上透明底可能被渲染成黑色 |
+| 16 | **手绘在 16×16 像素网格上**（`PIXEL_16`） | 1024 的细线缩到 16px 必糊，试过 LANCZOS / bicubic / MaxFilter 6·10·14 / 硬阈值，全丢轮廓 |
+| `favicon.ico` | 16/32/48/64/128/256 六档**各用各的图**手写 ICO 容器 | PIL 自带 ICO 写入器只接受一张图再重采样，会把 16px 的像素猫换成 256 的糊版 |
+
+头部框的算法也有坑：先按「列里有脸部那种高度」定左右墙，再在**这些列之内**取所有有墨迹的行。
+反过来先按「行要够宽」定上下，会把耳尖切平（耳尖那两行只有两小段线，不算"宽"）。
 
 ## `wip.html` — 内测页（现在该对外挂这一页）
 
