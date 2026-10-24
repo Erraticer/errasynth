@@ -2527,7 +2527,34 @@ namespace
 
 3. 放回这个文件夹，右键切换，当场生效。
 
-mascot.json 不用动。里面的 "name" 改了，菜单就显示那个名字。
+   不想导出 8 个文件？把一拍的帧横着拼成一张图也行：
+
+     active.png   8 格横排，每格 216 x 176
+     idle.png     4 格横排
+
+   再把 mascot.json 里对应的那段换成（另一个状态照这个写）：
+
+     "active": { "source": "sheet", "file": "active.png",
+                 "cols": 8, "rows": 1,
+                 "loop": { "unit": "beats", "value": 1 } }
+
+   格子按阅读顺序排：先左到右，再上到下。每格必须正好是画布的整数倍
+   （216 x 176 就是 2 倍）。cols / rows 必须是整数，写 8.0 或 true 都不行。
+
+mascot.json 平时不用动。里面的 "name" 改了，菜单就显示那个名字。
+
+
+【自查】
+
+插件装好后，安装目录下有个 tools\mascot\（绿色便携包是发布目录里的同一份）。
+用 Python 3 跑，不需要装任何额外的库：
+
+  python "安装目录\tools\mascot\validate.py" "这个文件夹\你的角色"
+  python "安装目录\tools\mascot\preview.py"  "这个文件夹\你的角色"
+
+validate 会说哪里不合规 —— 帧尺寸不一致会点名第几张。
+preview 会在角色文件夹里生成 preview.html，双击就看见它动起来，
+还能拖 BPM、逐帧看，确认每一张真的都被播到。
 
 
 【两点容易踩的】

@@ -229,6 +229,31 @@ copy_licence "$SRC_TREE/third_party/wasmtime/LICENSE"            "wasmtime-Apach
 copy_licence "$SRC_TREE/Source/third_party/zstd/LICENSE"         "zstd-BSD-Datadog.txt"
 copy_licence "$SRC_TREE/Source/third_party/zstd/ZSTD_LICENSE"    "zstd-BSD-Meta.txt"
 
+# ---- mascot authoring tools --------------------------------------------------
+# validate.py says whether a pack is legal; preview.py turns one into a single
+# self-contained HTML that plays in a browser.  Neither imports anything outside
+# the standard library, because the audience is someone who drew a character -
+# not someone who has Pillow installed.
+#
+# Top level, one copy, not per-format: a tool has nothing to do with which
+# binary the user runs.  Documents\ErraSynth\Mascots\README.txt points here.
+TOOLS_SRC="$SRC_TREE/tools/mascot"
+TOOL_COUNT=0
+if [ -d "$TOOLS_SRC" ]; then
+  mkdir -p "$DIR/tools/mascot"
+  cp "$TOOLS_SRC"/*.py "$DIR/tools/mascot/"
+  # The README explains which script does what; a folder of two .py files with no
+  # sentence around them is the version an author opens once and closes.
+  if [ -f "$TOOLS_SRC/README.md" ]; then
+    cp "$TOOLS_SRC/README.md" "$DIR/tools/mascot/"
+  fi
+  TOOL_COUNT=$(ls "$DIR/tools/mascot"/*.py 2>/dev/null | wc -l | tr -d ' ')
+else
+  # Not fatal: an install without the mascot tools still runs, it just leaves
+  # the author with no way to check their own pack.
+  echo "WARNING: no mascot tools in $TOOLS_SRC"
+fi
+
 BUILD_TIME=$(date "+%Y-%m-%d %H:%M")
 cat > "$DIR/VERSION.txt" <<EOF
 ErraSynth release
@@ -242,6 +267,9 @@ licences:   see licences/ in this folder
 modules:    $MODULE_COUNT factory module(s), in a Modules/ folder beside each
             format's binary - keep them together, the plugin looks next to
             itself for them
+mascot tools: $TOOL_COUNT script(s) in tools/mascot/ - check or preview a
+            character you drew. Python 3, no extra packages. See
+            Documents\\ErraSynth\\Mascots\\README.txt
 runtime:    the MSVC runtime - MSVCP140.dll, VCRUNTIME140.dll and
             VCRUNTIME140_1.dll from Visual Studio $CRT_VER - sits beside each
             binary. Keep them there: the plugin loads them from its own folder,

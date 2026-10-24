@@ -42,6 +42,14 @@ $env:PATH    = "$msvc\bin\Hostx64\x64;$sdk\bin\$sdkv\x64;$env:PATH"
 $tools = "C:\Users\weixi\.workbuddy\binaries\python\envs\default\Scripts"
 $ninja = Join-Path $tools "ninja.exe"
 $cmake = Join-Path $tools "cmake.exe"
+# ninja has to be on PATH for the *first* configure of a build tree: cmake -G Ninja
+# looks it up there, and -DCMAKE_MAKE_PROGRAM is only cached after a configure has
+# already succeeded.  Without this, a brand-new worktree dies with
+#   CMake was unable to find a build program corresponding to "Ninja"
+# and then two misleading "CMAKE_CXX_COMPILER not set" lines.  Existing trees
+# never hit it - their cache already holds the path - which is why it stayed
+# hidden until the first line that needed a cold tree. (2026-10-24, ws/mascot)
+$env:PATH    = "$tools;$env:PATH"
 
 "=== build-line ==="    | Out-File -Encoding ascii $Log
 "repo      = $repo"     | Out-File -Append -Encoding ascii $Log

@@ -11,14 +11,17 @@
 //  this plugin used to draw as vectors.
 //
 //  docs/MASCOT_FORMAT.md is the contract; this is one reading of it. The Python
-//  validator in _ws/_mascot_spike/validate.py is the other, and the two are
-//  meant to agree - where they disagree, the document is wrong.
+//  validator in tools/mascot/validate.py is the other, and the two are meant to
+//  agree - where they disagree, the document is wrong.
 //
 //  One folder per character, under Documents\ErraSynth\Mascots\ :
 //
 //      Mascots\Default\mascot.json
 //      Mascots\Default\active\00.png  01.png  ...
 //      Mascots\Default\idle\00.png    01.png  ...
+//
+//  A state may also be one sheet image cut into cols x rows cells instead of a
+//  folder of numbered frames - see loadClipFrames below and MASCOT_FORMAT.md 5.1.
 //
 //  Deliberately *not* under Skins\.  A skin is one file of colour data; a
 //  mascot is a folder of pictures.  The library in this tree that already has
@@ -167,6 +170,179 @@ inline juce::Array<juce::File> framesInFolder (const juce::File& dir)
     return out;
 }
 
+//  One state's frames, from whichever of the two layouts the manifest asked
+//  for.  They are the same thing once read:
+//
+//      "active": { "dir": "active" }                        -> frames/
+//      "active": { "source": "sheet", "file": "active.png",
+//                  "cols": 8, "rows": 1 }                   -> one sheet
+//
+//  A sheet is cut in reading order - left to right, then top to bottom - and
+//  every cell has to be the same size and a whole multiple of the canvas, which
+//  is the same rule the frame folders are held to.  That is what makes the two
+//  layouts interchangeable rather than merely similar.
+//
+//  No "source" means "frames", so every pack written before sheets existed
+//  keeps loading unchanged and the manifest version does not move.
+inline bool loadClipFrames (const juce::File& folder, const juce::var& spec,
+                            State s, Pack& out)
+{
+    auto& clip = out.clips[(int) s];
+    const auto source = spec.getProperty ("source", "frames").toString();
+
+    if (source == "frames")
+    {
+        const auto dirName = spec.getProperty ("dir", stateName (s)).toString();
+        const auto files   = framesInFolder (folder.getChildFile (dirName));
+
+        if (files.isEmpty())
+        {
+            //  A state folder that exists but holds nothing usable is worth
+            //  saying out loud even though it is survivable: it is the shape of
+            //  "I named my frames frame_01.png" and it looks like the feature
+            //  being broken rather than the naming.
+            out.error = juce::String ("state ") + stateName (s) + ": no usable frames in " + dirName;
+            return false;
+        }
+
+        juce::Point<int> pixelSize;
+
+        for (const auto& f : files)
+        {
+            const auto img = juce::ImageFileFormat::loadFrom (f);
+
+            if (! img.isValid())
+            {
+                out.error = "cannot decode " + f.getFileName();
+                return false;
+            }
+
+            if (clip.isEmpty())
+            {
+                pixelSize = { img.getWidth(), img.getHeight() };
+
+                if (pixelSize.x % out.canvas.x != 0 || pixelSize.y % out.canvas.y != 0)
+                {
+                    out.error = f.getFileName() + " is " + juce::String (pixelSize.x)
+                                    + "x" + juce::String (pixelSize.y)
+                                    + ", not a whole multiple of the canvas";
+                    return false;
+                }
+
+                const int sx = pixelSize.x / out.canvas.x;
+                const int sy = pixelSize.y / out.canvas.y;
+
+                if (sx != sy)
+                {
+                    out.error = "frame scale is not square";
+                    return false;
+                }
+
+                out.scale = sx;
+            }
+            else if (img.getWidth() != pixelSize.x || img.getHeight() != pixelSize.y)
+            {
+                out.error = "frames differ in size at " + f.getFileName();
+                return false;
+            }
+
+            clip.frames.add (img);
+        }
+
+        return true;
+    }
+
+    if (source != "sheet")
+    {
+        //  Not silently treated as frames: a typo in "source" would otherwise
+        //  read the default folder and look like the sheet was ignored.
+        out.error = juce::String ("state ") + stateName (s)
+                      + ": source is not \"frames\" or \"sheet\": " + source;
+        return false;
+    }
+
+    const auto fileName = spec.getProperty ("file", {}).toString();
+    const auto colsVar  = spec.getProperty ("cols", {});
+    const auto rowsVar  = spec.getProperty ("rows", {});
+
+    if (fileName.isEmpty())
+    {
+        out.error = juce::String ("state ") + stateName (s) + ": a sheet needs a file";
+        return false;
+    }
+
+    //  isInt() rather than a plain (int) cast, in both directions: a JSON `true`
+    //  casts to 1 as happily as a real 1 does, so "cols": true would read as a
+    //  1-wide sheet and only fail later with a confusing geometry error; and a
+    //  double (8.0) is not the positive integer the format asks for either.
+    //  validate.py rejects both, and the two readings are meant to agree -
+    //  MASCOT_FORMAT.md 5.1 is the referee.
+    if (! colsVar.isInt() || ! rowsVar.isInt()
+        || (int) colsVar <= 0 || (int) rowsVar <= 0)
+    {
+        out.error = juce::String ("state ") + stateName (s)
+                      + ": cols and rows must both be positive integers, got "
+                      + juce::JSON::toString (colsVar) + " and "
+                      + juce::JSON::toString (rowsVar);
+        return false;
+    }
+
+    const int cols = (int) colsVar;
+    const int rows = (int) rowsVar;
+
+    const auto file = folder.getChildFile (fileName);
+    const auto sheet = juce::ImageFileFormat::loadFrom (file);
+
+    if (! sheet.isValid())
+    {
+        //  Covers both "the file is not there" and "it is not a PNG" - the fix
+        //  is the same one either way, and the name is what the author needs.
+        out.error = "cannot decode " + fileName;
+        return false;
+    }
+
+    const int sw = sheet.getWidth();
+    const int sh = sheet.getHeight();
+
+    if (sw % cols != 0 || sh % rows != 0)
+    {
+        out.error = fileName + " is " + juce::String (sw) + "x" + juce::String (sh)
+                      + ", which does not split into " + juce::String (cols)
+                      + "x" + juce::String (rows) + " equal cells";
+        return false;
+    }
+
+    const int cw = sw / cols;
+    const int ch = sh / rows;
+
+    if (cw % out.canvas.x != 0 || ch % out.canvas.y != 0)
+    {
+        out.error = fileName + " is " + juce::String (sw) + "x" + juce::String (sh)
+                      + ", so a cell is " + juce::String (cw) + "x" + juce::String (ch)
+                      + ", not a whole multiple of the canvas";
+        return false;
+    }
+
+    const int sx = cw / out.canvas.x;
+    const int sy = ch / out.canvas.y;
+
+    if (sx != sy)
+    {
+        out.error = fileName + ": a cell of " + juce::String (cw) + "x" + juce::String (ch)
+                      + " is " + juce::String (sx) + "x by " + juce::String (sy)
+                      + "y on the canvas, which is not square";
+        return false;
+    }
+
+    out.scale = sx;
+
+    for (int r = 0; r < rows; ++r)
+        for (int c = 0; c < cols; ++c)
+            clip.frames.add (sheet.getClippedImage ({ c * cw, r * ch, cw, ch }));
+
+    return true;
+}
+
 //  Loads one pack folder.  Returns false and fills Pack::error on the first
 //  thing that would make the pack not work; a pack with no usable frames at all
 //  is a failure, a pack missing the optional state is not.
@@ -253,63 +429,10 @@ inline bool loadPack (const juce::File& folder, Pack& out)
             continue;
         }
 
-        const auto dirName = spec.getProperty ("dir", stateName (s)).toString();
-        const auto files   = framesInFolder (folder.getChildFile (dirName));
-
-        if (files.isEmpty())
-        {
-            //  A state folder that exists but holds nothing usable is worth
-            //  saying out loud even though it is survivable: it is the shape of
-            //  "I named my frames frame_01.png" and it looks like the feature
-            //  being broken rather than the naming.
-            out.error = juce::String ("state ") + stateName (s) + ": no usable frames in " + dirName;
+        if (! loadClipFrames (folder, spec, s, out))
             return false;
-        }
 
         auto& clip = out.clips[i];
-        juce::Point<int> pixelSize;
-
-        for (const auto& f : files)
-        {
-            const auto img = juce::ImageFileFormat::loadFrom (f);
-
-            if (! img.isValid())
-            {
-                out.error = "cannot decode " + f.getFileName();
-                return false;
-            }
-
-            if (clip.isEmpty())
-            {
-                pixelSize = { img.getWidth(), img.getHeight() };
-
-                if (pixelSize.x % out.canvas.x != 0 || pixelSize.y % out.canvas.y != 0)
-                {
-                    out.error = f.getFileName() + " is " + juce::String (pixelSize.x)
-                                    + "x" + juce::String (pixelSize.y)
-                                    + ", not a whole multiple of the canvas";
-                    return false;
-                }
-
-                const int sx = pixelSize.x / out.canvas.x;
-                const int sy = pixelSize.y / out.canvas.y;
-
-                if (sx != sy)
-                {
-                    out.error = "frame scale is not square";
-                    return false;
-                }
-
-                out.scale = sx;
-            }
-            else if (img.getWidth() != pixelSize.x || img.getHeight() != pixelSize.y)
-            {
-                out.error = "frames differ in size at " + f.getFileName();
-                return false;
-            }
-
-            clip.frames.add (img);
-        }
 
         if (const auto loopVar = spec.getProperty ("loop", {}); loopVar.isObject())
         {
