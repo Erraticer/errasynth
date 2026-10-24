@@ -816,16 +816,20 @@ namespace serum2
                         { "sample_rate", 44100 }, { "samples", "" } };
         if (! c.sampleRef.empty())
         {
-            const auto f = refs.find(juce::String(c.sampleRef), true);
+            bool amb = false;
+            const auto f = refs.find(juce::String(c.sampleRef), true, &amb);
             if (f.existsAsFile())
             {
                 fxp2vital::sampleToJson(f, f.getFileNameWithoutExtension(), sample);
             }
             else
             {
-                if (missing != nullptr) missing->push_back(c.sampleRef);
+                if (missing != nullptr)
+                    missing->push_back((amb ? std::string(fxp2vital::kAmbiguousPrefix)
+                                            : std::string()) + c.sampleRef);
                 c.note("approximation: noise sample '" + c.sampleRef
-                       + "' not found; the noise oscillator was turned off");
+                       + (amb ? "' matches more than one file; the noise oscillator was turned off"
+                              : "' not found; the noise oscillator was turned off"));
             }
         }
         // A sample Vital cannot decode would leave the layer silent anyway, so

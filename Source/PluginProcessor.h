@@ -322,6 +322,10 @@ public:
     std::vector<juce::String> lastImportNotes;    // substitutions, drops, conflicts
     std::vector<juce::String> lastImportDropped;  // parameter names Vital has no home for
     std::vector<juce::String> lastImportMissing;  // external .wav refs that did not resolve
+    // Names that did resolve to *several* files. Listed apart from missing: the
+    // file is on this disk, but a basename cannot say which copy the preset
+    // meant, so the import refuses it rather than play the wrong table.
+    std::vector<juce::String> lastImportAmbiguous;
     juce::File lastPresetDir { erraSynthPresetsDir() };
 
     VitalEngine& engine() { return *vital; }
