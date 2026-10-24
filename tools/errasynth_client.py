@@ -325,19 +325,33 @@ class Client:
         return self.call(cmd="settings", **values)
 
     def skin(self, action: str = "list", **rest) -> dict:
-        """The editor's 59 colour slots.
+        """The editor's 59 colour slots and the shape block.
 
-        list   every slot's name, group and current colour, plus the skins this
-               build can wear
-        get    the same for names you already have
-        set    one slot; setMany writes a map with a single apply
-        reset  the stock table
-        save   write the table out as a .erratheme and wear it
-        load   wear an existing skin (the SKIN menu's pick)
+        list     every slot's name, group and current colour, plus the skins this
+                 build can wear, the current shape and the shape keys with ranges
+        get      the same values for names you already have (plus the shape)
+        set      one slot; setMany writes a map with a single apply
+        reset    the stock table
+        save     write the table out as a .erratheme and wear it
+        load     wear an existing skin (the SKIN menu's pick)
+        style    the shape block alone: shape / radius / shadow / depth /
+                 lightBias / light / dark, and the keys it accepts
+        setStyle write any of those seven, live
 
         Colours are '#aarrggbb', '#rrggbb', [r, g, b] or 0xAARRGGBB. Writes are
         live and are not written to disk unless action='save' - the plugin's
         undo button takes them back, which is why this is safe to try.
+
+        The shape half is what makes a dark skin possible: with the stock
+        ``light`` of #ffffff, a dark page keeps a white highlight on every raised
+        edge. ``setStyle`` with shape='flat' and a dark ``light`` is the other half
+        of that change. ``font`` is reported but read only.
+
+        Section overrides are read only, and they are why a write can land with no
+        visible effect: a skin may pin a slot to one region, ``list`` names those in
+        ``sectionsInUse`` / ``sections`` / each slot's ``overriddenIn``, and the
+        write replies say which of the slots you just wrote were pinned
+        (``shadowed``, and ``pinned`` for the shape keys).
         """
         return self.call(cmd="skin", action=action, **rest)
 

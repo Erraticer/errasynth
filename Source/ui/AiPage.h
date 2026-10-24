@@ -4241,8 +4241,12 @@ private:
             // wire spelling of seven actions will use four of them.
             tool ("skin_list", "List every colour slot the editor paints with - its "
                                "short name, which group it belongs to, and the colour it "
-                               "holds now - plus the skins this build can wear. Read "
-                               "this before setting a colour: those names are the whole "
+                               "holds now - plus this build's skins, the window's current "
+                               "SHAPE (shape, radius, shadow, depth, lightBias, light, "
+                               "dark) with the accepted range of each key, and any "
+                               "`sections` this skin pins: a region that keeps its own "
+                               "copy of a slot says so in that slot's `overriddenIn`. Read "
+                               "both before setting anything: those names are the whole "
                                "vocabulary, and one you invent is refused by name.",
                   Json::object()),
             tool ("skin_set", "Set one or more colour slots and apply them at once. Give "
@@ -4274,6 +4278,21 @@ private:
                                "also becomes the skin the next launch wears.",
                   Json { { "name", pStr ("a name from skin_list") } },
                   Json { "name" }),
+            tool ("skin_style", "Set the skin's SHAPE - the half no colour list shows: "
+                                "shape ('neu' | 'flat'), radius, shadow, depth, "
+                                "lightBias, light, dark. Call skin_list for the current "
+                                "values and each key's range. Reach for this whenever "
+                                "the user asks for a different *mood* rather than a "
+                                "different hue: a dark skin wants shape 'flat' and a dark "
+                                "`light`, otherwise a white highlight sits on a dark page "
+                                "and reads as a rendering fault. Live, not written to "
+                                "disk - the undo button takes it back, and skin_save "
+                                "keeps it.",
+                  Json { { "values", { { "type", "object" },
+                                       { "description", "style key -> value, e.g. "
+                                                        "{\"shape\": \"flat\", "
+                                                        "\"depth\": 1.5}" } } } },
+                  Json { "values" }),
             tool ("library_list", "List folders and files in one of the user's preset "
                                   "libraries (serum | serum2 | vital | errasynth). "
                                   "Explore here before loading anything.",
@@ -4363,6 +4382,7 @@ private:
         std::size_t links = 0;      // as measured when the turn ended
         std::size_t patterns = 0;   // 0 or 1: the notes go back whole or not at all
         std::size_t colours = 0;    // skin slots: these do go back one at a time
+        std::size_t styles = 0;     // skin shape keys: likewise, and by their own action
         bool partial = false;       // the turn also left something no control names
     };
 
@@ -4437,13 +4457,14 @@ private:
         const std::size_t links = plan.links;
         const std::size_t patterns = plan.patterns;
         const std::size_t colours = plan.colours;
-        if (osai::undoCounts (controls, links, patterns, colours).empty())
+        const std::size_t styles = plan.styles;
+        if (osai::undoCounts (controls, links, patterns, colours, styles).empty())
             return;             // the turn changed nothing worth a button
 
         {
             const juce::ScopedLock sl (undoLock_);
             undoStack_.push_back ({ std::move (pending_), controls, links, patterns,
-                                    colours, pendingPartial_ });
+                                    colours, styles, pendingPartial_ });
             while ((int) undoStack_.size() > kMaxUndoSteps)
                 undoStack_.erase (undoStack_.begin());
         }
@@ -4466,7 +4487,7 @@ private:
             {
                 const UndoStep& top = undoStack_.back();
                 label = osai::undoLabel (top.controls, top.links, top.partial,
-                                         top.patterns, top.colours);
+                                         top.patterns, top.colours, top.styles);
             }
         }
 
@@ -4493,6 +4514,7 @@ private:
         const std::size_t links = undoStack_.back().links;
         const std::size_t patterns = undoStack_.back().patterns;
         const std::size_t colours = undoStack_.back().colours;
+        const std::size_t styles = undoStack_.back().styles;
         const bool partial = undoStack_.back().partial;
 
         osai::UndoSnapshot now;
@@ -4532,7 +4554,8 @@ private:
 
         if (refused == 0)
             push (AiLog::Kind::note,
-                  "undone: " + juce::String (osai::undoCounts (controls, links, patterns, colours)));
+                  "undone: " + juce::String (osai::undoCounts (controls, links, patterns,
+                                                               colours, styles)));
         else
             push (AiLog::Kind::error,
                   "undo: the engine refused " + juce::String (refused) + " of "
@@ -4847,8 +4870,31 @@ private:
                 s << " (+" << juce::String (total - shown) << " more)";
             return s.isNotEmpty() ? s : juce::String ("nothing");
         }
+        if (hasKey (result, "applied") && hasKey (result, "style")
+            && result["style"].is_object())
+        {
+            // The shape half answers with `applied` as well, and "2 applied" would
+            // not say what kind of thing moved. Named before the generic count for
+            // that reason; the two lines after it are the ones a user can see.
+            const auto& st = result["style"];
+            auto s = juce::String (result["applied"].get<int>()) + " shape, now "
+                   + juce::String (st.value ("shape", std::string()))
+                   + " r" + juce::String (st.value ("radius", 0.0), 0)
+                   + " d" + juce::String (st.value ("depth", 0.0), 1);
+            // A section that names this key keeps its own value, so the count is
+            // right and the window is not all that moved. Said in the card as
+            // well as in the JSON: the card is what the user reads.
+            if (hasKey (result, "pinned") && result["pinned"].is_object())
+                s << " (some sections keep their own)";
+            return s;
+        }
         if (hasKey (result, "applied"))
-            return juce::String (result["applied"].get<int>()) + " applied";
+        {
+            auto s = juce::String (result["applied"].get<int>()) + " applied";
+            if (hasKey (result, "shadowed") && result["shadowed"].is_object())
+                s << " (some sections keep their own)";
+            return s;
+        }
         if (hasKey (result, "reset"))
             return juce::String (result["reset"].get<int>()) + " reset";
         // The skin's own three answers. Order matters: a `skin set` reply carries
@@ -5212,9 +5258,10 @@ private:
             }
         }
         else if (name == "skin_list" || name == "skin_set"
-                 || name == "skin_save" || name == "skin_load")
+                 || name == "skin_save" || name == "skin_load"
+                 || name == "skin_style")
         {
-            // One branch for the four, because they are one command family and
+            // One branch for the five, because they are one command family and
             // differ only in which fields they carry - the server decides what a
             // missing field means. `values` is handed over untouched: it is the
             // map the model built, and re-keying it here would be a second
@@ -5226,6 +5273,11 @@ private:
             else if (name == "skin_set")
             {
                 req = { { "cmd", "skin" }, { "action", "setMany" },
+                        { "values", args["values"] } };
+            }
+            else if (name == "skin_style")
+            {
+                req = { { "cmd", "skin" }, { "action", "setStyle" },
                         { "values", args["values"] } };
             }
             else if (name == "skin_save")
@@ -6150,7 +6202,10 @@ private:
             for (int i = 0; i < 3; ++i)
             {
                 const float a = 0.25f + 0.75f * (0.5f + 0.5f * std::sin (t + i * 1.1f));
-                g.setColour (juce::Colours::white.withAlpha (a * 0.85f));
+                // White dots on white paper are three invisible dots. The panel
+                // this row sits on is a widget surface, so ask it which ink reads
+                // rather than assuming the page is dark.
+                g.setColour (ostheme::inkOn (kWidgetBg, juce::Colours::white, a * 0.85f));
                 g.fillEllipse (i * 9.0f, (getHeight() - 5.0f) * 0.5f, 5.0f, 5.0f);
             }
         }

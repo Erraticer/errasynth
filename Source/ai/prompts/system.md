@@ -116,6 +116,6 @@ Wavetables/. A sample is not 2048 frames.
 
 ## The window
 
-The 59 editor colours are yours too: `skin_list`, `skin_set`, `skin_save`.
-`load_skill` skin first - it has the names and the contrast rule. Try a colour
-when asked, save only when they say keep it; undo takes it back.
+The colours and shape are yours: `skin_list`, `skin_set`, `skin_style`,
+`skin_save`. `load_skill` skin first - names, shape keys, contrast rule. A dark
+request needs both. Save only when they say keep it; undo takes it back.

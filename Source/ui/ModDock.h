@@ -243,10 +243,17 @@ namespace osui
                     g.fillRoundedRectangle (r, 3.0f);
                 }
 
-                // A raised accent needs light text on it; a flat accent box has
-                // always taken dark text. Same family of colours, opposite ends.
-                g.setColour (selected_ ? (neuOn ? juce::Colours::white.withAlpha (0.96f)
-                                                 : juce::Colours::black.withAlpha (0.85f))
+                // A raised accent wants light text on it and a flat one has
+                // always taken dark - but which one *reads* is a fact about the
+                // accent, not about the style: a pale family colour under white
+                // text is illegible either way. inkOn keeps the preferred end
+                // while it still reads (3:1), so on the shipped skin this paints
+                // exactly the colour it painted before and only moves when a
+                // skin has turned the accent too pale to hold white.
+                g.setColour (selected_ ? ostheme::inkOn (accent_,
+                                                        neuOn ? juce::Colours::white
+                                                              : juce::Colours::black,
+                                                        neuOn ? 0.96f : 0.85f)
                                        : osui::kBodyText.withAlpha (used ? 1.0f : 0.62f));
                 g.setFont (osui::uifont::font (osui::metrics::kFontCaption, ((int) (selected_ ? juce::Font::bold : juce::Font::plain) != 0)));
                 g.drawText (label_, getLocalBounds(), juce::Justification::centred, false);

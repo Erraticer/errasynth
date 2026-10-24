@@ -981,6 +981,21 @@ public:
     juce::String applySkinColours (const juce::StringArray& names,
                                    const juce::Array<juce::Colour>& colours);
 
+    // The shape half of the same skin, reached the same way.
+    //
+    // The split with ControlServer_Skin.cpp is the one applySkinColours already
+    // has: the port owns the wire format and decides what a value means; this
+    // owns the window - write the global style, carry the sections that inherit
+    // each key, then applySkinChange.
+    //
+    // It returns how many keys landed rather than a refusal string, which is the
+    // one difference from applySkinColours: a style value can be tried against a
+    // copy of the struct without touching anything, so the port validates first
+    // and can name the key and the reason itself. A number here is then the
+    // check that the write matched the validation, not the error report.
+    int applySkinStyle (const juce::Array<ostheme::StyleKey>& keys,
+                        const juce::Array<juce::var>& values);
+
     // SAVE AS without the dialog: the same ostheme::writeFile the designer
     // calls, obeying the same two rules (a legal file name, and the stock name
     // refused rather than written - the loader answers that name from the table

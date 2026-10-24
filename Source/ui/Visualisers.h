@@ -4281,8 +4281,8 @@ namespace osui
 
                 g.setColour (osui::kTextBg);
                 g.fillEllipse (juce::Rectangle<float> (outer, outer).withCentre (c));
-                g.setColour (lit ? juce::Colours::white
-                                 : accent_.base.withAlpha (isPower ? 0.7f : 1.0f));
+                g.setColour (lit ? ostheme::inkOn (osui::kTextBg, juce::Colours::white)
+                                 : juce::Colour (accent_.base).withAlpha (isPower ? 0.7f : 1.0f));
                 g.fillEllipse (juce::Rectangle<float> (inner, inner).withCentre (c));
             }
         }
@@ -5187,7 +5187,12 @@ namespace osui
                 const bool active = activePoint_ == (int) i;
                 g.setColour (osui::kTextBg);
                 g.fillEllipse (juce::Rectangle<float> (11.0f, 11.0f).withCentre (c));
-                g.setColour (active ? juce::Colours::white : accent_.base);
+                // "This is the one you are holding" as a change of end rather
+                // than as white: the ring it sits in is kTextBg, which a skin can
+                // make pale, and a white dot in a pale ring is not a highlight -
+                // it is nothing at all.
+                g.setColour (active ? ostheme::inkOn (osui::kTextBg, juce::Colours::white)
+                                    : juce::Colour (accent_.base));
                 g.fillEllipse (juce::Rectangle<float> (7.0f, 7.0f).withCentre (c));
             }
         }
