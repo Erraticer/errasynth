@@ -2527,7 +2527,21 @@ namespace
 
 3. 放回这个文件夹，右键切换，当场生效。
 
-mascot.json 不用动。里面的 "name" 改了，菜单就显示那个名字。
+   不想导出 8 个文件？把一拍的帧横着拼成一张图也行：
+
+     active.png   8 格横排，每格 216 x 176
+     idle.png     4 格横排
+
+   再把 mascot.json 里对应的那段换成（另一个状态照这个写）：
+
+     "active": { "source": "sheet", "file": "active.png",
+                 "cols": 8, "rows": 1,
+                 "loop": { "unit": "beats", "value": 1 } }
+
+   格子按阅读顺序排：先左到右，再上到下。每格必须正好是画布的整数倍
+   （216 x 176 就是 2 倍）。cols / rows 必须是整数，写 8.0 或 true 都不行。
+
+mascot.json 平时不用动。里面的 "name" 改了，菜单就显示那个名字。
 
 
 【自查】
