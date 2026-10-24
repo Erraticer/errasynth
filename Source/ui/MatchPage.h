@@ -449,6 +449,12 @@ namespace osui
 
             if (! out.engineRan)
             {
+                //  The result still has to be kept, or `describe()` keeps
+                //  reporting the previous file: engineError comes from
+                //  match_.error, and leaving match_ untouched meant a missing
+                //  model file reported ok / engineError "" to the control port
+                //  while the page itself said "model file missing".
+                match_ = out.match;
                 analysed_ = false;
                 status_ = out.match.error.empty()
                             ? "the engine could not run on this file"
