@@ -1,0 +1,27 @@
+{
+  "format": "erramascot",
+  "version": 1,
+  "name": "Pip",
+  "author": "erra",
+  "description": "The built-in character, baked into frames. Same motion as the vector one, and a good template to copy when you make your own.",
+  "canvas": [
+    108,
+    88
+  ],
+  "states": {
+    "active": {
+      "dir": "active",
+      "loop": {
+        "unit": "beats",
+        "value": 1
+      }
+    },
+    "idle": {
+      "dir": "idle",
+      "loop": {
+        "unit": "seconds",
+        "value": 2.6
+      }
+    }
+  }
+}

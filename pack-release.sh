@@ -233,6 +233,48 @@ else
   echo "         model: $MODEL  (gitignored; see resources/models/README.md)"
 fi
 
+# ---- factory characters ------------------------------------------------------
+# Same three folders and same reasoning as the modules above: the plugin finds
+# these by asking the OS which file it was loaded from, so a copied VST3 folder
+# carries its own mascots/ and that is the point of the layout.
+#
+# Kept as files rather than compiled in like the shipped skin, because a
+# character exists to be opened, copied and edited - a folder of PNGs is the
+# thing the readme tells the user to work on, and it should not need a rebuild
+# of the plugin to change one frame.
+#
+# A folder without mascot.json is not a character and is skipped loudly: copying
+# it would put something in the user's Mascots folder that the loader reports as
+# broken, and the report would name a character they never asked for.
+MASCOTS_SRC="$SRC_TREE/resources/mascots"
+MASCOT_COUNT=0
+if ls -d "$MASCOTS_SRC"/*/ >/dev/null 2>&1; then
+  # Counted once, before the three copies, rather than once per copy and divided
+  # afterwards: the same set goes into every format folder, so the number in
+  # VERSION.txt is how many characters a user gets, not how many directories were
+  # written.
+  for m in "$MASCOTS_SRC"/*/; do
+    if [ -f "$m/mascot.json" ]; then
+      MASCOT_COUNT=$((MASCOT_COUNT + 1))
+    else
+      echo "WARNING: $(basename "$m") has no mascot.json - not shipped"
+    fi
+  done
+
+  for d in "VST3/ErraSynth.vst3/Contents/x86_64-win" "VST" "Standalone"; do
+    mkdir -p "$DIR/$d/mascots"
+    for m in "$MASCOTS_SRC"/*/; do
+      [ -f "$m/mascot.json" ] || continue
+      # The whole folder in one cp: mascot.json, active/ and idle/ travel as one
+      # thing, so a character can never be half-present in the package.
+      cp -r "$m" "$DIR/$d/mascots/"
+    done
+  done
+else
+  echo "WARNING: no factory characters in $MASCOTS_SRC"
+  echo "         a new install will still get Default, drawn at first run"
+fi
+
 # ---- licence texts -----------------------------------------------------------
 # A folder you cannot hand to a stranger is not a release. GPLv3 §6 requires the
 # licence and the corresponding source to travel with the binary; OFL 1.1 and
@@ -298,6 +340,10 @@ licences:   see licences/ in this folder
 modules:    $MODULE_COUNT factory module(s), in a Modules/ folder beside each
             format's binary - keep them together, the plugin looks next to
             itself for them
+mascots:    $MASCOT_COUNT factory character(s), in a mascots/ folder beside each
+            format's binary. The plugin copies them into
+            Documents\\ErraSynth\\Mascots\\ the first time it runs, and keeps
+            them there as ordinary files you can edit or delete.
 mascot tools: $TOOL_COUNT script(s) in tools/mascot/ - check or preview a
             character you drew. Python 3, no extra packages. See
             Documents\\ErraSynth\\Mascots\\README.txt
@@ -314,18 +360,18 @@ ErraSynth - installation
 1. VST3\ErraSynth.vst3\  ->  copy the WHOLE folder to:
    C:\Program Files\Common Files\VST3\
    The folder *is* the plugin. Do not pull the file out of it: it needs its
-   Contents\ folder, and Contents\x86_64-win\Modules\ must stay beside the
-   binary or the factory effects disappear.
+   Contents\ folder, and Contents\x86_64-win\Modules\ and \mascots\ must stay
+   beside the binary or the factory effects and characters disappear.
 
 2. VST\ErraSynth.dll  ->  copy the whole VST\ folder (the dll and its
-   Modules\ together) into a folder your host scans.
+   Modules\ and mascots\ together) into a folder your host scans.
    (FL Studio: Options > File settings > add the folder to the
    VST search path, then rescan)
    VST2 has no standard install location, so this one is the only part you
    have to place yourself.
 
 3. Standalone\ErraSynth.exe  ->  keep the folder together and double-click
-   the exe. It looks for Modules\ beside itself too.
+   the exe. It looks for Modules\ and mascots\ beside itself too.
 
 4. MSVCP140.dll, VCRUNTIME140.dll and VCRUNTIME140_1.dll  ->  already in place.
    These are the Visual C++ runtime, and each of the three folders above
@@ -365,6 +411,13 @@ installer step for these - loading the plugin once is enough.
                             modules ship in a Modules\ folder next to the
                             plugin binary; a module of the same name here
                             takes precedence.
+    Mascots\                the little character on the desktop. One folder
+                            per character: mascot.json plus active\ and idle\
+                            PNGs. Seeded from the mascots\ folder next to the
+                            plugin binary the first time it runs, and left
+                            alone afterwards - deleting one is a real
+                            deletion. README.txt in this folder explains the
+                            frame format.
     Agent\skills\           plain .md files that steer the built-in AI:
                             your own skills and notes. Edit them in any
                             text editor; they take effect on the next

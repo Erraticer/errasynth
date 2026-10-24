@@ -250,6 +250,14 @@ Source: "{#ReleaseDir}\VST\ErraSynth.dll"; DestDir: "{code:Vst2BaseDir}\ErraSynt
 Source: "{#ReleaseDir}\VST\Modules\*"; DestDir: "{code:Vst2BaseDir}\ErraSynth\Modules"; \
     Flags: ignoreversion recursesubdirs createallsubdirs; Check: WantVst2
 
+; The factory characters, for the same reason and into the same folder as the
+; modules above: the plugin looks beside whichever binary was loaded, so the VST2
+; copy needs its own mascots\. The other two formats get theirs for free - their
+; entries above recurse into the release folders, where pack-release.sh has
+; already put a mascots\ beside each binary.
+Source: "{#ReleaseDir}\VST\mascots\*"; DestDir: "{code:Vst2BaseDir}\ErraSynth\mascots"; \
+    Flags: ignoreversion recursesubdirs createallsubdirs; Check: WantVst2
+
 ; The MSVC runtime the VST2 build loads. The other two formats get theirs for
 ; free - their entries above recurse into their folders and pick the DLLs up on
 ; the way - but the line above names a single file, so this one needs its own.

@@ -1,0 +1,27 @@
+{
+  "format": "erramascot",
+  "version": 1,
+  "name": "Bobo",
+  "author": "erra",
+  "description": "Long-haired Maine Coon, red collar, gold bell.",
+  "canvas": [
+    108,
+    88
+  ],
+  "states": {
+    "active": {
+      "dir": "active",
+      "loop": {
+        "unit": "beats",
+        "value": 1
+      }
+    },
+    "idle": {
+      "dir": "idle",
+      "loop": {
+        "unit": "seconds",
+        "value": 2.6
+      }
+    }
+  }
+}

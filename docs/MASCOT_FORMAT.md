@@ -105,13 +105,32 @@ Documents\ErraSynth\Mascots\
 |---|---|
 | 触发 | `erraSynthMascotsDir()` 内调 `ensureFactoryMascot()`，**每会话一次**（同 skin / 预设） |
 | 判据 | `Mascots\` 下**一个角色文件夹都没有**才播种。有任何一个 = 这个库是用户的 |
-| 删了会回来吗 | **不会。** 同 `Default.errasynth`：删掉是一次真删除 |
+| 删了会回来吗 | **不会**，只要库里还有别的角色 —— 实测：删掉 `Pip` 重启，`Pip` 没回来。把整个库清空是另一回事：`existing.isEmpty()` 又成立，下次启动会重新铺一遍 |
 | 为什么不留个空目录 | 空目录教不会任何人格式；一份能打开、能照抄、能改的例子才有用 |
 | 颜色 | 用的是**播种当时**的主题色。之后换皮肤这份包不跟着变（§4.4） |
 
 ⚠️ 所以「出厂角色」在**引擎侧有两条实现**：磁盘上有 `Default\` 就读它的帧；
 用户把 `Default\` 删了就回落内置矢量（§4.5）。菜单里 `Default` 这一项**永远在** ——
 跟 `ostheme::listSkins()` 永远把 `Default` 放第一位是同一个形状。
+
+### 3.2 随包角色（`resources/mascots/`）
+
+除了烤出来的 `Default`，发布包还带几套图片角色。来源跟 `Default` **不同**：
+`Default` 是代码画的，这些是画好入库的 PNG。
+
+| 项 | 事实 |
+|---|---|
+| 源 | 仓库 `resources/mascots/<Name>/`，每套一个完整包（`mascot.json` + `active\` + `idle\`） |
+| 打包 | `pack-release.sh` 拷进**三个格式目录**各自的 `mascots\`（与 `Modules\` 同一条规则）。`installer\ErraSynth.iss` 只为 VST2 单列一条 —— Standalone 与 VST3 的条目本来就是整目录递归，会自动带上 |
+| 运行时定位 | `erraSynthFactoryMascotsDir()`，与 `erraSynthFactoryModulesDir()` 同一套：Windows 用 `GetModuleHandleExW` 从本模块里的一个地址反查二进制路径，取父目录下的 `mascots\`。宿主里 `currentApplicationFile` 指的是**宿主**的 exe，JUCE 在这里没有答案 |
+| 播种 | `ensureFactoryMascot()` 在烤完 `Default` **之后**，把该目录里每个带 `mascot.json` 的子文件夹**整体**拷进 `Mascots\`。仍然只在库空时发生 |
+| 没有这个目录 | 合法安装（自己编的树、旧包）。此时只烤 `Default`，跟以前一模一样 |
+| README 里的清单 | 首次写入时列出这个安装实际带了哪几套（`%SHIPPED%`）。README 只写一次，所以删掉角色后那句清单会过时 —— 文案因此说的是"**首次运行**会铺进来" |
+| 为什么不编进 BinaryData | 皮肤是单个文件、进了 BinaryData；角色是**给人打开、复制、改**的帧文件夹，留在磁盘上才符合它的用途。同 `faust/README.md` 对模块的论证 |
+
+⚠️ **`Default` 与随包角色外观可能相同。** `Pip` 就是把现有矢量角色烘成帧的产物，
+所以它和 `Default` 长得一样 —— 拿它去验证"切换生效"等于没验，画面上什么都没变。
+要验切换得用外观明显不同的包（本机验证时用的是临时合成的 `Probe`，未入库）。
 
 ---
 
@@ -622,3 +641,50 @@ python tools/mascot/preview.py  "<你的角色文件夹>"    # 生成 preview.ht
 
 `preview.html` 是真的在 120×120 的窗口里放：内边距 6、底部 BPM 条 20、剩下的
 108×88 才是画布 —— 所以「角色画到边界外了没有」这件事，肉眼一看就知道。
+
+---
+
+## 12.1 从现成的 GIF / 动图做一套
+
+> 先读这一句：**别人画的图不能进 `resources/mascots/`。**
+> `docs/SAMPLE2PRESET.md` §12.4 定的是「没有许可证 = 默认版权保留」，
+> 而 `pack-release.sh` 会把 `resources/mascots/` 原样拷进安装包 —— 所以第三方角色
+> 一律只放 `Documents\ErraSynth\Mascots\`（本机私有），`resources/` 只放自产的。
+
+下面四条是 2026-10-25 把一张 450×450 / 19 帧的透明 GIF 做成包时实测出来的。
+
+**1. GIF 的透明像素带有颜色，先补色再缩放。**
+那张 GIF 的 `(0,0)` 是 `(232,12,67,0)` —— alpha 是 0，但 RGB 是鲜洋红。
+`Image.resize` 对 RGBA 是**逐通道**缩放的，alpha 再小也照样把洋红掺进边缘，
+于是每一道黑色描边外面都会挂一圈紫红：
+
+```python
+alpha = im.split()[3]
+rgb   = im.convert("RGB")
+soft  = rgb.filter(ImageFilter.GaussianBlur(12))   # 半径只要求"邻域对"，不求像素对
+im    = Image.composite(rgb, soft, alpha)          # 只在看不见的地方用模糊色
+```
+
+**2. 每帧的 bbox 在动，用并集裁，别逐帧居中。**
+19 帧的包围盒 x 在 0..15、y 在 2..12 之间漂 —— 那正是「浮动」这个动作本身。
+逐帧裁会把浮动抵掉，角色变成原地抖。取所有帧的并集（这里 `410×448`）裁一次。
+
+**3. 帧数不设上限，不必凑成 4 或 8。**
+`MascotPack.h` 的 `frameIndexFor()` 直接拿 `clip.frames.size()`，8 只是"一拍刚好编完
+一个跳"的习惯，不是格式要求。19 帧原样保留，动作一点没丢。
+
+**4. 只写 `idle`，`active` 让它自己回落。**
+`clipFor(State::Active)` 在自己为空时返回 idle 那一份，而 phase 的来源不同 ——
+停播走 `idleLoopSeconds()`（free-running），播放走宿主 `frac(ppq)`。
+于是一套 19 帧同时满足两件事：**停着按秒循环，放着按拍循环**，不用存两份。
+
+这次用的数：并集裁 `410×448` → 缩放后 `146×160`（高度是约束边），水平居中
+（左右各 35），脚底离画布底边 8 px。画布仍是 `216×176`（§6.1）。
+
+**`idle` 的秒数别照搬 GIF 的时长。**原图 19×20 ms = 0.38 s，也就是 50 fps ——
+放在一个 3 cm 高的小人身上，表情每 0.38 秒换一次会像在抽搐。改 **0.6 s**
+（32 fps）既保住了顺，也保住了"安静时"该有的样子。这一条是观感判断，不是格式要求。
+
+⚠ `tools/mascot/validate.py` 打印的「idle 取自由跑的 2.6 s 计数器」是**旧文案**，
+它写死了默认值；实际用的是包里 `idle.loop` 声明的秒数（`MascotPack.h`
+`idleLoopSeconds()`）。看数字，别看那句话。
