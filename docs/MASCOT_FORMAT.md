@@ -641,3 +641,50 @@ python tools/mascot/preview.py  "<你的角色文件夹>"    # 生成 preview.ht
 
 `preview.html` 是真的在 120×120 的窗口里放：内边距 6、底部 BPM 条 20、剩下的
 108×88 才是画布 —— 所以「角色画到边界外了没有」这件事，肉眼一看就知道。
+
+---
+
+## 12.1 从现成的 GIF / 动图做一套
+
+> 先读这一句：**别人画的图不能进 `resources/mascots/`。**
+> `docs/SAMPLE2PRESET.md` §12.4 定的是「没有许可证 = 默认版权保留」，
+> 而 `pack-release.sh` 会把 `resources/mascots/` 原样拷进安装包 —— 所以第三方角色
+> 一律只放 `Documents\ErraSynth\Mascots\`（本机私有），`resources/` 只放自产的。
+
+下面四条是 2026-10-25 把一张 450×450 / 19 帧的透明 GIF 做成包时实测出来的。
+
+**1. GIF 的透明像素带有颜色，先补色再缩放。**
+那张 GIF 的 `(0,0)` 是 `(232,12,67,0)` —— alpha 是 0，但 RGB 是鲜洋红。
+`Image.resize` 对 RGBA 是**逐通道**缩放的，alpha 再小也照样把洋红掺进边缘，
+于是每一道黑色描边外面都会挂一圈紫红：
+
+```python
+alpha = im.split()[3]
+rgb   = im.convert("RGB")
+soft  = rgb.filter(ImageFilter.GaussianBlur(12))   # 半径只要求"邻域对"，不求像素对
+im    = Image.composite(rgb, soft, alpha)          # 只在看不见的地方用模糊色
+```
+
+**2. 每帧的 bbox 在动，用并集裁，别逐帧居中。**
+19 帧的包围盒 x 在 0..15、y 在 2..12 之间漂 —— 那正是「浮动」这个动作本身。
+逐帧裁会把浮动抵掉，角色变成原地抖。取所有帧的并集（这里 `410×448`）裁一次。
+
+**3. 帧数不设上限，不必凑成 4 或 8。**
+`MascotPack.h` 的 `frameIndexFor()` 直接拿 `clip.frames.size()`，8 只是"一拍刚好编完
+一个跳"的习惯，不是格式要求。19 帧原样保留，动作一点没丢。
+
+**4. 只写 `idle`，`active` 让它自己回落。**
+`clipFor(State::Active)` 在自己为空时返回 idle 那一份，而 phase 的来源不同 ——
+停播走 `idleLoopSeconds()`（free-running），播放走宿主 `frac(ppq)`。
+于是一套 19 帧同时满足两件事：**停着按秒循环，放着按拍循环**，不用存两份。
+
+这次用的数：并集裁 `410×448` → 缩放后 `146×160`（高度是约束边），水平居中
+（左右各 35），脚底离画布底边 8 px。画布仍是 `216×176`（§6.1）。
+
+**`idle` 的秒数别照搬 GIF 的时长。**原图 19×20 ms = 0.38 s，也就是 50 fps ——
+放在一个 3 cm 高的小人身上，表情每 0.38 秒换一次会像在抽搐。改 **0.6 s**
+（32 fps）既保住了顺，也保住了"安静时"该有的样子。这一条是观感判断，不是格式要求。
+
+⚠ `tools/mascot/validate.py` 打印的「idle 取自由跑的 2.6 s 计数器」是**旧文案**，
+它写死了默认值；实际用的是包里 `idle.loop` 声明的秒数（`MascotPack.h`
+`idleLoopSeconds()`）。看数字，别看那句话。
