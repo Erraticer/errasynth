@@ -1109,6 +1109,21 @@ namespace osui
         // Both the list and the handler reach for them, so they are named once.
         static constexpr int   kStampFamilyBase = 1000;
         static constexpr int   kStampBack       = 1099;
+        // The pattern length in the words a musician uses: whole bars where it is
+        // whole bars ("2 bars" reads; "32 steps" has to be divided in your head),
+        // steps where it is not.
+        static juce::String lenLabel (int steps)
+        {
+            constexpr int perBar = errasynth::NotePattern::kBeatsPerBar
+                                 * errasynth::NotePattern::kStepsPerBeat;
+
+            if (steps % perBar != 0)
+                return juce::String (steps) + " steps";
+
+            const int bars = steps / perBar;
+            return juce::String (bars) + (bars == 1 ? " bar" : " bars");
+        }
+
         static constexpr int   kGridLenBase     = 1100;
         static constexpr int   kGridSwingBase   = 1120;
         static constexpr int   kMoreClear       = 1200;
@@ -1117,8 +1132,12 @@ namespace osui
         static constexpr int   kMoreClock       = 1202;
         // The two rows of choices the length and swing buttons used to be, kept
         // as data because the menu builds itself from them.
+        //  Six: half a bar, then 1 / 2 / 4 / 8 / 16. erra drew the line at sixteen
+        //  ("不用那么多"), and the drop menu's height draws one too - 22 a row, the
+        //  page 311 tall, so twelve rows (276) fit and fourteen (320) would be
+        //  clipped at the bottom.
         static constexpr int   kGridLenCount    = 6;
-        static constexpr int   kGridLens [kGridLenCount]   { 4, 8, 16, 32, 64, 128 };
+        static constexpr int   kGridLens [kGridLenCount]   { 8, 16, 32, 64, 128, 256 };
         static constexpr int   kGridSwingCount  = 4;
         static constexpr float kGridSwings [kGridSwingCount] { 0.0f, 0.25f, 0.5f, 0.75f };
 
@@ -1842,7 +1861,7 @@ namespace osui
         const auto& s = UiSettings::get();
 
         const int lenSteps = pat.clampedLength() / errasynth::NotePattern::kTicksPerStep;
-        gridBtn_.setButtonText ("GRID " + juce::String (lenSteps)
+        gridBtn_.setButtonText ("GRID " + lenLabel (lenSteps)
                                          + " - "
                                          + juce::String (juce::roundToInt (pat.clampedSwing() * 100.0f))
                                          + "%");
@@ -2187,7 +2206,7 @@ namespace osui
             items.push_back ({ -1, "length", false, true });
             for (int i = 0; i < kGridLenCount; ++i)
                 items.push_back ({ kGridLenBase + i,
-                                   juce::String (kGridLens[i]) + " steps",
+                                   lenLabel (kGridLens[i]),
                                    lenSteps == kGridLens[i] });
             items.push_back ({ -1, "swing", false, true });
             for (int i = 0; i < kGridSwingCount; ++i)
