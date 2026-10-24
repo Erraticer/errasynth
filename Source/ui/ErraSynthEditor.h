@@ -154,6 +154,17 @@ namespace osui
         // decides the button's appearance is the window actually being there.
         void updateMascotButton();
 
+        // Lights the MPE switch for as long as `mpe_enabled` reads on. Unlike
+        // MASCOT this is not a UI preference - the value is the engine's, the
+        // host's and the control port's, so the button is re-read from the
+        // engine on every refresh rather than from a stored flag.
+        //
+        // `force` re-applies the colours even when the state has not moved.
+        // applyButtonFaces() paints every button on the bar with the plain face,
+        // so a skin change puts the unlit colour back and only a forced pass can
+        // return the lit one. Same argument as updateReportButton's.
+        void updateMpeButton (bool force = false);
+
         // Puts the current step in the button's own text ("SIZE 150%"), so the
         // bar says which one is in force without the menu being opened. The
         // editor calls it after it has changed the size, for the same reason
@@ -184,6 +195,14 @@ namespace osui
         // `force` re-applies the colours even when the badge fingerprint has not
         // moved. A skin change moves no fingerprint, so without it the one button
         // whose colour is derived from the report would keep the old one.
+        //  The MPE gate reads and writes the engine, and the three places that
+        //  do so have to agree on where the number lives: `mpe_enabled` is an
+        //  engine control (SerumTables.h), not a UiSetting - the host saves it
+        //  with the patch and the control port can move it, so a copy kept here
+        //  would be a second truth that goes stale on the first project load.
+        bool mpeOn();
+        void toggleMpe();
+
         void updateReportButton (bool force = false);
         void showSaveMenu();
         void showSizeMenu();
@@ -213,6 +232,14 @@ namespace osui
         // control: a property of the window rather than of the patch, which is
         // why it is stored in the settings file and not in a preset.
         juce::TextButton skin_ { "SKIN" };
+        //  MPE, to the left of SKIN. It was a switch inside SETUP's second tab
+        //  (OUTPUT & ROUTING ▸ SYSTEM) until 2026-10-24, which is the wrong
+        //  distance for the decision: whether the input is an MPE controller is
+        //  settled while playing, and nobody opens a settings overlay to play.
+        //  Here it is also visible at rest - "is MPE on" is the one thing about
+        //  this switch you need to know before touching a controller, and the
+        //  overlay could only answer it after two clicks.
+        juce::TextButton mpe_ { "MPE" };
         // The name is a label rather than a button so it keeps the text style,
         // but it is drawn inside a field of its own - see presetField_.
         juce::Label preset_, status_, port_;
@@ -222,6 +249,9 @@ namespace osui
         // Whether the pointer is over that field, which is the only difference
         // between the field at rest and the field under the mouse.
         bool presetHover_ = false;
+        // The MPE button's last painted state, so refresh() - which runs at
+        // 20 Hz - only touches the button when the value actually moved.
+        bool mpeLit_ = false;
         std::unique_ptr<juce::FileChooser> saveChooser_;
         juce::String badgeKey_;              // cheap fingerprint, see updateReportButton
         int reportTotal_ = 0;

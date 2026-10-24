@@ -959,8 +959,14 @@ namespace osui
     {
         return {
             { "OUTPUT", { "volume", "bypass" }, 2 },
-            { "SYSTEM", { "beats_per_minute", "oversampling", "mpe_enabled",
-                          "effect_chain_order", "view_spectrogram" }, 5 },
+            //  MPE is not in this card any more (2026-10-24): it is the lit
+            //  button left of SKIN on the top bar. The reason is distance, not
+            //  taste - "is this input an MPE controller" is a question asked
+            //  while playing, and the answer here took a SETUP click and a tab
+            //  click to reach. The parameter is still `mpe_enabled`; the bar
+            //  claims it so it does not fall through to the MORE catch-all.
+            { "SYSTEM", { "beats_per_minute", "oversampling",
+                          "effect_chain_order", "view_spectrogram" }, 4 },
         };
     }
 

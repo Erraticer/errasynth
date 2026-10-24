@@ -734,6 +734,27 @@ namespace osui
         addAndMakeVisible (skin_);
         updateSkinButton();
 
+        // The MPE gate, immediately left of SKIN. It moved here from SETUP's
+        // second tab on 2026-10-24 - see the note on the member.
+        //
+        // It reads as a lit button rather than as a switch in a box because
+        // that is the one state vocabulary this bar already has: MASCOT beside
+        // it is lit while its window is up, and two controls that both answer
+        // "this thing is on" should not answer it in two different drawings.
+        //
+        // The click writes the engine and nothing else. Every path that can
+        // change `mpe_enabled` - this button, the host restoring a project, the
+        // control port, a preset load - ends up in the same control, and
+        // refresh() re-reads that control, so the button cannot drift away from
+        // the value it reports. setControlValue() is also what pushes the flag
+        // across to MidiManager (PluginProcessor::syncMpeFromControls).
+        ostheme::skinColour (mpe_, juce::TextButton::textColourOffId, osui::kHeadingText);
+        mpe_.setTooltip ("MPE: read the MIDI input as an MPE controller "
+                         "(per-note bend, slide and pressure). It used to live in "
+                         "SETUP \xe2\x96\xb8 OUTPUT & ROUTING \xe2\x96\xb8 SYSTEM.");
+        mpe_.onClick = [this] { toggleMpe(); };
+        addAndMakeVisible (mpe_);
+
         // prev/next walk the same list the browser shows, the way a hardware
         // unit's patch buttons behave: next from the last patch wraps to the
         // first, and an unknown current patch starts the walk at an end.
@@ -771,6 +792,10 @@ namespace osui
         // produced in one place rather than restated per button - and the same
         // call is what refreshSkinColours() makes when the table changes.
         applyButtonFaces();
+        // After the faces, because the faces are what it overwrites: MPE is a
+        // lit button, and the lit colour is only correct once the plain one has
+        // been put down under it.
+        updateMpeButton (true);
 
         // The name is the browser's handle, so it takes the click - and the
         // field around it is drawn by paint() rather than by the label, the way
@@ -1132,6 +1157,11 @@ namespace osui
             port_.setText (portText, juce::dontSendNotification);
 
         updateReportButton();
+
+        // The MPE gate can be moved by things that never touch this bar: the
+        // host restoring a project, the control port, a preset load. Poles
+        // itself on a cheap read and repaints only when the value moved.
+        updateMpeButton();
     }
 
     // The bar's button faces. One list, called from the constructor and from
@@ -1141,7 +1171,7 @@ namespace osui
     {
         const juce::Colour face = barButtonFace();
 
-        for (auto* b : { &import_, &save_, &setup_, &mascot_, &size_, &skin_, &report_,
+        for (auto* b : { &import_, &save_, &setup_, &mascot_, &size_, &skin_, &mpe_, &report_,
                          &prev_, &next_ })
             b->setColour (juce::TextButton::buttonColourId, face);
     }
@@ -1169,6 +1199,9 @@ namespace osui
         // updateReportButton would leave the report button in the old palette.
         updateReportButton (true);
         updateMascotButton();
+        // Forced for the same reason the report button is: applyButtonFaces()
+        // has just put the plain face back under a button that may be lit.
+        updateMpeButton (true);
     }
 
     // What the report button says. Three states, not two:
@@ -1225,7 +1258,12 @@ namespace osui
         // From the right end: the control port, then the report. Neither has
         // moved - the preset arrows used to come out of this end too and now
         // belong with the name, which is the only layout change here.
-        port_.setBounds (r.removeFromRight (112));
+        //
+        // 96 rather than 112: the port label is right-justified and reads
+        // "control :9765", 13 characters of an 11pt monospace-ish face - about
+        // 79px at the widest port number a four-digit socket can give. The 16px
+        // above that were slack, and MPE is what they pay for.
+        port_.setBounds (r.removeFromRight (96));
         r.removeFromRight (osui::metrics::kGapField);
         report_.setBounds (r.removeFromRight (74));
         r.removeFromRight (osui::metrics::kGapField);
@@ -1246,15 +1284,30 @@ namespace osui
         // reason: this strip is the only place in the bar with width to give
         // that is not the preset name.
         //
-        // 60 is a measured ceiling, not a preference. The preset name below is
+        // 60 was a measured ceiling, not a preference. The preset name below is
         // clamped by what is left of this row, and the status text keeps a floor
         // of its own, so a wider SKIN does not come out of empty space - it comes
         // out of the preset name, and the two preset arrows slide left with it.
         // Measured at 96: the name went 220 -> 208 and both arrows moved 12px.
-        // At 60 the name stays 220 and the status floor stays 90. That is why the
-        // button reads "SKIN" and the name of the skin in force lives in its
-        // tooltip - the appearance is the readout for a skin anyway.
-        skin_.setBounds (r.removeFromRight (juce::jmin (60, juce::jmax (0, r.getWidth() - 80))));
+        //
+        // It reads 54 now, not 60, because MPE took the row 2026-10-24 and this
+        // is one of the two buttons that had room to give: "SKIN" is four
+        // characters on a face whose widest neighbour is "SIZE 200%", and 54
+        // still holds all four. The 6px came off here rather than off the preset
+        // name - which is the thing this whole paragraph exists to protect.
+        skin_.setBounds (r.removeFromRight (juce::jmin (54, juce::jmax (0, r.getWidth() - 80))));
+        r.removeFromRight (osui::metrics::kGapRow);
+
+        // MPE, immediately left of SKIN - the position the user asked for, and
+        // the one that reads: the three window-level controls (SKIN, SIZE,
+        // MASCOT) keep their run, and the one patch-level switch on this bar
+        // sits at the inner end of it, next to the status line it is not part of.
+        //
+        // 46 is "MPE" at the same face and padding as SKIN's four characters,
+        // rounded up: three letters are 0.75 of the word SKIN, and a button that
+        // is visibly narrower than its neighbour reads as a different *kind* of
+        // control rather than as a shorter one.
+        mpe_.setBounds (r.removeFromRight (juce::jmin (46, juce::jmax (0, r.getWidth() - 80))));
         r.removeFromRight (osui::metrics::kGapRow);
 
         // The preset group, left to right: step back, the name, step forward.
@@ -1435,6 +1488,53 @@ namespace osui
         mascot_.setColour (juce::TextButton::textColourOffId,
                            up ? osui::kHeadingText : osui::kBody.withAlpha (0.65f));
         mascot_.repaint();
+    }
+
+    // The one button on this bar whose value belongs to the patch rather than to
+    // the editor. `mpe_enabled` is an engine control: the host saves it, the
+    // control port writes it, and a preset can carry it in. None of those go
+    // through this class, so reading it here - once per refresh - is the only
+    // way the button can be right for all of them.
+    bool PresetBar::mpeOn()
+    {
+        return osui::engineRawValue (proc_, "mpe_enabled") > 0.5f;
+    }
+
+    void PresetBar::toggleMpe()
+    {
+        const bool want = ! mpeOn();
+
+        //  Through setControlValue rather than the control itself: that is what
+        //  pushes the flag into MidiManager (PluginProcessor::syncMpeFromControls)
+        //  and what tells the host the parameter moved. Writing the value
+        //  directly would leave the MIDI layer on its old copy until the next
+        //  project load.
+        proc_.setControlValue ("mpe_enabled", want ? 1.0f : 0.0f);
+
+        //  Painted from the engine, not from `want`: if the write was refused
+        //  (no such control, no engine yet) the button must not claim otherwise.
+        updateMpeButton();
+    }
+
+    void PresetBar::updateMpeButton (bool force)
+    {
+        const bool on = mpeOn();
+
+        if (! force && on == mpeLit_)
+            return;
+
+        mpeLit_ = on;
+
+        // The same two colours MASCOT uses, and for the same reason: lit is the
+        // section accent under the heading's text weight, dark is the heading
+        // background with the body text dimmed. A user should be able to read
+        // "which of these two is on" without knowing which one is a window and
+        // which one is a switch.
+        mpe_.setColour (juce::TextButton::buttonColourId,
+                        on ? osui::kAccentVoice.base.withAlpha (0.45f) : osui::kHeadingBg);
+        mpe_.setColour (juce::TextButton::textColourOffId,
+                        on ? osui::kHeadingText : osui::kBody.withAlpha (0.65f));
+        mpe_.repaint();
     }
 
     void PresetBar::paint (juce::Graphics& g)
@@ -4934,6 +5034,12 @@ void ErraSynthEditor::buildPages()
         claim (osui::portamentoLayout());
         claim (osui::wheelsLayout());
         claim (osui::globalLayout());
+        //  MPE left SYSTEM for the top bar (see PresetBar::mpe_), so the bar is
+        //  what has to name it here. Without this line the one parameter that
+        //  moved would land in the MORE catch-all instead - a second, always
+        //  visible copy of a switch the bar already owns, on the page a user
+        //  opens because they could not find the first one.
+        claimed.insert ("mpe_enabled");
         claim (osui::displayLayout());
         claim (osui::mixLayout());
 

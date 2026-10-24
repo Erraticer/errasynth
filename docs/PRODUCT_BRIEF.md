@@ -117,7 +117,7 @@ reverb 立体声宽度、EQ 的 dry/wet 等）。
 | 调制 | 调制矩阵 + per-voice 来源：aftertouch、mod wheel、力度、音高；每条连接带曲线与深度 |
 | 效果器 | **10 块踏板**：distortion、chorus、flanger、phaser、compressor、EQ、delay、reverb、frequency shifter、filter FX |
 | 声音设置 | polyphony、voice priority / override、velocity tracking、oversampling、BPM |
-| MPE | 有开关与可调的弯音范围（SYSTEM 组） |
+| MPE | 顶栏 **MPE** 按钮（SKIN 左边，点亮为开）；弯音范围在 SETUP ▸ VOICE & GLIDE ▸ TUNING |
 | 预设自带调制 | 支持；导入 Serum 时若引擎没有对应目的地，导入器会记一条"替代/丢弃"的说明 |
 
 ---
