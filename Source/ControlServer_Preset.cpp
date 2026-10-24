@@ -228,11 +228,17 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
                 for (int i = offset; i < end; ++i)
                 {
                     const auto& e = *matched[(size_t) i];
+                    //  `e.size` is the value the scan already read out of the
+                    //  enumeration.  This used to be `e.file.getSize()`, which
+                    //  is one more GetFileAttributesEx per entry on every call:
+                    //  measured at 2.6 s for the 7916 entries of the visible
+                    //  library, i.e. ~0.4 ms per preset, for a number that was
+                    //  already in the struct being serialised.
                     files.push_back (Json {
                         { "name", e.name.toStdString() },
                         { "library", e.library.toStdString() },
                         { "path", e.relPath.toStdString() },
-                        { "bytes", (int64) e.file.getSize() } });
+                        { "bytes", (int64) e.size } });
                 }
 
                 Json b;
