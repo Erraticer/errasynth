@@ -262,8 +262,8 @@ inline bool loadClipFrames (const juce::File& folder, const juce::var& spec,
     }
 
     const auto fileName = spec.getProperty ("file", {}).toString();
-    const int  cols     = (int) spec.getProperty ("cols", 0);
-    const int  rows     = (int) spec.getProperty ("rows", 0);
+    const auto colsVar  = spec.getProperty ("cols", {});
+    const auto rowsVar  = spec.getProperty ("rows", {});
 
     if (fileName.isEmpty())
     {
@@ -271,13 +271,24 @@ inline bool loadClipFrames (const juce::File& folder, const juce::var& spec,
         return false;
     }
 
-    if (cols <= 0 || rows <= 0)
+    //  isInt() rather than a plain (int) cast, in both directions: a JSON `true`
+    //  casts to 1 as happily as a real 1 does, so "cols": true would read as a
+    //  1-wide sheet and only fail later with a confusing geometry error; and a
+    //  double (8.0) is not the positive integer the format asks for either.
+    //  validate.py rejects both, and the two readings are meant to agree -
+    //  MASCOT_FORMAT.md 5.1 is the referee.
+    if (! colsVar.isInt() || ! rowsVar.isInt()
+        || (int) colsVar <= 0 || (int) rowsVar <= 0)
     {
         out.error = juce::String ("state ") + stateName (s)
-                      + ": cols and rows must both be positive, got "
-                      + juce::String (cols) + "x" + juce::String (rows);
+                      + ": cols and rows must both be positive integers, got "
+                      + juce::JSON::toString (colsVar) + " and "
+                      + juce::JSON::toString (rowsVar);
         return false;
     }
+
+    const int cols = (int) colsVar;
+    const int rows = (int) rowsVar;
 
     const auto file = folder.getChildFile (fileName);
     const auto sheet = juce::ImageFileFormat::loadFrom (file);
