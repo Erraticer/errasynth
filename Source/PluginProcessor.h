@@ -673,18 +673,31 @@ public:
     float samplePhase();
     bool voicesActive();       // at least one voice is sounding
 
-    // ---- the SAMPLE page's audition ----
-    //  Plays the selected zone while the picture is held down. Not a note:
+    // ---- the held-mouse audition (SAMPLE and REC) ----
+    //  Plays what the picture is showing while it is held down. Not a note:
     //  the PCM goes into the output after the engine has written its block,
     //  so the patch's envelope, filters, effects and master level are all out
     //  of the path, and the clip plays at its own rate rather than transposed
     //  from the zone's root. See SamplePreview.h for what that is for.
     //
-    //  Both are message-thread calls and both are safe to repeat: the page
-    //  starts on a press that missed every handle and stops on the release,
-    //  whichever way the gesture ended.
+    //  Two sources, one player. startSamplePreview() reads the selected zone
+    //  out of the engine; startTakePreview() takes the REC page's take and the
+    //  edit the picture is drawing, because a take has no engine behind it.
+    //
+    //  All message-thread calls, and safe to repeat: the page starts on a press
+    //  that missed every handle and stops on the release, whichever way the
+    //  gesture ended.
     void startSamplePreview();
+    void startTakePreview (const juce::AudioBuffer<float>& take, double sampleRate,
+                           const osui::sampleedit::Edit& shape);
     void stopSamplePreview();
+
+    //  Where the audition has got to, as a fraction of the WHOLE picture (not
+    //  of the slice being played), or -1 when nothing is auditioning. This is
+    //  the number the waveform's played-region highlight follows, which is why
+    //  the mapping lives here rather than in the view: only the code that chose
+    //  the window knows what the slice's 0..1 means in file coordinates.
+    float samplePreviewPhase() const;
 
     //  The loudest sample that audition produced, 0 when it produced silence.
     //  The one number that separates "the press never arrived" from "the press
@@ -922,6 +935,12 @@ private:
     // apply: written on the message thread, read on the audio thread, never
     // both at once.
     errasynth::SamplePreview samplePreview_;
+    //  The window the audition was given, as fractions of the picture, written
+    //  by the same message-thread call that hands over the PCM. Together with
+    //  the player's own slice progress they say where the highlight should be -
+    //  see samplePreviewPhase().
+    float previewFrom_ = 0.0f;
+    float previewTo_ = 1.0f;
     // The piano roll's two halves, the same split as above: the pattern is the
     // message thread's document and the sequencer is the audio thread's view of
     // it. Declared together and before the engine, so both die after the audio

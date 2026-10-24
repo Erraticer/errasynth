@@ -1039,9 +1039,9 @@ bool ErraSynthAudioProcessor::voicesActive()
 //    - which zone: the selected one, because that is the waveform on screen
 //    - which window: [play_start, play_end), the same integers the audio
 //      thread plays, so the result of a trim drag is what gets heard
-//    - which level of the pyramid: the upsampled one, which is what
-//      `buffer()` points at and what the zone window is expressed against
-//      once multiplied by the same factor (sample_source.cpp:733)
+//    - which level of the pyramid: the file's own samples, which is what
+//      `buffer()` points at. NOT the length `upsampleLength()` names - see the
+//      ★ note below, which is a bug this comment used to assert the opposite of.
 void ErraSynthAudioProcessor::startSamplePreview()
 {
     if (vital == nullptr || ! vitalInitialised)
@@ -1105,6 +1105,13 @@ void ErraSynthAudioProcessor::startSamplePreview()
             worst = juce::jmax (worst, std::abs (begin[i]));
 
     samplePreview_.setSource (begin, count, (double) sample->sampleRate());
+
+    //  The window, as fractions of the picture, for the played-region highlight.
+    //  Recorded before start() so a tick that lands between the two cannot see
+    //  a stale pair on a live audition.
+    previewFrom_ = total > 0 ? (float) from / (float) total : 0.0f;
+    previewTo_   = total > 0 ? (float) to   / (float) total : 1.0f;
+
     samplePreview_.start();
 
     if (osui::moddrag::traceEnabled())
@@ -1115,9 +1122,67 @@ void ErraSynthAudioProcessor::startSamplePreview()
                         + " peak " + juce::String (worst, 5));
 }
 
+//  The REC page's half of the same gesture: a take has no engine behind it, so
+//  the PCM comes from the copy the picture owns and the shape comes from the
+//  edit that picture is drawing. Nothing here reads the recorder: by the time
+//  the take is on screen it has been handed over (RecordingPage::finishTake).
+void ErraSynthAudioProcessor::startTakePreview (const juce::AudioBuffer<float>& take,
+                                               double sampleRate,
+                                               const osui::sampleedit::Edit& shape)
+{
+    const int length = take.getNumSamples();
+    if (length < 2 || take.getNumChannels() < 1 || sampleRate <= 0.0)
+    {
+        samplePreview_.reset();
+        return;
+    }
+
+    //  Mono on purpose, and the same choice the zone path makes: a take is one
+    //  signal as far as listening to it is concerned, and the player adds it to
+    //  both channels.
+    //
+    //  The whole buffer, not just [in, out): the shape's fractions are fractions
+    //  of this same buffer, so trimming by copying first would need the trim
+    //  re-expressed in slice coordinates - two mappings where envelopeAt() needs
+    //  one. The copy is a few megabytes of memcpy on the message thread, which
+    //  is what setTake() already pays.
+    samplePreview_.setSource (take.getReadPointer (0), length, sampleRate, &shape);
+
+    //  A take's shape always covers the whole picture, so the highlight's frame
+    //  is the picture. The trim is inside the shape, not around it.
+    previewFrom_ = 0.0f;
+    previewTo_   = 1.0f;
+
+    samplePreview_.start();
+
+    if (osui::moddrag::traceEnabled())
+    {
+        float worst = 0.0f;
+        const float* pcm = take.getReadPointer (0);
+        for (int i = 0; i < length; ++i)
+            worst = juce::jmax (worst, std::abs (pcm[i]));
+
+        osui::moddrag::trace ("samplepreview src take samples " + juce::String (length)
+                        + " rate " + juce::String (sampleRate)
+                        + " in " + juce::String (shape.in, 4)
+                        + " out " + juce::String (shape.out, 4)
+                        + " gain " + juce::String (shape.levelGain(), 4)
+                        + " peak " + juce::String (worst, 5));
+    }
+}
+
 void ErraSynthAudioProcessor::stopSamplePreview()
 {
     samplePreview_.stop();
+}
+
+float ErraSynthAudioProcessor::samplePreviewPhase() const
+{
+    if (! samplePreview_.isActive())
+        return -1.0f;
+
+    const float p = juce::jlimit (0.0f, 1.0f, samplePreview_.progress());
+    return previewFrom_ + p * (previewTo_ - previewFrom_);
 }
 
 // ================= external control =================

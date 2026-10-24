@@ -4039,5 +4039,84 @@ source peak **0.89998**、播放 peak **0.62846** = 0.9 × 0.7（`kGain`）分�
 ### 一个已知的空白：按住时波形上没有播放头
 
 播放头读的是 `proc_.samplePhase()`，而那来自 **voice**（`sample_phase` status output）。
-预览不走 voice，所以按下去有声音、画面上的播放头不动。要补的话得让 `SamplePreview`
-自己发布一个相位，UI 再画一条 —— 没有做。
+预览不走 voice，所以按下去有声音、画面上的播放头不动。
+
+→ **已经在下一节补上了**，只不过补的不是"另画一条播放头"，而是把波形本来就有、
+按 note 播放时会亮的那套 `boost_` 亮光接给了试听。
+
+## ★★ 2026-10-24 下午 试听要有亮光 + REC 页也能按住听（本轮）
+
+### 需求（erra 原话）
+> 「我们点击选段播放的时候那个波形能不能也有亮光，以及我们record那个tab能不能也加入这个逻辑」
+
+追加三条拍板：REC 试听**套 trim/fade/level**；亮光**跟正常播放一致**（不额外加竖线）；
+起播位置 = **"我们画曲线的那个"**（trim 划出来的编辑区间，没拉过就是整条）。
+
+### 一、亮光：灯是现成的，只是没接电
+波形里早有一套"已播区点亮"，和 Vital 同款，按 **note 播放时就在亮**：
+
+- `SampleView::advanceTrail()`（`Visualisers.h:6881`）每 tick 把 `boost_` 按播放进度点亮、不播时衰减；
+- `drawPlot` 按 `boost_` 把那段波形 `brighter(0.85) × 0.60` 提亮。
+
+唯一入口是 `syncFromEngine()` 里那一句读 **引擎** 的 `proc_.samplePhase()`。试听刻意不走引擎
+⇒ 那里恒为 −1 ⇒ 一个像素都不亮。改法不是新画法，而是**换电源**：
+
+| 位置 | 改前 | 改后 |
+|---|---|---|
+| `syncFromEngine()` | `advanceTrail (proc_.samplePhase())` | 先读 `proc_.samplePreviewPhase()`（`:6484`），**试听优先**，没在试听才回落到引擎（`:6504`） |
+| take 模式 | `return` —— take 的亮光**从来没有过** | `advanceTrail (audition)` 再 return |
+| `SamplePreview` | 只有 `active`/`peak` | 新增原子 `progress`（每块写一次 `position_/length_`） |
+| processor | —— | `samplePreviewPhase()`（`PluginProcessor.cpp:1179`）把切片进度映射回**整张图**的分位，或 -1 |
+
+映射放在 processor 而不是 view，是因为只有选窗口的那段代码知道"切片的 0..1 在整条文件里是哪一段"。
+
+### 二、REC 页：不但能加，原来按住还播错了
+`interactive_` 的门槛是 `plot 够大 && !live() && !zoneViewOn_`（不是"是不是 take 模式"），
+所以 **录完的 take 照样是 true**，而 `mouseDown` 用的是同一个门槛 ⇒ 旧版在 REC 页按住波形会调
+`startSamplePreview()`，播的是 **SAMPLE 页那个 zone 的引擎采样**（负对照实测：`src zone 0 from 0 to 44100`，
+峰值 0.62846 —— 正是 noise 层那个 1 秒采样）。真 bug，不是"少个功能"。
+
+现在按 `takeMode_ && hasTake()` 分流：take 走 `startTakePreview()`（`PluginProcessor.cpp:1129`），
+PCM 用 view 自己那份 `pcm_.buffer`，形状用 view 正在画的 `edit_`，经 `osui::sampleedit::envelopeAt()`
+逐样本套（**同一个包络函数**，画的和听的不可能是两条曲线）。每块只算一次 `levelGain()`，不是每样本。
+
+### 三、16 项探针（`tools/_zt_out/_light_probe.py`，gitignored）
+像素证据 + trace 读数，两页各一套，各带阳性对照（trim 手柄的 `fxedit press trimIn`）。
+
+| # | 判据 | 读数 |
+|---|---|---|
+| A0 | harness 能按到这张图 | `fxedit press trimIn` 1 条 |
+| A2 | SAMPLE 按住时波形亮起 | 峰值 **827 px**（阈值 6 luma） |
+| A3 | 亮区在按住期间**前进** | frontier `0.00 → 0.99` |
+| A4 | 松手后亮光退掉 | **0 px**（逐像素等于静置） |
+| A5 | 试听仍有声 | 0.62846（−4.0 dBFS） |
+| B1/B2 | take 录成并上屏 | `samples=144000 rate=48000`（3 s） |
+| B4/B5 | 按住播的是 **take** 不是 zone | `src take samples 144000 …`，无 `src zone` |
+| B6 | 走的是编辑器形状 | `in 0.0000 out 1.0000 gain 1.0000` |
+| B7 | take 试听有声 | 0.06313（−24.0 dBFS） |
+| B8 | take 波形亮起 | 峰值 **783 px** |
+| B9 | 亮区前进 | frontier `0.03 → 0.68` |
+| B10 | 松手退掉 | 0 px |
+
+**16 checks, 0 failed.**
+
+### 四、负对照（把两处临时改回旧行为，重建，再跑）
+把 `advanceTrail` 换回只吃 `samplePhase()`、把 take 分流去掉 ⇒ **恰好 6 条红**：
+A2/A3（SAMPLE 亮光 **0 px**）、B5/B6（变成 `src zone`）、B8/B9（REC 亮光 **0 px**）；
+其余 10 条照旧绿，其中包括 A5/B7（**照样有声音**）—— 这就把"红的是亮光与来源"与
+"探针根本没按到"分开了。改回后 `md5` 与备份一致再重建。
+
+### 五、这次的三个校准坑（都会让探针"以错误的理由失败"）
+1. **浅色皮肤上提亮幅度只有 ~33 luma**，不是 100。第一版阈值取 18、面积门槛 200 px，
+   在只有 84 px 超阈值的画面上判"没有亮光"。`SweepTrail::kMaxAlpha` 的注释里其实写着这件事
+   （0.20 alpha 只差 10 级）。**阈值 18 → 6**。
+2. **栈采样只有 1.0 秒**（trace：`from 0 to 44100 rate 44100`）。第一版在按下后 0.45s 与 1.35s
+   各拍一张：第二张拍到的是亮光**正在衰减**（0.9^n），读成"没有亮光、而且更少"。
+   改成**按住期间连拍 6–8 帧**，看整条序列。
+3. **`samplepreview off` 那行是松手之后才写的**。松手立刻读 trace 会少一行 ⇒ 峰值读成 `None`
+   （B7 就是这么红过一次）。读之前先等 1.8 s。
+
+### 六、已知的边界（没做，写清楚）
+- **REC 录音中（live）不试听**：缓冲正在被音频线程写，`interactive_` 已经把它挡在外面；
+- take 拉过 trim 时，亮光从 **0** 开始扫（因为音频位置就是整条文件的 0..1，`in` 之前那段是静音的），
+  不假装从 trim 左端开始 —— 亮光表示"播到哪了"，不是"哪里有声"。

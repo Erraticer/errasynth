@@ -6474,15 +6474,34 @@ namespace osui
             // A take is not the engine's sample and none of the reads below
             // would find anything: setTake() put the peaks, the caption and the
             // pcm in place, and nothing in the engine can move them.
+            //
+            //  Except the audition. That is the one thing here that is *not* a
+            //  read of the engine, and it is the whole of a take's playhead - a
+            //  take drawn by setTake() had no moving highlight at all before
+            //  this, because this early return skipped the only line that
+            //  advances the trail. -1 (button up) is passed through on purpose:
+            //  it is what lets the highlight decay instead of freezing.
+            const float audition = proc_.samplePreviewPhase();
+
             if (takeMode_)
+            {
+                advanceTrail (audition);
                 return;
+            }
 
             // The playback position is read before every early return below.
             // The playhead has to keep moving on ticks where the sample itself
             // has not changed - that is the whole difference between a playhead
             // and a marker. Same readout, same packed encoding and same idle
             // value (-1) as the LFO views above.
-            const float phase = proc_.samplePhase();
+            //
+            //  Two sources, audition first: a held press puts PCM into the
+            //  output without the engine knowing, so samplePhase() stays at its
+            //  idle -1 for the whole of it and the highlight would never move.
+            //  When the audition ends the engine's own phase takes over again on
+            //  the next tick, which is the same line the note path has always
+            //  used.
+            const float phase = audition >= 0.0f ? audition : proc_.samplePhase();
 
             // The trail advances on every tick, for the same reason: a highlight
             // that only moved when the sample changed would sit still through
@@ -8044,17 +8063,31 @@ namespace osui
                 //
                 //  The same `interactive_` gate the grips use is read here
                 //  rather than a second condition: the OSC train's readout, the
-                //  REC page's take and the zone table all stand this editor
-                //  down, and none of them is looking at a zone. The right
-                //  button is left alone so a menu can live there later.
+                //  live take and the zone table all stand this editor down, and
+                //  none of them has a picture to audition. The right button is
+                //  left alone so a menu can live there later.
+                //  Which PCM: the picture's own. On the SAMPLE page that is the
+                //  engine's selected zone; on the REC page it is the take this
+                //  view was handed by setTake(), and asking the processor for a
+                //  zone there used to audition the *noise layer's* sample -
+                //  a different file entirely, and silence if none was loaded.
+                //  The take path also hands over the edit, because a take's
+                //  trim/fades/level exist only as "this is what gets exported".
                 if (! e.mods.isPopupMenu() && waveArea().contains (e.position))
                 {
-                    proc_.startSamplePreview();
+                    const bool take = takeMode_ && hasTake();
+
+                    if (take)
+                        proc_.startTakePreview (pcm_.buffer, pcm_.sampleRate, edit_);
+                    else
+                        proc_.startSamplePreview();
+
                     previewing_ = true;
                     if (moddrag::traceEnabled())
                         moddrag::trace ("samplepreview on at "
                                         + juce::String (juce::roundToInt (e.position.x))
-                                        + "," + juce::String (juce::roundToInt (e.position.y)));
+                                        + "," + juce::String (juce::roundToInt (e.position.y))
+                                        + " src " + (take ? "take" : "zone"));
                 }
                 else if (moddrag::traceEnabled())
                 {

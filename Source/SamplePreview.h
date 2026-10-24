@@ -1,6 +1,13 @@
 #pragma once
 #include <juce_core/juce_core.h>
 
+//  The take path carries the editor's shape, and the shape is envelopeAt() - the
+//  same function the picture draws and the bake writes (see the two rules at the
+//  top of SampleEdit.h). A second copy of that mapping here is how "what I heard"
+//  and "what got exported" start disagreeing, so this header takes the model
+//  rather than the numbers.
+#include "ui/SampleEdit.h"
+
 #include <atomic>
 #include <cmath>
 #include <thread>
@@ -9,10 +16,17 @@
 namespace errasynth
 {
 // ============================================================================
-//  The SAMPLE page's held-mouse audition.
+//  The held-mouse audition, for both pictures that have one.
 //
-//  Pressing the picture itself - away from every handle - plays the selected
-//  zone back while the button is held. It is deliberately NOT a note: a note
+//  Pressing the picture itself - away from every handle - plays it back while
+//  the button is held. Two pages mean the same gesture: SAMPLE auditions the
+//  selected zone out of the engine, REC auditions the take it just recorded out
+//  of the copy the picture owns. The difference is only which PCM the caller
+//  hands over and whether the edit's shape is baked into the level; everything
+//  else (the fades, the mix-into-the-block, the progress the highlight reads) is
+//  one implementation for both.
+//
+//  It is deliberately NOT a note: a note
 //  would go through the patch's envelope, filter and effects, which is the
 //  wrong answer to "what does this clip sound like". The two questions are
 //  different and this one is about the file, so the preview is mixed straight
@@ -33,6 +47,12 @@ namespace errasynth
 //      play_end) exactly as the engine would. The zone's level and gain are
 //      NOT applied: those are mix decisions about the part this zone plays in
 //      the instrument, and the preview is not that.
+//    - On the REC page the *shape* IS applied, and the opposite argument holds
+//      there: a take's trim, fades and level have no meaning outside "this is
+//      what will be exported", so an audition that skipped them would be
+//      answering a question about a file that is never going to exist. The shape
+//      arrives as osui::sampleedit::Edit and is read through envelopeAt(), so
+//      the curve the picture draws is the curve the ear gets.
 //    - The fades are ours. With no envelope there is nothing to hide a step
 //      behind, so two milliseconds in and six out are ramps this class owns -
 //      without them every press would be a click.
@@ -66,7 +86,8 @@ public:
     //  would be reading a pointer the next publish is allowed to free. Copying
     //  on the message thread, where every publish also happens, keeps the audio
     //  thread on a buffer that belongs to this object and cannot move.
-    void setSource (const float* pcm, int length, double sourceRate)
+    void setSource (const float* pcm, int length, double sourceRate,
+                    const osui::sampleedit::Edit* shape = nullptr)
     {
         takeGate();
         active_.store (false, std::memory_order_relaxed);
@@ -74,6 +95,14 @@ public:
         releasing_ = false;
         envelope_ = 0.0f;
         position_ = 0.0;
+        progress_.store (0.0f, std::memory_order_relaxed);
+
+        //  The shape is copied with the audio and read on the audio thread, so
+        //  moving a fade handle while the button is held cannot make the block
+        //  half-old/half-new: the two are published together under the gate.
+        shapeOn_ = shape != nullptr;
+        shape_ = shape != nullptr ? *shape : osui::sampleedit::Edit();
+        shapeGain_ = shapeOn_ ? shape_.levelGain() : 1.0f;
 
         if (pcm != nullptr && length > 0 && sourceRate > 0.0)
         {
@@ -92,6 +121,7 @@ public:
             position_ = 0.0;
             envelope_ = 0.0f;
             releasing_ = false;
+            progress_.store (0.0f, std::memory_order_relaxed);
             peak_.store (0.0f, std::memory_order_relaxed);
             active_.store (true, std::memory_order_release);
         }
@@ -119,11 +149,23 @@ public:
         envelope_ = 0.0f;
         position_ = 0.0;
         length_ = 0;
+        progress_.store (0.0f, std::memory_order_relaxed);
+        shapeOn_ = false;
+        shape_ = osui::sampleedit::Edit();
+        shapeGain_ = 1.0f;
         std::vector<float>().swap (pcm_);
         giveGate();
     }
 
     bool isActive() const noexcept { return active_.load (std::memory_order_relaxed); }
+
+    //  0..1 across the slice this audition was given, published by the audio
+    //  thread every block. The caller maps it into "where in the file" (see
+    //  PluginProcessor::samplePreviewPhase) and the picture's own highlight -
+    //  the same boost_ trail a note lights up - follows it. Without this the
+    //  audition was silent *and* invisible: the trail reads the engine's phase,
+    //  and an audition is not the engine.
+    float progress() const noexcept { return progress_.load (std::memory_order_relaxed); }
 
     //  The loudest sample this audition has produced since start(), cleared by
     //  the next start(). Not a meter for the page - there is already one for
@@ -172,6 +214,16 @@ private:
 
         const float* pcm = pcm_.data();
 
+        //  The shape, read once per block. `invSpan` maps a slice position to
+        //  the file fraction envelopeAt() expects, and the gain is the edit's
+        //  level - both are copies taken under the gate when the source was set,
+        //  so nothing here reads a member the message thread can move.
+        const bool shaped = shapeOn_;
+        const float shapeFrom = shape_.in;
+        const float shapeSpan = juce::jmax (1.0e-6f, shape_.out - shape_.in);
+        const float shapeGain = shapeGain_;
+        const double invLength = 1.0 / (double) length_;
+
         //  Accumulated across the block and published once, or the early exits
         //  below would each need their own store. Carried over from the last
         //  block, so the number a page reads after the release is the loudest of
@@ -209,7 +261,17 @@ private:
             const float fraction = (float) (position_ - index);
             const float a = pcm[index];
             const float b = pcm[index + 1];
-            const float value = (a + (b - a) * fraction) * envelope_ * kGain;
+            float value = (a + (b - a) * fraction) * envelope_ * kGain;
+
+            if (shaped)
+            {
+                //  The slice is the whole take; `in`/`out` are the trim. The
+                //  fraction handed to envelopeAt is a fraction of the FILE, so
+                //  the fades (stored against the file too) land where the
+                //  picture draws them.
+                const float u = shapeFrom + (float) (position_ * invLength) * shapeSpan;
+                value *= osui::sampleedit::envelopeAt (shape_, u) * shapeGain;
+            }
 
             loudest = juce::jmax (loudest, std::abs (value));
 
@@ -220,6 +282,8 @@ private:
             position_ += step;
         }
 
+        progress_.store (juce::jlimit (0.0f, 1.0f, (float) (position_ * invLength)),
+                         std::memory_order_relaxed);
         peak_.store (loudest, std::memory_order_relaxed);
     }
 
@@ -237,6 +301,17 @@ private:
     double position_ = 0.0;
     float envelope_ = 0.0f;
     bool releasing_ = false;
+
+    //  The take's edit, or a default one. Copied under the gate with the audio;
+    //  read on the audio thread only while the gate is held. shapeGain_ is
+    //  levelGain() hoisted out of the sample loop - one std::pow, not 48000.
+    osui::sampleedit::Edit shape_;
+    bool  shapeOn_ = false;
+    float shapeGain_ = 1.0f;
+
+    //  Written by the audio thread once per block, read by the picture's timer.
+    //  See progress().
+    std::atomic<float> progress_ { 0.0f };
 
     //  Read on the audio thread without the gate as a fast path, written on
     //  both sides (the audio thread clears it when the window runs out).
