@@ -190,6 +190,14 @@ bool runMatch (const float* mono16k, int numSamples,
     WavetablePick pick;
     if (! pickWavetable (window.data(), kAnalysisLength, onset.monotonized, pick, error))
     {
+        //  Two of this stage's three refusals still know what they refused:
+        //  "no pitch at all" and "a period that does not fit the file" are
+        //  different sentences in front of a person, and an unset field reads
+        //  as zero in both cases. `error` stays the stage's own string, which
+        //  is the stable identifier the control port reports; these two are
+        //  what the page branches on.
+        out.tablePitchHz  = pick.pitchHz;
+        out.periodSamples = pick.periodSamples;
         out.error = error;
         return false;
     }

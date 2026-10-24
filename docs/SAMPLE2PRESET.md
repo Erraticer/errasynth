@@ -3926,3 +3926,76 @@ main 那棵树就缺文件，CMake 的 POST_BUILD 拷贝会失败，装出来的
 
 代价是 `.git` 从 20 MB 涨到 125 MB。如果以后要收回去，正确做法是
 `git rm --cached` + 一个 `scripts/fetch_models.py`，而不是让每个人手工拷。
+
+## 19.13 上手补丁：让页面自己说清要什么素材（2026-10-24）
+
+第一次真拿素材来试的人，拖进去的是 `D:/New Packs\LO-FI\Kicks\LO-FI Kick (92).wav`。
+页面回了 `no pitch to cut a wavetable from (silent or unpitched recording)`，
+然后就没有然后了。三处补丁，都不动引擎的算法。
+
+### 19.13.1 空态：说清是什么 wav
+
+原来是 `DROP A WAV` / `or press OPEN WAV` 两行。`DROP A WAV` 读起来是「任何音频文件」，
+而第一件被拿来试的东西通常是鼓 —— 那个 kick 147 ms、音高在 50 ms 里扫过一个五度，
+这条路根本切不出周期。现在三行：
+
+```
+DROP A PITCHED NOTE
+or press OPEN WAV
+bass / lead / keys / voice - not a drum hit
+```
+
+CONVERT 卡里的空闲提示同步改成 `Drop a pitched wav anywhere on this page - …`。
+
+### 19.13.2 失败态：四种拒绝，四句话
+
+原来所有失败都落到同一句灰字。现在 `describeFailure()` 分四类，
+**判据是引擎已经填好的计数器，不是错误文本**（字符串匹配「no pitch」以后会连未来的消息一起匹配到）：
+
+| 判据 | 含义 | 用户读到 |
+|---|---|---|
+| `sampleCount <= 0` | 没进入分析窗（静音，或短于修剪的首窗） | `nothing audible in this file - record the note again` |
+| `crepeFrames <= 0` | CREPE 一帧都没出：模型 / 运行时 / 重采样缺失 | `engine unavailable: <原始错误>` |
+| `tablePitchHz <= 0` | 切表阶段拿不到周期 | `no steady pitch - a drum hit has none. Try a held note: bass, lead, keys, voice.` |
+| `periodSamples <= 1` | 周期比文件还长 | `the detected period is longer than the file - record more of the note` |
+
+要让第三条成立，引擎得把「它拒绝了什么」留下来：`MatchEngine.cpp` 在
+`pickWavetable` 失败分支补了两行（`out.tablePitchHz = pick.pitchHz;
+out.periodSamples = pick.periodSamples;`）。以前这两个字段只在成功后才写，
+失败时是 0，四种原因在页面看来完全一样。`error` 保持阶段自己的原话 ——
+那是控制口的稳定标识，`engineError` 报的就是它，两个受众各拿各的。
+
+实测三条路径：
+
+```
+pluck16    engineError=''                                              status='built 1 cycle at 220.1 Hz  ·  worst band 30.1 dB at B1'
+kick       engineError='no pitch to cut a wavetable from (…)'           status='no steady pitch - a drum hit has none. …'
+no-model   engineError='model file missing: crepe_model.onnx'           status='engine unavailable: model file missing: crepe_model.onnx'
+```
+
+### 19.13.3 按钮：强调色跟着状态走
+
+原来三档按钮的颜色是构造函数里写死的：OPEN WAV 永远是实心蓝，另外两个永远是浅灰。
+于是**成功之后页面看起来和失败时一模一样**，而下一步该按的 SAVE AS 藏在最弱的位置。
+
+现在 `refreshActionRank()` 按状态分配：
+
+- 没表 → OPEN WAV 实心（唯一能做的事）
+- 有表 / 已渲染 → SAVE AS 实心，OPEN WAV 退回普通字段
+- BUILD PRESET 两种状态下都是安静的那个，用**底色**表示安静，不再用文字色
+
+`build_` 的文字从 `kOffText` 换成 `kBodyText`：`kOffText` 压在 `kPlotBg` 上，
+和按钮自己的底色几乎同值，**启用时看起来像禁用**。
+
+实测（同一张 succeed 截图，同一裁剪口径，文字芯取最暗 2% 分位）：
+
+| 按钮 | 改前 Δ | 改后 Δ |
+|---|---|---|
+| OPEN WAV | 94.3（实心） | 126.3（普通） |
+| SAVE AS | 126.3（普通） | 86.0（**实心**） |
+| BUILD PRESET | 73.0 | 134.0 |
+
+**更正一处**：19.9 那节和当时的对话里说 BUILD 是「Δ6.5，看起来像禁用」——
+那个数是用一个跨了两行按钮的裁剪窗口量出来的，作废。同口径重测是 Δ73。
+真正的问题不是它不可见，而是**它在启用状态下比 SAVE AS 还淡，而实心蓝一直留在 OPEN WAV 上**，
+所以成功之后没有任何视觉信号告诉你「已经做完了，下一步是把预设存出来」。
