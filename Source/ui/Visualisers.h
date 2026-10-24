@@ -2046,6 +2046,13 @@ namespace osui
                 // a bar that would claim a position it cannot honour.
                 g.setColour (osui::kBody.withAlpha (0.18f));
                 g.fillRoundedRectangle (track, 1.5f);
+
+                //  The name is the one part of the bar that survives having no
+                //  table: an oscillator with a single-frame table still has a
+                //  frame axis, and a dim slot with nothing written on it is
+                //  indistinguishable from a spacer. This is the branch that was
+                //  being asked about - a one-frame table showed an empty slot.
+                paintLabel (g);
                 return;
             }
 
@@ -2092,6 +2099,12 @@ namespace osui
                     track.getX() - 1.0f, cy - hh * 0.5f,
                     track.getWidth() + 2.0f, hh), 2.0f);
             }
+
+            //  The bar's name, over the handle: at the bottom of the travel the
+            //  handle sits exactly where the "W" starts, and a label that goes
+            //  underneath it is one you have to re-read every time the frame
+            //  moves. Same order as the cutoff bar.
+            paintLabel (g);
 
             //  "You can drop here": the mark ModDropTarget offers, which every
             //  dial paints and this bar did not - so a source dragged over it
@@ -2264,6 +2277,27 @@ namespace osui
         }
 
     private:
+        //  The bar's name, drawn to the cutoff bar's spec - same 11px, same 8px
+        //  inset, same ink - because the two bars are one band across the train
+        //  and only one of them was labelled. A handle is a position on an axis
+        //  and an axis with no name on it is a slider you have to hover to
+        //  identify; the tooltip was the only thing saying "wavetable position".
+        //
+        //  Horizontal only: the vertical form is the Vital layout this started
+        //  as, and a name across a narrow upright bar would be clipped by its
+        //  own width.
+        void paintLabel (juce::Graphics& g) const
+        {
+            if (! horizontal_)
+                return;
+
+            g.setFont (osui::uifont::font (11.0f));
+            g.setColour (osui::kHeadingText.withAlpha (0.90f));
+            g.drawText ("WT POS",
+                        getLocalBounds().toFloat().reduced (0.5f).reduced (8.0f, 0.0f),
+                        juce::Justification::centredLeft, false);
+        }
+
         //  Where a connection's band starts: the frame the user dialled, not the
         //  one a modulator has moved it to this instant.
         //
