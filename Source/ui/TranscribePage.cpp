@@ -1,5 +1,9 @@
 #include "TranscribePage.h"
 
+#include "ModDrag.h"     // ERRA_SYNTH_TRACE_DRAG breadcrumbs: a press that does
+                         // nothing has to be distinguishable from a press that
+                         // never arrived, and a screenshot cannot tell them apart
+
 namespace osui
 {
 namespace
@@ -30,6 +34,13 @@ constexpr int kFileRowH   = 24;
 constexpr int kSelRowH    = 20;
 constexpr int kActionRowH = 30;
 constexpr int kStatusRowH = 44;
+
+//  The three rows under the waveform, with their gaps: the selection line, the
+//  action row, the status line. One number, because all four functions that
+//  used to compute it separately disagreed - see belowStack().
+constexpr int kBelowRows = osui::metrics::kGap + kSelRowH
+                         + osui::metrics::kGap + kActionRowH
+                         + osui::metrics::kGap + kStatusRowH;
 
 const char* const kChooserPattern = "*.wav;*.mp3;*.flac;*.ogg;*.aiff;*.aif;*.m4a";
 
@@ -158,13 +169,33 @@ void TranscribePage::syncFromEngine()
 
 void TranscribePage::timerCallback()
 {
-    if (state_ != State::running)
+    if (state_ == State::running)
+        repaint (statusRow());
+
+    if (auditioning_)
     {
-        stopTimer();
+        //  The player reports -1 once the segment has run out, which is the only
+        //  end-of-audition signal there is. Until then the playhead moves, and
+        //  that movement is the feedback that says the press was heard.
+        if (proc_.samplePreviewPhase() < 0.0f)
+        {
+            auditioning_ = false;
+
+            if (state_ != State::running)
+                stopTimer();
+
+            repaint();
+        }
+        else
+        {
+            repaint (waveArea());
+        }
+
         return;
     }
 
-    repaint (statusRow());
+    if (state_ != State::running)
+        stopTimer();
 }
 
 // ---- layout ----------------------------------------------------------------
@@ -207,40 +238,57 @@ juce::Rectangle<int> TranscribePage::waveArea() const
     //  The waveform is the one block that grows with the window: everything
     //  below it is a fixed row, so the picture takes what is left. A file that
     //  is 4 minutes long needs the width more than it needs the height.
-    const int below = osui::metrics::kGap + kSelRowH
-                    + osui::metrics::kGap + kActionRowH
-                    + osui::metrics::kGap + kStatusRowH;
+    return r.removeFromTop (juce::jmax (60, r.getHeight() - kBelowRows));
+}
 
-    return r.removeFromTop (juce::jmax (60, r.getHeight() - below));
+//  Everything below the waveform: the selection line, the action row, the
+//  status line. One rect, and the three rows are cut out of it - each one
+//  deriving from the *whole* stack rather than from the row above it.
+//
+//  That is not fussiness. Deriving from the row above is what broke this
+//  layout: actionRow() used to start from selectionRow(), which is only
+//  kSelRowH tall, so `removeFromTop (kSelRowH + gap)` ate its own height and
+//  returned a zero-height rect. The button still drew - withSizeKeepingCentre
+//  gives a child a size regardless - but the status row inherited the same
+//  emptiness, which is why the "Analysing", the note count and the error text
+//  never appeared. The page ran the transcription and looked identical.
+juce::Rectangle<int> TranscribePage::belowStack() const
+{
+    auto r = content();
+    r.removeFromTop (kHeaderH + kFileRowH + osui::metrics::kGap);
+    r.removeFromTop (juce::jmax (60, r.getHeight() - kBelowRows));
+    return r;
 }
 
 juce::Rectangle<int> TranscribePage::selectionRow() const
 {
-    auto r = content();
-    r.removeFromTop (kHeaderH + kFileRowH + osui::metrics::kGap);
-    r.removeFromTop (juce::jmax (60, r.getHeight() - (osui::metrics::kGap + kSelRowH
-                                                     + osui::metrics::kGap + kActionRowH
-                                                     + osui::metrics::kGap + kStatusRowH)));
-    r.removeFromTop (osui::metrics::kGap);
-    return r.removeFromTop (kSelRowH);
+    return belowStack().withTrimmedTop (osui::metrics::kGap)
+                       .removeFromTop (kSelRowH);
 }
 
 juce::Rectangle<int> TranscribePage::actionRow() const
 {
-    auto r = selectionRow();
-    r.removeFromTop (kSelRowH + osui::metrics::kGap);
-    return r.removeFromTop (kActionRowH);
+    return belowStack().withTrimmedTop (osui::metrics::kGap + kSelRowH + osui::metrics::kGap)
+                       .removeFromTop (kActionRowH);
 }
 
 juce::Rectangle<int> TranscribePage::statusRow() const
 {
-    auto r = actionRow();
-    r.removeFromTop (kActionRowH + osui::metrics::kGap);
-    return r;
+    //  What is left of the stack: the row that carries the progress, the result
+    //  and the error, so it is the one that must never come out empty.
+    return belowStack().withTrimmedTop (osui::metrics::kGap + kSelRowH
+                                      + osui::metrics::kGap + kActionRowH
+                                      + osui::metrics::kGap);
 }
+
 
 void TranscribePage::resized()
 {
+    osui::moddrag::trace ("transcribe resize h " + juce::String (getHeight())
+                          + "  wave " + waveArea().toString()
+                          + "  sel " + selectionRow().toString()
+                          + "  action " + actionRow().toString());
+
     const bool haveFile = state_ != State::empty;
 
     choose_.setVisible (haveFile);
@@ -543,6 +591,18 @@ void TranscribePage::startAudition()
 
     proc_.previewTranscribeSegment (pcm_.data() + from, to - from, rate_);
     auditioning_ = true;
+
+    osui::moddrag::trace ("transcribe audition " + juce::String (from) + ".." + juce::String (to)
+                          + " of " + juce::String ((int) pcm_.size())
+                          + " at " + juce::String (rate_, 0));
+
+    //  A press with no visible answer reads as a dead page even when the audio
+    //  is playing, so the press starts the timer that walks the playhead across
+    //  the selection and the hint under it changes to "playing the selection".
+    //  The timer was only ever started for a running job before this, which is
+    //  why holding the selection looked like nothing happened.
+    repaint();
+    startTimerHz (30);
 }
 
 void TranscribePage::stopAudition()
@@ -550,14 +610,25 @@ void TranscribePage::stopAudition()
     if (! auditioning_)
         return;
 
+    osui::moddrag::trace ("transcribe audition stop");
+
     proc_.stopTranscribeSegmentPreview();
     auditioning_ = false;
+
+    if (state_ != State::running)
+        stopTimer();
+
+    repaint();
 }
 
 // ---- transcription ---------------------------------------------------------
 
 void TranscribePage::beginTranscribe()
 {
+    osui::moddrag::trace ("transcribe begin  state " + juce::String ((int) state_)
+                          + "  file " + file_.getFileName()
+                          + "  sel " + juce::String (selStart_, 2) + "-" + juce::String (selEnd_, 2));
+
     if (state_ == State::running || ! file_.existsAsFile())
         return;
 
@@ -661,6 +732,12 @@ void TranscribePage::finishJob (const ostr::EngineResult& result,
 
 void TranscribePage::mouseDown (const juce::MouseEvent& e)
 {
+    osui::moddrag::trace ("transcribe press  at " + juce::String (e.position.x, 1)
+                          + "," + juce::String (e.position.y, 1)
+                          + "  state " + juce::String ((int) state_)
+                          + "  wave " + waveArea().toString()
+                          + "  sel " + juce::String (selStart_, 2) + "-" + juce::String (selEnd_, 2));
+
     if (state_ == State::empty)
     {
         if (dropArea().toFloat().contains (e.position))
@@ -713,7 +790,29 @@ void TranscribePage::mouseDrag (const juce::MouseEvent& e)
         return;
 
     if (! dragMoved_ && std::abs (e.position.x - dragAnchorX_) > kMoveSlop)
+    {
         dragMoved_ = true;
+
+        osui::moddrag::trace ("transcribe drag   at " + juce::String (e.position.x, 1)
+                              + "," + juce::String (e.position.y, 1)
+                              + "  grab " + juce::String ((int) grab_)
+                              + "  span " + juce::String (dragSelEnd_ - dragSelStart_, 3));
+    }
+
+    const double at = xToSeconds (e.position.x);
+
+    //  A selection that already covers the whole file has nowhere to move to:
+    //  the clamp two blocks down would swallow every pixel of the drag and the
+    //  page would look dead - which is exactly how it was reported. Same press,
+    //  the other meaning. With nothing left to move, a drag from inside means
+    //  "make the selection this", which is the only thing it could mean.
+    if (grab_ == Grab::move
+        && seconds_ - (dragSelEnd_ - dragSelStart_) <= 1.0e-9)
+    {
+        stopAudition();
+        grab_ = Grab::create;
+        selStart_ = selEnd_ = dragAnchor_;
+    }
 
     if (grab_ == Grab::move)
     {
@@ -731,8 +830,6 @@ void TranscribePage::mouseDrag (const juce::MouseEvent& e)
         repaint();
         return;
     }
-
-    const double at = xToSeconds (e.position.x);
 
     if (grab_ == Grab::create)
     {
@@ -781,8 +878,14 @@ void TranscribePage::mouseMove (const juce::MouseEvent& e)
     const bool nearEdge = std::abs (x - secondsToX (selStart_)) <= kHandleGrab
                        || std::abs (x - secondsToX (selEnd_)) <= kHandleGrab;
 
+    const bool inside = x > secondsToX (selStart_) && x < secondsToX (selEnd_);
+
+    //  Three cursors for three gestures, because the wave area carries all of
+    //  them and had only one before: an arrow everywhere said "nothing here is
+    //  draggable", which is what a user reads as a dead page.
     setMouseCursor (nearEdge ? juce::MouseCursor::LeftRightResizeCursor
-                             : juce::MouseCursor::NormalCursor);
+                             : inside ? juce::MouseCursor::DraggingHandCursor
+                                      : juce::MouseCursor::CrosshairCursor);
 }
 
 void TranscribePage::mouseExit (const juce::MouseEvent&)
@@ -1010,6 +1113,27 @@ void TranscribePage::paintWave (juce::Graphics& g)
 
         g.fillRect (juce::Rectangle<float> (sel.getX() - 1.0f, mid - gripH * 0.5f, 4.0f, gripH));
         g.fillRect (juce::Rectangle<float> (sel.getRight() - 3.0f, mid - gripH * 0.5f, 4.0f, gripH));
+    }
+
+    //  Where the audition has got to. Without it a held press and a dead page
+    //  look identical: the sound may or may not be reaching the output, and
+    //  nothing on screen moves. Only drawn while auditioning, because a playhead
+    //  left parked on the selection would read as a marker the user placed.
+    if (auditioning_)
+    {
+        const float phase = proc_.samplePreviewPhase();
+
+        if (phase >= 0.0f)
+        {
+            const double at = selStart_ + (selEnd_ - selStart_) * (double) phase;
+            const float px = secondsToX (at);
+
+            if (px >= r.getX() && px <= r.getRight())
+            {
+                g.setColour (kAccentFilter.base);
+                g.fillRect (juce::Rectangle<float> (px - 1.0f, r.getY(), 2.0f, r.getHeight()));
+            }
+        }
     }
 }
 

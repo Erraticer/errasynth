@@ -1198,6 +1198,15 @@ void ErraSynthAudioProcessor::previewTranscribeSegment (const float* pcm, int le
     }
 
     samplePreview_.setSource (pcm, length, sourceRate);
+
+    //  The segment is the whole buffer here, so its progress is 0..1 of the
+    //  buffer. samplePreviewPhase() reports position in the source's own
+    //  coordinates, which for the SAMPLE page means "where in the sample" - the
+    //  two spans kept from that page would put the playhead in the wrong place.
+    //  Reset, so a press here always starts the reported phase at 0.
+    previewFrom_ = 0.0f;
+    previewTo_   = 1.0f;
+
     samplePreview_.start();
 }
 

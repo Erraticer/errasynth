@@ -104,7 +104,9 @@ private:
     //  What the press that is currently down is doing. A press inside the
     //  selection starts an audition and only becomes a move once it has
     //  travelled past kMoveSlop — so the two gestures can share the same
-    //  pixels without either of them needing a modifier key.
+    //  pixels without either of them needing a modifier key. A selection that
+    //  already covers the whole file has nowhere to move to, so the same drag
+    //  turns into a create instead of quietly doing nothing.
     enum class Grab { none, create, leftEdge, rightEdge, move };
 
     static constexpr float kHandleGrab = 6.0f;   // px either side of an edge
@@ -134,6 +136,7 @@ private:
     juce::Rectangle<int> dropArea() const;
     juce::Rectangle<int> fileRow() const;
     juce::Rectangle<int> waveArea() const;
+    juce::Rectangle<int> belowStack() const;   // the three rows under the wave
     juce::Rectangle<int> selectionRow() const;
     juce::Rectangle<int> actionRow() const;
     juce::Rectangle<int> statusRow() const;
