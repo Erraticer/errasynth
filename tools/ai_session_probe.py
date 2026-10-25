@@ -31,9 +31,13 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PY = sys.executable
-EXE = os.environ.get(
-    "LIVE_EXE",
-    r"D:\osb-ws_agent-preset\ErraSynth_artefacts\Release\Standalone\ErraSynth.exe")
+
+# C:\osb is main's build tree, so it is the one worth defaulting to; the branch
+# tree is a fallback only because a branch may be built while main is not.
+RELEASE = r"ErraSynth_artefacts\Release\Standalone\ErraSynth.exe"
+CANDIDATES = [os.path.join(t, RELEASE) for t in (r"C:\osb", r"D:\osb-ws_agent-preset")]
+EXE = os.environ.get("LIVE_EXE") or next(
+    (c for c in CANDIDATES if os.path.exists(c)), CANDIDATES[0])
 PORT = int(os.environ.get("STUB_PORT", "8193"))
 
 SEED_A = "measure, change, measure"
@@ -125,6 +129,7 @@ try:
                             env=dict(os.environ, STUB_LOG=log))
     time.sleep(1.0)
 
+    print("exe: %s" % EXE)
     print("run A: one whole turn, then killed")
     a = launch(SEED_A, "a")
     try:
