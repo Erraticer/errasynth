@@ -1,0 +1,177 @@
+"""One end-to-end round of measure -> change -> measure, read from the tool replies.
+
+    python tools/ai_tool_probe.py          (LIVE_EXE=<path> for another build)
+
+A stand-in model takes a reading, opens and closes Filter 1, and takes another.
+What is asserted is what the editor actually sent back as tool messages, so a
+tool that was never wired shows up here as an unknown-tool error, and one that
+answers with noise shows up as a reading that did not move.
+
+The stand-in also checks the tools array the way a provider does, because a stub
+that answers anything answers a malformed schema too - which is exactly how a
+`"required": {}` shipped and refused every reply with a 400.
+
+usage: ai_tool_probe.py        (STUB_PORT=<port> to avoid a clash)
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PY = sys.executable
+EXE = os.environ.get(
+    "LIVE_EXE",
+    r"D:\osb-ws_agent-preset\ErraSynth_artefacts\Release\Standalone\ErraSynth.exe")
+PORT = int(os.environ.get("STUB_PORT", "8191"))
+# Outside the repo: a probe run should not leave a log the next `git status` has
+# to explain.
+LOG = os.path.join(tempfile.gettempdir(), "errasynth_ai_tool_probe.jsonl")
+inst = os.path.join(os.environ.get("APPDATA", ""), "ErraSynth", "instances")
+
+try:
+    os.remove(LOG)
+except OSError:
+    pass
+
+stub = subprocess.Popen([PY, os.path.join(HERE, "ai_measure_stub.py"), str(PORT)],
+                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                        env=dict(os.environ, STUB_LOG=LOG))
+time.sleep(1.0)
+
+env = dict(os.environ)
+env["ERRA_SYNTH_TAB"] = "AI"
+env["ERRA_SYNTH_AI_ENDPOINT"] = "http://127.0.0.1:%d/plan" % PORT
+env["ERRA_SYNTH_AI_SEND"] = "measure, change, measure"
+env["ERRA_SYNTH_AI_NOTES"] = os.path.join(tempfile.gettempdir(), "errasynth_ai_probe_notes.md")
+
+ed = subprocess.Popen([EXE], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                      env=env, cwd=HERE)
+print("editor pid %d, stub pid %d, stub port %d" % (ed.pid, stub.pid, PORT))
+
+lines = []
+deadline = time.time() + 180
+while time.time() < deadline:
+    time.sleep(1.0)
+    if not os.path.exists(LOG):
+        continue
+    with open(LOG, encoding="utf-8") as fh:
+        lines = [l for l in fh if l.strip()]
+    if any("__schema_problem__" in l for l in lines):
+        break
+    if any('"role": "tool"' in l or '"role":"tool"' in l for l in lines):
+        time.sleep(2.0)
+        with open(LOG, encoding="utf-8") as fh:
+            lines = [l for l in fh if l.strip()]
+        break
+
+for p in (ed, stub):
+    p.terminate()
+    try:
+        p.wait(timeout=10)
+    except Exception:                             # noqa: BLE001
+        p.kill()
+
+try:
+    os.remove(os.path.join(inst, "%d.json" % ed.pid))
+except OSError:
+    pass
+
+print("requests logged: %d" % len(lines))
+if not lines:
+    print("!! the stub was never called")
+    sys.exit(1)
+
+# The tools array is rejected by a provider before it answers anything, so it
+# never reaches a tool message. Checked separately and printed in full, because
+# this is the failure the user sees as "the request was refused (400)".
+schema_bad = [l for l in lines if "__schema_problem__" in l]
+if schema_bad:
+    print("FAIL the tools array a provider would reject: %s"
+          % json.loads(schema_bad[0])["__schema_problem__"])
+    sys.exit(1)
+
+last = json.loads(lines[-1])
+names = {}
+for m in last.get("messages", []):
+    for c in (m.get("tool_calls") or []):
+        names[c.get("id")] = c.get("function", {}).get("name")
+
+rows = []
+for m in last.get("messages", []):
+    if m.get("role") != "tool":
+        continue
+    rows.append((names.get(m.get("tool_call_id"), "?"), m.get("content", "")))
+
+fails = []
+total = [0]
+
+
+def check(label, ok, detail):
+    total[0] += 1
+    print(("  PASS  " if ok else "  FAIL  ") + label + "   " + detail)
+    if not ok:
+        fails.append(label)
+
+
+def parse(content):
+    try:
+        return json.loads(content)
+    except Exception:                             # noqa: BLE001
+        return {"_raw": content[:300]}
+
+
+measures = [(n, parse(c)) for n, c in rows if n == "measure"]
+writes = [(n, parse(c)) for n, c in rows if n == "set_many"]
+unknown = [c for n, c in rows if n in ("measure", "set_many") and '"error"' in c
+           and "unknown tool" in c]
+
+check("no tool came back as unknown", not unknown,
+      "errors: %s" % (unknown[:1] or "none"))
+
+if len(measures) >= 2:
+    before, after = measures[0][1], measures[1][1]
+
+    # ---- shape of the reading --------------------------------------------
+    needed = ["rmsDb", "peakDb", "crest", "attackMs", "centroidHz", "bandwidthHz",
+              "bandsDb", "fingerprint", "ok"]
+    missing = [k for k in needed if k not in before]
+    check("measure answers with every field", not missing,
+          "missing=%s keys=%s" % (missing, sorted(before.keys())))
+    bands = before.get("bandsDb") or []
+    check("eight bands, no more no less", len(bands) == 8, "bands=%d" % len(bands))
+    check("the note is echoed back", before.get("note") == 60,
+          "note=%s" % before.get("note"))
+    check("it really rendered a second of audio",
+          (before.get("samples") or 0) > 40000,
+          "samples=%s rate=%s" % (before.get("samples"), before.get("sampleRate")))
+    check("the patch is not silent", before.get("silent") is False,
+          "silent=%s rmsDb=%.1f" % (before.get("silent"), before.get("rmsDb", -999)))
+    check("the fingerprint looks like one",
+          isinstance(before.get("fingerprint"), str)
+          and len(before["fingerprint"]) == 8, "fp=%s" % before.get("fingerprint"))
+
+    # ---- the loop: a change the model can see ----------------------------
+    c0 = before.get("centroidHz") or 0.0
+    c1 = after.get("centroidHz") or 0.0
+    check("writing Filter 1 was applied", bool(writes and writes[0][1].get("ok") is not False),
+          "reply=%s" % (str(writes[0][1])[:140] if writes else "no write"))
+    check("closing the filter moved the centroid down", c1 < c0,
+          "centroid %.0f Hz -> %.0f Hz (%.1f%%)"
+          % (c0, c1, (c1 - c0) / c0 * 100.0 if c0 else 0.0))
+    check("the move is bigger than the noise", (c0 - c1) > 30.0,
+          "dropped %.0f Hz" % (c0 - c1))
+    check("the fingerprint changed with it",
+          before.get("fingerprint") != after.get("fingerprint"),
+          "%s -> %s" % (before.get("fingerprint"), after.get("fingerprint")))
+    print("  note  bands before: %s" % ["%.1f" % b for b in bands])
+    print("  note  bands after:  %s"
+          % ["%.1f" % b for b in (after.get("bandsDb") or [])])
+else:
+    check("both measurements came back", False, "got %d" % len(measures))
+
+print()
+print("checks=%d fail=%d" % (total[0], len(fails)))
+sys.exit(1 if fails else 0)
