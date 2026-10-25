@@ -127,11 +127,23 @@ def main():
         return 1
 
     blob = open(FXP, "rb").read()
+    # The VST2 preset container has a *60*-byte header and big-endian sizes:
+    #   0x00 'CcnK'  0x04 byteSize(=whole file)  0x08 'FPCh'  0x0C 1
+    #   0x10 'XfsX'  0x14 1  0x18 1  0x1C name[28]  0x38 chunkSize  0x3C zlib
+    # This check used to look for the zlib stream at 0x40 and never looked at
+    # the two length fields, which is why it stayed green while every file we
+    # wrote was unopenable in Serum.  3552 of Serum's own .fxp agree with the
+    # layout above, so that is what we assert now.
+    import struct
     header_ok = blob[:4] == b"CcnK" and blob[8:12] == b"FPCh" and blob[16:20] == b"XfsX"
-    zlib_ok = len(blob) > 0x60 and blob[0x40] == 0x78
+    size_ok = len(blob) >= 60 and struct.unpack(">I", blob[4:8])[0] == len(blob)
+    chunk_ok = len(blob) >= 60 and struct.unpack(">I", blob[56:60])[0] == len(blob) - 60
+    zlib_ok = len(blob) > 60 and blob[0x3C] == 0x78
     print(f"container: header={'OK' if header_ok else 'BAD'} "
+          f"byteSize={'OK' if size_ok else 'BAD'} "
+          f"chunkSize={'OK' if chunk_ok else 'BAD'} "
           f"zlib={'OK' if zlib_ok else 'BAD'} size={len(blob)}")
-    if not header_ok or not zlib_ok:
+    if not (header_ok and size_ok and chunk_ok and zlib_ok):
         print("FAIL: container bytes")
         return 1
 

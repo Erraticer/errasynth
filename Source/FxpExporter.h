@@ -943,22 +943,44 @@ namespace vital2fxp
             gz.flush();
         }
 
+        // The VST2 preset container is **big-endian**: every integer in the
+        // header goes out most-significant-byte first, and the sizes are
+        // "byteSize = whole file" and "chunkSize = bytes after the header".
+        // All three of those were wrong here until 2026-10-25, and each one
+        // alone is enough to make Serum refuse the file:
+        //
+        //   * swapIfBigEndian() only swaps when the *host* is big-endian, so on
+        //     x86 it left the fields little-endian and Serum read byteSize as
+        //     4.2 GB.  The call that writes big-endian on a little-endian host
+        //     is swapIfLittleEndian().
+        //   * byteSize is the whole file, not the file minus the 8-byte "CcnK"
+        //     prefix (audited against 3552 of Serum's own .fxp: every one has
+        //     bytes[4..8] == file size).
+        //   * the chunk-length field at 0x38 was never written at all - the
+        //     header was padded to 0x40 and the payload started there, so the
+        //     length stayed 0 and the chunk sat 4 bytes past where it belongs.
+        //
+        // Header layout, verified against those same files:
+        //   0x00 'CcnK'  0x04 byteSize  0x08 'FPCh'  0x0C 1  0x10 'XfsX'
+        //   0x14 1  0x18 1  0x1C name[28]  0x38 chunkSize  0x3C zlib payload
         const juce::String name = in.programName.substring (0, 27);
-        const size_t headerSize = 0x40;
+        const size_t headerSize = 0x3C;
         const size_t total = headerSize + zipped.getDataSize();
         outFxp.setSize (total, true);
         auto* out = (std::uint8_t*) outFxp.getData();
         std::memcpy (out, "CcnK", 4);
-        const std::uint32_t beSize = juce::ByteOrder::swapIfBigEndian ((std::uint32_t) (total - 8));
+        const std::uint32_t beSize = juce::ByteOrder::swapIfLittleEndian ((std::uint32_t) total);
         std::memcpy (out + 4, &beSize, 4);
         std::memcpy (out + 8, "FPCh", 4);
-        const std::uint32_t one = juce::ByteOrder::swapIfBigEndian (1);
+        const std::uint32_t one = juce::ByteOrder::swapIfLittleEndian (1);
         std::memcpy (out + 12, &one, 4);                  // version
         std::memcpy (out + 16, "XfsX", 4);                // fxID, exactly as Serum writes
         std::memcpy (out + 20, &one, 4);                  // fxVersion
         std::memcpy (out + 24, &one, 4);                  // numParams
         std::memset (out + 28, 0, 28);
         std::memcpy (out + 28, name.toRawUTF8(), (size_t) name.length());
+        const std::uint32_t chunkSize = juce::ByteOrder::swapIfLittleEndian ((std::uint32_t) zipped.getDataSize());
+        std::memcpy (out + 56, &chunkSize, 4);            // length of the zlib stream
         std::memcpy (out + headerSize, zipped.getData(), zipped.getDataSize());
         juce::ignoreUnused (error);
         return true;
