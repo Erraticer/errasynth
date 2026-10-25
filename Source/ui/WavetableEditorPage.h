@@ -1515,6 +1515,29 @@ namespace osui
                 const float gain = (float) zoom_;
 
                 std::vector<float> top ((size_t) columns), bottom ((size_t) columns);
+
+                // A column whose every sample is past the +-1 clamp lands on the
+                // plot edge - and the edge is exactly where this drawing has
+                // nothing to show: the envelope collapses to zero height, so the
+                // fill covers no pixels, and the 1.2px stroke sits in the ring
+                // reduceClipRegion(reduced(1)) below removes. The run then draws
+                // nowhere at all and the picture reads as a broken trace rather
+                // than as an excursion past full scale. Measured 2026-10-25: a
+                // drag taken below the plot (waveValueAt clamps to exactly -1)
+                // left a 303px band with no fill and no stroke, and the same
+                // shape appeared in the user's own scribble.
+                //
+                // So a fully pinned column is pulled just inside instead: the
+                // run still draws as a line held against the edge, which is what
+                // "past full scale" looks like on a scope. Columns that straddle
+                // the range are left alone - their own envelope still has an
+                // in-range part, and clamping that part would be a lie.
+                //
+                // 3px, not 1: the clip below is `reduced(1)`, so a vertex on the
+                // edge minus one still has half its 1.2px stroke shaved off. The
+                // inset has to clear the clip ring *and* the stroke's own radius.
+                const float pinned = 1.0f - 3.0f / juce::jmax (4.0f, half);
+
                 for (int x = 0; x < columns; ++x)
                 {
                     const int from = (int) ((int64_t) x * count / columns);
@@ -1525,8 +1548,17 @@ namespace osui
                         lo = juce::jmin (lo, wave_[(size_t) i]);
                         hi = juce::jmax (hi, wave_[(size_t) i]);
                     }
-                    top[(size_t) x] = juce::jlimit (-1.0f, 1.0f, hi * gain);
-                    bottom[(size_t) x] = juce::jlimit (-1.0f, 1.0f, lo * gain);
+
+                    float t = juce::jlimit (-1.0f, 1.0f, hi * gain);
+                    float b = juce::jlimit (-1.0f, 1.0f, lo * gain);
+
+                    if (t >= 1.0f && b >= 1.0f)
+                        t = b = pinned;
+                    else if (t <= -1.0f && b <= -1.0f)
+                        t = b = -pinned;
+
+                    top[(size_t) x] = t;
+                    bottom[(size_t) x] = b;
                 }
 
                 juce::Path shape;
