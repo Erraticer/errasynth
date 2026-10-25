@@ -114,11 +114,154 @@ ftarget(i) = fc(i) * pow(2.0, offRaw(pcOf(i)) * strength * (1.0 / 12.0));
 // ---------------------------------------------------------------- 每带重合成
 tEnv(i) = smooth * 0.001;
 
-// 带通 → 包络 → 乘目标频率振荡器
+// 带通 → 包络。★ 拆成两步是为了让**可视化复用这个包络**：
+//   表头读的就是 vocoder 自己量到的带能量，不再额外跑一遍滤波器。
+bandEnv(i) = fi.resonbp(fc(i), Q, 1.0) : an.amp_follower_ar(tEnv(i), tEnv(i) * 2.0);
+// 包络 × 目标频率振荡器
 // ★ 振荡器相位: os.phasor(1.0, f) 是 (period, freq)，首参不是频率（踩过）
-band(i) = fi.resonbp(fc(i), Q, 1.0)
-        : an.amp_follower_ar(tEnv(i), tEnv(i) * 2.0)
-        : *(sin(2.0 * ma.PI * os.phasor(1.0, ftarget(i))));
+bandSig(i, e) = e * sin(2.0 * ma.PI * os.phasor(1.0, ftarget(i)));
+
+// ---------------------------------------------------------------- 可视化（120 个表头）
+//  60 根 "e01..e60" = 每个半音带的能量（vocoder 自己算出来的那个包络）
+//  60 个 "k01..k60" = 这个半音在不在当前音阶里 ⇒ 拖 key / scale / strength，整排实时重画
+//
+//  ★★ 为什么是 120 行硬写：Faust 的 bargraph label 必须字面量，**调用点也要字面量** ——
+//     写成 engM(i, e)（i 是 par 的形参）会直接 `pattern matching failed`。
+//     这几段由生成脚本产出（见 .workbuddy 里的 build_scale_ui.py），改 B 就重跑，不要手改。
+//
+//  ★ 表头不占调制槽：params_ 与 meters_ 是两条独立 vector（user_module_host.cpp:184）。
+//  ★ 用 attach() 旁听：attach(a,b) 输出 a、只求值 b ⇒ 音频通路不变。
+//  ★ 掩码必须挂**非常量**信号（这里依赖 key/scale/strength），纯常量会被 Faust 折叠掉。
+//  ★ 每样本 60 次 log 是白给的开销，所以压缩用 sqrt（硬件指令）而不是 dB。
+engVal(v)  = min(1.0, max(0.0, sqrt(max(v, 0.0)) * 0.46 - 0.06));
+// 音阶内 ⇔ offRaw(pc) == 0（就是"这个带不需要被搬"）
+inScale(i) = select2(abs(offRaw(pcOf(i))) < 0.5, 0.0, 1.0);
+// 掩码高度 = 0.20（边界常在）+ 0.55 × strength（吸附强度）⇒ 拖 STRENGTH 整排升降
+mskLvl(i)  = (0.20 + 0.55 * strength) * inScale(i);
+
+// ---- 60 根能量柱 ----
+engM(0, v) = v : engVal : vbargraph("e01", 0.0, 1.0);
+engM(1, v) = v : engVal : vbargraph("e02", 0.0, 1.0);
+engM(2, v) = v : engVal : vbargraph("e03", 0.0, 1.0);
+engM(3, v) = v : engVal : vbargraph("e04", 0.0, 1.0);
+engM(4, v) = v : engVal : vbargraph("e05", 0.0, 1.0);
+engM(5, v) = v : engVal : vbargraph("e06", 0.0, 1.0);
+engM(6, v) = v : engVal : vbargraph("e07", 0.0, 1.0);
+engM(7, v) = v : engVal : vbargraph("e08", 0.0, 1.0);
+engM(8, v) = v : engVal : vbargraph("e09", 0.0, 1.0);
+engM(9, v) = v : engVal : vbargraph("e10", 0.0, 1.0);
+engM(10, v) = v : engVal : vbargraph("e11", 0.0, 1.0);
+engM(11, v) = v : engVal : vbargraph("e12", 0.0, 1.0);
+engM(12, v) = v : engVal : vbargraph("e13", 0.0, 1.0);
+engM(13, v) = v : engVal : vbargraph("e14", 0.0, 1.0);
+engM(14, v) = v : engVal : vbargraph("e15", 0.0, 1.0);
+engM(15, v) = v : engVal : vbargraph("e16", 0.0, 1.0);
+engM(16, v) = v : engVal : vbargraph("e17", 0.0, 1.0);
+engM(17, v) = v : engVal : vbargraph("e18", 0.0, 1.0);
+engM(18, v) = v : engVal : vbargraph("e19", 0.0, 1.0);
+engM(19, v) = v : engVal : vbargraph("e20", 0.0, 1.0);
+engM(20, v) = v : engVal : vbargraph("e21", 0.0, 1.0);
+engM(21, v) = v : engVal : vbargraph("e22", 0.0, 1.0);
+engM(22, v) = v : engVal : vbargraph("e23", 0.0, 1.0);
+engM(23, v) = v : engVal : vbargraph("e24", 0.0, 1.0);
+engM(24, v) = v : engVal : vbargraph("e25", 0.0, 1.0);
+engM(25, v) = v : engVal : vbargraph("e26", 0.0, 1.0);
+engM(26, v) = v : engVal : vbargraph("e27", 0.0, 1.0);
+engM(27, v) = v : engVal : vbargraph("e28", 0.0, 1.0);
+engM(28, v) = v : engVal : vbargraph("e29", 0.0, 1.0);
+engM(29, v) = v : engVal : vbargraph("e30", 0.0, 1.0);
+engM(30, v) = v : engVal : vbargraph("e31", 0.0, 1.0);
+engM(31, v) = v : engVal : vbargraph("e32", 0.0, 1.0);
+engM(32, v) = v : engVal : vbargraph("e33", 0.0, 1.0);
+engM(33, v) = v : engVal : vbargraph("e34", 0.0, 1.0);
+engM(34, v) = v : engVal : vbargraph("e35", 0.0, 1.0);
+engM(35, v) = v : engVal : vbargraph("e36", 0.0, 1.0);
+engM(36, v) = v : engVal : vbargraph("e37", 0.0, 1.0);
+engM(37, v) = v : engVal : vbargraph("e38", 0.0, 1.0);
+engM(38, v) = v : engVal : vbargraph("e39", 0.0, 1.0);
+engM(39, v) = v : engVal : vbargraph("e40", 0.0, 1.0);
+engM(40, v) = v : engVal : vbargraph("e41", 0.0, 1.0);
+engM(41, v) = v : engVal : vbargraph("e42", 0.0, 1.0);
+engM(42, v) = v : engVal : vbargraph("e43", 0.0, 1.0);
+engM(43, v) = v : engVal : vbargraph("e44", 0.0, 1.0);
+engM(44, v) = v : engVal : vbargraph("e45", 0.0, 1.0);
+engM(45, v) = v : engVal : vbargraph("e46", 0.0, 1.0);
+engM(46, v) = v : engVal : vbargraph("e47", 0.0, 1.0);
+engM(47, v) = v : engVal : vbargraph("e48", 0.0, 1.0);
+engM(48, v) = v : engVal : vbargraph("e49", 0.0, 1.0);
+engM(49, v) = v : engVal : vbargraph("e50", 0.0, 1.0);
+engM(50, v) = v : engVal : vbargraph("e51", 0.0, 1.0);
+engM(51, v) = v : engVal : vbargraph("e52", 0.0, 1.0);
+engM(52, v) = v : engVal : vbargraph("e53", 0.0, 1.0);
+engM(53, v) = v : engVal : vbargraph("e54", 0.0, 1.0);
+engM(54, v) = v : engVal : vbargraph("e55", 0.0, 1.0);
+engM(55, v) = v : engVal : vbargraph("e56", 0.0, 1.0);
+engM(56, v) = v : engVal : vbargraph("e57", 0.0, 1.0);
+engM(57, v) = v : engVal : vbargraph("e58", 0.0, 1.0);
+engM(58, v) = v : engVal : vbargraph("e59", 0.0, 1.0);
+engM(59, v) = v : engVal : vbargraph("e60", 0.0, 1.0);
+
+// ---- 60 个音阶掩码 ----
+mskM(0, v) = v : vbargraph("k01", 0.0, 1.0);
+mskM(1, v) = v : vbargraph("k02", 0.0, 1.0);
+mskM(2, v) = v : vbargraph("k03", 0.0, 1.0);
+mskM(3, v) = v : vbargraph("k04", 0.0, 1.0);
+mskM(4, v) = v : vbargraph("k05", 0.0, 1.0);
+mskM(5, v) = v : vbargraph("k06", 0.0, 1.0);
+mskM(6, v) = v : vbargraph("k07", 0.0, 1.0);
+mskM(7, v) = v : vbargraph("k08", 0.0, 1.0);
+mskM(8, v) = v : vbargraph("k09", 0.0, 1.0);
+mskM(9, v) = v : vbargraph("k10", 0.0, 1.0);
+mskM(10, v) = v : vbargraph("k11", 0.0, 1.0);
+mskM(11, v) = v : vbargraph("k12", 0.0, 1.0);
+mskM(12, v) = v : vbargraph("k13", 0.0, 1.0);
+mskM(13, v) = v : vbargraph("k14", 0.0, 1.0);
+mskM(14, v) = v : vbargraph("k15", 0.0, 1.0);
+mskM(15, v) = v : vbargraph("k16", 0.0, 1.0);
+mskM(16, v) = v : vbargraph("k17", 0.0, 1.0);
+mskM(17, v) = v : vbargraph("k18", 0.0, 1.0);
+mskM(18, v) = v : vbargraph("k19", 0.0, 1.0);
+mskM(19, v) = v : vbargraph("k20", 0.0, 1.0);
+mskM(20, v) = v : vbargraph("k21", 0.0, 1.0);
+mskM(21, v) = v : vbargraph("k22", 0.0, 1.0);
+mskM(22, v) = v : vbargraph("k23", 0.0, 1.0);
+mskM(23, v) = v : vbargraph("k24", 0.0, 1.0);
+mskM(24, v) = v : vbargraph("k25", 0.0, 1.0);
+mskM(25, v) = v : vbargraph("k26", 0.0, 1.0);
+mskM(26, v) = v : vbargraph("k27", 0.0, 1.0);
+mskM(27, v) = v : vbargraph("k28", 0.0, 1.0);
+mskM(28, v) = v : vbargraph("k29", 0.0, 1.0);
+mskM(29, v) = v : vbargraph("k30", 0.0, 1.0);
+mskM(30, v) = v : vbargraph("k31", 0.0, 1.0);
+mskM(31, v) = v : vbargraph("k32", 0.0, 1.0);
+mskM(32, v) = v : vbargraph("k33", 0.0, 1.0);
+mskM(33, v) = v : vbargraph("k34", 0.0, 1.0);
+mskM(34, v) = v : vbargraph("k35", 0.0, 1.0);
+mskM(35, v) = v : vbargraph("k36", 0.0, 1.0);
+mskM(36, v) = v : vbargraph("k37", 0.0, 1.0);
+mskM(37, v) = v : vbargraph("k38", 0.0, 1.0);
+mskM(38, v) = v : vbargraph("k39", 0.0, 1.0);
+mskM(39, v) = v : vbargraph("k40", 0.0, 1.0);
+mskM(40, v) = v : vbargraph("k41", 0.0, 1.0);
+mskM(41, v) = v : vbargraph("k42", 0.0, 1.0);
+mskM(42, v) = v : vbargraph("k43", 0.0, 1.0);
+mskM(43, v) = v : vbargraph("k44", 0.0, 1.0);
+mskM(44, v) = v : vbargraph("k45", 0.0, 1.0);
+mskM(45, v) = v : vbargraph("k46", 0.0, 1.0);
+mskM(46, v) = v : vbargraph("k47", 0.0, 1.0);
+mskM(47, v) = v : vbargraph("k48", 0.0, 1.0);
+mskM(48, v) = v : vbargraph("k49", 0.0, 1.0);
+mskM(49, v) = v : vbargraph("k50", 0.0, 1.0);
+mskM(50, v) = v : vbargraph("k51", 0.0, 1.0);
+mskM(51, v) = v : vbargraph("k52", 0.0, 1.0);
+mskM(52, v) = v : vbargraph("k53", 0.0, 1.0);
+mskM(53, v) = v : vbargraph("k54", 0.0, 1.0);
+mskM(54, v) = v : vbargraph("k55", 0.0, 1.0);
+mskM(55, v) = v : vbargraph("k56", 0.0, 1.0);
+mskM(56, v) = v : vbargraph("k57", 0.0, 1.0);
+mskM(57, v) = v : vbargraph("k58", 0.0, 1.0);
+mskM(58, v) = v : vbargraph("k59", 0.0, 1.0);
+mskM(59, v) = v : vbargraph("k60", 0.0, 1.0);
 
 // ---------------------------------------------------------------- 主信号流
 spSq(x) = x * x;
@@ -133,9 +276,14 @@ airSig(x) = x : fi.highpass(2, HI_AIR) : *(air);
 //    而不是能量，一个音被多个带同时抓住时各带都按满幅重合成。
 //    解法：让湿信号的包络跟随输入包络（自适应，限幅 0.35~2.0 防止泵动）。
 //    不做这步的话，用户第一反应会是"这插件电平坏了"，而不是听音阶。
-process(x) = select2(bypass, out, x)
+process(x) = select2(bypass, out, x) : taps
 with {
-    wet0 = (x <: par(i, B, band(i)) :> _) * NORM;
+    // ★★ 求和必须仍然走 `par(...) :> _` —— 换成显式 60 路元组会让浮点求和顺序变化，
+    //    音频就不再逐位相同了（实测 126720 个样本全不同）。表头因此挂在**另一条支路**上：
+    //    `envs` 被引用两次（主路径 / 表头），两条支路共享同一组滤波器，只算一遍。
+    envs  = x <: par(i, B, bandEnv(i));
+    bands = envs : par(i, B, bandSig(i));
+    wet0  = (bands :> _) * NORM;
     // 用 RMS（功率再开方）而不是峰值 —— 峰值跟随器对"多个带同时满幅"没有惩罚，
     // 换成 RMS 后单音和宽带的比值才对得上。
     rmsIn  = sqrt(max(spSq(x)    : an.amp_follower_ar(0.02, 0.15), 1e-8));
@@ -147,4 +295,12 @@ with {
     //   而 soft 在 x=0.5、T=1 处会吃掉 7.5e-3，直接 FAIL）。
     wetS = soft(wet + airSig(x));
     out  = level * (x * (1.0 - mix) + wetS * mix);
+
+    // ------------------------------------------------------------ 可视化支路
+    //  envs 是 60 路带包络（与主路径同一个信号源，不重复跑滤波器）；
+    //  60 个 engM 各自把一路包络压成 0..1 挂表头，求和结果丢掉（attach 保证它不被优化掉）。
+    //  原来的 in_lvl / out_lvl 两个电平表撤掉了：60 根带柱本身就带电平信息。
+    engBank = envs : ( engM(0), engM(1), engM(2), engM(3), engM(4), engM(5), engM(6), engM(7), engM(8), engM(9), engM(10), engM(11), engM(12), engM(13), engM(14), engM(15), engM(16), engM(17), engM(18), engM(19), engM(20), engM(21), engM(22), engM(23), engM(24), engM(25), engM(26), engM(27), engM(28), engM(29), engM(30), engM(31), engM(32), engM(33), engM(34), engM(35), engM(36), engM(37), engM(38), engM(39), engM(40), engM(41), engM(42), engM(43), engM(44), engM(45), engM(46), engM(47), engM(48), engM(49), engM(50), engM(51), engM(52), engM(53), engM(54), engM(55), engM(56), engM(57), engM(58), engM(59) ) :> _;
+    mskBank = ( mskM(0, mskLvl(0)), mskM(1, mskLvl(1)), mskM(2, mskLvl(2)), mskM(3, mskLvl(3)), mskM(4, mskLvl(4)), mskM(5, mskLvl(5)), mskM(6, mskLvl(6)), mskM(7, mskLvl(7)), mskM(8, mskLvl(8)), mskM(9, mskLvl(9)), mskM(10, mskLvl(10)), mskM(11, mskLvl(11)), mskM(12, mskLvl(12)), mskM(13, mskLvl(13)), mskM(14, mskLvl(14)), mskM(15, mskLvl(15)), mskM(16, mskLvl(16)), mskM(17, mskLvl(17)), mskM(18, mskLvl(18)), mskM(19, mskLvl(19)), mskM(20, mskLvl(20)), mskM(21, mskLvl(21)), mskM(22, mskLvl(22)), mskM(23, mskLvl(23)), mskM(24, mskLvl(24)), mskM(25, mskLvl(25)), mskM(26, mskLvl(26)), mskM(27, mskLvl(27)), mskM(28, mskLvl(28)), mskM(29, mskLvl(29)), mskM(30, mskLvl(30)), mskM(31, mskLvl(31)), mskM(32, mskLvl(32)), mskM(33, mskLvl(33)), mskM(34, mskLvl(34)), mskM(35, mskLvl(35)), mskM(36, mskLvl(36)), mskM(37, mskLvl(37)), mskM(38, mskLvl(38)), mskM(39, mskLvl(39)), mskM(40, mskLvl(40)), mskM(41, mskLvl(41)), mskM(42, mskLvl(42)), mskM(43, mskLvl(43)), mskM(44, mskLvl(44)), mskM(45, mskLvl(45)), mskM(46, mskLvl(46)), mskM(47, mskLvl(47)), mskM(48, mskLvl(48)), mskM(49, mskLvl(49)), mskM(50, mskLvl(50)), mskM(51, mskLvl(51)), mskM(52, mskLvl(52)), mskM(53, mskLvl(53)), mskM(54, mskLvl(54)), mskM(55, mskLvl(55)), mskM(56, mskLvl(56)), mskM(57, mskLvl(57)), mskM(58, mskLvl(58)), mskM(59, mskLvl(59)) ) :> _;
+    taps(y) = attach(attach(y, engBank), mskBank);
 };

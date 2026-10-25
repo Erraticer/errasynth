@@ -28,9 +28,9 @@
 //  .wasm and whatever belongs to it - its .json (required: the state size lives
 //  in it) and its .png face (optional).  Like this:
 //
-//      Documents\ErraSynth\Modules\color_motion\color_motion.wasm
-//                                                 color_motion.json
-//                                                 color_motion.png
+//      Documents\ErraSynth\Modules\scale_lock\scale_lock.wasm
+//                                                 scale_lock.json
+//                                                 scale_lock.png
 //
 //  There are two such folders: Documents\ErraSynth\Modules for what the user
 //  writes, and a Modules folder beside the plugin binary for what this build
@@ -793,7 +793,7 @@ namespace osui
         // ---- the picture slot on the right of a card ---------------------------
         //  A module's face, if it has one.  Nothing declares it: the picture is
         //  a file whose name is the module's own, beside the .wasm -
-        //  color_motion.wasm gets color_motion.png - which is the same rule the
+        //  scale_lock.wasm gets scale_lock.png - which is the same rule the
         //  sidecar .json already follows, so a module with a picture is a module
         //  with one more file in the same folder and no metadata change at all.
         //
@@ -1139,7 +1139,14 @@ namespace osui
                     bar.removeFromTop (2.0f);
                 }
 
-                if (bar.getHeight() > 18.0f)
+                //  The number needs room as well as height.  This used to test the
+                //  height alone, which was right when a meter was always a wide
+                //  level bar - a 60-band spectrum puts 16px-wide meters on screen,
+                //  and a nine-point number drawn into the 6px strip that survives
+                //  `reduced (4, 4)` is a smudge at the foot of every bar, not a
+                //  readout.  Below ~30px the bar is the whole message; naming it
+                //  only hides it.
+                if (bar.getHeight() > 18.0f && bar.getWidth() > 30.0f)
                 {
                     auto numRow = bar.removeFromBottom (12.0f);
                     g.setColour (osui::kBodyText.withAlpha (0.7f));
@@ -2745,9 +2752,9 @@ namespace osui
         //  Both use the same layout: one folder per module, the folder named
         //  after the module, and everything the module owns inside it.
         //
-        //    Modules/color_motion/color_motion.wasm    the DSP
-        //    Modules/color_motion/color_motion.json    its parameters + state size
-        //    Modules/color_motion/color_motion.png     its face, if it has one
+        //    Modules/scale_lock/scale_lock.wasm    the DSP
+        //    Modules/scale_lock/scale_lock.json    its parameters + state size
+        //    Modules/scale_lock/scale_lock.png     its face, if it has one
         //
         //  Flat files directly in Modules/ are *not* read any more.  A folder is
         //  what makes a module a thing you can hand someone, copy aside, or
@@ -2781,7 +2788,7 @@ namespace osui
                 return;   // an absent factory folder is normal, not an error
 
             // One folder per module, named after it:
-            //   Modules/color_motion/color_motion.wasm  (+ .json, + .png)
+            //   Modules/scale_lock/scale_lock.wasm  (+ .json, + .png)
             // The folder name *is* the module name, and the .wasm inside has to
             // carry it too.  Two things follow, and both are the point:
             //

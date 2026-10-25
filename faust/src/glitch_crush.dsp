@@ -111,9 +111,27 @@ with {
 // ---------------------------------------------------------------- 主信号流
 limit(y) = max(-1.0, min(1.0, y));
 
-process(x) = select2(bypass, out, x)
+process(x) = select2(bypass, out, x) : taps
 with {
     // ★ soft 只作用在湿路：干路必须逐位精确（mix=0 / bypass=1 两条闸门要求 1e-6）
     wet = x : srrSig : crushSig : driveSig : toneSig : stutterSig : limit;
     out = level * (x * (1.0 - mix) + wet * mix);
+
+    // ------------------------------------------------------------ 表头（meter）
+    // ★ 宿主目前只解析不绘制（`user_module_host.cpp:184` 收进 `meters_`，
+    //   `:377` fetch 的 `getParamValue` 全仓无调用点）⇒ 现在看不见，宿主接上就亮。
+    //   不占 8 个参数位（params_ / meters_ 是两条独立 vector）。
+    sq(v)   = v * v;
+    clip1(v)= max(0.0, min(1.0, v));
+    dbOf(v) = log(max(v, 1e-5)) * 8.685889638;
+    taps(y) = attach(attach(y, mFold(x)), attach(mStut(glitch), mOut(y)));
+    // fold：折返深度。驱动后峰值 ÷ 8 归一 —— 折叠周期是 4，折几折一眼能看出来
+    mFold(v) = v : *(1.0 + drive * 38.0) : an.amp_follower_ar(0.02, 0.20)
+                 : *(0.125) : clip1 : vbargraph("fold", 0, 1);
+    // stut：stutter 门。1 = 直通、0 = 卡住。独立一个 phasor，速率与 stutterSig 同式
+    // （同为 init 起振 ⇒ 相位对齐；多一个 phasor 只多 24 B 状态，不影响音频）
+    mStut(g) = select2(os.phasor(1.0, 2.0 + g * 14.0) < (1.0 - g * 0.92), 0.0, 1.0)
+                 : vbargraph("stut", 0, 1);
+    mOut(v)  = v : sq : an.amp_follower_ar(0.05, 0.30) : sqrt : dbOf
+                 : vbargraph("out_lvl", -60, 0);
 };

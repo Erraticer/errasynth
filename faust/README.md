@@ -25,7 +25,7 @@ faust/
 cd faust
 npm install          # 只需一次；装 @grame/faustwasm（纯 wasm 的 Faust 编译器）
 node build.mjs       # 编译 src/ 下全部 .dsp -> out/<名字>/
-node build.mjs src/saturator.dsp    # 只编一个
+node build.mjs src/scale_lock.dsp   # 只编一个
 node build.mjs --check              # 只校验 out/ 里已有产物，不重新编译
 ```
 

@@ -65,27 +65,23 @@ faust/
 （这是宿主扫描的契约，不是建议 —— 详见 2.2。）
 
 ```
-out/color_motion/
-    color_motion.wasm        ← 算法（必需）
-    color_motion.json        ← 参数表 + 状态区大小（必需）
-    color_motion.png         ← 脸，画在卡片右侧的槽里（可选，见 2.3）
-    color_motion.back.png    ← 卡片皮肤，铺满整卡（可选，见 2.4；与上面那张二选一）
+out/scale_lock/
+    scale_lock.wasm          ← 算法（必需）
+    scale_lock.json          ← 参数表 + 状态区大小（必需）
+    scale_lock.png           ← 脸，画在卡片右侧的槽里（可选，见 2.3）
+    scale_lock.ui.json       ← 卡片布局（可选，见 2.5；没有就走默认网格）
 ```
 
 `src/foo.dsp` ⇄ `out/foo/foo.wasm` + `out/foo/foo.json`，**三者同名**。模块名会被用作参数地址前缀
 （`/foo/drive`），所以只能含 `[A-Za-z0-9_]`，且不能以数字开头（`build.mjs` 会自动替换）。
 
-现有三个模块可当范例：
-- `saturator.dsp` —— 最小模板（4 控件、软失真、干湿），**从它开始改**
-- `auto_wah.dsp` —— 模块**内部自带 LFO** 的例子（宿主调制槽不到位时也能做动态效果）
-- `color_resonator.dsp` —— 复杂的：36 个谐振器的调谐滤波器组，带完整踩坑注释
-- `color_motion.dsp` —— 同一组谐振器 + 内置 LFO 逐路扫动（"动起来的 color_resonator"）
-- `spectral_morph.dsp` —— **频谱分析类**的唯一范例：32 带 `an.goertzelOpt` 滑动 DFT
-  + 滤波器组重建，做谱形 morph。★ 也是**最重**的模块（22.7% 单核 ⇒ 双通道约 45%），
-  里面记着"两个 block 吃同一输入必须显式 `<:` 复制"这个静默失效坑。
-- `scale_lock.dsp` —— **音高类**范例：60 个半音带（C2–B6）的 vocoder 重合成，
-  把频谱吸附到选定音阶。7% 单核。里面记着三个坑：`select2` 的参数顺序是反的、
-  air 分频点必须等于最高带中心、vocoder 电平要用 RMS 自适应跟输入。
+仓库里现有两个模块，都能当范例（**从 `glitch_crush.dsp` 开始改最省事**，137 行、8 参数、带贴图和 3 个表头）：
+- `glitch_crush.dsp` —— **最小完整模板**：降采样 / 位压 / 折叠 / 卡顿保持，
+  8 个参数正好占满调制槽，自带 `.ui.json` 和 3 个表头（`fold` / `stut` / `out_lvl`）。
+- `scale_lock.dsp` —— **音高 / 频谱类**范例：60 个半音带（C2–B6）的 vocoder 重合成，
+  把频谱吸附到选定音阶。**120 个表头**（60 带能量 + 60 音阶掩码）。7% 单核。
+  里面记着三个坑：`select2` 的参数顺序是反的、air 分频点必须等于最高带中心、
+  vocoder 电平要用 RMS 自适应跟输入；以及"加表头会把音频改掉"那两条（见 `UI_GUIDE.md §7.6`）。
 
 ### 2.2 运行期（模块去哪）
 
@@ -101,9 +97,9 @@ out/color_motion/
 > 「文件夹里有**跟自己同名**的 `.wasm`」的目录：
 >
 > ```
-> Modules/color_motion/color_motion.wasm    ✅
-> Modules/color_motion.wasm                 ❌ 看不见（顶层文件）
-> Modules/color_motion/v2.wasm              ❌ 看不见（跟文件夹不同名）
+> Modules/scale_lock/scale_lock.wasm        ✅
+> Modules/scale_lock.wasm                   ❌ 看不见（顶层文件）
+> Modules/scale_lock/v2.wasm                ❌ 看不见（跟文件夹不同名）
 > Modules/_wip/notes.txt                    ❌ 没有同名 wasm ⇒ 整个目录跳过（正是想要的效果）
 > ```
 >
@@ -117,7 +113,7 @@ out/color_motion/
 ### 2.3 贴图（可选）：文件夹里与 `.wasm` 同名的 `.png`
 
 MODULES 页每张卡片右侧有一个贴图槽，画的是**模块自己的脸**。它读
-**和 `.wasm` 同名的 `.png`** —— `color_motion.wasm` 配 `color_motion.png`，
+**和 `.wasm` 同名的 `.png`** —— `scale_lock.wasm` 配 `scale_lock.png`，
 和 `.json` 完全一样的命名规则（只是多了一层文件夹）。所以给模块配图 = 往文件夹里
 多放一个文件，**不用改 `.dsp`、不用改 `.json`、不用改任何元数据**。
 
@@ -132,12 +128,18 @@ MODULES 页每张卡片右侧有一个贴图槽，画的是**模块自己的脸*
 | 没有图 | 槽画点阵 + 右下角 `no artwork` —— 是"还没有"，不是"加载失败" |
 | 多一个 `.png` | 无害，不会因此多出一个假模块 |
 
+> ★★ **比例必须是约 2.43:1**（`660×272` / `1320×544` / `2640×1088`）。
+> 贴图槽是 **334×136**（默认窗口，见下行"尺寸"），绘制用 **cover** ⇒ 比槽更宽的图会被
+> **左右各裁掉一截**。`1348×272` 是 4.96:1，等于只显示中间约一半 —— 早先的 `color_motion`
+> 就是这个尺寸，它的两侧其实一直看不见（该模块已于 2026-10-24 移出仓库，留作前车之鉴）。
+> 想画"横跨整卡"的长图，那是 `<name>.back.png`（2.4）的活。
+
 ```
-Documents\ErraSynth\Modules\color_motion\
-    color_motion.wasm        ← 算法（必需）
-    color_motion.json        ← 参数表（必需）
-    color_motion.png         ← 脸（可选，本节）
-    color_motion.back.png    ← 卡片皮肤（可选，见 2.4；与上面那张**二选一**）
+Documents\ErraSynth\Modules\scale_lock\
+    scale_lock.wasm          ← 算法（必需）
+    scale_lock.json          ← 参数表（必需）
+    scale_lock.png           ← 脸（可选，本节）
+    scale_lock.ui.json       ← 卡片布局（可选，见 2.5）
 ```
 
 > ⚠ 走 **factory** 目录的模块，贴图要放进 `faust/out/<name>/`。放别处的话，
@@ -158,11 +160,14 @@ Documents\ErraSynth\Modules\color_motion\
 | 没有它 | **完全退回 2.3 的行为**：纯色卡 + 右侧槽。现有模块一个都不用改 |
 
 ```
-Documents\ErraSynth\Modules\color_motion\
-    color_motion.wasm        ← 算法（必需）
-    color_motion.json        ← 参数表（必需）
-    color_motion.back.png    ← 整卡皮肤（可选，本节）——  有它就不用 .png 了
+Documents\ErraSynth\Modules\my_thing\
+    my_thing.wasm            ← 算法（必需）
+    my_thing.json            ← 参数表（必需）
+    my_thing.back.png        ← 整卡皮肤（可选，本节）——  有它就不用 .png 了
 ```
+
+> 现在仓库里**没有**任何模块用 `.back.png`（唯一的例子 `color_motion` 已于 2026-10-24 移出），
+> 所以这一节只有规范、没有可抄的现成文件。
 
 > ⚠ 浅色背景图是**最坏情况**：即使 65% scrim 也救不回所有细节（实测 BYPASS 那组小控件
 > 会明显变淡）。要做浅色皮肤，就把关键图形画**深**、别指望宿主去补对比度。
@@ -182,7 +187,8 @@ ErraSynth 的效果器节点是"进多少出多少"，**没有侧链**。所以�
 
 - `process(x) = ...` 单声道（1/1，宿主会自动跑两路）或显式立体声 `process = _, _ : ...`（2/2）。
 - 经典 color bass 那套 **carrier + modulator 的 Vocoder 做不了**（需要两条独立输入）。
-  要在无侧链约束下出效果，得靠"**对输入自身做非线性/调谐处理**"（`color_resonator` 就是这么干的）。
+  要在无侧链约束下出效果，得靠"**对输入自身做非线性/调谐处理**"（`scale_lock` 的 60 带
+  音阶吸附就是这么干的：一路输入切成 60 个谐振带，再按选定音阶重合成）。
 
 ### 3.2 参数：必须用滑块/复选框声明
 
@@ -216,13 +222,16 @@ UI 侧跟着这条走：卡片的旋钮格位按实际参数个数排（4 列一
 比报错更难查。所以这条是硬的。
 
 > ★ **槽的绑定顺序 = JSON `ui` 递归摊平顺序，而这个顺序不由你写代码的顺序决定。**
-> 实测 3/3（`color_resonator` / `saturator` / `auto_wah`）输出都是**按参数名字母序**：
+> 实测 5/5 输出都是**按参数名字母序**。前三个模块已于 2026-10-24 移出仓库（记录保留），
+> 后两行是现役模块，可以直接翻 `faust/out/<name>/<name>.json` 核对：
 >
 > | 源码里写的 | JSON `ui` 实际输出（宿主就用这个顺序） |
 > |---|---|
 > | `root scale decay tone spread mix level bypass` | `bypass` `decay` `level` `mix` `root` `scale` `spread` `tone` |
 > | `drive tone level bypass` | `bypass` `drive` `level` `tone` |
 > | `rate depth q level bypass` | `bypass` `depth` `level` `q` `rate` |
+> | `air bypass key level mix scale smooth strength`（`scale_lock`） | `air` `bypass` `key` `level` `mix` `scale` `smooth` `strength` |
+> | `bits bypass drive glitch level mix srr tone`（`glitch_crush`） | `bits` `bypass` `drive` `glitch` `level` `mix` `srr` `tone` |
 >
 > 两个后果必须知道：
 >
@@ -230,10 +239,11 @@ UI 侧跟着这条走：卡片的旋钮格位按实际参数个数排（4 列一
 >    实际可用槽只剩 7 个。想避开只能把它改名到字母表末尾（`z_bypass`，难听但有效），
 >    或者让宿主改成**跳过后再绑**（`UserParamInfo::is_bool` 现成，属宿主侧改动）。
 >    ⚠ 但"第 1 槽"不是"bypass 的固有位置"：只要有一个**字母序更靠前**的参数名，
->    bypass 就会退到后面。例：`spectral_morph` 有 `blur` ⇒ 槽位是
->    `param_1=blur, param_2=bypass`（实测）。宿主找 bypass 用的是
+>    bypass 就会退到后面。例：`scale_lock` 有 `air` ⇒ 槽位是
+>    `param_1=air, param_2=bypass`；`glitch_crush` 有 `bits` ⇒
+>    `param_1=bits, param_2=bypass`（两个都实测）。宿主找 bypass 用的是
 >    `findBypassParameter()` —— 找**第一个 `is_bool` 的参数**（`UserModulesPage.h:1587`），
->    不认名字、也不认位置，所以不会把 `blur` 误当开关。
+>    不认名字、也不认位置，所以不会把 `air` / `bits` 误当开关。
 >    ⇒ 想让某个连续参数拿到 param_1，给它起个 `a`/`b` 开头且排在 `bypass` 前的名字即可。
 > 2. **"把最想被调制的参数写在前面"做不到。** 想精确控制落位只能靠命名前缀，
 >    或者等宿主支持显式布局（当前没有此机制）。
@@ -291,7 +301,7 @@ coef = 2.0 * ma.PI * fc / ma.SR;
 cd faust
 
 # 1. 从最小模板开始
-cp src/saturator.dsp src/my_thing.dsp
+cp src/glitch_crush.dsp src/my_thing.dsp
 #    改：declare name、参数、process
 
 # 2. 编译（顺带跑白名单闸门）
