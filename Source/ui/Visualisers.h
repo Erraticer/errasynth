@@ -3463,6 +3463,19 @@ namespace osui
                        { return a.getFullPathName().toLowerCase()
                                 < b.getFullPathName().toLowerCase(); });
             scanned_ = true;
+            scannedRoot_ = root.getFullPathName();
+        }
+
+        //  The root is a preference (SETUP's CONTENT row), so it can move while
+        //  this bar is alive. A bare scanned_ flag remembers "I looked once",
+        //  not "I looked here", and would keep serving a listing of the folder
+        //  the previous answer named.
+        void ensureScanned()
+        {
+            if (scanned_
+                && scannedRoot_ == ErraSynthAudioProcessor::erraSynthWavetablesDir().getFullPathName())
+                return;
+            scanTables();
         }
 
         // -1: the engine's table has no file of its own (a preset-embedded
@@ -3483,8 +3496,7 @@ namespace osui
 
         void step (int direction)
         {
-            if (! scanned_)
-                scanTables();
+            ensureScanned();
             if (tables_.empty())
                 return;
             int i = currentIndex();
@@ -3497,8 +3509,7 @@ namespace osui
 
         void browse()
         {
-            if (! scanned_)
-                scanTables();
+            ensureScanned();
             if (tables_.empty())
                 return;
 
@@ -4001,6 +4012,7 @@ namespace osui
         std::vector<float> fftBuffer_;
         std::vector<juce::File> tables_;
         bool scanned_ = false;
+        juce::String scannedRoot_;   // what scanned_ is a claim about
         // Held, not created on the stack: launchAsync() returns immediately and
         // the browser is still reading this object when it does.
         std::unique_ptr<juce::FileChooser> chooser_;

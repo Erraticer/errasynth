@@ -325,6 +325,23 @@ namespace osui
         void setSerum2Dir (const juce::String& s) { if (s == serum2Dir_) return; serum2Dir_ = s; save(); }
         void setVitalDir (const juce::String& s)  { if (s == vitalDir_) return;  vitalDir_ = s; save(); }
 
+        // The synth's own content tree - Presets / Wavetables / Samples /
+        // Skins / Modules / Mascots - normally Documents/ErraSynth. Unlike the
+        // three library roots above this is not "where somebody else's sounds
+        // are": it is the folder this plugin creates and the wavetable browser
+        // reads, so a wrong answer here is the difference between "my tables
+        // show up" and an empty list.
+        //
+        // Empty means the usual place: the ERRA_SYNTH_CONTENT_DIR hook, then
+        // Documents. The reason it is settable at all is macOS: a sandboxed
+        // host resolves userDocumentsDirectory inside *its own* container, so
+        // the folder a user drags wavetables into and the folder the plugin
+        // scans are two different ones, and naming the real path is the only
+        // way out of that.
+        const juce::String& contentDir() const { return contentDir_; }
+
+        void setContentDir (const juce::String& s) { if (s == contentDir_) return; contentDir_ = s; save(); }
+
         // How big the editor draws itself, as a multiple of its layout. See
         // kUiScales above for why it is a step and not a number. Stored beside
         // the other editor preferences rather than in the preset, because a
@@ -657,6 +674,8 @@ namespace osui
                 serum2Dir_ = obj->getProperty ("serum2Dir").toString();
             if (obj->hasProperty ("vitalDir"))
                 vitalDir_ = obj->getProperty ("vitalDir").toString();
+            if (obj->hasProperty ("contentDir"))
+                contentDir_ = obj->getProperty ("contentDir").toString();
 
             // Snapped, so a hand-edited file or one written by a build with a
             // different table still lands on a step the menu can tick.
@@ -750,6 +769,7 @@ namespace osui
             obj->setProperty ("serumDir", serumDir_);
             obj->setProperty ("serum2Dir", serum2Dir_);
             obj->setProperty ("vitalDir", vitalDir_);
+            obj->setProperty ("contentDir", contentDir_);
             obj->setProperty ("uiScale", uiScale_);
             obj->setProperty ("themeName", themeName_);
             obj->setProperty ("recLimitSeconds", recLimitSeconds_);
@@ -791,6 +811,7 @@ namespace osui
         juce::String serumDir_;
         juce::String serum2Dir_;
         juce::String vitalDir_;
+        juce::String contentDir_;   // Documents/ErraSynth unless overridden
 
         float uiScale_ = 1.0f;   // one of kUiScales; 1.0f is the layout's own size
         //  The startup default, and the only place it lives. A fresh install (no

@@ -571,8 +571,12 @@ namespace osui
         juce::Label vitalTag_ { "vitaltag", "VITAL" };
         juce::Label serumTag_ { "serumtag", "SERUM" };
         juce::Label serum2Tag_ { "serum2tag", "SERUM2" };
-        juce::TextEditor vitalDir_, serumDir_, serum2Dir_;
-        juce::Label vitalState_, serumState_, serum2State_;
+        // The synth's own tree, not one of the three imported libraries: the
+        // same row because it is the same kind of answer (a root the browser
+        // reads), a separate tag because it is the only one that is ours.
+        juce::Label contentTag_ { "contenttag", "CONTENT" };
+        juce::TextEditor vitalDir_, serumDir_, serum2Dir_, contentDir_;
+        juce::Label vitalState_, serumState_, serum2State_, contentState_;
 
         // ---- the diagnostics row ------------------------------------------
         //  Where this build came from and where its logs are, plus the two
