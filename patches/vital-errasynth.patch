@@ -575,6 +575,21 @@
  
    float max_length = std::min<float>(size_ / 2.0f, max_period);
  
+--- a/src/common/wavetable/wavetable_creator.h
++++ b/src/common/wavetable/wavetable_creator.h
+@@ -49,6 +49,12 @@
+ 
+     int numGroups() const { return static_cast<int>(groups_.size()); }
+     WavetableGroup* getGroup(int index) const { return groups_[index].get(); }
++    // The table's own normalisation: postRender() scales the whole table by
++    // 2 / max_span when this is on. Exposed because an editor has to be able to
++    // say so and to turn it off - with it on, the height something was drawn at
++    // is not the height it ends up stored at.
++    bool getFullNormalize() const { return full_normalize_; }
++    void setFullNormalize(bool normalize) { full_normalize_ = normalize; }
+     float render(int position);
+     void render();
+     void postRender(float max_span);
 --- a/src/interface/editor_components/equalizer_response.cpp
 +++ b/src/interface/editor_components/equalizer_response.cpp
 @@ -162,7 +162,7 @@

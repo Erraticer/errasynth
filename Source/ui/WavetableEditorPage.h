@@ -656,6 +656,7 @@ namespace osui
                             + "  frames " + juce::String (frames_)
                             + "  frame " + juce::String (frame_)
                             + "  rows " + juce::String ((int) rows_.size())
+                            + "  norm " + juce::String (normalizeOn() ? 1 : 0)
                             + "  sel " + (selName_.isEmpty() ? juce::String ("-") : selName_)
                             + "  table " + tableName_);
             moddrag::trace ("wteditbox  close " + closeR_.toString()
@@ -1305,6 +1306,7 @@ namespace osui
                 case kSegZoom1:  zoom_ = 1;  break;
                 case kSegZoom4:  zoom_ = 4;  break;
                 case kSegZoom16: zoom_ = 16; break;
+                case kSegNorm:   setNormalize (! normalizeOn()); break;
                 default: return;
             }
 
@@ -1312,7 +1314,42 @@ namespace osui
             repaint();
         }
 
-        enum Segment { kSegPower = 0, kSegLinear, kSegZoom1, kSegZoom4, kSegZoom16 };
+        enum Segment { kSegPower = 0, kSegLinear, kSegZoom1, kSegZoom4, kSegZoom16, kSegNorm };
+
+        // ---- the table's own normalisation ----------------------------------
+        //  WavetableCreator scales the whole table by 2 / max_span at the end of
+        //  every full render (postRender -> Wavetable::postProcess), and it
+        //  starts on. Nothing in the interface said so, so whatever height the
+        //  hand drew came back at a different one on release, with no way to ask
+        //  for the amplitude that was actually drawn.
+        //
+        //  `full_normalize_` is read and written straight from the creator rather
+        //  than mirrored here: a table that arrived with it already off has to
+        //  show that, and a copy would drift the first time one is loaded.
+        bool normalizeOn() const
+        {
+            auto* creator = proc_.engine().getWavetableCreator (osc_);
+            return creator == nullptr || creator->getFullNormalize();
+        }
+
+        void setNormalize (bool on)
+        {
+            auto* creator = proc_.engine().getWavetableCreator (osc_);
+            if (creator == nullptr || creator->getFullNormalize() == on)
+                return;
+
+            creator->setFullNormalize (on);
+
+            // The scaling happens inside the render, never in the keyframes:
+            // postProcess touches only the table's own copy, so the shape the
+            // hand wrote is still there at its drawn height. That is what makes
+            // flipping this lossless in either direction.
+            creator->render();
+
+            refreshFramePreview (true);
+            published_.clear();     // norm rides on the wtedit line
+            repaint();
+        }
 
         juce::Rectangle<int> rowRect (int index) const
         {
@@ -1454,6 +1491,14 @@ namespace osui
             cursor -= 4;
             push (kSegLinear, 54, "LINEAR");
             push (kSegPower, 54, "POWER");
+
+            // A group of its own: the two clusters to the right are views of the
+            // spectrum and the zoom, while this one changes what a stroke is
+            // stored as. Grouped next to them because it is the same domain -
+            // amplitude - and it has to be visible while drawing, which is the
+            // whole point of showing it at all.
+            cursor -= 4;
+            push (kSegNorm, 46, "NORM");
         }
 
         bool segmentOn (int id) const
@@ -1465,6 +1510,7 @@ namespace osui
                 case kSegZoom1:  return zoom_ == 1;
                 case kSegZoom4:  return zoom_ == 4;
                 case kSegZoom16: return zoom_ == 16;
+                case kSegNorm:   return normalizeOn();
                 default: return false;
             }
         }
