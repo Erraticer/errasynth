@@ -18,6 +18,8 @@
 #include "FxBridge.h"                // the generate command's HTTP worker
 #include "ui/AiPage.h"               // withDurationClause: one author for the wording
 #include "Serum2Importer.h"          // serum 2's fxp shell
+
+#include <map>                       // the per-style tally in `preset list`
 #include "SerumTables.h"
 
 #include "synth_parameters.h"
@@ -206,9 +208,37 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
                 // whatever asked - an AI's context, usually.  `limit` defaults to
                 // no limit so a script still gets everything it used to; the
                 // counts below say what was left out.
+                //  Which role a patch plays: "Bass", "Pad", "Sequence".  Only
+                //  .vital states one outright; for everything else the scan
+                //  infers it from the folder, and the entry keeps which of the
+                //  two happened.  "none" is a filter of its own rather than an
+                //  omission, because 62% of this library has no style at all
+                //  and a caller has to be able to ask for exactly that.
+                const juce::String onlyStyle (request.value ("style", std::string()));
+
+                auto styleMatches = [&onlyStyle] (const ErraSynthAudioProcessor::PresetEntry& e)
+                {
+                    if (onlyStyle.isEmpty())
+                        return true;
+
+                    if (onlyStyle.equalsIgnoreCase ("none")
+                        || onlyStyle.equalsIgnoreCase ("unlabelled")
+                        || onlyStyle.equalsIgnoreCase ("any"))
+                        return e.styleFrom == ErraSynthAudioProcessor::PresetEntry::styleNone;
+
+                    return e.style.equalsIgnoreCase (onlyStyle);
+                };
+
+                //  Metadata is opt-in.  `list` is called to find a name to load,
+                //  and four strings per entry over 4388 entries is most of a
+                //  megabyte in an AI's context for information that only matters
+                //  once a shortlist exists.  Callers that want it ask.
+                const bool withMeta = request.value ("meta", false);
+
                 std::vector<const ErraSynthAudioProcessor::PresetEntry*> matched;
                 for (const auto& e : entries)
-                    if ((only.isEmpty() || e.library == only) && ! isExcluded (e.library))
+                    if ((only.isEmpty() || e.library == only) && ! isExcluded (e.library)
+                        && styleMatches (e))
                         matched.push_back (&e);
 
                 // `total` counts what this reply can reach, so an excluded root
@@ -218,6 +248,23 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
                 for (const auto& e : entries)
                     if (! isExcluded (e.library))
                         ++all;
+
+                //  The styles that actually exist, with counts, so a caller can
+                //  narrow without first pulling the library down.  `from` says
+                //  whether the value is stated by the files or guessed from the
+                //  paths - a summary that mixed the two would be the one place
+                //  this distinction got lost.
+                std::map<juce::String, std::pair<int, int>> styleTally;   // name -> {count, fromFile}
+                for (const auto& e : entries)
+                {
+                    if (isExcluded (e.library) || e.styleFrom == ErraSynthAudioProcessor::PresetEntry::styleNone)
+                        continue;
+
+                    auto& t = styleTally[e.style];
+                    ++t.first;
+                    if (e.styleFrom == ErraSynthAudioProcessor::PresetEntry::styleInFile)
+                        ++t.second;
+                }
 
                 const int count   = (int) matched.size();
                 const int offset  = juce::jlimit (0, count, request.value ("offset", 0));
@@ -234,11 +281,26 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
                     //  measured at 2.6 s for the 7916 entries of the visible
                     //  library, i.e. ~0.4 ms per preset, for a number that was
                     //  already in the struct being serialised.
-                    files.push_back (Json {
-                        { "name", e.name.toStdString() },
-                        { "library", e.library.toStdString() },
-                        { "path", e.relPath.toStdString() },
-                        { "bytes", (int64) e.size } });
+                    Json j { { "name", e.name.toStdString() },
+                             { "library", e.library.toStdString() },
+                             { "path", e.relPath.toStdString() },
+                             { "bytes", (int64) e.size } };
+
+                    if (withMeta)
+                    {
+                        j["style"] = e.style.toStdString();
+                        j["styleFrom"] = e.styleFrom == ErraSynthAudioProcessor::PresetEntry::styleInFile ? "file"
+                                       : e.styleFrom == ErraSynthAudioProcessor::PresetEntry::styleFromPath ? "path"
+                                       : "none";
+                        if (e.author.isNotEmpty())
+                            j["author"] = e.author.toStdString();
+                        if (e.description.isNotEmpty())
+                            j["description"] = e.description.toStdString();
+                        if (! e.tags.isEmpty())
+                            j["tags"] = e.tags.joinIntoString (",").toStdString();
+                    }
+
+                    files.push_back (std::move (j));
                 }
 
                 Json b;
@@ -249,6 +311,24 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
                     b["excluded"] = leftOut;   // roots that exist but are hidden
                 b["matched"] = count;          // after the `library` filter
                 b["offset"] = offset;
+
+                //  A filtered call still reports the whole tally: narrowing to
+                //  "Pad" and then being told only that "Pad" exists would make
+                //  the reply useless for choosing the next narrowing.
+                Json styles = Json::array();
+                for (const auto& [name, t] : styleTally)
+                    styles.push_back (Json { { "name", name.toStdString() },
+                                             { "count", t.first },
+                                             { "from", t.second == t.first ? "file"
+                                                     : t.second == 0 ? "path" : "mixed" } });
+                b["styles"] = styles;
+
+                int unstyled = 0;
+                for (const auto& e : entries)
+                    if (! isExcluded (e.library)
+                        && e.styleFrom == ErraSynthAudioProcessor::PresetEntry::styleNone)
+                        ++unstyled;
+                b["unstyled"] = unstyled;      // filterable as style:"none"
                 b["files"] = files;            // at most `limit` of them
                 return reply (b, envelope);
             }

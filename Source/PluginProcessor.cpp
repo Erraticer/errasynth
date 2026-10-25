@@ -2025,8 +2025,20 @@ namespace
     //  is once per cache window, not per frame - a paint that read the file
     //  would make scrolling a disk-bound operation, which is why the result
     //  goes into the entry instead.
-    void readPresetMeta (const juce::File& file, juce::String& author, juce::String& description)
+    //  What a preset's own bytes say about it, before the path gets a word in.
+    struct PresetMeta
     {
+        juce::String author;
+        juce::String description;      // one line, for the foot line
+        juce::String descriptionFull;  // as written, newlines kept, for the AI
+        juce::String style;            // only .vital states one
+        juce::StringArray tags;        // only .SerumPreset carries them
+    };
+
+    PresetMeta readPresetMeta (const juce::File& file)
+    {
+        PresetMeta meta;
+
         const auto ext = file.getFileExtension().toLowerCase();
 
         juce::var root;
@@ -2035,19 +2047,19 @@ namespace
         {
             juce::FileInputStream in (file);
             if (! in.openedOk())
-                return;
+                return meta;
 
             char magic[9] = {};
             if (in.read (magic, 9) != 9 || std::strncmp (magic, "XferJson", 8) != 0)
-                return;                // not one of Xfer's own containers
+                return meta;                // not one of Xfer's own containers
 
             const auto jsonLen = in.readInt64();
             if (jsonLen <= 0 || jsonLen > 4 * 1024 * 1024)
-                return;                // a header is a few hundred bytes
+                return meta;                // a header is a few hundred bytes
 
             juce::MemoryBlock block ((size_t) jsonLen);
             if (in.read (block.getData(), (int) jsonLen) != (int) jsonLen)
-                return;
+                return meta;
 
             root = juce::JSON::parse (block.toString());
         }
@@ -2057,12 +2069,12 @@ namespace
         }
         else
         {
-            return;                    // .fxp and anything else: no metadata
+            return meta;                    // .fxp and anything else: no metadata
         }
 
         auto* obj = root.getDynamicObject();
         if (obj == nullptr)
-            return;
+            return meta;
 
         //  Serum 2's header and Vital's document name the same two things
         //  differently; ErraSynth's own files follow Vital, which is where its
@@ -2072,7 +2084,7 @@ namespace
             const auto v = obj->getProperty (juce::Identifier (key));
             if (v.isString() && v.toString().trim().isNotEmpty())
             {
-                author = v.toString().trim();
+                meta.author = v.toString().trim();
                 break;
             }
         }
@@ -2082,13 +2094,104 @@ namespace
             const auto v = obj->getProperty (juce::Identifier (key));
             if (v.isString() && v.toString().trim().isNotEmpty())
             {
+                const auto raw = v.toString().trim();
+
                 //  One line: the foot line is one line.  Vital's comments are
                 //  written as notes to the user and carry newlines.
-                description = v.toString().trim().replaceCharacter ('\n', ' ')
-                                                    .replaceCharacter ('\r', ' ');
+                meta.descriptionFull = raw;
+                meta.description = raw.replaceCharacter ('\n', ' ')
+                                      .replaceCharacter ('\r', ' ');
                 break;
             }
         }
+
+        //  Vital states the category outright - the same field its own browser
+        //  groups by.  ErraSynth's files use Vital's schema, so this covers
+        //  both; Serum 2 has no such field and gets its style from the path.
+        for (const char* key : { "preset_style", "style" })
+        {
+            const auto v = obj->getProperty (juce::Identifier (key));
+            if (v.isString() && v.toString().trim().isNotEmpty())
+            {
+                meta.style = v.toString().trim();
+                break;
+            }
+        }
+
+        //  Serum 2's tags describe how the patch is built, not what it is for:
+        //  "Wavetable", "Mono", "Granular", "Arp".  Kept separate from style on
+        //  purpose - the two answer different questions and only one of them
+        //  belongs in a column.
+        if (const auto* tagArray = obj->getProperty (juce::Identifier ("tags")).getArray())
+            for (const auto& t : *tagArray)
+                if (t.isString() && t.toString().trim().isNotEmpty())
+                    meta.tags.addIfNotAlreadyThere (t.toString().trim());
+
+        return meta;
+    }
+
+    //  Which of the nine roles a preset plays, when its own bytes do not say.
+    //  Serum 1's .fxp has no metadata block at all, and Serum 2's factory packs
+    //  are foldered by role, so the path is the only signal left.  It is a
+    //  guess and is labelled as one (styleFromPath) - a genre pack called
+    //  "Neuro D&B" is not a role, and force-fitting it would put a fact-shaped
+    //  value in a column the reader is entitled to trust.
+    //
+    //  Two signals, in order: the folder the patch was filed in, then the word
+    //  in front of the dash in its own name.  The second is what makes this
+    //  worth doing at all - the Serum 1 packs on this machine name their
+    //  patches "Bass - Ace Of Wands" while the folder above them is
+    //  "ghost hank-Presets", so the folder alone labels 43% of that library and
+    //  the folder plus the prefix labels most of it.
+    juce::String inferStyleFromPath (const juce::String& relPath)
+    {
+        //  Row 0 is the style, the rest are words matched as substrings, most
+        //  specific role first so "Future Bass" reads as a bass pack before it
+        //  reads as anything else.  "Arp" sits under Sequence rather than Lead
+        //  because that is what an arp folder holds in this library, and
+        //  "chord" under Keys because a chord patch is played, not led.
+        static const char* const rows[][7] =
+        {
+            { "Bass",       "bass", "sub", "wub", "808", "reese", "growl" },
+            { "Keys",       "key",  "piano", "organ", "rhodes", "chord", "bell" },
+            { "Pad",        "pad",  "atmos", "ambient", "texture", "drone", "choir" },
+            { "Percussion", "percussion", "perc", "drum", "kick", "snare", "clap" },
+            { "Sequence",   "sequence", "seq", "arp", "rhythm", "gate", "ostinato" },
+            { "SFX",        "sfx",  "noise", "impact", "riser", "sweep", "foley" },
+            { "Experiment", "experiment", "weird", "glitch", "chaos", "random" },
+            { "Template",   "template", "init preset" },
+            { "Lead",       "lead", "pluck", "stab", "synth" },
+        };
+
+        auto match = [] (const juce::String& hay) -> juce::String
+        {
+            if (hay.isEmpty())
+                return {};
+
+            for (const auto& row : rows)
+                for (size_t i = 1; i < 7 && row[i] != nullptr; ++i)
+                    if (hay.contains (row[i]))
+                        return row[0];
+
+            return {};
+        };
+
+        //  The folder first: it is the pack's own filing decision.
+        if (const auto byDir = match (relPath.upToLastOccurrenceOf ("/", false, false).toLowerCase());
+            byDir.isNotEmpty())
+            return byDir;
+
+        //  Then the patch name's own prefix.  Serum 1's packs ship patches
+        //  called "Bass - Ace Of Wands", "Drum - Central Perc", "CHORDS -
+        //  Eternal", where the word before the dash is the author's own name for
+        //  the role - and the folder above it is often just "ghost hank-Presets",
+        //  which says nothing.  Only the prefix is read: inside the rest of the
+        //  name "chords" describes the patch, and matching the whole name would
+        //  file every chord patch under whatever word it happened to contain.
+        const auto leaf = relPath.fromLastOccurrenceOf ("/", false, false).toLowerCase();
+        const auto dash = leaf.indexOfChar ('-');
+
+        return dash > 0 ? match (leaf.substring (0, dash).trim()) : juce::String();
     }
 
     //  What one directory read already tells us about a file.  juce's
@@ -2265,7 +2368,31 @@ std::vector<ErraSynthAudioProcessor::PresetEntry> ErraSynthAudioProcessor::scanP
             //  Author and description, for the formats that have them.  .fxp
             //  returns without opening the file, so this is free for the 7170
             //  entries that make up the serum 1 libraries.
-            readPresetMeta (f, e.author, e.description);
+            {
+                const auto meta = readPresetMeta (f);
+
+                e.author          = meta.author;
+                e.description     = meta.description;
+                e.descriptionFull = meta.descriptionFull;
+                e.tags            = meta.tags;
+
+                if (meta.style.isNotEmpty())
+                {
+                    e.style     = meta.style;
+                    e.styleFrom = PresetEntry::styleInFile;
+                }
+            }
+
+            //  Nothing in the file stated a style, so fall back to the folder
+            //  it was filed in - and say so, so the UI can grey it and the AI
+            //  layer knows it is a guess.
+            if (e.styleFrom == PresetEntry::styleNone)
+            {
+                e.style = inferStyleFromPath (e.relPath);
+
+                if (e.style.isNotEmpty())
+                    e.styleFrom = PresetEntry::styleFromPath;
+            }
 
             //  Size and date for the browser's two right-hand columns, taken
             //  from the directory read that found the file - the enumeration
