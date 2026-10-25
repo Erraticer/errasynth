@@ -3443,53 +3443,101 @@ namespace osui
         }
 
     private:
+        // One table found under one of the roots, with what the menu needs to
+        // label it: the library it came from, and where it sits inside it.
+        struct TableHit
+        {
+            juce::File   file;
+            juce::String library;   // "ErraSynth" / "Serum" / "Serum 2" / "Vital"
+            juce::String rel;       // path inside that root, forward slashes
+        };
+
         // ---- the wavetable library ----------------------------------------
-        // The synth's own Documents/ErraSynth/Wavetables tree, the same root
-        // the AI library tools read. Scanned lazily on first use; a load is
+        // Every root the four libraries keep their tables in, walked whole and
+        // in the order wavetableRoots() put them in. Built lazily; a load is
         // the engine call the control server's wavetable_load action makes,
         // straight on the message thread (the oscillators read the creator
         // from here, which is why loads never touch the audio thread).
         void scanTables()
         {
             tables_.clear();
-            juce::Array<juce::File> found;
-            auto root = ErraSynthAudioProcessor::erraSynthWavetablesDir();
-            if (root.isDirectory())
-                root.findChildFiles (found, juce::File::findFiles, true, errawt::pickerPattern());
-            for (auto& f : found)
-                tables_.push_back (f);
-            std::sort (tables_.begin(), tables_.end(),
-                       [] (const juce::File& a, const juce::File& b)
-                       { return a.getFullPathName().toLowerCase()
-                                < b.getFullPathName().toLowerCase(); });
+
+            juce::String signature;
+            for (const auto& root : ErraSynthAudioProcessor::wavetableRoots())
+            {
+                signature << root.dir.getFullPathName() << "|" << root.pattern << ";";
+
+                juce::Array<juce::File> found;
+                root.dir.findChildFiles (found, juce::File::findFiles, true, root.pattern);
+
+                std::vector<TableHit> here;
+                here.reserve ((size_t) found.size());
+                for (const auto& f : found)
+                    here.push_back ({ f, root.name,
+                                      f.getRelativePathFrom (root.dir).replaceCharacter ('\\', '/') });
+
+                // Sorted inside the root, so the arrows visit one library at a
+                // time in the order its folders read; the roots keep the order
+                // wavetableRoots() gave them.
+                std::sort (here.begin(), here.end(),
+                           [] (const TableHit& a, const TableHit& b)
+                           { return a.rel.compareNatural (b.rel) < 0; });
+
+                tables_.insert (tables_.end(), here.begin(), here.end());
+            }
+
             scanned_ = true;
-            scannedRoot_ = root.getFullPathName();
+            scannedRoot_ = signature;
         }
 
-        //  The root is a preference (SETUP's CONTENT row), so it can move while
-        //  this bar is alive. A bare scanned_ flag remembers "I looked once",
-        //  not "I looked here", and would keep serving a listing of the folder
-        //  the previous answer named.
+        //  The roots are preferences (SETUP's CONTENT row and the three library
+        //  rows), so they can move while this bar is alive. A bare scanned_ flag
+        //  remembers "I looked once", not "I looked here", and would keep
+        //  serving a listing of the folders the previous answer named.
+        static juce::String rootSignature()
+        {
+            juce::String s;
+            for (const auto& root : ErraSynthAudioProcessor::wavetableRoots())
+                s << root.dir.getFullPathName() << "|" << root.pattern << ";";
+            return s;
+        }
+
         void ensureScanned()
         {
-            if (scanned_
-                && scannedRoot_ == ErraSynthAudioProcessor::erraSynthWavetablesDir().getFullPathName())
+            if (scanned_ && scannedRoot_ == rootSignature())
                 return;
             scanTables();
         }
 
-        // -1: the engine's table has no file of its own (a preset-embedded
-        // table, or the initial one), so stepping falls in at an end.
+        //  Which entry of the list the engine's table came from. The engine only
+        //  remembers a name, and two libraries can now hold a table of the same
+        //  name, so the file this bar last loaded wins when it is still in the
+        //  list and still agrees with that name. A table that arrived from a
+        //  preset has no file this bar knows, and falls back to the first name
+        //  match - which is the synth's own list, because it is the first root.
+        //  -1: no file at all (a preset-embedded table, or the initial one), so
+        //  stepping falls in at an end.
         int currentIndex()
         {
             auto* table = proc_.engine().getWavetable (osc_ - 1);
             if (table == nullptr || tables_.empty())
                 return -1;
+
             const juce::String name = juce::String (table->getName()).trim();
             if (name.isEmpty())
                 return -1;
+
+            if (loadedFile_.existsAsFile()
+                && loadedFile_.getFileNameWithoutExtension() == name)
+            {
+                const juce::String path = loadedFile_.getFullPathName();
+                for (size_t i = 0; i < tables_.size(); ++i)
+                    if (tables_[i].file.getFullPathName() == path)
+                        return (int) i;
+            }
+
             for (size_t i = 0; i < tables_.size(); ++i)
-                if (tables_[i].getFileNameWithoutExtension() == name)
+                if (tables_[i].file.getFileNameWithoutExtension() == name)
                     return (int) i;
             return -1;
         }
@@ -3504,65 +3552,120 @@ namespace osui
                 i = (direction > 0) ? 0 : (int) tables_.size() - 1;
             else
                 i = (i + direction + (int) tables_.size()) % (int) tables_.size();
-            loadTable (tables_[(size_t) i]);
+            loadTable (tables_[(size_t) i].file);
         }
 
         void browse()
         {
-            ensureScanned();
+            //  Rebuilt on every open: the roots are folders a user can drop a
+            //  table into while the editor is up, and a menu that is one click
+            //  stale is worse than a walk of a thousand names.
+            scanTables();
+
+            juce::PopupMenu top;
+
+            // Nothing to show is said out loud: an empty menu reads as a click
+            // that missed, and the useful thing to know is that no root held a
+            // table this build can load.
             if (tables_.empty())
+            {
+                top.addItem (-1, "no wavetables found", false, false);
+                showBarMenu (bar_, std::move (top), this, [] (WaveView&, int) {});
                 return;
+            }
 
             if (moddrag::traceEnabled())
                 moddrag::trace ("wtbrowse  osc " + juce::String (osc_)
                                 + "  tables " + juce::String ((int) tables_.size()));
 
-            auto root = ErraSynthAudioProcessor::erraSynthWavetablesDir();
-            juce::String currentGroup;
             const int current = currentIndex();
+            const juce::String currentLib = current >= 0 ? tables_[(size_t) current].library
+                                                         : juce::String();
+            juce::String currentFolder;
             if (current >= 0)
             {
-                const juce::String rel = tables_[(size_t) current].getRelativePathFrom (root)
-                                             .replaceCharacter ('\\', '/');
-                currentGroup = rel.contains ("/")
-                    ? rel.upToFirstOccurrenceOf ("/", false, false)
-                    : juce::String ("Root");
+                const juce::String& rel = tables_[(size_t) current].rel;
+                const int slash = rel.lastIndexOfChar ('/');
+                currentFolder = slash >= 0 ? rel.substring (0, slash) : juce::String ("Root");
             }
 
-            // The library's top-level folders become submenus - the several
-            // hundred Serum tables read as pages rather than one endless
-            // list. Column breaks keep a big folder from outrunning the
-            // screen height.
-            std::map<juce::String, juce::PopupMenu> groups;
+            //  Two levels under the bar, the shape the sample browser uses: the
+            //  library comes first because that is what a reader navigates by
+            //  ("the Serum tables", "my own"), and the library's own top-level
+            //  folders are the second - Serum's Tables/Analog, Vital's
+            //  <pack>/Wavetables.  Column breaks keep a pack of a hundred frames
+            //  from running off the bottom of the screen.
+            struct LibMenu
+            {
+                juce::String name;
+                juce::StringArray folders;                     // first-seen order
+                std::map<juce::String, juce::PopupMenu> menus;  // folder -> items
+            };
+
+            std::vector<LibMenu> libs;
             for (size_t i = 0; i < tables_.size(); ++i)
             {
-                const juce::String rel = tables_[i].getRelativePathFrom (root)
-                                             .replaceCharacter ('\\', '/');
-                juce::PopupMenu& menu = groups[rel.contains ("/")
-                    ? rel.upToFirstOccurrenceOf ("/", false, false)
-                    : juce::String ("Root")];
+                const auto& hit = tables_[i];
+                // Grouped by the folder the file sits in, labelled by its own
+                // name. Not "first segment / the rest": Vital keeps its tables
+                // at <pack>/Wavetables/<category>/, so a first-segment split
+                // would list them under "Factory" with half a path for a name.
+                const int slash = hit.rel.lastIndexOfChar ('/');
+                const juce::String folder = slash >= 0 ? hit.rel.substring (0, slash)
+                                                       : juce::String ("Root");
+                const juce::String label = slash >= 0 ? hit.rel.substring (slash + 1)
+                                                      : hit.rel;
+
+                size_t lib = 0;
+                while (lib < libs.size() && libs[lib].name != hit.library)
+                    ++lib;
+                if (lib == libs.size())
+                {
+                    libs.push_back ({ hit.library, {}, {} });
+                    lib = libs.size() - 1;
+                }
+
+                LibMenu& entry = libs[lib];
+                if (! entry.folders.contains (folder))
+                    entry.folders.add (folder);
+
+                juce::PopupMenu& menu = entry.menus[folder];
                 if (menu.getNumItems() > 0 && menu.getNumItems() % kMenuColumnBreak == 0)
                     menu.addColumnBreak();
-                menu.addItem ((int) i + 1,
-                              rel.contains ("/") ? rel.fromFirstOccurrenceOf ("/", false, false) : rel,
-                              true, (int) i == current);
+
+                // Item ids are the table index + 1, which is how they were added
+                // here. The grouping is this bar's own contribution; the
+                // showMenuAsync-and-SafePointer half is showBarMenu's, along with
+                // the reason it has to be that way.
+                menu.addItem ((int) i + 1, label, true, (int) i == current);
             }
 
-            juce::PopupMenu top;
-            for (auto& entry : groups)
-                top.addSubMenu (entry.first, entry.second, true, nullptr,
-                                entry.first == currentGroup);
+            for (auto& lib : libs)
+            {
+                if (lib.folders.size() == 1)
+                {
+                    // One folder is not a choice - Serum's Tables/Analog for a
+                    // library that only shipped one pack reads better as its
+                    // files than as a submenu holding a single entry.
+                    top.addSubMenu (lib.name, lib.menus[lib.folders[0]], true, nullptr,
+                                    lib.name == currentLib);
+                    continue;
+                }
 
-            // Item ids are the table index + 1, which is how they were added
-            // above. The folder grouping is this bar's own contribution; the
-            // showMenuAsync-and-SafePointer half is showBarMenu's, along with
-            // the reason it has to be that way.
+                juce::PopupMenu byFolder;
+                for (const auto& folder : lib.folders)
+                    byFolder.addSubMenu (folder, lib.menus[folder], true, nullptr,
+                                         lib.name == currentLib && folder == currentFolder);
+
+                top.addSubMenu (lib.name, byFolder, true, nullptr, lib.name == currentLib);
+            }
+
             showBarMenu (bar_, std::move (top), this,
                          [] (WaveView& v, int result)
                          {
                              const int index = result - 1;
-                             if (index < (int) v.tables_.size())
-                                 v.loadTable (v.tables_[(size_t) index]);
+                             if (index >= 0 && index < (int) v.tables_.size())
+                                 v.loadTable (v.tables_[(size_t) index].file);
                          });
         }
 
@@ -3588,6 +3691,11 @@ namespace osui
             if (creator == nullptr)
                 return;
             creator->jsonToState (wt);
+
+            // Which entry this table came from. The engine keeps a name, and a
+            // name is no longer unique once four libraries are in the list, so
+            // the path is remembered here - see currentIndex().
+            loadedFile_ = file;
 
             // A load is otherwise invisible to a test (the wave trace only
             // reports a changed frame count, which two same-length tables
@@ -3704,9 +3812,11 @@ namespace osui
 
             // The scan is cached on first use, and the whole point of saving
             // into the library is that the new file is reachable - so the cache
-            // is dropped rather than left to age.
+            // is dropped rather than left to age. The new file is also where
+            // this bar is now, which is what the next arrow steps from.
             scanned_ = false;
             tables_.clear();
+            loadedFile_ = file;
 
             if (moddrag::traceEnabled())
                 moddrag::trace ("wtsave  osc " + juce::String (osc_) + "  file "
@@ -4010,9 +4120,12 @@ namespace osui
         // samples in, interleaved re/im out, magnitudes read off each bin.
         static constexpr int kSpectrumPoints = 160;
         std::vector<float> fftBuffer_;
-        std::vector<juce::File> tables_;
+        std::vector<TableHit> tables_;
+        // The file this bar last loaded, or saved into the library. The engine
+        // only carries a name, and names repeat across four libraries now.
+        juce::File loadedFile_;
         bool scanned_ = false;
-        juce::String scannedRoot_;   // what scanned_ is a claim about
+        juce::String scannedRoot_;   // what scanned_ is a claim about: every root
         // Held, not created on the stack: launchAsync() returns immediately and
         // the browser is still reading this object when it does.
         std::unique_ptr<juce::FileChooser> chooser_;
