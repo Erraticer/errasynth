@@ -324,33 +324,92 @@ int main (int argc, char** argv)
     noteOff.addEvent (juce::MidiMessage::noteOff (1, 48), 0);
     render (1, &noteOff);
 
-    // MPE member channel. Live's piano-roll MPE edits never use channel 1: each
-    // note gets its own member channel, so the bend arrives as channel 3..16.
-    // A mapping that only answers for channel 1 looks perfect until this test.
-    juce::MidiBuffer noteOn3;
-    noteOn3.addEvent (juce::MidiMessage::noteOn (3, 48, (juce::uint8) 100), 0);
-    rec.clear();
-    render (30, &noteOn3);
-    const double g0 = measureF0 (rec, sr);
+    // ---- the range question ------------------------------------------------
+    // A member-channel bend does not necessarily travel the same path as a
+    // channel-1 bend. MidiManager::processPitchBend sends a member channel to
+    // SoundEngine::setPitchWheel, which writes voice->local_pitch_bend, which
+    // VoiceHandler scales by kLocalPitchBendRange - a hard-coded 48 semitones.
+    // Everything else goes through setZonedPitchWheel and is scaled by the
+    // pitch_bend_range control, default 2. So the same wheel can move pitch by
+    // 200 cents or 4800 depending on a switch the user cannot see from the
+    // wheel, and the previous version of this probe only ever measured the 200
+    // case because it never enabled MPE. Measure both, print both.
+    // ValueBridge::getName returns ValueDetails::display_name, not the engine's
+    // internal name, so this is "MPE Enabled" and never "mpe_enabled".
+    juce::AudioProcessorParameter* mpe = nullptr;
 
-    juce::MidiBuffer wheel3;
-    wheel3.addEvent (juce::MidiMessage::pitchWheel (3, 16383), 0);
-    rec.clear();
-    render (60, &wheel3);
-    const double g1 = measureF0 (rec, sr);
+    std::printf ("\n--- range: ch3 full bend with MPE off vs on ---\n");
 
-    const double memberUp = cents (g0, g1);
+    for (auto* p : *params)
+    {
+        const auto n = p->getName (128);
 
-    std::printf ("channel 3 (MPE member) bend: f0 %.2f Hz -> %.2f Hz (%+.1f cents)\n",
-                 g0, g1, memberUp);
+        if (n.containsIgnoreCase ("mpe"))
+            std::printf ("parameter containing 'mpe': \"%s\"\n", n.toRawUTF8());
 
-    const bool memberOk = g0 > 1.0 && g1 > 1.0 && memberUp > 75.0;
+        if (n.equalsIgnoreCase ("MPE Enabled"))
+            mpe = p;
+    }
+
+    std::printf ("mpe_enabled parameter: %s\n", mpe != nullptr ? "found" : "MISSING");
+
+    // 48 semitones is four octaves - 130.8 Hz becomes 2093 Hz - so the default
+    // 1200 Hz search ceiling would miss it and report garbage.
+    auto measureMemberBend = [&] (const char* label)
+    {
+        // A bend outlives the note that received it - the previous case leaves
+        // 16383 sitting on channel 3 - so centre before every note or the second
+        // measurement starts already bent and reports a fake 0.
+        juce::MidiBuffer centre;
+        centre.addEvent (juce::MidiMessage::pitchWheel (3, 8192), 0);
+        render (4, &centre);
+
+        juce::MidiBuffer on;
+        on.addEvent (juce::MidiMessage::noteOn (3, 48, (juce::uint8) 100), 0);
+        rec.clear();
+        render (30, &on);
+        const double base = measureF0 (rec, sr, 3000.0);
+
+        juce::MidiBuffer upWheel;
+        upWheel.addEvent (juce::MidiMessage::pitchWheel (3, 16383), 0);
+        rec.clear();
+        render (60, &upWheel);
+        const double bent = measureF0 (rec, sr, 3000.0);
+
+        juce::MidiBuffer off;
+        off.addEvent (juce::MidiMessage::noteOff (3, 48), 0);
+        render (1, &off);
+        render (120, nullptr);           // let the release tail clear the bus
+
+        const double delta = (base > 1.0 && bent > 1.0) ? cents (base, bent) : 0.0;
+
+        std::printf ("%-16s %.2f Hz -> %.2f Hz  %+.0f cents  (%.1f semitones)\n",
+                     label, base, bent, delta, delta / 100.0);
+
+        return delta;
+    };
+
+    const double memberOff = measureMemberBend ("mpe_enabled=0");
+
+    if (mpe != nullptr)
+    {
+        mpe->setValueNotifyingHost (1.0f);
+        render (4, nullptr);             // let parameterChanged apply the switch
+    }
+
+    const double memberOn = measureMemberBend ("mpe_enabled=1");
+
+    if (mpe != nullptr)
+    {
+        mpe->setValueNotifyingHost (0.0f);
+        render (4, nullptr);
+    }
+
+    const bool memberOk = memberOff > 75.0;   // the mapping itself resolved
 
     std::printf ("member-channel verdict: %s\n", memberOk ? "PASS" : "FAIL");
-
-    juce::MidiBuffer noteOff3;
-    noteOff3.addEvent (juce::MidiMessage::noteOff (3, 48), 0);
-    render (1, &noteOff3);
+    std::printf ("range delta: %+.0f cents (%.1f semitones) between the two MPE states\n",
+                 memberOn - memberOff, (memberOn - memberOff) / 100.0);
 
     const double up = cents (f0, f1);
     const double back = cents (f0, f2);
