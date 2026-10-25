@@ -1540,25 +1540,65 @@ const juce::File& ErraSynthAudioProcessor::vitalPresetsDir()
 // (settings, instance cards, traces) stays in AppData; this tree is the user's
 // content - the thing a backup copies and a release later ships factory
 // material into.
+//
+// The location is a preference, resolved the same way the three library roots
+// are: what was typed in SETUP, then the env hook, then the usual Documents
+// folder. That chain exists because userDocumentsDirectory is not one folder
+// across machines - a sandboxed macOS host resolves it inside the host's own
+// container, so the tree the user can see in Finder and the tree this scans
+// would otherwise be different directories with the same name.
 const juce::File& ErraSynthAudioProcessor::erraSynthContentDir()
 {
     static juce::File dir;
     static juce::String resolved;
-    const juce::String want = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
-                                  .getChildFile ("ErraSynth").getFullPathName();
-    if (resolved != want)
+
+    const juce::String fallback =
+        juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
+            .getChildFile ("ErraSynth").getFullPathName();
+
+    juce::String want = osui::UiSettings::get().contentDir();
+    if (want.isEmpty())
     {
-        dir = juce::File (want);
-        resolved = want;
+        if (const char* env = std::getenv ("ERRA_SYNTH_CONTENT_DIR"))
+            if (*env != 0)
+                want = juce::String::fromUTF8 (env);
+    }
+    if (want.isEmpty())
+        want = fallback;
+
+    // Build one level, and only when the parent already exists. createDirectory()
+    // walks the whole chain, so a mistyped path in SETUP would otherwise leave a
+    // tree somewhere nobody asked for - and since every sub-folder here is created
+    // by whoever writes into it (MascotPack, the agent skills, a save), refusing
+    // the root is the only place that refusal can be made once.
+    //
+    // A path that fails the test is not used at all: the default is, because a
+    // plugin with a broken content root is a plugin whose wavetable browser is
+    // empty, and "your typo is not in force" is a better answer than that. SETUP
+    // reports which of the two is in use.
+    juce::File candidate (want);
+    if (! candidate.isDirectory() && ! candidate.getParentDirectory().isDirectory())
+        candidate = juce::File (fallback);
+
+    if (resolved != candidate.getFullPathName() || ! dir.isDirectory())
+    {
+        dir = candidate;
+        resolved = candidate.getFullPathName();
         // this JUCE has no createDirectoryIfMissing, so guard explicitly -
         // createDirectory() on an existing folder is the one thing to avoid
-        if (! dir.isDirectory())
+        if (! dir.isDirectory() && dir.getParentDirectory().isDirectory())
             dir.createDirectory();
-        for (const char* sub : { "Presets", "Wavetables", "Samples", "Skins", "Modules", "Mascots" })
+        // A sandboxed host can refuse even a folder whose parent exists, and
+        // letting the sub-folders' createDirectory() run would rebuild the chain
+        // this guard just declined to build.
+        if (dir.isDirectory())
         {
-            const juce::File f = dir.getChildFile (sub);
-            if (! f.isDirectory())
-                f.createDirectory();
+            for (const char* sub : { "Presets", "Wavetables", "Samples", "Skins", "Modules", "Mascots" })
+            {
+                const juce::File f = dir.getChildFile (sub);
+                if (! f.isDirectory())
+                    f.createDirectory();
+            }
         }
     }
     return dir;

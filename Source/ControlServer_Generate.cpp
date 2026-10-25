@@ -237,6 +237,11 @@ juce::String ControlServer::handleGenerate (const Json& request, const Json& env
             prefs.setSerum2Dir (juce::String (request["serum2Dir"].get<std::string>()));
         if (request.count ("vitalDir") && request["vitalDir"].is_string())
             prefs.setVitalDir (juce::String (request["vitalDir"].get<std::string>()));
+        // The synth's own tree, as opposed to the three libraries above. Same
+        // reason it is in this file: a test can point the wavetable browser at
+        // a scratch folder without typing into a text box.
+        if (request.count ("contentDir") && request["contentDir"].is_string())
+            prefs.setContentDir (juce::String (request["contentDir"].get<std::string>()));
 
         // The sound-generation connection. Written here as well as from the AI
         // page so a test can point the synth at a stub service without typing
@@ -274,6 +279,7 @@ juce::String ControlServer::handleGenerate (const Json& request, const Json& env
         b["serumDir"] = prefs.serumDir().toStdString();
         b["serum2Dir"] = prefs.serum2Dir().toStdString();
         b["vitalDir"] = prefs.vitalDir().toStdString();
+        b["contentDir"] = prefs.contentDir().toStdString();
         b["genEndpoint"] = prefs.genEndpoint().toStdString();
         b["genModel"] = prefs.genModel().toStdString();
         b["genKeyLength"] = prefs.genKey().length();

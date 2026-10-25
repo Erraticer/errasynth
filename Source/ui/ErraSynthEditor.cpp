@@ -1,5 +1,6 @@
 #include "ErraSynthEditor.h"
 #include "../ErraTrace.h"           // which teardown step froze the host
+#include "../WavetableFileFormat.h" // errawt::pickerPattern - what the browser counts
 #include <cmath>
 #include "AiPage.h"
 #include "Diagnostics.h"            // the SETUP page's log/trace export
@@ -1657,14 +1658,14 @@ namespace osui
         ostheme::skinColour (libTitle_, juce::Label::textColourId, osui::kBodyText, 0.6f);
         libTitle_.setJustificationType (juce::Justification::centredLeft);
         addAndMakeVisible (libTitle_);
-        for (auto* tag : { &vitalTag_, &serumTag_, &serum2Tag_ })
+        for (auto* tag : { &vitalTag_, &serumTag_, &serum2Tag_, &contentTag_ })
         {
             tag->setFont (osui::labelFont (10.5f));
             tag->setColour (juce::Label::textColourId, osui::kBodyText.withAlpha (0.55f));
             tag->setJustificationType (juce::Justification::centredLeft);
             addAndMakeVisible (tag);
         }
-        for (auto* ed : { &vitalDir_, &serumDir_, &serum2Dir_ })
+        for (auto* ed : { &vitalDir_, &serumDir_, &serum2Dir_, &contentDir_ })
         {
             addAndMakeVisible (ed);
             ed->setMultiLine (false, false);
@@ -1676,14 +1677,20 @@ namespace osui
         vitalDir_.setTextToShowWhenEmpty ("(default: Documents/Vital)", osui::kBodyText.withAlpha (0.3f));
         serumDir_.setTextToShowWhenEmpty ("(default: Documents/Xfer/Serum Presets)", osui::kBodyText.withAlpha (0.3f));
         serum2Dir_.setTextToShowWhenEmpty ("(default: Documents/Xfer/Serum 2 Presets)", osui::kBodyText.withAlpha (0.3f));
+        // No "Documents/ErraSynth" in the placeholder text: on the one platform
+        // where this row matters the resolved folder is not that, and a hint
+        // that names the wrong folder is worse than no hint.
+        contentDir_.setTextToShowWhenEmpty ("(default: your Documents folder)", osui::kBodyText.withAlpha (0.3f));
         vitalDir_.setText (osui::UiSettings::get().vitalDir(), juce::dontSendNotification);
         serumDir_.setText (osui::UiSettings::get().serumDir(), juce::dontSendNotification);
         serum2Dir_.setText (osui::UiSettings::get().serum2Dir(), juce::dontSendNotification);
+        contentDir_.setText (osui::UiSettings::get().contentDir(), juce::dontSendNotification);
         vitalDir_.onTextChange = [this] { osui::UiSettings::get().setVitalDir (vitalDir_.getText().trim()); };
         serumDir_.onTextChange = [this] { osui::UiSettings::get().setSerumDir (serumDir_.getText().trim()); };
         serum2Dir_.onTextChange = [this] { osui::UiSettings::get().setSerum2Dir (serum2Dir_.getText().trim()); };
+        contentDir_.onTextChange = [this] { osui::UiSettings::get().setContentDir (contentDir_.getText().trim()); };
 
-        for (auto* st : { &vitalState_, &serumState_, &serum2State_ })
+        for (auto* st : { &vitalState_, &serumState_, &serum2State_, &contentState_ })
         {
             st->setFont (osui::labelFont (10.5f));
             st->setJustificationType (juce::Justification::centredLeft);
@@ -1701,6 +1708,7 @@ namespace osui
         wireVerdict (vitalDir_);
         wireVerdict (serumDir_);
         wireVerdict (serum2Dir_);
+        wireVerdict (contentDir_);
 
         // Deliberately *not* filled in here.  This overlay is built by
         // buildPages(), which the editor constructor calls, so answering the
@@ -1966,6 +1974,47 @@ namespace osui
                  ErraSynthAudioProcessor::serumPresetsDir(), serumState_);
         verdict (serum2Dir_.getText().trim(),
                  ErraSynthAudioProcessor::serum2PresetsDir(), serum2State_);
+
+        //  The content row is not a preset library, so its verdict is not one
+        //  either: it counts the tables the browser would see under that root,
+        //  because that is what the row is for - "is the folder I dropped
+        //  wavetables into the folder the plugin reads?".  A root that resolves
+        //  but refuses to be created is the macOS sandbox case, and it is worth
+        //  its own words: "0 tables" would read as an empty folder rather than
+        //  as a folder that is not the one on screen in Finder.
+        {
+            const juce::String typed = contentDir_.getText().trim();
+            const juce::File root = ErraSynthAudioProcessor::erraSynthContentDir();
+
+            if (typed.isNotEmpty() && juce::File (typed) != root)
+            {
+                // Typed, and not the one in force: the resolver fell back to the
+                // default rather than build a chain that does not exist.  A count
+                // here would be a count of a different folder, which is the exact
+                // mistake the three rows above exist to catch.
+                contentState_.setText ("not resolved", juce::dontSendNotification);
+                ostheme::skinColour (contentState_, juce::Label::textColourId, osui::kDanger);
+                contentState_.setTooltip ("this path could not be created; in use: "
+                                              + root.getFullPathName());
+            }
+            else if (! root.isDirectory())
+            {
+                contentState_.setText ("no access", juce::dontSendNotification);
+                ostheme::skinColour (contentState_, juce::Label::textColourId, osui::kDanger);
+                contentState_.setTooltip ("this folder could not be created - a sandboxed host can refuse it; type the real path");
+            }
+            else
+            {
+                juce::Array<juce::File> found;
+                root.getChildFile ("Wavetables")
+                    .findChildFiles (found, juce::File::findFiles, true, errawt::pickerPattern());
+                const int n = found.size();
+                contentState_.setText (juce::String (n) + (n == 1 ? " table" : " tables"),
+                                       juce::dontSendNotification);
+                ostheme::skinColour (contentState_, juce::Label::textColourId, osui::kBodyText, 0.55f);
+                contentState_.setTooltip (root.getFullPathName());
+            }
+        }
     }
 
     void SettingsOverlay::paint (juce::Graphics& g)
@@ -2053,7 +2102,7 @@ namespace osui
             return;
         }
 
-        auto lib = body.removeFromBottom (26);
+        auto lib = body.removeFromBottom (58);
         body.removeFromBottom (osui::metrics::kGapRowWide);
         libRuleY_ = lib.getY() - 5;
 
@@ -2100,24 +2149,33 @@ namespace osui
 
         libTitle_.setBounds (lib.removeFromLeft (62));
         lib.removeFromLeft (osui::metrics::kGapGroup);
-        // Tag 54 + gap 4 + gap 6 + verdict 74 + trailing gap 12 = 150 fixed per
-        // group, and two 12px gaps between the three groups.  The verdict fits
-        // "not found" and a five-digit "12345 presets"; the last editor takes
-        // whatever is left, so rounding can never overflow.
-        const int cellW = juce::jmax (140, (lib.getWidth() - 150 * 3 - 12 * 2) / 3);
-        auto place = [&] (juce::Label& tag, juce::TextEditor& ed,
-                          juce::Label& state, int w)
+        // Two rows of two, not four across. Each group is 54 (tag) + 4 + the
+        // editor + 6 + 74 (verdict) + 12 (gap) = 150 fixed, so four across a
+        // 1020-wide card leaves ~80px per editor - eight visible characters of
+        // a path. Two across leaves ~330, which is a path you can check by eye
+        // without opening it.
+        auto libRow1 = lib.removeFromTop (26);
+        lib.removeFromTop (osui::metrics::kGapRow);
+        auto libRow2 = lib;
+
+        //  VITAL/SERUM, then SERUM2/CONTENT: the three imported libraries stay
+        //  together on the top row and the synth's own tree gets the bottom
+        //  right, which is also where the eye ends.
+        const int cellW = juce::jmax (160, (lib.getWidth() - 150 * 2 - 12) / 2);
+        auto place = [&] (juce::Rectangle<int>& row, juce::Label& tag,
+                          juce::TextEditor& ed, juce::Label& state, int w)
         {
-            tag.setBounds (lib.removeFromLeft (54));
-            lib.removeFromLeft (osui::metrics::kGap);
-            ed.setBounds (lib.removeFromLeft (w));
-            lib.removeFromLeft (osui::metrics::kGapRow);
-            state.setBounds (lib.removeFromLeft (74));
-            lib.removeFromLeft (osui::metrics::kGapSection);
+            tag.setBounds (row.removeFromLeft (54));
+            row.removeFromLeft (osui::metrics::kGap);
+            ed.setBounds (row.removeFromLeft (w));
+            row.removeFromLeft (osui::metrics::kGapRow);
+            state.setBounds (row.removeFromLeft (74));
+            row.removeFromLeft (osui::metrics::kGapSection);
         };
-        place (vitalTag_, vitalDir_, vitalState_, cellW);
-        place (serumTag_, serumDir_, serumState_, cellW);
-        place (serum2Tag_, serum2Dir_, serum2State_, juce::jmax (100, lib.getWidth() - 150));
+        place (libRow1, vitalTag_, vitalDir_, vitalState_, cellW);
+        place (libRow1, serumTag_, serumDir_, serumState_, juce::jmax (100, libRow1.getWidth() - 150));
+        place (libRow2, serum2Tag_, serum2Dir_, serum2State_, cellW);
+        place (libRow2, contentTag_, contentDir_, contentState_, juce::jmax (100, libRow2.getWidth() - 150));
     }
 
     // The export, in two steps because the file chooser is asynchronous: this
@@ -2191,10 +2249,12 @@ namespace osui
         for (auto* c : { (juce::Component*) &page_,        (juce::Component*) &scope_,
                          (juce::Component*) &spectrum_,    (juce::Component*) &libTitle_,
                          (juce::Component*) &vitalTag_,    (juce::Component*) &serumTag_,
-                         (juce::Component*) &serum2Tag_,   (juce::Component*) &vitalDir_,
-                         (juce::Component*) &serumDir_,    (juce::Component*) &serum2Dir_,
+                         (juce::Component*) &serum2Tag_,   (juce::Component*) &contentTag_,
+                         (juce::Component*) &vitalDir_,    (juce::Component*) &serumDir_,
+                         (juce::Component*) &serum2Dir_,   (juce::Component*) &contentDir_,
                          (juce::Component*) &vitalState_,  (juce::Component*) &serumState_,
-                         (juce::Component*) &serum2State_, (juce::Component*) &diagTitle_,
+                         (juce::Component*) &serum2State_, (juce::Component*) &contentState_,
+                         (juce::Component*) &diagTitle_,
                          (juce::Component*) &logDir_,      (juce::Component*) &diagState_,
                          (juce::Component*) &openLogs_,    (juce::Component*) &saveDiag_,
                          (juce::Component*) &setupTabs_ })

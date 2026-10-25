@@ -4226,7 +4226,7 @@ private:
                                     { "description", "optional map of preference to new "
                                                      "value: themeName, flagImportGaps, "
                                                      "aiSettingsOpen, genMaxSeconds, "
-                                                     "serumDir, serum2Dir, vitalDir" } } } }),
+                                                     "serumDir, serum2Dir, vitalDir, contentDir" } } } }),
             // ---- the skin ---------------------------------------------------
             //
             // Four tools over the editor's colour table. The table is the one part
@@ -5251,7 +5251,8 @@ private:
             {
                 static const char* const writable[] = { "themeName", "flagImportGaps",
                                                         "aiSettingsOpen", "genMaxSeconds",
-                                                        "serumDir", "serum2Dir", "vitalDir" };
+                                                        "serumDir", "serum2Dir", "vitalDir",
+                                                        "contentDir" };
                 for (const char* key : writable)
                     if (args["set"].count (key) != 0)
                         req[key] = args["set"][key];
