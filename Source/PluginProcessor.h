@@ -27,6 +27,7 @@ class ControlServer;
 #include "TakeRecorder.h"        // errasynth::TakeRecorder — the REC page's buffer
 #include "SamplePreview.h"       // errasynth::SamplePreview — the SAMPLE page's audition
 #include "NoteSequencer.h"       // errasynth::NoteSequencer — the piano roll's scheduler
+#include "ai/AiSession.h"        // osai::AiSession — the AI page's conversation and undo
 
 // ================= engine wrapper =================
 class VitalEngine : public HeadlessSynth
@@ -373,6 +374,23 @@ public:
     }
 
     errasynth::NoteSequencer& noteSequencer() { return noteSequencer_; }
+
+    // ---- the AI page's memory ----
+    //  The conversation and the undo stack, here rather than on the page for the
+    //  same reason the notes are: the page is a child of the editor, and the host
+    //  destroys the editor every time the window closes. Anything the page owned
+    //  was lost on reopen, which is why the assistant appeared to forget the
+    //  conversation the moment the user looked away.
+    //
+    //  The two halves have different lifetimes on purpose; see AiSession.h. The
+    //  conversation is also on disk, keyed by the id this processor's state
+    //  carries (see getStateInformation), and the undo stack is memory only
+    //  because an engine snapshot from before a restart has nothing to undo into.
+    osai::AiSession& aiSession() { return aiSession_; }
+
+    // The id the AI session files live under, published for the tests and for
+    // anything that needs to point at this project's conversation.
+    juce::String aiSessionId() const { return aiSession_.id(); }
 
     // Replace-and-publish, sanitised. The one way in for the port and for a
     // project load, so a value from outside cannot skip the clamp.
@@ -993,6 +1011,11 @@ private:
     // thread has stopped using them.
     errasynth::NoteSequencer noteSequencer_;
     errasynth::NotePattern notePattern_;
+    // The AI page's conversation and undo stack. Declared after the notes and
+    // before the engine like everything else here, and touched only from the
+    // message thread, the AI page's worker, and the state calls below - all
+    // through its own locks.
+    osai::AiSession aiSession_;
     // Bumped by every change to notePattern_, whichever thread made it, so the
     // grid can re-read a pattern the port or a project load replaced.
     std::atomic<std::uint32_t> notePatternRev_ { 0 };

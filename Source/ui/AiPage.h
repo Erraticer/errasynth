@@ -12,6 +12,7 @@
 #include "../FxBridge.h"
 #include "../ErraTrace.h"           // which teardown step froze the host
 #include "../ai/AIProvider.h"   // which dialect the configured endpoint speaks
+#include "../ai/AiSession.h"    // the conversation and undo stack, which outlive this page
 #include "../ai/AgentKnowledge.h"   // the persona and the loadable documents
 #include "ErraSynthTheme.h"
 #include "ModDrag.h"          // moddrag::trace, so a test can find the gate's buttons
@@ -2466,7 +2467,8 @@ class AiPage : public juce::Component,
 {
 public:
     AiPage (ErraSynthAudioProcessor& processorIn, ControlServer& serverIn)
-        : juce::Thread ("errasynth-ai"), processor_ (processorIn), server_ (serverIn)
+        : juce::Thread ("errasynth-ai"), processor_ (processorIn), server_ (serverIn),
+          session_ (processorIn.aiSession())
     {
         buildTools();
 
@@ -2824,6 +2826,15 @@ public:
         undoBar_.setTooltip ("Put the controls, the matrix and the notes back the way that turn found them");
         undoBar_.onClick = [this] { doUndo(); };
 
+        // ---- new conversation ----
+        // Beside the field it applies to, because "start again" is a statement
+        // about what you are typing. It asks twice: the conversation is kept on
+        // disk, so nothing is destroyed, but the transcript on screen is the only
+        // record of where you were in it.
+        addAndMakeVisible (newChat_);
+        newChat_.setTooltip ("Start a new conversation; this one is kept on disk");
+        newChat_.onClick = [this] { startNewConversation(); };
+
         // ★ 2026-10-15: the greeting is not a row any more.
         //
         // It was a Kind::note at the top of the transcript. A note dies with the
@@ -2884,6 +2895,15 @@ public:
         // rather than a slide the user watches on every launch.
         foldT_ = wantOpen ? 1.0f : 0.0f;
         applySettingsFold (wantOpen);
+
+        // The conversation may already exist: it was loaded with the project, or
+        // this is the window being reopened while the plugin kept running. Either
+        // way the transcript is drawn from it before the first frame, so reopening
+        // the window looks like coming back to the conversation rather than like
+        // starting one.
+        seenGeneration_ = session_.generation();
+        restoreTranscript();
+        refreshUndoBar();
 
         startTimerHz (15);
     }
@@ -3938,6 +3958,11 @@ public:
         auto inputRow = r.removeFromBottom (32);
         send_.setBounds (inputRow.removeFromRight (64));
         inputRow.removeFromRight (osui::metrics::kGapRow);
+        // Far left of the same row as the field: starting over is a statement
+        // about what you are about to type, so it sits where the typing starts
+        // rather than up with the connection settings.
+        newChat_.setBounds (inputRow.removeFromLeft (52));
+        inputRow.removeFromLeft (osui::metrics::kGapRow);
         input_.setBounds (inputRow);
 
         r.removeFromBottom (osui::metrics::kGap);
@@ -3964,7 +3989,7 @@ private:
     // the cap now costs a shorter answer, not silence.
     static constexpr int kMaxRounds = 20;
     static constexpr int kMaxToolChars = 16000;
-    static constexpr size_t kKeepMessages = 48;
+    // kKeepMessages moved with the storage: osai::AiSession::kKeepMessages.
 
     // Where "local" points on the audio row. The chat row's local entry fills in
     // the same address (see connectionPresets), so the plugin has one idea of
@@ -4375,16 +4400,10 @@ private:
     // can change anything, so a turn that only reads never takes one - which is
     // what keeps a plain question from leaving an undo button behind.
 
-    struct UndoStep
-    {
-        osai::UndoSnapshot before;
-        std::size_t controls = 0;   // counts of what this step will write back,
-        std::size_t links = 0;      // as measured when the turn ended
-        std::size_t patterns = 0;   // 0 or 1: the notes go back whole or not at all
-        std::size_t colours = 0;    // skin slots: these do go back one at a time
-        std::size_t styles = 0;     // skin shape keys: likewise, and by their own action
-        bool partial = false;       // the turn also left something no control names
-    };
+    // The step itself is osai::UndoStep now, because the stack it goes on lives
+    // on the processor (AiSession.h) and a conversation kept across the window
+    // closing came with an undo stack that had to be kept the same way. Note the
+    // lifetime difference: the conversation also goes to disk, the stack does not.
 
     // Both replies describe the same instant, which is why a snapshot can be
     // assembled out of them and why the slot numbers in one agree with the
@@ -4461,13 +4480,8 @@ private:
         if (osai::undoCounts (controls, links, patterns, colours, styles).empty())
             return;             // the turn changed nothing worth a button
 
-        {
-            const juce::ScopedLock sl (undoLock_);
-            undoStack_.push_back ({ std::move (pending_), controls, links, patterns,
-                                    colours, styles, pendingPartial_ });
-            while ((int) undoStack_.size() > kMaxUndoSteps)
-                undoStack_.erase (undoStack_.begin());
-        }
+        session_.pushUndo ({ std::move (pending_), controls, links, patterns,
+                             colours, styles, pendingPartial_ });
 
         // Back to the message thread, where every widget lives.
         juce::MessageManager::callAsync ([safe = juce::Component::SafePointer (this)]
@@ -4482,13 +4496,10 @@ private:
     {
         std::string label;
         {
-            const juce::ScopedLock sl (undoLock_);
-            if (! undoStack_.empty())
-            {
-                const UndoStep& top = undoStack_.back();
+            osai::UndoStep top;
+            if (session_.peekUndo (top))
                 label = osai::undoLabel (top.controls, top.links, top.partial,
                                          top.patterns, top.colours, top.styles);
-            }
         }
 
         undoBar_.setButtonText (juce::String (label));
@@ -4506,16 +4517,18 @@ private:
         // Held across the whole thing, so a step cannot be pushed underneath the
         // one being read. It costs the worker nothing: the bar is disabled while
         // it runs, so there is no turn in flight to push one.
-        const juce::ScopedLock sl (undoLock_);
-        if (undoStack_.empty())
+        const juce::ScopedLock sl (session_.undoLock());
+
+        osai::UndoStep top;
+        if (! session_.peekUndo (top))
             return;
 
-        const std::size_t controls = undoStack_.back().controls;
-        const std::size_t links = undoStack_.back().links;
-        const std::size_t patterns = undoStack_.back().patterns;
-        const std::size_t colours = undoStack_.back().colours;
-        const std::size_t styles = undoStack_.back().styles;
-        const bool partial = undoStack_.back().partial;
+        const std::size_t controls = top.controls;
+        const std::size_t links = top.links;
+        const std::size_t patterns = top.patterns;
+        const std::size_t colours = top.colours;
+        const std::size_t styles = top.styles;
+        const bool partial = top.partial;
 
         osai::UndoSnapshot now;
         if (! takeSnapshot (now))
@@ -4528,8 +4541,8 @@ private:
         // Against the state now, not the state at the end of the turn: the user
         // has been free to turn knobs since, and an undo that rewrote values
         // already back where they belong would be work with nothing to show.
-        const osai::RestorePlan plan = osai::restorePlan (undoStack_.back().before, now);
-        undoStack_.pop_back();
+        const osai::RestorePlan plan = osai::restorePlan (top.before, now);
+        session_.popUndo();
 
         int applied = 0, refused = 0;
         for (const auto& command : plan.commands)
@@ -4632,6 +4645,15 @@ private:
             {
                 page.chatProvider_.abort();     // in case a stop never came
                 page.finishUndoStep();
+
+                // Last, and on every way out including a stop and the window
+                // being closed mid-turn: the conversation now outlives this page,
+                // and a turn that ends because the user looked away is exactly the
+                // one whose messages have to reach the disk. Runs before the tail
+                // guard would let a half-finished round back in - the guard is
+                // applied on load, not here, because the panic path has no time to
+                // be clever.
+                page.session_.save();
 
                 // The widget half goes to the message thread, which is where
                 // every widget lives - and is what the old direct call got away
@@ -5601,9 +5623,10 @@ private:
     // a user who switched language mid-thread is followed rather than pinned.
     bool lookupLanguage (const juce::String& fallback) const
     {
-        for (int i = juce::jmin ((int) convoIdx_, (int) convo_.size()) - 1; i >= 0; --i)
+        const auto messages = session_.messages();
+        for (int i = (int) messages.size() - 1; i >= 0; --i)
         {
-            const Json& m = convo_[i];
+            const Json& m = messages[(std::size_t) i];
             if (m.count ("role") == 0 || ! m["role"].is_string())
                 continue;
             if (m["role"].get<std::string>() != "user")
@@ -5764,12 +5787,10 @@ private:
     // there to summarise.
     Json postChat (bool withTools = true)
     {
-        trimConvo();
-
         Json messages = Json::array();
         messages.push_back (Json { { "role", "system" }, { "content", systemPrompt().toStdString() } });
-        for (size_t i = 0; i < convoIdx_; ++i)
-            messages.push_back (convo_[i]);
+        for (auto& m : session_.messages())
+            messages.push_back (std::move (m));
 
         const std::string model = model_.isEmpty() ? std::string ("local") : model_.toStdString();
         Json body = { { "model", model },
@@ -5972,6 +5993,35 @@ private:
         refreshNotesRow();
     }
 
+    // Starts a new conversation without losing the old one: the session keeps its
+    // file on disk, so what is thrown away is the *view*, not the record. Asked
+    // twice for the same reason CLEAR is - the button sits beside the field being
+    // typed in - and refused outright while a turn is running, because the
+    // messages of a half-finished turn would land in the conversation that
+    // replaced it.
+    void startNewConversation()
+    {
+        if (stopping_)
+            return;
+
+        if (newChatArmedUntil_ == 0)
+        {
+            newChatArmedUntil_ = juce::Time::getMillisecondCounter() + 3000;
+            newChat_.setButtonText ("SURE?");
+            return;
+        }
+
+        newChatArmedUntil_ = 0;
+        newChat_.setButtonText ("NEW");
+
+        // Rotates the id, empties the conversation and the undo stack, writes the
+        // new session out immediately, and bumps the generation - which is the
+        // signal the timer rebuilds the transcript on. Nothing else has to know
+        // that a new conversation happened.
+        session_.startNew();
+        setStatus ("idle");
+    }
+
     // The part that cannot be a document, because it differs between requests:
     // which preset is loaded, how much modulation is already wired, and whether
     // a sound-generation service is reachable. Kept as its own method so that
@@ -6027,50 +6077,131 @@ private:
     }
 
     // ---- conversation storage ----------------------------------------------
+    //
+    // The storage itself lives in osai::AiSession, held by the processor, and
+    // only the two calls below remain: the page is a child of the editor and dies
+    // with the window, so a conversation kept here was a conversation lost on
+    // reopen. Trimming, the orphaned-tool-reply rule and the size cap went with
+    // it - see AiSession.h, which states them once instead of twice.
 
     void appendConvo (Json message)
     {
-        if (convoIdx_ >= convo_.size())
-            trimConvo();
-        convo_[convoIdx_++] = std::move (message);
+        session_.appendMessage (std::move (message));
     }
 
-    void trimConvo()
+    // ---- rebuilding the transcript from the conversation -------------------
+    //
+    // Everything the reader sees is derived from the conversation: a user
+    // message is a bubble, an assistant message is a bubble, an assistant
+    // tool_calls followed by its replies is one tool card, and the replies are
+    // the card's outcome.
+    //
+    // What is *not* in the conversation, and therefore not restored: the note
+    // and error lines (they were remarks about a moment - "last round",
+    // "stopped", a socket error - not part of the exchange) and how long each
+    // tool took. A restored card passes millis = -1, which is the value the card
+    // already treats as "no time to show".
+    //
+    // Rebuilt through the same queue the worker pushes into, so a restored
+    // transcript is drawn by exactly the code that draws a live one. The
+    // alternative - a second renderer - is the one that drifts.
+    void restoreTranscript()
     {
-        // The system prompt is not stored here (it is rebuilt fresh each call
-        // so the preset and modulation summary stay current), so trimming only
-        // has to protect the recent rounds.
-        if (convoIdx_ <= kKeepMessages)
-            return;
-        size_t drop = convoIdx_ - kKeepMessages;
-        // A tool reply belongs to the assistant tool_calls message right before
-        // it. If the trim boundary split that pair, the window would start on
-        // an orphan tool message and DeepSeek rejects the whole request with
-        // "Messages with role 'tool' must be a response to a preceding message
-        // with 'tool_calls'", so walk the boundary forward onto a real turn.
-        while (drop < convoIdx_
-               && convo_[drop].value ("role", std::string()) == "tool")
-            ++drop;
-        if (drop >= convoIdx_)
-            return;
-        for (size_t i = 0; i + drop < convoIdx_; ++i)
-            convo_[i] = std::move (convo_[i + drop]);
-        convoIdx_ -= drop;
+        log_.clear();
+
+        const auto messages = session_.messages();
+
+        for (std::size_t i = 0; i < messages.size(); ++i)
+        {
+            const Json& m = messages[i];
+            const std::string role = m.value ("role", std::string());
+
+            if (role == "user")
+            {
+                const std::string text = m.value ("content", std::string());
+                if (! text.empty())
+                    push (AiLog::Kind::you, juce::String::fromUTF8 (text.c_str(), (int) text.size()));
+                continue;
+            }
+
+            if (role == "assistant")
+            {
+                // A message that carries both prose and calls is shown as both:
+                // the model saying what it is about to do, then doing it.
+                const std::string text = m.value ("content", std::string());
+                if (! text.empty())
+                    push (AiLog::Kind::ai, juce::String::fromUTF8 (text.c_str(), (int) text.size()));
+
+                if (m.count ("tool_calls") == 0 || ! m["tool_calls"].is_array())
+                    continue;
+
+                for (const auto& call : m["tool_calls"])
+                {
+                    const Json& fn = call.count ("function") != 0 ? call["function"] : Json::object();
+                    const juce::String name (fn.value ("name", std::string()));
+                    const juce::String args (fn.value ("arguments", std::string()));
+
+                    pushToolStart (name, args);
+
+                    // The reply that belongs to this call, looked up by id rather
+                    // than by position: a restored session may have had a reply
+                    // dropped by the tail guard, and pairing by position would put
+                    // one tool's outcome on another's card.
+                    const std::string id = call.value ("id", std::string());
+                    const Json* reply = nullptr;
+                    for (std::size_t k = i + 1; k < messages.size(); ++k)
+                    {
+                        const Json& candidate = messages[k];
+                        if (candidate.value ("role", std::string()) == "tool"
+                            && candidate.value ("tool_call_id", std::string()) == id)
+                        {
+                            reply = &candidate;
+                            break;
+                        }
+                    }
+
+                    Json result = Json::object();
+                    if (reply != nullptr)
+                    {
+                        try
+                        {
+                            result = Json::parse (reply->value ("content", std::string()));
+                        }
+                        catch (const std::exception&)
+                        {
+                            result = Json { { "error", "the reply from this step was not kept" } };
+                        }
+                    }
+
+                    const bool failed = hasKey (result, "error");
+                    juce::String brief;
+                    try
+                    {
+                        brief = describeResult (name.toStdString(), result);
+                    }
+                    catch (const std::exception&)
+                    {
+                        brief = failed ? juce::String ("error") : juce::String ("ok");
+                    }
+
+                    pushToolDone (name, brief, -1, failed, juce::String (result.dump()));
+                }
+            }
+        }
+
+        // Drawn now rather than on the next tick, so reopening the window does
+        // not show the empty-transcript greeting for a frame before the restored
+        // conversation lands on top of it.
+        drainQueue();
     }
 
     // ---- UI plumbing -------------------------------------------------------
 
-    void timerCallback() override
+    // Everything the worker queued, onto the log. Split out of timerCallback so
+    // the restore above can flush its own lines immediately instead of waiting
+    // for the timer.
+    void drainQueue()
     {
-        // The CLEAR button's arming window, counted down here because this timer
-        // is already running - a second timer for one button would be a thread
-        // spent on a stopwatch.
-        if (clearArmedUntil_ != 0 && juce::Time::getMillisecondCounter() >= clearArmedUntil_)
-        {
-            clearArmedUntil_ = 0;
-            notesClear_.setButtonText ("CLEAR");
-        }
-
         std::deque<Line> lines;
         juce::String status;
         {
@@ -6078,6 +6209,7 @@ private:
             lines.swap (queue_);
             status.swapWith (statusLine_);
         }
+
         for (const auto& line : lines)
         {
             // A tool call and its outcome are two queued lines and one row on
@@ -6095,11 +6227,44 @@ private:
             else
                 log_.append (line.kind, line.text);
         }
+
         const bool running = status.contains ("thinking") || status.contains ("working");
         dots_.setVisible (running);
         dots_.setRunning (running);
         if (status.isNotEmpty())
             status_.setText (status, juce::dontSendNotification);
+    }
+
+    void timerCallback() override
+    {
+        // The CLEAR button's arming window, counted down here because this timer
+        // is already running - a second timer for one button would be a thread
+        // spent on a stopwatch.
+        if (clearArmedUntil_ != 0 && juce::Time::getMillisecondCounter() >= clearArmedUntil_)
+        {
+            clearArmedUntil_ = 0;
+            notesClear_.setButtonText ("CLEAR");
+        }
+
+        if (newChatArmedUntil_ != 0 && juce::Time::getMillisecondCounter() >= newChatArmedUntil_)
+        {
+            newChatArmedUntil_ = 0;
+            newChat_.setButtonText ("NEW");
+        }
+
+        // Somebody else replaced the conversation: a project load with this window
+        // already open, or the NEW button below. Rebuild rather than append -
+        // the transcript is derived from the conversation, so this is the only
+        // place that has to know a rebuild exists.
+        if (const auto generation = session_.generation(); generation != seenGeneration_)
+        {
+            seenGeneration_ = generation;
+            restoreTranscript();       // clears the log and flushes its own lines
+            refreshUndoBar();
+            return;
+        }
+
+        drainQueue();
     }
 
     void push (AiLog::Kind kind, const juce::String& text)
@@ -6227,6 +6392,7 @@ private:
     juce::ToggleButton process_;
     juce::TextEditor input_;
     juce::TextButton send_ { "SEND" };
+    juce::TextButton newChat_ { "NEW" };
 
     // The same button, wearing the other label while there is something to
     // stop. One button rather than two, because the two are never both useful:
@@ -6235,18 +6401,11 @@ private:
 
     // ---- undo state ---------------------------------------------------------
     //
-    // The stack is the one thing on this page the two threads share: a turn
-    // pushes to it where it ends, on the worker, and the button takes from it on
-    // the message thread. Everything else - the log, the status line - goes
-    // through the queue the timer drains, which is the same idea with a lock
-    // around it.
-    juce::CriticalSection undoLock_;
-    std::vector<UndoStep> undoStack_;
-
-    // Bounded because a snapshot is the whole control table, and because the
-    // steps anyone actually reaches for are the last two or three. Twenty is
-    // about a session's worth of turns with something to take back.
-    static constexpr int kMaxUndoSteps = 20;
+    // The stack itself is in the processor now (osai::AiSession), for the reason
+    // the conversation is: it has to outlive this page. It is still shared by two
+    // threads - the worker pushes where a turn ends, the message thread takes
+    // where the button is pressed - so it still has a lock; the lock just belongs
+    // to the stack instead of to the page (session_.undoLock()).
 
     // The turn in flight, live only while it is running and touched only by the
     // worker thread - the tool loop takes it, the end of the turn reads it.
@@ -6314,6 +6473,10 @@ private:
     juce::TextButton notesOpen_ { "OPEN" }, notesClear_ { "CLEAR" };
     juce::uint32 clearArmedUntil_ = 0;
 
+    // The NEW button's confirmation window, the same bargain as the one above:
+    // non-zero means the next press really starts a new conversation.
+    juce::uint32 newChatArmedUntil_ = 0;
+
     // ---- the consent gate ----
     //  A generation request that is waiting on the user. The worker thread puts
     //  it here and then parks; the message thread fills it in and wakes it.
@@ -6370,10 +6533,17 @@ private:
     juce::String endpointBase_, model_, key_;
     Json tools_ = Json::array();
 
-    // The conversation, without the system prompt (rebuilt fresh each call so
-    // the preset and modulation summary stay current).
-    std::array<Json, 128> convo_ {};
-    size_t convoIdx_ = 0;
+    // The conversation is not here any more. It belongs to the processor
+    // (osai::AiSession, reached through this reference) because this page is a
+    // child of the editor, and the editor is destroyed every time the window
+    // closes - which used to take the conversation, the transcript and the undo
+    // stack with it.
+    osai::AiSession& session_;
+
+    // The session generation this page has drawn. A change means somebody else
+    // replaced the conversation - a project load with the window open, or "new" -
+    // and the transcript has to be rebuilt rather than appended to.
+    std::uint32_t seenGeneration_ = 0;
 };
 
 } // namespace osui

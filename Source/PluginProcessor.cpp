@@ -4629,6 +4629,17 @@ void ErraSynthAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
         // is the only place it survives, and a Serum .fxp handed to someone
         // else loses it, deliberately.
         stream.writeString (juce::String (notePattern_.toString()));
+        // Fourth segment: which AI conversation belongs to this project - an id,
+        // not the conversation. The messages live in
+        // %APPDATA%/ErraSynth/ai/sessions/<id>.json (AiSession.h says why): a
+        // thread is easily a megabyte, the host writes this blob on every
+        // autosave, and a project handed to somebody else should not carry the
+        // private half of a working session with it.
+        //
+        // Written even when the session is empty. An empty string means "saved
+        // by a build that did not have this", and that has to stay
+        // distinguishable from "this project has a session, it is just empty".
+        stream.writeString (aiSession_.id());
     }
     catch (...)
     {
@@ -4642,15 +4653,17 @@ void ErraSynthAudioProcessor::setStateInformation (const void* data, int sizeInB
 
     juce::MemoryInputStream stream (data, (size_t) sizeInBytes, false);
 
-    // readString() three times, not readEntireStreamAsString(): the blob now
-    // carries three length-prefixed strings, and handing the engine the state
+    // readString() four times, not readEntireStreamAsString(): the blob now
+    // carries four length-prefixed strings, and handing the engine the state
     // with JSON stuck to the end would fail its own parse. The shape has to
     // stay exactly this - a project saved before the pattern existed simply has
     // no third string, and readString() on an exhausted stream returns empty,
-    // which is the signal for "leave the pattern alone".
+    // which is the signal for "leave the pattern alone". The same rule covers
+    // the fourth: empty there means the project predates the AI session.
     const juce::String text    = stream.readString();
     const juce::String modules = stream.readString();
     const juce::String pattern = stream.readString();
+    const juce::String session = stream.readString();
 
     inPresetLoad = true;
     vital->pauseProcessing (true);
@@ -4673,6 +4686,17 @@ void ErraSynthAudioProcessor::setStateInformation (const void* data, int sizeInB
         // page is showing rather than silently blanking it.
         if (pattern.isNotEmpty())
             setNotePattern (errasynth::NotePattern::fromString (pattern.toStdString()));
+
+        // The conversation belongs to the project, so loading one loads the
+        // other. An empty id means the project predates this and gets a fresh
+        // session rather than inheriting whatever the last project left behind -
+        // except in the standalone, whose "project" is its own saved state and
+        // where resuming is the whole point.
+        // The page watches the session's generation, so a load with the window
+        // already open rebuilds the transcript instead of leaving the previous
+        // project's conversation on screen.
+        aiSession_.adoptId (session, juce::JUCEApplicationBase::isStandaloneApp());
+
         refreshGui();
     }
 }
@@ -4686,6 +4710,14 @@ juce::AudioProcessorEditor* ErraSynthAudioProcessor::createEditor()
 {
     ensureVitalReady();
     ensureControlServer();
+
+    // The standalone has no project file to carry the AI session's id, so the
+    // most recent one is resumed here - here and not in the constructor, which is
+    // under a "no file IO" rule because host scanners instantiate plugins in a
+    // sandbox. A DAW instance never reaches the load: the host's state call has
+    // already claimed the session by the time an editor exists (AiSession.h).
+    if (juce::JUCEApplicationBase::isStandaloneApp())
+        aiSession_.resumeLast();
 
 #if ERRA_SYNTH_OFFICIAL_UI
     return new ErraSynthAudioProcessorEditor (*this);

@@ -256,6 +256,8 @@ python tools/verify_agent_docs.py                # 校验器自身：16 个坏 f
 powershell -NoProfile -ExecutionPolicy Bypass -File tools/ai_provider_test.ps1   # 协议层 + 出货文档，秒级
 powershell -NoProfile -ExecutionPolicy Bypass -File _ws/_probe_embedded.ps1      # 文档到达 TU，秒级（需 _cmake_probe 已配好）
 powershell -NoProfile -ExecutionPolicy Bypass -File _ws/_build_probe.ps1 ErraSynth   # 全量，分钟级
+python tools/ai_tool_probe.py                    # 工具真机可达性，需插件已构建
+python tools/ai_session_probe.py                 # 会话跨重启存活，需插件已构建（有副作用，见 §12.3）
 ```
 
 第一条是平时的门；**第二条只在改 `tools/validate_agent_docs.py` 时必须跑**——改了检查规则却
@@ -267,3 +269,52 @@ powershell -NoProfile -ExecutionPolicy Bypass -File _ws/_build_probe.ps1 ErraSyn
 （`--root <tmp>`），断言退出码**和报文措辞**。这套东西第一次跑就抓出两个自己写的 fixture
 在"因错误的原因通过"——一个被 manifest 规则先拦下、从没走到符号撞车检查，一个删掉了
 可选字段而不是填了个非整数。**校验器不测就等于没有**。
+
+---
+
+## 12. 会话存活的三个坑
+
+`Source/ai/AiSession.h` 引入后，"关窗不丢聊天"这条链上有三处会**静默失效**——没有崩溃、
+没有断言，只是行为悄悄退回改动前。
+
+### 12.1 `claimed_` 必须在 `resumeLast()` 之后置位
+
+**症状**：standalone 冷启动后永远是新会话，`<id>.json` 一份份往外长，旧的从不复用。
+trace（`ERRA_AI_SESSION_TRACE=<file>`）里是紧挨着的两行：
+
+```
+adoptId: project=(none) preferLast=1 claimed=0
+resumeLast: refused, a project already claimed this instance
+```
+
+**成因**：`adoptId()` 先 `claimed_ = true`（表示"会话归属已定"），随后才调
+`resumeLast()`；而 `resumeLast()` 的第一道门就是 `if (claimed_) return false`——
+自己把自己拦住了。
+
+**正确形状**：`claimed_` 是"已经认领"的标志，只有真正认领成功的分支才置位。
+`resumeLast()` 成功、`adoptId()` 拿到非空 id、`startFresh()` 新建——三个分支各自置位，
+顺序上 resume 必须在 adopt 之前完成。
+
+**最小复现**：删掉 `%APPDATA%/ErraSynth/ai/sessions/last.json`，跑 `tools/ai_session_probe.py`，
+看 run B 的 trace 有没有 `resuming`。没有就是在这一步退化了。
+
+### 12.2 改 `%APPDATA%` 环境变量隔离不了落盘目录
+
+**症状**：探针里 `os.environ['APPDATA'] = tmpdir` 然后启动插件，`sessions written` 仍是
+`none`，但真实 `%APPDATA%\ErraSynth\ai\sessions` 里多出了被污染的会话文件。
+
+**成因**：JUCE 的 `userApplicationDataDirectory` 走
+`SHGetKnownFolderPath(FOLDERID_RoamingAppData)`，由 shell 现算，**不读 `%APPDATA%`
+环境变量**。改了环境变量只影响子进程自己的 `getenv`，影响不到 JUCE。
+
+**正确形状**：探针不隔离目录，改为**前后快照**——跑之前记下目录里已有的文件名集合，
+跑完 diff 出新增/改动的文件，断言它们只在预期范围内，最后 `finally` 复原 `last.json`
+（以及删掉自己造出来的那些）。断言"新会话生成"之前先删 `last.json`，否则 standalone
+会忠实恢复上一次的会话，run A 根本不新建文件。
+
+### 12.3 探针有**副作用**，别在别人正在用的机器上裸跑
+
+`ai_session_probe.py` 会真的写 `last.json`，于是**下一次手动打开插件**会恢复成探针造出来的
+那轮对话。跑完必须还原；跑之前确认没有另一个实例正在写同一个目录。
+
+同理，`_shot_ai.py` 这类截图脚本会留下 `_ws/*.png`，属临时产物，别提交。
