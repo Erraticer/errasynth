@@ -280,12 +280,21 @@ python tools/ai_session_probe.py                 # 会话跨重启存活，需�
 ### 12.1 `claimed_` 必须在 `resumeLast()` 之后置位
 
 **症状**：standalone 冷启动后永远是新会话，`<id>.json` 一份份往外长，旧的从不复用。
-trace（`ERRA_AI_SESSION_TRACE=<file>`）里是紧挨着的两行：
+trace（`ERRA_AI_SESSION_TRACE=<file>`）里 `resuming` 一次都不出现。
+
+⚠ 别拿 `refused` 这行当判据：**健康运行里也有它**。standalone 冷启动的实际顺序是
+`setStateInformation` → `adoptId`（认领并 resume）→ `createEditor` 的 `resumeLast`
+（此时已被认领，正确拒绝）。于是健康 trace 长这样：
 
 ```
 adoptId: project=(none) preferLast=1 claimed=0
-resumeLast: refused, a project already claimed this instance
+resumeLast: resuming <id>
+load: <id> messages=6
+resumeLast: refused, a project already claimed this instance   <- 冗余调用，正常
 ```
+
+判据只有一条：**有没有 `resuming`**。只有"`adoptId` 之后紧跟 `refused`、且全程没有
+`resuming`"才是这个坑。
 
 **成因**：`adoptId()` 先 `claimed_ = true`（表示"会话归属已定"），随后才调
 `resumeLast()`；而 `resumeLast()` 的第一道门就是 `if (claimed_) return false`——
