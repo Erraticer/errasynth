@@ -972,6 +972,21 @@ namespace osui
 
             dotArea_ = moduleDot_ ? r.removeFromLeft (14) : juce::Rectangle<int>();
 
+            //  The dot only ever hangs off the left arrow, so the name was being
+            //  centred in "everything the dot did not take" - a zone 21px wider
+            //  on the right than on the left, which put the label 10.5px past
+            //  the plate's own centre. On a row of three oscillators that reads
+            //  as the name not being centred at all, which is exactly what it
+            //  is. The dot's slot is mirrored on the right before the name is
+            //  placed: the arrows still own the two ends, the lamp still hangs
+            //  by the left one, and the name lands on the plate's centre line.
+            //
+            //  Guarded because the strip is also the sample page's: on a narrow
+            //  bar the mirrored slot must not eat the name it is there to
+            //  centre - 40px is the smallest box setBounds below will give it.
+            if (moduleDot_)
+                r.removeFromRight (juce::jlimit (0, 21, r.getWidth() - 40));
+
             if (wholeBar_)
             {
                 //  Text-sized, not strip-sized: what the name zone does not

@@ -657,11 +657,25 @@ namespace osui
                         WavetableBar::paintDot (g, lamp.toFloat(), on_[(size_t) i],
                                                 accent_, i == hover_);
 
-                        // The label, centred in what the lamp has left of the
-                        // half - the same inset the name chip next door gives
-                        // its own text, so the two rows read as the same
-                        // widget.
-                        const auto textRow = row.withTrimmedLeft (2 + d + 3);
+                        // The label, centred on the half itself.
+                        //
+                        //  It used to be centred in what the lamp left, which is
+                        //  a zone 16px wider than it needs to be on the right -
+                        //  so both names sat half a lamp-column right of their
+                        //  own blocks. On two blocks side by side that reads as
+                        //  the pair being pushed right, the same complaint the
+                        //  oscillator's name bar answers (WavetableBar::resized).
+                        //
+                        //  Mirroring the lamp's column costs no width: the block
+                        //  is text + pad either side + one lamp column
+                        //  (preferredWidth above), so trimming the same 16px on
+                        //  both ends leaves exactly the text's width and puts it
+                        //  on the block's centre line. The lamp ends at 2 + d
+                        //  (13px at this row's 17px height), inside the 16 it is
+                        //  given, so the mirror cannot run into the ink.
+                        const int lampCol = kTabDotCol;
+                        const auto textRow = row.withTrimmedLeft (lampCol)
+                                                .withTrimmedRight (lampCol);
                         g.setColour (lit ? osui::kHeadingText : osui::kBodyText);
                         g.setFont (f);
                         g.drawText (tabs_[i], textRow, juce::Justification::centred, true);
