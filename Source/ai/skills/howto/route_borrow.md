@@ -23,7 +23,20 @@ say "from scratch".
 ## The sequence
 
 1. `preset_list` - read the **names** before loading anything. A name is what
-   its author thought the patch was, and reading it costs nothing.
+   its author thought the patch was, and reading it costs nothing. Names alone
+   answer one of the three adjacency questions, though, and the reply now
+   carries the other two:
+   - `styles` lists the roles that actually exist with counts, so narrow with
+     `style: "Pad"` instead of paging 4388 names looking for pads;
+   - `meta: true` adds `author`, `style`, `styleFrom`, `description` and `tags`
+     per entry. Leave it off while shortlisting - it is four strings per row and
+     you only need them on the three candidates you are about to compare.
+
+   `styleFrom` is not decoration. `"file"` means the patch states its own role
+   and can be trusted. `"path"` means it was inferred from the folder it was
+   filed in - usually right, occasionally a genre pack that only looks like a
+   role. Say "filed under" rather than "is" when you are quoting an inferred
+   one. `"none"` is 62% of this library and is filterable as `style: "none"`.
 2. Pick two or three candidates, not one. `library_preset_read` shows how a
    patch was built *without* loading it, so comparing three costs less than
    committing to the wrong one.
@@ -31,6 +44,10 @@ say "from scratch".
    starting from.
 4. Move it toward what they asked for - one `set_many` per idea, not one
    parameter at a time.
+
+Serum 2's `tags` ("Wavetable", "Mono", "Granular") are construction, not genre:
+they answer "can this be bent into what I want", which matters at step 2, not
+while shortlisting.
 
 ## Serum 1, not Serum 2
 

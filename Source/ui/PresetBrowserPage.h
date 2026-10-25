@@ -100,12 +100,24 @@ namespace osui
         static constexpr int kToolH    = 30;   // the search row
         static constexpr int kRowH     = 25;   // one preset, and one rail entry
         static constexpr int kHeadH    = 16;   // the column titles over the list
-        static constexpr int kRailW    = 208;  // the folder rail on the left
+        static constexpr int kRailW    = 180;  // the folder rail on the left
         static constexpr int kChipW    = 64;   // one library chip
         static constexpr int kChipGap  = 4;
         static constexpr int kLibW     = 66;   // the library column, right of the folder
-        static constexpr int kSizeW    = 62;   // "1.2 MB" - the file size
         static constexpr int kDateW    = 76;   // "2026-10-17" - last modified
+
+        //  "Sequence" is 8 characters, ~62px at this font, and the longest style
+        //  name is "Percussion" at ~72px; the rest of the 104 is the tilde that
+        //  marks an inferred value and the gap that keeps it from touching the
+        //  folder.  Size lost its own column to buy this one - see the foot
+        //  detail line, where "278 KB" now sits beside the date.
+        static constexpr int kStyleW   = 104;
+
+        //  The one row at the foot.  It replaced the 16px status line rather
+        //  than joining it: the counts it used to carry are still here, in the
+        //  left-hand slot that lines up with the rail, so the page did not grow
+        //  a strip to hold three lines of metadata.
+        static constexpr int kDetailH  = 56;
 
         //  Wide enough for "Electric Himalaya", the longest author that actually
         //  repeats (194 times in the Serum 2 factory set, 105px at this font).
@@ -117,8 +129,8 @@ namespace osui
         //  What it buys is the 626 Serum 2 presets, whose folder is
         //  "Presets/Factory/Arp" and so never says who wrote them.
         static constexpr int kAuthorW  = 118;
-        static constexpr int kStatusH  = 16;   // the one line at the foot of the page
         static constexpr int kSerum2W  = 108;  // the "show serum 2" switch
+        static constexpr int kStyleBtnW = 84;  // "STYLE" / "Pad" - the filter menu
 
         //  The one library name the switch below is about, spelled once.  It has
         //  to match scanPresetLibrary()'s "Serum 2" root exactly: the strings are
@@ -172,8 +184,31 @@ namespace osui
             JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (List)
         };
 
+        // ---- the foot line ---------------------------------------------------
+        //  One row that carries three things at once: the counts the old status
+        //  line reported, the preset that is loaded, and the full path of
+        //  whatever the pointer is over.
+        //
+        //  At the foot rather than above the list, unlike Vital's fixed left
+        //  panel, for two reasons that are about this page and not about taste:
+        //  the rail already takes the left edge, and the list is the only part
+        //  of the page that has to show many rows - a strip at the top would
+        //  cost two of them for something read *after* choosing, never during.
+        //  Putting it here also let the 16px status line go away instead of
+        //  adding to it, so the page pays 40px for three lines, not 72.
+        class Detail : public juce::Component
+        {
+        public:
+            explicit Detail (PresetBrowserPage& owner) : owner_ (owner) {}
+            void paint (juce::Graphics&) override;
+        private:
+            PresetBrowserPage& owner_;
+            JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Detail)
+        };
+
         friend class Rail;
         friend class List;
+        friend class Detail;
 
         // ---- the two things that write the filter ---------------------------
         void rescan();                 // the only writer of all_ and dupOf_
@@ -183,6 +218,9 @@ namespace osui
         void setHoverDetail (const juce::String& detail);
         void setLibraryFilter (const juce::String& library);
         void setFolderFilter (const juce::String& folder);
+        void setStyleFilter (const juce::String& style);
+        void showStyleMenu();          // built from what the other filters left
+        const Entry* loadedEntry() const;   // the one the foot line describes
         void loadRow (int row);        // the only caller of importPreset here
         void keepLoadedRowVisible();
 
@@ -197,9 +235,9 @@ namespace osui
         //  and the rows inside it cannot drift apart.
         static void columnsOf (juce::Rectangle<int> strip,
                                juce::Rectangle<int>& nameCell,
+                               juce::Rectangle<int>& styleCell,
                                juce::Rectangle<int>& folderCell,
                                juce::Rectangle<int>& authorCell,
-                               juce::Rectangle<int>& sizeCell,
                                juce::Rectangle<int>& dateCell,
                                juce::Rectangle<int>& libCell);
 
@@ -240,7 +278,12 @@ namespace osui
         //  rather than with the five chips, because it is not a sixth library -
         //  it is a switch about one of them.
         juce::TextButton    showSerum2_ { "show serum 2" };
-        juce::Label         status_;
+        //  The style filter, as a menu rather than nine chips: the tool row
+        //  already holds two switches and five library chips, and a tenth
+        //  control of chip width would push the search box to its minimum at
+        //  1080.  Nine roles plus "unlabelled" is also more than a strip can
+        //  carry without becoming a second table.
+        juce::TextButton    styleButton_ { "STYLE" };
 
         juce::Rectangle<int> headerArea_;   // the column titles, over the list only
 
@@ -248,6 +291,7 @@ namespace osui
         juce::Viewport      listView_;
         std::unique_ptr<Rail> rail_;
         std::unique_ptr<List> list_;
+        std::unique_ptr<Detail> detail_;    // the foot line
 
         // The library as it was when the page was last opened. Held rather than
         // re-asked, because asking means either the 750 ms walk or a copy of
@@ -259,8 +303,10 @@ namespace osui
         juce::String query_;              // search_, trimmed
         juce::String libraryFilter_;      // empty = all four roots
         juce::String folderFilter_;       // empty = every folder
+        juce::String styleFilter_;        // empty = every style; "none" = unlabelled
         juce::String loadedName_;         // what the engine reported last tick
         juce::String hoverDetail_;        // a full path, while the pointer is on a row
+        juce::String statusText_;         // the counts, when the pointer is nowhere
 
         //  Duplicates by resolved path. dupOf_[i] is the index of the entry kept
         //  when all_[i] is the same file reached another way, or -1 when all_[i]
@@ -407,14 +453,22 @@ namespace osui
         showSerum2_.setToggleState (false, juce::dontSendNotification);
         showSerum2_.onClick = [this] { refilter(); };
 
-        addAndMakeVisible (status_);
-        status_.setJustificationType (juce::Justification::centredLeft);
-        status_.setInterceptsMouseClicks (false, false);
+        //  The style menu. Populated on click from the entries in hand, not
+        //  once at startup: the library it describes is whatever the other four
+        //  filters left, and a menu that offered "Pad" while the current library
+        //  had none would be a trap.
+        addAndMakeVisible (styleButton_);
+        styleButton_.onClick = [this] { showStyleMenu(); };
 
         rail_ = std::make_unique<Rail> (*this);
         list_ = std::make_unique<List> (*this);
+        detail_ = std::make_unique<Detail> (*this);
         addAndMakeVisible (railView_);
         addAndMakeVisible (listView_);
+        addAndMakeVisible (*detail_);
+        //  Read-only: a strip that took the click would swallow the one gesture
+        //  that matters here, which is clicking a row above it.
+        detail_->setInterceptsMouseClicks (false, false);
         railView_.setViewedComponent (rail_.get(), false);
         listView_.setViewedComponent (list_.get(), false);
         railView_.setScrollBarsShown (true, false);
@@ -453,7 +507,6 @@ namespace osui
         //  (266 px on a NeuLight -> stock switch, and the only thing left on the
         //  page).
         search_.setTextToShowWhenEmpty ("search", (juce::Colour) kOffText);
-        ostheme::skinColour (status_, juce::Label::textColourId, kOffText);
 
         //  The toggled chips. A TextButton in the on state is drawn from
         //  `buttonOnColourId` (juce_TextButton.cpp:60), and nothing in this page
@@ -486,7 +539,6 @@ namespace osui
             ostheme::skinColour (chip, juce::TextButton::buttonOnColourId, kHeadingText);
             ostheme::skinColour (chip, juce::TextButton::textColourOnId, kHeadingBg);
         }
-        status_.setFont (labelFont (metrics::kFontTitle));
         repaint();
     }
 
@@ -604,13 +656,38 @@ namespace osui
 
             if (libraryFilter_.isNotEmpty() && e.library != libraryFilter_)
                 continue;
+            //  Style sits next to the library: both describe the patch itself,
+            //  while the search describes what the user typed.  "none" is a
+            //  value of its own - 2228 of 4388 entries have no style, and a
+            //  filter that could not ask for exactly those would be telling the
+            //  user their library is smaller than it is.
+            if (styleFilter_.isNotEmpty())
+            {
+                if (styleFilter_.equalsIgnoreCase ("none"))
+                {
+                    if (e.styleFrom != Entry::styleNone)
+                        continue;
+                }
+                else if (! e.style.equalsIgnoreCase (styleFilter_))
+                {
+                    continue;
+                }
+            }
             //  Folded away when the switch is on. Skipped here rather than at the
             //  scan so that turning the switch off is instant, and so the rail is
             //  built from what is actually on screen - otherwise it would list
             //  the junction's folders beside their originals with nothing in them.
             if (hideDups_.getToggleState() && (size_t) i < dupOf_.size() && dupOf_[(size_t) i] >= 0)
                 continue;
-            if (needle.isNotEmpty() && ! e.name.toLowerCase().contains (needle))
+            //  Four fields, because the row shows four. A search that matched
+            //  only the column it happened to check would make "bass" find
+            //  Bass Folder but not a patch whose style is Bass, and the user has
+            //  no way to know which rule ran.
+            if (needle.isNotEmpty()
+                && ! (e.name.toLowerCase().contains (needle)
+                   || e.author.toLowerCase().contains (needle)
+                   || e.style.toLowerCase().contains (needle)
+                   || e.description.toLowerCase().contains (needle)))
                 continue;
 
             //  Serum 2 last of the three filters, because it has to be counted
@@ -694,7 +771,9 @@ namespace osui
         //  folder column is 466, and both clip.
         if (hoverDetail_.isNotEmpty())
         {
-            status_.setText (hoverDetail_, juce::dontSendNotification);
+            statusText_ = hoverDetail_;
+            if (detail_ != nullptr)
+                detail_->repaint();
             return;
         }
 
@@ -725,7 +804,9 @@ namespace osui
                 text << "  ·  " << serum2Hidden_ << " serum 2 hidden";
         }
 
-        status_.setText (text, juce::dontSendNotification);
+        statusText_ = text;
+        if (detail_ != nullptr)
+            detail_->repaint();
     }
 
     inline void PresetBrowserPage::setHoverDetail (const juce::String& detail)
@@ -738,29 +819,33 @@ namespace osui
 
     inline void PresetBrowserPage::columnsOf (juce::Rectangle<int> strip,
                                               juce::Rectangle<int>& nameCell,
+                                              juce::Rectangle<int>& styleCell,
                                               juce::Rectangle<int>& folderCell,
                                               juce::Rectangle<int>& authorCell,
-                                              juce::Rectangle<int>& sizeCell,
                                               juce::Rectangle<int>& dateCell,
                                               juce::Rectangle<int>& libCell)
     {
         auto cells = strip.reduced (8, 0);
         libCell  = cells.removeFromRight (kLibW);
-        //  Size and date sit between the folder and the library, right-aligned
-        //  like the library: they are numbers, and a column of numbers reads as
-        //  a magnitude only when the digits line up.  Taking them off the right
-        //  is what keeps the folder column anchored - it is the one that has to
-        //  absorb whatever width is left over.
+        //  The date sits between the folder and the library, right-aligned like
+        //  the library: a column of numbers reads as a magnitude only when the
+        //  digits line up.  Taking them off the right is what keeps the folder
+        //  column anchored - it is the one that has to absorb whatever width is
+        //  left over.  Size used to sit beside it and no longer does: "278 KB"
+        //  is a file property, not a patch property, and it answered a question
+        //  nobody asks while choosing a sound.  The foot line carries it now.
         dateCell = cells.removeFromRight (kDateW);
-        sizeCell = cells.removeFromRight (kSizeW);
         //  The author goes next to the folder rather than next to the numbers:
         //  both are text about the preset, and a name reads as a caption to the
         //  path it was written under.
         authorCell = cells.removeFromRight (kAuthorW);
-        //  The name is fixed and the folder takes the rest, which is the way
-        //  round that matches the content: names are short and bounded, folders
-        //  are long and the interesting part of them is at the end.
-        nameCell = cells.removeFromLeft (juce::jmin (kNameW, juce::jmax (80, cells.getWidth() - 80)));
+        //  The name is a fixed width and comes first, because it is what the
+        //  row is filed under; style follows it, in front of the folder.  Both
+        //  orders were tried: style first read as a prefix to the name, which it
+        //  is not.
+        nameCell  = cells.removeFromLeft (juce::jmin (kNameW, juce::jmax (80, cells.getWidth() - 160)));
+        //  Style is a short, fixed vocabulary, so it takes a fixed width.
+        styleCell = cells.removeFromLeft (juce::jmin (kStyleW, juce::jmax (0, cells.getWidth() - 120)));
         folderCell = cells;
     }
 
@@ -768,6 +853,108 @@ namespace osui
     {
         folderFilter_ = folder;
         refilter();
+    }
+
+    inline void PresetBrowserPage::setStyleFilter (const juce::String& style)
+    {
+        styleFilter_ = style;
+        //  The button says what is filtered rather than staying "STYLE": a
+        //  filter that is on and does not say so is indistinguishable from an
+        //  empty library, which is the one mistake this control can make.
+        styleButton_.setButtonText (style.isEmpty()            ? "STYLE"
+                                  : style.equalsIgnoreCase ("none") ? "no style"
+                                                                    : style);
+        refilter();
+    }
+
+    inline void PresetBrowserPage::showStyleMenu()
+    {
+        //  Counted through the other filters but not through this one, so the
+        //  menu describes the library as it stands and never collapses to the
+        //  single entry already chosen - the same rule the rail follows.
+        std::map<juce::String, int> tally;
+        int unstyled = 0;
+
+        for (int i = 0; i < (int) all_.size(); ++i)
+        {
+            const auto& e = all_[(size_t) i];
+
+            if (libraryFilter_.isNotEmpty() && e.library != libraryFilter_)
+                continue;
+            if (hideDups_.getToggleState() && (size_t) i < dupOf_.size() && dupOf_[(size_t) i] >= 0)
+                continue;
+            if (e.library == kSerum2Library && ! showsSerum2())
+                continue;
+
+            if (e.styleFrom == Entry::styleNone)
+                ++unstyled;
+            else
+                ++tally[e.style];
+        }
+
+        juce::PopupMenu menu;
+        menu.addItem (1, "all styles", true, styleFilter_.isEmpty());
+
+        std::vector<juce::String> names;
+        int id = 2;
+
+        if (! tally.empty())
+            menu.addSeparator();
+
+        for (const auto& [name, n] : tally)
+        {
+            menu.addItem (id, name + "   (" + juce::String (n) + ")", true, styleFilter_ == name);
+            names.push_back (name);
+            ++id;
+        }
+
+        //  "No style" is a real answer here and not a failure: 2228 of the 4388
+        //  entries on this machine have none, so hiding the empty ones would
+        //  make a filter that looks broken. Vital never needs this row because
+        //  65% of its library states a style; ours is 49%.
+        if (unstyled > 0)
+        {
+            menu.addSeparator();
+            menu.addItem (999, "no style   (" + juce::String (unstyled) + ")", true,
+                          styleFilter_.equalsIgnoreCase ("none"));
+        }
+
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&styleButton_),
+                            [this, names] (int result)
+                            {
+                                if (result == 0)
+                                    return;
+
+                                if (result == 1)
+                                {
+                                    setStyleFilter ({});
+                                    return;
+                                }
+
+                                if (result == 999)
+                                {
+                                    setStyleFilter ("none");
+                                    return;
+                                }
+
+                                const int index = result - 2;
+                                if (index >= 0 && index < (int) names.size())
+                                    setStyleFilter (names[(size_t) index]);
+                            });
+    }
+
+    inline const ErraSynthAudioProcessor::PresetEntry* PresetBrowserPage::loadedEntry() const
+    {
+        if (loadedName_.isEmpty())
+            return nullptr;
+
+        //  Same match loadRow and the list use: the engine reports the bare
+        //  name, the entry carries "Library/Folder/Name".
+        for (const auto& e : all_)
+            if (e.name == loadedName_ || leafName (e.name) == loadedName_)
+                return &e;
+
+        return nullptr;
     }
 
     inline void PresetBrowserPage::loadRow (int row)
@@ -794,6 +981,8 @@ namespace osui
             list_->repaint();
         if (rail_ != nullptr)
             rail_->repaint();
+        if (detail_ != nullptr)
+            detail_->repaint();
     }
 
     inline void PresetBrowserPage::keepLoadedRowVisible()
@@ -841,6 +1030,8 @@ namespace osui
             list_->repaint();
         if (rail_ != nullptr)
             rail_->repaint();
+        if (detail_ != nullptr)
+            detail_->repaint();
     }
 
     inline void PresetBrowserPage::paint (juce::Graphics& g)
@@ -866,15 +1057,15 @@ namespace osui
         //  whose content is 40 characters at the median and 122 at the worst.
         if (! headerArea_.isEmpty())
         {
-            juce::Rectangle<int> nameCell, folderCell, authorCell, sizeCell, dateCell, libCell;
-            columnsOf (headerArea_, nameCell, folderCell, authorCell, sizeCell, dateCell, libCell);
+            juce::Rectangle<int> nameCell, styleCell, folderCell, authorCell, dateCell, libCell;
+            columnsOf (headerArea_, nameCell, styleCell, folderCell, authorCell, dateCell, libCell);
 
             g.setFont (labelFont (metrics::kFontTitle));
             g.setColour (kOffText.withAlpha (0.65f));
             g.drawText ("NAME",    nameCell,   juce::Justification::centredLeft,  false);
+            g.drawText ("STYLE",   styleCell,  juce::Justification::centredLeft,  false);
             g.drawText ("FOLDER",  folderCell, juce::Justification::centredLeft,  false);
             g.drawText ("AUTHOR",  authorCell, juce::Justification::centredLeft,  false);
-            g.drawText ("SIZE",    sizeCell,   juce::Justification::centredRight, false);
             g.drawText ("DATE",    dateCell,   juce::Justification::centredRight, false);
             g.drawText ("LIBRARY", libCell,    juce::Justification::centredRight, false);
         }
@@ -907,6 +1098,11 @@ namespace osui
         hideDups_.setBounds (tool.removeFromLeft (86).reduced (0, 5));
         tool.removeFromLeft (kChipGap);
         showSerum2_.setBounds (tool.removeFromLeft (kSerum2W).reduced (0, 5));
+        tool.removeFromLeft (kChipGap);
+        //  After the switches and before the chips: it filters the list the
+        //  chips already narrowed, so it belongs on the filter side of the row
+        //  rather than with REFRESH.
+        styleButton_.setBounds (tool.removeFromLeft (kStyleBtnW).reduced (0, 5));
 
         for (int i = 4; i >= 0; --i)
         {
@@ -919,7 +1115,10 @@ namespace osui
         //  The foot line spans the page: it carries a whole path while the
         //  pointer is over a row, so it must not be as narrow as the corner it
         //  used to sit in.
-        status_.setBounds (r.removeFromBottom (kStatusH));
+        if (detail_ != nullptr)
+            detail_->setBounds (r.removeFromBottom (kDetailH));
+        else
+            r.removeFromBottom (kDetailH);
         r.removeFromBottom (4);
 
         railView_.setBounds (r.removeFromLeft (kRailW));
@@ -1080,8 +1279,8 @@ namespace osui
                 g.fillRect (juce::Rectangle<int> (0, i * kRowH, 2, kRowH));
             }
 
-            juce::Rectangle<int> nameCell, folderCell, authorCell, sizeCell, dateCell, libCell;
-            columnsOf (row, nameCell, folderCell, authorCell, sizeCell, dateCell, libCell);
+            juce::Rectangle<int> nameCell, styleCell, folderCell, authorCell, dateCell, libCell;
+            columnsOf (row, nameCell, styleCell, folderCell, authorCell, dateCell, libCell);
 
             g.setFont (labelFont (metrics::kFontTitle));
             g.setColour (kOffText);
@@ -1092,12 +1291,23 @@ namespace osui
             //  it a brighter colour would make the seven-tenths of rows that have
             //  no author look like a gap rather than a property of the format.
             g.drawText (e.author, authorCell, juce::Justification::centredLeft, true);
-            //  Size and date carry the "which of these two hundred do I actually
-            //  want" question the folder column cannot: a 12 KB preset is a
-            //  table, a 4 MB one has samples in it, and a date says whether the
-            //  user made it or it shipped.
             g.drawText (dateText (e.modifiedMs), dateCell, juce::Justification::centredRight, true);
-            g.drawText (sizeText (e.size), sizeCell, juce::Justification::centredRight, true);
+
+            //  Three states, three weights, and the tilde is what carries the
+            //  difference: a style the file states is a fact, a style read off
+            //  the folder is a guess, and a row with neither must not look like
+            //  a row with an empty guess.  Without the mark the 2160 inferred
+            //  and the 76 stated would read as one column of equal truth.
+            {
+                const auto style = e.styleFrom == Entry::styleNone ? juce::String (juce::String::charToString ((juce::juce_wchar) 0x2014))
+                                 : e.styleFrom == Entry::styleFromPath ? "~" + e.style
+                                 : e.style;
+
+                g.setColour (e.styleFrom == Entry::styleInFile ? kBodyText.withAlpha (0.9f)
+                          : e.styleFrom == Entry::styleFromPath ? kOffText
+                          : kOffText.withAlpha (0.45f));
+                g.drawText (style, styleCell, juce::Justification::centredLeft, true);
+            }
 
             g.setColour (loaded ? kBodyText : kBodyText.withAlpha (0.82f));
             g.setFont (loaded ? valueFont (metrics::kFontTitle)
@@ -1137,5 +1347,127 @@ namespace osui
             return;
         hover_ = -1;
         repaint();
+    }
+
+    // ------------------------------------------------------------------------
+    //  The foot line. Three rows, in the order they get asked: which patch is
+    //  this, what does it say about itself, and what did whoever made it write.
+    //
+    //  The columns above answer those questions one field at a time, and this
+    //  answers them once for one patch. That is not duplication: the columns are
+    //  for scanning three thousand rows, this is for confirming one, and the
+    //  fields are too narrow to confirm anything - the author column clips at
+    //  105px and the description has no column at all.
+    // ------------------------------------------------------------------------
+    inline void PresetBrowserPage::Detail::paint (juce::Graphics& g)
+    {
+        ostheme::SectionScope sectionScope (*this);
+
+        auto area = getLocalBounds().reduced (0, 3);
+
+        //  The slot on the left is the rail's width, so the eye finds the seam
+        //  without a divider being drawn: the counts belong to the library, the
+        //  rest belongs to one patch.
+        auto slot = area.removeFromLeft (kRailW);
+        area.removeFromLeft (8);
+
+        const auto* e = owner_.loadedEntry();
+
+        {
+            auto s = slot.reduced (8, 0);
+
+            g.setFont (labelFont (metrics::kFontTitle));
+            g.setColour (kOffText.withAlpha (0.65f));
+            g.drawText (e != nullptr ? "LOADED" : "LIBRARY",
+                        s.removeFromTop (s.getHeight() / 2),
+                        juce::Justification::centredLeft, false);
+
+            g.setColour (kBodyText.withAlpha (0.8f));
+            g.drawText (juce::String ((int) owner_.shown_.size()) + " of "
+                          + juce::String ((int) owner_.all_.size()),
+                        s, juce::Justification::centredLeft, false);
+        }
+
+        //  Nothing loaded: the counts and the hover path, which is what this
+        //  strip did before it had a patch to describe.
+        if (e == nullptr)
+        {
+            g.setFont (labelFont (metrics::kFontTitle));
+            g.setColour (kOffText);
+            g.drawText (owner_.statusText_, area.reduced (2, 0),
+                        juce::Justification::centredLeft, true);
+            return;
+        }
+
+        // ---- row 1: the name, and how the patch is built ---------------------
+        auto row1 = area.removeFromTop (17);
+
+        if (! e->tags.isEmpty())
+        {
+            //  "Preview" is 100 of the 626 Serum 2 presets and means nothing
+            //  about the sound; the rest are construction (Wavetable, Mono,
+            //  Granular, Arp) and are the reason to read this line at all.
+            juce::StringArray tags;
+            for (const auto& t : e->tags)
+                if (! t.equalsIgnoreCase ("Preview"))
+                    tags.add (t);
+
+            if (! tags.isEmpty())
+            {
+                auto tagArea = row1.removeFromRight (juce::jmin (row1.getWidth() / 2, 240));
+                //  Built from a code point rather than a UTF-8 literal: MSVC
+                //  reads a non-BOM source file in the system code page unless
+                //  /utf-8 is on, and a middle dot is not worth depending on that.
+                const juce::String dot = juce::String::charToString ((juce::juce_wchar) 0x00B7);
+
+                g.setFont (labelFont (metrics::kFontTitle));
+                g.setColour (kOffText.withAlpha (0.7f));
+                g.drawText (tags.joinIntoString ("  " + dot + "  "), tagArea,
+                            juce::Justification::centredRight, true);
+            }
+        }
+
+        g.setFont (valueFont (metrics::kFontTitle));
+        g.setColour (kBodyText);
+        g.drawText (leafName (e->name), row1, juce::Justification::centredLeft, true);
+
+        // ---- row 2: one line of every field, plus the hovered path ----------
+        auto row2 = area.removeFromTop (15);
+
+        juce::String meta;
+
+        if (e->styleFrom != Entry::styleNone)
+            meta << (e->styleFrom == Entry::styleFromPath ? "~" : "") << e->style << "   ";
+
+        meta << e->library;
+
+        if (e->author.isNotEmpty())
+            meta << "   " << e->author;
+        if (const auto sz = sizeText (e->size); sz.isNotEmpty())
+            meta << "   " << sz;
+        if (const auto dt = dateText (e->modifiedMs); dt.isNotEmpty())
+            meta << "   " << dt;
+
+        g.setFont (labelFont (metrics::kFontTitle));
+        g.setColour (kOffText);
+        g.drawText (meta, row2.removeFromLeft (juce::jmin (row2.getWidth(), 300)),
+                    juce::Justification::centredLeft, true);
+
+        //  The hovered path goes on the same line rather than replacing this
+        //  one: the old status line was a whole row spent on a 122 character
+        //  path that is only wanted while the pointer is on a row, and here
+        //  there is room beside the metadata instead of below it.
+        if (owner_.hoverDetail_.isNotEmpty() && row2.getWidth() > 60)
+        {
+            g.setColour (kOffText.withAlpha (0.55f));
+            g.drawText (owner_.hoverDetail_, row2, juce::Justification::centredRight, true);
+        }
+
+        // ---- row 3: what its author wrote -----------------------------------
+        if (e->description.isNotEmpty())
+        {
+            g.setColour (kOffText.withAlpha (0.8f));
+            g.drawText (e->description, area, juce::Justification::centredLeft, true);
+        }
     }
 }

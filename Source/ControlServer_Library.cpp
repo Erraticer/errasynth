@@ -340,6 +340,31 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
                 return fail ("no such preset: " + request.value ("path", ""));
 
             Json b;
+
+            //  Style and tags come from the scan, not from a second copy of the
+            //  rules: `preset list` and the browser both read the scan, and a
+            //  value derived twice could disagree with the column the user is
+            //  looking at, which is worse than having none.  Files outside every
+            //  root simply get nothing here.
+            auto addScanMeta = [&file] (Json& out)
+            {
+                for (const auto& e : ErraSynthAudioProcessor::scanPresetLibrary())
+                {
+                    if (e.file != file)
+                        continue;
+
+                    out["style"] = e.style.toStdString();
+                    out["styleFrom"] = e.styleFrom == ErraSynthAudioProcessor::PresetEntry::styleInFile ? "file"
+                                     : e.styleFrom == ErraSynthAudioProcessor::PresetEntry::styleFromPath ? "path"
+                                     : "none";
+                    if (! e.tags.isEmpty())
+                        out["tags"] = e.tags.joinIntoString (",").toStdString();
+                    if (e.descriptionFull.isNotEmpty())
+                        out["notes"] = e.descriptionFull.toStdString();
+                    return;
+                }
+            };
+
             if (file.hasFileExtension (".vital") || file.hasFileExtension (".json")
                 || file.hasFileExtension (".errasynth"))
             {
@@ -352,7 +377,6 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
                 b["format"] = file.hasFileExtension (".errasynth") ? "errasynth" : "vital";
                 b["name"] = file.getFileNameWithoutExtension().toStdString();
                 b["author"] = state.value ("author", "");
-                b["style"] = state.value ("preset_style", "");
                 if (state.count ("settings") && state["settings"].is_object())
                     b["settings"] = state["settings"];   // already display-domain
                 Json wts = Json::array();
@@ -363,6 +387,7 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
                 b["wavetables"] = wts;
                 if (state.count ("modulations") && state["modulations"].is_array())
                     b["modulations"] = state["modulations"];
+                addScanMeta (b);
                 return reply (b, envelope);
             }
 
@@ -388,6 +413,7 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
                             modules[it.key()] = pp;
                     }
                 b["modules"] = modules;
+                addScanMeta (b);
                 return reply (b, envelope);
             }
 
@@ -429,6 +455,7 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
                         mods.push_back (Json { { "slot", m.slot }, { "source", m.source },
                                                { "dest", m.dest }, { "amount", m.amount } });
                 b["modulations"] = mods;
+                addScanMeta (b);
                 return reply (b, envelope);
             }
 
