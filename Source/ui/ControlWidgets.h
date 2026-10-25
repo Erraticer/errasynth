@@ -190,6 +190,85 @@ namespace osui
         return (int) std::round (d.max - d.min) + 1;
     }
 
+    // ---- oscillator routing labels ------------------------------------------
+    //
+    //  `osc_N_distortion_type`'s table is one list shared by all three
+    //  oscillators (synth_parameters.cpp:732 hands the same
+    //  strings::kPhaseDistortionNames to every group), and its four FM/RM slots
+    //  are named after the *enum* - "FM<-OscA" / "FM<-OscB" (strings.h:316-325,
+    //  matching kFmOscillatorA / kFmOscillatorB in synth_oscillator.h:116-131).
+    //
+    //  The engine does not route them by that name. producers_module.h:47-53
+    //  binds each oscillator's A slot to "the first oscillator that is not me"
+    //  and its B slot to "the second", so the A slot is OSC2 on the first
+    //  column, OSC1 on the second, OSC1 on the third. Reading the shared table
+    //  straight made all three columns offer the same two words for three
+    //  different sources - which is exactly what it looked like: every
+    //  oscillator being fed from "OSC A" and "OSC B".
+    //
+    //  Vital never shows the shared name; its own menu appends the real target
+    //  as a suffix (oscillator_section.cpp:144-152, getDistortionSuffix). The
+    //  fork's UI had no equivalent step, so it is added here rather than in the
+    //  table - the table is also what ControlServer's label lookup writes back
+    //  through, and renaming it would break every script that sets a
+    //  distortion_type by name.
+    inline int oscillatorModulationTarget (int slot, int oscIndex)
+    {
+        //  slot 0 = the A slots (kFmOscillatorA / kRmOscillatorA),
+        //  slot 1 = the B slots. 0-based, the same as oscIndex.
+        const int first = oscIndex == 0 ? 1 : 0;
+        const int second = oscIndex == 1 ? 2 : first + 1;
+        return slot == 0 ? first : second;
+    }
+
+    //  "osc_2_distortion_type" -> 1. -1 for every other parameter, which is how
+    //  the caller knows the FM/RM targets do not apply.
+    inline int oscIndexFromParamName (const std::string& paramName)
+    {
+        if (paramName.size() < 5 || paramName.compare (0, 4, "osc_") != 0)
+            return -1;
+        const char digit = paramName[4];
+        return (digit >= '1' && digit <= '3') ? digit - '1' : -1;
+    }
+
+    //  The text a dropdown item shows for `paramName`'s choice `index`.
+    //  Identical to the engine's table everywhere except the four slots whose
+    //  target depends on which oscillator's menu is open.
+    inline juce::String enumLabelText (const vital::ValueDetails& details,
+                                      const std::string& paramName, int index)
+    {
+        if (details.string_lookup == nullptr)
+            return juce::String (index);
+
+        const juce::String label (details.string_lookup[index]);
+
+        //  Only the oscillator's distortion table has FM/RM sources, and the
+        //  shared table is not the only choice list an `osc_` parameter can
+        //  carry (`osc_1_spectral_morph_type` has twelve entries of its own) -
+        //  so both halves of the name have to be checked before an index means
+        //  anything.
+        if (! juce::String (paramName).endsWith ("distortion_type"))
+            return label;
+
+        const int osc = oscIndexFromParamName (paramName);
+        if (osc < 0)
+            return label;
+
+        //  Tested as numbers, not as the words in the table, so renaming a
+        //  label cannot silently drop one of the four.
+        int slot = -1;
+        if (index == 7 || index == 10)       slot = 0;      // kFmOscillatorA, kRmOscillatorA
+        else if (index == 8 || index == 11)  slot = 1;      // kFmOscillatorB, kRmOscillatorB
+        else return label;
+
+        //  "FM<-OscA" -> "FM<-Osc2": keep the table's own prefix, which is the
+        //  only place that says FM or RM, and replace just the source letter.
+        //  Same width as before, so nothing has to be re-measured for the
+        //  110px box a module column gives a dropdown.
+        return label.upToLastOccurrenceOf ("Osc", false, false)
+                 + "Osc" + juce::String (1 + oscillatorModulationTarget (slot, osc));
+    }
+
     // ---- readout that fits its cell -----------------------------------------
     //
     //  A readout is only a readout if it fits. "0.0010 s" does not fit a knob's
@@ -807,12 +886,8 @@ namespace osui
 
             const int count = details_ ? labelCount (*details_) : 0;
             for (int i = 0; i < count; ++i)
-            {
-                const juce::String label = (details_->string_lookup != nullptr)
-                                         ? juce::String (details_->string_lookup[i])
-                                         : juce::String (i);
-                addItem (label, i + 1);          // ComboBox ids are 1-based
-            }
+                addItem (details_ ? enumLabelText (*details_, name_, i) : juce::String (i),
+                         i + 1);                  // ComboBox ids are 1-based
 
             // All four are colours the ComboBox *stores*, so all four are
             // recorded as slots. This is the widest accent surface on the OSC
@@ -861,9 +936,11 @@ namespace osui
             // A narrow cell can only show part of a word like "Inharmonic", so
             // the tooltip is where the value is always readable. ComboBox already
             // derives from SettableTooltipClient, so nothing extra is needed.
-            const juce::String label = (details_->string_lookup != nullptr)
-                                     ? juce::String (details_->string_lookup[index])
-                                     : juce::String (index);
+            //
+            //  Same resolver as the items themselves, so hovering the box cannot
+            //  name a different source than the list did - the shared table would
+            //  have said "FM<-OscA" here while the item above it read the target.
+            const juce::String label = enumLabelText (*details_, name_, index);
             const juce::String full = juce::String (details_->display_name) + ":  " + label;
             if (getTooltip() != full)
                 setTooltip (full);

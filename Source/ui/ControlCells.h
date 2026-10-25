@@ -1519,7 +1519,10 @@ namespace osui
             if (d != nullptr && d->string_lookup != nullptr
                 && index >= 0 && index < labelCount (*d))
             {
-                const juce::String full = juce::String (d->string_lookup[index])
+                //  Resolved per oscillator: the shared table names the two FM/RM
+                //  slots after the enum, so on this dial it would have said
+                //  "FM<-OscA" for a source that is OSC2.
+                const juce::String full = enumLabelText (*d, enumParam_, index)
                                               .replace ("Osc", "OSC")
                                               .replace ("Sample", "SAMPLE");
                 setTooltip (juce::String (d->display_name) + ":  " + full
@@ -1532,7 +1535,10 @@ namespace osui
         // Four characters is what a train cell's caption fits. The FM/RM slots
         // point at the target oscillator the way vital's own labels do: the A
         // slots take the "next" osc, the B slots the one after that, both
-        // wrapping inside the three.
+        // wrapping inside the three. The rule itself lives in
+        // oscillatorModulationTarget (ControlWidgets.h) because the dropdown's
+        // items need the same one - two copies of it is how the caption came to
+        // say "FM 2" while the menu under it said "FM<-OscA".
         static juce::String distortionShortName (int type, int oscIndex)
         {
             static const char* kShort[13] = {
@@ -1545,10 +1551,8 @@ namespace osui
             juce::String text = kShort[type];
             if (oscIndex >= 0 && (type == 7 || type == 8 || type == 10 || type == 11))
             {
-                const int first = oscIndex == 0 ? 1 : 0;
-                const int second = oscIndex == 1 ? 2 : first + 1;
-                const int target = (type == 7 || type == 10) ? first : second;
-                return text + " " + juce::String (1 + target);
+                const int slot = (type == 7 || type == 10) ? 0 : 1;
+                return text + " " + juce::String (1 + oscillatorModulationTarget (slot, oscIndex));
             }
             return text;
         }
