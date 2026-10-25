@@ -10,6 +10,7 @@
 #include "ui/MascotPack.h"      // kDefaultPackName - the factory character's folder
 #include "ai/AgentKnowledge.h"  // the user half of the AI's knowledge lives in Documents
 #include "FxpExporter.h"
+#include "WavetableFileFormat.h"  // errawt::pickerPattern - what the synth's own folder holds
 #include "Serum2Importer.h"
 #include "Serum2Converter.h"
 #include "sound_engine.h"
@@ -1962,6 +1963,47 @@ std::vector<ErraSynthAudioProcessor::SampleRoot> ErraSynthAudioProcessor::sample
     add ("Serum1", serumPresetsDir().getChildFile ("Noises"));
     add ("Serum2", serum2PresetsDir().getChildFile ("Samples"));
     add ("Vital",  vitalPresetsDir().getChildFile ("Factory").getChildFile ("Samples"));
+
+    return roots;
+}
+
+// Same shape again, for the tables the oscillator's strip browses.  The one
+// difference is that a table's extensions depend on which library it came from,
+// so each root carries its own pattern:
+//
+//   * the synth's own Wavetables tree takes all three formats loadTable reads -
+//     a .errawt this build wrote, a .vitaltable from before the envelope
+//     existed, and a .wav copied in;
+//   * Vital has no Tables/ folder: its tables sit under each pack as
+//     <pack>/Wavetables/, and every one of them is .vitaltable;
+//   * Serum 1 and Serum 2 both keep theirs under Tables/ as .wav, one file per
+//     frame set - walking the preset tree instead would collect the presets.
+//
+// The libraries are read where they live rather than mirrored into the content
+// tree, for the reason sampleRoots() gives: a table Xfer ships tomorrow is in
+// the menu then, and a copy is stale the moment it is made.
+std::vector<ErraSynthAudioProcessor::WavetableRoot> ErraSynthAudioProcessor::wavetableRoots()
+{
+    std::vector<WavetableRoot> roots;
+
+    auto add = [&roots] (const juce::String& name, const juce::File& dir, const char* pattern)
+    {
+        if (! dir.isDirectory())
+            return;                    // not installed, or a stale SETUP path
+
+        for (const auto& r : roots)
+            if (r.dir == dir)
+                return;                // two libraries pointed at one folder
+
+        roots.push_back ({ name, dir, pattern });
+    };
+
+    // First and never conditional: this is the folder the synth writes into, so
+    // the strip is never an empty list.
+    add ("ErraSynth", erraSynthWavetablesDir(),                       errawt::pickerPattern());
+    add ("Serum",     serumPresetsDir().getChildFile ("Tables"),      "*.wav");
+    add ("Serum 2",   serum2PresetsDir().getChildFile ("Tables"),     "*.wav");
+    add ("Vital",     vitalPresetsDir(),                              "*.vitaltable");
 
     return roots;
 }

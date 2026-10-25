@@ -907,6 +907,24 @@ public:
     // holds nothing.
     static std::vector<SampleRoot> sampleRoots();
 
+    // One folder of wavetables the oscillator's strip reads, with the name the
+    // menu shows it under and the extensions that folder is worth walking for.
+    // The pattern travels with the root because the three libraries do not
+    // agree on one: Vital's tables are all .vitaltable, Serum's are all .wav,
+    // and only the synth's own folder takes every format loadTable reads.
+    struct WavetableRoot
+    {
+        juce::String name;
+        juce::File   dir;
+        const char*  pattern;
+    };
+
+    // Where the wavetable strip looks, in menu order: the synth's own
+    // Wavetables tree first, then the libraries' own table folders.  Same rule
+    // as sampleRoots(): a root whose folder is absent is left out rather than
+    // shown empty, and two paths that resolve to one folder are added once.
+    static std::vector<WavetableRoot> wavetableRoots();
+
     // The extensions a preset can have.  One list: it used to be written twice
     // (the scanner here, and the by-name loader, which needed the same four
     // strings to retry an extension) and that is how the two drift apart.
