@@ -116,12 +116,17 @@ namespace errasynth
         // What a click with no drag produces: one sixteenth.
         static constexpr int   kDefaultNoteTicks = kTicksPerStep;
 
+        // How long a fresh pattern is: four bars. It was one bar, in four separate
+        // places (the member, reset(), fromString(), and the control server's
+        // default) - so one constant, and a test that every one of them reads it.
+        static constexpr int   kDefaultSteps = 64;
+
         // ---- the data -------------------------------------------------------
         //  Public and plain. A snapshot copies the lot with a memcpy-grade
         //  assignment, and a test can read it without calling anything.
         Note  notes[kMaxNotes];
         int   count  = 0;                          // how many of notes[] are in use
-        int   length = 16 * kTicksPerStep;          // pattern length in ticks, 1..kMaxTicks
+        int   length = kDefaultSteps * kTicksPerStep;   // pattern length in ticks, 1..kMaxTicks
         float swing  = 0.0f;                        // 0 = straight, 1 = half a step late
 
         // ---- pure geometry --------------------------------------------------
@@ -210,7 +215,7 @@ namespace errasynth
         void reset() noexcept
         {
             clear();
-            length = 16 * kTicksPerStep;
+            length = kDefaultSteps * kTicksPerStep;
             swing  = 0.0f;
         }
 
@@ -373,7 +378,7 @@ namespace errasynth
         {
             NotePattern p;
             p.clear();
-            p.length = 16 * kTicksPerStep;
+            p.length = kDefaultSteps * kTicksPerStep;
             p.swing  = 0.0f;
 
             size_t pos = 0;

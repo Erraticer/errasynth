@@ -2292,7 +2292,7 @@ namespace osui
                 clearPattern();
             else if (which == 4 && id == kMoreReset)
             {
-                setPatternLength (16);
+                setPatternLength (errasynth::NotePattern::kDefaultSteps);
                 setSwing (0.0f);
             }
             else if (which == 4 && id == kMoreClock)

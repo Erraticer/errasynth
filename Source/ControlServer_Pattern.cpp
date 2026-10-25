@@ -96,7 +96,7 @@ namespace
 
         p.clear();
         p.length = juce::jlimit (1, NP::kMaxTicks,
-                                 (int) request.value ("length", 16 * NP::kTicksPerStep / unit) * unit);
+                                 (int) request.value ("length", NP::kDefaultSteps * NP::kTicksPerStep / unit) * unit);
         p.swing  = (float) juce::jlimit (0.0, 1.0, (double) request.value ("swing", 0.0));
 
         if (! request.count ("notes") || ! request["notes"].is_array())
