@@ -575,9 +575,38 @@
  
    float max_length = std::min<float>(size_ / 2.0f, max_period);
  
+--- a/src/common/wavetable/wavetable_creator.cpp
++++ b/src/common/wavetable/wavetable_creator.cpp
+@@ -158,7 +158,10 @@
+ void WavetableCreator::clear() {
+   groups_.clear();
+   remove_all_dc_ = true;
+-  full_normalize_ = true;
++  //  ErraSynth: every init*() path funnels through here, so this is the
++  //  default the wavetable editor starts from - off, so that a hand-drawn
++  //  height is kept verbatim instead of being rescaled on mouse-up.
++  full_normalize_ = false;
+ }
+ 
+ void WavetableCreator::loadDefaultCreator() {
 --- a/src/common/wavetable/wavetable_creator.h
 +++ b/src/common/wavetable/wavetable_creator.h
-@@ -49,6 +49,12 @@
+@@ -38,8 +38,13 @@
+       kNumDragLoadStyles
+     };
+ 
++    //  ErraSynth: normalization is opt-in, not opt-out.  With it on, whatever
++    //  height you draw is multiplied by 2 / max_span the moment you release the
++    //  mouse, so the curve appears to stretch under your hand and the height you
++    //  asked for is not the height you get.  New tables therefore start with it
++    //  off; the wavetable editor's NORM toggle turns it back on per table.
+     WavetableCreator(vital::Wavetable* wavetable) : wavetable_(wavetable),
+-                                                    full_normalize_(true), remove_all_dc_(true) { }
++                                                    full_normalize_(false), remove_all_dc_(true) { }
+   
+     int getGroupIndex(WavetableGroup* group);
+     void addGroup(WavetableGroup* group) { groups_.push_back(std::unique_ptr<WavetableGroup>(group)); }
+@@ -49,6 +54,12 @@
  
      int numGroups() const { return static_cast<int>(groups_.size()); }
      WavetableGroup* getGroup(int index) const { return groups_[index].get(); }
