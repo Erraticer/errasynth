@@ -159,6 +159,7 @@ git cherry -v main HEAD             # 独有提交的具体清单
 | 改 AI / 知识库 | `docs/AI_AGENT_KNOWLEDGE.md` |
 | 改 Mascot | `docs/HANDOFF_MASCOT.md`（作业单）+ `MASCOT_FORMAT.md`（规格） |
 | 改 TRANSCRIBE | `docs/HANDOFF_TRANSCRIBE.md` |
+| 改 SAMPLE / REC / 试听 | `docs/HANDOFF_SAMPLE.md`（★ 它第 4 节列了 `SAMPLER_PLAN.md` 里已经过时的四句话，先看那个） |
 | 打 mac 包 | `docs/MACOS_BUILD.md`、`docs/MACOS_HANDOFF_FRIEND.md` |
 | 预设 / 波表 / 导入 | `reports/preset_scan_latency.md`、`reports/missing_wavetables.md` |
 
