@@ -3055,6 +3055,52 @@ void ErraSynthAudioProcessor::ensureFactoryMascot()
     }
 }
 
+//  A .vital written by this build has always been unopenable in real Vital, and
+//  the reason is one string in the JSON.
+//
+//  The engine stamps every preset it saves with `synth_version` from
+//  ProjectInfo::versionString, which this fork points at a sentinel:
+//  "99999.9.9" (Source/vital_compat/JuceHeader.h).  That is deliberate on our
+//  side - the fork's own loader opens with
+//
+//      if (compareFeatureVersionStrings(version, ProjectInfo::versionString) > 0)
+//        return false;
+//
+//  so the sentinel makes "this preset came from a newer build" unreachable for
+//  files we wrote.  Vital itself runs exactly the same check (load_save.cpp,
+//  LoadSave::jsonToState), so a real Vital reads 99999.9.9, decides the preset
+//  is from the future and returns false: the file does not load at all.  It is
+//  not a parse error and not a missing field - the loader never gets that far.
+//
+//  So the export path rewrites the string to 1.0.6, the upstream Vital this
+//  engine forked from (vital-src/plugin/JuceLibraryCode/JuceHeader.h).  That
+//  number is chosen, not copied:
+//
+//    * compareFeatureVersionStrings() only looks at major.minor, so "1.0" is
+//      accepted by 1.0.6 (equal) and by 1.5.5 (older than it) alike;
+//    * every migration in LoadSave::updateFromOldVersion() is gated below
+//      0.9.0 (highest threshold in that function), so a 1.0.6 stamp triggers no
+//      migration in any Vital that can open the file - our settings are read as
+//      written instead of being re-interpreted as an older encoding.
+//
+//  .errasynth keeps the sentinel: it is our own format and nothing else reads
+//  it.
+static bool stampVitalVersionForForeignHosts (const juce::File& file)
+{
+    const juce::String text = file.loadFileAsString();
+    const juce::String key ("\"synth_version\":\"");
+    const int at = text.indexOf (key);
+    if (at < 0)
+        return false;
+
+    const int from = at + key.length();
+    const int to = text.indexOfChar (from, '"');
+    if (to <= from)
+        return false;
+
+    return file.replaceWithText (text.substring (0, from) + "1.0.6" + text.substring (to));
+}
+
 bool ErraSynthAudioProcessor::savePreset (const juce::File& f){
     if (vital == nullptr)
         return failImport ("engine not ready");
@@ -3146,6 +3192,12 @@ bool ErraSynthAudioProcessor::savePreset (const juce::File& f){
     else
     {
         ok = vital->saveToFile (out);
+
+        //  A .vital we hand to someone else has to be loadable by *their*
+        //  Vital, and the engine stamps it with a version string no real Vital
+        //  will accept - see stampVitalVersionForForeignHosts() below.
+        if (ok && ! stampVitalVersionForForeignHosts (out))
+            return failImport ("could not stamp a Vital-loadable version into " + out.getFileName());
     }
 
     if (! ok)
