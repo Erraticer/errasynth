@@ -564,7 +564,12 @@ namespace osui
                 if (auto* creator = proc_.engine().getWavetableCreator (osc_); creator != nullptr)
                     creator->render();
 
-                shownFrame_ = -1;      // the next sync reads the new table back
+                // Read the result back in this same event. Parking shownFrame_
+                // at -1 handed that read to the next 40 Hz poll, so the curve sat
+                // still for a beat after the release and then moved on its own -
+                // which is what made a release read as broken rather than as the
+                // table's own normalization doing its job.
+                refreshFramePreview (true);
                 published_.clear();    // and republish, so a probe sees the curve
                 repaint();
             }
