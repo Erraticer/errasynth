@@ -725,3 +725,81 @@ if (cmd == "analyze" || cmd == "render" || (cmd == "preset" && … == "scan"))
 - 它测的是**一个音**的静止状态。演奏性（连奏、力度分层、释放尾巴在句子里的样子）仍然测不到。
 
 ⇒ 正确的说法是：**把"写完靠想象"换成"改完能对账"**，不是"AI 会听了"。
+
+---
+
+## 17. 会话与撤销的寿命（2026-10-26）
+
+### 17.1 问题：关一次窗，忘一个人
+
+`convo_`（`std::array<Json,128>` + `convoIdx_`）原本是 `AiPage` 的成员，而 `AiPage`
+是 editor 的子组件（`ErraSynthEditor.cpp:4868` 由 editor `new`，`:5326` 挂 tab）。
+editor 在宿主关窗时被析构 ⇒ 会话、transcript、撤销栈一起消失。全文没有一处落盘，
+`getStateInformation` 只写三段（引擎状态 / 用户模块 / 钢琴卷），一个字都没留给 AI。
+
+用户看到的是"关掉窗口再打开，聊天记录没了"；实质是**模型的上下文清零**——重开之后
+它对自己的上一句话毫无记忆。
+
+### 17.2 两半，两种寿命
+
+| | 存哪 | 活多久 | 为什么 |
+|---|---|---|---|
+| **会话** `messages_` | processor + 磁盘 | 跨窗口、跨宿主重启、跟工程走 | 它是"这个工程聊过什么"，重开时应该还在 |
+| **撤销栈** `undo_` | 只在 processor 内存 | 跨窗口，**不跨重启** | 一步 undo 是某一瞬间的引擎快照；重启后引擎是工程文件说的样子，恢复昨天的快照是在跟工程打架 |
+
+代码在 `Source/ai/AiSession.h`（`osai::AiSession`），由 `ErraSynthAudioProcessor` 持有，
+`aiSession()` 暴露给页面。页面只留一个引用 `session_`。
+
+### 17.3 为什么会话不塞进工程状态
+
+照 `notePattern_` 的先例（`getStateInformation` 第三段）再加一段是可行的，但取舍不对：
+
+- 一段对话轻易到 MB 级，宿主每次自动保存都拷一遍；
+- 工程文件发给别人 = 把私人对话打包送人；
+- 而工程真正需要记住的只有"这是哪次会话"。
+
+⇒ 工程状态里只写**一个 id**（第四段，~40 字节）。会话本身在
+`%APPDATA%/ErraSynth/ai/sessions/<id>.json`，保留最近 **20** 份，写入是"先写 .tmp 再替换"，
+所以自动保存不会读到半截文件。
+
+★ 第四段为空串 = 这个工程比本功能老（与第三段同一套约定）。**空串与"空会话"必须可区分**，
+所以活着的实例永远不会写空 id（构造时就 `startFresh()`）。
+
+### 17.4 standalone 为什么特殊
+
+DAW 里 id 由工程带着走。standalone 没有工程文件——但**它有自己保存的一份状态**（JUCE 的
+`StandalonePluginHolder` 在 `init()` 里 `reloadPluginState()`），所以"拿到一个没有 id 的状态"
+既可能是旧工程、也可能是 standalone 的旧状态。两种处理必须相反：
+
+| 场景 | 四段为空时 |
+|---|---|
+| DAW（`isStandaloneApp()` = false） | **新建会话**（这是另一首歌，不许继承） |
+| standalone（= true） | **恢复最近一次**（`last.json` 指向的那份） |
+
+`resumeLast()` 只在 `!claimed_` 时工作：一旦 `adoptId()` 被调用过，这个实例就"有主"了，
+不会再回头捡别人的会话。★ 顺序是这个机制的全部正确性——`claimed_` 必须在 resume **之后**才置位
+（踩过，见 `AGENT_PITFALLS.md` §12）。
+
+### 17.5 transcript 是派生的，不是存下来的
+
+重开时 `AiPage::restoreTranscript()` 从会话重放出气泡与工具卡，走的是**同一条 `Line` 队列**
+（`push` / `pushToolStart` / `pushToolDone` ⇒ `drainQueue`），所以恢复出来的样子和现场长的是同一套代码画的。
+
+**不还原**（有意）：`note` / `error` 两类临时行（"last round"、"stopped"、socket 错误——它们说的是
+"那一刻"，不是"那次对话"）和每一步的耗时（恢复的卡片传 `millis = -1`，卡片本来就把这个值当"没有时间可显示"）。
+
+### 17.6 一处必须防的残缺
+
+一轮被切断（窗口在"模型要了工具、工具还没回"之间关掉）会在会话尾部留下
+**assistant(tool_calls) 没有配套 tool 回复**。provider 会直接 400 拒掉，和 `trim` 防的孤儿
+tool 回复是同一类错。`dropDanglingTail()` 在**加载时**清理，不在保存时——保存那条路径是
+关窗/停止的路径，没时间做聪明事。
+
+### 17.7 验收
+
+`tools/ai_session_probe.py`：跑一整轮 → **杀进程**（不是正常退出，这样"存下来的"只可能是
+每轮结束时那一次保存）→ 冷启动 → 读第二次请求的 `messages`。判据 10 项，其中三项是关键：
+第二次请求里带着第一次的问题、带着 3 条 tool 回复、stub 因此不再要求重跑一轮。
+
+★ 探针**不能**靠改 `%APPDATA%` 隔离：JUCE 走 `SHGetKnownFolderPath`，环境变量被无视
+（踩过，见 `AGENT_PITFALLS.md` §12）。它现在的做法是真实目录 + 前后快照 + 结束还原。

@@ -57,15 +57,17 @@ git cherry -v main HEAD                  # 哪些还没进 main
 
 | 文件 | 管什么 |
 |---|---|
-| `Source/ui/AiPage.h` | **全部 34 个工具的定义与分发**（`tool(...)` + `executeTool`）；AI 页 UI；`run()` 的 worker 线程 |
+| `Source/ui/AiPage.h` | **全部 39 个工具的定义与分发**（`tool(...)` + `executeTool`）；AI 页 UI；`run()` 的 worker 线程；**transcript 由会话重放出来**（`restoreTranscript`） |
+| `Source/ai/AiSession.h` | **会话与撤销栈的归属**：由 processor 持有（不是页面），会话落盘到 `%APPDATA%/ErraSynth/ai/sessions/<id>.json`，工程状态里只存 40 字节 id。设计理由见 `AI_GUIDANCE_DESIGN.md` §17 |
 | `Source/ai/prompts/system.md` | persona（七节 RP，"顶尖声音设计师"）。**常驻 system，body 上限 6000** |
-| `Source/ai/skills/**/*.md` | 12 篇知识文档。**只进索引，正文靠 `load_skill` 拉**，body 上限 4000 |
+| `Source/ai/skills/**/*.md` | 13 篇知识文档。**只进索引，正文靠 `load_skill` 拉**，body 上限 4000 |
 | `Source/ai/agent_manifest.json` | 单一真源：发哪些文档、每篇`scope`（参数前缀） |
 | `Source/ai/AgentKnowledge.h` | 读 manifest 的索引（自动生成，别手改） |
 | `tools/validate_agent_docs.py` | 构建前校验文档（`--params` 查反引号里的参数名是否真实存在） |
 | `tools/ai_provider_test.cpp` + `.ps1` | **离线断言**（独立 TU，只 include `ai/*.h`） |
 | `tools/ai_measure_probe.py` | 真机·命令级：`analyze` 的 12 个字段与可重复性 |
 | `tools/ai_tool_probe.py` + `ai_measure_stub.py` | 真机·工具级：测→改→测闭环；stub 兼校验 tools schema |
+| `tools/ai_session_probe.py` | 真机·会话级：跑一轮 → 杀掉进程 → 冷启动，读第二次请求的 `messages` 判断会话是否真的回来了 |
 | `Source/ControlServer*.cpp` | 控制端命令。`ControlServer_Analyze.cpp` = `analyze`/`render` |
 | `Source/ai/AiProviderProtocol.h` | 各家 provider 的协议差异（OpenAI 兼容 / Anthropic / Gemini） |
 
@@ -93,7 +95,7 @@ AI 页 ⇒ `run()` 的 worker。两个都不是消息线程 —— 这是 `analy
 
 | 关卡 | 命令 | 判据 | **它盲在哪** |
 |---|---|---|---|
-| 1. 文档校验 | 构建时自动跑 | `12 documents + persona`，0 FATAL 0 WARN | 只查文档，不查代码 |
+| 1. 文档校验 | 构建时自动跑 | `13 documents + persona`，0 FATAL 0 WARN | 只查文档，不查代码 |
 | 2. 构建 | `scripts/build-line.ps1 -BuildTree <树>` | 日志末行 `exit=0`，0 个 `error C` | 编过 ≠ 行为对 |
 | 3. 离线断言 | `tools/ai_provider_test.ps1` | **读 `checks=N pass=N fail=0`**，不是 `RESULT: PASS` | ⚠️ 独立 TU，**碰不到 `AiPage.h`** ⇒ 工具定义/分发全在盲区 |
 | 4. 真机 | 见下 | 脚本的 `checks=` 行 | 只在 stub 严格的范围内有效 |
@@ -106,6 +108,9 @@ python tools/ai_measure_probe.py
 
 # 工具层：测 → 改 → 再测，闭环（自带 stub provider，会校验 schema）
 python tools/ai_tool_probe.py
+
+# 会话层：跑一轮 → 杀进程 → 冷启动，第二次请求里得有第一次的 messages
+python tools/ai_session_probe.py
 ```
 
 `LIVE_EXE=<路径>` 指哪个 exe 就测哪个，**装完必须重跑**（逻辑改动 `grep` 认不出）。
@@ -187,9 +192,13 @@ python -c "b=open(r'D:/errasynth/ErraSynth.exe','rb').read(); print(b.count(b'0.
 
 ---
 
-## 7. 当前状态（2026-10-25）
+## 7. 当前状态（2026-10-26）
 
-- **12 篇文档 + persona**；34 个工具；断言上次实测 **518**（main 之后前进了 292 笔，以实际为准）。
+- **13 篇文档 + persona**；**39** 个工具（多了 5 个 `skin_*`）；断言实测 **518/518**
+  （2026-10-26 改动前后都是这个数，一个都没丢）。
+- persona body **5999/6000**，只剩 1 个字符 —— A2/A3 想加东西必须先减。
+- **会话不再随手关窗就丢**（2026-10-26）：`convo_` 与撤销栈搬进 `osai::AiSession`
+  （processor 持有），会话落盘、撤销栈只在内存；AI 页加 `NEW` 按钮。详见 `AI_GUIDANCE_DESIGN.md` §17。
 - 主槽登记 `ws/fx-ui @ d8106bb`，muse 槽 `ws/agent-preset @ a4445c1`（rebase 前的旧 hash，
   内容同源）。**两个槽都不是最新 main** —— 接手后先对齐再判断任何现象。
 - `analyze`/`render` 已开（§16），`measure` 工具 + `howto/measure.md` + `howto/refine.md` 已落地。

@@ -1,0 +1,559 @@
+#pragma once
+
+// The AI page's memory, held by the processor rather than by the page.
+//
+// Why it moved here: the page is a component of the editor, and the editor is
+// destroyed every time the plugin window closes. Everything the page owned died
+// with it - the conversation the model had built up, the transcript it was shown
+// in, and the undo stack for the turns that had changed the sound. Reopening the
+// window started from nothing, which reads as the assistant forgetting the
+// conversation the moment the user looks away.
+//
+// Two lifetimes, deliberately different, and the difference is the point:
+//
+//   * the *conversation* is written to disk and comes back with the project.
+//     `%APPDATA%/ErraSynth/ai/sessions/<id>.json`, one file per project, and the
+//     project's own state carries only that id (~40 bytes). Not the messages
+//     themselves: a conversation is easily a megabyte, the host saves the state
+//     on every autosave, and a project handed to somebody else would carry the
+//     private half of a working session with it.
+//
+//   * the *undo stack* stays in memory and dies with the plugin instance. An undo
+//     step is a snapshot of the engine at one instant, and after a restart the
+//     engine is whatever the project file says. Restoring yesterday's snapshot
+//     would fight the project rather than undo anything. Surviving the window
+//     closing is the whole requirement; surviving a restart is a different, and
+//     wrong, feature.
+//
+// Both are shared between the page (message thread) and the tool loop (worker
+// thread), so both are locked. The locks are separate: an undo push must not wait
+// behind a conversation read that a socket is holding open.
+
+#include <juce_core/juce_core.h>
+
+#include "AiProviderProtocol.h"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <cstdlib>
+#include <deque>
+#include <utility>
+#include <vector>
+
+namespace osai
+{
+
+// One undone-able turn: the engine as it was before the model started writing,
+// plus what that turn turned out to change.
+//
+// The counts are measured when the turn ends rather than when the snapshot is
+// taken, because what a turn will do is not known at the moment it starts. They
+// are what the button says out loud ("3 controls, 1 link") and what decides
+// whether a button appears at all.
+struct UndoStep
+{
+    UndoSnapshot before;
+    std::size_t controls = 0;
+    std::size_t links = 0;
+    std::size_t patterns = 0;
+    std::size_t colours = 0;
+    std::size_t styles = 0;
+    bool partial = false;
+};
+
+class AiSession
+{
+public:
+    // Born with an id, not waiting for one. A brand-new plugin instance that is
+    // saved before any project has been loaded still has to publish *some* id
+    // into the state blob, and an empty one means "this project predates the
+    // feature" - so the empty string must never be what a live instance writes.
+    AiSession()
+    {
+        startFresh();
+        trace ("born fresh: " + id_);
+    }
+
+    // Matches what the page used to hold. The cap is a memory bound, not a
+    // context-window guess: a tool reply can be 16 kB of JSON and 128 of them is
+    // already the largest thing this plugin keeps.
+    static constexpr std::size_t kMaxMessages = 128;
+    static constexpr std::size_t kKeepMessages = 48;
+    static constexpr int kMaxUndoSteps = 20;
+
+    // Sessions kept on disk. Twenty working sessions is weeks of real use, and
+    // the oldest is what goes when the twenty-first arrives - a chat log is not
+    // an archive, and a folder that grows forever is one nobody prunes.
+    static constexpr int kKeepSessions = 20;
+
+    // ---- conversation ------------------------------------------------------
+
+    // A copy, taken under the lock. The page wants it twice per request (to
+    // build the body, and to answer "which language is this in"), and a live
+    // reference into an array that the worker appends to is exactly the shape
+    // that crashes once a year and never in a debugger.
+    std::vector<Json> messages() const
+    {
+        const juce::ScopedLock sl (convoLock_);
+        return std::vector<Json> (messages_.begin(), messages_.begin() + (long) count_);
+    }
+
+    std::size_t messageCount() const
+    {
+        const juce::ScopedLock sl (convoLock_);
+        return count_;
+    }
+
+    void appendMessage (Json message)
+    {
+        const juce::ScopedLock sl (convoLock_);
+
+        if (count_ >= messages_.size())
+            trimLocked();
+
+        messages_[count_++] = std::move (message);
+    }
+
+    void clearConversation()
+    {
+        const juce::ScopedLock sl (convoLock_);
+        count_ = 0;
+    }
+
+    // A turn that was cut in half - the window closed between the model asking
+    // for a tool and the tool answering - leaves an assistant message whose
+    // `tool_calls` have no matching `tool` replies. Every provider rejects that
+    // shape on the way back ("messages with role 'tool' must be a response to a
+    // preceding message with 'tool_calls'"), and the trim below already knows the
+    // mirror image of it. This is the same guard applied to the tail, and it runs
+    // on load because a session on disk can be interrupted at any point.
+    void dropDanglingTail()
+    {
+        const juce::ScopedLock sl (convoLock_);
+
+        if (count_ == 0)
+            return;
+
+        std::size_t replies = 0;
+        std::size_t i = count_;
+        while (i > 0 && roleOf (messages_[i - 1]) == "tool")
+        {
+            --i;
+            ++replies;
+        }
+
+        const std::size_t calls = i > 0 ? toolCallCount (messages_[i - 1]) : 0;
+
+        if (replies == calls)
+            return;             // nothing tool-shaped at the tail, or a whole round
+
+        if (calls == 0)
+        {
+            // Replies with nothing that asked for them. Drop the orphans only.
+            count_ = i;
+            return;
+        }
+
+        // A half-answered round. The assistant message and the replies that did
+        // come back both go: keeping the replies alone is the orphan case above,
+        // and keeping the assistant message alone would promise results the model
+        // never received.
+        count_ = i > 0 ? i - 1 : 0;
+    }
+
+    // ---- undo --------------------------------------------------------------
+
+    void pushUndo (UndoStep step)
+    {
+        const juce::ScopedLock sl (undoLock_);
+        undo_.push_back (std::move (step));
+
+        while ((int) undo_.size() > kMaxUndoSteps)
+            undo_.pop_front();
+    }
+
+    bool peekUndo (UndoStep& out) const
+    {
+        const juce::ScopedLock sl (undoLock_);
+        if (undo_.empty())
+            return false;
+
+        out = undo_.back();
+        return true;
+    }
+
+    void popUndo()
+    {
+        const juce::ScopedLock sl (undoLock_);
+        if (! undo_.empty())
+            undo_.pop_back();
+    }
+
+    std::size_t undoCount() const
+    {
+        const juce::ScopedLock sl (undoLock_);
+        return undo_.size();
+    }
+
+    void clearUndo()
+    {
+        const juce::ScopedLock sl (undoLock_);
+        undo_.clear();
+    }
+
+    // The page holds this across a whole undo, so a step cannot be pushed
+    // underneath the one being read. Recursive, so the helpers above can be
+    // called while it is held.
+    juce::CriticalSection& undoLock() { return undoLock_; }
+
+    // ---- identity and persistence ------------------------------------------
+
+    const juce::String& id() const { return id_; }
+
+    // Bumped whenever the conversation is *replaced* rather than appended to: a
+    // project load, or a new conversation. The page polls it on its timer so that
+    // a state load with the window already open rebuilds the transcript instead
+    // of leaving the previous project's conversation on screen - and so that
+    // "start a new one" has exactly one path through the UI, the same rebuild
+    // the load uses.
+    std::uint32_t generation() const { return generation_.load (std::memory_order_relaxed); }
+
+    // Take the id the project carries. Empty means the project predates this
+    // (or is brand new), so a fresh session is started rather than reusing
+    // whatever id the previous project left in the member - that would hand one
+    // project's conversation to another.
+    //
+    // `preferLastWhenUnnamed` is for the standalone, and it exists because the
+    // standalone *does* hand over a state blob - its own saved one - so a launch
+    // is indistinguishable from an old project load by the blob alone. With the
+    // flag set, an empty id means "the state this host just gave me was written by
+    // a build that had no session ids", and the last conversation on this machine
+    // is the right answer rather than a blank page. A DAW keeps the flag off: a
+    // project without an id is a different song and must not inherit one.
+    void adoptId (const juce::String& projectId, bool preferLastWhenUnnamed = false)
+    {
+        const bool unclaimed = ! claimed_;
+        trace ("adoptId: project=" + (projectId.isEmpty() ? juce::String ("(none)")
+                                                          : projectId)
+                + " preferLast=" + juce::String ((int) preferLastWhenUnnamed)
+                + " claimed=" + juce::String ((int) claimed_));
+
+        // Claiming *after* the resume, not before: resumeLast refuses a claimed
+        // instance on purpose (that guard is what stops a DAW inheriting a song
+        // it cannot see), so the order here is the whole correctness of the
+        // standalone path.
+        clearUndo();
+
+        if (projectId.isEmpty())
+        {
+            if (preferLastWhenUnnamed && unclaimed && resumeLast())
+            {
+                claimed_ = true;
+                return;             // it set the id, loaded the messages and bumped
+            }
+
+            claimed_ = true;
+            startFresh();
+            bumpGeneration();
+            return;
+        }
+
+        claimed_ = true;
+
+        {
+            const juce::ScopedLock sl (convoLock_);
+            count_ = 0;
+        }
+
+        id_ = projectId;
+        created_ = now();
+        load();                     // a missing file leaves an empty session
+        dropDanglingTail();
+        bumpGeneration();
+    }
+
+    // A brand-new conversation: new id, empty transcript, empty undo stack, and
+    // the file on disk written straight away so the id in the project has
+    // something behind it even if the plugin is closed next.
+    void startNew()
+    {
+        clearUndo();
+        clearConversation();
+        startFresh();
+        bumpGeneration();
+        save();
+    }
+
+    // Pick up where the last run of the standalone left off.
+    //
+    // A plugin instance in a DAW gets its id from the project (adoptId). The
+    // standalone has no project file, so closing it and opening it again would
+    // otherwise start from nothing every launch - which is the exact complaint
+    // this whole file answers, one level up. So the most recent session id is
+    // remembered on disk and resumed *only* by an instance no project has claimed.
+    //
+    // Called from createEditor rather than the processor's constructor: that
+    // constructor is under a "no file IO here" rule, because host scanners
+    // instantiate plugins in a sandbox and a throw there kills the scan.
+    bool resumeLast()
+    {
+        if (claimed_)
+        {
+            trace ("resumeLast: refused, a project already claimed this instance");
+            return false;
+        }
+
+        const auto f = directory().getChildFile (lastFileName());
+        if (! f.existsAsFile())
+            return false;
+
+        Json doc;
+        try
+        {
+            doc = Json::parse (f.loadFileAsString().toStdString());
+        }
+        catch (const std::exception&)
+        {
+            return false;
+        }
+
+        const juce::String id (doc.value ("id", std::string()));
+        if (id.isEmpty())
+        {
+            trace ("resumeLast: last.json has no id");
+            return false;
+        }
+
+        trace ("resumeLast: resuming " + id);
+        id_ = id;
+        created_ = now();
+        load();                 // missing file leaves the new, empty session
+        dropDanglingTail();
+        bumpGeneration();
+        return true;
+    }
+    juce::File file() const
+    {
+        return directory().getChildFile (id_ + ".json");
+    }
+
+    bool load()
+    {
+        if (id_.isEmpty())
+            return false;
+
+        const auto f = file();
+        if (! f.existsAsFile())
+            return false;
+
+        Json doc;
+        try
+        {
+            doc = Json::parse (f.loadFileAsString().toStdString());
+        }
+        catch (const std::exception&)
+        {
+            return false;
+        }
+
+        if (! doc.is_object() || ! doc.count ("messages") || ! doc["messages"].is_array())
+            return false;
+
+        created_ = juce::String (doc.value ("created", std::string()));
+
+        const juce::ScopedLock sl (convoLock_);
+        count_ = 0;
+        for (const auto& m : doc["messages"])
+        {
+            if (count_ >= messages_.size())
+                break;              // a file from a build with a larger cap
+            if (! m.is_object())
+                continue;
+            messages_[count_++] = m;
+        }
+
+        trace ("load: " + id_ + " messages=" + juce::String ((int) count_));
+        return count_ != 0;
+    }
+
+    // Written whole, and never in place: a host that decides to autosave while
+    // this is half-written would otherwise read a truncated conversation back.
+    // Read outside the lock, because holding it across a file write would park
+    // the tool loop behind the disk.
+    void save() const
+    {
+        const Json doc = toJson();
+        const auto f = file();
+
+        f.getParentDirectory().createDirectory();
+
+        const auto temp = f.getSiblingFile (f.getFileNameWithoutExtension() + ".tmp");
+        if (! temp.replaceWithText (juce::String (doc.dump()), false, false, "\n"))
+            return;
+
+        if (temp.getSize() == 0)
+        {
+            temp.deleteFile();
+            return;
+        }
+
+        f.deleteFile();
+        if (! temp.moveFileTo (f))
+            temp.deleteFile();
+
+        // The pointer the standalone resumes from (see resumeLast). Written after
+        // the session itself, so a crash between the two leaves a last-id that
+        // points at a file which at least exists.
+        f.getSiblingFile (lastFileName())
+            .replaceWithText (juce::String (Json { { "id", id_.toStdString() } }.dump()),
+                              false, false, "\n");
+
+        trace ("save: " + id_ + " messages=" + juce::String ((int) messageCount()));
+        prune();
+    }
+
+private:
+    // ERRA_AI_SESSION_TRACE=<file> says which of the four ways this instance got
+    // its id (born fresh, resumed the last one, adopted a project's, started a new
+    // one). Off unless asked for, and it exists because "the conversation came
+    // back empty" has exactly four possible causes and they are indistinguishable
+    // from the outside - the standalone hands the plugin a state blob of its own,
+    // so "no project" and "old project" look the same from in here.
+    static void trace (const juce::String& what)
+    {
+        if (const char* p = std::getenv ("ERRA_AI_SESSION_TRACE"))
+            juce::File (juce::String::fromUTF8 (p))
+                .appendText ("[" + juce::Time::getCurrentTime().toString (false, true, true, true)
+                                 + "] " + what + "\n");
+    }
+
+    static juce::String lastFileName() { return "last.json"; }
+
+    void bumpGeneration() { generation_.fetch_add (1, std::memory_order_relaxed); }
+
+    static juce::String now()
+    {
+        return juce::Time::getCurrentTime().toISO8601 (true);
+    }
+
+    static juce::File directory()
+    {
+        return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                   .getChildFile ("ErraSynth")
+                   .getChildFile ("ai")
+                   .getChildFile ("sessions");
+    }
+
+    void startFresh()
+    {
+        {
+            const juce::ScopedLock sl (convoLock_);
+            count_ = 0;
+        }
+
+        id_ = juce::Uuid().toString();
+        created_ = now();
+        trace ("startFresh: " + id_);
+    }
+
+    Json toJson() const
+    {
+        Json messages = Json::array();
+        {
+            const juce::ScopedLock sl (convoLock_);
+            for (std::size_t i = 0; i < count_; ++i)
+                messages.push_back (messages_[i]);
+        }
+
+        return Json { { "version", 1 },
+                      { "id", id_.toStdString() },
+                      { "created", created_.toStdString() },
+                      { "updated", now().toStdString() },
+                      { "messages", messages } };
+    }
+
+    // Oldest first, by modification time, and the current session is never a
+    // candidate: it was just written, so it sorts last anyway, and deleting the
+    // file this instance is writing to would be a self-inflicted data loss.
+    // `last.json` is a pointer, not a session - it is skipped by name.
+    void prune() const
+    {
+        auto files = directory().findChildFiles (juce::File::findFiles, false, "*.json");
+        files.removeIf ([] (const juce::File& f) { return f.getFileName() == lastFileName(); });
+
+        if ((int) files.size() <= kKeepSessions)
+            return;
+
+        std::sort (files.begin(), files.end(),
+                   [] (const juce::File& a, const juce::File& b)
+                   {
+                       return a.getLastModificationTime() > b.getLastModificationTime();
+                   });
+
+        for (int i = kKeepSessions; i < files.size(); ++i)
+            if (files.getReference (i).getFileNameWithoutExtension() != id_)
+                files.getReference (i).deleteFile();
+    }
+
+    static std::string roleOf (const Json& m)
+    {
+        return m.count ("role") != 0 && m["role"].is_string()
+                   ? m["role"].get<std::string>() : std::string();
+    }
+
+    static std::size_t toolCallCount (const Json& m)
+    {
+        if (roleOf (m) != "assistant")
+            return 0;
+        if (m.count ("tool_calls") == 0 || ! m["tool_calls"].is_array())
+            return 0;
+        return (std::size_t) m["tool_calls"].size();
+    }
+
+    // Over the cap: drop the oldest turn, never a `tool` reply on its own - the
+    // window would then start with a reply to a question that is no longer in it,
+    // and the same provider rule that `dropDanglingTail` enforces at the tail
+    // rejects that at the head.
+    void trimLocked()
+    {
+        if (count_ <= kKeepMessages)
+            return;
+
+        std::size_t drop = count_ - kKeepMessages;
+        while (drop < count_ && roleOf (messages_[drop]) == "tool")
+            ++drop;
+
+        if (drop >= count_)
+            return;
+
+        for (std::size_t i = 0; i + drop < count_; ++i)
+            messages_[i] = std::move (messages_[i + drop]);
+
+        count_ -= drop;
+    }
+
+    std::array<Json, kMaxMessages> messages_ {};
+    std::size_t count_ = 0;
+    mutable juce::CriticalSection convoLock_;
+
+    std::deque<UndoStep> undo_;
+    mutable juce::CriticalSection undoLock_;
+
+    juce::String id_;
+    juce::String created_;
+
+    // Set the first time a project names this instance's session. Until then the
+    // instance is free to resume the last one off the disk (resumeLast), which is
+    // what makes the standalone behave like an application rather than like
+    // something with amnesia.
+    bool claimed_ = false;
+
+    // Read by the page's timer, written by a project load and by "new". Relaxed
+    // is enough: the only thing it orders is "rebuild what you are showing", and
+    // the rebuild takes the conversation lock for the content itself.
+    std::atomic<std::uint32_t> generation_ { 0 };
+};
+
+} // namespace osai
