@@ -7,12 +7,59 @@
 
 | 问题 | 根因 | 改法 |
 |---|---|---|
-| Serum 打开我们的 .fxp 后波表是空的 | .fxp 里波表是**路径**（三个 512 字节文本槽），我们写的是**裸表名**；而 `Tables/` 根目录一个 .wav 都没有，真预设 99.8% 写的是 `Analog/Basic Shapes.wav` 这种带目录的相对路径 | 导出时把当前波表**写成 wav** 放进 `Tables/ErraSynth/`，ref 写 `ErraSynth/<表名>.wav` |
+| Serum 打开我们的 .fxp 后**整个预设都是默认值**（波表显示 Basic Shapes） | 参数 chunk 用了「新布局」，长 **126488** 字节；真 Serum 1 只写 **28232**（`0x6E48`）。长度对不上，Serum 整份丢弃 | LFO 搬回经典布局，chunk 收到 `0x6E48`（见「一·补」） |
+| Serum 打开我们的 .fxp 后波表是空的 | .fxp 里波表是**路径**（三个 512 字节文本槽），我们写的是**裸表名**；而 `Tables/` 根目录一个 .wav 都没有，真预设 99.8% 写的是 `/Analog/Basic Shapes.wav` 这种带前导斜杠的相对路径 | 导出时把当前波表**写成 wav** 放进 `Tables/ErraSynth/`，ref 写 `/ErraSynth/<表名>.wav` |
 
 「波表写在文件里」这个说法对了一半：**我们自己的**预设（`.vital` / `.errasynth`）里，
 波表是生成器描述（groups / components / keyframes），确实在文件里；但 Serum 的 .fxp
 **不接受把波表写进参数 chunk**，它只存路径。所以两条路：给文件（本次做的），
 或者塞进 .fxp 的第二个 zlib 流（Serum 自己的机制，见第五节）。
+
+## 一·补、真正的病根：chunk 长度 28232（2026-10-26 晚补记）
+
+按第二节把 ref 改成 `/ErraSynth/x.wav`、按第三节把 wav 补上 `clm` chunk 之后，
+放进 Serum 的四个样本（t0–t3）**仍然全部显示 Basic Shapes**。说明 ref 与 wav 都不是
+第一道门槛。回到容器本身按字节量，才看见真正的差：
+
+| | chunk 解压后长度 | 份数 |
+|---|---|---|
+| 真库 `BS_Growl_01` 等 | **28232**（`0x6E48`） | 390/400 |
+| 真库 `LD-Chime` 等 | 33872（`0x8C10`） | 6/400 |
+| **我们的导出** | **126488**（`0x1EE18`） | 0 —— 这个值在真库一次都没出现过 |
+
+126488 来自 `kBlobSize = kLfoBase(0x84D8) + 8 × kLfoStride(0x2D28)`：导出器把 LFO
+写在了「新布局」上，而真 Serum 1 用的是**经典布局**，两者差 4.5 倍。
+
+经典布局的各段首尾正好互相咬合，这也是 28232 这个数字的来处：
+
+| 偏移 | 内容 | 长度 |
+|---|---|---|
+| `0x0000` | 16 条调制记录 × 40 字节 | 0x280 |
+| `0x0280` | LFO 形状块 A：4 个 LFO × (curve / X / Y)，每数组 65 doubles，520 B 步长 | 0x1860 |
+| `0x1AE0` | LFO 开关记录 A | 0x90 |
+| `0x1B70` | LFO 形状块 B（同上） | 0x1860 |
+| `0x33D0` | 空档 | 0x90 |
+| `0x3460` | params 0..227 | … |
+| `0x3BE0` / `0x3C08` / `0x3E08` / `0x4008` | FX 顺序 / osc A·B·noise 的 .wav 路径槽 | … |
+| `0x4AE0` / `0x4C48` | params 228..298 / settings | … |
+| `0x6DB8` | LFO 开关记录 B（`0x6DB8 + 0x90 = 0x6E48` = chunk 尾） | 0x90 |
+
+`0x1AE0 + 0x90 = 0x1B70`，`0x6DB8 + 0x90 = 0x6E48` —— 两个记录长度都不是凑出来的。
+真库里这两条记录的字节（mode `2,2,2,2`、`0x04` 处四个 `0.5f`、`0x14` 处四个 anchor `1`、
+`0x30` 处四个 `0.5f`、`0x40` 处四个 `-1`、`0x50` 处四个 `65`）在所有预设里都一样，
+所以我们照抄播种，只有 anchor 与 rate 相关的 6 个 flag 按实际值写。
+
+**改法**（`Source/FxpExporter.h`）：
+
+- `kBlobSize = 0x6E48`，LFO 常量换成 `kLfoBlockA/B = 0x0280/0x1B70`、
+  `kLfoSetA/B = 0x1AE0/0x6DB8`、`kLfoStride = 520`、`kLfoPoints = 65`
+- `writeLfoShape` 从「480 点平铺」改为「重采样到 65 个等距点」（经典数组只有 65 个
+  double，读数侧 `buildShape()` 在第一个 X 到 1.0 处截断）
+- 开关 flag 从「每个 LFO 一块」改为 feature-major：`kLfoOffFlags + 4*feature + slot`
+
+**验收**：新增 `scripts/_fxp_layout_test.py` 20 项 PASS（chunk 恰为 28232、两块
+LFO 的 X 单调 0→1、Y 在 0..1、两条记录的 mode/anchor/sentinel/点数与真预设一致）；
+`_fxp_table_test.py`、`_fxp_save_test.py`（22 项 DIFF=0）、`_acceptance.py` 4/4 全过。
 
 ## 二、证据：Serum 的 ref 到底是什么
 
@@ -90,6 +137,11 @@ Serum 的 .fxp 结构是：头(0x3C) + **流1**(参数 chunk, zlib) + **流2**(�
 
 ⇒ 下一步要么在 Serum 里人工开一次（几秒），要么做 GUI 自动化。在拿到「认」这个结论之前，
 不把这个写法进产品代码：写错一个字段可能让 Serum 连整个预设都拒，比现在更糟。
+
+> **⚠ 2026-10-26 晚更正**：t1–t3 那批内嵌样本当时全部显示 Basic Shapes，但它们的
+> chunk 也是 126488 的错误布局（见「一·补」），所以「Serum 不认内嵌流2」这个结论**不成立**，
+> 属无效实验。布局修正之后必须重做，才能判断 B 线行不行。同理，E1–E4 那批也只证明了
+> 「当时那版不行」，不能区分是 ref 的问题还是容器的问题。
 
 ## 六、还没处理
 

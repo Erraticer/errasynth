@@ -19,7 +19,9 @@
 //   0x3C08 / 0x3E08 / 0x4008  osc A / osc B / noise external .wav refs (512B)
 //   0x4AE0  params 228..298
 //   0x4C48  settings block (polyphony, keytrack)
-//   0x84D8  LFOs, new layout, 0x2D28 stride each
+//   0x0280 / 0x1B70  LFO shapes, two blocks of 4 LFOs (curves, X, Y), 520B stride
+//   0x1AE0 / 0x6DB8  LFO switch records, 0x90 bytes each
+//   chunk total     0x6E48 (28232) - the only size Serum 1 writes
 
 #include "FxpImporter.h"
 #include "SerumTables.h"
@@ -137,14 +139,20 @@ namespace vital2fxp
         static constexpr size_t kRefB = 0x3E08;
         static constexpr size_t kRefNoise = 0x4008;
         static constexpr size_t kSettingsOff = 0x4C48;
-        static constexpr size_t kLfoBase = 0x84D8;
-        static constexpr size_t kLfoStride = 0x2D28;
-        static constexpr size_t kLfoOffCurves = 8;
-        static constexpr size_t kLfoOffX = 0xF08;
-        static constexpr size_t kLfoOffY = 0x1E08;
-        static constexpr size_t kLfoOffFlags = 0x2D08;
-        static constexpr size_t kLfoLen = 480;
-        static constexpr size_t kBlobSize = kLfoBase + 8 * kLfoStride;
+        // LFOs live in the classic layout, which is the only one Serum 1 ever
+        // writes: two shape blocks of 4 LFOs each, 12 arrays of 65 doubles per
+        // block (curves 0-3, X 4-7, Y 8-11), plus two switch records. Every one
+        // of the 3689 presets in the local library has a 28232-byte chunk and
+        // this shape fills it exactly: 0x0280 + 0x1860 = 0x1AE0, then 0x1B70 +
+        // 0x1860 = 0x33D0, and the tail record ends four bytes before 0x6E48.
+        static constexpr size_t kLfoBlockA = 0x0280;
+        static constexpr size_t kLfoBlockB = 0x1B70;
+        static constexpr size_t kLfoSetA = 0x1AE0;
+        static constexpr size_t kLfoSetB = 0x6DB8;
+        static constexpr size_t kLfoStride = 520;      // one 65-double array
+        static constexpr size_t kLfoPoints = 65;
+        static constexpr size_t kLfoOffFlags = 0x14;
+        static constexpr size_t kBlobSize = 0x6E48;
 
         Chunk() { d.resize (kBlobSize, 0); }
 
@@ -205,22 +213,47 @@ namespace vital2fxp
     };
 
     // ---- LFO shapes ---------------------------------------------------------
-    //  Vital LineGenerator points -> Serum's 480-wide double arrays. Padding
-    //  past the last point repeats the right edge, which buildShape() on the
-    //  read side trims away. Power -> curve undoes lfoToVital.
+    //  Vital LineGenerator points -> Serum's classic 65-double arrays. Serum
+    //  keeps three parallel arrays per LFO (curve / X / Y) at the fixed 520-byte
+    //  stride, and the shape ends at the first X that reaches 1.0 (buildShape()
+    //  on the read side trims from there). A denser Vital curve therefore gets
+    //  resampled onto 65 evenly spaced points. Power -> curve undoes lfoToVital.
+    inline double lfoSampleAt (const std::vector<double>& xs,
+                              const std::vector<double>& ys,
+                              const std::vector<double>& fallback,
+                              double t)
+    {
+        const size_t n = std::min (xs.size(), ys.size());
+        if (n == 0) return fallback.empty() ? 0.5 : fallback.front();
+        if (n == 1) return ys[0];
+        if (t <= xs[0]) return ys[0];
+        for (size_t i = 1; i < n; ++i)
+        {
+            if (t > xs[i]) continue;
+            const double dx = xs[i] - xs[i - 1];
+            const double f = dx > 1e-12 ? (t - xs[i - 1]) / dx : 0.0;
+            return ys[i - 1] + f * (ys[i] - ys[i - 1]);
+        }
+        return ys[n - 1];
+    }
+
     inline void writeLfoShape (Chunk& chunk, int lfoIndex, const LfoShape& shape)
     {
-        const size_t base = Chunk::kLfoBase + Chunk::kLfoStride * (size_t) lfoIndex;
-        for (size_t i = 0; i < Chunk::kLfoLen; ++i)
+        const size_t block = lfoIndex < 4 ? Chunk::kLfoBlockA : Chunk::kLfoBlockB;
+        const size_t slot = (size_t) (lfoIndex & 3);
+        const size_t offCurve = block + Chunk::kLfoStride * slot;
+        const size_t offX = block + Chunk::kLfoStride * (4 + slot);
+        const size_t offY = block + Chunk::kLfoStride * (8 + slot);
+
+        for (size_t i = 0; i < Chunk::kLfoPoints; ++i)
         {
-            const double x = i < shape.x.size() ? shape.x[i] : 1.0;
-            const double y = i < shape.y.size() ? shape.y[i]
-                                                : (shape.y.empty() ? 0.5 : shape.y.back());
-            const double pw = i < shape.power.size() ? shape.power[i] : 0.0;
+            const double t = (double) i / (double) (Chunk::kLfoPoints - 1);
+            const double y = lfoSampleAt (shape.x, shape.y, {}, t);
+            const double pw = lfoSampleAt (shape.x, shape.power, { 0.0 }, t);
             const double curve = 0.5 + pw / (2.0 * serum_tables::kLfoPowerScale);
-            chunk.f64 (base + Chunk::kLfoOffCurves + 8 * i, juce::jlimit (0.0, 1.0, curve));
-            chunk.f64 (base + Chunk::kLfoOffX + 8 * i, juce::jlimit (0.0, 1.0, x));
-            chunk.f64 (base + Chunk::kLfoOffY + 8 * i, juce::jlimit (0.0, 1.0, y));
+            chunk.f64 (offCurve + 8 * i, juce::jlimit (0.0, 1.0, curve));
+            chunk.f64 (offX + 8 * i, juce::jlimit (0.0, 1.0, t));
+            chunk.f64 (offY + 8 * i, juce::jlimit (0.0, 1.0, y));
         }
     }
 
@@ -866,6 +899,25 @@ namespace vital2fxp
         }
 
         // ---- LFOs ------------------------------------------------------------
+        //  Both switch records are feature-major: six flag bytes per feature,
+        //  one per LFO, at kLfoOffFlags + 4 * feature + slot - the first of the
+        //  six is the anchor flag. The rest of the 0x90-byte record is
+        //  housekeeping Serum writes for every preset; measured across the
+        //  library: mode bytes 2, four 0.5f (0x04), the anchor 1s (0x14, ours),
+        //  four 0.5f (0x30), four -1 (0x40), four 65 (0x50, the point count).
+        for (int rec = 0; rec < 2; ++rec)
+        {
+            const size_t setBase = rec == 0 ? Chunk::kLfoSetA : Chunk::kLfoSetB;
+            for (size_t i = 0; i < 4; ++i)
+            {
+                chunk.u8 (setBase + 0x00 + i, 2);
+                chunk.f32 (setBase + 0x04 + 4 * i, 0.5f);
+                chunk.f32 (setBase + 0x30 + 4 * i, 0.5f);
+                chunk.i32 (setBase + 0x40 + 4 * i, -1);
+                chunk.i32 (setBase + 0x50 + 4 * i, (std::int32_t) Chunk::kLfoPoints);
+            }
+        }
+
         for (int l = 1; l <= 8; ++l)
         {
             const std::string pfx = "lfo_" + std::to_string (l) + "_";
@@ -889,13 +941,15 @@ namespace vital2fxp
             writeLfoShape (chunk, l - 1,
                            (size_t) (l - 1) < in.lfoShapes.size()
                                ? in.lfoShapes[(size_t) (l - 1)] : LfoShape {});
-            const size_t base = Chunk::kLfoBase + Chunk::kLfoStride * (size_t) (l - 1);
-            chunk.u8 (base + Chunk::kLfoOffFlags + 0, 1);                 // anchor
-            chunk.u8 (base + Chunk::kLfoOffFlags + 1, sync == 0 ? 1 : 0); // hz mode
-            chunk.u8 (base + Chunk::kLfoOffFlags + 2, sync == 2 ? 1 : 0); // dotted
-            chunk.u8 (base + Chunk::kLfoOffFlags + 3, sync == 3 ? 1 : 0); // triplet
-            chunk.u8 (base + Chunk::kLfoOffFlags + 4, syncType != 1 ? 1 : 0);
-            chunk.u8 (base + Chunk::kLfoOffFlags + 5, syncType == 2 ? 1 : 0);
+            const size_t setBase = (l - 1) < 4 ? Chunk::kLfoSetA : Chunk::kLfoSetB;
+            const size_t slot = (size_t) ((l - 1) & 3);
+            const size_t flags = setBase + Chunk::kLfoOffFlags + slot;
+            chunk.u8 (flags + 4 * 0, 1);                                    // anchor
+            chunk.u8 (flags + 4 * 1, sync == 0 ? 1 : 0);                    // hz mode
+            chunk.u8 (flags + 4 * 2, sync == 2 ? 1 : 0);                    // dotted
+            chunk.u8 (flags + 4 * 3, sync == 3 ? 1 : 0);                    // triplet
+            chunk.u8 (flags + 4 * 4, syncType != 1 ? 1 : 0);
+            chunk.u8 (flags + 4 * 5, syncType == 2 ? 1 : 0);
 
             // smooth: forward 0.5*s^6 seconds, stored log2 when engaged
             const float seconds = in.control (pfx + "smooth_mode") > 0.5f

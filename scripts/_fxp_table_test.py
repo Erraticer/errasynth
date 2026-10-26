@@ -135,7 +135,7 @@ def main():
     ref_a, ref_b = slot(0x3C08), slot(0x3E08)
     print(f"ref A = {ref_a!r}")
     print(f"ref B = {ref_b!r}")
-    want = f"ErraSynth/{table_name}.wav"
+    want = f"/ErraSynth/{table_name}.wav"
     ref_ok = ref_a == want
     print("ref A relative to Tables/:", "OK" if ref_ok else f"BAD (want {want!r})")
 
@@ -153,6 +153,16 @@ def main():
     frames_ok = got["frames"] == 256 and got["channels"] == 1
     print("  frames:", "OK" if frames_ok else "BAD (want 256)")
 
+    # Serum calls a file a wavetable because of the clm chunk, not the samples:
+    # 211 of the 216 tables installed here have it, JUCE's own wav writer never
+    # emits it.  Its presence also pins `data` to 0x80, as in those files.
+    head = open(wav_path, "rb").read(0x100)
+    clm_ok = head[0x0C:0x10] == b"JUNK" and head[0x48:0x4C] == b"clm " \
+             and b"wavetable" in head[0x50:0x80] and head[0x80:0x84] == b"data"
+    print("  clm chunk:",
+          "OK" if clm_ok else f"BAD (JUNK@{head[0x0C:0x10]!r} "
+                              f"chunk3@{head[0x48:0x4C]!r} data@{head[0x80:0x84]!r})")
+
     # ---- 5. content: does it still look like the table that went in? ------
     src = read_wav_frames(os.path.join(serum_root, SERUM_TABLE))
     print(f"source: {src['frames']} frames")
@@ -165,7 +175,7 @@ def main():
     content_ok = worst > 0.9
     print("content:", "OK" if content_ok else "BAD")
 
-    ok = ref_ok and frames_ok and content_ok
+    ok = ref_ok and frames_ok and clm_ok and content_ok
     print("RESULT:", "PASS" if ok else "FAIL")
     try:
         c.call(cmd="quit")
