@@ -24,6 +24,8 @@ LFO_BLOCKS = (0x0280, 0x1B70)
 LFO_SETS = (0x1AE0, 0x6DB8)
 LFO_SET_SIZE = 0x90
 LFO_STRIDE, LFO_POINTS = 520, 65
+CHUNK_VERSION_OFF = 0x5548
+CHUNK_VERSION_MIN, CHUNK_VERSION_MAX = 1.0, 1.30
 
 
 def load(path):
@@ -50,6 +52,12 @@ def main():
     check("ref B / noise slots inside", REF_B + 512 <= len(c))
     check("ref A filled", bool(c[REF_A:REF_A + 512].split(b"\x00")[0]),
           repr(c[REF_A:REF_A + 512].split(b"\x00")[0].decode("latin-1")))
+
+    # Serum reads this float before it reads anything else and files the preset
+    # as INVALID when it is 0 - the preset then never loads at all
+    ver = struct.unpack("<f", c[CHUNK_VERSION_OFF:CHUNK_VERSION_OFF + 4])[0]
+    check("chunk version at 0x5548 is sane", CHUNK_VERSION_MIN <= ver <= CHUNK_VERSION_MAX,
+          "got %r" % ver)
 
     # every LFO block must hold 12 arrays of 65 doubles that look like a shape
     for base in LFO_BLOCKS:
