@@ -549,7 +549,11 @@ namespace osui
                 // to syncFromEngine(), which would re-derive the bars from the
                 // engine and undo the shape the hand just drew. See
                 // applyBarsToFrame.
-                refreshFramePreview (false);
+                //
+                // The whole grid, though: this release ran a full render, and
+                // with full normalize on that rescales every frame - the other
+                // cells are pictures of frames that just changed height too.
+                refreshFramePreview (false, true);
                 published_.clear();    // and republish, so a probe sees the curve
                 repaint();
             }
@@ -568,8 +572,10 @@ namespace osui
                 // at -1 handed that read to the next 40 Hz poll, so the curve sat
                 // still for a beat after the release and then moved on its own -
                 // which is what made a release read as broken rather than as the
-                // table's own normalization doing its job.
-                refreshFramePreview (true);
+                // table's own normalization doing its job. The grid is re-read in
+                // full for the same reason it is on the spectrum release: this
+                // render rebuilt every frame.
+                refreshFramePreview (true, true);
                 published_.clear();    // and republish, so a probe sees the curve
                 repaint();
             }
@@ -790,34 +796,67 @@ namespace osui
             if (table == nullptr || frames <= 0)
                 return;
 
-            constexpr int kSize = (int) vital::Wavetable::kWaveformSize;
             thumbs_.resize ((size_t) kGridCells);
 
             for (int cell = 0; cell < kGridCells; ++cell)
+                fillThumb (table, cell, frames);
+        }
+
+        // One cell's points, read from the frame that cell shows. Split out of
+        // the loop above because a drag rewrites the table one frame at a time
+        // and only that cell has to be re-read - see refreshThumbForFrame.
+        void fillThumb (vital::Wavetable* table, int cell, int frames)
+        {
+            if (table == nullptr || cell < 0 || cell >= (int) thumbs_.size())
+                return;
+
+            constexpr int kSize = (int) vital::Wavetable::kWaveformSize;
+
+            auto& points = thumbs_[(size_t) cell];
+            points.fill (0.0f);
+
+            const vital::mono_float* buffer = table->getBuffer (frameForCell (cell, frames));
+            if (buffer == nullptr)
+                return;
+
+            float peak = 0.0f;
+            for (int i = 0; i < kSize; ++i)
+                peak = juce::jmax (peak, std::abs (buffer[i]));
+
+            // A silent frame is drawn flat rather than normalized up: a
+            // thumbnail that amplified its own noise would show a shape the
+            // table does not have.
+            const float gain = peak > 1.0e-4f ? 1.0f / peak : 0.0f;
+
+            for (int i = 0; i < kThumbPoints; ++i)
             {
-                auto& points = thumbs_[(size_t) cell];
-                points.fill (0.0f);
-
-                const vital::mono_float* buffer = table->getBuffer (frameForCell (cell, frames));
-                if (buffer == nullptr)
-                    continue;
-
-                float peak = 0.0f;
-                for (int i = 0; i < kSize; ++i)
-                    peak = juce::jmax (peak, std::abs (buffer[i]));
-
-                // A silent frame is drawn flat rather than normalized up: a
-                // thumbnail that amplified its own noise would show a shape the
-                // table does not have.
-                const float gain = peak > 1.0e-4f ? 1.0f / peak : 0.0f;
-
-                for (int i = 0; i < kThumbPoints; ++i)
-                {
-                    const int index = juce::jlimit (0, kSize - 1,
-                                                    i * kSize / (kThumbPoints - 1));
-                    points[(size_t) i] = buffer[index] * gain;
-                }
+                const int index = juce::jlimit (0, kSize - 1,
+                                                i * kSize / (kThumbPoints - 1));
+                points[(size_t) i] = buffer[index] * gain;
             }
+        }
+
+        //  The grid has to follow a drawing gesture, and the cache above cannot
+        //  see one happen. `version` is WavetableData::version, and the only
+        //  thing that moves it is setNumFrames() building a new buffer
+        //  (wavetable.cpp:52) - a frame that changes SHAPE at the same length
+        //  leaves it exactly where it was. syncFromEngine() rebuilds the whole
+        //  grid on `version != version_`, so an edit never triggered a rebuild
+        //  and the cell under the hand kept drawing the frame from before the
+        //  drag. That is the "thumbnails do not refresh" report.
+        //
+        //  Only the cells that show this frame are re-read: during a drag that
+        //  is the one under the pointer, and it keeps the per-event cost at one
+        //  2048-sample pass instead of eighty.
+        void refreshThumbForFrame (int frame)
+        {
+            auto* table = proc_.engine().getWavetable (osc_);
+            if (table == nullptr || frames_ <= 0 || thumbs_.empty())
+                return;
+
+            for (int cell = 0; cell < (int) thumbs_.size(); ++cell)
+                if (frameForCell (cell, frames_) == frame)
+                    fillThumb (table, cell, frames_);
         }
 
         // The position a grid cell names. Fixed - see kMaxFrames - so position
@@ -1343,10 +1382,11 @@ namespace osui
             // The scaling happens inside the render, never in the keyframes:
             // postProcess touches only the table's own copy, so the shape the
             // hand wrote is still there at its drawn height. That is what makes
-            // flipping this lossless in either direction.
+            // flipping this lossless in either direction. It does rescale every
+            // frame, so the whole grid is re-read with the curve.
             creator->render();
 
-            refreshFramePreview (true);
+            refreshFramePreview (true, true);
             published_.clear();     // norm rides on the wtedit line
             repaint();
         }
@@ -1962,7 +2002,14 @@ namespace osui
         //
         //  `rebuildBars` is false for a spectrum edit: those two panels are the
         //  edit rather than a read-out of it. See applyBarsToFrame.
-        void refreshFramePreview (bool rebuildBars)
+        //
+        //  `wholeTable` says the caller just ran a FULL render, which re-derives
+        //  every frame and (with full normalize on) rescales all of them - so
+        //  every thumbnail is stale, not only this frame's. A drag's per-event
+        //  single-frame render passes false, and only the cell under the hand is
+        //  re-read. See refreshThumbForFrame for why the version cache cannot
+        //  cover either case.
+        void refreshFramePreview (bool rebuildBars, bool wholeTable = false)
         {
             auto* table = proc_.engine().getWavetable (osc_);
             if (table == nullptr)
@@ -1972,6 +2019,12 @@ namespace osui
             readFrame (table, shown);
             if (rebuildBars)
                 rebuildSpectra();
+
+            if (wholeTable)
+                rebuildFrameData (table, frames_);
+            else
+                refreshThumbForFrame (shown);
+
             shownFrame_ = shown;   // this pass has read it, so the poll need not
         }
 
