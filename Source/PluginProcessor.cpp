@@ -10,6 +10,7 @@
 #include "ui/MascotPack.h"      // kDefaultPackName - the factory character's folder
 #include "ai/AgentKnowledge.h"  // the user half of the AI's knowledge lives in Documents
 #include "FxpExporter.h"
+#include "WavetableExport.h"      // the .fxp's table: written out as a wav Serum can name
 #include "WavetableFileFormat.h"  // errawt::pickerPattern - what the synth's own folder holds
 #include "Serum2Importer.h"
 #include "Serum2Converter.h"
@@ -3287,6 +3288,9 @@ bool ErraSynthAudioProcessor::savePreset (const juce::File& f){
         out = f.withFileExtension ("vital");
 
     bool ok = false;
+    // Set by the .fxp path when the table needs a word of its own: where it was
+    // written, or why it was not. Empty is the normal case and says nothing.
+    juce::String tableNote;
     if (out.hasFileExtension ("fxp"))
     {
         // Collect everything the exporter reads straight off the engine: the
@@ -3319,14 +3323,85 @@ bool ErraSynthAudioProcessor::savePreset (const juce::File& f){
             in.lfoShapes.push_back (std::move (shape));
         }
 
-        // Serum keeps wavetable/sample references as plain text paths; we can
-        // only offer the table's name, so a round trip through a foreign
-        // machine resolves the table by name or falls back to a sine (reported
-        // as a missing reference on import, never silent).
-        if (auto* t = vital->getWavetable (0))
-            in.wavetableRefA = t->getName() + ".wav";
-        if (auto* t = vital->getWavetable (1))
-            in.wavetableRefB = t->getName() + ".wav";
+        // ---- the wavetables, written where Serum will look for them ----------
+        // A Serum .fxp names its tables by path, never by content (FxpImporter.h
+        // reads the three 512-byte slots). Measured over this machine's 3689
+        // Serum presets: 2669 of them are filled, and all but two are a path
+        // *relative to Serum Presets/Tables* - "Analog/Basic Shapes.wav" - while
+        // Tables/ itself holds no .wav at the root, only subfolders. So the bare
+        // `table name.wav` this used to write resolved nowhere, every time, and
+        // Serum opened the patch on its default table.
+        //
+        // The engine's table is a generator description with no file behind it,
+        // so the export makes one. serumPresetsDir() decides where:
+        //   * a Serum library is installed -> <Serum Presets>/Tables/ErraSynth/,
+        //     referenced as "ErraSynth/<name>.wav": relative, so the pair can be
+        //     moved to another machine inside the library and still resolve;
+        //   * no library -> "ErraSynth Tables/" beside the .fxp, referenced by
+        //     absolute path (Serum takes those too: 21 of the library's own
+        //     noise references are absolute).
+        // A write failure costs the table, not the preset - the reference stays
+        // empty and the status bar says why; an empty reference is exactly what
+        // a Serum preset with no table looks like.
+        {
+            juce::File tableDir;
+            bool refIsAbsolute = false;
+            const juce::File& serumRoot = serumPresetsDir();
+            if (serumRoot.isDirectory())
+            {
+                tableDir = serumRoot.getChildFile ("Tables").getChildFile ("ErraSynth");
+            }
+            else
+            {
+                tableDir = out.getParentDirectory().getChildFile ("ErraSynth Tables");
+                refIsAbsolute = true;
+            }
+
+            juce::String fileNameOf[2];
+            juce::String refOf[2];
+            juce::String firstError;
+
+            for (int slot = 0; slot < 2; ++slot)
+            {
+                auto* t = vital->getWavetable (slot);
+                if (t == nullptr)
+                    continue;
+
+                const juce::String fileName =
+                    errawt_export::fileNameFor (t->getName(), slot) + ".wav";
+                fileNameOf[slot] = fileName;
+
+                // Both oscillators on the same table: one file, one reference -
+                // and the second write would be the same 2 MB byte for byte.
+                if (slot == 1 && fileName == fileNameOf[0])
+                {
+                    refOf[1] = refOf[0];
+                    continue;
+                }
+
+                const juce::File wav = tableDir.getChildFile (fileName);
+                juce::String why;
+                if (! errawt_export::writeSerumTableWav (wav, *t, why))
+                {
+                    if (firstError.isEmpty())
+                        firstError = why;
+                    continue;
+                }
+
+                refOf[slot] = refIsAbsolute ? wav.getFullPathName()
+                                            : "ErraSynth/" + fileName;
+                traceImport ("  table " + juce::String (slot == 0 ? "A" : "B")
+                             + " -> " + refOf[slot]);
+            }
+
+            in.wavetableRefA = refOf[0];
+            in.wavetableRefB = refOf[1];
+
+            if (firstError.isNotEmpty())
+                tableNote = "table not written: " + firstError;
+            else if (refIsAbsolute)
+                tableNote = "table beside the preset (no Serum library)";
+        }
 
         in.programName = out.getFileNameWithoutExtension();
 
@@ -3382,7 +3457,10 @@ bool ErraSynthAudioProcessor::savePreset (const juce::File& f){
     // savePreset has just named the preset after this file (see the
     // setPresetName above), so the name is in the field already. The one word
     // left here is the verb - it is the only thing the field cannot say.
-    setImportMessage ("saved");
+    // The .fxp path may add one clause about its table: where it went when that
+    // is not the Serum library, or why there is none. Nothing otherwise.
+    setImportMessage (tableNote.isEmpty() ? juce::String ("saved")
+                                          : juce::String ("saved  " + tableNote));
     refreshGui();
     return true;
 }
