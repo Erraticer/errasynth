@@ -3388,8 +3388,16 @@ bool ErraSynthAudioProcessor::savePreset (const juce::File& f){
                     continue;
                 }
 
+                // The leading separator is part of the format, not style noise:
+                // 295 of the 304 filled osc-A slots sampled from the installed
+                // library start with '/', the other 9 are bare names (which are
+                // exactly the ones that never resolve, since Tables/ has no .wav
+                // at its root).  Writing a bare relative path is how the first
+                // attempt at this shipped, and Serum silently kept its default
+                // table for every export - the reference read back fine, it was
+                // simply never matched.
                 refOf[slot] = refIsAbsolute ? wav.getFullPathName()
-                                            : "ErraSynth/" + fileName;
+                                            : "/ErraSynth/" + fileName;
                 traceImport ("  table " + juce::String (slot == 0 ? "A" : "B")
                              + " -> " + refOf[slot]);
             }

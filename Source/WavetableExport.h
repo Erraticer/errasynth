@@ -37,9 +37,6 @@
 
 #include "wavetable.h"
 
-#include <juce_audio_formats/juce_audio_formats.h>
-
-#include <cstring>
 #include <memory>
 
 namespace errawt_export
@@ -72,13 +69,6 @@ namespace errawt_export
             return false;
         }
 
-        juce::AudioBuffer<float> buffer (1, frames * kSerumFrameSize);
-        float* out = buffer.getWritePointer (0);
-        for (int f = 0; f < frames; ++f)
-            std::memcpy (out + (size_t) f * kSerumFrameSize,
-                         table.getBuffer (f),
-                         sizeof (float) * (size_t) kSerumFrameSize);
-
         if (! target.getParentDirectory().exists()
             && ! target.getParentDirectory().createDirectory())
         {
@@ -97,19 +87,55 @@ namespace errawt_export
             return false;
         }
 
-        juce::WavAudioFormat wav;
-        std::unique_ptr<juce::AudioFormatWriter> writer (
-            wav.createWriterFor (stream.get(), kSerumTableRate, 1, 32, {}, 0));
-        if (writer == nullptr)
-        {
-            error = "cannot write " + target.getFileName();
-            return false;
-        }
-        stream.release();          // the writer owns the stream from here
+        // Written by hand, not through juce::WavAudioFormat: Serum identifies a
+        // wavetable by the "clm " chunk, and JUCE's writer emits only fmt/data.
+        // 211 of the 216 tables sampled from the installed library carry
+        //   "<!>2048 00000000 wavetable (www.xferrecords.com)"
+        // (48 bytes; the modal flag word, and the only one that appears with
+        // 256 frames - our case).  The JUNK chunk and the 28-byte size, and
+        // therefore putting `data` at 0x80, are copied from those files too,
+        // since serum may well be picky about where the frames start.
+        static const char* kClm = "<!>2048 00000000 wavetable (www.xferrecords.com)";
+        constexpr int kJunkSize  = 28;
+        constexpr int kClmSize   = 48;
+        const juce::uint32 dataBytes = (juce::uint32) frames * (juce::uint32) kSerumFrameSize * 4u;
 
-        const bool ok = writer->writeFromAudioSampleBuffer (buffer, 0, buffer.getNumSamples());
-        writer.reset();            // flushes and closes
-        if (! ok)
+        auto put = [&] (const char* tag) { stream->write (tag, 4); };
+        auto put32 = [&] (juce::uint32 v) { stream->writeInt ((int) v); };
+
+        put ("RIFF");
+        put32 (4u + 8u + kJunkSize + 8u + 16u + 8u + kClmSize + 8u + dataBytes);
+        put ("WAVE");
+
+        put ("JUNK");
+        put32 (kJunkSize);
+        for (int i = 0; i < kJunkSize; ++i)
+            stream->writeByte (0);
+
+        put ("fmt ");
+        put32 (16);
+        stream->writeShort (3);              // IEEE float
+        stream->writeShort (1);              // mono
+        put32 ((juce::uint32) kSerumTableRate);
+        put32 ((juce::uint32) kSerumTableRate * 4u);
+        stream->writeShort (4);              // block align
+        stream->writeShort (32);             // bits
+
+        put ("clm ");
+        put32 (kClmSize);
+        stream->write (kClm, (size_t) kClmSize);
+
+        put ("data");
+        put32 (dataBytes);
+        bool ok = ! stream->failedToOpen();
+        for (int f = 0; f < frames && ok; ++f)
+            ok = stream->write (table.getBuffer (f),
+                                sizeof (float) * (size_t) kSerumFrameSize) != 0;
+
+        stream->flush();
+        const bool statusOk = ! stream->getStatus().failed();
+        stream.reset();                      // FileOutputStream closes in its dtor
+        if (! ok || ! statusOk)
         {
             error = "short write to " + target.getFileName();
             return false;
