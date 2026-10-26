@@ -61,6 +61,39 @@
 LFO 的 X 单调 0→1、Y 在 0..1、两条记录的 mode/anchor/sentinel/点数与真预设一致）；
 `_fxp_table_test.py`、`_fxp_save_test.py`（22 项 DIFF=0）、`_acceptance.py` 4/4 全过。
 
+## 一·补二、第一道门槛其实是 chunk 版本号（2026-10-27 补记）
+
+布局改对、ref 与 wav 都对，Serum 里仍然显示 Basic Shapes。真正的判定线索不在文件里，
+在 **Serum 自己的索引** `%APPDATA%\Xfer\Serumpresetdb.dat`（SQLite，表 `SerumPresetTable`）：
+
+```
+DateCreated   PresetDisplayName            PresetRelativePath   Author   ChunkVersion
+INVALID       J1 classic 28232 layout      ErraSynth Test       error    0.0
+INVALID       ERRA t1 embedded cleared     ErraSynth Test       error    0.0
+2026-10-26    E1 real preset ref swapped    ErraSynth Test                1.301   <- 真预设
+```
+
+- `DateCreated = 'INVALID'` 就是「Serum 拒收这份文件」，全库 14 行，**全是我们造的**。
+- 判废的直接原因是 **`ChunkVersion = 0`**：chunk 偏移 **`0x5548` 一个 float32**，Serum 在
+  读任何参数之前先读它；为 0 就整份跳过，所以预设根本不会加载，OSC 自然是默认表。
+- 旁证：库里 `User/666.fxp`、`patch.fxp`、`hahah.fxp` 三个坏文件也是 `ChunkVersion = 0`
+  → `INVALID`；`User/Real Squarepusher Hours` 版本 0 但没被判废。
+- 取值对照（**2842/2860 份真预设的 `0x5548` 与数据库 `ChunkVersion` 完全一致**）：
+
+| chunk 长度 | `0x5548` 版本 | 份数 |
+|---|---|---|
+| 28232 | 1.214 / 1.215 / 1.213 | 674 / 621 / 473 |
+| 28232 | 1.113 / 1.209 / 1.248 / 1.286 | 179 / 135 / 96 / 50 |
+| 33872 | 1.301 | 少数 |
+| 172736 | 1.357 / 1.363 | 101 / 351 |
+
+⇒ 我们写 28232 的经典布局，版本取 **1.215**（28232 里第二常见，Serum 1.3xx 走升级路径时
+命中率最高）。**之前的结论都要降级**：长度 28232 是必要条件，但只是第二道；版本号才是
+「这份文件算不算预设」的开关。
+
+**这条也给出了一直缺的自动化判据**：改完文件 → Serum 扫一次 → 读 `Serumpresetdb.dat`
+的 `DateCreated`/`ChunkVersion`，`INVALID` 与否是硬信号，不用人眼看 OSC 面板。
+
 ## 二、证据：Serum 的 ref 到底是什么
 
 本机 `Documents/Xfer/Serum Presets/Presets` 下 3689 份 .fxp，读 0x3C08 / 0x3E08 两个槽：

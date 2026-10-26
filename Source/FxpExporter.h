@@ -139,6 +139,17 @@ namespace vital2fxp
         static constexpr size_t kRefB = 0x3E08;
         static constexpr size_t kRefNoise = 0x4008;
         static constexpr size_t kSettingsOff = 0x4C48;
+        //  The chunk's own format version, a bare float32 in the settings tail.
+        //  Serum reads it before anything else and marks the preset INVALID when
+        //  it is 0 - the file is then skipped entirely, so the preset never
+        //  loads and the oscillator keeps showing its default table. Measured
+        //  from Serum's own index (Serumpresetdb.dat, ChunkVersion column): of
+        //  2860 presets in the local library, 2842 carry exactly the value at
+        //  this offset; the 28232-byte layout we write pairs with 1.113 ... 1.286
+        //  (1.214 and 1.215 being the two most common). 1.215 lets Serum upgrade
+        //  the chunk through a path it is exercised on ~600 times per library.
+        static constexpr size_t kChunkVersionOff = 0x5548;
+        static constexpr float  kChunkVersion = 1.215f;
         // LFOs live in the classic layout, which is the only one Serum 1 ever
         // writes: two shape blocks of 4 LFOs each, 12 arrays of 65 doubles per
         // block (curves 0-3, X 4-7, Y 8-11), plus two switch records. Every one
@@ -985,6 +996,11 @@ namespace vital2fxp
             chunk.f32 (base + 0x30, 1.0f);
             chunk.f32 (base + 0x34, in.control ("filter_1_keytrack") > 0.5f ? 1.0f : 0.0f);
         }
+
+        // Without this the file is not "a preset with no modulation", it is
+        // rejected: Serum reads the version first and files the preset as
+        // INVALID, so nothing in the chunk is ever applied.
+        chunk.f32 (Chunk::kChunkVersionOff, Chunk::kChunkVersion);
 
         // ---- container -------------------------------------------------------
         const auto& blob = chunk.bytes();

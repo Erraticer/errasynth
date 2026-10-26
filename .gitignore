@@ -87,6 +87,7 @@ _build*.txt
 _zt_scratch/
 # scratch preset written by scripts/_fxp_save_test.py
 scripts/_rt_save.fxp
+scripts/_table_save.fxp
 
 # patch backups taken before a regen
 patches/*.patch.bak-*
