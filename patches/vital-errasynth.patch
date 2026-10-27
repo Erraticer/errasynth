@@ -4758,7 +4758,7 @@
 +} // namespace vital
 --- a/src/synthesis/producers/sample_source.cpp
 +++ b/src/synthesis/producers/sample_source.cpp
-@@ -261,71 +261,370 @@
+@@ -261,71 +261,399 @@
          current_size = next_size;
        }
      }
@@ -4919,6 +4919,35 @@
 +    std::unique_ptr<Bank> next = cloneBank();
 +    next->eraseZone(index);
 +    publishBank(std::move(next), selected_zone_, true);
++  }
++
++  int Sample::splitZone(int index, int key) {
++    if (index < 0 || index >= zoneCount())
++      return -1;
++    if (zoneCount() >= kMaxZones)
++      return -1;
++
++    const Zone& src = bank_->zones[index];
++
++    // A cut at either end would leave a zone with no keys, which is a row the
++    // key map can never reach - refuse rather than clamp, see the header.
++    if (key <= src.low_key || key > src.high_key)
++      return -1;
++
++    std::unique_ptr<Bank> next = cloneBank();
++
++    // The right half inherits everything the left one has, including the play
++    // window's inputs; publishBank recomputes play_start/play_end for both, so
++    // the copies cannot go stale. `next->data[index]` is read before insertZone
++    // shifts the vectors, and it is a shared_ptr copy either way - the PCM is
++    // shared, never duplicated.
++    Zone right = src;
++    next->zones[index].high_key = key - 1;
++    right.low_key = key;
++
++    next->insertZone(index + 1, right, next->data[index]);
++    publishBank(std::move(next), index + 1, true);
++    return index + 1;
 +  }
 +
 +  // OpenSynth fork patch. These four index `zones` directly, so an index past
@@ -5160,7 +5189,7 @@
      int length = data["length"];
      int sample_rate = data["sample_rate"];
  
-@@ -337,6 +636,42 @@
+@@ -337,6 +665,42 @@
      std::unique_ptr<mono_float[]> buffer = std::make_unique<mono_float[]>(length);
      utils::pcmToFloatData(buffer.get(), pcm_data.get(), length);
  
@@ -5203,7 +5232,7 @@
      if (data.count("samples_stereo")) {
        MemoryOutputStream decoded_stereo(length * sizeof(int16_t));
        std::string wave_data_stereo = data["samples_stereo"];
-@@ -358,42 +693,122 @@
+@@ -358,42 +722,122 @@
      last_quantized_transpose_ = 0.0f;
      sample_index_ = 0;
      sample_fraction_ = 0.0f;
@@ -5333,7 +5362,7 @@
        reset_value -= reset_offset;
      }
      
-@@ -412,23 +827,26 @@
+@@ -412,23 +856,26 @@
      else
        bounce_mask_ = 0;
  
@@ -5374,7 +5403,7 @@
        phase_mult.set(i, 1.0f / (1 << index));
      }
  
-@@ -438,14 +856,19 @@
+@@ -438,14 +885,19 @@
  
      poly_float* raw_output = output(kRaw)->buffer;
      poly_float current_fraction = sample_fraction_;
@@ -5397,7 +5426,7 @@
        poly_float index_phase = utils::max(adjusted, 0.0f) * phase_mult;
        poly_float fraction_phase = current_fraction * phase_mult;
        
-@@ -455,8 +878,13 @@
+@@ -455,8 +907,13 @@
  
        t = utils::maskLoad(t, poly_float(1.0f) - t, current_bounce);
  
@@ -5412,7 +5441,7 @@
  
        matrix interpolation_matrix = utils::getCatmullInterpolationMatrix(t);
        matrix value_matrix = utils::getValueMatrix(audio_buffers, start_indices);
-@@ -464,19 +892,38 @@
+@@ -464,19 +921,38 @@
        raw_output[i] = interpolation_matrix.multiplyAndSumRows(value_matrix);
        VITAL_ASSERT(utils::isContained(raw_output[i]));
  
@@ -5454,7 +5483,7 @@
      }
  
      bounce_mask_ = current_bounce;
-@@ -490,13 +937,22 @@
+@@ -490,13 +966,22 @@
      for (int i = 0; i < num_samples; ++i) {
        current_pan_amplitude += delta_pan_amplitude;
        poly_float level = utils::clamp(level_input[i], zero, max);
@@ -5635,7 +5664,7 @@
        Sample();
  
        void loadSample(const mono_float* buffer, int size, int sample_rate);
-@@ -54,61 +184,139 @@
+@@ -54,61 +184,159 @@
        void setLastBrowsedFile(const std::string& path) { last_browsed_file_ = path; }
        std::string getLastBrowsedFile() const { return last_browsed_file_; }
  
@@ -5675,6 +5704,26 @@
 +      void selectZone(int index);
 +      int addZone(const Zone& zone);                 // silent until setZoneSample
 +      void removeZone(int index);
++
++      // OpenSynth fork patch. M2c. Split zone `index` at `key`: the original
++      // keeps [low, key-1] and a new zone inserted directly after it takes
++      // [key, high]. The new zone shares the original's PCM rather than copying
++      // it - Bank::data is a vector of shared_ptr and cloneBank() already copies
++      // the table instead of the audio - so splitting a 40 s sample costs one
++      // Zone struct, not another 54 MB. That sharing is also why this is the
++      // engine's job and not the interface's: the UI only ever sees lengths and
++      // rates, never a buffer it could hand to setZoneSample.
++      //
++      // Returns the new zone's index, or -1 when nothing was split: an index
++      // past the end, a full table (kMaxZones), or a `key` that would leave
++      // either side empty (`key` must be strictly above low_key and at most
++      // high_key). Refusing rather than clamping is deliberate - a split that
++      // silently moved the cut would divide a range the user did not point at.
++      //
++      // The name, root, gain and Edit are carried over untouched; naming the two
++      // halves is the interface's business, not the format's. Selects the new
++      // zone, so "the row you just made" is the row the table is showing.
++      int splitZone(int index, int key);
 +      // An index past the end is ignored rather than indexed into: these are
 +      // aimed by a table editor that can outlive the row it is aiming at
 +      // (docs/SAMPLER_ZONE_PLAN.md 4.3). setZoneSample is the exception - it
@@ -5809,7 +5858,7 @@
  
        JUCE_LEAK_DETECTOR(Sample)
    };
-@@ -122,6 +330,14 @@
+@@ -122,6 +350,14 @@
        static constexpr int kNumDownsampleTaps = 55;
        static constexpr int kNumUpsampleTaps = 52;
  
@@ -5824,7 +5873,7 @@
        enum {
          kReset,
          kMidi,
-@@ -135,6 +351,13 @@
+@@ -135,6 +371,13 @@
          kBounce,
          kPan,
          kNoteCount,
@@ -5838,7 +5887,7 @@
          kNumInputs
        };
  
-@@ -161,6 +384,14 @@
+@@ -161,6 +404,14 @@
        poly_float sample_fraction_;
        poly_float phase_inc_;
        poly_mask bounce_mask_;
@@ -5853,7 +5902,7 @@
        std::shared_ptr<cr::Output> phase_output_;
        utils::RandomGenerator random_generator_;
  
-@@ -169,4 +400,3 @@
+@@ -169,4 +420,3 @@
        JUCE_LEAK_DETECTOR(SampleSource)
    };
  } // namespace vital

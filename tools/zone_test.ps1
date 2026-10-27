@@ -16,6 +16,16 @@
 #
 # It lives in tools/ (tracked) rather than the gitignored _ws/ scratch so that it
 # travels with Source/ across branches and survives a worktree rebuild.
+#
+#  Which build tree's archives to link. C:\osb is the shared tree every line
+#  reads; -BuildTree points the same test at a line's own tree, which is the only
+#  way to test a change to D:/vital/src/synthesis/producers/*.cpp before it is
+#  merged - the shared tree's archive still holds the old object. This block has
+#  to stay the script's first statement: PowerShell only treats `param` as the
+#  parameter list there, and one assignment above it turns the whole line into a
+#  command it cannot find.
+param([string]$BuildTree = 'C:\osb')
+
 $ErrorActionPreference = 'Continue'
 
 $root = Split-Path -Parent $PSScriptRoot          # the repo root
@@ -28,8 +38,8 @@ if (-not (Test-Path (Join-Path $root 'docs\SAMPLER_ZONE_PLAN.md'))) {
     Write-Output "       expected the worktree root at $root"
     exit 1
 }
-if (-not (Test-Path 'C:\osb\ErraSynthData.lib')) {
-    Write-Output "ABORT: no built engine archives in C:\osb"
+if (-not (Test-Path (Join-Path $BuildTree 'ErraSynthData.lib'))) {
+    Write-Output "ABORT: no built engine archives in $BuildTree"
     Write-Output "       this test links them rather than rebuilding; run"
     Write-Output "       scripts\build-line.ps1 once first"
     exit 1
@@ -49,7 +59,7 @@ if (Test-Path $exe) { Remove-Item -Force $exe }
 
 $vital  = 'D:\vital'
 $juce   = Join-Path $root '..\JUCE\modules'
-$osb    = 'C:\osb'
+$osb    = $BuildTree
 
 $includes = @(
     (Join-Path $root 'Source'),

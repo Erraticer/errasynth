@@ -967,6 +967,134 @@ void testZoneApiBounds() {
 }
 
 // ---------------------------------------------------------------------------
+// A17 - splitting a zone at a key (M2c's `Split here`).
+// ---------------------------------------------------------------------------
+//
+// The gesture is the last of M2c's, and it is the one whose obvious
+// implementation is wrong: a second zone with the same audio could be built by
+// reading the first one's PCM back and passing it to setZoneSample, which would
+// double the sample's memory for a table edit that changes no audio at all.
+// Bank::data is a vector of shared_ptr and cloneBank() copies the table rather
+// than the audio, so the split shares the PCM - and the question a test has to
+// ask is therefore not "does it sound the same" but "is it the *same* buffer",
+// which is why the last case gives one half its own sample and watches the
+// other half keep the original length.
+//
+// The refusals are the other half of the contract. A cut at either end would
+// leave a row no key can reach, and clamping would silently divide a range the
+// user did not point at - the same reasoning as A14, one level up.
+void testZoneSplit() {
+  std::printf("\nA17  splitting a zone at a key\n");
+
+  Rig rig;
+  Sample* s = rig.sample();
+  auto t = tone(220.5);
+  const int len = (int) t.size();
+  s->setZoneSample(0, t.data(), len, kRate);
+  s->setZoneRange(0, 20, 80);
+  s->setZoneRoot(0, 60);
+  s->setZoneGain(0, 0.5f);
+  s->setZoneName(0, "poly");
+
+  const int at = s->splitZone(0, 48);
+  report(at == 1 && s->zoneCount() == 2,
+         "split inserts the new zone directly after the original",
+         f3("returned %.0f, zoneCount %.0f", (double) at, (double) s->zoneCount()));
+
+  report(s->zone(0).low_key == 20 && s->zone(0).high_key == 47,
+         "the original keeps the keys below the cut",
+         f3("range = %.0f..%.0f", (double) s->zone(0).low_key,
+            (double) s->zone(0).high_key));
+
+  report(s->zone(1).low_key == 48 && s->zone(1).high_key == 80,
+         "the new zone takes the cut and everything above it",
+         f3("range = %.0f..%.0f", (double) s->zone(1).low_key,
+            (double) s->zone(1).high_key));
+
+  // The point of the split: same audio, no copy. Length equality is the
+  // readable half of that; the shared_ptr is what it actually means.
+  report(s->zoneSampleLength(0) == len && s->zoneSampleLength(1) == len,
+         "both halves carry the original's audio",
+         f4("length %.0f vs %.0f, source %.0f",
+            (double) s->zoneSampleLength(0), (double) s->zoneSampleLength(1),
+            (double) len));
+
+  report(s->zone(1).root == 60 && s->zone(1).gain == 0.5f
+           && s->zone(1).name == "poly" && s->zone(1).edit.isDefault(),
+         "and the same root, gain, name and edit",
+         //  Built rather than formatted: f1/f3/f4 take doubles only, and the one
+         //  field here that says whether the *copy* happened is the name.
+         f3("root %.0f, gain %.4f, name ", (double) s->zone(1).root,
+            (double) s->zone(1).gain)
+             + (s->zone(1).name.empty() ? std::string("(empty)") : s->zone(1).name));
+
+  report(s->selectedZone() == 1, "the new zone is the selected one",
+         f1("selectedZone = %.0f", (double) s->selectedZone()));
+
+  //  The two halves are separate rows: giving one new audio must not change the
+  //  other. Note what this can and cannot show - "the PCM was shared, not
+  //  copied" is invisible through this API (a shared buffer and two identical
+  //  copies answer every getter the same way), so the sharing itself rests on
+  //  cloneBank() copying the table (sample_source.cpp:310-316) and splitZone
+  //  handing the second row the same shared_ptr. What is checkable is the
+  //  consequence: they are two rows, not one row reached twice.
+  //
+  //  The lengths have to differ or the case cannot tell a replaced buffer from
+  //  the original one handed back - the first version used tone() twice, which
+  //  is kSampleLength both times, and passed whether or not anything worked.
+  auto u = tone(330.0, kSampleLength / 2);
+  s->setZoneSample(1, u.data(), (int) u.size(), kRate);
+  report(s->zoneSampleLength(0) == len && s->zoneSampleLength(1) == (int) u.size(),
+         "giving one half new audio leaves the other half's alone",
+         f4("left %.0f, right %.0f, new material %.0f",
+            (double) s->zoneSampleLength(0), (double) s->zoneSampleLength(1),
+            (double) u.size()));
+
+  // ---- refusals ----------------------------------------------------------
+  const int count = s->zoneCount();
+  report(s->splitZone(0, 20) == -1 && s->zoneCount() == count,
+         "a cut at the low key is refused (the left half would have no keys)",
+         f1("zoneCount = %.0f", (double) s->zoneCount()));
+  report(s->splitZone(0, 48) == -1 && s->zoneCount() == count,
+         "a cut past the high key is refused",
+         f1("zoneCount = %.0f", (double) s->zoneCount()));
+  report(s->splitZone(-1, 30) == -1 && s->splitZone(99, 30) == -1
+           && s->zoneCount() == count,
+         "an index that is not a row is refused",
+         f1("zoneCount = %.0f", (double) s->zoneCount()));
+
+  // The ceiling is addZone's own: 128 keys, so 128 zones is where two rows must
+  // overlap. Splitting is the third way to grow the table, so it has to stop at
+  // the same place rather than one row later.
+  {
+    Rig full;
+    Sample* f = full.sample();
+    while (f->zoneCount() < Sample::kMaxZones)
+      f->addZone(Sample::Zone());
+
+    const int refused = f->splitZone(0, 64);
+    report(refused == -1 && f->zoneCount() == Sample::kMaxZones,
+           "splitZone refuses to grow the table past kMaxZones",
+           f4("returned %.0f, zoneCount %.0f / %.0f", (double) refused,
+              (double) f->zoneCount(), (double) Sample::kMaxZones));
+  }
+
+  // The one-key half is legal and is the boundary the two refusals bracket:
+  // a cut exactly at high_key leaves the new zone a single key.
+  {
+    Rig edge;
+    Sample* e = edge.sample();
+    e->setZoneRange(0, 40, 52);
+    const int one = e->splitZone(0, 52);
+    report(one == 1 && e->zone(0).high_key == 51 && e->zone(1).low_key == 52
+             && e->zone(1).high_key == 52,
+           "a cut at the high key leaves the new zone one key wide",
+           f4("left high %.0f, right %.0f..%.0f", (double) e->zone(0).high_key,
+              (double) e->zone(1).low_key, (double) e->zone(1).high_key));
+  }
+}
+
+// ---------------------------------------------------------------------------
 // A15 - the fade's shape is a number now, not one of three.
 // ---------------------------------------------------------------------------
 //
@@ -1082,6 +1210,7 @@ int main() {
   testZoneIsolation();
   testZoneApi();
   testZoneApiBounds();
+  testZoneSplit();
   testEditCurve();
 
   std::printf("\n%d passed, %d failed\n", g_pass, g_fail);

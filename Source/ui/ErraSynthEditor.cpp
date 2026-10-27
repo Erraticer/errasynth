@@ -4709,7 +4709,16 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
         openZoneView();
 
         if (zoneOverlay_ != nullptr)
-            zoneOverlay_->seedZones (juce::jlimit (1, 8, std::atoi (zoneEdit)));
+        {
+            //  The old ceiling here was 8, chosen when a table longer than the
+            //  band could show was something the tests did not need. It is 32
+            //  now, because a table that long is the case M2c's side of the work
+            //  is about: the rows scroll, and "does it still read at 20 zones" is
+            //  a question only a 20-row table can answer. seedZones() clamps to
+            //  kMaxZones itself, so this is the flag's readable limit, not a
+            //  second opinion about the engine's.
+            zoneOverlay_->seedZones (juce::jlimit (1, 32, std::atoi (zoneEdit)));
+        }
     }
 
     // The editor is its layout's size times the scale the user last chose. The

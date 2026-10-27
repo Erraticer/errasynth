@@ -324,12 +324,12 @@ namespace osui
             return compact_ ? b.reduced (kPad, kPad) : b;
         }
 
-        // The map scales with the window; the keyboard does not, because it is
-        // now the same component the piano under the pages is and that one is
-        // exactly osui::metrics::kKeyboardHeight tall (ErraSynthEditor.cpp:4161).
-        // A band that was 92px in one window and 76 in another would be "a
-        // keyboard like ours" again, which is the thing this replaced. Only the
-        // label strip above it belongs to the overlay.
+        //  The map scales with the window; the keyboard does not, because it is
+        //  now the same component the piano under the pages is and that one is
+        //  exactly osui::metrics::kKeyboardHeight tall (ErraSynthEditor.cpp:4161).
+        //  A band that was 92px in one window and 76 in another would be "a
+        //  keyboard like ours" again, which is the thing this replaced. Only the
+        //  label strip above it belongs to the overlay.
         //  The title band is the first of the three things compact gives up. The
         //  SAMPLE page already has a name strip carrying the dot that turned
         //  this on, and a title inside the picture it titles is a caption on a
@@ -345,12 +345,31 @@ namespace osui
         //  full, which is the trade.
         int titleH() const { return compact_ ? kCompactTitleH : kTitleH; }
 
+        //  Section 4.4's third decision: past ~16 zones a 4px block is not
+        //  something you can point at, and the table is the better instrument.
+        //  So the map does not go away - the shape of the table is still the one
+        //  thing a table cannot answer - it goes to its floor and hands the rest
+        //  of the height to the rows. The threshold is the decision's own "~16".
+        bool denseZones() const { return table_.count() > kDenseZones; }
+
+
         //  The discs' edge, in whichever band is actually on screen. Compact's
         //  band is two pixels shorter than the sheet's and removeFromRight(26)
         //  on a 24px band would take a slice of the first table row with it.
         int buttonH() const { return juce::jmin (kTitleH, titleH()); }
 
-        int mapH() const  { return compact_ ? 0 : juce::jlimit (64, 170, bodyBand().getHeight() * 28 / 100); }
+        int mapH() const
+        {
+            if (compact_)
+                return 0;
+
+            //  Past the dense threshold the map is at its floor and the rows get
+            //  everything else - see denseZones().
+            if (denseZones())
+                return kDenseMapH;
+
+            return juce::jlimit (kDenseMapH, 170, bodyBand().getHeight() * 28 / 100);
+        }
         int keysH() const { return compact_ ? kCompactKeysH : (kBandLabelH + osui::metrics::kKeyboardHeight); }
 
         // The map's drawing area, below its own little label strip. It is a
@@ -994,6 +1013,41 @@ namespace osui
                 return;
             }
 
+            //  A right-click is a menu, not a press. Asked before the bands' own
+            //  branches so that a menu press on a number cell does not open a
+            //  field as well, and it picks a row first in both cases: a menu
+            //  whose "Delete zone" applied to some other row than the one under
+            //  the pointer would be the worst kind of surprise.
+            if (e.mods.isPopupMenu())
+            {
+                if (tableBand().contains (p))
+                {
+                    const int row = rowAt (p);
+                    if (row >= 0)
+                    {
+                        selectRow (row);
+                        //  A row of numbers has no key axis, so the cut it can
+                        //  offer is its root - the one key the row already names
+                        //  as its own centre. The map does have an axis, and
+                        //  offers the key under the pointer instead.
+                        showZoneMenu (row, table_.rows[(size_t) row].root);
+                    }
+                    return;
+                }
+
+                if (mapBand().contains (p) && mapPlot().contains (p))
+                {
+                    const auto hit = hitZoneAt (p);
+                    if (hit.zone >= 0)
+                    {
+                        selectRow (hit.zone);
+                        showZoneMenu (hit.zone, keyAt (p.x));
+                    }
+                }
+
+                return;
+            }
+
             if (tableBand().contains (p))
             {
                 const int row = rowAt (p);
@@ -1350,6 +1404,10 @@ namespace osui
         //  one row at kPitch - only when the table is already full.
         static constexpr int kCompactTitleH = 24;
         static constexpr int kPad       = 6;
+        //  Section 4.4's third decision, as a number: past this many zones the
+        //  map is at its floor and the table has the rest of the height.
+        static constexpr int kDenseZones = 16;
+        static constexpr int kDenseMapH  = 64;
         static constexpr int kRowH      = 17;   // a row's numbers
         static constexpr int kStripH    = 14;   // its range strip, under the numbers
         static constexpr int kPitch     = kRowH + kStripH;
@@ -1623,6 +1681,104 @@ namespace osui
 
             lo = 0;
             hi = kMidiMax;
+        }
+
+        //  The two gestures a row has no room for as a click: split it, or
+        //  delete it. A menu rather than two more buttons, because both are
+        //  one-way and a 17px row has no space for a target that must be aimed
+        //  at. The heading is the row's own name so the menu cannot be opened on
+        //  one row and read as another.
+        void showZoneMenu (int row, int cutKey)
+        {
+            if (row < 0 || row >= table_.count())
+                return;
+
+            const auto& r = table_.rows[(size_t) row];
+
+            //  A cut has to leave both halves with keys, so the same bounds
+            //  Sample::splitZone refuses on are what enable the item - asked
+            //  here as well rather than left to the engine, because a menu item
+            //  that silently does nothing reads as a broken button.
+            const bool cutInside = cutKey > r.lowKey && cutKey <= r.highKey;
+            const bool canSplit = cutInside
+                                  && table_.count() < vital::Sample::kMaxZones;
+            const bool canDelete = table_.count() > 1;
+
+            //  The label names the key, because the map's cut is wherever the
+            //  pointer happened to be: "Split here" would leave the user guessing
+            //  which key that was the moment the menu covers the map.
+            const juce::String splitLabel = canSplit
+                ? juce::String ("Split at ") + noteLabel (cutKey)
+                : juce::String ("Split needs a key inside the range");
+
+            juce::PopupMenu m;
+            m.addSectionHeader (r.name.isEmpty() ? juce::String ("Z") + juce::String (row + 1)
+                                                 : juce::String (r.name));
+            m.addItem (1, splitLabel, canSplit);
+            m.addSeparator();
+            m.addItem (2, "Delete zone", canDelete);
+
+            //  Published, because a menu is a top-level window a screenshot of
+            //  this component never contains - the only way a test can say the
+            //  menu opened on the row it meant, with the items it meant enabled,
+            //  is a line. Same reason the map publishes blk= rather than letting
+            //  a reader measure the picture.
+            const std::string trace = "menu row=" + std::to_string (row)
+                                      + " cut=" + std::to_string (cutKey)
+                                      + (canSplit ? " split=on" : " split=off")
+                                      + (canDelete ? " delete=on" : " delete=off");
+            publish (trace.c_str());
+
+            //  Async, so this object can be destroyed while the menu is up - a
+            //  preset load or a close would do it. SafePointer rather than
+            //  `this` for that reason, not for style.
+            juce::Component::SafePointer<SampleZoneOverlay> safe (this);
+            m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this),
+                             [safe, row, cutKey] (int result)
+                             {
+                                 if (safe == nullptr)
+                                     return;
+
+                                 if (result == 1)
+                                 {
+                                     safe->splitZoneAt (row, cutKey);
+                                 }
+                                 else if (result == 2)
+                                 {
+                                     safe->selectRow (row);
+                                     safe->removeSelectedZone();
+                                 }
+                             });
+        }
+
+        //  Split, from the menu. The half that needs the PCM is the engine's
+        //  (Sample::splitZone shares the buffer instead of copying it), so what
+        //  is left here is naming: two rows with one name is a table you cannot
+        //  read, and "Zone 7" would suggest a blank row rather than the other
+        //  half of this sample.
+        void splitZoneAt (int row, int cutKey)
+        {
+            auto* s = proc_.engine().getSample();
+            if (s == nullptr || row < 0 || row >= table_.count())
+                return;
+
+            const juce::String base = table_.rows[(size_t) row].name.isEmpty()
+                                          ? juce::String ("Z") + juce::String (row + 1)
+                                          : juce::String (table_.rows[(size_t) row].name);
+
+            //  The snapshot is read before the table grows - after the call,
+            //  `row` still names the left half but table_ does not know that yet.
+            const int made = s->splitZone (row, cutKey);
+            if (made < 0)
+            {
+                publish ("split-refused");
+                return;
+            }
+
+            s->setZoneName (made, (base + " b").toStdString());
+
+            resync (true);
+            publish ("split");
         }
 
         void removeSelectedZone()
@@ -2927,6 +3083,44 @@ namespace osui
 
                 paintStrip (g, i, r, sel);
             }
+
+            paintScrollHint (g);
+        }
+
+        //  That there are more rows than fit, and where in the list you are.
+        //
+        //  The wheel already scrolled the table, and a wheel is invisible state:
+        //  before this the only hint that row 17 existed was that the last
+        //  visible row was cut off mid-strip, which reads as a drawing fault
+        //  rather than as a list. Past ~16 zones that is the normal case rather
+        //  than the edge one - denseZones() - so the table needs to say it.
+        //
+        //  Drawn rather than a juce::ScrollBar child: the band already clips its
+        //  rows by hand (rowShown), and a real ScrollBar would be a second
+        //  opinion about the same geometry - the failure this file's comment at
+        //  the top calls out.
+        void paintScrollHint (juce::Graphics& g)
+        {
+            const int maxs = maxScroll();
+            if (maxs <= 0)
+                return;
+
+            const auto band = tableBand();
+            const auto track = juce::Rectangle<int> (band.getRight() - 5, band.getY() + kHeadH + 2,
+                                                     3, juce::jmax (0, band.getHeight() - kHeadH - 4))
+                                   .toFloat();
+            if (track.getHeight() < 12.0f)
+                return;
+
+            const float visible = (float) tableRowsH();
+            const float total = visible + (float) maxs;
+            const float h = juce::jmax (16.0f, track.getHeight() * (visible / juce::jmax (1.0f, total)));
+            const float y = track.getY() + (track.getHeight() - h) * ((float) scroll_ / (float) maxs);
+
+            g.setColour (kBodyText.withAlpha (0.10f));
+            g.fillRoundedRectangle (track, 1.5f);
+            g.setColour (kAccentOsc.base.withAlpha (0.55f));
+            g.fillRoundedRectangle (track.withY (y).withHeight (h), 1.5f);
         }
 
         //  Where a cell's two arrows are, or nothing when the cell is too narrow
