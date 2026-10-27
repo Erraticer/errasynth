@@ -925,7 +925,7 @@ float ErraSynthAudioProcessor::lfoPhase (int index)
     return juce::jlimit (0.0f, 1.0f, fraction / 0.9f);
 }
 
-float ErraSynthAudioProcessor::lfoPhaseNote (int index)
+int ErraSynthAudioProcessor::lfoPhaseNote (int index)
 {
     if (vital == nullptr)
         return -1;
