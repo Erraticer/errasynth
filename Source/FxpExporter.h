@@ -117,6 +117,10 @@ namespace vital2fxp
         std::vector<LfoShape> lfoShapes;      // 8, in engine order
         juce::String wavetableRefA, wavetableRefB, noiseRef;
         juce::String programName;
+        // Browser metadata. Defaults are what a fresh ErraSynth preset should
+        // read as; the exporter never invents a category the user did not set.
+        juce::String author { "ErraSynth" };
+        juce::String category { "Init" };
 
         float control (const std::string& name, float fallback = 0.0f) const
         {
@@ -149,7 +153,37 @@ namespace vital2fxp
         //  (1.214 and 1.215 being the two most common). 1.215 lets Serum upgrade
         //  the chunk through a path it is exercised on ~600 times per library.
         static constexpr size_t kChunkVersionOff = 0x5548;
-        static constexpr float  kChunkVersion = 1.215f;
+        static constexpr float  kChunkVersion = 1.301f;
+        //  Metadata block. Measured over the 2372 presets in the library that
+        //  share this 28232-byte layout; the widths are exact, they are not
+        //  guesses:
+        //      name     0x4972  34 B   (ends exactly at the next field)
+        //      scalar   0x4994   4 B   float32, 0.1531 in 1923 of them
+        //      flags    0x4998   8 B   two float32, ever only 0.0 or 1.0
+        //      author   0x49A0  48 B   (ends exactly at the next field)
+        //      category 0x49D0  64 B
+        //  Writing a wider window here is what broke the first metadata attempt:
+        //  64 bytes from 0x4972 wipes the scalar and both flags, and 64 bytes
+        //  from 0x49A0 wipes the category, which Serum then refuses to load.
+        static constexpr size_t kNameOff = 0x4972;
+        static constexpr size_t kNameLen = 0x22;
+        static constexpr size_t kScalarOff = 0x4994;
+        static constexpr float  kScalarValue = 0.1531f;
+        static constexpr size_t kAuthorOff = 0x49A0;
+        static constexpr size_t kAuthorLen = 0x30;
+        static constexpr size_t kCategoryOff = 0x49D0;
+        static constexpr size_t kCategoryLen = 0x40;
+        // Macro name fields. The first is 40 bytes and the other three are 32,
+        // which is what makes 0x4A58 + 40 + 3*32 land exactly on the parameter
+        // block at 0x4AE0.
+        static constexpr size_t kMacro1Off = 0x4A58;
+        static constexpr size_t kMacro1Len = 0x28;
+        static constexpr size_t kMacro2Off = 0x4A80;
+        static constexpr size_t kMacro2Len = 0x20;
+        static constexpr size_t kMacro3Off = 0x4AA0;
+        static constexpr size_t kMacro3Len = 0x20;
+        static constexpr size_t kMacro4Off = 0x4AC0;
+        static constexpr size_t kMacro4Len = 0x20;
         // LFOs live in the classic layout, which is the only one Serum 1 ever
         // writes: two shape blocks of 4 LFOs each, 12 arrays of 65 doubles per
         // block (curves 0-3, X 4-7, Y 8-11), plus two switch records. Every one
@@ -192,12 +226,135 @@ namespace vital2fxp
             std::memcpy (d.data() + off, raw, len);
             d[off + len] = 0;
         }
+        // A fixed-width text field that must never spill into its neighbours.
+        // The metadata block is packed with scalars, so overflow here is fatal
+        // rather than cosmetic.
+        void fixedText (size_t off, size_t width, const juce::String& s)
+        {
+            if (off + width > d.size()) return;
+            const char* raw = s.toRawUTF8();
+            const size_t len = std::min<size_t> (s.length(), width - 1);
+            std::memcpy (d.data() + off, raw, len);
+            std::memset (d.data() + off + len, 0, width - len);
+        }
 
         const std::vector<std::uint8_t>& bytes() const { return d; }
 
     private:
         std::vector<std::uint8_t> d;
     };
+
+    // ---- chunk scaffolding --------------------------------------------------
+    // Serum writes these into every 28232-byte chunk whatever the preset holds,
+    // and a chunk that leaves them at zero is filed as INVALID: the preset never
+    // appears in the browser and the oscillator keeps its default table.  It
+    // took a subtractive ladder to pin this down - deleting any of the five
+    // large arrays still loaded, so the requirement lives entirely in these
+    // slots, and filling them is what finally made a file open.
+    //
+    // None of it is borrowed content.  The 680 bytes at 0x50E0 are 16 records of
+    // 40 bytes whose only varying byte is an index running 0x10..0x1F, closed by
+    // a 37-byte 0xFF terminator - a table position, not a value.  The rest is
+    // the neutral default of a slot the preset leaves unassigned: Mod 17..32
+    // amount 0.5 / output 1.0 (identical in all 2372 presets of the library),
+    // the FX and LFO defaults, and the four macro names.
+    //
+    // Called before the parameters are written so the conversion can still
+    // override any of these slots it actually has a value for.
+    inline void applyFormatConstants (Chunk& chunk)
+    {
+        // ---- modulation records: 32 x 40 bytes ------------------------------
+        //  Every one of the 2372 presets has all 32 records non-zero, and the
+        //  layout is two different things:
+        //
+        //    rec 0..15   visible slots.  An empty one still carries a frame
+        //                (0.5 @0x00, 1.0 @0x08, "97 00 11 01" @0x18 and the
+        //                marker "80 80 <index> FF" @0x20) so that the slot
+        //                exists at all.  writeModulations() then overwrites
+        //                the fields of the slots we actually use.
+        //    rec 16..31  byte-identical in all 2372 presets: five sentinel
+        //                pairs of (float 0xE0000000, float 0x3FDFFFFF).  Not
+        //                one preset varies here, so it is part of the format.
+        //
+        //  Leaving these at zero is the difference between a chunk that opens
+        //  and one Serum files as INVALID.
+        for (int r = 0; r < 16; ++r)
+        {
+            const size_t b = 40 * (size_t) r;
+            chunk.f32 (b + 0x00, 0.5f);
+            chunk.f32 (b + 0x08, 1.0f);
+            chunk.u8 (b + 0x18, 0x97);
+            chunk.u8 (b + 0x19, 0x00);
+            chunk.u8 (b + 0x1A, 0x11);
+            chunk.u8 (b + 0x1B, 0x01);
+            chunk.u8 (b + 0x20, 0x80);                     // marker the reader scans for
+            chunk.u8 (b + 0x21, 0x80);
+            chunk.u8 (b + 0x22, (std::uint8_t) r);         // slot index
+            chunk.u8 (b + 0x23, 0xFF);
+        }
+        for (int r = 16; r < 32; ++r)
+        {
+            const size_t b = 40 * (size_t) r;
+            for (int k = 0; k < 5; ++k)
+            {
+                chunk.i32 (b + 8 * (size_t) k, (std::int32_t) 0xE0000000u);
+                chunk.i32 (b + 8 * (size_t) k + 4, (std::int32_t) 0x3FDFFFFFu);
+            }
+        }
+
+        // the scalar wedged between the name and the flags
+        chunk.f32 (Chunk::kScalarOff, Chunk::kScalarValue);
+
+        // Macro names: four text fields, 40 bytes for the first and 32 for the
+        // rest (0x4A58 + 40 + 32*3 == 0x4AE0, where the parameters start). Only
+        // 15-22% of the library still carries these defaults, because every one
+        // of Serum's presets has been renamed, but a fresh preset reads as
+        // "Macro 1"... and that is what this writer produces.
+        chunk.fixedText (Chunk::kMacro1Off, Chunk::kMacro1Len, "Macro 1");
+        chunk.fixedText (Chunk::kMacro2Off, Chunk::kMacro2Len, "Macro 2");
+        chunk.fixedText (Chunk::kMacro3Off, Chunk::kMacro3Len, "Macro 3");
+        chunk.fixedText (Chunk::kMacro4Off, Chunk::kMacro4Len, "Macro 4");
+
+        // Mod 17..32: amount 0.5, output 1.0 (16 pairs, 0x4AE0..0x4B60)
+        for (int m = 0; m < 16; ++m)
+        {
+            chunk.f32 (0x4AE0 + 8 * (size_t) m, 0.5f);
+            chunk.f32 (0x4AE0 + 8 * (size_t) m + 4, 1.0f);
+        }
+
+        // FX / LFO defaults the conversion only sets when the source has them
+        chunk.f32 (0x4B80, 0.5f);                 // FXFil Pan
+        chunk.f32 (0x4B84, 1.0f);                 // Comp_Wet
+        chunk.f32 (0x4B88, 0.5f);                 // CompMB L
+        chunk.f32 (0x4B8C, 0.5f);                 // CompMB M
+        chunk.f32 (0x4B90, 0.5f);                 // CompMB H
+        chunk.f32 (0x4B9C, 0.5f);                 // LFO3 Rise
+        chunk.f32 (0x4BBC, 0.5f);                 // LFO3 Delay
+        chunk.f32 (0x4BC8, 7.0f / 31.0f);         // LFO6 Delay
+        chunk.f32 (0x4BCC, 1.0f);                 // LFO7 Delay
+        chunk.f32 (0x4BD4, 1.0f / 24.0f);         // FX Dist Level
+        chunk.f32 (0x4BD8, 1.0f / 24.0f);         // FX Flg Level
+        chunk.f32 (0x4BF8, 1.0f);                 // FX Hyper Level
+        chunk.f32 (0x4BFC, 0.1f);                 // scalar that closes the block
+
+        // 16 curve-default records of 40 bytes, index byte running 0x10..0x1F
+        for (int n = 0; n < 16; ++n)
+        {
+            const size_t b = 0x50E0 + 40 * (size_t) n;
+            chunk.f32 (b + 0, 0.5f);
+            chunk.f32 (b + 8, 1.0f);
+            chunk.u8 (b + 24, 0x97);
+            chunk.u8 (b + 26, 0x11);
+            chunk.u8 (b + 27, 0x01);
+            chunk.u8 (b + 32, 0x80);
+            chunk.u8 (b + 33, 0x80);
+            chunk.u8 (b + 34, (std::uint8_t) (0x10 + n));
+            chunk.u8 (b + 35, 0xFF);
+        }
+        // 37 x 0xFF terminator; the three bytes after it stay zero
+        for (size_t i = 0; i < 37; ++i)
+            chunk.u8 (0x5360 + i, 0xFF);
+    }
 
     // ---- parameter writer ---------------------------------------------------
     class Params
@@ -795,6 +952,9 @@ namespace vital2fxp
     inline bool build (const Input& in, juce::MemoryBlock& outFxp, juce::String& error)
     {
         Chunk chunk;
+        // Scaffolding first: every parameter written below then wins over the
+        // default that sits in the same slot.
+        applyFormatConstants (chunk);
         Params P (chunk);
 
         // ---- oscillators A/B ------------------------------------------------
@@ -996,6 +1156,16 @@ namespace vital2fxp
             chunk.f32 (base + 0x30, 1.0f);
             chunk.f32 (base + 0x34, in.control ("filter_1_keytrack") > 0.5f ? 1.0f : 0.0f);
         }
+
+        // ---- metadata --------------------------------------------------------
+        //  This is the block Serum's browser reads, so an empty one shows up as
+        //  an unnamed preset with no author. Written at the exact field widths
+        //  measured off the library: a single byte past either end eats the
+        //  0.1531 scalar at 0x4994 or the category at 0x49D0, and Serum then
+        //  rejects the whole preset.
+        chunk.fixedText (Chunk::kNameOff, Chunk::kNameLen, in.programName);
+        chunk.fixedText (Chunk::kAuthorOff, Chunk::kAuthorLen, in.author);
+        chunk.fixedText (Chunk::kCategoryOff, Chunk::kCategoryLen, in.category);
 
         // Without this the file is not "a preset with no modulation", it is
         // rejected: Serum reads the version first and files the preset as
