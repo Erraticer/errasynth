@@ -106,6 +106,42 @@ namespace osui
             { "formant_resonance",  "PEAK"       },
             { "formant_spread",     "SPREAD"     },
         };
+
+        //  Nine captions shortened to the word vital puts on its own panel
+        //  (the effects sections draw these with `drawLabelForComponent(g,
+        //  TRANS("..."), x_)`), for the ones where ours said the same thing
+        //  twice or said it badly:
+        //
+        //    MOD DEPTH -> DEPTH     the row is already the modulation; "MOD"
+        //                           made it read like a modulation *amount*
+        //    VC        -> VOICES    "VC" read as a version number, not a control
+        //    LOW GAIN  -> LOW       the group chip above already says GAIN
+        //    HIGH GAIN -> HIGH      (same - three cells, one word each)
+        //    BAND GAIN -> BAND      (same)
+        //    PRE ... CUTOFF -> PRE ... CUT   two characters saved on the widest
+        //                           caption on the page
+        //
+        //  Deliberately NOT aligned: vital calls both reverb shelf cutoffs
+        //  "CUTOFF" and both shelf gains "GAIN", and calls decay time plain
+        //  "TIME". That works there because its panel is two columns under
+        //  LOW/HIGH headers with the delay in its own section; our grid is four
+        //  to six cells of peers, where a duplicated caption cannot be told
+        //  apart. The prefix stays.
+        //
+        //  Matched by full suffix, not by the trailing word, so a parameter that
+        //  merely ends the same way is not caught: `chorus_voices` is here while
+        //  `unison_voices` keeps its own rule below.
+        static const std::pair<const char*, const char*> kVitalAligned[] = {
+            { "chorus_mod_depth",       "DEPTH"        },
+            { "flanger_mod_depth",      "DEPTH"        },
+            { "phaser_mod_depth",       "DEPTH"        },
+            { "chorus_voices",          "VOICES"       },
+            { "compressor_low_gain",    "LOW"          },
+            { "compressor_high_gain",   "HIGH"         },
+            { "compressor_band_gain",   "BAND"         },
+            { "reverb_pre_low_cutoff",  "PRE LOW CUT"  },
+            { "reverb_pre_high_cutoff", "PRE HIGH CUT" },
+        };
         //  The LFO's three rate controls carry Vital's internal names, and two of
         //  them say "sync" for things that are not sync at all:
         //    sync_type = WHEN the shape restarts (Trigger / Sync / Envelope /
@@ -142,6 +178,13 @@ namespace osui
             return "TRIGGER";
 
         for (const auto& e : kFitOverrides)
+            if (full.endsWith (e.first))
+                return juce::String (e.second);
+
+        //  The vital-aligned nine (see kVitalAligned). After kFitOverrides so
+        //  that a caption which is both too wide and misnamed still gets the
+        //  width fix; none of the two lists overlaps today.
+        for (const auto& e : kVitalAligned)
             if (full.endsWith (e.first))
                 return juce::String (e.second);
 
@@ -236,6 +279,32 @@ namespace osui
         if (text.isEmpty())
             text = juce::String (name);
         return text.toUpperCase();
+    }
+
+    // ---- tooltips for the two controls whose name cannot state a direction ---
+    //  Both are cuts on the way into the reverb, and "CUT" plus a larger number
+    //  reads as "more of the thing" - except the two of them run opposite ways:
+    //
+    //    pre LOW cut  = high-pass. Higher cutoff removes MORE bass.
+    //    pre HIGH cut = low-pass.  Higher cutoff KEEPS MORE treble.
+    //
+    //  So on this pair one knob means "thinner as it goes up" and its neighbour
+    //  means "brighter as it goes up". The display name has no room for that and
+    //  the engine's description does not say it either, so the tooltip does.
+    inline juce::String paramNote (const std::string& name)
+    {
+        static const std::pair<const char*, const char*> table[] = {
+            { "reverb_pre_low_cutoff",
+              "High-pass into the reverb: higher removes more low end, so the tail "
+              "thins out as this goes up" },
+            { "reverb_pre_high_cutoff",
+              "Low-pass into the reverb: higher keeps more high end, so the tail "
+              "darkens as this goes down" },
+        };
+        for (const auto& e : table)
+            if (name == e.first)
+                return juce::String (e.second);
+        return {};
     }
 
     // ---- controls that another control switches off -------------------------
@@ -372,9 +441,17 @@ namespace osui
             addAndMakeVisible (caption_);
 
             if (const auto* d = detailsFor (name))
-                setTooltip (juce::String (d->display_name)
-                            + (d->local_description.empty() ? juce::String()
-                                                            : juce::String (" - ") + d->local_description));
+            {
+                //  paramNote wins where it exists: those two cuts are the only
+                //  controls on the page whose direction the name gets wrong.
+                const juce::String note = paramNote (name);
+                setTooltip (note.isNotEmpty()
+                                ? juce::String (d->display_name) + " - " + note
+                                : juce::String (d->display_name)
+                                      + (d->local_description.empty()
+                                             ? juce::String()
+                                             : juce::String (" - ") + d->local_description));
+            }
         }
 
         void resized() override
