@@ -4318,11 +4318,26 @@ namespace osui
     //  - otherwise the one gesture a tooltip promises here (double-click a
     //  power handle to straighten it) is the one gesture that cannot happen.
     //
-    //  Unlike vital's, this axis is normalised: the plot is worth whatever the
-    //  envelope's own span is, so the curve always fills it and a 20ms pluck and
-    //  a 10-second pad are both readable. What that costs is the right-hand
-    //  corner - the release's end is *always* at the right edge - so its
-    //  horizontal drag is a travel rather than a position; see secondsAt().
+    //  The axis is a *time window*, the way vital's is: the plot is worth
+    //  `drawWindow()` seconds, so a grid line is a time and the ruler under it
+    //  can print one. Three things come as one mechanism - the grid, the ruler
+    //  and the magnifying glass - because a grid with no time under it is
+    //  decoration, not an axis (envelope_editor.cpp:917-984, :261-279).
+    //
+    //  What is *not* copied is vital's fixed window. Vital always holds an
+    //  absolute one (4s at start) and nothing rescales it, so a 20ms pluck is a
+    //  hairline against the left edge. Here the window starts in "whole view":
+    //  it tracks the envelope's own span plus vital's own reset buffer
+    //  (kResetBuffer, 25%), which is why the plot looks exactly as it did before
+    //  any of this existed. Zooming by any means freezes it to seconds;
+    //  double-clicking the glass gives it back to the span.
+    //
+    //  The freeze on the first press matters, and it is the one real difference
+    //  in behaviour: while the window tracks the span, every pixel a corner is
+    //  dragged moves the span, which moves the window, which moves the corner
+    //  back out from under the same pixel - the gesture would chase itself. So
+    //  the press that arms a drag pins the window first, and only then is the
+    //  mapping linear the way vital's always is.
     // ========================================================================
     class EnvCurveView : public EngineView
     {
@@ -4387,7 +4402,15 @@ namespace osui
             // release has stopped the playhead: a highlight that only moved when
             // the cursor did would sit at full brightness for as long as the note
             // is held, which is the one thing a trail is not allowed to do.
-            if (trail_.advance (t))
+            //
+            // Handed a fraction of the *window*, not of the span: the trail is
+            // drawn across the plot's width, and the plot is now worth a number
+            // of seconds the span does not always fill. A shadow two metres
+            // ahead of the playhead would be worse than none.
+            const float trailPhase = t >= 0.0f
+                                   ? t * span / juce::jmax (1.0e-5f, drawWindow())
+                                   : t;
+            if (trail_.advance (trailPhase))
                 repaint();
 
             // A shadow is not a value, so "how much of the plot is alight" is the
@@ -4439,11 +4462,28 @@ namespace osui
             if (total <= 1.0e-5f || r.getWidth() < 8.0f || r.getHeight() < 6.0f)
                 return;
 
-            const float yBottom = r.getBottom() - 1.0f;
-            const float sustainY = yAt (r, sustainValue());
+            // The ruler takes its strip off the bottom of the plot rather than
+            // off the view, so every other number here - the handles, the hit
+            // test, the published census - measures against the same rectangle
+            // the curve is actually drawn in.
+            const bool gridded = griddedPlot();
+            const auto plot = gridded ? r.withTrimmedBottom (kRulerHeight) : r;
+
+            if (gridded)
+                drawGrid (g, r, plot);
+
+            // Everything up to the ruler is clipped to the plot: the curve is
+            // free to leave the window now, and a line that runs on past a
+            // zoomed edge into the knobs below would read as a bug rather than
+            // as the part that is off-screen.
+            juce::Graphics::ScopedSaveState clipped (g);
+            g.reduceClipRegion (plot.toNearestInt());
+
+            const float yBottom = plot.getBottom() - 1.0f;
+            const float sustainY = yAt (plot, sustainValue());
 
             juce::Path p;
-            p.startNewSubPath (xAt (r, total, 0.0f), yAt (r, 0.0f));
+            p.startNewSubPath (xAt (plot, 0.0f), yAt (plot, 0.0f));
 
             // Five segments, walked through the same value function the handles
             // are placed with. The delay and the hold are flat and could be one
@@ -4463,17 +4503,17 @@ namespace osui
                 for (int i = 1; i <= kSteps; ++i)
                 {
                     const float f = (float) i / (float) kSteps;
-                    p.lineTo (xAt (r, total, t0 + (t1 - t0) * f), yAt (r, segmentValue (seg, f)));
+                    p.lineTo (xAt (plot, t0 + (t1 - t0) * f), yAt (plot, segmentValue (seg, f)));
                 }
             }
 
             // the sustain level, so the flat part reads as a level and not a gap
             g.setColour (osui::kBody.withAlpha (0.4f));
-            g.drawHorizontalLine ((int) sustainY, r.getX(), r.getRight());
+            g.drawHorizontalLine ((int) sustainY, plot.getX(), plot.getRight());
 
             juce::Path filled (p);
-            filled.lineTo (r.getRight(), yBottom);
-            filled.lineTo (r.getX(), yBottom);
+            filled.lineTo (plot.getRight(), yBottom);
+            filled.lineTo (plot.getX(), yBottom);
             filled.closeSubPath();
 
             g.setColour (accent_.base.withAlpha (neu::areaAlpha (0.16f)));
@@ -4482,15 +4522,18 @@ namespace osui
             // The part of the timeline that has already been played, over the
             // fill and under the line - so the line stays the thing being read
             // and the shadow stays the thing being watched. See SweepTrail.
-            trail_.paint (g, r, accent_.base);
+            // The trail counts in fractions of the *window*, not of the span, so
+            // a zoomed-out window puts the played stretch where it really is
+            // instead of stretching it across the whole plot.
+            trail_.paint (g, plot, accent_.base);
 
             g.setColour (accent_.base);
             g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved,
                                                          juce::PathStrokeType::rounded));
 
-            // The playhead rides on top, in the same fraction of the timeline
-            // this drawing lays its stages out with.
-            drawTimeCursor (g, r, r.getX() + r.getWidth() * cursorT_, accent_.base);
+            // The playhead rides on top, at the time the stage readout named -
+            // through the same window mapping the shape is drawn with.
+            drawTimeCursor (g, plot, xAt (plot, cursorT_ * total), accent_.base);
 
             // A handle is what the pointer aims at, so it is drawn last and it is
             // drawn where handleCentre says it is - the same function the hit
@@ -4502,10 +4545,10 @@ namespace osui
 
             for (int id = 0; id < kHandleCount; ++id)
             {
-                if (! handleVisible (id, r))
+                if (! handleVisible (id, plot))
                     continue;
 
-                const auto c = handleCentre (id, r);
+                const auto c = handleCentre (id, plot);
                 const bool isPower = id >= kAttackPower;
                 const float outer = isPower ? 7.0f : 11.0f;
                 const float inner = isPower ? 3.5f : 7.0f;
@@ -4517,6 +4560,11 @@ namespace osui
                                  : juce::Colour (accent_.base).withAlpha (isPower ? 0.7f : 1.0f));
                 g.fillEllipse (juce::Rectangle<float> (inner, inner).withCentre (c));
             }
+
+            // The glass comes last, so it is on top of whatever the curve does
+            // beneath it: it parks on the sustain shelf, and a line drawn through
+            // an icon reads as a drawing mistake rather than as a button.
+            drawZoomButton (g, plot);
         }
 
     public:
@@ -4539,7 +4587,8 @@ namespace osui
                                : juce::MouseCursor::NormalCursor);
             setTooltip (on ? "Drag a corner to set its time, drag the decay corner up or down "
                              "for the sustain level, drag a small handle at a segment's middle "
-                             "to bend it, double-click one of those to straighten it"
+                             "to bend it, double-click one of those to straighten it; drag the "
+                             "glass to zoom the time axis, double-click it to fit the envelope"
                            : juce::String());
             repaint();
         }
@@ -4551,6 +4600,20 @@ namespace osui
             // view refused look exactly alike, and the click count only exists at
             // the moment of the press.
             gestureScreen_ = e.getScreenPosition();
+
+            // The glass is a button, not a handle: it has to be claimed before
+            // hitHandle() sees the press, or the nearest corner wins a press
+            // meant for the corner of the frame.
+            if (overZoomButton (e.position))
+            {
+                zoomDrag_ = true;
+                zoomLastY_ = e.position.y;
+                frozenWindow_ = effectiveWindow();
+                repaint();
+                traceZoom ("press");
+                return;
+            }
+
             beginGesture (e.position, e.getNumberOfClicks());
             traceGrab ("down", e.getNumberOfClicks());
         }
@@ -4558,19 +4621,64 @@ namespace osui
         void mouseDrag (const juce::MouseEvent& e) override
         {
             gestureScreen_ = e.getScreenPosition();
+
+            if (zoomDrag_)
+            {
+                // Per pixel, the way vital's DragMagnifyingGlass is measured
+                // (envelope_section.cpp:53-61 hands the editor a raw delta):
+                // pulling up shortens the window, which magnifies.
+                const float dy = e.position.y - zoomLastY_;
+                zoomLastY_ = e.position.y;
+                if (std::abs (dy) > 0.0f)
+                    zoomBy (std::pow (2.0f, kZoomPerPixel * dy));
+                return;
+            }
+
             applyGesture (e.position);
         }
 
         void mouseUp (const juce::MouseEvent& e) override
         {
             gestureScreen_ = e.getScreenPosition();
+
+            if (zoomDrag_)
+            {
+                zoomDrag_ = false;
+                frozenWindow_ = 0.0f;
+                repaint();
+                traceZoom ("up");
+                return;
+            }
+
             endGesture();
             traceGrab ("up", e.getNumberOfClicks());
         }
 
+        // Vital zooms on the wheel too (envelope_editor.cpp:255-259), and it is
+        // the gesture a trackpad reaches for first. Only claimed over the plot:
+        // anywhere else the wheel belongs to whatever is under it.
+        void mouseWheelMove (const juce::MouseEvent& e,
+                             const juce::MouseWheelDetails& wheel) override
+        {
+            if (! editable_ || ! griddedPlot() || ! plotArea().contains (e.position))
+            {
+                juce::Component::mouseWheelMove (e, wheel);
+                return;
+            }
+
+            zoomBy (std::pow (2.0f, -wheel.deltaY));
+        }
+
         void mouseDoubleClick (const juce::MouseEvent& e) override
         {
-            // The one double-click promise this view makes: straighten a bent
+            // The glass's own promise: back to the whole envelope.
+            if (overZoomButton (e.position))
+            {
+                resetZoom();
+                return;
+            }
+
+            // The one double-click promise the curve makes: straighten a bent
             // segment. The press that begins a double-click must not have moved
             // anything - beginGesture() refuses to arm on the second press - so
             // this is the half that does the work.
@@ -4589,6 +4697,27 @@ namespace osui
         {
             if (! editable_)
                 return;
+
+            const bool overGlass = overZoomButton (e.position);
+            if (overGlass != hoverZoom_)
+            {
+                hoverZoom_ = overGlass;
+                repaint();
+            }
+
+            if (overGlass)
+            {
+                // A corner behind the glass must not stay lit: the pointer is on
+                // the button, and a lit handle is a claim about what a drag will
+                // grab.
+                if (hover_ != kNone)
+                {
+                    hover_ = kNone;
+                    repaint();
+                }
+                setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
+                return;
+            }
 
             const int id = hitHandle (e.position);
             if (id == hover_)
@@ -4615,7 +4744,8 @@ namespace osui
                 return false;
 
             const auto origin = getScreenPosition().toFloat();
-            const auto plot = plot_.translated (origin.x, origin.y);
+            const auto area = plotArea();
+            const auto plot = area.translated (origin.x, origin.y);
 
             // The plot rectangle, not the component: the handles live in the
             // plot, and a reader that had only the component would have to know
@@ -4623,12 +4753,19 @@ namespace osui
             // here rather than inferred, because interception is what makes a
             // drag possible and "no message arrived" must not be read out of a
             // switch that was never thrown.
+            //
+            // `window` and `zoomed` join it now that the axis is a time window:
+            // a handle's `t` is in seconds and its screen x is not, so a reader
+            // that wants to check one against the other needs the divisor - and
+            // which of the two window modes produced it.
             moddrag::trace ("envplot  " + juce::String (prefix_) + "  screen "
                             + juce::String (juce::roundToInt (plot.getX())) + " "
                             + juce::String (juce::roundToInt (plot.getY())) + " "
                             + juce::String (juce::roundToInt (plot.getWidth())) + " "
                             + juce::String (juce::roundToInt (plot.getHeight()))
                             + "  span " + juce::String (totalTime(), 5)
+                            + "  window " + juce::String (drawWindow(), 5)
+                            + "  zoomed " + (zoomed_ ? "1" : "0")
                             + "  sustain " + juce::String (sustainValue(), 5)
                             + "  editable " + (editable_ ? "1" : "0"));
 
@@ -4642,10 +4779,10 @@ namespace osui
             // drawing did not place.
             for (int id = 0; id < kHandleCount; ++id)
             {
-                if (! handleVisible (id, plot_))
+                if (! handleVisible (id, area))
                     continue;
 
-                const auto c = handleCentre (id, plot_).translated (origin.x, origin.y);
+                const auto c = handleCentre (id, area).translated (origin.x, origin.y);
                 moddrag::trace ("envhandle  " + juce::String (prefix_) + handleName (id)
                                 + "  screen " + juce::String (juce::roundToInt (c.x)) + " "
                                 + juce::String (juce::roundToInt (c.y)) + " 11 11"
@@ -4702,7 +4839,7 @@ namespace osui
 
         juce::Point<float> handleCentre (int id, juce::Rectangle<float> r) const
         {
-            return juce::Point<float> (xAt (r, totalTime(), timeOf (id)), yAt (r, valueOf (id)));
+            return juce::Point<float> (xAt (r, timeOf (id)), yAt (r, valueOf (id)));
         }
 
         // vital's gates (envelope_editor.cpp:150-159), kept because they are
@@ -4714,9 +4851,17 @@ namespace osui
         bool handleVisible (int id, juce::Rectangle<float> r) const
         {
             constexpr float kMinSegmentPx = 3.0f;
+
+            // A zoomed window shows a slice of the envelope, and a handle past
+            // its right edge is not "off to one side" - it is not in this
+            // picture at all. Drawing it half outside the plot would put a grab
+            // point under the hand at a time the window does not show.
+            if (timeOf (id) > drawWindow() + 1.0e-4f)
+                return false;
+
             auto width = [&] (float seconds)
             {
-                return r.getWidth() * seconds / juce::jmax (1.0e-5f, totalTime());
+                return r.getWidth() * seconds / juce::jmax (1.0e-5f, drawWindow());
             };
 
             switch (id)
@@ -4748,20 +4893,21 @@ namespace osui
         // some handle than to nothing.
         int hitHandle (juce::Point<float> pos) const
         {
-            if (! editable_ || ! plot_.contains (pos))
+            const auto area = plotArea();
+            if (! editable_ || ! area.contains (pos))
                 return kNone;
 
             // Nothing inside the plot is farther than its own diagonal, so that
             // is the "no candidate yet" value and no <limits> include is needed.
-            float best = plot_.getWidth() * plot_.getWidth()
-                       + plot_.getHeight() * plot_.getHeight();
+            float best = area.getWidth() * area.getWidth()
+                       + area.getHeight() * area.getHeight();
             int found = kNone;
 
             for (int id = kDelay; id <= kRelease; ++id)
             {
-                if (! handleVisible (id, plot_))
+                if (! handleVisible (id, area))
                     continue;
-                const float d = handleCentre (id, plot_).getDistanceSquaredFrom (pos);
+                const float d = handleCentre (id, area).getDistanceSquaredFrom (pos);
                 if (d <= best)
                 {
                     best = d;
@@ -4771,9 +4917,9 @@ namespace osui
 
             for (int id = kAttackPower; id < kHandleCount; ++id)
             {
-                if (! handleVisible (id, plot_))
+                if (! handleVisible (id, area))
                     continue;
-                const float d = handleCentre (id, plot_).getDistanceSquaredFrom (pos);
+                const float d = handleCentre (id, area).getDistanceSquaredFrom (pos);
                 if (d < best)
                 {
                     best = d;
@@ -4791,7 +4937,6 @@ namespace osui
             hover_ = id;
 
             active_ = kNone;
-            dragSpan_ = totalTime();
             dragDownY_ = pos.y;
             dragStartPower_ = 0.0f;
 
@@ -4802,6 +4947,19 @@ namespace osui
             // start of a drag.
             if (id == kNone || clicks >= 2)
                 return false;
+
+            // Pin the window before the first pixel of travel. While the window
+            // tracks the span, dragging a corner changes the span, which changes
+            // the window, which moves the corner back out from under the same
+            // pointer - the drag would chase itself and never settle. Vital
+            // never meets this because its window is always already absolute;
+            // this line is what buys that property here.
+            if (! zoomed_)
+            {
+                zoomed_ = true;
+                windowTime_ = wholeViewWindow();
+            }
+            frozenWindow_ = effectiveWindow();
 
             if (id >= kAttackPower)
                 dragStartPower_ = powerOf (id);
@@ -4876,24 +5034,27 @@ namespace osui
                 return;
 
             active_ = kNone;
+            frozenWindow_ = 0.0f;
             repaint();
         }
 
-        // The plot's width is worth the span the drag *started* with, frozen
-        // there on purpose: vital's gesture is linear in the pointer because its
-        // window time cannot move under the hand either, and a mapping that
-        // rescaled itself as the span changed would make a long drag curve away
-        // from the pointer.
+        // The plot's width is worth the window the drag *started* with, frozen
+        // there on purpose - see the note on the window at the top of the class.
+        // vital's gesture is linear in the pointer for the same reason, and a
+        // mapping that rescaled itself as the shape changed would make a long
+        // drag curve away from the pointer.
         //
-        // It is also the only reading that works for the release corner: with a
-        // normalised axis the release's end is always at the right edge, so its
-        // `f` is always 1 and the same expression collapses to "the travel this
-        // drag has made" - which is exactly the gesture that corner should have.
+        // The release corner used to fall out of this for free: on a normalised
+        // axis its end sat exactly on the right edge, so `f` was always 1 and the
+        // expression collapsed to "the travel this drag has made". It is a real
+        // position now, because the window is 25% wider than the span at rest -
+        // so grabbing it and moving right lengthens the envelope instead of
+        // nudging it, which is what vital's release corner does too.
         float secondsAt (float x) const
         {
             const float f = juce::jlimit (0.0f, 1.0f,
                                           (x - plot_.getX()) / juce::jmax (1.0f, plot_.getWidth()));
-            return f * dragSpan_;
+            return f * drawWindow();
         }
 
         // A time is stored compressed and shown in seconds, so a gesture that
@@ -5055,11 +5216,197 @@ namespace osui
             }
         }
 
-        static float xAt (const juce::Rectangle<float>& r, float total, float t)
+        // ---- the time window ------------------------------------------------
+        //
+        //  Two modes, and the flag is what tells them apart: "whole view" tracks
+        //  the envelope's own span (so the picture never depends on how long the
+        //  envelope happens to be), and "zoomed" is a fixed number of seconds
+        //  the user chose. A zero windowTime_ is not an edge case to guard
+        //  against - it is the whole-view state itself.
+        float wholeViewWindow() const
         {
-            if (total <= 1.0e-5f)
-                return r.getX();
-            return r.getX() + r.getWidth() * t / total;
+            return juce::jmax (kMinWindowSize, totalTime() * (1.0f + kResetBuffer));
+        }
+
+        float effectiveWindow() const
+        {
+            if (! zoomed_ || windowTime_ <= 0.0f)
+                return wholeViewWindow();
+            return juce::jlimit (kMinWindowSize, kMaxWindowSize, windowTime_);
+        }
+
+        // What the picture is drawn in. Frozen while a gesture runs, which is
+        // the one difference from effectiveWindow() and the thing that makes a
+        // drag linear - see the top of the class.
+        float drawWindow() const
+        {
+            return frozenWindow_ > 0.0f ? frozenWindow_ : effectiveWindow();
+        }
+
+        // A zoomed-out plot is the whole envelope plus buffer, so the grid has
+        // room; a 40px sliver of dock has neither the width for a ruler nor the
+        // height to give up 11 of its pixels. `editable_` is in here because the
+        // ruler is a *reading* tool - it belongs on the editor, and the same
+        // class put down read-only is a picture.
+        bool griddedPlot() const
+        {
+            return editable_ && plot_.getWidth() >= 120.0f && plot_.getHeight() >= 36.0f;
+        }
+
+        juce::Rectangle<float> plotArea() const
+        {
+            return griddedPlot() ? plot_.withTrimmedBottom (kRulerHeight) : plot_;
+        }
+
+        juce::Rectangle<float> zoomButton (juce::Rectangle<float> plot) const
+        {
+            return { plot.getRight() - kZoomButtonSize - 3.0f, plot.getY() + 3.0f,
+                     kZoomButtonSize, kZoomButtonSize };
+        }
+
+        bool overZoomButton (juce::Point<float> pos) const
+        {
+            return griddedPlot() && zoomButton (plotArea()).contains (pos);
+        }
+
+        void zoomBy (float amount)
+        {
+            const float base = frozenWindow_ > 0.0f ? frozenWindow_ : effectiveWindow();
+            const float next = juce::jlimit (kMinWindowSize, kMaxWindowSize, base * amount);
+            if (std::abs (next - base) <= 1.0e-6f * juce::jmax (1.0f, base))
+                return;                             // already at an end stop
+
+            zoomed_ = true;
+            windowTime_ = next;
+            frozenWindow_ = next;                   // a drag keeps its own anchor
+            repaint();
+            traceZoom ("zoom");
+        }
+
+        void resetZoom()
+        {
+            zoomed_ = false;
+            windowTime_ = 0.0f;
+            frozenWindow_ = 0.0f;
+            repaint();
+            traceZoom ("reset");
+        }
+
+        // The grid and the ruler under it, drawn in vital's own steps
+        // (envelope_editor.cpp:917-984): a major division every 4^n/2 seconds, a
+        // minor one a quarter of that, and the minor grid faded out as the window
+        // approaches the next power. Without the fade the density jumps by four
+        // at every step and the plot flickers when a drag crosses one.
+        void drawGrid (juce::Graphics& g, juce::Rectangle<float> all,
+                       juce::Rectangle<float> plot) const
+        {
+            const float window = drawWindow();
+            if (window <= 1.0e-6f)
+                return;
+
+            const float powers = std::log (window) / std::log ((float) kRulerDivision);
+            const int division = (int) std::floor (powers);
+            const float transition = powers - (float) division;
+            const float bigChunk = std::pow ((float) kRulerDivision, (float) division) * 0.5f;
+            const float littleChunk = bigChunk / (float) kRulerDivision;
+
+            const float fade = juce::jlimit (0.0f, 1.0f, 1.0f - transition);
+            const float littleAlpha = 0.10f * fade * fade;
+
+            const int last = juce::jmin (kMaxGridLines * kRulerDivision,
+                                         (int) std::ceil (window / littleChunk) + 1);
+
+            for (int i = 1; i < last; ++i)
+            {
+                const float t = (float) i * littleChunk;
+                if (t >= window)
+                    break;
+
+                const bool major = (i % kRulerDivision) == 0;
+                const float alpha = major ? 0.20f : littleAlpha;
+                if (alpha <= 0.004f)
+                    continue;
+
+                g.setColour (osui::kBody.withAlpha (alpha));
+                g.drawVerticalLine ((int) xAt (all, t), plot.getY(), plot.getBottom());
+            }
+
+            // The ruler prints a time under every major line, and only where the
+            // text still fits: a label that runs off the right edge of a 300px
+            // plot is worse than the one before it.
+            g.setFont (osui::uifont::font (osui::metrics::kFontTiny, false));
+
+            for (int i = kRulerDivision; i < last; i += kRulerDivision)
+            {
+                const float t = (float) i * littleChunk;
+                if (t >= window)
+                    break;
+
+                const float x = xAt (all, t);
+                const auto label = formatTime (t);
+                const float width = (float) label.length() * 5.4f + 2.0f;
+                if (x + width > all.getRight())
+                    break;
+
+                g.setColour (osui::kBody.withAlpha (0.55f));
+                g.drawText (label, juce::Rectangle<float> (x + 2.0f, plot.getBottom() + 0.5f,
+                                                           width, kRulerHeight - 1.5f),
+                            juce::Justification::centredLeft, false);
+            }
+        }
+
+        // vital's formatTime (envelope_editor.cpp:26-34): milliseconds below a
+        // second, tenths above it. Seconds with an integer value lose the ".0",
+        // which is the one place this improves on the original - "1s" is a ruler
+        // mark, "1.0s" is a measurement.
+        static juce::String formatTime (float time)
+        {
+            if (time < 1.0f)
+                return juce::String (juce::roundToInt (time * 1000.0f)) + "ms";
+
+            const float seconds = std::floor (time * 10.0f) / 10.0f;
+            if (std::abs (seconds - std::floor (seconds)) < 1.0e-4f)
+                return juce::String (juce::roundToInt (seconds)) + "s";
+            return juce::String (seconds, 1) + "s";
+        }
+
+        void drawZoomButton (juce::Graphics& g, juce::Rectangle<float> plot) const
+        {
+            const auto b = zoomButton (plot);
+            const bool hot = hoverZoom_ || zoomDrag_;
+
+            // A plate under the icon: the glass parks on the sustain shelf and a
+            // curve drawn through an icon reads as a drawing mistake rather than
+            // as a button. kTextBg is the plot's own plate colour, so this is a
+            // hole in the picture and not a new element on it.
+            g.setColour (osui::kTextBg.withAlpha (0.85f));
+            g.fillRoundedRectangle (b, 3.0f);
+            g.setColour (osui::kBody.withAlpha (hot ? 0.25f : 0.12f));
+            g.drawRoundedRectangle (b, 3.0f, 1.0f);
+
+            const auto c = b.getCentre().translated (-1.2f, -1.2f);
+            constexpr float kRadius = 4.0f;
+            g.setColour (accent_.base.withAlpha (hot ? 1.0f : 0.65f));
+            g.drawEllipse (juce::Rectangle<float> (kRadius * 2.0f, kRadius * 2.0f).withCentre (c), 1.3f);
+            g.drawLine (c.x + kRadius * 0.72f, c.y + kRadius * 0.72f,
+                        c.x + kRadius * 1.6f, c.y + kRadius * 1.6f, 1.4f);
+        }
+
+        void traceZoom (const char* what) const
+        {
+            if (! moddrag::traceEnabled() || ! isShowing())
+                return;
+
+            moddrag::trace ("envwindow  " + juce::String (prefix_) + "  " + what
+                            + "  window " + juce::String (drawWindow(), 5)
+                            + "  whole " + juce::String (wholeViewWindow(), 5)
+                            + "  zoomed " + (zoomed_ ? "1" : "0")
+                            + "  total " + juce::String (totalTime(), 5));
+        }
+
+        float xAt (const juce::Rectangle<float>& r, float t) const
+        {
+            return r.getX() + r.getWidth() * t / juce::jmax (1.0e-5f, drawWindow());
         }
 
         static float yAt (const juce::Rectangle<float>& r, float value)
@@ -5156,9 +5503,36 @@ namespace osui
 
         // The span the plot's width is worth, frozen when the press landed, and
         // the two readings a power drag is measured from. See secondsAt().
-        float dragSpan_ = 0.0f;
         float dragDownY_ = 0.0f;
         float dragStartPower_ = 0.0f;
+
+        // ---- the window -----------------------------------------------------
+        //
+        //  `zoomed_` false is "whole view": the window tracks the span and
+        //  windowTime_ is not read at all. True means the user picked a number
+        //  of seconds, and only then is it clamped into the range. `frozenWindow_`
+        //  is non-zero only while a gesture runs (see drawWindow).
+        bool zoomed_ = false;
+        float windowTime_ = 0.0f;
+        float frozenWindow_ = 0.0f;
+
+        // The glass under the pointer, and the drag that a press on it starts.
+        // Kept beside the handle state rather than inside it: the glass is not a
+        // handle - it is not hit-tested, it is not published, and it moves the
+        // window instead of the shape.
+        bool hoverZoom_ = false;
+        bool zoomDrag_ = false;
+        float zoomLastY_ = 0.0f;
+
+        // vital's numbers, at their values because the *feel* is what was copied.
+        static constexpr float kResetBuffer = 0.25f;      // kResetBuffer
+        static constexpr float kMinWindowSize = 0.01f;
+        static constexpr float kMaxWindowSize = 64.0f;
+        static constexpr float kZoomPerPixel = 0.02f;     // kMouseWheelSensitivity
+        static constexpr float kRulerHeight = 11.0f;      // one kFontTiny line
+        static constexpr int kRulerDivision = 4;          // kRulerDivisionSize
+        static constexpr int kMaxGridLines = 40;
+        static constexpr float kZoomButtonSize = 16.0f;
 
         // Where the last gesture said it was, in screen coordinates. An edit that
         // lands in the wrong place and one that never arrived look identical from
