@@ -5160,10 +5160,39 @@
      int length = data["length"];
      int sample_rate = data["sample_rate"];
  
-@@ -337,6 +636,13 @@
+@@ -337,6 +636,42 @@
      std::unique_ptr<mono_float[]> buffer = std::make_unique<mono_float[]>(length);
      utils::pcmToFloatData(buffer.get(), pcm_data.get(), length);
  
++    // OpenSynth fork patch. "A preset is the whole table" - and until this, the
++    // load path did not say so. setZoneSample replaces one zone, so a one-zone
++    // preset dropped onto an engine that already held eight left zones 1-7
++    // carrying the *previous* preset's audio, key range and gain. They stayed
++    // mapped (publishBank rebuilds the key map from every zone) and they stayed
++    // audible, so the result was a hybrid: the new sample, plus the old keys
++    // plugged into the gaps. It also hid itself, because the next save wrote
++    // only the selected zone - the leftovers were then not just wrong, they
++    // were unrecoverable. Clearing first makes "load" mean what it says.
++    //
++    // Deliberately after the decode, not at the top of the function: a preset
++    // whose audio fails to decode throws before this line and leaves the
++    // engine's current sample alone rather than emptying it on the way out.
++    //
++    // M3 will replace this clear with a whole-table read. The guard it needs is
++    // the same either way: this is the one place where a load starts from a
++    // known state instead of from whatever was playing before.
++    {
++      auto fresh = std::make_unique<Bank>();
++      fresh->zones.emplace_back();   // default keys, default edit, no audio
++      // The name too, not just the geometry: a default Zone names itself ""
++      // (sample_source.h:119), and an empty cell in the table is a worse answer
++      // than the one a freshly initialised engine gives. This is also what makes
++      // "load onto a busy engine" and "load onto a fresh one" land on the same
++      // table, which is the property the probe checks.
++      fresh->zones[0].name = kDefaultName;
++      publishBank(std::move(fresh), 0, true);
++    }
++
 +    // OpenSynth fork patch. The edit goes in first, the PCM second, because
 +    // setZoneSample recomputes the play window from whatever edit is already on
 +    // the zone. A preset load starts from the first zone, which is the only zone
@@ -5174,7 +5203,7 @@
      if (data.count("samples_stereo")) {
        MemoryOutputStream decoded_stereo(length * sizeof(int16_t));
        std::string wave_data_stereo = data["samples_stereo"];
-@@ -358,42 +664,122 @@
+@@ -358,42 +693,122 @@
      last_quantized_transpose_ = 0.0f;
      sample_index_ = 0;
      sample_fraction_ = 0.0f;
@@ -5304,7 +5333,7 @@
        reset_value -= reset_offset;
      }
      
-@@ -412,23 +798,26 @@
+@@ -412,23 +827,26 @@
      else
        bounce_mask_ = 0;
  
@@ -5345,7 +5374,7 @@
        phase_mult.set(i, 1.0f / (1 << index));
      }
  
-@@ -438,14 +827,19 @@
+@@ -438,14 +856,19 @@
  
      poly_float* raw_output = output(kRaw)->buffer;
      poly_float current_fraction = sample_fraction_;
@@ -5368,7 +5397,7 @@
        poly_float index_phase = utils::max(adjusted, 0.0f) * phase_mult;
        poly_float fraction_phase = current_fraction * phase_mult;
        
-@@ -455,8 +849,13 @@
+@@ -455,8 +878,13 @@
  
        t = utils::maskLoad(t, poly_float(1.0f) - t, current_bounce);
  
@@ -5383,7 +5412,7 @@
  
        matrix interpolation_matrix = utils::getCatmullInterpolationMatrix(t);
        matrix value_matrix = utils::getValueMatrix(audio_buffers, start_indices);
-@@ -464,19 +863,38 @@
+@@ -464,19 +892,38 @@
        raw_output[i] = interpolation_matrix.multiplyAndSumRows(value_matrix);
        VITAL_ASSERT(utils::isContained(raw_output[i]));
  
@@ -5425,7 +5454,7 @@
      }
  
      bounce_mask_ = current_bounce;
-@@ -490,13 +908,22 @@
+@@ -490,13 +937,22 @@
      for (int i = 0; i < num_samples; ++i) {
        current_pan_amplitude += delta_pan_amplitude;
        poly_float level = utils::clamp(level_input[i], zero, max);
