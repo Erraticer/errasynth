@@ -67,7 +67,8 @@ git cherry -v main HEAD                  # 哪些还没进 main
 | `tools/ai_provider_test.cpp` + `.ps1` | **离线断言**（独立 TU，只 include `ai/*.h`） |
 | `tools/ai_measure_probe.py` | 真机·命令级：`analyze` 的 12 个字段与可重复性 |
 | `tools/ai_tool_probe.py` + `ai_measure_stub.py` | 真机·工具级：测→改→测闭环；stub 兼校验 tools schema |
-| `tools/ai_session_probe.py` | 真机·会话级：跑一轮 → 杀掉进程 → 冷启动，读第二次请求的 `messages` 判断会话是否真的回来了 |
+| `tools/ai_session_probe.py` | 真机·会话级：跑一轮 → 杀掉进程 → 冷启动，读第二次请求的 `messages` 判断会话是否真的回来了（会话目录走 `ERRA_AI_SESSION_DIR`，不碰真实数据） |
+| `tools/scan_ai_async_captures.py` | 静态·`callAsync` 捕获检查：`this` 必须走 `SafePointer`、不许引用捕获。`--self-test` 自测 8 例 |
 | `Source/ControlServer*.cpp` | 控制端命令。`ControlServer_Analyze.cpp` = `analyze`/`render` |
 | `Source/ai/AiProviderProtocol.h` | 各家 provider 的协议差异（OpenAI 兼容 / Anthropic / Gemini） |
 

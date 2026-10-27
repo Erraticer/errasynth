@@ -438,8 +438,21 @@ private:
         return juce::Time::getCurrentTime().toISO8601 (true);
     }
 
+    // ERRA_AI_SESSION_DIR points the whole store somewhere else, on the same
+    // contract as ERRA_SYNTH_TAB and ERRA_SYNTH_AI_NOTES: it changes where the
+    // test writes, never what a shipped plugin would do.
+    //
+    // It exists because a test could not isolate this any other way.
+    // userApplicationDataDirectory comes from SHGetKnownFolderPath, so pointing
+    // %APPDATA% at a temp folder changes nothing - the probe tried that first and
+    // ended up writing into the user's real conversations (and, because it only
+    // cleaned up files it had created itself, appending to an existing one on
+    // every run). See AGENT_PITFALLS.md 12.2.
     static juce::File directory()
     {
+        if (const char* elsewhere = std::getenv ("ERRA_AI_SESSION_DIR"))
+            return juce::File (juce::String::fromUTF8 (elsewhere));
+
         return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
                    .getChildFile ("ErraSynth")
                    .getChildFile ("ai")
