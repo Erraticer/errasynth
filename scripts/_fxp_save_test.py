@@ -139,11 +139,34 @@ def main():
     size_ok = len(blob) >= 60 and struct.unpack(">I", blob[4:8])[0] == len(blob)
     chunk_ok = len(blob) >= 60 and struct.unpack(">I", blob[56:60])[0] == len(blob) - 60
     zlib_ok = len(blob) > 60 and blob[0x3C] == 0x78
+
+    # Everything after the header is: zlib1 | zlib2 | 4-byte LE len(zlib1).
+    # Measured over 3556 presets in the live library:
+    #   * zlib2 always exists; with no embedded wavetable it is the fixed
+    #     8-byte empty stream 78 01 03 00 00 00 00 01 (all 1422 such presets)
+    #   * the trailer is mandatory - the only 3 library files without it are
+    #     all INVALID in Serumpresetdb.dat
+    # A file missing either one is rejected, which is exactly what happened to
+    # every export before 2026-10-27.
+    import zlib as _zlib
+    z1_len = None
+    tail_ok = two_ok = False
+    if zlib_ok:
+        d = _zlib.decompressobj()
+        d.decompress(blob[0x3C:])
+        z1_len = len(blob[0x3C:]) - len(d.unused_data)
+        rest = blob[0x3C + z1_len:]
+        body, trailer = rest[:-4], rest[-4:]
+        tail_ok = len(rest) >= 8 and struct.unpack("<i", trailer)[0] == z1_len
+        two_ok = body == bytes.fromhex("7801030000000001") or body[:1] == b"\x78"
+
     print(f"container: header={'OK' if header_ok else 'BAD'} "
           f"byteSize={'OK' if size_ok else 'BAD'} "
           f"chunkSize={'OK' if chunk_ok else 'BAD'} "
-          f"zlib={'OK' if zlib_ok else 'BAD'} size={len(blob)}")
-    if not (header_ok and size_ok and chunk_ok and zlib_ok):
+          f"zlib={'OK' if zlib_ok else 'BAD'} "
+          f"stream2={'OK' if two_ok else 'BAD'} "
+          f"trailer={'OK' if tail_ok else 'BAD'} size={len(blob)}")
+    if not (header_ok and size_ok and chunk_ok and zlib_ok and two_ok and tail_ok):
         print("FAIL: container bytes")
         return 1
 

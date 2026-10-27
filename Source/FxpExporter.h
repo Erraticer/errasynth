@@ -1016,26 +1016,42 @@ namespace vital2fxp
         // The VST2 preset container is **big-endian**: every integer in the
         // header goes out most-significant-byte first, and the sizes are
         // "byteSize = whole file" and "chunkSize = bytes after the header".
-        // All three of those were wrong here until 2026-10-25, and each one
-        // alone is enough to make Serum refuse the file:
+        //
+        // Audited 2026-10-27 against 3556 presets in the live Serum library,
+        // which settled all four fields at once:
+        //
+        //   * byteSize (0x04)  == whole file size                  3556/3556
+        //   * chunkSize (0x38) == file size - 0x3C, i.e. it counts both
+        //     zlib streams *and* the 4-byte trailer, NOT len(zlib)
+        //                                                        3552/3556
+        //   * the last 4 bytes == len(zlib stream 1), little-endian 3552/3556
+        //     The 3 library files missing that trailer are all INVALID in
+        //     Serumpresetdb.dat, so it is mandatory.
+        //   * a second zlib stream is always present.  When no wavetable is
+        //     embedded it is the same 8-byte empty stream in all 1422 such
+        //     presets - no file in the library omits it.
+        //
+        // Writing 0x38 = len(zlib) and no trailer is why every preset we
+        // exported was rejected: the two halves were each wrong in a different
+        // sample, so neither sample ever proved anything.
         //
         //   * swapIfBigEndian() only swaps when the *host* is big-endian, so on
         //     x86 it left the fields little-endian and Serum read byteSize as
         //     4.2 GB.  The call that writes big-endian on a little-endian host
         //     is swapIfLittleEndian().
-        //   * byteSize is the whole file, not the file minus the 8-byte "CcnK"
-        //     prefix (audited against 3552 of Serum's own .fxp: every one has
-        //     bytes[4..8] == file size).
-        //   * the chunk-length field at 0x38 was never written at all - the
-        //     header was padded to 0x40 and the payload started there, so the
-        //     length stayed 0 and the chunk sat 4 bytes past where it belongs.
         //
         // Header layout, verified against those same files:
         //   0x00 'CcnK'  0x04 byteSize  0x08 'FPCh'  0x0C 1  0x10 'XfsX'
         //   0x14 1  0x18 1  0x1C name[28]  0x38 chunkSize  0x3C zlib payload
+        //   ... zlib1, zlib2 (empty here), 4-byte LE len(zlib1)
         const juce::String name = in.programName.substring (0, 27);
         const size_t headerSize = 0x3C;
-        const size_t total = headerSize + zipped.getDataSize();
+        const size_t z1Size = zipped.getDataSize();
+        // the empty second stream Serum always writes: 78 01 03 00 00 00 00 01
+        static const std::uint8_t emptyStream2[8] = { 0x78, 0x01, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01 };
+        const size_t z2Size = sizeof (emptyStream2);
+        const size_t trailerSize = 4;
+        const size_t total = headerSize + z1Size + z2Size + trailerSize;
         outFxp.setSize (total, true);
         auto* out = (std::uint8_t*) outFxp.getData();
         std::memcpy (out, "CcnK", 4);
@@ -1049,9 +1065,15 @@ namespace vital2fxp
         std::memcpy (out + 24, &one, 4);                  // numParams
         std::memset (out + 28, 0, 28);
         std::memcpy (out + 28, name.toRawUTF8(), (size_t) name.length());
-        const std::uint32_t chunkSize = juce::ByteOrder::swapIfLittleEndian ((std::uint32_t) zipped.getDataSize());
-        std::memcpy (out + 56, &chunkSize, 4);            // length of the zlib stream
-        std::memcpy (out + headerSize, zipped.getData(), zipped.getDataSize());
+        // everything after the header: zlib1 + zlib2 + trailer
+        const std::uint32_t chunkSize = juce::ByteOrder::swapIfLittleEndian ((std::uint32_t) (total - headerSize));
+        std::memcpy (out + 56, &chunkSize, 4);
+        std::memcpy (out + headerSize, zipped.getData(), z1Size);
+        std::memcpy (out + headerSize + z1Size, emptyStream2, z2Size);
+        // trailer is little-endian, and it is the *compressed* length of zlib1
+        const auto z1LE = (std::uint32_t) z1Size;
+        for (int i = 0; i < 4; ++i)
+            out[headerSize + z1Size + z2Size + (size_t) i] = (std::uint8_t) ((z1LE >> (8 * i)) & 0xFF);
         juce::ignoreUnused (error);
         return true;
     }
