@@ -6126,14 +6126,21 @@ namespace osui
             if (! moddrag::traceEnabled() || line_ == nullptr || ! isShowing())
                 return;
 
-            const auto origin = getScreenPosition().toFloat();
-            const auto plot = plot_.translated (origin.x, origin.y);
+            // Both corners, for the same reason as the handle census in the
+            // envelope's view: `plot_` is in component units and the screen is
+            // not, so at any size step but 100% a rect built from the component
+            // size and a screen origin is wrong by the step. This line had no
+            // reader yet, which is exactly why it was worth correcting before a
+            // reader arrived and calibrated against it.
+            const auto tl = localPointToGlobal (plot_.getTopLeft().roundToInt());
+            const auto br = localPointToGlobal (plot_.getBottomRight().roundToInt());
+            const auto plot = juce::Rectangle<int>::leftTopRightBottom (tl.x, tl.y, br.x, br.y);
 
             juce::String text (tag + "        screen "
-                               + juce::String (juce::roundToInt (plot.getX())) + " "
-                               + juce::String (juce::roundToInt (plot.getY())) + " "
-                               + juce::String (juce::roundToInt (plot.getWidth())) + " "
-                               + juce::String (juce::roundToInt (plot.getHeight()))
+                               + juce::String (plot.getX()) + " "
+                               + juce::String (plot.getY()) + " "
+                               + juce::String (plot.getWidth()) + " "
+                               + juce::String (plot.getHeight())
                                + "  renders " + juce::String (line_->getRenderCount())
                                + "  points " + juce::String (line_->getNumPoints())
                                + "  at " + juce::String (gestureScreen_.x)
@@ -6576,12 +6583,22 @@ namespace osui
             if (! moddrag::traceEnabled() || ! isShowing())
                 return;
 
-            const auto origin = getScreenPosition();
-            moddrag::trace ("zonepicker panel " + (panelBounds() + origin).toString());
+            //  Converted through the parent chain, not offset by a screen
+            //  origin: the rows are laid out in component units, and at 75% they
+            //  cover three quarters of the distance the old arithmetic claimed -
+            //  a test aiming at a row would have hit a different row.
+            auto toScreen = [&] (juce::Rectangle<int> r)
+            {
+                const auto tl = localPointToGlobal (r.getTopLeft());
+                const auto br = localPointToGlobal (r.getBottomRight());
+                return juce::Rectangle<int>::leftTopRightBottom (tl.x, tl.y, br.x, br.y);
+            };
+
+            moddrag::trace ("zonepicker panel " + toScreen (panelBounds()).toString());
 
             for (int i = 0; i < entries_.size(); ++i)
                 moddrag::trace ("zonepicker row " + juce::String (i) + " "
-                                + (rowBounds (i) + origin).toString());
+                                + toScreen (rowBounds (i)).toString());
         }
 
         ostheme::ThemeColour accent_;
