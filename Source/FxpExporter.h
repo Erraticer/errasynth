@@ -384,8 +384,18 @@ namespace vital2fxp
     //  Vital LineGenerator points -> Serum's classic 65-double arrays. Serum
     //  keeps three parallel arrays per LFO (curve / X / Y) at the fixed 520-byte
     //  stride, and the shape ends at the first X that reaches 1.0 (buildShape()
-    //  on the read side trims from there). A denser Vital curve therefore gets
-    //  resampled onto 65 evenly spaced points. Power -> curve undoes lfoToVital.
+    //  on the read side trims from there).
+    //
+    //  So the 65 slots are *not* 65 samples - they are a control-point list plus
+    //  fill. Measured over 18984 LFO slots in the local library:
+    //      slots after the last control point   (1.0, 1.0)   98.6% of them
+    //      slot 64                              (0.0, 0.0)   88%
+    //      real control points                  2 (9989) / 3 (7243) - rarely more
+    //  The first version of this writer emitted 65 evenly spaced points, which
+    //  put the first X of 1.0 at slot 64: Serum then saw a 65-node curve instead
+    //  of the two or three the engine actually held, and every segment got
+    //  re-bent by the sampling. Write the points as they are; only curves with
+    //  more than 64 points get resampled.
     inline double lfoSampleAt (const std::vector<double>& xs,
                               const std::vector<double>& ys,
                               const std::vector<double>& fallback,
@@ -413,15 +423,89 @@ namespace vital2fxp
         const size_t offX = block + Chunk::kLfoStride * (4 + slot);
         const size_t offY = block + Chunk::kLfoStride * (8 + slot);
 
+        // ---- control points, as the engine holds them --------------------
+        std::vector<double> xs, ys, pws;
+        const size_t n = std::min (shape.x.size(), shape.y.size());
+        xs.reserve (n + 1);
+        ys.reserve (n + 1);
+        pws.reserve (n + 1);
+        for (size_t i = 0; i < n; ++i)
+        {
+            double x = juce::jlimit (0.0, 1.0, shape.x[i]);
+            // Serum assumes X never goes backwards; a 0.25 -> 0.2 fold would
+            // make it stop reading at the fold.
+            if (! xs.empty() && x < xs.back())
+                x = xs.back();
+            xs.push_back (x);
+            ys.push_back (juce::jlimit (0.0, 1.0, shape.y[i]));
+            pws.push_back (i < shape.power.size() ? shape.power[i] : 0.0);
+        }
+
+        // Vital's default triangle - the same curve every untouched LFO in the
+        // library carries (X = 0, .5, 1; Y = 1, 0, 1). A single point has no
+        // segment and the reader drops it outright, so treat it as empty too.
+        if (xs.size() < 2)
+        {
+            xs = { 0.0, 0.5, 1.0 };
+            ys = { 1.0, 0.0, 1.0 };
+            pws = { 0.0, 0.0, 0.0 };
+        }
+
+        // The curve has to reach x = 1 or Serum never finds the end of it.
+        if (xs.back() < 1.0 - 1e-9)
+        {
+            xs.push_back (1.0);
+            ys.push_back (ys.back());
+            pws.push_back (0.0);
+        }
+
+        // Only a curve with more points than slots needs resampling. The
+        // power values no longer line up per segment after that, so those
+        // segments fall back to straight (0.5) either way.
+        if (xs.size() > Chunk::kLfoPoints - 1)
+        {
+            const size_t target = Chunk::kLfoPoints - 1;
+            std::vector<double> rx (target), ry (target), rp (target, 0.0);
+            for (size_t i = 0; i < target; ++i)
+            {
+                const double t = (double) i / (double) (target - 1);
+                rx[i] = (i + 1 == target) ? 1.0 : t;
+                ry[i] = juce::jlimit (0.0, 1.0, lfoSampleAt (xs, ys, {}, t));
+            }
+            xs = std::move (rx);
+            ys = std::move (ry);
+            pws = std::move (rp);
+        }
+
+        // Fill to (1.0, 1.0), sentinel at the last slot.
+        //  Curve values are floats widened to 8 bytes on disk, and Serum's own
+        //  "straight" value is not a clean 0.5: 1227236 of the library's 1228000
+        //  values read back as 0.4999999701976776, i.e. the float just below
+        //  0.5 widened to a double. Writing that exact value keeps the block
+        //  byte-identical to a real preset instead of 3e-8 off it.
+        const double neutralCurve = (double) std::nextafter (0.5f, 0.0f);
         for (size_t i = 0; i < Chunk::kLfoPoints; ++i)
         {
-            const double t = (double) i / (double) (Chunk::kLfoPoints - 1);
-            const double y = lfoSampleAt (shape.x, shape.y, {}, t);
-            const double pw = lfoSampleAt (shape.x, shape.power, { 0.0 }, t);
-            const double curve = 0.5 + pw / (2.0 * serum_tables::kLfoPowerScale);
-            chunk.f64 (offCurve + 8 * i, juce::jlimit (0.0, 1.0, curve));
-            chunk.f64 (offX + 8 * i, juce::jlimit (0.0, 1.0, t));
-            chunk.f64 (offY + 8 * i, juce::jlimit (0.0, 1.0, y));
+            const bool real = i < xs.size();
+            chunk.f64 (offX + 8 * i, real ? xs[i] : 1.0);
+            chunk.f64 (offY + 8 * i, real ? ys[i] : 1.0);
+            chunk.f64 (offCurve + 8 * i, neutralCurve);
+        }
+        chunk.f64 (offX + 8 * (Chunk::kLfoPoints - 1), 0.0);
+        chunk.f64 (offY + 8 * (Chunk::kLfoPoints - 1), 0.0);
+
+        // Per-segment bend, one value per span between control points. 0.5 is a
+        // straight line and is what 1227236 of 1228000 library values hold;
+        // Vital power -12..12 maps onto 0..1 around it (lfoToVital inverse).
+        const size_t segments = xs.size() > 1 ? xs.size() - 1 : 0;
+        for (size_t i = 0; i < segments && i < Chunk::kLfoPoints; ++i)
+        {
+            const double pw = i < pws.size() ? pws[i] : 0.0;
+            if (std::abs (pw) < 1e-6)
+                continue;
+            chunk.f64 (offCurve + 8 * i,
+                       (double) (float) juce::jlimit (0.02, 0.98,
+                                                      neutralCurve + pw / (2.0 * (double) serum_tables::kLfoPowerScale)));
         }
     }
 
