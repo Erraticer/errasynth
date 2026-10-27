@@ -12,6 +12,9 @@ that answers anything answers a malformed schema too - which is exactly how a
 `"required": {}` shipped and refused every reply with a 400.
 
 usage: ai_tool_probe.py        (STUB_PORT=<port> to avoid a clash)
+
+The session it produces goes to a throwaway store (ERRA_AI_SESSION_DIR), not to
+the user's own folder - a probe is not a conversation anybody wants to resume.
 """
 import json
 import os
@@ -22,9 +25,13 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PY = sys.executable
-EXE = os.environ.get(
-    "LIVE_EXE",
-    r"D:\osb-ws_agent-preset\ErraSynth_artefacts\Release\Standalone\ErraSynth.exe")
+# C:\osb is main's build tree, so it is the one worth defaulting to; the branch
+# tree is a fallback only because a branch may be built while main is not. A
+# hardcoded branch path dies the moment that branch is merged.
+RELEASE = r"ErraSynth_artefacts\Release\Standalone\ErraSynth.exe"
+CANDIDATES = [os.path.join(t, RELEASE) for t in (r"C:\osb", r"D:\osb-ws_agent-preset")]
+EXE = os.environ.get("LIVE_EXE") or next(
+    (c for c in CANDIDATES if os.path.exists(c)), CANDIDATES[0])
 PORT = int(os.environ.get("STUB_PORT", "8191"))
 # Outside the repo: a probe run should not leave a log the next `git status` has
 # to explain.
@@ -47,6 +54,15 @@ env["ERRA_SYNTH_AI_ENDPOINT"] = "http://127.0.0.1:%d/plan" % PORT
 env["ERRA_SYNTH_AI_SEND"] = "measure, change, measure"
 env["ERRA_SYNTH_AI_NOTES"] = os.path.join(tempfile.gettempdir(), "errasynth_ai_probe_notes.md")
 
+# This probe is about tools, not about sessions, but every round it runs is a
+# real conversation and it gets written to the real store. Left alone it puts
+# the scripted turn ("measure, change, measure") into the user's own folder and
+# points last.json at it, so the next time they open the AI page that is what
+# they see. Give it a throwaway store.
+env["ERRA_AI_SESSION_DIR"] = tempfile.mkdtemp(prefix="errasynth_ai_tool_sessions_")
+
+print("exe: %s" % EXE)
+print("store: %s" % env["ERRA_AI_SESSION_DIR"])
 ed = subprocess.Popen([EXE], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                       env=env, cwd=HERE)
 print("editor pid %d, stub pid %d, stub port %d" % (ed.pid, stub.pid, PORT))
