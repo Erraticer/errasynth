@@ -925,6 +925,28 @@ float ErraSynthAudioProcessor::lfoPhase (int index)
     return juce::jlimit (0.0f, 1.0f, fraction / 0.9f);
 }
 
+float ErraSynthAudioProcessor::lfoPhaseNote (int index)
+{
+    if (vital == nullptr)
+        return -1;
+    auto* engine = vital->getEngine();
+    if (engine == nullptr)
+        return -1;
+    const auto* status = engine->getStatusOutput ("lfo_" + std::to_string (index) + "_phase");
+    if (status == nullptr)
+        return -1;
+
+    const float encoded = status->value()[0];
+    if (status->isClearValue (encoded))
+        return -1;
+
+    //  The integer part lfoPhase floors away. It is (note count & 0xf) + 1, so
+    //  it is a serial for "the voice behind this readout was just given a new
+    //  note" - which is exactly the event that makes a retriggered LFO's phase
+    //  fall without anything having been swept.
+    return (int) std::floor (encoded);
+}
+
 float ErraSynthAudioProcessor::envPhase (int index)
 {
     if (vital == nullptr)
