@@ -791,9 +791,9 @@ D:/errasynth/ErraSynth.exe                                             <- 装机
 | ④ | `producers_module.h:35` | 同名槽位同步（… `kNoteCount, kNote, kNumInputs`） |
 | ⑤ | `producers_module.cpp:56` | `sampler_->useInput(input(kNote), SampleModule::kNote);` |
 | ⑥ | `synth_voice_handler.cpp:153` | `producers_->plug(note(), ProducersModule::kNote);` |
-| ⑦ | `sample_source.cpp:702` | `poly_float zone_key = input(kNote)->at(0);`，`sample_source.cpp:719` 改成 `round(zone_key[i])` 查表；`input_midi = midi - zone_root` 仍用 `midi` |
+| ⑦ | `sample_source.cpp:731` | `poly_float zone_key = input(kNote)->at(0);`，`sample_source.cpp:748` 改成 `round(zone_key[i])` 查表；`input_midi = midi - zone_root` 仍用 `midi` |
 
-**★ `kNoteCount` 是真实输入槽，不是"数量"。** 插槽前先查了这一点：`sample_source.cpp:927` 用
+**★ `kNoteCount` 是真实输入槽，不是"数量"。** 插槽前先查了这一点：`sample_source.cpp:956` 用
 `input(kNoteCount)->at(0)` 喂 `encodePhaseAndVoice(phase, …)` ⇒ 12 个槽**全是真槽**，`kNumInputs`
 是"下一个"。所以"插在 `kNoteCount` 之后"恰好做到**已有索引一个都不动**，不是巧合。
 
@@ -983,8 +983,9 @@ int  getBankVersion()                     // ★ M2a 新增：表变没变（与
 | **B2** | 表格 ↔ 键区图**双向联动**：点行高亮块，拖块更新行 | 手动 |
 | **B3** | 拖边缘改 L/H-Key 吸附半音；中央改 Root | 手动 |
 | **B4** | 禁止重叠：拖到邻居身上时**自动切邻居**或拒绝并提示 | 手动 |
+| **C0** | **载入是"换整张表"，不是"换 zone 0"**：清场后旧 zone 的音/键/增益一个都不留 | ✅ **已实测 2026-10-27**，`tools/zone_reload_test.ps1` 7/7（含 B 对照 + 与全新引擎同表）；修前实测 3 个 zone 里 2 个残留**且照样发声** |
 | **C1** | 多 zone 存盘 / 读回 round-trip 一致 | 存→读→再存，JSON 比对 |
-| **C2** | **旧预设读回不炸**：`jsonToState` 对缺键加存在性判断（现在 `data["length"]` 是无条件取键，`sample_source.cpp:367`） | 拿旧 `.errasynth` 载入 |
+| **C2** | **旧预设读回不炸**：`jsonToState` 对缺键加存在性判断（现在 `data["length"]` 是无条件取键，`sample_source.cpp:628`） | 拿旧 `.errasynth` 载入 |
 | **C3** | 容器：预设不因 zone 数线性爆炸 | 体积测量 |
 
 ---
@@ -1034,8 +1035,8 @@ int  getBankVersion()                     // ★ M2a 新增：表变没变（与
 ### 10.1 "解耦"这半为什么不需要动引擎（拍板 ② 的前提）
 
 拍板 ② 听起来是"把强耦合改成解耦"，但引擎里**本来就没有耦合**：`setZoneRange` 与 `setZoneRoot`
-各自只钳到 `[0, 127]`，互不知道对方；`root` 在引擎侧只出现一次 —— `sample_source.cpp:731`
-的 `zone_root.set(i, ...)`，喂给变调，**没有任何键区判定读它**。而 `sample_source.cpp:747-748`
+各自只钳到 `[0, 127]`，互不知道对方；`root` 在引擎侧只出现一次 —— `sample_source.cpp:760`
+的 `zone_root.set(i, ...)`，喂给变调，**没有任何键区判定读它**。而 `sample_source.cpp:776-777`
 只在 `input(kKeytrack)` 为真时才把 `root` 用进 `input_midi = midi - zone_root`。
 
 ⇒ 所以"解耦"是**已经成立的事实**，缺的只是一个按钮。真正需要改的是 `seedZones()` 里那段

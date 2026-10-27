@@ -82,6 +82,13 @@
 | **多 zone 存不进预设** | 只序列化选中那一个；容器已拍 **C 混合**，实施归 M3，**未开工** | 大，动用户数据 |
 | 切片 / 力度层 / round robin | 没有 | —— |
 
+**已修（2026-10-27）：载入不清场。** 单 zone 预设盖到已经有 8 个 zone 的实例上时，
+`setZoneSample(0,...)` 只换 zone 0，**zone 1-7 连同旧 PCM、旧键区、旧增益原地留着**，
+`publishBank` 重建键盘映射时把它们一起算进去 ⇒ 照样弹得出来；再存盘只写选中那一个 ⇒
+杂交体被洗成干净的单 zone，旧数据永久没了。现在 `jsonToState` 读完音频后先
+`publishBank(空 Bank)` 再灌 zone 0（`sample_source.cpp:639-666`）。判据与复现见
+`tools/zone_reload_test.ps1`（**7 项**，含 B 对照 + "载入后与全新引擎同表"）。
+
 **明确不做**：重叠 zone（第一版）；试听时的竖线播放头（亮光就够了，和按 note 播一致）。
 
 ---
@@ -108,6 +115,7 @@
 | 器具 | 项数 | 要 GUI |
 |---|---|---|
 | `tools/zone_test.ps1` | **76** | ✗ 不需要构建树，可与别的线并行 |
+| `tools/zone_reload_test.ps1` | **7** | ✗ 同上，但它**把 `D:/vital` 的 `sample_source.cpp` 一起编进来**，所以改源码不必先构建（见第 7 节第 7 条） |
 | `tools/_zt_out/_light_probe.py` | **16** | ✓ 亮光（A）+ REC 全链路（B） |
 | `tools/_zt_out/_preview_probe.py` | **13** | ✓ 试听本体，含"不是 patch"两条证明 |
 | `_ws/_rec_probe.py` | 22 | ✓ REC 链路 |
@@ -121,7 +129,7 @@ trace 在 `%APPDATA%/ErraSynth/drag_trace_<pid>.log`，要 `moddrag::traceEnable
 
 ---
 
-## 7. 六个坑
+## 7. 七个坑
 
 **1. `upsampleLength()` 骗人。** 上采样层 `insert` 在 vector **头部**（`sample_source.cpp:222`）
 ⇒ `kUpsampleTimes=1` 时 `buffer()` 是**原始层**。长度用 `originalLength()`、**不乘因子**、
@@ -146,6 +154,12 @@ md5 全对但 stamp 是旧提交。装机前必须 `scripts/build-line.ps1 -Conf
 **6. 负对照很便宜。** 把改动临时改回旧行为、重建、跑探针，确认**恰好那几条红、其余全绿**。
 两次构建 ~35 s/次。本块实测：去掉亮光与 take 分流 ⇒ 恰好 6 条红（A2/A3/B5/B6/B8/B9），
 其余 10 条照绿，**包括"照样有声"那两条** —— 这才把"亮光坏了"和"探针没按到"分开。
+
+**7. `tools/zone_test.ps1` 量的是"上次构建"，不是你刚改的源码。** 它只编 `zone_test.cpp`，
+其余符号链接 `C:\osb` 的 `ErraSynthProducers.lib`。改 `D:/vital` 的 `.cpp` 之后直接跑它，
+**加的代码一行都没进去** —— 2026-10-27 实测：清场写完、探针仍报 `zoneCount=3`，白查一轮。
+要么先构建，要么用 `tools/zone_reload_test.ps1`（它把 `sample_source.cpp` 编进 obj，
+链接器就不会再从 `.lib` 里拉那一个成员；若哪天失效，症状是 `LNK2005`，不是错答案）。
 
 ---
 
