@@ -846,8 +846,85 @@ ls -d /tmp/tmp.* | while read d; do [ -d "$d/src" ] && rm -rf "$d"; done
 
 ---
 
-## 4. M2：zone 编辑 UI（overlay 三段式）
+### 3.20 ★ M2c 收尾（2026-10-28）：右键 Split / Delete、长表滚动、">16" 的真实落点
 
+§3.15 的"仍要做（→ M2c）"里有两件在这一轮落地：右键菜单、长表。数值框与 auto-map 早已完成
+（见 §3.15 那道段的"两件事已经进来了"）。**拖文件到行**仍未做。
+
+#### (a) 引擎多了 `Sample::splitZone(index, key)`
+
+`split` 看起来纯 UI，实际不是：把一行拆成两行、两行**听同一段音频**，需要拿到 PCM —— 而
+UI 侧只知道长度与采样率（`zoneSampleLength` / `zoneSampleRate`），拿不到 buffer 去喂
+`setZoneSample`。照着做只能复制一份音频，8 个 zone 各 5 s 就是 54 MB × 2。
+
+`Bank::data` 是 `vector<shared_ptr<SampleData>>`，`cloneBank()` 本来就只复表不复音频
+（`:310-316`），所以共享是现成的：
+
+```cpp
+Zone right = src;                       // name / root / gain / edit 全带走
+next->zones[index].high_key = key - 1;  // 左半
+right.low_key = key;                    // 右半
+next->insertZone (index + 1, right, next->data[index]);   // 同一个 shared_ptr
+```
+
+- **拒绝而不钳位**：`key <= low_key`（左半无键）与 `key > high_key`（越过右端）都返回 `-1`，
+  一行都不动；满表（`kMaxZones`）同样返回 `-1` —— 钳位会把用户没指的切点搬走。
+- **右端边界合法**：`key == high_key` 时右半只有 1 个键，这是两个拒绝之间的那一格。
+- **名字不在这里造**：引擎不产文案；UI 拆完调 `setZoneName(made, base + " b")`，两行同名是
+  一张读不出来的表。
+
+#### (b) 右键菜单
+
+- **表格行**：右键 → `Split at <row root>` / `Delete zone`。行没有键轴，切点用它自己的 root
+  （行已经把它当"中心"报出来了）。
+- **键区图**（sheet 模式才有）：右键 → 切点是**指针下的键**（`keyAt(p.x)`）。
+- 单 zone 时 Delete 禁用；切点不在区间内 / 满表时 Split 禁用 —— **菜单项的可用态与引擎的
+  拒绝条件是同一组判断**，否则点了没反应会被读成按钮坏了。
+- 回调是 `showMenuAsync` + `Component::SafePointer`：菜单打开期间预设载入可以把这个对象送走。
+- 菜单本身是独立顶层窗口，**截图抓不到**，所以打开时发一条
+  `zoneoverlay menu row=.. cut=.. split=on|off delete=on|off`。
+
+#### (c) "超过 ~16 个 zone 切列表视图" —— 落地方式与 §4.4 决策 3 不同，原因在代码里
+
+**在 compact 下 `mapH()` 恒为 0**，而全仓唯一的调用是 `zoneOverlay_->setCompact (true)`
+（`ErraSynthEditor.cpp:6561`）⇒ **这张表从来没有键区图**，每行的 strip 与下面的键盘已经
+在画键区。所以"色带在 >16 密度下点不准"这件事在本实现里不存在，`§4.4 决策 3` 的诉求由
+**表格 + 滚动**承接，而不是"切到另一个视图"。这一轮补的是两件具体的：
+
+| 件 | 改动 | 理由 |
+|---|---|---|
+| **滚动提示** | `paintScrollHint()`：表格右边缘 3px 的 thumb，`maxScroll()>0` 才画 | 滚轮是**看不见的状态**。实测 8 个 zone、`uiScale=0.75` 时窗口只有 4 行可见，第 5 行之后的唯一线索是最后一行被切了一半 —— 读起来像画错了，不像"还有" |
+| **seed 上限 8 → 32** | `ERRA_SYNTH_ZONE_EDIT=<n>`（`ErraSynthEditor.cpp:4712`） | 8 是"测试不需要更长"时的数；长表正是这一轮要验的，20 行的表只能由 20 行起。`seedZones()` 自己钳到 `kMaxZones`，这里只是旗标的上限 |
+
+`mapH()` 的密度分支（`denseZones()` ⇒ 64）留在代码里，对 sheet 模式正确 —— 但要说清：
+**今天没有任何调用点会走到它**。
+
+#### (d) 判据
+
+| 器具 | 数字 | 覆盖 |
+|---|---|---|
+| `tools/zone_test.ps1` | **88 项全绿**（原 76 + **A17 的 12 项**） | split 的引擎语义：切点、两半、共享音频、四个拒绝（含满表）、右端一格 |
+| `tools/zone_reload_test.ps1` | **7 项** | 上一轮的"载入清场"回归 |
+| `_ws/_m2c_density.py`（未进仓） | 3 条 trace 断言 | 20 行表、滚轮把 `scroll` 推起来（124 / maxscroll 481）、右键发出 `menu row=4 cut=28 split=on delete=on` |
+| 截图 `_ws/m2c/02_menu.png` | —— | 20 行表、右边缘的滚动 thumb、选中的 Zone 5、名条 `[5/20]` |
+
+**A17 里有一条自我修正值得记**：验证"两半音频独立"时第一版用 `tone()` 造两份相同长度的
+素材，两边都是 `kSampleLength` ⇒ 无论实现对不对都通过。改成 `kSampleLength/2` 之后才有
+区分力（实测 `left 8192, right 4096`）。
+
+#### (e) 没做的，与为什么
+
+- **点菜单项 → split 的端到端**没做自动化：`PopupMenu` 是独立顶层窗口，probe 拿不到它的
+  坐标；试过按键盘 Down/Enter 驱动，但窗口在 150% 缩放下**逻辑/物理坐标差 0.75 倍**，
+  右键落点只能靠试。UI 侧真正新增的只有三行（调 API、改名、`resync`），引擎行为已被 A17
+  的 12 条钉住 ⇒ 认为够，但这就是"没验"。
+- **一屏 4 行**：`uiScale=0.75` + 554px 窗口下，表格带只剩 ~140px。这是既有的高度预算
+  （`kCompactKeysH=46` + 24 的标题带 + 键盘），不是这一轮引入的。要更多行只能改布局预算，
+  属于另一件事。
+
+---
+
+## 4. M2：zone 编辑 UI（overlay 三段式）
 ### 4.1 复用的现成模板
 
 编辑器已有"铺满整个窗口的 overlay"机制，**范本就是 `WavetableEditorOverlay`（695 行）**：
@@ -1120,13 +1197,14 @@ UI 上 `SampleView` 升级为"当前选中 zone 的编辑器"；name bar（`kBar
 | 1 | ~~A1 的位对位差分~~ | ✅ **已完成（2026-10-11）** | `tools/zone_dump.{cpp,ps1}` + `tools/zone_compare.ps1`。旧版侧由 `git show 8fb8457^:patches/vital-errasynth.patch` 打进 `..\vital-src` 快照得到（落 `_zt_scratch\old-engine`）；两侧各自内嵌自己的 `sample_source.cpp`，链接 `C:\osb` **同一批**库。**34 case / 1,114,112 样本 / 4,456,448 字节逐字节相同**，SHA-256 两侧一致，另做两道阴性对照。数字、ABI 论证与跑法见 §3.12 |
 | 2 | ~~A2/A3/A4/A5/A7/A9/A10/A11/A12 的行为验证~~ | ✅ **已完成（2026-10-11）** | `tools/zone_test.{cpp,ps1}`，**32 项全绿**（原 23 项 + A12 的 9 项：`out` 之后的淡出），数字见 §3.11 / §3.13。不需要 M2 的 overlay：zone API 已在引擎里，直接驱动 `SampleSource` 即可 |
 | 3 | ~~`out` 之后是保持还是静音~~ | ✅ **已定并实做（2026-10-11，erra 选 B+）** | 现在 loop 关时播放头钳在 `out` 并**直流保持**（继承自改动前"文件末尾"的行为）。若"裁剪"应意味着静音，改法是 loop 关且越过 `window_end` 时把 `raw_output` 写零。测试已把现状写成断言，改了会有回声（§3.11）。**现已按 B+ 落地并实测**：裁过的 zone 越过 `out` 后约 5 ms 淡出到恰好静音，没裁过的一行不动，A1 重跑仍逐字节全等（§3.13） |
-| 4 | **钳位的界面提示**（G6 后半） | 未做 | M2：采样页 caption 显示"已截断到 40s" |
+| 4 | ~~**钳位的界面提示**（G6 后半）~~ | ✅ **已修（2026-10-27）** | 不再是"静默截断"：入口直接**拒绝**并把理由送回状态栏（`kMaxZoneSamples` + `refuse()`，`PluginProcessor.cpp:3444-3450`），REC 的 TO SAMPLE 走同一道闸（`RecordingPage.h:547-551`）⇒ caption 里那条"已截断到 40s"不必再写，因为没有东西被截断 |
 | 5 | ~~**M1 已知限制**：`round(bent_midi)` 查表~~ | ✅ **已实做（2026-10-15）**，见 **§3.19** | 加 `kNote` 输入：枚举插在 `kNoteCount` 之后（已有索引不动）、`SampleModule` / `ProducersModule` 两处同名槽、`SynthVoiceHandler::createProducers()` 接 `note()`、`sample_source.cpp` 查表改用 `input(kNote)`。**关键区分**：`bent_midi_` 是 portamento/bend 的**结果**，`note()` 是 portamento 的**目标**（`synth_voice_handler.cpp:246-247` 分别 plug 成 `kSource` / `kTarget`）⇒ zone 选择跟**按下的键**，变调跟 bend。`zone_test` 加了 A16「滑音穿过边界不换 zone」并做了**负对照**（改回旧查表 ⇒ 该条红、其余 74 项全绿）；补丁已重生成、**A1 双构建逐字节全等（34 case / 1,114,112 样本）** |
 | 6 | ~~`scripts/_zone_refs_check.py`（§4.5）~~ | ✅ **已落地并提交** `a863a0f`（§10 之④） | 三层检查：1/2 档（文件解析 + 行数 + `a<=b`）硬失败；3 档（"引用左边最近一个标识符形状的反引号片段"里的词，问被引那几行有没有）默认只报 SUSPECT，`--strict` 才失败。实测 1/2 档 **44 过 / 0 不过**，21 条可疑抽查**全为真漂移**。两个错误转弯的做法与代价见 §4.5 |
 | 7 | **zone 表进预设**（整表序列化） | **容器已拍板：C 混合**（2026-10-15）；实施归 M3（§7） | 单 zone 保持内嵌 PCM（**现状零变化**），多 zone 才落文件夹。`stateToJson` / `jsonToState` 现在只写读**选中 zone 一个** ⇒ 多 zone 仍**存不进预设**，直到 M3 做完。**兼容性硬约束**：`jsonToState` 读到**没有 `zones` 字段**的老预设，必须逐点读回老字段，不能当空表 |
 | 8 | ~~**REC 页的 `Z` 死按钮**（M2b 回归）~~ | ✅ **已修（2026-10-11，erra 选 A）** | 根因：`bar_.setZonesVisible(true)` 写在 `SampleView` 的**构造函数**里，而 `SampleView` 被多处复用（`RecordingPage.h:115` 也造一个，但全篇不给 `onZones` 赋值 ⇒ `Z` 画出却点了无事）。**方案 A 已落地**：opt-in 从 ctor 移到宿主 —— `SampleView` 加 `setZonesButtonVisible(bool)`（默认关），SAMPLE 页显式打开 ⇒ REC 与 `ModuleTrain` 那条失效列自然无 Z。见 §3.17(b) |
 | 9 | **overlay「点空白处关闭」** | ❌ **不做**（2026-10-15 erra 拍板选 C） | M2b 的 overlay 是准模态（铺满 `body_`、点带外 `mouseDown` 直接 `return`）。§3.16 加了 `×` 后退出已有两条路（ESC / ×），第三条不值一行改动 |
 | 10 | ~~**`tools/` 下按名杀进程**~~ | ✅ **已修并提交** `f1d8c52` | 8 个文件 / **9 处**（`verify_import_report.py` 是唯一有两处的），全部改成 `erra_procs.kill_instances_of(EXE)`（按路径，读不到 Path 的一律放过 = 宁可少杀不可错杀）。四个文件随之不再需要 `import subprocess`。**反向对照**已做：同一时刻用 `taskkill /IM` 扫一次，装机点金丝雀**确实死** ⇒ 那五条 PASS 不是哑的。见 §3.17(a) |
+| 11 | ~~**M2c 剩余两件**：右键 `Split / Delete`、>16 zone 的长表~~ | ✅ **已完成（2026-10-28）**，见 §3.20 | 引擎加 `Sample::splitZone`（右半共享左半的 PCM，零拷贝，拒绝而非钳位）；UI 加右键菜单 + 表格滚动 thumb + seed 上限 8→32。**>16 的落点与 §4.4 决策 3 不同**：compact 下没有键区图（`mapH()` 恒 0），长表由表格自己承接 |
 
 **M1 状态：已完成（2026-10-11）；行为验证、零回归、`out` 语义均已完成（同日）。** 落地内容 = 引擎 zone 管道 + 每 zone 一份 Edit + 方案 C 运行期播放窗（trim / level / `out` 后淡出进音频，§3.13）+ G6 钳位修复；构建、三件套、补丁校验全绿；A2/A3/A4/A5/A7/A9/A10/A11/A12 由 `tools/zone_test` 实测通过（**32 项全绿**，§3.11 / §3.13）；**A1 由 `tools/zone_dump` 双构建逐字节差分通过 —— 34 case / 1,114,112 样本全等（§3.12；B+ 与 M2a 落地后各重跑一次仍全等）**。
 
@@ -1142,6 +1220,15 @@ UI 上 `SampleView` 升级为"当前选中 zone 的编辑器"；name bar（`kBar
 
 ---
 
-*本文件由 opensynth fork 侧提案，未改动 `SAMPLER_PLAN.md`。行号核对日期 2026-10-11；**M1 已于当日实做完成**，记录见 §3.10；行为与零回归验证见 §3.11 / §3.12；`out` 之后的语义（B+ 淡出）见 §3.13；**M2a 的 zone 表读写口见 §3.14；M2b 的 zone 地图见 §3.15，其关闭按钮补丁见 §3.16；按路径清场与 REC 的 `Z` 收口见 §3.17；overlay 的视觉语言对齐见 §3.18；**`kNote` 输入（滑音穿界不换采样）见 §3.19**。**§10 的四个待拍板项、§13 的第 5/7/9/10 条已于 2026-10-15 全部拍板，回执见 §12.1；其中 §13 第 7 条（M3 容器）选 C，尚未开工。***
+**M2c 收尾状态：已完成（2026-10-28）。** 见 §3.20。引擎新增 `Sample::splitZone(index, key)`
+（右半与左半**共享同一份 PCM**，`Bank::data` 是 `shared_ptr` 的 vector ⇒ 零拷贝；拒绝而不是
+钳位）；UI 加右键 `Split at <key>` / `Delete zone`（表格行用 root 当切点、键区图用指针下的键，
+可用态与引擎的拒绝条件同一组判断）、表格右边缘的 3px 滚动 thumb、`ERRA_SYNTH_ZONE_EDIT` 的
+seed 上限 8 → 32。**`§4.4 决策 3`（>16 切列表视图）的实现结论与原文不同**：compact 下
+`mapH()` 恒为 0（全仓唯一调用是 `setCompact(true)`），这张表从来没有键区图 ⇒ 长表的诉求由
+「表格 + 滚动」承接。补丁已重生（`setup-vital.sh --check` 64 文件干净）；`zone_test`
+**88 项全绿**（A17 12 条）、`zone_reload_test` 7/7。
+
+*本文件由 opensynth fork 侧提案，未改动 `SAMPLER_PLAN.md`。行号核对日期 2026-10-11；**M1 已于当日实做完成**，记录见 §3.10；行为与零回归验证见 §3.11 / §3.12；`out` 之后的语义（B+ 淡出）见 §3.13；**M2a 的 zone 表读写口见 §3.14；M2b 的 zone 地图见 §3.15，其关闭按钮补丁见 §3.16；按路径清场与 REC 的 `Z` 收口见 §3.17；overlay 的视觉语言对齐见 §3.18；**`kNote` 输入（滑音穿界不换采样）见 §3.19；M2c 的 Split / 长表见 §3.20**。**§10 的四个待拍板项、§13 的第 5/7/9/10 条已于 2026-10-15 全部拍板，回执见 §12.1；其中 §13 第 7 条（M3 容器）选 C，尚未开工。***
 
 *本文件里所有 `文件:行` 引用可用 `scripts/_zone_refs_check.py` 自查（§4.5）：`python scripts/_zone_refs_check.py`。2026-10-15 实测 —— 1/2 档 **62 条全过 / 0 不过**，3 档 25 条可疑（**逐条看过，全是启发式的假报警**或上游别处早就有的漂移）。**§3.19 落地时它自己抓到了 5 条被本轮改动顶漂的引用**（`sample_source.cpp:915→927`、`:735-736→747-748`、`:719→731`，`synth_voice_handler.cpp:239-240→246-247`、`:256-261→263-268`，以及 `producers_module.cpp:60→64` / `:125→129`），已逐条按内容核实后改正 —— 这就是 §4.5 那把尺子的第一次实战。另一条线此刻在同一工作区里改 `Source/ui/ErraSynthEditor.{h,cpp}`、`FxPedals.h`、`ModDrag.h`，所以那些行号仍在变，别按文档里的号去改。`D:/vital` 不是 git 仓库，**逐条归因做不到**）。*

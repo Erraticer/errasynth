@@ -75,7 +75,7 @@
 
 | 缺 | 现状 | 代价 |
 |---|---|---|
-| **40 秒以上的文件被静默砍掉** | `kMaxSize = 1764000`（`sample_source.cpp:518`），`min(size, kMaxSize)` 之后**界面不报错** | 改一处常量 + 一条提示，极小 |
+| ~~**40 秒以上的文件被静默砍掉**~~ | ✅ **已修（2026-10-27）**：入口直接**拒绝**并把理由送回状态栏（`kMaxZoneSamples` + `refuse()`，`PluginProcessor.cpp:3444-3450`），REC 的 TO SAMPLE 走同一道闸（`RecordingPage.h:547-551`）。`sample_source.cpp:518` 那个 `kMaxSize` 仍在，但已经轮不到它来截断 | —— |
 | 按 note 播不套 fade / curve | 引擎侧注释自己写着 "The fades and curves stay export-only" | 要加每样本包络 |
 | 没有循环点 | 只有整文件 `sample_loop` + 乒乓 `sample_bounce` | 中 |
 | 没有起播偏移 / 反向 / one-shot | 起播只由 `reset_value` 定 | 小 |
@@ -90,6 +90,32 @@
 `tools/zone_reload_test.ps1`（**7 项**，含 B 对照 + "载入后与全新引擎同表"）。
 
 **明确不做**：重叠 zone（第一版）；试听时的竖线播放头（亮光就够了，和按 note 播一致）。
+
+### zone 表：右键菜单与长表（2026-10-28）
+
+| 操作 | 结果 | 进引擎？ |
+|---|---|---|
+| **表格行上右键** | 菜单：`Split at <该行 root>` / `Delete zone` | **✓** `Sample::splitZone` / `removeZone` |
+| **键区图上右键**（sheet 模式才有） | 切点 = **指针下的键** | **✓** 同上 |
+| 单 zone 时 | `Delete zone` 灰；切点不在区间内或满 128 行时 `Split` 灰 | —— 判断与引擎的拒绝条件同一组 |
+| **滚轮**（在表格上） | 一行一格滚动 | ✗ 只动 `scroll_` |
+| 表格右边缘的 3px 竖条 | 滚动位置，`maxScroll()>0` 才画 | ✗ 画的 |
+
+**Split 不复制音频。** 右半拿到的是左半那份 PCM 的**同一个 `shared_ptr`**
+（`Bank::data` 是 `vector<shared_ptr<SampleData>>`，`cloneBank()` 只复表），所以拆一个 40 s 的
+采样只多一个 `Zone` 结构，不多 54 MB。也因此它必须由引擎做：UI 侧只有长度和采样率
+（`zoneSampleLength` / `zoneSampleRate`），拿不到 buffer 去喂 `setZoneSample`。
+
+**`Split` 的三种拒绝**（返回 `-1`，表一行不动）：`key <= low_key`（左半没键）、
+`key > high_key`（越过右端）、满 `kMaxZones`。`key == high_key` 是合法的 —— 右半一个键。
+
+**拆完的名字**是 UI 给的：`<原名> b`。引擎不产文案，两行同名是一张读不出来的表。
+
+**">16 个 zone 自动切列表视图"（§4.4 决策 3）的落地与原文不同**：`SampleZoneOverlay` 在本仓
+**只有 compact 一种形态**（`ErraSynthEditor.cpp:6561` 是唯一的 `setCompact`），而 compact 下
+`mapH()` 恒为 0 ⇒ **这张表从来没有键区图**，每行的 strip 加下面的键盘已经在画键区。所以长表
+的诉求由「表格 + 滚动」承接，`mapH()` 里那段密度分支今天没有调用点会走到。
+
 
 ---
 
@@ -114,8 +140,15 @@
 
 | 器具 | 项数 | 要 GUI |
 |---|---|---|
-| `tools/zone_test.ps1` | **76** | ✗ 不需要构建树，可与别的线并行 |
+| `tools/zone_test.ps1` | **88** | ✗ 不需要构建树，可与别的线并行（`-BuildTree <树>` 指到本线的树，否则它链 `C:\osb` 的**旧**归档） |
 | `tools/zone_reload_test.ps1` | **7** | ✗ 同上，但它**把 `D:/vital` 的 `sample_source.cpp` 一起编进来**，所以改源码不必先构建（见第 7 节第 7 条） |
+| `_ws/_m2c_density.py`（**未进仓**） | 3 条 trace + 截图 | ✓ 抢鼠标约 3 s |
+
+`zone_test` 的 A17 是 split 的引擎侧（12 条）。UI 侧的菜单**没有**端到端自动化：`PopupMenu` 是
+独立顶层窗口，探针拿不到它的坐标（`_ws/_m2c_split.py` 试过，受 150% 下逻辑/物理坐标差 0.75
+所限没跑通）。可自动化的部分在 `_m2c_density.py`：右键后 trace 里会出现
+`zoneoverlay menu row=.. cut=.. split=on|off delete=on|off` —— 菜单开在**哪一行**、**哪些项可用**
+都能断言，只有"点了项之后"那一步没有。
 | `tools/_zt_out/_light_probe.py` | **16** | ✓ 亮光（A）+ REC 全链路（B） |
 | `tools/_zt_out/_preview_probe.py` | **13** | ✓ 试听本体，含"不是 patch"两条证明 |
 | `_ws/_rec_probe.py` | 22 | ✓ REC 链路 |
