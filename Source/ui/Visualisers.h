@@ -4743,9 +4743,37 @@ namespace osui
                 || plot_.getWidth() < 8.0f || plot_.getHeight() < 6.0f)
                 return false;
 
-            const auto origin = getScreenPosition().toFloat();
+            // Both corners go through the transform chain, not just the origin.
+            //
+            // `plotArea()` is in component units and the screen is not, and the
+            // two part company as soon as `uiScale` is anything but 1: the body
+            // sits under a 0.75 transform, so a 334px-wide plot covers 250.5px
+            // of screen. Publishing the component width beside a screen origin
+            // made this rect a third too wide, and a reader that trusted it
+            // aimed 125px to the right of the glass - into the block next door,
+            // which answered with nothing at all. Handles were wrong by the same
+            // mechanism but less visibly: correct at the plot's top-left, off by
+            // up to a quarter of the width at the far end.
+            //
+            // Converting the far corner rather than multiplying by a remembered
+            // scale is what makes this hold under any transform, including ones
+            // added later: whatever the parent chain does, both ends see it.
             const auto area = plotArea();
-            const auto plot = area.translated (origin.x, origin.y);
+            const auto tl = localPointToGlobal (area.getTopLeft().roundToInt());
+            const auto br = localPointToGlobal (area.getBottomRight().roundToInt());
+            const auto plot = juce::Rectangle<int>::leftTopRightBottom (tl.x, tl.y, br.x, br.y);
+            const float scaleX = area.getWidth()  > 1.0f ? (float) plot.getWidth()  / area.getWidth()  : 1.0f;
+            const float scaleY = area.getHeight() > 1.0f ? (float) plot.getHeight() / area.getHeight() : 1.0f;
+
+            // `handleCentre` answers in the plot's own space, so a point becomes
+            // a screen point by taking its distance from the plot's top-left,
+            // scaling that, and adding the converted corner - not by scaling an
+            // absolute coordinate, which would scale the inset too.
+            const auto toScreen = [&] (juce::Point<float> p)
+            {
+                return juce::Point<float> ((float) plot.getX() + (p.x - area.getX()) * scaleX,
+                                           (float) plot.getY() + (p.y - area.getY()) * scaleY);
+            };
 
             // The plot rectangle, not the component: the handles live in the
             // plot, and a reader that had only the component would have to know
@@ -4759,10 +4787,10 @@ namespace osui
             // that wants to check one against the other needs the divisor - and
             // which of the two window modes produced it.
             moddrag::trace ("envplot  " + juce::String (prefix_) + "  screen "
-                            + juce::String (juce::roundToInt (plot.getX())) + " "
-                            + juce::String (juce::roundToInt (plot.getY())) + " "
-                            + juce::String (juce::roundToInt (plot.getWidth())) + " "
-                            + juce::String (juce::roundToInt (plot.getHeight()))
+                            + juce::String (plot.getX()) + " "
+                            + juce::String (plot.getY()) + " "
+                            + juce::String (plot.getWidth()) + " "
+                            + juce::String (plot.getHeight())
                             + "  span " + juce::String (totalTime(), 5)
                             + "  window " + juce::String (drawWindow(), 5)
                             + "  zoomed " + (zoomed_ ? "1" : "0")
@@ -4782,10 +4810,18 @@ namespace osui
                 if (! handleVisible (id, area))
                     continue;
 
-                const auto c = handleCentre (id, area).translated (origin.x, origin.y);
+                // Same rulers as the plot above: the offset is in component
+                // units and the origin is on screen, so the offset gets the
+                // plot's own scale. The hit size goes with it - a box that
+                // stayed 11 component px would be a third larger than the
+                // handle it describes once the body is scaled down.
+                const auto c = toScreen (handleCentre (id, area));
                 moddrag::trace ("envhandle  " + juce::String (prefix_) + handleName (id)
-                                + "  screen " + juce::String (juce::roundToInt (c.x)) + " "
-                                + juce::String (juce::roundToInt (c.y)) + " 11 11"
+                                + "  screen "
+                                + juce::String (juce::roundToInt (c.x)) + " "
+                                + juce::String (juce::roundToInt (c.y))
+                                + " " + juce::String (juce::roundToInt (11.0f * scaleX))
+                                + " " + juce::String (juce::roundToInt (11.0f * scaleY))
                                 + "  t " + juce::String (timeOf (id), 5)
                                 + "  v " + juce::String (valueOf (id), 5));
             }
@@ -5686,9 +5722,21 @@ namespace osui
             if (line_ == nullptr || points_.empty() || ! isShowing())
                 return;
 
-            const auto origin = getScreenPosition().toFloat();
+            // Converted at both corners for the same reason as the envelope's
+            // census: component units and screen units only agree while the body
+            // is unscaled, and a point at the far end of a 0.75-scaled plot was
+            // published a quarter of the plot's width away from where it is.
             const int count = line_->getNumPoints();
-            const auto plot = plot_.translated (origin.x, origin.y);
+            const auto tl = localPointToGlobal (plot_.getTopLeft().roundToInt());
+            const auto br = localPointToGlobal (plot_.getBottomRight().roundToInt());
+            const auto plot = juce::Rectangle<int>::leftTopRightBottom (tl.x, tl.y, br.x, br.y);
+            const float scaleX = plot_.getWidth()  > 1.0f ? (float) plot.getWidth()  / plot_.getWidth()  : 1.0f;
+            const float scaleY = plot_.getHeight() > 1.0f ? (float) plot.getHeight() / plot_.getHeight() : 1.0f;
+            const auto toScreen = [&] (juce::Point<float> p)
+            {
+                return juce::Point<float> ((float) plot.getX() + (p.x - plot_.getX()) * scaleX,
+                                           (float) plot.getY() + (p.y - plot_.getY()) * scaleY);
+            };
 
             // The plot rectangle, not the component rectangle: the handles are
             // positioned in the plot, and a caller that had the component would
@@ -5696,10 +5744,10 @@ namespace osui
             // one to the other. Both this line and the edit line report the same
             // rectangle under the same field name for that reason.
             moddrag::trace ("curve       screen "
-                            + juce::String (juce::roundToInt (plot.getX())) + " "
-                            + juce::String (juce::roundToInt (plot.getY())) + " "
-                            + juce::String (juce::roundToInt (plot.getWidth())) + " "
-                            + juce::String (juce::roundToInt (plot.getHeight()))
+                            + juce::String (plot.getX()) + " "
+                            + juce::String (plot.getY()) + " "
+                            + juce::String (plot.getWidth()) + " "
+                            + juce::String (plot.getHeight())
                             + "  points " + juce::String (count)
                             + "  drawn " + juce::String ((int) points_.size())
                             + "  renders " + juce::String (line_->getRenderCount()));
@@ -5712,10 +5760,13 @@ namespace osui
             auto dump = [&] (const juce::String& kind, int index, juce::Point<float> centre,
                              const juce::String& engine)
             {
-                const auto box = juce::Rectangle<float> (11.0f, 11.0f).withCentre (centre);
+                const auto box = juce::Rectangle<float> (11.0f * scaleX, 11.0f * scaleY)
+                                     .withCentre (centre);
                 moddrag::trace ("handle " + kind + " " + juce::String (index) + "  screen "
                                 + juce::String (juce::roundToInt (box.getX())) + " "
-                                + juce::String (juce::roundToInt (box.getY())) + " 11 11"
+                                + juce::String (juce::roundToInt (box.getY()))
+                                + " " + juce::String (juce::roundToInt (box.getWidth()))
+                                + " " + juce::String (juce::roundToInt (box.getHeight()))
                                 + "  engine " + engine);
             };
 
@@ -5724,12 +5775,12 @@ namespace osui
             for (int i = 0; i < count && i < (int) points_.size(); ++i)
             {
                 const auto engine = line_->getPoint (i);
-                dump ("pt", i, pointCentre (i, plot_) + origin,
+                dump ("pt", i, toScreen (pointCentre (i, plot_)),
                       juce::String (engine.first, 5) + " " + juce::String (engine.second, 5));
             }
 
             for (int i = 0; i + 1 < count; ++i)
-                dump ("pw", i, segmentCentre (i, plot_) + origin,
+                dump ("pw", i, toScreen (segmentCentre (i, plot_)),
                       juce::String (line_->getPower (i), 5));
         }
 

@@ -46,7 +46,15 @@ EDITOR_W = 1060.0                                   # osui::metrics::kWidth, log
 # The steps the editor may be drawn at - osui::kUiScales in UiSettings.h. Kept
 # here as well rather than asked of the running app, because a probe needs the
 # divisor before there is a window to ask.
-UI_SCALE_STEPS = (1.0, 1.25, 1.5, 1.75, 2.0)
+#
+# These must match the C++ table exactly, and 0.75 is the step that matters most
+# in practice: it is the one the editor is most often left at on this machine,
+# and a table without it does not fail loudly - it snaps 0.75 up to 1.0, after
+# which `dpi_scale()` returns 1.128 for a display that is really at 1.5, and
+# every coordinate derived from it is off by a quarter of its distance from the
+# window's corner. That was the "DPI trap": the numbers looked like a plausible
+# scale, so nothing anywhere reported an error.
+UI_SCALE_STEPS = (0.75, 1.0, 1.25, 1.5, 2.0)
 
 
 def ui_scale():
