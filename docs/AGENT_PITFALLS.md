@@ -316,14 +316,127 @@ resumeLast: refused, a project already claimed this instance   <- 冗余调用�
 `SHGetKnownFolderPath(FOLDERID_RoamingAppData)`，由 shell 现算，**不读 `%APPDATA%`
 环境变量**。改了环境变量只影响子进程自己的 `getenv`，影响不到 JUCE。
 
-**正确形状**：探针不隔离目录，改为**前后快照**——跑之前记下目录里已有的文件名集合，
-跑完 diff 出新增/改动的文件，断言它们只在预期范围内，最后 `finally` 复原 `last.json`
-（以及删掉自己造出来的那些）。断言"新会话生成"之前先删 `last.json`，否则 standalone
-会忠实恢复上一次的会话，run A 根本不新建文件。
+**正确形状**（2026-10-28 改）：**在插件里开一个目录钩子，探针用自己的文件夹。**
+`AiSession::directory()` 认 `ERRA_AI_SESSION_DIR`，和 `ERRA_SYNTH_TAB` /
+`ERRA_SYNTH_AI_NOTES` 同一个约定 —— 只改测试写到哪，不改出货行为。探针因此不再碰真实目录，
+也不用再"快照 + 复原"。
 
-### 12.3 探针有**副作用**，别在别人正在用的机器上裸跑
+★ **中间那版"删 last.json 就能造出冷启动"是错的**，这是本次踩到的第二个坑：standalone
+自己会 `savePluginState`，把**带第四段会话 id 的 state** 存下来，下次启动
+`reloadPluginState` → `setStateInformation` 就把它交回来了。于是 `adoptId()` 拿到一个**非空**
+id，`resumeLast()` 根本轮不到，`last.json` 删没删都不影响。症状是 `ai_session_probe.py`
+**第一次跑全绿、之后每次 6 项红**（`new=[]`，但 run B 明明把上一轮的 10 条消息接回来了 ——
+trace 里是 `adoptId: project=<id>` 而不是 `resumeLast: resuming`）。更糟的是它每跑一次都往
+**你真实的会话文件**里追加两条消息，而清理逻辑只删"自己新建的"文件，那份不是。
 
-`ai_session_probe.py` 会真的写 `last.json`，于是**下一次手动打开插件**会恢复成探针造出来的
-那轮对话。跑完必须还原；跑之前确认没有另一个实例正在写同一个目录。
+### 12.3 探针的副作用（2026-10-28 起已消除，但要记住它曾经有过）
+
+`ai_session_probe.py` 现在写 `ERRA_AI_SESSION_DIR` 指向的临时目录，跑完把目录留在 `%TEMP%`
+下给人排查，真实会话不再被碰。
+
+在此之前它会**真的写** `%APPDATA%\ErraSynth\ai\sessions\last.json`，于是下一次手动打开插件会
+恢复成探针造出来的那轮对话；而且当 standalone 的 state 带回了 id 时，它还**往你已有的会话里
+追加消息**。所以那段历史里的规矩是"跑完必须还原、别在别人正在用的机器上裸跑" ——
+**这条规矩本身说明的是"用真实目录做测试"这个做法不对，不是"跑探针要小心"。**
+
+教训：需要临时状态时，第一反应应该是"给它一个自己的目录"，而不是"用完擦干净"。
+擦干净的逻辑永远会有漏网的那一份。
 
 同理，`_shot_ai.py` 这类截图脚本会留下 `_ws/*.png`，属临时产物，别提交。
+
+---
+
+## 13. 未完成的一轮被掐断时，worker 停在哪里
+
+2026-10-28 erra 报："AI 工作流未完成期间关闭又打开窗体，卡死 + 报错，严重时闪退，最小化同样
+有问题。" 三处独立的机制，症状同一族。按确定性排序。
+
+### 13.1 `callAsync` 捕获引用，再加一个提前退出口，就等于悬挂
+
+**症状**：跑着 `generate_sample`（或任何一轮还没收尾）时关窗/最小化 → 闪退。日志里往往什么都
+没有，因为崩在消息线程执行一个早就该作废的回调。
+
+**成因**：`AiPage.h` 的 `runGeneration` 里原来是
+
+```cpp
+std::atomic<bool> done { false };
+juce::MessageManager::callAsync ([this, &r, &stem, &failed, &done] { ... });
+for (int i = 0; i < 600 && ! done.load() && ! threadShouldExit(); ++i)
+    juce::Thread::sleep (50);
+```
+
+`threadShouldExit()` 是关窗/按 STOP 时被置的，所以这个循环**会提前 break**，函数随即返回，
+`r` / `stem` / `done` / `failed` 全部析构 —— 而已经排队的 lambda 稍后在消息线程醒来，读
+`r.file`、写 `done`、经死掉的 `this` 取 `processor_`。
+
+**为什么没被发现**：同一个文件里有 8 处 `callAsync`，**7 处都用 `safe = SafePointer(this)`**，
+其中一处（连接测试）还专门写了注释说"waiting for a thread is not the same as cancelling what
+it has already sent"。错的那一行夹在七个对的中间。
+
+**正确形状**：结果用 `shared_ptr` 值捕获，页面走 `SafePointer`，并且 `done` 在**每条路径**
+上都置位（包括"页面已经没了"）：
+
+```cpp
+auto landing = std::make_shared<Landing>();      // done / failed / why
+juce::MessageManager::callAsync (
+    [safe = juce::Component::SafePointer<AiPage> (this), landing, file = r.file, name = stem]
+    {
+        if (safe == nullptr) { landing->why = "..."; landing->done.store (true); return; }
+        landing->failed.store (safe->processor_.loadSampleFile (file, name).isNotEmpty());
+        landing->done.store (true);
+    });
+```
+
+顺带修掉一个**静默错报**：原来 `done` 为 false 时（被 stop 掐掉）`failed` 也是 0，于是函数
+落到 `b["ok"] = true` —— 报告一个**根本没进 sample slot** 的片段，下一轮 `measure` 静默无声。
+
+**读 `why` 的时机**：`why` 只有回调写，所以只能在 `done == true` 之后读。`!done` 分支里读它
+是数据竞争（`juce::String` 不是原子的），这一点在改的时候差点又踩一次。
+
+**最小复现**：
+
+```
+python tools/scan_ai_async_captures.py --self-test    # 8 cases, 0 wrong
+python tools/scan_ai_async_captures.py                # checks=13 fail=0
+```
+
+自测第三例就是原来那一行；它必须报 2 个问题（`this` + 引用）。
+
+**不在这个检查范围内**：`Source/ControlServer_*.cpp` 有 8 处同样的 `[this, &x, &done]`，
+但那里是"post 到消息线程再**等到** `done`"，栈帧在回调跑完前不会死，引用捕获是合法的。
+判据不同，别混。**值得单独看的是那些 `while` 里有没有 `threadShouldExit()`** —— 有的话就退化成
+本节这个形状了。
+
+### 13.2 `stopThread` 超时不是"放弃等待"，是**强杀**
+
+**症状**：关窗时卡住十几秒，然后闪退；或者重新打开窗口时**永久卡死**。
+
+**成因**：`~AiPage` 里 `stopThread (15000)`。超时后 JUCE 不是返回，是
+`killThread()`（`JUCE/modules/juce_core/threads/juce_Thread.cpp:245-277`，它自己的注释写着
+"very bad karma ... bound to be **locks and events left in silly states**"）。强杀不展开栈、
+不释放该线程持有的任何锁。
+
+**什么时候必然超时**：worker 正在 `executeTool` 里。`abort()` 只能砍 socket，砍不到一个正在
+跑的工具；`threadShouldExit()` 只在**两个工具之间**检查。所以一个跑 20 秒的工具 = 必超时。
+
+**为什么"重开必卡"是 2026-10-26 之后才有的**：会话搬进 processor 后，`AiSession::convoLock_`
+跨页面存活。强杀若落在 `appendMessage` / `toJson` 里，这把锁再也没人放；新页面第一次
+`restoreTranscript()` → `messages()` 就**永久等**。改动前会话在页面里，强杀只死一个页面。
+
+**判据**：`ERRA_TRACE` 里出现 `~AiPage chat worker KILLED by force`。看到这行就说明这一轮撞上了
+超时，而不是"正常停住了"。
+
+**A 轮只做了缓解**（把退出信号提到析构最前、不再静默吞返回值）；根治是**不让消息线程等**
+——worker 自持一份收尸上下文，析构直接返回。见 `docs/AI_GUIDANCE_DESIGN.md` §17.8。
+
+### 13.3 FL Studio 的"最小化"就是 `effEditClose`
+
+**结论**：在 FL 里最小化插件窗口 = 销毁 editor = `~AiPage`，和点 × 完全同一条路。所以
+"关窗"和"最小化"不需要当成两个 bug 分别查。
+
+**证据**：`Source/ui/ModuleTrain.h:2599` / `:2629` / `:3156` 三处注释都在写同一件事 ——
+`crashed FL on **every** minimise`。那种 100% 复现只有在最小化必然走析构时才成立。
+
+**推论**：测关窗路径时不必单独测最小化；反过来，**只在 standalone 里测过关窗是不够的**，
+standalone 的关窗是退出进程，FL 的是销毁 editor 而 processor 继续活着 —— 后者才会暴露
+"页面析构了但会话还在"这类问题。

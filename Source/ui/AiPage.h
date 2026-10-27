@@ -2928,6 +2928,15 @@ public:
         //   3. only then wait.
         ERRA_TRACE ("  ~AiPage enter");
 
+        // As early as it can be set, and earlier than stopThread would set it.
+        // The flag is what the tool loop reads between two tools, so every step
+        // between here and the join below - a generation cancel, a join on the
+        // connection test - is a chance for the worker to start winding down
+        // instead of starting one more tool. It does not reach a tool that is
+        // already running; nothing does, which is what the timeout below is
+        // about.
+        signalThreadShouldExit();
+
         // Detach from the window before anything else. A listener left on a
         // component that outlives this one is a dangling pointer the moment
         // this returns, and the destructor is the last chance to ask for
@@ -3006,7 +3015,23 @@ public:
         // parking the worker exactly where the abort could not reach it), this
         // step went from dt=+9062 ms on the host thread to dt=+16 ms.
         ERRA_TRACE_BEGIN ("  ~AiPage stopThread (chat worker)");
-        stopThread (15000);
+        if (! stopThread (15000))
+        {
+            // Returning false is not "gave up waiting": JUCE kills the thread by
+            // force at that point (juce_Thread.cpp:245-277, whose own comment
+            // calls it "very bad karma", because a thread shot mid-call strands
+            // whatever lock it held). Nothing left in this destructor can undo
+            // it - the members are about to be freed around a dead thread. The
+            // note exists so the crash that follows has a cause on record
+            // instead of looking like a random one.
+            //
+            // The shape that makes this reachable: the worker is inside
+            // executeTool, where abort() has no socket to cut and the exit flag
+            // is not read at all - so a tool that runs longer than 15 s wins.
+            // Removing the wait from the message thread is the fix; see
+            // docs/AI_GUIDANCE_DESIGN.md, section 17.
+            ERRA_TRACE ("  ~AiPage chat worker KILLED by force - a stranded lock is possible");
+        }
         ERRA_TRACE ("  ~AiPage chat worker stopped");
         stopTimer();
         ERRA_TRACE ("  ~AiPage exit");
@@ -5580,20 +5605,82 @@ private:
         }
 
         // Into the sample slot, on the message thread.
-        std::atomic<bool> done { false };
-        std::atomic<int> failed { 0 };
-        juce::MessageManager::callAsync ([this, &r, &stem, &failed, &done]
+        //
+        // The verdict travels in a shared block instead of by reference, and the
+        // page is reached through a SafePointer instead of through `this`. Both
+        // halves are the same lesson as the connection test above: a call that
+        // has already been posted keeps running after the thread that posted it
+        // is gone, so everything it can still touch has to be owned by the call
+        // itself. This line used to capture `this`, `&r`, `&stem` and two stack
+        // atomics, which meant closing the window during a generation turn read
+        // a destroyed page and a destroyed FxBridge::Result - the crash that
+        // showed up as "close the window while it is still working and it dies".
+        //
+        // `done` is set on every path, including "the page is gone", because the
+        // wait below has to be able to tell "never landed" from "still landing".
+        // It could not before: a stopped turn broke out of the loop with `done`
+        // still false, `failed` still 0, and answered `ok: true` about a clip
+        // that is not in the sample slot - so the next measure came back silent
+        // with nothing to explain it.
+        struct Landing
         {
-            failed.store (processor_.loadSampleFile (r.file, stem).isNotEmpty() ? 1 : 0);
-            done.store (true);
-        });
-        for (int i = 0; i < 600 && ! done.load() && ! threadShouldExit(); ++i)
+            std::atomic<bool> done { false };
+            std::atomic<bool> failed { false };
+            juce::String why;
+        };
+
+        auto landing = std::make_shared<Landing>();
+
+        juce::MessageManager::callAsync (
+            [safe = juce::Component::SafePointer<AiPage> (this),
+             landing, file = r.file, name = stem]
+            {
+                if (safe == nullptr)
+                {
+                    // Closed mid-turn. The conversation outlives the page now, so
+                    // this is an ordinary outcome that has to be reported rather
+                    // than a reason to keep a dead pointer alive.
+                    landing->why = "the window closed before the clip could reach the sample slot";
+                    landing->done.store (true);
+                    return;
+                }
+
+                landing->failed.store (
+                    safe->processor_.loadSampleFile (file, name).isNotEmpty());
+                landing->done.store (true);
+            });
+
+        for (int i = 0; i < 600 && ! landing->done.load() && ! threadShouldExit(); ++i)
             juce::Thread::sleep (50);
 
         Json b;
-        if (failed.load() != 0)
+
+        if (! landing->done.load())
+        {
+            // Either the turn is being stopped or the message thread is wedged.
+            // Both mean the clip never reached the slot, and claiming otherwise
+            // hands the model a sample that is not loaded. `why` is not read
+            // here on purpose: the callback may still be running, and the one
+            // field only the callback writes has no business being touched
+            // before the flag that publishes it says it is written.
+            b["error"] = "the clip was generated but the sample slot never answered";
+            b["file"] = r.file.getFullPathName().toStdString();
+            return b;
+        }
+
+        if (landing->failed.load())
         {
             b["error"] = "the clip was generated but could not be loaded into the sample slot";
+            b["file"] = r.file.getFullPathName().toStdString();
+            return b;
+        }
+
+        // Done, not failed, and still a reason: the window closed between the
+        // clip arriving and the slot confirming it. Read after `done`, which is
+        // what orders the lambda's write before this read.
+        if (landing->why.isNotEmpty())
+        {
+            b["error"] = landing->why.toStdString();
             b["file"] = r.file.getFullPathName().toStdString();
             return b;
         }

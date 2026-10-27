@@ -16,11 +16,16 @@ end-of-turn save can be responsible for what survived.
      `tool` replies, which is also why the stub answers it immediately instead of
      asking for the same calls again, and why no second session file appears.
 
-Where the files live: JUCE asks Windows for the roaming app data folder, not for
-%APPDATA%, so redirecting the environment variable does nothing. The probe
-therefore works in the real folder and snapshots it: everything it created is
-deleted afterwards and `last.json` is put back the way it was, so a run does not
-touch the user's own conversations.
+Where the files live: a folder of its own, handed over through
+ERRA_AI_SESSION_DIR. It has to be a hook inside the plugin rather than an
+environment variable JUCE already reads - userApplicationDataDirectory comes from
+SHGetKnownFolderPath, so pointing %APPDATA% somewhere else does nothing, and the
+probe used to work in the real folder and clean up afterwards. That was wrong in
+a way this run found: the standalone hands the plugin its own saved state, so
+the fourth chunk (the session id) made run A *adopt* the last conversation
+instead of starting a fresh one. Nothing appeared as "new", six assertions failed
+- and worse, every run appended two messages to a real conversation on the way
+past. A private folder removes both problems at once.
 """
 import json
 import os
@@ -43,9 +48,10 @@ PORT = int(os.environ.get("STUB_PORT", "8193"))
 SEED_A = "measure, change, measure"
 SEED_B = "second look"
 
-sessions = os.path.join(os.environ["APPDATA"], "ErraSynth", "ai", "sessions")
-last_path = os.path.join(sessions, "last.json")
 root = tempfile.mkdtemp(prefix="errasynth_ai_session_")
+sessions = os.path.join(root, "sessions")
+os.makedirs(sessions, exist_ok=True)
+last_path = os.path.join(sessions, "last.json")
 log = os.path.join(root, "stub.jsonl")
 trace = os.path.join(root, "session_trace.txt")
 
@@ -80,6 +86,10 @@ def launch(seed, tag):
     env["ERRA_SYNTH_AI_ENDPOINT"] = "http://127.0.0.1:%d/plan" % PORT
     env["ERRA_SYNTH_AI_SEND"] = seed
     env["ERRA_SYNTH_AI_NOTES"] = os.path.join(root, "notes_%s.md" % tag)
+    # The private store. Without this the probe writes into the user's own
+    # conversations, and the standalone's saved state makes run A adopt the last
+    # one instead of starting fresh - see the module docstring.
+    env["ERRA_AI_SESSION_DIR"] = sessions
     # Which of the four ways this instance got its id - the only thing that can
     # tell "resumed" from "started fresh" when the answer is an empty transcript.
     env["ERRA_AI_SESSION_TRACE"] = trace
@@ -110,18 +120,16 @@ def stop(proc):
         proc.kill()
 
 
-before = session_files()
-last_before = open(last_path, "rb").read() if os.path.exists(last_path) else None
+before = session_files()          # empty: the folder was created for this run
 created = set()
 
-# Run A has to start a *fresh* session, or it would resume whichever conversation
-# this machine last had and the "a new file appeared" assertion below would be
-# about somebody else's turn. The standalone resumes by design, so the pointer is
-# taken away for run A and put back at the end.
-try:
-    os.remove(last_path)
-except OSError:
-    pass
+# Run A no longer needs last.json taken away. The pointer lives in this private
+# folder, so there is nothing to resume from - and removing it from the real
+# folder never worked anyway: the standalone hands the plugin its own saved
+# state, and the session id in that state is enough for run A to adopt the last
+# conversation with no pointer involved. That is what made this probe report six
+# failures on a build that was working, and append to a real conversation while
+# doing it.
 
 try:
     stub = subprocess.Popen([PY, os.path.join(HERE, "ai_measure_stub.py"), str(PORT)],
@@ -130,6 +138,7 @@ try:
     time.sleep(1.0)
 
     print("exe: %s" % EXE)
+    print("store: %s" % sessions)
     print("run A: one whole turn, then killed")
     a = launch(SEED_A, "a")
     try:
@@ -210,25 +219,9 @@ try:
 
     stop(stub)
 finally:
-    # Put the real folder back the way it was, whatever happened above.
-    for extra in session_files() - before:
-        try:
-            os.remove(os.path.join(sessions, extra))
-        except OSError:
-            pass
-        try:
-            os.remove(os.path.join(sessions, extra.replace(".json", ".tmp")))
-        except OSError:
-            pass
-
-    if last_before is None:
-        try:
-            os.remove(last_path)
-        except OSError:
-            pass
-    else:
-        with open(last_path, "wb") as fh:
-            fh.write(last_before)
+    # Nothing to put back: the store was a folder of its own and it is left in
+    # place under %TEMP% so a failed run can be read afterwards.
+    pass
 
 print()
 print("checks=%d pass=%d fail=%d" % (total[0], total[0] - len(fails), len(fails)))
