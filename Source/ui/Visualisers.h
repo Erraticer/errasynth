@@ -117,17 +117,33 @@ namespace osui
         // both the same number. Returns true when the picture changed, which is
         // the caller's cue to repaint: the trail keeps moving on ticks where the
         // shape has not.
-        bool advance (float phase)
+        //
+        // `restartSerial` is optional and negative means "this view has no such
+        // readout". A modulator that retriggers resets its phase on every note,
+        // and from the phase alone that is a drop indistinguishable from a cycle
+        // that wrapped. The two are not the same picture: a wrap swept from the
+        // old position to the end and from the start to the new one, a retrigger
+        // swept nothing, because the stretch in between was never played. Passing
+        // the engine's note serial (ErraSynthAudioProcessor::lfoPhaseNote) lets
+        // this tell them apart instead of lighting a whole plot on every note.
+        bool advance (float phase, int restartSerial = -1)
         {
             if ((int) boost_.size() != kColumns)
                 boost_.assign ((size_t) kColumns, 0.0f);
 
             const bool playing = phase >= 0.0f;
 
+            const bool restarted = playing && restartSerial >= 0
+                                    && restartSerial != restartSerial_;
+            if (restartSerial >= 0)
+                restartSerial_ = restartSerial;
+
             // A fresh note: the playhead reappears wherever the modulator starts,
             // and the stretch between the old position and the new one was never
-            // played. Snap to it rather than light it up.
-            if (playing && ! wasPlaying_)
+            // played. Snap to it rather than light it up - and a retrigger while
+            // something is already sounding is the same event, only without the
+            // gap that would have set wasPlaying_ false first.
+            if (playing && (! wasPlaying_ || restarted))
                 from_ = phase;
             wasPlaying_ = playing;
 
@@ -167,10 +183,20 @@ namespace osui
                         // this once per period, and an envelope's release does it
                         // once. The tail belongs to both ends of the picture, not to
                         // the whole stretch between them, which was never played.
-                        for (int i = a; i < kColumns; ++i)
-                            boost_[(size_t) i] = 1.0f;
-                        for (int i = 0; i <= b; ++i)
-                            boost_[(size_t) i] = 1.0f;
+                        //
+                        // Only when it really ran off the end, though: a phase that
+                        // merely fell is a restart whose serial this view could not
+                        // read (an envelope has no note serial next to its stage,
+                        // only a VoiceState), and there is nothing swept to show
+                        // for it. Lighting both ends for a restart is what turned a
+                        // fast run of notes into a plot that flashed end to end.
+                        if (from_ >= kWrapFromMin && phase < kWrapPhaseMax)
+                        {
+                            for (int i = a; i < kColumns; ++i)
+                                boost_[(size_t) i] = 1.0f;
+                            for (int i = 0; i <= b; ++i)
+                                boost_[(size_t) i] = 1.0f;
+                        }
                     }
                 }
 
@@ -254,6 +280,16 @@ namespace osui
         static constexpr float kSpeedDecayMult = 5.0f;
         static constexpr float kFloor = 0.02f;
 
+        //  What a genuine wrap looks like from the two positions either side of
+        //  it: the old one at the far end of the plot and the new one at the near
+        //  end. Anything less lopsided than that did not cross the boundary in
+        //  one tick, so it is a jump and not a sweep. Half the plot each way is
+        //  generous - a tick that advances the phase by more than half a cycle
+        //  means an LFO running above 30Hz at 60fps, where the trail is a motion
+        //  blur anyway.
+        static constexpr float kWrapFromMin = 0.5f;
+        static constexpr float kWrapPhaseMax = 0.5f;
+
         // A wash, not a fill: this sits under a curve that is being read, and a
         // shadow strong enough to be the subject would be a second curve.
         //
@@ -269,6 +305,7 @@ namespace osui
         std::vector<float> boost_;
         float from_ = 0.0f;
         bool wasPlaying_ = false;
+        int restartSerial_ = -1;     // the last note serial a caller handed in
     };
 
     // SettableTooltipClient is what provides setTooltip() - a bare Component
@@ -5225,7 +5262,10 @@ namespace osui
             // The shadow advances on every tick, whether the shape moved or not.
             // An LFO is the one modulator here whose cycle wraps, so this is also
             // where the trail is told the tail belongs to both ends of the plot.
-            if (trail_.advance (phase))
+            // The note serial rides along because TRIGGER = Trigger restarts the
+            // phase on every note, and a restart is not a wrap: without it, a fast
+            // run of notes lights the whole plot over and over.
+            if (trail_.advance (phase, proc_.lfoPhaseNote (lfo_)))
                 repaint();
 
             if (moddrag::traceEnabled() && isShowing())

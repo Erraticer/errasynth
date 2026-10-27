@@ -660,6 +660,17 @@ public:
     float lfoPhase (int index);
     float envPhase (int index);
 
+    //  The note serial that rides in the same word lfoPhase decodes: the
+    //  integer part is (note count & 0xf) + 1 (poly_utils.h
+    //  encodePhaseAndVoice), so it steps every time the voice behind lane 0 is
+    //  handed a new note. A view that draws a trail needs it because a
+    //  retriggered phase and a wrapping one look identical from the fraction
+    //  alone, and the difference is the whole picture: a wrap really did sweep
+    //  from the old position to the end and from the start to the new one, a
+    //  retrigger swept nothing - the stretch in between was never played.
+    //  -1 when nothing is playing, same convention as lfoPhase.
+    int lfoPhaseNote (int index);
+
     //  randomValue is the random modulator's own output, not a phase: the voice
     //  handler publishes one status output per random source under the
     //  modulator's own name, which is the same registry lfoPhase reads out of.
