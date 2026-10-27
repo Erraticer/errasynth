@@ -5311,7 +5311,7 @@ namespace osui
             const float littleChunk = bigChunk / (float) kRulerDivision;
 
             const float fade = juce::jlimit (0.0f, 1.0f, 1.0f - transition);
-            const float littleAlpha = 0.10f * fade * fade;
+            const float littleAlpha = 0.15f * fade * fade;
 
             const int last = juce::jmin (kMaxGridLines * kRulerDivision,
                                          (int) std::ceil (window / littleChunk) + 1);
@@ -5323,7 +5323,7 @@ namespace osui
                     break;
 
                 const bool major = (i % kRulerDivision) == 0;
-                const float alpha = major ? 0.20f : littleAlpha;
+                const float alpha = major ? 0.30f : littleAlpha;
                 if (alpha <= 0.004f)
                     continue;
 
@@ -5348,7 +5348,7 @@ namespace osui
                 if (x + width > all.getRight())
                     break;
 
-                g.setColour (osui::kBody.withAlpha (0.55f));
+                g.setColour (osui::kBody.withAlpha (0.66f));
                 g.drawText (label, juce::Rectangle<float> (x + 2.0f, plot.getBottom() + 0.5f,
                                                            width, kRulerHeight - 1.5f),
                             juce::Justification::centredLeft, false);
