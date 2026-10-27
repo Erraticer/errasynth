@@ -124,6 +124,16 @@
 trace 在 `%APPDATA%/ErraSynth/drag_trace_<pid>.log`，要 `moddrag::traceEnabled()` 才写。
 探针、截图都在 `tools/_zt_out/`（**整目录 gitignored**，别 `git add`）。
 
+**`_acceptance.py` 检4 红了先看两件共享状态，都不在代码里：**
+
+1. **`settings.json` 的 `uiScale`。** 检4 要求客户区宽度 **≥1000**，而宽度 = 布局宽 × uiScale。
+   2026-10-27 实测：`uiScale=0.75` ⇒ `client=797x554`（永远不达标，报"30s 内没有 ≥1000 的窗口"）；
+   临时改 1.0 ⇒ `client=1062x729`，同一份二进制 **4/4 PASS**（窗口 3.56s / 控制口 3.64s）。
+   这个文件是全机所有 checkout 共用的，别的线改一次，所有线的检4 一起红。
+2. **残留实例。** `kill_all(exe)` 只杀"跑的正是这个 exe 路径"的进程；别的 checkout 的实例还活着时，
+   新起的那一个**单实例守卫直接 exit 1**（实测 2.8 s 退出、一个窗口都没有）⇒ 检4 报超时。
+   判断办法：先 `Get-Process ErraSynth`，非 0 就先弄清是谁的。
+
 改过 `docs/SAMPLER_ZONE_PLAN.md` 里的 `文件:行` 要跑 `python scripts/_zone_refs_check.py` ——
 第 1/2 条是硬失败，第 3 条是启发式（它的"通过"也可能是新出现的谎）。
 
