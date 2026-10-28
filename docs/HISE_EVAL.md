@@ -4,6 +4,10 @@
 > 这份文档是**决议用**的：先给结论，再给可复核的证据，最后是三个可选档位。
 > 所有外部事实都带 URL 或 GitHub API 字段；所有内部事实都带 `文件:行`，
 > 可以用 `python scripts/_zone_refs_check.py docs/HISE_EVAL.md` 校验。
+>
+> **§10 是同日深夜的第二次评估**：§1–§9 的**主结论不变**（不整体融、可借一块），
+> 但**推荐变了** —— 现在既不该做 B 也不该做 C，因为"能用库"的真正闸门不是内存。
+> 只看一节的话看 §10.3。
 
 ---
 
@@ -53,7 +57,12 @@
 | HISE 活跃度 | `pushed_at: 2026-10-28`（今天）、`open_issues: 383`、1440 星 | 同上 |
 | `hi_streaming` 是不是独立模块 | 是。`BEGIN_JUCE_MODULE_DECLARATION ... dependencies: hi_lac`；`STANDALONE_STREAMING` 的注释原文即"加到已有 C++ 工程里" | `HISE/hi_streaming/hi_streaming.h` |
 | `hi_streaming` 体积 | 10 个源文件、**144,022 B**（≈ 4.8k 行，按 30 B/行估）；另含 `lockfree_fifo/`（cameron314 concurrentqueue，MIT/BSD） | GitHub API `git/trees/df2c5f2...` |
-| 它的依赖 | `hi_lac`（HLAC 无损编解码，`hi_lac.h` 14 KB + `hlac/` 子目录）、`timestretch/time_stretcher`（**Signalsmith Stretch，MIT**）、JUCE（`juce_core / audio_basics / data_structures / gui_extra / dsp`） | `hi_streaming.h` 的 `#include` 段 |
+| 它的依赖 | `hi_lac` + `timestretch/` + JUCE（`juce_core / audio_basics / data_structures / gui_extra / dsp`） | `hi_streaming.h` 的 `#include` 段 |
+| `hi_lac` 的依赖（**第二次评估补**） | `dependencies: juce_audio_basics, juce_audio_formats, juce_core` —— **纯 JUCE，不含 `hi_core`**。且有 `#if JUCE_MAJOR_VERSION >= 8` 分支（`AUDIO_READ_PTRS int* const*`，专为 JUCE 8 的 const 化写的） | `hi_lac/hi_lac.h` 的 `BEGIN_JUCE_MODULE_DECLARATION` |
+| 我们的 JUCE 版本（**第二次评估补**） | **8.0.6**（`juce_core.h` 的 `version:` 字段，第 47 行）⇒ 上面那个 JUCE 8 分支正好落在我们这一档，不是"老代码碰运气" | 仓外文件，机器校验不到，人工可复核 |
+| `timestretch/` 到底是什么（**第二次评估补**） | 3 项：`signalsmith_stretch/`（**Signalsmith Stretch 本体**）+ `time_stretcher.{h,cpp}`（15,708 B 的壳）。本体是**独立 MIT 项目** `Signalsmith-Audio/signalsmith-stretch`（574 星、`pushed_at 2026-10-22`、`license.spdx_id MIT`）⇒ **要 time-stretch 直接拿它，不必碰 HISE** | GitHub API `hi_streaming/timestretch`、`repos/Signalsmith-Audio/signalsmith-stretch` |
+| `StreamingSamplerSound` 的官方定性（**第二次评估补**） | 头注释原文：「This class is not directly used in HISE... However, **if you roll your own sampler class and just need to reuse the streaming facilities, you can tinker around with this class**」。且这个头文件里**没有任何 `STANDALONE` 分支**（只有 `HISE_SAMPLER_ALLOW_RELEASE_START`） | `hi_streaming/StreamingSamplerSound.h` |
+| 它的读盘方式（**第二次评估补**） | **memory mapped file**（头注释 "using memory mapped file access and a preloaded sample start"），之上再叠预读缓冲 + `b1/b2` 双缓冲 + `diskUsage` 统计 + 饿死杀声部 | 同上 + `StreamingSamplerVoice.cpp` 的 `SampleLoader` |
 | 声部类是什么 | `class StreamingSamplerVoice : public SynthesiserVoice`（纯 JUCE 基类，**不继承 HISE 任何东西**） | `StreamingSamplerVoice.h` |
 | 它的音高接缝 | `setDynamicPitchFactor(double)`（每 block）+ `setPitchValues(const float*)`（**每采样**的相位增量，注释原文"You can pass a pointer with float values containing pitch information for each sample"） | 同上 |
 | 离线渲染 | `SampleLoader::setIsNonRealtime(bool)`，注释点明"offline render context" | 同上 |
@@ -150,11 +159,21 @@ HISE 的 streaming voice **没有这一层**：单层数据 + 线性插值
 数据模型活，`hi_streaming` 帮不上，这也是为什么它 144 KB 看起来便宜、实际拿到的东西比
 想象中少。
 
-内存账（决定"要不要流式"的那个数）：`SampleData` 每帧 4 份 mono_float
-（L/R × 播放/循环：`sample_source.h:100-110`）= **16 B/帧**，加上 mip 金字塔
-（对半切的和 ≈ 再翻一倍）≈ **32 B/帧**。
-一个 5 s @48 kHz 单声道采样 ≈ 3.8–7.7 MB；30 个 zone ≈ **115–230 MB**，还没算预设与
-编辑重建时的临时拷贝。`SAMPLER_PLAN.md:135` 记的 160 MB 是同量级。
+内存账（决定"要不要流式"的那个数），逐项算，不估算：
+
+| 项 | 系数 | 依据 |
+|---|---|---|
+| 金字塔本体 | **4 × 原始长度** | upsample 1 层 = 2×（`kUpsampleTimes = 1`，`sample_source.h:35`）+ 原长 1× + 对半切到 `kMinSize = 4`（`:37`）累计 ≈ 1× |
+| 播放 / 循环两份 | **× 2** | `createBandLimitedBuffers` 同时 push 两套（`sample_source.cpp:201-205`），一个 block 只读其中一套（`:1067`） |
+| 立体声 | **× 2** | `left_*` / `right_*` 各一套（`sample_source.h:104-107`） |
+
+⇒ **单声道 32 B/帧、立体声 64 B/帧**。5 s @48 kHz（240,000 帧）单声道 = **7.7 MB**、
+立体声 = **15.4 MB**。
+
+- 30 个 zone（单声道 5 s）：**230 MB**
+- 128 个 zone = 当前上限（单声道）：**983 MB**；立体声：**1.97 GB**
+- 这还没算预设与编辑重建时的临时拷贝。`SAMPLER_PLAN.md:135` 记的「8 键区 × 3 力度层 =
+  24 个采样，每个 5 秒 ⇒ 160 MB」与此同量级（那边是单声道口径）。
 
 ---
 
@@ -163,7 +182,7 @@ HISE 的 streaming voice **没有这一层**：单层数据 + 线性插值
 | | A 整体融 | B vendor `hi_streaming` | **C 借算法自研** |
 |---|---|---|---|
 | 工作量 | 月级，且不收敛 | 1–2 周接线 + 适配，之后长期跟一个外部模块 | 2–3 周，全在熟悉的两棵树里 |
-| 主要风险 | 双 JUCE / 双声部 / 双状态互相抵消 | 外来代码进音频线程；`hlac::HiseSampleBuffer` 必须一起背；要 fork 一个 4.9.7 快照 | 并发/预读要自己写对（离线渲染、voice 饿死、buffer 交换时序） |
+| 主要风险 | 双 JUCE / 双声部 / 双状态互相抵消 | 外来代码进音频线程；`hlac::HiseSampleBuffer` 必须一起背（模块依赖是纯 JUCE、JUCE 8 已有分支，见 §10.1#1；`SampleLoader` 的实现就写在 `StreamingSamplerVoice.cpp` 里，要拆 B′ 就得动那个文件） | 并发/预读要自己写对（离线渲染、voice 饿死、buffer 交换时序） |
 | 拿到什么 | 整套 HISE 能力（但我们用不上它的 UI/脚本/模块树） | 流式 + 内置 time-stretch + release-start + monolith | 流式（+ 需要时再抄它那三样） |
 | 丢掉什么 | 我们的 UI / 调制 / 预设 / M3 容器 | **mip 金字塔**（§5）、M3 的 WAV 容器（要加 HLAC） | 短期内没有现成的 disk-usage 统计、monolith |
 | 与现有资产的关系 | 推翻 | 部分推翻（容器、播放器） | 叠加（`Sample` 加一层，`unfold()` 之外再开一个"流式"开关） |
@@ -195,7 +214,7 @@ HISE 的 streaming voice **没有这一层**：单层数据 + 线性插值
 
 ---
 
-## 9 要 era 拍的两件事
+## 9 要 era 拍的两件事（v1 的问法 —— v2 已改写，直接看 §10）
 
 1. **A / B / B′ / C 选哪一个**（我的建议：C；如果时间比质量重要，B′）。
 2. **目标到底是哪一个**：
@@ -203,3 +222,98 @@ HISE 的 streaming voice **没有这一层**：单层数据 + 线性插值
    - 「能用库」= 还要力度层 / RR / 导入 ⇒ 那是一个**比 M3 更大的任务**
      （`Zone` 数据模型 + `key_to_zone` 重写 + 编辑器 UI + 导入器），
      HISE 的代码在这个阶段**帮不上忙**，最多借它的 samplemap 格式当参考。
+
+---
+
+## 10 第二次评估（同日深夜）：改了什么、结论变成什么
+
+> era 说"再评估一下"。这一节不是把 §1–§9 再说一遍，是**逐条打自己的脸**：
+> 哪些断言经不起查、哪些地方漏了东西、以及推荐为什么变了。
+
+### 10.1 我写错了四处（上文已就地改正）
+
+| # | v1 的说法 | 查完的事实 | 影响 |
+|---|---|---|---|
+| 1 | `hi_lac` 是"必须一起背的负担"，B 要 fork 一个 4.9.7 快照 | `dependencies:` 是**纯 JUCE 三件套**，不含 `hi_core`；且**有 JUCE 8 分支**，而我们正是 JUCE 8.0.6。`StreamingSamplerSound.h` 里连 `STANDALONE` 分支都不需要 | **B 的风险被我高估了** |
+| 2 | "每帧 4 份 mono_float = 16 B/帧，金字塔再翻一倍 ≈ 32 B/帧" | 拿立体声的份数（4 份）推出了单声道的结论（32）。正解见 §6 那张表：金字塔 4× × 播放/循环 2× ⇒ 单声道 32、立体声 64 | 数值碰巧对，**过程是错的** |
+| 3 | B 能"拿到 time-stretch" | `timestretch/` 里装的是 **Signalsmith Stretch 本体**（MIT，独立仓库，574 星，10-22 还在推），HISE 只加了个 15.7 KB 的壳 | **这条买点本来就不属于 HISE** |
+| 4 | B 是"长期跟一个外部模块"，暗指是老代码 | 它 `pushed_at` 是**今天**，`hi_lac` 里专门为 JUCE 8 改了指针 const 性 | 维护活跃度没问题，问题是别的 |
+
+⇒ 这四条全部指向同一个方向：**B 比我说的更容易做**。所以我下面必须给出
+"既然更容易，为什么仍然不做"的理由 —— 理由在 10.2，而且是硬的。
+
+### 10.2 一条比内存更硬的闸门：`kMaxZones` 与 `key_to_zone`
+
+`kMaxZones = 128`（`sample_source.h:44`），注释写明依据是**"一个键最多一个 zone"**；
+键映射是 `uint8_t key_to_zone[kMidiSize]`（`sample_source.h:159`）—— **一个键存一个下标**。
+
+| 目标音色 | 需要的 zone 数 | 今天 |
+|---|---|---|
+| 40 键 × 4 力度层，无 RR | **160** | ✗ 超上限 |
+| 88 键 × 8 层 × 3 RR | **2112** | ✗ 差一个数量级 |
+
+⇒ **"能用库"不是"给 `Zone` 加两个力度字段"，是 `key_to_zone` 从「一键一 zone」
+改成「一键一列表」，上限重定，`Bank` 的越界校验跟着改。** 这条跟 HISE 无关，
+也不受流式影响 —— 它在我们自己的数据模型里。
+
+### 10.3 结论的真正变化：**顺序错了，不是选项错了**
+
+v1 把流式排在第一（C 档 2–3 周）。错在：流式买的是"内存不随库大小涨"，而
+**今天的库根本长不到需要流式的尺寸** ——
+
+| 目标 | 第一个工作项 | 为什么 |
+|---|---|---|
+| 我们自己的乐器，几十个 zone | **什么都不做** | 30 zone 单声道 5 s = 230 MB，64 GB 机器上不是问题 |
+| 一套能卖的多层乐器 | **先改数据模型**（10.2） | 128 的上限连 4 层 40 键都装不下，流式在这之上无处发力 |
+| 装 2 GB 第三方大库 | 模型 → 导入器 → **最后才量内存** | 模型改完才有真实 zone 数，才有"要不要流式"的实数 |
+
+**在闸门后面修仓库没有意义。** 这是 v2 唯一的实质改动：不是"B 还是 C"，
+而是**现在既不该做 B 也不该做 C**。
+
+### 10.4 如果只是想把内存砍一半（半天，不是三周）
+
+播放金字塔和循环金字塔**总是各建一份**（`sample_source.cpp:201-205` 两条 `push_back`），
+而一个 block 只读其中一套（`:1067`，`loop` 来自 `kLoop`）。**单发音色永远读不到 loop 那套。**
+
+⇒ 懒建（第一次真的把 loop 打开时再建）能省 **50%**：30 zone 230 → 115 MB，
+上限处 1.97 GB → 0.99 GB。代价是用户拧 loop 开关时有一次重建停顿 —— 而这个仓
+已经有现成的 COW Bank 换指针握手可以复用（`sample_source.h:145-160` 那段注释）。
+**这是"先止血"里性价比最高的一刀，v1 完全没提。**
+
+### 10.5 另外验了一条 v1 没写的路：裸 mmap
+
+思路很诱人：播放只需要一个 `const mono_float*`。把 mip 金字塔**在存盘时算好、
+以 float32 落盘**，播放时 mmap 进来，`buffer()` 一行不改 —— 没有流式线程、
+没有双缓冲、没有饿死判定。30 zone 的库：磁盘 ≈ 1 GB，常驻 ≈ 你正按着的那一两个 zone。
+
+**但有个反证，而且是决定性的**：HISE 自己就是 mmap（`StreamingSamplerSound` 头注释
+原文 "using memory mapped file access and a preloaded sample start"），**而它仍然在上面
+叠了**预读缓冲、`b1/b2` 双缓冲、`diskUsage` 统计、饿死杀声部。
+说明成熟的实现不认为裸 mmap 够 —— 理由也清楚：**缺页发生在音频线程里是一次不可控停顿**
+（Windows 上可达毫秒级）。
+
+⇒ 裸 mmap 适合当**两小时能验的探针**（量"缺页可闻否"），不适合当最终方案。
+探针若绿，才值得往 §8 那四条走。
+
+### 10.6 修订后的建议（三句话）
+
+1. **不整体融**（同 v1，四条硬冲突不变）。
+2. **不做 B**：它的三样"现成"里，time-stretch 是 MIT 可直接拿（10.1#3），
+   monolith 我们不需要（M3 的 WAV 更透明、且是我们自己写的），release-start 是"库音色"
+   才用得上的东西 —— 而我们连力度层都还没有。**花 1–2 周背一个外部模块，换来的
+   恰好是我们不需要的那三样。**
+3. **不现在做 C**：先定目标（10.3）。要用库 → 先做 10.2 的模型；不用库 → 内存不是问题，
+   最多做 10.4 那一刀。真要做流式那天，仍按 §8 四步，并先跑 10.5 的探针。
+
+### 10.7 要拍的事：从两件变成一件
+
+**产品目标是哪一个？**
+
+- **(a) 我们自己的多层乐器** ⇒ 下一步是 `key_to_zone` 改列表 + 上限重定（10.2），
+  流式押后；顺带可做 10.4。
+- **(b) 能装第三方大库并开卖** ⇒ 顺序是 模型 → 导入器 → 量内存 → 才谈流式；
+  HISE 在这个序列里只剩"samplemap 格式当参考"一个用处。
+- **(c) 都不是**，就是现在这个"一两个采样铺键盘" ⇒ 收工，连 10.4 都可以不做。
+
+（v1 问的"A/B/B′/C 选哪个"其实是个假问题 —— 它默认了"要流式"这个前提，
+而那个前提在 10.2 面前站不住。）
