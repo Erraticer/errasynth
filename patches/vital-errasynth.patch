@@ -5943,7 +5943,7 @@
        Sample();
  
        void loadSample(const mono_float* buffer, int size, int sample_rate);
-@@ -54,61 +184,199 @@
+@@ -54,61 +184,226 @@
        void setLastBrowsedFile(const std::string& path) { last_browsed_file_ = path; }
        std::string getLastBrowsedFile() const { return last_browsed_file_; }
  
@@ -6079,29 +6079,55 @@
 -      force_inline int activeSampleRate() const { return active_audio_data_.load()->sample_rate; }
 -
        force_inline const mono_float* buffer() const { return current_data_->left_buffers[kUpsampleTimes].get() + 1; }
-       void init();
- 
+-      void init();
+-
 -      int getActiveIndex(mono_float delta) {
+-        int octaves = utils::ilog2(std::max<int>(delta, 1));
+-        return std::min(octaves, (int)active_audio_data_.load()->left_buffers.size() - 1);
+-      }
+ 
+-      force_inline const mono_float* getActiveLeftBuffer(int index) {
+-        VITAL_ASSERT(index >= 0 && index < active_audio_data_.load()->left_buffers.size());
+-
+-        return active_audio_data_.load()->left_buffers[index].get();
++      // OpenSynth fork patch. The selected zone's PCM, unedited, at its own
++      // sample rate - the audio the drag-out gesture carries.
++      //
++      // The base is `+ kBufferSamples`, not `+ 1` like buffer() above: every
++      // pyramid entry is allocated with kBufferSamples of leading padding and
++      // the samples start after it (createBandLimitedBuffers memcpy's into
++      // `play_buffer + kBufferSamples`). It is the same base writePcm uses for
++      // a preset, so what is dragged out and what is saved are one array of
++      // numbers rather than two that agree to within three samples.
++      //
++      // Why the editor needs this at all: dragging used to read
++      // last_browsed_file_ - one string for the whole Sample, declared at the
++      // bottom of this class - rather than one per zone. With a table of zones
++      // the drag therefore carried whichever clip was browsed to *last*,
++      // whichever row was on screen - and a row that arrived from a preset
++      // carried no path at all, so the drag either produced a file from an
++      // earlier session or refused to produce one.
++      force_inline const mono_float* selectedSamples(bool right_channel) const {
++        const SampleData& data = *current_data_;
++        if (right_channel && !data.stereo)
++          return nullptr;
++        const auto& buffers = right_channel ? data.right_buffers : data.left_buffers;
++        return buffers[kUpsampleTimes].get() + kBufferSamples;
+       }
++      force_inline bool selectedStereo() const { return current_data_->stereo; }
+ 
+-      force_inline const mono_float* getActiveLeftLoopBuffer(int index) {
+-        VITAL_ASSERT(index >= 0 && index < active_audio_data_.load()->left_loop_buffers.size());
++      void init();
+ 
+-        return active_audio_data_.load()->left_loop_buffers[index].get();
 +      // OpenSynth fork patch. Which level of the band-limited pyramid a voice
 +      // lane reads at this playback ratio, and the buffer at that level. Both
 +      // take the PCM rather than reading "the active sample", because two lanes
 +      // of one voice can be playing two different zones with two different
 +      // lengths and sample rates.
 +      static force_inline int mipIndex(const SampleData& data, mono_float delta) {
-         int octaves = utils::ilog2(std::max<int>(delta, 1));
--        return std::min(octaves, (int)active_audio_data_.load()->left_buffers.size() - 1);
--      }
--
--      force_inline const mono_float* getActiveLeftBuffer(int index) {
--        VITAL_ASSERT(index >= 0 && index < active_audio_data_.load()->left_buffers.size());
--
--        return active_audio_data_.load()->left_buffers[index].get();
--      }
--
--      force_inline const mono_float* getActiveLeftLoopBuffer(int index) {
--        VITAL_ASSERT(index >= 0 && index < active_audio_data_.load()->left_loop_buffers.size());
--
--        return active_audio_data_.load()->left_loop_buffers[index].get();
++        int octaves = utils::ilog2(std::max<int>(delta, 1));
 +        return std::min(octaves, (int)data.left_buffers.size() - 1);
        }
  
@@ -6177,7 +6203,7 @@
  
        JUCE_LEAK_DETECTOR(Sample)
    };
-@@ -122,6 +390,14 @@
+@@ -122,6 +417,14 @@
        static constexpr int kNumDownsampleTaps = 55;
        static constexpr int kNumUpsampleTaps = 52;
  
@@ -6192,7 +6218,7 @@
        enum {
          kReset,
          kMidi,
-@@ -135,6 +411,13 @@
+@@ -135,6 +438,13 @@
          kBounce,
          kPan,
          kNoteCount,
@@ -6206,7 +6232,7 @@
          kNumInputs
        };
  
-@@ -161,6 +444,14 @@
+@@ -161,6 +471,14 @@
        poly_float sample_fraction_;
        poly_float phase_inc_;
        poly_mask bounce_mask_;
@@ -6221,7 +6247,7 @@
        std::shared_ptr<cr::Output> phase_output_;
        utils::RandomGenerator random_generator_;
  
-@@ -169,4 +460,3 @@
+@@ -169,4 +487,3 @@
        JUCE_LEAK_DETECTOR(SampleSource)
    };
  } // namespace vital
