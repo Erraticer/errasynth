@@ -5404,6 +5404,28 @@ void ErraSynthEditor::buildPages()
     transcribePage_ = new osui::TranscribePage (proc_);
     ostheme::tagSection ((*transcribePage_), ostheme::SectionId::transcribe);
 
+    //  The page's second exit hands off to SAMPLE. Deciding *what* the material
+    //  is belongs on the page with the waveform - SAMPLE has neither the room
+    //  nor the picture for it - but a kit is played there, so the hand-over
+    //  moves the user and opens the zone table, which is the only thing that
+    //  says the cut happened. Deferred through SafePointer because the page can
+    //  outlive this window in a host that keeps the editor and the processor on
+    //  different lifetimes.
+    {
+        juce::Component::SafePointer<ErraSynthEditor> safe (this);
+
+        transcribePage_->onKitReady = [safe]
+        {
+            if (safe == nullptr)
+                return;
+
+            safe->showPage ("SAMPLE");
+
+            if (safe->sampleView_ != nullptr && ! safe->sampleView_->zoneViewOn())
+                safe->openZoneView();
+        };
+    }
+
     // ---- the strip -----------------------------------------------------------
     //  The order the pages appear in, written out in one place. It used to be
     //  whatever order the pages happened to be built in, which was fine while

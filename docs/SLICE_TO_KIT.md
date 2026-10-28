@@ -36,15 +36,22 @@
 
 | 素材 | 片数 | 键 | 密度 | 说明 |
 |---|---|---|---|---|
-| 鼓 3 s（截取） | **13** | C2–C3（36–48） | 4.33/s | 正常 |
-| 鼓 8 s（截取） | **35** | C2–A#4（36–70） | 4.38/s | 正常 |
-| 鼓 30 s | **64** | C2–D#7（36–99） | 4.63/s | 109 击，75 个超出键位被丢，报出来 |
+| 鼓 3 s（截取） | **13** | C1–C2（36–48） | 4.33/s | 正常 |
+| 鼓 8 s（截取） | **35** | C1–A#3（36–70） | 4.38/s | 正常 |
+| 鼓 30 s | **64** | C1–D#6（36–99） | 4.63/s | 109 击，75 个超出键位被丢，报出来 |
 | 钢琴 30 s | 60–64 | 36– | 2.3/s | 能切，但片长最长 4.2 s |
 | 人声 30 s | 52 | 36–87 | 2.9/s | 能切，当音效素材用 |
 | 小提琴 30 s | **拒绝** | — | 13.1/s | 见下一节 |
 
+键名用的是 **zone 表那套**（`getMidiNoteName(key, true, true, 3)`，MIDI 36 = C1），
+不是本文件其它地方用的 `note/12 - 1`（36 = C2）。两套差一个八度，而 zone 表
+把 36 显示成 C1 —— 结果行写成 C2 就是"表在下面说 C1，上面说 C2"，正是
+`SampleZoneOverlay.h` 里记过的那次漂移。所以切片的键名统一走表那套。
+
 耗时：3 s 素材约 130 ms，30 s 约 150 ms（含读文件、FFT 检测、建 64 组
-带限缓冲、一次银行换手）。
+带限缓冲、一次银行换手）。TRANSCRIBE 页按选区切时只有选区长，8 s 素材
+端到端 **38–41 ms**（实测三次），16 s 上限（120 BPM 下整个 roll）也在
+100 ms 以内 —— 所以那个按钮是同步的，理由见 §3.5。
 
 ---
 
@@ -119,6 +126,40 @@ drum_8s  rows 35  bank +1  sample +1
 
 ---
 
+## 4.5 入口放在 TRANSCRIBE，不在 SAMPLE（S3a）
+
+SAMPLE 页 **一个控件都没加**。理由是那页已经很挤（310 px 高，三排旋钮之后
+只剩波形那一条），而"这段素材里有什么"这个判断本来就在 TRANSCRIBE 页完成：
+波形、拖选、按住试听，三样东西都是为"我要的是哪一段"服务的。切片问的是同一个
+问题的另一半，所以它在同一页：
+
+```
+[Transcribe to roll]  [Cut to kit]     Both replace what is there
+```
+
+- 用**选区**切，不是整个文件。用户在这里做的所有决定都是关于那一段的。
+- 切完自动跳 SAMPLE 并翻开 zone 表 —— kit 是在那里弹的，而表是"切成功了"的
+  唯一证据。参数不提前摆：默认 `firstKey 36` / `maxKeys 64` / `sensitivity 0.4`，
+  与控制口那条入口完全一致（两条路都走 `sliceBufferToKit`，不会漂移）。
+- 结果写在本页 statusRow（原来是转谱的"进度 / 结果 / 报错"那一行）：
+  `35 hits  C1-A#3  39 ms` / `Replaced 35 zones on SAMPLE`。
+- 拒绝也写在这行，两行：红色是 `headline`（"this is continuous sound, not hits"），
+  灰色是数字（"294 cuts in 30.0 s (9.8/s) - a kit needs gaps between hits -
+  the zone table was not touched"）。**失败不跳页**：解释这句话的地方就是这页。
+  完整句子（含"try a shorter excerpt"）走 `setImportMessage`，在 preset bar。
+
+**为什么同步、不开线程。** 选区上限是 `barsSeconds()`，120 BPM 下 16 s，
+与文件多长无关；实测 8 s 端到端 38–41 ms，16 s 也在 100 ms 以内。为此把
+`sliceBufferToKit` 拆成"检测（线程）/发布（消息线程）"两段，还要复制一遍
+`TranscribePage::Job` 的 lifetime 处理，换不来一帧。真放开"整个文件"（S3b）
+之后最坏是 120 s ≈ 430 ms，那时再拆 —— 接口已经具备。
+
+**两个线程边界。** 切片在消息线程上跑（`setControlValue`/`refreshGui` 只能在
+那里）；转谱还在 worker 上跑，两者不交叉：`resized()` 在 `state_ == running`
+时把 `cut_` 禁用，否则两个任务会往同一行 status 写。
+
+---
+
 ## 5. 已知限制（不要当成 bug 修）
 
 1. **没有音色去重 / 聚类。** 一个 109 击的 loop 会试图占 109 个键。层次聚类试过
@@ -139,9 +180,14 @@ drum_8s  rows 35  bank +1  sample +1
 | 段 | 内容 | 依赖 |
 |---|---|---|
 | S2 | 音色去重（"这个 loop 有几种鼓"）—— 需要比 8 段频带更好的特征，且必须先有可判读的素材 | 卡在特征上，见限制 1 |
-| S3 | SAMPLE 页入口：按钮 + 结果面板（切了几片/覆盖哪些键/丢了什么/多大/试听） | 依赖 S1 的返回结构（已就绪） |
-| S4 | TRANSCRIBE 页"→ SAMPLE keys"：用已有选区，不重复推理 | 依赖 S3 |
+| ~~S3~~ | ~~SAMPLE 页入口~~ → **已并入 S3a，且改放在 TRANSCRIBE 页**（见 §4.5） | 完成 |
+| S3a | `Cut to kit` 按钮 + 结果三态 + 切完跳 SAMPLE 并翻表 | 完成 |
+| S3b | `scope: selection / whole file`（8 小节以外的素材现在只能选前 16 s）、`softer / harder / from C3` 重切、zone 表头一行来历（`CUT drum_8s · 35 hits`） | S3a |
 | P2 | 音高乐器（分层采样 + cents 烘焙 + 覆盖率策略） | 见第 1 节，命中率风险最高 |
+
+S3b 的 `whole file` 一上来，同步切片的 430 ms 就看得见了 —— 那一段要顺带把
+`sliceBufferToKit` 拆成两段（检测在线程、发布回消息线程），`TranscribePage::Job`
+就是现成的模板。
 
 ---
 
@@ -158,6 +204,15 @@ print(c.raw({'cmd':'sample','action':'zones'}))"
 
 `_ws/scratch/kit_probe.py` 是完整版（多素材 × 多灵敏度，读回表并检查
 键位连续、root = key、每行都有音频）。
+
+`_ws/scratch/cut_probe.py` 验的是**按钮**那条路（不是控制口）：真鼠标注入
+（`AttachThreadInput` + `SetForegroundWindow` 校验），坐标分两步标定 ——
+按钮矩形取自页面自己的 `transcribe resize … action` trace，窗口→页面的偏移
+由"点一处空白、读回它报告拿到了哪个页面坐标"反解（最大化会移动 client
+origin，硬编码的 49/151 会偏 47 px 落进 status 行）。然后读回 zones 并截图。
+
+**它每次用带时间戳的文件名存截图。** 同名覆盖会让"读到上一轮的图"看起来像
+"这一轮的改动没生效" —— 本轮因此在正确的代码上返工了四次。
 
 **注意**：这台机器上经常同时开着两个 ErraSynth 实例（每分支一个构建树），
 `discover()[0]` 会挑到先回话的那个 —— 一个旧构建会回

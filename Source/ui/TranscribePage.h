@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -40,6 +41,21 @@
 //  filters and master level are all out of the path and the user hears the
 //  file rather than their instrument. That is the only way to answer "is this
 //  the part I want" before spending a transcription on it.
+//
+//  Two exits, one selection
+//  ------------------------
+//  The same framed span answers two different questions, and the second one is
+//  why this page and not SAMPLE owns the decision: "which notes are in here"
+//  becomes a roll, and "where do the hits land" becomes a kit. The comparison is
+//  the selection - the waveform, the drag, the audition - and SAMPLE has no room
+//  for a waveform, so the moment the user has decided *what* the material is,
+//  cutting it has to be reachable from that moment. It is the second button on
+//  the action row, and the result is handed to SAMPLE rather than shown here,
+//  because a kit is played there.
+//
+//  What this does not claim: a kit is one hit per key, and sustained or
+//  polyphonic material has no hits to find. The detector refuses it and says
+//  why instead of inventing a table. See docs/SLICE_TO_KIT.md.
 //
 //  Three deliberate omissions
 //  --------------------------
@@ -80,6 +96,13 @@ public:
         that can only be tested by hand does not get tested. */
     bool loadFile (const juce::File&);
 
+    /** Fired after a cut has replaced the zone table, never after a refusal.
+        A refusal is a sentence about *this* selection and it belongs on this
+        page; a kit is played on SAMPLE, so the editor is told and it moves the
+        user there. Kept as a callback because the page does not own the tab
+        strip - the editor is the only object that knows what a page change is. */
+    std::function<void()> onKitReady;
+
     void paint (juce::Graphics&) override;
     void resized() override;
 
@@ -100,6 +123,11 @@ public:
 private:
     // ---- state --------------------------------------------------------------
     enum class State { empty, loaded, running, done, failed };
+
+    //  Which of the two exits produced the state above. `done` is a note count
+    //  for one and a hit count for the other, and "35 hits G#1-D4" reading as a
+    //  transcription would be a lie about what is now on the roll.
+    enum class Kind { roll, kit };
 
     //  What the press that is currently down is doing. A press inside the
     //  selection starts an audition and only becomes a move once it has
@@ -129,6 +157,17 @@ private:
     // ---- transcription ------------------------------------------------------
     void beginTranscribe();
     void finishJob (const ostr::EngineResult&, std::vector<errasynth::Note>);
+
+    // ---- cutting ------------------------------------------------------------
+    //  Synchronous, and measured rather than assumed: the span is capped by the
+    //  selection (the roll holds 16 s at 120 BPM), and 16 s of material cuts in
+    //  well under a tenth of a second on this machine. A worker thread here
+    //  would buy nothing a frame can notice and would put the published bank on
+    //  a thread that cannot legally touch the controls the cut switches on
+    //  afterwards. If the whole-file scope arrives and takes it to half a
+    //  second, this is the line to revisit - see docs/SLICE_TO_KIT.md.
+    void beginCut();
+    void finishCut (const ErraSynthAudioProcessor::SliceKitReport&);
 
     // ---- layout -------------------------------------------------------------
     juce::Rectangle<int> content() const;
@@ -170,7 +209,7 @@ private:
     std::unique_ptr<juce::FileChooser> chooser_;
     std::unique_ptr<Job> job_;
 
-    juce::TextButton choose_, clear_, transcribe_;
+    juce::TextButton choose_, clear_, transcribe_, cut_;
 
     juce::File file_;
     std::vector<float> pcm_;          // mono, at the file's own rate
@@ -195,6 +234,7 @@ private:
     bool   hovering_ = false;
 
     State  state_ = State::empty;
+    Kind   kind_  = Kind::roll;
     juce::String message_;
 
     int    notesPlaced_ = 0;
@@ -202,6 +242,17 @@ private:
     juce::String rangeText_;
     double elapsedMs_ = 0.0;
     double jobStartedAt_ = 0.0;
+
+    //  The last cut, kept apart from the transcription's numbers so switching
+    //  between the two exits never shows one exit's result under the other's
+    //  words.
+    int    kitPieces_ = 0;
+    int    kitFirstKey_ = 0;
+    int    kitLastKey_ = 0;
+    int    kitDropped_ = 0;      //  hits past the last key the kit was given
+    int    kitReplaced_ = 0;     //  rows the zone table had before this cut
+    double kitMs_ = 0.0;
+    juce::String kitDetail_;     //  the detector's own sentence, on a refusal
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TranscribePage)
 };

@@ -3791,20 +3791,126 @@ juce::String ErraSynthAudioProcessor::loadSampleFile (const juce::File& wav,
 // ================= one recording, cut into a kit =================
 namespace
 {
-    juce::String midiKeyName (int note)
+    //  A cut's keys are reported the way the zone table labels them, not the way
+    //  this file names notes elsewhere: the table asks the on-screen keyboard,
+    //  which spells MIDI 36 "C1" because its octaveNumForMiddleC is 3
+    //  (SampleZoneOverlay.h:2247). "C2-A#4" arriving in the status bar next to a
+    //  table whose first row says C1 is the same drift that comment was written
+    //  about, and the two are one click apart.
+    juce::String kitKeyName (int key)
     {
-        static const char* names[] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
-
-        if (note < 0 || note > 127)
-            return "?";
-
-        return juce::String (names[note % 12]) + juce::String (note / 12 - 1);
+        return juce::MidiMessage::getMidiNoteName (key, true, true, 3);
     }
 }
 
+namespace
+{
+    //  A kit is one hit per key, so the whole point of the cut is that the
+    //  material has hits. Two minutes is where a *loop* stops being a loop and
+    //  becomes a song - and a song sliced into 64 keys is not a kit, it is 64
+    //  arbitrary moments. Refused rather than truncated, because truncating
+    //  would hand back a table built from the intro.
+    //
+    //  One number and one sentence, because there are now two doors into the
+    //  cut and they must not disagree about either.
+    constexpr double kMaxKitSourceSeconds = 120.0;
+
+    juce::String tooLongForAKit (double seconds)
+    {
+        return "longer than a kit can be cut from: " + juce::String (seconds, 1)
+             + " s, the limit is " + juce::String (kMaxKitSourceSeconds, 0) + " s";
+    }
+}
+
+//  Whole file: the control port's door, and the one docs/SLICE_TO_KIT.md
+//  describes. lengthSeconds 0 means "to the end".
 ErraSynthAudioProcessor::SliceKitReport
 ErraSynthAudioProcessor::sliceSampleToKit (const juce::File& wav, int firstKey, int maxKeys,
                                            float sensitivity)
+{
+    return sliceFileSpanToKit (wav, 0.0, 0.0, wav.getFileNameWithoutExtension(),
+                               firstKey, maxKeys, sensitivity);
+}
+
+ErraSynthAudioProcessor::SliceKitReport
+ErraSynthAudioProcessor::sliceFileSpanToKit (const juce::File& wav, double startSeconds,
+                                             double lengthSeconds, const juce::String& label,
+                                             int firstKey, int maxKeys, float sensitivity)
+{
+    SliceKitReport report;
+
+    auto refuse = [&report] (juce::String reason)
+    {
+        report.ok = false;
+        report.message = reason;
+        return report;
+    };
+
+    if (! wav.existsAsFile())
+        return refuse ("no such file: " + wav.getFileName());
+
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (wav));
+
+    if (reader == nullptr)
+        return refuse ("could not read " + wav.getFileName());
+
+    const double sourceRate = reader->sampleRate;
+
+    if (! (sourceRate > 0.0))
+        return refuse ("could not read " + wav.getFileName());
+
+    const juce::int64 total = reader->lengthInSamples;
+
+    if (total <= 0)
+        return refuse (wav.getFileName() + " is empty");
+
+    //  The span, in samples, clamped to the file rather than trusted: the caller
+    //  is a selection that the user dragged, and a drag can end past the end by
+    //  a pixel.
+    const juce::int64 from = juce::jlimit ((juce::int64) 0, total,
+                                           (juce::int64) std::llround (juce::jmax (0.0, startSeconds) * sourceRate));
+
+    juce::int64 span = total - from;
+
+    if (lengthSeconds > 0.0)
+        span = juce::jmin (span, (juce::int64) std::llround (lengthSeconds * sourceRate));
+
+    span = juce::jmin (span, (juce::int64) 0x7fffffff);
+
+    if (span <= 0)
+        return refuse ("the selection is empty");
+
+    const double spanSeconds = (double) span / sourceRate;
+
+    //  Before the read, not after: a three-minute file is 46 MB of stereo float
+    //  and there is no point loading it only to say no.
+    if (spanSeconds > kMaxKitSourceSeconds)
+        return refuse (tooLongForAKit (spanSeconds));
+
+    const int sourceChannels = juce::jmax (1, (int) reader->numChannels);
+    juce::AudioBuffer<float> audio (sourceChannels, (int) span);
+    reader->read (&audio, 0, (int) span, from, true, true);
+
+    report = sliceBufferToKit (std::move (audio), sourceRate,
+                               label.isNotEmpty() ? label : wav.getFileNameWithoutExtension(),
+                               firstKey, maxKeys, sensitivity);
+
+    //  Where the sample came from, so SAMPLE's browser shows the file the kit was
+    //  cut out of rather than nothing. Set here and not in the core because the
+    //  core does not know about files - a span is what it was handed.
+    if (report.ok)
+        if (auto* s = vital->getSample())
+            s->setLastBrowsedFile (wav.getFullPathName().toStdString());
+
+    return report;
+}
+
+ErraSynthAudioProcessor::SliceKitReport
+ErraSynthAudioProcessor::sliceBufferToKit (juce::AudioBuffer<float> audio, double sampleRate,
+                                           const juce::String& label,
+                                           int firstKey, int maxKeys, float sensitivity)
 {
     SliceKitReport report;
 
@@ -3822,37 +3928,17 @@ ErraSynthAudioProcessor::sliceSampleToKit (const juce::File& wav, int firstKey, 
     if (sample == nullptr)
         return refuse ("this build has no sample oscillator");
 
-    if (! wav.existsAsFile())
-        return refuse ("no such file: " + wav.getFileName());
+    const double sourceRate = sampleRate;
+    const int length = audio.getNumSamples();
+    const int sourceChannels = juce::jmax (1, audio.getNumChannels());
 
-    //  A kit is one hit per key, so the whole point of the cut is that the
-    //  material has hits. Two minutes is where a *loop* stops being a loop and
-    //  becomes a song - and a song sliced into 64 keys is not a kit, it is 64
-    //  arbitrary moments. Refused rather than truncated, because truncating
-    //  would hand back a table built from the intro.
-    static constexpr double kMaxSourceSeconds = 120.0;
+    if (! (sourceRate > 0.0) || length <= 0)
+        return refuse ("there is no audio to cut");
 
-    juce::AudioFormatManager formats;
-    formats.registerBasicFormats();
-    std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (wav));
+    const double sourceSeconds = (double) length / sourceRate;
 
-    if (reader == nullptr)
-        return refuse ("could not read " + wav.getFileName());
-
-    const double sourceRate = reader->sampleRate;
-    const double sourceSeconds = sourceRate > 0.0 ? (double) reader->lengthInSamples / sourceRate : 0.0;
-
-    if (sourceSeconds > kMaxSourceSeconds)
-        return refuse ("longer than a kit can be cut from: " + juce::String (sourceSeconds, 1)
-                       + " s, the limit is " + juce::String (kMaxSourceSeconds, 0) + " s");
-
-    const int length = (int) juce::jmin (reader->lengthInSamples, (juce::int64) 0x7fffffff);
-    if (length <= 0)
-        return refuse (wav.getFileName() + " is empty");
-
-    const int sourceChannels = juce::jmax (1, (int) reader->numChannels);
-    juce::AudioBuffer<float> audio (sourceChannels, length);
-    reader->read (&audio, 0, length, 0, true, true);
+    if (sourceSeconds > kMaxKitSourceSeconds)
+        return refuse (tooLongForAKit (sourceSeconds));
 
     //  A one-pole DC blocker on every channel. The slicer's two decisions -
     //  "is this frame above the local median" and "is this piece louder than
@@ -3902,8 +3988,21 @@ ErraSynthAudioProcessor::sliceSampleToKit (const juce::File& wav, int firstKey, 
     report.channels = sourceChannels;
 
     if (! sliced.ok || sliced.pieces.empty())
-        return refuse (sliced.note.isNotEmpty() ? sliced.note
-                                                 : "could not find anything to cut");
+    {
+        //  The slicer writes its refusals as "headline: evidence" (Slicer.cpp:369
+        //  is the one that carries numbers). Split once, here, so the page can
+        //  set the headline in the row's larger type and the evidence under it -
+        //  printing the whole sentence in both sizes is what the first run of
+        //  this did, and it read as the page repeating itself.
+        const juce::String note = sliced.note.isNotEmpty() ? sliced.note
+                                                           : juce::String ("could not find anything to cut");
+        const int colon = note.indexOf (": ");
+
+        report.headline = colon > 0 ? note.substring (0, colon) : note;
+        report.detail   = colon > 0 ? note.substring (colon + 2) : juce::String();
+
+        return refuse (note);
+    }
 
     //  Copy each piece out with its edges shaped, then hand the whole table over
     //  once. The fade lengths are not decoration: a cut lands wherever the next
@@ -3983,8 +4082,7 @@ ErraSynthAudioProcessor::sliceSampleToKit (const juce::File& wav, int firstKey, 
 
     //  The clip is now the kit, so the name follows it - a sample's name strip is
     //  what a saved preset calls this thing.
-    sample->setName (wav.getFileNameWithoutExtension().toStdString());
-    sample->setLastBrowsedFile (wav.getFullPathName().toStdString());
+    sample->setName ((label.isNotEmpty() ? label : juce::String ("kit")).toStdString());
 
     //  Same three controls loadSampleFile opens, for the same reason: a kit that
     //  cannot be heard is a kit the user reports as "it did nothing". Filter 1 is
@@ -4001,8 +4099,8 @@ ErraSynthAudioProcessor::sliceSampleToKit (const juce::File& wav, int firstKey, 
     report.milliseconds = juce::Time::getMillisecondCounterHiRes() - started;
 
     report.message = juce::String (built) + " piece" + (built == 1 ? "" : "s")
-                   + "  " + midiKeyName (report.firstKey) + "-" + midiKeyName (report.lastKey)
-                   + "  " + wav.getFileNameWithoutExtension();
+                   + "  " + kitKeyName (report.firstKey) + "-" + kitKeyName (report.lastKey)
+                   + "  " + (label.isNotEmpty() ? label : juce::String ("kit"));
 
     setImportMessage (report.message);
     refreshGui();
