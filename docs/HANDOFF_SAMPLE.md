@@ -79,7 +79,7 @@
 | 按 note 播不套 fade / curve | 引擎侧注释自己写着 "The fades and curves stay export-only" | 要加每样本包络 |
 | 没有循环点 | 只有整文件 `sample_loop` + 乒乓 `sample_bounce` | 中 |
 | 没有起播偏移 / 反向 / one-shot | 起播只由 `reset_value` 定 | 小 |
-| **多 zone 存不进预设** | 只序列化选中那一个；容器已拍 **C 混合**，实施归 M3，**未开工** | 大，动用户数据 |
+| ~~**多 zone 存不进预设**~~ | ✅ **已修（2026-10-28）**：`stateToJson` 写**整张表**（顶层镜像 = row 0 + `zones` 数组），`jsonToState` 见 `zones` 走 `loadZoneTable()`、见不到就逐点读回老字段。容器**按数**：`zoneCount() >= 2` ⇒ 音频落到 `<预设名>_samples/`，保存前问一次 | —— |
 | 切片 / 力度层 / round robin | 没有 | —— |
 
 **已修（2026-10-27）：载入不清场。** 单 zone 预设盖到已经有 8 个 zone 的实例上时，
@@ -116,6 +116,26 @@
 `mapH()` 恒为 0 ⇒ **这张表从来没有键区图**，每行的 strip 加下面的键盘已经在画键区。所以长表
 的诉求由「表格 + 滚动」承接，`mapH()` 里那段密度分支今天没有调用点会走到。
 
+### 预设落盘：一张表 + 按数的容器（2026-10-28，M3）
+
+| 事 | 现在 |
+|---|---|
+| 存 `.errasynth` | 写 **`name` + 顶层镜像（= **row 0**，不是选中行）+ `zones` 数组（仅当 >1 行）** |
+| 存 `.vital` | 同一份 state document，**音频永远内嵌** —— 真 Vital 不认识 sidecar |
+| 一个 zone | 不写 `zones`，形状与 M3 之前**逐字节相同**（这是唯一的新旧判据：两份格式共用一个文档，**没有版本号**） |
+| **两个 zone 以上** | 音频写到 `<预设名>_samples/zone-<n>.wav`（16-bit，**和嵌入形态是同一批字节**），文档留相对路径 `"file"` |
+| 保存时的确认 | **一次**：`PresetBar::startSave`（`ErraSynthEditor.cpp:858`）里 `errasynth && zones >= 2` 才弹，取消则不写任何文件 |
+| 载入 | `loadPresetFile()`：有 `file` 引用就 `unfold()` 把音频读回来。**文件缺失 / 不是 16-bit ⇒ 报错**，不是给一个空采样器 |
+| 折叠失败 | 不连坐：`externalise()` 只有每个文件都写成功才换文档，失败时写出去的是**完整内嵌**的那份，状态栏说明原因 |
+
+**判据是数，不是体积** —— 用户能预测"一个采样是一份预设，两个以上是一个采样库"，预测不了
+"多少 MiB 落盘"。理由和取舍写在 `Source/PresetAssets.h` 的头注释里。
+
+**两个真缺陷是探针逼出来的**（都是"存了就丢"，肉眼看不出来）：
+① `writePcm` 从 `buffer()` 首字节写，而 `buffer()` 前面有 `kBufferSamples`(=4) 个零填充 ⇒
+每存读一次音频**后移 4 采样、丢尾 4 采样**；判据是"存读两遍是不动点"，只跑一遍会全绿。
+② 单 zone 的**键区 / 根音 / 增益从来没存过** —— 只有一个 zone、键区恒 0–127，谁也没发现。
+
 
 ---
 
@@ -129,6 +149,9 @@
 | `Source/ui/Visualisers.h:5875` | **画的和听的同源点**：拖拽只改 `Edit`，引擎自己算窗口 |
 | `Source/ui/SampleEdit.h` | `envelopeAt()` / `levelGain()` / `bakeToFile()` —— 包络的唯一实现 |
 | `Source/ui/SampleZoneOverlay.h` | zone map。`evenSpan()` 一处定义三处共用 |
+| `Source/PresetAssets.h` | **M3 容器层，纯函数 + 手写 RIFF**。`kFoldAtZones = 2` · `sidecarFor()` · `fold/unfold/externalise()` · `forEachAudioNode()`。不依赖 `juce_audio_formats`，所以 `tools/preset_assets_test` 能单独编它 |
+| `Source/PluginProcessor.cpp` | `.errasynth` 存盘走 `stateToStringForFile()`（折叠后 dump），载入走 `loadPresetFile()`（展开后 `loadFromJson`）。两个都在 `VitalEngine` 上，挨着 `stateToString` |
+| `Source/ui/ErraSynthEditor.cpp:858` | `PresetBar::startSave` —— **唯一显式确认**的位置：FileChooser 回来、`savePreset` 之前 |
 | `Source/ui/RecordingPage.h` | `:115` 建编辑器 · `:475` `finishTake` · `:501` `view_->setTake(...)` |
 | `D:/vital/src/synthesis/producers/sample_source.h` | `:69` `struct Edit` · `:118` `struct Zone` · `:309` `refreshZoneWindow`。**改它要重生成补丁**；改 `.h` 后 `C:\osb` 增量构建**不会重编**（build.ninja 写 `D:\vital`、depfile 写 `D:/vital`，斜杠不一致）⇒ 先 `find /d/vital/src \( -name '*.cpp' -o -name '*.h' \) -exec touch {} +` 强推，判据看行为探针不看构建戳 |
 
@@ -142,6 +165,8 @@
 |---|---|---|
 | `tools/zone_test.ps1` | **88** | ✗ 不需要构建树，可与别的线并行（`-BuildTree <树>` 指到本线的树，否则它链 `C:\osb` 的**旧**归档） |
 | `tools/zone_reload_test.ps1` | **7** | ✗ 同上，但它**把 `D:/vital` 的 `sample_source.cpp` 一起编进来**，所以改源码不必先构建（见第 7 节第 7 条） |
+| `tools/zone_table_test.ps1` | **37** | ✗ 同上（也编 `sample_source.cpp`）。**整张表**的格式：round-trip、老预设兼容、单 zone 形状、镜像只指向 row 0、越界长度、超 `kMaxZones`、stereo、钳位 |
+| `tools/preset_assets_test.ps1` | **18** | ✗ 同上。**容器**：折叠 / 展开逐字节还原、单 zone 不折叠且清残留、缺文件与 24-bit 报错且原文档不动、带 LIST chunk 的 WAV、重存更短的表删掉多余文件 |
 | `_ws/_m2c_density.py`（**未进仓**） | 3 条 trace + 截图 | ✓ 抢鼠标约 3 s |
 
 `zone_test` 的 A17 是 split 的引擎侧（12 条）。UI 侧的菜单**没有**端到端自动化：`PopupMenu` 是
@@ -215,7 +240,7 @@ md5 全对但 stamp 是旧提交。装机前必须 `scripts/build-line.ps1 -Conf
 | 「界面上的 trim / fade / level 不发声」 | 只对 **fade / curve** 成立。`in/out` 和 `level_db` 已经进引擎（`sample_source.h:55-60` 自己写着） |
 | 它引的 `sample_source.h:44-45` | 现在指向别的内容，`struct Edit` 在 **`:69`** |
 | 「zone 编辑 UI 放 `PanelLayouts.h:183`」 | 那里根本没有 SampleView，见第 1 节 |
-| 「zone_test 57 项」 | **76 项** |
+| 「zone_test 57 项」 | **88 项**（另有 `zone_reload_test` 7 / `zone_table_test` 37 / `preset_assets_test` 18） |
 
 ---
 

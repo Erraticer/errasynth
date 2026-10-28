@@ -51,6 +51,15 @@ tools/zone_table_test.exe.manifest
 tools/zone_table_test.txt
 tools/zone_table_test_obj/
 
+# and for tools/preset_assets_test.ps1, M3's container half: does a multi-zone
+# preset fold into a <name>_samples/ folder and unfold back to the same bytes.
+# Same bargain, and it compiles sample_source.cpp too, so "the document the
+# engine writes" is measured without waiting for a build.
+tools/preset_assets_test.exe
+tools/preset_assets_test.exe.manifest
+tools/preset_assets_test.txt
+tools/preset_assets_test_obj/
+
 # the A1 double-build (tools/zone_dump.ps1 + zone_compare.ps1). Same bargain
 # again: the scripts are tracked because they are the numeric half of "nothing
 # regressed", the artefacts are not - two 4 MB float blobs are exactly what a

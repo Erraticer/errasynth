@@ -10,6 +10,7 @@
 #include "ui/MascotPack.h"      // kDefaultPackName - the factory character's folder
 #include "ai/AgentKnowledge.h"  // the user half of the AI's knowledge lives in Documents
 #include "FxpExporter.h"
+#include "PresetAssets.h"         // M3: where a preset's sample audio lives on disk
 #include "WavetableExport.h"      // the .fxp's table: written out as a wav Serum can name
 #include "WavetableFileFormat.h"  // errawt::pickerPattern - what the synth's own folder holds
 #include "Serum2Importer.h"
@@ -127,6 +128,68 @@ juce::String VitalEngine::stateToString()
     json data = LoadSave::stateToJson (this, getCriticalSection());
     data["tuning"] = getTuning()->stateToJson();
     return juce::String (data.dump());
+}
+
+juce::String VitalEngine::stateToStringForFile (const juce::File& target, juce::String& note)
+{
+    json data = LoadSave::stateToJson (this, getCriticalSection());
+    data["tuning"] = getTuning()->stateToJson();
+
+    // Built in full first, moved out afterwards, and the move is the last thing
+    // that touches the document: preset_assets::externalise() only assigns the
+    // result back when every file it wrote succeeded, so a failed fold leaves
+    // the document exactly as it would have been without this feature at all.
+    note = preset_assets::externalise (data, target);
+
+    return juce::String (data.dump());
+}
+
+bool VitalEngine::loadPresetFile (const juce::File& f, std::string& error)
+{
+    if (! f.existsAsFile())
+        return false;
+
+    json parsed;
+    try
+    {
+        parsed = json::parse (f.loadFileAsString().toStdString(), nullptr);
+    }
+    catch (const json::exception&)
+    {
+        error = "Preset file is corrupted.";
+        return false;
+    }
+
+    // Only documents that name files pay for this. A preset that carries its
+    // samples inline - which is every preset until someone saves two zones -
+    // goes through untouched, byte for byte, so nothing here can change how an
+    // existing patch loads.
+    if (preset_assets::hasExternalAssets (parsed))
+    {
+        const juce::String why = preset_assets::unfold (parsed, f);
+        if (why.isNotEmpty())
+        {
+            error = why.toStdString();
+            return false;
+        }
+    }
+
+    if (! loadFromJson (parsed))
+    {
+        error = "Preset was created with a newer version.";
+        return false;
+    }
+
+    active_file_ = f;
+    setPresetName (f.getFileNameWithoutExtension());
+
+    if (SynthGuiInterface* gui_interface = getGuiInterface())
+    {
+        gui_interface->updateFullGui();
+        gui_interface->notifyFresh();
+    }
+
+    return true;
 }
 
 bool VitalEngine::loadStateFromString (const juce::String& text)
@@ -2760,7 +2823,10 @@ bool ErraSynthAudioProcessor::importVital (const juce::File& f)
 
     std::string error;
     traceImport ("  engine loadFile begin");
-    const bool loaded = vital->loadFromFile (f, error);   // same threading note as importFxp
+    // loadPresetFile, not loadFromFile: same document, but it also pulls the
+    // sample audio back in when the preset keeps it in a folder beside itself
+    // (M3). For a preset that carries its samples inline the two are identical.
+    const bool loaded = vital->loadPresetFile (f, error);   // same threading note as importFxp
     traceImport ("  engine loadFile end ok=" + juce::String (loaded ? 1 : 0));
     if (! loaded)
         return failImport (error.empty() ? juce::String ("could not load .vital") : juce::String (error));
@@ -2768,8 +2834,11 @@ bool ErraSynthAudioProcessor::importVital (const juce::File& f)
     lastPresetDir = f.getParentDirectory();
     refreshGui();
     // As in importFxp: the engine has just taken this file's name as the preset
-    // name, so repeating it here is the same word twice on one bar.
-    return succeedImport (".vital");
+    // name, so repeating it here is the same word twice on one bar. The
+    // extension is read off the file rather than written as ".vital": this path
+    // serves .errasynth too, and a status bar that renames the file it just
+    // loaded is the kind of small lie that costs an hour later.
+    return succeedImport (f.getFileExtension().toLowerCase());
 }
 
 // dispatch on content, not on the extension: presets get renamed constantly
@@ -3458,10 +3527,23 @@ bool ErraSynthAudioProcessor::savePreset (const juce::File& f){
         // behind it is worse than the old one.
         const juce::String previous = vital->getPresetName();
         vital->setPresetName (out.getFileNameWithoutExtension());
-        ok = out.replaceWithText (vital->stateToString());
+
+        // M3. Two or more zones and the audio does not go inside the document:
+        // it becomes <name>_samples/ beside it, and this file keeps a reference.
+        // The rule is a count (Source/PresetAssets.h says why a count and not a
+        // size), which is also why PresetBar::startSave can ask about it before
+        // we get here - the question is answerable from the zone table alone.
+        //
+        // A failure to fold is not a failure to save. `text` then holds the
+        // whole-table document, which is exactly what this path wrote before
+        // M3 existed, and the note says so on the status bar.
+        juce::String assetNote;
+        ok = out.replaceWithText (vital->stateToStringForFile (out, assetNote));
 
         if (! ok)
             vital->setPresetName (previous);
+        else if (assetNote.isNotEmpty())
+            tableNote = "samples left inside the preset (" + assetNote + ")";
     }
     else
     {

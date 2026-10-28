@@ -924,6 +924,92 @@ next->insertZone (index + 1, right, next->data[index]);   // 同一个 shared_pt
 
 ---
 
+### 3.21 ★★ M3（2026-10-28）：整张表落盘 + 容器按「数」分家
+
+M3 分两半，两半都做完了：**格式**（一张表怎么写进预设）和**容器**（音频放在哪）。erra 拍板
+两条：容器判据**按数**、保存时**一次显式确认**。
+
+#### (a) 格式：`stateToJson` 写整张表，不是只写选中那一个
+
+§6 的 C1 一直是红的，原因不是"多 zone 没序列化"，而是序列化写错了对象 —— 写的是
+`selectZone()` 选中的那一个，存 5 个 zone 再载入只剩 1 个。
+
+```
+data["name"]  = bank_->zones[0].name        // 老读者拿到的名字
+writeZone(zones[0], *data[0], data)         // 顶层镜像 = row 0
+if (zones.size() > 1)
+  data["zones"] = [ {name, ...zone fields, 音频}, ... ]   // 只有多行才写
+```
+
+三件要记住的：
+
+1. **顶层镜像必须写 row 0，不能写选中行。** 文件里"顶层那份"的语义是"老读者看得到的
+   那一个采样"，不是"我保存时选着的那个"。写选中行会让同一个文件在不同选中状态下
+   产出不同字节 —— 存两次、diff 一片红。
+2. **单 zone 不写 `zones`。** 这是唯一的新旧判据：`.errasynth` 和 `.vital` 共用同一份
+   state document（`PluginProcessor.cpp:2771`），**没有格式版本号**，所以只能是
+   "有 `zones` 字段 = 新，没有 = 老"。单 zone 保持和 M2 之前一模一样的形状，老预设
+   照原样逐字段读回。
+3. **两个真缺陷是探针逼出来的，不是想出来的**（都属"存了就丢"）：
+   - `writePcm` 从 `buffer()` 的**首字节**写，而 `buffer()` 前面有
+     `kBufferSamples`(=4) 个零填充 ⇒ 每存一次读回，音频**后移 4 个采样、丢尾 4 个**。
+     判据是"存读两遍是不动点"，第一遍对、第二遍偏。
+   - 单 zone 的**键区 / 根音 / 增益从来没存过**。M2 之前它们只活在内存里，因为只有
+     一个 zone、键区恒为 0–127，谁也没发现。多 zone 一进来立刻致命。
+
+#### (b) 容器：`zoneCount() >= 2` 就落文件夹，保存前问一次
+
+`Source/PresetAssets.h`（新增，纯函数 + 手写 RIFF，不依赖 `juce_audio_formats`）：
+
+| 判据 | 值 | 为什么 |
+|---|---|---|
+| 落文件夹的门槛 | `kFoldAtZones = 2`（**数 zone，不量体积**） | 用户能预测"一个采样是一份预设，两个以上是一个采样库"，预测不了"24 MiB" |
+| 文件夹名 | `<预设名>_samples/` | 与 `MASCOT_FORMAT.md` 的"文件夹 = 资产 + 清单"同构 |
+| 文件 | `zone-<n>.wav`，16-bit | **和嵌入形态是同一批字节**，所以折叠是"搬"不是"转"，不做任何重新量化 |
+| 文档留下的 | `"file": "<名>_samples/zone-0.wav"` 相对路径 | 相对 ⇒ 预设和文件夹一起搬走仍然能读 |
+| 顶层镜像 | 指向 **row 0 的那个文件**，不再写第二份 | 写两份 = 同一段音频存两遍，且第一次有人编辑其中一个就会分叉 |
+
+**一次显式确认**落在 `PresetBar::startSave`（`ErraSynthEditor.cpp:858`）：FileChooser 回来、
+拿到目标文件之后，若 `hasFileExtension("errasynth") && zones >= 2` 才弹一个两按钮的
+`AlertWindow::showAsync`，取消则一个字节都不写。`.vital` 不问 —— 真 Vital 不认识
+sidecar 文件夹，那边音频始终内嵌。
+
+**失败不连坐**：`externalise()` 只在**每个文件都写成功**之后才把文档换掉；失败时 `state`
+一个字节没动，写出去的是完整内嵌的文档（大，但合法），状态栏说明原因。
+
+**读端比写端严格**：`loadPresetFile()` 遇到引用了文件但文件缺失/不是 16-bit → **报错**，
+不是静默给一个空采样器。半份预设比一份读不出来的预设更坏。
+
+#### (c) 判据
+
+| 器具 | 数字 | 覆盖 |
+|---|---|---|
+| `tools/zone_table_test.ps1` | **37 项全绿** | C1–C8：round-trip、老预设兼容、单 zone 形状、镜像只指向 row 0、越界长度、超 `kMaxZones`、stereo、钳位 |
+| `tools/preset_assets_test.ps1` | **18 项全绿**（新增） | C9–C14：折叠、展开逐字节还原、单 zone 不折叠且清掉残留、缺文件/24-bit 报错且原文档不动、带 LIST chunk 的 WAV、重存更短的表删掉多余文件 |
+| `tools/zone_test.ps1` | 88 项 | 未回归 |
+| `tools/zone_reload_test.ps1` | 7 项 | 未回归 |
+
+`preset_assets_test` 沿用 `zone_table_test` 的便宜办法：**不自己建构建树**，编译一个
+`.cpp` + `sample_source.cpp`，链已有归档。加 `sample_source.cpp` 是因为这个探针测的是
+"引擎写出来的文档"，读归档会测到上一次构建的引擎。
+
+**两个探针自己踩的坑，记下来免得重犯**：
+- `clearSidecar()` 第一版在目录空了时把自己删掉 ⇒ `fold()` 刚 `createDirectory()` 完就
+  没了，每次折叠都报 `cannot write ...zone-0.wav`。拆成 `removeZoneFiles()`（只删我们的
+  `zone-*.wav`）和 `discardSidecar()`（连空文件夹一起清），两个调用者两种意图。
+- `PresetAssets.h` 第一版没写 `using json = nlohmann::json;` —— 这个别名在 D:\vital 里是
+  **每个头文件各写一遍**的，`json/json.h` 只给了 `nlohmann::json`。症状是编译器把
+  `const json*` 读成 `const int*`，然后 200 行连锁错误。
+
+#### (d) 没做的
+
+- **`.vital` 不折叠**（上面说了原因）。20 个 zone 存成 `.vital` 仍然是一份几十 MB 的文件。
+- **"把文件夹里的 wav 换掉，预设跟着变"**没做：载入是"读进来"，不是"挂着文件跑"。
+  文件改了要重新载入才生效，这一点文档里没承诺过别的。
+- **拖文件到表格行**仍未做（§3.20(e) 就欠着）。
+
+---
+
 ## 4. M2：zone 编辑 UI（overlay 三段式）
 ### 4.1 复用的现成模板
 
@@ -1034,7 +1120,7 @@ int  getBankVersion()                     // ★ M2a 新增：表变没变（与
 |---|---|---|---|---|
 | **M1** | 引擎管道：bank + per-lane 缓冲/根音/长度/采样率 **+ 每 zone 一份 Edit + trim/level 运行期播放窗** | `sample_source.{h,cpp}` + `patches/vital-errasynth.patch` | A1–A9 | 小（一次 revert，2 文件） |
 | **M2** | zone 编辑 overlay（表格 + 键区图 + 全键盘）+ 引擎 zone 编辑 API | 新 `Source/ui/SampleZoneOverlay.{h,cpp}` + `ErraSynthEditor.{h,cpp}` + 上方 API | B1–B4 | 中（UI 新增，不动引擎语义） |
-| **M3** | 多 zone 序列化 + 容器（D3） | `stateToJson/jsonToState` + 格式 doc | C1–C3 | 大（**动用户数据**） |
+| **M3** | 多 zone 序列化 + 容器（D3） | `stateToJson/jsonToState` + 格式 doc | C1–C3 | 大（**动用户数据**）—— ✅ **两半都已完成 2026-10-28**（§3.21），C1/C2/C3 全过 |
 
 > **M3 是分水岭。** M1/M2 出问题回退代价小；M3 要迁移用户数据。所以 M3 之前**不碰预设格式**（`SAMPLER_PLAN.md` 原有纪律，保留）。
 
@@ -1061,20 +1147,25 @@ int  getBankVersion()                     // ★ M2a 新增：表变没变（与
 | **B3** | 拖边缘改 L/H-Key 吸附半音；中央改 Root | 手动 |
 | **B4** | 禁止重叠：拖到邻居身上时**自动切邻居**或拒绝并提示 | 手动 |
 | **C0** | **载入是"换整张表"，不是"换 zone 0"**：清场后旧 zone 的音/键/增益一个都不留 | ✅ **已实测 2026-10-27**，`tools/zone_reload_test.ps1` 7/7（含 B 对照 + 与全新引擎同表）；修前实测 3 个 zone 里 2 个残留**且照样发声** |
-| **C1** | 多 zone 存盘 / 读回 round-trip 一致 | 存→读→再存，JSON 比对 |
-| **C2** | **旧预设读回不炸**：`jsonToState` 对缺键加存在性判断（现在 `data["length"]` 是无条件取键，`sample_source.cpp:628`） | 拿旧 `.errasynth` 载入 |
-| **C3** | 容器：预设不因 zone 数线性爆炸 | 体积测量 |
+| **C1** | 多 zone 存盘 / 读回 round-trip 一致 | 存→读→再存，JSON 比对 —— ✅ **已实测 2026-10-28**，`tools/zone_table_test.ps1` 37/37（§3.21）。两遍不动点那一条逼出"写 PCM 少跳 4 个前置零"的真缺陷 |
+| **C2** | **旧预设读回不炸**：`jsonToState` 对缺键加存在性判断（旧版 `data["length"]` 是无条件取键） | 拿旧 `.errasynth` 载入 —— ✅ **同一探针**。判据是"没有 `zones` 字段就逐点读回老字段"，单 zone 的形状与 M2 之前逐字节相同 |
+| **C3** | 容器：预设不因 zone 数线性爆炸 | 体积测量 —— ✅ **已定并按数实施 2026-10-28**：`zoneCount() >= 2` 落 `<名>_samples/`，单 zone 保持内嵌（§3.21、§7） |
 
 ---
 
-## 7. M3 的前置：容器（D3）未定
+## 7. M3 的容器（D3）：已定并按数实施（2026-10-15 拍板 C，2026-10-28 落地）
 
 30 键区 × 5s 立体声 ≈ **预设 33.6 MB / RAM 202 MB**（详见 `SAMPLER_PLAN.md` 的规模表）。
-⇒ **内嵌方案在这里彻底死掉**，M3 的容器基本只剩一个答案：
+⇒ 内嵌方案在这里彻底死掉，所以定的是 C「混合」：
 
 > **文件夹 = 资产（多个 .wav）+ json 清单**，与 `MASCOT_FORMAT.md` 的"文件夹 = 资产 + json 清单"保持一致。
 
-**但这是 M3 的事，M1/M2 不依赖它** —— M1 只有内存表，M2 只编辑内存表，落盘形态可后置。**不要在 M1 就开始定格式。**
+**判据是数，不是体积**：`zoneCount() >= 2` 就落文件夹，1 个仍然是一份纯内嵌的文档。
+理由写在 `Source/PresetAssets.h` 的头注释里 —— 用户能预测"一个采样是一份预设，两个以上
+是一个采样库"，预测不了"多少 MiB 才落盘"；同一张表每次都得到同一个容器，与采样多重无关。
+
+实施记录见 §3.21。**"不要在 M1 就开始定格式"这条仍然成立**，它是这一条花了五期才落地
+的原因，也是 M1/M2 期间零迁移风险的原因。
 
 ---
 
@@ -1200,7 +1291,7 @@ UI 上 `SampleView` 升级为"当前选中 zone 的编辑器"；name bar（`kBar
 | 4 | ~~**钳位的界面提示**（G6 后半）~~ | ✅ **已修（2026-10-27）** | 不再是"静默截断"：入口直接**拒绝**并把理由送回状态栏（`kMaxZoneSamples` + `refuse()`，`PluginProcessor.cpp:3444-3450`），REC 的 TO SAMPLE 走同一道闸（`RecordingPage.h:547-551`）⇒ caption 里那条"已截断到 40s"不必再写，因为没有东西被截断 |
 | 5 | ~~**M1 已知限制**：`round(bent_midi)` 查表~~ | ✅ **已实做（2026-10-15）**，见 **§3.19** | 加 `kNote` 输入：枚举插在 `kNoteCount` 之后（已有索引不动）、`SampleModule` / `ProducersModule` 两处同名槽、`SynthVoiceHandler::createProducers()` 接 `note()`、`sample_source.cpp` 查表改用 `input(kNote)`。**关键区分**：`bent_midi_` 是 portamento/bend 的**结果**，`note()` 是 portamento 的**目标**（`synth_voice_handler.cpp:246-247` 分别 plug 成 `kSource` / `kTarget`）⇒ zone 选择跟**按下的键**，变调跟 bend。`zone_test` 加了 A16「滑音穿过边界不换 zone」并做了**负对照**（改回旧查表 ⇒ 该条红、其余 74 项全绿）；补丁已重生成、**A1 双构建逐字节全等（34 case / 1,114,112 样本）** |
 | 6 | ~~`scripts/_zone_refs_check.py`（§4.5）~~ | ✅ **已落地并提交** `a863a0f`（§10 之④） | 三层检查：1/2 档（文件解析 + 行数 + `a<=b`）硬失败；3 档（"引用左边最近一个标识符形状的反引号片段"里的词，问被引那几行有没有）默认只报 SUSPECT，`--strict` 才失败。实测 1/2 档 **44 过 / 0 不过**，21 条可疑抽查**全为真漂移**。两个错误转弯的做法与代价见 §4.5 |
-| 7 | **zone 表进预设**（整表序列化） | **容器已拍板：C 混合**（2026-10-15）；实施归 M3（§7） | 单 zone 保持内嵌 PCM（**现状零变化**），多 zone 才落文件夹。`stateToJson` / `jsonToState` 现在只写读**选中 zone 一个** ⇒ 多 zone 仍**存不进预设**，直到 M3 做完。**兼容性硬约束**：`jsonToState` 读到**没有 `zones` 字段**的老预设，必须逐点读回老字段，不能当空表 |
+| 7 | **zone 表进预设**（整表序列化） | ✅ **已做完 2026-10-28**（§3.21） | 原欠账：`stateToJson` / `jsonToState` 只写读**选中 zone 一个**，多 zone 存不进预设。现在：`stateToJson` 写 `name` + 顶层镜像（**row 0**）+ `zones` 数组（**仅当 >1 行**）；`jsonToState` 见 `zones` 走 `loadZoneTable()`，见不到就逐点读回老字段（**兼容性硬约束已满足，单 zone 形状与 M2 之前逐字节相同**）。容器按数：`zoneCount() >= 2` → `<名>_samples/`，保存前一次显式确认。**改动落在 `D:/vital`，补丁已重生** |
 | 8 | ~~**REC 页的 `Z` 死按钮**（M2b 回归）~~ | ✅ **已修（2026-10-11，erra 选 A）** | 根因：`bar_.setZonesVisible(true)` 写在 `SampleView` 的**构造函数**里，而 `SampleView` 被多处复用（`RecordingPage.h:115` 也造一个，但全篇不给 `onZones` 赋值 ⇒ `Z` 画出却点了无事）。**方案 A 已落地**：opt-in 从 ctor 移到宿主 —— `SampleView` 加 `setZonesButtonVisible(bool)`（默认关），SAMPLE 页显式打开 ⇒ REC 与 `ModuleTrain` 那条失效列自然无 Z。见 §3.17(b) |
 | 9 | **overlay「点空白处关闭」** | ❌ **不做**（2026-10-15 erra 拍板选 C） | M2b 的 overlay 是准模态（铺满 `body_`、点带外 `mouseDown` 直接 `return`）。§3.16 加了 `×` 后退出已有两条路（ESC / ×），第三条不值一行改动 |
 | 10 | ~~**`tools/` 下按名杀进程**~~ | ✅ **已修并提交** `f1d8c52` | 8 个文件 / **9 处**（`verify_import_report.py` 是唯一有两处的），全部改成 `erra_procs.kill_instances_of(EXE)`（按路径，读不到 Path 的一律放过 = 宁可少杀不可错杀）。四个文件随之不再需要 `import subprocess`。**反向对照**已做：同一时刻用 `taskkill /IM` 扫一次，装机点金丝雀**确实死** ⇒ 那五条 PASS 不是哑的。见 §3.17(a) |

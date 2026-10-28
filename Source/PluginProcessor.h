@@ -54,6 +54,22 @@ public:
     juce::String stateToString();
     bool loadStateFromString (const juce::String&);
 
+    // M3. Same document as stateToString(), except that the sample audio may be
+    // moved out to a folder beside `target` - see Source/PresetAssets.h for the
+    // rule that decides. `note` says what happened when it was not the plain
+    // case (folded, or folded and then put back because a write failed); empty
+    // means "nothing worth a word on the status bar". The document returned is
+    // always writable: when folding fails it is the inline one, which is large
+    // but valid.
+    juce::String stateToStringForFile (const juce::File& target, juce::String& note);
+
+    // The reading half. Behaves like SynthBase::loadFromFile - same errors, same
+    // preset name, same full GUI refresh - and in addition pulls the audio back
+    // in from the sidecar when the document references files. A sidecar that is
+    // missing or unreadable is an error here rather than a silent empty sampler:
+    // half a preset is worse than a refused one.
+    bool loadPresetFile (const juce::File&, std::string& error);
+
 private:
     SynthGuiInterface* getGuiInterface() override;
     ErraSynthAudioProcessor& owner_;

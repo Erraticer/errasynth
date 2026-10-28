@@ -15,6 +15,7 @@
 #include "WavetableEditorOverlay.h"   // ERRA_SYNTH_WT_EDIT=1, see its banner
 #include "WavetableEditorPage.h"      // O-1d: the page a double click opens
 #include "SampleZoneOverlay.h"        // M2b: the sampler's zone map, our own component
+#include "../PresetAssets.h"          // M3: when a preset becomes two things on disk
 #include "synth_constants.h"          // vital::kMaxModulationConnections
 
 // ============================================================================
@@ -879,8 +880,47 @@ namespace osui
             const auto file = fc.getResult();
             if (file == juce::File())
                 return;
-            safe->proc_.savePreset (file);
-            safe->refresh();
+
+            // M3. One preset, two things on disk - asked about once, here, and
+            // only when it is actually about to happen: the reader is
+            // .errasynth, and the table has at least kFoldAtZones rows. The
+            // count is the rule (see Source/PresetAssets.h), so the question is
+            // about the count and nothing else; a one-row preset is still a
+            // single file and asks nothing. No confirmation is offered for
+            // .vital, because there the audio always stays inside: real Vital
+            // knows nothing about a sidecar folder.
+            auto* sample = safe->proc_.engine().getSample();
+            const int zones = sample != nullptr ? sample->zoneCount() : 0;
+            const bool folds = file.hasFileExtension ("errasynth")
+                               && zones >= preset_assets::kFoldAtZones;
+
+            if (! folds)
+            {
+                safe->proc_.savePreset (file);
+                safe->refresh();
+                return;
+            }
+
+            const juce::File sidecar = preset_assets::sidecarFor (file);
+            juce::AlertWindow::showAsync (
+                juce::MessageBoxOptions()
+                    .withIconType (juce::MessageBoxIconType::QuestionIcon)
+                    .withTitle ("Two files")
+                    .withMessage (juce::String (zones) + " zones.\n\n"
+                                  "The audio goes to " + sidecar.getFileName()
+                                  + "/ beside the preset, and the preset keeps a "
+                                    "reference to it rather than carrying the samples.\n\n"
+                                  "Keep the two together when you move or copy it.")
+                    .withButton ("Save as folder")
+                    .withButton ("Cancel")
+                    .withAssociatedComponent (safe.getComponent()),
+                [safe, file] (int chosen)
+                {
+                    if (safe == nullptr || chosen != 1)
+                        return;
+                    safe->proc_.savePreset (file);
+                    safe->refresh();
+                });
         });
     }
 
