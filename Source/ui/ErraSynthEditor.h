@@ -575,8 +575,14 @@ namespace osui
         // same row because it is the same kind of answer (a root the browser
         // reads), a separate tag because it is the only one that is ours.
         juce::Label contentTag_ { "contenttag", "CONTENT" };
-        juce::TextEditor vitalDir_, serumDir_, serum2Dir_, contentDir_;
-        juce::Label vitalState_, serumState_, serum2State_, contentState_;
+        //  Not a library root and not the content tree either: this one names
+        //  the folder the synth writes into. Tagged GEN rather than GENERATED so
+        //  it lines up with the 54px column the other three use, and named the
+        //  same as the sample browser's "Gen" group so one word covers both ends
+        //  of the same folder.
+        juce::Label generatedTag_ { "gentag", "GEN" };
+        juce::TextEditor vitalDir_, serumDir_, serum2Dir_, contentDir_, generatedDir_;
+        juce::Label vitalState_, serumState_, serum2State_, contentState_, generatedState_;
 
         // ---- the diagnostics row ------------------------------------------
         //  Where this build came from and where its logs are, plus the two

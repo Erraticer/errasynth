@@ -250,11 +250,13 @@ Documents\ErraSynth\
   Mascots\     小人角色（一个角色一个文件夹）
   Agent\       给 AI 页用的技能文件
   MIDI\        导出的 pattern
-  Generated\   生成服务产出的音频
+  Generated\   生成服务产出的音频（可在 SETUP 的 GEN 行改到别的盘，
+               改了就整份搬走、不再落在内容树里）
 ```
 
 **机器状态不在这里**：设置、实例卡、诊断包都在 `%APPDATA%\ErraSynth\`。
 所以备份/迁移用户内容 = 拷 `Documents\ErraSynth\` 就够。
+唯一例外：`Generated\` 被 SETUP 的 GEN 行指到树外时，那份音频不在备份范围里。
 
 ### 第三方库位置
 

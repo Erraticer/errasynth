@@ -7621,8 +7621,10 @@ namespace osui
         }
 
         // ---- the sample library ---------------------------------------------
-        //  The samples on offer, in menu order: the four roots of sampleRoots()
-        //  in turn, each walked whole.  The page does have a library - the same
+        //  The samples on offer, in menu order: the five roots of sampleRoots()
+        //  in turn, each walked whole. The fifth is where the synth writes, so a
+        //  take you baked a minute ago is in this list instead of only in the
+        //  slot that was loaded at the time.  The page does have a library - the same
         //  folders the wavetable strip groups on, plus the synth's own Samples -
         //  and it is read where it lives rather than mirrored into the content
         //  tree, so a sample Xfer ships tomorrow is in the menu then.
@@ -7633,7 +7635,7 @@ namespace osui
         struct SampleHit
         {
             juce::File   file;
-            juce::String library;   // "Root" / "Serum1" / "Serum2" / "Vital"
+            juce::String library;   // "Root" / "Gen" / "Serum1" / "Serum2" / "Vital"
             juce::String rel;       // path inside that root, forward slashes
         };
 

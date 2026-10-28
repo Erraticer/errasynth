@@ -243,6 +243,14 @@ juce::String ControlServer::handleGenerate (const Json& request, const Json& env
         if (request.count ("contentDir") && request["contentDir"].is_string())
             prefs.setContentDir (juce::String (request["contentDir"].get<std::string>()));
 
+        // Where generated clips and baked takes land. Empty is the content
+        // tree's Generated\, which is what every build before the SETUP row
+        // existed used, so a caller that never sends this key keeps the old
+        // behaviour. It is here for the same reason the row above is: a test can
+        // redirect the writers without clicking into a text box.
+        if (request.count ("generatedDir") && request["generatedDir"].is_string())
+            prefs.setGeneratedDir (juce::String (request["generatedDir"].get<std::string>()));
+
         // The sound-generation connection. Written here as well as from the AI
         // page so a test can point the synth at a stub service without typing
         // into a text box - the same reason the library folders are settable
@@ -280,6 +288,13 @@ juce::String ControlServer::handleGenerate (const Json& request, const Json& env
         b["serum2Dir"] = prefs.serum2Dir().toStdString();
         b["vitalDir"] = prefs.vitalDir().toStdString();
         b["contentDir"] = prefs.contentDir().toStdString();
+        //  Two answers, not one: what was typed, and where a take would actually
+        //  land. The second is the resolver's opinion, which can differ from the
+        //  first - a path that cannot be created falls back - and a caller that
+        //  ASSERTS this command set a directory needs the "in force" one, since
+        //  the typed value echoes back even when it was ignored.
+        b["generatedDir"] = prefs.generatedDir().toStdString();
+        b["generatedDirInUse"] = ErraSynthAudioProcessor::generatedAudioDir().getFullPathName().toStdString();
         b["genEndpoint"] = prefs.genEndpoint().toStdString();
         b["genModel"] = prefs.genModel().toStdString();
         b["genKeyLength"] = prefs.genKey().length();
