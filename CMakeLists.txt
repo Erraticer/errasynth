@@ -97,6 +97,10 @@ target_sources(ErraSynth PRIVATE
     # before there is a patch to analyse (see SampleAnalyzer.h)
     Source/ControlServer_Sample.cpp
     Source/SampleAnalyzer.cpp
+    # one recording -> a kit: transient detection and the cut boundaries. Not a
+    # note detector - no model, no pitch (see Slicer.h for why a kit is the half
+    # of "audio becomes an instrument" that can be promised)
+    Source/Slicer.cpp
     Source/ControlServer_Library.cpp
     Source/ControlServer_Generate.cpp
     Source/ControlServer_Note.cpp

@@ -2,6 +2,7 @@
 //
 //   sample action=info path=...    measure a recording before it becomes a patch
 //   sample action=selftest         the analyser's own acceptance line
+//   sample action=slice path=...   cut a recording into a kit, one hit per key
 //
 //   `analyze` renders a note and measures the patch that results. This is the
 //   other direction: it measures a *file*, which is what the MATCH page needs
@@ -9,16 +10,18 @@
 //   definitions on purpose (see SampleAnalyzer.h) so the targets shown next to
 //   a recording are the same yardstick a render will later be held to.
 //
-//   Nothing here touches engine state, so unlike analyze it does not need the
-//   message thread, the callback lock or a suspend: it reads a file and does
-//   arithmetic on the caller's own thread. What it *does* need is a bounded
-//   amount of work - a half-hour file is capped in SampleAnalyzer before the
-//   FFT sees it.
+//   `slice` is the only action here that touches engine state, and it is the
+//   slice work's S0 + S1 (see Slicer.h): find the transients, one zone per hit,
+//   whole table in one publish. It goes through the message thread because of
+//   that write - unlike info/selftest, which read a file and do arithmetic on
+//   the caller's own thread.
 //
-//   Deliberately absent: any way to write the table. Cutting and loading is
+//   Deliberately absent: any way to write *one* zone. Cutting and loading is
 //   `library action=wavetable_load`, which already exists and already goes
 //   through the message thread for the swap. A second path to the same state is
-//   how the two drift apart.
+//   how the two drift apart. `slice` is not that second path - it is a whole
+//   table decided at once, which is the case the single-zone doors cannot
+//   express.
 //
 // One of the control server's command families; see ControlServer.cpp for the
 // router.
@@ -27,8 +30,13 @@
 #include "ControlServerInternal.h"
 #include "PluginProcessor.h"
 #include "SampleAnalyzer.h"
+//  The zone table's own header, for the `zones` read-back: PluginProcessor.h
+//  only forwards vital::Sample, so zoneCount()/zone() are not visible without
+//  this.
+#include "sample_source.h"
 
 using Json = nlohmann::json;
+using namespace errasynth_control;
 
 juce::String ControlServer::handleSample (const Json& request, const Json& envelope)
 {
@@ -81,6 +89,149 @@ juce::String ControlServer::handleSample (const Json& request, const Json& envel
         return reply (b, envelope);
     }
 
+    if (action == "zones")
+    {
+        //  The table as the engine holds it, which is the only honest way to
+        //  check that a slice landed: `slice`'s own reply says what it *built*,
+        //  and a writer that reports success while publishing nothing looks
+        //  identical from that side. This reads back through the same accessors
+        //  the zone map uses, so it cannot disagree with what the editor shows.
+        Json rows = Json::array();
+
+        const bool ran = onMessageThread ([this, &rows]
+            {
+                vital::Sample* sample = processor.engine().getSample();
+                if (sample == nullptr)
+                    return;
+
+                for (int z = 0; z < sample->zoneCount(); ++z)
+                {
+                    const vital::Sample::Zone& zone = sample->zone (z);
+
+                    Json row = Json::object();
+                    row["index"] = z;
+                    row["name"] = zone.name;
+                    row["low"] = zone.low_key;
+                    row["high"] = zone.high_key;
+                    row["root"] = zone.root;
+                    row["gain"] = zone.gain;
+                    row["length"] = sample->zoneSampleLength (z);
+                    row["rate"] = sample->zoneSampleRate (z);
+                    rows.push_back (row);
+                }
+            });
+
+        if (! ran)
+            return fail ("the message thread did not answer within 15 s");
+
+        Json b = Json::object();
+        b["count"] = (int) rows.size();
+        b["zones"] = rows;
+
+        //  The table's republish counter. It is what distinguishes "one publish
+        //  for the whole kit" from "one per row": N rows in and +1 here is S0
+        //  working, +N is the setter loop S0 replaced.
+        int bankVersion = -1;
+        int sampleVersion = -1;
+        const bool read2 = onMessageThread ([this, &bankVersion, &sampleVersion]
+            {
+                if (vital::Sample* sample = processor.engine().getSample())
+                {
+                    bankVersion = sample->getBankVersion();
+                    sampleVersion = sample->getVersion();
+                }
+            });
+
+        if (read2)
+        {
+            b["bankVersion"] = bankVersion;
+            b["sampleVersion"] = sampleVersion;
+        }
+
+        return reply (b, envelope);
+    }
+
+    if (action == "slice")
+    {
+        if (! request.count ("path") || ! request["path"].is_string())
+            return fail ("missing 'path'");
+
+        const juce::String given = juce::String (request["path"].get<std::string>()).unquoted();
+        const juce::File file = juce::File::isAbsolutePath (given)
+                              ? juce::File (given)
+                              : juce::File::getCurrentWorkingDirectory().getChildFile (given);
+
+        if (! file.existsAsFile())
+            return fail ("no such file: " + given);
+
+        //  Where the first piece lands. C1 (36) is the drum-kit convention and
+        //  leaves the upper half of the keyboard for the user's own zones; a
+        //  caller that wants a kit somewhere else names it.
+        int firstKey = request.value ("firstKey", 36);
+        int maxKeys = request.value ("maxKeys", 64);
+
+        //  A probe sweeps this, so it is read as a plain number and clamped by the
+        //  processor rather than rejected here.
+        const float sensitivity = (float) request.value ("sensitivity", 0.4);
+
+        ErraSynthAudioProcessor::SliceKitReport report;
+
+        const bool ran = onMessageThread ([this, &report, &file, firstKey, maxKeys, sensitivity]
+            {
+                report = processor.sliceSampleToKit (file, firstKey, maxKeys, sensitivity);
+            }, 30000);
+
+        if (! ran)
+            return fail ("the message thread did not answer within 30 s");
+
+        Json b = Json::object();
+        b["ok"] = report.ok;
+        b["pieces"] = report.pieces;
+        b["firstKey"] = report.firstKey;
+        b["lastKey"] = report.lastKey;
+        b["onsetsFound"] = report.onsetsFound;
+        b["droppedOver"] = report.droppedOver;
+        b["replacedZones"] = report.replacedZones;
+        b["milliseconds"] = report.milliseconds;
+        b["seconds"] = report.seconds;
+        b["sampleRate"] = report.sampleRate;
+        b["channels"] = report.channels;
+        b["file"] = file.getFileName().toStdString();
+
+        //  The detector's numbers, always - including on a failure, which is the
+        //  only case where they matter.
+        Json detector = Json::object();
+        detector["frames"] = report.frames;
+        detector["p50"] = report.fluxP50;
+        detector["p90"] = report.fluxP90;
+        detector["peak"] = report.fluxPeak;
+        detector["margin"] = report.threshold;
+        detector["aboveLine"] = report.aboveLine;
+        detector["localMaxima"] = report.localMaxima;
+        detector["density"] = report.density;
+        b["detector"] = detector;
+
+        if (report.detail.isNotEmpty())
+            b["detail"] = report.detail.toStdString();
+
+        if (! report.ok)
+        {
+            //  fail() drops the body, so the detector's numbers ride in the
+            //  message: on a file that produced no kit they are the whole answer.
+            return fail (report.message
+                         + "  [frames " + juce::String (report.frames)
+                         + " p50 " + juce::String (report.fluxP50, 5)
+                         + " p90 " + juce::String (report.fluxP90, 5)
+                         + " margin " + juce::String (report.threshold, 5)
+                         + " above " + juce::String (report.aboveLine)
+                         + " maxima " + juce::String (report.localMaxima)
+                         + " density " + juce::String (report.density, 2) + "/s]");
+        }
+
+        b["message"] = report.message.toStdString();
+        return reply (b, envelope);
+    }
+
     return fail ("unknown sample action: " + juce::String (action)
-                 + " (info, selftest)");
+                 + " (info, selftest, slice)");
 }

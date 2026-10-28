@@ -5,6 +5,10 @@
 > 这份是**现状总结**，不是勘误表。开工流程看 `docs/AGENT_START_HERE.md`，
 > 采样器的总计划与分期看 `docs/SAMPLER_PLAN.md`，zone 表与容器看 `docs/SAMPLER_ZONE_PLAN.md`。
 > 写这份时 `main @ 297bb74`，工作区干净。
+>
+> **新（2026-10-28）**：一段录音切成一键一击的 kit 已经有了引擎侧 —— 见
+> `docs/SLICE_TO_KIT.md`（`Sample::replaceZones`、`sample action=slice`）。
+> 它还**没有界面入口**，本文件第 1 节的三块面板里都还看不到它。
 
 ---
 
