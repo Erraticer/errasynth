@@ -35,6 +35,12 @@ constexpr int kSelRowH    = 20;
 constexpr int kActionRowH = 30;
 constexpr int kStatusRowH = 44;
 
+//  The two exits on the action row. The first is wide because it is the page's
+//  namesake; the second only has to hold four words, and the row still has room
+//  for the sentence beside them at any width the page is ever given.
+constexpr int kTranscribeW = 190;
+constexpr int kCutW        = 118;
+
 //  The three rows under the waveform, with their gaps: the selection line, the
 //  action row, the status line. One number, because all four functions that
 //  used to compute it separately disagreed - see belowStack().
@@ -52,6 +58,20 @@ juce::String noteName (int pitch)
         return "?";
 
     return juce::String (names[pitch % 12]) + juce::String (pitch / 12 - 1);
+}
+
+//  A kit's keys are named the way the zone table names them, not the way this
+//  page names notes.
+//
+//  Those two are an octave apart on purpose, and the table's is the one a user
+//  can check by eye: it asks the on-screen keyboard, which spells MIDI 36 "C1"
+//  because its octaveNumForMiddleC is 3 (SampleZoneOverlay.h:2247 records the
+//  day the table and the keys disagreed). A result line here saying "C2-A#4"
+//  for the same rows would be wrong by an octave two inches below the table it
+//  is sending the user to - the exact drift that comment was written about.
+juce::String keyName (int key)
+{
+    return juce::MidiMessage::getMidiNoteName (key, true, true, 3);
 }
 
 juce::String minutesSeconds (double seconds)
@@ -143,6 +163,15 @@ TranscribePage::TranscribePage (ErraSynthAudioProcessor& p)
     transcribe_.onClick = [this] { beginTranscribe(); };
     transcribe_.setTooltip ("Replace the piano roll with the notes in the selection");
     addAndMakeVisible (transcribe_);
+
+    //  The second exit. Deliberately not a second primary button: two filled
+    //  buttons on one row read as "pick one of these" with no cue about which is
+    //  the page's own job, and the roll is what the page is named after.
+    cut_.setButtonText ("Cut to kit");
+    dress (cut_, false);
+    cut_.onClick = [this] { beginCut(); };
+    cut_.setTooltip ("Cut the selection into one key per hit and load it on SAMPLE");
+    addAndMakeVisible (cut_);
 
     resized();
 }
@@ -295,6 +324,14 @@ void TranscribePage::resized()
     clear_.setVisible (haveFile && state_ != State::running);
     transcribe_.setVisible (haveFile);
 
+    //  A cut publishes the zone table, so it cannot be started while a
+    //  transcription is in flight - that one reports back into this page's
+    //  status row, and two jobs writing one sentence is how the first result
+    //  gets read as the second. Disabled rather than hidden: a button that
+    //  vanishes and returns makes the row jump under the pointer.
+    cut_.setVisible (haveFile);
+    cut_.setEnabled (state_ != State::running);
+
     if (! haveFile)
         return;
 
@@ -304,7 +341,12 @@ void TranscribePage::resized()
     fr.removeFromRight (osui::metrics::kGap);
     choose_.setBounds (fr.removeFromRight (86).withSizeKeepingCentre (86, 22));
 
-    transcribe_.setBounds (actionRow().removeFromLeft (190).withSizeKeepingCentre (190, 28));
+    transcribe_.setBounds (actionRow().removeFromLeft (kTranscribeW)
+                                       .withSizeKeepingCentre (kTranscribeW, 28));
+
+    auto ar = actionRow();
+    ar.removeFromLeft (kTranscribeW + osui::metrics::kGap);
+    cut_.setBounds (ar.removeFromLeft (kCutW).withSizeKeepingCentre (kCutW, 28));
 }
 
 // ---- geometry --------------------------------------------------------------
@@ -518,6 +560,10 @@ bool TranscribePage::loadFile (const juce::File& f)
     notesDropped_ = 0;
     rangeText_.clear();
     elapsedMs_ = 0.0;
+    kind_ = Kind::roll;
+    kitPieces_ = kitFirstKey_ = kitLastKey_ = kitDropped_ = kitReplaced_ = 0;
+    kitMs_ = 0.0;
+    kitDetail_.clear();
 
     resized();
     repaint();
@@ -541,6 +587,10 @@ void TranscribePage::clearFile()
     notesPlaced_ = notesDropped_ = 0;
     rangeText_.clear();
     elapsedMs_ = 0.0;
+    kind_ = Kind::roll;
+    kitPieces_ = kitFirstKey_ = kitLastKey_ = kitDropped_ = kitReplaced_ = 0;
+    kitMs_ = 0.0;
+    kitDetail_.clear();
 
     resized();
     repaint();
@@ -726,6 +776,108 @@ void TranscribePage::finishJob (const ostr::EngineResult& result,
 
     resized();
     repaint();
+}
+
+// ---- cutting ---------------------------------------------------------------
+
+void TranscribePage::beginCut()
+{
+    osui::moddrag::trace ("transcribe cut    state " + juce::String ((int) state_)
+                          + "  file " + file_.getFileName()
+                          + "  sel " + juce::String (selStart_, 2) + "-" + juce::String (selEnd_, 2));
+
+    if (state_ == State::running || ! file_.existsAsFile())
+        return;
+
+    //  The audition goes first: the preview player holds the segment buffer and
+    //  the cut is about to replace what the sample oscillator plays, so leaving
+    //  one running over the other makes the first key of the new kit arrive as
+    //  a piece of the old selection.
+    stopAudition();
+
+    kind_ = Kind::kit;
+
+    //  The selection, not the file. Everything the user did on this page - the
+    //  drag, the audition, the decision - was about that span, and cutting
+    //  anything else would answer a question they did not ask.
+    //
+    //  firstKey 36 is C2, which leaves the octave under the kit for their own
+    //  zones; 64 keys is the roll's own span, so a kit never needs a key the
+    //  same performance could not play. Both defaults are the control port's,
+    //  so the two doors to this cut produce the same table.
+    const auto report = proc_.sliceFileSpanToKit (file_, selStart_, selEnd_ - selStart_,
+                                                  file_.getFileNameWithoutExtension(),
+                                                  36, 64, 0.4f);
+
+    finishCut (report);
+}
+
+void TranscribePage::finishCut (const ErraSynthAudioProcessor::SliceKitReport& report)
+{
+    kitMs_ = report.milliseconds;
+
+    //  What the engine actually handed back. A refusal's two lines are built
+    //  here from these fields, so when the row says something other than what
+    //  the slicer said, this is the line that separates "the engine split it
+    //  differently" from "the page drew it wrongly".
+    osui::moddrag::trace ("transcribe cut    result ok " + juce::String ((int) report.ok)
+                          + "  pieces " + juce::String (report.pieces)
+                          + "  ms " + juce::String (report.milliseconds, 1)
+                          + "  headline [" + report.headline + "]"
+                          + "  detail [" + report.detail + "]");
+
+    if (! report.ok)
+    {
+        //  Nothing to undo: the core builds every piece first and publishes the
+        //  table in one call at the end, so a refusal leaves the old zones
+        //  exactly where they were. Said out loud below, because "did it wipe my
+        //  kit" is the first thing a refusal makes a user ask.
+        state_ = State::failed;
+        message_ = report.headline.isNotEmpty() ? report.headline : report.message;
+
+        //  Numbers, not the slicer's prose. The sentence it writes ("... A kit
+        //  needs gaps between the sounds - try a shorter excerpt of one hit at a
+        //  time") is 140 characters and this row has one 11px line left under
+        //  the headline; printing it whole truncated at "not touch" on the first
+        //  run, and it repeated the headline's diagnosis. The full sentence is
+        //  still in the preset bar's status line, which is where a user goes to
+        //  read why.
+        const juce::String reassurance = "the zone table was not touched";
+
+        if (report.onsetsFound > 0 && report.density > 0.0f)
+            kitDetail_ = juce::String (report.onsetsFound) + " cuts in "
+                       + juce::String (report.seconds, 1) + " s ("
+                       + juce::String (report.density, 1) + "/s) - a kit needs gaps between hits - "
+                       + reassurance;
+        else if (report.detail.isNotEmpty())
+            kitDetail_ = report.detail + " - " + reassurance;
+        else
+            kitDetail_ = reassurance;
+
+        resized();
+        repaint();
+        return;
+    }
+
+    kitPieces_   = report.pieces;
+    kitFirstKey_ = report.firstKey;
+    kitLastKey_  = report.lastKey;
+    kitDropped_  = report.droppedOver;
+    kitReplaced_ = report.replacedZones;
+    kitDetail_.clear();
+
+    state_ = State::done;
+    message_ = report.message;
+
+    resized();
+    repaint();
+
+    //  Success only, and after the page has drawn its own result: a refusal is
+    //  a sentence about this selection and it is read here, while a kit is
+    //  played on SAMPLE. The page does the hand-over, the editor knows what a
+    //  page change is.
+    if (onKitReady != nullptr)
+        onKitReady();
 }
 
 // ---- mouse -----------------------------------------------------------------
@@ -1159,11 +1311,12 @@ void TranscribePage::paintSelectionRow (juce::Graphics& g)
 void TranscribePage::paintActionRow (juce::Graphics& g)
 {
     auto r = actionRow();
-    r.removeFromLeft (190 + osui::metrics::kGapSection);
+    r.removeFromLeft (kTranscribeW + osui::metrics::kGap + kCutW
+                      + osui::metrics::kGapSection);
 
     g.setColour (kOffText.withAlpha (0.85f));
     g.setFont (juce::Font (juce::FontOptions (11.0f)));
-    g.drawText ("Replaces what is on the roll", r, juce::Justification::centredLeft);
+    g.drawText ("Both replace what is there", r, juce::Justification::centredLeft);
 }
 
 void TranscribePage::paintStatus (juce::Graphics& g)
@@ -1200,12 +1353,63 @@ void TranscribePage::paintStatus (juce::Graphics& g)
         return;
     }
 
+    //  The two exits share this row and never its words. "35 hits C2-A#4" read
+    //  as a transcription would be a lie about what is on the roll, and
+    //  "35 notes" read as a kit would be a lie about what the keyboard holds.
+    if (kind_ == Kind::kit)
+    {
+        if (state_ == State::done)
+        {
+            g.setColour (kHeadingText);
+            g.setFont (juce::Font (juce::FontOptions (14.0f)));
+            g.drawText (juce::String (kitPieces_) + (kitPieces_ == 1 ? " hit   " : " hits   ")
+                            + keyName (kitFirstKey_) + "-" + keyName (kitLastKey_)
+                            + "   " + juce::String (juce::roundToInt (kitMs_)) + " ms",
+                        r.removeFromTop (20), juce::Justification::centredLeft);
+
+            juce::String dim = kitReplaced_ > 0
+                                 ? "Replaced " + juce::String (kitReplaced_)
+                                       + (kitReplaced_ == 1 ? " zone" : " zones") + " on SAMPLE"
+                                 : "On SAMPLE now";
+
+            if (kitDropped_ > 0)
+                dim << "   -   " << juce::String (kitDropped_)
+                    << (kitDropped_ == 1 ? " hit" : " hits") << " fell past the last key";
+
+            g.setColour (kOffText.withAlpha (0.85f));
+            g.setFont (juce::Font (juce::FontOptions (11.0f)));
+            g.drawText (dim, r.removeFromTop (16), juce::Justification::centredLeft);
+
+            return;
+        }
+
+        if (state_ == State::failed)
+        {
+            g.setColour (kDanger);
+            g.setFont (juce::Font (juce::FontOptions (12.0f)));
+            g.drawFittedText (message_, r.removeFromTop (26), juce::Justification::topLeft, 2);
+
+            //  The evidence, or the reassurance - whichever this refusal has.
+            //  The headline above is the sentence that has to be read; this one
+            //  is the number under it, and finishCut decides which it is.
+            g.setColour (kOffText.withAlpha (0.85f));
+            g.setFont (juce::Font (juce::FontOptions (11.0f)));
+            g.drawFittedText (kitDetail_.isNotEmpty() ? kitDetail_
+                                                      : juce::String ("the zone table was not touched"),
+                              r.removeFromTop (16), juce::Justification::centredLeft, 1);
+
+            return;
+        }
+
+        return;
+    }
+
     if (state_ == State::done)
     {
         g.setColour (kHeadingText);
         g.setFont (juce::Font (juce::FontOptions (14.0f)));
         g.drawText (juce::String (notesPlaced_) + " notes   " + rangeText_
-                        + "   " + juce::String (elapsedMs_, 0) + " ms",
+                        + "   " + juce::String (juce::roundToInt (elapsedMs_)) + " ms",
                     r.removeFromTop (20), juce::Justification::centredLeft);
 
         if (notesDropped_ > 0)
