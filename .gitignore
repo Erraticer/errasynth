@@ -60,6 +60,14 @@ tools/preset_assets_test.exe.manifest
 tools/preset_assets_test.txt
 tools/preset_assets_test_obj/
 
+# and for tools/load_cost_test.ps1, which is not a test: it measures what one
+# zone costs to load - memory and milliseconds - so "would streaming help?"
+# has a denominator. Nothing to pass or fail, so its output is never committed.
+tools/load_cost_test.exe
+tools/load_cost_test.exe.manifest
+tools/load_cost_test.txt
+tools/load_cost_test_obj/
+
 # the A1 double-build (tools/zone_dump.ps1 + zone_compare.ps1). Same bargain
 # again: the scripts are tracked because they are the numeric half of "nothing
 # regressed", the artefacts are not - two 4 MB float blobs are exactly what a

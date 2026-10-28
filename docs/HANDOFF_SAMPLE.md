@@ -167,6 +167,7 @@
 | `tools/zone_reload_test.ps1` | **7** | ✗ 同上，但它**把 `D:/vital` 的 `sample_source.cpp` 一起编进来**，所以改源码不必先构建（见第 7 节第 7 条） |
 | `tools/zone_table_test.ps1` | **37** | ✗ 同上（也编 `sample_source.cpp`）。**整张表**的格式：round-trip、老预设兼容、单 zone 形状、镜像只指向 row 0、越界长度、超 `kMaxZones`、stereo、钳位 |
 | `tools/preset_assets_test.ps1` | **18** | ✗ 同上。**容器**：折叠 / 展开逐字节还原、单 zone 不折叠且清残留、缺文件与 24-bit 报错且原文档不动、带 LIST chunk 的 WAV、重存更短的表删掉多余文件 |
+| `tools/load_cost_test.ps1` | **不是判据** | ✗ 同上。测**一个 zone 载入要多少**：内存 32 B/帧（mono）/ 64（stereo）、**113 ms/zone（stereo 5 s）**。给"要不要流式"当分母，没有 PASS/FAIL |
 | `_ws/_m2c_density.py`（**未进仓**） | 3 条 trace + 截图 | ✓ 抢鼠标约 3 s |
 
 `zone_test` 的 A17 是 split 的引擎侧（12 条）。UI 侧的菜单**没有**端到端自动化：`PopupMenu` 是
