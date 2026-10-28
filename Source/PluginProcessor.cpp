@@ -51,6 +51,18 @@
 #include <juce_dsp/juce_dsp.h>
 #include <juce_audio_formats/juce_audio_formats.h>   // analyseLoadedPreset's optional dump
 
+//  The desktop standalone is the only build that owns an AudioDeviceManager, and
+//  the processor does not own it - JUCE's StandalonePluginHolder does.  Reaching
+//  the manager through the holder is the only way in, and
+//  enableAllMidiInputsOnceAtStartup() below explains why we want in at all.
+//  juce_audio_utils is included first because the holder's settings dialog is
+//  built out of AudioDeviceSelectorComponent and that header refuses to compile
+//  without the module visible.
+#if JUCE_STANDALONE_APPLICATION
+ #include <juce_audio_utils/juce_audio_utils.h>
+ #include <juce_audio_plugin_client/Standalone/juce_StandaloneFilterWindow.h>
+#endif
+
 //  MXCSR: the x86 control word that decides, among other things, whether
 //  denormals are flushed to zero.  A wasm runtime is entitled to set it - wasm
 //  requires IEEE 754 semantics, and a JIT that wants those cheaply on hardware
@@ -5018,6 +5030,75 @@ void ErraSynthAudioProcessor::setStateInformation (const void* data, int sizeInB
     }
 }
 
+#if JUCE_STANDALONE_APPLICATION
+//==============================================================================
+//  "I plugged the keyboard in and nothing happens."
+//
+//  That is JUCE's desktop default rather than our bug: in
+//  juce_audio_plugin_client_Standalone.cpp, autoOpenMidiDevices is true only on
+//  mobile, so the `if (autoOpenMidiDevices) startTimer (500)` in
+//  juce_StandaloneFilterWindow.h never runs - and the timerCallback it would
+//  have started is the only code in JUCE that ever calls
+//  setMidiInputDeviceEnabled (id, true).  Until someone opens
+//  Options -> Audio/MIDI Settings and ticks an input by hand, the standalone is
+//  deaf to hardware; from outside that looks like ErraSynth.settings carrying an
+//  empty audioSetup and no MIDIINPUT line at all.
+//
+//  So open them here, and stay out of the way afterwards - the rule is "any
+//  input this file has not made a decision about yet gets switched on":
+//    * first run: nothing decided, so every input the OS reports is opened;
+//    * later: a keyboard bought three months from now is also nothing we have
+//      decided about, so it works too, without another trip to the dialog;
+//    * an input the user turned off by hand has been decided about, so it stays
+//      off - which is the entire point of honouring a saved choice.
+//
+//  "Decided about" is a key in the holder's own PropertiesFile, the same
+//  ErraSynth.settings that carries audioSetup, holding one device identifier per
+//  line.  An identifier is added only after the OS actually opened the port, so
+//  a refusal - a port another application has taken, say - is not written down
+//  as handled and the next launch tries again.
+//
+//  On the #if: this file is compiled once, as shared code, and JUCE builds that
+//  target with JUCE_STANDALONE_APPLICATION=JucePlugin_Build_Standalone, which is
+//  1 because Standalone is one of our formats.  The macro therefore says nothing
+//  about where we are running - the VST3 and VST2 wrappers link this very object.
+//  getInstance() returning nullptr is what actually decides, and it is the first
+//  thing checked below.
+static void enableMidiInputsWeHaveNotSeenBefore()
+{
+    auto* holder = juce::StandalonePluginHolder::getInstance();
+
+    if (holder == nullptr || holder->settings == nullptr)
+        return;                                 // inside a DAW: no holder, nothing to do
+
+    auto& settings = *holder->settings;
+
+    auto decided = juce::StringArray::fromLines (settings.getValue ("midiDecidedInputs"));
+
+    bool changed = false;
+
+    for (auto& device : juce::MidiInput::getAvailableDevices())
+    {
+        if (decided.contains (device.identifier))
+            continue;
+
+        holder->deviceManager.setMidiInputDeviceEnabled (device.identifier, true);
+
+        if (holder->deviceManager.isMidiInputDeviceEnabled (device.identifier))
+        {
+            decided.add (device.identifier);
+            changed = true;
+        }
+    }
+
+    if (changed)
+    {
+        settings.setValue ("midiDecidedInputs", decided.joinIntoString ("\n"));
+        holder->saveAudioDeviceState();         // one save for both keys, same file
+    }
+}
+#endif
+
 const juce::String ErraSynthAudioProcessor::getProgramName (int)
 {
     return vital != nullptr ? vital->getPresetName() : juce::String ("Init");
@@ -5027,6 +5108,12 @@ juce::AudioProcessorEditor* ErraSynthAudioProcessor::createEditor()
 {
     ensureVitalReady();
     ensureControlServer();
+
+#if JUCE_STANDALONE_APPLICATION
+    //  Before the window appears, so that the first note after launch already has
+    //  somewhere to go.  Cheap and idempotent: reads one key, opens what is new.
+    enableMidiInputsWeHaveNotSeenBefore();
+#endif
 
     // The standalone has no project file to carry the AI session's id, so the
     // most recent one is resumed here - here and not in the constructor, which is
