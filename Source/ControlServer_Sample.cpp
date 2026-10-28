@@ -3,6 +3,14 @@
 //   sample action=info path=...    measure a recording before it becomes a patch
 //   sample action=selftest         the analyser's own acceptance line
 //   sample action=slice path=...   cut a recording into a kit, one hit per key
+//   sample action=roots            the folders the SAMPLE page's strip reads
+//
+//   `roots` exists because "which folders does the browser read" and "where does
+//   the synth write" used to have different answers: Generated\ was outside
+//   sampleRoots() until the SETUP GENERATED row arrived, so a generated clip or
+//   a baked take was loadable once and then unreachable. The two answers now
+//   come from one function, and this action reads that function - so a test can
+//   assert they agree without opening a menu.
 //
 //   `analyze` renders a note and measures the patch that results. This is the
 //   other direction: it measures a *file*, which is what the MATCH page needs
@@ -86,6 +94,34 @@ juce::String ControlServer::handleSample (const Json& request, const Json& envel
 
         Json b = Json::object();
         b["sample"] = analysis.toJson();
+        return reply (b, envelope);
+    }
+
+    if (action == "roots")
+    {
+        //  Names, folders and how many playable files each holds. The wildcard
+        //  mirrors the sample strip's own (Visualisers.h, kSampleWildcard): a
+        //  count taken with a narrower pattern would answer a different
+        //  question than the menu does.
+        static constexpr const char* kWildcard = "*.wav;*.aiff;*.aif;*.flac;*.ogg;*.mp3";
+
+        Json rows = Json::array();
+        for (const auto& root : ErraSynthAudioProcessor::sampleRoots())
+        {
+            juce::Array<juce::File> found;
+            root.dir.findChildFiles (found, juce::File::findFiles, true, kWildcard);
+
+            Json row = Json::object();
+            row["name"] = root.name.toStdString();
+            row["dir"] = root.dir.getFullPathName().toStdString();
+            row["files"] = found.size();
+            rows.push_back (row);
+        }
+
+        Json b = Json::object();
+        b["roots"] = rows;
+        b["generatedDir"] = ErraSynthAudioProcessor::generatedAudioDir()
+                                .getFullPathName().toStdString();
         return reply (b, envelope);
     }
 
