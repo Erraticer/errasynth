@@ -7718,6 +7718,20 @@ namespace osui
             return juce::String (sample->zone (sample->selectedZone()).name).trim();
         }
 
+        //  The row the picture is editing, as one token: "2/5 snare". For the
+        //  trace, because two rows of a kit and one clip are the same file path
+        //  and two different names.
+        juce::String zoneLabelForTrace() const
+        {
+            auto* sample = proc_.engine().getSample();
+            if (sample == nullptr)
+                return {};
+
+            const int index = sample->selectedZone();
+            return juce::String (index + 1) + "/" + juce::String (sample->zoneCount())
+                 + " " + juce::String (sample->zone (index).name).trim();
+        }
+
         void stepSample (int direction)
         {
             const auto hits = scanSamples();
@@ -8621,8 +8635,15 @@ namespace osui
             // reporting the engine's *sample* path there would tell a test about
             // a different sound than the one on screen, which is the one thing
             // this line exists not to do.
+            //
+            // A table has the same problem for a different reason: the path is
+            // one for the whole instrument, so it names a clip that may well not
+            // be the row on screen. The row is what the picture edits (ensurePcm
+            // copies it), so the row - index, count and name - is what is
+            // reported. A probe reading a path here would have concluded that
+            // two rows are one clip, which is the bug this whole change is about.
             moddrag::trace ("fxedit file "
-                            + (takeMode_ ? takeName_ : currentSamplePath()));
+                            + (takeMode_ ? takeName_ : zoneLabelForTrace()));
         }
 
         // ---- drawing the editor ---------------------------------------------
