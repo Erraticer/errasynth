@@ -46,6 +46,10 @@ tools/zone_reload_test.exe
 tools/zone_reload_test.exe.manifest
 tools/zone_reload_test.txt
 tools/zone_reload_test_obj/
+tools/zone_table_test.exe
+tools/zone_table_test.exe.manifest
+tools/zone_table_test.txt
+tools/zone_table_test_obj/
 
 # the A1 double-build (tools/zone_dump.ps1 + zone_compare.ps1). Same bargain
 # again: the scripts are tracked because they are the numeric half of "nothing

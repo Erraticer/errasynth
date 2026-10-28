@@ -4758,7 +4758,16 @@
 +} // namespace vital
 --- a/src/synthesis/producers/sample_source.cpp
 +++ b/src/synthesis/producers/sample_source.cpp
-@@ -261,71 +261,399 @@
+@@ -18,6 +18,8 @@
+ #include "futils.h"
+ #include "synth_constants.h"
+ 
++#include <cstring>
++#include <stdexcept>
+ #include <thread>
+ 
+ namespace vital {
+@@ -261,95 +263,646 @@
          current_size = next_size;
        }
      }
@@ -4786,6 +4795,169 @@
 +      createBandLimitedBuffers(data->left_buffers, data->left_loop_buffers, zeros, Sample::kMinSize);
 +      return data;
 +    }
++
++    // OpenSynth fork patch. M3. The longest sample a zone will hold, in sample
++    // points: 40 s at 44.1 kHz, the window the interface refuses past. It used to
++    // be a local of setZoneSample; the reader needs the same number now, and two
++    // copies of "how long may a sample be" is one copy too many.
++    constexpr int kSampleMaxLength = 1764000;
++
++    // OpenSynth fork patch. M3. One zone's edit, both ways. Factored out because
++    // a multi-zone preset writes zone 0's edit twice - once at the top level for
++    // readers that predate zones, once inside the table - and two writers would
++    // mean two sets of curve clamps to keep in step.
++    json editToJson(const Sample::Edit& edit) {
++      json out;
++      out["in"] = edit.in;
++      out["out"] = edit.out;
++      out["fade_in"] = edit.fade_in;
++      out["fade_out"] = edit.fade_out;
++      out["level_db"] = edit.level_db;
++      out["curve_in"] = edit.curve_in;
++      out["curve_out"] = edit.curve_out;
++      return out;
++    }
++
++    // Every key optional, every one clamped the way the matching setter clamps:
++    // a preset is a file, and a file can hold a key range of 200 or a curve of
++    // 9.0. The clamps live here rather than in the setters because the table
++    // load publishes one Bank directly instead of going through them.
++    Sample::Edit parseEdit(const json& node) {
++      Sample::Edit edit;
++      if (node.count("in"))       edit.in = node["in"];
++      if (node.count("out"))      edit.out = node["out"];
++      if (node.count("fade_in"))  edit.fade_in = node["fade_in"];
++      if (node.count("fade_out")) edit.fade_out = node["fade_out"];
++      if (node.count("level_db")) edit.level_db = node["level_db"];
++      // The clamp lives on load because this field's type widened from an int to
++      // a float: a hand-edited preset, or one written by a build that allowed a
++      // wider range, would otherwise reach the interface as a curve it has no
++      // shape for. The three values the old int could hold are all inside the
++      // range, so nothing a preset can already contain is moved by this.
++      if (node.count("curve_in"))
++        edit.curve_in = std::max(Sample::Edit::kMinCurve,
++                                 std::min(Sample::Edit::kMaxCurve, (float) node["curve_in"]));
++      if (node.count("curve_out"))
++        edit.curve_out = std::max(Sample::Edit::kMinCurve,
++                                  std::min(Sample::Edit::kMaxCurve, (float) node["curve_out"]));
++      return edit;
++    }
++
++    // OpenSynth fork patch. M3. One zone's PCM into `node`, as the fields every
++    // Vital sample segment has had since before zones: length, sample rate,
++    // samples, and samples_stereo only when the audio is stereo. 16-bit, because
++    // that is what the field has always held - the engine's own buffers stay
++    // float, and this is the boundary where a preset stops being a preset.
++    //
++    // The `+ kBufferSamples` is not decoration. Every buffer in the pyramid
++    // carries kBufferSamples of zero pad in front of the audio, and the level
++    // this writes is the flat one, so the audio starts four samples in. Saving
++    // from the buffer's first byte - which is what this did until M3 - wrote
++    // those four zeros as if they were audio and dropped the last four samples,
++    // so every save/load cycle moved the sample four samples later and ate its
++    // tail. Harmless-looking on one round trip, cumulative on ten.
++    void writePcm(const Sample::SampleData& pcm, json& node) {
++      node["length"] = pcm.length;
++      node["sample_rate"] = pcm.sample_rate;
++
++      std::unique_ptr<int16_t[]> pcm_data = std::make_unique<int16_t[]>(pcm.length);
++      utils::floatToPcmData(pcm_data.get(),
++                            pcm.left_buffers[Sample::kUpsampleTimes].get() + Sample::kBufferSamples,
++                            pcm.length);
++      node["samples"] = Base64::toBase64(pcm_data.get(), sizeof(int16_t) * pcm.length).toStdString();
++
++      if (pcm.stereo) {
++        utils::floatToPcmData(pcm_data.get(),
++                              pcm.right_buffers[Sample::kUpsampleTimes].get() + Sample::kBufferSamples,
++                              pcm.length);
++        node["samples_stereo"] =
++            Base64::toBase64(pcm_data.get(), sizeof(int16_t) * pcm.length).toStdString();
++      }
++    }
++
++    // OpenSynth fork patch. M3. Everything that makes a row a row, minus its
++    // label: key range, root, gain, PCM, edit. Both the `zones` entries and the
++    // single-sample form at the top level are this, which is why there is one
++    // writer for both - the top-level fields are not a special case, they are
++    // row 0 in the form a reader that predates the table expects.
++    //
++    // The label is deliberately not here. `data["name"]` has meant "the sample's
++    // name" - the thing the page and the preset list call this sound - since
++    // before zones, and reusing it for a row's label would quietly redefine it.
++    // A single-sample document has no rows, so it has nothing to label.
++    void writeZone(const Sample::Zone& zone, const Sample::SampleData& pcm, json& node) {
++      node["low_key"] = zone.low_key;
++      node["high_key"] = zone.high_key;
++      node["root"] = zone.root;
++      node["gain"] = zone.gain;
++      writePcm(pcm, node);
++      if (! zone.edit.isDefault())
++        node["edit"] = editToJson(zone.edit);
++    }
++
++    // The same six fields back, clamped the way the setters clamp them. Absent
++    // means the default, which is what a preset written before these fields
++    // existed has to mean - and that is not a corner case: until M3 the
++    // single-sample form did not write them at all.
++    Sample::Zone parseZoneFields(const json& node) {
++      Sample::Zone zone;
++      if (node.count("low_key"))
++        zone.low_key = std::max(0, std::min((int) node["low_key"], kMidiSize - 1));
++      if (node.count("high_key"))
++        zone.high_key = std::max(0, std::min((int) node["high_key"], kMidiSize - 1));
++      if (node.count("root"))
++        zone.root = std::max(0, std::min((int) node["root"], kMidiSize - 1));
++      if (node.count("gain"))
++        zone.gain = std::max(0.0f, (float) node["gain"]);
++      if (node.count("edit"))
++        zone.edit = parseEdit(node["edit"]);
++      return zone;
++    }
++
++    // OpenSynth fork patch. M3. The other direction, and the one place that has
++    // to distrust the document. `length` decides how big the buffer is, so a
++    // preset claiming 200 000 000 samples would be a 800 MB allocation; and a
++    // base64 field shorter than `length` claims is a memcpy off the end of the
++    // decoded block. Both are bounded here: the declared length is clamped to the
++    // window setZoneSample already enforces, the buffer is zero-filled, and only
++    // as many samples as the base64 actually carries are copied in. A truncated
++    // preset then loads as a short sample that ends in silence, which is a
++    // readable answer, instead of an out-of-bounds read.
++    struct DecodedPcm {
++      std::unique_ptr<mono_float[]> left;
++      std::unique_ptr<mono_float[]> right;   // null when the source was mono
++      int length = 0;
++      int sample_rate = kDefaultSampleRate;
++    };
++
++    void readPcm(const json& node, DecodedPcm& out) {
++      const int declared = node.at("length");
++      out.sample_rate = node.at("sample_rate");
++      out.length = std::max(Sample::kMinSize, std::min(declared, kSampleMaxLength));
++
++      auto decode = [&](const json& field, std::unique_ptr<mono_float[]>& into) {
++        MemoryOutputStream decoded(out.length * sizeof(int16_t));
++        const bool ok = Base64::convertFromBase64(decoded, field.get<std::string>());
++
++        const int available = ok
++            ? std::min(out.length, (int) (decoded.getDataSize() / sizeof(int16_t)))
++            : 0;
++
++        // make_unique for an array value-initialises it, so the tail past
++        // `available` is already zero and a short or malformed field reads as
++        // silence rather than as whatever was in the allocation.
++        std::unique_ptr<int16_t[]> pcm_data = std::make_unique<int16_t[]>(out.length);
++        if (available > 0)
++          memcpy(pcm_data.get(), decoded.getData(), available * sizeof(int16_t));
++
++        into = std::make_unique<mono_float[]>(out.length);
++        utils::pcmToFloatData(into.get(), pcm_data.get(), out.length);
++      };
++
++      decode(node.at("samples"), out.left);
++      if (node.count("samples_stereo"))
++        decode(node.at("samples_stereo"), out.right);
++    }
    }
  
 -  Sample::Sample() : name_(kDefaultName), current_data_(nullptr), active_audio_data_(nullptr) {
@@ -4793,6 +4965,8 @@
      init();
    }
  
+-  void Sample::loadSample(const mono_float* buffer, int size, int sample_rate) {
+-    static constexpr int kMaxSize = 1764000;
 +  void Sample::Bank::rebuildKeyMap() {
 +    uint8_t silent_slot = (uint8_t)zones.size();
 +    for (int i = 0; i < kMidiSize; ++i)
@@ -5003,7 +5177,8 @@
 +    std::unique_ptr<Bank> next = cloneBank();
 +    publishBank(std::move(next), selected_zone_, false);
 +  }
-+
+ 
+-    VITAL_ASSERT(active_audio_data_.is_lock_free());
 +  // The shared silent buffer is what publishBank gives a zone that has no file,
 +  // so being that pointer is the same fact as having no audio - and it is the
 +  // fact, not a flag, that stays true through a preset load or a setZoneSample.
@@ -5015,7 +5190,11 @@
 +      return 0;
 +    return data->length;
 +  }
-+
+ 
+-    size = std::min(size, kMaxSize);
+-    std::unique_ptr<SampleData> old_data = std::move(data_);
+-    data_ = std::make_unique<SampleData>(size, sample_rate, false);
+-    createBandLimitedBuffers(data_->left_buffers, data_->left_loop_buffers, buffer, size);
 +  int Sample::zoneSampleRate(int index) const {
 +    if (index < 0 || index >= (int)bank_->data.size())
 +      return 0;
@@ -5024,16 +5203,27 @@
 +      return 0;
 +    return data->sample_rate;
 +  }
-+
-   void Sample::loadSample(const mono_float* buffer, int size, int sample_rate) {
+ 
+-    current_data_ = data_.get();
+-    while (active_audio_data_.load())
+-      std::this_thread::yield(); // Wait for audio thread to finish using old_data.
++  void Sample::loadSample(const mono_float* buffer, int size, int sample_rate) {
 +    setZoneSample(0, buffer, size, sample_rate);
-+  }
-+
+   }
+ 
+-  void Sample::loadSample(const mono_float* left_buffer, const mono_float* right_buffer, int size, int sample_rate) {
+-    std::unique_ptr<SampleData> old_data = std::move(data_);
+-    data_ = std::make_unique<SampleData>(size, sample_rate, true);
+-    createBandLimitedBuffers(data_->left_buffers, data_->left_loop_buffers, left_buffer, size);
+-    createBandLimitedBuffers(data_->right_buffers, data_->right_loop_buffers, right_buffer, size);
 +  void Sample::loadSample(const mono_float* left_buffer, const mono_float* right_buffer,
 +                          int size, int sample_rate) {
 +    setZoneSample(0, left_buffer, right_buffer, size, sample_rate);
 +  }
-+
+ 
+-    current_data_ = data_.get();
+-    while (active_audio_data_.load())
+-      std::this_thread::yield(); // Wait for audio thread to finish using old_data.
 +  void Sample::setZoneSample(int index, const mono_float* buffer, int size, int sample_rate) {
 +    setZoneSample(index, buffer, nullptr, size, sample_rate);
 +  }
@@ -5046,10 +5236,8 @@
 +    // stereo one did not, so the same audio stopped at 40s as a mono file and
 +    // ran to the 400s entry ceiling as a stereo one (SAMPLER_ZONE_PLAN.md 8).
 +    // One path, one clamp. The interface still cannot say it happened - M2.
-     static constexpr int kMaxSize = 1764000;
-+    size = std::max(kMinSize, std::min(size, kMaxSize));
- 
--    VITAL_ASSERT(active_audio_data_.is_lock_free());
++    size = std::max(kMinSize, std::min(size, kSampleMaxLength));
++
 +    std::unique_ptr<Bank> next = cloneBank();
 +    if (index < 0)
 +      index = 0;
@@ -5058,26 +5246,7 @@
 +    if (next->data.size() != next->zones.size())
 +      next->data.resize(next->zones.size());
 +    next->data[index] = makeSampleData(left_buffer, right_buffer, size, sample_rate);
- 
--    size = std::min(size, kMaxSize);
--    std::unique_ptr<SampleData> old_data = std::move(data_);
--    data_ = std::make_unique<SampleData>(size, sample_rate, false);
--    createBandLimitedBuffers(data_->left_buffers, data_->left_loop_buffers, buffer, size);
--
--    current_data_ = data_.get();
--    while (active_audio_data_.load())
--      std::this_thread::yield(); // Wait for audio thread to finish using old_data.
--  }
--
--  void Sample::loadSample(const mono_float* left_buffer, const mono_float* right_buffer, int size, int sample_rate) {
--    std::unique_ptr<SampleData> old_data = std::move(data_);
--    data_ = std::make_unique<SampleData>(size, sample_rate, true);
--    createBandLimitedBuffers(data_->left_buffers, data_->left_loop_buffers, left_buffer, size);
--    createBandLimitedBuffers(data_->right_buffers, data_->right_loop_buffers, right_buffer, size);
--
--    current_data_ = data_.get();
--    while (active_audio_data_.load())
--      std::this_thread::yield(); // Wait for audio thread to finish using old_data.
++
 +    publishBank(std::move(next), index, true);
    }
  
@@ -5107,13 +5276,22 @@
    }
  
    json Sample::stateToJson() {
-+    // OpenSynth fork patch. The selected zone is "the sample" as far as the rest
-+    // of the program is concerned, so a one-zone preset serialises exactly as it
-+    // did before zones existed. Writing the whole table is M3: it needs the
-+    // container decision first (docs/SAMPLER_ZONE_PLAN.md 7).
-+    const Zone& zone = bank_->zones[selected_zone_];
-+    const SampleData& pcm = *bank_->data[selected_zone_];
-+
++    // OpenSynth fork patch. M3. "The sample" is the table now: `zones` carries
++    // every row, its key range, its root, its gain, its own edit and its own PCM.
++    //
++    // Zone 0 is also written at the top level, and the reason is not our own
++    // reader - that prefers `zones` whenever it is there, precisely so the two
++    // cannot disagree. It is for the readers that will never learn about zones:
++    // real Vital, reading a .vital we hand it, and a build of this program from
++    // before the table existed. Both then play the first row instead of throwing
++    // on a missing `samples`. The cost is one extra copy of one zone's PCM, and
++    // it is why a one-zone preset - the common case - carries no `zones` array
++    // and stays a single sample segment to everything that reads it.
++    //
++    // Zone 0 rather than the selected zone: "the first row" is a rule a reader
++    // can state, whereas "whichever row was selected when this was saved" is a
++    // fact about a mouse. Nothing of the selection is saved - a load still lands
++    // on zone 0, as it always has.
      json data;
      data["name"] = name_;
 -    data["length"] = data_->length;
@@ -5121,78 +5299,127 @@
 -    std::unique_ptr<int16_t[]> pcm_data = std::make_unique<int16_t[]>(data_->length);
 -    utils::floatToPcmData(pcm_data.get(), data_->left_buffers[kUpsampleTimes].get(), data_->length);
 -    String encoded = Base64::toBase64(pcm_data.get(), sizeof(int16_t) * data_->length);
-+    data["length"] = pcm.length;
-+    data["sample_rate"] = pcm.sample_rate;
-+    std::unique_ptr<int16_t[]> pcm_data = std::make_unique<int16_t[]>(pcm.length);
-+    utils::floatToPcmData(pcm_data.get(), pcm.left_buffers[kUpsampleTimes].get(), pcm.length);
-+    String encoded = Base64::toBase64(pcm_data.get(), sizeof(int16_t) * pcm.length);
-     data["samples"] = encoded.toStdString();
+-    data["samples"] = encoded.toStdString();
 -    if (data_->stereo) {
 -      utils::floatToPcmData(pcm_data.get(), data_->right_buffers[kUpsampleTimes].get(), data_->length);
 -      String encoded_stereo = Base64::toBase64(pcm_data.get(), sizeof(int16_t) * data_->length);
-+    if (pcm.stereo) {
-+      utils::floatToPcmData(pcm_data.get(), pcm.right_buffers[kUpsampleTimes].get(), pcm.length);
-+      String encoded_stereo = Base64::toBase64(pcm_data.get(), sizeof(int16_t) * pcm.length);
-       data["samples_stereo"] = encoded_stereo.toStdString();
-     }
+-      data["samples_stereo"] = encoded_stereo.toStdString();
 +
-+    // OpenSynth fork patch. The sample editor's edit, written only when there is
-+    // one: a preset saved with no edit then reads exactly as it did before this
-+    // field existed, so the field costs a preset nothing until it is used.
-+    if (! zone.edit.isDefault()) {
-+      json edit;
-+      edit["in"] = zone.edit.in;
-+      edit["out"] = zone.edit.out;
-+      edit["fade_in"] = zone.edit.fade_in;
-+      edit["fade_out"] = zone.edit.fade_out;
-+      edit["level_db"] = zone.edit.level_db;
-+      edit["curve_in"] = zone.edit.curve_in;
-+      edit["curve_out"] = zone.edit.curve_out;
-+      data["edit"] = edit;
-+    }
++    // Before M3 this call wrote length/sample_rate/samples/(edit) and nothing
++    // else, so a single-zone preset lost its key range, its root and its gain
++    // the moment it was saved - the row came back as 0..127 rooted at middle C
++    // at unity. Writing the whole row here is the other half of that bug, and it
++    // is why a one-zone document gains four fields rather than changing shape.
++    writeZone(bank_->zones[0], *bank_->data[0], data);
++
++    if (bank_->zones.size() > 1) {
++      json zones = json::array();
++      for (size_t i = 0; i < bank_->zones.size(); ++i) {
++        json entry;
++        entry["name"] = bank_->zones[i].name;
++        writeZone(bank_->zones[i], *bank_->data[i], entry);
++        zones.push_back(std::move(entry));
++      }
++      data["zones"] = std::move(zones);
+     }
 +
      return data;
    }
  
++  // OpenSynth fork patch. M3. The table half of a preset load, reached only when
++  // the document has a `zones` field. Decodes and builds a complete Bank, then
++  // publishes it once - rather than calling setZoneSample per row, which would
++  // clone the table, rebuild the key map, recompute every window and wait for the
++  // audio thread N times over.
++  //
++  // Everything is decoded before anything is published, so a preset that fails
++  // halfway leaves the engine holding the sample it already had. That is the same
++  // promise the clear in front of the single-zone path makes, and the reason both
++  // sit after the decode rather than at the top of the function.
++  void Sample::loadZoneTable(const json& data) {
++    const json& zones = data.at("zones");
++    if (! zones.is_array() || zones.empty())
++      throw std::runtime_error("sample: \"zones\" must be a non-empty array");
++
++    // A table longer than there are keys is not loadable as written: the extra
++    // rows would all be silent, and the interface would draw rows the key map can
++    // never reach. Refusing says so plainly instead of hiding it.
++    if ((int) zones.size() > kMaxZones)
++      throw std::runtime_error("sample: \"zones\" holds more than kMaxZones entries");
++
++    auto next = std::make_unique<Bank>();
++    next->silent = makeSilentData();
++
++    for (const json& entry : zones) {
++      Zone zone = parseZoneFields(entry);
++      if (entry.count("name"))
++        zone.name = entry["name"].get<std::string>();
++
++      DecodedPcm pcm;
++      readPcm(entry, pcm);
++
++      next->zones.push_back(zone);
++      next->data.push_back(makeSampleData(pcm.left.get(), pcm.right.get(), pcm.length, pcm.sample_rate));
++    }
++
++    publishBank(std::move(next), 0, true);
++  }
++
    void Sample::jsonToState(json data) {
      name_ = "";
-+    // OpenSynth fork patch. Built as a default first so that loading a preset
-+    // written before this field existed - or one saved with no edit - comes back
-+    // as the default rather than as whatever the previous sample's edit was. The
-+    // engine keeps one Sample for the life of the process, so "absent" without
-+    // this would mean "the last one".
-+    Edit edit;
-+
      if (data.count("name"))
        name_ = data["name"].get<std::string>();
  
-+    if (data.count("edit")) {
-+      const json& json_edit = data["edit"];
-+      if (json_edit.count("in"))       edit.in = json_edit["in"];
-+      if (json_edit.count("out"))      edit.out = json_edit["out"];
-+      if (json_edit.count("fade_in"))  edit.fade_in = json_edit["fade_in"];
-+      if (json_edit.count("fade_out")) edit.fade_out = json_edit["fade_out"];
-+      if (json_edit.count("level_db")) edit.level_db = json_edit["level_db"];
-+      // The clamp lives on load because this field's type widened from an int to
-+      // a float: a hand-edited preset, or one written by a build that allowed a
-+      // wider range, would otherwise reach the interface as a curve it has no
-+      // shape for. The three values the old int could hold are all inside the
-+      // range, so nothing a preset can already contain is moved by this.
-+      if (json_edit.count("curve_in"))
-+        edit.curve_in = std::max(Edit::kMinCurve,
-+                                 std::min(Edit::kMaxCurve, (float) json_edit["curve_in"]));
-+      if (json_edit.count("curve_out"))
-+        edit.curve_out = std::max(Edit::kMinCurve,
-+                                  std::min(Edit::kMaxCurve, (float) json_edit["curve_out"]));
+-    int length = data["length"];
+-    int sample_rate = data["sample_rate"];
++    // OpenSynth fork patch. M3. Two formats in one field, distinguished by the
++    // presence of `zones` and nothing else - there is no version number to read,
++    // because a .errasynth and a .vital are the same state document
++    // (PluginProcessor.cpp:2771) and adding one would be a second thing to keep
++    // true. A document with `zones` is the table, and the top-level block beside
++    // it is row 0 written a second time for readers that predate zones; a
++    // document without it is a single sample and goes down the path it has always
++    // gone down.
++    //
++    // Neither branch is reached with a half-read document: the table read
++    // decodes everything before it publishes, and the single-zone read decodes
++    // before it clears. A preset that fails leaves the engine as it was.
++    if (data.count("zones")) {
++      loadZoneTable(data);
++      return;
 +    }
+ 
+-    MemoryOutputStream decoded(length * sizeof(int16_t));
+-    std::string wave_data = data["samples"];
+-    Base64::convertFromBase64(decoded, wave_data);
+-    std::unique_ptr<int16_t[]> pcm_data = std::make_unique<int16_t[]>(length);
+-    memcpy(pcm_data.get(), decoded.getData(), length * sizeof(int16_t));
+-    std::unique_ptr<mono_float[]> buffer = std::make_unique<mono_float[]>(length);
+-    utils::pcmToFloatData(buffer.get(), pcm_data.get(), length);
+-
+-    if (data.count("samples_stereo")) {
+-      MemoryOutputStream decoded_stereo(length * sizeof(int16_t));
+-      std::string wave_data_stereo = data["samples_stereo"];
+-      Base64::convertFromBase64(decoded_stereo, wave_data_stereo);
+-      std::unique_ptr<int16_t[]> pcm_data_stereo = std::make_unique<int16_t[]>(length);
+-      memcpy(pcm_data_stereo.get(), decoded_stereo.getData(), length * sizeof(int16_t));
+-
+-      std::unique_ptr<mono_float[]> buffer_stereo = std::make_unique<mono_float[]>(length);
+-      utils::pcmToFloatData(buffer_stereo.get(), pcm_data_stereo.get(), length);
+-      loadSample(buffer.get(), buffer_stereo.get(), length, sample_rate);
++    // Built as a default first so that loading a preset written before these
++    // fields existed - the only thing that could exist before M3 - comes back as
++    // the default rather than as whatever the previous sample's zone had. The
++    // engine keeps one Sample for the life of the process, so "absent" without
++    // this would mean "the last one".
++    Zone geometry = parseZoneFields(data);
 +
-     int length = data["length"];
-     int sample_rate = data["sample_rate"];
- 
-@@ -337,6 +665,42 @@
-     std::unique_ptr<mono_float[]> buffer = std::make_unique<mono_float[]>(length);
-     utils::pcmToFloatData(buffer.get(), pcm_data.get(), length);
- 
++    // The same guarded decode the table read uses - see readPcm. One function,
++    // so a truncated or over-long preset cannot be safe in one branch and unsafe
++    // in the other.
++    DecodedPcm pcm;
++    readPcm(data, pcm);
++
 +    // OpenSynth fork patch. "A preset is the whole table" - and until this, the
 +    // load path did not say so. setZoneSample replaces one zone, so a one-zone
 +    // preset dropped onto an engine that already held eight left zones 1-7
@@ -5207,9 +5434,9 @@
 +    // whose audio fails to decode throws before this line and leaves the
 +    // engine's current sample alone rather than emptying it on the way out.
 +    //
-+    // M3 will replace this clear with a whole-table read. The guard it needs is
-+    // the same either way: this is the one place where a load starts from a
-+    // known state instead of from whatever was playing before.
++    // M3 kept this clear where it was: the table read does not come through here
++    // (see the `zones` branch above), so this is now exactly what it says - the
++    // single-sample format's load, starting from a known state.
 +    {
 +      auto fresh = std::make_unique<Bank>();
 +      fresh->zones.emplace_back();   // default keys, default edit, no audio
@@ -5220,19 +5447,26 @@
 +      // table, which is the property the probe checks.
 +      fresh->zones[0].name = kDefaultName;
 +      publishBank(std::move(fresh), 0, true);
-+    }
+     }
 +
-+    // OpenSynth fork patch. The edit goes in first, the PCM second, because
-+    // setZoneSample recomputes the play window from whatever edit is already on
-+    // the zone. A preset load starts from the first zone, which is the only zone
-+    // the format can carry today.
++    // OpenSynth fork patch. The geometry first, the PCM second, because
++    // setZoneSample recomputes the play window from whatever edit and gain are
++    // already on the zone.
 +    selectZone(0);
-+    setEdit(edit);
++    setZoneRange(0, geometry.low_key, geometry.high_key);
++    setZoneRoot(0, geometry.root);
++    setZoneGain(0, geometry.gain);
++    setEdit(geometry.edit);
 +
-     if (data.count("samples_stereo")) {
-       MemoryOutputStream decoded_stereo(length * sizeof(int16_t));
-       std::string wave_data_stereo = data["samples_stereo"];
-@@ -358,42 +722,122 @@
++    if (pcm.right != nullptr)
++      loadSample(pcm.left.get(), pcm.right.get(), pcm.length, pcm.sample_rate);
+     else
+-      loadSample(buffer.get(), length, sample_rate);
++      loadSample(pcm.left.get(), pcm.length, pcm.sample_rate);
+   }
+ 
+   SampleSource::SampleSource() : Processor(kNumInputs, kNumOutputs), pan_amplitude_(0.0f), phase_inc_(0.0f),
+@@ -358,42 +911,122 @@
      last_quantized_transpose_ = 0.0f;
      sample_index_ = 0;
      sample_fraction_ = 0.0f;
@@ -5362,7 +5596,7 @@
        reset_value -= reset_offset;
      }
      
-@@ -412,23 +856,26 @@
+@@ -412,23 +1045,26 @@
      else
        bounce_mask_ = 0;
  
@@ -5403,7 +5637,7 @@
        phase_mult.set(i, 1.0f / (1 << index));
      }
  
-@@ -438,14 +885,19 @@
+@@ -438,14 +1074,19 @@
  
      poly_float* raw_output = output(kRaw)->buffer;
      poly_float current_fraction = sample_fraction_;
@@ -5426,7 +5660,7 @@
        poly_float index_phase = utils::max(adjusted, 0.0f) * phase_mult;
        poly_float fraction_phase = current_fraction * phase_mult;
        
-@@ -455,8 +907,13 @@
+@@ -455,8 +1096,13 @@
  
        t = utils::maskLoad(t, poly_float(1.0f) - t, current_bounce);
  
@@ -5441,7 +5675,7 @@
  
        matrix interpolation_matrix = utils::getCatmullInterpolationMatrix(t);
        matrix value_matrix = utils::getValueMatrix(audio_buffers, start_indices);
-@@ -464,19 +921,38 @@
+@@ -464,19 +1110,38 @@
        raw_output[i] = interpolation_matrix.multiplyAndSumRows(value_matrix);
        VITAL_ASSERT(utils::isContained(raw_output[i]));
  
@@ -5483,7 +5717,7 @@
      }
  
      bounce_mask_ = current_bounce;
-@@ -490,13 +966,22 @@
+@@ -490,13 +1155,22 @@
      for (int i = 0; i < num_samples; ++i) {
        current_pan_amplitude += delta_pan_amplitude;
        poly_float level = utils::clamp(level_input[i], zero, max);
@@ -5664,7 +5898,7 @@
        Sample();
  
        void loadSample(const mono_float* buffer, int size, int sample_rate);
-@@ -54,61 +184,159 @@
+@@ -54,61 +184,165 @@
        void setLastBrowsedFile(const std::string& path) { last_browsed_file_ = path; }
        std::string getLastBrowsedFile() const { return last_browsed_file_; }
  
@@ -5835,6 +6069,12 @@
        void jsonToState(json data);
  
 -    protected:
++      // OpenSynth fork patch. M3. The table half of a preset load, reached from
++      // jsonToState when the document carries a `zones` field. Separate only so
++      // that the two formats stay two readable functions: the single-sample path
++      // is unchanged from before zones and reads as it always did.
++      void loadZoneTable(const json& data);
++
 +    private:
 +      // OpenSynth fork patch. Copy-on-write plumbing. Every change to the table
 +      // goes through publishBank(): clone, edit the clone, swap, wait for the
@@ -5858,7 +6098,7 @@
  
        JUCE_LEAK_DETECTOR(Sample)
    };
-@@ -122,6 +350,14 @@
+@@ -122,6 +356,14 @@
        static constexpr int kNumDownsampleTaps = 55;
        static constexpr int kNumUpsampleTaps = 52;
  
@@ -5873,7 +6113,7 @@
        enum {
          kReset,
          kMidi,
-@@ -135,6 +371,13 @@
+@@ -135,6 +377,13 @@
          kBounce,
          kPan,
          kNoteCount,
@@ -5887,7 +6127,7 @@
          kNumInputs
        };
  
-@@ -161,6 +404,14 @@
+@@ -161,6 +410,14 @@
        poly_float sample_fraction_;
        poly_float phase_inc_;
        poly_mask bounce_mask_;
@@ -5902,7 +6142,7 @@
        std::shared_ptr<cr::Output> phase_output_;
        utils::RandomGenerator random_generator_;
  
-@@ -169,4 +420,3 @@
+@@ -169,4 +426,3 @@
        JUCE_LEAK_DETECTOR(SampleSource)
    };
  } // namespace vital
