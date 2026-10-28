@@ -1698,14 +1698,14 @@ namespace osui
         ostheme::skinColour (libTitle_, juce::Label::textColourId, osui::kBodyText, 0.6f);
         libTitle_.setJustificationType (juce::Justification::centredLeft);
         addAndMakeVisible (libTitle_);
-        for (auto* tag : { &vitalTag_, &serumTag_, &serum2Tag_, &contentTag_ })
+        for (auto* tag : { &vitalTag_, &serumTag_, &serum2Tag_, &contentTag_, &generatedTag_ })
         {
             tag->setFont (osui::labelFont (10.5f));
             tag->setColour (juce::Label::textColourId, osui::kBodyText.withAlpha (0.55f));
             tag->setJustificationType (juce::Justification::centredLeft);
             addAndMakeVisible (tag);
         }
-        for (auto* ed : { &vitalDir_, &serumDir_, &serum2Dir_, &contentDir_ })
+        for (auto* ed : { &vitalDir_, &serumDir_, &serum2Dir_, &contentDir_, &generatedDir_ })
         {
             addAndMakeVisible (ed);
             ed->setMultiLine (false, false);
@@ -1721,14 +1721,20 @@ namespace osui
         // where this row matters the resolved folder is not that, and a hint
         // that names the wrong folder is worse than no hint.
         contentDir_.setTextToShowWhenEmpty ("(default: your Documents folder)", osui::kBodyText.withAlpha (0.3f));
+        // No path in this hint: the default is inside a tree whose location is
+        // itself settable, so naming one would be wrong on the machine where the
+        // row above was filled in.
+        generatedDir_.setTextToShowWhenEmpty ("(default: Generated inside the content folder)", osui::kBodyText.withAlpha (0.3f));
         vitalDir_.setText (osui::UiSettings::get().vitalDir(), juce::dontSendNotification);
         serumDir_.setText (osui::UiSettings::get().serumDir(), juce::dontSendNotification);
         serum2Dir_.setText (osui::UiSettings::get().serum2Dir(), juce::dontSendNotification);
         contentDir_.setText (osui::UiSettings::get().contentDir(), juce::dontSendNotification);
+        generatedDir_.setText (osui::UiSettings::get().generatedDir(), juce::dontSendNotification);
         vitalDir_.onTextChange = [this] { osui::UiSettings::get().setVitalDir (vitalDir_.getText().trim()); };
         serumDir_.onTextChange = [this] { osui::UiSettings::get().setSerumDir (serumDir_.getText().trim()); };
         serum2Dir_.onTextChange = [this] { osui::UiSettings::get().setSerum2Dir (serum2Dir_.getText().trim()); };
         contentDir_.onTextChange = [this] { osui::UiSettings::get().setContentDir (contentDir_.getText().trim()); };
+        generatedDir_.onTextChange = [this] { osui::UiSettings::get().setGeneratedDir (generatedDir_.getText().trim()); };
 
         for (auto* st : { &vitalState_, &serumState_, &serum2State_, &contentState_ })
         {
@@ -1749,6 +1755,7 @@ namespace osui
         wireVerdict (serumDir_);
         wireVerdict (serum2Dir_);
         wireVerdict (contentDir_);
+        wireVerdict (generatedDir_);
 
         // Deliberately *not* filled in here.  This overlay is built by
         // buildPages(), which the editor constructor calls, so answering the
@@ -2055,6 +2062,50 @@ namespace osui
                 contentState_.setTooltip (root.getFullPathName());
             }
         }
+
+        //  The GENERATED row is not a library either, and its verdict is not a
+        //  count of what is in it: the question the row asks is "will my next
+        //  take land where I typed". So a path that resolves says how much is
+        //  already there (the usual reason to move it, and the usual way to see
+        //  at a glance that the move took), an empty box says "default" rather
+        //  than repeating a path the row above already owns, and a path that
+        //  could not be created says so and names the folder actually in force -
+        //  the same two words and the same tooltip shape as CONTENT, because it
+        //  is the same failure.
+        {
+            const juce::String typed = generatedDir_.getText().trim();
+            const juce::File inUse = ErraSynthAudioProcessor::generatedAudioDir();
+
+            if (typed.isNotEmpty() && juce::File (typed) != inUse)
+            {
+                generatedState_.setText ("not resolved", juce::dontSendNotification);
+                ostheme::skinColour (generatedState_, juce::Label::textColourId, osui::kDanger);
+                generatedState_.setTooltip ("this path could not be created; takes are going to: "
+                                                + inUse.getFullPathName());
+            }
+            else if (! inUse.isDirectory())
+            {
+                generatedState_.setText ("no access", juce::dontSendNotification);
+                ostheme::skinColour (generatedState_, juce::Label::textColourId, osui::kDanger);
+                generatedState_.setTooltip ("this folder could not be created - a sandboxed host can refuse it; type a path that exists");
+            }
+            else if (typed.isEmpty())
+            {
+                generatedState_.setText ("default", juce::dontSendNotification);
+                ostheme::skinColour (generatedState_, juce::Label::textColourId, osui::kBodyText, 0.55f);
+                generatedState_.setTooltip ("inside the content folder: " + inUse.getFullPathName());
+            }
+            else
+            {
+                juce::Array<juce::File> found;
+                inUse.findChildFiles (found, juce::File::findFiles, false, "*.wav");
+                const int n = found.size();
+                generatedState_.setText (juce::String (n) + (n == 1 ? " file" : " files"),
+                                         juce::dontSendNotification);
+                ostheme::skinColour (generatedState_, juce::Label::textColourId, osui::kBodyText, 0.55f);
+                generatedState_.setTooltip (inUse.getFullPathName());
+            }
+        }
     }
 
     void SettingsOverlay::paint (juce::Graphics& g)
@@ -2142,7 +2193,11 @@ namespace osui
             return;
         }
 
-        auto lib = body.removeFromBottom (58);
+        //  Three rows now: VITAL/SERUM, SERUM2/CONTENT, and GENERATED on a line
+        //  of its own. 58 was two 26px rows and the 6px between them; 90 is the
+        //  same arithmetic three times, and the 32px comes out of the parameter
+        //  page above, which is the one thing on this overlay that can spare it.
+        auto lib = body.removeFromBottom (90);
         body.removeFromBottom (osui::metrics::kGapRowWide);
         libRuleY_ = lib.getY() - 5;
 
@@ -2196,7 +2251,9 @@ namespace osui
         // without opening it.
         auto libRow1 = lib.removeFromTop (26);
         lib.removeFromTop (osui::metrics::kGapRow);
-        auto libRow2 = lib;
+        auto libRow2 = lib.removeFromTop (26);
+        lib.removeFromTop (osui::metrics::kGapRow);
+        auto libRow3 = lib;
 
         //  VITAL/SERUM, then SERUM2/CONTENT: the three imported libraries stay
         //  together on the top row and the synth's own tree gets the bottom
@@ -2216,6 +2273,13 @@ namespace osui
         place (libRow1, serumTag_, serumDir_, serumState_, juce::jmax (100, libRow1.getWidth() - 150));
         place (libRow2, serum2Tag_, serum2Dir_, serum2State_, cellW);
         place (libRow2, contentTag_, contentDir_, contentState_, juce::jmax (100, libRow2.getWidth() - 150));
+
+        //  Full width rather than a half-cell: this is the one path here that
+        //  may legitimately be on another disk, and another disk is an absolute
+        //  path - the ~330px a half-cell gives shows about twenty characters of
+        //  it. One row of its own costs 32px and buys a path you can read.
+        place (libRow3, generatedTag_, generatedDir_, generatedState_,
+               juce::jmax (100, libRow3.getWidth() - 150));
     }
 
     // The export, in two steps because the file chooser is asynchronous: this
@@ -2290,10 +2354,13 @@ namespace osui
                          (juce::Component*) &spectrum_,    (juce::Component*) &libTitle_,
                          (juce::Component*) &vitalTag_,    (juce::Component*) &serumTag_,
                          (juce::Component*) &serum2Tag_,   (juce::Component*) &contentTag_,
+                         (juce::Component*) &generatedTag_,
                          (juce::Component*) &vitalDir_,    (juce::Component*) &serumDir_,
                          (juce::Component*) &serum2Dir_,   (juce::Component*) &contentDir_,
+                         (juce::Component*) &generatedDir_,
                          (juce::Component*) &vitalState_,  (juce::Component*) &serumState_,
                          (juce::Component*) &serum2State_, (juce::Component*) &contentState_,
+                         (juce::Component*) &generatedState_,
                          (juce::Component*) &diagTitle_,
                          (juce::Component*) &logDir_,      (juce::Component*) &diagState_,
                          (juce::Component*) &openLogs_,    (juce::Component*) &saveDiag_,

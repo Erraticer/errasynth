@@ -342,6 +342,21 @@ namespace osui
 
         void setContentDir (const juce::String& s) { if (s == contentDir_) return; contentDir_ = s; save(); }
 
+        //  Where generated clips and baked takes are written. Empty means the
+        //  content tree's own Generated\ folder, which is what every build up to
+        //  now used and what a fresh install still uses - this is an *extra*
+        //  answer, not a replacement, so a user who never opens SETUP gets
+        //  exactly the folder they had.
+        //
+        //  It is a separate preference from contentDir on purpose: content is
+        //  the tree a backup copies (presets, tables, skins, samples), while this
+        //  one fills up with files the synth writes on the user's behalf and is
+        //  the one kind a user may well want on a different, larger disk. Two
+        //  questions, two boxes.
+        const juce::String& generatedDir() const { return generatedDir_; }
+
+        void setGeneratedDir (const juce::String& s) { if (s == generatedDir_) return; generatedDir_ = s; save(); }
+
         // How big the editor draws itself, as a multiple of its layout. See
         // kUiScales above for why it is a step and not a number. Stored beside
         // the other editor preferences rather than in the preset, because a
@@ -676,6 +691,8 @@ namespace osui
                 vitalDir_ = obj->getProperty ("vitalDir").toString();
             if (obj->hasProperty ("contentDir"))
                 contentDir_ = obj->getProperty ("contentDir").toString();
+            if (obj->hasProperty ("generatedDir"))
+                generatedDir_ = obj->getProperty ("generatedDir").toString();
 
             // Snapped, so a hand-edited file or one written by a build with a
             // different table still lands on a step the menu can tick.
@@ -770,6 +787,7 @@ namespace osui
             obj->setProperty ("serum2Dir", serum2Dir_);
             obj->setProperty ("vitalDir", vitalDir_);
             obj->setProperty ("contentDir", contentDir_);
+            obj->setProperty ("generatedDir", generatedDir_);
             obj->setProperty ("uiScale", uiScale_);
             obj->setProperty ("themeName", themeName_);
             obj->setProperty ("recLimitSeconds", recLimitSeconds_);
@@ -812,6 +830,7 @@ namespace osui
         juce::String serum2Dir_;
         juce::String vitalDir_;
         juce::String contentDir_;   // Documents/ErraSynth unless overridden
+        juce::String generatedDir_; // empty = <contentDir>/Generated
 
         float uiScale_ = 1.0f;   // one of kUiScales; 1.0f is the layout's own size
         //  The startup default, and the only place it lives. A fresh install (no

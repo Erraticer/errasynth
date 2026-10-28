@@ -2034,7 +2034,11 @@ std::vector<ErraSynthAudioProcessor::PresetRoot> ErraSynthAudioProcessor::preset
 // not a mirror - which is also why the browser groups by these names rather
 // than by whatever folder a file happens to sit in.
 //
-// Three of the four are subfolders worth naming:
+// Five roots, and only the imported three are folders worth naming:
+//   * Root is the user's own Samples/ tree, Gen is where the synth writes
+//     (Generated\, or wherever SETUP's GENERATED row points).  Both are ours,
+//     and they are two entries rather than one because they answer two
+//     different questions: "what did I put here" and "what did the synth make".
 //   * Serum 1 keeps its one-shots under Noises/ - the same folder its presets'
 //     noise oscillator reads, so a name found here is a name a preset can mean.
 //   * Serum 2 has a Samples/ of its own.  Its Multisamples/ (the slices a
@@ -2059,6 +2063,14 @@ std::vector<ErraSynthAudioProcessor::SampleRoot> ErraSynthAudioProcessor::sample
     };
 
     add ("Root",   erraSynthSamplesDir());
+    //  The synth's own output: generated clips, baked takes, the crosshair's
+    //  writes. It was outside this list until now, which made the SAMPLE page's
+    //  strip a one-shot door - the file that had just been loaded was the only
+    //  one of yours you could get back to, because everything written into
+    //  Generated\ was invisible to the browser. Asking generatedAudioDir() for
+    //  the folder means the SETUP override follows automatically, and the one
+    //  folder the browser lists is the one the writers write into.
+    add ("Gen",    generatedAudioDir());
     add ("Serum1", serumPresetsDir().getChildFile ("Noises"));
     add ("Serum2", serum2PresetsDir().getChildFile ("Samples"));
     add ("Vital",  vitalPresetsDir().getChildFile ("Factory").getChildFile ("Samples"));
@@ -2532,13 +2544,35 @@ void ErraSynthAudioProcessor::invalidatePresetLibraryCache()
 // Generated material gets its own folder rather than sharing Wavetables or
 // Presets: it is the one kind of content the synth wrote on the user's behalf
 // and the one kind a user may well want to sweep out in one go.
+//
+// SETUP's GENERATED row can point it somewhere else - a second, larger disk is
+// the reason - and that is an *extra* answer, not a replacement: empty means the
+// content tree's Generated\, which is what every build before the row existed
+// used, so a settings file with no such key keeps behaving exactly as it did.
+//
+// The guard on a typed path is erraSynthContentDir()'s: a folder that exists is
+// used, one whose parent exists is created, and one that is neither is ignored
+// in favour of the default. The last case matters here more than there - a take
+// that silently lands in a folder the user was not looking at is worse than a
+// take that lands in the default one, because at least the default is findable.
 const juce::File& ErraSynthAudioProcessor::generatedAudioDir()
 {
     static juce::File dir;
-    const juce::File f = erraSynthContentDir().getChildFile ("Generated");
-    if (dir.getFullPathName() != f.getFullPathName())
-        dir = f;
-    if (! dir.isDirectory())
+
+    juce::File want;
+    const juce::String typed = osui::UiSettings::get().generatedDir().trim();
+    if (typed.isNotEmpty())
+    {
+        const juce::File candidate (typed);
+        if (candidate.isDirectory() || candidate.getParentDirectory().isDirectory())
+            want = candidate;
+    }
+    if (want.getFullPathName().isEmpty())
+        want = erraSynthContentDir().getChildFile ("Generated");
+
+    if (dir.getFullPathName() != want.getFullPathName())
+        dir = want;
+    if (! dir.isDirectory() && dir.getParentDirectory().isDirectory())
         dir.createDirectory();
     return dir;
 }
