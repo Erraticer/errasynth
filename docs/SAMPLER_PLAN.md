@@ -26,7 +26,8 @@
 
 **1. 全场只有一个采样器实例，一个采样缓冲。**
 `ProducersModule` 构造里 `new SampleModule()`（`producers_module.cpp:32`），`SoundEngine::getSample()`
-（`sound_engine.cpp:345`）就是那个 `Sample`。它的输出两个去向：① 作为 *sample output* 喂给三个振荡器
+（`synthesis/synth_engine/sound_engine.cpp:432`，一路转手到 `synth_voice_handler.h:59` 的 `getSample()` —— 全引擎
+**只有 VoiceHandler 那一份 `producers_`**，所以只有那一个 `Sample`）就是那个 `Sample`。它的输出两个去向：① 作为 *sample output* 喂给三个振荡器
 （`producers_module.cpp:60` `setSampleOutput`）；② `kLevelled` 按 `sample_destination` 混进
 raw / filter1 / filter2 / direct（`producers_module.cpp:125-138`）。
 ⇒ **没有「每个振荡器一个采样器」这回事**，也没有第二个采样槽。
@@ -234,6 +235,7 @@ UI 侧只有 2 个（`SampleEdit` 模型 / `SampleView` 绘制）。** zone 那�
 | 6 | serum 2 multisample 导入是不是同一期 | 只有 D1 选 B 栏才有意义 |
 | 7 | 旧的"整文件循环"行为要不要保留为默认 | 向后兼容旧预设；`sample_loop` 默认值是 1（`synth_parameters.cpp:236`） |
 | 8 | 采样浏览器的平铺列表 | 现在是**平铺**文件列表（`Visualisers.h:3965 audioFilesIn`），库多了会很长 |
+| 9 | **要不要流式、走哪条路** | 已单独评估：`docs/HISE_EVAL.md`（借 HISE 的 `hi_streaming` 还是读它的算法自研）。结论倾向后者，等拍板。动机是 §5 第 3 条的"内存 ×4 是硬账" |
 
 ---
 

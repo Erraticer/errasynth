@@ -5056,7 +5056,10 @@ void ErraSynthAudioProcessor::setStateInformation (const void* data, int sizeInB
 //  ErraSynth.settings that carries audioSetup, holding one device identifier per
 //  line.  An identifier is added only after the OS actually opened the port, so
 //  a refusal - a port another application has taken, say - is not written down
-//  as handled and the next launch tries again.
+//  as handled and the next launch tries again.  The key is written even when the
+//  list comes out empty, because "scanned, nothing plugged in" and "never
+//  scanned" are different states and an empty value says the first one: it is
+//  the line to ask for when a user reports that their keyboard does nothing.
 //
 //  On the #if: this file is compiled once, as shared code, and JUCE builds that
 //  target with JUCE_STANDALONE_APPLICATION=JucePlugin_Build_Standalone, which is
@@ -5091,7 +5094,7 @@ static void enableMidiInputsWeHaveNotSeenBefore()
         }
     }
 
-    if (changed)
+    if (changed || ! settings.containsKey ("midiDecidedInputs"))
     {
         settings.setValue ("midiDecidedInputs", decided.joinIntoString ("\n"));
         holder->saveAudioDeviceState();         // one save for both keys, same file
