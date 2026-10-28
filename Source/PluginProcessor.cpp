@@ -4,6 +4,7 @@
 #include "ui/ErraSynthEditor.h"
 #include "ControlServer.h"
 #include "FxpImporter.h"
+#include "Slicer.h"             // osslice::slice - one recording into kit pieces
 #include "FxpVitalConverter.h"
 #include "ui/UiSettings.h"
 #include "ui/ModDrag.h"        // osui::moddrag::trace - the preview's source line
@@ -3751,6 +3752,227 @@ juce::String ErraSynthAudioProcessor::loadSampleFile (const juce::File& wav,
                           : "generated  " + wav.getFileNameWithoutExtension());
     refreshGui();
     return {};
+}
+
+// ================= one recording, cut into a kit =================
+namespace
+{
+    juce::String midiKeyName (int note)
+    {
+        static const char* names[] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+
+        if (note < 0 || note > 127)
+            return "?";
+
+        return juce::String (names[note % 12]) + juce::String (note / 12 - 1);
+    }
+}
+
+ErraSynthAudioProcessor::SliceKitReport
+ErraSynthAudioProcessor::sliceSampleToKit (const juce::File& wav, int firstKey, int maxKeys,
+                                           float sensitivity)
+{
+    SliceKitReport report;
+
+    auto refuse = [&report] (juce::String reason)
+    {
+        report.ok = false;
+        report.message = reason;
+        return report;
+    };
+
+    if (vital == nullptr)
+        return refuse ("the engine is not ready");
+
+    vital::Sample* sample = vital->getSample();
+    if (sample == nullptr)
+        return refuse ("this build has no sample oscillator");
+
+    if (! wav.existsAsFile())
+        return refuse ("no such file: " + wav.getFileName());
+
+    //  A kit is one hit per key, so the whole point of the cut is that the
+    //  material has hits. Two minutes is where a *loop* stops being a loop and
+    //  becomes a song - and a song sliced into 64 keys is not a kit, it is 64
+    //  arbitrary moments. Refused rather than truncated, because truncating
+    //  would hand back a table built from the intro.
+    static constexpr double kMaxSourceSeconds = 120.0;
+
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (wav));
+
+    if (reader == nullptr)
+        return refuse ("could not read " + wav.getFileName());
+
+    const double sourceRate = reader->sampleRate;
+    const double sourceSeconds = sourceRate > 0.0 ? (double) reader->lengthInSamples / sourceRate : 0.0;
+
+    if (sourceSeconds > kMaxSourceSeconds)
+        return refuse ("longer than a kit can be cut from: " + juce::String (sourceSeconds, 1)
+                       + " s, the limit is " + juce::String (kMaxSourceSeconds, 0) + " s");
+
+    const int length = (int) juce::jmin (reader->lengthInSamples, (juce::int64) 0x7fffffff);
+    if (length <= 0)
+        return refuse (wav.getFileName() + " is empty");
+
+    const int sourceChannels = juce::jmax (1, (int) reader->numChannels);
+    juce::AudioBuffer<float> audio (sourceChannels, length);
+    reader->read (&audio, 0, length, 0, true, true);
+
+    //  A one-pole DC blocker on every channel. The slicer's two decisions -
+    //  "is this frame above the local median" and "is this piece louder than
+    //  -80 dBFS" - both assume the noise floor sits at zero, and an interface
+    //  with an offset puts it somewhere else. Cheap, and it cannot change a hit.
+    for (int c = 0; c < sourceChannels; ++c)
+    {
+        auto* data = audio.getWritePointer (c);
+        float previousIn = 0.0f, previousOut = 0.0f;
+        constexpr float kPole = 0.995f;
+
+        for (int i = 0; i < length; ++i)
+        {
+            const float in = data[i];
+            previousOut = in - previousIn + kPole * previousOut;
+            previousIn = in;
+            data[i] = previousOut;
+        }
+    }
+
+    //  How many keys this cut may use. The ceiling is the engine's, so the clamp
+    //  happens here rather than being discovered by replaceZones dropping specs.
+    maxKeys = juce::jlimit (1, vital::Sample::kMaxZones,
+                            juce::jmin (maxKeys, vital::Sample::kMaxZones - firstKey));
+
+    osslice::Options options;
+    options.sensitivity = juce::jlimit (0.0f, 1.0f, sensitivity);
+    options.maxSlices = maxKeys;
+
+    const double started = juce::Time::getMillisecondCounterHiRes();
+
+    const osslice::Result sliced = osslice::slice (audio, sourceRate, options);
+
+    report.detail = sliced.note;
+    report.onsetsFound = sliced.onsetsFound;
+    report.frames = sliced.frames;
+    report.fluxP50 = sliced.fluxP50;
+    report.fluxP90 = sliced.fluxP90;
+    report.fluxPeak = sliced.fluxPeak;
+    report.threshold = sliced.threshold;
+    report.aboveLine = sliced.aboveLine;
+    report.localMaxima = sliced.localMaxima;
+    report.density = sliced.density;
+    report.droppedOver = sliced.droppedOver;
+    report.seconds = sourceSeconds;
+    report.sampleRate = (int) sourceRate;
+    report.channels = sourceChannels;
+
+    if (! sliced.ok || sliced.pieces.empty())
+        return refuse (sliced.note.isNotEmpty() ? sliced.note
+                                                 : "could not find anything to cut");
+
+    //  Copy each piece out with its edges shaped, then hand the whole table over
+    //  once. The fade lengths are not decoration: a cut lands wherever the next
+    //  transient was, which is almost never a zero crossing, and a step from
+    //  mid-sample to zero is a click on every key.
+    //
+    //  1 ms in keeps the attack (a longer fade-in removes the very thing that
+    //  makes a drum sound like a drum); 6 ms out is short enough to leave a hi-hat
+    //  sounding open and long enough that the step is gone.
+    const int fadeIn  = juce::jmax (1, (int) std::lround (0.001 * sourceRate));
+    const int fadeOut = juce::jmax (1, (int) std::lround (0.006 * sourceRate));
+
+    std::vector<std::vector<float>> leftStorage;
+    std::vector<std::vector<float>> rightStorage;
+    leftStorage.reserve (sliced.pieces.size());
+    rightStorage.reserve (sliced.pieces.size());
+
+    std::vector<vital::Sample::ZoneSpec> specs;
+    specs.reserve (sliced.pieces.size());
+
+    for (size_t i = 0; i < sliced.pieces.size(); ++i)
+    {
+        const osslice::Piece& piece = sliced.pieces[i];
+        const int from = juce::jlimit (0, juce::jmax (0, length - 1), piece.start);
+        const int to   = juce::jlimit (from + 1, length, piece.end);
+        const int pieceLength = to - from;
+
+        if (pieceLength < 8)
+            continue;
+
+        const int in  = juce::jmin (fadeIn, pieceLength / 4);
+        const int out = juce::jmin (fadeOut, pieceLength / 4);
+
+        leftStorage.emplace_back ((size_t) pieceLength);
+        if (sourceChannels > 1)
+            rightStorage.emplace_back ((size_t) pieceLength);
+
+        for (int c = 0; c < juce::jmin (2, sourceChannels); ++c)
+        {
+            auto& dest = (c == 0) ? leftStorage.back() : rightStorage.back();
+            const float* src = audio.getReadPointer (c) + from;
+            std::copy (src, src + pieceLength, dest.begin());
+
+            for (int k = 0; k < in; ++k)
+                dest[(size_t) k] *= (float) k / (float) in;
+            for (int k = 0; k < out; ++k)
+                dest[(size_t) (pieceLength - 1 - k)] *= (float) k / (float) out;
+        }
+
+        vital::Sample::ZoneSpec spec;
+        spec.name = osslice::pieceName ((int) i, (int) sliced.pieces.size()).toStdString();
+        //  One key per piece, and the piece is rooted on that key so it plays
+        //  back at its recorded pitch. Transposing a kick is how a kit becomes a
+        //  sound effect, and it is not what a kit is for.
+        spec.low_key = firstKey + (int) specs.size();
+        spec.high_key = spec.low_key;
+        spec.root = spec.low_key;
+        spec.gain = 1.0f;
+        spec.left = leftStorage.back().data();
+        spec.right = (sourceChannels > 1) ? rightStorage.back().data() : nullptr;
+        spec.length = pieceLength;
+        spec.sample_rate = (int) sourceRate;
+
+        specs.push_back (spec);
+    }
+
+    if (specs.empty())
+        return refuse ("every piece came out too short to play");
+
+    //  The one hand-over. Everything above is offline work on this thread; this
+    //  line is the only thing the audio thread ever sees change.
+    report.replacedZones = sample->zoneCount();
+    const int built = sample->replaceZones (specs);
+
+    if (built <= 0)
+        return refuse ("the zone table refused the kit");
+
+    //  The clip is now the kit, so the name follows it - a sample's name strip is
+    //  what a saved preset calls this thing.
+    sample->setName (wav.getFileNameWithoutExtension().toStdString());
+    sample->setLastBrowsedFile (wav.getFullPathName().toStdString());
+
+    //  Same three controls loadSampleFile opens, for the same reason: a kit that
+    //  cannot be heard is a kit the user reports as "it did nothing". Filter 1 is
+    //  deliberately not switched on here either - see the note there.
+    setControlValue ("sample_on", 1.0f);
+    if (vital::Parameters::isParameter ("sample_level"))
+        setControlValue ("sample_level", vital::Parameters::getDetails ("sample_level").default_value);
+    setControlValue ("sample_destination", (float) vital::constants::kFilter1);
+
+    report.ok = true;
+    report.pieces = built;
+    report.firstKey = firstKey;
+    report.lastKey = firstKey + built - 1;
+    report.milliseconds = juce::Time::getMillisecondCounterHiRes() - started;
+
+    report.message = juce::String (built) + " piece" + (built == 1 ? "" : "s")
+                   + "  " + midiKeyName (report.firstKey) + "-" + midiKeyName (report.lastKey)
+                   + "  " + wav.getFileNameWithoutExtension();
+
+    setImportMessage (report.message);
+    refreshGui();
+    return report;
 }
 
 // ================= offline analysis =================

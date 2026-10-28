@@ -4767,7 +4767,7 @@
  #include <thread>
  
  namespace vital {
-@@ -261,95 +263,646 @@
+@@ -261,95 +263,691 @@
          current_size = next_size;
        }
      }
@@ -5177,8 +5177,52 @@
 +    std::unique_ptr<Bank> next = cloneBank();
 +    publishBank(std::move(next), selected_zone_, false);
 +  }
- 
--    VITAL_ASSERT(active_audio_data_.is_lock_free());
++
++  // OpenSynth fork patch. One clone, one swap: see the header for what this is
++  // for and why it is a replacement rather than an append. `silent` is taken
++  // from the current bank instead of being rebuilt - it is the same shared
++  // object every empty row already points at, and a second silent buffer would
++  // make zoneSampleLength()'s "no audio" test compare against the wrong pointer.
++  int Sample::replaceZones(const std::vector<ZoneSpec>& specs) {
++    if (specs.empty())
++      return 0;
++
++    const int count = std::min((int)specs.size(), kMaxZones);
++
++    auto next = std::make_unique<Bank>();
++    next->silent = bank_->silent;
++    next->zones.reserve(count);
++    next->data.reserve(count);
++
++    for (int i = 0; i < count; ++i) {
++      const ZoneSpec& spec = specs[i];
++
++      Zone zone;
++      zone.name = spec.name;
++      zone.low_key = std::max(0, std::min(spec.low_key, kMidiSize - 1));
++      zone.high_key = std::max(0, std::min(spec.high_key, kMidiSize - 1));
++      zone.root = std::max(0, std::min(spec.root, kMidiSize - 1));
++      zone.gain = std::max(0.0f, spec.gain);
++      zone.edit = spec.edit;
++      next->zones.push_back(zone);
++
++      // The same clamp setZoneSample applies, so a row built here and a row
++      // built there hold the same number of samples for the same input.
++      const int length = std::max(kMinSize, std::min(spec.length, kSampleMaxLength));
++
++      if (spec.left == nullptr || spec.length <= 0)
++        next->data.push_back(next->silent);
++      else
++        next->data.push_back(makeSampleData(spec.left, spec.right, length, spec.sample_rate));
++    }
++
++    // Bumps version_ as well as bank_version_: this is a new set of clips
++    // arriving, which is exactly the question getVersion() answers for the
++    // interface's "drop the waveform I decoded" branch.
++    publishBank(std::move(next), 0, true);
++    return count;
++  }
++
 +  // The shared silent buffer is what publishBank gives a zone that has no file,
 +  // so being that pointer is the same fact as having no audio - and it is the
 +  // fact, not a flag, that stays true through a preset load or a setZoneSample.
@@ -5190,11 +5234,7 @@
 +      return 0;
 +    return data->length;
 +  }
- 
--    size = std::min(size, kMaxSize);
--    std::unique_ptr<SampleData> old_data = std::move(data_);
--    data_ = std::make_unique<SampleData>(size, sample_rate, false);
--    createBandLimitedBuffers(data_->left_buffers, data_->left_loop_buffers, buffer, size);
++
 +  int Sample::zoneSampleRate(int index) const {
 +    if (index < 0 || index >= (int)bank_->data.size())
 +      return 0;
@@ -5204,18 +5244,15 @@
 +    return data->sample_rate;
 +  }
  
--    current_data_ = data_.get();
--    while (active_audio_data_.load())
--      std::this_thread::yield(); // Wait for audio thread to finish using old_data.
+-    VITAL_ASSERT(active_audio_data_.is_lock_free());
 +  void Sample::loadSample(const mono_float* buffer, int size, int sample_rate) {
 +    setZoneSample(0, buffer, size, sample_rate);
-   }
++  }
  
--  void Sample::loadSample(const mono_float* left_buffer, const mono_float* right_buffer, int size, int sample_rate) {
+-    size = std::min(size, kMaxSize);
 -    std::unique_ptr<SampleData> old_data = std::move(data_);
--    data_ = std::make_unique<SampleData>(size, sample_rate, true);
--    createBandLimitedBuffers(data_->left_buffers, data_->left_loop_buffers, left_buffer, size);
--    createBandLimitedBuffers(data_->right_buffers, data_->right_loop_buffers, right_buffer, size);
+-    data_ = std::make_unique<SampleData>(size, sample_rate, false);
+-    createBandLimitedBuffers(data_->left_buffers, data_->left_loop_buffers, buffer, size);
 +  void Sample::loadSample(const mono_float* left_buffer, const mono_float* right_buffer,
 +                          int size, int sample_rate) {
 +    setZoneSample(0, left_buffer, right_buffer, size, sample_rate);
@@ -5226,8 +5263,13 @@
 -      std::this_thread::yield(); // Wait for audio thread to finish using old_data.
 +  void Sample::setZoneSample(int index, const mono_float* buffer, int size, int sample_rate) {
 +    setZoneSample(index, buffer, nullptr, size, sample_rate);
-+  }
-+
+   }
+ 
+-  void Sample::loadSample(const mono_float* left_buffer, const mono_float* right_buffer, int size, int sample_rate) {
+-    std::unique_ptr<SampleData> old_data = std::move(data_);
+-    data_ = std::make_unique<SampleData>(size, sample_rate, true);
+-    createBandLimitedBuffers(data_->left_buffers, data_->left_loop_buffers, left_buffer, size);
+-    createBandLimitedBuffers(data_->right_buffers, data_->right_loop_buffers, right_buffer, size);
 +  void Sample::setZoneSample(int index, const mono_float* left_buffer, const mono_float* right_buffer,
 +                             int size, int sample_rate) {
 +    VITAL_ASSERT(active_bank_.is_lock_free());
@@ -5246,7 +5288,10 @@
 +    if (next->data.size() != next->zones.size())
 +      next->data.resize(next->zones.size());
 +    next->data[index] = makeSampleData(left_buffer, right_buffer, size, sample_rate);
-+
+ 
+-    current_data_ = data_.get();
+-    while (active_audio_data_.load())
+-      std::this_thread::yield(); // Wait for audio thread to finish using old_data.
 +    publishBank(std::move(next), index, true);
    }
  
@@ -5466,7 +5511,7 @@
    }
  
    SampleSource::SampleSource() : Processor(kNumInputs, kNumOutputs), pan_amplitude_(0.0f), phase_inc_(0.0f),
-@@ -358,42 +911,122 @@
+@@ -358,42 +956,122 @@
      last_quantized_transpose_ = 0.0f;
      sample_index_ = 0;
      sample_fraction_ = 0.0f;
@@ -5596,7 +5641,7 @@
        reset_value -= reset_offset;
      }
      
-@@ -412,23 +1045,26 @@
+@@ -412,23 +1090,26 @@
      else
        bounce_mask_ = 0;
  
@@ -5637,7 +5682,7 @@
        phase_mult.set(i, 1.0f / (1 << index));
      }
  
-@@ -438,14 +1074,19 @@
+@@ -438,14 +1119,19 @@
  
      poly_float* raw_output = output(kRaw)->buffer;
      poly_float current_fraction = sample_fraction_;
@@ -5660,7 +5705,7 @@
        poly_float index_phase = utils::max(adjusted, 0.0f) * phase_mult;
        poly_float fraction_phase = current_fraction * phase_mult;
        
-@@ -455,8 +1096,13 @@
+@@ -455,8 +1141,13 @@
  
        t = utils::maskLoad(t, poly_float(1.0f) - t, current_bounce);
  
@@ -5675,7 +5720,7 @@
  
        matrix interpolation_matrix = utils::getCatmullInterpolationMatrix(t);
        matrix value_matrix = utils::getValueMatrix(audio_buffers, start_indices);
-@@ -464,19 +1110,38 @@
+@@ -464,19 +1155,38 @@
        raw_output[i] = interpolation_matrix.multiplyAndSumRows(value_matrix);
        VITAL_ASSERT(utils::isContained(raw_output[i]));
  
@@ -5717,7 +5762,7 @@
      }
  
      bounce_mask_ = current_bounce;
-@@ -490,13 +1155,22 @@
+@@ -490,13 +1200,22 @@
      for (int i = 0; i < num_samples; ++i) {
        current_pan_amplitude += delta_pan_amplitude;
        poly_float level = utils::clamp(level_input[i], zero, max);
@@ -5898,7 +5943,7 @@
        Sample();
  
        void loadSample(const mono_float* buffer, int size, int sample_rate);
-@@ -54,61 +184,165 @@
+@@ -54,61 +184,199 @@
        void setLastBrowsedFile(const std::string& path) { last_browsed_file_ = path; }
        std::string getLastBrowsedFile() const { return last_browsed_file_; }
  
@@ -5971,6 +6016,40 @@
 +      void setZoneSample(int index, const mono_float* left_buffer, const mono_float* right_buffer,
 +                         int size, int sample_rate);
 +      void rebuildKeyMap();
++
++      // OpenSynth fork patch. Build the whole table in one publish.
++      //
++      // The single-zone setters each republish, and each republish is a bank
++      // clone plus a wait for the audio thread to drop the old pointer. That is
++      // the right trade for a table editor - one field, one row, one edit - and
++      // the wrong one for a caller that arrives with the whole table already
++      // decided: a 32-piece kit expressed as addZone + setZoneSample + setZoneRange
++      // + setZoneRoot + setZoneName is 160 hand-overs and 160 bank-version bumps,
++      // and every one of those bumps is a redraw the interface did not ask for.
++      // One clone, one swap, one version.
++      //
++      // It replaces the table rather than appending: a caller slicing a file into
++      // pieces is describing the table it just worked out, and "which rows
++      // happened to exist before" is not part of that answer. Zone 0 is selected
++      // afterwards - the first piece is the one a caller wants to hear.
++      //
++      // A spec with `left == nullptr` becomes a silent row, which is what an
++      // empty row already means; specs past kMaxZones are dropped and the return
++      // value says how many were built, so the caller reports the shortfall
++      // instead of the table quietly being shorter than asked for.
++      struct ZoneSpec {
++        std::string name;
++        int low_key = 0;
++        int high_key = kMidiSize - 1;
++        int root = kMidiTrackCenter;
++        float gain = 1.0f;
++        Edit edit;
++        const mono_float* left = nullptr;      // nullptr: this row has no audio
++        const mono_float* right = nullptr;     // nullptr: mono
++        int length = 0;
++        int sample_rate = kDefaultSampleRate;
++      };
++      int replaceZones(const std::vector<ZoneSpec>& specs);
 +
 +      // OpenSynth fork patch. Bumped by every loadSample(), which is how the
 +      // interface tells "the same clip is still loaded" from "a clip was
@@ -6098,7 +6177,7 @@
  
        JUCE_LEAK_DETECTOR(Sample)
    };
-@@ -122,6 +356,14 @@
+@@ -122,6 +390,14 @@
        static constexpr int kNumDownsampleTaps = 55;
        static constexpr int kNumUpsampleTaps = 52;
  
@@ -6113,7 +6192,7 @@
        enum {
          kReset,
          kMidi,
-@@ -135,6 +377,13 @@
+@@ -135,6 +411,13 @@
          kBounce,
          kPan,
          kNoteCount,
@@ -6127,7 +6206,7 @@
          kNumInputs
        };
  
-@@ -161,6 +410,14 @@
+@@ -161,6 +444,14 @@
        poly_float sample_fraction_;
        poly_float phase_inc_;
        poly_mask bounce_mask_;
@@ -6142,7 +6221,7 @@
        std::shared_ptr<cr::Output> phase_output_;
        utils::RandomGenerator random_generator_;
  
-@@ -169,4 +426,3 @@
+@@ -169,4 +460,3 @@
        JUCE_LEAK_DETECTOR(SampleSource)
    };
  } // namespace vital

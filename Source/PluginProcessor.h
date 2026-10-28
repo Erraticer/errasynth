@@ -198,6 +198,62 @@ public:
     juce::String loadSampleFile (const juce::File& wav, const juce::String& name,
                                  int zoneIndex = -1);
 
+    // ---- one recording, cut into a kit ----
+    //  S0 + S1 of the slice work: `osslice::slice()` finds the transients, this
+    //  turns each one into a zone, and the whole table goes in through
+    //  `Sample::replaceZones` in a single publish.
+    //
+    //  Why this is a kit and not a pitched instrument: measured on real stems,
+    //  half a minute of material covered 7-9 pitch classes, polyphonic takes
+    //  sliced into chords, and sustained/legato playing produced no pieces at
+    //  all. A drum loop has none of those failure modes - its structure *is* the
+    //  transients - so it is the half of the idea that can be promised.
+    //
+    //  It replaces the zone table rather than adding to it. A caller that has
+    //  just decided the table should be "these 24 pieces" is describing the whole
+    //  instrument, and merging that into whatever was there would leave rows the
+    //  caller never saw and the user cannot explain.
+    //
+    //  Message thread only, for the same reason loadSampleFile is: it publishes
+    //  a bank the audio thread reads. The work is bounded by the file, not by the
+    //  block size (~30 s of audio is ~10^4 FFT frames).
+    struct SliceKitReport
+    {
+        bool ok = false;
+        juce::String message;       //  what happened, in the words the status bar uses
+        juce::String detail;        //  the slicer's own sentence, when there is one
+
+        int pieces = 0;
+        int firstKey = 0;           //  MIDI note of the first piece
+        int lastKey = 0;
+        int onsetsFound = 0;
+        int droppedOver = 0;        //  hits past the last key the kit was given
+        int replacedZones = 0;      //  rows the table had before
+
+        double milliseconds = 0.0;
+        double seconds = 0.0;       //  source length
+        int sampleRate = 0;
+        int channels = 0;
+
+        //  The detector's own numbers, passed through untouched. A probe needs
+        //  them to tell "your file has no hits" from "the margin ended up above
+        //  every hit", and those are the same sentence otherwise.
+        int frames = 0;
+        float fluxP50 = 0.0f;
+        float fluxP90 = 0.0f;
+        float fluxPeak = 0.0f;
+        float threshold = 0.0f;
+        int aboveLine = 0;
+        int localMaxima = 0;
+        float density = 0.0f;       //  detected hits per second
+    };
+
+    //  firstKey is where the pieces start; a kit laid out from C1 leaves the rest
+    //  of the keyboard for the user's own zones. maxKeys caps how many keys the
+    //  cut may use, which is what keeps it inside replaceZones' ceiling.
+    SliceKitReport sliceSampleToKit (const juce::File& wav, int firstKey = 36, int maxKeys = 64,
+                                     float sensitivity = 0.4f);
+
     // Where generated clips are written: Documents/ErraSynth/Generated. Inside
     // the content tree so it is covered by whatever backs that up, and its own
     // folder so a user can find - and delete - everything the synth synthesised
