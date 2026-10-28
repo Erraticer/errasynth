@@ -68,6 +68,16 @@ tools/load_cost_test.exe.manifest
 tools/load_cost_test.txt
 tools/load_cost_test_obj/
 
+# and for tools/zone_drag_test.ps1: does the drag-out button carry the row that
+# is selected, or always the one that was browsed to last. It compiles
+# sample_source.cpp and includes Source\ui\SampleEdit.h, so the gesture's two
+# facts - what the selected row is, and what a copy of it is - are measured
+# without a window.
+tools/zone_drag_test.exe
+tools/zone_drag_test.exe.manifest
+tools/zone_drag_test.txt
+tools/zone_drag_test_obj/
+
 # the A1 double-build (tools/zone_dump.ps1 + zone_compare.ps1). Same bargain
 # again: the scripts are tracked because they are the numeric half of "nothing
 # regressed", the artefacts are not - two 4 MB float blobs are exactly what a

@@ -6789,7 +6789,8 @@ namespace osui
         {
             takeMode_ = true;
             takeName_ = name;
-            pcmPath_ = {};                 // not a file: nothing to stale-check
+            pcmZone_ = -1;                 // not the engine's: nothing to stale-check
+            pcmVersion_ = -1;
 
             // Out of live mode, if it was ever in it. The buffer the picture was
             // reading belongs to the recorder and the take arriving here is the
@@ -6831,8 +6832,7 @@ namespace osui
 
             takeMode_ = false;
             takeName_ = {};
-            pcm_ = sampleedit::Pcm();
-            pcmPath_ = {};
+            invalidatePcm();
             shownLength_ = -1;
             shownRate_ = -1;
             shownName_ = {};
@@ -6886,7 +6886,8 @@ namespace osui
 
             takeMode_ = true;              // the periodic sync stops reading the engine
             takeName_ = name;
-            pcmPath_ = {};                 // not a file, and it will be a different one
+            pcmZone_ = -1;                 // not the engine's, and it will be a different row
+            pcmVersion_ = -1;
             liveLeft_  = left;
             liveRight_ = (channels > 1) ? right : left;
             liveSamples_ = juce::jmax (0, samples);
@@ -7211,7 +7212,13 @@ namespace osui
                 {
                     sampleVersion_ = version;
                     pcmPath_ = path;
-                    pcm_ = sampleedit::Pcm();
+                    //  Not a file any more: pcm_ is a copy of the selected zone's
+                    //  audio, so its owner is (zone, version) and ensurePcm is
+                    //  the only place that decides. Dropping it here keeps the
+                    //  copy from outliving the sample it was taken from - a
+                    //  preset load replaces the audio without naming a file, and
+                    //  the drag would otherwise bake the previous preset's clip.
+                    invalidatePcm();
                     pullEditFromEngine();
                 }
 
@@ -7700,6 +7707,17 @@ namespace osui
             return sample != nullptr ? sample->selectedZone() : 0;
         }
 
+        //  The selected row's name, which is what the export file is called.
+        //  Trimmed here rather than at each use: a row named "  kick " and a row
+        //  named "kick" are one name to a user and two strings to a filesystem.
+        juce::String zoneNameForExport() const
+        {
+            auto* sample = proc_.engine().getSample();
+            if (sample == nullptr)
+                return {};
+            return juce::String (sample->zone (sample->selectedZone()).name).trim();
+        }
+
         void stepSample (int direction)
         {
             const auto hits = scanSamples();
@@ -8024,15 +8042,28 @@ namespace osui
         //  start a file drag. Their rectangles still reach the trace through
         //  publishEditRects(), under the same `reset` and `crosshair` names.
         //
-        //  An export needs a file behind the sample. The engine remembers the one
-        //  it loaded, which is the whole of the answer - a sample that came from
-        //  the AI page, from the list or from a drop all carry it.
+        //  An export needs audio behind the selected row. It used to ask whether
+        //  a *file* was behind it - "the engine remembers the one it loaded,
+        //  which is the whole of the answer" - and with one sample that was the
+        //  same question. With a table of zones it is not: the path is one
+        //  string for the whole instrument, so only the row it pointed at could
+        //  be dragged out, and a row that arrived from a preset (no path at all)
+        //  could not be dragged even though it plays perfectly well.
+        //
+        //  Asked of the selected zone's own length, then - the same fact the
+        //  zone map colours its rows by (zonesFromEngine). A row that addZone
+        //  gave the shared silent buffer has a length of nothing, so an empty row
+        //  is still refused, which is the one part of the old answer worth
+        //  keeping.
         bool canExport() const
         {
             // A take has no file behind it, which is exactly why it has to be
             // exportable: the recorded buffer in memory is the whole of it.
-            return takeMode_ ? pcm_.ok()
-                             : juce::File (currentSamplePath()).existsAsFile();
+            if (takeMode_)
+                return pcm_.ok();
+
+            auto* sample = proc_.engine().getSample();
+            return sample != nullptr && sample->zoneSampleLength (sample->selectedZone()) > 0;
         }
 
         // Hit testing, in the order the eye reads: the round grips, then the
@@ -8253,9 +8284,11 @@ namespace osui
                 return;
 
             edit_ = fromEngine;
-            // A different zone is a different file, so the decoded pcm_ - which
-            // describes the file this edit is about - is about the wrong audio.
-            pcm_ = sampleedit::Pcm();
+            // A different edit means a different zone, and pcm_ is a copy of the
+            // selected one - so it describes audio this edit is no longer about.
+            // (The zone index is compared by ensurePcm; this is the case where the
+            // index did not move but the row it points at did.)
+            invalidatePcm();
             refreshCaption();
         }
 
@@ -8287,19 +8320,70 @@ namespace osui
         // both need the file, and neither is needed until the user touches
         // something. Stepping through a folder with the arrows therefore costs
         // nothing, which is the case a decode-per-sample-change would ruin.
+        //  Decoded on the first gesture, not before - and decoded from the
+        //  *selected zone* rather than from a file.
+        //
+        //  It used to read `currentSamplePath()`, i.e. Sample::last_browsed_file_,
+        //  which is one string for the whole instrument (sample_source.h:398).
+        //  With one sample that was the same thing as "the sample". With a table
+        //  of zones it is not: switching rows moved the picture (the engine's
+        //  current_data_ follows the selection) but not the decoded audio, so the
+        //  drag carried whichever clip was browsed to last, whichever row was on
+        //  screen. A row that came from a preset had no path at all.
+        //
+        //  Two numbers decide whether the copy is still the right one: which row
+        //  is selected, and the sample's own version. Zone selection is in
+        //  neither version on purpose (Sample::selectZone does not republish - the
+        //  audio thread never reads it), so it has to be compared separately; and
+        //  an edit bumps neither, which is what keeps a dragged trim handle from
+        //  re-copying megabytes of audio per pixel.
         void ensurePcm()
         {
             if (takeMode_)
                 return;               // the take is already in pcm_; there is no file
 
-            const juce::String path = currentSamplePath();
-            if (path == pcmPath_ && (pcm_.ok() || path.isEmpty()))
+            auto* sample = proc_.engine().getSample();
+            if (sample == nullptr)
                 return;
 
-            pcmPath_ = path;
-            pcm_ = sampleedit::load (juce::File (path));
+            const int zone = sample->selectedZone();
+            const int version = sample->getVersion();
+            if (zone == pcmZone_ && version == pcmVersion_)
+                return;
+
+            pcmZone_ = zone;
+            pcmVersion_ = version;
+
+            // A row addZone created holds the shared silent buffer: a real
+            // pointer at a length of nothing. That is "no audio", not "quiet
+            // audio", and baking it would write a file of four zeros.
+            if (sample->zoneSampleLength (zone) <= 0)
+            {
+                pcm_ = sampleedit::Pcm();
+            }
+            else
+            {
+                pcm_ = sampleedit::fromSamples (sample->selectedSamples (false),
+                                                sample->selectedSamples (true),
+                                                sample->originalLength(),
+                                                (double) sample->sampleRate());
+            }
+
             if (moddrag::traceEnabled())
-                moddrag::trace ("sampleedit pcm " + path + " samples=" + juce::String (pcm_.length()));
+                moddrag::trace ("sampleedit pcm zone=" + juce::String (zone + 1)
+                                + " samples=" + juce::String (pcm_.length())
+                                + " rate=" + juce::String (sample->sampleRate()));
+        }
+
+        //  Drop the decoded audio. The owner is (zone, version), so "forget it"
+        //  is two numbers rather than a cleared buffer that a later call could
+        //  mistake for "we already decoded this one" - which is what the old
+        //  path comparison did whenever both paths were empty.
+        void invalidatePcm()
+        {
+            pcm_ = sampleedit::Pcm();
+            pcmZone_ = -1;
+            pcmVersion_ = -1;
         }
 
         void setTrim (bool isIn, juce::Point<float> p, bool freeEdge)
@@ -8417,15 +8501,20 @@ namespace osui
         {
             ensurePcm();
 
-            // Named after the file the sample came from, with any `_edit` this
-            // editor put there itself taken off. Naming it after the *sample*
-            // instead gave the second drag of the same sound `..._edit_edit.wav`:
-            // the first export is a legitimate thing to drop back on the synth and
-            // become the loaded sample, and from then on the name had grown a
-            // suffix per round trip.
-            juce::String stem = takeMode_
-                ? takeName_.trim()
-                : juce::File (currentSamplePath()).getFileNameWithoutExtension().trim();
+            // Named after the row it came from, with any `_edit` this editor put
+            // there itself taken off. Naming it after the *sample* instead gave
+            // the second drag of the same sound `..._edit_edit.wav`: the first
+            // export is a legitimate thing to drop back on the synth and become
+            // the loaded sample, and from then on the name had grown a suffix per
+            // round trip.
+            //
+            // The row's own name rather than the file behind the sample: that
+            // file is one for the whole instrument, so the second row of a kit
+            // exported under the first row's name - and a row that arrived from
+            // a preset had no file to borrow a name from at all. Every way a row
+            // can arrive (addZone, a drop, a preset load) names the row itself
+            // (Sample::setZoneName), and it is the same word the zone map shows.
+            juce::String stem = takeMode_ ? takeName_.trim() : zoneNameForExport();
             while (stem.endsWithIgnoreCase ("_edit"))
                 stem = stem.dropLastCharacters (5).trim();
             if (stem.isEmpty())
@@ -8437,8 +8526,6 @@ namespace osui
             const juce::File out = sampleedit::bakeToFile (
                 pcm_, edit_, ErraSynthAudioProcessor::generatedAudioDir(), stem, whyNot);
 
-            if (! takeMode_)
-                pcmPath_ = currentSamplePath();
             if (! out.existsAsFile())
             {
                 // A drag that carried the wrong edit and a drag that carried none
@@ -9043,8 +9130,13 @@ namespace osui
 
         // ---- the editor's state ----------------------------------------------
         sampleedit::Edit edit_;
-        sampleedit::Pcm  pcm_;          // decoded on the first gesture, not before
-        juce::String pcmPath_;          // which file the edit and pcm_ describe
+        sampleedit::Pcm  pcm_;          // a copy of the selected zone, taken on demand
+        juce::String pcmPath_;          // the path the sync last saw - its own stale-check
+        //  Who pcm_ belongs to: which row, and which load of the sample. Two
+        //  numbers rather than a path, because a path is one per instrument while
+        //  the audio is one per zone - see ensurePcm. -1 means "nothing decoded".
+        int pcmZone_ = -1;
+        int pcmVersion_ = -1;
         // The zone table as of the last sync. A snapshot - see zonesFromEngine -
         // rebuilt only when one of the two things that can change it has: the
         // engine republished the table, or the selection moved. Both are cheap

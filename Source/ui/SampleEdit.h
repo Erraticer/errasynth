@@ -218,6 +218,40 @@ namespace osui::sampleedit
         int length() const { return buffer.getNumSamples(); }
     };
 
+    //  From a buffer the caller already holds, rather than from a file on disk.
+    //
+    //  The rule at the top of this file - "never read back from the engine's
+    //  Sample either" - is about a *round trip*: decode, re-load, decode again,
+    //  and every edit then costs a generation of resampling. This is one
+    //  direction only, for the export, and what it copies is not a resampled
+    //  table entry: the engine's original-rate level is a memcpy of the float
+    //  samples the file reader produced (createBandLimitedBuffers memcpy's into
+    //  `play_buffer + kBufferSamples` and only the level *above* it is
+    //  upsampled). A drag therefore carries exactly the numbers the file
+    //  carried, which is why it can be baked and saved without loss.
+    //
+    //  It exists because a file path is not a per-zone fact. Sample keeps one
+    //  last_browsed_file_ for the whole instrument (sample_source.h:398), so
+    //  with a table of zones the export carried whichever clip was browsed to
+    //  *last* no matter which row was on screen - and a row that arrived from a
+    //  preset carried no path at all, so the drag refused or wrote audio from an
+    //  earlier session.
+    inline Pcm fromSamples (const float* left, const float* right,
+                            int length, double sampleRate)
+    {
+        Pcm out;
+        if (left == nullptr || length <= 0 || sampleRate <= 0.0)
+            return out;
+
+        out.sampleRate = sampleRate;
+        out.buffer.setSize (right != nullptr ? 2 : 1, length);
+        out.buffer.copyFrom (0, 0, left, length);
+        if (right != nullptr)
+            out.buffer.copyFrom (1, 0, right, length);
+
+        return out;
+    }
+
     // The same ceiling the engine's own loader uses, for the same reason: a very
     // long file would be resampled and copied while the interface is frozen.
     inline Pcm load (const juce::File& file, int maxSamples = 17640000)

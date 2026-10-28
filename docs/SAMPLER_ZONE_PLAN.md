@@ -1010,6 +1010,59 @@ sidecar 文件夹，那边音频始终内嵌。
 
 ---
 
+### 3.22 ★ 拖拽导出带的是"当前这一行"（2026-10-28 晚，erra 报的）
+
+> erra："sample 不是有一个拖拽的按钮嘛，在有 zone 的情况下那个拖拽的貌似只有第一个，
+> 希望拖拽的是当前的，而不总是默认第一个。"
+
+现象对，根因比"只有第一个"更糟：**拖出去的音频跟选中哪一行完全无关**。
+
+链路上有三个地方各自都以为自己在回答"当前采样"，而它们给的是三个不同的东西：
+
+| 环节 | 问的是 | 单采样时 | 多 zone 时 |
+|---|---|---|---|
+| 波形/名称（`syncFromEngine`） | 引擎的 `current_data_` | 对 | **对**（`selectZone` 会换） |
+| `canExport()` | `File(currentSamplePath()).existsAsFile()` | 对 | **错**：路径是**整台乐器一个**（`last_browsed_file_`，`sample_source.h:399`），只有它指向的那一行能拖 |
+| `ensurePcm()` 的数据源 | 同一个路径，读文件 | 对 | **错**：切行不动它（判据只有 path + `getVersion()`，而 `selectZone` 故意不 bump 版本） |
+
+⇒ 实际行为是"拖出去的是**最后一次浏览过的那个文件**"，不是"第一个"。预设载入的行连路径
+都没有，`canExport()` 直接为 false，那行**根本拖不动**。
+
+**改法**：把"当前采样是什么"收敛到引擎的一处答案上。新增
+`Sample::selectedSamples(bool right)`（`sample_source.h:334`），返回选中 zone 的原始采样，
+基准与 `writePcm` 写进预设的那段**同一个**（`left_buffers[kUpsampleTimes] + kBufferSamples`，
+不是 `buffer()` 的 `+1` —— 见下面那个坑）。于是：
+
+- `ensurePcm()` 拷的是它，判据换成 **`(selectedZone, getVersion)`** 两个数。
+- `canExport()` 从"背后有没有文件"改成 **`zoneSampleLength(selected) > 0`** ——
+  跟 zone 表的 `hasSample` 是同一个事实，空行（`addZone` 给的共享静音缓冲，长度 0）仍然拒绝。
+- 导出文件名从"文件名的 stem"改成**这一行的名字**（`Sample::zoneNameForExport`）。
+
+**判据**：`tools/zone_drag_test.ps1`，**14 项**。它不碰 UI —— 手势本身是 GUI 的，
+但它站的两个事实都不是：`selectedSamples/zoneSampleLength` 说什么，`fromSamples` 拷出什么，
+而两者之间只有两个调用点（`canExport`、`ensurePcm`），code review 能读完。
+
+其中三条是这次能改对的前提，都是**查出来的、不是推出来的**：
+- `selectZone` 不 bump `getVersion()`（探针 D7 钉住）⇒ 行号必须单独比较，否则切行
+  不重读。这条不成立的话整个改法是错的。
+- `setZoneSample` bump（D8）⇒ 换音频会重读。
+- `setZoneEdit` **不** bump（D9）⇒ 拖 trim 手柄不会每次重拷几 MB 音频。这条反了就是
+  一个比原 bug 更烦的性能问题。
+
+**顺带修好的**：波形区按下时 `ensurePcm()` 也走这条路，所以**零交叉对齐（`snapToZeroCrossing`）
+从"只在有文件的行上生效"变成"每一行都生效"** —— 它以前对预设载入的行是一直退化成不做对齐的。
+
+**一个新坑**：`buffer()` 返回的是 `left_buffers[kUpsampleTimes].get() + 1`，而数据实际从
+`+ kBufferSamples`（=4）开始（`createBandLimitedBuffers` 的 `memcpy(play_buffer + kBufferSamples, ...)`）。
+也就是说**画波形用的指针比音频早 3 个采样**，肉眼看不出来，但拿它当导出源会每次丢 3 个。
+`writePcm` 早就用的是 `+ kBufferSamples`，导出必须跟它一致，不能跟 `buffer()` 一致。
+
+**没做**：`last_browsed_file_` 仍是一台乐器一个。它现在还负责"这颗采样的文件在哪"这件事
+（`canExport` 以前靠它），但既然导出不再依赖它，把它改成 per-zone 已经没有买主了 ——
+要做的话是另一件事（给 `Zone` 加 `source_path` 并序列化）。
+
+---
+
 ## 4. M2：zone 编辑 UI（overlay 三段式）
 ### 4.1 复用的现成模板
 
