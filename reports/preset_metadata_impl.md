@@ -183,3 +183,58 @@ SAVE 菜单第 4 项 `Preset notes…`，浮层是 `body_` 的子组件（`setBo
 配套的三个纯数据往返脚本（`verify_notes_roundtrip.py` / `verify_meta_cache.py` /
 `verify_notes_visible.py`）全 PASS：`.fxp` 导入 → `.errasynth` 的 `comments` 等于源 `0x49D0`；
 中文多行存成 `.fxp` 后 `0x49D0` 是首行且是合法 UTF-8；超长首行截在字符边界。
+
+## 九、同源的第二个洞：导入 `.SerumPreset` 曾把作者与说明丢掉（2026-10-29）
+
+第八节修的是**写**这条路（`0x49D0` 与 `comments`）。同一件事的**读**那头还有一处断的：
+**导入 Serum 2 的 `.SerumPreset`**。
+
+### 9.1 断在哪
+
+Serum 2 的元数据头（`XferJson` + uint64 长度 + JSON）里有两个自由文本字段：
+
+| 键 | 内容 | 在 626 份 Factory 预设里的出现次数 |
+|---|---|---|
+| `presetAuthor` | 谁做的 —— `Audiotent`、`7 SKIES`、`Steve Duda`、`Electric Himalaya` | 626 / 626 |
+| `presetDescription` | 一句话说明 —— `dark, detuned stereo bass`、`Soft and subtle vintage strings` | 626 / 626 |
+
+它们和 `.fxp` 的 `0x49A0` / `0x49D0` 是**同一对东西**（作者 + 这声音干什么用的）。
+
+读到侧其实一直是对的：`readPresetMeta()` 早就在解这个头，把 `presetAuthor` / `presetDescription`
+映到 author / description，`tags` 单独收着（那几个说的是"怎么做的"，不是"干什么用的"）。
+**断的只是导入**：`importSerum2()` 里有两行写死的
+
+```cpp
+state["author"]   = "";
+state["comments"] = "";
+```
+
+于是导入完作者列空着、说明行空着，再存成 `.fxp` 时 `0x49D0` 落的是默认的 `"Init"`。
+
+### 9.2 改法
+
+没有新存储，接回既有的那条链：
+
+- `Serum2Importer::Patch` 加 `presetAuthor()` / `presetDescription()`，都走同一个
+  `metaText(key)`（顺手把原来那个没人用的 `presetName()` 也改成走它）
+- `importSerum2()` 把这两个值填进 `state["author"]` / `state["comments"]`
+
+`tags` 仍然不动：它是 `Wavetable` / `Mono` / `Granular` / `Arp` 这类"构成"信息，
+塞进 style 列就是把两个问题合成一个。
+
+### 9.3 实测（`_scratch/verify_serum2_meta.py`，3 用例 × 7 断言，PASS）
+
+每例走完整条链：`.SerumPreset` → 导入 → 存 `.errasynth`（看 author/comments）
+→ 存 `.fxp`（看 `0x49D0`）→ 那个 `.fxp` 再导回来（comments 应回到同一行）。
+
+| 用例 | author | comments / `0x49D0` |
+|---|---|---|
+| BA - Hidden Bottom Spread | Electric Himalaya | `dark, detuned stereo bass`（25 B） |
+| LOOP - Acid Bass Toolbox | Electric Himalaya | 空 → 槽里是 `"Init"`（导出器的默认值） |
+| BA - 303 Dirty Macros | Steve Duda | `💥💥Clips 2-11 change Macros 💥💥`（41 B） |
+
+表情那例是刻意选的：62 字节槽里 4 字节序列不能切断，41 B 落盘完整、回导完整。
+**同一脚本在未修的 `da71c51` 装机版上是 FAIL 11**（三例 author/comments 全空、三例槽全是 `Init`），
+所以这不是"看起来应该有"，是对照出来的。
+
+回归：`scripts/_fxp_save_test.py` 在改动后的构建上仍 `RESULT: PASS`（22 参数 DIFF=0）。
