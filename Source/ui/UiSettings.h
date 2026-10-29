@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <vector>
 
 // Where the editor keeps the few choices a user makes about the editor itself.
@@ -129,6 +130,16 @@ namespace osui
 
         static juce::File file()
         {
+            // ERRA_SYNTH_SETTINGS_DIR: the same escape hatch ERRA_AI_SESSION_DIR
+            // gives the session store, and for the same reason. A probe that has
+            // to write a preference - "does the AI stop auditioning when the
+            // switch is off" can only be answered by a run with the switch off -
+            // must not write it into the file the user's editor reads.
+            if (auto* override = std::getenv ("ERRA_SYNTH_SETTINGS_DIR");
+                override != nullptr && *override != 0)
+                return juce::File (juce::String (juce::CharPointer_UTF8 (override)))
+                           .getChildFile ("settings.json");
+
             return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
                        .getChildFile ("ErraSynth")
                        .getChildFile ("settings.json");
@@ -310,6 +321,22 @@ namespace osui
         {
             if (aiSettingsOpen_ == on) return;
             aiSettingsOpen_ = on; save();
+        }
+
+        // Whether the AI may press the built-in keyboard while it works. On by
+        // default, because auditioning is what makes the page feel like it is
+        // playing the synth rather than describing it - and off is the answer for
+        // the user who is recording, or who has the monitors up loud, or who does
+        // not want their patch changed under a note they did not ask for.
+        //
+        // Off means the four audition tools are not offered to the model at all
+        // (see AiPage::toolsForRequest), not that they are offered and refused: a
+        // tool the model can see is a tool it will spend a round trying.
+        bool aiAudition() const { return aiAudition_; }
+        void setAiAudition (bool on)
+        {
+            if (aiAudition_ == on) return;
+            aiAudition_ = on; save();
         }
 
         // The three sample libraries the tools can browse and load from. An
@@ -674,6 +701,11 @@ namespace osui
             if (obj->hasProperty ("aiSettingsOpen"))
                 aiSettingsOpen_ = (bool) obj->getProperty ("aiSettingsOpen");
 
+            // Same guard, same reason: a file written before this switch existed
+            // has no such key, and reading it blind would mute the AI on upgrade.
+            if (obj->hasProperty ("aiAudition"))
+                aiAudition_ = (bool) obj->getProperty ("aiAudition");
+
             if (obj->hasProperty ("genEndpoint"))
                 genEndpoint_ = obj->getProperty ("genEndpoint").toString();
             if (obj->hasProperty ("genModel"))
@@ -779,6 +811,7 @@ namespace osui
             obj->setProperty ("genConnections", genConns);
             obj->setProperty ("aiShowProcess", aiShowProcess_);
             obj->setProperty ("aiSettingsOpen", aiSettingsOpen_);
+            obj->setProperty ("aiAudition", aiAudition_);
             obj->setProperty ("genEndpoint", genEndpoint_);
             obj->setProperty ("genModel", genModel_);
             obj->setProperty ("genKey", genKey_);
@@ -820,6 +853,7 @@ namespace osui
         std::vector<AiConnection> genConnections_;
         bool aiShowProcess_ = true;
         bool aiSettingsOpen_ = false;
+        bool aiAudition_ = true;
 
         juce::String genEndpoint_;
         juce::String genModel_;

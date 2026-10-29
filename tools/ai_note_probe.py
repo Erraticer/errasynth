@@ -19,6 +19,13 @@ answer is visible from outside the editor:
 
 The session goes to a throwaway store (ERRA_AI_SESSION_DIR), not the user's own.
 
+Phase 2 runs the same build a second time with SETTINGS > AI MAY AUDITION off,
+pointed at a throwaway settings file (ERRA_SYNTH_SETTINGS_DIR) so the user's own
+preferences are never written. It answers the other half of the same question:
+the four note tools are absent from the request, `measure` is still offered, and
+a call that arrives anyway - the stub asks for a chord regardless, standing in
+for a turn that was already in flight - is refused in words instead of played.
+
 usage: ai_note_probe.py        (STUB_PORT=<port> to avoid a clash)
 """
 import json
@@ -156,7 +163,90 @@ check("a chord pressed over the control port is remembered",
 check("a second release has nothing left to let go",
       again.get("released") == 0, "released=%s" % again.get("released"))
 
-for p in (ed, stub):
+# ---- phase 2: the switch is off -----------------------------------------
+#
+# SETTINGS > AI MAY AUDITION. Two things have to be true, and they are different
+# mechanisms: the four tools are not in the request at all (so a real model never
+# asks), and a call that arrives anyway - a turn that was in flight when the
+# switch was flipped - is refused instead of played. The stub asks for a chord
+# regardless, which is exactly the second case.
+mark = len(requests())
+for p in (ed,):
+    p.terminate()
+    try:
+        p.wait(timeout=10)
+    except Exception:                             # noqa: BLE001
+        p.kill()
+
+settings_dir = tempfile.mkdtemp(prefix="errasynth_ai_note_settings_")
+with open(os.path.join(settings_dir, "settings.json"), "w", encoding="utf-8") as fh:
+    json.dump({"aiAudition": False}, fh)
+
+env2 = dict(env)
+env2["ERRA_SYNTH_SETTINGS_DIR"] = settings_dir
+# A session of its own: phase 1's history is full of tool replies, and the stub
+# answers "done" to any request that already has one - so a shared session would
+# make the second run ask for nothing and prove nothing.
+phase2_sessions = tempfile.mkdtemp(prefix="errasynth_ai_note_sessions2_")
+env2["ERRA_AI_SESSION_DIR"] = phase2_sessions
+ed2 = subprocess.Popen([EXE], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                       env=env2, cwd=HERE)
+print("switch-off run: editor pid %d, settings dir %s" % (ed2.pid, settings_dir))
+
+port2 = 0
+card2 = os.path.join(osx.instance_dir(), "%d.json" % ed2.pid)
+deadline = time.time() + 240
+while time.time() < deadline:
+    time.sleep(1.0)
+    if port2 == 0 and os.path.exists(card2):
+        try:
+            with open(card2, encoding="utf-8") as fh:
+                port2 = int(json.load(fh)["port"])
+        except Exception:                     # noqa: BLE001
+            port2 = 0
+    if port2 and len(requests()) >= mark + 2:
+        break
+
+time.sleep(2.5)
+fresh = requests()[mark:]
+
+if len(fresh) < 2 or port2 == 0:
+    check("a turn runs with audition switched off", False,
+          "port=%s requests=%d" % (port2 or "?", max(0, len(fresh))))
+else:
+    first = json.loads(fresh[0])
+    offered = [t.get("function", {}).get("name") for t in first.get("tools", [])]
+    check("the note tools are not offered to the model at all",
+          not [n for n in offered if n in ("note_on", "note_off", "note_chord", "sound_off")],
+          "offered=%d names, note-ish=%s" % (len(offered),
+                                             [n for n in offered if n and n.startswith("note")]))
+    check("measure is still offered - it plays nothing",
+          "measure" in offered, "measure in offered=%s" % ("measure" in offered))
+
+    last2 = json.loads(fresh[-1])
+    names2 = {}
+    for m in last2.get("messages", []):
+        for c in (m.get("tool_calls") or []):
+            names2[c.get("id")] = c.get("function", {}).get("name")
+    reply2 = ""
+    for m in last2.get("messages", []):
+        if m.get("role") == "tool" and names2.get(m.get("tool_call_id")) == "note_chord":
+            reply2 = m.get("content", "")
+
+    check("a call that arrives anyway is refused, not played",
+          "error" in reply2 and "switched off" in reply2,
+          "reply=%s" % reply2[:160].replace("\n", " "))
+
+    after2 = osx._talk(port2, {"cmd": "note", "action": "release"}, timeout=10.0)
+    check("and nothing is left holding a note", after2.get("released") == 0,
+          "release reported %s" % after2.get("released"))
+
+    try:
+        os.remove(card2)
+    except OSError:
+        pass
+
+for p in (ed2, stub):
     p.terminate()
     try:
         p.wait(timeout=10)
@@ -168,6 +258,8 @@ try:
 except OSError:
     pass
 shutil.rmtree(env["ERRA_AI_SESSION_DIR"], ignore_errors=True)
+shutil.rmtree(phase2_sessions, ignore_errors=True)
+shutil.rmtree(settings_dir, ignore_errors=True)
 
 print()
 print("checks=%d fail=%d" % (total[0], len(fails)))

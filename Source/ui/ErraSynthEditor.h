@@ -589,6 +589,14 @@ namespace osui
         juce::TextEditor vitalDir_, serumDir_, serum2Dir_, contentDir_, generatedDir_;
         juce::Label vitalState_, serumState_, serum2State_, contentState_, generatedState_;
 
+        //  The AI's own switch, on a row under the four library roots. Not a
+        //  path, so no tag and no verdict - it is the one thing on this card
+        //  that says what the page may *do* rather than what it may read, and
+        //  putting it with the roots keeps both answers in the block a user
+        //  opens SETTINGS for.
+        juce::ToggleButton aiAudition_ { "AI MAY PLAY THE KEYBOARD" };
+        juce::Label aiAuditionNote_;
+
         // ---- the diagnostics row ------------------------------------------
         //  Where this build came from and where its logs are, plus the two
         //  buttons that make "send me your logs" an instruction a tester can
