@@ -76,7 +76,7 @@ BASS - V8           CHORDS - Eternal
 | 项 | 状态 |
 |---|---|
 | `STYLE ▾` 菜单的点击 | **未测**。注入点击到这个 editor 无效（既有结论），只能人点。菜单内容本身由同一份 `all_` 算出，与列一致 |
-| B：编辑 author/style/说明并写回 | 未做。自有 27 个预设三个字段全空，仍然只能靠代码改 |
+| B：编辑 author/style/说明并写回 | **说明已做**（2026-10-29，见第八节），author/style 仍只能靠代码改 |
 | `.fxp` 的文件名前缀之外，包里没前缀的那部分 | 1626 条仍是未标注。它们是真的没写，不是漏读 |
 | ErraSynth 自有预设 | 26% —— 它们直接放在 `Presets/` 根下，既无目录也无 `BASS -` 前缀，只有 `BS-Brasstardo` 这种缩写，不敢猜 |
 
@@ -95,3 +95,91 @@ python -c "import sys;sys.path.insert(0,'tools');import errasynth_client as osx"
 ```
 
 验收：`scripts/_acceptance.py` PASS 4/4（检2 项数=22 DIFF=0）。
+
+## 八、说明的写入通道（2026-10-29 补记）
+
+上一节说 B 没做，缺的是两件事：**没有入口**，而且**没有地方放**。这一节把两件都补了。
+
+### 8.1 说到容量，`.fxp` 只有一个 62 字节的槽
+
+Serum 1 的元数据块结束于 `0x4A10`，里面只有两个字符串槽：
+
+| 偏移 | 宽 | 内容 |
+|---|---|---|
+| `0x49A0` | 48 B | author |
+| `0x49D0` | **64 B（62 可用）** | 自由文本，Serum UI 的列头写着 category |
+
+62 字节 ≈ 20 个汉字。**所以"位置太小"不是显示的问题，是格式的问题** ——
+读侧底部条那 1076px 装得下 150 字，写入侧只有 62 字节。
+
+`0x49D0` 的语义先纠正一次：真库 2373 份里 **2366 份**填了它，绝大多数是**使用建议**，
+不是分类名 ——
+
+```
+Turn off the filter fx and reverb to use as a sub
+Adjust the chorus fx mix to your liking!
+It's time to shred
+```
+
+所以代码里字段名是 `notes`（`serum::Meta::notes`、`FxpExporter::Input::notes`），
+常量是 `kNotesOff / kNotesLen`，而不是 `category`。
+
+### 8.2 一份字符串喂两条路
+
+`SynthBase::save_info_["comments"]` 是唯一真源。`LoadSave::stateToJson` 写 `data["comments"]`、
+`jsonToState` 读回，所以 `setComments()` 一次，`.errasynth` 与 `.vital` 两条保存路径都自动带上全文；
+`.fxp` 导出时取首行截到 62 字节。
+
+| 目标 | 取什么 | 落点 |
+|---|---|---|
+| `.errasynth` / `.vital` | 全文 | `save_info_["comments"]` |
+| `.fxp` | 首行，≤62 B，按**字符边界**截 | `0x49D0` |
+
+截断必须按字节循环 `dropLastCharacters(1)`，不能按字符数截再 `memcpy` ——
+`juce::String::length()` 是字符数、槽宽是字节数，中文一个字符 3 字节，按字符截会切断多字节序列。
+
+### 8.3 入口
+
+SAVE 菜单第 4 项 `Preset notes…`，浮层是 `body_` 的子组件（`setBounds(body_.getLocalBounds())`），
+**不用 `CallOutBox` / `DialogWindow`** —— 桌面窗口不跟随编辑器缩放，这条坑踩过。
+浮层里的字节计数只数首行，中文按 3 字节算，随输入实时刷新。
+
+### 8.4 读到侧原来三处是空的
+
+| 位置 | 原来 | 现在 |
+|---|---|---|
+| `readPresetMeta` 的 `.fxp` 分支 | 直接 `return`，文件都不打开 | 读 author + 首行摘要 |
+| `FxpVitalConverter` 导入 | `author` / `comments` 硬写 `""` | 从 `Meta` 带过来 |
+| `PresetBrowserPage.h` 注释 | 「.fxp carries no metadata block at all」 | 已改写 |
+
+`readMeta()` 只把 zlib 流解到 `0x4A10`，不解完 28 KB。**注意别拿压缩后的文件长度去比解压后的偏移**：
+压缩得好的 `.fxp` 磁盘上根本不到 `0x4A10` 字节，那样写会让 3625 份缓存里只有 543 份读得出 notes。
+
+### 8.5 扫描成本与缓存
+
+3559 份 `.fxp` 解元数据 2.7 s，而扫描的内存缓存 5 s 就过期，所以必须有磁盘缓存：
+`%APPDATA%/ErraSynth/fxp-meta.json`，键 = `canonicalPath + size + modifiedMs`
+（后两个来自 `PresetFileHit`，不额外 `stat`）。
+
+| | 耗时 |
+|---|---|
+| 冷扫（无缓存） | 8.09 s |
+| 热扫（内存命中） | 2.36 s |
+| 重启后第一次 | 2.02 s（跨进程有效） |
+
+### 8.6 浮层实测
+
+驱动脚本与截图在 preset 线的 `_scratch/drive_notes.py`（未提交）。
+
+| 项 | 结果 |
+|---|---|
+| 菜单四项 | 都渲染正常，`Preset notes…` 可点 |
+| 字节计数 | 随输入实时刷新，只数首行；`低音铺底。` = **15 B**（3 B/字） |
+| 中文字形 | 字段里有，不缺字 |
+| SAVE | 提交并关闭，重开读回原文 |
+| CANCEL | **真空操作** —— 已有 `note A: keep me`，输入 `DISCARD ME` 后 CANCEL，重开仍是前者 |
+| 提示句 | 原来被省略号切在 `first line …`，改成 `drawFittedText(..., 2, 1.0f)` 折行 |
+
+配套的三个纯数据往返脚本（`verify_notes_roundtrip.py` / `verify_meta_cache.py` /
+`verify_notes_visible.py`）全 PASS：`.fxp` 导入 → `.errasynth` 的 `comments` 等于源 `0x49D0`；
+中文多行存成 `.fxp` 后 `0x49D0` 是首行且是合法 UTF-8；超长首行截在字符边界。
