@@ -50,8 +50,14 @@
 //  the selection - the waveform, the drag, the audition - and SAMPLE has no room
 //  for a waveform, so the moment the user has decided *what* the material is,
 //  cutting it has to be reachable from that moment. It is the second button on
-//  the action row, and the result is handed to SAMPLE rather than shown here,
-//  because a kit is played there.
+//  the action row.
+//
+//  The kit is handed over, not shown here, because a kit is played on SAMPLE -
+//  but the hand-over is a button ("Open in SAMPLE ->"), not a jump. A cut lands
+//  with three knobs the user may still want to turn, and they are only reachable
+//  from this row: how many hits the detector found, and which key the kit starts
+//  on. Jumping on success would put those two inches away from a page the user
+//  was just sent off, so the row stays and the trip is theirs to make.
 //
 //  What this does not claim: a kit is one hit per key, and sustained or
 //  polyphonic material has no hits to find. The detector refuses it and says
@@ -96,11 +102,12 @@ public:
         that can only be tested by hand does not get tested. */
     bool loadFile (const juce::File&);
 
-    /** Fired after a cut has replaced the zone table, never after a refusal.
-        A refusal is a sentence about *this* selection and it belongs on this
-        page; a kit is played on SAMPLE, so the editor is told and it moves the
-        user there. Kept as a callback because the page does not own the tab
-        strip - the editor is the only object that knows what a page change is. */
+    /** Fired when the user asks to open the kit that the last cut built, and
+        never on a refusal or straight after a cut. A refusal is a sentence about
+        *this* selection and it belongs on this page; a kit is played on SAMPLE,
+        so the editor is told and it moves the user there. Kept as a callback
+        because the page does not own the tab strip - the editor is the only
+        object that knows what a page change is. */
     std::function<void()> onKitReady;
 
     void paint (juce::Graphics&) override;
@@ -159,15 +166,27 @@ private:
     void finishJob (const ostr::EngineResult&, std::vector<errasynth::Note>);
 
     // ---- cutting ------------------------------------------------------------
-    //  Synchronous, and measured rather than assumed: the span is capped by the
-    //  selection (the roll holds 16 s at 120 BPM), and 16 s of material cuts in
-    //  well under a tenth of a second on this machine. A worker thread here
-    //  would buy nothing a frame can notice and would put the published bank on
-    //  a thread that cannot legally touch the controls the cut switches on
-    //  afterwards. If the whole-file scope arrives and takes it to half a
-    //  second, this is the line to revisit - see docs/SLICE_TO_KIT.md.
+    //  Two calls, not one, and the split is about the frame the user sees
+    //  rather than about threads. beginCut() switches the page into `running`
+    //  and schedules runCut() one message-loop turn later, so the row says
+    //  "Cutting" before the work starts. With the selection as the material that
+    //  is ~40 ms and the split is pure courtesy; with the whole file it is
+    //  measured at 430 ms for the longest material the core accepts, and half a
+    //  second of a page that has not acknowledged the press reads as a dead
+    //  button. Same thread either way - the cut publishes a bank the audio
+    //  thread reads and then switches controls on, and those setters are
+    //  message-thread APIs. See docs/SLICE_TO_KIT.md.
     void beginCut();
+    void runCut();      // the blocking part, one turn after beginCut
     void finishCut (const ErraSynthAudioProcessor::SliceKitReport&);
+
+    /** Cuts again with the last span, nudging one knob. The kit is published
+        and the row redrawn in place, so this is the whole of "that was close,
+        try harder" - no dialog, no undo, no second file. */
+    void recut (int firstKeyShift, float sensitivityShift);
+
+    /** Which span the current scope chip selects. */
+    bool   scopeWholeAvailable() const;
 
     // ---- layout -------------------------------------------------------------
     juce::Rectangle<int> content() const;
@@ -211,6 +230,12 @@ private:
 
     juce::TextButton choose_, clear_, transcribe_, cut_;
 
+    //  The two scope chips, the two hit-count knobs, the base key and the
+    //  hand-over. All of them appear only when they can do something: the chips
+    //  only on material longer than the roll can hold, the three knobs only
+    //  after a cut has landed, the hand-over only when there is a kit to open.
+    juce::TextButton scopeSel_, scopeAll_, moreHits_, fewerHits_, baseKey_, openKit_;
+
     juce::File file_;
     std::vector<float> pcm_;          // mono, at the file's own rate
     std::vector<float> peaksLo_, peaksHi_;
@@ -253,6 +278,14 @@ private:
     int    kitReplaced_ = 0;     //  rows the zone table had before this cut
     double kitMs_ = 0.0;
     juce::String kitDetail_;     //  the detector's own sentence, on a refusal
+
+    //  The knobs the last cut used, kept so the row's three buttons can cut
+    //  again from exactly the same material with one of them moved. Not reset by
+    //  a re-cut - only by loading another file - because they describe the
+    //  setting the user has arrived at, not this particular result.
+    bool   cutWholeFile_   = false;
+    int    cutFirstKey_    = 36;
+    float  cutSensitivity_ = 0.4f;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TranscribePage)
 };
