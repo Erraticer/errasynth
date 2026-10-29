@@ -292,15 +292,51 @@ _PING_STREAK = 3          # 连续几次 <100ms 才认"稳定"
 _PING_FAST_MS = 100.0
 
 
+UI_BASE_WIDTH = 1060        # osui::metrics::kWidth, Source/ui/ErraSynthTheme.h
+
+
+def _saved_ui_scale():
+    """编辑器保存的缩放。用来折算下面的窗口判据，别写死像素。
+
+    为什么读而不是假定 1.0：判据原来是硬编码的 `>=1000`。0.75 被存下来的那天
+    它**永远不可能满足**（1060 × 0.75 = 795），而报出来的是
+    「窗口 -1.00s / 控制口 超时」—— 读起来像"插件没起来"。这件事上多花了两轮
+    排查（2026-10-29），而窗口一直在屏上。
+
+    来源与 UiSettings::file() 同一套：`ERRA_SYNTH_SETTINGS_DIR` 覆盖目录优先，
+    否则 %APPDATA%/ErraSynth/settings.json。读不到就按 1.0 算。
+    """
+    override = os.environ.get("ERRA_SYNTH_SETTINGS_DIR")
+    base = override or os.path.join(os.environ.get("APPDATA", ""), "ErraSynth")
+    try:
+        with open(os.path.join(base, "settings.json"), encoding="utf-8") as f:
+            s = float(json.load(f).get("uiScale", 1.0))
+    except Exception:
+        return 1.0
+    return s if 0.25 <= s <= 2.5 else 1.0
+
+
+def _layout_window_min_w():
+    """"真实布局后的尺寸"的下界：按当前缩放折算，留 10% 松量。
+
+    为什么不干脆降到 400 了事：启动期那个 192 小窗必须被排除，但 400 离
+    0.75 缩放的真窗口（795）太近，也离将来的小屏模式太近 —— 折算成
+    "大概率的真窗口宽度"比"猜一个够低的常数"更不容易下次再咬人。
+    """
+    return max(400, int(UI_BASE_WIDTH * _saved_ui_scale() * 0.9))
+
+
 def _top_window_of(pid):
-    """这个 pid 的可见顶层窗口里**客户区宽度 >=1000** 的那个，没有则 None。
+    """这个 pid 的可见顶层窗口里**客户区宽度像真布局**的那个，没有则 None。
 
     为什么不是"任意可见顶层窗口"：JUCE standalone 启动期先开一个 192x192 的
     小窗，`IsWindowVisible` 对它为真 —— 拿它当"窗口好了"会早判 6-7 秒，然后
-    在控制口还没起来的时候去 set。判据必须是**真实布局后的尺寸**。
+    在控制口还没起来的时候去 set。判据必须是**真实布局后的尺寸**，见
+    `_layout_window_min_w()`（不写死，因为编辑器缩放是保存下来的）。
     """
     user32 = ctypes.windll.user32
     found = []
+    floor = _layout_window_min_w()
 
     @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
     def cb(hwnd, _lparam):
@@ -311,7 +347,7 @@ def _top_window_of(pid):
         r = ctypes.wintypes.RECT()
         user32.GetClientRect(hwnd, ctypes.byref(r))
         w = int(r.right - r.left)
-        if w >= 1000:
+        if w >= floor:
             found.append((w, int(hwnd)))
         return True
 
@@ -397,7 +433,8 @@ def check_port_ready(exe):
 
         why = []
         if t_window is None:
-            why.append("30s 内没有出现客户区 >=1000 的窗口")
+            why.append("30s 内没有出现客户区 >=%d 的窗口（uiScale %.2f 折算）"
+                       % (_layout_window_min_w(), _saved_ui_scale()))
         elif t_window > WANT_WINDOW_MAX_S:
             why.append("窗口出现 %.2fs > %.1fs" % (t_window, WANT_WINDOW_MAX_S))
         if t_port is None:
