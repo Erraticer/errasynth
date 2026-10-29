@@ -7396,6 +7396,92 @@ namespace osui
             }
         }
 
+        // ---- Save as ---------------------------------------------------------
+        //  The third exit, and the one that differs from the other two in *who
+        //  names the file*: the drag and TO SAMPLE both write into Generated\
+        //  under a name this editor derived, while this one is the user's choice
+        //  of both folder and name. The writer is shared (writeBakedFile), so
+        //  what leaves by either door is the same audio; only the name differs.
+        //
+        //  Public because both hosts drive it - the SAMPLE page from the
+        //  waveform's right-click menu, the REC page from its own SAVE AS button
+        //  - and a second copy of "open a save dialog" on the other page would
+        //  be a second opinion about what gets written.
+        //
+        //  Asynchronous like every save dialog: this returns before the user has
+        //  answered, so the outcome arrives through onSavedAs. A host with a
+        //  status line sets it (the REC page does); with nobody listening a
+        //  refusal goes to an alert, because a save that says nothing is the one
+        //  silence a user cannot explain away - while a save that worked is its
+        //  own answer (the dialog closed, the file is where they put it).
+        std::function<void (const juce::File&, const juce::String&)> onSavedAs;
+
+        void saveEditedSampleAs()
+        {
+            ensurePcm();
+
+            if (! pcm_.ok())
+            {
+                reportSaveAs ({}, "there is no audio behind this picture to save");
+                return;
+            }
+
+            const auto start = sampleedit::saveAsDefaultFile (
+                ErraSynthAudioProcessor::generatedAudioDir(), exportStem());
+
+            //  The one trace line before the dialog: it says the press reached
+            //  this function and what the dialog will open on. The second half is
+            //  the only place the *offered* name is observable on screen - the
+            //  writer is measured without a window (tools/zone_drag_test), but
+            //  which name a user is shown before touching anything is a fact
+            //  about this call, not about the writer.
+            if (moddrag::traceEnabled())
+                moddrag::trace ("sampleedit saveas open at " + start.getFullPathName());
+
+            chooser_ = std::make_unique<juce::FileChooser> (
+                "Save the edited sample as", start, "*.wav");
+
+            //  The callback outlives this call and may outlive the view (a host
+            //  can close the editor with the dialog still open), so the view is
+            //  reached through a SafePointer - the same shape
+            //  PianoRollPage::exportMidiWithDialog uses.
+            juce::Component::SafePointer<SampleView> safe (this);
+
+            chooser_->launchAsync (juce::FileBrowserComponent::saveMode
+                                    | juce::FileBrowserComponent::canSelectFiles
+                                    | juce::FileBrowserComponent::warnAboutOverwriting,
+                                   [safe] (const juce::FileChooser& fc)
+            {
+                if (safe == nullptr)
+                    return;
+
+                juce::File out = fc.getResult();
+                if (out == juce::File{})
+                {
+                    //  Dismissed. Written down because "the dialog never opened"
+                    //  and "the dialog was cancelled" are the same nothing from
+                    //  the outside, and only one of them is a bug.
+                    if (moddrag::traceEnabled())
+                        moddrag::trace ("sampleedit saveas cancelled");
+                    return;
+                }
+
+                //  Windows' save dialog hands back a name with no extension when
+                //  the user types one; writeWav needs it to produce a .wav.
+                if (! out.hasFileExtension ("wav"))
+                    out = out.withFileExtension ("wav");
+
+                juce::String whyNot;
+                if (! sampleedit::writeBakedFile (safe->pcm_, safe->edit_, out, whyNot))
+                {
+                    safe->reportSaveAs ({}, whyNot);
+                    return;
+                }
+
+                safe->reportSaveAs (out, {});
+            });
+        }
+
     protected:
         void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
         {
@@ -8522,37 +8608,49 @@ namespace osui
                                 });
         }
 
+        //  The stem both exits file under - the drag, and the name a Save as
+        //  offers first. One function rather than two copies, because "what this
+        //  clip is called" is now asked by two buttons and a second answer would
+        //  be a second opinion.
+        //
+        //  Named after the row it came from, with any `_edit` this editor put
+        //  there itself taken off. Naming it after the *sample* instead gave the
+        //  second drag of the same sound `..._edit_edit.wav`: the first export is
+        //  a legitimate thing to drop back on the synth and become the loaded
+        //  sample, and from then on the name had grown a suffix per round trip.
+        //
+        //  The row's own name rather than the file behind the sample: that file
+        //  is one for the whole instrument, so the second row of a kit exported
+        //  under the first row's name - and a row that arrived from a preset had
+        //  no file to borrow a name from at all. Every way a row can arrive
+        //  (addZone, a drop, a preset load) names the row itself
+        //  (Sample::setZoneName), and it is the same word the zone map shows.
+        //
+        //  Two rows can carry the same name (one clip dropped on two rows is how
+        //  a kit gets two trims of it), so the stem is read from the whole table -
+        //  exportStemForDrag - rather than from the selected row alone.
+        juce::String exportStem() const
+        {
+            juce::String stem = takeMode_ ? sampleedit::stripEditSuffix (takeName_)
+                                          : exportStemForDrag();
+            //  The shown name is the last resort (a preset row with an empty
+            //  table entry), and it gets the same strip: a sample loaded from a
+            //  previous export is called `foo_edit` here, and the file it leaves
+            //  as must not be `foo_edit_edit.wav`.
+            if (stem.isEmpty())
+                stem = sampleedit::stripEditSuffix (shownName_);
+            if (stem.isEmpty())
+                stem = "sample";
+            return stem;
+        }
+
         void startExportDrag()
         {
             ensurePcm();
 
-            // Named after the row it came from, with any `_edit` this editor put
-            // there itself taken off. Naming it after the *sample* instead gave
-            // the second drag of the same sound `..._edit_edit.wav`: the first
-            // export is a legitimate thing to drop back on the synth and become
-            // the loaded sample, and from then on the name had grown a suffix per
-            // round trip.
-            //
-            // The row's own name rather than the file behind the sample: that
-            // file is one for the whole instrument, so the second row of a kit
-            // exported under the first row's name - and a row that arrived from
-            // a preset had no file to borrow a name from at all. Every way a row
-            // can arrive (addZone, a drop, a preset load) names the row itself
-            // (Sample::setZoneName), and it is the same word the zone map shows.
-            //
-            // Two rows can carry the same name (one clip dropped on two rows is
-            // how a kit gets two trims of it), so the stem is read from the whole
-            // table - exportStemForDrag - rather than from the selected row alone.
-            juce::String stem = takeMode_ ? sampleedit::stripEditSuffix (takeName_)
-                                          : exportStemForDrag();
-            if (stem.isEmpty())
-                stem = shownName_.trim();
-            if (stem.isEmpty())
-                stem = "sample";
-
             juce::String whyNot;
             const juce::File out = sampleedit::bakeToFile (
-                pcm_, edit_, ErraSynthAudioProcessor::generatedAudioDir(), stem, whyNot);
+                pcm_, edit_, ErraSynthAudioProcessor::generatedAudioDir(), exportStem(), whyNot);
 
             if (! out.existsAsFile())
             {
@@ -8574,6 +8672,54 @@ namespace osui
             // returns immediately and never sees the mouse up.
             juce::DragAndDropContainer::performExternalDragDropOfFiles (
                 { out.getFullPathName() }, false, this);
+        }
+
+        // ---- the save-as report ----------------------------------------------
+        //  The dialog and the writer are public - see saveEditedSampleAs, up
+        //  with the exits it belongs to. What stays here is where the answer
+        //  goes, which no host needs to know about.
+        void reportSaveAs (const juce::File& file, const juce::String& whyNot)
+        {
+            if (moddrag::traceEnabled())
+                moddrag::trace (file.existsAsFile()
+                                    ? "sampleedit saveas " + file.getFullPathName()
+                                          + " bytes=" + juce::String (file.getSize())
+                                          + " " + sampleedit::describe (edit_)
+                                    : "sampleedit saveas refused " + whyNot
+                                          + " " + sampleedit::describe (edit_));
+
+            if (onSavedAs != nullptr)
+            {
+                onSavedAs (file, whyNot);
+                return;
+            }
+
+            if (file.existsAsFile())
+                return;
+
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon,
+                                                    "Could not save the sample", whyNot);
+        }
+
+        void showWaveMenu (juce::Point<int> screenAt)
+        {
+            juce::PopupMenu menu;
+            menu.addItem (1, "Save as...");
+
+            //  Its own window, so it does not inherit this component's skin -
+            //  the same line every popup in the editor carries.
+            menu.setLookAndFeel (&getLookAndFeel());
+
+            juce::Component::SafePointer<SampleView> safe (this);
+            menu.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (
+                                    juce::Rectangle<int> (screenAt.x, screenAt.y, 1, 1)),
+                                [safe] (int result)
+                                {
+                                    if (safe == nullptr || result <= 0)
+                                        return;
+                                    if (result == 1)
+                                        safe->saveEditedSampleAs();
+                                });
         }
 
         // ---- publishing the grips --------------------------------------------
@@ -8855,6 +9001,35 @@ namespace osui
 
             if (pressGrip_ == Grip::none)
             {
+                //  The right button is the picture's menu and nothing else. It
+                //  has one entry today (Save as), and the press must not fall
+                //  through to the audition: a right press on the waveform used to
+                //  be swallowed silently - which was fine while there was nothing
+                //  there, and is not fine now that there is.
+                if (e.mods.isPopupMenu())
+                {
+                    if (waveArea().contains (e.position))
+                    {
+                        if (moddrag::traceEnabled())
+                            moddrag::trace ("samplemenu at "
+                                            + juce::String (e.getScreenPosition().x) + ","
+                                            + juce::String (e.getScreenPosition().y));
+                        showWaveMenu (e.getScreenPosition());
+                    }
+                    else if (moddrag::traceEnabled())
+                    {
+                        const auto w = waveArea();
+                        moddrag::trace ("samplemenu refused outside the picture at "
+                                        + juce::String (juce::roundToInt (e.position.x)) + ","
+                                        + juce::String (juce::roundToInt (e.position.y))
+                                        + " area " + juce::String (juce::roundToInt (w.getX())) + ","
+                                        + juce::String (juce::roundToInt (w.getY())) + ","
+                                        + juce::String (juce::roundToInt (w.getWidth())) + ","
+                                        + juce::String (juce::roundToInt (w.getHeight())));
+                    }
+                    return;
+                }
+
                 //  A press that missed every handle auditions the clip while it
                 //  is held. It is the one gesture on this picture that is not
                 //  an edit, and the only one a click could not have meant:
@@ -8865,8 +9040,7 @@ namespace osui
                 //  The same `interactive_` gate the grips use is read here
                 //  rather than a second condition: the OSC train's readout, the
                 //  live take and the zone table all stand this editor down, and
-                //  none of them has a picture to audition. The right button is
-                //  left alone so a menu can live there later.
+                //  none of them has a picture to audition.
                 //  Which PCM: the picture's own. On the SAMPLE page that is the
                 //  engine's selected zone; on the REC page it is the take this
                 //  view was handed by setTake(), and asking the processor for a
@@ -8874,7 +9048,7 @@ namespace osui
                 //  a different file entirely, and silence if none was loaded.
                 //  The take path also hands over the edit, because a take's
                 //  trim/fades/level exist only as "this is what gets exported".
-                if (! e.mods.isPopupMenu() && waveArea().contains (e.position))
+                if (waveArea().contains (e.position))
                 {
                     const bool take = takeMode_ && hasTake();
 
@@ -8903,7 +9077,6 @@ namespace osui
                     moddrag::trace ("samplepreview refused at "
                                     + juce::String (juce::roundToInt (p.x)) + ","
                                     + juce::String (juce::roundToInt (p.y))
-                                    + " popup " + juce::String (e.mods.isPopupMenu() ? 1 : 0)
                                     + " area " + juce::String (juce::roundToInt (w.getX())) + ","
                                     + juce::String (juce::roundToInt (w.getY())) + ","
                                     + juce::String (juce::roundToInt (w.getWidth())) + ","
@@ -9188,6 +9361,11 @@ namespace osui
         // pcm_ above holds the take, and the name is the page's.
         bool takeMode_ = false;
         juce::String takeName_;
+
+        //  The Save as dialog, held because launchAsync's callback is still live
+        //  when saveEditedSampleAs() returns: a stack temporary would be
+        //  destroyed under it and the user's answer would never arrive.
+        std::unique_ptr<juce::FileChooser> chooser_;
 
         //  A take that has not finished yet. The pointers are the *recorder's*,
         //  not this view's - see TakeRecorder::liveWritten - and they are only
