@@ -24,6 +24,73 @@
 namespace osui
 {
     // ========================================================================
+    //  How large the window is allowed to be
+    // ========================================================================
+    namespace
+    {
+        //  The largest step whose window still fits on the display a component
+        //  is on.
+        //
+        //  A window taller than the work area is not a window with a small
+        //  problem. There is no scroll bar and no warning: the bottom of the
+        //  layout is simply off the screen, and the panel that would explain it
+        //  is one of the things down there. The standalone has nobody to catch
+        //  it - StandaloneFilterWindow constrains its bounds once, at
+        //  construction, and an editor that later asks for 2122x1430 gets it -
+        //  and a host is free not to catch it either. So the request itself is
+        //  clamped here, where both formats pass through.
+        //
+        //  `want` is returned unchanged when there is no display to measure
+        //  against, which is the only honest answer when the question cannot be
+        //  asked.
+        float uiScaleThatFits (const juce::Component& c, float want)
+        {
+            const auto& displays = juce::Desktop::getInstance().getDisplays();
+
+            //  The component's own rectangle picks the display, so a second
+            //  monitor with a different resolution is measured as itself rather
+            //  than as the primary one. Before the window is on screen there is
+            //  no rectangle, and the primary display is the only answer there is.
+            const auto* display = displays.getDisplayForRect (c.getScreenBounds());
+
+            if (display == nullptr)
+                display = displays.getPrimaryDisplay();
+
+            if (display == nullptr)
+                return want;
+
+            //  The standalone's title bar is not part of the work area, and not
+            //  ours to draw - but it sits above the layout, so asking for the
+            //  full height puts it on top of the last row. Zero in a plugin,
+            //  where the host owns the frame.
+            //
+            //  Walked up to rather than asked of the plugin holder, because the
+            //  first call happens while the editor is still being constructed
+            //  and has no parent to walk to; the fallback answers that one case
+            //  with the bar the standalone is about to put above us. The
+            //  application-instance test is the runtime one - the compile-time
+            //  macro is true in every format here, since the processor is built
+            //  once for all three.
+            int titleBar = 0;
+
+            if (auto* top = c.findParentComponentOfClass<juce::DocumentWindow>())
+                titleBar = top->getTitleBarHeight();
+            else if (juce::JUCEApplicationBase::getInstance() != nullptr)
+                titleBar = 28;
+
+            const auto area = display->userArea;
+
+            const float fit = juce::jmin ((float) area.getWidth()  / (float) metrics::kWidth,
+                                          (float) (area.getHeight() - titleBar) / (float) metrics::kHeight);
+
+            //  Never below the smallest step: a display too small even for that
+            //  still gets a window, because a window smaller than the layout has
+            //  a defined (if cramped) meaning and a scale of 0.4 does not.
+            return juce::jmax (kUiScales.front(), juce::jmin (want, fit));
+        }
+    }
+
+    // ========================================================================
     //  The mascot
     // ========================================================================
     namespace
@@ -1379,15 +1446,29 @@ namespace osui
 
     void PresetBar::showSizeMenu()
     {
+        // The step the user picked, not the one on screen: a tick means "this is
+        // what I asked for". When the display cannot hold it, the pair - a tick
+        // on the large step and a smaller number on the button - is how a user
+        // tells "the screen clamped it" apart from "the setting was lost".
         const float current = osui::UiSettings::get().uiScale();
+
+        //  A step too tall for this display is greyed rather than hidden. Hiding
+        //  it would make the list four entries on a laptop and five on a
+        //  desktop, with nothing to say why; a greyed number next to the tick
+        //  explains the smaller number on the button in one glance.
+        const float fits = osui::uiScaleThatFits (*this, osui::kUiScales.back());
 
         juce::PopupMenu menu;
         for (int i = 0; i < (int) osui::kUiScales.size(); ++i)
         {
             const float s = osui::kUiScales[(size_t) i];
+            const bool room = s <= fits + 0.001f;
             menu.addItem (i + 1, juce::String (juce::roundToInt (s * 100.0f)) + "%",
-                          true, juce::approximatelyEqual (s, current));
+                          room, juce::approximatelyEqual (s, current));
         }
+
+        if (fits < osui::kUiScales.back() - 0.001f)
+            menu.addSectionHeader ("greyed = taller than this screen");
 
         menu.setLookAndFeel (&getLookAndFeel());    // its own window: see ErraSynthLookAndFeel.h
         menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&size_),
@@ -5759,15 +5840,19 @@ void ErraSynthEditor::setUiScale (float s)
     // The choice is written even when it changes nothing on screen: a host may
     // have resized the window to some size of its own, and picking the step that
     // size happens to equal must still be remembered as "this is the step I
-    // want".
+    // want". It is also written when the display cannot hold it - the preference
+    // is the intent, and the window is what this screen allows; see
+    // applyUiScale.
     osui::UiSettings::get().setUiScale (s);
 
-    // The step is the state, so a request for the step already in force is not a
+    // The step in force is the state, so a request that lands on it is not a
     // change - re-running applyUiScale for it would only resize a window that is
-    // already the right size and make it flicker.
-    if (juce::approximatelyEqual (s, uiScale_))
+    // already the right size and make it flicker. Compared after the clamp:
+    // asking for 200% on a screen that holds 148% is asking for the window that
+    // is already there.
+    if (juce::approximatelyEqual (osui::uiScaleThatFits (*this, s), uiScale_))
     {
-        bar_.updateSizeButton();
+        bar_.updateSizeButton (uiScale_);
         return;
     }
 
@@ -5776,11 +5861,19 @@ void ErraSynthEditor::setUiScale (float s)
 
     // The button's text is the readout, so it is refreshed from the value that
     // was actually taken rather than from the one that was asked for.
-    bar_.updateSizeButton();
+    bar_.updateSizeButton (uiScale_);
 }
 
 void ErraSynthEditor::applyUiScale()
 {
+    //  The step asked for, then the step this display can actually hold. The
+    //  preference stays what the user picked - a 200% on a laptop is still a
+    //  200% on the workstation it gets docked to tomorrow - but the window this
+    //  session asks for is the largest one the screen in front of it can show.
+    //  See uiScaleThatFits: both formats pass through here, and the standalone
+    //  has no second line of defence.
+    uiScale_ = osui::uiScaleThatFits (*this, uiScale_);
+
     // The body is the layout's size and the transform is the scale, in that
     // order - setBounds first, because setSize below runs resized(), and
     // resized() lays the whole tree out against body_'s bounds. Setting them the
@@ -5816,6 +5909,12 @@ void ErraSynthEditor::applyUiScale()
     setResizable (true, false);
 
     setSize (w, h);
+
+    //  The readout describes the window, so it is written after the clamp and
+    //  before anything can repaint: with the preference at 200% and the screen
+    //  only good for 148%, a button reading "SIZE 200%" would be the one number
+    //  here that is not true.
+    bar_.updateSizeButton (uiScale_);
 
     repaint();
 }
