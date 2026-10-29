@@ -59,6 +59,11 @@ constexpr int kBaseKeyW  = 76;
 constexpr int kKitBtnGap = 6;
 constexpr int kKitKnobsW = kMoreHitsW + kKitBtnGap + kFewerHitsW + kKitBtnGap + kBaseKeyW;
 
+//  Wide enough for "cut anyway (64)" at 20 px, which is the widest the label
+//  gets: the count is capped by the same maxKeys the cut is, and 64 is the
+//  ceiling the page asks for.
+constexpr int kCutAnywayW = 126;
+
 //  The three rows under the waveform, with their gaps: the selection line, the
 //  action row, the status line. One number, because all four functions that
 //  used to compute it separately disagreed - see belowStack().
@@ -187,9 +192,29 @@ TranscribePage::TranscribePage (ErraSynthAudioProcessor& p)
     //  the page's own job, and the roll is what the page is named after.
     cut_.setButtonText ("Cut to kit");
     dress (cut_, false);
-    cut_.onClick = [this] { beginCut(); };
+    cut_.onClick = [this] { beginCut (false); };
     cut_.setTooltip ("Cut the selection into one key per hit and load it on SAMPLE");
     addAndMakeVisible (cut_);
+
+    //  The refusal's way out. It lives here rather than in the constructor's
+    //  result group for one reason: it is not an offer to change the *result*,
+    //  it is the offer to have one at all. The text carries the count - "cut
+    //  anyway (64)" - because the price of pressing it is that 64 is all there
+    //  is room for, and that number is the refusal's own arithmetic, not a
+    //  guess: the engine computes it from the same onset list the guard looked
+    //  at, so the promise and the delivery cannot disagree.
+    cutAnyway_.setButtonText ("cut anyway");
+    //  Filled, unlike its neighbour on the action row. `Cut to kit` is outline
+    //  because "two filled buttons read as pick one of these" - but this row has
+    //  no second offer: it exists only on a refusal, and the first snapshot of
+    //  it showed the outline pill reading as a disabled ghost (grey on grey, in
+    //  the same tone as the evidence line beside it). Here the fill *is* the
+    //  message: this is the way forward.
+    dress (cutAnyway_, true);
+    cutAnyway_.onClick = [this] { beginCut (true); };
+    cutAnyway_.setTooltip ("Cut it into keys anyway: one cut per equal window across the "
+                           "selection, so the whole span is covered instead of the first few seconds");
+    addAndMakeVisible (cutAnyway_);
 
     //  Scope. Both chips are the same action ("what gets cut"), so they read as
     //  a pair rather than as two more buttons: the chosen one is filled, the
@@ -432,6 +457,23 @@ void TranscribePage::resized()
     baseKey_.setVisible (kitVisible);
     openKit_.setVisible (kitVisible);
 
+    //  The refusal's offer obeys the same rule from the other side: it exists
+    //  only while the sentence it answers to is on screen, and only when the
+    //  engine said this refusal is one a second press can overrule.
+    const bool forceVisible = haveFile && ! running && kind_ == Kind::kit
+                              && state_ == State::failed && kitForcePieces_ > 0;
+
+    cutAnyway_.setVisible (forceVisible);
+
+    if (forceVisible)
+    {
+        cutAnyway_.setButtonText ("cut anyway (" + juce::String (kitForcePieces_) + ")");
+        cutAnyway_.setTooltip ("Cut it into " + juce::String (kitForcePieces_)
+                               + " keys anyway: one cut per equal window across the selection, "
+                                 "so the whole span is covered instead of the first few seconds. "
+                                 "It replaces the zone table, like any other cut.");
+    }
+
     if (! haveFile)
         return;
 
@@ -487,6 +529,13 @@ void TranscribePage::resized()
         //  The label is the action, not the state: "start at C2" while the kit
         //  starts at C1. Pressing it is what moves the start.
         baseKey_.setButtonText (cutFirstKey_ == 36 ? "start at C2" : "start at C1");
+    }
+
+    if (forceVisible)
+    {
+        auto bottom = statusRow().removeFromBottom (22);
+        cutAnyway_.setBounds (bottom.removeFromRight (kCutAnywayW)
+                                    .withSizeKeepingCentre (kCutAnywayW, 20));
     }
 }
 
@@ -949,14 +998,15 @@ bool TranscribePage::scopeWholeAvailable() const
     return seconds_ > barsSeconds() + 0.05;
 }
 
-void TranscribePage::beginCut()
+void TranscribePage::beginCut (bool force)
 {
     osui::moddrag::trace ("transcribe cut    state " + juce::String ((int) state_)
                           + "  file " + file_.getFileName()
                           + "  sel " + juce::String (selStart_, 2) + "-" + juce::String (selEnd_, 2)
                           + "  whole " + juce::String ((int) cutWholeFile_)
                           + "  from " + juce::String (cutFirstKey_)
-                          + "  sens " + juce::String (cutSensitivity_, 2));
+                          + "  sens " + juce::String (cutSensitivity_, 2)
+                          + "  force " + juce::String ((int) force));
 
     if (state_ == State::running || ! file_.existsAsFile())
         return;
@@ -976,6 +1026,7 @@ void TranscribePage::beginCut()
     state_ = State::running;
     message_.clear();
     kitDetail_.clear();
+    kitForcePieces_ = 0;      //  the previous refusal's offer dies with it
     jobStartedAt_ = juce::Time::getMillisecondCounterHiRes();
 
     startTimerHz (20);
@@ -984,14 +1035,14 @@ void TranscribePage::beginCut()
 
     juce::Component::SafePointer<TranscribePage> safe (this);
 
-    juce::Timer::callAfterDelay (16, [safe]
+    juce::Timer::callAfterDelay (16, [safe, force]
     {
         if (safe != nullptr)
-            safe->runCut();
+            safe->runCut (force);
     });
 }
 
-void TranscribePage::runCut()
+void TranscribePage::runCut (bool force)
 {
     //  A page that was cleared, reloaded or torn down between the press and
     //  this call has nothing to cut: the file it was going to read is gone and
@@ -1013,7 +1064,7 @@ void TranscribePage::runCut()
     //  this cut produce the same table.
     const auto report = proc_.sliceFileSpanToKit (file_, start, span,
                                                   file_.getFileNameWithoutExtension(),
-                                                  cutFirstKey_, 64, cutSensitivity_);
+                                                  cutFirstKey_, 64, cutSensitivity_, force);
 
     finishCut (report);
 }
@@ -1023,7 +1074,13 @@ void TranscribePage::recut (int firstKeyShift, float sensitivityShift)
     cutFirstKey_    = juce::jlimit (12, 96, cutFirstKey_ + firstKeyShift);
     cutSensitivity_ = juce::jlimit (0.1f, 1.0f, cutSensitivity_ + sensitivityShift);
 
-    beginCut();
+    //  A re-cut keeps the decision the last one was made under: these three
+    //  buttons tune a result, they do not re-open the question of whether the
+    //  material was a kit. Without this, "fewer hits" on a forced kit would
+    //  refuse - the density barely moves - and the user would have to press
+    //  "cut anyway" again for every nudge. If the new sensitivity does bring the
+    //  material under the guard, the flag is simply never consulted.
+    beginCut (kitForced_);
 }
 
 void TranscribePage::finishCut (const ErraSynthAudioProcessor::SliceKitReport& report)
@@ -1039,6 +1096,8 @@ void TranscribePage::finishCut (const ErraSynthAudioProcessor::SliceKitReport& r
     osui::moddrag::trace ("transcribe cut    result ok " + juce::String ((int) report.ok)
                           + "  pieces " + juce::String (report.pieces)
                           + "  ms " + juce::String (report.milliseconds, 1)
+                          + "  forcePieces " + juce::String (report.forcePieces)
+                          + "  forced " + juce::String ((int) report.forced)
                           + "  headline [" + report.headline + "]"
                           + "  detail [" + report.detail + "]");
 
@@ -1060,6 +1119,13 @@ void TranscribePage::finishCut (const ErraSynthAudioProcessor::SliceKitReport& r
         //  read why.
         const juce::String reassurance = "the zone table was not touched";
 
+        //  Whether this refusal can be overruled. The engine answers with the
+        //  count a forced cut would produce, which is zero for every refusal
+        //  that is not the density guard - "no transients found" is not an
+        //  opinion, and a button that pressed it would produce nothing.
+        kitForcePieces_ = report.forcePieces;
+        kitOnsets_ = report.onsetsFound;
+
         if (report.onsetsFound > 0 && report.density > 0.0f)
             kitDetail_ = juce::String (report.onsetsFound) + " cuts in "
                        + juce::String (report.seconds, 1) + " s ("
@@ -1080,6 +1146,8 @@ void TranscribePage::finishCut (const ErraSynthAudioProcessor::SliceKitReport& r
     kitLastKey_  = report.lastKey;
     kitDropped_  = report.droppedOver;
     kitReplaced_ = report.replacedZones;
+    kitForced_   = report.forced;
+    kitForcePieces_ = 0;
     kitDetail_.clear();
 
     state_ = State::done;
@@ -1595,6 +1663,14 @@ void TranscribePage::paintStatus (juce::Graphics& g)
                                        + (kitReplaced_ == 1 ? " zone" : " zones") + " on SAMPLE"
                                  : "On SAMPLE now";
 
+            //  A forced kit admits it here, with both numbers. Without it the row
+            //  reads exactly like a normal 64-hit kit, and the one thing that
+            //  makes it a different product - that these are 64 windows of a
+            //  continuous sound, not 64 of its 280 hits - would be invisible.
+            if (kitForced_ && kitOnsets_ > 0)
+                dim << "   -   cut anyway: " << juce::String (kitPieces_)
+                    << " of " << juce::String (kitOnsets_) << " cuts";
+
             if (kitDropped_ > 0)
                 dim << "   -   " << juce::String (kitDropped_)
                     << (kitDropped_ == 1 ? " hit" : " hits") << " fell past the last key";
@@ -1620,11 +1696,21 @@ void TranscribePage::paintStatus (juce::Graphics& g)
             //  The evidence, or the reassurance - whichever this refusal has.
             //  The headline above is the sentence that has to be read; this one
             //  is the number under it, and finishCut decides which it is.
+            //
+            //  Stops short of the offer on the same band: the count in "280 cuts
+            //  in 25.6 s" is what the offer's 64 is being measured against, so
+            //  the two have to be readable together.
             g.setColour (kOffText.withAlpha (0.85f));
             g.setFont (juce::Font (juce::FontOptions (11.0f)));
+
+            auto evidence = r.removeFromTop (16);
+
+            if (kitForcePieces_ > 0)
+                evidence.removeFromRight (kCutAnywayW + 10);
+
             g.drawFittedText (kitDetail_.isNotEmpty() ? kitDetail_
                                                       : juce::String ("the zone table was not touched"),
-                              r.removeFromTop (16), juce::Justification::centredLeft, 1);
+                              evidence, juce::Justification::centredLeft, 1);
 
             return;
         }

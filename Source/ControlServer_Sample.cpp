@@ -210,11 +210,16 @@ juce::String ControlServer::handleSample (const Json& request, const Json& envel
         //  processor rather than rejected here.
         const float sensitivity = (float) request.value ("sensitivity", 0.4);
 
+        //  The same second press the page offers as "cut anyway (64)". Off by
+        //  default here too: a caller that passes nothing gets the guard's
+        //  answer, so the port and the page refuse the same material.
+        const bool force = request.value ("force", false);
+
         ErraSynthAudioProcessor::SliceKitReport report;
 
-        const bool ran = onMessageThread ([this, &report, &file, firstKey, maxKeys, sensitivity]
+        const bool ran = onMessageThread ([this, &report, &file, firstKey, maxKeys, sensitivity, force]
             {
-                report = processor.sliceSampleToKit (file, firstKey, maxKeys, sensitivity);
+                report = processor.sliceSampleToKit (file, firstKey, maxKeys, sensitivity, force);
             }, 30000);
 
         if (! ran)
@@ -227,6 +232,8 @@ juce::String ControlServer::handleSample (const Json& request, const Json& envel
         b["lastKey"] = report.lastKey;
         b["onsetsFound"] = report.onsetsFound;
         b["droppedOver"] = report.droppedOver;
+        b["forced"] = report.forced;
+        b["forcePieces"] = report.forcePieces;
         b["replacedZones"] = report.replacedZones;
         b["milliseconds"] = report.milliseconds;
         b["seconds"] = report.seconds;
@@ -261,7 +268,13 @@ juce::String ControlServer::handleSample (const Json& request, const Json& envel
                          + " margin " + juce::String (report.threshold, 5)
                          + " above " + juce::String (report.aboveLine)
                          + " maxima " + juce::String (report.localMaxima)
-                         + " density " + juce::String (report.density, 2) + "/s]");
+                         + " density " + juce::String (report.density, 2) + "/s]"
+                         //  The offer, for a caller that wants to retry with
+                         //  force=1: on a refusal `fail()` drops the body, so the
+                         //  count has to ride here or the port cannot say what
+                         //  pressing force would produce.
+                         + "  [force would cut " + juce::String (report.forcePieces)
+                         + " keys]");
         }
 
         b["message"] = report.message.toStdString();

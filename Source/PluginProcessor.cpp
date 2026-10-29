@@ -4031,16 +4031,17 @@ namespace
 //  describes. lengthSeconds 0 means "to the end".
 ErraSynthAudioProcessor::SliceKitReport
 ErraSynthAudioProcessor::sliceSampleToKit (const juce::File& wav, int firstKey, int maxKeys,
-                                           float sensitivity)
+                                           float sensitivity, bool force)
 {
     return sliceFileSpanToKit (wav, 0.0, 0.0, wav.getFileNameWithoutExtension(),
-                               firstKey, maxKeys, sensitivity);
+                               firstKey, maxKeys, sensitivity, force);
 }
 
 ErraSynthAudioProcessor::SliceKitReport
 ErraSynthAudioProcessor::sliceFileSpanToKit (const juce::File& wav, double startSeconds,
                                              double lengthSeconds, const juce::String& label,
-                                             int firstKey, int maxKeys, float sensitivity)
+                                             int firstKey, int maxKeys, float sensitivity,
+                                             bool force)
 {
     SliceKitReport report;
 
@@ -4100,7 +4101,7 @@ ErraSynthAudioProcessor::sliceFileSpanToKit (const juce::File& wav, double start
 
     report = sliceBufferToKit (std::move (audio), sourceRate,
                                label.isNotEmpty() ? label : wav.getFileNameWithoutExtension(),
-                               firstKey, maxKeys, sensitivity);
+                               firstKey, maxKeys, sensitivity, force);
 
     //  Where the sample came from, so SAMPLE's browser shows the file the kit was
     //  cut out of rather than nothing. Set here and not in the core because the
@@ -4115,7 +4116,8 @@ ErraSynthAudioProcessor::sliceFileSpanToKit (const juce::File& wav, double start
 ErraSynthAudioProcessor::SliceKitReport
 ErraSynthAudioProcessor::sliceBufferToKit (juce::AudioBuffer<float> audio, double sampleRate,
                                            const juce::String& label,
-                                           int firstKey, int maxKeys, float sensitivity)
+                                           int firstKey, int maxKeys, float sensitivity,
+                                           bool force)
 {
     SliceKitReport report;
 
@@ -4172,6 +4174,7 @@ ErraSynthAudioProcessor::sliceBufferToKit (juce::AudioBuffer<float> audio, doubl
     osslice::Options options;
     options.sensitivity = juce::jlimit (0.0f, 1.0f, sensitivity);
     options.maxSlices = maxKeys;
+    options.force = force;
 
     const double started = juce::Time::getMillisecondCounterHiRes();
 
@@ -4179,6 +4182,8 @@ ErraSynthAudioProcessor::sliceBufferToKit (juce::AudioBuffer<float> audio, doubl
 
     report.detail = sliced.note;
     report.onsetsFound = sliced.onsetsFound;
+    report.forcePieces = sliced.forcedPieces;
+    report.forced = sliced.forced;
     report.frames = sliced.frames;
     report.fluxP50 = sliced.fluxP50;
     report.fluxP90 = sliced.fluxP90;
@@ -4306,6 +4311,14 @@ ErraSynthAudioProcessor::sliceBufferToKit (juce::AudioBuffer<float> audio, doubl
     report.message = juce::String (built) + " piece" + (built == 1 ? "" : "s")
                    + "  " + kitKeyName (report.firstKey) + "-" + kitKeyName (report.lastKey)
                    + "  " + (label.isNotEmpty() ? label : juce::String ("kit"));
+
+    //  A forced cut is not the same product as an ordinary one, and the status
+    //  line is where that is recorded: 64 of 280 is a texture across the whole
+    //  selection, not a kit of the first 64 hits.
+    if (sliced.forced)
+        report.message += "  (cut anyway: " + juce::String (built) + " of "
+                        + juce::String (report.onsetsFound) + " cuts spread over "
+                        + juce::String (report.seconds, 1) + " s)";
 
     setImportMessage (report.message);
     refreshGui();

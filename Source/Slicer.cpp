@@ -81,6 +81,41 @@ void frameMagnitudes (juce::dsp::FFT& fft, const std::vector<float>& mono,
     }
 }
 
+//  One cut per equal window, across the whole material.
+//
+//  The ceiling's own answer - "keep the first maxSlices" - is right for a drum
+//  loop (the kit is the first 18 seconds, and the fix is to load a shorter
+//  excerpt) and wrong here, for a reason the numbers made obvious first: a
+//  25.6 s selection produced 280 cuts, the table holds 64, and taking the first
+//  64 covers **5.8 s** of it. The user framed 25.6 s; handing back a fifth of
+//  that with no sign the rest exists reads as a bug, not as a limit.
+//
+//  So: divide the material into `windows` equal spans and keep the *first* onset
+//  in each. An empty window contributes nothing, so the count is at most
+//  `windows`, and a sparse passage simply gets a longer piece - which is what it
+//  sounds like anyway.
+//
+//  First rather than loudest: the flux that found them is local to detectOnsets
+//  and is not carried this far, and on material dense enough to reach the guard
+//  the first and the strongest onset in a 400 ms window are the same event to
+//  within a few milliseconds.
+std::vector<int> thinOnePerWindow (const std::vector<int>& onsets, int length, int windows)
+{
+    if (onsets.empty() || length <= 0 || windows <= 0)
+        return onsets;
+
+    const int window = juce::jmax (1, length / windows);
+
+    std::vector<int> kept;
+    kept.reserve ((size_t) juce::jmin (onsets.size(), (size_t) windows));
+
+    for (int onset : onsets)
+        if (kept.empty() || onset / window > kept.back() / window)
+            kept.push_back (onset);
+
+    return kept;
+}
+
 } // namespace
 
 std::vector<int> detectOnsets (const juce::AudioBuffer<float>& audio, double sampleRate,
@@ -252,6 +287,39 @@ Result slice (const juce::AudioBuffer<float>& audio, double sampleRate, const Op
         return result;
     }
 
+    const double seconds = (double) length / sampleRate;
+    result.density = seconds > 0.0 ? (float) ((double) result.onsetsFound / seconds) : 0.0f;
+
+    //  Where the cuts go: every onset, unless the material is dense enough that
+    //  the table cannot hold them - then one per equal window (see
+    //  thinOnePerWindow). `windowSeconds` is only for the sentence at the end.
+    //
+    //  Both branches compute this, including the refusal: the number is what the
+    //  caller offers as a button, so it has to be the number the same code would
+    //  deliver, not an estimate from the outside.
+    std::vector<int> cutAt = onsets;
+    double windowSeconds = 0.0;
+
+    if (result.density > options.maxDensityPerSecond)
+    {
+        const int windows = juce::jmax (1, options.maxSlices);
+        cutAt = thinOnePerWindow (onsets, length, windows);
+        result.forcedPieces = (int) cutAt.size();
+        windowSeconds = (double) juce::jmax (1, length / windows) / sampleRate;
+
+        if (! options.force)
+        {
+            result.note = "this is continuous sound, not hits: "
+                        + juce::String (result.onsetsFound) + " cuts in "
+                        + juce::String (seconds, 1) + " s ("
+                        + juce::String (result.density, 1) + " per second). A kit needs "
+                          "gaps between the sounds - try a shorter excerpt of one hit at a time";
+            return result;
+        }
+
+        result.forced = true;
+    }
+
     //  The cut sits one hop *before* the detected frame centre. The detector
     //  fires on the frame that first contains the attack, so cutting at the
     //  centre keeps the attack in the next piece - which is the piece that should
@@ -259,8 +327,8 @@ Result slice (const juce::AudioBuffer<float>& audio, double sampleRate, const Op
     const int preRoll = hopFor (sampleRate);
 
     std::vector<int> cuts;
-    cuts.reserve (onsets.size());
-    for (int onset : onsets)
+    cuts.reserve (cutAt.size());
+    for (int onset : cutAt)
         cuts.push_back (juce::jmax (0, onset - preRoll));
 
     std::vector<Piece> pieces;
@@ -361,25 +429,21 @@ Result slice (const juce::AudioBuffer<float>& audio, double sampleRate, const Op
         return result;
     }
 
-    const double seconds = (double) length / sampleRate;
-    result.density = seconds > 0.0 ? (float) ((double) result.onsetsFound / seconds) : 0.0f;
-
-    if (result.density > options.maxDensityPerSecond)
-    {
-        result.note = "this is continuous sound, not hits: "
-                    + juce::String (result.onsetsFound) + " cuts in "
-                    + juce::String (seconds, 1) + " s ("
-                    + juce::String (result.density, 1) + " per second). A kit needs "
-                      "gaps between the sounds - try a shorter excerpt of one hit at a time";
-        return result;
-    }
-
     result.pieces = std::move (audible);
     result.ok = true;
 
     juce::StringArray parts;
-    parts.add (juce::String ((int) result.pieces.size()) + " piece"
-               + (result.pieces.size() == 1 ? "" : "s"));
+
+    //  A forced cut says so, with both numbers: "cut anyway" is a promise the
+    //  caller made on the user's behalf, and what arrived has to be checkable
+    //  against it ("64 of 280, one per 0.40 s window").
+    if (result.forced)
+        parts.add ("cut anyway - " + juce::String ((int) result.pieces.size()) + " of "
+                   + juce::String (result.onsetsFound) + " cuts, one per "
+                   + juce::String (windowSeconds, 2) + " s window");
+    else
+        parts.add (juce::String ((int) result.pieces.size()) + " piece"
+                   + (result.pieces.size() == 1 ? "" : "s"));
     if (result.droppedShort > 0)
         parts.add (juce::String (result.droppedShort) + " too short to be a key");
     if (result.droppedSilent > 0)
