@@ -47,6 +47,13 @@ PORT = int(os.environ.get("STUB_PORT", "8193"))
 
 SEED_A = "measure, change, measure"
 SEED_B = "second look"
+SEED_C = "are you still there"
+SEED_D = "and now?"
+
+# The stub answers two kinds of "this request is not one a provider would take"
+# with a 400 and a marker line, so a probe run can fail on the malformed thing
+# itself instead of timing out waiting for a reply that will never come.
+MARKERS = ("__schema_problem__", "__pairing_problem__")
 
 root = tempfile.mkdtemp(prefix="errasynth_ai_session_")
 sessions = os.path.join(root, "sessions")
@@ -102,7 +109,7 @@ def wait_for_request(start, deadline_seconds, need_tool=False):
     while time.time() < deadline:
         time.sleep(0.5)
         lines = read_lines(log)[start:]
-        if any("__schema_problem__" in line for line in lines):
+        if any(any(k in line for k in MARKERS) for line in lines):
             return lines
         if need_tool:
             if any('"role": "tool"' in line or '"role":"tool"' in line for line in lines):
@@ -110,6 +117,36 @@ def wait_for_request(start, deadline_seconds, need_tool=False):
         elif lines:
             return lines
     return read_lines(log)[start:]
+
+
+def pairing_ok(msgs):
+    """The same rule the stub and every provider enforce, written out here so a
+    conversation that came back from disk can be judged without a round trip."""
+    i = 0
+    while i < len(msgs):
+        m = msgs[i]
+        if not isinstance(m, dict):
+            i += 1
+            continue
+        if m.get("role") == "tool":
+            return False, "orphaned 'tool' reply at index %d" % i
+        calls = m.get("tool_calls") if m.get("role") == "assistant" else None
+        if not isinstance(calls, list) or not calls:
+            i += 1
+            continue
+        ids = [c.get("id") for c in calls if isinstance(c, dict)]
+        j = i + 1
+        got = []
+        while j < len(msgs) and isinstance(msgs[j], dict) and msgs[j].get("role") == "tool":
+            got.append(msgs[j].get("tool_call_id"))
+            j += 1
+        if len(got) < len(ids):
+            return False, ("index %d asks for %d tools, %d replies follow"
+                           % (i, len(ids), len(got)))
+        if set(got[:len(ids)]) != set(ids):
+            return False, "index %d: replies %s do not answer %s" % (i, got, ids)
+        i = j
+    return True, "ok"
 
 
 def stop(proc):
@@ -143,10 +180,11 @@ try:
     a = launch(SEED_A, "a")
     try:
         first = wait_for_request(0, 120)
-        if any("__schema_problem__" in line for line in first):
-            bad = [line for line in first if "__schema_problem__" in line][0]
-            check("the tools array is one a provider accepts", False,
-                  json.loads(bad)["__schema_problem__"])
+        bad = [line for line in first if any(k in line for k in MARKERS)]
+        if bad:
+            key = next(k for k in MARKERS if k in bad[0])
+            check("run A's first request is one a provider accepts", False,
+                  json.loads(bad[0])[key])
         # The turn is over when the stub has answered the round that carried the
         # tool replies.
         wait_for_request(len(first), 90, need_tool=True)
@@ -216,6 +254,83 @@ try:
         check("and no second session was started",
               (session_files() - before) == created,
               "files now=%s" % sorted(session_files() - before))
+
+        paired, why = pairing_ok(body)
+        check("the conversation that came off the disk pairs up", paired, why)
+
+    print()
+    print("run C: a half round with a question after it, cold start")
+    # The exact shape behind the 400 a user reported on 2026-10-29: one assistant
+    # message asking for two tools, one reply, and then the next question. The
+    # broken round is now *interior*, which is what a tail-shaped check cannot
+    # see, and what made the failure permanent for the rest of the session.
+    # Pressing STOP inside a tool is not something a cross-process probe can do,
+    # so the file is edited instead - which also covers the other half of the
+    # repair, the one that runs on load.
+    if name:
+        with open(os.path.join(sessions, name), encoding="utf-8") as fh:
+            doc = json.load(fh)
+        doc["messages"] = (doc.get("messages") or []) + [
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "call_half_1", "type": "function",
+                 "function": {"name": "set_many", "arguments": "{}"}},
+                {"id": "call_half_2", "type": "function",
+                 "function": {"name": "set_many", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "call_half_1", "content": "{\"ok\":true}"},
+            {"role": "user", "content": SEED_C},
+        ]
+        with open(os.path.join(sessions, name), "w", encoding="utf-8") as fh:
+            json.dump(doc, fh, ensure_ascii=False)
+
+    offset = len(read_lines(log))
+    c = launch(SEED_D, "c")
+    try:
+        lines = wait_for_request(offset, 90)
+        time.sleep(1.0)
+        lines = read_lines(log)[offset:]
+    finally:
+        stop(c)
+
+    if not lines:
+        check("run C reached the stub at all", False, "no request logged")
+    else:
+        bad = [line for line in lines if any(k in line for k in MARKERS)]
+        if bad:
+            key = next(k for k in MARKERS if k in bad[0])
+            check("run C's request is one a provider accepts", False,
+                  json.loads(bad[0])[key])
+        else:
+            request = {}
+            for line in lines:
+                try:
+                    request = json.loads(line)
+                    break
+                except Exception:                 # noqa: BLE001
+                    continue
+
+            body = [m for m in (request.get("messages") or []) if isinstance(m, dict)]
+            tooled = sum(1 for m in body if m.get("role") == "tool")
+
+            paired, why = pairing_ok(body)
+            check("the half round never reaches the provider", paired, why)
+            check("neither of its calls is still named",
+                  not any(("call_half_%d" % k) in json.dumps(body) for k in (1, 2)),
+                  "half ids present=%s"
+                  % [k for k in (1, 2) if ("call_half_%d" % k) in json.dumps(body)])
+            check("the question buried behind it is still asked",
+                  any(SEED_C in str(m.get("content", "")) for m in body
+                      if m.get("role") == "user"),
+                  "messages=%d" % len(body))
+            check("and the round before it was not collaterally dropped",
+                  tooled >= 3, "tool replies=%d" % tooled)
+
+    # The file this run wrote back is part of the same claim: `save` settles the
+    # array on its way out, so what is left on disk is already sendable.
+    if name and os.path.exists(os.path.join(sessions, name)):
+        with open(os.path.join(sessions, name), encoding="utf-8") as fh:
+            after = json.load(fh)
+        paired, why = pairing_ok(after.get("messages") or [])
+        check("what run C wrote back is clean as well", paired, why)
 
     stop(stub)
 finally:

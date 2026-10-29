@@ -80,6 +80,56 @@ def schema_problems(tools):
     return problems
 
 
+def pairing_problems(msgs):
+    """The other thing a provider refuses before it answers anything.
+
+    An assistant message carrying N `tool_calls` must be followed by N `tool`
+    replies naming those ids, and a `tool` reply must have something in front of
+    it that asked. Real providers answer a violation with a 400 about message
+    structure - which is what the editor showed a user on 2026-10-29, minutes
+    after they pressed STOP, with nothing in it that points at the stop or the
+    tool. This stub used to accept that shape silently, so every probe stayed
+    green on a build that could not hold a conversation.
+    """
+    if not isinstance(msgs, list):
+        return None
+
+    i = 0
+    while i < len(msgs):
+        m = msgs[i]
+        if not isinstance(m, dict):
+            i += 1
+            continue
+
+        if m.get("role") == "tool":
+            return ("a 'tool' message at index %d answers nothing: no assistant "
+                    "message with 'tool_calls' in front of it" % i)
+
+        calls = m.get("tool_calls") if m.get("role") == "assistant" else None
+        if not isinstance(calls, list) or not calls:
+            i += 1
+            continue
+
+        ids = [c.get("id") for c in calls if isinstance(c, dict)]
+
+        j = i + 1
+        got = []
+        while j < len(msgs) and isinstance(msgs[j], dict) and msgs[j].get("role") == "tool":
+            got.append(msgs[j].get("tool_call_id"))
+            j += 1
+
+        if len(got) < len(ids):
+            return ("an assistant message at index %d asks for %d tools and is "
+                    "followed by %d replies (insufficient tool messages following "
+                    "tool_calls message)" % (i, len(ids), len(got)))
+        if set(got[:len(ids)]) != set(ids):
+            return ("the replies at index %d answer %s, the calls were %s"
+                    % (i + 1, got[:len(ids)], ids))
+        i = j
+
+    return None
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):                    # quiet the default stderr line
         pass
@@ -121,6 +171,25 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         msgs = req.get("messages", [])
+
+        # The second half of the same idea: a provider rejects a half-answered
+        # round *and* the request fails as a whole, so a stub that lets it through
+        # is testing a conversation nobody can actually have.
+        half = pairing_problems(msgs)
+        if half:
+            with open(LOG, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"__pairing_problem__": half}) + "\n")
+
+            out = json.dumps({"error": {"message": half,
+                                        "type": "invalid_request_error",
+                                        "param": "messages"}}).encode()
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+            return
+
         answered = any(m.get("role") == "tool" for m in msgs)
 
         if answered:

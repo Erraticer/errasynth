@@ -4643,6 +4643,15 @@ private:
         chatProvider_.model = model_;
         chatProvider_.apiKey = key_;
 
+        // Before the question joins the array, not after: a turn that was cut in
+        // half last time - STOP pressed while its second tool was still pending -
+        // is sitting in the conversation with a reply missing, and appending here
+        // would bury it in the middle where no tail-shaped check can see it. The
+        // provider's answer to that shape is a 400 that reads like a bad key.
+        // `load` repairs a session that came off the disk; this repairs the one
+        // that never left the process. See AiSession::dropIncompleteRounds.
+        session_.dropIncompleteRounds();
+
         appendConvo (Json { { "role", "user" }, { "content", text.toStdString() } });
         push (AiLog::Kind::you, text);
         setStatus ("thinking...");
@@ -4674,10 +4683,10 @@ private:
                 // Last, and on every way out including a stop and the window
                 // being closed mid-turn: the conversation now outlives this page,
                 // and a turn that ends because the user looked away is exactly the
-                // one whose messages have to reach the disk. Runs before the tail
-                // guard would let a half-finished round back in - the guard is
-                // applied on load, not here, because the panic path has no time to
-                // be clever.
+                // one whose messages have to reach the disk. `save` settles a
+                // half-finished round on its way out, so what lands on disk is
+                // already a conversation that can be sent again - the load-time
+                // repair then only has older files to deal with.
                 page.session_.save();
 
                 // The widget half goes to the message thread, which is where
@@ -4795,10 +4804,15 @@ private:
 
     void runToolCalls (const Json& calls)
     {
+        if (! calls.is_array())
+            return;
+
+        std::size_t ran = 0;
+
         for (const auto& call : calls)
         {
             if (threadShouldExit())
-                return;
+                break;
 
             const std::string id = call.value ("id", std::string());
             const Json& fn = call.count ("function") != 0 ? call["function"] : Json::object();
@@ -4880,7 +4894,27 @@ private:
             appendConvo (Json { { "role", "tool" },
                                 { "tool_call_id", id },
                                 { "content", content } });
+            ++ran;
         }
+
+        // Every call the model asked for is answered, including the ones that
+        // never ran. A round is one `assistant` message carrying N `tool_calls`
+        // and N replies, and stopping between two of them used to leave N-1: the
+        // request that fails is not this one - it is the *next* one, minutes
+        // later, and it fails with a 400 about message structure, which names
+        // neither the stop nor the tool. One line per skipped call is a cheap
+        // price for a conversation that stays sendable.
+        //
+        // The window closing takes the other way out of the loop above (the page
+        // signals the flag before it starts waiting), so this runs on that path
+        // too - and then `save` writes a file that is already whole.
+        for (std::size_t k = ran; k < (std::size_t) calls.size(); ++k)
+            appendConvo (Json { { "role", "tool" },
+                                { "tool_call_id", calls[k].value ("id", std::string()) },
+                                { "content",
+                                  Json { { "error",
+                                           "not run: the turn was stopped before this call" } }
+                                      .dump() } });
     }
 
     juce::String describeResult (const std::string& tool, const Json& result) const
