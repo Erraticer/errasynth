@@ -126,7 +126,7 @@ reverb 立体声宽度、EQ 的 dry/wet 等）。
 | 调制 | 调制矩阵 + per-voice 来源：aftertouch、mod wheel、力度、音高；每条连接带曲线与深度 |
 | 效果器 | **10 块踏板**：distortion、chorus、flanger、phaser、compressor、EQ、delay、reverb、frequency shifter、filter FX |
 | 声音设置 | polyphony、voice priority / override、velocity tracking、oversampling、BPM |
-| MPE | 顶栏 **MPE** 按钮（SKIN 左边，点亮为开）；弯音范围在 SETUP ▸ VOICE & GLIDE ▸ TUNING |
+| MPE | 顶栏 **MPE** 按钮（SKIN 左边，点亮为开）；弯音范围在 SETTINGS ▸ VOICE & GLIDE ▸ TUNING |
 | 预设自带调制 | 支持；导入 Serum 时若引擎没有对应目的地，导入器会记一条"替代/丢弃"的说明 |
 
 ---
@@ -226,7 +226,7 @@ reverb 立体声宽度、EQ 的 dry/wet 等）。
   选 200% → 实际 **141%**；1080p 内屏 + 系统 150%（可用区约 1280×640–688 DIP）→
   实际 **87%–94%**，连 100% 都放不下。SIZE 按钮显示实际比例，菜单里放不下的档置灰并标注
   `greyed = taller than this screen`。偏好仍记用户选的那档 —— 换到能放下的屏幕上再打开就是它。
-  原因：窗口高于可用区时没有滚动条也没有提示，底部（含 SETUP 的 DIAGNOSTICS / LIBRARY）
+  原因：窗口高于可用区时没有滚动条也没有提示，底部（含 SETTINGS 的 DIAGNOSTICS / LIBRARY）
   直接看不见，而解释这件事的面板本身就在那里面。
 
 ---
@@ -257,13 +257,13 @@ Documents\ErraSynth\
   Mascots\     小人角色（一个角色一个文件夹）
   Agent\       给 AI 页用的技能文件
   MIDI\        导出的 pattern
-  Generated\   生成服务产出的音频（可在 SETUP 的 GEN 行改到别的盘，
+  Generated\   生成服务产出的音频（可在 SETTINGS 的 GEN 行改到别的盘，
                改了就整份搬走、不再落在内容树里）
 ```
 
 **机器状态不在这里**：设置、实例卡、诊断包都在 `%APPDATA%\ErraSynth\`。
 所以备份/迁移用户内容 = 拷 `Documents\ErraSynth\` 就够。
-唯一例外：`Generated\` 被 SETUP 的 GEN 行指到树外时，那份音频不在备份范围里。
+唯一例外：`Generated\` 被 SETTINGS 的 GEN 行指到树外时，那份音频不在备份范围里。
 
 ### 第三方库位置
 
@@ -273,7 +273,7 @@ Documents\ErraSynth\
 - Serum 2：自己的库（同样形状，新表在 `S2 Tables` 里）
 - Vital：`Documents\Vital`
 
-路径可在 **SETUP** 里改，或用环境变量 `ERRA_SYNTH_SERUM_DIR` / `ERRA_SYNTH_SERUM2_DIR` /
+路径可在 **SETTINGS** 里改，或用环境变量 `ERRA_SYNTH_SERUM_DIR` / `ERRA_SYNTH_SERUM2_DIR` /
 `ERRA_SYNTH_VITAL_DIR` 覆盖。**没装 Serum 也能用**，只是那些引用 Serum 波表的预设会缺料。
 
 ---

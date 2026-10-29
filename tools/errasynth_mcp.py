@@ -338,7 +338,7 @@ def tool_pattern(args: dict) -> str:
 
 
 def tool_collect_diagnostics(args: dict) -> str:
-    # The SETUP page's SAVE BUNDLE, for an agent that has no hand to click it.
+    # The SETTINGS page's SAVE BUNDLE, for an agent that has no hand to click it.
     # dry_run defaults to True and is the call to make first: it answers "what is
     # in there, and does it contain anything of the user's?" while writing
     # nothing at all - not even the log rotation, which comes back as a number.
@@ -761,7 +761,7 @@ TOOLS = [
     },
     {
         "name": "collect_diagnostics",
-        "description": "Plan or write a diagnostics bundle - what the SETUP page's SAVE BUNDLE "
+        "description": "Plan or write a diagnostics bundle - what the SETTINGS page's SAVE BUNDLE "
                        "does, for a caller with no hand to click it. dry_run defaults to true and "
                        "writes NOTHING (it does not even rotate the log folder); it returns every "
                        "entry a bundle would carry, which is how to find out whether a report can "

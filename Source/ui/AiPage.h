@@ -6053,7 +6053,7 @@ private:
         return juce::String (osai::noteWrittenReply (text).dump());
     }
 
-    // ---- the notes row in SETUP -------------------------------------------
+    // ---- the notes row in SETTINGS -------------------------------------------
 
     void refreshNotesRow()
     {

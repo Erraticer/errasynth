@@ -27,7 +27,7 @@
 | commit | 一句话 | 证据 |
 |---|---|---|
 | `a0a2162` | **菜单 / 消息框 / tooltip 用上编辑器的字体和皮肤色** | 改前 `#2f3438` 深板 + 17px Arial；改后皮肤浅底 + 11.5px MiSans |
-| `c51fb47` | **SETUP 页那行报「宿主有没有告诉我们 scale」** | `host scale: never asked · display 1.500 · window 1060 x 701` |
+| `c51fb47` | **SETTINGS 页那行报「宿主有没有告诉我们 scale」** | `host scale: never asked · display 1.500 · window 1060 x 701` |
 | `deaadc6` | **尺寸从锁死改成 75%~200% 区间**，宿主改尺寸 = 重排而不是拉伸 | 窗口强拉 1.5× → 重排、读数变 `SIZE 156%` |
 | 本轮补 | `Visualisers.h` 最后一处裸 `FontOptions`（曲线条的标签）换成 `uifont::font` | 全项目 `Source/` 只剩 `PluginEditor.cpp` 两处（`OFFICIAL_UI=ON` 才编，当前是死代码） |
 
@@ -147,8 +147,8 @@ call(9765, 'list')       # 850 个控件
 | 2 | `Desktop::getGlobalScaleFactor()` **不是显示器缩放**（150% 机器上也读 1.0），要用 `getDisplays().getPrimaryDisplay()->scale`。 |
 | 3 | `ComponentPeer::getBounds()` 是**逻辑**坐标不是物理像素（实测 1062×729 vs 实际 1593×1093）。 |
 | 4 | `grep showMenuAsync` 数出来的调用点含注释，本轮是 **21 条命中 = 18 处真调用**。 |
-| 5 | 想验证"菜单是不是同一套字"，`ERRA_SYNTH_SETUP=1` 走的是**构造期** `openSettings()`，那时还没有 peer，凡是要 peer 的数字都为空；要点顶栏 **SETUP 按钮（物理 x≈280, y≈66）** 走一遍真实路径。 |
-| 6 | 顶栏 SETUP 的坐标容易算错：截图的显示宽度和文件宽度不同（1593 vs 1080），**按显示坐标点会打到 SAVE**。 |
+| 5 | 想验证"菜单是不是同一套字"，`ERRA_SYNTH_SETUP=1` 走的是**构造期** `openSettings()`，那时还没有 peer，凡是要 peer 的数字都为空；要点顶栏 **SETTINGS 按钮（物理 x≈280, y≈66）** 走一遍真实路径。 |
+| 6 | 顶栏 SETTINGS 的坐标容易算错：截图的显示宽度和文件宽度不同（1593 vs 1080），**按显示坐标点会打到 SAVE**。 |
 | 7 | 换 commit 出包/装机必须 `-Configure`；不加的话戳还是上一次的，`pack-release.sh` 的一致性守卫会拒包。 |
 | 8 | `ERRA_GIT_COMMIT` 编进二进制 ⇒ **任何提交都改三格式的 md5**，判"两个包是不是同一份代码"不能只看 md5 相等。 |
 | 9 | 只 touch 单个 .cpp 的增量构建不可信（inline 头代码可能在别的 TU 里链接到旧版）；要 `touch Source/ui/*.h Source/ui/*.cpp` 再编，或直接 `-Configure`。 |
@@ -170,7 +170,7 @@ call(9765, 'list')       # 850 个控件
    （`setResizable(true,false)`）。要验：**Cubase/Nuendo、Studio One、REAPER、FL Studio、Bitwig**
    打开后窗口是否仍是 1060×701、拖大是否有重排、有没有宿主把窗口塞成奇怪比例。
    ⚠ 目前只在 standalone（强拉 1.5×）和 Ableton 上验过。
-2. **Live 那条 `host scale` 读数**。SETUP → DIAGNOSTICS 读那行：
+2. **Live 那条 `host scale` 读数**。SETTINGS → DIAGNOSTICS 读那行：
    - `never asked` ⇒ Live 是自己把窗口位图放大，插件侧无解，只能在 Live 里关掉该插件的
      **Auto-Scale Plugin Window**，然后用 SIZE 档位；
    - `1.500` ⇒ Live 报了缩放，本次区间改动正好接住它。

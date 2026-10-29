@@ -576,7 +576,7 @@ namespace osui
         //  Kept after the scanner started pruning links (collectPresets in
         //  PluginProcessor.cpp): that fix removes the one overlap this machine
         //  had, but a root pair can still overlap in ways the scan cannot see -
-        //  two SETUP paths beneath one another, a copy made by hand.  This is
+        //  two SETTINGS paths beneath one another, a copy made by hand.  This is
         //  the net under that, and it now costs nothing because it finds nothing.
         //
         //  What it was built for: Serum 2 Presets\Presets\S1 Presets is a

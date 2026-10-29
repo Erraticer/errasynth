@@ -3527,7 +3527,7 @@ namespace osui
             scannedRoot_ = signature;
         }
 
-        //  The roots are preferences (SETUP's CONTENT row and the three library
+        //  The roots are preferences (SETTINGS' CONTENT row and the three library
         //  rows), so they can move while this bar is alive. A bare scanned_ flag
         //  remembers "I looked once", not "I looked here", and would keep
         //  serving a listing of the folders the previous answer named.

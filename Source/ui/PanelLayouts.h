@@ -190,7 +190,7 @@ namespace osui
         //  in eleven dials at once, three columns of them, at 27px a cell -
         //  measured, not felt: 38 dials were on screen on this page. The split is
         //  Vital's own, so it is not a new invention to learn: those nine now
-        //  live on the SETUP overlay's OSC N ADV panel (oscAdvancedLayout,
+        //  live on the SETTINGS overlay's OSC N ADV panel (oscAdvancedLayout,
         //  below), where the same UI has always sent anyone who wanted them.
         //
         //  `wave_frame` is not here either, and it is not gone: the frame bar
@@ -277,7 +277,7 @@ namespace osui
     // `sample_on` is NOT listed - it is handed to ParamPanel as the panel's
     // switch (see the addPanel call), which is where the old column kept it.
     // The routing control `sample_destination` is NOT here either: it belongs
-    // with the other destinations on the SETUP overlay's ROUTING panel, and a
+    // with the other destinations on the SETTINGS overlay's ROUTING panel, and a
     // second copy of a routing switch is exactly the duplicate the claimed-
     // parameter accounting exists to prevent.
     //
@@ -962,7 +962,7 @@ namespace osui
             //  MPE is not in this card any more (2026-10-24): it is the lit
             //  button left of SKIN on the top bar. The reason is distance, not
             //  taste - "is this input an MPE controller" is a question asked
-            //  while playing, and the answer here took a SETUP click and a tab
+            //  while playing, and the answer here took a SETTINGS click and a tab
             //  click to reach. The parameter is still `mpe_enabled`; the bar
             //  claims it so it does not fall through to the MORE catch-all.
             { "SYSTEM", { "beats_per_minute", "oversampling",

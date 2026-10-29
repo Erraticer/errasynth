@@ -3,7 +3,7 @@
 //
 // Why the port needs this at all
 // ------------------------------
-// The SETUP page already exports a bundle, but that button needs a hand. An AI
+// The SETTINGS page already exports a bundle, but that button needs a hand. An AI
 // agent asked to work out why a patch misbehaves cannot click it, and neither
 // can a script running on a tester's machine; and "external AI can drive this
 // synth" is one of the two things this fork exists for, so the export has to be

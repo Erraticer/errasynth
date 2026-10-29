@@ -115,7 +115,7 @@ private:
     juce::String handleTranscribe (const nlohmann::json& request, const nlohmann::json& envelope);
 
     // plan / collect / open the diagnostics bundle. Same osui::diagnostics the
-    // SETUP page's button calls, so an agent that cannot click still gets the
+    // SETTINGS page's button calls, so an agent that cannot click still gets the
     // list the user would have seen.
     juce::String handleDiagnostics (const nlohmann::json& request, const nlohmann::json& envelope);
 

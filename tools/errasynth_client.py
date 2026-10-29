@@ -364,7 +364,7 @@ class Client:
 
     def diagnostics(self, action: str = "plan", save_to: str | None = None,
                     options: dict | None = None) -> dict:
-        """The SETUP page's SAVE BUNDLE, reachable without a hand to click it.
+        """The SETTINGS page's SAVE BUNDLE, reachable without a hand to click it.
 
         action="plan" lists every entry a bundle would carry and writes nothing -
         not even the log rotation, which comes back as a number instead of being

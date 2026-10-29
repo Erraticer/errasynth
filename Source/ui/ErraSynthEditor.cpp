@@ -3,7 +3,7 @@
 #include "../WavetableFileFormat.h" // errawt::pickerPattern - what the browser counts
 #include <cmath>
 #include "AiPage.h"
-#include "Diagnostics.h"            // the SETUP page's log/trace export
+#include "Diagnostics.h"            // the SETTINGS page's log/trace export
 #include "FxPedals.h"
 #include "ImportReport.h"
 #include "ModDrag.h"                // osui::moddrag::trace - the drag trail, and the mascot's
@@ -478,7 +478,7 @@ namespace osui
             menu.addSubMenu ("Character", characters);
 
             //  How big the character is, on the window itself rather than in
-            //  SETUP, for the same reason Character is here: it is a property of
+            //  SETTINGS, for the same reason Character is here: it is a property of
             //  this window, not of the synth.  Ticked against the setting rather
             //  than against the current size, so a hand-edited file that snapped
             //  to a step still shows which step is in force.
@@ -759,7 +759,7 @@ namespace osui
         save_.onClick = [this] { showSaveMenu(); };
         addAndMakeVisible (save_);
 
-        // SETUP opens the overlay that holds what the VOICE and MIX tabs used
+        // SETTINGS opens the overlay that holds what the VOICE and MIX tabs used
         // to. It sits with the other bar buttons rather than on any page,
         // because voice management, routing and output are not about one page
         // - they are the patch as a whole.
@@ -774,7 +774,7 @@ namespace osui
         mascot_.onClick = [this] { if (onMascot != nullptr) onMascot(); };
         addAndMakeVisible (mascot_);
 
-        // The editor's own size. On the bar rather than in SETUP because a user
+        // The editor's own size. On the bar rather than in SETTINGS because a user
         // who cannot read this window is not going to find it inside a window
         // they cannot read, and its text carries the current step so the answer
         // is visible without opening the menu. The steps themselves - and why
@@ -803,7 +803,7 @@ namespace osui
         addAndMakeVisible (skin_);
         updateSkinButton();
 
-        // The MPE gate, immediately left of SKIN. It moved here from SETUP's
+        // The MPE gate, immediately left of SKIN. It moved here from SETTINGS'
         // second tab on 2026-10-24 - see the note on the member.
         //
         // It reads as a lit button rather than as a switch in a box because
@@ -820,7 +820,7 @@ namespace osui
         ostheme::skinColour (mpe_, juce::TextButton::textColourOffId, osui::kHeadingText);
         mpe_.setTooltip ("MPE: read the MIDI input as an MPE controller "
                          "(per-note bend, slide and pressure). It used to live in "
-                         "SETUP \xe2\x96\xb8 OUTPUT & ROUTING \xe2\x96\xb8 SYSTEM.");
+                         "SETTINGS \xe2\x96\xb8 OUTPUT & ROUTING \xe2\x96\xb8 SYSTEM.");
         mpe_.onClick = [this] { toggleMpe(); };
         addAndMakeVisible (mpe_);
 
@@ -1214,7 +1214,7 @@ namespace osui
 
             if (id == kLibrarySettingsItem)
             {
-                // Same overlay the SETUP button opens; the menu item is here
+                // Same overlay the SETTINGS button opens; the menu item is here
                 // because a missing library is noticed while looking at the
                 // browser, not while looking at the bar.
                 if (safe->onSetup != nullptr)
@@ -1357,11 +1357,20 @@ namespace osui
     {
         auto r = getLocalBounds().reduced (osui::metrics::kPageEdgeX,
                                            osui::metrics::kPageEdgeY);
-        import_.setBounds (r.removeFromLeft (80));
+        //  IMPORT gave up 6 of its 80 for the button beside it: "IMPORT" is six
+        //  characters on a face of 11.44px and its own padding is 14, so 74 still
+        //  fits it without shrinking, while 80 was slack nobody could see.
+        import_.setBounds (r.removeFromLeft (74));
         r.removeFromLeft (osui::metrics::kGapGroup);
         save_.setBounds (r.removeFromLeft (64));
         r.removeFromLeft (osui::metrics::kGapGroup);
-        setup_.setBounds (r.removeFromLeft (64));
+        //  SETTINGS is the one word on this bar that did not fit its own name.
+        //  At this face eight capitals measure about 61px and the button spends
+        //  14 on padding, so 64 held "SETUP" and would have left "SETTINGS" to
+        //  drawFittedText - which answers by shrinking the type, and a label 3%
+        //  smaller than its neighbours reads as a different kind of control (the
+        //  same argument that keeps SKIN and MPE at one face). 84 is 61 + 14 + 9.
+        setup_.setBounds (r.removeFromLeft (84));
         r.removeFromLeft (osui::metrics::kGapSection);
         // From the right end: the control port, then the report. Neither has
         // moved - the preset arrows used to come out of this end too and now
@@ -1732,7 +1741,7 @@ namespace osui
         //  width this card actually gives the page (cw 210) are: voice 263,
         //  portamento 105, wheels 105, global 184, display 158, routing 114,
         //  osc adv 330 each, and the MORE catch-all 1040. Three across that is
-        //  1841px of panels in a 494px page, so five sixths of SETUP sat below
+        //  1841px of panels in a 494px page, so five sixths of SETTINGS sat below
         //  the fold and the whole thing read as one long strip of knobs.
         //
         //  Split by what the panels are for, not by height: the grouping then
@@ -2205,7 +2214,7 @@ namespace osui
         //  the title walked rightwards across the card the longer the overlay
         //  stayed open - measured at x=318 in a 1060-wide window, where a single
         //  paint puts it at 34.
-        g.drawText (bundleMode_ ? "EXPORT" : "SETUP", header_.withWidth (80),
+        g.drawText (bundleMode_ ? "EXPORT" : "SETTINGS", header_.withWidth (96),
                     juce::Justification::centredLeft, false);
         g.setFont (osui::labelFont (10.5f));
         g.setColour (osui::kBodyText.withAlpha (0.6f));
@@ -5073,7 +5082,7 @@ void ErraSynthEditor::buildPages()
     //  used to take a column here and have both moved out to pages of their
     //  own; what is left is the set of modules you actually layer into a voice.
     //  The fixed-n row arithmetic in ModuleColumn is what makes 27px cells
-    //  legible. The routing controls (`*_destination`) live behind the SETUP
+    //  legible. The routing controls (`*_destination`) live behind the SETTINGS
     //  overlay, next to the other patch-wide controls.
     {
         auto* page = new osui::ModuleTrainPage (proc_);
@@ -5093,7 +5102,7 @@ void ErraSynthEditor::buildPages()
         // test.
         page->setWavetableEditHandler ([this] (int osc) { openWavetablePage (osc); });
 
-        // Same bookkeeping the panel pages do: the catch-all on the SETUP
+        // Same bookkeeping the panel pages do: the catch-all on the SETTINGS
         // overlay must not offer a second copy of anything the train placed.
         // A column names its rows index-free - ModuleColumn::buildRows stamps
         // the prefix on when it builds them - so the claim has to derive the
@@ -5140,7 +5149,7 @@ void ErraSynthEditor::buildPages()
         // grow a second, always-visible copy there. The frame one is newer: the
         // column stopped carrying a FRAME dial when the bar took the parameter
         // over, and an unclaimed name would have put that dial straight back on
-        // the SETUP overlay.
+        // the SETTINGS overlay.
         for (int i = 1; i <= 3; ++i)
         {
             claimed.insert ("osc_" + std::to_string (i) + "_view_2d");
@@ -5167,11 +5176,11 @@ void ErraSynthEditor::buildPages()
     //  The sample engine used to be the fourth column of the OSC train, where
     //  it had 104px, a picture and two dials - the rest of its ten parameters
     //  were only reachable through the chips under it. It is a page of its own
-    //  now: a ParamPage, the same shape the SETUP overlay uses, so nothing new
+    //  now: a ParamPage, the same shape the SETTINGS overlay uses, so nothing new
     //  had to be built to give it room. `sample_on` is the panel's switch;
     //  everything else is the layout's rows. The editor claims the same
     //  parameters here that the train used to claim for its column, so the MORE
-    //  catch-all on SETUP still does not grow a second copy of them.
+    //  catch-all on SETTINGS still does not grow a second copy of them.
     //
     //  The waveform comes back as the panel's header view. The train got it for
     //  free - a column hosts an EngineView above its knobs - and a plain
@@ -5261,12 +5270,12 @@ void ErraSynthEditor::buildPages()
     //  only for a position that currently holds a module
     //  (UserModulesPage::rebuild walks chain()->modules()). With the rack empty
     //  there are no cards at all, nothing names the 64 slots, and every one of
-    //  them falls through to the SETUP overlay's MORE catch-all as a wall of
+    //  them falls through to the SETTINGS overlay's MORE catch-all as a wall of
     //  dials that read 0 and control nothing - the panel a user opens SETTINGS
     //  to find.
     //
     //  Claimed here rather than at the MODULES page below on purpose: the
-    //  catch-all's ledger is settled at the end of the SETUP block and this is
+    //  catch-all's ledger is settled at the end of the SETTINGS block and this is
     //  the last point before it. The claim deliberately does not depend on what
     //  is loaded - a parameter the engine has belongs to the page that draws it,
     //  whether or not that page has anything to draw today.
@@ -5274,9 +5283,9 @@ void ErraSynthEditor::buildPages()
         for (int slot = 0; slot < osui::kUserModSlotsPerPosition; ++slot)
             claimed.insert (osui::userModSlotName (pos, slot));
 
-    // ---- SETUP overlay: the former VOICE and MIX tabs -----------------------
+    // ---- SETTINGS overlay: the former VOICE and MIX tabs -----------------------
     //  The macros are the dock's now, so they are not repeated here. Everything
-    //  else that is not a source or an effect lives behind the SETUP button:
+    //  else that is not a source or an effect lives behind the SETTINGS button:
     //  none of it is something a patch edit reaches for every minute, and two
     //  half-empty tabs were two places to look before finding none of it.
     //  The catch-all group comes along too, so the editor still cannot
@@ -5356,7 +5365,7 @@ void ErraSynthEditor::buildPages()
     }
 
     // ---- the SKIN designer --------------------------------------------------
-    //  Built here and hidden, the shape the SETUP overlay has. It is handed the
+    //  Built here and hidden, the shape the SETTINGS overlay has. It is handed the
     //  skins folder rather than looking it up: the directory belongs to the
     //  processor, and one answer to that question is enough (Theme.h
     //  applyByName).

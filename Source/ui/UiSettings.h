@@ -316,7 +316,7 @@ namespace osui
         // empty string means "find it the usual way" - the env hook, then the
         // standard install location - so a user only types a path when the
         // default guess is wrong. The AI page reads these through the library
-        // commands; the SETUP card edits them here.
+        // commands; the SETTINGS card edits them here.
         const juce::String& serumDir() const { return serumDir_; }
         const juce::String& serum2Dir() const { return serum2Dir_; }
         const juce::String& vitalDir() const { return vitalDir_; }
@@ -345,7 +345,7 @@ namespace osui
         //  Where generated clips and baked takes are written. Empty means the
         //  content tree's own Generated\ folder, which is what every build up to
         //  now used and what a fresh install still uses - this is an *extra*
-        //  answer, not a replacement, so a user who never opens SETUP gets
+        //  answer, not a replacement, so a user who never opens SETTINGS gets
         //  exactly the folder they had.
         //
         //  It is a separate preference from contentDir on purpose: content is
