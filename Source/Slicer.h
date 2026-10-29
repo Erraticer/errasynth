@@ -88,6 +88,20 @@ struct Options
     //  9.3/s and would be refused, which is correct: 280 hi-hats are not a kit,
     //  they are a loop, and the answer is to load a shorter excerpt.
     float maxDensityPerSecond = 8.0f;
+
+    //  Cut it anyway. The number above is a judgement about material ("this is
+    //  a loop, not a kit") and a judgement can be wrong about a file the user
+    //  knows better than the detector does - a dense break, a hi-hat pattern
+    //  they deliberately want mapped out.
+    //
+    //  What this does *not* do is simply lift the ceiling. There are still only
+    //  maxSlices keys, and the pieces kept by that ceiling are the ones from the
+    //  start in time order - so "ignore the guard" would hand back the opening
+    //  seconds of a selection the user framed as a whole, with nothing to say
+    //  the rest existed. With this on, the cuts are instead thinned to one per
+    //  equal window across the whole material: same count, all of it covered.
+    //  See `thinOnePerWindow` in Slicer.cpp.
+    bool force = false;
 };
 
 struct Result
@@ -104,6 +118,15 @@ struct Result
     int droppedSilent = 0;
     int droppedOver = 0;            //  past maxSlices
     float density = 0.0f;           //  hits per second the detector found
+
+    //  Written only when the density guard fired, in both directions: a caller
+    //  that was refused needs the number to *offer* the cut ("cut anyway (64)")
+    //  and a caller that forced it needs the number to report what it got. It is
+    //  computed from the same onset list the guard looked at, so the promise and
+    //  the delivery are the same number by construction - a button that says 64
+    //  and delivers 61 would be worse than no button.
+    int forcedPieces = 0;
+    bool forced = false;            //  `pieces` below came through Options::force
 
     float threshold = 0.0f;         //  the margin that was used, for the report
 

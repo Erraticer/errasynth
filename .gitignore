@@ -87,6 +87,15 @@ tools/note_pattern_test.exe.manifest
 tools/note_pattern_test.txt
 tools/note_pattern_test_obj/
 
+# and for tools/slice_force_test.ps1: when the slicer refuses a continuous
+# sound, does the offer it makes ("cut anyway, N keys") match what that press
+# then delivers. The probe compiles Source\Slicer.cpp itself instead of linking
+# the archive - the point is to measure a change that is not built yet.
+tools/slice_force_test.exe
+tools/slice_force_test.exe.manifest
+tools/slice_force_test.txt
+tools/slice_force_test_obj/
+
 # the A1 double-build (tools/zone_dump.ps1 + zone_compare.ps1). Same bargain
 # again: the scripts are tracked because they are the numeric half of "nothing
 # regressed", the artefacts are not - two 4 MB float blobs are exactly what a

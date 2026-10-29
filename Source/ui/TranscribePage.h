@@ -176,8 +176,12 @@ private:
     //  button. Same thread either way - the cut publishes a bank the audio
     //  thread reads and then switches controls on, and those setters are
     //  message-thread APIs. See docs/SLICE_TO_KIT.md.
-    void beginCut();
-    void runCut();      // the blocking part, one turn after beginCut
+    //  `force` is the second press of the second exit: cut material the detector
+    //  called continuous anyway. It describes *this* press and is not stored,
+    //  because the guard is right about most material - a sticky flag would
+    //  quietly turn every later re-cut into a forced one.
+    void beginCut (bool force);
+    void runCut (bool force);   // the blocking part, one turn after beginCut
     void finishCut (const ErraSynthAudioProcessor::SliceKitReport&);
 
     /** Cuts again with the last span, nudging one knob. The kit is published
@@ -236,6 +240,12 @@ private:
     //  after a cut has landed, the hand-over only when there is a kit to open.
     juce::TextButton scopeSel_, scopeAll_, moreHits_, fewerHits_, baseKey_, openKit_;
 
+    //  And the one button that appears on a refusal instead of on a result:
+    //  "cut anyway (64)", offered only when the refusal was the density guard -
+    //  the other refusals (no transients at all, every piece too short) are not
+    //  opinions that a second press could overrule.
+    juce::TextButton cutAnyway_;
+
     juce::File file_;
     std::vector<float> pcm_;          // mono, at the file's own rate
     std::vector<float> peaksLo_, peaksHi_;
@@ -278,6 +288,13 @@ private:
     int    kitReplaced_ = 0;     //  rows the zone table had before this cut
     double kitMs_ = 0.0;
     juce::String kitDetail_;     //  the detector's own sentence, on a refusal
+
+    //  A refusal's offer, in two numbers: how many keys the forced cut would
+    //  fill (zero means this refusal is not the density guard, so there is no
+    //  button) and how many cuts were found to spread them over.
+    int    kitForcePieces_ = 0;
+    int    kitOnsets_ = 0;
+    bool   kitForced_ = false;   //  the kit on the table came through that offer
 
     //  The knobs the last cut used, kept so the row's three buttons can cut
     //  again from exactly the same material with one of them moved. Not reset by
