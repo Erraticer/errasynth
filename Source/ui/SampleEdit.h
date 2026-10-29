@@ -459,6 +459,74 @@ namespace osui::sampleedit
         return wanted;           // unreachable for a table of at most kMaxZones rows
     }
 
+    //  Bake the edit and write it to exactly the file the caller named.
+    //
+    //  This is the second half of bakeToFile, and the split is the point: both
+    //  exits write the same bytes through the same envelope, so a clip that
+    //  sounds right dragging out cannot be wrong saving as. Only the *name*
+    //  differs - and every naming rule bakeToFile owns is wrong for Save as:
+    //  `_edit` on a name the user typed, a folder the synth picked instead of
+    //  the one they chose, and, worst, moving to the next free name when the
+    //  target already exists. In Generated\ that is the right bargain (it is the
+    //  synth's own scratch folder and a repeat export of a row replaces the last
+    //  one); in a folder the user picked it is a silent replacement of a file
+    //  they never named.
+    //
+    //  So `target` is taken verbatim: no suffix, no rename, no directory of its
+    //  own. Overwriting is left to whoever asked - the save dialog's
+    //  warnAboutOverwriting, which is one question asked once. Asking a second
+    //  time here would be a second chance to refuse something already agreed to.
+    inline bool writeBakedFile (const Pcm& pcm, const Edit& e, const juce::File& target,
+                                juce::String& whyNot)
+    {
+        whyNot.clear();
+
+        if (! pcm.ok())
+        {
+            whyNot = "the sample's file could not be read";
+            return false;
+        }
+
+        const auto dir = target.getParentDirectory();
+        if (! dir.isDirectory() && ! dir.createDirectory())
+        {
+            whyNot = "cannot write into " + dir.getFullPathName();
+            return false;
+        }
+
+        auto buffer = bake (pcm, e);
+        if (buffer.getNumSamples() <= 0)
+        {
+            whyNot = "the trim leaves nothing to write";
+            return false;
+        }
+
+        if (! writeWav (target, buffer, pcm.sampleRate))
+        {
+            whyNot = "could not write " + target.getFileName();
+            return false;
+        }
+
+        return true;
+    }
+
+    //  Where a Save as starts, before the user has said anything: the stem they
+    //  will most likely keep, in the folder the synth already writes to.
+    //
+    //  No `_edit` even though the file *is* an edited bake, because this name is
+    //  the user's to type. `_edit` exists to stop a drag round trip from growing
+    //  `a_edit_edit.wav`; a save-as never goes back through the drag. A stem that
+    //  already ends in `_edit` (a sample loaded from a previous export) is
+    //  stripped rather than doubled - same rule as the drag.
+    inline juce::File saveAsDefaultFile (const juce::File& dir, const juce::String& stem)
+    {
+        auto base = juce::File::createLegalFileName (stripEditSuffix (stem).trim());
+        if (base.isEmpty())
+            base = "sample";
+
+        return dir.getChildFile (base).withFileExtension (".wav");
+    }
+
     // Where the export lands, and what it is called. The name is the sample's own
     // with `_edit` appended, in the folder the synth already uses for material it
     // wrote on the user's behalf - so the file that leaves is findable afterwards,
@@ -476,13 +544,6 @@ namespace osui::sampleedit
         if (! dir.isDirectory() && ! dir.createDirectory())
         {
             whyNot = "cannot write into " + dir.getFullPathName();
-            return {};
-        }
-
-        auto buffer = bake (pcm, e);
-        if (buffer.getNumSamples() <= 0)
-        {
-            whyNot = "the trim leaves nothing to write";
             return {};
         }
 
@@ -509,11 +570,11 @@ namespace osui::sampleedit
             }
         }
 
-        if (! writeWav (file, buffer, pcm.sampleRate))
-        {
-            whyNot = "could not write " + file.getFileName();
+        // The write itself, including the "nothing left after the trim" case,
+        // is the same one Save as uses.
+        if (! writeBakedFile (pcm, e, file, whyNot))
             return {};
-        }
+
         return file;
     }
 

@@ -25,7 +25,12 @@
 // rows names both rows after it - and bakeToFile deletes and rewrites, so the
 // second drag silently replaced the first one's file.
 //
-// 21 checks, no PASS/FAIL notion beyond "the numbers match".
+// D14-D22 are the save-as exit, which is the same bake under a name the *user*
+// chose. Those rules cannot live in bakeToFile, so the writer was split into a
+// nameless half (writeBakedFile) and a naming half (bakeToFile) - and the two
+// have to keep producing the same bytes.
+//
+// 30 checks, no PASS/FAIL notion beyond "the numbers match".
 
 #include "ui/SampleEdit.h"
 
@@ -314,6 +319,149 @@ int main()
         check ("an unnamed row produces no stem",
                stemFor (unnamed, 0).isEmpty(),
                "the drag falls back to the sample's name, then to \"sample\"");
+
+        // --- D14-D21. Save as: the user names the file, this code does not ----
+        //
+        // bakeToFile's three naming rules are right for Generated\ and wrong
+        // everywhere else - a suffix on a name the user typed, a folder the
+        // synth picked, and "take the next free name" where the user meant
+        // "replace this one". So the writer was split in two and Save as goes
+        // through the nameless half.
+        //
+        // What is asserted here is the split, not the dialog: the dialog is a
+        // system window, and the only part of it worth testing is whether the
+        // writer behind it honours what it was handed.
+        const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                             .getChildFile ("errasynth_saveas_test");
+        dir.deleteRecursively();
+        dir.createDirectory();
+
+        osui::sampleedit::Pcm baked;
+        baked.buffer.setSize (1, kFrames);
+        baked.buffer.copyFrom (0, 0, a.data(), kFrames);
+        baked.sampleRate = kRate;
+
+        const osui::sampleedit::Edit plain;        // the whole file, no fades, no level
+
+        // D14. The name is used verbatim - no `_edit`, nothing appended.
+        {
+            const auto target = dir.getChildFile ("my hit.wav");
+            juce::String why;
+            const bool ok = osui::sampleedit::writeBakedFile (baked, plain, target, why);
+            check ("Save as uses the name it was given, not the drag's rule",
+                   ok && target.existsAsFile() && target.getFileName() == "my hit.wav",
+                   "wrote \"" + target.getFileName().toStdString() + "\""
+                       + " why=\"" + why.toStdString() + "\"");
+        }
+
+        // D15. A folder that does not exist yet is made rather than refused.
+        {
+            const auto target = dir.getChildFile ("a").getChildFile ("b").getChildFile ("deep.wav");
+            juce::String why;
+            const bool ok = osui::sampleedit::writeBakedFile (baked, plain, target, why);
+            check ("a folder the user typed is created if it is missing",
+                   ok && target.existsAsFile(),
+                   target.getFullPathName().toStdString() + " why=\"" + why.toStdString() + "\"");
+        }
+
+        // D16. Saving over a name replaces that file. The dialog already asked
+        // "replace it?" - moving aside to `name 2.wav` would answer that
+        // question with something the user did not ask for.
+        {
+            const auto target = dir.getChildFile ("replace.wav");
+            juce::String why;
+            osui::sampleedit::writeBakedFile (baked, plain, target, why);
+            const auto firstSize = target.getSize();
+
+            osui::sampleedit::Edit half = plain;
+            half.out = 0.5f;
+            osui::sampleedit::writeBakedFile (baked, half, target, why);
+            const auto secondSize = target.getSize();
+
+            int wavs = 0;
+            for (const auto& entry : juce::RangedDirectoryIterator (dir, false, "replace*"))
+                if (entry.getFile().hasFileExtension ("wav"))
+                    ++wavs;
+
+            check ("saving over the same name replaces it instead of moving aside",
+                   wavs == 1 && secondSize > 0 && secondSize < firstSize,
+                   "files named replace*= " + std::to_string (wavs)
+                       + ", bytes " + std::to_string (firstSize) + " -> "
+                       + std::to_string (secondSize));
+        }
+
+        // D17. The writer's own guard, for the case the page catches first.
+        {
+            osui::sampleedit::Pcm nothing;                 // no buffer, no rate
+            const auto target = dir.getChildFile ("nothing.wav");
+            juce::String why;
+            const bool ok = osui::sampleedit::writeBakedFile (nothing, plain, target, why);
+            check ("nothing behind the picture is refused, with a reason",
+                   ! ok && ! target.existsAsFile() && why.isNotEmpty(),
+                   "ok=" + std::to_string (ok ? 1 : 0) + " why=\"" + why.toStdString() + "\"");
+        }
+
+        // D18-D20. The name the dialog offers first.
+        {
+            const auto one  = osui::sampleedit::saveAsDefaultFile (dir, "kick");
+            const auto two  = osui::sampleedit::saveAsDefaultFile (dir, "kick_edit");
+            const auto none = osui::sampleedit::saveAsDefaultFile (dir, "   ");
+
+            check ("the offered name carries no _edit",
+                   one.getFileName() == "kick.wav",
+                   "\"kick\" -> \"" + one.getFileName().toStdString() + "\"");
+
+            check ("a name that already ends in _edit is not doubled",
+                   two.getFileName() == "kick.wav",
+                   "\"kick_edit\" -> \"" + two.getFileName().toStdString() + "\"");
+
+            check ("a blank name still offers something",
+                   none.getFileName() == "sample.wav",
+                   "\"   \" -> \"" + none.getFileName().toStdString() + "\"");
+        }
+
+        // D21. The drag's path is unchanged by the split - it still names the
+        // file itself, `_edit` and all. A refactor that quietly made the drag
+        // adopt Save as's naming would break every host that already imported
+        // the previous export.
+        {
+            juce::String why;
+            const auto out = osui::sampleedit::bakeToFile (baked, plain, dir, "kick", why);
+            check ("the drag's own path still appends _edit",
+                   out.existsAsFile() && out.getFileName() == "kick_edit.wav",
+                   "\"" + out.getFileName().toStdString() + "\" why=\""
+                       + why.toStdString() + "\"");
+        }
+
+        // D22. And the two share the audio: same baked, same edit, same bytes.
+        // This is the whole reason for the split - "a clip that sounds right in
+        // one cannot be wrong in the other".
+        {
+            osui::sampleedit::Edit shaped = plain;
+            shaped.in = 0.1f;
+            shaped.out = 0.9f;
+            shaped.fadeIn = 0.05f;
+            shaped.fadeOut = 0.07f;
+            shaped.curveIn = osui::sampleedit::kCurveMin;
+            shaped.curveOut = osui::sampleedit::kCurveS;
+            shaped.levelDb = -3.0f;
+
+            juce::String why;
+            const auto viaDrag = osui::sampleedit::bakeToFile (baked, shaped, dir, "same", why);
+            const auto viaSave = dir.getChildFile ("saved elsewhere.wav");
+            const bool wrote = osui::sampleedit::writeBakedFile (baked, shaped, viaSave, why);
+
+            juce::MemoryBlock left, right;
+            const bool readLeft  = viaDrag.loadFileAsData (left);
+            const bool readRight = viaSave.loadFileAsData (right);
+
+            check ("both exits write the same bytes for the same edit",
+                   wrote && readLeft && readRight && left == right,
+                   std::to_string (left.getSize()) + " bytes from the drag, "
+                       + std::to_string (right.getSize()) + " from Save as");
+        }
+
+        dir.deleteRecursively();
     }
     catch (const std::exception& e)
     {

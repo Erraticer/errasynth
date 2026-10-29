@@ -62,7 +62,7 @@ namespace osui
         explicit RecordingPage (ErraSynthAudioProcessor& p)
             : proc_ (p), recorder_ (p.recorder())
         {
-            for (auto* b : { &rec_, &srcOut_, &srcIn_, &lim3_, &lim5_, &lim10_, &toSample_ })
+            for (auto* b : { &rec_, &srcOut_, &srcIn_, &lim3_, &lim5_, &lim10_, &toSample_, &saveAs_ })
             {
                 dress (*b, false);
                 addAndMakeVisible (*b);
@@ -102,6 +102,14 @@ namespace osui
             toSample_.onClick = [this] { sendToSample(); };
             toSample_.setTooltip ("Bake the edit and load the result into the sample oscillator");
 
+            //  The third exit: the same bake, written where the user points
+            //  instead of into Generated\ and instead of into the sample slot.
+            //  It is a separate button rather than a modifier on the other two
+            //  because "save this to my desktop" is a different intent, not a
+            //  variation on "load this into the synth".
+            saveAs_.onClick = [this] { if (view_ != nullptr) view_->saveEditedSampleAs(); };
+            saveAs_.setTooltip ("Save the take, with this edit applied, to a folder you pick");
+
             readout_.setFont (osui::valueFont (13.0f));
             ostheme::skinColour (readout_, juce::Label::textColourId, kHeadingText);
             readout_.setJustificationType (juce::Justification::centredLeft);
@@ -116,6 +124,23 @@ namespace osui
             view_->setTooltip ("Drag the crosshair out to write the take as a wav; "
                                "the grips trim it, fade it and set its level");
             addAndMakeVisible (*view_);
+
+            //  The right button on the take opens the same menu the SAMPLE page
+            //  has, and this page has a line to say what happened - so it takes
+            //  the report instead of letting the view raise an alert.
+            view_->onSavedAs = [this] (const juce::File& file, const juce::String& whyNot)
+            {
+                if (! file.existsAsFile())
+                {
+                    info_.setText ("could not save the take: " + whyNot,
+                                   juce::dontSendNotification);
+                    return;
+                }
+
+                info_.setText ("saved  " + file.getFileName() + "   ->   "
+                                   + file.getParentDirectory().getFullPathName(),
+                               juce::dontSendNotification);
+            };
 
             setSource (RecordSource::out);
             setLimit (UiSettings::get().recLimitSeconds());
@@ -163,6 +188,7 @@ namespace osui
                 if (! rolling)
                     finishTake();
                 toSample_.setEnabled (! rolling_ && takeLive_);
+                saveAs_.setEnabled (! rolling_ && takeLive_);
             }
 
             // Only while it is moving. A 30 Hz repaint of a still page is the
@@ -233,6 +259,7 @@ namespace osui
             moddrag::trace (line ("lim5",  lim5_));
             moddrag::trace (line ("lim10", lim10_));
             moddrag::trace (line ("send",  toSample_));
+            moddrag::trace (line ("save",  saveAs_));
             moddrag::trace (line ("info",  info_));
 
             // The page's own state, next to the rectangles that act on it. A
@@ -242,7 +269,8 @@ namespace osui
                             + " limit=" + juce::String (limit_)
                             + " take=" + juce::String (takeNumber_)
                             + " live=" + juce::String (takeLive_ ? 1 : 0)
-                            + " send=" + juce::String (toSample_.isEnabled() ? 1 : 0));
+                            + " send=" + juce::String (toSample_.isEnabled() ? 1 : 0)
+                            + " save=" + juce::String (saveAs_.isEnabled() ? 1 : 0));
 
             // What the picture is drawing against, on the same beat as the
             // rectangles. A waveform that is not moving and a waveform that is
@@ -355,11 +383,13 @@ namespace osui
             led_ = b.removeFromLeft (18).withSizeKeepingCentre (9, 9).toFloat();
             b.removeFromLeft (osui::metrics::kGapHair);
 
-            // The right-hand exit is placed before the readout so the readout
-            // absorbs whatever is left rather than the button being squeezed -
-            // the button is the one thing on the row that must not come out
-            // shorter than its own label.
+            // The right-hand exits are placed before the readout so the readout
+            // absorbs whatever is left rather than a button being squeezed - a
+            // button is the one thing on the row that must not come out shorter
+            // than its own label.
             toSample_.setBounds (b.removeFromRight (kSendW));
+            b.removeFromRight (osui::metrics::kGapChip);
+            saveAs_.setBounds (b.removeFromRight (kSaveW));
             b.removeFromRight (osui::metrics::kGapGroup);
             readout_.setBounds (b);
         }
@@ -376,6 +406,7 @@ namespace osui
         static constexpr int kSrcW     = 50;
         static constexpr int kLimW     = 44;
         static constexpr int kSendW    = 100;
+        static constexpr int kSaveW    = 82;    // "SAVE AS" plus its padding
 
         static constexpr int kMaxLimit = 10;
 
@@ -576,11 +607,13 @@ namespace osui
             for (auto* b : { &lim3_, &lim5_, &lim10_ })
                 b->setEnabled (! rolling_);
 
-            // Nothing to send while it is still recording. The other half of this
+            // Nothing to write while it is still recording - for either exit: the
+            // file they would write does not exist yet. The other half of this
             // - a take that exists at all - is decided in syncFromEngine once
             // finishTake has run, because at this point in a *stop* the take is
             // one tick away from existing.
             toSample_.setEnabled (false);
+            saveAs_.setEnabled (false);
 
             if (rolling_)
                 info_.setText ("recording " + juce::String (limit_) + " seconds of the synth's own output",
@@ -654,6 +687,7 @@ namespace osui
         juce::TextButton lim5_ { "5s" };
         juce::TextButton lim10_ { "10s" };
         juce::TextButton toSample_ { "TO SAMPLE" };
+        juce::TextButton saveAs_ { "SAVE AS" };
         juce::Label readout_;
         juce::Label info_;
         std::unique_ptr<SampleView> view_;
