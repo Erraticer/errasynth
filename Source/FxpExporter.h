@@ -404,6 +404,73 @@ namespace vital2fxp
         Chunk& chunk;
     };
 
+    // ---- neutral defaults ---------------------------------------------------
+    //  The chunk is built in a zero-filled buffer and every one of the 299
+    //  parameter slots is stored *normalised*, so zero is the bottom of that
+    //  knob's range, not its centre. For most slots the bottom is harmless.
+    //  For the handful that gate audio it is silence - and that is exactly what
+    //  an exported preset used to sound like: Serum opened the file, drew the
+    //  right name and author, and played nothing. MasterVol (slot 0) had never
+    //  been written by this writer at all.
+    //
+    //  So: MasterVol is 0.000 in every file we produced, and across 1500
+    //  presets of the local library it is 0.700 at the median with a 10th
+    //  percentile of 0.507 - not one preset sits anywhere near 0. The audit
+    //  that produced that number is _scratch/fxp_silence_audit.py; it diffs
+    //  every slot between the library and one of our exports.
+    //
+    //  Everything below is a format constant in the same sense as
+    //  applyFormatConstants(): a value the library carries whether or not the
+    //  author ever touched that knob. None of it is a tone choice, which is why
+    //  it is safe for the conversions to overwrite any of it afterwards - and
+    //  for the slots they do write (oscillator level, unison, filter, envelopes)
+    //  they do exactly that, because this runs before all of them.
+    inline void applyNeutralDefaults (Params& P)
+    {
+        // ---- the two that decide whether a note makes any sound ------------
+        //  MasterVol: 70% is Serum's own factory default and the library's
+        //  median. Read from the preset, not from the engine: a patch's master
+        //  volume travels with the patch, and taking the host's live gain here
+        //  would bake a mixing decision into a sound design.
+        P.raw ("MasterVol", 0.7f);
+        //  Amp. is not a knob - its range entry is 0..0 - and all 1500 presets
+        //  store exactly 0.5. Whatever Serum does with the slot, 0.5 is the
+        //  only value ever observed inside a file that plays.
+        P.raw ("Amp.", 0.5f);
+
+        // ---- keyboard tracking ---------------------------------------------
+        //  1.0 at the 10th percentile as well as the median, i.e. unanimous. At
+        //  0 the oscillator ignores the keyboard and every key plays one fixed
+        //  frequency, which a player reports as "broken" long before "silent".
+        P.raw ("OscAPitchTrack", 1.0f);
+        P.raw ("OscBPitchTrack", 1.0f);
+
+        // ---- the rest of the neutral frame ---------------------------------
+        P.raw ("Mast.Tun", 0.5f);            // 0 cents, not -100
+        P.raw ("Pitch Bend", 0.5f);
+        P.raw ("Bend U", 0.542f);            // library median: 2 semitones
+        P.raw ("Bend D", 0.458f);
+        P.raw ("PortCurve", 0.5f);
+        P.raw ("Fil Stereo", 0.5f);
+        P.raw ("Sub Osc Pan", 0.5f);
+        P.raw ("Chaos1 Rate", 0.251f);
+        P.raw ("Chaos2 Rate", 0.251f);
+
+        //  Per-oscillator slots no conversion writes. Zero is the wrong end of
+        //  every one of them: UniBlend 0 is fully dry unison, Uni LR 0 collapses
+        //  the stereo spread to one side, CoarsePit 0 is a detune of -100%.
+        for (const char* osc : { "A", "B" })
+        {
+            const std::string p (osc);
+            P.raw ((p + " RandPhase").c_str(), 1.0f);
+            P.raw ((p + " UniBlend").c_str(), 0.75f);
+            P.raw ((p + " Uni LR").c_str(), 1.0f);
+            P.raw ((p + " Uni Warp").c_str(), 0.5f);
+            P.raw ((p + " Uni WTPos").c_str(), 0.5f);
+            P.raw ((p + " CoarsePit").c_str(), 0.5f);
+        }
+    }
+
     // ---- LFO shapes ---------------------------------------------------------
     //  Vital LineGenerator points -> Serum's classic 65-double arrays. Serum
     //  keeps three parallel arrays per LFO (curve / X / Y) at the fixed 520-byte
@@ -1064,6 +1131,10 @@ namespace vital2fxp
         // default that sits in the same slot.
         applyFormatConstants (chunk);
         Params P (chunk);
+        // The neutral knob positions, immediately after the scaffolding and
+        // before any conversion: this is the layer that stops a preset Serum
+        // opens from being a preset Serum plays silently.
+        applyNeutralDefaults (P);
 
         // ---- oscillators A/B ------------------------------------------------
         struct OscMap { int on, vol, pan, oct, semi, fine, uni, det, wtpos, phase, fil; const char* pfx; };
