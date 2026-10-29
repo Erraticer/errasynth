@@ -122,45 +122,28 @@ public:
         count_ = 0;
     }
 
-    // A turn that was cut in half - the window closed between the model asking
-    // for a tool and the tool answering - leaves an assistant message whose
-    // `tool_calls` have no matching `tool` replies. Every provider rejects that
-    // shape on the way back ("messages with role 'tool' must be a response to a
-    // preceding message with 'tool_calls'"), and the trim below already knows the
-    // mirror image of it. This is the same guard applied to the tail, and it runs
-    // on load because a session on disk can be interrupted at any point.
-    void dropDanglingTail()
+    // A turn that was cut in half - the user pressed STOP, or the window closed,
+    // between the model asking for tools and the tools answering - leaves an
+    // assistant message whose `tool_calls` have fewer `tool` replies than it
+    // promised. Every provider rejects that shape on the way back ("an assistant
+    // message with 'tool_calls' must be followed by tool messages responding to
+    // each 'tool_call_id'"), and it comes back as a 400 that reads like a
+    // configuration problem: the user is told nothing about the turn he stopped.
+    //
+    // Two places can be interrupted and only one of them used to be covered.
+    // A session *on disk* is repaired by the `load` callers below. A session that
+    // is interrupted and then sent to again - same window, same process - never
+    // passes through `load` at all, so `send` calls this too, before the next
+    // question joins the array. That is the arrangement: one rule, two callers.
+    //
+    // Whole-array rather than tail-only, because the question that joins the
+    // array lands *after* the broken round and makes it interior: the tail is
+    // then a perfectly ordinary `user` message, and the half round in front of
+    // it is invisible to any check that only walks backwards from the end.
+    void dropIncompleteRounds()
     {
         const juce::ScopedLock sl (convoLock_);
-
-        if (count_ == 0)
-            return;
-
-        std::size_t replies = 0;
-        std::size_t i = count_;
-        while (i > 0 && roleOf (messages_[i - 1]) == "tool")
-        {
-            --i;
-            ++replies;
-        }
-
-        const std::size_t calls = i > 0 ? toolCallCount (messages_[i - 1]) : 0;
-
-        if (replies == calls)
-            return;             // nothing tool-shaped at the tail, or a whole round
-
-        if (calls == 0)
-        {
-            // Replies with nothing that asked for them. Drop the orphans only.
-            count_ = i;
-            return;
-        }
-
-        // A half-answered round. The assistant message and the replies that did
-        // come back both go: keeping the replies alone is the orphan case above,
-        // and keeping the assistant message alone would promise results the model
-        // never received.
-        count_ = i > 0 ? i - 1 : 0;
+        dropIncompleteRoundsLocked();
     }
 
     // ---- undo --------------------------------------------------------------
@@ -270,7 +253,7 @@ public:
         id_ = projectId;
         created_ = now();
         load();                     // a missing file leaves an empty session
-        dropDanglingTail();
+        dropIncompleteRounds();
         bumpGeneration();
     }
 
@@ -330,7 +313,7 @@ public:
         id_ = id;
         created_ = now();
         load();                 // missing file leaves the new, empty session
-        dropDanglingTail();
+        dropIncompleteRounds();
         bumpGeneration();
         return true;
     }
@@ -382,8 +365,15 @@ public:
     // this is half-written would otherwise read a truncated conversation back.
     // Read outside the lock, because holding it across a file write would park
     // the tool loop behind the disk.
-    void save() const
+    void save()
     {
+        // Settle the array before it is written rather than after it is read
+        // back. A turn killed between asking for tools and hearing back would
+        // otherwise reach the disk broken and leave the repair to the next load -
+        // and a file that is correct on disk is the only version of this that
+        // survives a crash between the write and the reopen.
+        dropIncompleteRounds();
+
         const Json doc = toJson();
         const auto f = file();
 
@@ -527,8 +517,8 @@ private:
 
     // Over the cap: drop the oldest turn, never a `tool` reply on its own - the
     // window would then start with a reply to a question that is no longer in it,
-    // and the same provider rule that `dropDanglingTail` enforces at the tail
-    // rejects that at the head.
+    // and the same provider rule that `dropIncompleteRounds` enforces in the
+    // array rejects that at the head.
     void trimLocked()
     {
         if (count_ <= kKeepMessages)
@@ -545,6 +535,73 @@ private:
             messages_[i] = std::move (messages_[i + drop]);
 
         count_ -= drop;
+    }
+
+    // The one statement of the pairing rule, run over the whole array.
+    //
+    // An assistant message carrying N `tool_calls` must be followed by exactly
+    // that many `tool` replies, and a `tool` reply must be preceded by the
+    // message that asked for it. Both halves are enforced here, by compaction
+    // rather than by deletion-and-shift: `out` trails `i`, and `i` never revisits
+    // a kept message, so the whole pass is one sweep.
+    void dropIncompleteRoundsLocked()
+    {
+        std::size_t i = 0;         // reading cursor
+        std::size_t out = 0;       // writing cursor, always <= i
+
+        auto keep = [this, &out] (std::size_t at)
+        {
+            if (out != at)     // never self-move-assign a Json: the node is the
+                messages_[out] = std::move (messages_[at]);   // source of its own move
+            ++out;
+        };
+
+        while (i < count_)
+        {
+            if (roleOf (messages_[i]) == "tool")
+            {
+                // A reply with nothing that asked for it. Only reachable when the
+                // message that asked was already dropped above (a round is only
+                // dropped while its replies are still in front of it), so it is
+                // an orphan by construction and goes.
+                ++i;
+                continue;
+            }
+
+            const std::size_t calls = toolCallCount (messages_[i]);
+            if (calls == 0)
+            {
+                keep (i);
+                ++i;
+                continue;
+            }
+
+            std::size_t replies = 0;
+            while (i + 1 + replies < count_ && roleOf (messages_[i + 1 + replies]) == "tool")
+                ++replies;
+
+            if (replies < calls)
+            {
+                // The half-answered round. The assistant message and the replies
+                // that did come back both go: keeping the replies alone is the
+                // orphan case above, and keeping the assistant message alone
+                // promises the model results it never received.
+                i += 1 + replies;
+                continue;
+            }
+
+            keep (i);
+
+            // Only as many replies as were asked for. A surplus is not this
+            // round's: the extras are left for the orphan branch above, which is
+            // the only place that can be sure they answer nothing.
+            const std::size_t took = std::min (replies, calls);
+            for (std::size_t k = 0; k < took; ++k)
+                keep (i + 1 + k);
+            i += 1 + took;
+        }
+
+        count_ = out;
     }
 
     std::array<Json, kMaxMessages> messages_ {};
