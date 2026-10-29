@@ -174,7 +174,7 @@
 | `tools/zone_table_test.ps1` | **37** | ✗ 同上（也编 `sample_source.cpp`）。**整张表**的格式：round-trip、老预设兼容、单 zone 形状、镜像只指向 row 0、越界长度、超 `kMaxZones`、stereo、钳位 |
 | `tools/preset_assets_test.ps1` | **18** | ✗ 同上。**容器**：折叠 / 展开逐字节还原、单 zone 不折叠且清残留、缺文件与 24-bit 报错且原文档不动、带 LIST chunk 的 WAV、重存更短的表删掉多余文件 |
 | `tools/load_cost_test.ps1` | **不是判据** | ✗ 同上。测**一个 zone 载入要多少**：内存 32 B/帧（mono）/ 64（stereo）、**113 ms/zone（stereo 5 s）**。给"要不要流式"当分母，没有 PASS/FAIL |
-| `tools/zone_drag_test.ps1` | **14** | ✗ 同上。**拖拽导出带的是哪一行**：`selectedSamples` 跟着 `selectedZone` 走、`fromSamples` 逐采样逐声道一致且不共享内存、空行长度 0、以及缓存判据的三个前提（切行/换音频/拖 edit 各自 bump 不 bump 版本）。不碰 UI —— 手势是 GUI 的，它站的三个事实不是 |
+| `tools/zone_drag_test.ps1` | **21** | ✗ 同上。**拖拽导出带的是哪一行、落到哪个文件名**：`selectedSamples` 跟着 `selectedZone` 走、`fromSamples` 逐采样逐声道一致且不共享内存、空行长度 0、缓存判据的三个前提（切行/换音频/拖 edit 各自 bump 不 bump 版本）、以及**两行同名不会写出同一个文件**（D8–D13：引擎允许重名 → 每一行都带行号 → 唯一名逐字节不变 → 合法化后比较 → `_edit` 先剥）。不碰 UI —— 手势是 GUI 的，它站的这些事实不是 |
 | `_ws/_m2c_density.py`（**未进仓**） | 3 条 trace + 截图 | ✓ 抢鼠标约 3 s |
 
 `zone_test` 的 A17 是 split 的引擎侧（12 条）。UI 侧的菜单**没有**端到端自动化：`PopupMenu` 是

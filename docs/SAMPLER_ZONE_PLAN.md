@@ -1036,7 +1036,7 @@ sidecar 文件夹，那边音频始终内嵌。
 - `ensurePcm()` 拷的是它，判据换成 **`(selectedZone, getVersion)`** 两个数。
 - `canExport()` 从"背后有没有文件"改成 **`zoneSampleLength(selected) > 0`** ——
   跟 zone 表的 `hasSample` 是同一个事实，空行（`addZone` 给的共享静音缓冲，长度 0）仍然拒绝。
-- 导出文件名从"文件名的 stem"改成**这一行的名字**（`Sample::zoneNameForExport`）。
+- 导出文件名从"文件名的 stem"改成**这一行的名字**（`SampleView::exportStemForDrag`）。
 
 **判据**：`tools/zone_drag_test.ps1`，**14 项**。它不碰 UI —— 手势本身是 GUI 的，
 但它站的两个事实都不是：`selectedSamples/zoneSampleLength` 说什么，`fromSamples` 拷出什么，
@@ -1052,6 +1052,11 @@ sidecar 文件夹，那边音频始终内嵌。
 **顺带修好的**：波形区按下时 `ensurePcm()` 也走这条路，所以**零交叉对齐（`snapToZeroCrossing`）
 从"只在有文件的行上生效"变成"每一行都生效"** —— 它以前对预设载入的行是一直退化成不做对齐的。
 
+**轻易别说成"拖出去的是原始采样"**：变的只是拖拽的**源数据**（`pcm_`）。成品文件一直是
+`bakeToFile(pcm_, edit_, ...)` 的产物，trim in/out、fade、curve、level 一样不少地套上，写 24-bit
+（`SampleEdit.h:320` `bake` / `:390` `bakeToFile`）。所以拖出去的文件 = 导出按钮的文件，
+两者只差落点与命名。这条容易读反（`selectedSamples` 返回的确实是原始采样，但那是**输入**）。
+
 **一个新坑**：`buffer()` 返回的是 `left_buffers[kUpsampleTimes].get() + 1`，而数据实际从
 `+ kBufferSamples`（=4）开始（`createBandLimitedBuffers` 的 `memcpy(play_buffer + kBufferSamples, ...)`）。
 也就是说**画波形用的指针比音频早 3 个采样**，肉眼看不出来，但拿它当导出源会每次丢 3 个。
@@ -1060,6 +1065,43 @@ sidecar 文件夹，那边音频始终内嵌。
 **没做**：`last_browsed_file_` 仍是一台乐器一个。它现在还负责"这颗采样的文件在哪"这件事
 （`canExport` 以前靠它），但既然导出不再依赖它，把它改成 per-zone 已经没有买主了 ——
 要做的话是另一件事（给 `Zone` 加 `source_path` 并序列化）。
+
+---
+
+### 3.23 ★ 两行同名 ⇒ 一个文件（2026-10-29，A1）
+
+§3.22 修的是"拖的是哪一行"，这一条问的是"两行会不会落到同一个文件名上"。会。
+
+**两行同名是能造出来的**，不是理论情况：`setZoneName` 不查重（探针 D8 量了这条前提），
+而"同一个 wav 拖到两行、各做一段 trim"正是做 kit 的常见做法 —— 两行的名字都来自那个
+文件名（`Visualisers.h:7696`，`file.getFileNameWithoutExtension()`）。
+
+**后果比"重名难看"重得多**：`bakeToFile` 同名时**先 delete 再写**（`SampleEdit.h:390`，
+落点那几行 `:418-434`），只有删不掉（被宿主锁住）才退到 ` 2`。所以第二次拖**静默换掉**
+第一次的文件 —— 包括那份已经被 DAW 导入的。这一类"文件还在、内容变了"的错比丢文件更难查。
+
+**改法**：`sampleedit::uniqueExportStem(rowNames, row)`（`SampleEdit.h`）——把整列名字交给它，
+它给出这一行该用的 stem。三条判断顺序都有理由，反了就漏：
+
+| 先做 | 为什么不能反 |
+|---|---|
+| **剥 `_edit` 后缀** | `bakeToFile` 会在后面加回去，所以行名 `foo_edit` 和行名 `foo` 也是同一个文件。在剥之前比较会把两个名字判成不同 |
+| **合法化**（`File::createLegalFileName`） | 落盘的是合法化之后的名字：`a/b` 与 `ab` 是表里两个名字、盘上一个文件 |
+| 再比较 | —— |
+
+**冲突时给每一行都编号**（`loop 1` / `loop 2`），不是只给后面的。让第 1 行保留 `loop`
+读起来更好，但那样"`loop_edit.wav` 是这两行里的哪一个"就没有答案了 —— 一个带编号的表里
+出现一个不带编号的名字，看起来像第三个东西。
+
+编号用**行号**而不是"冲突计数"：行号是表里唯一不会重复的 token；按冲突顺序数 1、2、3，
+在上面插一行就会把一个已经导出过的文件改名。
+
+**唯一名逐字节不变** —— 没有同名冲突的用户看不到任何变化，这也是"拖同一行两次拿到同一个
+文件"这个性质的前提（导出目录靠它不堆垃圾）。
+
+**没做**：跨预设的同名。两个预设各有一行 `snare`，导出仍会撞在同一个
+`snare_edit.wav` 上。修它得把预设名塞进文件名，等于改掉每一个文件名 —— 收益不值这个代价。
+判据是 D8–D13（在 `tools/zone_drag_test`）。
 
 ---
 

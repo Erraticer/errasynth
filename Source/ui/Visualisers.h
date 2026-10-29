@@ -7707,15 +7707,26 @@ namespace osui
             return sample != nullptr ? sample->selectedZone() : 0;
         }
 
-        //  The selected row's name, which is what the export file is called.
-        //  Trimmed here rather than at each use: a row named "  kick " and a row
-        //  named "kick" are one name to a user and two strings to a filesystem.
-        juce::String zoneNameForExport() const
+        //  The selected row's name as a file stem: trimmed (a row named "  kick "
+        //  and a row named "kick" are one name to a user and two strings to a
+        //  filesystem), then held against the table's other names - see
+        //  sampleedit::uniqueExportStem. Reading the whole column rather than
+        //  just the selected row is what lets the two rows of a kit that hold the
+        //  same clip export as two files instead of one file twice.
+        juce::String exportStemForDrag() const
         {
             auto* sample = proc_.engine().getSample();
             if (sample == nullptr)
                 return {};
-            return juce::String (sample->zone (sample->selectedZone()).name).trim();
+
+            juce::StringArray names;
+            const int count = sample->zoneCount();
+            names.ensureStorageAllocated (count);
+
+            for (int i = 0; i < count; ++i)
+                names.add (juce::String (sample->zone (i).name));
+
+            return sampleedit::uniqueExportStem (names, sample->selectedZone());
         }
 
         //  The row the picture is editing, as one token: "2/5 snare". For the
@@ -8528,9 +8539,12 @@ namespace osui
             // a preset had no file to borrow a name from at all. Every way a row
             // can arrive (addZone, a drop, a preset load) names the row itself
             // (Sample::setZoneName), and it is the same word the zone map shows.
-            juce::String stem = takeMode_ ? takeName_.trim() : zoneNameForExport();
-            while (stem.endsWithIgnoreCase ("_edit"))
-                stem = stem.dropLastCharacters (5).trim();
+            //
+            // Two rows can carry the same name (one clip dropped on two rows is
+            // how a kit gets two trims of it), so the stem is read from the whole
+            // table - exportStemForDrag - rather than from the selected row alone.
+            juce::String stem = takeMode_ ? sampleedit::stripEditSuffix (takeName_)
+                                          : exportStemForDrag();
             if (stem.isEmpty())
                 stem = shownName_.trim();
             if (stem.isEmpty())

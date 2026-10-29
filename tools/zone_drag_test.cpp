@@ -2,7 +2,7 @@
 //
 //     powershell -NoProfile -ExecutionPolicy Bypass -File tools\zone_drag_test.ps1
 //
-// era, 2026-10-28: "sample 不是有一个拖拽的按钮嘛，在有 zone 的情况下那个拖拽的
+// erra, 2026-10-28: "sample 不是有一个拖拽的按钮嘛，在有 zone 的情况下那个拖拽的
 // 貌似只有第一个，希望拖拽的是当前的。"
 //
 // The gesture itself lives in the interface, but nothing about it is GUI: it
@@ -20,7 +20,12 @@
 // (sample_source.h:398) - so switching rows moved the picture but not the
 // audio, and the export carried whichever clip was browsed to last.
 //
-// 10 checks, no PASS/FAIL notion beyond "the numbers match".
+// D8-D13 are the other half of the same question: not *which* row, but whether
+// two rows can end up under one filename. They can - one clip dropped on two
+// rows names both rows after it - and bakeToFile deletes and rewrites, so the
+// second drag silently replaced the first one's file.
+//
+// 21 checks, no PASS/FAIL notion beyond "the numbers match".
 
 #include "ui/SampleEdit.h"
 
@@ -204,6 +209,111 @@ int main()
                sample.getVersion() == versionBeforeEdit,
                "getVersion() stayed " + std::to_string (versionBeforeEdit)
                    + ", so a dragged handle costs no copy");
+
+        // --- D8. Two rows may carry the same name, and then two exports are one
+        // file. This is the premise the naming fix stands on, so it is measured
+        // rather than assumed: setZoneName does not check for duplicates, and
+        // dropping one clip onto two rows is how a kit gets two trims of it -
+        // both rows are then named after that one file.
+        vital::Sample twins;
+        twins.setZoneSample (0, a.data(), kFrames, kRate);
+        twins.setZoneName (0, "loop");
+        const int twin = twins.addZone (vital::Sample::Zone());
+        twins.setZoneSample (twin, b.data(), kFrames, kRate);
+        twins.setZoneName (twin, "loop");
+
+        check ("the engine lets two rows share a name",
+               twins.zoneCount() == 2 && twins.zone (0).name == twins.zone (1).name,
+               "zoneCount=" + std::to_string (twins.zoneCount())
+                   + " names=\"" + twins.zone (0).name + "\"/\""
+                   + twins.zone (1).name + "\"");
+
+        auto stemsOf = [] (const vital::Sample& s)
+        {
+            juce::StringArray names;
+            for (int i = 0; i < s.zoneCount(); ++i)
+                names.add (juce::String (s.zone (i).name));
+            return names;
+        };
+
+        auto stemFor = [&stemsOf] (const vital::Sample& s, int row)
+        {
+            return osui::sampleedit::uniqueExportStem (stemsOf (s), row);
+        };
+
+        const auto twinOne = stemFor (twins, 0);
+        const auto twinTwo = stemFor (twins, 1);
+
+        //  Both rows of the clash carry the number, not just the later one. The
+        //  alternative - row 1 keeps `loop` - reads better until you have to
+        //  answer "which of the two is loop_edit.wav"; an unnumbered name sitting
+        //  in a table that has numbers in it looks like a third thing.
+        check ("so each row of the pair exports under its own file",
+               twinOne == "loop 1" && twinTwo == "loop 2",
+               "row 1=\"" + twinOne.toStdString() + "\" row 2=\""
+                   + twinTwo.toStdString() + "\"");
+
+        // --- D9. A name nobody else has is left alone, byte for byte ----------
+        // Everything already exported keeps its name; a fix that renamed every
+        // file would break the "drag the same row twice, get the same file" case
+        // that the export folder relies on.
+        check ("a unique name is untouched",
+               stemFor (sample, 0) == "kick" && stemFor (sample, 1) == "snare"
+                   && stemsOf (sample).size() == 2,
+               "\"kick\" -> \"" + stemFor (sample, 0).toStdString()
+                   + "\", \"snare\" -> \"" + stemFor (sample, 1).toStdString() + "\"");
+
+        // --- D10. Three of a kind all differ --------------------------------
+        vital::Sample trio;
+        trio.setZoneSample (0, a.data(), kFrames, kRate);
+        for (int i = 0; i < 3; ++i)
+        {
+            if (i > 0)
+                trio.addZone (vital::Sample::Zone());
+            trio.setZoneName (i, "hit");
+        }
+        const auto t1 = stemFor (trio, 0), t2 = stemFor (trio, 1), t3 = stemFor (trio, 2);
+        check ("three rows named alike give three files",
+               t1 == "hit 1" && t2 == "hit 2" && t3 == "hit 3",
+               "\"" + t1.toStdString() + "\" / \"" + t2.toStdString()
+                   + "\" / \"" + t3.toStdString() + "\"");
+
+        // --- D11. The comparison happens after legalising, not before --------
+        // `/` is not a filename character: `a/b` and `ab` are two names in the
+        // table and one file on disk (createLegalFileName drops the slash). A
+        // check that compared the raw names would call these two files.
+        vital::Sample odd;
+        odd.setZoneSample (0, a.data(), kFrames, kRate);
+        odd.setZoneName (0, "a/b");
+        odd.addZone (vital::Sample::Zone());
+        odd.setZoneName (1, "ab");
+        const auto oddOne = stemFor (odd, 0), oddTwo = stemFor (odd, 1);
+        check ("two names that legalise to one file are treated as one name",
+               oddOne == "ab 1" && oddTwo == "ab 2" && oddOne != oddTwo,
+               "\"a/b\" -> \"" + oddOne.toStdString() + "\", \"ab\" -> \""
+                   + oddTwo.toStdString() + "\"");
+
+        // --- D12. The `_edit` suffix is not a second way to collide ----------
+        // bakeToFile appends it, so a row called `foo_edit` and a row called
+        // `foo` are one file too - and the drag strips the suffix from its own
+        // name, which means the strip has to happen before the comparison.
+        vital::Sample suffix;
+        suffix.setZoneSample (0, a.data(), kFrames, kRate);
+        suffix.setZoneName (0, "foo_edit");
+        suffix.addZone (vital::Sample::Zone());
+        suffix.setZoneName (1, "foo");
+        check ("the _edit suffix is stripped before names are compared",
+               stemFor (suffix, 0) == "foo 1" && stemFor (suffix, 1) == "foo 2",
+               "\"foo_edit\" -> \"" + stemFor (suffix, 0).toStdString()
+                   + "\", \"foo\" -> \"" + stemFor (suffix, 1).toStdString() + "\"");
+
+        // --- D13. An unnamed row hands the decision back to the caller ------
+        vital::Sample unnamed;
+        unnamed.setZoneSample (0, a.data(), kFrames, kRate);
+        unnamed.setZoneName (0, "");
+        check ("an unnamed row produces no stem",
+               stemFor (unnamed, 0).isEmpty(),
+               "the drag falls back to the sample's name, then to \"sample\"");
     }
     catch (const std::exception& e)
     {

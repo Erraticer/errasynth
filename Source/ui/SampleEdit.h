@@ -383,6 +383,82 @@ namespace osui::sampleedit
         return writer->writeFromAudioSampleBuffer (buffer, 0, buffer.getNumSamples());
     }
 
+    //  The name a bake ends up under, minus the `_edit` bakeToFile appends.
+    //  Stripped here rather than at the call site because uniqueness has to be
+    //  judged on the name that reaches the disk: a row called `foo_edit` and a row
+    //  called `foo` both end up as `foo_edit.wav`, and a check that ran before the
+    //  strip would call them different.
+    inline juce::String stripEditSuffix (juce::String stem)
+    {
+        stem = stem.trim();
+        while (stem.endsWithIgnoreCase ("_edit"))
+            stem = stem.dropLastCharacters (5).trim();
+        return stem;
+    }
+
+    //  The stem the drag-out for row `row` is filed under, made unique inside the
+    //  table it came from.
+    //
+    //  Two rows holding the same clip is a normal way to build a kit - one file,
+    //  two trims, two keys - and dropping the same file onto two rows names both
+    //  rows after it. Without this the two exports are one file: bakeToFile
+    //  deletes and rewrites `loop_edit.wav`, so the second drag silently replaces
+    //  the first *including* for a host that already imported it. Only a locked
+    //  file was ever safe, and that is the one case the user did not plan for.
+    //
+    //  Compared after legalising, because that is what the filesystem compares:
+    //  `a/b` and `ab` are two names in the table and one file on disk. The row
+    //  number answers a clash because it is the only token that cannot repeat
+    //  within a table - a counter over "the rows that clash, in drag order" would
+    //  rename an already-exported file when a row above it is added later.
+    //
+    //  Every row of a clashing group gets the number, not just the later ones.
+    //  Leaving the plain name on row 1 would read better until you have to answer
+    //  "which of the two is `loop_edit.wav`" - an unnumbered name in a table that
+    //  has numbers in it looks like a third thing.
+    inline juce::String uniqueExportStem (const juce::StringArray& rowNames, int row)
+    {
+        if (row < 0 || row >= rowNames.size())
+            return {};
+
+        auto legal = [] (const juce::String& raw)
+        {
+            return juce::File::createLegalFileName (raw.trim()).trim();
+        };
+
+        const juce::String wanted = stripEditSuffix (legal (rowNames[row]));
+        if (wanted.isEmpty())
+            return {};           // the caller falls back to its own name
+
+        juce::StringArray taken;
+        taken.ensureStorageAllocated (rowNames.size());
+
+        for (int i = 0; i < rowNames.size(); ++i)
+        {
+            if (i == row)
+                continue;
+
+            const auto other = stripEditSuffix (legal (rowNames[i]));
+            if (other.isNotEmpty())
+                taken.add (other);
+        }
+
+        if (! taken.contains (wanted, true))
+            return wanted;
+
+        const juce::String number (row + 1);
+
+        for (int n = 0; n < 100; ++n)
+        {
+            const auto candidate = n == 0 ? wanted + " " + number
+                                          : wanted + " " + number + "-" + juce::String (n + 1);
+            if (! taken.contains (candidate, true))
+                return candidate;
+        }
+
+        return wanted;           // unreachable for a table of at most kMaxZones rows
+    }
+
     // Where the export lands, and what it is called. The name is the sample's own
     // with `_edit` appended, in the folder the synth already uses for material it
     // wrote on the user's behalf - so the file that leaves is findable afterwards,
