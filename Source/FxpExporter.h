@@ -118,9 +118,21 @@ namespace vital2fxp
         juce::String wavetableRefA, wavetableRefB, noiseRef;
         juce::String programName;
         // Browser metadata. Defaults are what a fresh ErraSynth preset should
-        // read as; the exporter never invents a category the user did not set.
+        // read as; the exporter never invents a note the user did not write.
         juce::String author { "ErraSynth" };
-        juce::String category { "Init" };
+        //  0x49D0. This is the only free text a Serum 1 .fxp can carry: 64
+        //  bytes on disk, 62 usable, which is 20 Chinese characters. It is
+        //  Serum's category column in the browser, but what the 2366 filled
+        //  presets in the library put in it is advice, not taxonomy - "Turn off
+        //  the filter fx and reverb to use", "Adjust the chorus fx mix to your
+        //  liking!", "It's time to shred". So it is a note, and ErraSynth writes
+        //  the first line of the preset's own notes here. The whole note lives
+        //  in the document under "comments", which is what the browser reads.
+        //
+        //  "Init" is the default because a .fxp with this slot blank is not
+        //  something the library contains (7 of 2373) - and it is what has been
+        //  shipping, which is known to load.
+        juce::String notes { "Init" };
 
         float control (const std::string& name, float fallback = 0.0f) const
         {
@@ -161,18 +173,18 @@ namespace vital2fxp
         //      scalar   0x4994   4 B   float32, 0.1531 in 1923 of them
         //      flags    0x4998   8 B   two float32, ever only 0.0 or 1.0
         //      author   0x49A0  48 B   (ends exactly at the next field)
-        //      category 0x49D0  64 B
+        //      notes    0x49D0  64 B
         //  Writing a wider window here is what broke the first metadata attempt:
         //  64 bytes from 0x4972 wipes the scalar and both flags, and 64 bytes
-        //  from 0x49A0 wipes the category, which Serum then refuses to load.
+        //  from 0x49A0 wipes the note, which Serum then refuses to load.
         static constexpr size_t kNameOff = 0x4972;
         static constexpr size_t kNameLen = 0x22;
         static constexpr size_t kScalarOff = 0x4994;
         static constexpr float  kScalarValue = 0.1531f;
         static constexpr size_t kAuthorOff = 0x49A0;
         static constexpr size_t kAuthorLen = 0x30;
-        static constexpr size_t kCategoryOff = 0x49D0;
-        static constexpr size_t kCategoryLen = 0x40;
+        static constexpr size_t kNotesOff = 0x49D0;
+        static constexpr size_t kNotesLen = 0x40;
         // Macro name fields. The first is 40 bytes and the other three are 32,
         // which is what makes 0x4A58 + 40 + 3*32 land exactly on the parameter
         // block at 0x4AE0.
@@ -229,12 +241,24 @@ namespace vital2fxp
         // A fixed-width text field that must never spill into its neighbours.
         // The metadata block is packed with scalars, so overflow here is fatal
         // rather than cosmetic.
+        //
+        //  The width is in bytes and the source is UTF-8. Clipping by
+        //  juce::String::length() (what this used to do) compares characters
+        //  against bytes: a Chinese glyph is 3 bytes for 1 character, so a
+        //  "fits" string was copied short and a long one was cut mid-sequence,
+        //  leaving half a glyph in the slot. Cut whole characters, and only
+        //  when the encoded form is still too wide.
         void fixedText (size_t off, size_t width, const juce::String& s)
         {
-            if (off + width > d.size()) return;
-            const char* raw = s.toRawUTF8();
-            const size_t len = std::min<size_t> (s.length(), width - 1);
-            std::memcpy (d.data() + off, raw, len);
+            if (off + width > d.size() || width == 0)
+                return;
+
+            juce::String t (s);
+            while (t.isNotEmpty() && (size_t) t.getNumBytesAsUTF8() > width - 1)
+                t = t.dropLastCharacters (1);
+
+            const size_t len = (size_t) t.getNumBytesAsUTF8();
+            std::memcpy (d.data() + off, t.toRawUTF8(), len);
             std::memset (d.data() + off + len, 0, width - len);
         }
 
@@ -1245,11 +1269,11 @@ namespace vital2fxp
         //  This is the block Serum's browser reads, so an empty one shows up as
         //  an unnamed preset with no author. Written at the exact field widths
         //  measured off the library: a single byte past either end eats the
-        //  0.1531 scalar at 0x4994 or the category at 0x49D0, and Serum then
+        //  0.1531 scalar at 0x4994 or the note at 0x49D0, and Serum then
         //  rejects the whole preset.
         chunk.fixedText (Chunk::kNameOff, Chunk::kNameLen, in.programName);
         chunk.fixedText (Chunk::kAuthorOff, Chunk::kAuthorLen, in.author);
-        chunk.fixedText (Chunk::kCategoryOff, Chunk::kCategoryLen, in.category);
+        chunk.fixedText (Chunk::kNotesOff, Chunk::kNotesLen, in.notes);
 
         // Without this the file is not "a preset with no modulation", it is
         // rejected: Serum reads the version first and files the preset as

@@ -2127,15 +2127,20 @@ namespace
     //
     //  .SerumPreset puts a JSON header in front of its zstd body, so the first
     //  few hundred bytes are all that is read - no decompression, no CBOR.
-    //  .vital and .errasynth are plain JSON from byte zero.  .fxp is a VST2
-    //  chunk with no metadata block whatsoever, which is 7170 of the 7916
-    //  entries on this machine, and those return before the file is opened.
+    //  .vital and .errasynth are plain JSON from byte zero.  .fxp emits a zlib
+    //  stream, so its three strings cost an inflate - but only as far as the
+    //  metadata block ends, not the whole 28 KB chunk.
     //
     //  Cost, measured on this machine: +540 ms for the 626 .SerumPreset headers
     //  and +308 ms for the 117 .vital files, on top of the ~840 ms walk.  That
     //  is once per cache window, not per frame - a paint that read the file
     //  would make scrolling a disk-bound operation, which is why the result
     //  goes into the entry instead.
+    //
+    //  .fxp is the expensive one: reading and inflating the 3559 in the two
+    //  Serum 1 libraries measured 3.4 s in Python (2.7 read + 0.75 inflate),
+    //  which is why the on-disk cache below exists - that price is paid once
+    //  per file edit, not once per scan.
     //  What a preset's own bytes say about it, before the path gets a word in.
     struct PresetMeta
     {
@@ -2178,9 +2183,39 @@ namespace
         {
             root = juce::JSON::parse (file.loadFileAsString());
         }
+        else if (ext == ".fxp")
+        {
+            //   Serum 1 does have a metadata block - three fixed-width strings
+            //   wedged between the parameter array and the macro names. It is
+            //   read here rather than in parse() because the chunk has to be
+            //   inflated only as far as 0x4A10, not all 28 KB.
+            //
+            //   0x49D0 is the only free-text slot in the format, so whatever it
+            //   holds is the closest thing a .fxp has to a description. The
+            //   library uses it for advice ("Turn off the filter fx and reverb
+            //   to use") and our own exports put the first line of the preset's
+            //   notes there. Either way it belongs on the description line,
+            //   which is the wide one - the style stays with the folder guess,
+            //   since a .fxp that fills its one text slot has nothing left to
+            //   state a style with.
+            serum::Meta m;
+            if (! serum::readMeta (file, m))
+                return meta;
+
+            meta.author = m.author;
+
+            if (m.notes.isNotEmpty())
+            {
+                meta.descriptionFull = m.notes;
+                meta.description     = m.notes.replaceCharacter ('\n', ' ')
+                                               .replaceCharacter ('\r', ' ');
+            }
+
+            return meta;
+        }
         else
         {
-            return meta;                    // .fxp and anything else: no metadata
+            return meta;                    // anything else: no metadata
         }
 
         auto* obj = root.getDynamicObject();
@@ -2242,8 +2277,8 @@ namespace
     }
 
     //  Which of the nine roles a preset plays, when its own bytes do not say.
-    //  Serum 1's .fxp has no metadata block at all, and Serum 2's factory packs
-    //  are foldered by role, so the path is the only signal left.  It is a
+    //  Serum 1's .fxp states a series label but no role, and Serum 2's factory
+    //  packs are foldered by role, so the path is the signal left.  It is a
     //  guess and is labelled as one (styleFromPath) - a genre pack called
     //  "Neuro D&B" is not a role, and force-fitting it would put a fact-shaped
     //  value in a column the reader is entitled to trust.
@@ -2425,6 +2460,96 @@ namespace
     }
 
     constexpr juce::uint32 kPresetCacheMs = 5000;
+
+    // ---- .fxp metadata cache -------------------------------------------------
+    //  A Serum 1 .fxp states an author and one 62-byte note, and getting them
+    //  costs an open plus an inflate to 0x4A10. The two Serum 1 libraries on
+    //  this machine hold 3559 of those files, and the answer only changes when
+    //  the file does - and the directory read that found the file already
+    //  carries its size and modification time (PresetFileHit). So that pair is
+    //  the key: same size, same mtime, same author and note.
+    //
+    //  On disk rather than in memory, because the scan itself is only cached for
+    //  kPresetCacheMs: a memory-only store would pay the full price again on
+    //  every scan that happens more than five seconds after the last one, which
+    //  is every scan a user actually asks for.
+    //
+    //  Nothing here is authoritative. A miss re-reads the file, and a cache file
+    //  that will not parse is the same as an empty one - so a stale or corrupt
+    //  cache costs time, never a wrong name on screen.
+    struct FxpMeta
+    {
+        juce::int64 size = -1;
+        juce::int64 modifiedMs = 0;
+        juce::String author;
+        juce::String notes;
+    };
+
+    juce::File fxpMetaCacheFile()
+    {
+        return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                   .getChildFile ("ErraSynth")
+                   .getChildFile ("fxp-meta.json");
+    }
+
+    std::map<juce::String, FxpMeta> loadFxpMetaCache()
+    {
+        std::map<juce::String, FxpMeta> out;
+
+        const auto file = fxpMetaCacheFile();
+        if (! file.existsAsFile())
+            return out;
+
+        //  non-throwing parse: a half-written file from a crash is a cache
+        //  miss, not an exception on the message thread.
+        const auto doc = nlohmann::json::parse (file.loadFileAsString().toStdString(),
+                                                nullptr, false);
+        if (doc.is_discarded() || ! doc.is_object())
+            return out;
+        if (doc.count ("v") == 0 || ! doc["v"].is_number_integer()
+            || doc["v"].get<int>() != 1)
+            return out;
+        if (doc.count ("m") == 0 || ! doc["m"].is_object())
+            return out;
+
+        for (auto it = doc["m"].begin(); it != doc["m"].end(); ++it)
+        {
+            const auto& v = it.value();
+            if (! v.is_array() || v.size() < 4
+                || ! v[0].is_number() || ! v[1].is_number()
+                || ! v[2].is_string() || ! v[3].is_string())
+                continue;
+
+            FxpMeta e;
+            e.size       = (juce::int64) v[0].get<double>();
+            e.modifiedMs = (juce::int64) v[1].get<double>();
+            e.author     = juce::String (v[2].get<std::string>());
+            e.notes      = juce::String (v[3].get<std::string>());
+            out[it.key()] = e;
+        }
+
+        return out;
+    }
+
+    void saveFxpMetaCache (const std::map<juce::String, FxpMeta>& m)
+    {
+        nlohmann::json doc;
+        doc["v"] = 1;
+        doc["m"] = nlohmann::json::object();
+
+        for (const auto& entry : m)
+            doc["m"][entry.first.toStdString()] =
+                nlohmann::json::array ({ (double) entry.second.size,
+                                         (double) entry.second.modifiedMs,
+                                         entry.second.author.toStdString(),
+                                         entry.second.notes.toStdString() });
+
+        const auto file = fxpMetaCacheFile();
+        file.getParentDirectory().createDirectory();
+        //  Written whole or not at all: a partial cache would be read back as a
+        //  set of misses, which is the correct outcome anyway.
+        file.replaceWithText (juce::String (doc.dump()));
+    }
 }
 
 std::vector<ErraSynthAudioProcessor::PresetEntry> ErraSynthAudioProcessor::scanPresetLibrary()
@@ -2449,6 +2574,13 @@ std::vector<ErraSynthAudioProcessor::PresetEntry> ErraSynthAudioProcessor::scanP
     }
 
     std::vector<PresetEntry> out;
+
+    //  The .fxp metadata cache, read once per scan. `fxpSeen` is rebuilt from
+    //  what this scan actually finds, so a deleted preset drops out of the
+    //  cache instead of lingering in it for ever.
+    const auto fxpCache = loadFxpMetaCache();
+    std::map<juce::String, FxpMeta> fxpSeen;
+    bool fxpCacheDirty = false;
 
     //  Folded once, so the per-directory link test is a string compare rather
     //  than a filesystem call.
@@ -2476,21 +2608,46 @@ std::vector<ErraSynthAudioProcessor::PresetEntry> ErraSynthAudioProcessor::scanP
             e.relPath = f.getRelativePathFrom (root.dir).replaceCharacter ('\\', '/');
             e.name    = root.name + "/" + stripPresetExtension (e.relPath);
 
-            //  Author and description, for the formats that have them.  .fxp
-            //  returns without opening the file, so this is free for the 7170
-            //  entries that make up the serum 1 libraries.
+            //  Author and description.  .fxp costs an inflate of its metadata
+            //  block, so it goes through the on-disk cache: the file's size and
+            //  modification time came with the directory read, and unchanged on
+            //  both means unchanged author and note.  The other three formats
+            //  read a header or a JSON document and are cheap enough to redo.
             {
-                const auto meta = readPresetMeta (f);
+                const bool isFxp = f.getFileExtension().equalsIgnoreCase (".fxp");
+                const juce::String canon = isFxp ? canonicalPath (f) : juce::String();
+                auto cached = isFxp ? fxpCache.find (canon) : fxpCache.end();
 
-                e.author          = meta.author;
-                e.description     = meta.description;
-                e.descriptionFull = meta.descriptionFull;
-                e.tags            = meta.tags;
-
-                if (meta.style.isNotEmpty())
+                if (isFxp && cached != fxpCache.end()
+                    && cached->second.size == hit.size
+                    && cached->second.modifiedMs == hit.modifiedMs)
                 {
-                    e.style     = meta.style;
-                    e.styleFrom = PresetEntry::styleInFile;
+                    e.author          = cached->second.author;
+                    e.description     = cached->second.notes;
+                    e.descriptionFull = cached->second.notes;
+                    fxpSeen[canon]    = cached->second;
+                }
+                else
+                {
+                    const auto meta = readPresetMeta (f);
+
+                    e.author          = meta.author;
+                    e.description     = meta.description;
+                    e.descriptionFull = meta.descriptionFull;
+                    e.tags            = meta.tags;
+
+                    if (isFxp)
+                    {
+                        fxpSeen[canon] = { hit.size, hit.modifiedMs,
+                                           meta.author, meta.descriptionFull };
+                        fxpCacheDirty = true;
+                    }
+
+                    if (meta.style.isNotEmpty())
+                    {
+                        e.style     = meta.style;
+                        e.styleFrom = PresetEntry::styleInFile;
+                    }
                 }
             }
 
@@ -2518,6 +2675,13 @@ std::vector<ErraSynthAudioProcessor::PresetEntry> ErraSynthAudioProcessor::scanP
     std::sort (out.begin(), out.end(),
                [] (const PresetEntry& a, const PresetEntry& b)
                { return a.name.compareNatural (b.name) < 0; });
+
+    //  Written only when this scan learned something: the steady state is every
+    //  entry hitting, and 3500 stat calls that agree with the file on disk must
+    //  not cost a disk write.  A count change is written too, which is how a
+    //  preset deleted outside the synth leaves the cache.
+    if (fxpCacheDirty || fxpSeen.size() != fxpCache.size())
+        saveFxpMetaCache (fxpSeen);
 
     {
         auto& c = presetCache();
@@ -3550,6 +3714,40 @@ bool ErraSynthAudioProcessor::savePreset (const juce::File& f){
         }
 
         in.programName = out.getFileNameWithoutExtension();
+
+        // ---- what the preset says about itself -------------------------------
+        // The .fxp container carries exactly two metadata strings: an author
+        // slot at 0x49A0 and one free-text slot at 0x49D0. The free-text slot
+        // is 64 bytes wide on disk and 62 usable - 20 Chinese characters.
+        //
+        // It is Serum's category column, but what the library actually puts
+        // there is advice, not taxonomy: "Turn off the filter fx and reverb to
+        // use", "Adjust the chorus fx mix to your liking!", "It's time to
+        // shred". 2366 of 2373 presets fill it. So what crosses into Serum is
+        // the FIRST LINE of the preset's own notes, clipped on a character
+        // boundary; the whole note stays in the document under "comments",
+        // which is what the browser reads and what .errasynth/.vital
+        // round-trip through the engine's save_info.
+        //
+        // Empty notes leave the defaults alone. "ErraSynth" / "Init" is what has
+        // been shipping and is known to load, and inventing text the user never
+        // wrote is worse than a dull one.
+        if (const auto author = vital->getAuthor().trim(); author.isNotEmpty())
+            in.author = author;
+        {
+            constexpr int kSerumTextBytes = 62;
+
+            juce::String note = vital->getComments().trim();
+            const int lineBreak = note.indexOfAnyOf ("\r\n");
+            if (lineBreak >= 0)
+                note = note.substring (0, lineBreak).trim();
+
+            while (note.isNotEmpty() && note.getNumBytesAsUTF8() > kSerumTextBytes)
+                note = note.dropLastCharacters (1);
+
+            if (note.isNotEmpty())
+                in.notes = note;
+        }
 
         juce::MemoryBlock data;
         juce::String error;

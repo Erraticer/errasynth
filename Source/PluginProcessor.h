@@ -1016,12 +1016,12 @@ public:
 
         //  Author, description, style and tags, for the formats that carry
         //  them.  Unlike size and date these are inside the file, so the scan
-        //  has to open it - but only for two of the four formats: .SerumPreset
-        //  keeps a JSON header in front of its body and .vital / .errasynth
-        //  are plain JSON, while .fxp has no metadata block at all.  That is
-        //  7170 of the 7916 entries on this machine, so the browser's author
-        //  column is mostly empty by nature of the libraries, not by a gap in
-        //  the scan.  .fxp does get a style, but from its path, not its bytes.
+        //  has to open it.  .SerumPreset keeps a JSON header in front of its
+        //  body and .vital / .errasynth are plain JSON; .fxp needs its chunk
+        //  inflated, but only as far as the metadata block ends.  .fxp states
+        //  an author and one 62-byte free-text label, not a style: the label
+        //  lands on the description line and the style still comes from the
+        //  path.
         juce::String author;           // "Electric Himalaya"; empty when absent
         juce::String description;      // one line; empty when absent
         juce::String descriptionFull;  // as written, newlines and all, for the AI

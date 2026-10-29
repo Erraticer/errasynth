@@ -90,6 +90,12 @@ namespace serum
         juce::StringArray wtRefs;        // the non-empty ones above, for list callers
         bool ok = false;
 
+        //  The metadata strings, read from the same slots readMeta() exposes.
+        //  Kept here as well so a caller that already inflated the chunk does not
+        //  inflate it twice: 7170 of the files the browser walks are .fxp.
+        juce::String author;             // 0x49A0
+        juce::String notes;              // 0x49D0, 62 usable bytes
+
         // phase 2
         std::vector<ModSlot> modSlots;   // active and partial slots, ascending
         std::vector<LfoRaw> lfos;        // always 8
@@ -338,6 +344,90 @@ namespace serum
         return bestScore >= 3 ? bestBase : (size_t)-1;
     }
 
+    //  The three strings a Serum 1 .fxp carries, for callers that want them
+    //  without parsing a patch. Widths measured over the 2373 presets in the
+    //  library that share this chunk layout (see FxpExporter.h): name 34 bytes,
+    //  author 48, and one free-text slot of 64 at 0x49D0. 2366 of the 2373 fill
+    //  that slot with advice rather than a category - "Turn off the filter fx
+    //  and reverb to use" is one of them - and the longest entry is 62 bytes.
+    //
+    //  This is deliberately separate from parse(): the browser asks for these
+    //  once per file when it walks the library, and inflating all 28 KB to read
+    //  62 bytes would make scrolling the 7000-entry Serum 1 libraries a
+    //  disk-bound operation.
+    struct Meta
+    {
+        juce::String name;
+        juce::String author;
+        juce::String notes;      // 0x49D0. Serum labels the column "category";
+                                 // what authors put in it is a note.
+    };
+
+    //  Inflates only as far as the metadata block ends (0x4A10). Returns false
+    //  for anything that is not a CcnK/zlib container, which is also how a
+    //  half-written file gets skipped instead of producing empty metadata that
+    //  looks like a real answer.
+    inline bool readMeta (const juce::File& file, Meta& out)
+    {
+        juce::MemoryBlock raw;
+        if (! file.loadFileAsData (raw))
+            return false;
+
+        const size_t n = raw.getSize();
+        const char* d = (const char*) raw.getData();
+        //  The header, not the metadata offset: 0x4A10 is where the block ends
+        //  in the *decompressed* chunk, and a .fxp that compresses well is a
+        //  good deal smaller than that on disk. Comparing the two here rejected
+        //  1819 of the 2366 library presets that do carry a note.
+        if (n < 0x80 || d[0] != 'C' || d[1] != 'c' || d[2] != 'n' || d[3] != 'K')
+            return false;
+
+        ptrdiff_t start = -1;
+        for (size_t i = 60; i + 1 < n && i < 4096; ++i)
+            if ((unsigned char) d[i] == 0x78)
+            {
+                const unsigned char f = (unsigned char) d[i + 1];
+                if (f == 0x01 || f == 0x9C || f == 0xDA || f == 0x5E) { start = (ptrdiff_t) i; break; }
+            }
+        if (start < 0)
+            return false;
+
+        juce::MemoryInputStream src (d + start, n - (size_t) start, false);
+        juce::GZIPDecompressorInputStream gz (&src, false,
+            juce::GZIPDecompressorInputStream::zlibFormat);
+
+        constexpr size_t kMetaEnd = 0x4A10;
+        juce::MemoryBlock block (kMetaEnd);
+        const int got = gz.read (block.getData(), (int) kMetaEnd);
+        if (got <= 0)
+            return false;
+
+        const char* b = (const char*) block.getData();
+        auto fixed = [&] (size_t off, size_t width) -> juce::String
+        {
+            if ((size_t) got <= off)
+                return {};
+            const size_t end = std::min (off + width, (size_t) got);
+            size_t len = 0;
+            while (off + len < end && b[off + len] != 0)
+                ++len;
+            if (len == 0)
+                return {};
+            // Control bytes mean this slot is not text: 0x49D0 is followed by
+            // whatever the file happens to hold, and a short chunk leaves the
+            // tail of the block as zeros we must not read past.
+            for (size_t i = 0; i < len; ++i)
+                if ((unsigned char) b[off + i] < 0x20)
+                    return {};
+            return juce::String::fromUTF8 (b + off, (int) len).trim();
+        };
+
+        out.name   = fixed (0x4972, 0x22);
+        out.author = fixed (0x49A0, 0x30);
+        out.notes  = fixed (0x49D0, 0x40);
+        return true;
+    }
+
     inline bool parse(const juce::File& file, Preset& out)
     {
         juce::MemoryBlock raw;
@@ -430,6 +520,24 @@ namespace serum
         if (out.wtPathB.isNotEmpty() && out.wtPathB != out.wtPathA) out.wtRefs.add(out.wtPathB);
         if (out.noiseRef.isNotEmpty() && out.noiseRef != out.wtPathA
             && out.noiseRef != out.wtPathB) out.wtRefs.add(out.noiseRef);
+
+        //  The metadata strings, same offsets and widths as readMeta(). Read
+        //  here too because the chunk is already inflated - the alternative is
+        //  a second pass over the same file, and the browser walks 7170 of them.
+        //  Unlike slotRef this accepts bytes >= 0x80: these slots carry UTF-8,
+        //  and our own exports put Chinese in 0x49D0.
+        auto metaText = [&](size_t off, size_t width) -> juce::String
+        {
+            if (off + width > len) return {};
+            size_t end = off;
+            while (end < off + width && s[end] != 0) ++end;
+            if (end == off) return {};
+            for (size_t k = off; k < end; ++k)
+                if ((unsigned char) s[k] < 0x20) return {};   // control byte: not text
+            return juce::String::fromUTF8(s + off, (int)(end - off)).trim();
+        };
+        out.author = metaText(0x49A0, 0x30);
+        out.notes  = metaText(0x49D0, 0x40);
         out.name = file.getFileNameWithoutExtension();
         out.ok = true;
         return true;

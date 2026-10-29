@@ -124,10 +124,11 @@ namespace osui
         //  Longer ones - "J. Scott G. / Libra Rising" - stop at the ellipsis and
         //  the foot line spells them out on hover, as it does for the folder.
         //
-        //  The column is empty for the serum 1 libraries: .fxp carries no
-        //  metadata block at all, and 7170 of the 7916 entries here are .fxp.
-        //  What it buys is the 626 Serum 2 presets, whose folder is
-        //  "Presets/Factory/Arp" and so never says who wrote them.
+        //  The column is thin for the serum 1 libraries: .fxp states an author,
+        //  and it is read, but most of that library leaves the slot empty and
+        //  7170 of the 7916 entries here are .fxp.  What it mainly buys is the
+        //  626 Serum 2 presets, whose folder is "Presets/Factory/Arp" and so
+        //  never says who wrote them.
         static constexpr int kAuthorW  = 118;
         static constexpr int kSerum2W  = 108;  // the "show serum 2" switch
         static constexpr int kStyleBtnW = 84;  // "STYLE" / "Pad" - the filter menu
