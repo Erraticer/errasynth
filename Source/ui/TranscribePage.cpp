@@ -41,6 +41,24 @@ constexpr int kStatusRowH = 44;
 constexpr int kTranscribeW = 190;
 constexpr int kCutW        = 118;
 
+//  The scope chips. They only exist when the file is longer than the roll -
+//  a chip that toggles between two names for the same span is a question the
+//  user cannot answer wrong, which is worse than not asking.
+constexpr int kScopeSelW = 78;
+constexpr int kScopeAllW = 84;
+constexpr int kScopeChipH = 22;
+
+//  The hand-over, on the result line, and the three "not quite" knobs on the
+//  line under it. Two rows rather than one because they are two different
+//  offers: one leaves for the kit, the other changes what the kit is. Widths are
+//  what the words need at the size a 20 px button gets, plus a little.
+constexpr int kOpenKitW  = 148;
+constexpr int kMoreHitsW = 62;
+constexpr int kFewerHitsW = 72;
+constexpr int kBaseKeyW  = 76;
+constexpr int kKitBtnGap = 6;
+constexpr int kKitKnobsW = kMoreHitsW + kKitBtnGap + kFewerHitsW + kKitBtnGap + kBaseKeyW;
+
 //  The three rows under the waveform, with their gaps: the selection line, the
 //  action row, the status line. One number, because all four functions that
 //  used to compute it separately disagreed - see belowStack().
@@ -172,6 +190,60 @@ TranscribePage::TranscribePage (ErraSynthAudioProcessor& p)
     cut_.onClick = [this] { beginCut(); };
     cut_.setTooltip ("Cut the selection into one key per hit and load it on SAMPLE");
     addAndMakeVisible (cut_);
+
+    //  Scope. Both chips are the same action ("what gets cut"), so they read as
+    //  a pair rather than as two more buttons: the chosen one is filled, the
+    //  other is outline. No third state and no default-looking chip, because
+    //  there is no third answer.
+    scopeSel_.setButtonText ("Selection");
+    dress (scopeSel_, true);
+    scopeSel_.onClick = [this] { cutWholeFile_ = false; resized(); repaint(); };
+    scopeSel_.setTooltip ("Cut the highlighted part of the waveform");
+    addAndMakeVisible (scopeSel_);
+
+    scopeAll_.setButtonText ("Whole file");
+    dress (scopeAll_, false);
+    scopeAll_.onClick = [this] { cutWholeFile_ = true; resized(); repaint(); };
+    scopeAll_.setTooltip ("Cut the whole file - the roll can only hold "
+                          + juce::String (barsSeconds(), 0) + " s, but a kit can be longer");
+    addAndMakeVisible (scopeAll_);
+
+    //  The three knobs the result row offers after a cut. They are phrased by
+    //  what the user gets ("more hits"), not by what the detector calls the
+    //  number it changes, because the detector's word for it - margin - appears
+    //  nowhere else on this page or any other.
+    moreHits_.setButtonText ("more hits");
+    dress (moreHits_, false);
+    moreHits_.onClick = [this] { recut (0, +0.15f); };
+    moreHits_.setTooltip ("Lower the detector's threshold and cut again: quieter "
+                          "transients start counting as hits");
+    addAndMakeVisible (moreHits_);
+
+    fewerHits_.setButtonText ("fewer hits");
+    dress (fewerHits_, false);
+    fewerHits_.onClick = [this] { recut (0, -0.15f); };
+    fewerHits_.setTooltip ("Raise the detector's threshold and cut again: the "
+                           "quiet pieces between the obvious hits stop counting");
+    addAndMakeVisible (fewerHits_);
+
+    baseKey_.setButtonText ("start at C2");
+    dress (baseKey_, false);
+    baseKey_.onClick = [this] { recut (cutFirstKey_ == 36 ? 12 : -12, 0.0f); };
+    baseKey_.setTooltip ("Move where the kit starts on the keyboard and cut again");
+    addAndMakeVisible (baseKey_);
+
+    //  The hand-over. Not a jump on success: the row it sits in is where the
+    //  three knobs above live, and a page that leaves on its own takes them
+    //  away from the user at the moment they are most likely to want them.
+    openKit_.setButtonText ("Open in SAMPLE");
+    dress (openKit_, true);
+    openKit_.onClick = [this]
+    {
+        if (onKitReady != nullptr)
+            onKitReady();
+    };
+    openKit_.setTooltip ("Go to SAMPLE, where the kit is playable, and open its zone table");
+    addAndMakeVisible (openKit_);
 
     resized();
 }
@@ -319,9 +391,10 @@ void TranscribePage::resized()
                           + "  action " + actionRow().toString());
 
     const bool haveFile = state_ != State::empty;
+    const bool running  = state_ == State::running;
 
     choose_.setVisible (haveFile);
-    clear_.setVisible (haveFile && state_ != State::running);
+    clear_.setVisible (haveFile && ! running);
     transcribe_.setVisible (haveFile);
 
     //  A cut publishes the zone table, so it cannot be started while a
@@ -330,7 +403,34 @@ void TranscribePage::resized()
     //  gets read as the second. Disabled rather than hidden: a button that
     //  vanishes and returns makes the row jump under the pointer.
     cut_.setVisible (haveFile);
-    cut_.setEnabled (state_ != State::running);
+    cut_.setEnabled (! running);
+
+    //  The scope chips ask a question that only exists for material the roll
+    //  cannot hold: with a short file "whole file" and "selection" name the same
+    //  seconds, and a chip that cannot change the answer teaches the user that
+    //  chips here do nothing.
+    const bool scopeVisible = haveFile && scopeWholeAvailable();
+
+    scopeSel_.setVisible (scopeVisible);
+    scopeAll_.setVisible (scopeVisible);
+    scopeSel_.setEnabled (! running);
+    scopeAll_.setEnabled (! running);
+
+    if (scopeVisible)
+    {
+        dress (scopeSel_, ! cutWholeFile_);
+        dress (scopeAll_,   cutWholeFile_);
+    }
+
+    //  The result row's buttons live and die with the kit they describe. No
+    //  "disabled while empty" state: before the first cut there is no result to
+    //  act on, and a row of grey words is worse than a row of none.
+    const bool kitVisible = haveFile && ! running && kind_ == Kind::kit && state_ == State::done;
+
+    moreHits_.setVisible (kitVisible);
+    fewerHits_.setVisible (kitVisible);
+    baseKey_.setVisible (kitVisible);
+    openKit_.setVisible (kitVisible);
 
     if (! haveFile)
         return;
@@ -341,12 +441,53 @@ void TranscribePage::resized()
     fr.removeFromRight (osui::metrics::kGap);
     choose_.setBounds (fr.removeFromRight (86).withSizeKeepingCentre (86, 22));
 
-    transcribe_.setBounds (actionRow().removeFromLeft (kTranscribeW)
-                                       .withSizeKeepingCentre (kTranscribeW, 28));
-
+    //  One cursor across the whole action row. The exits used to be placed from
+    //  two separate copies of actionRow(), which stayed correct only because
+    //  nothing was ever added between them.
     auto ar = actionRow();
-    ar.removeFromLeft (kTranscribeW + osui::metrics::kGap);
+
+    transcribe_.setBounds (ar.removeFromLeft (kTranscribeW)
+                             .withSizeKeepingCentre (kTranscribeW, 28));
+    ar.removeFromLeft (osui::metrics::kGap);
     cut_.setBounds (ar.removeFromLeft (kCutW).withSizeKeepingCentre (kCutW, 28));
+
+    if (scopeVisible)
+    {
+        ar.removeFromLeft (osui::metrics::kGapSection);
+        scopeSel_.setBounds (ar.removeFromLeft (kScopeSelW)
+                               .withSizeKeepingCentre (kScopeSelW, kScopeChipH));
+        ar.removeFromLeft (kKitBtnGap);
+        scopeAll_.setBounds (ar.removeFromLeft (kScopeAllW)
+                               .withSizeKeepingCentre (kScopeAllW, kScopeChipH));
+    }
+
+    if (kitVisible)
+    {
+        auto top = statusRow().removeFromTop (20);
+        openKit_.setBounds (top.removeFromRight (kOpenKitW)
+                               .withSizeKeepingCentre (kOpenKitW, 20));
+
+        auto bottom = statusRow().removeFromBottom (22);
+        baseKey_.setBounds (bottom.removeFromRight (kBaseKeyW)
+                                  .withSizeKeepingCentre (kBaseKeyW, 20));
+        bottom.removeFromRight (kKitBtnGap);
+        fewerHits_.setBounds (bottom.removeFromRight (kFewerHitsW)
+                                    .withSizeKeepingCentre (kFewerHitsW, 20));
+        bottom.removeFromRight (kKitBtnGap);
+        moreHits_.setBounds (bottom.removeFromRight (kMoreHitsW)
+                                   .withSizeKeepingCentre (kMoreHitsW, 20));
+
+        //  At the end of the travel each knob says so by going quiet: there is
+        //  no sensitivity past 1.0 and none below 0.1, and a button that keeps
+        //  its invitation while doing nothing is the failure mode this project
+        //  keeps re-learning.
+        moreHits_.setEnabled  (cutSensitivity_ < 1.0f);
+        fewerHits_.setEnabled (cutSensitivity_ > 0.1f);
+
+        //  The label is the action, not the state: "start at C2" while the kit
+        //  starts at C1. Pressing it is what moves the start.
+        baseKey_.setButtonText (cutFirstKey_ == 36 ? "start at C2" : "start at C1");
+    }
 }
 
 // ---- geometry --------------------------------------------------------------
@@ -565,6 +706,12 @@ bool TranscribePage::loadFile (const juce::File& f)
     kitMs_ = 0.0;
     kitDetail_.clear();
 
+    //  Another file, another answer: the scope and the two knobs describe the
+    //  material they were chosen for. Kept across a re-cut, reset here.
+    cutWholeFile_   = false;
+    cutFirstKey_    = 36;
+    cutSensitivity_ = 0.4f;
+
     resized();
     repaint();
     return true;
@@ -591,6 +738,9 @@ void TranscribePage::clearFile()
     kitPieces_ = kitFirstKey_ = kitLastKey_ = kitDropped_ = kitReplaced_ = 0;
     kitMs_ = 0.0;
     kitDetail_.clear();
+    cutWholeFile_   = false;
+    cutFirstKey_    = 36;
+    cutSensitivity_ = 0.4f;
 
     resized();
     repaint();
@@ -694,6 +844,11 @@ void TranscribePage::beginTranscribe()
     message_.clear();
     jobStartedAt_ = juce::Time::getMillisecondCounterHiRes();
 
+    //  Which exit is running, recorded before it runs. finishJob only sets the
+    //  state, so a page that had cut a kit and then transcribed would keep
+    //  kind_ == kit and draw the previous cut's hit count over this run's notes.
+    kind_ = Kind::roll;
+
     if (job_ != nullptr)
     {
         job_->signalThreadShouldExit();
@@ -780,11 +935,22 @@ void TranscribePage::finishJob (const ostr::EngineResult& result,
 
 // ---- cutting ---------------------------------------------------------------
 
+bool TranscribePage::scopeWholeAvailable() const
+{
+    //  Only when the two answers differ. maxSelectionSeconds() is min(file,
+    //  roll), so this is "the file is longer than the roll can hold" spelled
+    //  without recomputing both.
+    return seconds_ > barsSeconds() + 0.05;
+}
+
 void TranscribePage::beginCut()
 {
     osui::moddrag::trace ("transcribe cut    state " + juce::String ((int) state_)
                           + "  file " + file_.getFileName()
-                          + "  sel " + juce::String (selStart_, 2) + "-" + juce::String (selEnd_, 2));
+                          + "  sel " + juce::String (selStart_, 2) + "-" + juce::String (selEnd_, 2)
+                          + "  whole " + juce::String ((int) cutWholeFile_)
+                          + "  from " + juce::String (cutFirstKey_)
+                          + "  sens " + juce::String (cutSensitivity_, 2));
 
     if (state_ == State::running || ! file_.existsAsFile())
         return;
@@ -797,23 +963,67 @@ void TranscribePage::beginCut()
 
     kind_ = Kind::kit;
 
-    //  The selection, not the file. Everything the user did on this page - the
-    //  drag, the audition, the decision - was about that span, and cutting
-    //  anything else would answer a question they did not ask.
-    //
-    //  firstKey 36 is C2, which leaves the octave under the kit for their own
-    //  zones; 64 keys is the roll's own span, so a kit never needs a key the
-    //  same performance could not play. Both defaults are the control port's,
-    //  so the two doors to this cut produce the same table.
-    const auto report = proc_.sliceFileSpanToKit (file_, selStart_, selEnd_ - selStart_,
+    //  Running first, then the work one turn later. The row has to say
+    //  "Cutting" before anything blocks, otherwise the press lands on a page
+    //  that looks unchanged - and on the whole-file scope that silence lasts
+    //  430 ms, which is long enough to press the button again.
+    state_ = State::running;
+    message_.clear();
+    kitDetail_.clear();
+    jobStartedAt_ = juce::Time::getMillisecondCounterHiRes();
+
+    startTimerHz (20);
+    resized();
+    repaint();
+
+    juce::Component::SafePointer<TranscribePage> safe (this);
+
+    juce::Timer::callAfterDelay (16, [safe]
+    {
+        if (safe != nullptr)
+            safe->runCut();
+    });
+}
+
+void TranscribePage::runCut()
+{
+    //  A page that was cleared, reloaded or torn down between the press and
+    //  this call has nothing to cut: the file it was going to read is gone and
+    //  the row it would write to belongs to another result.
+    if (state_ != State::running || ! file_.existsAsFile())
+        return;
+
+    const bool   whole = cutWholeFile_ && scopeWholeAvailable();
+    const double start = whole ? 0.0 : selStart_;
+    const double span  = whole ? seconds_ : juce::jmax (kMinSelection, selEnd_ - selStart_);
+
+    osui::moddrag::trace ("transcribe cut    run from "
+                          + juce::String (start, 2) + " s + " + juce::String (span, 2) + " s");
+
+    //  firstKey 36 is C1 in the zone table's spelling, which leaves the octave
+    //  under the kit for the user's own zones; 64 keys is the roll's own span,
+    //  so a kit never needs a key the same performance could not play. The
+    //  control port's defaults are the same three numbers, so the two doors to
+    //  this cut produce the same table.
+    const auto report = proc_.sliceFileSpanToKit (file_, start, span,
                                                   file_.getFileNameWithoutExtension(),
-                                                  36, 64, 0.4f);
+                                                  cutFirstKey_, 64, cutSensitivity_);
 
     finishCut (report);
 }
 
+void TranscribePage::recut (int firstKeyShift, float sensitivityShift)
+{
+    cutFirstKey_    = juce::jlimit (12, 96, cutFirstKey_ + firstKeyShift);
+    cutSensitivity_ = juce::jlimit (0.1f, 1.0f, cutSensitivity_ + sensitivityShift);
+
+    beginCut();
+}
+
 void TranscribePage::finishCut (const ErraSynthAudioProcessor::SliceKitReport& report)
 {
+    stopTimer();
+
     kitMs_ = report.milliseconds;
 
     //  What the engine actually handed back. A refusal's two lines are built
@@ -871,13 +1081,6 @@ void TranscribePage::finishCut (const ErraSynthAudioProcessor::SliceKitReport& r
 
     resized();
     repaint();
-
-    //  Success only, and after the page has drawn its own result: a refusal is
-    //  a sentence about this selection and it is read here, while a kit is
-    //  played on SAMPLE. The page does the hand-over, the editor knows what a
-    //  page change is.
-    if (onKitReady != nullptr)
-        onKitReady();
 }
 
 // ---- mouse -----------------------------------------------------------------
@@ -1314,6 +1517,12 @@ void TranscribePage::paintActionRow (juce::Graphics& g)
     r.removeFromLeft (kTranscribeW + osui::metrics::kGap + kCutW
                       + osui::metrics::kGapSection);
 
+    //  Same cursor the buttons were placed with, so the sentence starts where
+    //  the chips end rather than under them.
+    if (scopeWholeAvailable())
+        r.removeFromLeft (kScopeSelW + kKitBtnGap + kScopeAllW
+                          + osui::metrics::kGapSection);
+
     g.setColour (kOffText.withAlpha (0.85f));
     g.setFont (juce::Font (juce::FontOptions (11.0f)));
     g.drawText ("Both replace what is there", r, juce::Justification::centredLeft);
@@ -1330,14 +1539,19 @@ void TranscribePage::paintStatus (juce::Graphics& g)
     {
         const double elapsed = juce::Time::getMillisecondCounterHiRes() - jobStartedAt_;
 
+        //  One verb per exit. "Analysing" over a cut would describe a model that
+        //  is not running, and the two take visibly different amounts of time -
+        //  a cut over a whole file is the only thing on this page that is slow
+        //  enough for the word to matter.
         g.setColour (kBodyText);
         g.setFont (juce::Font (juce::FontOptions (13.0f)));
-        g.drawText ("Analysing " + juce::String (elapsed / 1000.0, 2) + " s",
+        g.drawText ((kind_ == Kind::kit ? "Cutting " : "Analysing ")
+                        + juce::String (elapsed / 1000.0, 2) + " s",
                     r.removeFromTop (20), juce::Justification::centredLeft);
 
-        //  An indeterminate bar: the model decodes in windows and does not
-        //  report progress, so a percentage here would be invented. What is
-        //  honest is that something is happening.
+        //  An indeterminate bar: the model decodes in windows and the detector
+        //  reports nothing until it has finished, so a percentage here would be
+        //  invented. What is honest is that something is happening.
         auto bar = r.removeFromTop (3).toFloat().withTrimmedRight (r.getWidth() / 2);
 
         g.setColour (kBorder.withAlpha (0.35f));
@@ -1353,19 +1567,22 @@ void TranscribePage::paintStatus (juce::Graphics& g)
         return;
     }
 
-    //  The two exits share this row and never its words. "35 hits C2-A#4" read
+    //  The two exits share this row and never its words. "35 hits C1-A#3" read
     //  as a transcription would be a lie about what is on the roll, and
     //  "35 notes" read as a kit would be a lie about what the keyboard holds.
     if (kind_ == Kind::kit)
     {
         if (state_ == State::done)
         {
+            //  The numbers, then the way out. The hand-over button shares this
+            //  line, so the text stops short of it rather than running under it.
             g.setColour (kHeadingText);
             g.setFont (juce::Font (juce::FontOptions (14.0f)));
             g.drawText (juce::String (kitPieces_) + (kitPieces_ == 1 ? " hit   " : " hits   ")
                             + keyName (kitFirstKey_) + "-" + keyName (kitLastKey_)
                             + "   " + juce::String (juce::roundToInt (kitMs_)) + " ms",
-                        r.removeFromTop (20), juce::Justification::centredLeft);
+                        r.removeFromTop (20).withTrimmedRight (kOpenKitW + 10),
+                        juce::Justification::centredLeft);
 
             juce::String dim = kitReplaced_ > 0
                                  ? "Replaced " + juce::String (kitReplaced_)
@@ -1376,9 +1593,14 @@ void TranscribePage::paintStatus (juce::Graphics& g)
                 dim << "   -   " << juce::String (kitDropped_)
                     << (kitDropped_ == 1 ? " hit" : " hits") << " fell past the last key";
 
+            //  Where the cut landed, on the same band as the three buttons that
+            //  cut again, and stopping short of them. The zone table already
+            //  carries the file's name, so repeating it here would be the third
+            //  place the same eight characters appear.
             g.setColour (kOffText.withAlpha (0.85f));
             g.setFont (juce::Font (juce::FontOptions (11.0f)));
-            g.drawText (dim, r.removeFromTop (16), juce::Justification::centredLeft);
+            g.drawFittedText (dim, r.withTrimmedTop (2).withTrimmedRight (kKitKnobsW + 10),
+                              juce::Justification::centredLeft, 1);
 
             return;
         }

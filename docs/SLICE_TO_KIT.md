@@ -126,7 +126,7 @@ drum_8s  rows 35  bank +1  sample +1
 
 ---
 
-## 4.5 入口放在 TRANSCRIBE，不在 SAMPLE（S3a）
+## 4.5 入口放在 TRANSCRIBE，不在 SAMPLE（S3a + S3b）
 
 SAMPLE 页 **一个控件都没加**。理由是那页已经很挤（310 px 高，三排旋钮之后
 只剩波形那一条），而"这段素材里有什么"这个判断本来就在 TRANSCRIBE 页完成：
@@ -134,29 +134,45 @@ SAMPLE 页 **一个控件都没加**。理由是那页已经很挤（310 px 高�
 问题的另一半，所以它在同一页：
 
 ```
-[Transcribe to roll]  [Cut to kit]     Both replace what is there
+[Transcribe to roll]  [Cut to kit]  [Selection|Whole file]   Both replace what is there
+35 hits  C1-A#3  39 ms                                    [Open in SAMPLE]
+Replaced 1 zone on SAMPLE        [more hits] [fewer hits] [start at C2]
 ```
 
 - 用**选区**切，不是整个文件。用户在这里做的所有决定都是关于那一段的。
-- 切完自动跳 SAMPLE 并翻开 zone 表 —— kit 是在那里弹的，而表是"切成功了"的
-  唯一证据。参数不提前摆：默认 `firstKey 36` / `maxKeys 64` / `sensitivity 0.4`，
-  与控制口那条入口完全一致（两条路都走 `sliceBufferToKit`，不会漂移）。
+- **切完不跳页。** 结果行右边是一个 `Open in SAMPLE` 按钮，去不去由用户定。
+  自动跳页会把下面那三个"再切一次"的旋钮藏起来 —— 而切完正是最想调的时候。
+- 参数不在事前设置，只在事后调整：`more hits` / `fewer hits` 把 `sensitivity`
+  移 ±0.15，`start at C2` 把 `firstKey` 移一个八度，点一下就用同一个文件、
+  同一个区间重切。默认 `firstKey 36` / `maxKeys 64` / `sensitivity 0.4` 与控制口
+  那条入口完全一致（两条路都走 `sliceBufferToKit`，不会漂移）。
 - 结果写在本页 statusRow（原来是转谱的"进度 / 结果 / 报错"那一行）：
   `35 hits  C1-A#3  39 ms` / `Replaced 35 zones on SAMPLE`。
 - 拒绝也写在这行，两行：红色是 `headline`（"this is continuous sound, not hits"），
   灰色是数字（"294 cuts in 30.0 s (9.8/s) - a kit needs gaps between hits -
-  the zone table was not touched"）。**失败不跳页**：解释这句话的地方就是这页。
-  完整句子（含"try a shorter excerpt"）走 `setImportMessage`，在 preset bar。
+  the zone table was not touched"）。**拒绝不给按钮**：这一下的语义是"换一段
+  素材再来"，选区就在两英寸上方。完整句子走 `setImportMessage`，在 preset bar。
 
-**为什么同步、不开线程。** 选区上限是 `barsSeconds()`，120 BPM 下 16 s，
-与文件多长无关；实测 8 s 端到端 38–41 ms，16 s 也在 100 ms 以内。为此把
-`sliceBufferToKit` 拆成"检测（线程）/发布（消息线程）"两段，还要复制一遍
-`TranscribePage::Job` 的 lifetime 处理，换不来一帧。真放开"整个文件"（S3b）
-之后最坏是 120 s ≈ 430 ms，那时再拆 —— 接口已经具备。
+**作用域芯片只在该问的时候出现。** `Selection / Whole file` 只在文件长度超过
+`barsSeconds()` 时可见 —— 短文件里两个名字指同一段秒数，一个改不了答案的芯片
+会教用户"这排按钮没用"。`barsSeconds()` 跟 BPM 走（120 BPM = 16 s，60 BPM = 32 s），
+所以判断是 `seconds_ > barsSeconds()`，不是写死 16。
+
+**为什么同步、不开线程 —— 但也不是"点下去就卡"。** `beginCut()` 先把状态切成
+`running`（行上写 `Cutting 0.21 s` + 同一条不定进度条）、repaint，再
+`Timer::callAfterDelay(16)` 调 `runCut()` 干活。选区内实测 8 s → 38–51 ms、
+32 s → 124 ms；`whole file` 最坏 120 s → **424 ms**，那半秒里屏上已经有字，
+不是一块死按钮。真要再拆线程，就得把 `sliceBufferToKit` 切成"检测（线程）/
+发布（消息线程）"两段并复制一遍 `TranscribePage::Job` 的 lifetime 处理；
+430 ms、一次点击、上限固定，先不做。
 
 **两个线程边界。** 切片在消息线程上跑（`setControlValue`/`refreshGui` 只能在
 那里）；转谱还在 worker 上跑，两者不交叉：`resized()` 在 `state_ == running`
-时把 `cut_` 禁用，否则两个任务会往同一行 status 写。
+时把 `cut_` 和两个芯片都禁用，否则两个任务会往同一行 status 写。
+
+**没有做「zone 表头一行来历」。** 原计划在表头写 `CUT drum_8s · 35 hits`，但既然
+切完留在 TRANSCRIBE，那行账就在它该在的地方 —— 表的命名条已经写着文件名，
+再把"35 hits"抄到表头是同一句话的第三份。
 
 ---
 
@@ -181,13 +197,14 @@ SAMPLE 页 **一个控件都没加**。理由是那页已经很挤（310 px 高�
 |---|---|---|
 | S2 | 音色去重（"这个 loop 有几种鼓"）—— 需要比 8 段频带更好的特征，且必须先有可判读的素材 | 卡在特征上，见限制 1 |
 | ~~S3~~ | ~~SAMPLE 页入口~~ → **已并入 S3a，且改放在 TRANSCRIBE 页**（见 §4.5） | 完成 |
-| S3a | `Cut to kit` 按钮 + 结果三态 + 切完跳 SAMPLE 并翻表 | 完成 |
-| S3b | `scope: selection / whole file`（8 小节以外的素材现在只能选前 16 s）、`softer / harder / from C3` 重切、zone 表头一行来历（`CUT drum_8s · 35 hits`） | S3a |
+| S3a | `Cut to kit` 按钮 + 结果三态 + 自动跳 SAMPLE | 完成（跳页已改为 `Open in SAMPLE` 按钮） |
+| S3b | `Selection / Whole file` 作用域、`more hits / fewer hits / start at Ck` 重切 | 完成 |
 | P2 | 音高乐器（分层采样 + cents 烘焙 + 覆盖率策略） | 见第 1 节，命中率风险最高 |
 
-S3b 的 `whole file` 一上来，同步切片的 430 ms 就看得见了 —— 那一段要顺带把
-`sliceBufferToKit` 拆成两段（检测在线程、发布回消息线程），`TranscribePage::Job`
-就是现成的模板。
+剩下的按收益排：**S2 音色去重**能一次把"109 击占 109 个键"压到"5 种鼓 5 个键"，
+但卡在特征上（限制 1），要先找到能分离音色的特征才谈得上做；**P2 音高乐器**
+是用户最初问的那件事，命中率风险最高。**力度层**（一个键放多片、按 velocity
+切换）排在 S2 之后，因为它的前提是先有去重后的分组。
 
 ---
 
@@ -205,11 +222,20 @@ print(c.raw({'cmd':'sample','action':'zones'}))"
 `_ws/scratch/kit_probe.py` 是完整版（多素材 × 多灵敏度，读回表并检查
 键位连续、root = key、每行都有音频）。
 
-`_ws/scratch/cut_probe.py` 验的是**按钮**那条路（不是控制口）：真鼠标注入
-（`AttachThreadInput` + `SetForegroundWindow` 校验），坐标分两步标定 ——
+`_ws/scratch/cut_probe.py` 验的是**按钮**那条路（不是控制口）。它标定两步：
 按钮矩形取自页面自己的 `transcribe resize … action` trace，窗口→页面的偏移
 由"点一处空白、读回它报告拿到了哪个页面坐标"反解（最大化会移动 client
-origin，硬编码的 49/151 会偏 47 px 落进 status 行）。然后读回 zones 并截图。
+origin，硬编码的 49/151 会偏 47 px 落进 status 行）。
+
+`_ws/scratch/kitflow_probe.py` 是这一版的全流程：切 → `fewer/more hits` →
+`start at C2` → `Open in SAMPLE` → 120 s 素材上的两个作用域。它**先量再点**：
+页面宽度 = action 行的宽度 + 两个 section 边距，client 宽度除以它就是当前的
+UI 缩放（0.75–2.0 是保存的设置，写死 1.5 会在改动后全落空）。
+
+**这台机器上 `SetCursorPos` 会被拒**（返回 0、光标不动，沙箱内外都一样，前台
+一直是 LegionZone），所以探针在这个情况下改投 `WM_LBUTTONDOWN/UP` + client
+坐标 —— JUCE 自己命中测试、自己派发到按钮，`onClick` 和 trace 都是真的，只是
+没有真正的鼠标移动（hover / enter 类效果测不到）。
 
 **它每次用带时间戳的文件名存截图。** 同名覆盖会让"读到上一轮的图"看起来像
 "这一轮的改动没生效" —— 本轮因此在正确的代码上返工了四次。
