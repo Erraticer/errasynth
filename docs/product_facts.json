@@ -172,7 +172,7 @@
       "serum1": "文档\\Xfer\\Serum Presets",
       "serum2": "Serum 2 自己的库（S2 Tables 子目录）",
       "vital": "文档\\Vital",
-      "note": "可在 SETUP 里改，或用 ERRA_SYNTH_SERUM_DIR / ERRA_SYNTH_SERUM2_DIR / ERRA_SYNTH_VITAL_DIR 覆盖；没装也能用，只是引用其波表的预设会缺料"
+      "note": "可在 SETTINGS 里改，或用 ERRA_SYNTH_SERUM_DIR / ERRA_SYNTH_SERUM2_DIR / ERRA_SYNTH_VITAL_DIR 覆盖；没装也能用，只是引用其波表的预设会缺料"
     }
   },
 

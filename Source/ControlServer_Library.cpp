@@ -2,7 +2,7 @@
 // Serum 2, Vital, and the synth's own Documents/ErraSynth tree.
 // Each has wavetables the tools can list and load into an
 // oscillator, and presets they can read as compact summaries. The
-// foreign folders come from SETUP (settings.json), the env hooks, or
+// foreign folders come from SETTINGS (settings.json), the env hooks, or
 // the standard install locations, re-derived per call so an edit
 // takes effect at once. Paths from the outside are resolved step by
 // step under the root and ".." is refused, so nothing outside the
@@ -55,7 +55,7 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
                               : library == "errasynth" ? ErraSynthAudioProcessor::erraSynthContentDir()
                               : juce::File();
         if (root.getFullPathName().isEmpty())
-            return fail ("library '" + library + "' has no folder (set it in SETUP or check the default location)");
+            return fail ("library '" + library + "' has no folder (set it in SETTINGS or check the default location)");
 
         auto resolve = [&] (const std::string& rel) -> juce::File
         {

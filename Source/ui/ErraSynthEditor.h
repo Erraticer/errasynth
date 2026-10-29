@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 #include "PluginProcessor.h"
-#include "Diagnostics.h"            // the SETUP page's bundle preview needs Options
+#include "Diagnostics.h"            // the SETTINGS page's bundle preview needs Options
 #include "ErraSynthLookAndFeel.h"
 #include "ErraSynthTheme.h"
 #include "ImportReportPanel.h"
@@ -113,17 +113,17 @@ namespace osui
         // only decides whether it flags itself when there is something to say,
         // so switching the flag off never takes the report away.
         std::function<void()> onReport;
-        // Opens the SETUP overlay: everything that used to be the VOICE and MIX
+        // Opens the SETTINGS overlay: everything that used to be the VOICE and MIX
         // tabs. A button on the bar rather than a tab, because none of those
         // controls are ones a patch edit reaches for every minute.
         std::function<void()> onSetup;
-        // Toggles the mascot window. It is on the bar rather than inside SETUP
+        // Toggles the mascot window. It is on the bar rather than inside SETTINGS
         // because the window it controls is not inside this editor anywhere:
         // it is a window of its own on the desktop, and a user who hid it would
         // otherwise have nothing on screen to bring it back with.
         std::function<void()> onMascot;
 
-        // Opens the skin designer: the same overlay shape as SETUP, reached
+        // Opens the skin designer: the same overlay shape as SETTINGS, reached
         // from the SKIN menu rather than a button of its own. SKIN is already
         // the control that speaks for the skin, and a designer is what that
         // control means - the menu is where "which one" and "make one" belong
@@ -220,7 +220,7 @@ namespace osui
         ErraSynthAudioProcessor& proc_;
         juce::TextButton import_ { "IMPORT" };
         juce::TextButton save_ { "SAVE" };
-        juce::TextButton setup_ { "SETUP" };
+        juce::TextButton setup_ { "SETTINGS" };
         juce::TextButton prev_ { "<" };
         juce::TextButton next_ { ">" };
         juce::TextButton report_ { "REPORT" };
@@ -232,7 +232,7 @@ namespace osui
         // control: a property of the window rather than of the patch, which is
         // why it is stored in the settings file and not in a preset.
         juce::TextButton skin_ { "SKIN" };
-        //  MPE, to the left of SKIN. It was a switch inside SETUP's second tab
+        //  MPE, to the left of SKIN. It was a switch inside SETTINGS' second tab
         //  (OUTPUT & ROUTING ▸ SYSTEM) until 2026-10-24, which is the wrong
         //  distance for the decision: whether the input is an MPE controller is
         //  settled while playing, and nobody opens a settings overlay to play.
@@ -458,13 +458,13 @@ namespace osui
         int groupCount_ = 1;
     };
 
-    // ---- the SETUP overlay ----------------------------------------------------
+    // ---- the SETTINGS overlay ----------------------------------------------------
     //  Everything that is about the patch as a whole rather than about one
     //  sound source: voice management, glide, the wheels, output/system, the
     //  wavetable view switches, and where each source routes. These used to be
     //  two tabs of their own (VOICE and MIX), and both read as half-empty
     //  pages you visit once a session - so they became an overlay behind a
-    //  SETUP button on the bar, the same shape as the import report.
+    //  SETTINGS button on the bar, the same shape as the import report.
     class SettingsOverlay : public juce::Component,
                             public ostheme::SkinAware
     {
@@ -1087,7 +1087,7 @@ private:
     void closeSettings();
 
     // The skin designer. Built with the editor and hidden, exactly like the
-    // SETUP overlay - and for one more reason than that one has: a change made
+    // SETTINGS overlay - and for one more reason than that one has: a change made
     // in it is applied to this editor's body, so the thing that owns the tree
     // has to be the thing that opens the designer.
     void openSkinDesigner();
@@ -1200,7 +1200,7 @@ private:
     // colour ids, key width, lowest visible key - is the base class API and is
     // unchanged.
     osui::NeuKeyboard keyboard_;
-    std::vector<osui::ParamPage*> pages_;      // tab-owned, plus the SETUP overlay's page
+    std::vector<osui::ParamPage*> pages_;      // tab-owned, plus the SETTINGS overlay's page
     std::vector<osui::ModulePage*> modulePages_;   // owned by the tabs
     std::vector<osui::ModuleTrainPage*> trainPages_;   // owned by the tabs
     std::vector<osui::FxPedalsPage*> fxPedalPages_;    // owned by the tabs

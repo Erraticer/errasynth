@@ -7,7 +7,7 @@
 //
 //   `roots` exists because "which folders does the browser read" and "where does
 //   the synth write" used to have different answers: Generated\ was outside
-//   sampleRoots() until the SETUP GENERATED row arrived, so a generated clip or
+//   sampleRoots() until the SETTINGS GENERATED row arrived, so a generated clip or
 //   a baked take was loadable once and then unreachable. The two answers now
 //   come from one function, and this action reads that function - so a test can
 //   assert they agree without opening a menu.

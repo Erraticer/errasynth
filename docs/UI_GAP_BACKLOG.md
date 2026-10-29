@@ -105,7 +105,7 @@ erra 的口径是「语言太不简并」。量化后的现状（逐行深色像
 
 | ID | 缺口 | vital 参照 | 规模 | 优先级 | 状态 |
 |---|---|---|---|---|---|
-| O-0 | ~~**重复控件 bug**：`filter_1/2_model`、`filter_1/2_style` 同时出现在 OSC 页滤波器图的名条 **和** SETUP→MORE 的 4 个下拉里 —— 编辑器没 claim 这 4 个名字~~ | — | 4 行 | P0（是 bug 不是设计） | ✅ **已修**（`ErraSynthEditor.cpp:1852-1864`；实测 MORE 7 → 0） |
+| O-0 | ~~**重复控件 bug**：`filter_1/2_model`、`filter_1/2_style` 同时出现在 OSC 页滤波器图的名条 **和** SETTINGS→MORE 的 4 个下拉里 —— 编辑器没 claim 这 4 个名字~~ | — | 4 行 | P0（是 bug 不是设计） | ✅ **已修**（`ErraSynthEditor.cpp:1852-1864`；实测 MORE 7 → 0） |
 | O-1 | **没有波表编辑器**（vital 有整套：`wavetable_edit_section.cpp` 808 行 + `WaveSourceEditor` 手绘波形 + 谐波幅值/相位两个 `BarRenderer` + `WavetableOrganizer` 160 行 + component list + playhead） | `src/interface/editor_sections/wavetable_edit_section.*`、`src/interface/wavetable/**` | 独立立项 | P1 | ✅ **方案 A 已验证可行** —— 渲染实测 900+ 帧无 fault，见下 |
 | O-1b | ✅ **波表编辑器已接入 OSC 页**：**双击**任一振荡器的波表图打开（单击/拖拽仍是「scrub 帧」，Serum 的手势），**ESC 或再双击**关闭；编辑的是**被双击的那个 OSC**（不再硬编码 0）。仍要自接的：`Save to Wavetables`、6 个弹出菜单 helper、overlay 迷你控制面板与配色 | `Visualisers.h`(`WaveView`)、`ModuleTrain.h`(`ModuleColumn`/`ModuleTrainPage`)、`ErraSynthEditor.{h,cpp}`、`WavetableEditorOverlay.{h,cpp}` | 见下 | P1 | ✅ **已实现** |
 | O-1c | **覆盖层里那一份**「未接的边角」（**不是** O-4）。实测后的真实清单是 **3 个死控件 + 1 处菜单耦合 + 2 处配色**，不是原先写的「2 项 + 6 helper」：① `saveAsWavetable()` 找 `FullInterface`，无则**静默**；② `exit_button_`（✕）**台账漏记**，同样找 `FullInterface`；③ `resynthesizeToWavetable()` 找 `SynthGuiInterface`（本产品的 `ErraSynthAudioProcessorEditor` **本身**就是 `SynthGuiInterface`，所以它靠树就能走通 —— 但宿主改为**直接交 synth**，因为宿主手上那个才是权威）；④ **`SynthSection::showPopupSelector` 也找 `FullInterface`** —— 这才是 ①②③ **点都点不到**的原因（菜单按钮点了什么都不弹，静默）；⑤⑥ 两处 overlay 配色守卫（`wavetable_component_overlay.cpp:27`、`wave_source_overlay.cpp:112`）。⚠ 与 O-4 是**两处不同的菜单**：O-4 是自研 OSC 页波表图的右键菜单（已做），这里是 vital 编辑器**内部**那条按钮链 | `/d/vital/src/interface/editor_sections/wavetable_edit_section.cpp:86-97/408-419/688-713`、`synth_section.cpp:116-160`、`wavetable/overlays/*.cpp` | 中 | P3 | ✅ **已修**（两个新钩子 `SynthSection::hostPopupSelector` + `WavetableEditSection::setHostSynth/setHostSaveWavetableCallback/setHostCloseCallback`；宿主用原生 `juce::PopupMenu` 弹在按钮旁 —— 与 O-4 同一套观感。**实测 3/3 PASS**，见下） |
@@ -183,7 +183,7 @@ erra 的口径是「语言太不简并」。量化后的现状（逐行深色像
 > 后果不是崩溃而是**静默说谎** —— 64 个**确实被认领**的用户模块槽被一直报成"MORE 里的"，而报告
 > 恰恰是"实测 MORE 7 → 0"这条结论的出处，谁也没再去核。现已在 `user_mod_claim()` 里补上：命名格式
 > 从 `userModSlotName` 的函数体正则读、两个计数从 `kMaxModules` / `kUserModSlotsPerPosition` 读，
-> **一个字符都不复制**；形状变了它会往 `unknown` 里写一条，而不是给个更小的假总数。见 SETUP 章节 S-2b。
+> **一个字符都不复制**；形状变了它会往 `unknown` 里写一条，而不是给个更小的假总数。见 SETTINGS 章节 S-2b。
 
 ### O-1 结论（方案 A = 复用 vital 的 `WavetableEditSection`）—— ✅ 已验证
 
@@ -986,7 +986,7 @@ const Layout rest = splitSourceTier (source, kind, layout, false, isContinuous);
 
 ---
 
-## SETUP 覆盖层 + 全局区
+## SETTINGS 覆盖层 + 全局区
 
 现状：6 个 ParamPanel（VOICE / PORTAMENTO / WHEELS / GLOBAL / DISPLAY / MIX）+ MORE 兜底 + ANALYSIS（示波器 + 频谱）+ LIBRARY 三目录框。
 
@@ -994,7 +994,7 @@ const Layout rest = splitSourceTier (source, kind, layout, false, isContinuous);
 |---|---|---|---|---|---|
 | S-1 | 没有输出电平表（自研全 UI 零电平表，grep `levelMeter\|PeakMeter\|getMagnitude` 在 `Source/ui/` 全空） | `volume_section.cpp:55-60` `PeakMeterViewer` 左右各一 | 小 | P2 | ⬜ |
 | S-2 | 预设浏览器深度：单目录弹窗列表 vs vital 全屏浏览器（分类/搜索/收藏，1075+1401 行） | `preset_browser.cpp`、`popup_browser.cpp` | 大 | P2 | ⬜ |
-| **S-2b** | ~~**MORE 兜底里 64 个恒零空旋钮**（erra 2026-10-09 截图发现：一整列 `MOD 1 PARAM 1…`）。那是用户模块机架的调制槽 `user_mod_<k>_param_1..8`，**8 个链位 × 8 个槽 = 64 个**。引擎**无条件**注册它们（`D:/vital/src/common/synth_parameters.cpp:423-550`，理由写在 :417-419：`load_save` 会丢弃目标找不到的调制连接，所以名字必须常驻），而 MODULES 页只在链位上**真的坐着模块**时才把槽画成卡片上的旋钮（`UserModulesPage.h:1684-1718` 走 `chain()->modules()`）⇒ **空机架时没有任何控件认领这 64 个名字**，全部落进 SETUP 的 MORE，读数恒 0、拧了也没作用，正是用户打开 SETTINGS 会去找的那个面板~~ | 引擎参数表 → 编辑器 claim | 3 行 | P2（是 bug 不是设计） | ✅ **已修**（2026-10-10）—— 在算 `leftover` 之前整组认领（`ErraSynthEditor.cpp` `buildPages()` 里 MATRIX 段之后、SETUP 段之前，`for pos × for slot`）；槽数提成命名常量 `kUserModSlotsPerPosition`（`UserModulesPage.h`，紧挨 `userModSlotName` —— 那里已是"引擎拼写"的单一真源）。**判据**：`tools/param_coverage.py --live` 实测 **64 → 0**、离线 86 → 22（那 22 条是引擎从不创建的 name，与本条无关）、`named by layouts` 451 → 515（+64）。⚠ 顺带治本了工具的第三种盲区，见 OSC 章节 |
+| **S-2b** | ~~**MORE 兜底里 64 个恒零空旋钮**（erra 2026-10-09 截图发现：一整列 `MOD 1 PARAM 1…`）。那是用户模块机架的调制槽 `user_mod_<k>_param_1..8`，**8 个链位 × 8 个槽 = 64 个**。引擎**无条件**注册它们（`D:/vital/src/common/synth_parameters.cpp:423-550`，理由写在 :417-419：`load_save` 会丢弃目标找不到的调制连接，所以名字必须常驻），而 MODULES 页只在链位上**真的坐着模块**时才把槽画成卡片上的旋钮（`UserModulesPage.h:1684-1718` 走 `chain()->modules()`）⇒ **空机架时没有任何控件认领这 64 个名字**，全部落进 SETTINGS 的 MORE，读数恒 0、拧了也没作用，正是用户打开 SETTINGS 会去找的那个面板~~ | 引擎参数表 → 编辑器 claim | 3 行 | P2（是 bug 不是设计） | ✅ **已修**（2026-10-10）—— 在算 `leftover` 之前整组认领（`ErraSynthEditor.cpp` `buildPages()` 里 MATRIX 段之后、SETTINGS 段之前，`for pos × for slot`）；槽数提成命名常量 `kUserModSlotsPerPosition`（`UserModulesPage.h`，紧挨 `userModSlotName` —— 那里已是"引擎拼写"的单一真源）。**判据**：`tools/param_coverage.py --live` 实测 **64 → 0**、离线 86 → 22（那 22 条是引擎从不创建的 name，与本条无关）、`named by layouts` 451 → 515（+64）。⚠ 顺带治本了工具的第三种盲区，见 OSC 章节 |
 
 已对齐（曾误判成缺口）：屏幕键盘（`ErraSynthEditor.h:518` `MidiKeyboardComponent`）、预设条（点名弹列表 / `‹ ›` 挨着名字 / SAVE 三格式 / 导入报告 / 控制端口显示；名字的**字段外观**是 2026-10-08 补的，见下一节「预设条」）、分析视图（示波器 + 频谱，位置不同能力相同）。
 `tuning` / `frequency_display` / `skin` 本 fork 引擎表里根本没有 → 不适用。
@@ -1384,7 +1384,7 @@ flat 逐像素仍**零差异**（3199 全在 SKIN 按钮 90×36 框内，框外 
 - FX 卡上下留白是**设计语言**（`FxPedals.h:188-191`）；`fullCells_` **有意封存**（`:230-234` "留给下次改版"）。
 - 4 处零调用函数全是**备用 API**（都有注释）：`ParamPanel::setHeaderView`、`FilterResponseView::activeFilter`/`setShowsOtherFilter`、`FxPedal::selectedEffect`。
 - PORTAMENTO 的 SCALE/FORCE/LEGATO 灰圆盘是**开关**（`isSwitch()` 判定 → `ParamPanel.h:82` 交 `SwitchCell`），不是没接线的旋钮。
-- SETUP 的 OUTPUT 示波器是零幅值直线：`oscilloscope_memory_` 只在新音符按下或触发周期到点才 copy（`/d/vital/src/common/synth_base.cpp:645/671`），**上游行为**。
+- SETTINGS 的 OUTPUT 示波器是零幅值直线：`oscilloscope_memory_` 只在新音符按下或触发周期到点才 copy（`/d/vital/src/common/synth_base.cpp:645/671`），**上游行为**。
 - `PedalStrip` 选中"无消费者"是错的：`FxPedals.h:675-676` → `:733-735` 点亮 FILTER-FX 提示条 + 跳转按钮。
 
 ---
@@ -2283,13 +2283,13 @@ caption  key <param>  text <CAPTION>  w <labelWidth>  tw <textWidth>  need <tw/w
 
 | shown | text | key | 在哪 |
 |---|---|---|---|
-| 0.600 | OVERSAMPLING | `oversampling` | SETUP |
+| 0.600 | OVERSAMPLING | `oversampling` | SETTINGS |
 | 0.620 | RANDOM PHASE | `osc_{1,2,3}_random_phase` | OSC |
-| 0.630 | SPECTROGRAM | `view_spectrogram` | SETUP |
+| 0.630 | SPECTROGRAM | `view_spectrogram` | SETTINGS |
 | 0.650 | FRAME SPREAD | `osc_{1,2,3}_frame_spread` | OSC |
-| 0.672 | CHAIN ORDER | `effect_chain_order` | SETUP |
+| 0.672 | CHAIN ORDER | `effect_chain_order` | SETTINGS |
 | 0.760 | WAVE FRAME | `osc_{1,2,3}_wave_frame` | OSC |
-| 0.775 | PER MINUTE | `beats_per_minute` | SETUP |
+| 0.775 | PER MINUTE | `beats_per_minute` | SETTINGS |
 | 0.865 | KEYTRK TRANS | `lfo_1_keytrack_transpose` | **LFO（用户红框那格）** |
 | 0.915 | SMOOTH TIME | `lfo_1_smooth_time` | **LFO（用户红框那格）** |
 | 0.952 | KEYTRK TUNE | `lfo_1_keytrack_tune` | **LFO（用户红框那格）** |
@@ -2466,7 +2466,7 @@ inline float snapFontSize (float size)
 
 ⚠ **两条申报**：
 1. **A/B 不纯**：`before_*` 抓的是 `8b5a7d8` 的构建，`after_*` 是 `800613e` —— 中间夹了另一条线的
-   `cb38025`（control port diagnostics / SETUP 页导出）。所以差分行带里 **y 54–81 那 576px（三页相同）
+   `cb38025`（control port diagnostics / SETTINGS 页导出）。所以差分行带里 **y 54–81 那 576px（三页相同）
    很可能不是字号造成的**，是常驻区。要纯 A/B 得在 `cb38025` 上重抓一次基线。
 2. **包是并发生成的**：`pack-release.sh` 报 `REFUSING to overwrite existing release folder`
    —— 另一条线在 01:54 已用**同一个 HEAD** 打了包（`releases/ErraSynth_v0.4.0_800613e_2026-10-14`，
@@ -2899,7 +2899,7 @@ erra 的原话：「我们现在 fx 不是有 mix 旋钮吗，感觉这个旋钮
 ### ⚠★ 认领账本是从 layout 生成的 —— 删 layout 必须自己补
 
 `ErraSynthEditor.cpp` 用 `fxpedals::claimedParams()` 收「本页声称了哪些参数」，好让
-SETUP 的 MORE 兜底页**不再重复提供一个**。它原来**完全由 layout 生成** ⇒ layout 不再
+SETTINGS 的 MORE 兜底页**不再重复提供一个**。它原来**完全由 layout 生成** ⇒ layout 不再
 列 mix 之后，那个参数就掉出账本，MORE 页会**多出 9 个重复旋钮**（参数可达性没变，只是
 账本漏了）。⇒ 在 `claimedParams()` 里补 `if (spec.mix != nullptr) out.push_back (spec.mix);`。
 
@@ -3374,7 +3374,7 @@ md5 `dacca742…`），而 `INSTALLED.json` **仍写着我 13:10 那笔**（无�
 
 ---
 
-## ★★ 2026-10-16 补记：OSC 列的旋钮删减 + SETUP 的 OSC N ADV 面板（`b13bfb8` / `a2e00c2`）
+## ★★ 2026-10-16 补记：OSC 列的旋钮删减 + SETTINGS 的 OSC N ADV 面板（`b13bfb8` / `a2e00c2`）
 
 **erra 的要求**：OSC 页"太挤太多"，减旋钮；顺带确认 `wave_frame` 贴到波表图上。
 
@@ -3401,8 +3401,8 @@ stereo_spread spectral_unison spectral_morph_spread distortion_spread
 ### 三、怎么改
 
 - `oscColumn`：**主行 6 → 4**（`unison_voices`/`unison_detune` 收回 UNISON 组——不收的话那个组被搬空到只剩 1 格）；**WAVETABLE 6 → 3**；**UNISON 6 → 3**；**MORPH 7 → 5**。单列 **25 → 15**，同屏 11 → 7，格宽 27px → **59/79px**。
-- **`wave_frame` 不用做——早就做好了**：`ModuleTrain` 给每个振荡器建一条 **`WaveFrameBar`（239×14，横放在图片下方那条带上）**，由 `osc_N_wave_frame` 驱动、调制器能带动它。列里那个 FRAME 旋钮是**重复**，撤掉；参数改由帧条独占（手工 `claim`，否则它在 SETUP 上原样长回来）。
-- **新面板 `OSC 1/2/3 ADV`**（`oscAdvancedLayout(i)`，SETUP 浮层，三列网格正好一行）：9 个参数按族分三组，各自拿 **`osc_N_on` 当面板头开关**（ParamPanel 会把它从格子里抽走）。浮层本来就是"一个可滚动的 `ParamPage` + 面板"，加面板 = **写 layout + addPanel + claim**，先例就是当初 SAMPLE 从 OSC 第四列搬出去。
+- **`wave_frame` 不用做——早就做好了**：`ModuleTrain` 给每个振荡器建一条 **`WaveFrameBar`（239×14，横放在图片下方那条带上）**，由 `osc_N_wave_frame` 驱动、调制器能带动它。列里那个 FRAME 旋钮是**重复**，撤掉；参数改由帧条独占（手工 `claim`，否则它在 SETTINGS 上原样长回来）。
+- **新面板 `OSC 1/2/3 ADV`**（`oscAdvancedLayout(i)`，SETTINGS 浮层，三列网格正好一行）：9 个参数按族分三组，各自拿 **`osc_N_on` 当面板头开关**（ParamPanel 会把它从格子里抽走）。浮层本来就是"一个可滚动的 `ParamPage` + 面板"，加面板 = **写 layout + addPanel + claim**，先例就是当初 SAMPLE 从 OSC 第四列搬出去。
 
 ### 四、判据（`_ws/_osc_adv_probe.py`，可失败）
 

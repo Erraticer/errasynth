@@ -104,7 +104,7 @@ namespace erratrace
     void begin (const char* what);
 
     // ---- where the logs are, and keeping the pile finite --------------------
-    //  Both are what the SETUP page's diagnostics export is built on: it has to
+    //  Both are what the SETTINGS page's diagnostics export is built on: it has to
     //  name the folder to the user, read from it, and leave behind something
     //  smaller than what it found.
 

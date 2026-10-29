@@ -77,7 +77,7 @@ namespace osui
     //  destination it cannot find, so a slot a patch once aimed at has to keep
     //  its name whether or not a module is loaded.  The card grid is built to
     //  this number (four to a row, see ModuleCard::kGridCols) and the editor
-    //  names exactly this many when it retires them from the SETUP overlay's
+    //  names exactly this many when it retires them from the SETTINGS overlay's
     //  MORE catch-all, so the number lives beside the one function that spells
     //  the names rather than being written out at both call sites.
     inline constexpr int kUserModSlotsPerPosition = 8;

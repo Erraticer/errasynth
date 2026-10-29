@@ -1530,13 +1530,13 @@ void ErraSynthAudioProcessor::setImportMessage (const juce::String& text, bool s
 
 // Serum keeps wavetables and noise samples in an external library ("Tables" and
 // "Noises" under the "Serum Presets" folder) - a preset stores a path, never the
-// audio. Find that folder on demand, preferring the SETUP override, then an
+// audio. Find that folder on demand, preferring the SETTINGS override, then an
 // explicit env hook, then the usual install locations. Returning a missing
 // folder is fine: every reference is then reported as unresolved and the preset
 // still loads, just without that layer.
 //
 // The result is remembered but re-derived every call against what the settings
-// now say, so editing the SETUP path takes effect without a restart - the
+// now say, so editing the SETTINGS path takes effect without a restart - the
 // comparison is a couple of string compares, cheaper than a directory scan.
 const juce::File& ErraSynthAudioProcessor::serumPresetsDir()
 {
@@ -1642,7 +1642,7 @@ const juce::File& ErraSynthAudioProcessor::vitalPresetsDir()
 // material into.
 //
 // The location is a preference, resolved the same way the three library roots
-// are: what was typed in SETUP, then the env hook, then the usual Documents
+// are: what was typed in SETTINGS, then the env hook, then the usual Documents
 // folder. That chain exists because userDocumentsDirectory is not one folder
 // across machines - a sandboxed macOS host resolves it inside the host's own
 // container, so the tree the user can see in Finder and the tree this scans
@@ -1667,14 +1667,14 @@ const juce::File& ErraSynthAudioProcessor::erraSynthContentDir()
         want = fallback;
 
     // Build one level, and only when the parent already exists. createDirectory()
-    // walks the whole chain, so a mistyped path in SETUP would otherwise leave a
+    // walks the whole chain, so a mistyped path in SETTINGS would otherwise leave a
     // tree somewhere nobody asked for - and since every sub-folder here is created
     // by whoever writes into it (MascotPack, the agent skills, a save), refusing
     // the root is the only place that refusal can be made once.
     //
     // A path that fails the test is not used at all: the default is, because a
     // plugin with a broken content root is a plugin whose wavetable browser is
-    // empty, and "your typo is not in force" is a better answer than that. SETUP
+    // empty, and "your typo is not in force" is a better answer than that. SETTINGS
     // reports which of the two is in use.
     juce::File candidate (want);
     if (! candidate.isDirectory() && ! candidate.getParentDirectory().isDirectory())
@@ -2009,7 +2009,7 @@ std::vector<ErraSynthAudioProcessor::PresetRoot> ErraSynthAudioProcessor::preset
     auto add = [&roots] (const juce::String& name, const juce::File& dir)
     {
         if (! dir.isDirectory())
-            return;                    // not installed, or a stale SETUP path
+            return;                    // not installed, or a stale SETTINGS path
 
         for (const auto& r : roots)
             if (r.dir == dir)
@@ -2036,7 +2036,7 @@ std::vector<ErraSynthAudioProcessor::PresetRoot> ErraSynthAudioProcessor::preset
 //
 // Five roots, and only the imported three are folders worth naming:
 //   * Root is the user's own Samples/ tree, Gen is where the synth writes
-//     (Generated\, or wherever SETUP's GENERATED row points).  Both are ours,
+//     (Generated\, or wherever SETTINGS' GENERATED row points).  Both are ours,
 //     and they are two entries rather than one because they answer two
 //     different questions: "what did I put here" and "what did the synth make".
 //   * Serum 1 keeps its one-shots under Noises/ - the same folder its presets'
@@ -2053,7 +2053,7 @@ std::vector<ErraSynthAudioProcessor::SampleRoot> ErraSynthAudioProcessor::sample
     auto add = [&roots] (const juce::String& name, const juce::File& dir)
     {
         if (! dir.isDirectory())
-            return;                    // not installed, or a stale SETUP path
+            return;                    // not installed, or a stale SETTINGS path
 
         for (const auto& r : roots)
             if (r.dir == dir)
@@ -2068,7 +2068,7 @@ std::vector<ErraSynthAudioProcessor::SampleRoot> ErraSynthAudioProcessor::sample
     //  strip a one-shot door - the file that had just been loaded was the only
     //  one of yours you could get back to, because everything written into
     //  Generated\ was invisible to the browser. Asking generatedAudioDir() for
-    //  the folder means the SETUP override follows automatically, and the one
+    //  the folder means the SETTINGS override follows automatically, and the one
     //  folder the browser lists is the one the writers write into.
     add ("Gen",    generatedAudioDir());
     add ("Serum1", serumPresetsDir().getChildFile ("Noises"));
@@ -2100,7 +2100,7 @@ std::vector<ErraSynthAudioProcessor::WavetableRoot> ErraSynthAudioProcessor::wav
     auto add = [&roots] (const juce::String& name, const juce::File& dir, const char* pattern)
     {
         if (! dir.isDirectory())
-            return;                    // not installed, or a stale SETUP path
+            return;                    // not installed, or a stale SETTINGS path
 
         for (const auto& r : roots)
             if (r.dir == dir)
@@ -2404,7 +2404,7 @@ namespace
     // Almost all of that 12.4 s was the three attribute calls per file that
     // collectPresets() above no longer makes.
     //
-    // The key is the roots, so editing a SETUP path takes effect on the very
+    // The key is the roots, so editing a SETTINGS path takes effect on the very
     // next call rather than after a timeout.  A file appearing inside an
     // unchanged root is not observable that way, which is what the age limit is
     // for - it is seconds rather than minutes on purpose.  Saving a preset is
@@ -2545,7 +2545,7 @@ void ErraSynthAudioProcessor::invalidatePresetLibraryCache()
 // Presets: it is the one kind of content the synth wrote on the user's behalf
 // and the one kind a user may well want to sweep out in one go.
 //
-// SETUP's GENERATED row can point it somewhere else - a second, larger disk is
+// SETTINGS' GENERATED row can point it somewhere else - a second, larger disk is
 // the reason - and that is an *extra* answer, not a replacement: empty means the
 // content tree's Generated\, which is what every build before the row existed
 // used, so a settings file with no such key keeps behaving exactly as it did.

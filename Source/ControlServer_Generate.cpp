@@ -244,7 +244,7 @@ juce::String ControlServer::handleGenerate (const Json& request, const Json& env
             prefs.setContentDir (juce::String (request["contentDir"].get<std::string>()));
 
         // Where generated clips and baked takes land. Empty is the content
-        // tree's Generated\, which is what every build before the SETUP row
+        // tree's Generated\, which is what every build before the SETTINGS row
         // existed used, so a caller that never sends this key keeps the old
         // behaviour. It is here for the same reason the row above is: a test can
         // redirect the writers without clicking into a text box.

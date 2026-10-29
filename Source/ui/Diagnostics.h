@@ -1,7 +1,7 @@
 #pragma once
 
 // ============================================================================
-//  Diagnostics - the SETUP page's "please send me your logs" button.
+//  Diagnostics - the SETTINGS page's "please send me your logs" button.
 //
 //  What this is for
 //  ---------------
@@ -105,7 +105,7 @@ namespace diagnostics
         return 1.0f;
     }
 
-    /** The same three numbers on one line, for the SETUP page.
+    /** The same three numbers on one line, for the SETTINGS page.
 
         The summary only exists inside a bundle, and asking a user to write an
         archive before they can tell whether the host ever reported a scale is
@@ -658,7 +658,7 @@ namespace diagnostics
 
         s << "ErraSynth 诊断包 / diagnostics bundle" << juce::newLine
           << "=====================================" << juce::newLine << juce::newLine
-          << "从 ErraSynth 的 SETUP 页导出。把它整个发出去即可 —— 里面有版本、构建" << juce::newLine
+          << "从 ErraSynth 的 SETTINGS 页导出。把它整个发出去即可 —— 里面有版本、构建" << juce::newLine
           << "commit、宿主和最近的日志，省掉来回问 \"你是什么版本\" 的那几轮。" << juce::newLine << juce::newLine
 
           << "包含什么" << juce::newLine
@@ -726,7 +726,7 @@ namespace diagnostics
 
           << "这一包是怎么导出来的" << juce::newLine
           << "--------------------" << juce::newLine
-          << "  SETUP 页点 SAVE BUNDLE 会先列出将要打包的每一项和体积，在勾选页确认后才写盘。" << juce::newLine
+          << "  SETTINGS 页点 SAVE BUNDLE 会先列出将要打包的每一项和体积，在勾选页确认后才写盘。" << juce::newLine
           << "  外部程序可以经控制端口要同一份清单（同一个收集器，不是第二份实现）：" << juce::newLine
           << "      {\"cmd\":\"diagnostics\",\"action\":\"plan\"}                  先看清单" << juce::newLine
           << "      {\"cmd\":\"diagnostics\",\"action\":\"collect\",\"saveTo\":\"...\"}   落盘" << juce::newLine
