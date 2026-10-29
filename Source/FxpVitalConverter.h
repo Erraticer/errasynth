@@ -959,8 +959,13 @@ namespace fxp2vital
         settings["wavetables"] = wavetables;
         state["settings"] = settings;
         state["preset_name"] = sp.name.toStdString();
-        state["author"] = "";
-        state["comments"] = "";
+        //  What the .fxp said about itself, carried across instead of dropped.
+        //  Serum 1 has one free-text slot (0x49D0) and our own exports put the
+        //  first line of the preset's notes there, so an .fxp that came from
+        //  ErraSynth reads back with its note already in the field - and a
+        //  library patch arrives labelled with whatever series it belongs to.
+        state["author"] = sp.author.toStdString();
+        state["comments"] = sp.notes.toStdString();
         state["preset_style"] = "";
         return state;
     }

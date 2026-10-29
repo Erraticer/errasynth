@@ -913,12 +913,25 @@ namespace osui
         menu.addItem (1, "Vital preset  (.vital)");
         menu.addItem (2, "ErraSynth preset  (.errasynth, plain JSON)");
         menu.addItem (3, "Serum preset  (.fxp, Serum 1)");
+        //  Notes share the SAVE menu because they are part of filing a patch and
+        //  because both writers read the same string: .errasynth/.vital keep it
+        //  whole under "comments", a .fxp keeps the first line in its 62-byte
+        //  slot. Nothing here needs a button of its own.
+        menu.addSeparator();
+        menu.addItem (4, "Preset notes...");
         menu.setLookAndFeel (&getLookAndFeel());    // its own window: see ErraSynthLookAndFeel.h
         menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&save_),
                             [safe = juce::Component::SafePointer (this)] (int choice)
         {
-            if (safe != nullptr)
-                safe->startSave (choice);
+            if (safe == nullptr)
+                return;
+            if (choice == 4)
+            {
+                if (safe->onNotes != nullptr)
+                    safe->onNotes();
+                return;
+            }
+            safe->startSave (choice);
         });
     }
 
@@ -2032,6 +2045,155 @@ namespace osui
 
     // SkinAware. Only the buttons are computed here; everything else in the
     // overlay is a named slot and comes back from the table on its own.
+    // ---- the preset notes overlay -------------------------------------------
+    NotesOverlay::NotesOverlay()
+    {
+        field_.setMultiLine (true, true);
+        field_.setReturnKeyStartsNewLine (true);
+        field_.setScrollbarsShown (true);
+        field_.setFont (osui::valueFont (12.5f));
+        // The editor draws its own box; a TextEditor's default border is a
+        // hairline in the LookAndFeel's colour, which reads as a second,
+        // misaligned frame inside the card.
+        field_.setBorder (juce::BorderSize<int> (7, 9, 7, 9));
+        field_.addListener (this);
+        addAndMakeVisible (field_);
+
+        loaded_.setFont (osui::labelFont (10.5f));
+        loaded_.setJustificationType (juce::Justification::centredRight);
+        loaded_.setMinimumHorizontalScale (0.75f);
+        addAndMakeVisible (loaded_);
+
+        // No text is committed until SAVE, so CANCEL is a true no-op: the field
+        // is not bound to anything and the engine's comments are untouched
+        // until onSave runs.
+        save_.onClick = [this]
+        {
+            if (onSave != nullptr)
+                onSave (field_.getText().trim());
+        };
+        cancel_.onClick = [this] { if (onClose != nullptr) onClose(); };
+        addAndMakeVisible (save_);
+        addAndMakeVisible (cancel_);
+
+        refreshSkinColours();
+    }
+
+    void NotesOverlay::refreshSkinColours()
+    {
+        ostheme::skinColour (field_, juce::TextEditor::backgroundColourId, osui::kFieldBg);
+        ostheme::skinColour (field_, juce::TextEditor::textColourId, osui::kBodyText);
+        ostheme::skinColour (field_, juce::TextEditor::outlineColourId, osui::kBorder);
+        ostheme::skinColour (field_, juce::TextEditor::highlightColourId,
+                             osui::kAccentVoice.base, 0.35f);
+        field_.setTextToShowWhenEmpty (
+            "What this patch is for, and how to dial it in.", osui::kOffText.withAlpha (0.55f));
+
+        ostheme::skinColour (loaded_, juce::Label::textColourId, osui::kOffText, 0.75f);
+
+        for (auto* b : { &save_, &cancel_ })
+            b->setColour (juce::TextButton::buttonColourId, barButtonFace());
+    }
+
+    void NotesOverlay::open (const juce::String& notes, const juce::String& loaded)
+    {
+        field_.setText (notes, false);
+        loaded_.setText (loaded, juce::dontSendNotification);
+        resized();          // the byte counter is laid out from the card
+        repaint();
+    }
+
+    void NotesOverlay::grabFocus()
+    {
+        field_.grabKeyboardFocus();
+    }
+
+    void NotesOverlay::paint (juce::Graphics& g)
+    {
+        g.fillAll (juce::Colours::black.withAlpha (0.58f));
+
+        g.setColour (osui::kWidgetBg);
+        g.fillRoundedRectangle (card_.toFloat(), 5.0f);
+        g.setColour (osui::kBorder.withAlpha (0.9f));
+        g.drawRoundedRectangle (card_.toFloat(), 5.0f, 1.0f);
+
+        g.setFont (osui::valueFont (12.5f));
+        g.setColour (osui::kHeadingText);
+        g.drawText ("PRESET NOTES", header_.withWidth (140),
+                    juce::Justification::centredLeft, false);
+
+        //  The two destinations, said once, where the limit is about to matter:
+        //  this is the only screen that can tell a user that SAVE on the bar is
+        //  what puts the note into a file, and how much of it Serum will show.
+        //
+        //  Wrapped rather than clipped: at this face the sentence is about 20 px
+        //  wider than the row, and drawText's ellipsis cut it at "first line ..."
+        //  - a hint that trails off before its point is worse than none.
+        g.setFont (osui::labelFont (10.0f));
+        g.setColour (osui::kOffText.withAlpha (0.62f));
+        g.drawFittedText ("SAVE on the bar writes this into the preset. "
+                          "A Serum .fxp keeps the first line only.",
+                          hint_, juce::Justification::centredLeft, 2, 1.0f);
+
+        //  Live byte count for that first line. Counting what will actually be
+        //  written is the point: 62 is a byte budget, so twenty Chinese
+        //  characters fill it and sixty Latin ones do - a character count would
+        //  say the wrong number for the language this UI is read in.
+        {
+            juce::String firstLine = field_.getText().trim();
+            const int brk = firstLine.indexOfAnyOf ("\r\n");
+            if (brk >= 0)
+                firstLine = firstLine.substring (0, brk).trim();
+
+            const int used = firstLine.getNumBytesAsUTF8();
+            constexpr int kBudget = 62;
+
+            const bool over = used > kBudget;
+            g.setFont (osui::labelFont (10.0f));
+            g.setColour (over ? osui::kAccentVoice.base : osui::kOffText.withAlpha (0.62f));
+            g.drawText (juce::String (used) + " / " + juce::String (kBudget)
+                          + " bytes in line 1" + (over ? "  (clipped)" : ""),
+                        counter_, juce::Justification::centredRight, false);
+        }
+    }
+
+    void NotesOverlay::resized()
+    {
+        auto area = getLocalBounds();
+        card_ = juce::Rectangle<int> (juce::jmin (560, area.getWidth() - 40),
+                                      juce::jmin (310, area.getHeight() - 40))
+                    .withCentre (area.getCentre());
+
+        auto body = card_.reduced (14, 10);
+        header_ = body.removeFromTop (22);
+
+        //  A copy, not the member: removeFromRight writes back into whatever it
+        //  is called on, and header_ is read by paint - the same trap that made
+        //  the SETTINGS title walk rightwards on every repaint.
+        auto hdr = header_;
+        loaded_.setBounds (hdr.removeFromRight (juce::jmin (hdr.getWidth(), 260)));
+
+        body.removeFromTop (osui::metrics::kGapRow);
+
+        auto buttons = body.removeFromBottom (24);
+        save_.setBounds (buttons.removeFromRight (72));
+        buttons.removeFromRight (8);
+        cancel_.setBounds (buttons.removeFromRight (86));
+        body.removeFromBottom (6);
+
+        //  26 for the hint, which is two lines: the sentence does not fit one at
+        //  this face, and the row used to cut it off. The counter keeps the right
+        //  end and is wide enough for its widest reading ("62 / 62 bytes in line
+        //  1  (clipped)").
+        auto hintRow = body.removeFromBottom (26);
+        counter_ = hintRow.removeFromRight (juce::jmin (hintRow.getWidth(), 168));
+        hintRow.removeFromRight (osui::metrics::kGapField);
+        hint_ = hintRow;
+        body.removeFromBottom (4);
+
+        field_.setBounds (body);
+    }
+
     void SettingsOverlay::refreshSkinColours()
     {
         for (auto* b : { &close_, &openLogs_, &saveDiag_, &bundleGo_, &bundleBack_ })
@@ -4773,6 +4935,7 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
     bar_.onBrowseLibrary = [this] { showPage ("PRESETS"); };
     bar_.onReport = [this] { openReport(); };
     bar_.onSetup = [this] { openSettings(); };
+    bar_.onNotes = [this] { openNotes(); };
     bar_.onOpenDesigner = [this] { openSkinDesigner(); };
     bar_.onSkinChosen   = [this] (const juce::String& n) { return switchSkin (n); };
     bar_.onScale = [this] (float s) { setUiScale (s); };
@@ -5362,6 +5525,29 @@ void ErraSynthEditor::buildPages()
         // each one sits behind. Before this point the partition would be short
         // by the panels added above (see ParamPage::setPanelGroups).
         settingsPanel_->applyPaging();
+    }
+
+    // ---- the preset notes editor ---------------------------------------------
+    //  One field, no state of its own beyond what the engine holds. What is
+    //  typed lives in the engine's save_info under "comments" - the same key
+    //  Vital's own loader reads and writes - so it travels with the document
+    //  and the .fxp writer can take its first line without asking this
+    //  component anything.
+    {
+        notesPanel_ = std::make_unique<osui::NotesOverlay>();
+        notesPanel_->onClose = [this] { closeNotes(); };
+        notesPanel_->onSave = [this] (const juce::String& text)
+        {
+            //  The engine is where a note lives between "typed" and "in a file":
+            //  save_info's "comments", the same key Vital's own loader reads and
+            //  writes, so both save paths pick it up without being told. What
+            //  this does NOT do is write a file - the overlay says so, because a
+            //  note that is only in memory disappears on the next preset load
+            //  and nothing on screen would have said that.
+            proc_.engine().setComments (text);
+            closeNotes();
+        };
+        body_.addChildComponent (*notesPanel_);
     }
 
     // ---- the SKIN designer --------------------------------------------------
@@ -6043,6 +6229,10 @@ void ErraSynthEditor::resized()
     if (skinDesigner_ != nullptr)
         skinDesigner_->setBounds (body_.getLocalBounds());
 
+    // Notes are the fourth instance of that shape, so it takes the same bounds.
+    if (notesPanel_ != nullptr)
+        notesPanel_->setBounds (body_.getLocalBounds());
+
     // Same shape as the settings overlay. This one is created after the editor
     // already has its size when it is opened by a double click, but the
     // ERRA_SYNTH_WT_EDIT path builds it during construction - before setSize -
@@ -6204,6 +6394,35 @@ void ErraSynthEditor::closeSettings()
         return;
 
     settingsPanel_->setVisible (false);
+    repaint();
+}
+
+void ErraSynthEditor::openNotes()
+{
+    if (notesPanel_ == nullptr)
+        return;
+
+    //  One overlay up at a time, for the reason openSkinDesigner gives: they all
+    //  occupy the same bounds, so stacking them would leave the lower one hidden
+    //  but still on this editor's timer.
+    closeSettings();
+    closeSkinDesigner();
+
+    const juce::String name = proc_.engine().getPresetName();
+    notesPanel_->open (proc_.engine().getComments(),
+                       name.isEmpty() ? juce::String ("Init") : name);
+    notesPanel_->setVisible (true);
+    notesPanel_->toFront (true);
+    notesPanel_->grabFocus();
+    repaint();
+}
+
+void ErraSynthEditor::closeNotes()
+{
+    if (notesPanel_ == nullptr)
+        return;
+
+    notesPanel_->setVisible (false);
     repaint();
 }
 

@@ -117,6 +117,11 @@ namespace osui
         // tabs. A button on the bar rather than a tab, because none of those
         // controls are ones a patch edit reaches for every minute.
         std::function<void()> onSetup;
+        // Opens the notes editor for the loaded preset. Reached from the SAVE
+        // menu rather than from a button of its own: a note is a thing you write
+        // while filing a patch, and a fifth button on the bar would be one more
+        // caption to read on every launch for something used once a save.
+        std::function<void()> onNotes;
         // Toggles the mascot window. It is on the bar rather than inside SETTINGS
         // because the window it controls is not inside this editor anywhere:
         // it is a window of its own on the desktop, and a user who hid it would
@@ -634,6 +639,59 @@ namespace osui
         osui::diagnostics::Options bundleOptions() const;
     };
 
+    // ---- the preset notes overlay -------------------------------------------
+    //  One multiline field, two buttons. It exists because a preset's notes have
+    //  two destinations with very different room in them:
+    //
+    //    * the document ErraSynth saves (.errasynth / .vital) carries "comments"
+    //      as a string, so the note goes there whole and comes back whole - the
+    //      browser's foot line reads it, and Vital's own loader round-trips the
+    //      same key;
+    //    * a Serum 1 .fxp has one free-text slot, 0x49D0, which is 64 bytes on
+    //      disk and 62 usable - 20 Chinese characters. The first line of the
+    //      note goes there, cut on a character boundary, and that is the whole
+    //      of what a .fxp can say about itself beyond its author.
+    //
+    //  So the note is written once, here, and the two writers take what each
+    //  container can hold. Nothing about this is a sidecar file: the .fxp stays
+    //  a single self-describing patch.
+    //
+    //  A component in the editor rather than an AlertWindow, for the reason
+    //  spelled out above SettingsOverlay: dialog windows are desktop windows and
+    //  do not follow the editor's scale.
+    class NotesOverlay : public juce::Component,
+                        public ostheme::SkinAware,
+                        private juce::TextEditor::Listener
+    {
+    public:
+        NotesOverlay();
+        void refreshSkinColours() override;
+        void paint (juce::Graphics&) override;
+        void resized() override;
+
+        // `notes` is the text the field starts with, `loaded` the preset it
+        // belongs to - shown in the header so a note cannot be typed onto the
+        // wrong patch without the name being right there.
+        void open (const juce::String& notes, const juce::String& loaded);
+        void grabFocus();
+
+        std::function<void (const juce::String&)> onSave;
+        std::function<void()> onClose;
+
+    private:
+        //  The byte counter is drawn by paint(), so it is only ever as fresh as
+        //  the last repaint - and typing into a TextEditor repaints the editor,
+        //  not its parent. Hence this listener: without it the count sat at
+        //  "0 / 62" while the field was being filled in, which is worse than no
+        //  counter at all.
+        void textEditorTextChanged (juce::TextEditor&) override { repaint (counter_); }
+
+        juce::TextEditor field_;
+        juce::Label loaded_;
+        juce::TextButton save_ { "SAVE" }, cancel_ { "CANCEL" };
+        juce::Rectangle<int> card_, header_, hint_, counter_;
+    };
+
     // ---- a page that keeps its pictures and switches its knobs --------------
     //  The oscillator page has four things worth looking at - three wavetables
     //  and the sample - and room for one set of knobs underneath them. Twenty-
@@ -1086,6 +1144,13 @@ private:
     void openSettings();
     void closeSettings();
 
+    // The preset notes editor. Same overlay shape as SETTINGS, with its own
+    // lifetime: it reads the loaded preset's comments through the engine and
+    // writes them back on SAVE, so a note is the engine's state and both save
+    // paths pick it up without knowing this component exists.
+    void openNotes();
+    void closeNotes();
+
     // The skin designer. Built with the editor and hidden, exactly like the
     // SETTINGS overlay - and for one more reason than that one has: a change made
     // in it is applied to this editor's body, so the thing that owns the tree
@@ -1233,6 +1298,7 @@ private:
     std::unique_ptr<osui::ImportReportPanel> reportPanel_;
     // Same overlay shape, for the former VOICE and MIX tab contents.
     std::unique_ptr<osui::SettingsOverlay> settingsPanel_;
+    std::unique_ptr<osui::NotesOverlay> notesPanel_;
     // The skin designer. Same overlay shape, reached from the SKIN menu; its
     // onChanged is the one caller of ostheme::refreshSkinTree, which is what
     // makes an edit visible without a restart (Theme.h).
