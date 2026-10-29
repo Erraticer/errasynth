@@ -285,6 +285,47 @@ namespace errasynth
             return true;
         }
 
+        // Lengthens the pattern so the last note fits inside it. Returns whether
+        // it moved.
+        //
+        //  This exists because "writing notes" and "declaring how long the pattern
+        //  is" were two separate claims, and only one of them was ever made.
+        //  Anything that fills the roll from outside - the transcribe page, the
+        //  port's `transcribe`, a future file import - places notes at the source
+        //  material's own seconds, while `length` stays at whatever it was (four
+        //  bars on a fresh pattern). normalise() then drops every note starting at
+        //  or past `length`, so a twelve-second transcription was drawn on screen
+        //  and came back as its first four seconds after a save and a reopen. The
+        //  loss happened in a different place from the write, which is why it read
+        //  as a drawing bug and survived as long as it did.
+        //
+        //  Only ever grows. Shortening is a deliberate act (the roll's own length
+        //  handle calls normalise() on purpose, to cut the tail off), so a
+        //  transcription must not silently undo one.
+        //
+        //  Rounded up to a step rather than to a bar: a bar is a musical unit and
+        //  the material is selected in seconds, so rounding to bars would invent
+        //  up to three-quarters of a bar of silence that nobody asked for. A step
+        //  is the editor's finest grid and the unit the length readout is in.
+        bool growToFitNotes() noexcept
+        {
+            //  noteEndTicks, not start+length: it is the one that includes swing,
+            //  and a swung note really does sound that late.
+            int end = 0;
+            for (int i = 0; i < count; ++i)
+                end = std::max (end, noteEndTicks (notes[i]));
+
+            const int steps = (end + kTicksPerStep - 1) / kTicksPerStep;
+            const int want  = steps * kTicksPerStep < kMaxTicks ? steps * kTicksPerStep
+                                                                : kMaxTicks;
+
+            if (want <= length)
+                return false;
+
+            length = want;
+            return true;
+        }
+
         // ---- hygiene --------------------------------------------------------
         //  Everything that arrives from outside - a port command, a saved blob,
         //  a dropped file - goes through here, so a malformed value cannot park

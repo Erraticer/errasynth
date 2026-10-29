@@ -921,6 +921,12 @@ void TranscribePage::finishJob (const ostr::EngineResult& result,
         hi = juce::jmax (hi, note.pitch);
     }
 
+    //  The notes are placed at the material's own seconds, which can easily run
+    //  past a fresh pattern's four bars - so the pattern has to be told how long
+    //  it just became. Without this the tail is drawn and then dropped by
+    //  normalise() on the next save-and-reopen; see NotePattern::growToFitNotes.
+    pattern.growToFitNotes();
+
     proc_.notePatternChanged();
 
     notesPlaced_  = (int) notes.size() - droppedFull;

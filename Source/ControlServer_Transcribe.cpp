@@ -107,8 +107,9 @@ juce::String ControlServer::handleTranscribe (const Json& request, const Json& e
         std::vector<errasynth::Note> pending (scratch.notes, scratch.notes + placedCount);
 
         int droppedFull = result.droppedFull;
+        int placedLength = 0;
 
-        if (! onMessageThread ([this, &pending, clearFirst, &droppedFull]
+        if (! onMessageThread ([this, &pending, clearFirst, &droppedFull, &placedLength]
             {
                 auto& pattern = processor.notePattern();
 
@@ -123,6 +124,13 @@ juce::String ControlServer::handleTranscribe (const Json& request, const Json& e
                     if (! pattern.place (note))
                         ++droppedFull;
                 }
+
+                //  Same reason as the page: the notes land at the material's own
+                //  seconds, so the pattern has to grow with them or the tail is
+                //  dropped by normalise() on the next save-and-reopen.
+                pattern.growToFitNotes();
+
+                placedLength = pattern.length;
 
                 processor.notePatternChanged();
             }))
@@ -143,6 +151,13 @@ juce::String ControlServer::handleTranscribe (const Json& request, const Json& e
         b["elapsedMs"]    = result.elapsedMs;
         b["bpm"]          = params.bpm;
         b["cleared"]      = clearFirst;
+
+        //  How long the roll now is, in ticks. The transcription decides it (the
+        //  notes land at the material's own seconds, so the pattern grows to
+        //  hold them), and a caller that wants to reason about "did the whole
+        //  selection land" needs it without a second round trip on `pattern
+        //  get` - the same reason `preview` is here.
+        b["lengthTicks"]  = placedLength;
 
         if (! pending.empty())
         {

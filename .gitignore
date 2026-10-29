@@ -78,6 +78,15 @@ tools/zone_drag_test.exe.manifest
 tools/zone_drag_test.txt
 tools/zone_drag_test_obj/
 
+# and for tools/note_pattern_test.ps1: does a pattern long enough to hold what
+# was just written into it survive a save and a reopen. This one links nothing
+# from a build tree - Source\NotePattern.h has no JUCE in it - so it is one
+# translation unit and a run.
+tools/note_pattern_test.exe
+tools/note_pattern_test.exe.manifest
+tools/note_pattern_test.txt
+tools/note_pattern_test_obj/
+
 # the A1 double-build (tools/zone_dump.ps1 + zone_compare.ps1). Same bargain
 # again: the scripts are tracked because they are the numeric half of "nothing
 # regressed", the artefacts are not - two 4 MB float blobs are exactly what a
