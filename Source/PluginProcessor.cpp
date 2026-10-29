@@ -2969,8 +2969,15 @@ bool ErraSynthAudioProcessor::importSerum2 (const juce::File& f)
     state["synth_version"] = "99999.9.9";   // same trick the .fxp path uses
     state["preset_name"] = f.getFileNameWithoutExtension().toStdString();
     state["preset_style"] = "";
-    state["author"] = "";
-    state["comments"] = "";
+    //  The header's author and description, which is the same pair of things a
+    //  Serum 1 .fxp states in its fixed-width slots. They were written as empty
+    //  strings here, so every Serum 2 preset arrived with both blank and the
+    //  browser's author column and description line said nothing about a patch
+    //  that had said both itself. Style is deliberately not taken from `tags`:
+    //  those describe how a patch is built (Wavetable, Mono, Granular), not what
+    //  it is for, which is the question the style column answers.
+    state["author"] = patch.presetAuthor().toStdString();
+    state["comments"] = patch.presetDescription().toStdString();
     state["settings"] = ctx.settings;
     if (! state["settings"].count ("wavetables"))
         state["settings"]["wavetables"] = nlohmann::json::array();
