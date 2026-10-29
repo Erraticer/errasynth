@@ -3,6 +3,7 @@
 #include "json/json.h"          // the nlohmann json already vendored with vital
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 class ErraSynthAudioProcessor;
@@ -42,6 +43,20 @@ public:
         Client local;
         return dispatch (line, local);
     }
+
+    // Release every note this server pressed and was never told to let go, and
+    // say how many there were.
+    //
+    // `note` used to be fire and forget: a `note_on` whose `note_off` never came
+    // - the model forgetting, or a turn stopped between the two - rang until the
+    // user played something else. On a patch with a long release that is
+    // indistinguishable from a hung synth, which is how it gets reported. The AI
+    // page calls this when a turn ends and when it tears down; nothing else needs
+    // to, because a turn is the whole life of an audition.
+    //
+    // Lives here rather than in the page because the notes outlive the page: they
+    // are held by the engine's keyboard state, which belongs to the processor.
+    int releaseHeldNotes();
 
     static constexpr int kDefaultPort = 9765;
     static constexpr int kPortAttempts = 10;
@@ -144,6 +159,16 @@ private:
     std::vector<std::string> watchNames;
     std::vector<float> watchValues;
     juce::String watchPresetName;
+
+    // Every (channel, note) pressed through `note` and not yet released, in the
+    // order it went down. One list for the whole server rather than one per
+    // client: all of them end up on the same keyboard state, and a turn's end
+    // cannot know which socket pressed what.
+    //
+    // Locked because the AI page dispatches here from its worker thread while
+    // socket clients dispatch from the control thread.
+    std::vector<std::pair<int, int>> heldNotes;
+    juce::CriticalSection heldNotesLock;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ControlServer)
 };

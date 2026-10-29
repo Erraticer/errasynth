@@ -3033,6 +3033,15 @@ public:
             ERRA_TRACE ("  ~AiPage chat worker KILLED by force - a stranded lock is possible");
         }
         ERRA_TRACE ("  ~AiPage chat worker stopped");
+
+        // The worker's own guard does not run when the line above had to kill it
+        // by force - a thread shot mid-call unwinds nothing - so a note it was
+        // holding would keep sounding with no page left to release it. This is
+        // the only place that covers that shape, and the last one: the notes are
+        // held by the engine, which outlives the editor by exactly this long.
+        if (server_.releaseHeldNotes() > 0)
+            ERRA_TRACE ("  ~AiPage released notes the page was still holding");
+
         stopTimer();
         ERRA_TRACE ("  ~AiPage exit");
     }
@@ -3638,6 +3647,13 @@ public:
         signalThreadShouldExit();
         chatProvider_.abort();
 
+        // Now rather than when the worker unwinds: aborting a read returns in
+        // milliseconds, but a worker inside a slow tool (a render, a model call
+        // that ignores the closed socket) can take seconds, and the notes it is
+        // holding do not have to wait for it. The turn's own guard releases
+        // again on the way out, which catches anything pressed in between.
+        server_.releaseHeldNotes();
+
         // A worker parked on the consent gate is not reading anything, so the
         // abort above cannot reach it; releasing the gate is what lets it see
         // the exit flag.
@@ -4149,18 +4165,23 @@ private:
                                       "half of this: a name in list that this refuses is "
                                       "simply not modulatable.",
                   Json { { "prefix", pStr ("optional: osc_1_, filter_1_, lfo_2_, reverb_ ...") } }),
-            tool ("note_on", "Play the built-in keyboard so the user hears it live.",
+            tool ("note_on", "Play the built-in keyboard so the user hears it live. What "
+                             "you hold is released when your turn ends, so this is for "
+                             "auditioning while you work - never tell the user a note is "
+                             "still sounding after you have answered.",
                   Json { { "note", pNum ("midi note") }, { "velocity", pNum ("0..1") } },
                   Json { "note" }),
             tool ("note_off", "Release a held note.",
                   Json { { "note", pNum ("midi note") } }, Json { "note" }),
             tool ("note_chord", "Press several notes at once, so the user hears a chord "
                                 "rather than one note after another. They stay down until "
-                                "sound_off or a note_off for each.",
+                                "sound_off, a note_off for each, or the end of your turn - "
+                                "and the end of the turn always happens.",
                   Json { { "notes", pArr ("midi note numbers, e.g. [60, 64, 67]") },
                          { "velocity", pNum ("0..1") } },
                   Json { "notes" }),
-            tool ("sound_off", "Silence everything (all notes off).", Json::object()),
+            tool ("sound_off", "Silence everything now (all notes off, the user's too).",
+                  Json::object()),
             // The one tool that answers "what does it actually sound like".
             // You cannot hear, and until this existed every judgement about a
             // change was an inference. It renders one note offline and reports
@@ -4679,6 +4700,14 @@ private:
             {
                 page.chatProvider_.abort();     // in case a stop never came
                 page.finishUndoStep();
+
+                // First, before the disk write and whatever else may take
+                // milliseconds: let go of every note the model pressed and did
+                // not release. `note_on` is an audition, and the turn is the
+                // audition's end; a note the model forgot - or pressed in the
+                // call before a stop - used to ring on into the user's session,
+                // which on a long-release patch reads as "the synth is stuck".
+                page.server_.releaseHeldNotes();
 
                 // Last, and on every way out including a stop and the window
                 // being closed mid-turn: the conversation now outlives this page,

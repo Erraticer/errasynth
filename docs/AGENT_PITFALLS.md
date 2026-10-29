@@ -440,3 +440,36 @@ python tools/scan_ai_async_captures.py                # checks=13 fail=0
 **推论**：测关窗路径时不必单独测最小化；反过来，**只在 standalone 里测过关窗是不够的**，
 standalone 的关窗是退出进程，FL 的是销毁 editor 而 processor 继续活着 —— 后者才会暴露
 "页面析构了但会话还在"这类问题。
+
+## 14. 按下去的音是**进程级状态**，页面和回合都不管它
+
+**症状**（2026-10-29 用户报）：AI 生成音色时有时候会弹，有时候**一直弹个不停**；关掉窗口也还在响。
+
+**成因**：`note` 命令把音按下后写进 `engine().getKeyboardState()`，也就是 **processor 的引擎**里，
+没有任何东西记着"这是 AI 按的"。于是三条路都会漏：
+
+| 漏法 | 后果 |
+|---|---|
+| 模型 `note_on` 之后没 `note_off` 就作答 | 音一直挂着，直到用户自己弹一个别的音 |
+| `runToolCalls` 在第二个工具前被 STOP 打断 | 前一个 `note_chord` 已经按下，后面再没人松 |
+| 关窗 / FL 最小化 = `~AiPage` | 引擎活得比页面长，音在页面销毁后继续响 |
+
+长 release 的音色上，"挂住"听起来就是**合成器卡死**，用户不会想到是 AI 松没松手。
+
+**做法**：`ControlServer` 自己记一份**按下去还没松开的 `(channel, note)`**（`heldNotes` +
+`heldNotesLock`），`note on/off/chord` 维护它，`allOff` 与新增的 `action:"release"` 清它。
+松手一共四个入口：
+
+1. 一轮结束 —— `run()` 里那个 `OnExit` 守卫（它已经是"四种出口都会走到"的地方）；
+2. 按 STOP —— `stopWork()`，**立刻**，不等 worker 解开；
+3. `~AiPage` 的 `stopThread` **之后** —— 强杀（§13.2）不展开栈，`OnExit` 不会跑，这是唯一覆盖它的地方；
+4. 模型自己调 `sound_off`。
+
+**只松 AI 按的**：`releaseHeldNotes()` 只对列表里的音发 `noteOff`，不碰用户手上的音；所以它比
+`sound_off`（`allNotesOff`，连用户的音一起掐）更适合当成回合收尾。
+
+**为什么表在 `ControlServer` 不在 `AiPage`**：音在引擎里，引擎归 processor，页面每次开窗重建
+—— 表跟着页面走，正好在"页面没了但音还在"这一格失效。
+
+**验收**：`tools/ai_note_probe.py` —— 连控制口按 3 个音，`release` 报 3、再 `release` 报 0；
+另跑一轮真模型（stub）留在 `note_chord` 不作答，回合结束后控制口读 `release` 必须是 0。

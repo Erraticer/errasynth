@@ -10,7 +10,9 @@ Filter 1 is switched on for the second reading on purpose: at the patch's defaul
 `filter_1_cutoff` does nothing because `filter_1_on` is 0, which is the same
 mistake a model makes when it shapes without checking.
 
-usage: ai_measure_stub.py <port>     (STUB_LOG=<file> for the request log)
+usage: ai_measure_stub.py <port>     (STUB_LOG=<file> for the request log,
+                                     STUB_MODE=hold to press a chord instead and
+                                     never release it - ai_note_probe.py)
 """
 import json
 import os
@@ -31,6 +33,13 @@ CALLS = [
     #    fingerprint is only comparable between identical calls.
     ("measure", {"note": 60, "seconds": 1.0}),
 ]
+
+
+# A second scripted turn, chosen by STUB_MODE. The model presses a chord and then
+# answers without releasing it - the shape that used to leave a drone sounding
+# after the turn was over. tools/ai_note_probe.py is what reads the result back.
+if os.environ.get("STUB_MODE") == "hold":
+    CALLS = [("note_chord", {"notes": [60, 64, 67], "velocity": 0.5})]
 
 
 def schema_problems(tools):
