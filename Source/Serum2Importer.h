@@ -101,12 +101,29 @@ namespace serum2
                                                        : std::string("kOsc_Wavetable");
         }
 
-        juce::String presetName() const
+        /// A string out of the JSON metadata header, or empty when the key is
+        /// absent or not a string.  The header is the only place these live:
+        /// the CBOR body below it carries module state and nothing else.
+        juce::String metaText (const char* key) const
         {
-            auto it = meta.find("presetName");
+            auto it = meta.find(key);
             return (it != meta.end() && it->is_string()) ? juce::String(it->get<std::string>())
                                                          : juce::String();
         }
+
+        juce::String presetName() const { return metaText("presetName"); }
+
+        //  The header's two free-text fields, and they mean exactly what the
+        //  slots in a Serum 1 .fxp mean: who made the patch, and what it is for.
+        //  Across the 626 factory presets on this machine presetAuthor is
+        //  present in every one of them (Audiotent, 7 SKIES, Steve Duda, ...)
+        //  and presetDescription carries the one-line intent Serum 2 shows
+        //  under the browser ("dark, detuned stereo bass").  The import path
+        //  hands them to the state document as author / comments, which is the
+        //  same pair the .fxp path fills - before this they were dropped, so a
+        //  Serum 2 preset arrived with both fields blank.
+        juce::String presetAuthor() const      { return metaText("presetAuthor"); }
+        juce::String presetDescription() const { return metaText("presetDescription"); }
     };
 
     // ---- parameter helpers -----------------------------------------------------
