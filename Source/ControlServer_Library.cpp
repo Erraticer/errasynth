@@ -203,7 +203,23 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
                 return fail ("missing 'path'");
             const juce::File file = resolve (request["path"].get<std::string>());
             if (file.getFullPathName().isEmpty() || ! file.existsAsFile())
-                return fail ("no such wavetable: " + request.value ("path", ""));
+            {
+                const juce::String asked = juce::String (request.value ("path", ""));
+                // Suggest from the folder the caller was aiming at, not from
+                // the library root: a wavetable sits a level or two down and
+                // the root holds nothing that resembles it.
+                juce::File dir = file.getParentDirectory();
+                if (dir.getFullPathName().isEmpty() || ! dir.isDirectory())
+                    dir = root;
+                const juce::String near
+                    = filesNear (dir, juce::File (asked).getFileNameWithoutExtension());
+                juce::String msg = "no such wavetable: " + asked;
+                if (near.isNotEmpty())
+                    msg << "; did you mean: " << near;
+                else
+                    msg << "; list the library rather than guessing at paths";
+                return fail (msg.toStdString());
+            }
 
             int slot = 0;
             if (request.count ("slot") && request["slot"].is_number())
@@ -337,7 +353,20 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
                 return fail ("missing 'path'");
             const juce::File file = resolve (request["path"].get<std::string>());
             if (file.getFullPathName().isEmpty() || ! file.existsAsFile())
-                return fail ("no such preset: " + request.value ("path", ""));
+            {
+                const juce::String asked = juce::String (request.value ("path", ""));
+                juce::File dir = file.getParentDirectory();
+                if (dir.getFullPathName().isEmpty() || ! dir.isDirectory())
+                    dir = root;
+                const juce::String near
+                    = filesNear (dir, juce::File (asked).getFileNameWithoutExtension());
+                juce::String msg = "no such preset: " + asked;
+                if (near.isNotEmpty())
+                    msg << "; did you mean: " << near;
+                else
+                    msg << "; list the library rather than guessing at paths";
+                return fail (msg.toStdString());
+            }
 
             Json b;
 

@@ -923,3 +923,33 @@ SETTINGS 里多了一个开关：**AI MAY PLAY THE KEYBOARD**，默认开。
 验收是 `tools/ai_note_probe.py` 的第二段（第一段验松手）：同一个 exe 用一份临时
 settings（`ERRA_SYNTH_SETTINGS_DIR`）再跑一遍，要求请求里没有那四个名字、`measure`
 还在、而替身模型硬发的 `note_chord` 被拒成 `error` 且事后 `release` 报 0。
+
+### 17.11 控制口对模型说的话，决定了它要几轮才能改对（2026-10-29）
+
+用户贴来两条报错：`unknown control: reverb_mix` 和 `mod_set` 的 `no such connection`。
+两条都不是故障 —— 都是**模型写错了名字，而端口没有告诉它对的**。这跟 17.6 的残缺是
+同一类：一次调用失败之后，模型手里还剩几个回合，取决于错误里给了多少信息。
+
+| 名字规则 | 谁在用 | 现状 |
+|---|---|---|
+| 引擎名 `filter_1_cutoff` | 全部命令 | 精确命中 |
+| 显示名 `Filter 1 Cutoff` | `get` / `set` / `set_many` | 命中（忽略大小写） |
+| 标识符化的显示名 `reverb_mix` | 谁都不认 | **本轮补上**（`Reverb Mix` 就是 `reverb_dry_wet`） |
+
+第三种才是模型真正会写的：它从 `get` 的回复里读到 `"display": "Reverb Mix"`，
+接着要写一个参数名，于是把空格换成下划线。**给它看一个标签，它就会把那个标签当标识符用** ——
+这是标签与标识符共用一套字符串的必然结果，不是模型的失误。
+
+所以规则从"两套拼法"变成"三套"，并且**折叠后撞车就不解析**：猜错一个控制比拒绝更糟，
+拒绝还会附候选。`mod_connect / mod_set / mod_curve / mod_disconnect` 的目标现在和
+`set` 走同一个解析器 —— 一个名字在端口里只能有一种含义。
+
+另一半是拒绝的形状。三种信息让一次失败可恢复：**候选名字**、**当前状态**、**取值范围**。
+`reset` 是最坏的例子：前缀拼错时它一条都不匹配，然后回 `{"ok": true, "reset": 0}` ——
+报成功、什么都没改，用户听到的还是旧音色，而模型以为改完了。现在它报错并给前缀候选。
+
+还有一处纯计数问题：`mod_connect` 回的 `index` 从 0 数，`mod_curve` 的 `slot` 从 1 数，
+而 trace 卡片把 `index` 印成 `"slot N"`。模型照抄，改的是相邻那条的曲线 ——
+差一、方向固定、完全静默。现在两个数都回，卡片印 `slot`，`mod_curve` 两个都收。
+
+验收 `tools/errasynth_name_probe.py`（15 项，只走控制口，不用模型）。

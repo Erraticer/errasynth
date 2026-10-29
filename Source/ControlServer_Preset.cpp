@@ -411,7 +411,18 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
                 }
 
                 if (file == juce::File() || ! file.existsAsFile())
-                    return fail ("no such preset: " + name);
+                {
+                    // The scan is already in hand and holds exactly what `list`
+                    // prints, so the rejection can quote the nearest names
+                    // instead of leaving the caller to invent a fourth path
+                    // spelling. A model that guessed five times at
+                    // "Match/pluck16.vital" is the case this exists for.
+                    std::vector<juce::String> pool;
+                    pool.reserve (entries.size());
+                    for (const auto& e : entries)
+                        pool.push_back (e.name);
+                    return fail (unknownName ("no such preset", bare, pool));
+                }
 
                 // Same message-thread hop as cmd "import": the load must not
                 // swap wavetables under the editor's poll thread.

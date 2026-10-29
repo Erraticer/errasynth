@@ -44,7 +44,51 @@ namespace errasynth_control
     // ("Filter 1 Cutoff"), because the AI tools pass back whatever the model
     // wrote. An empty result means "no such control" and is what the failure
     // replies report.
+    //
+    // There is a third spelling, and it is the one that actually cost a turn:
+    // a caller that reads "Reverb Mix" off a control reply and re-types it as
+    // an identifier writes "reverb_mix", which is neither the engine name nor
+    // the display name. foldIdentifier() below is what makes that land on
+    // reverb_dry_wet. It refuses when two controls fold to the same string:
+    // guessing between them would silently change the wrong control.
     std::string resolveControlName (ErraSynthAudioProcessor& p, const juce::String& input);
+
+    // Lower case, and every run of anything that is not a letter or a digit
+    // dropped: "Reverb Mix", "reverb_mix", "reverbMix" and "REVERBDryWet" all
+    // fold to something comparable. Not a lookup by itself - only the tie
+    // breaking above and the suggestion lists below use it.
+    juce::String foldIdentifier (const juce::String& text);
+
+    // Edit distance, for callers that rank their own candidate lists (the
+    // modulation matrix orders its connections by this). Case and underscores
+    // do not count as mistakes - fold both sides first.
+    int nameDistance (const juce::String& a, const juce::String& b);
+
+    // Up to `limit` of `candidates` that are a plausible misspelling of
+    // `asked`, formatted "a, b, c"; empty when nothing is close enough to be
+    // worth suggesting. Distance is measured folded, so case and underscores
+    // do not count as three mistakes.
+    juce::String nearestNames (const juce::String& asked,
+                               const std::vector<juce::String>& candidates,
+                               int limit = 3);
+
+    // A "no such name" reply with its suggestions already attached:
+    //   unknown control: reverb_mik; did you mean: reverb_dry_wet, ...
+    // Every rejection that is really a name miss should be built with this
+    // rather than by concatenation, because a rejection that names nothing
+    // close costs the caller a whole extra round trip to find out.
+    std::string unknownName (const juce::String& head, const juce::String& asked,
+                             const std::vector<juce::String>& candidates);
+
+    // Every control name the port accepts, engine names only - what
+    // unknownName() reports from.
+    std::vector<juce::String> controlNameList (ErraSynthAudioProcessor& p);
+
+    // Filenames under `dir` (extension stripped) that `asked` is a plausible
+    // misspelling of. This is the suggestion half of "no such preset" and
+    // "no such wavetable": a caller guessing a path is the one failure that
+    // cannot be described, only answered.
+    juce::String filesNear (const juce::File& dir, const juce::String& asked, int limit = 3);
 
     const vital::ValueDetails* detailsFor (const std::string& name);
 

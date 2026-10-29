@@ -3,7 +3,7 @@ name: modulation
 type: explanation
 scope: []
 when: 用户问调制矩阵 / LFO / 包络 / 随机源是怎么工作的，或者要求"让它动起来""加点调制"却没说要连什么
-tools: mod_connect, mod_disconnect, mod_list, list, set, get
+tools: mod_connect, mod_disconnect, mod_list, mod_set, mod_curve, mod_sources, mod_destinations, list, set, get
 version: 1
 ---
 
@@ -46,11 +46,12 @@ Connections occupy slots, and each slot is addressed with its own controls,
 | `modulation_1_stereo` | 0..1 | off: every voice moves together; on: per voice, which is what makes it wide |
 | `modulation_1_bypass` | 0..1 | suspends the connection without losing it |
 
-Slots are assigned in connection order, so **do not address them by number when
-you mean one particular link**. Disconnecting and reconnecting can move a link
-to a different slot, and then `modulation_3_amount` is a different wire. Name
-the pair instead - `mod_disconnect` it and `mod_connect` it again with the
-amount you want.
+Slots are assigned in connection order, and a slot number is **not an identity**:
+disconnect and reconnect, and the same pair can come back in a different slot.
+Both counts come back from `mod_connect` and `mod_list` - `slot` from 1 (the
+number `mod_curve` and the matrix page use), `index` from 0. `mod_curve` takes
+either. To change the depth, `mod_set` the pair; do not disconnect and reconnect,
+because the reconnect can land elsewhere and take the curve with it.
 
 ## Which source to reach for
 
@@ -65,9 +66,12 @@ amount you want.
 
 ## What goes wrong
 
-- `unknown destination` - the engine validates both names before connecting,
-  because an unknown destination once reached the audio thread as a null
-  pointer. Run `list <prefix>` for the real name.
+- `unknown modulation source` / `not a modulation destination` - both names are
+  validated before connecting, because an unknown destination once reached the
+  audio thread as a null pointer. The rejection now appends the nearest names,
+  but `mod_sources` and `mod_destinations prefix=` are the authoritative lists.
+- `no such connection` from `mod_set` or `mod_curve` - the reply quotes the
+  matrix as it stands, so compare against that rather than retyping the pair.
 - Nothing moves: `modulation_N_amount` is 0.
 - The sound got worse in a way that is hard to name: the amount pushed the
   centre somewhere unwanted. Cut the amount in half before redesigning - depth

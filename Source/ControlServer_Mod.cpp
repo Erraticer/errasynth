@@ -31,6 +31,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <utility>                   // std::pair, for the ranked connection list
 
 using namespace errasynth_control;
 
@@ -75,6 +76,84 @@ juce::String ControlServer::handleMod (const Json& request, const Json& envelope
         const std::string prefix = request.value ("prefix", std::string());
         const auto keep = [&prefix] (const std::string& name)
         { return prefix.empty() || name.rfind (prefix, 0) == 0; };
+
+        // ---- one name rule for the whole family ----
+        //
+        // `get` / `set` have always accepted the display name ("Filter 1 Cutoff")
+        // as well as the engine name ("filter_1_cutoff"). `mod` compared the
+        // strings it was handed, so a destination copied out of a control reply
+        // was refused by mod_set while the identical name was accepted through
+        // set - two rules for one name, and the failure was reported as "no such
+        // connection", which reads like "that link does not exist".
+        const auto normDest = [this] (const juce::String& asked)
+        {
+            const std::string r = resolveControlName (processor, asked);
+            return r.empty() ? asked : juce::String (r);
+        };
+
+        // Sources are not controls, so resolveControlName cannot answer for
+        // them; the same fold is what turns "LFO 1" or "lfo1" into lfo_1.
+        // Ambiguous folds keep the caller's own string, so the rejection quotes
+        // what was asked rather than a guess.
+        const auto normSource = [this] (const juce::String& asked)
+        {
+            const auto pool = processor.modulationSources();
+            for (const auto& s : pool)
+                if (asked == juce::String (s))
+                    return juce::String (s);
+
+            const juce::String f = foldIdentifier (asked);
+            juce::String hit;
+            int matches = 0;
+            for (const auto& s : pool)
+                if (foldIdentifier (juce::String (s)) == f)
+                {
+                    hit = juce::String (s);
+                    ++matches;
+                }
+            return matches == 1 ? hit : asked;
+        };
+
+        // What a rejection quotes: the connections that exist, nearest
+        // destination first. A bare "no such connection" leaves the caller to
+        // guess whether the name or the link was wrong; the matrix itself is
+        // the answer to both.
+        const auto connectionsNear = [this] (const juce::String& dst, int limit)
+        {
+            const juce::String folded = foldIdentifier (dst);
+            std::vector<std::pair<int, juce::String>> rows;
+            auto& bank = processor.engine().getModulationBank();
+            for (size_t i = 0; i < bank.numConnections(); ++i)
+            {
+                auto* conn = bank.atIndex ((int) i);
+                if (conn == nullptr || conn->source_name.empty()
+                    || conn->destination_name.empty())
+                    continue;
+                const juce::String dest = juce::String (conn->destination_name);
+                rows.emplace_back (nameDistance (foldIdentifier (dest), folded),
+                                   juce::String ((int) i + 1) + ". "
+                                       + juce::String (conn->source_name) + " -> " + dest);
+            }
+            std::stable_sort (rows.begin(), rows.end(),
+                              [] (const std::pair<int, juce::String>& a,
+                                  const std::pair<int, juce::String>& b)
+                              { return a.first < b.first; });
+            juce::String out;
+            for (size_t i = 0; i < rows.size() && (int) i < limit; ++i)
+                out << (i ? ", " : "") << rows[i].second;
+            return out;
+        };
+
+        const auto noSuchConnection = [&] (const juce::String& s0, const juce::String& d0)
+        {
+            juce::String msg = "no such connection: " + s0 + " -> " + d0;
+            const juce::String near = connectionsNear (d0, 4);
+            if (near.isNotEmpty())
+                msg << "; the matrix holds: " << near;
+            else
+                msg << "; the matrix is empty";
+            return msg.toStdString();
+        };
 
         if (action == "sources")
         {
@@ -203,15 +282,25 @@ juce::String ControlServer::handleMod (const Json& request, const Json& envelope
             int slot = 0;
             if (request.count ("slot"))
                 slot = request["slot"].get<int>();
+            else if (request.count ("index"))
+                // mod_connect and mod_list report both numbers; a caller that
+                // reached for the 0-based one is not making a mistake we should
+                // punish with "no connection in slot 0".
+                slot = request["index"].get<int>() + 1;
             else
             {
-                const std::string src = request.value ("source", std::string());
-                const std::string dst = request.value ("destination", std::string());
-                if (src.empty() || dst.empty())
+                // Same two normalisers as mod_set: a curve may be named by the
+                // pair, and the pair has to mean what it means everywhere else.
+                const juce::String src
+                    = normSource (juce::String (request.value ("source", std::string())));
+                const juce::String dst
+                    = normDest (juce::String (request.value ("destination", std::string())));
+                if (src.isEmpty() || dst.isEmpty())
                     return fail ("mod curve needs 'slot', or 'source' and 'destination'");
-                const int index = processor.engine().getConnectionIndex (src, dst);
+                const int index = processor.engine().getConnectionIndex (src.toStdString(),
+                                                                       dst.toStdString());
                 if (index < 0)
-                    return fail ("no such connection");
+                    return fail (noSuchConnection (src, dst));
                 slot = index + 1;
             }
 
@@ -233,9 +322,17 @@ juce::String ControlServer::handleMod (const Json& request, const Json& envelope
 
             // Existence is checked once, on the read, so every op below can
             // report the same thing for an empty slot instead of three
-            // different ones.
+            // different ones. The matrix is quoted because "slot 6" on its own
+            // does not say how many there are, and an empty slot 6 reads the
+            // same whether the caller is off by one or the link is gone.
             if (processor.modulationCurve (slot).slot == 0)
-                return fail ("no connection in slot " + juce::String (slot));
+            {
+                juce::String msg = "no connection in slot " + juce::String (slot);
+                const juce::String held = connectionsNear (juce::String(), 4);
+                msg << (held.isNotEmpty() ? "; the matrix holds: " + held
+                                          : juce::String ("; the matrix is empty"));
+                return fail (msg.toStdString());
+            }
 
             if (op == "get")
             {
@@ -356,11 +453,21 @@ juce::String ControlServer::handleMod (const Json& request, const Json& envelope
                 return reply (b, envelope);
             }
 
-            return fail ("unknown mod curve op: " + juce::String (op));
+            // A misspelt op is the same class of failure as a misspelt name, and
+            // the set is short enough to be worth naming.
+            return fail (unknownName ("unknown mod curve op", juce::String (op),
+                                      std::vector<juce::String> {
+                                          "get", "set", "preset", "reset", "flip",
+                                          "samples", "probe", "list" }));
         }
 
-        const juce::String source = juce::String (request.value ("source", std::string()));
-        const juce::String dest = juce::String (request.value ("destination", std::string()));
+        // Normalised once, before any action sees them: connect, disconnect and
+        // set must agree about what a pair is, or one of them writes a
+        // connection the other cannot find.
+        const juce::String source
+            = normSource (juce::String (request.value ("source", std::string())));
+        const juce::String dest
+            = normDest (juce::String (request.value ("destination", std::string())));
         if (source.isEmpty() || dest.isEmpty())
             return fail ("mod needs 'source' and 'destination'");
 
@@ -371,13 +478,30 @@ juce::String ControlServer::handleMod (const Json& request, const Json& envelope
             // caller gets a reason instead of a bare `created: false`, which is
             // indistinguishable from "that pair was already connected".
             {
+                const auto sources = processor.modulationSources();
                 bool knownSource = false;
-                for (auto& s : processor.modulationSources())
+                for (auto& s : sources)
                     if (s == source.toStdString()) { knownSource = true; break; }
                 if (! knownSource)
-                    return fail ("unknown modulation source: " + source);
+                {
+                    std::vector<juce::String> pool;
+                    pool.reserve (sources.size());
+                    for (auto& s : sources)
+                        pool.push_back (juce::String (s));
+                    return fail (unknownName ("unknown modulation source", source, pool));
+                }
                 if (! processor.isModulationDestination (dest.toStdString()))
-                    return fail ("not a modulation destination: " + dest);
+                {
+                    // The destination list runs to hundreds of names, so the
+                    // nearest few are the only thing that turns "not a
+                    // destination" into something the caller can act on.
+                    std::vector<juce::String> pool;
+                    for (auto& s : processor.engine().getEngine()->getMonoModulations())
+                        pool.push_back (juce::String (s.first));
+                    for (auto& s : processor.engine().getEngine()->getPolyModulations())
+                        pool.push_back (juce::String (s.first));
+                    return fail (unknownName ("not a modulation destination", dest, pool));
+                }
                 // Same rule the engine applies: a slot's own amount knob cannot
                 // be its destination, because that is a feedback loop.
                 const std::string d = dest.toStdString();
@@ -416,6 +540,10 @@ juce::String ControlServer::handleMod (const Json& request, const Json& envelope
             }
             Json b;
             b["created"] = created;
+            // Both counts, `slot` first: mod_curve counts from 1 and the engine
+            // from 0, so a reply that offers only the 0-based number is how a
+            // caller ends up rewriting the neighbouring connection's curve.
+            b["slot"] = index + 1;
             b["index"] = index;
             b["source"] = source.toStdString();
             b["destination"] = dest.toStdString();
@@ -434,7 +562,7 @@ juce::String ControlServer::handleMod (const Json& request, const Json& envelope
             b["source"] = source.toStdString();
             b["destination"] = dest.toStdString();
             if (! existed)
-                b["note"] = "no such connection";
+                b["note"] = noSuchConnection (source, dest);
             return reply (b, envelope);
         }
 
@@ -442,7 +570,7 @@ juce::String ControlServer::handleMod (const Json& request, const Json& envelope
         {
             const int index = processor.engine().getConnectionIndex (source.toStdString(), dest.toStdString());
             if (index < 0)
-                return fail ("no such connection");
+                return fail (noSuchConnection (source, dest));
 
             const std::string number = std::to_string (index + 1);
             Json changed = Json::object();
@@ -459,12 +587,16 @@ juce::String ControlServer::handleMod (const Json& request, const Json& envelope
             if (request.count ("bypass"))  put ("bypass", request["bypass"].get<bool>() ? 1.0f : 0.0f);
 
             Json b;
+            b["slot"] = index + 1;
             b["index"] = index;
             b["changed"] = changed;
             return reply (b, envelope);
         }
 
-        return fail ("unknown mod action: " + juce::String (action));
+        return fail (unknownName ("unknown mod action", juce::String (action),
+                                  std::vector<juce::String> {
+                                      "list", "sources", "destinations", "curve",
+                                      "connect", "disconnect", "set" }));
     }
 
     return {};

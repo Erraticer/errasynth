@@ -43,14 +43,40 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
         const juce::String asked = juce::String (request.value ("name", std::string()));
         const std::string name = resolveControlName (processor, asked);
         if (name.empty())
-            return fail ("unknown control: " + asked);
+            return fail (unknownName ("unknown control", asked,
+                                      controlNameList (processor)));
 
         float value = 0.0f;
         if (request.count ("label"))
         {
+            const juce::String label = juce::String (request["label"].get<std::string>());
             const vital::ValueDetails* d = detailsFor (name);
-            if (d == nullptr || ! valueFromLabel (*d, juce::String (request["label"].get<std::string>()), value))
-                return fail ("no such value label for " + juce::String (name));
+            if (d == nullptr || ! valueFromLabel (*d, label, value))
+            {
+                // The labels are the answer, so hand them over. An enum has a
+                // dozen at most, and a caller that wrote "pingpong" for
+                // "Ping Pong" needs to see the spelling rather than be invited
+                // to guess again - a guess is what got it here.
+                juce::String msg = "no such value label for " + juce::String (name)
+                                     + ": " + label;
+                const Json labels = d != nullptr ? enumLabels (*d) : Json();
+                if (labels.is_array() && ! labels.empty())
+                {
+                    msg << "; the labels are: ";
+                    int shown = 0;
+                    for (auto& l : labels)
+                    {
+                        if (shown >= 10) { msg << ", ..."; break; }
+                        msg << (shown ? ", " : "") << juce::String (l.get<std::string>());
+                        ++shown;
+                    }
+                }
+                else
+                {
+                    msg << " (it has no value labels - set it with `value`)";
+                }
+                return fail (msg.toStdString());
+            }
         }
         else if (request.count ("value"))
         {
@@ -97,7 +123,8 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
             const std::string name = resolveControlName (processor, askedName);
             if (name.empty())
             {
-                errors.push_back ((juce::String ("unknown control: ") + askedName).toStdString());
+                errors.push_back (unknownName ("unknown control", askedName,
+                                               controlNameList (processor)));
                 return;
             }
 
@@ -177,12 +204,24 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
         const juce::String single = juce::String (request.value ("name", std::string()));
         int count = 0;
 
+        // A name that does not resolve used to fall through the loop and come
+        // back as `{"reset": 0}` - a successful reset of nothing, which reads
+        // exactly like a successful reset.
+        std::string only;
+        if (single.isNotEmpty())
+        {
+            only = resolveControlName (processor, single);
+            if (only.empty())
+                return fail (unknownName ("unknown control", single,
+                                          controlNameList (processor)));
+        }
+
         for (auto& c : controlsOf (processor))
         {
             const vital::ValueDetails* d = detailsFor (c.first);
             if (d == nullptr)
                 continue;
-            if (single.isNotEmpty() && c.first != resolveControlName (processor, single))
+            if (single.isNotEmpty() && c.first != only)
                 continue;
             if (single.isEmpty() && prefix.isNotEmpty() && ! juce::String (c.first).startsWith (prefix))
                 continue;
@@ -192,8 +231,55 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
                 ++count;
         }
 
+        // Same rule for a prefix that matched nothing: `reset prefix=filtre_`
+        // answering "done" is how a typo survives a whole mixing session.
+        if (count == 0 && (single.isNotEmpty() || prefix.isNotEmpty()))
+        {
+            std::vector<juce::String> pool;
+            const auto add = [&pool] (const juce::String& s)
+            {
+                if (s.isEmpty())
+                    return;
+                for (const auto& have : pool)
+                    if (have == s)
+                        return;
+                pool.push_back (s);
+            };
+
+            for (auto& c : controlsOf (processor))
+                if (detailsFor (c.first) != nullptr)
+                    add (juce::String (c.first));
+
+            if (single.isEmpty())
+            {
+                // A prefix is not a whole name, so the candidates for one are
+                // the prefixes themselves: "filtre_" is two letters from
+                // "filter_", and no full control name is anywhere near it.
+                const std::vector<juce::String> names = pool;
+                for (const auto& n : names)
+                {
+                    const int cut = n.indexOfChar ('_');
+                    if (cut > 0)
+                        add (n.substring (0, cut + 1));
+                    const int cut2 = cut > 0 ? n.indexOfChar (cut + 1, '_') : -1;
+                    if (cut2 > 0)
+                        add (n.substring (0, cut2 + 1));
+                }
+            }
+
+            return fail (unknownName ("nothing was reset - no control matches",
+                                      single.isNotEmpty() ? single : prefix, pool));
+        }
+
         Json b;
         b["reset"] = count;
+        // Neither a name nor a prefix means "every control", which is a much
+        // bigger thing than a caller who forgot an argument usually intends.
+        // The behaviour is unchanged - the reply now says which scope it was,
+        // so a reset of sixteen controls and a reset of the whole patch do not
+        // look the same in a transcript.
+        if (prefix.isEmpty() && single.isEmpty())
+            b["scope"] = "all";
         return reply (b, envelope);
     }
 

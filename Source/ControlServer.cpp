@@ -32,6 +32,38 @@ extern "C" __declspec (dllimport) unsigned long __stdcall GetCurrentProcessId();
  #include <unistd.h>
 #endif
 
+namespace
+{
+    // Levenshtein distance, folded by the caller. Only ever runs on a rejection
+    // path (a name that already failed two lookups) or on the matrix's short
+    // connection list, so the quadratic cost is paid once per mistake rather
+    // than once per command.
+    int editDistance (const juce::String& a, const juce::String& b)
+    {
+        const int n = a.length(), m = b.length();
+        if (n == 0) return m;
+        if (m == 0) return n;
+
+        std::vector<int> prev ((size_t) m + 1), cur ((size_t) m + 1);
+        for (int j = 0; j <= m; ++j)
+            prev[(size_t) j] = j;
+
+        for (int i = 1; i <= n; ++i)
+        {
+            cur[0] = i;
+            for (int j = 1; j <= m; ++j)
+            {
+                const int cost = a[i - 1] == b[j - 1] ? 0 : 1;
+                cur[(size_t) j] = juce::jmin (juce::jmin (prev[(size_t) j] + 1,
+                                                          cur[(size_t) (j - 1)] + 1),
+                                              prev[(size_t) (j - 1)] + cost);
+            }
+            prev.swap (cur);
+        }
+        return prev[(size_t) m];
+    }
+}
+
 namespace errasynth_control
 {
     // The pid is what makes the discovery file per-instance, so a constant here
@@ -64,6 +96,32 @@ namespace errasynth_control
         return it != controls.end() && it->second != nullptr;
     }
 
+    int nameDistance (const juce::String& a, const juce::String& b)
+    {
+        return editDistance (a, b);
+    }
+
+    juce::String foldIdentifier (const juce::String& text)
+    {
+        juce::String out;
+        out.preallocateBytes ((size_t) text.length());
+        for (auto c : text)
+            if (juce::CharacterFunctions::isLetterOrDigit (c))
+                out += juce::CharacterFunctions::toLowerCase (c);
+        return out;
+    }
+
+    std::vector<juce::String> controlNameList (ErraSynthAudioProcessor& p)
+    {
+        auto& controls = controlsOf (p);
+        std::vector<juce::String> names;
+        names.reserve (controls.size());
+        for (const auto& c : controls)
+            if (c.second != nullptr)
+                names.push_back (juce::String (c.first));
+        return names;
+    }
+
     std::string resolveControlName (ErraSynthAudioProcessor& p, const juce::String& input)
     {
         const std::string wanted = input.trim().toStdString();
@@ -82,7 +140,123 @@ namespace errasynth_control
             if (juce::String (d->display_name).toLowerCase() == lower)
                 return d->name;
         }
-        return {};
+
+        // The third spelling: the display name with its spaces turned into
+        // underscores, which is what a caller does when it treats a label as an
+        // identifier. "Reverb Mix" is reverb_dry_wet, and "reverb_mix" is what
+        // someone writes after reading the label back - close enough to the
+        // answer that refusing it costs a whole round trip. Two spellings were
+        // not enough because the model is not reading the same table we are.
+        //
+        // Folding can collide, and a collision is answered with nothing rather
+        // than with a guess: quietly resolving to the wrong control is a worse
+        // failure than the rejection whose suggestions will name both.
+        const juce::String folded = foldIdentifier (input);
+        if (folded.isEmpty())
+            return {};
+
+        std::string found;
+        int matches = 0;
+        for (const auto& name : controlNameList (p))
+            if (foldIdentifier (name) == folded)
+            {
+                found = name.toStdString();
+                ++matches;
+            }
+
+        for (int i = 0; i < count; ++i)
+        {
+            const vital::ValueDetails* d = vital::Parameters::getDetails (i);
+            if (d == nullptr || d->display_name.empty())
+                continue;
+            if (! hasControl (p, d->name))
+                continue;
+            if (foldIdentifier (juce::String (d->display_name)) != folded)
+                continue;
+            if (found != d->name)       // engine name and display name of one control
+            {
+                found = d->name;
+                ++matches;
+            }
+        }
+
+        return matches == 1 ? found : std::string();
+    }
+
+    juce::String nearestNames (const juce::String& asked,
+                               const std::vector<juce::String>& candidates,
+                               int limit)
+    {
+        const juce::String folded = foldIdentifier (asked);
+        if (folded.isEmpty() || candidates.empty())
+            return {};
+
+        std::vector<std::pair<int, juce::String>> scored;
+        scored.reserve (candidates.size());
+        for (const auto& c : candidates)
+        {
+            const juce::String fc = foldIdentifier (c);
+            if (fc.isEmpty())
+                continue;
+            // Length alone rules most names out: "level" is not a near miss for
+            // a forty-character destination, and skipping those keeps the scan
+            // proportional to the plausible set rather than to the whole table.
+            if (std::abs (fc.length() - folded.length()) > juce::jmax (3, folded.length() / 2))
+                continue;
+            scored.emplace_back (editDistance (folded, fc), c);
+        }
+        if (scored.empty())
+            return {};
+
+        std::sort (scored.begin(), scored.end(),
+                   [] (const std::pair<int, juce::String>& x,
+                       const std::pair<int, juce::String>& y)
+                   { return x.first != y.first ? x.first < y.first : x.second < y.second; });
+
+        // A candidate only gets offered if it is genuinely close. Half a dozen
+        // unrelated names dressed up as "did you mean" would be worse than none:
+        // the caller would try them.
+        const int cutoff = juce::jmax (2, folded.length() / 3);
+        juce::String out;
+        int shown = 0;
+        for (const auto& s : scored)
+        {
+            if (shown >= limit || s.first > cutoff)
+                break;
+            if (shown > 0)
+                out << ", ";
+            out << s.second;
+            ++shown;
+        }
+        return out;
+    }
+
+    std::string unknownName (const juce::String& head, const juce::String& asked,
+                             const std::vector<juce::String>& candidates)
+    {
+        juce::String s = head + ": " + asked;
+        const juce::String near = nearestNames (asked, candidates);
+        if (near.isNotEmpty())
+            s << "; did you mean: " << near;
+        else
+            s << "; nothing close - list the names rather than guessing again";
+        return s.toStdString();
+    }
+
+    juce::String filesNear (const juce::File& dir, const juce::String& asked, int limit)
+    {
+        if (! dir.isDirectory())
+            return {};
+
+        std::vector<juce::String> pool;
+        for (const auto& e : juce::RangedDirectoryIterator (dir, false, "*",
+                                                            juce::File::findFiles))
+            pool.push_back (e.getFile().getFileNameWithoutExtension());
+
+        // Stems only, because that is how `list` reports a preset and how a
+        // caller types one back. A guess that includes ".vital" folds to
+        // "pluck16vital" and would not match its own file.
+        return nearestNames (asked, pool, limit);
     }
 
     const vital::ValueDetails* detailsFor (const std::string& name)
@@ -173,7 +347,13 @@ namespace errasynth_control
 
     Json modulationSummary (const std::string& source, const std::string& destination, int index)
     {
+        // Both numbers, and `slot` first: the engine counts from 0 and the
+        // matrix page counts from 1, and the one thing that must never happen
+        // again is a reply that says "index" to a caller who is about to pass it
+        // back as a slot. mod_curve's slot is 1-based, so index 0 -> slot 1, and
+        // saying only one of the two left the caller to guess which.
         Json j;
+        j["slot"] = index + 1;
         j["index"] = index;
         j["source"] = source;
         j["destination"] = destination;
