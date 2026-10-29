@@ -62,7 +62,9 @@ juce::String ControlServer::handleRead (const Json& request, const Json& envelop
             {
                 const std::string resolved = resolveControlName (processor, juce::String (n.get<std::string>()));
                 if (resolved.empty())
-                    return fail ("unknown control: " + juce::String (n.get<std::string>()));
+                    return fail (unknownName ("unknown control",
+                                              juce::String (n.get<std::string>()),
+                                              controlNameList (processor)));
                 values[resolved] = describe (processor, resolved)["value"];
             }
         }
@@ -71,7 +73,8 @@ juce::String ControlServer::handleRead (const Json& request, const Json& envelop
             const juce::String asked = juce::String (request.value ("name", std::string()));
             const std::string resolved = resolveControlName (processor, asked);
             if (resolved.empty())
-                return fail ("unknown control: " + asked);
+                return fail (unknownName ("unknown control", asked,
+                                          controlNameList (processor)));
             return reply (describe (processor, resolved), envelope);
         }
 
@@ -86,7 +89,8 @@ juce::String ControlServer::handleRead (const Json& request, const Json& envelop
         const juce::String asked = juce::String (request.value ("name", std::string()));
         const std::string resolved = resolveControlName (processor, asked);
         if (resolved.empty())
-            return fail ("unknown control: " + asked);
+            return fail (unknownName ("unknown control", asked,
+                                      controlNameList (processor)));
         const float raw = (float) describe (processor, resolved)["value"];
         Json b;
         b["name"] = resolved;

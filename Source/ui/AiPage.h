@@ -5064,11 +5064,21 @@ private:
             return result["saved"].get<bool>()
                        ? "saved " + juce::String (result.value ("file", std::string()))
                        : juce::String ("not saved");
-        if (hasKey (result, "index"))
-            return "slot " + juce::String (result["index"].get<int>());
         if (hasKey (result, "loaded"))
             return "slot " + juce::String (result.value ("slot", 0)) + ": "
                  + juce::String (result.value ("name", std::string ("?")));
+        // `slot` before `index`, and after `loaded` because that reply has a
+        // slot of its own (a sample slot) with more to say about it.
+        //
+        // The matrix counts connections from 0 in the engine and from 1 on the
+        // page, and this card is where a caller reads a number to type back
+        // into mod_curve. Printing the raw index is how "slot 4" came to mean
+        // the fifth connection. Replies carry both numbers now; the card prints
+        // the one that is safe to pass back.
+        if (hasKey (result, "slot"))
+            return "slot " + juce::String (result["slot"].get<int>());
+        if (hasKey (result, "index"))
+            return "slot " + juce::String (result["index"].get<int>() + 1);
         if (hasKey (result, "count"))
             return juce::String (result["count"].get<int>()) + " entries";
         if (hasKey (result, "preset"))

@@ -505,3 +505,46 @@ standalone 的关窗是退出进程，FL 的是销毁 editor 而 processor 继�
 
 **验收**：`tools/ai_note_probe.py` 第二段 —— 临时 settings 里 `{"aiAudition": false}`，
 跑一轮，断言请求里没有这四个名字、`measure` 还在、硬发的 `note_chord` 被拒成 `error`。
+
+## 16. 同一个词两个数、同一份名字两套规则、拒绝时不带候选
+
+**症状**（2026-10-29 用户报的两条，来自同一个 session）：
+`get reverb_mix` → `unknown control: reverb_mix`；`mod_set` → `no such connection`。
+读起来像"这个参数不存在""这条连接没了"，实际两者都是**调用方写错了名字，而端口没告诉它对的**。
+
+**坑 1：`index` 与 `slot` 是同一个概念的两种数法。**
+`mod_connect` 回 `index`（0 基，引擎口径），`mod_curve` 的 `slot` 是 1 基（页面口径），
+而 AI 的 trace 卡片把 `index` 直接印成 `"slot N"`（`AiPage.h` 的 `hasKey(result,"index")`）。
+于是模型照卡片填 `slot 4`，改到的是第 5 条连接。实测：`connect` 回 `index: 0`，
+`mod_curve slot=1` 命中它，`slot=0` 报 `no connection in slot 0`。**差一，方向固定，静默。**
+
+**坑 2：`mod` 家族不做名字归一，`get`/`set` 做。**
+`get` 接受 `filter_1_cutoff` 与 `Filter 1 Cutoff`，`mod_set` 只逐字比对 source/destination，
+所以"从控制口读回来的显示名 + 喂给 mod_set"这条路一直断着，报的还是 `no such connection`。
+另一半是 `resolveControlName` 本身缺第三种拼法：`reverb_dry_wet` 的 display name 是
+`Reverb Mix`，模型把它标识符化成 `reverb_mix` —— 离正确答案只差一个下划线，而前两种拼法
+（原名 / 带空格的显示名）都认不出它。
+
+**坑 3：拒绝消息里没有候选，而且有一处会"成功"。**
+`unknown control` / `no such connection` / `no such preset` / `no such value label` /
+`unknown modulation source` 全都是裸报，调用方只能靠再查一次或再猜一次。最坏的是
+`reset`：`prefix` 拼错 → 循环一条都不匹配 → `{"ok":true,"reset":0}`，
+**报成功、什么都没改**，用户下一句听到的还是旧音色。全仓库唯一做对的样板是
+`page` 的 `no page named 'X'; the strip holds: ...`。
+
+**判据**：一条拒绝消息如果不包含"调用方下一步能直接用的信息"，它就是一个 bug。
+三种可用信息：候选名字、当前状态（矩阵里有什么）、参数取值范围。
+
+**做法**（本轮，`ControlServer.cpp` 的四个共享 helper）：
+- `foldIdentifier()`：小写 + 去掉所有非字母数字，`reverb_mix` / `Reverb Mix` / `reverbMix`
+  折成同一串。`resolveControlName` 用它加第三拼法；**折叠后撞车就不猜**（返回空，让候选去说）。
+- `nearestNames()` / `unknownName()`：折叠后编辑距离，最多 3 个，且只在真的近时才给
+  （`cutoff = max(2, len/3)`）—— 一堆不相干的名字比没有更糟，调用方会去试。
+- `filesNear()`：preset / wavetable 的候选（目录里的文件名干），因为这类是**猜路径**，
+  报错的正确形状是"这个目录里像它的几个"。
+- `slot` 与 `index` 同时回，卡片优先印 `slot`；`mod_curve` 两个都收。
+- `reset` 匹配 0 条改为失败；不给名字也不给前缀时回 `"scope": "all"`，让"重置了 16 个"
+  和"重置了整份音色"在记录里长得不一样。
+
+**验收**：`tools/errasynth_name_probe.py`，15 项，钉住上面每一条（含"前缀拼错给
+`filter_` 而不是空"和"能匹配的前缀仍然正常重置"，后者防止前者靠"把 reset 弄坏"通过）。
