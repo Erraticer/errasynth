@@ -1839,6 +1839,33 @@ namespace osui
         contentDir_.onTextChange = [this] { osui::UiSettings::get().setContentDir (contentDir_.getText().trim()); };
         generatedDir_.onTextChange = [this] { osui::UiSettings::get().setGeneratedDir (generatedDir_.getText().trim()); };
 
+        //  The audition switch. On by default, and the default is the point: a
+        //  page that can play what it built is the whole difference between this
+        //  and a chat window, so the switch removes something rather than adding
+        //  it. Written straight into UiSettings, which AiPage reads per request -
+        //  so a flip here takes effect on the next message, not on the next
+        //  window.
+        aiAudition_.setToggleState (osui::UiSettings::get().aiAudition(),
+                                    juce::dontSendNotification);
+        aiAudition_.setTooltip ("off = the AI's note tools are not offered to it at all; "
+                                "measure still works, because it plays nothing");
+        ostheme::skinColour (aiAudition_, juce::ToggleButton::textColourId, osui::kBodyText, 0.85f);
+        ostheme::skinColour (aiAudition_, juce::ToggleButton::tickColourId, osui::kAccentVoice.base);
+        ostheme::skinColour (aiAudition_, juce::ToggleButton::tickDisabledColourId, osui::kBodyText, 0.35f);
+        aiAudition_.onClick = [this]
+        {
+            osui::UiSettings::get().setAiAudition (aiAudition_.getToggleState());
+        };
+        addAndMakeVisible (aiAudition_);
+
+        aiAuditionNote_.setFont (osui::labelFont (10.5f));
+        ostheme::skinColour (aiAuditionNote_, juce::Label::textColourId, osui::kBodyText, 0.5f);
+        aiAuditionNote_.setJustificationType (juce::Justification::centredLeft);
+        aiAuditionNote_.setInterceptsMouseClicks (false, false);
+        aiAuditionNote_.setText ("off = it keeps measure, which renders offline and plays nothing",
+                                 juce::dontSendNotification);
+        addAndMakeVisible (aiAuditionNote_);
+
         for (auto* st : { &vitalState_, &serumState_, &serum2State_, &contentState_ })
         {
             st->setFont (osui::labelFont (10.5f));
@@ -2449,7 +2476,11 @@ namespace osui
         //  of its own. 58 was two 26px rows and the 6px between them; 90 is the
         //  same arithmetic three times, and the 32px comes out of the parameter
         //  page above, which is the one thing on this overlay that can spare it.
-        auto lib = body.removeFromBottom (90);
+        //
+        //  A fourth row for the audition switch, and the same 32px argument: the
+        //  roots say what the AI may read and this says whether it may make a
+        //  sound, so the two belong to one block. 122 is four 26px rows.
+        auto lib = body.removeFromBottom (122);
         body.removeFromBottom (osui::metrics::kGapRowWide);
         libRuleY_ = lib.getY() - 5;
 
@@ -2505,7 +2536,9 @@ namespace osui
         lib.removeFromTop (osui::metrics::kGapRow);
         auto libRow2 = lib.removeFromTop (26);
         lib.removeFromTop (osui::metrics::kGapRow);
-        auto libRow3 = lib;
+        auto libRow3 = lib.removeFromTop (26);
+        lib.removeFromTop (osui::metrics::kGapRow);
+        auto libRow4 = lib;
 
         //  VITAL/SERUM, then SERUM2/CONTENT: the three imported libraries stay
         //  together on the top row and the synth's own tree gets the bottom
@@ -2532,6 +2565,17 @@ namespace osui
         //  it. One row of its own costs 32px and buys a path you can read.
         place (libRow3, generatedTag_, generatedDir_, generatedState_,
                juce::jmax (100, libRow3.getWidth() - 150));
+
+        //  The switch row. Indented past the tag column so the checkbox lines up
+        //  with the editors above it rather than with their tags - it is content,
+        //  not a label for content - and the sentence beside it is the price of
+        //  turning it off, which is the one thing a user deciding needs to know:
+        //  it keeps the offline measurement, it loses only the sound.
+        auto switchRow = libRow4.removeFromTop (24);
+        switchRow.removeFromLeft (54 + osui::metrics::kGap);
+        aiAudition_.setBounds (switchRow.removeFromLeft (juce::jmin (206, switchRow.getWidth())));
+        switchRow.removeFromLeft (osui::metrics::kGapRow);
+        aiAuditionNote_.setBounds (switchRow);
     }
 
     // The export, in two steps because the file chooser is asynchronous: this
@@ -2613,6 +2657,7 @@ namespace osui
                          (juce::Component*) &vitalState_,  (juce::Component*) &serumState_,
                          (juce::Component*) &serum2State_, (juce::Component*) &contentState_,
                          (juce::Component*) &generatedState_,
+                         (juce::Component*) &aiAudition_,  (juce::Component*) &aiAuditionNote_,
                          (juce::Component*) &diagTitle_,
                          (juce::Component*) &logDir_,      (juce::Component*) &diagState_,
                          (juce::Component*) &openLogs_,    (juce::Component*) &saveDiag_,

@@ -473,3 +473,35 @@ standalone 的关窗是退出进程，FL 的是销毁 editor 而 processor 继�
 
 **验收**：`tools/ai_note_probe.py` —— 连控制口按 3 个音，`release` 报 3、再 `release` 报 0；
 另跑一轮真模型（stub）留在 `note_chord` 不作答，回合结束后控制口读 `release` 必须是 0。
+
+## 15. 工具清单是**构造时算一次的**，所以开关在运行期永远不生效
+
+**症状**：SETTINGS 里翻掉一个"AI 能不能做某事"的开关，回到 AI 页再发一句话，
+模型照旧去调那个工具 —— 好像开关没保存。关掉窗口重开就"好了"，于是很容易被归成
+"设置没保存"或"要重启才生效"。
+
+**成因**：`AiPage` 的 `tools_` 是 **成员**，只在构造函数里 `buildTools()` 填一次。
+控制它的 `UiSettings` 是**同一个进程里的另一块状态**，SETTINGS 面板改的是它，不是 `tools_`。
+两个面板都活在同一个 editor 里，而 editor 关掉之前不会重建 `AiPage`：
+
+| 以为的路径 | 实际路径 |
+|---|---|
+| 翻开关 → 清单跟着变 | 翻开关 → 只有 `UiSettings` 变 |
+| 下一次请求就生效 | 下一次请求仍然发同一份 `tools_` |
+
+**判据**：如果"开关改了没反应、重开就正常"，先看这个值是不是在**构造期**被读进某个成员。
+凡是这类"页面级缓存 + 面板级设置"，缓存就必须在**请求时**重建或在请求时过滤，
+不能只在构造时读一次。
+
+**做法**（2026-10-29，`AI MAY PLAY THE KEYBOARD` 那一版）：`buildTools()` 保持不动，
+新增 `toolsForRequest()`，在 `postChat()` 里按 `UiSettings::get().aiAudition()` 过滤掉
+`note_on / note_off / note_chord / sound_off`。**外加**一条执行前的拒绝
+（`executeTool()` 开头），因为开关可以在一个回合进行中被翻掉，那一轮的 `tool_calls`
+已经发出去了 —— 清单管"不会去试"，拒绝管"试了也不做"。
+
+**顺带一条同类**：凡是这种"读环境/读设置"的函数，测试要能**改**它，否则只能去动用户的
+真实文件。这一版给 `UiSettings::file()` 加了 `ERRA_SYNTH_SETTINGS_DIR`，和
+`ERRA_AI_SESSION_DIR`（§12）、`ERRA_SYNTH_CONTENT_DIR` 同一个约定。
+
+**验收**：`tools/ai_note_probe.py` 第二段 —— 临时 settings 里 `{"aiAudition": false}`，
+跑一轮，断言请求里没有这四个名字、`measure` 还在、硬发的 `note_chord` 被拒成 `error`。

@@ -4082,6 +4082,33 @@ private:
         };
     }
 
+    // The four tools that make a sound in the room. `measure` is deliberately not
+    // one of them: it renders offline and plays nothing, which is why it stays
+    // available with audition switched off - the model keeps its way of finding
+    // out what a change did, and loses only the way of doing it out loud.
+    static bool isAuditionTool (const std::string& name)
+    {
+        return name == "note_on" || name == "note_off"
+            || name == "note_chord" || name == "sound_off";
+    }
+
+    // What the model is offered. Read per request rather than filtered once in
+    // buildTools, because SETTINGS can be opened and the switch flipped while a
+    // page is up, and a tool list built at construction would keep offering the
+    // keyboard for the rest of that window's life.
+    Json toolsForRequest() const
+    {
+        if (UiSettings::get().aiAudition())
+            return tools_;
+
+        Json kept = Json::array();
+        for (const auto& t : tools_)
+            if (! isAuditionTool (t["function"].value ("name", std::string())))
+                kept.push_back (t);
+
+        return kept;
+    }
+
     void buildTools()
     {
         tools_ = Json::array ({
@@ -5072,6 +5099,16 @@ private:
 
     juce::String executeTool (const std::string& name, const Json& args)
     {
+        // The toolsForRequest() filter is what keeps the model from asking; this
+        // is what keeps a call from *arriving* anyway - a turn that was already
+        // in flight when the switch was flipped still carries the four names, and
+        // "the switch is off" has to be true of the note that was already on the
+        // wire. Refused in words, so the model stops instead of retrying.
+        if (isAuditionTool (name) && ! UiSettings::get().aiAudition())
+            throw std::runtime_error ("audition is switched off in SETTINGS: the AI may not play "
+                                      "the keyboard. Do not try again; describe the sound instead, "
+                                      "or use measure, which plays nothing.");
+
         // Answered here rather than by the control server, because what it reads
         // is a document compiled into the plugin instead of engine state. It
         // returns before the dispatcher is reached, and it changes nothing -
@@ -5949,7 +5986,7 @@ private:
 
         if (withTools)
         {
-            body["tools"] = tools_;
+            body["tools"] = toolsForRequest();
             body["tool_choice"] = "auto";
         }
 
@@ -6004,6 +6041,16 @@ private:
             s += index + "\n";
 
         s += liveState();
+
+        // The switch takes the four tools out of the request; this sentence is
+        // what keeps the howto pages - which tell the model to audition, because
+        // for years that was the only way to hear what it had built - from
+        // reading as an instruction it cannot follow. One line, and only when it
+        // is true of this session.
+        if (! UiSettings::get().aiAudition())
+            s += "\nThe audition tools are off for this session (SETTINGS > AI MAY AUDITION), "
+                 "so you cannot play the keyboard. Where a guide tells you to listen, use "
+                 "measure instead: it renders one note offline and plays nothing aloud.\n";
 
         // After the state, not before it: being the last thing the model reads
         // is the whole point of a per-turn line. See languageNote().
