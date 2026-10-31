@@ -7,6 +7,11 @@
 > 控制口的坑看 `docs/AGENT_PITFALLS.md`，AI 层的一般设计看 `docs/AI_GUIDANCE_DESIGN.md`。
 > 写这份时 `main @ 9e67d8e`，工作区干净，`C:\osb` 构建戳 = `9e67d8e`，`D:\errasynth` 装的也是它。
 > **行号全部以 `9e67d8e` 为准**，动手前先对齐 main 再重读。
+>
+> **2026-10-31 22:10 起源码已改（§5.1 / §5.2 已落地，见 §11）**：本单里的行号是改之前的。
+> 现状是 `describeFailure` 在 `AiProviderProtocol.h:1180`、`looksLikeReasoningModel` 在 `:932`、
+> `testRequestBody` 在 `:961`；`AiPage.h:5985` 的 `postChat` 签名没动，但 `temperature` 已经变成
+> 条件发送。§5.3「不做 Responses」在"自己要用推理模型"这个目标下必须翻案，路线在 §11.3。
 
 ---
 
@@ -126,12 +131,15 @@ lead = "the request was refused (400)";
 
 **③ 是这次唯一该动手的。** ①② 我们改不了，但可以翻译成人话。
 
-### 一条要标"未验证"的推断
+### 一条曾标"未验证"的推断 —— 已证实，见 §11.1
 
-「Astra 这类推理模型还拒收 `temperature`（会额外 400）」—— **这一条我没有实测**。
-`o1` / `o3` 系列确实拒收任何非默认 temperature（`Unsupported value: 'temperature' does not support
-0.4 with this model. Only the default (1) value is supported.`），Astra 是否同样，**必须先用第 4 节
-的假服务器 + 一次真调用验掉**，不要写进用户可见文案里当事实。
+「Astra 这类推理模型还拒收 `temperature`」：官方迁移口径确认 **`temperature` / `top_p` /
+`logprobs` 一律拒收**，不是"可能多一个 400"，而是"发出去就必 400"。
+原文保留在下面，只作为当时的判断过程：
+
+> `o1` / `o3` 系列确实拒收任何非默认 temperature（`Unsupported value: 'temperature' does not support
+> 0.4 with this model. Only the default (1) value is supported.`），Astra 是否同样，**必须先用第 4 节
+> 的假服务器 + 一次真调用验掉**，不要写进用户可见文案里当事实。
 
 ---
 
@@ -314,3 +322,46 @@ if (status == 400 || status == 422)
 | `docs/AI_AGENT_KNOWLEDGE.md` | agent 的文档体系与 `load_skill`（§13 提到本层的测试策略） |
 | `docs/AGENT_PITFALLS.md` | 控制口的坑；§16 是这次已修的两条报错 |
 | `tools/ai_provider_test.cpp` | 本层唯一的离线回归，2146 行，`testErrorTranslation()` 在 610 行 |
+| `tools/ai_400_probe.py` | 假服务器：选一种拒答回给页面，并把页面真正发出去的请求打出来 |
+
+---
+
+## 11. 状态（2026-10-31 22:10，`c68573a` + `943dffe`）
+
+| 项 | 结果 |
+|---|---|
+| §5.1 400/422 分类 | **已落地**。判据看 body 里的文本（`message` + `type` + `code` + `param`），不看状态码 —— `serverMessage()` 只取 `message`，而 `unsupported_endpoint` 在 `code` 里，只读 message 会漏判 |
+| §5.2 推理模型不发 temperature | **已落地**。名单 `o1/o3/o4/gpt-5/gpt-6/astra`，按最后一个 `/` 之后比对，`openai/gpt-6-astra` 这种转写也算 |
+| 连接测试 | **顺手修了一条本单没写的**：`testRequestBody()` 发 `max_tokens: 8`，5.x/6.x 直接拒 ⇒ 测试按钮在 Astra 上必然失败。现按模型分叉成 `max_completion_tokens` |
+| 离线回归 | `PASS (535/535)`，改前 518（**+17**） |
+| 真机 | 构建树 exe + 假服务器：`gpt-6-astra` **不发** temperature、42 个工具照发；`gpt-4o-mini` 照旧发 0.4（无回归） |
+| 探针 | `tools/ai_400_probe.py`，六个用例，含两个反例（普通 400 / 我们自己 schema 写错） |
+| §5.3 Responses | **仍未做**。目标是"Astra 带工具能用"时它是唯一路，代价见下面 §11.3 |
+| 未验 | 页面把那句文案渲染出来的样子（要 GUI 抓图）；Astra 真链路（本机没有 OpenAI key） |
+
+### 11.1 §2 那条"未验证的推断"已证实
+
+官方迁移口径：`temperature` / `top_p` / `logprobs` **一律拒收**；`reasoning_effort` 不支持
+`none`/`minimal`（合法值 low/medium/high/xhigh/max）；**Chat Completions 上没有 function
+calling**，要工具只能 `/v1/responses`。
+
+### 11.2 §5.1 里那句 advice 是错的
+
+原文写 "or switch the tools off"。代码里**没有关工具的开关**：`toolsForRequest()` 只按
+`aiAudition` 滤掉 4 个 note 工具，仍发 42 个。落地时改成了只给"换模型"一条路。
+
+### 11.3 「自己要用推理模型」的技术路线（待立项）
+
+分三层，L0 已完成，L1+L2 未做：
+
+| 层 | 内容 | 状态 |
+|---|---|---|
+| L0 参数层 | 识别推理模型 → 不发 temperature、连接测试改 `max_completion_tokens` | 已完成 |
+| L1 端点路由 | `dialectForUrl()` 是**按地址**判的，而 Responses 与 Chat Completions 共用 `api.openai.com` ⇒ 必须改成按 `host+model` 能力判，撞 400 后缓存自愈 | 未做 |
+| L2 Responses 协议 | `responsesBody()` / `feedResponsesStream()` / `parseResponsesReply()`，约 300 行；循环零改动，因为 `parseReplyFor` 已经把它折回 chat-completions 的 `choices[0].message` | 未做 |
+| L3 循环语义 | `reasoning` item 只需在**一次 run 内**回填（run 作用域的 `vector<Json>`），不落盘、不改 session 格式 | 未做 |
+| L4 观测 | 首 token 慢要提示；effort 先固定 `medium`，`UiSettings` 留键位不给 UI | 未做 |
+
+**硬约束**：本机只有 DeepSeek 的 key，`/v1/responses` 无从实测。L2 做完只能算"离线通过"，
+不算"能用"，除非拿到一个能跑 Astra 的 OpenAI key —— 报告里不许把它写成验过。
+
