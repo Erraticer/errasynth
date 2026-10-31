@@ -600,6 +600,47 @@ static void testFirstRunAndPresets()
         "test: an empty model falls back the way a real request does");
 }
 
+// ---- models that think before they answer --------------------------------
+//
+// A reasoning model refuses temperature and the old token cap, so both requests
+// this layer can build - the page's and the connection test's - have to know
+// which kind of model they are addressing. That decision is a name list, and a
+// name list is exactly the kind of thing that rots quietly; these assertions are
+// what say it still covers the families it claims to.
+static void testReasoningModels()
+{
+    using osai::looksLikeReasoningModel;
+    using osai::testRequestBody;
+
+    ok (looksLikeReasoningModel ("gpt-6-astra"), "reasoning: gpt-6-astra is recognised");
+    ok (looksLikeReasoningModel ("gpt-5.6-luna"), "reasoning: the gpt-5.6 family is recognised");
+    ok (looksLikeReasoningModel ("o3-mini"), "reasoning: the o-series is recognised");
+    ok (looksLikeReasoningModel ("astra"), "reasoning: the bare family name is recognised");
+
+    // A relay spells the same model with a prefix, and the prefix is not the
+    // model: the family still has to be found behind it.
+    ok (looksLikeReasoningModel ("openai/gpt-6-astra"),
+        "reasoning: a relay prefix does not hide the family");
+
+    ok (! looksLikeReasoningModel ("gpt-4o-mini"), "reasoning: gpt-4o is not one of them");
+    ok (! looksLikeReasoningModel ("deepseek-chat"), "reasoning: deepseek-chat is not one of them");
+    ok (! looksLikeReasoningModel ("claude-sonnet-4-5"),
+        "reasoning: claude is not one of them");
+    // The reason the match is a prefix rather than a substring: this name
+    // contains one of the families and is not in it.
+    ok (! looksLikeReasoningModel ("claude-o1-sonnet"),
+        "reasoning: a family name inside another name does not count");
+
+    // Which cap the test request carries is a property of the model, and the
+    // reason the test exists: gpt-5.x/6.x reject max_tokens, so a "does this
+    // address answer" probe would fail on a model that works.
+    const Json r = testRequestBody ("gpt-6-astra");
+    ok (r.count ("max_completion_tokens") != 0 && r.count ("max_tokens") == 0,
+        "reasoning: the connection test caps tokens under the name 5.x/6.x accept");
+    ok (testRequestBody ("gpt-4o-mini").count ("max_tokens") != 0,
+        "reasoning: everyone else keeps the old cap");
+}
+
 // ---- failing in a way someone can act on ---------------------------------
 //
 // The one string in this layer a user reads word for word, and the one with no
@@ -654,6 +695,42 @@ static void testErrorTranslation()
         "errors: an unknown status still reports its number");
     ok (describeFailure (413, "{}", u).find ("too long") != std::string::npos,
         "errors: an over-long conversation is named as such");
+
+    // A 400 is several different refusals wearing one code, and the next step
+    // differs for each. These are the ones a reasoning model produces - the
+    // reason the classification exists at all.
+    const std::string astra400 = R"({"error":{"message":"Function tools with reasoning_effort are not supported for gpt-6-astra in /v1/chat/completions. To use function tools, use /v1/responses or set reasoning_effort to 'none'.","type":"invalid_request_error","param":"tools","code":"unsupported_endpoint"}})";
+    const std::string refusedTools = describeFailure (400, astra400, u);
+    ok (refusedTools.find ("only on /v1/responses") != std::string::npos,
+        "errors: a tool refusal points at the endpoint that would work");
+    ok (refusedTools.find ("Function tools with reasoning_effort") != std::string::npos,
+        "errors: and still shows the service's own sentence");
+
+    // The same model asked for a value it also rejects: advice nobody can
+    // follow. Naming it as a contradiction is more use than repeating it.
+    const std::string contradicted = R"({"error":{"message":"'reasoning_effort' does not support 'none' with this model. Supported values are: 'low', 'medium', 'high', 'xhigh'.","type":"invalid_request_error","param":"reasoning_effort"}})";
+    ok (describeFailure (400, contradicted, u).find ("contradicts itself") != std::string::npos,
+        "errors: a self-contradicting refusal is named as one");
+
+    // A reasoning model the list has not learned yet: temperature went out and
+    // came back refused. Saying which field did it is the whole of the message.
+    const std::string samplingRefused = R"({"error":{"message":"Unsupported value: 'temperature' does not support 0.4 with this model. Only the default (1) value is supported.","param":"temperature","code":"unsupported_value"}})";
+    ok (describeFailure (400, samplingRefused, u).find ("refuses temperature") != std::string::npos,
+        "errors: a sampling refusal says which of our fields caused it");
+
+    // The counter-example that keeps the three above honest: an ordinary 400 is
+    // about none of them, and must not be dressed up as one.
+    const std::string tooLong = R"({"error":{"message":"This model's maximum context length is 8192 tokens.","code":"context_length_exceeded"}})";
+    const std::string ordinary = describeFailure (400, tooLong, u);
+    ok (ordinary.find ("maximum context length") != std::string::npos
+            && ordinary.find ("tool") == std::string::npos,
+        "errors: an ordinary 400 keeps its own sentence and gets no model advice");
+
+    // Our own malformed tool schema is a 400 that names tools, and blaming the
+    // model for it would send the user away from one that works.
+    const std::string badSchema = R"({"error":{"message":"Invalid schema for function 'set': tools[0].function.parameters is not supported.","param":"tools"}})";
+    ok (describeFailure (400, badSchema, u).find ("tool calls") == std::string::npos,
+        "errors: our own broken schema is not blamed on the model");
 
     // A minified JSON error can be a page. Only the first clause says what
     // happened, and pasting the rest buries it.
@@ -2123,6 +2200,7 @@ int main()
     testErrors();
     testToolChoiceMapping();
     testFirstRunAndPresets();
+    testReasoningModels();
     testErrorTranslation();
     testStreamingPlan();
     testStreamingDecoder();

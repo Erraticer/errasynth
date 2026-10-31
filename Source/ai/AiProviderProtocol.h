@@ -905,15 +905,72 @@ inline bool keyIsRequiredFor (const std::string& baseUrl)
     return false;
 }
 
+// ---- what a model accepts ------------------------------------------------
+//
+// A reasoning model is one that thinks before it answers, and the family refuses
+// the knobs that shape an answer: temperature, top_p and logprobs are rejected
+// outright ("Unsupported value: 'temperature' does not support 0.4 with this
+// model"), and the token cap has to travel as max_completion_tokens. The refusal
+// is a 400 on every request, not a warning, so a page that sends temperature to
+// one of these never gets an answer at all.
+//
+// The name is the only handle available before a request has been made: there is
+// no capability endpoint to ask, and learning from the 400 costs one wasted turn
+// per model. A wrong guess in either direction is cheap - temperature is
+// optional everywhere - which is why a name list is acceptable where a guessed
+// protocol would not be.
+//
+// Prefixes, not substrings, and after the last "/" so that a relay spelling
+// ("openai/gpt-6-astra", "azure/gpt-5.6-luna") is the same model as the bare
+// name. A substring test would also fire on a model that merely mentions one of
+// these in its name, and dropping temperature there is not free.
+//
+// The list is evidence, not guesswork: gpt-5.6/6.x and the o-series are documented
+// to reject sampling parameters, and gpt-6 also takes tool calls only on
+// /v1/responses. A new family has to be added here by hand - which is the price
+// of not spending a round to find out.
+inline bool looksLikeReasoningModel (const std::string& model)
+{
+    std::string m = toLowerCopy (model);
+
+    const size_t slash = m.rfind ('/');
+    if (slash != std::string::npos)
+        m = m.substr (slash + 1);
+
+    static const char* prefixes[] = { "o1", "o3", "o4", "gpt-5", "gpt-6", "astra" };
+
+    for (const char* p : prefixes)
+    {
+        const size_t n = std::char_traits<char>::length (p);
+        if (m.size() >= n && m.compare (0, n, p) == 0)
+            return true;
+    }
+
+    return false;
+}
+
 // The smallest possible request, for the page's connection test. No tools, one
 // turn, and a token cap so a "test" cannot turn into a bill: the question being
 // asked is "does this address answer at all", not "is the model good".
+//
+// Which cap is a property of the model rather than of the test: gpt-5.x/6.x
+// reject max_tokens with unsupported_parameter, so the same cap under its new
+// name is the only version of this request they accept. Every other service
+// takes the old spelling, and some take nothing else - so this is a fork, not a
+// rename.
 inline Json testRequestBody (const std::string& model)
 {
+    const std::string m = model.empty() ? std::string ("local") : model;
+
     Json body;
-    body["model"] = model.empty() ? std::string ("local") : model;
+    body["model"] = m;
     body["messages"] = Json::array ({ Json { { "role", "user" }, { "content", "hi" } } });
-    body["max_tokens"] = 8;
+
+    if (looksLikeReasoningModel (m))
+        body["max_completion_tokens"] = 8;
+    else
+        body["max_tokens"] = 8;
+
     return body;
 }
 
@@ -1027,6 +1084,93 @@ inline std::string condense (std::string s, size_t limit = 220)
     return out;
 }
 
+// Everything a refusal said, lower-cased, for matching rather than for showing.
+//
+// The sentence the user reads is serverMessage's; but the half that *identifies*
+// the cause is usually not in that sentence. OpenAI puts "unsupported_endpoint"
+// in error.code and the offending parameter in error.param, so a classifier
+// reading only error.message cannot tell "this model takes no tools here" from
+// "our request was malformed" - the two bodies carry the same kind of sentence
+// and differ in the code beside it.
+//
+// Matching on the whole body would do the same job with less code, and would
+// also match strings the service echoed back about the request rather than
+// about the refusal. This reads the named fields only.
+inline std::string refusalHaystack (const std::string& body)
+{
+    Json j;
+    try
+    {
+        j = Json::parse (body);
+    }
+    catch (const std::exception&)
+    {
+        return toLowerCopy (body);      // not JSON: the text is all there is
+    }
+
+    if (! j.is_object())
+        return toLowerCopy (body);
+
+    std::string out;
+    auto add = [&out] (const Json& v)
+    {
+        if (v.is_string())
+        {
+            out += v.get<std::string>();
+            out += ' ';
+        }
+    };
+
+    const Json* e = (j.count ("error") != 0 && j["error"].is_object()) ? &j["error"] : &j;
+
+    for (const char* k : { "message", "detail", "error_description", "type", "code", "param" })
+        if (e->count (k) != 0)
+            add ((*e)[k]);
+
+    // Anthropic and Gemini keep type/code at the top level next to a nested error.
+    for (const char* k : { "type", "code", "status" })
+        if (j.count (k) != 0 && &j != e)
+            add (j[k]);
+
+    return toLowerCopy (out);
+}
+
+// A refusal that names the tool calls we sent. This is the one a reasoning model
+// answers, and the one worth a next step: the model is fine, the endpoint is
+// not. "schema" rules it out, because a broken tool schema is our bug and
+// telling the user to change models would send them away from a working one -
+// the page has shipped that bug before ("required": {} refused every reply).
+inline bool refusalBlamesTools (const std::string& hay)
+{
+    if (contains (hay, "schema"))
+        return false;
+
+    const bool aboutTools = contains (hay, "tool") || contains (hay, "function");
+    const bool refused = contains (hay, "not supported") || contains (hay, "unsupported")
+                         || contains (hay, "does not support") || contains (hay, "cannot");
+
+    return aboutTools && refused;
+}
+
+// A refusal that names the sampling knob, which means the model was not
+// recognised as a reasoning model and got temperature anyway.
+inline bool refusalBlamesSampling (const std::string& hay)
+{
+    const bool aboutKnob = contains (hay, "temperature") || contains (hay, "top_p")
+                           || contains (hay, "logprobs");
+
+    return aboutKnob && (contains (hay, "does not support") || contains (hay, "unsupported")
+                         || contains (hay, "only the default") || contains (hay, "rejected"));
+}
+
+// The service naming the endpoint that would have worked - the most useful thing
+// any of these bodies says, because it is the cure rather than the symptom.
+inline bool refusalNamesResponses (const std::string& hay)
+{
+    return contains (hay, "/v1/responses") || contains (hay, "responses api")
+           || contains (hay, "use responses");
+}
+
 // What to show for a reply that arrived and said no.
 //
 // `url` is the address the request actually went to, not the base the user
@@ -1044,8 +1188,32 @@ inline std::string describeFailure (int status, const std::string& body, const s
     switch (status)
     {
         case 400:
-            lead = "the request was refused (400)";
+        case 422:
+        {
+            lead = status == 400 ? "the request was refused (400)"
+                                 : "the service understood the request and refused it (422)";
+
+            // Same code, several causes, and only the body says which: a 400 is
+            // also "message too long" and "our schema is malformed". So the
+            // classification reads the text and never the number, and the
+            // advice is ordered by how much it tells the user to do - the
+            // endpoint that would work first, because that is the cure.
+            const std::string hay = refusalHaystack (body);
+
+            if (refusalNamesResponses (hay))
+                advice = "this model takes tool calls only on /v1/responses - "
+                         "use gpt-5.6 or deepseek-chat here";
+            else if (refusalBlamesTools (hay))
+                advice = "this model takes no tool calls on this endpoint - "
+                         "use gpt-5.6 or deepseek-chat";
+            else if (refusalBlamesSampling (hay))
+                advice = "this model refuses temperature, and it is not on the reasoning list "
+                         "yet - pick another model for now";
+            else if (contains (hay, "reasoning_effort"))
+                advice = "the service contradicts itself here - it suggests a value it also "
+                         "rejects, so switch model rather than following it";
             break;
+        }
 
         case 401:
             lead = paid ? "the key was rejected (401)" : "this service wants a key (401)";
@@ -1066,10 +1234,6 @@ inline std::string describeFailure (int status, const std::string& body, const s
         case 413:
             lead = "the conversation is too long for this model (413)";
             advice = "send a shorter message, or start a new chat";
-            break;
-
-        case 422:
-            lead = "the service understood the request and refused it (422)";
             break;
 
         case 429:

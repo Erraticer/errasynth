@@ -5991,8 +5991,19 @@ private:
 
         const std::string model = model_.isEmpty() ? std::string ("local") : model_.toStdString();
         Json body = { { "model", model },
-                      { "messages", messages },
-                      { "temperature", 0.4 } };
+                      { "messages", messages } };
+
+        // Sent only where it is accepted. A reasoning model refuses it outright
+        // ("Unsupported value: 'temperature' does not support 0.4 with this
+        // model"), and a refusal is a 400 - so on one of those the field is the
+        // difference between an answer and no answer at all.
+        //
+        // Decided here, on the canonical request, rather than in planFor: planFor
+        // is shared by all three dialects and Anthropic takes temperature for
+        // every model it serves, so dropping it there would take it away from
+        // Claude too. Here it only ever affects the one request being built.
+        if (! osai::looksLikeReasoningModel (model))
+            body["temperature"] = 0.4;
 
         if (withTools)
         {
