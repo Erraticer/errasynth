@@ -204,6 +204,65 @@ check("a prefix that does match still resets",
       good.get("ok") is not False and (good.get("reset") or 0) > 0,
       "reply=%s" % json.dumps(good)[:120])
 
+# ---- 5. one word, one meaning: the library names -------------------------
+#
+# Everything above is a caller's spelling being refused. This is the same fault
+# one level up, and it was measured rather than guessed: in a real session a
+# model asked preset_list for `library: "serum"` and got `matched: 0` in the
+# same reply as a `roots` block saying 3623. It stopped trusting the filter and
+# went on to guess four paths that did not exist - `Match/pluck16.vital` twice,
+# `Match/abstract_spark.vital`, `pluck16.vital` - which is what a 41.7% failure
+# rate on library_preset_read looks like from the inside.
+#
+# Two causes, two doors: `preset` compared the root name with `==` (lower case
+# in the tool description, "Serum" from the scan), and the `library` command
+# compared it against lower-case literals only (so "Serum" answered "has no
+# folder" - a library the caller had just been shown). Neither is a distinction
+# anyone wants: a root is identified by which folder it is.
+serum_lower = call(cmd="preset", action="list", library="serum", limit=1)
+serum_exact = call(cmd="preset", action="list", library="Serum", limit=1)
+serum_upper = call(cmd="preset", action="list", library="SERUM", limit=1)
+
+hits = {"lower": serum_lower.get("matched") or 0,
+        "exact": serum_exact.get("matched") or 0,
+        "upper": serum_upper.get("matched") or 0}
+check("a library name hits whatever its case",
+      hits["lower"] > 0 and hits["exact"] > 0 and hits["upper"] > 0,
+      "matched lower=%d exact=%d upper=%d" % (hits["lower"], hits["exact"], hits["upper"]))
+check("and all three spellings reach the same library",
+      hits["lower"] == hits["exact"] == hits["upper"] and hits["exact"] > 0,
+      "matched=%s" % hits)
+
+# The second root, so that the fix cannot be a special case for one name.
+vital_lower = call(cmd="preset", action="list", library="vital", limit=1)
+vital_exact = call(cmd="preset", action="list", library="Vital", limit=1)
+check("the same rule covers the other root",
+      (vital_lower.get("matched") or 0) > 0
+          and vital_lower.get("matched") == vital_exact.get("matched"),
+      "matched lower=%s exact=%s" % (vital_lower.get("matched"), vital_exact.get("matched")))
+
+# The other door. "Serum" is the spelling preset_list prints in `roots` and in
+# every `name` it hands back, so it is the one a caller is likeliest to pass -
+# and it was the one this command refused.
+lib_upper = call(cmd="library", action="list", library="Serum")
+check("the library door answers the spelling the listing hands out",
+      lib_upper.get("ok") is not False and not error_of(lib_upper),
+      "reply=%s" % json.dumps(lib_upper)[:150])
+
+# ...and the lower-case spelling keeps working, because it is what the tool
+# description says and what every earlier caller wrote.
+lib_lower = call(cmd="library", action="list", library="serum")
+check("and keeps the spelling every earlier caller used",
+      lib_lower.get("ok") is not False and not error_of(lib_lower),
+      "reply=%s" % json.dumps(lib_lower)[:150])
+
+# The counter-check: ignoring case must not become ignoring the argument. A root
+# that does not exist has to fail, and has to name what was asked.
+lib_bogus = call(cmd="library", action="list", library="nope")
+check("a library that does not exist still fails, naming what was asked",
+      lib_bogus.get("ok") is False and "nope" in error_of(lib_bogus),
+      "error=%s" % error_of(lib_bogus)[:140])
+
 for p in (ed,):
     p.terminate()
     try:

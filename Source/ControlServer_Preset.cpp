@@ -237,8 +237,18 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
 
                 std::vector<const ErraSynthAudioProcessor::PresetEntry*> matched;
                 for (const auto& e : entries)
-                    if ((only.isEmpty() || e.library == only) && ! isExcluded (e.library)
-                        && styleMatches (e))
+                    //  A root is identified by which folder it is, not by how it
+                    //  was typed, and the tool description spells these names in
+                    //  lower case ("errasynth, serum or vital") while the scan
+                    //  spells them the way the folders do ("Serum"). Comparing
+                    //  with `==` here meant a model that followed that sentence
+                    //  got `matched: 0` and a `roots` block in the same reply
+                    //  saying 3623 - so it stopped trusting the filter and began
+                    //  guessing at paths, which is where "no such preset" came
+                    //  from. `style` beside it has always been case-insensitive;
+                    //  this is the same rule, not a new one.
+                    if ((only.isEmpty() || e.library.equalsIgnoreCase (only))
+                        && ! isExcluded (e.library) && styleMatches (e))
                         matched.push_back (&e);
 
                 // `total` counts what this reply can reach, so an excluded root

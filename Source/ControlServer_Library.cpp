@@ -49,10 +49,20 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
         const std::string action = request.value ("action", std::string());
         const std::string library = request.value ("library", std::string());
 
-        const juce::File root = library == "serum"     ? ErraSynthAudioProcessor::serumPresetsDir()
-                              : library == "serum2"    ? ErraSynthAudioProcessor::serum2PresetsDir()
-                              : library == "vital"     ? ErraSynthAudioProcessor::vitalPresetsDir()
-                              : library == "errasynth" ? ErraSynthAudioProcessor::erraSynthContentDir()
+        //  One word, one meaning. This handler used to spell its roots in lower
+        //  case ("serum") while preset_list spelled them the way the scan names
+        //  them ("Serum"), so the same word was answered on one door and refused
+        //  with "has no folder" on the other - and a caller that had just been
+        //  handed `Serum/Presets/...` by the listing was told the library did
+        //  not exist. Case distinguishes nothing here: a root is identified by
+        //  which folder it is. The original spelling still goes back in the
+        //  error, so a real typo is reported as the caller typed it.
+        const juce::String lib (library);
+
+        const juce::File root = lib.equalsIgnoreCase ("serum")     ? ErraSynthAudioProcessor::serumPresetsDir()
+                              : lib.equalsIgnoreCase ("serum2")    ? ErraSynthAudioProcessor::serum2PresetsDir()
+                              : lib.equalsIgnoreCase ("vital")     ? ErraSynthAudioProcessor::vitalPresetsDir()
+                              : lib.equalsIgnoreCase ("errasynth") ? ErraSynthAudioProcessor::erraSynthContentDir()
                               : juce::File();
         if (root.getFullPathName().isEmpty())
             return fail ("library '" + library + "' has no folder (set it in SETTINGS or check the default location)");
@@ -132,7 +142,7 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
             // first thing the cap cut, which is the one group that must not go
             // missing.  Ordered rather than merely prioritised: each group keeps
             // its own sort, and the listing as a whole still reads A-Z.
-            const bool ours = (library == "errasynth");
+            const bool ours = lib.equalsIgnoreCase ("errasynth");
             juce::Array<juce::File> found;
             if (ours)
             {
@@ -144,7 +154,7 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
             }
             else
             {
-                const char* pattern = (library == "vital") ? "*.vitaltable" : "*.wav";
+                const char* pattern = lib.equalsIgnoreCase ("vital") ? "*.vitaltable" : "*.wav";
                 base.findChildFiles (found, juce::File::findFiles, true, pattern);
             }
 
