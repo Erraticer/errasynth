@@ -365,3 +365,41 @@ calling**，要工具只能 `/v1/responses`。
 **硬约束**：本机只有 DeepSeek 的 key，`/v1/responses` 无从实测。L2 做完只能算"离线通过"，
 不算"能用"，除非拿到一个能跑 Astra 的 OpenAI key —— 报告里不许把它写成验过。
 
+**但 L1/L2 已经不是唯一路**：见 §11.4 —— `deepseek-reasoner` 支持工具调用，现有 key 就能跑。
+
+### 11.4 2026-10-31 深夜：推理模型**现在就能用**，但不是 OpenAI 那条路
+
+三个实测结论，每一个都推翻了本文档或上一轮报告里的一条假设。提交 `21db500`（超时）、
+`c1af014`（探针）。
+
+**① `deepseek-reasoner` 支持 function calling。** 网上三处资料说"reasoner 不支持 tools"，
+是旧信息。实测：带 `tools` + `tool_choice: auto` → HTTP 200，真的返回 `tool_calls`；两轮工具
+回填（`content: ""` 的 assistant 轮 + `role: "tool"`）→ 200，最终正常回答。
+⇒ **本机现有的 key 就能跑推理模型**，§11.3 那条"硬约束"不再是阻塞项。
+
+**② OpenAI 的推理模型会被 10 秒 socket 超时打死 —— 已修。**
+推理模型先算后说，在线上就是静默。公开数据：o3 medium 首 token ≈45s、GPT-5 high ≈66s、
+o3 high ≈180s。实测旧代码：假服务器一声不响，客户端 **12.0s RST**
+（`tools/ai_silent_probe.py`）—— 报的是"连接被重置"，与真实原因毫无关系。
+现在按模型分叉：推理模型 180 秒，其余仍 10 秒（`gpt-4o-mini` 复测仍 12.04s RST）。
+
+JUCE 的 WinINet 后端**一个值同时设五个超时**（`juce_Network_windows.cpp:337-341`），
+做不到"短连接 + 长读"，只能整个值换。代价：服务端接受连接后挂死要 3 分钟才报错；
+STOP 不受影响 —— 它 cancel socket，不等超时。
+
+**③ 真跑一轮完整循环通过。** 构建树 exe + 真 `deepseek-reasoner` + 一句话需求：
+`library_list` → 参数名写错被拒（我们的文案写着 "list the names rather than guessing again"，
+模型照做，改去列表而不是继续猜）→ `note_chord` 参数类型写错（字符串 vs 数字）→ 自己改对
+重试 → `sound_off` → 写出结论。
+⇒ **工具报错文案确实在引导模型行为**。这是本页设计的核心假设，现在有证据了。
+
+**仍未做**：
+- `deepseek-reasoner` 不在 `looksLikeReasoningModel()` 名单里 ⇒ 仍发 `temperature: 0.4`。
+  实测被忽略、不报错，眼前无害；但 DeepSeek 哪天收紧，会命中"pick another model"那条 advice，
+  把人从唯一能用的推理模型上推走。
+- `o1` 前缀会命中 `o1-mini` / `o1-preview`，这两个**不支持 system 角色**，我们会 400，
+  而三类 advice 一条都认不出来。
+- `max_tokens` 截断时 `content` 为空（reasoner 的 reasoning token 也算输出），
+  页面会 push 一个空行，不说"被截断"。
+
+
