@@ -394,12 +394,51 @@ STOP 不受影响 —— 它 cancel socket，不等超时。
 ⇒ **工具报错文案确实在引导模型行为**。这是本页设计的核心假设，现在有证据了。
 
 **仍未做**：
-- `deepseek-reasoner` 不在 `looksLikeReasoningModel()` 名单里 ⇒ 仍发 `temperature: 0.4`。
-  实测被忽略、不报错，眼前无害；但 DeepSeek 哪天收紧，会命中"pick another model"那条 advice，
-  把人从唯一能用的推理模型上推走。
-- `o1` 前缀会命中 `o1-mini` / `o1-preview`，这两个**不支持 system 角色**，我们会 400，
-  而三类 advice 一条都认不出来。
 - `max_tokens` 截断时 `content` 为空（reasoner 的 reasoning token 也算输出），
-  页面会 push 一个空行，不说"被截断"。
+  页面会 push 一个空行，不说"被截断"。**这一条还在**，见 §11.5 末尾。
+
+### 11.5 2026-10-31 23:42：名单拆成三问（`7a2b81e`）
+
+§11.4 末尾那两条遗留，一条已修、一条按原方案修是错的。
+
+**① 一个名单在回答三个问题，必须拆。** `looksLikeReasoningModel()` 同时决定了
+"不发 temperature""用 `max_completion_tokens`""给 180 秒超时"。前两条对 OpenAI 家族成立，
+第三条只是巧合 —— 而 `deepseek-reasoner` 正好是"拒温度但**从不静默**"的那一类
+（首字节 0.16s、4184 个 reasoning delta、最长静默 0.38s）。直接把它加进原名单，会让
+**当前最快那条路**上的每次卡顿都要 3 分钟才报错。
+
+现在每个调用方问自己的问题：
+
+| 判据 | 回答什么 | 谁在用 |
+|---|---|---|
+| `looksLikeReasoningModel` | 拒 temperature 吗 | `postChat` 决定发不发 0.4 |
+| `thinksBeforeSpeaking` | 会静默思考吗 | `AIProvider` 决定 10s 还是 180s |
+| `requiresNewTokenCap` | 拒 `max_tokens` 吗 | `testRequestBody` 决定 cap 用哪个名字 |
+
+`deepseek-reasoner` 只进第一问。加之前实测（真 key）：`max_tokens:8` → 200、
+`max_completion_tokens:8` → 200、`temperature:0.4` → 200 且被忽略。
+所以 cap 保留旧名（改动更小，中转站也更可能认），超时保留 10 秒。
+
+**② 「收窄 o1 前缀」是错的方向。** `o1-mini` / `o1-preview` 不支持 system 角色，
+而这个页面的整个 agent 就是一条 system 消息。把它们从名单里摘掉，只会把报错
+从"没有 system 角色"换成"没有 temperature" —— 两个都发不出去，只是换了个症状。
+真正缺的是**那条 advice**：现在 400 里出现 system 角色被拒，会说
+"this model takes no system message, and the agent is one - pick another model"。
+前缀原样保留（它们确实也拒 temperature，留在名单里是对的）。
+
+**验过的（构建树 exe，四个模型各发一次真请求）**：
+
+| 模型 | temperature | 工具 |
+|---|---|---|
+| `deepseek-reasoner` | **ABSENT** | 42 |
+| `deepseek-chat` | 0.4 | 42 |
+| `gpt-6-astra` | ABSENT | 42 |
+| `gpt-4o-mini` | 0.4 | 42 |
+
+**超时对照**：`deepseek-reasoner` 静默 14s → **12.03s 断开**（短超时没被带偏）；
+`gpt-5.6` 静默 20s → 仍连接并收到答案（长超时没坏）。离线 `PASS (546/546)`，改前 535。
+
+**仍未做**：`max_tokens` 截断时 `content` 为空那条。它现在更值得做了 —— reasoner 已经
+被正式当作推理模型，而它的 reasoning token 也算进 cap，撞截断的概率比 `deepseek-chat` 高。
 
 
