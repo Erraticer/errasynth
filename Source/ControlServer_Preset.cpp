@@ -365,6 +365,22 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
                 // Comparing the raw strings would make the bare-file-name form
                 // fail for every caller that took the name from `path`, which is
                 // the obvious thing to do.
+                //
+                // The pair that was still broken is the one that crosses the two
+                // fields: `list` prints `name` without an extension and `path`
+                // with one, so a caller that knows it is looking at a file -
+                // "Serum/Noises/ICE_PRESETS/ICE_ARP_1.fxp" - appends the
+                // extension to the *name* and gets a string that matched no pass:
+                // pass 1 wants the path without its root, pass 2 wants a name
+                // ending in "/" + leaf. It was reproduced on all three libraries
+                // (.fxp, .vital, .SerumPreset), and the rejection was
+                // self-contradicting: "no such preset: Vital/Afro/Presets/Banana
+                // Wob; did you mean: Vital/Afro/Presets/Banana Wob".
+                //
+                // So pass 0 compares the extension-stripped spelling. Stripping
+                // only whitelisted extensions (never a dot in a folder name) is
+                // what makes that safe: a title like "Bass - v1.2" keeps its dot,
+                // so its comparison is byte-for-byte what it was.
                 const auto entries = ErraSynthAudioProcessor::scanPresetLibrary();
                 const juce::String bare
                     = ErraSynthAudioProcessor::stripPresetExtension (name);
@@ -381,7 +397,7 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
                         // packs both ship a "Bass") so it is only a last resort,
                         // and the list is in name order, which makes even that
                         // deterministic.
-                        const bool hit = pass == 0 ? e.name.equalsIgnoreCase (name)
+                        const bool hit = pass == 0 ? e.name.equalsIgnoreCase (bare)
                                        : pass == 1 ? ErraSynthAudioProcessor::stripPresetExtension (e.relPath)
                                                          .equalsIgnoreCase (bare)
                                                    : e.name.endsWithIgnoreCase ("/" + bare);

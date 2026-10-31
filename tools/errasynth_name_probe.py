@@ -263,6 +263,53 @@ check("a library that does not exist still fails, naming what was asked",
       lib_bogus.get("ok") is False and "nope" in error_of(lib_bogus),
       "error=%s" % error_of(lib_bogus)[:140])
 
+# ---- 6. the two fields `list` prints, crossed -----------------------------
+#
+# `list` prints `name` without an extension and `path` with one. A caller that
+# knows it is looking at a file therefore writes the display name plus the
+# extension its sibling field just showed:
+#
+#     "Serum/Noises/ICE_PRESETS/ICE_ARP_1"  +  ".fxp"
+#
+# That string matched none of the three passes - pass 1 wants a path without
+# its root, pass 2 wants a name ending in "/" + leaf - so it failed on every
+# library, and failed worse than silently: the rejection answered "no such
+# preset: Vital/Afro/Presets/Banana Wob; did you mean: Vital/Afro/Presets/
+# Banana Wob", i.e. it quoted the name it had just refused.
+#
+# All three extensions are checked because the fault was in the comparison,
+# not in one format: a fix that only special-cased .fxp would pass a probe
+# aimed at the report and leave .vital and .SerumPreset broken.
+last_spelled = None
+for lib in ("Serum", "Vital", "Serum 2"):
+    one = call(cmd="preset", action="list", library=lib, limit=1)
+    files = one.get("files") or []
+    if not files:
+        # A library this machine does not have cannot be spelled wrongly there.
+        print("  SKIP  %s: no presets installed, nothing to spell" % lib)
+        continue
+    entry = files[0]
+    last_spelled = entry
+    leaf = entry["path"].split("/")[-1]
+    ext = ("." + leaf.rsplit(".", 1)[-1]) if "." in leaf else ""
+
+    plain = call(cmd="preset", action="load", name=entry["name"])
+    written = call(cmd="preset", action="load", name=entry["name"] + ext)
+    same = (written.get("ok") is not False and not error_of(written)
+            and written.get("file") == plain.get("file"))
+    check("%s: the display name plus its extension loads the same file" % lib,
+          same,
+          "name=%r  +%r -> %s" % (entry["name"][:44], ext,
+                                  error_of(written)[:90] or written.get("file", "")[-46:]))
+
+# ...and the fix must be stripping a *known* extension, not ignoring the tail
+# of the name: a misspelt extension is still a name that does not exist.
+if last_spelled:
+    typo_ext = call(cmd="preset", action="load", name=last_spelled["name"] + ".fpx")
+    check("a misspelt extension is still a name that does not exist",
+          typo_ext.get("ok") is False and "no such preset" in error_of(typo_ext),
+          "reply=%s" % json.dumps(typo_ext)[:150])
+
 for p in (ed,):
     p.terminate()
     try:
