@@ -53,6 +53,40 @@ struct AIProvider
     // answers it without the number deciding whether a DAW freezes.
     static constexpr int connectionTimeoutMs = 10000;
 
+    // How long a reasoning model is given before the socket is called dead.
+    //
+    // Ten seconds answers "how long should a service take to answer", and it is
+    // right for every model that starts writing immediately. A reasoning model
+    // does not: it computes before it emits anything, and on the wire that is
+    // silence. Measured elsewhere - Artificial Analysis, and OpenAI's own chart
+    // for the o-series - o3 at medium effort needs ~45s to its first token, GPT-5
+    // at high ~66s, o3 at high ~180s. Ten seconds therefore kills them, and the
+    // report that comes back ("connection reset") names the one thing that was
+    // not wrong.
+    //
+    // Measured here, with a stub that accepts the request and then says nothing
+    // (tools/ai_silent_probe.py): the client resets the connection at 12.0s. That
+    // is the behaviour this constant exists to prevent, and it is a measurement
+    // rather than an inference.
+    //
+    // Not every reasoning model is like that, which is why this is decided per
+    // model rather than globally: DeepSeek's streams its thinking as
+    // `reasoning_content` deltas, so a 27-second deliberation arrives as 4184
+    // separate chunks and its longest silence is 0.38s. It keeps the short
+    // timeout, and so does every ordinary model.
+    //
+    // 180s covers medium effort and GPT-5 high with room, and stops just short of
+    // o3 at high - a wait nobody should sit through inside a plugin. The cost is
+    // that a server which accepts a connection and then goes quiet is diagnosed
+    // three minutes later instead of ten seconds later. STOP is unaffected: it
+    // cancels the socket rather than waiting for this to expire.
+    //
+    // One value reaches all five WinINet options (juce_Network_windows.cpp:337-341),
+    // so this cannot be receive-only - a short connect with a long read would need
+    // a second handle and a second handshake, which is more machinery than the
+    // case is worth.
+    static constexpr int reasoningTimeoutMs = 180000;
+
     // ---- stopping a request already in flight -------------------------------
     //
     // The worker thread parks inside a blocking socket call, and nothing the page
@@ -168,6 +202,14 @@ private:
         for (const auto& h : plan.headers)
             headers += juce::String (h.first) + ": " + juce::String (h.second) + "\r\n";
 
+        // The one place the two timeouts differ. Chosen from the model rather
+        // than from the dialect: an OpenAI address serves both kinds, and it is
+        // the model that decides whether the first token arrives in a second or
+        // in a minute.
+        const int timeoutMs = looksLikeReasoningModel (model.trim().toStdString())
+                                  ? reasoningTimeoutMs
+                                  : connectionTimeoutMs;
+
         int status = 0;
         juce::URL url = juce::URL (juce::String (plan.url))
                             .withPOSTData (juce::String (plan.body));
@@ -213,7 +255,7 @@ private:
             replyStream = url.createInputStream (juce::URL::InputStreamOptions (
                              juce::URL::ParameterHandling::inPostData)
                              .withExtraHeaders (headers)
-                             .withConnectionTimeoutMs (connectionTimeoutMs)
+                             .withConnectionTimeoutMs (timeoutMs)
                              .withStatusCode (&status));
         }
         else
@@ -222,7 +264,7 @@ private:
             // applied by hand so the object exists before it connects.
             webStream = std::make_unique<juce::WebInputStream> (url, true);
             webStream->withExtraHeaders (headers);
-            webStream->withConnectionTimeout (connectionTimeoutMs);
+            webStream->withConnectionTimeout (timeoutMs);
             webStream->withNumRedirectsToFollow (5);
         }
 
