@@ -206,7 +206,13 @@ private:
         // than from the dialect: an OpenAI address serves both kinds, and it is
         // the model that decides whether the first token arrives in a second or
         // in a minute.
-        const int timeoutMs = looksLikeReasoningModel (model.trim().toStdString())
+        //
+        // "thinks before speaking" rather than "is a reasoning model", because
+        // the two are not the same set. DeepSeek's reasoner is one of them and
+        // streams its thinking, so it answers in 0.16s and needs none of this;
+        // keying the timeout off the wider list would make its every stall wait
+        // three minutes to be reported.
+        const int timeoutMs = thinksBeforeSpeaking (model.trim().toStdString())
                                   ? reasoningTimeoutMs
                                   : connectionTimeoutMs;
 

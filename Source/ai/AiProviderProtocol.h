@@ -910,9 +910,9 @@ inline bool keyIsRequiredFor (const std::string& baseUrl)
 // A reasoning model is one that thinks before it answers, and the family refuses
 // the knobs that shape an answer: temperature, top_p and logprobs are rejected
 // outright ("Unsupported value: 'temperature' does not support 0.4 with this
-// model"), and the token cap has to travel as max_completion_tokens. The refusal
-// is a 400 on every request, not a warning, so a page that sends temperature to
-// one of these never gets an answer at all.
+// model"), and the token cap may have to travel as max_completion_tokens. The
+// refusal is a 400 on every request, not a warning, so a page that sends
+// temperature to one of these never gets an answer at all.
 //
 // The name is the only handle available before a request has been made: there is
 // no capability endpoint to ask, and learning from the 400 costs one wasted turn
@@ -929,7 +929,28 @@ inline bool keyIsRequiredFor (const std::string& baseUrl)
 // to reject sampling parameters, and gpt-6 also takes tool calls only on
 // /v1/responses. A new family has to be added here by hand - which is the price
 // of not spending a round to find out.
-inline bool looksLikeReasoningModel (const std::string& model)
+
+// Two facts, kept apart because they have different members.
+//
+// Writing them as one list looks harmless and is not: the same answer would
+// decide the socket timeout too, and a model can refuse sampling knobs without
+// ever going quiet. DeepSeek's reasoner is exactly that - it streams its
+// thinking (4184 deltas across a 27 second answer, longest silence 0.38s, first
+// byte at 0.16s), and it accepts everything we send, temperature included, which
+// it silently ignores. It belongs on the no-temperature list for the day it
+// stops ignoring it; giving it the silent model's 180 second patience on top
+// would make every stall on the fastest path in use take three minutes to report.
+//
+//   silent       thinks before it emits a byte, so the socket has to wait
+//   newTokenCap  refuses max_tokens outright, so the cap travels under its new name
+struct ReasoningFamily
+{
+    const char* prefix;
+    bool silent;
+    bool newTokenCap;
+};
+
+inline const ReasoningFamily* reasoningFamilyOf (const std::string& model)
 {
     std::string m = toLowerCopy (model);
 
@@ -937,16 +958,52 @@ inline bool looksLikeReasoningModel (const std::string& model)
     if (slash != std::string::npos)
         m = m.substr (slash + 1);
 
-    static const char* prefixes[] = { "o1", "o3", "o4", "gpt-5", "gpt-6", "astra" };
+    static const ReasoningFamily families[] = {
+        { "o1",   true,  true  },
+        { "o3",   true,  true  },
+        { "o4",   true,  true  },
+        { "gpt-5", true,  true  },
+        { "gpt-6", true,  true  },
+        { "astra", true,  true  },
 
-    for (const char* p : prefixes)
+        // Measured on the real service (2026-10-31): max_tokens:8 answers 200,
+        // and so does max_completion_tokens:8 - the cap keeps its old name here,
+        // which is the smaller change and the one a relay is likelier to take.
+        // temperature:0.4 also answers 200, so dropping it costs nothing today
+        // and saves a 400 the day it stops being ignored.
+        { "deepseek-reasoner", false, false },
+    };
+
+    for (const auto& f : families)
     {
-        const size_t n = std::char_traits<char>::length (p);
-        if (m.size() >= n && m.compare (0, n, p) == 0)
-            return true;
+        const size_t n = std::char_traits<char>::length (f.prefix);
+        if (m.size() >= n && m.compare (0, n, f.prefix) == 0)
+            return &f;
     }
 
-    return false;
+    return nullptr;
+}
+
+// Refuses temperature: the page must not send it at all.
+
+inline bool looksLikeReasoningModel (const std::string& model)
+{
+    return reasoningFamilyOf (model) != nullptr;
+}
+
+// Goes quiet while it thinks: the socket timeout has to cover the thinking and
+// not just the answer. Only the families that were measured doing it are here.
+inline bool thinksBeforeSpeaking (const std::string& model)
+{
+    const ReasoningFamily* f = reasoningFamilyOf (model);
+    return f != nullptr && f->silent;
+}
+
+// Refuses the old spelling of the token cap.
+inline bool requiresNewTokenCap (const std::string& model)
+{
+    const ReasoningFamily* f = reasoningFamilyOf (model);
+    return f != nullptr && f->newTokenCap;
 }
 
 // The smallest possible request, for the page's connection test. No tools, one
@@ -966,7 +1023,7 @@ inline Json testRequestBody (const std::string& model)
     body["model"] = m;
     body["messages"] = Json::array ({ Json { { "role", "user" }, { "content", "hi" } } });
 
-    if (looksLikeReasoningModel (m))
+    if (requiresNewTokenCap (m))
         body["max_completion_tokens"] = 8;
     else
         body["max_tokens"] = 8;
@@ -1171,6 +1228,23 @@ inline bool refusalNamesResponses (const std::string& hay)
            || contains (hay, "use responses");
 }
 
+// A refusal that names the system message. o1-mini and o1-preview take no system
+// role at all, and this page's whole agent is one - so the request cannot be
+// reshaped into something they accept, and the honest next step is another model.
+//
+// This is what "narrow the o1 prefix" was meant to fix, and it does not: taking
+// those names off the list only changes which refusal arrives first, from "no
+// system role" to "no temperature". Naming the role is the only version that
+// tells the user anything they can act on.
+inline bool refusalBlamesSystemRole (const std::string& hay)
+{
+    if (! contains (hay, "system"))
+        return false;
+
+    return contains (hay, "does not support") || contains (hay, "not supported")
+           || contains (hay, "unsupported") || contains (hay, "not allowed");
+}
+
 // What to show for a reply that arrived and said no.
 //
 // `url` is the address the request actually went to, not the base the user
@@ -1209,6 +1283,9 @@ inline std::string describeFailure (int status, const std::string& body, const s
             else if (refusalBlamesSampling (hay))
                 advice = "this model refuses temperature, and it is not on the reasoning list "
                          "yet - pick another model for now";
+            else if (refusalBlamesSystemRole (hay))
+                advice = "this model takes no system message, and the agent is one - "
+                         "pick another model";
             else if (contains (hay, "reasoning_effort"))
                 advice = "the service contradicts itself here - it suggests a value it also "
                          "rejects, so switch model rather than following it";

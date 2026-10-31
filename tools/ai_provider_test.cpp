@@ -610,12 +610,16 @@ static void testFirstRunAndPresets()
 static void testReasoningModels()
 {
     using osai::looksLikeReasoningModel;
+    using osai::thinksBeforeSpeaking;
+    using osai::requiresNewTokenCap;
     using osai::testRequestBody;
 
     ok (looksLikeReasoningModel ("gpt-6-astra"), "reasoning: gpt-6-astra is recognised");
     ok (looksLikeReasoningModel ("gpt-5.6-luna"), "reasoning: the gpt-5.6 family is recognised");
     ok (looksLikeReasoningModel ("o3-mini"), "reasoning: the o-series is recognised");
     ok (looksLikeReasoningModel ("astra"), "reasoning: the bare family name is recognised");
+    ok (looksLikeReasoningModel ("deepseek-reasoner"),
+        "reasoning: deepseek-reasoner refuses sampling knobs too");
 
     // A relay spells the same model with a prefix, and the prefix is not the
     // model: the family still has to be found behind it.
@@ -631,6 +635,17 @@ static void testReasoningModels()
     ok (! looksLikeReasoningModel ("claude-o1-sonnet"),
         "reasoning: a family name inside another name does not count");
 
+    // The two facts have different members, and this pair is why they are two:
+    // a model can refuse temperature without going quiet while it thinks. The
+    // distinction is not bookkeeping - it decides the socket timeout, so getting
+    // it wrong costs either a broken request or three minutes per stall.
+    ok (thinksBeforeSpeaking ("gpt-6-astra"), "reasoning: gpt-6-astra thinks silently");
+    ok (thinksBeforeSpeaking ("o3-mini"), "reasoning: the o-series thinks silently");
+    ok (! thinksBeforeSpeaking ("deepseek-reasoner"),
+        "reasoning: deepseek-reasoner streams its thinking, so it gets the short timeout");
+    ok (! thinksBeforeSpeaking ("deepseek-chat"), "reasoning: an ordinary model is not silent");
+    ok (! thinksBeforeSpeaking ("gpt-4o-mini"), "reasoning: neither is gpt-4o");
+
     // Which cap the test request carries is a property of the model, and the
     // reason the test exists: gpt-5.x/6.x reject max_tokens, so a "does this
     // address answer" probe would fail on a model that works.
@@ -639,6 +654,15 @@ static void testReasoningModels()
         "reasoning: the connection test caps tokens under the name 5.x/6.x accept");
     ok (testRequestBody ("gpt-4o-mini").count ("max_tokens") != 0,
         "reasoning: everyone else keeps the old cap");
+
+    // The cap and the silence are separate facts here too: DeepSeek answers 200
+    // to both spellings (measured 2026-10-31), so the old name stays - the
+    // smaller change, and the one a relay is likelier to accept.
+    ok (requiresNewTokenCap ("gpt-6-astra"), "reasoning: 5.x/6.x refuse the old cap name");
+    ok (! requiresNewTokenCap ("deepseek-reasoner"),
+        "reasoning: deepseek-reasoner still takes max_tokens");
+    ok (testRequestBody ("deepseek-reasoner").count ("max_tokens") != 0,
+        "reasoning: so its connection test keeps the old spelling");
 }
 
 // ---- failing in a way someone can act on ---------------------------------
@@ -717,6 +741,20 @@ static void testErrorTranslation()
     const std::string samplingRefused = R"({"error":{"message":"Unsupported value: 'temperature' does not support 0.4 with this model. Only the default (1) value is supported.","param":"temperature","code":"unsupported_value"}})";
     ok (describeFailure (400, samplingRefused, u).find ("refuses temperature") != std::string::npos,
         "errors: a sampling refusal says which of our fields caused it");
+
+    // o1-mini and o1-preview take no system role, and this page's agent is one,
+    // so no reshaping of the request helps - the next step is another model.
+    // This is the case "narrow the o1 prefix" was aimed at; taking those names
+    // off the list would only change which refusal arrives first.
+    const std::string noSystem = R"({"error":{"message":"Unsupported value: 'messages[0].role' does not support 'system' with this model.","type":"invalid_request_error","param":"messages[0].role"}})";
+    ok (describeFailure (400, noSystem, u).find ("takes no system message") != std::string::npos,
+        "errors: a model that refuses the system role is named as such");
+
+    // Counter-example for the line above: naming the system message is not the
+    // same as refusing it, and the opposite complaint must not get its advice.
+    const std::string wantsSystem = R"({"error":{"message":"a system message is required for this model","param":"messages"}})";
+    ok (describeFailure (400, wantsSystem, u).find ("takes no system message") == std::string::npos,
+        "errors: asking for a system message is not read as refusing one");
 
     // The counter-example that keeps the three above honest: an ordinary 400 is
     // about none of them, and must not be dressed up as one.
