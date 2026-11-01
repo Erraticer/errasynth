@@ -329,7 +329,7 @@ if last_spelled:
 # case a count-only check cannot see.
 whole = call(cmd="preset", action="list")
 total_names = whole.get("total") or 0
-every = whole.get("files") or []
+every = [f["name"] for f in (whole.get("files") or [])]
 
 # The separators the server splits on. A probe that split on spaces only would
 # disagree with the thing it is testing on names like "PL_Pads Pluck [BR]".
@@ -351,7 +351,7 @@ def words_in(name):
 
 counts = {}
 for entry in every:
-    for w in words_in(entry["name"]):
+    for w in words_in(entry):
         counts[w] = counts.get(w, 0) + 1
 
 usable = [w for w, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
@@ -418,7 +418,7 @@ else:
     # Two words in either order, using a pair that actually co-occurs.
     pair = None
     for entry in every:
-        ws = words_in(entry["name"])
+        ws = words_in(entry)
         if len(ws) >= 2:
             pair = (ws[0], ws[1])
             break
