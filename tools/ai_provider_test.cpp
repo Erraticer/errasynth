@@ -663,6 +663,44 @@ static void testReasoningModels()
         "reasoning: deepseek-reasoner still takes max_tokens");
     ok (testRequestBody ("deepseek-reasoner").count ("max_tokens") != 0,
         "reasoning: so its connection test keeps the old spelling");
+
+    // ---- tools on a model that will not think and call at the same time ----
+    //
+    // gpt-6-luna is the one model a free OpenAI account can call at all, and it
+    // refuses tool calls unless the request also says reasoning_effort "none".
+    // Two things have to hold for that to work: the row has to exist, and it has
+    // to be found *before* the gpt-6 row - the first matching prefix wins, and a
+    // luna that fell through would look identical here while answering 400 on
+    // the wire.
+    using osai::toolsNeedNoEffort;
+
+    ok (looksLikeReasoningModel ("gpt-6-luna"), "tools: gpt-6-luna is a reasoning model");
+    ok (requiresNewTokenCap ("gpt-6-luna"), "tools: and refuses the old cap name");
+    ok (toolsNeedNoEffort ("gpt-6-luna"),
+        "tools: gpt-6-luna takes tool calls only with reasoning_effort none");
+
+    // Not extended to the neighbours: astra was never measured (its requests
+    // answer 429 on a free account), and a guess here would spend a real answer
+    // to learn nothing. Only what was seen gets marked.
+    ok (! toolsNeedNoEffort ("gpt-6-astra"),
+        "tools: astra is not marked on the strength of another model's refusal");
+    ok (! toolsNeedNoEffort ("deepseek-reasoner"),
+        "tools: deepseek-reasoner takes tools as it is");
+    ok (! toolsNeedNoEffort ("gpt-4o-mini"), "tools: an ordinary model is left alone");
+
+    // And the field has to reach the dialect that understands it, while not
+    // being forwarded to the one that does not: Anthropic takes no such
+    // parameter, so sending it there buys a 400 for a model that works.
+    const Json withEffort = { { "model", "gpt-6-luna" },
+                              { "messages", Json::array() },
+                              { "reasoning_effort", "none" } };
+
+    ok (Json::parse (osai::planFor ("https://api.openai.com/v1", "gpt-6-luna", "k", withEffort).body)
+            .count ("reasoning_effort") != 0,
+        "tools: the OpenAI request carries reasoning_effort");
+    ok (Json::parse (osai::planFor ("https://api.anthropic.com", "claude-sonnet-4-5", "k", withEffort).body)
+            .count ("reasoning_effort") == 0,
+        "tools: and the Anthropic request does not get a field it never takes");
 }
 
 // ---- failing in a way someone can act on ---------------------------------
@@ -713,6 +751,24 @@ static void testErrorTranslation()
     ok (describeFailure (404, "{}", u).find (u) != std::string::npos,
         "errors: 404 names the address that was actually requested");
     ok (describeFailure (429, "{}", u).find ("429") != std::string::npos, "errors: 429 is recognised");
+
+    // A 429 is two problems with opposite advice: a rate limit is answered by
+    // waiting, an empty balance by paying. Shown as one sentence, the second one
+    // reads as "the service is busy" and the user waits for a balance that will
+    // never refill. This is the body a free account gets for every model it does
+    // not cover (measured 2026-11-01).
+    const std::string noCredits = R"({"error":{"message":"You have no credits remaining. Add credits to continue using the API at https://platform.openai.com/settings/organization/billing/.","type":"insufficient_quota","param":null,"code":"credit_balance_exhausted"}})";
+    const std::string broke = describeFailure (429, noCredits, u);
+    ok (broke.find ("no credits") != std::string::npos,
+        "errors: an empty balance is named as one");
+    ok (broke.find ("add credits") != std::string::npos,
+        "errors: and the advice is to pay, not to wait");
+    ok (broke.find ("wait a moment") == std::string::npos,
+        "errors: so the waiting advice is kept for the case where waiting works");
+    // ...and that case still gets it.
+    const std::string rateLimit = R"({"error":{"message":"Rate limit reached for requests","type":"requests","code":"rate_limit_exceeded"}})";
+    ok (describeFailure (429, rateLimit, u).find ("wait a moment") != std::string::npos,
+        "errors: a real rate limit still says to wait");
     ok (describeFailure (500, "{}", u).find ("their side") != std::string::npos,
         "errors: a 5xx says the fault is not the user's");
     ok (describeFailure (418, "{}", u).find ("418") != std::string::npos,
@@ -723,12 +779,28 @@ static void testErrorTranslation()
     // A 400 is several different refusals wearing one code, and the next step
     // differs for each. These are the ones a reasoning model produces - the
     // reason the classification exists at all.
-    const std::string astra400 = R"({"error":{"message":"Function tools with reasoning_effort are not supported for gpt-6-astra in /v1/chat/completions. To use function tools, use /v1/responses or set reasoning_effort to 'none'.","type":"invalid_request_error","param":"tools","code":"unsupported_endpoint"}})";
-    const std::string refusedTools = describeFailure (400, astra400, u);
-    ok (refusedTools.find ("only on /v1/responses") != std::string::npos,
-        "errors: a tool refusal points at the endpoint that would work");
+    //
+    // This is the body gpt-6-luna actually sends (measured 2026-11-01), and it
+    // offers two cures in one sentence: /v1/responses, and reasoning_effort
+    // "none". The page now sends "none" by itself, so arriving here means the
+    // field did not go out - which makes the field the thing to name. The
+    // earlier reading of this body was "only on /v1/responses", and that was
+    // wrong in the direction that costs money: it sent the user to another
+    // model when a parameter would have done.
+    const std::string luna400 = R"({"error":{"message":"Function tools with reasoning_effort are not supported for gpt-6-luna in /v1/chat/completions. To use function tools, use /v1/responses or set reasoning_effort to 'none'.","type":"invalid_request_error","param":"reasoning_effort","code":null}})";
+    const std::string refusedTools = describeFailure (400, luna400, u);
+    ok (refusedTools.find ("reasoning_effort none") != std::string::npos,
+        "errors: a tool refusal whose cure is a field is answered with the field");
+    ok (refusedTools.find ("only on /v1/responses") == std::string::npos,
+        "errors: and does not send the user off to another model instead");
     ok (refusedTools.find ("Function tools with reasoning_effort") != std::string::npos,
         "errors: and still shows the service's own sentence");
+
+    // The refusal that really is about the endpoint - no field offered, so
+    // nothing else can be done here and another one is the honest answer.
+    const std::string endpointOnly = R"({"error":{"message":"Function tools are not supported on /v1/chat/completions for this model. Use /v1/responses.","type":"invalid_request_error"}})";
+    ok (describeFailure (400, endpointOnly, u).find ("only on /v1/responses") != std::string::npos,
+        "errors: a tool refusal that offers no field still points at the endpoint");
 
     // The same model asked for a value it also rejects: advice nobody can
     // follow. Naming it as a contradiction is more use than repeating it.

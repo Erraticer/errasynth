@@ -943,11 +943,14 @@ inline bool keyIsRequiredFor (const std::string& baseUrl)
 //
 //   silent       thinks before it emits a byte, so the socket has to wait
 //   newTokenCap  refuses max_tokens outright, so the cap travels under its new name
+//   noEffortForTools  takes tool calls on /v1/chat/completions only when
+//                reasoning_effort is "none", and refuses them otherwise
 struct ReasoningFamily
 {
     const char* prefix;
     bool silent;
     bool newTokenCap;
+    bool noEffortForTools = false;
 };
 
 inline const ReasoningFamily* reasoningFamilyOf (const std::string& model)
@@ -963,6 +966,25 @@ inline const ReasoningFamily* reasoningFamilyOf (const std::string& model)
         { "o3",   true,  true  },
         { "o4",   true,  true  },
         { "gpt-5", true,  true  },
+
+        // Measured on the real service (2026-11-01), and the reason this row is
+        // above "gpt-6" rather than inside it: the first prefix that matches
+        // wins, and "gpt-6-luna" starts with "gpt-6". It is the one model a
+        // free account can call, it refuses temperature and max_tokens like the
+        // rest of the family, and it refuses tool calls unless the request also
+        // says reasoning_effort "none" - with any other value, "none" included
+        // in the allowed list or not, the answer is the same 400:
+        //
+        //   Function tools with reasoning_effort are not supported for
+        //   gpt-6-luna in /v1/chat/completions. To use function tools, use
+        //   /v1/responses or set reasoning_effort to 'none'.
+        //
+        // The trade is real and is why /v1/responses exists in the plan: on
+        // this endpoint thinking and tool calls are either/or. Measured both
+        // ways - "none" answers with reasoning_tokens 0 and a proper call;
+        // /v1/responses answers with 56 reasoning tokens *and* the same call.
+        { "gpt-6-luna", true, true, true },
+
         { "gpt-6", true,  true  },
         { "astra", true,  true  },
 
@@ -1004,6 +1026,19 @@ inline bool requiresNewTokenCap (const std::string& model)
 {
     const ReasoningFamily* f = reasoningFamilyOf (model);
     return f != nullptr && f->newTokenCap;
+}
+
+// Takes tool calls only alongside reasoning_effort "none".
+//
+// This is not a preference: the model refuses the request outright without it,
+// and the refusal is a 400 that arrives before anything is generated - so a
+// build that does not send the field cannot use tools on this model at all.
+// Only the families that were measured doing it are here; a wrong guess in this
+// direction spends an answer to learn nothing.
+inline bool toolsNeedNoEffort (const std::string& model)
+{
+    const ReasoningFamily* f = reasoningFamilyOf (model);
+    return f != nullptr && f->noEffortForTools;
 }
 
 // The smallest possible request, for the page's connection test. No tools, one
@@ -1228,6 +1263,27 @@ inline bool refusalNamesResponses (const std::string& hay)
            || contains (hay, "use responses");
 }
 
+// A refusal whose cure is a field rather than another model - the one case in
+// this set where "switch model" is the wrong advice.
+//
+// gpt-6-luna takes tool calls on /v1/chat/completions only when the request
+// also says reasoning_effort "none", and it says so in the body. The same body
+// also names /v1/responses, which is why this has to be asked *before*
+// refusalNamesResponses: there are two cures here and the page already has the
+// cheaper one. Reaching this message at all means the field was not sent, so the
+// field is what to mention.
+inline bool refusalWantsNoEffort (const std::string& hay)
+{
+    // Matched as a shape, not as a word: tools refused *because of* reasoning
+    // effort, with "none" offered as the way out. Requiring the tool words is
+    // what keeps this apart from the mirror-image refusal below, where the same
+    // field is named and 'none' is one of the values it rejects - there, sending
+    // the field is advice the body itself has just refused.
+    return (contains (hay, "tool") || contains (hay, "function"))
+           && contains (hay, "reasoning_effort")
+           && contains (hay, "'none'");
+}
+
 // A refusal that names the system message. o1-mini and o1-preview take no system
 // role at all, and this page's whole agent is one - so the request cannot be
 // reshaped into something they accept, and the honest next step is another model.
@@ -1274,7 +1330,10 @@ inline std::string describeFailure (int status, const std::string& body, const s
             // endpoint that would work first, because that is the cure.
             const std::string hay = refusalHaystack (body);
 
-            if (refusalNamesResponses (hay))
+            if (refusalWantsNoEffort (hay))
+                advice = "this model takes tool calls only with reasoning_effort none - "
+                         "send it, or use a model that allows thinking and tools together";
+            else if (refusalNamesResponses (hay))
                 advice = "this model takes tool calls only on /v1/responses - "
                          "use gpt-5.6 or deepseek-chat here";
             else if (refusalBlamesTools (hay))
@@ -1314,9 +1373,36 @@ inline std::string describeFailure (int status, const std::string& body, const s
             break;
 
         case 429:
-            lead = "too many requests, or the quota is used up (429)";
-            advice = "wait a moment, or check the plan on " + host;
+        {
+            // One number, two problems with opposite advice: a rate limit is
+            // answered by waiting, an empty balance by paying. Shown as one
+            // sentence - "too many requests, or the quota is used up" - the
+            // user waits, sees nothing change, and concludes the synth is
+            // broken. The body says which one it is; this reads it.
+            const std::string quota = refusalHaystack (body);
+            const bool noCredits = contains (quota, "credit_balance_exhausted")
+                                   || contains (quota, "insufficient_quota")
+                                   || contains (quota, "no credits remaining")
+                                   || contains (quota, "exceeded your current quota");
+
+            if (noCredits)
+            {
+                // "This model", not "this account": an account can have no
+                // credits and still answer on the one model its plan covers.
+                // Measured - one key, one minute, gpt-6-luna answering while
+                // everything else 429'd - so a sentence about the account would
+                // have read as "the key is dead" and stopped a working setup.
+                lead = "the account has no credits for this model (429)";
+                advice = "add credits on " + host + " - waiting will not help, "
+                         "and another model may still answer";
+            }
+            else
+            {
+                lead = "too many requests (429)";
+                advice = "wait a moment, or check the plan on " + host;
+            }
             break;
+        }
 
         default:
             if (status >= 500)

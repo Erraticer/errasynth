@@ -6017,6 +6017,17 @@ private:
         {
             body["tools"] = toolsForRequest();
             body["tool_choice"] = "auto";
+
+            // A model that can only have tools *or* thinking on this endpoint
+            // has to be told which. Without this line gpt-6-luna - the one model
+            // a free OpenAI account can call at all - refuses every turn with
+            //   400 Function tools with reasoning_effort are not supported ...
+            // so the request never reaches the model and no amount of retrying
+            // helps. Sent only when there are tools, because the field is what
+            // silences the thinking: with no tools in the turn there is nothing
+            // to trade away, and the thinking is the reason to pick this model.
+            if (osai::toolsNeedNoEffort (model))
+                body["reasoning_effort"] = "none";
         }
 
         // The member, not a local: stopWork() needs a handle on whatever
