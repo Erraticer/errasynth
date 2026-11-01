@@ -247,11 +247,21 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
                 //  `q` narrows `matched` only. `total` keeps counting the whole
                 //  visible library, so a reply cannot be read as a library that
                 //  shrank - the same rule `library` and `style` already follow.
+                //  The word separators are not just spaces: a name is written
+                //  "BS - Simple Bass 3", "PL_Pads Pluck [BR]", "(heavy)", so
+                //  punctuation a caller might type between words has to split
+                //  the same way it splits in the name. Quotes are in the list
+                //  because a caller that asks for "deep bass" - quoting the
+                //  phrase, as one does in a search box - otherwise searches for
+                //  a word that begins with a quote mark and finds nothing.
+                //  Full stops are deliberately NOT separators: "v1.2" is one
+                //  token in a name, and splitting it would turn "2" into a
+                //  query word that matches everything.
                 const juce::String query
                     = juce::String (request.value ("q", std::string())).trim();
                 const juce::StringArray words
                     = query.isEmpty() ? juce::StringArray()
-                                      : juce::StringArray::fromTokens (query, " \t-_/", "");
+                                      : juce::StringArray::fromTokens (query, " \t-_/\"'()[]{},;|", "");
 
                 std::vector<const ErraSynthAudioProcessor::PresetEntry*> candidates;
                 for (const auto& e : entries)

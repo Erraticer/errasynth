@@ -29,6 +29,7 @@ usage: errasynth_name_probe.py      (PROBE_EXE / LIVE_EXE to point at a build)
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -314,77 +315,164 @@ if last_spelled:
 #
 # `style` cannot answer most of this library: 62% of it states no style at all,
 # so before `q` the only way to reach "that deep bass" was to page through
-# thousands of names a hundred at a time. Every check here is also a check that
-# the filter is *running*: a build that ignored `q` would answer with the whole
-# library, so each one asserts on the entries that came back, not on a count
-# alone. (A count-only check would pass on a build that dropped the argument.)
+# thousands of names a hundred at a time.
+#
+# Nothing below names a particular sound. An earlier draft hard-coded "bass" and
+# "pluck" because this machine's library is full of them - which would have made
+# every check below fail for the wrong reason on a library of Chinese names or
+# numbered patches. The words are taken from the library under test instead, and
+# a word that cannot narrow anything (it sits in every name) is skipped rather
+# than asserted on.
+#
+# Each check also asserts on the entries that came back, not on a count alone: a
+# build that dropped `q` answers with the whole library, which is exactly the
+# case a count-only check cannot see.
 whole = call(cmd="preset", action="list")
 total_names = whole.get("total") or 0
+every = whole.get("files") or []
+
+# The separators the server splits on. A probe that split on spaces only would
+# disagree with the thing it is testing on names like "PL_Pads Pluck [BR]".
+SEPARATORS = " \t-_/\"'()[]{},;|"
 
 
 def names_of(reply):
     return [f["name"] for f in (reply.get("files") or [])]
 
 
-both = call(cmd="preset", action="list", q="bass pluck", limit=100)
-flipped = call(cmd="preset", action="list", q="pluck bass", limit=100)
-hit_both = [n for n in names_of(both) if "bass" in n.lower() and "pluck" in n.lower()]
-check("a two-word query returns only names holding both words",
-      bool(both.get("files")) and len(hit_both) == len(both.get("files")),
-      "matched=%s of %d returned, holding both=%d, e.g. %s"
-      % (both.get("matched"), len(both.get("files")), len(hit_both),
-         (names_of(both) or ["-"])[0][:56]))
-check("and the words may be given in either order",
-      (both.get("matched") or 0) > 0 and both.get("matched") == flipped.get("matched")
-          and (both.get("matched") or 0) < total_names,
-      "bass pluck=%s  pluck bass=%s  of %s"
-      % (both.get("matched"), flipped.get("matched"), total_names))
+def leaf(name):
+    return name.rsplit("/", 1)[-1]
 
-lower = call(cmd="preset", action="list", q="deep", limit=60)
-upper = call(cmd="preset", action="list", q="DEEP", limit=60)
-hit_deep = [n for n in names_of(lower) if "deep" in n.lower()]
-check("case does not matter, and only matching names come back",
-      bool(lower.get("files")) and len(hit_deep) == len(lower.get("files"))
-          and lower.get("matched") == upper.get("matched"),
-      "matched deep=%s DEEP=%s, holding 'deep'=%d/%d"
-      % (lower.get("matched"), upper.get("matched"), len(hit_deep),
-         len(lower.get("files"))))
 
-# The order is part of the answer: with 1082 names holding "bass" and 242 of them
-# *starting* with it, a page that interleaved the two would make the caller page
-# for the obvious match. Stripping the library/folder prefix first is what makes
-# "starts the file name" mean the file name.
-page = call(cmd="preset", action="list", q="bass", limit=100)
-leaves = [n.rsplit("/", 1)[-1].lower() for n in names_of(page)]
-starts = [i for i, leaf in enumerate(leaves) if leaf.startswith("bass")]
-rest = [i for i, leaf in enumerate(leaves) if not leaf.startswith("bass")]
-ordered = (min(rest) > max(starts)) if (starts and rest) else bool(starts)
-check("names that start with the word are listed before the rest",
-      ordered,
-      "page of %d: starts-with=%d, later=%d%s"
-      % (len(leaves), len(starts), len(rest), "" if rest else " (whole page starts)"))
+def words_in(name):
+    return [w for w in re.split("[" + re.escape(SEPARATORS) + "]+", leaf(name))
+            if len(w) >= 3]
 
-vital_all = call(cmd="preset", action="list", library="Vital")
-vital_q = call(cmd="preset", action="list", library="Vital", q="pad", limit=50)
-hit_vital = [n for n in names_of(vital_q) if "pad" in n.lower()]
-check("a query narrows inside the library that was asked for",
-      bool(vital_q.get("files")) and len(hit_vital) == len(vital_q.get("files"))
-          and (vital_q.get("matched") or 0) < (vital_all.get("matched") or 0),
-      "Vital: %s of %s, holding 'pad'=%d/%d"
-      % (vital_q.get("matched"), vital_all.get("matched"), len(hit_vital),
-         len(vital_q.get("files"))))
 
-# Zero hits is where guessing starts, so the answer quotes what it could have
-# been -- but only when it has something to quote.
-miss = call(cmd="preset", action="list", q="bass zzzznotaword")
-check("a query that matches nothing quotes the nearest names",
-      miss.get("matched") == 0 and bool(miss.get("near"))
-          and len(miss["near"]) <= 5,
-      "matched=%s near=%s" % (miss.get("matched"), (miss.get("near") or [])[:2]))
-check("...and those names do share the word that did match",
-      all("bass" in n.lower() for n in (miss.get("near") or []))
-          and bool(miss.get("near")),
-      "near=%s" % (miss.get("near") or [])[:2])
+counts = {}
+for entry in every:
+    for w in words_in(entry["name"]):
+        counts[w] = counts.get(w, 0) + 1
+
+usable = [w for w, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+          if 1 < n < total_names]
+
+if not usable:
+    print("  SKIP  no word appears in more than one name - nothing here can be "
+          "searched for")
+else:
+    word = usable[0]
+    one = call(cmd="preset", action="list", q=word, limit=100)
+    hit = [n for n in names_of(one) if word.lower() in n.lower()]
+    check("a word taken from this library returns only names holding it",
+          bool(one.get("files")) and len(hit) == len(one.get("files"))
+              and (one.get("matched") or 0) < total_names,
+          "q=%r matched=%s of %s, holding it=%d/%d"
+          % (word, one.get("matched"), total_names, len(hit), len(one.get("files"))))
+
+    upper = call(cmd="preset", action="list", q=word.upper(), limit=100)
+    check("case does not change what is found",
+          one.get("matched") == upper.get("matched") and (one.get("matched") or 0) > 0,
+          "q=%r -> %s, upper -> %s" % (word, one.get("matched"), upper.get("matched")))
+
+    # Quoting the phrase, as one does in a search box, must not turn the words
+    # into strings that begin with a quote mark. Nothing found it until the
+    # separators matched the ones a name is written with.
+    quoted = call(cmd="preset", action="list", q='"%s"' % word, limit=100)
+    check("quoting the words finds what the bare words find",
+          quoted.get("matched") == one.get("matched") and (one.get("matched") or 0) > 0,
+          "bare=%s quoted=%s" % (one.get("matched"), quoted.get("matched")))
+
+    # Blank is not a query. It must read as "no filter", not as "nothing matches".
+    blank = call(cmd="preset", action="list", q="   ", limit=5)
+    check("a blank query filters nothing",
+          blank.get("matched") == total_names,
+          "matched=%s of %s" % (blank.get("matched"), total_names))
+
+    # The order is part of the answer: with a few hundred names *starting* with
+    # the word, a page that interleaved those with the rest would make the caller
+    # page for the most obvious match. "Starts the file name" means after the
+    # library and folder prefix, which is why the server strips it.
+    order_word = None
+    for candidate in usable[:40]:
+        n_starts = sum(1 for n in every if leaf(n).lower().startswith(candidate.lower()))
+        if 0 < n_starts < total_names:
+            order_word = candidate
+            break
+
+    if order_word:
+        page = call(cmd="preset", action="list", q=order_word, limit=100)
+        leaves = [leaf(n).lower() for n in names_of(page)]
+        first = [i for i, l in enumerate(leaves) if l.startswith(order_word.lower())]
+        later = [i for i, l in enumerate(leaves) if not l.startswith(order_word.lower())]
+        ordered = (min(later) > max(first)) if (first and later) else bool(first)
+        check("names that start with the word are listed before the rest",
+              ordered,
+              "q=%r page of %d: starts-with=%d, later=%d%s"
+              % (order_word, len(leaves), len(first), len(later),
+                 "" if later else " (whole page starts)"))
+    else:
+        print("  SKIP  no word both starts and does not start a file name - the "
+              "ordering cannot be told apart from name order here")
+
+    # Two words in either order, using a pair that actually co-occurs.
+    pair = None
+    for entry in every:
+        ws = words_in(entry["name"])
+        if len(ws) >= 2:
+            pair = (ws[0], ws[1])
+            break
+
+    if pair:
+        a, b = pair
+        forward = call(cmd="preset", action="list", q="%s %s" % (a, b), limit=100)
+        backward = call(cmd="preset", action="list", q="%s %s" % (b, a), limit=100)
+        both = [n for n in names_of(forward)
+                if a.lower() in n.lower() and b.lower() in n.lower()]
+        check("two words return only names holding both",
+              bool(forward.get("files")) and len(both) == len(forward.get("files")),
+              "q=%r matched=%s, holding both=%d/%d"
+              % ("%s %s" % (a, b), forward.get("matched"), len(both),
+                 len(forward.get("files"))))
+        check("and the words may be given in either order",
+              (forward.get("matched") or 0) > 0
+                  and forward.get("matched") == backward.get("matched")
+                  and (forward.get("matched") or 0) < total_names,
+              "%s %s=%s   %s %s=%s   of %s"
+              % (a, b, forward.get("matched"), b, a, backward.get("matched"),
+                 total_names))
+
+    # A query narrows inside the root it was asked for, not across all of them.
+    roots = [r for r in (whole.get("roots") or []) if (r.get("count") or 0) >= 20]
+    if roots:
+        lib = roots[0]["name"]
+        lib_all = call(cmd="preset", action="list", library=lib)
+        lib_q = call(cmd="preset", action="list", library=lib, q=word, limit=50)
+        inside = [n for n in names_of(lib_q) if word.lower() in n.lower()]
+        check("a query narrows inside the library that was asked for",
+              bool(lib_q.get("files")) and len(inside) == len(lib_q.get("files"))
+                  and (lib_q.get("matched") or 0) < (lib_all.get("matched") or 0),
+              "%s: %s of %s, holding it=%d/%d"
+              % (lib, lib_q.get("matched"), lib_all.get("matched"), len(inside),
+                 len(lib_q.get("files"))))
+
+    # Zero hits is where guessing starts, so the answer quotes what it could have
+    # been -- but only names that share the word that did match.
+    miss = call(cmd="preset", action="list", q="%s zzzznotaword" % word)
+    check("a query that matches nothing quotes the nearest names",
+          miss.get("matched") == 0 and bool(miss.get("near"))
+              and len(miss.get("near") or []) <= 5,
+          "matched=%s near=%s" % (miss.get("matched"), (miss.get("near") or [])[:2]))
+    check("...and those names do share the word that did match",
+          bool(miss.get("near"))
+              and all(word.lower() in n.lower() for n in miss["near"]),
+          "near=%s" % (miss.get("near") or [])[:2])
+
+    # A filtered reply must not look like a smaller library: `total` is what this
+    # caller is allowed to see, and it stays put whatever `q` says.
+    check("a query does not shrink the total it reports",
+          one.get("total") == total_names and total_names > 0,
+          "q reply total=%s, unfiltered total=%s" % (one.get("total"), total_names))
 
 junk = call(cmd="preset", action="list", q="zzzznotapreset")
 check("a word nothing shares answers empty, not an error",
@@ -392,12 +480,6 @@ check("a word nothing shares answers empty, not an error",
           and not error_of(junk) and not junk.get("near"),
       "matched=%s near=%s error=%s"
       % (junk.get("matched"), junk.get("near"), error_of(junk)[:60]))
-
-# A filtered reply must not look like a smaller library: `total` is what this
-# caller is allowed to see, and it stays put whatever `q` says.
-check("a query does not shrink the total it reports",
-      both.get("total") == total_names and total_names > 0,
-      "q reply total=%s, unfiltered total=%s" % (both.get("total"), total_names))
 
 for p in (ed,):
     p.terminate()
