@@ -4697,6 +4697,15 @@ private:
         chatProvider_.model = model_;
         chatProvider_.apiKey = key_;
 
+        // SETTINGS > AI DEEP THINKING, read per request rather than cached, so a
+        // flip takes effect on the next message instead of on the next window.
+        //
+        // Handed over as a flag and reconciled in osai::effectiveDialect, which
+        // is the only place that knows /v1/responses is an OpenAI path: an
+        // Anthropic or Gemini address with this on keeps its own dialect instead
+        // of being sent to a URL that does not exist on it.
+        chatProvider_.useResponses = UiSettings::get().aiDeepThink();
+
         // Before the question joins the array, not after: a turn that was cut in
         // half last time - STOP pressed while its second tool was still pending -
         // is sitting in the conversation with a reply missing, and appending here

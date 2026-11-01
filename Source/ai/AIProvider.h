@@ -34,9 +34,18 @@ struct AIProvider
     juce::String model;
     juce::String apiKey;
 
+    // SETTINGS > AI DEEP THINKING, per request. Off means the address decides
+    // the dialect alone, which is every address except OpenAI's own; on means
+    // /v1/responses, where thinking and tool calls can happen in the same turn.
+    // Ignored on an address that is not OpenAI-shaped - see effectiveDialect.
+    bool useResponses = false;
+
     explicit AIProvider (juce::String url = {}) : baseUrl (std::move (url)) {}
 
-    Dialect dialect() const { return dialectForUrl (baseUrl.trim().toStdString()); }
+    Dialect dialect() const
+    {
+        return effectiveDialect (baseUrl.trim().toStdString(), useResponses);
+    }
     const char* name() const { return dialectName (dialect()); }
 
     bool isConfigured() const { return baseUrl.trim().isNotEmpty(); }
@@ -191,9 +200,10 @@ private:
             throw std::runtime_error ("this address is a paid service and the key is empty - "
                                       "paste your key, or use a local server");
 
-        const Dialect d = dialectForUrl (base);
+        const Dialect d = effectiveDialect (base, useResponses);
         const HttpPlan plan = planFor (base, model.trim().toStdString(),
-                                       apiKey.trim().toStdString(), canonical, stream);
+                                       apiKey.trim().toStdString(), canonical, stream,
+                                       useResponses);
 
         if (! plan.error.empty())
             throw std::runtime_error (plan.error);
@@ -351,7 +361,15 @@ private:
         // Actually streamed. An SSE body is not JSON, so parsing it as one
         // object would fail; the decoded state is the answer.
         if (streamed.sawEvent)
+        {
+            // A 200 whose stream reported a failure is not a reply. Thrown here,
+            // in the shape the page already prints, rather than returned as an
+            // empty answer that reads like the model had nothing to say.
+            if (! streamed.failure.empty())
+                throw std::runtime_error (streamed.failure);
+
             return streamed.reply();
+        }
 
         Json raw;
         try

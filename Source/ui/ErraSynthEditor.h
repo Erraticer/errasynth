@@ -597,6 +597,15 @@ namespace osui
         juce::ToggleButton aiAudition_ { "AI MAY PLAY THE KEYBOARD" };
         juce::Label aiAuditionNote_;
 
+        //  The other switch in this block, and the opposite trade: audition is
+        //  something the page loses when off, this is something it pays for when
+        //  on. It routes the next request through /v1/responses, where the model
+        //  thinks before it answers (about five seconds a turn) and can think
+        //  while calling a tool - which /v1/chat/completions refuses outright on
+        //  the one model a free OpenAI account can call.
+        juce::ToggleButton aiDeepThink_ { "AI DEEP THINKING" };
+        juce::Label aiDeepThinkNote_;
+
         // ---- the diagnostics row ------------------------------------------
         //  Where this build came from and where its logs are, plus the two
         //  buttons that make "send me your logs" an instruction a tester can

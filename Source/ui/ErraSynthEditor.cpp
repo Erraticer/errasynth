@@ -1866,6 +1866,32 @@ namespace osui
                                  juce::dontSendNotification);
         addAndMakeVisible (aiAuditionNote_);
 
+        //  The same wiring, one row lower. Written into UiSettings rather than
+        //  into the page, so a flip here takes effect on the next message - the
+        //  provider is rebuilt per request (AiPage::send reads it there), which
+        //  is also why this cannot be a switch that needs a restart.
+        aiDeepThink_.setToggleState (osui::UiSettings::get().aiDeepThink(),
+                                     juce::dontSendNotification);
+        aiDeepThink_.setTooltip ("on = it thinks before answering, through /v1/responses; "
+                                 "about five seconds slower per turn, and the only way it can "
+                                 "reason while calling a tool. Only OpenAI's own API has that path.");
+        ostheme::skinColour (aiDeepThink_, juce::ToggleButton::textColourId, osui::kBodyText, 0.85f);
+        ostheme::skinColour (aiDeepThink_, juce::ToggleButton::tickColourId, osui::kAccentVoice.base);
+        ostheme::skinColour (aiDeepThink_, juce::ToggleButton::tickDisabledColourId, osui::kBodyText, 0.35f);
+        aiDeepThink_.onClick = [this]
+        {
+            osui::UiSettings::get().setAiDeepThink (aiDeepThink_.getToggleState());
+        };
+        addAndMakeVisible (aiDeepThink_);
+
+        aiDeepThinkNote_.setFont (osui::labelFont (10.5f));
+        ostheme::skinColour (aiDeepThinkNote_, juce::Label::textColourId, osui::kBodyText, 0.5f);
+        aiDeepThinkNote_.setJustificationType (juce::Justification::centredLeft);
+        aiDeepThinkNote_.setInterceptsMouseClicks (false, false);
+        aiDeepThinkNote_.setText ("on = slower, and it can reason while it uses a tool",
+                                  juce::dontSendNotification);
+        addAndMakeVisible (aiDeepThinkNote_);
+
         for (auto* st : { &vitalState_, &serumState_, &serum2State_, &contentState_ })
         {
             st->setFont (osui::labelFont (10.5f));
@@ -2480,7 +2506,12 @@ namespace osui
         //  A fourth row for the audition switch, and the same 32px argument: the
         //  roots say what the AI may read and this says whether it may make a
         //  sound, so the two belong to one block. 122 is four 26px rows.
-        auto lib = body.removeFromBottom (122);
+        //
+        //  A fifth for deep thinking, taken from the same place: 154 is five
+        //  26px rows. It is the same trade the other three took - the parameter
+        //  table above absorbs a row into its MORE catch-all - and the switch
+        //  belongs beside the one it is the opposite of.
+        auto lib = body.removeFromBottom (154);
         body.removeFromBottom (osui::metrics::kGapRowWide);
         libRuleY_ = lib.getY() - 5;
 
@@ -2576,6 +2607,15 @@ namespace osui
         aiAudition_.setBounds (switchRow.removeFromLeft (juce::jmin (206, switchRow.getWidth())));
         switchRow.removeFromLeft (osui::metrics::kGapRow);
         aiAuditionNote_.setBounds (switchRow);
+
+        //  The same measurement, one row down, so the two checkboxes line up with
+        //  each other as well as with the editors above.
+        libRow4.removeFromTop (osui::metrics::kGapRow);
+        auto thinkRow = libRow4;
+        thinkRow.removeFromLeft (54 + osui::metrics::kGap);
+        aiDeepThink_.setBounds (thinkRow.removeFromLeft (juce::jmin (206, thinkRow.getWidth())));
+        thinkRow.removeFromLeft (osui::metrics::kGapRow);
+        aiDeepThinkNote_.setBounds (thinkRow);
     }
 
     // The export, in two steps because the file chooser is asynchronous: this
@@ -2658,6 +2698,7 @@ namespace osui
                          (juce::Component*) &serum2State_, (juce::Component*) &contentState_,
                          (juce::Component*) &generatedState_,
                          (juce::Component*) &aiAudition_,  (juce::Component*) &aiAuditionNote_,
+                         (juce::Component*) &aiDeepThink_, (juce::Component*) &aiDeepThinkNote_,
                          (juce::Component*) &diagTitle_,
                          (juce::Component*) &logDir_,      (juce::Component*) &diagState_,
                          (juce::Component*) &openLogs_,    (juce::Component*) &saveDiag_,

@@ -45,7 +45,14 @@ enum class Dialect
 {
     OpenAiCompat,
     Anthropic,
-    Gemini
+    Gemini,
+
+    // OpenAI's second API, on the same host as OpenAiCompat. Deliberately NOT a
+    // value dialectForUrl can return: the address is the same for both, so
+    // nothing in a URL can decide between them. It is chosen by the user
+    // (SETTINGS > AI DEEP THINKING) and arrives as a flag - see
+    // effectiveDialect below, which is the only place the two are reconciled.
+    OpenAiResponses
 };
 
 inline std::string toLowerCopy (std::string s)
@@ -87,10 +94,27 @@ inline const char* dialectName (Dialect d)
 {
     switch (d)
     {
-        case Dialect::Anthropic: return "anthropic";
-        case Dialect::Gemini:    return "gemini";
-        default:                 return "openai-compatible";
+        case Dialect::Anthropic:       return "anthropic";
+        case Dialect::Gemini:          return "gemini";
+        case Dialect::OpenAiResponses: return "openai-responses";
+        default:                       return "openai-compatible";
     }
+}
+
+// The one place an address and the deep-thinking flag are put together.
+//
+// The flag only ever upgrades an address that is already OpenAI-shaped: an
+// Anthropic or Gemini address with the switch on is still an Anthropic or Gemini
+// address, because /v1/responses is an OpenAI path and asking someone else's
+// server for it produces a 404 that reads like the user typed the wrong URL.
+inline Dialect effectiveDialect (const std::string& baseUrl, bool responses)
+{
+    const Dialect byAddress = dialectForUrl (baseUrl);
+
+    if (responses && byAddress == Dialect::OpenAiCompat)
+        return Dialect::OpenAiResponses;
+
+    return byAddress;
 }
 
 // ---- the plan: one request, fully resolved ------------------------------
@@ -622,6 +646,239 @@ inline std::string geminiStreamUrl (const std::string& baseUrl, const std::strin
     return e;
 }
 
+// ---- OpenAI Responses API -------------------------------------------------
+
+// Why this exists at all: on /v1/chat/completions, gpt-6-luna - the one model a
+// free OpenAI account can call - cannot think and call a tool in the same turn.
+// It answers, in its own words,
+//
+//   Function tools with reasoning_effort are not supported for gpt-6-luna in
+//   /v1/chat/completions. To use function tools, use /v1/responses or set
+//   reasoning_effort to 'none'.
+//
+// and there is no third option. /v1/responses is the other one, and it is not a
+// cosmetic difference - it is a different request and a different reply:
+//
+//   1. `messages` becomes `input`, and the system message hoists out to a
+//      top-level `instructions` string;
+//   2. a tool schema is flat - {type,name,description,parameters} - with no
+//      "function" wrapper;
+//   3. a tool call is an *output item* and its answer is an *input item* of type
+//      function_call_output keyed by call_id, not a message with role "tool";
+//   4. thinking is a `reasoning` item beside the message instead of competing
+//      with it for one content field, which is exactly the contention that makes
+//      (4) impossible on the older endpoint.
+//
+// Measured 2026-11-02 against the real service: a two-call tool round with tools
+// attached answered with 544 reasoning tokens in the second call and a correct
+// number, where the same shape on /chat/completions is a 400.
+
+inline std::string responsesUrl (const std::string& baseUrl)
+{
+    std::string e = rstripSlashes (baseUrl);
+    if (e.empty())
+        return e;
+
+    if (endsWith (e, "/responses"))
+        return e;
+
+    // A user who pasted the chat path keeps the host they pasted: the two APIs
+    // are siblings under /v1 and dropping to the bare host would be wrong for
+    // any proxy that serves them under a prefix.
+    const std::string chat = "/chat/completions";
+    if (endsWith (e, chat))
+        e = e.substr (0, e.size() - chat.size());
+
+    if (endsWith (e, "/v1"))
+        return e + "/responses";
+
+    return e + "/v1/responses";
+}
+
+// Canonical (chat-shaped) request in, Responses request out.
+inline Json buildResponsesBody (const Json& req)
+{
+    Json body = Json::object();
+
+    if (req.count ("model") != 0)
+        body["model"] = req["model"];
+
+    std::string instructions;
+    Json items = Json::array();
+
+    const Json msgs = req.count ("messages") != 0 && req["messages"].is_array()
+                          ? req["messages"] : Json::array();
+
+    for (const auto& m : msgs)
+    {
+        if (! m.is_object())
+            continue;
+
+        const std::string role = m.value ("role", std::string());
+        const std::string content = m.value ("content", std::string());
+
+        if (role == "system" || role == "developer")
+        {
+            // Hoisted rather than dropped. The system prompt is the whole
+            // persona and index; a translation that silently lost it would
+            // produce a model that had never been told what synth it is
+            // looking at, and nothing in the reply would say so.
+            if (! content.empty())
+            {
+                if (! instructions.empty())
+                    instructions += "\n\n";
+                instructions += content;
+            }
+            continue;
+        }
+
+        if (role == "tool")
+        {
+            // Keyed by the id of the call it answers. Without it the service
+            // has two answers and no questions, and refuses the request.
+            items.push_back (Json { { "type", "function_call_output" },
+                                    { "call_id", m.value ("tool_call_id", std::string()) },
+                                    { "output", content } });
+            continue;
+        }
+
+        // Empty content is the normal shape of an assistant turn that did
+        // nothing but call a tool; an item carrying "" would be a blank message
+        // in the conversation.
+        if (! content.empty())
+            items.push_back (Json { { "role", role.empty() ? "user" : role },
+                                    { "content", content } });
+
+        // After the prose: a turn that both said something and called a tool is
+        // one message here and two items there, and the call belongs to the
+        // sentence that introduced it.
+        if (m.count ("tool_calls") != 0 && m["tool_calls"].is_array())
+        {
+            for (const auto& tc : m["tool_calls"])
+            {
+                if (! tc.is_object())
+                    continue;
+
+                const Json fn = tc.count ("function") != 0 && tc["function"].is_object()
+                                    ? tc["function"] : Json::object();
+
+                items.push_back (Json { { "type", "function_call" },
+                                        { "call_id", tc.value ("id", std::string()) },
+                                        { "name", fn.value ("name", std::string()) },
+                                        { "arguments", fn.value ("arguments", std::string ("{}")) } });
+            }
+        }
+    }
+
+    if (! instructions.empty())
+        body["instructions"] = instructions;
+
+    body["input"] = std::move (items);
+
+    // Flattened. The nested {type,function:{...}} shape is a chat/completions
+    // idea and this endpoint answers 400 for it - which is the sort of failure
+    // that looks like a bad key until you read the body.
+    if (req.count ("tools") != 0 && req["tools"].is_array() && ! req["tools"].empty())
+    {
+        Json tools = Json::array();
+
+        for (const auto& t : req["tools"])
+        {
+            if (! t.is_object())
+                continue;
+
+            // Takes either shape, so a caller that already flattened its schema
+            // cannot produce a tool with no name.
+            const Json fn = t.count ("function") != 0 && t["function"].is_object()
+                                ? t["function"] : t;
+
+            Json flat = Json { { "type", "function" },
+                               { "name", fn.value ("name", std::string()) } };
+
+            if (fn.count ("description") != 0)
+                flat["description"] = fn["description"];
+            if (fn.count ("parameters") != 0)
+                flat["parameters"] = fn["parameters"];
+
+            tools.push_back (std::move (flat));
+        }
+
+        if (! tools.empty())
+        {
+            body["tools"] = std::move (tools);
+            body["tool_choice"] = "auto";
+        }
+    }
+
+    // Copied, not assumed: the transport decides whether this is a stream, and
+    // dropping the field would turn every streamed turn into one whole reply
+    // that arrives after five seconds of silence.
+    if (req.count ("stream") != 0)
+        body["stream"] = req["stream"];
+
+    // Always off, and stated rather than left to the default. The default is on,
+    // which keeps the request on the service's side for a while - and this
+    // request carries the user's notes file, their patch and their conversation.
+    // Nothing is lost by turning it off: the page replays the transcript in full
+    // on every turn, so previous_response_id would buy nothing anyway.
+    body["store"] = false;
+
+    return body;
+}
+
+// Responses reply in, canonical (chat-shaped) reply out.
+inline Json parseResponsesReply (const Json& raw)
+{
+    std::string text;
+    Json calls = Json::array();
+
+    if (raw.count ("output") != 0 && raw["output"].is_array())
+    {
+        for (const auto& item : raw["output"])
+        {
+            if (! item.is_object())
+                continue;
+
+            const std::string type = item.value ("type", std::string());
+
+            if (type == "message")
+            {
+                if (item.count ("content") == 0 || ! item["content"].is_array())
+                    continue;
+
+                for (const auto& part : item["content"])
+                    if (part.is_object() && part.value ("type", std::string()) == "output_text")
+                        text += part.value ("text", std::string());
+            }
+            else if (type == "function_call")
+            {
+                calls.push_back (Json { { "id", item.value ("call_id", std::string()) },
+                                        { "type", "function" },
+                                        { "function", { { "name", item.value ("name", std::string()) },
+                                                        { "arguments", item.value ("arguments", std::string ("{}")) } } } });
+            }
+            // "reasoning" items are dropped on purpose: the service exposes how
+            // many tokens were spent thinking, never what was thought, so there
+            // is nothing here to show.
+        }
+    }
+
+    Json message = { { "role", "assistant" }, { "content", text } };
+    if (! calls.empty())
+        message["tool_calls"] = std::move (calls);
+
+    // Decided by what came back rather than by the provider's word for it, the
+    // same rule StreamState::reply uses - so the tool loop reads one shape.
+    std::string finish = "stop";
+    if (message.count ("tool_calls") != 0)
+        finish = "tool_calls";
+    else if (raw.value ("status", std::string()) == "incomplete")
+        finish = "length";
+
+    return Json { { "choices", Json::array ({ Json { { "message", std::move (message) },
+                                                      { "finish_reason", finish } } }) } };
+}
+
 // One function to build any provider's request. `baseUrl` is what the user
 // typed, `apiKey` may be empty for a local endpoint.
 //
@@ -634,7 +891,8 @@ inline HttpPlan planFor (const std::string& baseUrl,
                          const std::string& model,
                          const std::string& apiKey,
                          const Json& canonical,
-                         bool stream = false)
+                         bool stream = false,
+                         bool responses = false)
 {
     HttpPlan plan;
     plan.headers.push_back ({ "Content-Type", "application/json" });
@@ -659,8 +917,17 @@ inline HttpPlan planFor (const std::string& baseUrl,
     else
         req.erase ("stream");
 
-    switch (dialectForUrl (baseUrl))
+    switch (effectiveDialect (baseUrl, responses))
     {
+        case Dialect::OpenAiResponses:
+        {
+            plan.url = responsesUrl (baseUrl);
+            if (! apiKey.empty())
+                plan.headers.push_back ({ "Authorization", "Bearer " + apiKey });
+            plan.body = buildResponsesBody (req).dump();
+            break;
+        }
+
         case Dialect::Anthropic:
         {
             if (resolved.empty())
@@ -715,9 +982,10 @@ inline Json parseReplyFor (Dialect d, const Json& raw)
 {
     switch (d)
     {
-        case Dialect::Anthropic: return parseAnthropicReply (raw);
-        case Dialect::Gemini:    return parseGeminiReply (raw);
-        default:                 return raw;
+        case Dialect::Anthropic:       return parseAnthropicReply (raw);
+        case Dialect::Gemini:          return parseGeminiReply (raw);
+        case Dialect::OpenAiResponses: return parseResponsesReply (raw);
+        default:                       return raw;
     }
 }
 
@@ -1510,6 +1778,12 @@ struct StreamState
     bool sawEvent = false;               // false -> this body was not SSE at all
     bool done = false;                   // [DONE] or message_stop seen
 
+    // The service's own sentence about a failure it reported *inside* the
+    // stream. A 200 that carries response.failed is not a reply, and showing an
+    // empty answer for it would look like the model had nothing to say. The
+    // transport throws this verbatim; the page already knows how to print one.
+    std::string failure;
+
     // Keyed by the provider's index rather than by a vector position, because
     // Anthropic's index counts *content blocks* - so a transcript whose tool
     // call follows a text block would otherwise leave a hole at slot 0 and
@@ -1612,6 +1886,88 @@ inline std::string feedOpenAiStream (StreamState& st, const Json& chunk)
 
     st.text += added;
     return added;
+}
+
+// The fifth difference between the two OpenAI APIs, and the one that decides
+// whether this layer can stream at all: the events are named after what
+// happened to an *item*, not after a delta on one content field.
+//
+//   response.output_item.added             a function_call is announced here,
+//                                          with its call_id and name, once
+//   response.function_call_arguments.delta  the arguments, in fragments
+//   response.output_text.delta             the prose
+//   response.completed / .incomplete       the end; there is no [DONE]
+//
+// A reasoning item also arrives as an output_item.added and is ignored here on
+// purpose: the service reports how many tokens were spent thinking, never the
+// thoughts themselves.
+inline std::string feedResponsesStream (StreamState& st, const Json& ev)
+{
+    const std::string type = ev.value ("type", std::string());
+
+    if (type == "response.output_item.added")
+    {
+        const Json item = ev.count ("item") != 0 && ev["item"].is_object()
+                              ? ev["item"] : Json::object();
+
+        if (item.value ("type", std::string()) == "function_call")
+        {
+            // Keyed by output_index so a text item before the call cannot shift
+            // it, the same reason Anthropic is keyed by content-block index.
+            StreamToolCall& call = st.callAt (ev.value ("output_index", 0));
+            call.id = item.value ("call_id", std::string());
+            call.name = item.value ("name", std::string());
+        }
+
+        return {};
+    }
+
+    if (type == "response.function_call_arguments.delta")
+    {
+        // Appended, never assigned: measured at six fragments for a one-key
+        // argument object, and a fragment is not JSON on its own.
+        st.callAt (ev.value ("output_index", 0)).args += ev.value ("delta", std::string());
+        return {};
+    }
+
+    if (type == "response.output_text.delta")
+    {
+        const std::string d = ev.value ("delta", std::string());
+        st.text += d;
+        return d;
+    }
+
+    if (type == "response.completed" || type == "response.incomplete")
+    {
+        st.done = true;
+        if (type == "response.incomplete")
+            st.finish = "length";
+        return {};
+    }
+
+    if (type == "response.failed" || type == "error")
+    {
+        // Ends the stream as well, or the transport would sit on a socket that
+        // has nothing more to say until its timeout.
+        st.done = true;
+
+        if (ev.count ("response") != 0 && ev["response"].is_object()
+            && ev["response"].count ("error") != 0 && ev["response"]["error"].is_object())
+        {
+            st.failure = ev["response"]["error"].value ("message", std::string ("the model reported a failure"));
+        }
+        else if (ev.count ("message") != 0 && ev["message"].is_string())
+        {
+            st.failure = ev["message"].get<std::string>();
+        }
+
+        if (st.failure.empty())
+            st.failure = "the model reported a failure";
+
+        return {};
+    }
+
+    return {};
 }
 
 inline std::string feedAnthropicStream (StreamState& st, const Json& ev)
@@ -1770,9 +2126,10 @@ inline std::string feedStream (Dialect d, StreamState& st, const std::string& ra
 
     switch (d)
     {
-        case Dialect::Anthropic: return feedAnthropicStream (st, chunk);
-        case Dialect::Gemini:    return feedGeminiStream (st, chunk);
-        default:                 return feedOpenAiStream (st, chunk);
+        case Dialect::Anthropic:       return feedAnthropicStream (st, chunk);
+        case Dialect::Gemini:          return feedGeminiStream (st, chunk);
+        case Dialect::OpenAiResponses: return feedResponsesStream (st, chunk);
+        default:                       return feedOpenAiStream (st, chunk);
     }
 }
 

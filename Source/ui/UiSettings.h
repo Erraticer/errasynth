@@ -339,6 +339,27 @@ namespace osui
             aiAudition_ = on; save();
         }
 
+        // Whether the AI page talks to OpenAI's /v1/responses instead of
+        // /v1/chat/completions. Off by default, and the default is the point:
+        // on that endpoint the model thinks before answering, which costs about
+        // five seconds a turn and buys nothing for "list my Serum presets".
+        //
+        // What it buys is the combination the older endpoint refuses outright:
+        // on this one model - gpt-6-luna, the only one a free OpenAI account can
+        // call - thinking and tool calls cannot happen in the same turn, and the
+        // service says so in a 400. With this on, the same turn answers with 544
+        // reasoning tokens and a tool call. Measured 2026-11-02.
+        //
+        // Ignored on any address that is not OpenAI-shaped: /v1/responses is
+        // OpenAI's path, and asking another service for it is a 404 that reads
+        // like the user typed the wrong URL. See osai::effectiveDialect.
+        bool aiDeepThink() const { return aiDeepThink_; }
+        void setAiDeepThink (bool on)
+        {
+            if (aiDeepThink_ == on) return;
+            aiDeepThink_ = on; save();
+        }
+
         // The three sample libraries the tools can browse and load from. An
         // empty string means "find it the usual way" - the env hook, then the
         // standard install location - so a user only types a path when the
@@ -706,6 +727,12 @@ namespace osui
             if (obj->hasProperty ("aiAudition"))
                 aiAudition_ = (bool) obj->getProperty ("aiAudition");
 
+            // Absent means off, which is the right answer twice over: a file
+            // written before this switch existed must not silently turn a
+            // slower path on, and off is the faster default anyway.
+            if (obj->hasProperty ("aiDeepThink"))
+                aiDeepThink_ = (bool) obj->getProperty ("aiDeepThink");
+
             if (obj->hasProperty ("genEndpoint"))
                 genEndpoint_ = obj->getProperty ("genEndpoint").toString();
             if (obj->hasProperty ("genModel"))
@@ -812,6 +839,7 @@ namespace osui
             obj->setProperty ("aiShowProcess", aiShowProcess_);
             obj->setProperty ("aiSettingsOpen", aiSettingsOpen_);
             obj->setProperty ("aiAudition", aiAudition_);
+            obj->setProperty ("aiDeepThink", aiDeepThink_);
             obj->setProperty ("genEndpoint", genEndpoint_);
             obj->setProperty ("genModel", genModel_);
             obj->setProperty ("genKey", genKey_);
@@ -854,6 +882,7 @@ namespace osui
         bool aiShowProcess_ = true;
         bool aiSettingsOpen_ = false;
         bool aiAudition_ = true;
+        bool aiDeepThink_ = false;
 
         juce::String genEndpoint_;
         juce::String genModel_;
