@@ -616,6 +616,109 @@ namespace osui
             juce::Slider::mouseExit (e);
         }
 
+        // ---- the wheel -------------------------------------------------------
+        //  A dial under a wheel is the gesture every plugin has and this one did
+        //  not. It was not missing, though: juce::Slider has had it all along
+        //  (scrollWheelEnabled defaults to true, juce_Slider.cpp:1281), so what
+        //  arrived here was *its* arithmetic - 3.5% of the travel per notch,
+        //  which on a 128-semitone cutoff is 4.5 semitones a click. This
+        //  replaces the arithmetic, not the gesture.
+        //
+        //  The step is a fraction of the range because ValueDetails has no step
+        //  field to walk: min / max / default_value / display_multiply /
+        //  value_scale and nothing else (vital/src/common/synth_parameters.h:26).
+        //  A fraction is also the right shape for the exponential parameters -
+        //  their raw value is a log domain, so 2% of it is 2% in octaves
+        //  wherever the dial sits, which is the same reason the drag is 250px
+        //  end to end.
+        //
+        //  Split out of mouseWheelMove so the cell can send a wheel that landed
+        //  on its *bar* down the same path: there the dial is at a zero
+        //  rectangle and would never see the event (see KnobCell).
+        void applyWheel (const juce::MouseWheelDetails& wheel, juce::ModifierKeys mods)
+        {
+            // A wheel while a button is held is the tail of somebody's drag, not
+            // a new gesture - JUCE's own slider declines it for that reason.
+            if (! isEnabled() || details_ == nullptr || mods.isAnyMouseButtonDown())
+                return;
+
+            // A dial has one axis, so whichever axis the device moved more is the
+            // one that was meant. Horizontal counts backwards, as it does in
+            // juce_Slider.cpp:1084.
+            const double delta = (double) (std::abs (wheel.deltaX) > std::abs (wheel.deltaY)
+                                               ? -wheel.deltaX : wheel.deltaY);
+            if (std::abs (delta) < 1.0e-7)
+                return;
+
+            const double notches = delta / kWheelNotchDelta * (wheel.isReversed ? -1.0 : 1.0);
+
+            // Shift for fine, Ctrl for coarse. Shift is the one worth knowing:
+            // 2% a notch is fine for a filter sweep and coarse for tuning.
+            double travel = 1.0;
+            if (mods.isShiftDown())                             travel = 0.1;
+            else if (mods.isCtrlDown() || mods.isCommandDown())  travel = 5.0;
+
+            const double span = (double) details_->max - (double) details_->min;
+            const double current = (double) getValue();
+
+            double next;
+            if (details_->string_lookup != nullptr)
+            {
+                // A labelled parameter is a list, so the only step that means
+                // anything is a whole one. KnobCell is only built for the
+                // others (ParamPanel.h:93-112 picks SwitchCell and ChoiceCell
+                // first), so this is a guard rather than a path.
+                next = std::round (current) + (notches > 0.0 ? 1.0 : -1.0);
+            }
+            else
+            {
+                next = current + notches * kWheelTravelPerNotch * travel * span;
+            }
+
+            next = juce::jlimit ((double) details_->min, (double) details_->max, next);
+            if (std::abs (next - current) < 1.0e-9)
+                return;
+
+            // A box being typed into has to go, or the number the user is
+            // editing sits over a value the wheel just moved. JUCE hides it for
+            // the same reason (juce_Slider.cpp:1084-1085).
+            hideTextBox (true);
+
+            // Sync, not async: the cell's change handler is what asks the engine
+            // and repaints the band, so the wheel has to travel the same road a
+            // drag does.
+            setValue (next, juce::sendNotificationSync);
+            updateText();
+            repaint();
+        }
+
+        void mouseWheelMove (const juce::MouseEvent& e,
+                             const juce::MouseWheelDetails& wheel) override
+        {
+            // JUCE's own slider guards against the same event arriving twice
+            // (juce_Slider.cpp:1071 - "sometimes duplicate wheel events seem to
+            // be sent"). Same test, and it also covers the second delivery this
+            // dial gets as a mouse listener event for its cell: that arrives with
+            // the same eventTime and stops here, so the value moves once.
+            if (e.eventTime == lastWheelTime_)
+                return;
+
+            lastWheelTime_ = e.eventTime;
+            applyWheel (wheel, e.mods);
+        }
+
+        // 0.234375 is one notch of a physical wheel as JUCE hands it over:
+        // WM_MOUSEWHEEL's +-120 halved and divided by 256
+        // (juce_win32_Windowing.cpp:2729-2737). Stating the step per notch,
+        // rather than per unit of delta, is what lets a trackpad - which sends a
+        // stream of small deltas instead - cover the same distance overall.
+        static constexpr double kWheelNotchDelta = 0.234375;
+
+        // Travel per notch as a fraction of the parameter's own range: fifty
+        // notches end to end. JUCE's own 3.5% is too coarse to aim with (4.5
+        // semitones a click on cutoff) and 2% is about what 5px of drag does.
+        static constexpr double kWheelTravelPerNotch = 0.02;
+
         // How many characters of *number* the box shows.
         //
         // Vital gives these controls five (kDefaultFormatLength,
@@ -862,6 +965,7 @@ namespace osui
         bool readoutHidden_ = false; // the number lives in the floating readout
         float baseValue_ = 0.0f;     // the engine's own value, modulation excluded
         bool live_ = false;          // a modulator is currently moving the readout
+        juce::Time lastWheelTime_;   // see mouseWheelMove: one wheel, one move
 
         std::function<moddrag::CollarHit (float)> collarProbe_;
         std::function<void (int)> collarHover_;       // -1 = nothing under the pointer

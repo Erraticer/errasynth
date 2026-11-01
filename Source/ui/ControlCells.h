@@ -1179,6 +1179,38 @@ namespace osui
             juce::Component::mouseExit (e);
         }
 
+        //  The whole cell claims the wheel, not only the dial.
+        //
+        //  A compact cell is a readout bar with its dial parked at a zero
+        //  rectangle (see resized), so a wheel over one used to fall through to
+        //  Component::mouseWheelMove - which hands the event to the parent
+        //  (juce_Component.cpp:2513) - and the page's Viewport scrolled, while a
+        //  dial in the cell beside it was turning. Two cells, one gesture, two
+        //  different answers.
+        //
+        //  Not calling the base class is the whole of the blocking: that is what
+        //  stops the event reaching the Viewport.
+        void mouseWheelMove (const juce::MouseEvent& e,
+                             const juce::MouseWheelDetails& wheel) override
+        {
+            // This cell is also a listener on the dial (see the constructor), so
+            // a wheel *over the dial* arrives here a second time, after the dial
+            // has already moved its own value. Only the cell's own area needs
+            // forwarding.
+            if (e.eventComponent == &knob_)
+                return;
+
+            knob_.applyWheel (wheel, e.mods);
+
+            updateReadoutBubble();
+
+            //  The bar draws its own number and the dial's write went straight
+            //  into the engine, so the next poll sees no change to repaint from -
+            //  the same defect mouseDoubleClick documents above.
+            if (compact_)
+                repaint();
+        }
+
         void mouseUp (const juce::MouseEvent& e) override
         {
             //  The band's drag settles here, on the way out, the same way the
