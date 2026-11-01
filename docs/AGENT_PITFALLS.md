@@ -572,12 +572,18 @@ standalone 的关窗是退出进程，FL 的是销毁 editor 而 processor 继�
    `juce_Slider.cpp:1071`），否则一格变两格。
 
 **步长**：`ValueDetails` 没有 step 字段（`vital/src/common/synth_parameters.h:26`），
-所以按**范围比例**走：一格 2%（50 格走完），Shift ×0.1，Ctrl ×5。指数参数（如
-`delay_frequency`）的 raw 是对数域，2% 的 raw 就是 2% 的八度，比例步长正好。
+所以按**范围比例**走：一格 1%（100 格走完），Shift ×0.1，Ctrl ×5。指数参数（如
+`delay_frequency`）的 raw 是对数域，1% 的 raw 就是 1% 的八度，比例步长正好。
 
-**已知边界**：引擎自己取整的参数（`osc_1_transpose`，-48..48）在 Shift 之后一格
-0.19 个半音 < 半个单位 ⇒ **一点不动**，20 格也不动。连续参数（`osc_1_phase` 0.5→0.506）
-正常。要治得给"至少一个显示单位"的下限，还没做。
+★ **但 `kIndexed` 参数不能走比例**（`ControlWidgets.h` 的 `wholeUnits` 分支）：
+transpose 的量程是 96 个半音，1% = 0.96 个半音，引擎取整后**原地不动** ⇒ 滚轮看起来彻底坏了。
+73 个 `kIndexed` 参数（transpose / pitch_bend_range / polyphony / delay_tempo …）
+一律**一格 1 个整数单位**，Ctrl ×5，Shift 无可再细因而不起作用。
+判据用 `value_scale == kIndexed || string_lookup != nullptr`，不要按参数名硬编码。
+
+**已修**（`ws/wheel-fine`）：此前 `osc_1_transpose` 一格 1.92 个半音、Shift 后 0.19 < 半个
+单位所以一动不动（20 格也不动）。现在它走 `wholeUnits`，一格正好 1 个半音。
+连续参数（`osc_1_phase`）照旧走比例，Shift 仍然 ×0.1。
 
 **验收**：`tools/errasynth_wheel_probe.py`（真滚轮 + `mouse_event`，**不能**用
 PostMessage，JUCE 忽略合成 WM_*MOUSE；坐标按 `客户区宽/1060` 现算）。

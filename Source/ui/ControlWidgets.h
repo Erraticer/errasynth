@@ -628,9 +628,12 @@ namespace osui
         //  field to walk: min / max / default_value / display_multiply /
         //  value_scale and nothing else (vital/src/common/synth_parameters.h:26).
         //  A fraction is also the right shape for the exponential parameters -
-        //  their raw value is a log domain, so 2% of it is 2% in octaves
+        //  their raw value is a log domain, so 1% of it is 1% in octaves
         //  wherever the dial sits, which is the same reason the drag is 250px
         //  end to end.
+        //
+        //  Parameters that are a whole number of something take a different
+        //  road; see kIndexed below.
         //
         //  Split out of mouseWheelMove so the cell can send a wheel that landed
         //  on its *bar* down the same path: there the dial is at a zero
@@ -651,27 +654,44 @@ namespace osui
                 return;
 
             const double notches = delta / kWheelNotchDelta * (wheel.isReversed ? -1.0 : 1.0);
-
-            // Shift for fine, Ctrl for coarse. Shift is the one worth knowing:
-            // 2% a notch is fine for a filter sweep and coarse for tuning.
-            double travel = 1.0;
-            if (mods.isShiftDown())                             travel = 0.1;
-            else if (mods.isCtrlDown() || mods.isCommandDown())  travel = 5.0;
-
-            const double span = (double) details_->max - (double) details_->min;
             const double current = (double) getValue();
 
+            // Two kinds of parameter, two kinds of step.
+            //
+            // kIndexed is a whole number of something - semitones, voices, an
+            // enum slot - and a fraction of one is not a smaller step there, it
+            // is no step at all: 1% of transpose's 96-semitone range is 0.96,
+            // and the engine rounds that straight back to where it started, so
+            // the wheel looks dead. These walk exactly one unit a notch, which
+            // is also what the readout is showing.
+            //
+            // A labelled parameter (string_lookup) is a list for the same
+            // reason. KnobCell is only built for the others (ParamPanel.h:93-112
+            // picks SwitchCell and ChoiceCell first), so that half is a guard
+            // rather than a path.
+            const bool wholeUnits = details_->value_scale == vital::ValueDetails::kIndexed
+                                 || details_->string_lookup != nullptr;
+
+            const double span = (double) details_->max - (double) details_->min;
+
             double next;
-            if (details_->string_lookup != nullptr)
+            if (wholeUnits)
             {
-                // A labelled parameter is a list, so the only step that means
-                // anything is a whole one. KnobCell is only built for the
-                // others (ParamPanel.h:93-112 picks SwitchCell and ChoiceCell
-                // first), so this is a guard rather than a path.
-                next = std::round (current) + (notches > 0.0 ? 1.0 : -1.0);
+                // Shift has nothing left to divide - one unit already is the
+                // smallest step - so only the coarse modifier means anything.
+                const bool coarse = mods.isCtrlDown() || mods.isCommandDown();
+                const double units = coarse ? 5.0 : 1.0;
+                next = std::round (current) + (notches > 0.0 ? units : -units);
             }
             else
             {
+                // Shift for fine, Ctrl for coarse. 1% a notch is a hundred
+                // notches end to end, which on a 128-semitone cutoff is about
+                // 1.3 semitones a click: aimable without feeling sluggish.
+                double travel = 1.0;
+                if (mods.isShiftDown())                             travel = 0.1;
+                else if (mods.isCtrlDown() || mods.isCommandDown())  travel = 5.0;
+
                 next = current + notches * kWheelTravelPerNotch * travel * span;
             }
 
@@ -714,10 +734,12 @@ namespace osui
         // stream of small deltas instead - cover the same distance overall.
         static constexpr double kWheelNotchDelta = 0.234375;
 
-        // Travel per notch as a fraction of the parameter's own range: fifty
-        // notches end to end. JUCE's own 3.5% is too coarse to aim with (4.5
-        // semitones a click on cutoff) and 2% is about what 5px of drag does.
-        static constexpr double kWheelTravelPerNotch = 0.02;
+        // Travel per notch as a fraction of the parameter's own range: a
+        // hundred notches end to end. JUCE's own 3.5% was too coarse to aim
+        // with (4.5 semitones a click on cutoff); 1% is what about 2.5px of
+        // drag does, so a notch and a small nudge agree. Indexed parameters
+        // ignore this and step by one whole unit.
+        static constexpr double kWheelTravelPerNotch = 0.01;
 
         // How many characters of *number* the box shows.
         //
