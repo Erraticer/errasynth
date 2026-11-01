@@ -235,7 +235,25 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
                 //  once a shortlist exists.  Callers that want it ask.
                 const bool withMeta = request.value ("meta", false);
 
-                std::vector<const ErraSynthAudioProcessor::PresetEntry*> matched;
+                //  A name query, because `style` cannot answer most of the
+                //  library: 62% of it states no style at all, so a caller after
+                //  "that deep bass" had only a root and paging to work with.
+                //  Every word in `q` must appear somewhere in the entry's name -
+                //  library, folders, file - in any order and any case, so
+                //  "simple bass" finds "Serum/.../BS - Simple Bass 3" and
+                //  "Vital/.../BA - Deep Bass" alike, and "bass simple" finds the
+                //  same two.
+                //
+                //  `q` narrows `matched` only. `total` keeps counting the whole
+                //  visible library, so a reply cannot be read as a library that
+                //  shrank - the same rule `library` and `style` already follow.
+                const juce::String query
+                    = juce::String (request.value ("q", std::string())).trim();
+                const juce::StringArray words
+                    = query.isEmpty() ? juce::StringArray()
+                                      : juce::StringArray::fromTokens (query, " \t-_/", "");
+
+                std::vector<const ErraSynthAudioProcessor::PresetEntry*> candidates;
                 for (const auto& e : entries)
                     //  A root is identified by which folder it is, not by how it
                     //  was typed, and the tool description spells these names in
@@ -249,7 +267,54 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
                     //  this is the same rule, not a new one.
                     if ((only.isEmpty() || e.library.equalsIgnoreCase (only))
                         && ! isExcluded (e.library) && styleMatches (e))
-                        matched.push_back (&e);
+                        candidates.push_back (&e);
+
+                //  With thousands of hits the first page decides whether the
+                //  caller keeps reading, so the order is part of the answer: a
+                //  word that *starts* the file name is what someone typing it
+                //  usually means ("Bass - Acid" before "BA - Deep Bass"), and
+                //  everything else keeps the scan's name order.
+                auto leafOf = [] (const juce::String& n)
+                {
+                    return n.fromLastOccurrenceOf ("/", false, false);
+                };
+
+                auto nameScore = [&words, &leafOf] (const ErraSynthAudioProcessor::PresetEntry& e)
+                {
+                    const juce::String leaf = leafOf (e.name);
+                    int s = 0;
+                    for (const auto& w : words)
+                        if (leaf.containsIgnoreCase (w))
+                            ++s;
+                    if (! words.isEmpty() && leaf.startsWithIgnoreCase (words[0]))
+                        s += 2;
+                    return s;
+                };
+
+                std::vector<const ErraSynthAudioProcessor::PresetEntry*> matched;
+                if (words.isEmpty())
+                {
+                    matched = candidates;
+                }
+                else
+                {
+                    for (auto* e : candidates)
+                    {
+                        bool everywhere = true;
+                        for (const auto& w : words)
+                            if (! e->name.containsIgnoreCase (w))
+                            {
+                                everywhere = false;
+                                break;
+                            }
+                        if (everywhere)
+                            matched.push_back (e);
+                    }
+
+                    std::stable_sort (matched.begin(), matched.end(),
+                                      [&nameScore] (auto* a, auto* b)
+                                      { return nameScore (*a) > nameScore (*b); });
+                }
 
                 // `total` counts what this reply can reach, so an excluded root
                 // is outside it the same way it is outside `roots` and `files`:
@@ -319,8 +384,40 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
                 b["total"] = all;              // every preset, in a visible root
                 if (! leftOut.empty())
                     b["excluded"] = leftOut;   // roots that exist but are hidden
-                b["matched"] = count;          // after the `library` filter
+                if (query.isNotEmpty())
+                    b["query"] = query.toStdString();
+                b["matched"] = count;          // after `library`, `style` and `q`
                 b["offset"] = offset;
+
+                //  Zero hits is the one answer that invites guessing: the caller
+                //  cannot tell "the library has no such patch" from "your words
+                //  were wrong", so it starts inventing spellings - which is how
+                //  four guessed paths in a row happen. Quoting the nearest names
+                //  that share at least one word is the same courtesy `preset
+                //  load` already pays, and it costs one pass over what this call
+                //  already filtered.
+                if (! words.isEmpty() && matched.empty() && ! candidates.empty())
+                {
+                    std::vector<std::pair<int, const ErraSynthAudioProcessor::PresetEntry*>> partial;
+                    for (auto* e : candidates)
+                    {
+                        int shared = 0;
+                        for (const auto& w : words)
+                            if (e->name.containsIgnoreCase (w))
+                                ++shared;
+                        if (shared > 0)
+                            partial.emplace_back (shared, e);
+                    }
+                    std::stable_sort (partial.begin(), partial.end(),
+                                      [] (const auto& x, const auto& y)
+                                      { return x.first > y.first; });
+
+                    Json near = Json::array();
+                    for (size_t i = 0; i < partial.size() && i < 5; ++i)
+                        near.push_back (partial[i].second->name.toStdString());
+                    if (! near.empty())
+                        b["near"] = near;
+                }
 
                 //  A filtered call still reports the whole tally: narrowing to
                 //  "Pad" and then being told only that "Pad" exists would make

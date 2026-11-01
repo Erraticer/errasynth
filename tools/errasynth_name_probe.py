@@ -310,6 +310,95 @@ if last_spelled:
           typo_ext.get("ok") is False and "no such preset" in error_of(typo_ext),
           "reply=%s" % json.dumps(typo_ext)[:150])
 
+# ---- 7. finding a sound by what it is called -----------------------------
+#
+# `style` cannot answer most of this library: 62% of it states no style at all,
+# so before `q` the only way to reach "that deep bass" was to page through
+# thousands of names a hundred at a time. Every check here is also a check that
+# the filter is *running*: a build that ignored `q` would answer with the whole
+# library, so each one asserts on the entries that came back, not on a count
+# alone. (A count-only check would pass on a build that dropped the argument.)
+whole = call(cmd="preset", action="list")
+total_names = whole.get("total") or 0
+
+
+def names_of(reply):
+    return [f["name"] for f in (reply.get("files") or [])]
+
+
+both = call(cmd="preset", action="list", q="bass pluck", limit=100)
+flipped = call(cmd="preset", action="list", q="pluck bass", limit=100)
+hit_both = [n for n in names_of(both) if "bass" in n.lower() and "pluck" in n.lower()]
+check("a two-word query returns only names holding both words",
+      bool(both.get("files")) and len(hit_both) == len(both.get("files")),
+      "matched=%s of %d returned, holding both=%d, e.g. %s"
+      % (both.get("matched"), len(both.get("files")), len(hit_both),
+         (names_of(both) or ["-"])[0][:56]))
+check("and the words may be given in either order",
+      (both.get("matched") or 0) > 0 and both.get("matched") == flipped.get("matched")
+          and (both.get("matched") or 0) < total_names,
+      "bass pluck=%s  pluck bass=%s  of %s"
+      % (both.get("matched"), flipped.get("matched"), total_names))
+
+lower = call(cmd="preset", action="list", q="deep", limit=60)
+upper = call(cmd="preset", action="list", q="DEEP", limit=60)
+hit_deep = [n for n in names_of(lower) if "deep" in n.lower()]
+check("case does not matter, and only matching names come back",
+      bool(lower.get("files")) and len(hit_deep) == len(lower.get("files"))
+          and lower.get("matched") == upper.get("matched"),
+      "matched deep=%s DEEP=%s, holding 'deep'=%d/%d"
+      % (lower.get("matched"), upper.get("matched"), len(hit_deep),
+         len(lower.get("files"))))
+
+# The order is part of the answer: with 1082 names holding "bass" and 242 of them
+# *starting* with it, a page that interleaved the two would make the caller page
+# for the obvious match. Stripping the library/folder prefix first is what makes
+# "starts the file name" mean the file name.
+page = call(cmd="preset", action="list", q="bass", limit=100)
+leaves = [n.rsplit("/", 1)[-1].lower() for n in names_of(page)]
+starts = [i for i, leaf in enumerate(leaves) if leaf.startswith("bass")]
+rest = [i for i, leaf in enumerate(leaves) if not leaf.startswith("bass")]
+ordered = (min(rest) > max(starts)) if (starts and rest) else bool(starts)
+check("names that start with the word are listed before the rest",
+      ordered,
+      "page of %d: starts-with=%d, later=%d%s"
+      % (len(leaves), len(starts), len(rest), "" if rest else " (whole page starts)"))
+
+vital_all = call(cmd="preset", action="list", library="Vital")
+vital_q = call(cmd="preset", action="list", library="Vital", q="pad", limit=50)
+hit_vital = [n for n in names_of(vital_q) if "pad" in n.lower()]
+check("a query narrows inside the library that was asked for",
+      bool(vital_q.get("files")) and len(hit_vital) == len(vital_q.get("files"))
+          and (vital_q.get("matched") or 0) < (vital_all.get("matched") or 0),
+      "Vital: %s of %s, holding 'pad'=%d/%d"
+      % (vital_q.get("matched"), vital_all.get("matched"), len(hit_vital),
+         len(vital_q.get("files"))))
+
+# Zero hits is where guessing starts, so the answer quotes what it could have
+# been -- but only when it has something to quote.
+miss = call(cmd="preset", action="list", q="bass zzzznotaword")
+check("a query that matches nothing quotes the nearest names",
+      miss.get("matched") == 0 and bool(miss.get("near"))
+          and len(miss["near"]) <= 5,
+      "matched=%s near=%s" % (miss.get("matched"), (miss.get("near") or [])[:2]))
+check("...and those names do share the word that did match",
+      all("bass" in n.lower() for n in (miss.get("near") or []))
+          and bool(miss.get("near")),
+      "near=%s" % (miss.get("near") or [])[:2])
+
+junk = call(cmd="preset", action="list", q="zzzznotapreset")
+check("a word nothing shares answers empty, not an error",
+      junk.get("matched") == 0 and junk.get("ok") is not False
+          and not error_of(junk) and not junk.get("near"),
+      "matched=%s near=%s error=%s"
+      % (junk.get("matched"), junk.get("near"), error_of(junk)[:60]))
+
+# A filtered reply must not look like a smaller library: `total` is what this
+# caller is allowed to see, and it stays put whatever `q` says.
+check("a query does not shrink the total it reports",
+      both.get("total") == total_names and total_names > 0,
+      "q reply total=%s, unfiltered total=%s" % (both.get("total"), total_names))
+
 for p in (ed,):
     p.terminate()
     try:

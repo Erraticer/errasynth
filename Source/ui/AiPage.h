@@ -4280,9 +4280,15 @@ private:
                                  "a patch from there does not arrive as the patch it is, "
                                  "and a name in a listing would hide that. Answers with "
                                  "each root and its count, then a page of names; pass "
-                                 "`library` to work through one of them. Use them as a "
-                                 "style library to learn from.",
+                                 "`library` to work through one of them. Most of this "
+                                 "library carries no style label, so to find a sound by "
+                                 "what it is called pass `q` - a few words from the name, "
+                                 "in any order ('deep bass' finds 'BA - Deep Bass'). "
+                                 "Use them as a style library to learn from.",
                   Json { { "library", pStr ("optional: errasynth, serum or vital") },
+                         { "q", pStr ("optional: words from the name, any order - every "
+                                      "word must appear. Results with the word starting "
+                                      "the file name come first") },
                          { "offset", pNum ("optional: skip this many, for paging") } }),
             tool ("preset_load", "Load a preset by the name preset_list gave you. That "
                                  "name carries its library and its path, e.g. "
@@ -5357,10 +5363,12 @@ private:
             // hundred long names still do not fit.  Either way the reply carries
             // each root and its count, the total and the offset it was read at,
             // so the model can always see what it is not being shown and ask for
-            // the rest - by library, or by offset.
+            // the rest - by library, by `q`, or by offset.
             req = { { "cmd", "preset" }, { "action", "list" }, { "limit", 100 } };
             if (opt ("library"))
                 req["library"] = args["library"].get<std::string>();
+            if (opt ("q"))
+                req["q"] = args["q"].get<std::string>();
             if (opt ("offset"))
                 req["offset"] = args["offset"].get<int>();
 
