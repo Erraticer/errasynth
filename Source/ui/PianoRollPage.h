@@ -3192,12 +3192,15 @@ namespace osui
 
         // Everything else scrolls the view vertically, three rows per notch.
         //
-        // Handled here rather than handed to the Viewport. Two things made "let the
-        // viewport have it" produce nothing at all: Component::mouseWheelMove does
-        // not bubble to the parent, and Viewport::useMouseWheelMoveIfNeeded() also
-        // refuses a wheel when its scrollbars are hidden. This is the same idiom
-        // SampleZoneOverlay uses: read the sign, move by a fixed step, let
-        // setViewPosition clamp.
+        // Handled here rather than handed to the Viewport, because "let the
+        // viewport have it" produced nothing at all: the event does travel up the
+        // parent chain (Component::mouseWheelMove, juce_Component.cpp:2513), but
+        // Viewport::useMouseWheelMoveIfNeeded() refuses a wheel when its scrollbars
+        // are hidden (juce_Viewport.cpp:538-540, allowScrollingWithoutScrollbarV is
+        // off by default). An earlier version of this comment blamed the bubble
+        // instead; it is the scrollbar test that is doing the refusing.
+        // This is the same idiom SampleZoneOverlay uses: read the sign, move by a
+        // fixed step, let setViewPosition clamp.
         {
             const float delta = wheel.deltaY != 0.0f ? wheel.deltaY : -wheel.deltaX;
 

@@ -548,3 +548,37 @@ standalone 的关窗是退出进程，FL 的是销毁 editor 而 processor 继�
 
 **验收**：`tools/errasynth_name_probe.py`，15 项，钉住上面每一条（含"前缀拼错给
 `filter_` 而不是空"和"能匹配的前缀仍然正常重置"，后者防止前者靠"把 reset 弄坏"通过）。
+
+## 17. 轮子给谁：JUCE 的 Slider 本来就有，拦不住页面是因为**冒泡**，不是因为没人管
+
+**症状**：以为"旋钮没有滚轮支持"，其实是 `juce::Slider` 一直有
+（`scrollWheelEnabled` 默认 true，`juce_Slider.cpp:1281`）——只是它的步长是
+**每次一格 3.5% 的行程**（`deltaY 0.234375 × 0.15`，`getMouseWheelDelta:1051`），
+在 128 半音的 cutoff 上一格跳 4.5 个半音。
+
+**三条判据，全部实测过，别再按猜想改**：
+
+1. `Component::mouseWheelMove` **会**冒泡给父组件（`juce_Component.cpp:2513`，注释原文
+   "the base class just passes this event up to its parent"）。**吞掉滚轮 = 覆写之后
+   不调基类**；`juce_Slider.cpp:1058` 的 `if (! (isEnabled() && pimpl->mouseWheelMove(...)))
+   Component::mouseWheelMove(...)` 就是这个意思——pimpl 认了，就不再给 Viewport。
+   （`PianoRollPage.h` 里那句"does not bubble"是错的，已更正：真正让 Viewport 不滚的是
+   `useMouseWheelMoveIfNeeded` 在**滚动条隐藏时不认**，`juce_Viewport.cpp:538`。）
+2. **圆盘救不了读数条**。紧凑单元格把 dial 挪到零矩形（`KnobCell::resized`），
+   滚轮落在 cell 上，圆盘的 `mouseWheelMove` 根本不会被调到 ⇒ cell 必须自己转发。
+3. cell 同时是 dial 的 mouse listener（`ControlWidgets.h` 的
+   `knob_.addMouseListener (this, false)`），所以**滚轮打在圆盘上时 cell 会收到第二遍**，
+   同一 `eventTime`。靠 `e.eventTime == lastWheelTime_` 去重（JUCE 自己也这么防重复事件，
+   `juce_Slider.cpp:1071`），否则一格变两格。
+
+**步长**：`ValueDetails` 没有 step 字段（`vital/src/common/synth_parameters.h:26`），
+所以按**范围比例**走：一格 2%（50 格走完），Shift ×0.1，Ctrl ×5。指数参数（如
+`delay_frequency`）的 raw 是对数域，2% 的 raw 就是 2% 的八度，比例步长正好。
+
+**已知边界**：引擎自己取整的参数（`osc_1_transpose`，-48..48）在 Shift 之后一格
+0.19 个半音 < 半个单位 ⇒ **一点不动**，20 格也不动。连续参数（`osc_1_phase` 0.5→0.506）
+正常。要治得给"至少一个显示单位"的下限，还没做。
+
+**验收**：`tools/errasynth_wheel_probe.py`（真滚轮 + `mouse_event`，**不能**用
+PostMessage，JUCE 忽略合成 WM_*MOUSE；坐标按 `客户区宽/1060` 现算）。
+`--all` 把 852 个参数前后各读一遍，只报变了的，所以"顺手动了别人"这件事骗不过去。
