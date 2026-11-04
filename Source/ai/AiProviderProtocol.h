@@ -2909,9 +2909,11 @@ inline Json readNoteTool()
         "already in your instructions, so call this only when they say it was cut "
         "short, or when the user asks what you have written down. Takes no "
         "arguments.";
+    // No `required` key: read_note takes no arguments, and an empty array there
+    // says the same thing as leaving it out - at 14 bytes a request. The page's
+    // tool() builder drops it for the same reason; this schema is built by hand.
     function["parameters"] = Json { { "type", "object" },
-                                    { "properties", Json::object() },
-                                    { "required", Json::array() } };
+                                    { "properties", Json::object() } };
 
     Json tool = Json::object();
     tool["type"] = "function";
@@ -2939,11 +2941,10 @@ inline Json writeNoteTool()
         "Append one short note about this user to the file you keep about them. "
         "Write when you learn something durable and about *them*: a word they use "
         "for a sound, a correction they had to make twice, a folder they keep "
-        "their material in. Not a log of what you just did - that is the "
+        "their material in. Not a log of what you did - that is the "
         "conversation, and it is discarded on purpose. Not parameter values - "
-        "presets are the truth for those, and a copy here goes stale the moment "
-        "one is edited. One sentence per call; the user can read and edit the "
-        "file.";
+        "presets are the truth for those. One sentence per call; the user can "
+        "read and edit the file.";
     function["parameters"] = parameters;
 
     Json tool = Json::object();

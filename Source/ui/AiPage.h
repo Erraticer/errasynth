@@ -4338,13 +4338,23 @@ private:
             props = Json::object();
         }
 
+        // An empty "required" says exactly what leaving it out says - every
+        // argument is optional - and costs 14 bytes in every request, for every
+        // tool that has no argument it must have. Seventeen of them here, so the
+        // key was worth 240 bytes a request to say nothing. Leaving it out is
+        // also the shape that cannot be got wrong: the bug this function already
+        // shipped once was `"required": {}` in that slot, and neither `{}` nor a
+        // missing key can be mistaken for an array of names.
+        Json parameters = { { "type", "object" }, { "properties", props } };
+        if (! required.empty())
+            parameters["required"] = required;
+
         return {
             { "type", "function" },
             { "function",
               { { "name", name },
                 { "description", desc },
-                { "parameters",
-                  { { "type", "object" }, { "properties", props }, { "required", required } } } } }
+                { "parameters", std::move (parameters) } } }
         };
     }
 
@@ -4412,11 +4422,10 @@ private:
                   Json { { "source", pStr ("source name") },
                          { "destination", pStr ("parameter name") } },
                   Json { "source", "destination" }),
-            tool ("mod_set", "Change the knobs of one modulation connection: amount, "
-                             "power, bipolar, stereo, bypass. Name the connection by its "
-                             "source and destination, the pair mod_connect takes, rather "
-                             "than by slot number - a slot means a different link the "
-                             "moment the matrix is rewired, and a pair never does.",
+            tool ("mod_set", "Change the knobs of one modulation connection. Name it by "
+                             "source and destination (the pair mod_connect takes), not by "
+                             "slot number - a slot means a different link the moment the "
+                             "matrix is rewired.",
                   Json { { "source", pStr ("source name from mod_sources") },
                          { "destination", pStr ("destination name") },
                          { "amount", pNum ("optional depth") },
@@ -4430,19 +4439,19 @@ private:
             // into something musical - a rise that waits and then snaps, a sag in the
             // middle - instead of a straight line, which is the difference between a
             // modulation that is heard as movement and one that is heard as a fade.
-            tool ("mod_curve", "Read or rewrite one modulation connection's remap curve - "
-                               "the shape between a source and its amount. Name the link "
-                               "by slot (from mod_list) or by source+destination. "
-                               "op=get (default) reads it; op=set writes `points`; "
-                               "op=preset applies a named shape (linear, triangle, square, "
-                               "sin, saw_up, saw_down); op=reset, op=flip (axis=horizontal "
-                               "or vertical), op=samples and op=probe are the rest.",
-                  Json { { "op", pStr ("get (default), set, preset, reset, flip, samples or probe") },
+            tool ("mod_curve", "Read or rewrite one modulation connection's remap curve. "
+                               "Name the link by slot (from mod_list) or by "
+                               "source+destination. op=get (default) reads, op=set writes "
+                               "`points`, op=preset applies a named shape, op=reset, "
+                               "op=flip (axis), op=samples, op=probe.",
+                  Json { { "op", pStr ("get (default), set, preset, reset, flip, samples "
+                                       "or probe - the shape names for op=preset are "
+                                       "linear, triangle, square, sin, saw_up, saw_down") },
                          { "slot", pNum ("the link's slot, from mod_list") },
                          { "source", pStr ("or name the link by source") },
                          { "destination", pStr ("...and destination") },
-                         { "points", pArr ("for op=set: [[x, y], [x, y, power], ...]. Both x "
-                                           "and y run 0..1, x must not decrease, and power "
+                         { "points", pArr ("for op=set: [[x, y], [x, y, power], ...] - x "
+                                           "and y run 0..1, x must not decrease, power "
                                            "bends the segment between two points") },
                          { "name", pStr ("for op=preset: the shape name") },
                          { "axis", pStr ("for op=flip: horizontal or vertical") },
@@ -4456,13 +4465,13 @@ private:
                                  "this before wiring rather than guessing one.",
                   Json::object()),
             tool ("mod_destinations", "Check which controls may be modulated, and by "
-                                      "which kind of source. There are hundreds, too many "
-                                      "to send whole, so this answers with the two totals "
-                                      "plus a sample; pass `prefix` to get every match for "
-                                      "one family (osc_1_, filter_1_, env_2_, reverb_). A "
-                                      "destination is a control name, so list is the other "
-                                      "half of this: a name in list that this refuses is "
-                                      "simply not modulatable.",
+                                      "which kind of source. There are hundreds, so this "
+                                      "answers with the two totals plus a sample; pass "
+                                      "`prefix` to get every match for one family (osc_1_, "
+                                      "filter_1_, env_2_, reverb_). A destination is a "
+                                      "control name, so list is the other half of this: a "
+                                      "name in list that this refuses is simply not "
+                                      "modulatable.",
                   Json { { "prefix", pStr ("optional: osc_1_, filter_1_, lfo_2_, reverb_ ...") } }),
             tool ("note_on", "Play the built-in keyboard so the user hears it live. What "
                              "you hold is released when your turn ends, so this is for "
@@ -4486,19 +4495,16 @@ private:
             // change was an inference. It renders one note offline and reports
             // measurements of the result - see howto/measure.md for how to read
             // them and why one measurement per idea is the budget.
-            tool ("measure", "Render a note offline and measure what came out: level "
-                             "(rmsDb, peakDb, crest), brightness (centroidHz, "
-                             "bandwidthHz, zcr), an eight-band energy profile "
-                             "(bandsDb), stereo width (sideToMidDb, correlation), "
-                             "attack time, and a fingerprint. Nothing is played "
-                             "aloud, and you cannot hear - this is how you find out "
-                             "whether a change did what you meant. Measure at the "
-                             "note the patch is for: a bass patch read at C4 looks "
-                             "bright and thin, which is the note's fault, not the "
-                             "patch's. The render briefly pauses the audio, so "
-                             "measure once per idea rather than after every set, and "
-                             "compare fingerprints to tell 'nothing moved' from "
-                             "'moved a little'.",
+            tool ("measure", "Render a note offline and measure it: level (rmsDb, peakDb, "
+                             "crest), brightness (centroidHz, bandwidthHz, zcr), "
+                             "eight-band profile (bandsDb), width (sideToMidDb, "
+                             "correlation), attack time, fingerprint. Nothing is played "
+                             "aloud - you cannot hear, so this is how you learn whether a "
+                             "change did what you meant. Measure at the note the patch is "
+                             "for: a bass read at C4 looks bright and thin, which is the "
+                             "note's fault. The render pauses the audio briefly, so "
+                             "measure once per idea, and compare fingerprints to tell "
+                             "'nothing moved' from 'moved a little'.",
                   Json { { "note", pNum ("midi note to measure, default 60") },
                          { "seconds", pNum ("how much to render, 0.05 to 30, default 2 - shorter is noisier") },
                          { "velocity", pNum ("0 to 1, default 0.8") } }),
@@ -4517,19 +4523,17 @@ private:
                                  "before writing notes, so what you add sits with what is "
                                  "already there rather than replacing it.",
                   Json::object()),
-            tool ("pattern_set", "Replace the piano roll's notes with the ones you give. "
-                                 "This replaces rather than adds, so anything already there "
-                                 "is gone - read pattern_get first and pass back the notes "
-                                 "you mean to keep. Positions are in steps by default (a "
-                                 "sixteenth, 24 ticks, so 16 steps is one bar of 4/4), and "
-                                 "`length` is how many steps the loop is. Each note is "
-                                 "{start, pitch, velocity, length}, or an array "
+            tool ("pattern_set", "Replace the piano roll's notes - it replaces, it does not "
+                                 "add, so read pattern_get first and pass back the notes you "
+                                 "mean to keep. Positions are in steps (a sixteenth, 24 "
+                                 "ticks; 16 steps is one bar of 4/4) unless units=ticks. "
+                                 "Each note is {start, pitch, velocity, length} or "
                                  "[start, pitch, velocity, length].",
                   Json { { "length", pNum ("loop length in steps, default 16") },
                          { "swing", pNum ("0..1, default 0") },
                          { "notes", pArr ("[{start, pitch, velocity, length}, ...]") },
-                         { "units", pStr ("steps (default) or ticks, to feed pattern_get "
-                                          "back unchanged") } }),
+                         { "units", pStr ("steps (default) or ticks - use ticks to feed "
+                                          "pattern_get back unchanged") } }),
             tool ("pattern_clear", "Empty the piano roll, and silence anything still "
                                    "sounding from it.", Json::object()),
             tool ("pattern_load", "Put a pattern back from the `data` string pattern_get "
@@ -4543,20 +4547,17 @@ private:
                                     "into a DAW. Answers with the path and its size.",
                   Json::object()),
             tool ("preset", "Name of the currently loaded preset.", Json::object()),
-            tool ("preset_list", "List the user's presets. The library is three roots - "
-                                 "errasynth (the synth's own folder), serum (Serum 1) and "
-                                 "vital - indexed where they already live, so this is "
-                                 "everything the user has that imports faithfully, "
-                                 "thousands of presets. A fourth root, Serum 2, exists on "
-                                 "disk but is never listed: its importer is unfinished, so "
-                                 "a patch from there does not arrive as the patch it is, "
-                                 "and a name in a listing would hide that. Answers with "
-                                 "each root and its count, then a page of names; pass "
-                                 "`library` to work through one of them. Most of this "
-                                 "library carries no style label, so to find a sound by "
-                                 "what it is called pass `q` - a few words from the name, "
-                                 "in any order ('deep bass' finds 'BA - Deep Bass'). "
-                                 "Use them as a style library to learn from.",
+            tool ("preset_list", "List the user's presets: errasynth (the synth's own "
+                                 "folder), serum (Serum 1) and vital, indexed where they "
+                                 "already live - thousands of patches that import "
+                                 "faithfully. Serum 2 is never listed: its importer is "
+                                 "unfinished, so a patch from there does not arrive as the "
+                                 "patch it is. Answers with each root and its count, then a "
+                                 "page of names; pass `library` to work through one of them. "
+                                 "Most of this library carries no style label, so find a "
+                                 "sound by what it is called with `q` - a few words from "
+                                 "the name, in any order ('deep bass' finds 'BA - Deep "
+                                 "Bass'). Use the library as style material to learn from.",
                   Json { { "library", pStr ("optional: errasynth, serum or vital") },
                          { "q", pStr ("optional: words from the name, any order - every "
                                       "word must appear. Results with the word starting "
@@ -4573,9 +4574,9 @@ private:
             tool ("import_preset", "Load a preset from an absolute path - .fxp, "
                                    ".SerumPreset, .vital or .errasynth - including files "
                                    "outside the libraries preset_list indexes. The same "
-                                   "load as preset_load, addressed by path instead of by "
-                                   "name, and the way to reach a preset the user names by "
-                                   "where it sits rather than by what it is called.",
+                                   "load as preset_load, addressed by path: for a preset "
+                                   "the user names by where it sits rather than by what it "
+                                   "is called.",
                   Json { { "path", pStr ("absolute path to a preset file") } },
                   Json { "path" }),
             // The other half of the preset pair. Without it the page could load a
@@ -4585,8 +4586,7 @@ private:
                           "it after this session. Give an absolute path; the extension "
                           "picks the format (.errasynth is plain readable text, .vital is "
                           "the engine's own, .fxp is Serum 1). A file that already exists "
-                          "is refused unless you pass overwrite, because replacing someone "
-                          "else's patch is not yours to decide - if the name is taken, "
+                          "is refused unless you pass overwrite - if the name is taken, "
                           "save under a different one instead of forcing it.",
                   Json { { "path", pStr ("absolute path, e.g. "
                                          "C:/Users/me/Documents/ErraSynth/Presets/My Patch.errasynth") },
@@ -4628,23 +4628,18 @@ private:
             tool ("skin_set", "Set one or more colour slots and apply them at once. Give "
                               "`values` as a map of slot name to colour, where a colour is "
                               "'#aarrggbb', '#rrggbb', or [r, g, b] with 0..255 channels. "
-                              "The change is live and is NOT written to disk - the undo "
-                              "button takes it back - so use this to show the user a "
-                              "direction, and skin_save only once they want to keep it. "
-                              "Read the slot names from skin_list rather than guessing: "
-                              "pageBg is the page behind everything, bodyText is what the "
-                              "labels are drawn in, widgetBg is the surface controls sit "
-                              "on.",
+                              "Read the slot names from skin_list rather than guessing. "
+                              "Live and NOT written to disk - the undo button takes it "
+                              "back - so use this to show the user a direction, and "
+                              "skin_save only once they want to keep it.",
                   Json { { "values", { { "type", "object" },
                                        { "description", "slot name -> colour, e.g. "
                                                         "{\"pageBg\": \"#ff101014\"}" } } } },
                   Json { "values" }),
             tool ("skin_save", "Write the colours as they are now to disk as a skin and "
                                "wear it - the name becomes the one in the SKIN menu and "
-                               "the one the next launch opens with. Call it after the user "
-                               "has seen the result and said to keep it: a skin saved "
-                               "without their agreement is a file they find in their menu "
-                               "later with no memory of asking for it.",
+                               "the one the next launch opens with. Call it only after the "
+                               "user has seen the result and said to keep it.",
                   Json { { "name", pStr ("the name the SKIN menu will list") },
                          { "author", pStr ("optional") },
                          { "description", pStr ("optional, one line") } },
@@ -4660,10 +4655,8 @@ private:
                                 "values and each key's range. Reach for this whenever "
                                 "the user asks for a different *mood* rather than a "
                                 "different hue: a dark skin wants shape 'flat' and a dark "
-                                "`light`, otherwise a white highlight sits on a dark page "
-                                "and reads as a rendering fault. Live, not written to "
-                                "disk - the undo button takes it back, and skin_save "
-                                "keeps it.",
+                                "`light`. Live, not written to disk - the undo button takes "
+                                "it back, and skin_save keeps it.",
                   Json { { "values", { { "type", "object" },
                                        { "description", "style key -> value, e.g. "
                                                         "{\"shape\": \"flat\", "
@@ -4695,24 +4688,21 @@ private:
                                          "it: format, wavetable names and every parameter "
                                          "that differs from default. Study material. Only "
                                          "serum (Serum 1), vital and errasynth patches can "
-                                         "be read - serum2's importer is unfinished, so a "
-                                         "patch from there would be studied wrong and is "
-                                         "refused here rather than answered misleadingly. "
-                                         "Its wavetables are unaffected.",
+                                         "be read - serum2 is refused, its importer being "
+                                         "unfinished. Its wavetables are unaffected.",
                   Json { { "library", pStr ("serum, vital or errasynth "
                                             "(serum2 is refused for presets)") },
                          { "path", pStr ("file path relative to the library root") } },
                   Json { "library", "path" }),
             tool ("generate_sample", "Ask a sound-generation model for a short clip and put "
-                                     "it in the sample oscillator. Use this ONLY for sounds "
-                                     "synthesis genuinely cannot make - a real room, a "
-                                     "field recording, a voice, an object being struck - and "
-                                     "never for anything an oscillator, a filter or an "
-                                     "effect can reach. It costs the user a paid API call "
-                                     "and takes seconds, and the user is asked to approve "
-                                     "every single request: if they decline you must build "
-                                     "the sound from the synthesizer instead and say so. "
-                                     "The clip replaces whatever is in the sample slot.",
+                                     "it in the sample oscillator. Only for what synthesis "
+                                     "cannot reach - a real room, a field recording, a "
+                                     "voice, an object being struck - never what an "
+                                     "oscillator, a filter or an effect could do. It costs "
+                                     "a paid call and the user approves each one: if they "
+                                     "decline, build the sound from the synthesizer "
+                                     "instead and say so. Replaces whatever is in the "
+                                     "sample slot.",
                   Json { { "prompt", pStr ("what to generate, e.g. 'a heavy wooden door "
                                            "slamming shut in a stone corridor'") },
                          { "seconds", pNum ("length in seconds; short is better and the cap "
@@ -6606,17 +6596,16 @@ private:
         // Whether a generation service is connected, so the model does not have
         // to find out by calling the tool and being refused. The tool itself
         // still checks - this is a courtesy to save a round, not the guard.
+        //
+        // Only the connection and the one rule the tool description does not
+        // carry: the when-and-how-expensive half is written in generate_sample's
+        // schema, and saying it twice in one request cost ~300 bytes a round.
         const bool canGenerate = UiSettings::get().genEndpoint().trim().isNotEmpty();
         const juce::String genLine
             = canGenerate
-                  ? juce::String ("A sound-generation model is connected. generate_sample asks it for a "
-                                  "short clip and drops it into the sample oscillator. Reach for it only "
-                                  "when a sound is genuinely beyond synthesis - a real room, a field "
-                                  "recording, a voice, an object being struck - and never when an "
-                                  "oscillator, a filter or an effect could reach it. It costs a paid "
-                                  "call and takes seconds, so say why in one short sentence before you "
-                                  "call it. The user approves every request: if they decline, build the "
-                                  "sound from the synthesizer and do not ask again for that request.")
+                  ? juce::String ("A sound-generation model is connected, so generate_sample "
+                                  "is available. Say why in one short sentence before you "
+                                  "call it.")
                   : juce::String ("No sound-generation model is connected, so generate_sample will "
                                   "refuse and you must build every sound from the synthesizer. Do not "
                                   "ask the user to connect one unless they ask you why a sound is "

@@ -2045,6 +2045,12 @@ static void testNoteTools()
             "read_note: its parameters are an object");
         ok (tool["function"]["parameters"]["properties"].empty(),
             "read_note: takes no arguments - there is one note file");
+        // An empty `required` and no `required` mean the same thing to every
+        // provider we speak to, and the absent form is what a tool with nothing
+        // mandatory sends now: 14 bytes a request is still a request, and the
+        // page's tool() builder drops it for the same reason.
+        ok (tool["function"]["parameters"].count ("required") == 0,
+            "read_note: no empty required array - absent says the same thing for free");
         ok (tool["function"]["description"].get<std::string>().size() > 80,
             "read_note: the description is long enough to be worth having");
     }
