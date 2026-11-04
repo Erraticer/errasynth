@@ -1262,6 +1262,24 @@ inline const ReasoningFamily* reasoningFamilyOf (const std::string& model)
         // temperature:0.4 also answers 200, so dropping it costs nothing today
         // and saves a 400 the day it stops being ignored.
         { "deepseek-reasoner", false, false },
+
+        // Measured on the real service (2026-11-02), and the reason it is not
+        // in the row above: deepseek-reasoner now resolves to the same backend
+        // model as deepseek-flash, but only *this* name thinks. Asked "3
+        // oscillators, 8 voices, one detuned at 1.4x", flash spends 139-176
+        // reasoning tokens and answers 32.64 three times out of three, while
+        // deepseek-chat spends none and answers 28.8, 28.8, 22.08 - the same
+        // model, with thinking switched off by the name.
+        //
+        // Not silent: it streams its thinking as it goes, first reasoning
+        // fragment at 1.1s and no gap over 452ms, so the ordinary timeout is
+        // right and the three-minute one would only delay a real stall.
+        //
+        // New cap: max_tokens:16 comes back finish=length with empty content
+        // and 15 reasoning tokens already spent, while max_completion_tokens:16
+        // comes back finish=stop with "ok". Thinking is charged to the budget
+        // under the old spelling and to neither under the new one.
+        { "deepseek-flash", false, true },
     };
 
     for (const auto& f : families)
@@ -1773,6 +1791,21 @@ struct StreamToolCall
 struct StreamState
 {
     std::string text;                    // the prose so far
+
+    // What the model thought before it spoke, when the service is willing to
+    // say. Kept apart from `text` on purpose and for two reasons: it is not
+    // the answer, so putting it in the reply would send it back to the model
+    // as its own previous turn on the next request; and the page shows it in
+    // a different voice, which needs it to arrive separately.
+    //
+    // DeepSeek publishes it (chat: delta.reasoning_content, responses:
+    // response.reasoning_text.delta) and so do the OpenAI-compatible servers
+    // that copy it. OpenAI's own models do not: /v1/responses reports how many
+    // tokens were spent thinking and never the thoughts. So this stays empty
+    // on an OpenAI address, which is a fact about the service rather than a
+    // gap in the decoder.
+    std::string thinking;
+
     std::vector<StreamToolCall> calls;   // in the order the provider introduced them
     std::string finish;                  // the provider's stop reason, verbatim
     bool sawEvent = false;               // false -> this body was not SSE at all
@@ -1884,6 +1917,19 @@ inline std::string feedOpenAiStream (StreamState& st, const Json& chunk)
         }
     }
 
+    // The thinking, on the services that stream it as its own delta field.
+    // Measured on DeepSeek (2026-11-02): deepseek-flash sends
+    // `delta.reasoning_content` in 185 event frames *before* the first
+    // `delta.content`, 585 characters for a 178-token thought. "reasoning" is
+    // the same field under the name several relays give it; a service that has
+    // neither simply never fills this in.
+    //
+    // Kept out of `added` on purpose: what this function returns is appended to
+    // the reply the page shows and stores, and thinking is neither.
+    for (const char* key : { "reasoning_content", "reasoning" })
+        if (d.count (key) != 0 && d[key].is_string())
+            st.thinking += d[key].get<std::string>();
+
     st.text += added;
     return added;
 }
@@ -1898,9 +1944,13 @@ inline std::string feedOpenAiStream (StreamState& st, const Json& chunk)
 //   response.output_text.delta             the prose
 //   response.completed / .incomplete       the end; there is no [DONE]
 //
-// A reasoning item also arrives as an output_item.added and is ignored here on
-// purpose: the service reports how many tokens were spent thinking, never the
-// thoughts themselves.
+// A reasoning item also arrives as an output_item.added, and that frame carries
+// no text - only the item's identity. The words, on a service that publishes
+// them, arrive separately: response.reasoning_text.delta on DeepSeek (measured
+// 2026-11-02, 37 frames for one thought), response.reasoning_summary_text.delta
+// on OpenAI when a summary was asked for. OpenAI's own models send neither
+// unless asked, and never the raw thoughts - so on that address this stays
+// empty, which is the service's answer rather than the decoder's.
 inline std::string feedResponsesStream (StreamState& st, const Json& ev)
 {
     const std::string type = ev.value ("type", std::string());
@@ -1927,6 +1977,13 @@ inline std::string feedResponsesStream (StreamState& st, const Json& ev)
         // Appended, never assigned: measured at six fragments for a one-key
         // argument object, and a fragment is not JSON on its own.
         st.callAt (ev.value ("output_index", 0)).args += ev.value ("delta", std::string());
+        return {};
+    }
+
+    if (type == "response.reasoning_text.delta"
+        || type == "response.reasoning_summary_text.delta")
+    {
+        st.thinking += ev.value ("delta", std::string());
         return {};
     }
 
@@ -2075,6 +2132,12 @@ inline std::string feedGeminiStream (StreamState& st, const Json& chunk)
 
 // One line of the response body in; whatever text it carried out.
 //
+// `thinkingOut`, when given, receives whatever thinking this line added - the
+// same shape as the return value, so the caller can stream the two separately
+// without asking the state what changed. Taking the difference around the
+// dialect call rather than having every decoder return two strings keeps the
+// four of them unchanged, and they are the part most worth not touching.
+//
 // Lines that are not ours are ignored rather than treated as errors. SSE has
 // blank separators between events, `:` comments (proxies send keep-alives as
 // ":ping"), and an `event:` name that only repeats the type the JSON payload
@@ -2084,7 +2147,8 @@ inline std::string feedGeminiStream (StreamState& st, const Json& chunk)
 // which the caller reads back through `sawEvent` - a server that ignores the
 // streaming request answers with one plain JSON object, and that has to be
 // re-parsed as an ordinary reply rather than come out empty.
-inline std::string feedStream (Dialect d, StreamState& st, const std::string& rawLine)
+inline std::string feedStream (Dialect d, StreamState& st, const std::string& rawLine,
+                               std::string* thinkingOut = nullptr)
 {
     std::string line = rawLine;
     if (! line.empty() && line.back() == '\r')
@@ -2124,13 +2188,21 @@ inline std::string feedStream (Dialect d, StreamState& st, const std::string& ra
     // be decoded a second time as a plain reply.
     st.sawEvent = true;
 
+    const size_t thoughtBefore = st.thinking.size();
+
+    std::string got;
     switch (d)
     {
-        case Dialect::Anthropic:       return feedAnthropicStream (st, chunk);
-        case Dialect::Gemini:          return feedGeminiStream (st, chunk);
-        case Dialect::OpenAiResponses: return feedResponsesStream (st, chunk);
-        default:                       return feedOpenAiStream (st, chunk);
+        case Dialect::Anthropic:       got = feedAnthropicStream (st, chunk); break;
+        case Dialect::Gemini:          got = feedGeminiStream (st, chunk);    break;
+        case Dialect::OpenAiResponses: got = feedResponsesStream (st, chunk); break;
+        default:                       got = feedOpenAiStream (st, chunk);    break;
     }
+
+    if (thinkingOut != nullptr && st.thinking.size() > thoughtBefore)
+        thinkingOut->assign (st.thinking, thoughtBefore, std::string::npos);
+
+    return got;
 }
 
 // ---- putting the engine back the way it was ------------------------------

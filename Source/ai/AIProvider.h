@@ -170,16 +170,18 @@ struct AIProvider
     // complete()'s - the callback simply never fires. The caller therefore does
     // not have to know which happened, except to avoid showing the answer twice.
     Json completeStreaming (const Json& canonical,
-                            const std::function<void (const std::string&)>& onDelta) const
+                            const std::function<void (const std::string&)>& onDelta,
+                            const std::function<void (const std::string&)>& onThinking = {}) const
     {
-        return send (canonical, true, &onDelta);
+        return send (canonical, true, &onDelta, onThinking ? &onThinking : nullptr);
     }
 
 private:
     // The one implementation both wrappers share. `onDelta` is null when the
     // reply is to be read whole.
     Json send (const Json& canonical, bool stream,
-               const std::function<void (const std::string&)>* onDelta) const
+               const std::function<void (const std::string&)>* onDelta,
+               const std::function<void (const std::string&)>* onThinking = nullptr) const
     {
         // Cleared here, at the top, and not when the stream is published - see
         // the note there for why those are different moments and why the
@@ -344,8 +346,10 @@ private:
         // as well, because a server that did not stream has to be re-read from
         // it - and the raw text is the only copy there is.
         StreamState streamed;
+        const std::function<void (const std::string&)> noThinking;
         const juce::String text = (stream && onDelta != nullptr)
-                                      ? readStream (*replyStream, d, streamed, *onDelta)
+                                      ? readStream (*replyStream, d, streamed, *onDelta,
+                                                    onThinking != nullptr ? *onThinking : noThinking)
                                       : readBody (*replyStream);
 
         if (status >= 400)
@@ -439,7 +443,8 @@ private:
     // socket. A reply that is cut mid-stream must come out as a stop, never as a
     // shorter answer.
     juce::String readStream (juce::InputStream& in, Dialect d, StreamState& state,
-                             const std::function<void (const std::string&)>& onDelta) const
+                             const std::function<void (const std::string&)>& onDelta,
+                             const std::function<void (const std::string&)>& onThinking) const
     {
         juce::MemoryOutputStream raw;
         std::string pending;      // the tail of a line that has not ended yet
@@ -470,9 +475,12 @@ private:
                 const std::string line = pending.substr (0, nl);
                 pending.erase (0, nl + 1);
 
-                const std::string got = feedStream (d, state, line);
+                std::string thought;
+                const std::string got = feedStream (d, state, line, &thought);
                 if (! got.empty())
                     onDelta (got);
+                if (! thought.empty() && onThinking != nullptr)
+                    onThinking (thought);
             }
 
             // [DONE] / message_stop means the answer is finished even though the
@@ -484,9 +492,12 @@ private:
 
         if (! pending.empty())
         {
-            const std::string got = feedStream (d, state, pending);
+            std::string thought;
+            const std::string got = feedStream (d, state, pending, &thought);
             if (! got.empty())
                 onDelta (got);
+            if (! thought.empty() && onThinking != nullptr)
+                onThinking (thought);
         }
 
         // Same reason as readBody's trailing check: a stop that landed on the

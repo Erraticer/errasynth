@@ -413,10 +413,51 @@ public:
         // yanking a reader who left the bottom mid-answer.
         const bool stick = atBottom_;
         rows_.back()->text += more;
+        rows_.back()->thinkingRunning = false;   // the answer started; the thought is over
         rows_.back()->builtAtWidth = -1.0f;
         layout();
         if (stick)
             stickToBottom();
+    }
+
+    // ---- the thinking, as it arrives ---------------------------------------
+    //
+    // It goes into the same bubble the answer will use, so the first fragment
+    // creates that bubble and every later one extends it. One bubble per turn is
+    // the whole point: a thought and its answer are one exchange, and two rows
+    // would read as two things the model said.
+    //
+    // The row is not created until there is something to put in it: most turns
+    // through a tool call think for zero to eighteen tokens, and a bubble that
+    // says "thought 0 chars" would be a receipt for nothing.
+    void appendThinking (const juce::String& more)
+    {
+        if (more.isEmpty())
+            return;
+
+        if (rows_.empty() || rows_.back()->kind != Kind::ai)
+        {
+            auto row = std::make_unique<Row>();
+            row->kind = Kind::ai;
+            row->thinkingRunning = true;
+            addRow (std::move (row));
+        }
+
+        const bool stick = atBottom_;
+        rows_.back()->thinkingRunning = true;
+        rows_.back()->thinking += more;
+        rows_.back()->builtAtWidth = -1.0f;
+        layout();
+        if (stick)
+            stickToBottom();
+    }
+
+    // The round is over. Nothing else has to happen except the header changing
+    // its verb, but the row has to be re-measured for it.
+    void finishThinking()
+    {
+        settleThinking();
+        layout();
     }
 
     // ---- tool cards ---------------------------------------------------------
@@ -700,6 +741,19 @@ private:
         juce::String toolName, toolArgs, toolBrief, toolResult;
         int millis = -1;
         bool running = false, failed = false, expanded = false, hover = false;
+
+        // What the model thought before it answered, when the service publishes
+        // it - DeepSeek does, OpenAI does not.
+        //
+        // It lives in the answer's own bubble rather than in a row of its own,
+        // because it is the same turn: a separate row would read as something
+        // the model said to the user, and it is not. Shown folded to one line,
+        // because a thought is not the thing the reader asked for - but shown,
+        // because 12,000 tokens of it is why the answer took two minutes, and
+        // "it is thinking" with nothing behind it is the silence this replaces.
+        juce::String thinking;
+        bool thinkingRunning = false;
+        bool thinkingOpen = false;
 
         juce::TextLayout argsLayout, resultLayout;
         int headH = 0, argsH = 0, resultH = 0;
@@ -996,9 +1050,47 @@ private:
         // The header, and - for a card that is open - the two blocks under it.
         // All three are built together because the row's height depends on all
         // three, and the row is the only thing that knows them.
+        // What the folded line says. Characters rather than tokens because the
+        // stream carries text and not usage: the count has to be something the
+        // reader can watch grow while the answer has not started yet, and this
+        // is the only number on this side of the socket.
+        juce::String thinkingHeader() const
+        {
+            const juce::String n = juce::String (thinking.length());
+
+            if (thinkingRunning)
+                return "thinking   " + n + " chars";
+
+            return "thought   " + n + " chars"
+                   + (thinkingOpen ? juce::String ("   click to hide")
+                                   : juce::String ("   click to show"));
+        }
+
+        // A hard question once produced 48,902 characters of thought, which is
+        // twenty pages inside a chat bubble. The beginning is kept because that
+        // is where the plan is, and the cut is stated: a silent truncation reads
+        // as the model stopping mid-sentence.
+        juce::String thinkingShown() const
+        {
+            constexpr int kMax = 4000;
+
+            if (thinking.length() <= kMax)
+                return thinking;
+
+            return thinking.substring (0, kMax)
+                   + juce::String::fromUTF8 ("\xE2\x80\xA6") + " (truncated)";
+        }
+
         void build (float width)
         {
             juce::AttributedString s;
+
+            // The thinking block's character ranges, recoloured after the
+            // blanket setColour below - it writes over every run, including one
+            // coloured at append time (see the note at the chevron).
+            int thinkHeadStart = -1, thinkHeadLen = 0;
+            int thinkBodyStart = -1, thinkBodyLen = 0;
+
             switch (kind)
             {
                 case Kind::you:
@@ -1016,12 +1108,56 @@ private:
                 // notes and errors are the page's own words - none of them get
                 // restyled, because a renderer that touches text it was not
                 // asked to render is how unrequested emphasis appears.
-                case Kind::ai:    appendRich (s, text);                                        break;
+                case Kind::ai:
+                {
+                    // The thought, above the answer and in a smaller, greyer
+                    // voice: it is context for the answer rather than the answer,
+                    // and it must be skippable at a glance. Folded to one line
+                    // by default - an unfolded thought is 585 characters on a
+                    // simple arithmetic question and 48,902 on a hard one, and
+                    // either would bury the reply it explains.
+                    if (thinking.isNotEmpty())
+                    {
+                        const juce::Font note = osui::uifont::font (osui::metrics::kFontCaption);
+
+                        thinkHeadStart = s.getText().length();
+                        s.append (thinkingHeader(), note);
+                        thinkHeadLen = s.getText().length() - thinkHeadStart;
+
+                        if (thinkingOpen)
+                        {
+                            s.append ("\n", note);
+                            thinkBodyStart = s.getText().length();
+                            s.append (thinkingShown(), note);
+                            thinkBodyLen = s.getText().length() - thinkBodyStart;
+                        }
+
+                        // Only when there is an answer to separate it from: a
+                        // bubble that is still thinking would otherwise carry a
+                        // blank line it has nothing to put under.
+                        if (text.isNotEmpty())
+                            s.append ("\n", note);
+                    }
+
+                    appendRich (s, text);
+                    break;
+                }
                 case Kind::step:  appendStep (s);                                   break;
                 case Kind::note:  s.append (text, osui::uifont::font (osui::metrics::kFontEmphasis));       break;
                 case Kind::error: s.append (text, osui::uifont::font (osui::metrics::kFontEmphasis));       break;
             }
             s.setColour (colourOf (kind, failed));
+
+            // The thought, in two grays: the header carries the verb and has to
+            // be readable enough to click, the body is reference material and
+            // stays dim enough to see past. Applied by range and only after the
+            // line above, for the reason the chevron explains underneath.
+            if (thinkHeadLen > 0)
+                s.setColour (juce::Range<int> (thinkHeadStart, thinkHeadStart + thinkHeadLen),
+                             kBodyText.withAlpha (thinkingOpen ? 0.62f : 0.50f));
+            if (thinkBodyLen > 0)
+                s.setColour (juce::Range<int> (thinkBodyStart, thinkBodyStart + thinkBodyLen),
+                             kBodyText.withAlpha (0.40f));
 
             //  The chevron carries the accent and the sentence carries the ink.
             //
@@ -1556,11 +1692,21 @@ private:
             {
                 hover = true;
                 repaint();
+                return;
             }
+
+            // The folded line is the only affordance the thinking has, so the
+            // cursor says the whole bubble opens it - there is no link here and
+            // no button, and without the cursor a reader has to guess.
+            if (thinking.isNotEmpty())
+                setMouseCursor (juce::MouseCursor::PointingHandCursor);
         }
 
         void mouseExit (const juce::MouseEvent&) override
         {
+            if (! isCard() && thinking.isNotEmpty())
+                setMouseCursor (juce::MouseCursor::NormalCursor);
+
             if (hover)
             {
                 hover = false;
@@ -1606,8 +1752,26 @@ private:
 
     // Takes ownership, wires the click and the resize, and lays out - the things
     // every new row needs, so no caller can add one and forget one.
+    // A thought that has stopped being written, whichever row it is in.
+    //
+    // Called from two places because a turn can end two ways: the round closing
+    // normally, and anything - a tool card, a new bubble, an error - arriving
+    // after it. Without the second, a round that thought and then called a tool
+    // would leave a bubble saying "thinking" for the rest of the session, since
+    // the answer it would settle on is in the *next* bubble.
+    void settleThinking()
+    {
+        for (auto& r : rows_)
+            if (r->kind == Kind::ai && r->thinkingRunning)
+            {
+                r->thinkingRunning = false;
+                r->builtAtWidth = -1.0f;
+            }
+    }
+
     void addRow (std::unique_ptr<Row> row)
     {
+        settleThinking();
         // Before the layout at the end, which is where the canvas grows and
         // the reader's answer is erased - see visibleAreaChanged.
         const bool stick = atBottom_;
@@ -1645,9 +1809,29 @@ private:
 
     void toggle (Row* row)
     {
+        if (row == nullptr)
+            return;
+
+        // An answer that carries a thought is also a switch: the folded line is
+        // the only thing on screen saying the thinking is there, so it has to be
+        // the thing that opens it. Measured: a 585-character thought folds to one
+        // line under a five-paragraph answer, and a control anywhere else would
+        // be a second target for a row that already has one.
+        if (! row->isCard())
+        {
+            if (row->thinking.isEmpty())
+                return;
+
+            row->thinkingOpen = ! row->thinkingOpen;
+            row->builtAtWidth = -1.0f;
+            layout();
+            row->repaint();
+            return;
+        }
+
         // A card that is still running is already showing everything it has,
         // and has nothing to open onto yet.
-        if (row == nullptr || ! row->isCard() || row->running)
+        if (row->running)
             return;
 
         row->animateTo (! row->expanded);
@@ -6052,11 +6236,26 @@ private:
         // UTF-8 and can be shown without waiting for the next one. That matters
         // for the languages this page is actually used in: a fragment-per-
         // character would be a mess of replacement glyphs if it were not.
-        return chatProvider_.completeStreaming (body, [this] (const std::string& piece)
+        // The thinking rides beside the answer, on the services that publish it.
+        // Same thread, same queue, different destination: the log puts it in the
+        // answer's bubble and folds it away once the answer starts. It is not
+        // added to the reply, so it never reaches the session or the next
+        // request - a thought shown to the user is not a thing the model said.
+        auto reply = chatProvider_.completeStreaming (body, [this] (const std::string& piece)
         {
             sawDelta_ = true;
             pushDelta (juce::String::fromUTF8 (piece.c_str(), (int) piece.size()));
+        },
+        [this] (const std::string& piece)
+        {
+            pushThinking (juce::String::fromUTF8 (piece.c_str(), (int) piece.size()));
         });
+
+        // A round can end without an answer - the model thought and then called
+        // a tool - and the bubble would otherwise keep saying "thinking" until
+        // the next round replaced it.
+        pushThinkingDone();
+        return reply;
     }
 
     // Three parts, and the split is the point.
@@ -6468,6 +6667,10 @@ private:
             else if (line.toolStage == 2)
                 log_.finishTool (line.toolName, line.toolBrief, line.millis,
                                  line.failed, line.toolResult);
+            else if (line.thinking)
+                log_.appendThinking (line.text);
+            else if (line.thinkingDone)
+                log_.finishThinking();
             else if (line.append)
                 log_.extendLast (line.text);
             else
@@ -6564,6 +6767,24 @@ private:
     {
         const juce::ScopedLock sl (queueLock_);
         queue_.push_back ({ AiLog::Kind::ai, piece, true });
+    }
+
+    // One fragment of thinking, queued exactly like an answer fragment. Nothing
+    // here knows where it will be shown.
+    void pushThinking (const juce::String& piece)
+    {
+        Line l { AiLog::Kind::ai, piece };
+        l.thinking = true;
+        const juce::ScopedLock sl (queueLock_);
+        queue_.push_back (std::move (l));
+    }
+
+    void pushThinkingDone()
+    {
+        Line l { AiLog::Kind::ai, juce::String() };
+        l.thinkingDone = true;
+        const juce::ScopedLock sl (queueLock_);
+        queue_.push_back (std::move (l));
     }
 
     void setStatus (const juce::String& s)
@@ -6769,6 +6990,11 @@ private:
         juce::String toolName, toolArgs, toolBrief, toolResult;
         int millis = 0;
         bool failed = false;
+
+        // A fragment of the model's thinking, or the end of it. Not a row of its
+        // own: it belongs to the answer underneath, which may not exist yet.
+        bool thinking = false;
+        bool thinkingDone = false;
     };
     juce::CriticalSection queueLock_;
     std::deque<Line> queue_;
