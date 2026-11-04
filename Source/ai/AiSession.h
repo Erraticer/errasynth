@@ -18,6 +18,13 @@
 //     on every autosave, and a project handed to somebody else would carry the
 //     private half of a working session with it.
 //
+//     A message may carry one private key, `_thinking`: what the model thought
+//     on its way to that answer. It rides with the turn rather than in a table
+//     beside it, so trimming, dropping a half-finished round and saving all
+//     keep it without knowing it exists - and it is stripped on the way out,
+//     because a thought shown to the reader is not a thing the model said. See
+//     requestMessages.
+//
 //   * the *undo stack* stays in memory and dies with the plugin instance. An undo
 //     step is a snapshot of the engine at one instant, and after a restart the
 //     engine is whatever the project file says. Restoring yesterday's snapshot
@@ -104,6 +111,30 @@ public:
     {
         const juce::ScopedLock sl (convoLock_);
         return count_;
+    }
+
+    // The same conversation, with the keys that are for the reader rather than
+    // for the provider taken out. This is what a request is built from.
+    //
+    // `_thinking` is the model's own deliberation on the way to an answer, shown
+    // folded inside the answer's bubble. It has to travel with the turn - that
+    // is what makes it survive trimming, dropping and saving with no second
+    // index to keep in step - and it must never travel *out*: it is not
+    // something the model said, so sending it back would tell the model it had
+    // said it, and an unknown field on an assistant message is a 400 on the
+    // stricter services. One field, one rule, one place.
+    //
+    // The leading underscore marks a key as private to the store, and any
+    // second one belongs on the line below rather than in a second function.
+    std::vector<Json> requestMessages() const
+    {
+        auto out = messages();
+
+        for (auto& m : out)
+            if (m.is_object())
+                m.erase ("_thinking");
+
+        return out;
     }
 
     void appendMessage (Json message)
@@ -470,7 +501,11 @@ private:
                 messages.push_back (messages_[i]);
         }
 
-        return Json { { "version", 1 },
+        // Version 2 added `_thinking` to assistant messages - the model's
+        // deliberation, for the reader only (see requestMessages). Nothing in
+        // load() branches on the number: an older file simply has none of that
+        // key, and this one strips it on the way out, so both read the same.
+        return Json { { "version", 2 },
                       { "id", id_.toStdString() },
                       { "created", created_.toStdString() },
                       { "updated", now().toStdString() },

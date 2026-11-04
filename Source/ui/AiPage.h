@@ -460,6 +460,33 @@ public:
         layout();
     }
 
+    // The same thought, back from the saved conversation instead of off a
+    // socket. Already settled - nobody is writing it - and carrying the length
+    // it had before the store cut it, so the header keeps telling the truth.
+    //
+    // It creates the bubble when there is none to put it in: a round the user
+    // stopped while the model was still thinking has no prose and no calls, and
+    // dropping the thought there would lose exactly the turn somebody would
+    // come back to read.
+    void attachThinking (const juce::String& text, int chars = 0)
+    {
+        if (text.isEmpty())
+            return;
+
+        if (rows_.empty() || rows_.back()->kind != Kind::ai)
+        {
+            auto row = std::make_unique<Row>();
+            row->kind = Kind::ai;
+            addRow (std::move (row));
+        }
+
+        rows_.back()->thinking = text;
+        rows_.back()->thinkingChars = chars;
+        rows_.back()->thinkingRunning = false;
+        rows_.back()->builtAtWidth = -1.0f;
+        layout();
+    }
+
     // ---- tool cards ---------------------------------------------------------
     //
     // One tool call is two calls here and one row on screen: the second edits
@@ -754,6 +781,13 @@ private:
         juce::String thinking;
         bool thinkingRunning = false;
         bool thinkingOpen = false;
+
+        // How long the thought was before the store cut it. Zero means "the
+        // string above is all of it", which is every live row. A restored row
+        // carries 4000 characters and the real count, because the header is a
+        // receipt for effort and "thought 4000 chars" on a question that took
+        // two minutes would be a wrong receipt. See AiPage::kMaxStoredThinking.
+        int thinkingChars = 0;
 
         juce::TextLayout argsLayout, resultLayout;
         int headH = 0, argsH = 0, resultH = 0;
@@ -1056,7 +1090,8 @@ private:
         // is the only number on this side of the socket.
         juce::String thinkingHeader() const
         {
-            const juce::String n = juce::String (thinking.length());
+            const juce::String n = juce::String (thinkingChars > 0 ? thinkingChars
+                                                                  : thinking.length());
 
             if (thinkingRunning)
                 return "thinking   " + n + " chars";
@@ -1070,11 +1105,17 @@ private:
         // twenty pages inside a chat bubble. The beginning is kept because that
         // is where the plan is, and the cut is stated: a silent truncation reads
         // as the model stopping mid-sentence.
+        //
+        // Both cuts say so, because there are two: the one made here for
+        // display, and the one the store made when it kept only the head of the
+        // thought. A restored row is already at the store's limit, so its own
+        // length says nothing about whether anything was lost - `thinkingChars`
+        // is what says it.
         juce::String thinkingShown() const
         {
             constexpr int kMax = 4000;
 
-            if (thinking.length() <= kMax)
+            if (thinking.length() <= kMax && thinkingChars <= thinking.length())
                 return thinking;
 
             return thinking.substring (0, kMax)
@@ -4214,6 +4255,17 @@ private:
     // the cap now costs a shorter answer, not silence.
     static constexpr int kMaxRounds = 20;
     static constexpr int kMaxToolChars = 16000;
+
+    // How much of a thought is kept once the turn is over.
+    //
+    // The same 4000 the row already cuts to for display: a thought longer than
+    // that is a wall of text nobody reads to the end, and the session file is
+    // rewritten whole at the end of every turn, so its size is a cost paid on
+    // every turn rather than once. What is *not* cut is the count - a restored
+    // row still says "thought 48902 chars", because that number is the receipt
+    // for why the answer took two minutes. See Row::thinkingChars.
+    static constexpr int kMaxStoredThinking = 4000;
+
     // kKeepMessages moved with the storage: osai::AiSession::kKeepMessages.
 
     // Where "local" points on the audio row. The chat row's local entry fills in
@@ -4994,8 +5046,8 @@ private:
                     // because there is no round left to report its result in.
                     if (wrapUp)
                     {
-                        appendConvo (Json { { "role", "assistant" },
-                                            { "content", "(stopped at the tool round limit)" } });
+                        appendConvo (withThinking (Json { { "role", "assistant" },
+                                                          { "content", "(stopped at the tool round limit)" } }));
                         push (AiLog::Kind::note,
                               "the model asked for a tool on the closing round; it was not run");
                         setStatus ("idle");
@@ -5008,7 +5060,7 @@ private:
                     // backends reject it on the way back, so normalise it.
                     if (stored.count ("content") != 0 && stored["content"].is_null())
                         stored["content"] = "";
-                    appendConvo (std::move (stored));
+                    appendConvo (withThinking (std::move (stored)));
                     runToolCalls (message["tool_calls"]);
                     continue;
                 }
@@ -5016,7 +5068,7 @@ private:
                 const std::string content
                     = message.count ("content") != 0 && message["content"].is_string()
                         ? message["content"].get<std::string>() : std::string();
-                appendConvo (Json { { "role", "assistant" }, { "content", content } });
+                appendConvo (withThinking (Json { { "role", "assistant" }, { "content", content } }));
 
                 // A streamed answer is already on screen, a fragment at a time.
                 // Pushing it here as well would print the whole reply a second
@@ -6185,9 +6237,16 @@ private:
     // there to summarise.
     Json postChat (bool withTools = true)
     {
+        // The round's own thought starts empty here rather than in run(), so
+        // there is no path that reads last round's thought as this one's.
+        roundThinking_.clear();
+
         Json messages = Json::array();
         messages.push_back (Json { { "role", "system" }, { "content", systemPrompt().toStdString() } });
-        for (auto& m : session_.messages())
+        // requestMessages, not messages: the conversation keeps the model's
+        // thoughts so the transcript can show them again after the window is
+        // reopened, and this is the one place they must stop being visible.
+        for (auto& m : session_.requestMessages())
             messages.push_back (std::move (m));
 
         const std::string model = model_.isEmpty() ? std::string ("local") : model_.toStdString();
@@ -6239,8 +6298,9 @@ private:
         // The thinking rides beside the answer, on the services that publish it.
         // Same thread, same queue, different destination: the log puts it in the
         // answer's bubble and folds it away once the answer starts. It is not
-        // added to the reply, so it never reaches the session or the next
-        // request - a thought shown to the user is not a thing the model said.
+        // added to the reply, so it never reaches the request. It *is* kept on
+        // the side for the message this round is about to leave behind - see
+        // withThinking - which is what makes it survive the window closing.
         auto reply = chatProvider_.completeStreaming (body, [this] (const std::string& piece)
         {
             sawDelta_ = true;
@@ -6248,7 +6308,9 @@ private:
         },
         [this] (const std::string& piece)
         {
-            pushThinking (juce::String::fromUTF8 (piece.c_str(), (int) piece.size()));
+            auto text = juce::String::fromUTF8 (piece.c_str(), (int) piece.size());
+            roundThinking_ += text;
+            pushThinking (text);
         });
 
         // A round can end without an answer - the model thought and then called
@@ -6534,6 +6596,40 @@ private:
         session_.appendMessage (std::move (message));
     }
 
+    // The round's thought, attached to the message that round leaves behind.
+    //
+    // `_thinking` is a private key: the store keeps it and strips it before the
+    // conversation goes out (AiSession::requestMessages). That is what makes a
+    // thought survive the two things a page cannot - the window closing, and the
+    // project being saved and opened again - without a second table to keep in
+    // step with the messages it describes. A thought with no answer beside it
+    // (a tool-calling round, or a turn stopped mid-thought) is stored the same
+    // way and shows as a folded line with nothing under it, which is exactly
+    // what it looked like when it arrived.
+    Json withThinking (Json message)
+    {
+        if (roundThinking_.isEmpty())
+            return message;
+
+        const auto utf8 = roundThinking_.toStdString();
+
+        if ((int) utf8.size() <= kMaxStoredThinking)
+        {
+            message["_thinking"] = utf8;
+            return message;
+        }
+
+        // Cut on a code-point boundary, not a byte one: half a UTF-8 sequence
+        // is not text, and this text is mostly not ASCII.
+        std::size_t cut = (std::size_t) kMaxStoredThinking;
+        while (cut > 0 && ((unsigned char) utf8[cut] & 0xC0) == 0x80)
+            --cut;
+
+        message["_thinking"] = utf8.substr (0, cut);
+        message["_thinkingChars"] = roundThinking_.length();
+        return message;
+    }
+
     // ---- rebuilding the transcript from the conversation -------------------
     //
     // Everything the reader sees is derived from the conversation: a user
@@ -6576,6 +6672,19 @@ private:
                 const std::string text = m.value ("content", std::string());
                 if (! text.empty())
                     push (AiLog::Kind::ai, juce::String::fromUTF8 (text.c_str(), (int) text.size()));
+
+                // The thought, folded above the answer exactly as it looked
+                // when it arrived. Read straight off the message rather than
+                // through any request path: `_thinking` is private to the store
+                // and this is the only reader it has.
+                //
+                // Queued even when there is no text above it, so a turn that
+                // thought and then called a tool comes back as one bubble with
+                // a folded line and a card under it, which is what it was.
+                const std::string thought = m.value ("_thinking", std::string());
+                if (! thought.empty())
+                    pushThinkingRestore (juce::String::fromUTF8 (thought.c_str(), (int) thought.size()),
+                                         (int) m.value ("_thinkingChars", 0));
 
                 if (m.count ("tool_calls") == 0 || ! m["tool_calls"].is_array())
                     continue;
@@ -6667,6 +6776,8 @@ private:
             else if (line.toolStage == 2)
                 log_.finishTool (line.toolName, line.toolBrief, line.millis,
                                  line.failed, line.toolResult);
+            else if (line.thinkingRestore)
+                log_.attachThinking (line.text, line.thinkingChars);
             else if (line.thinking)
                 log_.appendThinking (line.text);
             else if (line.thinkingDone)
@@ -6787,6 +6898,18 @@ private:
         queue_.push_back (std::move (l));
     }
 
+    // A thought that was already over when it was stored. Queued rather than
+    // attached straight to the log, because the answer it belongs to is queued
+    // too and has not been drawn yet - see restoreTranscript.
+    void pushThinkingRestore (const juce::String& text, int chars)
+    {
+        Line l { AiLog::Kind::ai, text };
+        l.thinkingRestore = true;
+        l.thinkingChars = chars;
+        const juce::ScopedLock sl (queueLock_);
+        queue_.push_back (std::move (l));
+    }
+
     void setStatus (const juce::String& s)
     {
         const juce::ScopedLock sl (queueLock_);
@@ -6805,6 +6928,16 @@ private:
     // delta callback and read in run() - both on the worker thread, so it needs
     // no lock and no atomic.
     bool sawDelta_ = false;
+
+    // What the model thought on the way to the round just posted, accumulated
+    // here as well as in the log.
+    //
+    // Two copies on purpose: the log's is what the reader sees and is built on
+    // the message thread, this one is what gets attached to the message that
+    // goes into the conversation - and there is no way to read a row off the
+    // worker thread. Same thread as sawDelta_ above; cleared at the top of
+    // every postChat.
+    juce::String roundThinking_;
 
     // The connection test runs on its own thread so a dead address cannot make
     // the editor unresponsive for the whole ten-second connect timeout.
@@ -6995,6 +7128,12 @@ private:
         // own: it belongs to the answer underneath, which may not exist yet.
         bool thinking = false;
         bool thinkingDone = false;
+
+        // A thought that came back from the saved conversation rather than off
+        // a socket: nothing streams it, so it arrives whole. `thinkingChars` is
+        // the length it had before the store cut it - see Row::thinkingChars.
+        bool thinkingRestore = false;
+        int thinkingChars = 0;
     };
     juce::CriticalSection queueLock_;
     std::deque<Line> queue_;

@@ -205,7 +205,7 @@ try:
 
     messages = [m for m in (doc.get("messages") or []) if isinstance(m, dict)]
     roles = [m.get("role") for m in messages]
-    check("the file is a versioned session", doc.get("version") == 1,
+    check("the file is a versioned session", doc.get("version") == 2,
           "version=%s id=%s" % (doc.get("version"), doc.get("id")))
     check("it holds the exchange, not just the answer",
           "user" in roles and "assistant" in roles, "roles=%s" % roles)
