@@ -2151,6 +2151,15 @@ namespace
         juce::StringArray tags;        // only .SerumPreset carries them
     };
 
+    //  The foot line is one line; the full text keeps its newlines for the AI.
+    //  One function for both paths - the read below and the cache restore in
+    //  scanPresetLibrary() - so a description cannot come out of the cache
+    //  shaped differently from one read off the file.
+    juce::String oneLine (const juce::String& s)
+    {
+        return s.replaceCharacter ('\n', ' ').replaceCharacter ('\r', ' ');
+    }
+
     PresetMeta readPresetMeta (const juce::File& file)
     {
         PresetMeta meta;
@@ -2207,8 +2216,7 @@ namespace
             if (m.notes.isNotEmpty())
             {
                 meta.descriptionFull = m.notes;
-                meta.description     = m.notes.replaceCharacter ('\n', ' ')
-                                               .replaceCharacter ('\r', ' ');
+                meta.description     = oneLine (m.notes);
             }
 
             return meta;
@@ -2245,8 +2253,7 @@ namespace
                 //  One line: the foot line is one line.  Vital's comments are
                 //  written as notes to the user and carry newlines.
                 meta.descriptionFull = raw;
-                meta.description = raw.replaceCharacter ('\n', ' ')
-                                      .replaceCharacter ('\r', ' ');
+                meta.description = oneLine (raw);
                 break;
             }
         }
@@ -2370,6 +2377,28 @@ namespace
         return f.getFullPathName().replaceCharacter ('\\', '/').toLowerCase();
     }
 
+    //  File::getRelativePathFrom() parses both paths and walks their parent
+    //  chains; 4400 calls measured 205 ms here (47 us each, 2026-11-04), which
+    //  was the largest single item in a warm scan - more than the directory walk
+    //  itself. Every file reaching this point came out of collectPresets()
+    //  below root, so cutting the root's prefix off the absolute path answers
+    //  the same question without the parsing. The separator is only dropped when
+    //  it is there, which keeps a drive root ("D:\") from eating a character.
+    juce::String relativeTo (const juce::File& file, const juce::File& root)
+    {
+        const auto full = file.getFullPathName();
+        const auto rootFull = root.getFullPathName();
+
+        if (! full.startsWithIgnoreCase (rootFull))
+            return file.getRelativePathFrom (root);      // not under it: ask properly
+
+        auto rest = full.substring (rootFull.length());
+        if (rest.startsWithChar ('\\') || rest.startsWithChar ('/'))
+            rest = rest.substring (1);
+
+        return rest;
+    }
+
     bool isInsideAnyRoot (const juce::String& path, const juce::StringArray& canonRoots)
     {
         for (const auto& r : canonRoots)
@@ -2461,13 +2490,19 @@ namespace
 
     constexpr juce::uint32 kPresetCacheMs = 5000;
 
-    // ---- .fxp metadata cache -------------------------------------------------
-    //  A Serum 1 .fxp states an author and one 62-byte note, and getting them
-    //  costs an open plus an inflate to 0x4A10. The two Serum 1 libraries on
-    //  this machine hold 3559 of those files, and the answer only changes when
-    //  the file does - and the directory read that found the file already
-    //  carries its size and modification time (PresetFileHit). So that pair is
-    //  the key: same size, same mtime, same author and note.
+    // ---- preset metadata cache -----------------------------------------------
+    //  What a preset says about itself - author, note, style, tags - costs a read
+    //  to learn: a Serum 1 .fxp needs an inflate as far as 0x4A10, a .vital or
+    //  .errasynth is a JSON document of up to several MB, a Serum 2 .SerumPreset
+    //  is a header plus a JSON blob. None of it can change without the file's
+    //  size or modification time changing first, and the directory read that
+    //  found the file carries both already (PresetFileHit). So that pair is the
+    //  key: same size, same mtime, same author and note.
+    //
+    //  Measured here (2026-11-04, 4385 presets under four roots): a scan that
+    //  reads all four formats takes 1.2 s, of which ~1.0 s is these reads -
+    //  146 .vital/.errasynth documents (118 MB between them) and 626 Serum 2
+    //  headers. Every hit leaves the 0.10 s walk plus loading this file.
     //
     //  On disk rather than in memory, because the scan itself is only cached for
     //  kPresetCacheMs: a memory-only store would pay the full price again on
@@ -2477,37 +2512,62 @@ namespace
     //  Nothing here is authoritative. A miss re-reads the file, and a cache file
     //  that will not parse is the same as an empty one - so a stale or corrupt
     //  cache costs time, never a wrong name on screen.
-    struct FxpMeta
+    //
+    //  The file name is a leftover: this began as a Serum 1-only cache and keeps
+    //  its name so an existing one is found and migrated where it lies, rather
+    //  than paid for again.
+    struct MetaCacheEntry
     {
         juce::int64 size = -1;
         juce::int64 modifiedMs = 0;
         juce::String author;
-        juce::String notes;
+        //  Only the text as written is stored; the single-line form is derived
+        //  by oneLine() on the way out. Storing both would double the largest
+        //  field for a value that is a pure function of the other.
+        juce::String descriptionFull;
+        juce::String style;
+        juce::StringArray tags;
     };
 
-    juce::File fxpMetaCacheFile()
+    juce::File metaCacheFile()
     {
         return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
                    .getChildFile ("ErraSynth")
                    .getChildFile ("fxp-meta.json");
     }
 
-    std::map<juce::String, FxpMeta> loadFxpMetaCache()
+    std::map<juce::String, MetaCacheEntry> loadMetaCache()
     {
-        std::map<juce::String, FxpMeta> out;
+        std::map<juce::String, MetaCacheEntry> out;
 
-        const auto file = fxpMetaCacheFile();
+        const auto file = metaCacheFile();
         if (! file.existsAsFile())
+            return out;
+
+        //  Read as bytes rather than through juce::String: the file is UTF-8 and
+        //  nlohmann wants UTF-8, so going via String would be a round trip
+        //  through UTF-16 and back for ~1 MB - the very cost this cache exists
+        //  to avoid.
+        juce::MemoryBlock block;
+        if (! file.loadFileAsData (block) || block.getSize() == 0)
             return out;
 
         //  non-throwing parse: a half-written file from a crash is a cache
         //  miss, not an exception on the message thread.
-        const auto doc = nlohmann::json::parse (file.loadFileAsString().toStdString(),
+        const auto* begin = static_cast<const char*> (block.getData());
+        const auto doc = nlohmann::json::parse (begin, begin + block.getSize(),
                                                 nullptr, false);
+
         if (doc.is_discarded() || ! doc.is_object())
             return out;
-        if (doc.count ("v") == 0 || ! doc["v"].is_number_integer()
-            || doc["v"].get<int>() != 1)
+        if (doc.count ("v") == 0 || ! doc["v"].is_number_integer())
+            return out;
+
+        //  v1 held Serum 1 only: [size, mtime, author, notes]. Those are the
+        //  same four values in the same order, so a v1 file reads as v2 entries
+        //  with style and tags empty - which is exactly what it knew.
+        const auto version = doc["v"].get<int>();
+        if (version != 1 && version != 2)
             return out;
         if (doc.count ("m") == 0 || ! doc["m"].is_object())
             return out;
@@ -2516,39 +2576,56 @@ namespace
         {
             const auto& v = it.value();
             if (! v.is_array() || v.size() < 4
-                || ! v[0].is_number() || ! v[1].is_number()
-                || ! v[2].is_string() || ! v[3].is_string())
+                || ! v[0].is_number() || ! v[1].is_number())
                 continue;
 
-            FxpMeta e;
+            MetaCacheEntry e;
             e.size       = (juce::int64) v[0].get<double>();
             e.modifiedMs = (juce::int64) v[1].get<double>();
-            e.author     = juce::String (v[2].get<std::string>());
-            e.notes      = juce::String (v[3].get<std::string>());
-            out[it.key()] = e;
+            if (v[2].is_string()) e.author          = juce::String (v[2].get<std::string>());
+            if (v[3].is_string()) e.descriptionFull = juce::String (v[3].get<std::string>());
+            if (v.size() > 4 && v[4].is_string())
+                e.style = juce::String (v[4].get<std::string>());
+            if (v.size() > 5 && v[5].is_array())
+                for (const auto& t : v[5])
+                    if (t.is_string())
+                        e.tags.add (juce::String (t.get<std::string>()));
+
+            out[it.key()] = std::move (e);
         }
 
         return out;
     }
 
-    void saveFxpMetaCache (const std::map<juce::String, FxpMeta>& m)
+    void saveMetaCache (const std::map<juce::String, MetaCacheEntry>& m)
     {
         nlohmann::json doc;
-        doc["v"] = 1;
+        doc["v"] = 2;
         doc["m"] = nlohmann::json::object();
 
         for (const auto& entry : m)
+        {
+            auto tags = nlohmann::json::array();
+            for (const auto& t : entry.second.tags)
+                tags.push_back (t.toStdString());
+
             doc["m"][entry.first.toStdString()] =
                 nlohmann::json::array ({ (double) entry.second.size,
                                          (double) entry.second.modifiedMs,
                                          entry.second.author.toStdString(),
-                                         entry.second.notes.toStdString() });
+                                         entry.second.descriptionFull.toStdString(),
+                                         entry.second.style.toStdString(),
+                                         tags });
+        }
 
-        const auto file = fxpMetaCacheFile();
+        const auto file = metaCacheFile();
         file.getParentDirectory().createDirectory();
+
         //  Written whole or not at all: a partial cache would be read back as a
-        //  set of misses, which is the correct outcome anyway.
-        file.replaceWithText (juce::String (doc.dump()));
+        //  set of misses, which is the correct outcome anyway. replaceWithData
+        //  writes a temp file and renames it, so a reader can never see half.
+        const auto bytes = doc.dump();
+        file.replaceWithData (bytes.data(), bytes.size());
     }
 }
 
@@ -2575,12 +2652,12 @@ std::vector<ErraSynthAudioProcessor::PresetEntry> ErraSynthAudioProcessor::scanP
 
     std::vector<PresetEntry> out;
 
-    //  The .fxp metadata cache, read once per scan. `fxpSeen` is rebuilt from
-    //  what this scan actually finds, so a deleted preset drops out of the
-    //  cache instead of lingering in it for ever.
-    const auto fxpCache = loadFxpMetaCache();
-    std::map<juce::String, FxpMeta> fxpSeen;
-    bool fxpCacheDirty = false;
+    //  The metadata cache, read once per scan. `metaSeen` is rebuilt from what
+    //  this scan actually finds, so a deleted preset drops out of the cache
+    //  instead of lingering in it for ever.
+    const auto metaCache = loadMetaCache();
+    std::map<juce::String, MetaCacheEntry> metaSeen;
+    bool metaCacheDirty = false;
 
     //  Folded once, so the per-directory link test is a string compare rather
     //  than a filesystem call.
@@ -2605,27 +2682,28 @@ std::vector<ErraSynthAudioProcessor::PresetEntry> ErraSynthAudioProcessor::scanP
             e.library = root.name;
             // Forward slashes: the name is shown in a menu, sent to an AI and
             // used as a load argument, so it should not change shape per platform.
-            e.relPath = f.getRelativePathFrom (root.dir).replaceCharacter ('\\', '/');
+            e.relPath = relativeTo (f, root.dir).replaceCharacter ('\\', '/');
             e.name    = root.name + "/" + stripPresetExtension (e.relPath);
 
-            //  Author and description.  .fxp costs an inflate of its metadata
-            //  block, so it goes through the on-disk cache: the file's size and
-            //  modification time came with the directory read, and unchanged on
-            //  both means unchanged author and note.  The other three formats
-            //  read a header or a JSON document and are cheap enough to redo.
+            //  Everything the file says about itself comes from the cache: all
+            //  four formats cost a read to describe, and the file's size and
+            //  modification time arrived with the directory read, so unchanged
+            //  on both means unchanged author, note, style and tags.
             {
-                const bool isFxp = f.getFileExtension().equalsIgnoreCase (".fxp");
-                const juce::String canon = isFxp ? canonicalPath (f) : juce::String();
-                auto cached = isFxp ? fxpCache.find (canon) : fxpCache.end();
+                const juce::String canon = canonicalPath (f);
+                const auto cached = metaCache.find (canon);
 
-                if (isFxp && cached != fxpCache.end()
+                if (cached != metaCache.end()
                     && cached->second.size == hit.size
                     && cached->second.modifiedMs == hit.modifiedMs)
                 {
-                    e.author          = cached->second.author;
-                    e.description     = cached->second.notes;
-                    e.descriptionFull = cached->second.notes;
-                    fxpSeen[canon]    = cached->second;
+                    const auto& c = cached->second;
+                    e.author          = c.author;
+                    e.description     = oneLine (c.descriptionFull);
+                    e.descriptionFull = c.descriptionFull;
+                    e.style           = c.style;
+                    e.tags            = c.tags;
+                    metaSeen[canon]   = c;
                 }
                 else
                 {
@@ -2634,22 +2712,17 @@ std::vector<ErraSynthAudioProcessor::PresetEntry> ErraSynthAudioProcessor::scanP
                     e.author          = meta.author;
                     e.description     = meta.description;
                     e.descriptionFull = meta.descriptionFull;
+                    e.style           = meta.style;
                     e.tags            = meta.tags;
 
-                    if (isFxp)
-                    {
-                        fxpSeen[canon] = { hit.size, hit.modifiedMs,
-                                           meta.author, meta.descriptionFull };
-                        fxpCacheDirty = true;
-                    }
-
-                    if (meta.style.isNotEmpty())
-                    {
-                        e.style     = meta.style;
-                        e.styleFrom = PresetEntry::styleInFile;
-                    }
+                    metaSeen[canon] = { hit.size, hit.modifiedMs, meta.author,
+                                        meta.descriptionFull, meta.style, meta.tags };
+                    metaCacheDirty = true;
                 }
             }
+
+            if (e.style.isNotEmpty())
+                e.styleFrom = PresetEntry::styleInFile;
 
             //  Nothing in the file stated a style, so fall back to the folder
             //  it was filed in - and say so, so the UI can grey it and the AI
@@ -2680,8 +2753,8 @@ std::vector<ErraSynthAudioProcessor::PresetEntry> ErraSynthAudioProcessor::scanP
     //  entry hitting, and 3500 stat calls that agree with the file on disk must
     //  not cost a disk write.  A count change is written too, which is how a
     //  preset deleted outside the synth leaves the cache.
-    if (fxpCacheDirty || fxpSeen.size() != fxpCache.size())
-        saveFxpMetaCache (fxpSeen);
+    if (metaCacheDirty || metaSeen.size() != metaCache.size())
+        saveMetaCache (metaSeen);
 
     {
         auto& c = presetCache();
