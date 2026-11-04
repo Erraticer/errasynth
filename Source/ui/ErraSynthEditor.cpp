@@ -1053,7 +1053,12 @@ namespace osui
         // This list has to be the one the AI's `preset list` sees, and it has to
         // survive the user opening a preset from outside the library - which
         // used to move lastPresetDir and silently empty the browser.
-        return ErraSynthAudioProcessor::scanPresetLibrary();
+        //
+        //  Stale is allowed here and nowhere else: this is the menu behind a
+        //  chevron the user clicks over and over, and the 5 s list it may get
+        //  back is the same list it would have scanned.  A save or an import
+        //  bumps the generation, so the user's own action is never behind.
+        return ErraSynthAudioProcessor::scanPresetLibrary (true);
     }
 
     static int presetIndexOf (const std::vector<ErraSynthAudioProcessor::PresetEntry>& list,

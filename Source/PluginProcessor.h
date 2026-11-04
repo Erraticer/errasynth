@@ -1113,7 +1113,15 @@ public:
     // Cached: the walk is ~750 ms and the preset bar asks for it on every click.
     // Re-resolved when the roots change, when a preset is saved, and otherwise
     // after a few seconds - see the implementation for why each of those.
-    static std::vector<PresetEntry> scanPresetLibrary();
+    //
+    //  `mayReturnStale` is the caller saying it can live with a list that is one
+    //  refresh out of date.  Only the preset bar's menu does: it is clicked over
+    //  and over, and a menu that opens instantly and is one click behind is a
+    //  better trade than one that costs a scan every time.  Everything that
+    //  states a fact - the browser page, the settings counts, the diagnostics
+    //  block, the control server - passes false and gets a fresh scan, because
+    //  a REFRESH button that does not refresh is worse than a slow one.
+    static std::vector<PresetEntry> scanPresetLibrary (bool mayReturnStale = false);
 
     // Called after anything that writes a preset into a root.  A caller that
     // just saved one should not have to wait out the cache to see it.

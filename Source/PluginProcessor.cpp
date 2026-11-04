@@ -48,6 +48,7 @@
 #include <cstdlib>
 #include <iterator>
 #include <set>
+#include <thread>
 
 #include <juce_dsp/juce_dsp.h>
 #include <juce_audio_formats/juce_audio_formats.h>   // analyseLoadedPreset's optional dump
@@ -2480,6 +2481,13 @@ namespace
         std::vector<ErraSynthAudioProcessor::PresetEntry> entries;
         juce::String key;
         juce::uint32 scannedAt = 0;
+
+        //  Bumped by every invalidate.  A scan reads it before it walks and
+        //  publishes only if it has not moved: a walk that started before a save
+        //  cannot know about that save, so its answer is discarded rather than
+        //  shown.  Cleared keys alone are not enough - two scans can be in the
+        //  air at once, and the older one must not win because it finished last.
+        std::atomic<int> generation { 0 };
     };
 
     PresetCache& presetCache()
@@ -2536,8 +2544,23 @@ namespace
                    .getChildFile ("fxp-meta.json");
     }
 
+    //  One at a time.  Since the scan can now also run on the refresh thread,
+    //  two of them can be in the air together, and both ends touch this one
+    //  file: a read landing inside a write would see a half-replaced document,
+    //  and replaceWithData writes a temp file then renames, so the danger is a
+    //  reader that catches the name between the two.  The lock is held across
+    //  the read and the write, and never across a walk, because the walk is
+    //  where the time goes.
+    juce::CriticalSection& metaCacheLock()
+    {
+        static juce::CriticalSection lock;
+        return lock;
+    }
+
     std::map<juce::String, MetaCacheEntry> loadMetaCache()
     {
+        const juce::ScopedLock guard (metaCacheLock());
+
         std::map<juce::String, MetaCacheEntry> out;
 
         const auto file = metaCacheFile();
@@ -2599,6 +2622,8 @@ namespace
 
     void saveMetaCache (const std::map<juce::String, MetaCacheEntry>& m)
     {
+        const juce::ScopedLock guard (metaCacheLock());
+
         nlohmann::json doc;
         doc["v"] = 2;
         doc["m"] = nlohmann::json::object();
@@ -2629,7 +2654,27 @@ namespace
     }
 }
 
-std::vector<ErraSynthAudioProcessor::PresetEntry> ErraSynthAudioProcessor::scanPresetLibrary()
+namespace
+{
+    //  The scan itself lives outside the class, in the same anonymous namespace
+    //  as the helpers it needs, so the wrapper above and the refresh thread can
+    //  both reach it without publishing it on the class.
+    using PresetEntry = ErraSynthAudioProcessor::PresetEntry;
+
+    //  Declared here, defined below with the scan itself: scanPresetLibrary()
+    //  has to be able to reach them, and they have to reach the helpers in the
+    //  anonymous namespace above.
+    void kickPresetRefresh (const juce::String& key,
+                            const std::vector<ErraSynthAudioProcessor::PresetRoot>& roots,
+                            int gen);
+
+    std::vector<PresetEntry> scanPresetLibraryNow (
+        const juce::String& key,
+        const std::vector<ErraSynthAudioProcessor::PresetRoot>& roots,
+        int gen);
+}
+
+std::vector<ErraSynthAudioProcessor::PresetEntry> ErraSynthAudioProcessor::scanPresetLibrary (bool mayReturnStale)
 {
     const auto roots = presetRoots();
 
@@ -2637,20 +2682,175 @@ std::vector<ErraSynthAudioProcessor::PresetEntry> ErraSynthAudioProcessor::scanP
     for (const auto& r : roots)
         key << r.name << '\n' << r.dir.getFullPathName() << '\n';
 
-    // Two threads reach this - the message thread and the control server's one
-    // connection thread - so the cache is guarded.  The walk itself happens
-    // outside the lock: a second caller may duplicate the work, but neither can
-    // read a half-built list, and the other thread is never held up by a walk
-    // it did not ask for.
+    //  Three answers, in this order:
+    //
+    //    fresh  - the cached list is younger than kPresetCacheMs: return it
+    //    stale  - it is older, but still the right library AND the caller said
+    //             it can live with that: return it and rebuild in the background
+    //    none   - no list for this library, or no appetite for an old one:
+    //             scan on this thread
+    //
+    //  The second case is what makes a click free.  Past the TTL the old code
+    //  rebuilt on the message thread, which is 0.12 s warm - invisible - and
+    //  several seconds on a machine that has never built the metadata cache,
+    //  which is long enough for Windows to paint the window grey.  Handing back
+    //  the list we have and rebuilding behind it costs one click of staleness
+    //  and nothing else.
+    //
+    //  It is opt-in, and today exactly one caller opts in: the preset bar's
+    //  menu, which is clicked over and over.  Everything that states a fact -
+    //  the browser page and its REFRESH, the settings counts, the diagnostics
+    //  block, the control server - scans for real, because being right matters
+    //  more there than being instant.
+    //
+    //  What must never be stale is the user's own action.  A save, an import or
+    //  a delete bumps the generation, so a list built before that bump cannot
+    //  answer for it: the key no longer matches, the caller falls through to a
+    //  scan, and a scan that started before the bump refuses to publish.
+    std::vector<PresetEntry> stale;
+    int gen = 0;
     {
         auto& c = presetCache();
         const juce::ScopedLock sl (c.lock);
-        if (c.key == key
-            && juce::Time::getMillisecondCounter() - c.scannedAt < kPresetCacheMs)
-            return c.entries;
+        gen = c.generation.load();
+
+        if (c.key == key)
+        {
+            if (juce::Time::getMillisecondCounter() - c.scannedAt < kPresetCacheMs)
+                return c.entries;
+
+            if (mayReturnStale && ! c.entries.empty())
+                stale = c.entries;
+        }
+    }
+
+    if (! stale.empty())
+    {
+        kickPresetRefresh (key, roots, gen);
+        return stale;
+    }
+
+    return scanPresetLibraryNow (key, roots, gen);
+}
+
+namespace
+{
+    //  One refresh at a time.  A second click while the first is still walking
+    //  has nothing to add - the list it would build is the one already being
+    //  built - so that click returns the stale list and the walk carries on.
+    std::atomic<bool>& presetRefreshing()
+    {
+        static std::atomic<bool> flag { false };
+        return flag;
+    }
+
+    //  One thread, and joinable.  A pool member rather than a detached thread
+    //  because this lives in a shared library: unloading the plugin must not
+    //  leave a walker behind pointing at destroyed statics, and ThreadPool's
+    //  destructor waits for the job.  One is enough - a refresh only ever runs
+    //  behind a list that is already on screen, so it never queues up.  It also
+    //  never runs the long first scan: that branch has no list to hand back and
+    //  therefore scans on the calling thread.
+    juce::ThreadPool& presetRefreshPool()
+    {
+        static juce::ThreadPool pool (1);
+        return pool;
+    }
+
+    //  Where reading metadata stopped getting faster here: four threads turn
+    //  2.3 s of .fxp inflates into 0.62 s, and eight turn it into 0.69 s,
+    //  because by then they are queueing on the same disk.
+    constexpr int kMetaReadThreads = 4;
+
+    //  Below this many misses the threads cost more than they save: they are
+    //  only worth starting when there is real work to divide.  The steady state
+    //  is zero misses, so this is the branch a warm library always takes.
+    constexpr int kMetaReadMinFiles = 24;
+
+    void kickPresetRefresh (const juce::String& key,
+                            const std::vector<ErraSynthAudioProcessor::PresetRoot>& roots,
+                            int gen);
+
+    std::vector<ErraSynthAudioProcessor::PresetEntry> scanPresetLibraryNow (
+        const juce::String& key,
+        const std::vector<ErraSynthAudioProcessor::PresetRoot>& roots,
+        int gen);
+
+    //  ThreadPool in this JUCE takes a job object, not a std::function, so the
+    //  lambda gets a thin wrapper.  Owned by the pool: deleteJobWhenFinished
+    //  below is what keeps the job from leaking when the refresh is the last
+    //  thing that ever runs.
+    class RefreshJob : public juce::ThreadPoolJob
+    {
+    public:
+        explicit RefreshJob (std::function<void()> work)
+            : juce::ThreadPoolJob ("preset library refresh"), work_ (std::move (work))
+        {
+        }
+
+        JobStatus runJob() override
+        {
+            work_();
+            return jobHasFinished;
+        }
+
+    private:
+        std::function<void()> work_;
+    };
+
+    void kickPresetRefresh (const juce::String& key,
+                            const std::vector<ErraSynthAudioProcessor::PresetRoot>& roots,
+                            int gen)
+    {
+        //  exchange(), not load-then-store: two clicks in the same millisecond
+        //  would both pass a load() test and both queue a walk.
+        if (presetRefreshing().exchange (true))
+            return;
+
+        presetRefreshPool().addJob (new RefreshJob ([key, roots, gen]
+        {
+            scanPresetLibraryNow (key, roots, gen);
+            presetRefreshing().store (false);
+        }), true);
+    }
+
+std::vector<ErraSynthAudioProcessor::PresetEntry> scanPresetLibraryNow (
+    const juce::String& key,
+    const std::vector<ErraSynthAudioProcessor::PresetRoot>& roots,
+    int gen)
+{
+    //  One flat list of what the walk found, tagged with the root each file came
+    //  from.  The assembly can no longer happen during the walk itself: the
+    //  reads that follow are handed to several threads, so every entry has to
+    //  exist, and be in a known order, before they start.
+    struct Located
+    {
+        int rootIndex = 0;
+        PresetFileHit hit;
+    };
+
+    std::vector<Located> located;
+
+    //  Folded once, so the per-directory link test is a string compare rather
+    //  than a filesystem call.
+    juce::StringArray canonRoots;
+    for (const auto& r : roots)
+        canonRoots.add (canonicalPath (r.dir));
+
+    for (int ri = 0; ri < (int) roots.size(); ++ri)
+    {
+        // One walk per root, not one per extension: the Serum library is 1.4 GB
+        // and four recursive passes over it answer the same question four times.
+        std::vector<PresetFileHit> hits;
+        std::set<juce::String> linksFollowed;
+        collectPresets (roots[(size_t) ri].dir, hits, canonRoots, linksFollowed, 0);
+
+        for (auto& h : hits)
+            located.push_back ({ ri, std::move (h) });
     }
 
     std::vector<PresetEntry> out;
+    out.reserve (located.size());
 
     //  The metadata cache, read once per scan. `metaSeen` is rebuilt from what
     //  this scan actually finds, so a deleted preset drops out of the cache
@@ -2659,89 +2859,139 @@ std::vector<ErraSynthAudioProcessor::PresetEntry> ErraSynthAudioProcessor::scanP
     std::map<juce::String, MetaCacheEntry> metaSeen;
     bool metaCacheDirty = false;
 
-    //  Folded once, so the per-directory link test is a string compare rather
-    //  than a filesystem call.
-    juce::StringArray canonRoots;
-    for (const auto& r : roots)
-        canonRoots.add (canonicalPath (r.dir));
+    //  The entries whose metadata is not in the cache, by index into `out`, and
+    //  the key each answer is written back under.  Two vectors rather than a map
+    //  because they are filled and consumed in order and never looked up.
+    std::vector<int> needRead;
+    std::vector<juce::String> needKey;
 
-    for (const auto& root : roots)
+    for (const auto& loc : located)
     {
-        // One walk per root, not one per extension: the Serum library is 1.4 GB
-        // and four recursive passes over it answer the same question four times.
-        std::vector<PresetFileHit> hits;
-        std::set<juce::String> linksFollowed;
-        collectPresets (root.dir, hits, canonRoots, linksFollowed, 0);
+        const auto& hit  = loc.hit;
+        const auto& f    = hit.file;
+        const auto& root = roots[(size_t) loc.rootIndex];
 
-        for (const auto& hit : hits)
+        PresetEntry e;
+        e.file    = f;
+        e.library = root.name;
+        // Forward slashes: the name is shown in a menu, sent to an AI and
+        // used as a load argument, so it should not change shape per platform.
+        e.relPath = relativeTo (f, root.dir).replaceCharacter ('\\', '/');
+        e.name    = root.name + "/"
+                    + ErraSynthAudioProcessor::stripPresetExtension (e.relPath);
+
+        //  Size and date for the browser's two right-hand columns, taken
+        //  from the directory read that found the file - the enumeration
+        //  had them, so nothing here asks the filesystem again.
+        e.size       = hit.size;
+        e.modifiedMs = hit.modifiedMs;
+
+        //  Everything the file says about itself comes from the cache: all
+        //  four formats cost a read to describe, and the file's size and
+        //  modification time arrived with the directory read, so unchanged
+        //  on both means unchanged author, note, style and tags.
+        const juce::String canon = canonicalPath (f);
+        const auto cached = metaCache.find (canon);
+
+        if (cached != metaCache.end()
+            && cached->second.size == hit.size
+            && cached->second.modifiedMs == hit.modifiedMs)
         {
-            const auto& f = hit.file;
+            const auto& c = cached->second;
+            e.author          = c.author;
+            e.description     = oneLine (c.descriptionFull);
+            e.descriptionFull = c.descriptionFull;
+            e.style           = c.style;
+            e.tags            = c.tags;
+            metaSeen[canon]   = c;
+        }
+        else
+        {
+            needRead.push_back ((int) out.size());
+            needKey.push_back (canon);
+        }
 
-            PresetEntry e;
-            e.file    = f;
-            e.library = root.name;
-            // Forward slashes: the name is shown in a menu, sent to an AI and
-            // used as a load argument, so it should not change shape per platform.
-            e.relPath = relativeTo (f, root.dir).replaceCharacter ('\\', '/');
-            e.name    = root.name + "/" + stripPresetExtension (e.relPath);
+        out.push_back (std::move (e));
+    }
 
-            //  Everything the file says about itself comes from the cache: all
-            //  four formats cost a read to describe, and the file's size and
-            //  modification time arrived with the directory read, so unchanged
-            //  on both means unchanged author, note, style and tags.
-            {
-                const juce::String canon = canonicalPath (f);
-                const auto cached = metaCache.find (canon);
+    //  Read the misses, several at a time.  A .fxp costs an open plus an
+    //  inflate, a .vital a JSON parse of a megabyte; none of them touch anything
+    //  shared, so the only thing a thread needs is its own index - each writes
+    //  exactly one slot of `read` and reads nothing else.
+    if (! needRead.empty())
+    {
+        std::vector<PresetMeta> read (needRead.size());
 
-                if (cached != metaCache.end()
-                    && cached->second.size == hit.size
-                    && cached->second.modifiedMs == hit.modifiedMs)
+        auto readOne = [&] (size_t i)
+        {
+            read[i] = readPresetMeta (located[(size_t) needRead[i]].hit.file);
+        };
+
+        //  Below the threshold a thread costs more than the work it takes: a
+        //  spawn is ~0.1 ms and the queue would be longer than the job.
+        const int workers = (int) needRead.size() < kMetaReadMinFiles
+                                ? 1
+                                : juce::jmin (kMetaReadThreads, (int) needRead.size());
+
+        if (workers <= 1)
+        {
+            for (size_t i = 0; i < needRead.size(); ++i)
+                readOne (i);
+        }
+        else
+        {
+            std::atomic<int> next { 0 };
+            std::vector<std::thread> pool;
+            pool.reserve ((size_t) workers);
+
+            for (int t = 0; t < workers; ++t)
+                pool.emplace_back ([&]
                 {
-                    const auto& c = cached->second;
-                    e.author          = c.author;
-                    e.description     = oneLine (c.descriptionFull);
-                    e.descriptionFull = c.descriptionFull;
-                    e.style           = c.style;
-                    e.tags            = c.tags;
-                    metaSeen[canon]   = c;
-                }
-                else
-                {
-                    const auto meta = readPresetMeta (f);
+                    for (;;)
+                    {
+                        const int i = next.fetch_add (1);
+                        if (i >= (int) needRead.size())
+                            return;
+                        readOne ((size_t) i);
+                    }
+                });
 
-                    e.author          = meta.author;
-                    e.description     = meta.description;
-                    e.descriptionFull = meta.descriptionFull;
-                    e.style           = meta.style;
-                    e.tags            = meta.tags;
+            for (auto& t : pool)
+                t.join();
+        }
 
-                    metaSeen[canon] = { hit.size, hit.modifiedMs, meta.author,
-                                        meta.descriptionFull, meta.style, meta.tags };
-                    metaCacheDirty = true;
-                }
-            }
+        for (size_t i = 0; i < needRead.size(); ++i)
+        {
+            const auto& meta = read[i];
+            const auto& hit  = located[(size_t) needRead[i]].hit;
+            auto& e = out[(size_t) needRead[i]];
+
+            e.author          = meta.author;
+            e.description     = meta.description;
+            e.descriptionFull = meta.descriptionFull;
+            e.style           = meta.style;
+            e.tags            = meta.tags;
+
+            metaSeen[needKey[i]] = { hit.size, hit.modifiedMs, meta.author,
+                                     meta.descriptionFull, meta.style, meta.tags };
+            metaCacheDirty = true;
+        }
+    }
+
+    for (auto& e : out)
+    {
+        if (e.style.isNotEmpty())
+            e.styleFrom = PresetEntry::styleInFile;
+
+        //  Nothing in the file stated a style, so fall back to the folder
+        //  it was filed in - and say so, so the UI can grey it and the AI
+        //  layer knows it is a guess.
+        if (e.styleFrom == PresetEntry::styleNone)
+        {
+            e.style = inferStyleFromPath (e.relPath);
 
             if (e.style.isNotEmpty())
-                e.styleFrom = PresetEntry::styleInFile;
-
-            //  Nothing in the file stated a style, so fall back to the folder
-            //  it was filed in - and say so, so the UI can grey it and the AI
-            //  layer knows it is a guess.
-            if (e.styleFrom == PresetEntry::styleNone)
-            {
-                e.style = inferStyleFromPath (e.relPath);
-
-                if (e.style.isNotEmpty())
-                    e.styleFrom = PresetEntry::styleFromPath;
-            }
-
-            //  Size and date for the browser's two right-hand columns, taken
-            //  from the directory read that found the file - the enumeration
-            //  had them, so nothing here asks the filesystem again.
-            e.size       = hit.size;
-            e.modifiedMs = hit.modifiedMs;
-
-            out.push_back (std::move (e));
+                e.styleFrom = PresetEntry::styleFromPath;
         }
     }
 
@@ -2759,12 +3009,22 @@ std::vector<ErraSynthAudioProcessor::PresetEntry> ErraSynthAudioProcessor::scanP
     {
         auto& c = presetCache();
         const juce::ScopedLock sl (c.lock);
-        c.entries = out;
-        c.key = key;
-        c.scannedAt = juce::Time::getMillisecondCounter();
+
+        //  A save or an import landed while this scan was walking.  The list it
+        //  just built is older than the question it would answer, so it is
+        //  dropped rather than published: the next caller finds a key that does
+        //  not match and scans again.  Publishing it would show the user a
+        //  library without the preset they saved two seconds ago.
+        if (c.generation.load() == gen)
+        {
+            c.entries = out;
+            c.key = key;
+            c.scannedAt = juce::Time::getMillisecondCounter();
+        }
     }
 
     return out;
+}
 }
 
 void ErraSynthAudioProcessor::invalidatePresetLibraryCache()
@@ -2773,9 +3033,14 @@ void ErraSynthAudioProcessor::invalidatePresetLibraryCache()
     // away cannot drift apart.  Only the key is cleared, not the entries: a
     // reader that gets in between will find a mismatched key and rescan, which
     // is correct, whereas clearing the entries would hand it an empty library.
+    //
+    //  The generation bump is what also disowns a scan that is already walking.
+    //  Without it, that walk - which started before the preset being saved
+    //  existed - would finish a moment later and publish a list missing it.
     auto& c = presetCache();
     const juce::ScopedLock sl (c.lock);
     c.key = juce::String();
+    c.generation.fetch_add (1);
 }
 
 // Generated material gets its own folder rather than sharing Wavetables or

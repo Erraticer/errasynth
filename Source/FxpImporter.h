@@ -363,15 +363,13 @@ namespace serum
                                  // what authors put in it is a note.
     };
 
-    //  Inflates only as far as the metadata block ends (0x4A10). Returns false
-    //  for anything that is not a CcnK/zlib container, which is also how a
-    //  half-written file gets skipped instead of producing empty metadata that
-    //  looks like a real answer.
-    inline bool readMeta (const juce::File& file, Meta& out)
+    //  Inflates a buffer that holds the start of the file, and reports whether
+    //  it was long enough to reach the end of the metadata block. That report is
+    //  the only reason this is separate from readMeta(): a prefix that came up
+    //  short is the one case worth reading the rest of the file for.
+    inline bool readMetaBlock (const juce::MemoryBlock& raw, Meta& out, bool& complete)
     {
-        juce::MemoryBlock raw;
-        if (! file.loadFileAsData (raw))
-            return false;
+        complete = false;
 
         const size_t n = raw.getSize();
         const char* d = (const char*) raw.getData();
@@ -425,7 +423,59 @@ namespace serum
         out.name   = fixed (0x4972, 0x22);
         out.author = fixed (0x49A0, 0x30);
         out.notes  = fixed (0x49D0, 0x40);
+        //  Short of the block's end means the buffer ran out, not that the file
+        //  is broken - the caller can still read the rest and try again.
+        complete = (size_t) got >= kMetaEnd;
         return true;
+    }
+
+    //  Inflates only as far as the metadata block ends (0x4A10). Returns false
+    //  for anything that is not a CcnK/zlib container, which is also how a
+    //  half-written file gets skipped instead of producing empty metadata that
+    //  looks like a real answer.
+    //
+    //  Reads a prefix, not the file.  The block ends at byte 18960 of the
+    //  decompressed chunk, and the compressed stream that carries it fits inside
+    //  16 KB for every one of the 3627 .fxp files measured here - while those
+    //  files average 279 KB, because a preset can embed a wavetable.  Reading
+    //  them whole was 1011 MB of disk traffic where 28 MB answers the same
+    //  question.  A file whose stream does run longer is read whole, so the
+    //  shortcut can cost time, never an answer.
+    inline bool readMeta (const juce::File& file, Meta& out)
+    {
+        constexpr juce::int64 kPrefixBytes = 16 * 1024;
+
+        const auto fileSize = file.getSize();
+        if (fileSize <= 0)
+            return false;
+
+        juce::MemoryBlock raw ((size_t) juce::jmin (kPrefixBytes, fileSize));
+        {
+            juce::FileInputStream in (file);
+            if (! in.openedOk())
+                return false;
+            if (in.read (raw.getData(), (int) raw.getSize()) != (int) raw.getSize())
+                return false;
+        }
+
+        bool complete = false;
+        const bool parsed = readMetaBlock (raw, out, complete);
+
+        if (parsed && complete)
+            return true;
+
+        if ((juce::int64) raw.getSize() >= fileSize)
+            return parsed;                  // the whole file was already in hand
+
+        //  A prefix comes up short two ways: the zlib stream starts past it, or
+        //  it starts inside it and the data ahead of the metadata runs longer
+        //  than the prefix.  Both are answered by the rest of the file.
+        juce::MemoryBlock whole;
+        if (! file.loadFileAsData (whole))
+            return false;
+
+        bool wholeComplete = false;
+        return readMetaBlock (whole, out, wholeComplete);
     }
 
     inline bool parse(const juce::File& file, Preset& out)
