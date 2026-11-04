@@ -2880,8 +2880,12 @@ public:
         keyEditor_.setText (UiSettings::get().aiKey(), juce::dontSendNotification);
         // Test hook: a saved endpoint would win over the mock's 127.0.0.1:8080,
         // and a test must not depend on (or spend) the user's cloud account.
-        if (const char* forced = std::getenv ("ERRA_SYNTH_AI_ENDPOINT"))
-            endpointEditor_.setText (juce::String (forced), juce::dontSendNotification);
+        // Read through envUtf8 like every other text-valued variable: a URL is
+        // ASCII in practice, but the rule is the rule, and one exception is how
+        // the next Chinese sentence ends up mojibake.
+        const juce::String forcedEndpoint = osai::envUtf8 ("ERRA_SYNTH_AI_ENDPOINT");
+        if (forcedEndpoint.isNotEmpty())
+            endpointEditor_.setText (forcedEndpoint, juce::dontSendNotification);
         // The list is built after the fields, because the field is what decides
         // which entry reads as selected - and after the test hook, so a forced
         // endpoint is reflected rather than the shipped one.
@@ -2921,8 +2925,9 @@ public:
         genKeyEditor_.setText (UiSettings::get().genKey(), juce::dontSendNotification);
         // The same test hook the chat endpoint has, for the same reason: a test
         // must point at a stub, not at whatever the user has configured.
-        if (const char* forced = std::getenv ("ERRA_SYNTH_GEN_ENDPOINT"))
-            genEndpointEditor_.setText (juce::String (forced), juce::dontSendNotification);
+        const juce::String forcedGenEndpoint = osai::envUtf8 ("ERRA_SYNTH_GEN_ENDPOINT");
+        if (forcedGenEndpoint.isNotEmpty())
+            genEndpointEditor_.setText (forcedGenEndpoint, juce::dontSendNotification);
         genEndpointEditor_.onTextChange = [this]
         {
             UiSettings::get().setGenEndpoint (genEndpointEditor_.getText());
@@ -3086,15 +3091,40 @@ public:
         // Synthetic clicks open the chat and focus the editor fine, but posted
         // WM_CHAR text is at the mercy of the key hook, and a flaky inject is
         // worse than an honest hook.
-        if (const char* seeded = std::getenv ("ERRA_SYNTH_AI_SEND"))
+        //
+        // envUtf8, not getenv: the page's main input is Chinese, and this hook
+        // read it back as GBK bytes decoded as UTF-8 - so a probe asking
+        // "把 Filter 1 的截止频率设到 900 Hz" handed the model "°Ñ Filter 1 µÄ...".
+        // The model noticed before I did; its own thinking said "mojibake -
+        // likely GBK-encoded Chinese".
+        const juce::String seeded = osai::envUtf8 ("ERRA_SYNTH_AI_SEND");
+        if (seeded.isNotEmpty())
         {
-            input_.setText (juce::String (seeded), juce::dontSendNotification);
+            input_.setText (seeded, juce::dontSendNotification);
             juce::MessageManager::callAsync ([safe = juce::Component::SafePointer (this)]
             {
                 if (safe != nullptr)
                     safe->send();
             });
         }
+
+        // ERRA_SYNTH_AI_STOP_MS presses STOP on its own, that many milliseconds
+        // after the question goes out.
+        //
+        // Same contract as the hook above, for the same reason: stopping needs a
+        // click on a button that only exists while a turn is running, at a moment
+        // that depends on how fast the stream is - a state a test cannot type its
+        // way into. What made it worth a hook is that the half-round it leaves
+        // behind is the case with the least coverage: the thought exists, no
+        // answer does, and until now nothing wrote it down.
+        const juce::String stopAfter = osai::envUtf8 ("ERRA_SYNTH_AI_STOP_MS");
+        if (stopAfter.getIntValue() > 0)
+            juce::Timer::callAfterDelay (stopAfter.getIntValue(),
+                                         [safe = juce::Component::SafePointer (this)]
+                                         {
+                                             if (safe != nullptr)
+                                                 safe->stopWork();
+                                         });
 
         // Last, once every child has been added. addAndMakeVisible is
         // addChildComponent followed by setVisible (true), so a fold applied
@@ -5091,6 +5121,7 @@ private:
             // from inside the loop - so the one way to arrive here is the user
             // pressing STOP. Saying "stopped after 20 tool rounds" would blame
             // the cap for something the user did.
+            keepStoppedRound();
             push (AiLog::Kind::note, "stopped");
             setStatus ("idle");
         }
@@ -5101,10 +5132,14 @@ private:
             // something the user did, so the exit flag is checked first.
             if (threadShouldExit())
             {
+                keepStoppedRound();
                 push (AiLog::Kind::note, "stopped");
             }
             else
             {
+                // A real failure keeps no message. The error line is that
+                // round's whole record, and an empty answer wedged in front of
+                // the next question would tell the model it had replied.
                 push (AiLog::Kind::error, juce::String (e.what()));
                 setStatus ("error");
                 return;
@@ -6394,8 +6429,9 @@ private:
         // agent writes, never what a shipped plugin would do, and its only
         // reader is a test. "The file I have been appending to all week" is a
         // state a test cannot type its way into.
-        if (const char* elsewhere = std::getenv ("ERRA_SYNTH_AI_NOTES"))
-            return juce::File (juce::String (elsewhere));
+        const juce::String elsewhere = osai::envUtf8 ("ERRA_SYNTH_AI_NOTES");
+        if (elsewhere.isNotEmpty())
+            return juce::File (elsewhere);
 
         return processor_.erraSynthContentDir()
                    .getChildFile ("agent-notes")
@@ -6617,23 +6653,46 @@ private:
         if (roundThinking_.isEmpty())
             return message;
 
+        // Handed over rather than copied: one thought belongs to one message,
+        // and a turn that leaves two messages behind (a reply, then the half
+        // round a STOP kept) would otherwise wear the same thought twice.
         const auto utf8 = roundThinking_.toStdString();
+        roundThinking_.clear();
 
-        if ((int) utf8.size() <= kMaxStoredThinking)
-        {
-            message["_thinking"] = utf8;
-            return message;
-        }
+        message["_thinking"] = osai::AiSession::cutUtf8 (utf8, (std::size_t) kMaxStoredThinking);
 
-        // Cut on a code-point boundary, not a byte one: half a UTF-8 sequence
-        // is not text, and this text is mostly not ASCII.
-        std::size_t cut = (std::size_t) kMaxStoredThinking;
-        while (cut > 0 && ((unsigned char) utf8[cut] & 0xC0) == 0x80)
-            --cut;
+        // The header is a receipt: a thought of 9000 characters that the store
+        // could only keep the first 4000 of still says 9000, and the body under
+        // it says it was cut. See thinkingShown().
+        if (message["_thinking"].get<std::string>().size() < utf8.size())
+            message["_thinkingChars"] = juce::String::fromUTF8 (utf8.c_str(), (int) utf8.size()).length();
 
-        message["_thinking"] = utf8.substr (0, cut);
-        message["_thinkingChars"] = roundThinking_.length();
         return message;
+    }
+
+    // A round that was cut in half.
+    //
+    // The user pressed STOP while the model was still thinking, so no answer was
+    // ever appended and the thought was, until now, only ever on screen - reopen
+    // the window and the evidence of what had been tried was gone, which made
+    // STOP read as an eraser.
+    //
+    // The round gets a message of its own with no text in it. Empty rather than a
+    // placeholder sentence, because a placeholder is drawn as something the model
+    // said, and it never said it. restoreTranscript only pushes a bubble when
+    // there is text, and attachThinking makes the row anyway - so what comes back
+    // is the folded line with nothing under it, which is exactly what the screen
+    // looked like when it was stopped.
+    //
+    // An empty `content` on an assistant message is legal on this dialect. The
+    // shape that is not - a `tool_calls` with fewer replies than it promised - is
+    // what dropIncompleteRounds exists for, and it leaves this message alone.
+    void keepStoppedRound()
+    {
+        if (roundThinking_.isEmpty())
+            return;
+
+        appendConvo (withThinking (Json { { "role", "assistant" }, { "content", "" } }));
     }
 
     // ---- rebuilding the transcript from the conversation -------------------

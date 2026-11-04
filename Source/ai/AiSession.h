@@ -46,11 +46,48 @@
 #include <cstdint>
 #include <cstdlib>
 #include <deque>
+#include <string>
 #include <utility>
 #include <vector>
 
 namespace osai
 {
+
+// A Windows environment variable, read as text rather than as bytes.
+//
+// `getenv` converts from UTF-16 to the **process code page** - GBK on a Chinese
+// machine - and every caller here then decodes the result as UTF-8, so a Chinese
+// sentence arrives as "°Ñ Filter 1 µÄ..." and a path carrying a Chinese user
+// name arrives as a folder that will not open. The second one is quieter and
+// worse: the visible failure is a mojibake prompt, the invisible one is a
+// session directory that silently starts from nothing every launch.
+//
+// What made it visible was the test hook that seeds a message
+// (ERRA_SYNTH_AI_SEND): the page's main input is Chinese, and a test that cannot
+// type Chinese cannot test what it exists to test.
+//
+// Only the variables that carry text or a path go through here. A switch or a
+// number is ASCII either way, and reading it the cheap way is fine.
+inline juce::String envUtf8 (const char* name)
+{
+   #if JUCE_WINDOWS
+    // _wgetenv, not getenv: the same environment block, read without the trip
+    // through the process code page. `getenv` converts to ANSI (GBK here) and
+    // hands back a byte string that every caller then decodes as UTF-8, which
+    // is the mojibake; the wide reader never makes that trip.
+    const juce::String key (name);
+
+    if (const wchar_t* v = _wgetenv (key.toWideCharPointer()))
+        return juce::String (v);
+
+    return {};
+   #else
+    if (const char* v = std::getenv (name))
+        return juce::String::fromUTF8 (v);
+
+    return {};
+   #endif
+}
 
 // One undone-able turn: the engine as it was before the model started writing,
 // plus what that turn turned out to change.
@@ -89,6 +126,24 @@ public:
     static constexpr std::size_t kMaxMessages = 128;
     static constexpr std::size_t kKeepMessages = 48;
     static constexpr int kMaxUndoSteps = 20;
+
+    // What all the thoughts in a conversation may add up to.
+    //
+    // The per-turn cap (AiPage::kMaxStoredThinking) answers "how long may one
+    // thought be", which is not the same question as "how big may the file get":
+    // 48 messages at 4000 bytes each is 192 kB of thought alone, and this file is
+    // rewritten in full on every round trip. A four-turn conversation measured
+    // 12 kB, so the ceiling is not near - but the ceiling is what a month of
+    // asking the same question a hundred times reaches.
+    //
+    // A byte budget rather than a count, because one two-minute thought is worth
+    // more than ten short ones, and a count would evict it for being old.
+    static constexpr std::size_t kThinkingBudgetBytes = 48000;
+
+    // Where a thought is cut when the budget is over: the head of it, because
+    // that is where the plan is. Small enough that a dozen of them fit in the
+    // budget, long enough to still be worth reopening.
+    static constexpr std::size_t kThinkingShrinkTo = 1000;
 
     // Sessions kept on disk. Twenty working sessions is weeks of real use, and
     // the oldest is what goes when the twenty-first arrives - a chat log is not
@@ -145,6 +200,26 @@ public:
             trimLocked();
 
         messages_[count_++] = std::move (message);
+        fitThinkingLocked();
+    }
+
+    // Cut a UTF-8 string to at most `max` bytes without splitting a code point.
+    //
+    // Half a sequence is not text, and this text is mostly not ASCII - so the
+    // cut has to walk back over continuation bytes rather than trust a byte
+    // count. Public because the writer of `_thinking` (the page, when it decides
+    // how much of a turn to keep) needs the same rule, and two copies of it is
+    // one copy that will drift.
+    static std::string cutUtf8 (const std::string& s, std::size_t max)
+    {
+        if (s.size() <= max)
+            return s;
+
+        std::size_t cut = max;
+        while (cut > 0 && ((unsigned char) s[cut] & 0xC0) == 0x80)
+            --cut;
+
+        return s.substr (0, cut);
     }
 
     void clearConversation()
@@ -444,8 +519,10 @@ private:
     // so "no project" and "old project" look the same from in here.
     static void trace (const juce::String& what)
     {
-        if (const char* p = std::getenv ("ERRA_AI_SESSION_TRACE"))
-            juce::File (juce::String::fromUTF8 (p))
+        const juce::String path = envUtf8 ("ERRA_AI_SESSION_TRACE");
+
+        if (path.isNotEmpty())
+            juce::File (path)
                 .appendText ("[" + juce::Time::getCurrentTime().toString (false, true, true, true)
                                  + "] " + what + "\n");
     }
@@ -471,8 +548,10 @@ private:
     // every run). See AGENT_PITFALLS.md 12.2.
     static juce::File directory()
     {
-        if (const char* elsewhere = std::getenv ("ERRA_AI_SESSION_DIR"))
-            return juce::File (juce::String::fromUTF8 (elsewhere));
+        const juce::String elsewhere = envUtf8 ("ERRA_AI_SESSION_DIR");
+
+        if (elsewhere.isNotEmpty())
+            return juce::File (elsewhere);
 
         return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
                    .getChildFile ("ErraSynth")
@@ -548,6 +627,67 @@ private:
         if (m.count ("tool_calls") == 0 || ! m["tool_calls"].is_array())
             return 0;
         return (std::size_t) m["tool_calls"].size();
+    }
+
+    static std::size_t thinkingBytes (const Json& m)
+    {
+        if (! m.is_object() || m.count ("_thinking") == 0 || ! m["_thinking"].is_string())
+            return 0;
+
+        return m["_thinking"].get<std::string>().size();
+    }
+
+    // Over the thought budget: give it back from the oldest turn first.
+    //
+    // Two passes rather than one, because the two remedies differ in kind.
+    // Shrinking keeps the receipt - the reader still sees that this turn thought,
+    // and how much - so it runs over the whole array before anything is removed.
+    // Removing is the last resort, and it takes `_thinkingChars` with it: a
+    // message that reported a count and had no text under it would open onto
+    // nothing, which is worse than a turn that honestly shows no thought.
+    //
+    // Oldest first is not arbitrary. The turns at the end are the ones on screen;
+    // the oldest thought is the least likely to be reopened, and when it is, the
+    // head of it is where the plan was anyway.
+    void fitThinkingLocked()
+    {
+        std::size_t total = 0;
+        for (std::size_t i = 0; i < count_; ++i)
+            total += thinkingBytes (messages_[i]);
+
+        if (total <= kThinkingBudgetBytes)
+            return;
+
+        for (std::size_t i = 0; i < count_ && total > kThinkingBudgetBytes; ++i)
+        {
+            Json& m = messages_[i];
+            const std::size_t len = thinkingBytes (m);
+            if (len <= kThinkingShrinkTo)
+                continue;
+
+            const std::string full = m["_thinking"].get<std::string>();
+
+            // The header reports the turn, not what the store could afford: a
+            // thought that was 2500 chars and is now 1000 still reads
+            // "thought 2500 chars", and the body under it says it was cut.
+            if (m.count ("_thinkingChars") == 0)
+                m["_thinkingChars"] = juce::String::fromUTF8 (full.c_str(), (int) full.size()).length();
+
+            std::string head = cutUtf8 (full, kThinkingShrinkTo);
+            total -= full.size() - head.size();
+            m["_thinking"] = std::move (head);
+        }
+
+        for (std::size_t i = 0; i < count_ && total > kThinkingBudgetBytes; ++i)
+        {
+            Json& m = messages_[i];
+            if (! m.is_object() || m.count ("_thinking") == 0)
+                continue;
+
+            total -= thinkingBytes (m);
+            m.erase ("_thinking");
+            m.erase ("_thinkingChars");
+        }
     }
 
     // Over the cap: drop the oldest turn, never a `tool` reply on its own - the
