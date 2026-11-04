@@ -4349,12 +4349,18 @@ private:
     {
         tools_ = Json::array ({
             tool ("list", "List controls matching a prefix, with min/max, units, enum labels "
-                          "and the current value. An empty prefix lists everything.",
+                          "and the current value. An empty prefix lists everything. A control "
+                          "that names a frequency (every cutoff, the filter/eq/phaser/flanger "
+                          "centres, the reverb shelves) is measured in semitones but also "
+                          "reports `hz` - use that rather than converting by hand.",
                   Json { { "prefix", pStr ("e.g. osc_1_, filter, reverb; empty = all") } }),
             tool ("get", "Read one or more current values.",
                   Json { { "names", pArr ("parameter names") } }, Json { "names" }),
             tool ("set", "Write one control. Give value (a number inside the range from "
-                         "list) or label (an enum name); the engine clamps either way.",
+                         "list) or label (an enum name); the engine clamps either way. The "
+                         "reply echoes what landed, and for a frequency control (cutoff, "
+                         "centre, shelf) it also returns `hz` - that is the confirmation, no "
+                         "follow-up read needed.",
                   Json { { "name", pStr ("parameter name") },
                          { "value", pNum ("target value") },
                          { "label", pStr ("enum label alternative") } },

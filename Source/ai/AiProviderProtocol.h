@@ -1728,7 +1728,17 @@ inline std::string describeUnreachable (const std::string& url)
 
     if (local)
         return "could not reach " + host + "\nis a local server running on that port?";
-    return "could not reach " + host + "\ncheck the address, and whether this machine is online";
+
+    // The proxy is named because it is the case that costs an afternoon: a
+    // browser reaches the service through a tunnel of its own, the synth
+    // follows the system proxy setting and reaches nothing, and "check whether
+    // this machine is online" is true and useless in front of that. Naming the
+    // one setting that is off, and the reason a working browser is not
+    // evidence, is the whole difference between a diagnosis and a shrug.
+    return "could not reach " + host
+           + "\ncheck the address, and whether this machine is online - and whether it needs "
+             "the system proxy switched on: a browser that reaches the service on its own is "
+             "not proof this one can";
 }
 
 // What to show when something answered 200 and it was not JSON.

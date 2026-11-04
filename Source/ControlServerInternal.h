@@ -102,6 +102,21 @@ namespace errasynth_control
     // units, description, enum labels, current value.
     Json describe (ErraSynthAudioProcessor& p, const std::string& name);
 
+    // Twelve of the controls are measured in semitones because the engine's
+    // cutoff is a note number, not a frequency: the filter/eq/delay/chorus
+    // cutoffs, the four reverb shelves, and the phaser and flanger centres.
+    // The number is correct and unusable - a caller who wants 900 Hz has to
+    // know that note 69 is 440 Hz, and nothing in the reply says so. A model
+    // left to work that out spent two extra turns re-reading the docs to find
+    // the reference it had only guessed at. So the reply states the frequency
+    // too, from the one place that knows how the numbering works.
+    //
+    // The unit alone cannot decide this, because "semitones" is also the unit
+    // of a distance: a transpose, a bend range, a mod depth. The name decides:
+    // a cutoff or a centre is a place, everything else is a gap. Returns 0 for
+    // a control that is not a frequency, which is every other case.
+    double semitoneFrequencyHz (const std::string& name, const juce::String& units, float value);
+
     // The single write path. False means the processor rejected the name;
     // `applied` is the value that actually landed, after clamping.
     bool writeControl (ErraSynthAudioProcessor& p, const std::string& name, float value, float& applied);

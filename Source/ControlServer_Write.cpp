@@ -110,6 +110,17 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
         Json b;
         b["name"] = name;
         b["value"] = applied;
+
+        // The frequency, when the control names one. "81.38999" is what the
+        // conversion from 900 Hz actually lands on, and it is not a number a
+        // caller can check its own arithmetic against - so the reply says what
+        // it means, and the round trip that would have gone back to `get` to
+        // work it out does not have to happen.
+        if (const vital::ValueDetails* d = detailsFor (name))
+            if (const double hz = semitoneFrequencyHz (name, juce::String (d->display_units), applied);
+                hz > 0.0)
+                b["hz"] = hz;
+
         return reply (b, envelope);
     }
 

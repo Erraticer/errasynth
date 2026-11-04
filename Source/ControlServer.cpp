@@ -304,6 +304,29 @@ namespace errasynth_control
         return false;
     }
 
+    double semitoneFrequencyHz (const std::string& name, const juce::String& units, float value)
+    {
+        if (units.trim() != "semitones")
+            return 0.0;
+
+        const juce::String n (name);
+        if (! n.endsWith ("_cutoff") && ! n.endsWith ("_center"))
+            return 0.0;
+
+        // Note 69 is 440 Hz and every semitone multiplies by 2^(1/12); the
+        // engine's cutoff runs 8..136, which is 13 Hz to 21 kHz. Nothing in
+        // the reply says where the numbering starts, and the offset is the
+        // whole answer: read as MIDI notes without the 69 offset, the same
+        // number is an octave or two out, and nothing in the result looks
+        // wrong enough to check.
+        const double hz = 440.0 * std::pow (2.0, ((double) value - 69.0) / 12.0);
+
+        // A whole Hz below 1 kHz, none above: "900 Hz" and "1200 Hz" are what
+        // the readouts say, and the decimals a raw conversion carries are
+        // noise that invites copying.
+        return hz >= 1000.0 ? std::round (hz) : std::round (hz * 10.0) / 10.0;
+    }
+
     Json describe (ErraSynthAudioProcessor& p, const std::string& name)
     {
         Json j;
@@ -324,7 +347,15 @@ namespace errasynth_control
         auto& controls = controlsOf (p);
         auto it = controls.find (name);
         if (it != controls.end() && it->second != nullptr)
-            j["value"] = it->second->value();
+        {
+            const float value = it->second->value();
+            j["value"] = value;
+
+            const juce::String units = j.count ("units") != 0
+                                           ? juce::String (j["units"].get<std::string>()) : juce::String();
+            if (const double hz = semitoneFrequencyHz (name, units, value); hz > 0.0)
+                j["hz"] = hz;
+        }
 
         return j;
     }

@@ -854,6 +854,16 @@ static void testErrorTranslation()
             != std::string::npos,
         "errors: an unreachable remote address asks about the network");
 
+    // The proxy half, because it is the one that actually happens: a browser
+    // gets through on a tunnel the synth does not use, and the old sentence
+    // ("check whether this machine is online") sent the search to the wrong
+    // place while the setting sat one panel away.
+    ok (describeUnreachable ("https://api.openai.com/v1/chat/completions").find ("proxy")
+            != std::string::npos,
+        "errors: and names the system proxy, the usual reason a working browser lies");
+    ok (describeUnreachable ("http://127.0.0.1:8080/v1").find ("proxy") == std::string::npos,
+        "errors: while a local address does not - a proxy is not the local server's problem");
+
     ok (describeNonJson ("<html>x</html>").find ("not JSON") != std::string::npos,
         "errors: a non-JSON answer is reported as one");
     ok (describeNonJson ("<html>x</html>").find ("proxy") != std::string::npos,
