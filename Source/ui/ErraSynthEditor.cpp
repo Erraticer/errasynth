@@ -4994,6 +4994,13 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
     // one file check per session; see ensureFactoryPreset().
     ErraSynthAudioProcessor::ensureFactoryPreset();
 
+    //  The preset library is walked in the background from here, once per
+    //  process.  Nothing in this window waits for it - it exists so that the
+    //  click that opens the preset menu is not also the first scan, which on
+    //  this machine is 1.2 s of cold disk.  A window closed before it finishes
+    //  costs nothing: the walk is a pool job and the pool outlives the editor.
+    ErraSynthAudioProcessor::warmPresetLibraryAsync();
+
     ostheme::tagSection (keyboard_, ostheme::SectionId::keyboard);
     ostheme::tagSection (dock_,     ostheme::SectionId::dock);
     ostheme::tagSection (tabs_,     ostheme::SectionId::tabs);

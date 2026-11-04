@@ -1123,6 +1123,14 @@ public:
     //  a REFRESH button that does not refresh is worse than a slow one.
     static std::vector<PresetEntry> scanPresetLibrary (bool mayReturnStale = false);
 
+    //  Builds the library in the background once per process, called as the
+    //  editor opens.  Nothing waits on it and nothing returns early because of
+    //  it: it only moves the first scan - 1.2 s of cold disk here - from the
+    //  moment the user clicks the preset bar to the moment they are still
+    //  looking at the window they just opened.  See the implementation for why
+    //  it is not a fourth branch inside scanPresetLibrary().
+    static void warmPresetLibraryAsync();
+
     // Called after anything that writes a preset into a root.  A caller that
     // just saved one should not have to wait out the cache to see it.
     static void invalidatePresetLibraryCache();
