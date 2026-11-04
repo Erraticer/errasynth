@@ -127,6 +127,7 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
     if (cmd == "setMany")
     {
         Json applied = Json::object();
+        Json appliedHz = Json::object();
         Json errors = Json::array();
 
         auto one = [&] (const juce::String& askedName, const Json& v)
@@ -177,7 +178,19 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
             if (! writeControl (processor, name, value, out))
                 errors.push_back ((juce::String ("could not write ") + askedName).toStdString());
             else
+            {
                 applied[name] = out;
+
+                // The batch is how a whole idea is written - oscillator, filter
+                // and envelope in one call - so it is the form that most often
+                // carries a cutoff, and leaving the frequency out of it would
+                // put the conversion back in the caller's hands exactly where
+                // the prompt sends it.
+                if (const vital::ValueDetails* d = detailsFor (name))
+                    if (const double hz = semitoneFrequencyHz (name, juce::String (d->display_units), out);
+                        hz > 0.0)
+                        appliedHz[name] = hz;
+            }
         };
 
         // A malformed pair is a per-item error too. It used to fail the whole
@@ -205,6 +218,7 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
 
         Json b;
         b["applied"] = applied;
+        if (! appliedHz.empty()) b["hz"] = appliedHz;
         if (! errors.empty()) b["errors"] = errors;
         return reply (b, envelope);
     }

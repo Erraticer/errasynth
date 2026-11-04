@@ -143,6 +143,18 @@ def main():
               "hz" not in reply,
               "reply=%s" % {k: reply.get(k) for k in ("name", "value", "hz")})
 
+        # The batch is how a whole idea is written - oscillator, filter and
+        # envelope in one call - so it is the form that most often carries a
+        # cutoff. Leaving the frequency out of it would put the conversion back
+        # in the caller's hands exactly where the prompt sends it.
+        batch = client.raw({"cmd": "setMany",
+                            "values": {"filter_1_cutoff": 81.39, "filter_1_drive": 3.0}})
+        batch_hz = (batch.get("hz") or {})
+        check("a batch write reports the frequency per control",
+              abs(batch_hz.get("filter_1_cutoff", 0.0) - 900.0) < 0.3
+              and "filter_1_drive" not in batch_hz,
+              "hz=%s applied=%s" % (batch_hz, batch.get("applied")))
+
         # ---- the shapes that must not have changed ------------------------
         single = client.call(cmd="get", name="filter_1_cutoff")
         check("get reports it on the single form", "hz" in single,
