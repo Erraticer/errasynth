@@ -429,6 +429,42 @@ public:
         return osui::uifont::font (12.0f);
     }
 
+    //  Sized with the same face that drawTooltip draws with.  JUCE's own
+    //  version measures the string at 13px bold and this skin draws it at 11px,
+    //  so a long note got a box roughly a third taller than its text and the
+    //  remainder sat there empty.  Both halves now come from one layout.
+    //
+    //  One helper for both, because sizing with TextLayout and then drawing
+    //  with Graphics::drawFittedText gives two different line counts: measured
+    //  one box at 400x125 for a string that drawFittedText then wanted twelve
+    //  lines for.
+    static juce::TextLayout layoutTooltip (const juce::String& text, juce::Colour colour)
+    {
+        juce::AttributedString s;
+        s.setJustification (juce::Justification::topLeft);
+        s.append (text, juce::Font (osui::uifont::font (11.0f)), colour);
+
+        juce::TextLayout tl;
+        tl.createLayoutWithBalancedLineLengths (s, 400.0f);
+        return tl;
+    }
+
+    juce::Rectangle<int> getTooltipBounds (const juce::String& tipText,
+                                           juce::Point<int> screenPos,
+                                           juce::Rectangle<int> parentArea) override
+    {
+        const auto tl = layoutTooltip (tipText, findColour (juce::TooltipWindow::textColourId));
+        const int w = (int) tl.getWidth() + 14;
+        const int h = (int) tl.getHeight() + 8;
+
+        return juce::Rectangle<int> (screenPos.x > parentArea.getCentreX() ? screenPos.x - (w + 12)
+                                                                          : screenPos.x + 24,
+                                     screenPos.y > parentArea.getCentreY() ? screenPos.y - (h + 6)
+                                                                          : screenPos.y + 6,
+                                     w, h)
+                 .constrainedWithin (parentArea);
+    }
+
     //  drawTooltip rather than a font getter, because JUCE has no
     //  getTooltipFont() hook: LookAndFeel_V2::drawTooltip builds its own
     //  FontOptions(13, bold) through detail::LookAndFeelHelpers, so laying the
@@ -451,8 +487,12 @@ public:
 
         g.setColour (findColour (juce::TooltipWindow::textColourId));
         g.setFont (osui::uifont::font (11.0f));
-        g.drawFittedText (text, juce::Rectangle<int> (4, 3, width - 8, height - 6),
-                          juce::Justification::centred, 4, 1.0f);
+
+        //  同一个 layout 决定框多大、也决定往里画什么。旧的 drawFittedText
+        //  另算一遍行数（还限死 4 行），于是 737 字符的预设注释只画出四行、
+        //  末尾挂省略号，下面空着一大块——正是"不美观"的来源。
+        layoutTooltip (text, findColour (juce::TooltipWindow::textColourId))
+            .draw (g, juce::Rectangle<float> ((float) width, (float) height));
     }
 
     void drawButtonBackground (juce::Graphics& g, juce::Button& button,
