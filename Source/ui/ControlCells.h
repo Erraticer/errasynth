@@ -107,40 +107,86 @@ namespace osui
             { "formant_spread",     "SPREAD"     },
         };
 
-        //  Nine captions shortened to the word vital puts on its own panel
-        //  (the effects sections draw these with `drawLabelForComponent(g,
-        //  TRANS("..."), x_)`), for the ones where ours said the same thing
-        //  twice or said it badly:
+        //  Captions shortened to the word for the thing itself. Three reasons,
+        //  one table, because they are one mechanism:
         //
-        //    MOD DEPTH -> DEPTH     the row is already the modulation; "MOD"
-        //                           made it read like a modulation *amount*
-        //    VC        -> VOICES    "VC" read as a version number, not a control
-        //    LOW GAIN  -> LOW       the group chip above already says GAIN
-        //    HIGH GAIN -> HIGH      (same - three cells, one word each)
-        //    BAND GAIN -> BAND      (same)
-        //    PRE ... CUTOFF -> PRE ... CUT   two characters saved on the widest
-        //                           caption on the page
+        //  (a) vital draws this exact word on its own panel. Its effects
+        //      sections label themselves with `drawLabelForComponent(g,
+        //      TRANS("..."), x_)`, so these are that string, not a guess:
+        //        MOD DEPTH -> DEPTH     the row is already the modulation; "MOD"
+        //                               made it read like a modulation *amount*
+        //        VC        -> VOICES    "VC" read as a version number
+        //        LOW GAIN  -> LOW       the group header already says GAIN
+        //        HIGH GAIN -> HIGH      (same - three cells, one word each)
+        //        BAND GAIN -> BAND      (same)
+        //        PRE ... CUTOFF -> PRE ... CUT   two characters on the widest
+        //                               caption on the page
+        //        PHASE OFFSET -> OFFSET the row is SHAPE; "PHASE" was the
+        //                               second statement of it
+        //        DIST's FILTER x4 -> CUTOFF / RESONANCE / BLEND
+        //                               the band has one filter in it, and
+        //                               "FILTER" was spent four times over four
+        //                               peers (vital: CUTOFF/RESONANCE/BLEND)
+        //        DELAY's FILTER CUTOFF / FILTER SPREAD -> CUTOFF / SPREAD
+        //                               same: one filter on the pedal
+        //
+        //  (b) A reading the LFO page already settled, on a page vital has no
+        //      panel for. `sync` on chorus / flanger / phaser / delay (and the
+        //      delay's aux copy) is the *source* of the rate - Seconds / Tempo /
+        //      Tempo Dotted / Tempo Triplets - not a sync switch, and it sits in
+        //      a group called RATE beside TEMPO and FREQ. The LFO's own `sync`
+        //      reads SOURCE for exactly this reason (see the rule below), so the
+        //      two pages now agree.
+        //
+        //  (c) A caption that was simply wrong or too long:
+        //        ENABLED BANDS -> BANDS   eleven characters in a column that
+        //                                 draws its group header (the one pedal
+        //                                 that does), and the parameter is the
+        //                                 three band switches
+        //        RNG -> RANGE             "RNG" is what the reader takes for
+        //                                 random; this is the shifter's range
         //
         //  Deliberately NOT aligned: vital calls both reverb shelf cutoffs
         //  "CUTOFF" and both shelf gains "GAIN", and calls decay time plain
         //  "TIME". That works there because its panel is two columns under
         //  LOW/HIGH headers with the delay in its own section; our grid is four
         //  to six cells of peers, where a duplicated caption cannot be told
-        //  apart. The prefix stays.
+        //  apart. The prefix stays. Likewise the equalizer, whose three bands
+        //  are on screen at once here and one at a time in vital.
         //
         //  Matched by full suffix, not by the trailing word, so a parameter that
         //  merely ends the same way is not caught: `chorus_voices` is here while
-        //  `unison_voices` keeps its own rule below.
+        //  `unison_voices` keeps its own rule below, and `frequency_shifter_range`
+        //  is here while `pitch_bend_range` keeps its RNG.
         static const std::pair<const char*, const char*> kVitalAligned[] = {
-            { "chorus_mod_depth",       "DEPTH"        },
-            { "flanger_mod_depth",      "DEPTH"        },
-            { "phaser_mod_depth",       "DEPTH"        },
-            { "chorus_voices",          "VOICES"       },
-            { "compressor_low_gain",    "LOW"          },
-            { "compressor_high_gain",   "HIGH"         },
-            { "compressor_band_gain",   "BAND"         },
-            { "reverb_pre_low_cutoff",  "PRE LOW CUT"  },
-            { "reverb_pre_high_cutoff", "PRE HIGH CUT" },
+            //  (a) vital's own label
+            { "chorus_mod_depth",          "DEPTH"        },
+            { "flanger_mod_depth",         "DEPTH"        },
+            { "phaser_mod_depth",          "DEPTH"        },
+            { "chorus_voices",             "VOICES"       },
+            { "compressor_low_gain",       "LOW"          },
+            { "compressor_high_gain",      "HIGH"         },
+            { "compressor_band_gain",      "BAND"         },
+            { "reverb_pre_low_cutoff",     "PRE LOW CUT"  },
+            { "reverb_pre_high_cutoff",    "PRE HIGH CUT" },
+            { "flanger_phase_offset",      "OFFSET"       },
+            { "phaser_phase_offset",       "OFFSET"       },
+            { "distortion_filter_cutoff",  "CUTOFF"       },
+            { "distortion_filter_resonance", "RESONANCE"  },
+            { "distortion_filter_blend",   "BLEND"        },
+            { "delay_filter_cutoff",       "CUTOFF"       },
+            { "delay_filter_spread",       "SPREAD"       },
+
+            //  (b) the rate's source, named as the LFO page names it
+            { "chorus_sync",               "SOURCE"       },
+            { "flanger_sync",              "SOURCE"       },
+            { "phaser_sync",               "SOURCE"       },
+            { "delay_sync",                "SOURCE"       },
+            { "delay_aux_sync",            "AUX SOURCE"   },
+
+            //  (c) wrong or too long
+            { "compressor_enabled_bands",  "BANDS"        },
+            { "frequency_shifter_range",   "RANGE"        },
         };
         //  The LFO's three rate controls carry Vital's internal names, and two of
         //  them say "sync" for things that are not sync at all:
