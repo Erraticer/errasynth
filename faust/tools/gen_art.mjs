@@ -11,9 +11,9 @@
 //
 // 想看某张图是怎么来的，读下方两个 draw* 函数：参数怎么设、素材是什么、量了什么。
 
-// 用模块**真跑出来的数据**画卡片贴图（1320×544）
-//   scale_lock     : 60 个半音带，宽柱=输出、暗刻度=输入
-//   glitch_crush   : 5 段真实输出波形（min/max 包络，不抽点），参数从左到右推满
+// 用模块**真跑出来的数据**画卡片贴图（画布尺寸按模块给，见下方 setCanvasSize）
+//   scale_lock     : 1320×544 不透明底，60 个半音带，宽柱=输出、暗刻度=输入
+//   glitch_crush   : 660×260 **透明**底，一条 55 Hz 正弦从左到右崩坏（8 段真采样）
 // ★ 参数必须在 E.init() **之后**设 —— init 会 instanceResetUserInterface，把之前设的全冲掉
 //   （第一版三张图全是"默认参数"下的输出，就是因为这个）
 import zlib from 'node:zlib';
@@ -23,8 +23,13 @@ import path from 'node:path';
 const FAUST_DIR = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
 // ★ 贴图槽实际是 334×136（2.46:1）⇒ 出图 1320×544（2.43:1）才不会被 cover 裁掉两侧。
 //   原先的 1348×272 是 4.96:1，等于左右各丢掉约一半（color_motion 也一样）。
-const W = 1320, H = 544;
+//
+// ★ 2026-11-08 起画布尺寸**按模块给**（不是全局常量）：scale_lock 仍是
+//   1320×544 的不透明底图，glitch_crush 改成 660×260 的**透明**底图。
+//   两个 draw* 各自先调 setCanvasSize()，所以只重画一个模块也不会串尺寸。
+let W = 1320, H = 544;
 const SR = 48000;
+function setCanvasSize(w, h) { W = w; H = h; }
 
 // ---------------------------------------------------------------- 画布
 function newCanvas() { return new Float32Array(W * H * 4); }
@@ -48,6 +53,44 @@ function hline(buf, x0, x1, y, r, g, b, a = 1) {
   for (let x = x0 | 0; x <= (x1 | 0); ++x) put(buf, x, y, r, g, b, a);
 }
 
+// ---------------------------------------------------------------- 真 alpha 合成
+//  put() 是"往上盖一个不透明度"的近似（颜色按 a 向目标靠，alpha 取 max）——
+//  对**不透明底**的图完全够用，但对透明底的图会把淡笔画染向黑（buf 初值是 0,0,0,0）
+//  ⇒ 淡紫色的雾会变成一坨脏灰。下面这套是标准的 over 合成，专给透明底用。
+function putA(buf, x, y, c, a = 1) {
+  x |= 0; y |= 0;
+  if (x < 0 || y < 0 || x >= W || y >= H || a <= 0) return;
+  const i = (y * W + x) * 4, da = buf[i + 3], oa = a + da * (1 - a);
+  if (oa <= 0) return;
+  buf[i]     = (c[0] * a + buf[i]     * da * (1 - a)) / oa;
+  buf[i + 1] = (c[1] * a + buf[i + 1] * da * (1 - a)) / oa;
+  buf[i + 2] = (c[2] * a + buf[i + 2] * da * (1 - a)) / oa;
+  buf[i + 3] = oa;
+}
+function vlineA(buf, x, y0, y1, c, a = 1) {
+  const lo = Math.min(y0, y1) | 0, hi = Math.max(y0, y1) | 0;
+  for (let y = lo; y <= hi; ++y) putA(buf, x, y, c, a);
+}
+function hlineA(buf, x0, x1, y, c, a = 1) {
+  for (let x = x0 | 0; x <= (x1 | 0); ++x) putA(buf, x, y, c, a);
+}
+
+//  一段采样 → 每列（像素）的 [最小值, 最大值]。
+//  标准波形画法：不抽点 ⇒ 不会画出不存在的假尖刺。★ 相邻列必须连线，
+//  只画两端会成"虚点"（第一版就是这么废的）。
+function columnExtents(y, w) {
+  const cols = [];
+  for (let c = 0; c < w; ++c) {
+    const a = Math.floor(c / w * y.length);
+    const b = Math.max(a + 1, Math.floor((c + 1) / w * y.length));
+    let lo = 1e9, hi = -1e9;
+    for (let k = a; k < b && k < y.length; ++k) { const v = y[k]; if (v < lo) lo = v; if (v > hi) hi = v; }
+    if (lo > hi) lo = hi = 0;
+    cols.push([lo, hi]);
+  }
+  return cols;
+}
+
 function background(buf, glowX = 0.35, glowY = 0.45) {
   for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
@@ -60,6 +103,8 @@ function background(buf, glowX = 0.35, glowY = 0.45) {
 }
 
 // ---------------------------------------------------------------- PNG
+//  写 buf 里**真实的 alpha**：不透明底的图（scale_lock）整幅是 1 ⇒ 仍是 255，
+//  透明底的图（glitch_crush）才能透出卡片底色。
 function encodePNG(buf, outPath) {
   const raw = Buffer.alloc((W * 4 + 1) * H);
   for (let y = 0; y < H; y++) {
@@ -69,7 +114,7 @@ function encodePNG(buf, outPath) {
       raw[o] = Math.round(clamp01(buf[i]) * 255);
       raw[o + 1] = Math.round(clamp01(buf[i + 1]) * 255);
       raw[o + 2] = Math.round(clamp01(buf[i + 2]) * 255);
-      raw[o + 3] = 255;
+      raw[o + 3] = Math.round(clamp01(buf[i + 3]) * 255);
     }
   }
   const crcTable = (() => {
@@ -174,6 +219,7 @@ function normalizeDb(vals, range = 42) {
 
 // ================================================================ scale_lock
 async function drawScaleLock(outPath) {
+  setCanvasSize(1320, 544);          // 不透明底大图（见文件头）
   const M = await makeRunner('scale_lock');
   const B = 60, LO = 65.4064;
   const fc = i => LO * Math.pow(2, i / 12);
@@ -249,50 +295,75 @@ async function drawScaleLock(outPath) {
 }
 
 // ================================================================ glitch_crush
+//  660×260（= 贴图槽 2×）、**透明底**、紫系。一条 55 Hz 正弦从左到右逐渐崩坏：
+//  8 段参数从左推到右，段内是模块真跑出来的采样 —— 左边干净、右边碎成织体。
+//
+//  ★ 为什么要透明底 + 换颜色（2026-11-08，erra「外观不好看」）：
+//    旧版是 1320×544 的**不透明深底**（#070A0E）+ 青绿 #56FDE9 亮线。而卡片
+//    底色是浅色（实测 #D9E3F4 / 浅皮肤）⇒ 那块图在卡上就是一个黑洞 + 硬边，
+//    青绿在浅底上又几乎没有对比。所以底色透明（让图落在卡上）、笔画改深紫
+//    （#6D1B87），青绿只留三根小刻度做 accent。
+//  ★ 尺寸按**显示尺寸的 2×**：槽宽 = 0.465 × 内容宽（默认窗口 ≈479px）⇒ 660 宽
+//    下 1px 笔画落到屏上是 0.73px，仍留得住；旧版 1320 宽是 4× 缩，细线会被
+//    2×2 平均削掉大半、且掉哪些像素取决于窗口宽度 —— 那才是"脏"的来源。
 async function drawGlitch(outPath) {
+  setCanvasSize(660, 260);
   const M = await makeRunner('glitch_crush');
-  const buf = newCanvas();
-  background(buf, 0.5, 0.5);
+  const buf = newCanvas();                     // 全透明：不画背景
 
-  const N = SR * 0.5;
-  const inp = new Float32Array(N);
-  // ★ 用 55 Hz（低音 E）：220 Hz 时 fold 两次就挤成一团，屏幕上看不出"折"
-  for (let n = 0; n < N; ++n) inp[n] = 0.5 * Math.sin(2 * Math.PI * 55 * n / SR);
+  const BANDS = 8, SEG = 1536;                 // 1536 样本 ≈ 32 ms ≈ 1.76 个 55 Hz 周期
+  const total = BANDS * SEG;
+  const sine = new Float32Array(total);
+  for (let n = 0; n < total; ++n) sine[n] = 0.5 * Math.sin(2 * Math.PI * 55 * n / SR);
 
-  const PANELS = 5, pw = W / PANELS;
-  for (let p = 0; p < PANELS; ++p) {
-    const t = p / (PANELS - 1);
-    // ★ 2026-11-08 模块精简到 srr/drive/mix 三个旋钮，这里跟着只扫两个：
-    //   原来还扫 bits(16→3)/tone/glitch/level，那几个旋钮已经删了，
-    //   makeRunner 按名字设参数，多设一个会直接抛错。
-    const out = M.render(inp, {
-      mix: 1,
-      srr: 0.80 * t, drive: t * t,   // drive 曲线本身很陡(1+38d)，用平方压头段
-    }, 500);
-    const seg = out.subarray(out.length - 2000);       // ≈41 ms ≈ 2.2 个 55 Hz 周期
-
-    const x0 = Math.round(p * pw) + 8, x1 = Math.round((p + 1) * pw) - 8;
-    const cy = H / 2, ampH = H * 0.42;
-    const span = x1 - x0;
-    for (let x = x0; x < x1; ++x) {
-      // 每列取窗口内 min/max（标准波形画法，不抽点 ⇒ 不出现假尖刺）
-      const a = Math.floor((x - x0) / span * seg.length);
-      const b = Math.max(a + 1, Math.floor((x + 1 - x0) / span * seg.length));
-      let lo = 1e9, hi = -1e9;
-      for (let k = a; k < b && k < seg.length; ++k) { const v = seg[k]; if (v < lo) lo = v; if (v > hi) hi = v; }
-      if (lo > hi) { lo = hi = seg[Math.min(a, seg.length - 1)]; }
-      const yHi = cy - Math.max(-1, Math.min(1, hi)) * ampH;
-      const yLo = cy - Math.max(-1, Math.min(1, lo)) * ampH;
-      for (let y = Math.min(yHi, yLo); y <= Math.max(yHi, yLo); ++y) {
-        const d = Math.abs(y - cy) / ampH;
-        put(buf, x, y, 0.02, 0.20 + 0.30 * (1 - d), 0.22 + 0.30 * (1 - d), 0.42);
-      }
-      put(buf, x, yHi, 0.34, 1.0, 0.92, 0.9);
-      put(buf, x, yLo, 0.34, 1.0, 0.92, 0.9);
-    }
-    hline(buf, x0, x1, cy, 0.55, 0.65, 0.70, 0.22);
-    if (p) vline(buf, x0 - 5, Math.round(H * 0.08), H - Math.round(H * 0.08), 0.22, 0.26, 0.30, 0.4);
+  const bands = [];
+  for (let i = 0; i < BANDS; ++i) {
+    const t = i / (BANDS - 1);
+    // ★ 模块只有 srr/drive/mix 三个旋钮；makeRunner 按名字设值，多设一个直接抛错。
+    // ★ drive 只推到 0.12：折叠增益是 1+38·d ⇒ d=0.35 时 0.5 幅度的输入已经折
+    //   进 ±1 满幅，右半段会变成一片实心栅栏（试过 0.35/0.55/0.95，越推越糊）。
+    //   0.12 下右端是"密但有结构"的台阶，而不是一堵墙 —— 这是这张图的信息量所在。
+    bands.push({
+      t,
+      y: M.render(sine.subarray(i * SEG, (i + 1) * SEG),
+                  // drive 推迟到后半段才起：gain=1+38·d ⇒ d=0.034 就把 0.5 幅度的
+                  // 输入折进 ±1 满幅，前段一起折的话整幅图会从第 3 段起顶满格。
+                  { mix: 1, srr: 0.88 * Math.pow(t, 0.70), drive: 0.12 * Math.pow(Math.max(0, (t - 0.45) / 0.55), 1.3) }),
+    });
   }
+
+  const INK   = [0.427, 0.106, 0.529];         // #6D1B87 深紫：浅底上够黑、深底上仍在
+  const TEAL  = [0.055, 0.478, 0.518];         // #0E7A84 只做点缀（浅底上亮青绿看不见）
+
+  const bandW = W / BANDS, mid = H / 2, amp = Math.round(H * 0.34);
+  // 中线：淡到只是"有根轴"，不抢包络
+  hlineA(buf, 0, W - 1, Math.round(mid), INK, 0.16);
+
+  for (let i = 0; i < BANDS; ++i) {
+    const bw = Math.round(bandW), x0 = Math.round(i * bandW);
+    const cols = columnExtents(bands[i].y, bw);
+    const t = i / (BANDS - 1);
+    // 右端越密，缩到 1× 时 2×2 平均越容易把整段提亮成一片浅雾 ⇒ 亮度随 t 递减
+    const glow = 0.95 - 0.30 * t;
+    let prev = null;
+    for (let c = 0; c < cols.length; ++c) {
+      const x = x0 + c, [lo, hi] = cols[c];
+      const yHi = mid - Math.max(-1, Math.min(1, hi)) * amp;
+      const yLo = mid - Math.max(-1, Math.min(1, lo)) * amp;
+      const a = Math.min(yHi, yLo), b = Math.max(yHi, yLo);
+      // ② 本列的极值区间画实（只画两端会成"虚点"）
+      vlineA(buf, x, a, b, INK, glow);
+      vlineA(buf, x + 1, a, b, INK, glow * 0.72);   // 2px：0.73 缩后仍是一根实线
+      // ③ 与上一列相连：陡坡（陡到一列跨几十像素）不断开
+      if (prev) vlineA(buf, x, Math.min(prev[0], a), Math.max(prev[1], b), INK, glow * 0.55);
+      prev = [a, b];
+    }
+  }
+
+  // 右下角三根青绿刻度：跟卡片的 accent 呼应，面积占比极小
+  for (let k = 0; k < 3; ++k)
+    vlineA(buf, W - 16 + k * 5, H - 18, H - 9, TEAL, 0.85);
+
   encodePNG(buf, outPath);
 }
 
