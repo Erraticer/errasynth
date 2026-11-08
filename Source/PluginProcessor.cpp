@@ -855,9 +855,15 @@ std::string ErraSynthAudioProcessor::drivenReadoutState (const std::string& name
     const bool cr = out->isControlRate();
     const float slot = out->buffer[0][0];
     const float trig = out->trigger_value[0];
+    //  `own` is the flag drivenControlValue gates on: an owner that is switched
+    //  off means the readout is not being written and the fallback applies. It
+    //  is printed here because "the reading is zero" and "the reading is stale"
+    //  are otherwise the same three characters in a log.
+    const char* own = (out->owner != nullptr && out->owner->enabled()) ? "on" : "off";
     return std::string (cr ? "cr" : "audio")
         + " buf=" + std::to_string (slot)
-        + " trig=" + std::to_string (trig);
+        + " trig=" + std::to_string (trig)
+        + " own=" + own;
 }
 
 float ErraSynthAudioProcessor::drivenControlValue (const std::string& name, float fallback)
@@ -974,6 +980,38 @@ float ErraSynthAudioProcessor::drivenControlValue (const std::string& name, floa
     //  number the engine will actually use.
     if (! vital::Parameters::isParameter (name))
         return driven;
+
+    //  A reading of exactly zero beside a dial that is not on zero is a buffer
+    //  nobody has written, not a value.
+    //
+    //  The readout these come from is the summing reader, which is registered
+    //  with the module *unowned* (vital-src/src/synthesis/framework/
+    //  synth_module.cpp:65, `addMonoProcessor(mono_total, false)`). A module's
+    //  enable(false) therefore never clears its flag, and the gate above - whose
+    //  only question is that flag - cannot tell "nothing is modulating this"
+    //  from "nothing is running this". A switched-off effect goes on reporting
+    //  the zero its buffer was allocated with.
+    //
+    //  Measured with this build, every pedal off, one note sounding:
+    //    filter_fx_cutoff        8 (its minimum) where the dial says 60
+    //    distortion_filter_cutoff 8               where the dial says 80
+    //    filter_fx_formant_x/y   0                where the dial says 0.5
+    //  and all four read correctly again on silence, because the voices gate
+    //  below hands back the dialled value while nothing is playing.
+    //
+    //  Clamping is the wrong answer here: a modulation sum is allowed to leave
+    //  the parameter's range and is meant to be clamped (see the note above).
+    //  From the number alone the two cases are identical; beside the dial they
+    //  are not. A sum that reaches zero has a dial being driven towards zero,
+    //  and a stale buffer has a dial saying something else. So zero next to a
+    //  non-zero dial means "never written", and the dial wins.
+    //
+    //  Audio-rate only: a control-rate reader runs on the idle router and is
+    //  recomputed every frame whether or not its effect is on, which is why
+    //  chorus_filter_cutoff and the reverb's readouts were never wrong.
+    if (driven == 0.0f && ! output->isControlRate()
+        && std::abs (fallback) > 1.0e-6f)
+        return fallback;
 
     const vital::ValueDetails& details = vital::Parameters::getDetails (name);
     return juce::jlimit (details.min, details.max, driven);
