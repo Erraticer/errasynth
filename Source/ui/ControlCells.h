@@ -327,19 +327,69 @@ namespace osui
         return text.toUpperCase();
     }
 
-    // ---- tooltips for the two controls whose name cannot state a direction ---
-    //  Both are cuts on the way into the reverb, and "CUT" plus a larger number
-    //  reads as "more of the thing" - except the two of them run opposite ways:
+    // ---- tooltips for the controls whose number does not mean what it looks like
+    //  These are the knobs where the caption, the range and the direction can be
+    //  read two ways, and reading them wrong is silent - the ear hears "less" and
+    //  concludes the control is broken. Found by reading the engine, not the UI.
+    //  Three families:
     //
-    //    pre LOW cut  = high-pass. Higher cutoff removes MORE bass.
-    //    pre HIGH cut = low-pass.  Higher cutoff KEEPS MORE treble.
+    //    Opposite directions. Both reverb cuts read "CUT + bigger = more", but
+    //    they run against each other: pre LOW cut is a high-pass (higher removes
+    //    more bass, tail thins), pre HIGH cut is a low-pass (higher keeps more
+    //    treble, tail brightens). One goes "thinner up", its neighbour "brighter
+    //    up" - and the pair sits side by side.
     //
-    //  So on this pair one knob means "thinner as it goes up" and its neighbour
-    //  means "brighter as it goes up". The display name has no room for that and
-    //  the engine's description does not say it either, so the tooltip does.
+    //    Negative means inverted, not smaller. delay / flanger / chorus feedback
+    //    are signed (-100..100%). Below zero the repeats come back in opposite
+    //    polarity, which rewrites the comb instead of fading it; the audible
+    //    difference is timbre, not level. (phaser_feedback is 0..100 and has no
+    //    such half, so it is not here.)
+    //
+    //    The number is a position, not an amount. distortion_filter_blend and
+    //    phaser_blend are the filter's pass-blend (distortion_module.cpp:51
+    //    DigitalSvf::kPassBlend, phaser.cpp:34 PhaserFilter::kPassBlend), a scan
+    //    across low-pass / band-pass / high-pass. They show as bare 0.00 / 1.00 /
+    //    2.00 - no unit, because the engine gives them none - so "1.00" states
+    //    nothing. frequency_shifter_width is a ratio between the channels where
+    //    50%, not 0%, is the neutral point. reverb_size is the spacing between
+    //    echoes, not the length of the tail: turning it up spreads the echoes
+    //    until they stop fusing, which reads as "less reverb", while the tail
+    //    length (constant by design) is set by decay time.
+    //
+    //  Not an alignment with vital: vital has no tooltip mechanism at all
+    //  (`setTooltip` appears zero times under vital-src/src/interface/), it leans
+    //  on placement and its section graphics instead. Two of these it does not
+    //  even draw - phaser_blend has no slider on its phaser panel, and there is no
+    //  frequency shifter panel. So this table is our own statement, and it says
+    //  only what the name and the number cannot.
+    //
+    //  Matched whole, not by suffix: `frequency_shifter_feedback` keeps the plain
+    //  display name, and only the three signed feedbacks are listed here.
     inline juce::String paramNote (const std::string& name)
     {
         static const std::pair<const char*, const char*> table[] = {
+            { "distortion_filter_blend",
+              "Which response the filter is in: 0.00 low-pass, 1.00 band-pass, "
+              "2.00 high-pass - a position between three types, not an amount" },
+            { "chorus_feedback",
+              "Negative values flip the polarity of the feedback instead of "
+              "reducing it, which changes the tone rather than the amount" },
+            { "flanger_feedback",
+              "Negative values flip the comb's polarity instead of weakening it, "
+              "which moves the notches rather than lowering them" },
+            { "phaser_blend",
+              "Which response each notch is in: 0.00 low-pass, 1.00 band-pass, "
+              "2.00 high-pass - a position between three types, not an amount" },
+            { "delay_feedback",
+              "Negative values flip the polarity of the repeats instead of making "
+              "them quieter, which changes the comb rather than the decay" },
+            { "frequency_shifter_width",
+              "The right channel's shift against the left's: 0% moves both the "
+              "same way, 50% leaves the right unshifted, 100% mirrors it" },
+            { "reverb_size",
+              "Echo spacing inside the network, not tail length: higher pushes the "
+              "echoes apart until they stop fusing, so the reverb reads drier. "
+              "The tail length is DECAY TIME" },
             { "reverb_pre_low_cutoff",
               "High-pass into the reverb: higher removes more low end, so the tail "
               "thins out as this goes up" },
@@ -488,8 +538,10 @@ namespace osui
 
             if (const auto* d = detailsFor (name))
             {
-                //  paramNote wins where it exists: those two cuts are the only
-                //  controls on the page whose direction the name gets wrong.
+                //  paramNote wins where it exists: for a handful of controls the
+                //  name and the number can be read two ways, and the engine's
+                //  description adds nothing (it is the display name again, for
+                //  all 852 parameters). See the table above.
                 const juce::String note = paramNote (name);
                 setTooltip (note.isNotEmpty()
                                 ? juce::String (d->display_name) + " - " + note
