@@ -266,7 +266,7 @@ async function drawGlitch(outPath) {
     //   原来还扫 bits(16→3)/tone/glitch/level，那几个旋钮已经删了，
     //   makeRunner 按名字设参数，多设一个会直接抛错。
     const out = M.render(inp, {
-      bypass: 0, mix: 1,
+      mix: 1,
       srr: 0.80 * t, drive: t * t,   // drive 曲线本身很陡(1+38d)，用平方压头段
     }, 500);
     const seg = out.subarray(out.length - 2000);       // ≈41 ms ≈ 2.2 个 55 Hz 周期
