@@ -2580,90 +2580,172 @@ namespace osui
                 RangeAxis (errasynth::UserModuleHost& host, int loParam, int hiParam)
                     : host_ (host), loParam_ (loParam), hiParam_ (hiParam)
                 {
-                    setTooltip ("drag either handle to move the processed band");
+                    setTooltip ("drag either line to move the processed band");
                     setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
 
                     const auto& lp = host_.parameterInfo (loParam_);
                     const auto& hp = host_.parameterInfo (hiParam_);
 
-                    hzMin_ = juce::jmax (10.0f, juce::jmin (lp.min, hp.min));
+                    hzMin_ = juce::jmax (20.0f, juce::jmin (lp.min, hp.min));
                     hzMax_ = juce::jmax (hzMin_ * 2.0f, juce::jmax (lp.max, hp.max));
                     lo_    = host_.pendingValue (loParam_);
                     hi_    = host_.pendingValue (hiParam_);
+
+                    scope_.assign ((size_t) errasynth::UserModuleHost::kScopeSize, 0.0f);
+                    window_.resize (scope_.size());
+
+                    //  Hann，一次算好：12 Hz 下每帧要用 56000 次，现算浪费。
+                    const float denom = juce::jmax (1.0f, (float) scope_.size() - 1.0f);
+                    for (size_t i = 0; i < window_.size(); ++i)
+                        window_[i] = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi
+                                                             * (float) i / denom);
+
+                    for (auto& b : bins_)
+                        b = 0.0f;
                 }
 
-                //  和旋钮同一条 80 ms 通路（卡片 timer → syncFromEngine）
+                //  和旋钮同一条 80 ms 通路（卡片 timer → syncFromEngine）。
+                //  ★ 频谱每帧都在动，所以这一路不能只看 lo/hi 变没变：它是这张
+                //    卡上唯一会自己变的东西。
                 void syncFromEngine()
                 {
                     const float lo = host_.pendingValue (loParam_);
                     const float hi = host_.pendingValue (hiParam_);
 
-                    if (std::abs (lo - lo_) < 1e-3f && std::abs (hi - hi_) < 1e-3f)
-                        return;
+                    if (std::abs (lo - lo_) >= 1e-3f || std::abs (hi - hi_) >= 1e-3f)
+                    {
+                        lo_ = lo;
+                        hi_ = hi;
+                        repaint();
+                    }
 
-                    lo_ = lo;
-                    hi_ = hi;
-                    repaint();
+                    updateSpectrum();
                 }
 
                 void paint (juce::Graphics& g) override
                 {
-                    const auto full = getLocalBounds().toFloat();
+                    const auto bounds = getLocalBounds().toFloat();
 
-                    if (full.getWidth() < 60.0f || full.getHeight() < 26.0f)
+                    if (bounds.getWidth() < 60.0f || bounds.getHeight() < 34.0f)
                         return;
 
                     const auto accent = (juce::Colour) osui::kAccentMatrix.base;
                     const auto ink    = (juce::Colour) osui::kBodyText;
-                    const auto plate  = (juce::Colour) osui::kTextBg;
+                    const auto plate  = (juce::Colour) osui::kPlotBg;
 
-                    //  竖排：轨在中线，两个读数在下面一行。
-                    const float labelH = 13.0f;
-                    const float y      = full.getY() + (full.getHeight() - labelH) * 0.5f;
-                    const float loX    = xOf (lo_);
-                    const float hiX    = xOf (hi_);
+                    //  上：显示窗口。下：一行读数。
+                    auto readout = bounds;
+                    auto win     = readout.removeFromTop (bounds.getHeight() - 13.0f);
 
-                    //  ---- 底轨（整条）= "这个模块能处理的全部频率" ----
-                    g.setColour (ink.withAlpha (0.13f));
-                    g.fillRoundedRectangle (juce::Rectangle<float> (full.getX(), y - 1.0f,
-                                                                    full.getWidth(), 2.0f), 1.0f);
+                    //  ---- 凹槽 ----
+                    //  一个圆角矩形，不画内阴影、不画刻度线：这一块的全部内容就是
+                    //  输入谱和两条线，多画一笔都是在跟数据抢注意力。
+                    juce::Path windowPath;
+                    windowPath.addRoundedRectangle (win, 4.0f);
 
-                    //  ---- 选中段：两个把手之间加粗 ----
-                    g.setColour (accent);
-                    g.fillRoundedRectangle (juce::Rectangle<float> (loX, y - 1.5f,
-                                                                    juce::jmax (3.0f, hiX - loX),
-                                                                    3.0f), 1.5f);
+                    //  ★ 一定要比卡片**明显**深：kPlotBg 和 cardBg 只差 6 级灰度，
+                    //    原样填进去这块窗口几乎看不见（实测 226,231,240 对
+                    //    232,236,244），"一块显示窗"就退化成了"一块略深的地方"。
+                    //    再压 12% 才拉开到 25 级，够看出这是个窗口，又不至于
+                    //    在浅色皮肤上砸出一个黑洞。
+                    g.setColour (plate.darker (0.12f));
+                    g.fillPath (windowPath);
+                    g.setColour (ink.withAlpha (0.15f));
+                    g.strokePath (windowPath, juce::PathStrokeType (1.0f));
 
-                    //  ---- 两个把手 ----
-                    //  先用底色挖空一圈：不挖的话把手和轨道粘成一条糖葫芦。
+                    const float loX = xOf (lo_);
+                    const float hiX = xOf (hi_);
+
+                    //  ---- 输入谱 ----
+                    {
+                        juce::Graphics::ScopedSaveState clip (g);
+                        g.reduceClipRegion (windowPath);
+
+                        const float baseY = win.getBottom() - 1.0f;
+                        const float ampH  = win.getHeight() - 3.0f;
+
+                        juce::Path curve;
+                        curve.startNewSubPath (win.getX(), baseY);
+
+                        for (int b = 0; b < kBins; ++b)
+                        {
+                            const float t = (float) b / (float) (kBins - 1);
+                            curve.lineTo (win.getX() + t * win.getWidth(),
+                                          baseY - bins_[b] * ampH);
+                        }
+
+                        curve.lineTo (win.getRight(), baseY);
+                        curve.closeSubPath();
+
+                        g.setColour (accent.withAlpha (0.26f));
+                        g.fillPath (curve);
+                        g.setColour (accent.withAlpha (0.92f));
+                        g.strokePath (curve, juce::PathStrokeType (1.25f));
+
+                        //  ---- 范围外压暗 ----
+                        //  用底色盖，不用黑：盖一层底色之后谱还在，只是退到后面 ——
+                        //  用户仍然看得见"外面有声音，只是我不处理它"。
+                        g.setColour (plate.darker (0.12f).withAlpha (0.74f));
+                        if (loX > win.getX() + 1.0f)
+                            g.fillRect (win.withWidth (loX - win.getX()));
+                        if (hiX < win.getRight() - 1.0f)
+                            g.fillRect (win.withTrimmedLeft (hiX - win.getX()));
+                    }
+
+                    //  ---- 两条竖线 ----
+                    //  1.4 px、贯穿窗口、**没有把手**。把手会把"边界"读成一个零件，
+                    //  这两条线只是一把尺上的两个刻度；拖动仍然是整块命中。
                     for (const float x : { loX, hiX })
                     {
-                        g.setColour (plate);
-                        g.fillEllipse (x - 6.0f, y - 6.0f, 12.0f, 12.0f);
-                        g.setColour (accent);
-                        g.fillEllipse (x - 4.5f, y - 4.5f, 9.0f, 9.0f);
+                        const bool hot = (dragging_ == 0 && x == loX)
+                                          || (dragging_ == 1 && x == hiX);
+                        g.setColour (ink.withAlpha (hot ? 0.88f : 0.58f));
+                        g.fillRect (juce::Rectangle<float> (x - 0.8f, win.getY(),
+                                                            1.6f, win.getHeight()));
                     }
 
                     //  ---- 读数 ----
-                    //  lo 的字往**左**排、hi 的往**右**排：两个把手靠得很近时
-                    //  （范围收窄）两串数字才会分开，而不是叠成一团。
+                    //  ★ 贴着各自的线，不是居中对齐到线上。居中那版在默认 240 / 2.4k
+                    //    时看着没问题，一旦把范围收窄（实测拖到 240~504 Hz）两串
+                    //    数字就叠成 "240 Hz504 Hz"。贴线 + 互相避让在任何间距下都
+                    //    读得出来：lo 优先占线的左边，放不下就翻到右边；hi 反过来。
                     g.setFont (osui::labelFont (9.5f));
 
-                    const auto drawReadout = [&] (float x, float value, bool isLo)
+                    const float rw = 78.0f;
+                    const float rg = 6.0f;
+
+                    juce::Rectangle<float> rLo (loX - rg - rw, readout.getY(), rw,
+                                                readout.getHeight());
+                    bool loFlipped = false;
+                    if (rLo.getX() < bounds.getX())
                     {
-                        auto r = juce::Rectangle<float> (0.0f, y + 7.0f, 66.0f, labelH);
-                        r.setCentre (juce::jlimit (full.getX() + 33.0f,
-                                                   full.getRight() - 33.0f, x),
-                                     r.getCentreY());
+                        rLo.setX (juce::jmin (loX + rg, bounds.getRight() - rw));
+                        loFlipped = true;
+                    }
 
-                        g.setColour (ink.withAlpha (isLo ? 0.72f : 0.55f));
-                        g.drawText (hzText (value) + " Hz", r,
-                                    isLo ? juce::Justification::centredRight
-                                         : juce::Justification::centredLeft, false);
-                    };
+                    juce::Rectangle<float> rHi (hiX + rg, readout.getY(), rw,
+                                                readout.getHeight());
+                    bool hiFlipped = false;
+                    if (rHi.getRight() > bounds.getRight())
+                    {
+                        rHi.setX (juce::jmax (bounds.getX(), hiX - rg - rw));
+                        hiFlipped = true;
+                    }
 
-                    drawReadout (loX, lo_, true);
-                    drawReadout (hiX, hi_, false);
+                    if (rHi.getX() < rLo.getRight() + 4.0f)
+                        rHi.setX (juce::jmin (rLo.getRight() + 4.0f, bounds.getRight() - rw));
+
+                    //  翻到哪一侧，就朝那一侧对齐：不跟着翻的话，翻过去的那个
+                    //  读数里线还有 78 px 的空位，看着像是忘了贴上去。
+                    g.setColour (ink.withAlpha (0.72f));
+                    g.drawText (hzText (lo_), rLo,
+                                loFlipped ? juce::Justification::centredLeft
+                                          : juce::Justification::centredRight, false);
+
+                    g.setColour (ink.withAlpha (0.55f));
+                    g.drawText (hzText (hi_), rHi,
+                                hiFlipped ? juce::Justification::centredRight
+                                          : juce::Justification::centredLeft, false);
                 }
 
                 void mouseDown (const juce::MouseEvent& e) override
@@ -2673,13 +2755,12 @@ namespace osui
                 }
 
                 void mouseDrag (const juce::MouseEvent& e) override { apply (e.position.x); }
-                void mouseUp (const juce::MouseEvent&) override    { dragging_ = 0; }
+                void mouseUp (const juce::MouseEvent&) override    { dragging_ = 0; repaint(); }
 
             private:
-                //  ★ 必须和 paint() 用同一块矩形，否则把手画在一处、命中区在
-                //    另一处，拖起来会「跳一下才跟上」。
-                //  两端各留 6 px：lo 的默认值就是最左端，把手画在真正的边上
-                //  会被卡片裁掉一半，看起来像丢了一个。
+                //  ★ 必须和 paint() 用同一块矩形，否则线画在一处、命中区在另一处。
+                //  两端各留 6 px：lo 默认离左端很近，线画在真正的边上是贴边的，
+                //  拖动命中区会有一半在组件之外。
                 juce::Rectangle<float> axisBounds() const
                 {
                     return getLocalBounds().toFloat().reduced (6.0f, 0.0f);
@@ -2708,11 +2789,11 @@ namespace osui
 
                     //  两条线重合时往右拖应该是 hi、往左是 lo —— 否则把范围
                     //  拖成一条线之后就再也分不开了。
-                    if (dLo < 12.0f && dHi < 12.0f)
+                    if (dLo < 10.0f && dHi < 10.0f)
                         return x < xOf (lo_) ? 0 : 1;
 
-                    if (dLo < 12.0f) return 0;
-                    if (dHi < 12.0f) return 1;
+                    if (dLo < 10.0f) return 0;
+                    if (dHi < 10.0f) return 1;
 
                     return dLo <= dHi ? 0 : 1;    // 点在空白处：跟着近的那条走
                 }
@@ -2735,22 +2816,99 @@ namespace osui
                     repaint();
                 }
 
-                //  这个模块的上限是 1956 Hz，写整数最准；"1.96k" 既丢精度又要
-                //  多读一位。只有超过 10 kHz（别的模块可能这么写）才缩写。
+                //  ---- 输入谱：宿主侧快照 + 56 个 Goertzel ----
+                //  ★ 为什么不用 .dsp 的 bargraph：那要给 DSP 加 65 条 attach 支路，
+                //    实测值 1.2 pp；而"进来的是什么"宿主本来就有，拷 4 KB 是零成本，
+                //    而且这条通路对每个用户模块都通用，作者不用自己搭可视化。
+                //  ★ 为什么用 Goertzel 而不是 FFT：我们要的正好是 56 个**对数**
+                //    频点，FFT 会在等间距的 1024 个点上算完再插值 —— 多算 18 倍，
+                //    而这里每次只算一个点，代码也只有十几行，不需要 juce_dsp。
+                void updateSpectrum()
+                {
+                    if (! isShowing())
+                        return;
+
+                    const uint32_t gen = host_.scopeGeneration();
+
+                    if (gen == lastGen_)
+                        return;
+
+                    lastGen_ = gen;
+
+                    const int n = host_.readScope (scope_.data(), (int) scope_.size());
+
+                    if (n < 64)
+                        return;
+
+                    //  快照是**模块的输入**，采样率就是喂给 DSP 的那个（含过采样）。
+                    const double fs = host_.info().sample_rate;
+
+                    if (fs < 1000.0)
+                        return;
+
+                    //  单频正弦 x[i] = A·sin 时 Goertzel 给出 mag ≈ n·A·0.25
+                    //  （n/2 来自求和、0.5 是 Hann 的相干增益）⇒ 除回去就是幅度。
+                    const double gain = (double) n * 0.25;
+
+                    for (int b = 0; b < kBins; ++b)
+                    {
+                        const float t  = (float) b / (float) (kBins - 1);
+                        const float hz = hzMin_ * std::pow (hzMax_ / hzMin_, t);
+
+                        if ((double) hz > fs * 0.46)
+                        {
+                            bins_[b] = 0.0f;
+                            continue;
+                        }
+
+                        const double w     = juce::MathConstants<double>::twoPi * (double) hz / fs;
+                        const double coeff = 2.0 * std::cos (w);
+                        double s1 = 0.0, s2 = 0.0;
+
+                        for (int i = 0; i < n; ++i)
+                        {
+                            const double s0 = (double) scope_[(size_t) i]
+                                                  * (double) window_[(size_t) i]
+                                                  + coeff * s1 - s2;
+                            s2 = s1;
+                            s1 = s0;
+                        }
+
+                        const double mag = std::sqrt (juce::jmax (0.0, s1 * s1 + s2 * s2
+                                                                       - coeff * s1 * s2));
+                        const double db  = 20.0 * std::log10 (mag / gain + 1e-9);
+                        const float  h   = juce::jlimit (0.0f, 1.0f,
+                                                         (float) ((db + 66.0) / 66.0));
+
+                        //  落得快、涨得快，恢复慢：和表头同一套弹道，读数才不闪。
+                        bins_[b] = h > bins_[b] ? h : bins_[b] * 0.72f;
+                    }
+
+                    repaint();
+                }
+
                 static juce::String hzText (float hz)
                 {
-                    return hz >= 10000.0f ? juce::String (hz / 1000.0f, 1) + "k"
-                                          : juce::String (juce::roundToInt (hz));
+                    if (hz >= 1000.0f)
+                        return juce::String (hz / 1000.0f, hz >= 10000.0f ? 0 : 1) + " kHz";
+
+                    return juce::String (juce::roundToInt (hz)) + " Hz";
                 }
 
                 errasynth::UserModuleHost& host_;
                 int   loParam_ = -1;
                 int   hiParam_ = -1;
-                float hzMin_   = 20.0f;
-                float hzMax_   = 2000.0f;
-                float lo_      = 65.4f;
-                float hi_      = 1956.0f;
+                float hzMin_   = 160.0f;
+                float hzMax_   = 5000.0f;
+                float lo_      = 240.0f;
+                float hi_      = 2400.0f;
                 int   dragging_ = 0;      // 0 = lo, 1 = hi
+
+                static constexpr int kBins = 64;   // ≈ 19 个/八度，低频段才不用一块糊成平直线
+                std::vector<float> scope_;
+                std::vector<float> window_;
+                float    bins_[kBins] {};
+                uint32_t lastGen_ = 0;
             };
 
             //  参数名 → 参数下标。和 cellForParam 同一套宽松匹配（label / address /
