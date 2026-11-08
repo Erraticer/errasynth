@@ -26,7 +26,8 @@ Exit status is 1 if anything FATAL was found. WARN findings do not fail.
 Optional, and off by default: `--params` additionally checks that every
 parameter name written in backticks in a document really exists in the engine's
 parameter table (parsed out of the engine source by `tools/param_coverage.py`,
-so no build is needed). This is the beginning of the drift check described in
+so no build is needed), and that every value a *recipe* attaches to a name that
+way is inside the control's range. This is the drift check described in
 `docs/AI_AGENT_KNOWLEDGE.md` section 6; the `scope`-validity and coverage steps
 land with it later. It is opt-in so that a fresh checkout without the engine
 source still validates.
@@ -443,6 +444,97 @@ def check_param_references(parsed, findings):
 
 
 # --------------------------------------------------------------------------
+# values
+# --------------------------------------------------------------------------
+#
+# A recipe's whole job is a list of numbers, and until this existed nothing
+# looked at them. `check_param_references` answers "does this name exist"; a
+# value of 900 on a control that stops at 136 reads exactly as plausible as 90,
+# and the document that says it ships. AGENT_DOC_AUTHORING.md promised this
+# check ("值可对照范围校验") long before there was one.
+#
+# The notation is the one the guide tells recipe writers to use - a backticked
+# control name followed by the number it is to be set to:
+#
+#     `filter_1_cutoff` 60
+#
+# Only that shape is read, so a sentence that mentions a number for another
+# reason ("cut the tail by half") is not mistaken for a claim about a control.
+# A number carrying a unit (`900Hz`, `20%`) is deliberately skipped rather than
+# argued with: the engine's domain for a cutoff is a note number, not hertz, and
+# a checker that reported every correct sentence as out of range would be turned
+# off within a week.
+VALUE_CLAIM = re.compile(
+    r"`([A-Za-z_][A-Za-z0-9_]*)`\s*(?:=|:|→|->)?\s*([-+]?\d+(?:\.\d+)?)([%A-Za-z]?)")
+
+
+def check_values(parsed, findings, ranges=None, names=None):
+    """Every `` `name` number `` in a recipe must be inside that control's range.
+
+    Recipes only. A reference states a range rather than a setting, and a howto
+    states steps, so neither is making a claim this can judge.
+    """
+    if ranges is None or names is None:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        try:
+            import param_coverage
+            if ranges is None:
+                ranges = param_coverage.engine_ranges()
+            if names is None:
+                names = param_coverage.engine_names()
+        except Exception as exc:                               # noqa: BLE001
+            findings.warn("--params", "cannot read the engine parameter ranges: %s" % exc)
+            return
+
+    unchecked = []
+    checked = 0
+
+    for rel in sorted(parsed):
+        doc = parsed[rel]
+        if doc["type"] != "recipe":
+            continue
+
+        for name, number, unit in VALUE_CLAIM.findall(doc["body"] or ""):
+            if unit and (unit == "%" or unit.isalpha()):
+                continue                       # a different domain, see above
+
+            if name not in names:
+                continue                       # a typo, and the name check says so
+
+            bounds = ranges.get(name)
+            if bounds is None:
+                # The control exists but its range is written as an expression
+                # in the engine's own table, so there is no number to compare
+                # against. Counted, not guessed at - and reported at the end,
+                # because a value nobody checked must not look like a value
+                # that passed.
+                unchecked.append((rel, name))
+                continue
+
+            checked += 1
+            lo, hi, default = bounds
+            value = float(number)
+
+            if value < lo - 1e-9 or value > hi + 1e-9:
+                findings.fatal(rel, "`%s` %s is outside %g..%g"
+                               % (name, number, lo, hi))
+            elif abs(value - default) <= max(1e-6, abs(default) * 0.02):
+                findings.warn(rel, "`%s` %s is the default value - the line says "
+                                   "nothing" % (name, number))
+
+    if checked:
+        findings.info("values", "%d value(s) checked against the engine's ranges" % checked)
+
+    if unchecked:
+        names = sorted({n for _rel, n in unchecked})
+        shown = ", ".join(names[:6]) + (", ..." if len(names) > 6 else "")
+        findings.info("values", "%d value(s) could not be checked (%s): the engine's "
+                                "table states their range as an expression, so there "
+                                "is no number to compare against"
+                      % (len(unchecked), shown))
+
+
+# --------------------------------------------------------------------------
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
@@ -467,6 +559,7 @@ def main():
     check_docs(parsed, findings)
     if args.params:
         check_param_references(parsed, findings)
+        check_values(parsed, findings)
 
     if args.write_symbols:
         table = [{"id": os.path.basename(rel)[:-3],

@@ -169,6 +169,59 @@ def engine_names():
     return names
 
 
+# The same table entries carry the range as well: { "name", version, min, max,
+# default, ... }.  Read with the four fields it needs rather than ENTRY's
+# name-only match, because a name is not enough to answer "is this number
+# possible on this control" - which is the whole of what a recipe's values have
+# to be held to.
+ENTRY_RANGE = re.compile(
+    r"\{\s*\"([a-z0-9_]+)\"\s*,\s*0x[0-9A-Fa-f]+\s*,"
+    r"\s*([-+]?[0-9]+(?:\.[0-9]*)?(?:[eE][-+]?[0-9]+)?)[fF]?\s*,"
+    r"\s*([-+]?[0-9]+(?:\.[0-9]*)?(?:[eE][-+]?[0-9]+)?)[fF]?\s*,"
+    r"\s*([-+]?[0-9]+(?:\.[0-9]*)?(?:[eE][-+]?[0-9]+)?)[fF]?\s*,")
+
+
+def engine_ranges():
+    """Every control the engine registers, as name -> (min, max, default).
+
+    Rebuilt exactly as engine_names() does, off the same tables: the two must
+    agree on which names exist, or a value on a name that passes the name check
+    would silently go unqualified here.
+
+    The numbers are the engine's display domain - the same one a preset stores
+    and `set` takes - so a document's value can be compared to them directly,
+    with no unit conversion.  Measured on Default.errasynth: 197 of its 204
+    parseable values match these defaults to within 2%, and the 7 that do not
+    are controls whose home is not the default (mpe_enabled is 0 there, 1 here).
+    """
+    text = read(PARAMS_CPP)
+    out = {}
+
+    def add(prefix, name):
+        for m in ENTRY_RANGE.finditer(array_body(text, name)):
+            out[prefix + m.group(1)] = (float(m.group(2)),
+                                        float(m.group(3)),
+                                        float(m.group(4)))
+
+    add("", "parameter_list")
+
+    for n in range(1, ENVELOPES + 1):
+        add("env_%d_" % n, "env_parameter_list")
+    for n in range(1, LFOS + 1):
+        add("lfo_%d_" % n, "lfo_parameter_list")
+    for n in range(1, RANDOM_LFOS + 1):
+        add("random_%d_" % n, "random_lfo_parameter_list")
+    for n in range(1, OSCILLATORS + 1):
+        add("osc_%d_" % n, "osc_parameter_list")
+    for n in range(1, FILTERS + 1):
+        add("filter_%d_" % n, "filter_parameter_list")
+    add("filter_fx_", "filter_parameter_list")
+    for n in range(1, MAX_MODULATIONS + 1):
+        add("modulation_%d_" % n, "mod_parameter_list")
+
+    return out
+
+
 FUNC = re.compile(r"inline Layout\s+(\w+)\s*\([^)]*\)\s*\n?\s*\{")
 WITH_PREFIX = re.compile(r"withPrefix\s*\(\s*([A-Za-z_]\w*|\"[^\"]*\")\s*,\s*\{([^}]*)\}",
                          re.S)

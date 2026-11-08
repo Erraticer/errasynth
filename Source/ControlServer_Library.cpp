@@ -416,16 +416,162 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
                 b["format"] = file.hasFileExtension (".errasynth") ? "errasynth" : "vital";
                 b["name"] = file.getFileNameWithoutExtension().toStdString();
                 b["author"] = state.value ("author", "");
+
+                //  ---- what this preset *is*, not everything it contains ------
+                //  This used to answer with the whole `settings` object: 850
+                //  scalars, 176 KB to 830 KB on disk, which the page then cut at
+                //  16000 characters. The cut cannot land anywhere useful -
+                //  clipToolResult shortens arrays, and `settings` is an object,
+                //  so it fell through to a byte-wise slice and the reply was not
+                //  even valid JSON. A model reading our own presets saw 856
+                //  default values, an empty wavetable list, no matrix and no
+                //  notes.
+                //
+                //  Three separate faults were stacked there. The dump (fixed by
+                //  the difference below). The layer (`modulations` and
+                //  `wavetables` live inside `settings`, not beside it - the
+                //  `state.count(...)` this replaced asked the top level and was
+                //  therefore always empty). And the notes, which sat behind the
+                //  dump and so were always the first thing cut.
+                //
+                //  Key order cannot be used to protect them: control replies are
+                //  nlohmann::json, which is a std::map, so `dump()` prints keys
+                //  alphabetically no matter what order they were inserted in.
+                //  The guarantee has to come from the size instead: a difference
+                //  against the table's defaults is 9 to 70 entries on the presets
+                //  measured here, which is a couple of KB even with the notes.
+                const bool full = request.value ("full", false);
+
+                const json* settings = nullptr;
                 if (state.count ("settings") && state["settings"].is_object())
-                    b["settings"] = state["settings"];   // already display-domain
+                    settings = &state["settings"];
+
+                if (settings == nullptr)
+                {
+                    addScanMeta (b);
+                    return reply (b, envelope);
+                }
+
+                if (full)
+                {
+                    b["settings"] = *settings;      // already display-domain
+                    b["full"] = true;
+                }
+                else
+                {
+                    Json nondefault = Json::object();
+                    int defaulted = 0;
+                    int unlisted = 0;
+
+                    for (auto it = settings->begin(); it != settings->end(); ++it)
+                    {
+                        const std::string& name = it.key();
+
+                        //  The matrix is reported once, under `modulations`,
+                        //  with the source and destination that give its numbers
+                        //  a meaning. Its own amount/bipolar/... scalars would be
+                        //  the same fact without the two fields that say what it
+                        //  does.
+                        if (juce::String (name).startsWith ("modulation_"))
+                            continue;
+
+                        const Json& v = it.value();
+                        if (! v.is_number() && ! v.is_boolean())
+                            continue;               // lfos / wavetables / sample
+
+                        const vital::ValueDetails* d = detailsFor (name);
+                        if (d == nullptr)
+                        {
+                            //  No table entry means no default to compare
+                            //  against, so this value cannot be classified. It
+                            //  is counted rather than guessed at: reporting it as
+                            //  "changed" would invent a home it never left.
+                            ++unlisted;
+                            continue;
+                        }
+
+                        const double value = v.is_boolean() ? (v.get<bool>() ? 1.0 : 0.0)
+                                                            : v.get<double>();
+                        const double home = d->default_value;
+                        const double tolerance = std::max (1.0e-6, std::abs (home) * 0.02);
+                        if (std::abs (value - home) <= tolerance)
+                        {
+                            ++defaulted;
+                            continue;
+                        }
+
+                        //  Four decimals is past what any control reads back and
+                        //  turns 0.550000011920929 into 0.55, which is the number
+                        //  the panel shows and the number `set` takes.
+                        nondefault[name] = std::round (value * 10000.0) / 10000.0;
+                    }
+
+                    b["nondefault"] = nondefault;
+                    b["defaulted"] = defaulted;
+                    if (unlisted > 0)
+                        b["unlisted"] = unlisted;
+                }
+
+                //  Named tables only: a wavetable in the document is a generator
+                //  description with its frames inlined, which is where the 830 KB
+                //  comes from. The name is what a caller can look up.
                 Json wts = Json::array();
-                if (state.count ("wavetables") && state["wavetables"].is_array())
-                    for (const auto& t : state["wavetables"])
-                        if (t.is_object() && t.count ("name"))
-                            wts.push_back (t["name"].get<std::string>());
+                if (settings->count ("wavetables") && (*settings)["wavetables"].is_array())
+                    for (const auto& t : (*settings)["wavetables"])
+                        if (t.is_object() && t.count ("name") && t["name"].is_string())
+                        {
+                            const std::string tableName = t["name"].get<std::string>();
+                            if (std::find (wts.begin(), wts.end(), tableName) == wts.end())
+                                wts.push_back (tableName);
+                        }
                 b["wavetables"] = wts;
-                if (state.count ("modulations") && state["modulations"].is_array())
-                    b["modulations"] = state["modulations"];
+
+                //  The matrix, with the numbers that belong to it. `slot` is 1
+                //  based like mod_list and mod_curve, and it is the only number
+                //  in here: two spellings of the same index is how a caller ends
+                //  up editing the connection next door.
+                //
+                //  An empty slot is the engine's normal state (64 of them always
+                //  exist), so only slots holding both a source and a destination
+                //  are reported.
+                Json mods = Json::array();
+                if (settings->count ("modulations") && (*settings)["modulations"].is_array())
+                {
+                    const auto& slots = (*settings)["modulations"];
+                    for (std::size_t i = 0; i < slots.size(); ++i)
+                    {
+                        const Json& m = slots[i];
+                        if (! m.is_object())
+                            continue;
+
+                        const std::string src = m.value ("source", std::string());
+                        const std::string dst = m.value ("destination", std::string());
+                        if (src.empty() || dst.empty())
+                            continue;
+
+                        const std::string prefix = "modulation_" + std::to_string (i + 1) + "_";
+                        const auto field = [&settings, &prefix] (const char* tail) -> double
+                        {
+                            auto it = settings->find (prefix + tail);
+                            if (it == settings->end() || ! it.value().is_number())
+                                return 0.0;
+                            return it.value().get<double>();
+                        };
+
+                        Json entry;
+                        entry["slot"] = (int) i + 1;
+                        entry["source"] = src;
+                        entry["destination"] = dst;
+                        entry["amount"] = std::round (field ("amount") * 10000.0) / 10000.0;
+                        //  Only the two that change what the connection means.
+                        //  "stereo" and the curve power are shape, not identity.
+                        if (field ("bipolar") > 0.5) entry["bipolar"] = true;
+                        if (field ("bypass") > 0.5)  entry["bypass"] = true;
+                        mods.push_back (entry);
+                    }
+                }
+                b["modulations"] = mods;
+
                 addScanMeta (b);
                 return reply (b, envelope);
             }

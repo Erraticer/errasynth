@@ -40,9 +40,15 @@ say "from scratch".
 2. Pick two or three candidates, not one. `library_preset_read` shows how a
    patch was built *without* loading it, so comparing three costs less than
    committing to the wrong one.
-3. `preset_load` the closest and `note_on` it. Now you know what you are
+3. Read `notes` in that answer before the numbers. It comes back beside
+   `nondefault` (only the parameters that left their default), `modulations` and
+   `wavetables`. A patch can differ from default in forty places; the note is
+   the only part that says which three of them make it work. When `notes` is
+   empty the patch is mute - judge it by `nondefault` alone and say the reason
+   is being guessed.
+4. `preset_load` the closest and `note_on` it. Now you know what you are
    starting from.
-4. Move it toward what they asked for - one `set_many` per idea, not one
+5. Move it toward what they asked for - one `set_many` per idea, not one
    parameter at a time.
 
 Serum 2's `tags` ("Wavetable", "Mono", "Granular") are construction, not genre:

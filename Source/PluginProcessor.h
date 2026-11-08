@@ -1109,6 +1109,15 @@ public:
     // the two must agree on which suffix is an extension.
     static juce::String stripPresetExtension (juce::String name);
 
+    //  The nine roles a preset can state for itself, in the order the browser
+    //  offers them ("Bass", "Keys", "Pad", ...).  One list: the style filter,
+    //  the path inference and the AI's `save` all read it, because a role the
+    //  filter cannot offer is not a role - it is a preset filed nowhere.
+    static juce::StringArray presetStyleNames();
+
+    //  True when `style` is one of those nine, ignoring case and padding.
+    static bool isPresetStyle (const juce::String& style);
+
     // Every loadable preset in every root, recursively, in display-name order.
     // Cached: the walk is ~750 ms and the preset bar asks for it on every click.
     // Re-resolved when the roots change, when a preset is saved, and otherwise

@@ -224,6 +224,35 @@ def fx_legitimate_names_are_not_reported(tree):
                               "type": "recipe", "scope": ["filter_1_*"]})
 
 
+def fx_value_out_of_range(tree):
+    # `--params` only. A recipe is the one document type whose job is numbers,
+    # and the value is read from the engine's own table rather than written
+    # here: a fixture that hard-codes 17 stops testing anything the day the
+    # range changes, and it would look like a pass.
+    import param_coverage
+    _lo, hi, _default = param_coverage.engine_ranges()["osc_1_unison_voices"]
+    add_file(tree, "skills/recipe/broken_value.md",
+             markdown(name="broken_value", doc_type="recipe", scope="osc_1_*",
+                      body="`osc_1_unison_voices` %d。\n" % (int(hi) + 1)))
+    add_manifest_entry(tree, {"id": "broken_value",
+                              "file": "skills/recipe/broken_value.md",
+                              "type": "recipe", "scope": ["osc_1_*"]})
+
+
+def fx_value_is_the_default(tree):
+    # The other half of the same check. Writing the default down says nothing
+    # about the sound and reads as if it were a decision - a warning, not a
+    # rejection, because it is not wrong, only useless.
+    import param_coverage
+    _lo, _hi, default = param_coverage.engine_ranges()["reverb_dry_wet"]
+    add_file(tree, "skills/recipe/default_value.md",
+             markdown(name="default_value", doc_type="recipe", scope="reverb_*",
+                      body="`reverb_dry_wet` %g。\n" % default))
+    add_manifest_entry(tree, {"id": "default_value",
+                              "file": "skills/recipe/default_value.md",
+                              "type": "recipe", "scope": ["reverb_*"]})
+
+
 FIXTURES = [
     # name, mutate, params?, should_fail, expected substrings, forbidden substrings
     ("a good tree passes", fx_good, False, False,
@@ -261,6 +290,12 @@ FIXTURES = [
     ("sources and slot placeholders are not typos",
      fx_legitimate_names_are_not_reported, True, False,
      ["INFO"], ["WARN"]),
+    # The value half of --params: a recipe is a list of numbers, and until this
+    # pair existed nothing looked at any of them.
+    ("a recipe value outside the control's range", fx_value_out_of_range, True,
+     True, ["FATAL", "osc_1_unison_voices", "outside"], []),
+    ("a recipe value that is just the default", fx_value_is_the_default, True,
+     False, ["WARN", "reverb_dry_wet", "default value"], []),
 ]
 
 
