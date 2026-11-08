@@ -136,7 +136,7 @@ namespace osui
         //  most of them, and the ones it does not fit are exactly the ones
         //  worth the extra 14px.
         static constexpr int kDetailH     = 56;   // no description: count + hover head
-        static constexpr int kDetailTall  = 70;   // description: two lines for it
+        static constexpr int kDetailTall  = 74;   // description: two lines for it
 
         //  Wide enough for "Electric Himalaya", the longest author that actually
         //  repeats (194 times in the Serum 2 factory set, 105px at this font).
@@ -281,6 +281,20 @@ namespace osui
         static juce::String leafName (const juce::String& displayName);
         static juce::String folderOf (const juce::String& relPath);
 
+        //  Capitals with air between them, which is what a small all-caps label
+        //  needs to stay legible: at 9px the letters of NAME alone sit 0.9px
+        //  apart, so the word reads as a block rather than five letters.
+        //
+        //  Not asked of the Font: JUCE keeps extraKerningFactor as a Font field
+        //  but only the DirectWrite layout path reads it
+        //  (juce_win32_DirectWriteTypeLayout.cpp:132), while drawFittedText and
+        //  the measured paths lay text out themselves and ignore it. Measured
+        //  here instead, so the spacing cannot depend on which draw call was
+        //  used - and so the same helper can lay out the date column.
+        static void drawTracked (juce::Graphics&, const juce::String& text,
+                                 juce::Rectangle<int> area, const juce::Font&,
+                                 float tracking, bool rightAligned = false);
+
         //  The foot line while the pointer is on a row.  The absolute path comes
         //  first because it is the one spelling the row cannot show: the row
         //  knows the library and the path below it, not which of the four roots
@@ -421,7 +435,7 @@ namespace osui
         : proc_ (p)
     {
         addAndMakeVisible (search_);
-        search_.setTextToShowWhenEmpty ("search", kOffText);
+        search_.setTextToShowWhenEmpty ("search", kBodyText.withAlpha (0.7f));
         search_.setFont (labelFont (metrics::kFontTitle));
         search_.onTextChange = [this]
         {
@@ -536,10 +550,10 @@ namespace osui
         //  to setTextToShowWhenEmpty, taken by value - so skinColour has no key
         //  to record it under and the tree walk cannot put it back. Same
         //  reasoning as the setFont next to it, and the same fix: say it again.
-        //  Without this the word "search" kept the previous skin's kOffText
-        //  (266 px on a NeuLight -> stock switch, and the only thing left on the
-        //  page).
-        search_.setTextToShowWhenEmpty ("search", (juce::Colour) kOffText);
+        //  Without this the word "search" kept the previous skin's placeholder
+        //  colour (266 px on a NeuLight -> stock switch, and the only thing left
+        //  on the page).
+        search_.setTextToShowWhenEmpty ("search", kBodyText.withAlpha (0.7f));
 
         //  The toggled chips. A TextButton in the on state is drawn from
         //  `buttonOnColourId` (juce_TextButton.cpp:60), and nothing in this page
@@ -882,6 +896,61 @@ namespace osui
         folderCell = cells;
     }
 
+    //  One measurement, then one draw per character. The alternative - asking
+    //  the Font for a kerning factor and hoping every draw call honours it - was
+    //  measured and does not hold across drawText and drawFittedText.
+    inline void PresetBrowserPage::drawTracked (juce::Graphics& g, const juce::String& text,
+                                                juce::Rectangle<int> area, const juce::Font& font,
+                                                float tracking, bool rightAligned)
+    {
+        if (text.isEmpty())
+            return;
+
+        //  charPointer rather than substring(i, i+1): a surrogate pair survives
+        //  the walk, and the label vocabulary is not guaranteed to stay ASCII.
+        float total = 0.0f;
+        int   count = 0;
+
+        //  getAndAdvance() moves the pointer, so the loop must not also ++ it.
+        for (auto p = text.getCharPointer(); ! p.isEmpty(); )
+        {
+            total += font.getStringWidthFloat (juce::String::charToString (p.getAndAdvance()));
+            ++count;
+        }
+
+        total += tracking * (float) (count - 1);
+
+        //  Wider than the cell: the spacing was the whole point, but a label that
+        //  no longer fits is worse than a tight one. Hand it back to drawText.
+        if (total > (float) area.getWidth())
+        {
+            g.setFont (font);
+            g.drawText (text, area, rightAligned ? juce::Justification::centredRight
+                                                 : juce::Justification::centredLeft, false);
+            return;
+        }
+
+        float x = (float) area.getX() + (rightAligned ? (float) area.getWidth() - total : 0.0f);
+        const float h = (float) area.getHeight();
+
+        g.setFont (font);
+
+        for (auto p = text.getCharPointer(); ! p.isEmpty(); )
+        {
+            const auto ch = juce::String::charToString (p.getAndAdvance());
+            const float w  = font.getStringWidthFloat (ch);
+
+            //  Two pixels of slack in the box: drawText lays the glyph out from
+            //  the box's left edge, and a box measured exactly to the advance
+            //  clips the right-hand curve of a character on some faces.
+            g.drawText (ch, juce::Rectangle<float> (x, (float) area.getY(), w + 2.0f, h)
+                               .toNearestInt(),
+                        juce::Justification::centredLeft, false);
+
+            x += w + tracking;
+        }
+    }
+
     inline void PresetBrowserPage::setFolderFilter (const juce::String& folder)
     {
         folderFilter_ = folder;
@@ -1121,14 +1190,24 @@ namespace osui
             juce::Rectangle<int> nameCell, styleCell, folderCell, authorCell, dateCell, libCell;
             columnsOf (headerArea_, nameCell, styleCell, folderCell, authorCell, dateCell, libCell);
 
-            g.setFont (labelFont (metrics::kFontTitle));
-            g.setColour (kOffText.withAlpha (0.65f));
-            g.drawText ("NAME",    nameCell,   juce::Justification::centredLeft,  false);
-            g.drawText ("STYLE",   styleCell,  juce::Justification::centredLeft,  false);
-            g.drawText ("FOLDER",  folderCell, juce::Justification::centredLeft,  false);
-            g.drawText ("AUTHOR",  authorCell, juce::Justification::centredLeft,  false);
-            g.drawText ("DATE",    dateCell,   juce::Justification::centredRight, false);
-            g.drawText ("LIBRARY", libCell,    juce::Justification::centredRight, false);
+            //  Nine pixels and half a pixel of air between the capitals, not the
+            //  body size. A rank carried by size lets the colour stop carrying
+            //  it: at 11.5 these were the largest text on the page *and* the
+            //  dimmest (1.6:1 against the page, measured - effectively
+            //  invisible), because alpha was doing the job of telling a label
+            //  from data and had been pushed to where nothing was left. At 9px
+            //  size already says "label", so the ink can go up to 4.4:1.
+            const auto titleFont = labelFont (metrics::kFontTiny);
+            const float track = 0.5f;
+
+            g.setColour (kBodyText.withAlpha (0.95f));
+
+            drawTracked (g, "NAME",    nameCell,   titleFont, track);
+            drawTracked (g, "STYLE",   styleCell,  titleFont, track);
+            drawTracked (g, "FOLDER",  folderCell, titleFont, track);
+            drawTracked (g, "AUTHOR",  authorCell, titleFont, track);
+            drawTracked (g, "DATE",    dateCell,   titleFont, track, true);
+            drawTracked (g, "LIBRARY", libCell,    titleFont, track, true);
         }
 
         //  The seam between the rail and the list. One line, because the rail
@@ -1236,7 +1315,10 @@ namespace osui
             }
             else
             {
-                g.setColour (isAll ? kBodyText : kOffText);
+                //  Same ink as a preset name rather than the palette's off tone:
+                //  a folder is a thing to click, not a caption, and offText put it
+                //  at 2.2:1 - the same hole the list's field columns were in.
+                g.setColour (kBodyText.withAlpha (isAll ? 1.0f : 0.86f));
             }
 
             //  Indented past the selection bar so the bar reads as attached to
@@ -1308,8 +1390,8 @@ namespace osui
         const int count = rows();
         if (count == 0)
         {
-            g.setFont (labelFont (metrics::kFontTitle));
-            g.setColour (kOffText);
+            g.setFont (labelFont (metrics::kFontCaption));
+            g.setColour (kBodyText.withAlpha (0.86f));
             g.drawText (owner_.scanned_ ? "no preset matches" : "opening the library...",
                         getLocalBounds(), juce::Justification::centred, false);
             return;
@@ -1346,8 +1428,17 @@ namespace osui
             juce::Rectangle<int> nameCell, styleCell, folderCell, authorCell, dateCell, libCell;
             columnsOf (row, nameCell, styleCell, folderCell, authorCell, dateCell, libCell);
 
-            g.setFont (labelFont (metrics::kFontTitle));
-            g.setColour (kOffText);
+            //  Two ranks in one row, where there used to be one. Every field here
+            //  was 11.5 like the name, and the only thing separating them was
+            //  alpha - which had put the fields at 2.2:1 against the page, well
+            //  under the 4.5 a small face needs. Ten pixels for the fields and
+            //  11.5 for the name restores the rank the colour was being asked to
+            //  fake, and raises the fields to 3.6:1 on the way.
+            const auto fieldFont = labelFont (metrics::kFontCaption);
+            const auto fieldInk  = kBodyText.withAlpha (0.86f);
+
+            g.setFont (fieldFont);
+            g.setColour (fieldInk);
             g.drawText (e.library, libCell, juce::Justification::centredRight, true);
             g.drawText (folderOf (e.relPath), folderCell, juce::Justification::centredLeft, true);
             //  Empty for every .fxp, which is most of the library.  Drawn at the
@@ -1362,20 +1453,29 @@ namespace osui
             //  the folder is a guess, and a row with neither must not look like
             //  a row with an empty guess.  Without the mark the 2160 inferred
             //  and the 76 stated would read as one column of equal truth.
+            //
+            //  The three no longer lean on two colours from opposite ends of the
+            //  palette: a stated style is the one field in the row allowed to
+            //  reach full strength, an inferred one sits with its neighbours,
+            //  and the dash stays a hole.
             {
                 const auto style = e.styleFrom == Entry::styleNone ? juce::String (juce::String::charToString ((juce::juce_wchar) 0x2014))
                                  : e.styleFrom == Entry::styleFromPath ? "~" + e.style
                                  : e.style;
 
-                g.setColour (e.styleFrom == Entry::styleInFile ? kBodyText.withAlpha (0.9f)
-                          : e.styleFrom == Entry::styleFromPath ? kOffText
-                          : kOffText.withAlpha (0.45f));
+                g.setColour (e.styleFrom == Entry::styleInFile ? kBodyText
+                          : e.styleFrom == Entry::styleFromPath ? fieldInk
+                          : kBodyText.withAlpha (0.3f));
                 g.drawText (style, styleCell, juce::Justification::centredLeft, true);
             }
 
-            g.setColour (loaded ? kBodyText : kBodyText.withAlpha (0.82f));
-            g.setFont (loaded ? valueFont (metrics::kFontTitle)
-                              : labelFont (metrics::kFontTitle));
+            //  The name keeps the plain face even when it is the loaded one.
+            //  valueFont() is MiSans Heavy, which is cut for headings: at this
+            //  height its stems touch and the row it marks reads as smudged
+            //  rather than as emphasised. The 2px bar on the leading edge and the
+            //  tinted row behind it already say "this is the one".
+            g.setFont (labelFont (metrics::kFontTitle));
+            g.setColour (loaded ? kBodyText : kBodyText.withAlpha (0.9f));
             g.drawText (leafName (e.name), nameCell, juce::Justification::centredLeft, true);
         }
     }
@@ -1440,13 +1540,15 @@ namespace osui
         {
             auto s = slot.reduced (8, 0);
 
-            g.setFont (labelFont (metrics::kFontTitle));
-            g.setColour (kOffText.withAlpha (0.65f));
-            g.drawText (e != nullptr ? "LOADED" : "LIBRARY",
-                        s.removeFromTop (s.getHeight() / 2),
-                        juce::Justification::centredLeft, false);
+            //  The same label treatment as the column titles above it, because it
+            //  is the same kind of thing - a word that names a block of values.
+            g.setColour (kBodyText.withAlpha (0.95f));
+            PresetBrowserPage::drawTracked (g, e != nullptr ? "LOADED" : "LIBRARY",
+                                            s.removeFromTop (s.getHeight() / 2),
+                                            labelFont (metrics::kFontTiny), 0.5f);
 
-            g.setColour (kBodyText.withAlpha (0.8f));
+            g.setFont (labelFont (metrics::kFontTitle));
+            g.setColour (kBodyText.withAlpha (0.9f));
             g.drawText (juce::String ((int) owner_.shown_.size()) + " of "
                           + juce::String ((int) owner_.all_.size()),
                         s, juce::Justification::centredLeft, false);
@@ -1456,15 +1558,18 @@ namespace osui
         //  strip did before it had a patch to describe.
         if (e == nullptr)
         {
-            g.setFont (labelFont (metrics::kFontTitle));
-            g.setColour (kOffText);
+            g.setFont (labelFont (metrics::kFontCaption));
+            g.setColour (kBodyText.withAlpha (0.86f));
             g.drawText (owner_.statusText_, area.reduced (2, 0),
                         juce::Justification::centredLeft, true);
             return;
         }
 
         // ---- row 1: the name, and how the patch is built ---------------------
-        auto row1 = area.removeFromTop (17);
+        //  Twenty rather than seventeen: the name moves to the emphasis layer
+        //  (13.0, which ErraSynthTheme.h reserves for exactly this - "preset
+        //  readout"), and 13px of type in a 17px box would sit against both edges.
+        auto row1 = area.removeFromTop (20);
 
         if (! e->tags.isEmpty())
         {
@@ -1484,36 +1589,43 @@ namespace osui
                 //  /utf-8 is on, and a middle dot is not worth depending on that.
                 const juce::String dot = juce::String::charToString ((juce::juce_wchar) 0x00B7);
 
-                g.setFont (labelFont (metrics::kFontTitle));
-                g.setColour (kOffText.withAlpha (0.7f));
+                g.setFont (labelFont (metrics::kFontCaption));
+                g.setColour (kBodyText.withAlpha (0.86f));
                 g.drawText (tags.joinIntoString ("  " + dot + "  "), tagArea,
                             juce::Justification::centredRight, true);
             }
         }
 
-        g.setFont (valueFont (metrics::kFontTitle));
+        g.setFont (valueFont (metrics::kFontEmphasis));
         g.setColour (kBodyText);
         g.drawText (leafName (e->name), row1, juce::Justification::centredLeft, true);
 
         // ---- row 2: one line of every field, plus the hovered path ----------
-        auto row2 = area.removeFromTop (15);
+        auto row2 = area.removeFromTop (16);
+
+        //  A middle dot between the fields rather than the three spaces this
+        //  used to run on. Three spaces carry no meaning - they are a gap, and a
+        //  gap between five values of different kinds reads as one run-on
+        //  string. The dot is the separator the tags already use on row 1.
+        const juce::String dot = juce::String::charToString ((juce::juce_wchar) 0x00B7);
+        const juce::String sep = "  " + dot + "  ";
 
         juce::String meta;
 
         if (e->styleFrom != Entry::styleNone)
-            meta << (e->styleFrom == Entry::styleFromPath ? "~" : "") << e->style << "   ";
+            meta << (e->styleFrom == Entry::styleFromPath ? "~" : "") << e->style << sep;
 
         meta << e->library;
 
         if (e->author.isNotEmpty())
-            meta << "   " << e->author;
+            meta << sep << e->author;
         if (const auto sz = sizeText (e->size); sz.isNotEmpty())
-            meta << "   " << sz;
+            meta << sep << sz;
         if (const auto dt = dateText (e->modifiedMs); dt.isNotEmpty())
-            meta << "   " << dt;
+            meta << sep << dt;
 
-        g.setFont (labelFont (metrics::kFontTitle));
-        g.setColour (kOffText);
+        g.setFont (labelFont (metrics::kFontCaption));
+        g.setColour (kBodyText.withAlpha (0.86f));
         g.drawText (meta, row2.removeFromLeft (juce::jmin (row2.getWidth(), 300)),
                     juce::Justification::centredLeft, true);
 
@@ -1523,7 +1635,11 @@ namespace osui
         //  there is room beside the metadata instead of below it.
         if (owner_.hoverDetail_.isNotEmpty() && row2.getWidth() > 60)
         {
-            g.setColour (kOffText.withAlpha (0.55f));
+            //  0.55 of offText was 1.9:1 - dimmer than the fields it sits beside,
+            //  for the one string the pointer was moved here to read. It stays a
+            //  step below the metadata (0.8 against 0.86) because it is
+            //  transient, not because it is unimportant.
+            g.setColour (kBodyText.withAlpha (0.8f));
             g.drawText (owner_.hoverDetail_, row2, juce::Justification::centredRight, true);
         }
 
