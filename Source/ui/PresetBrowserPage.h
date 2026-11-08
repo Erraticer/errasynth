@@ -117,7 +117,17 @@ namespace osui
         //  than joining it: the counts it used to carry are still here, in the
         //  left-hand slot that lines up with the rail, so the page did not grow
         //  a strip to hold three lines of metadata.
-        static constexpr int kDetailH  = 56;
+        //
+        //  Two heights, and which one is used answers "did anybody write
+        //  anything about this patch".  Thirty-five percent of the library has
+        //  no description at all; a fixed 56 used to leave that third line
+        //  blank and cost the list a row for nothing.  When there *is* text the
+        //  row grows by one line, because a description is 22 characters at the
+        //  median and 56 at p99 (measured over 4400 entries) - one line fits
+        //  most of them, and the ones it does not fit are exactly the ones
+        //  worth the extra 14px.
+        static constexpr int kDetailH     = 56;   // no description: count + hover head
+        static constexpr int kDetailTall  = 70;   // description: two lines for it
 
         //  Wide enough for "Electric Himalaya", the longest author that actually
         //  repeats (194 times in the Serum 2 factory set, 105px at this font).
@@ -197,11 +207,18 @@ namespace osui
         //  cost two of them for something read *after* choosing, never during.
         //  Putting it here also let the 16px status line go away instead of
         //  adding to it, so the page pays 40px for three lines, not 72.
-        class Detail : public juce::Component
+        class Detail : public juce::Component,
+                       public juce::SettableTooltipClient
         {
         public:
             explicit Detail (PresetBrowserPage& owner) : owner_ (owner) {}
             void paint (juce::Graphics&) override;
+
+            //  Only when the description does not fit the two lines it is
+            //  given: the row is the only place it appears, so a truncated one
+            //  has no other way to be read.  Answered here rather than stored,
+            //  because what is described changes with the loaded preset.
+            juce::String getTooltip() override;
         private:
             PresetBrowserPage& owner_;
             JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Detail)
@@ -222,6 +239,11 @@ namespace osui
         void setStyleFilter (const juce::String& style);
         void showStyleMenu();          // built from what the other filters left
         const Entry* loadedEntry() const;   // the one the foot line describes
+        //  How tall the foot line wants to be right now - kDetailTall when the
+        //  loaded entry carries a description, kDetailH otherwise.  Asked by
+        //  resized(), and re-asked by the poll whenever the loaded preset
+        //  changes, because that is the only moment the answer can change.
+        int detailHeight() const;
         void loadRow (int row);        // the only caller of importPreset here
         void keepLoadedRowVisible();
 
@@ -293,6 +315,7 @@ namespace osui
         std::unique_ptr<Rail> rail_;
         std::unique_ptr<List> list_;
         std::unique_ptr<Detail> detail_;    // the foot line
+        int detailH_ = kDetailH;            // the height it was last laid out at
 
         // The library as it was when the page was last opened. Held rather than
         // re-asked, because asking means either the 750 ms walk or a copy of
@@ -951,11 +974,27 @@ namespace osui
 
         //  Same match loadRow and the list use: the engine reports the bare
         //  name, the entry carries "Library/Folder/Name".
+        //
+        //  Case-insensitively, because the two names do not come from the same
+        //  place: the entry is built from the *file name*, the engine reports
+        //  what the file says about itself.  "Horror of Melbourne 1.vital"
+        //  arrives from a Vital pack as "horror of melbourne 1", and the strict
+        //  compare this used to do turned that into "no preset is loaded" -
+        //  which silently cost the foot line its whole description block for
+        //  every imported preset.  Names differing only in case are the same
+        //  preset to everyone except operator==.
         for (const auto& e : all_)
-            if (e.name == loadedName_ || leafName (e.name) == loadedName_)
+            if (e.name.equalsIgnoreCase (loadedName_)
+                || leafName (e.name).equalsIgnoreCase (loadedName_))
                 return &e;
 
         return nullptr;
+    }
+
+    inline int PresetBrowserPage::detailHeight() const
+    {
+        const auto* e = loadedEntry();
+        return (e != nullptr && e->description.isNotEmpty()) ? kDetailTall : kDetailH;
     }
 
     inline void PresetBrowserPage::loadRow (int row)
@@ -1027,6 +1066,18 @@ namespace osui
             return;
 
         loadedName_ = now;
+
+        //  The foot line is taller when the new preset has something to say, so
+        //  a change of preset can change the page's layout and not just its
+        //  pixels.  Only re-laid-out when the answer actually moved: this runs
+        //  at 20 Hz and a needless resized() would re-bound every row on every
+        //  tick.
+        if (const int wanted = detailHeight(); wanted != detailH_)
+        {
+            detailH_ = wanted;
+            resized();
+        }
+
         if (list_ != nullptr)
             list_->repaint();
         if (rail_ != nullptr)
@@ -1115,11 +1166,14 @@ namespace osui
 
         //  The foot line spans the page: it carries a whole path while the
         //  pointer is over a row, so it must not be as narrow as the corner it
-        //  used to sit in.
+        //  used to sit in.  Its height is whatever the loaded preset asks for -
+        //  see detailHeight() - so the cached value is refreshed here, which is
+        //  the one place that lays it out.
+        detailH_ = detailHeight();
+
+        const auto foot = r.removeFromBottom (detailH_);
         if (detail_ != nullptr)
-            detail_->setBounds (r.removeFromBottom (kDetailH));
-        else
-            r.removeFromBottom (kDetailH);
+            detail_->setBounds (foot);
         r.removeFromBottom (4);
 
         railView_.setBounds (r.removeFromLeft (kRailW));
@@ -1465,10 +1519,50 @@ namespace osui
         }
 
         // ---- row 3: what its author wrote -----------------------------------
+        //
+        //  Its own type scale and its own colour, because it is the only field
+        //  on this strip that is a sentence rather than a value.  It used to be
+        //  the same 11.5px as the metadata line above it and dimmer than it,
+        //  which made the one human-written line on the page read as one more
+        //  field.  Caption size, close to full strength, 3px of air: three
+        //  signals for "this is prose, the line above is fields".
+        //
+        //  Measured, not assumed: at alpha 0.72 the text rendered *lighter*
+        //  than the metadata (ink luminance 478 against 295), because offText
+        //  is already a mid tone and bodyText is only about one step away from
+        //  it.  Alpha has to sit near the top to read as content on this page.
         if (e->description.isNotEmpty())
         {
-            g.setColour (kOffText.withAlpha (0.8f));
-            g.drawText (e->description, area, juce::Justification::centredLeft, true);
+            area.removeFromTop (3);
+
+            g.setFont (labelFont (metrics::kFontCaption));
+            g.setColour (kBodyText.withAlpha (0.92f));
+
+            //  Two lines, word-wrapped, ellipsis when even those run out.
+            //  Detail::getTooltip() is where the rest of it can be read.
+            g.drawFittedText (e->description, area, juce::Justification::topLeft, 2, 0.95f);
         }
+    }
+
+    //  The description in full, offered only when the two printed lines were
+    //  not enough.  A one-line note - 22 characters at the median - gets no
+    //  tooltip at all: a bubble repeating what is already on screen is noise,
+    //  and it would fire over most of the library.
+    //
+    //  Measured with the same font and the same left edge paint() uses, so the
+    //  answer and the drawing cannot disagree about whether it fits.
+    inline juce::String PresetBrowserPage::Detail::getTooltip()
+    {
+        const auto* e = owner_.loadedEntry();
+        if (e == nullptr || e->description.isEmpty())
+            return {};
+
+        const auto font = labelFont (metrics::kFontCaption);
+        const float width = (float) juce::jmax (80, getWidth() - kRailW - 8);
+
+        //  1.9 rather than 2.0: word wrapping never fills the last line exactly,
+        //  so text that measures just under two lines still needs three.
+        return font.getStringWidthFloat (e->description) > width * 1.9f
+                 ? e->description : juce::String();
     }
 }
