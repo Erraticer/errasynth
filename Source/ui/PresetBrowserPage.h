@@ -138,6 +138,15 @@ namespace osui
         static constexpr int kDetailH     = 56;   // no description: count + hover head
         static constexpr int kDetailTall  = 74;   // description: two lines for it
 
+        //  How wide the description is allowed to run.  It used to take the
+        //  whole strip - 942px at 10px, about 190 characters a line, more than
+        //  twice the readable maximum.  At that measure the note stops reading
+        //  as a sentence and starts reading as a texture: the eye loses the
+        //  line on the way back to the left margin.  570 is ~115 characters,
+        //  still generous, and the room it leaves on the right is where the
+        //  hovered path now goes.
+        static constexpr int kDescW    = 570;
+
         //  Wide enough for "Electric Himalaya", the longest author that actually
         //  repeats (194 times in the Serum 2 factory set, 105px at this font).
         //  Longer ones - "J. Scott G. / Libra Rising" - stop at the ellipsis and
@@ -295,6 +304,26 @@ namespace osui
                                  juce::Rectangle<int> area, const juce::Font&,
                                  float tracking, bool rightAligned = false);
 
+        //  Figures at one advance each, so a column of dates has a straight
+        //  edge.  MiSans Latin's digits are proportional - "1" is 40/1000 em
+        //  and "0" is 63 - so "2026-11-04" and "2026-11-11" differ by a couple
+        //  of pixels and twenty-five dates read as a ragged column even though
+        //  all of them are right-aligned.  The advance is the widest digit in
+        //  the face, which is the same trade a tabular-figure cut makes.
+        static void drawTabular (juce::Graphics&, const juce::String& text,
+                                 juce::Rectangle<int> area, const juce::Font&,
+                                 bool rightAligned);
+
+        //  Cuts a path in the middle rather than at the end.  The rail is 180px
+        //  and a folder can be 122 characters, so something has to go - but the
+        //  end is exactly what tells four folders apart ("Halcyon Future Riddim
+        //  Vol 1/Drums", ".../Bass"), and an end ellipsis turns them into four
+        //  identical rows.  Keeps 40% of the room for the head, 60% for the
+        //  tail: the file-system direction is left to right, so the leaf is on
+        //  the right and it is the part worth reading.
+        static juce::String elideMiddle (const juce::Font&, const juce::String& text,
+                                         float maxWidth);
+
         //  The foot line while the pointer is on a row.  The absolute path comes
         //  first because it is the one spelling the row cannot show: the row
         //  knows the library and the path below it, not which of the four roots
@@ -400,9 +429,11 @@ namespace osui
         if (e.author.isNotEmpty())
             s << "   |   " << e.author;
 
-        if (e.description.isNotEmpty())
-            s << "   |   " << e.description;
-
+        //  The description used to be appended here as well, from when it was
+        //  not on this strip at all.  It is now the second line of every row of
+        //  the foot line and has a tooltip of its own for the long ones, so
+        //  repeating it here spent the hover column - which exists to show the
+        //  path the row cannot - on text that is already on screen underneath.
         return s;
     }
 
@@ -951,6 +982,160 @@ namespace osui
         }
     }
 
+    inline void PresetBrowserPage::drawTabular (juce::Graphics& g, const juce::String& text,
+                                                juce::Rectangle<int> area, const juce::Font& font,
+                                                bool rightAligned)
+    {
+        if (text.isEmpty())
+            return;
+
+        //  The widest digit in the face, asked once.  Everything the date column
+        //  holds is "%Y-%m-%d", so ten characters of which two are hyphens and
+        //  the rest digits - a fixed advance for those eight is all it takes for
+        //  every date to come out the same width.
+        float digitW = 0.0f;
+        for (auto c = (juce::juce_wchar) '0'; c <= (juce::juce_wchar) '9'; ++c)
+            digitW = juce::jmax (digitW, font.getStringWidthFloat (juce::String::charToString (c)));
+
+        const auto advanceOf = [digitW, &font] (const juce::String& ch) -> float
+        {
+            const auto c = ch[0];
+            return (c >= '0' && c <= '9') ? digitW : font.getStringWidthFloat (ch);
+        };
+
+        float total = 0.0f;
+
+        for (auto p = text.getCharPointer(); ! p.isEmpty(); )
+            total += advanceOf (juce::String::charToString (p.getAndAdvance()));
+
+        //  Wider than the cell: a date that cannot fit at the tabular advance is
+        //  a date that will not fit at all, so let drawText clip it rather than
+        //  drawing past the column.
+        if (total > (float) area.getWidth())
+        {
+            g.setFont (font);
+            g.drawText (text, area, rightAligned ? juce::Justification::centredRight
+                                                 : juce::Justification::centredLeft, false);
+            return;
+        }
+
+        float x = (float) area.getX() + (rightAligned ? (float) area.getWidth() - total : 0.0f);
+        const float y = (float) area.getY();
+        const float h = (float) area.getHeight();
+
+        g.setFont (font);
+
+        for (auto p = text.getCharPointer(); ! p.isEmpty(); )
+        {
+            const auto ch = juce::String::charToString (p.getAndAdvance());
+            const float w = advanceOf (ch);
+
+            //  Two pixels of slack, for the reason drawTracked gives: a box
+            //  measured exactly to the advance clips the right-hand curve of a
+            //  glyph on some faces.
+            g.drawText (ch, juce::Rectangle<float> (x, y, w + 2.0f, h).toNearestInt(),
+                        juce::Justification::centredLeft, false);
+
+            x += w;
+        }
+    }
+
+    inline juce::String PresetBrowserPage::elideMiddle (const juce::Font& font,
+                                                        const juce::String& text,
+                                                        float maxWidth)
+    {
+        if (text.isEmpty() || font.getStringWidthFloat (text) <= maxWidth)
+            return text;
+
+        //  From a code point rather than a literal, for the reason the middle
+        //  dot in the foot line gives: MSVC reads a non-BOM source file in the
+        //  system code page unless /utf-8 is on.
+        const auto ellipsis = juce::String::charToString ((juce::juce_wchar) 0x2026);
+
+        //  A character-level cut is the last resort, because these strings are
+        //  paths and a cut at an arbitrary index lands inside a word: it turned
+        //  "Billain/Presets/Factory Presets" into "Billain/Pre...ts/Factory
+        //  Presets", which is longer than what it saved and reads as a typo.
+        //  Cutting at the separators instead keeps the two segments that
+        //  identify a folder - which tree it is in, and which folder - and
+        //  drops what is between them, which is the boilerplate ("Presets",
+        //  "Factory") every one of these paths shares.
+        const auto parts = juce::StringArray::fromTokens (text, "/", "");
+
+        if (parts.size() >= 2)
+        {
+            const auto leaf = parts[parts.size() - 1];
+            const auto gap  = "/" + ellipsis + "/";
+            const auto gapAndLeaf = font.getStringWidthFloat (gap + leaf);
+
+            //  The head gets a fixed share of the width, not everything the leaf
+            //  leaves over. Given the leftover, two folders in the same library
+            //  cut their common prefix at two different places - "Halcyon
+            //  Futur.../Aweminus" above "Halcyon Future .../Oolacile" - and a
+            //  column that ragged reads as a layout fault rather than as two
+            //  names. A fixed share also means a short library name is shown
+            //  whole instead of being cut short to make room it does not need.
+            const auto room = juce::jmin (maxWidth * 0.48f, maxWidth - gapAndLeaf);
+
+            if (room > font.getStringWidthFloat (ellipsis))
+            {
+                //  Whole segment when it fits, otherwise a tail-cut of it: a
+                //  library is recognised from its start, unlike a leaf.
+                if (font.getStringWidthFloat (parts[0]) <= room)
+                    return parts[0] + gap + leaf;
+
+                int lo = 1, hi = parts[0].length();
+                int best = 0;
+
+                while (lo <= hi)
+                {
+                    const int mid = (lo + hi) / 2;
+
+                    if (font.getStringWidthFloat (parts[0].substring (0, mid) + ellipsis)
+                          <= room)
+                    {
+                        best = mid;
+                        lo = mid + 1;
+                    }
+                    else
+                    {
+                        hi = mid - 1;
+                    }
+                }
+
+                if (best > 0)
+                    return parts[0].substring (0, best) + ellipsis + gap + leaf;
+            }
+        }
+
+        int lo = 0, hi = text.length();
+        juce::String best = ellipsis;
+
+        //  The width of a candidate is monotone in how many characters it keeps,
+        //  so one binary search finds the longest that fits.
+        while (lo <= hi)
+        {
+            const int keep = (lo + hi) / 2;
+            const int head = (keep * 2) / 5;
+            const int tail = keep - head;
+
+            const auto candidate = text.substring (0, head) + ellipsis
+                                     + text.substring (text.length() - tail);
+
+            if (font.getStringWidthFloat (candidate) <= maxWidth)
+            {
+                best = candidate;
+                lo = keep + 1;
+            }
+            else
+            {
+                hi = keep - 1;
+            }
+        }
+
+        return best;
+    }
+
     inline void PresetBrowserPage::setFolderFilter (const juce::String& folder)
     {
         folderFilter_ = folder;
@@ -1289,7 +1474,8 @@ namespace osui
     {
         ostheme::SectionScope sectionScope (*this);
 
-        g.setFont (labelFont (metrics::kFontTitle));
+        const auto rowFont = labelFont (metrics::kFontTitle);
+        g.setFont (rowFont);
 
         const int count = rows();
         for (int i = 0; i < count; ++i)
@@ -1327,7 +1513,13 @@ namespace osui
             if (! isAll)
                 text.removeFromLeft (10);
 
-            g.drawText (folder, text, juce::Justification::centredLeft, true);
+            //  Cut in the middle rather than at the end, and drawn whole rather
+            //  than left to drawText's end ellipsis: the tail of a folder path is
+            //  the part that distinguishes it from its siblings, and an end
+            //  ellipsis spends the 180px showing four identical prefixes.
+            g.drawText (PresetBrowserPage::elideMiddle (rowFont, folder,
+                                                        (float) text.getWidth() - 2.0f),
+                        text, juce::Justification::centredLeft, false);
         }
     }
 
@@ -1446,7 +1638,15 @@ namespace osui
             //  it a brighter colour would make the seven-tenths of rows that have
             //  no author look like a gap rather than a property of the format.
             g.drawText (e.author, authorCell, juce::Justification::centredLeft, true);
-            g.drawText (dateText (e.modifiedMs), dateCell, juce::Justification::centredRight, true);
+
+            //  The one numeric column, and therefore the one place where
+            //  proportional digits show.  Right-aligned is not the same as
+            //  aligned when "1" is 40/1000 em and "0" is 63: twenty-five dates
+            //  ending at the same x still start at twenty-five different places.
+            //  A fixed advance for the eight digits of "%Y-%m-%d" makes every
+            //  date the same width, which is what a straight column is.
+            if (const auto dt = dateText (e.modifiedMs); dt.isNotEmpty())
+                PresetBrowserPage::drawTabular (g, dt, dateCell, fieldFont, true);
 
             //  Three states, three weights, and the tilde is what carries the
             //  difference: a style the file states is a fact, a style read off
@@ -1600,7 +1800,17 @@ namespace osui
         g.setColour (kBodyText);
         g.drawText (leafName (e->name), row1, juce::Justification::centredLeft, true);
 
-        // ---- row 2: one line of every field, plus the hovered path ----------
+        //  Two columns below the name instead of one full-width block.  The
+        //  right-hand one is the hovered path, and taking it out here is what
+        //  gives the description a measure it can be read at: the note used to
+        //  run the full 942px, about 190 characters a line, and the path sat at
+        //  the right end of the line above it, where the note's last line now
+        //  ran underneath it.  Neither column changes width when the pointer
+        //  moves - the description would re-wrap under the cursor otherwise,
+        //  which is worse than a wide measure.
+        auto hoverCol = area.removeFromRight (juce::jmax (0, area.getWidth() - kDescW));
+
+        // ---- row 2: one line of every field ---------------------------------
         auto row2 = area.removeFromTop (16);
 
         //  A middle dot between the fields rather than the three spaces this
@@ -1629,18 +1839,29 @@ namespace osui
         g.drawText (meta, row2.removeFromLeft (juce::jmin (row2.getWidth(), 300)),
                     juce::Justification::centredLeft, true);
 
-        //  The hovered path goes on the same line rather than replacing this
-        //  one: the old status line was a whole row spent on a 122 character
-        //  path that is only wanted while the pointer is on a row, and here
-        //  there is room beside the metadata instead of below it.
-        if (owner_.hoverDetail_.isNotEmpty() && row2.getWidth() > 60)
+        //  The hovered path, in the column reserved for it above.  It used to
+        //  share the metadata line, where five values already sat - the path is
+        //  transient and the metadata is not, so they were competing for the
+        //  same pixels for different reasons.  Aligned to the metadata's line so
+        //  the two columns share a baseline.
+        if (owner_.hoverDetail_.isNotEmpty() && hoverCol.getWidth() > 60)
         {
             //  0.55 of offText was 1.9:1 - dimmer than the fields it sits beside,
             //  for the one string the pointer was moved here to read. It stays a
             //  step below the metadata (0.8 against 0.86) because it is
             //  transient, not because it is unimportant.
+            const auto pathFont = labelFont (metrics::kFontCaption);
+            g.setFont (pathFont);
             g.setColour (kBodyText.withAlpha (0.8f));
-            g.drawText (owner_.hoverDetail_, row2, juce::Justification::centredRight, true);
+
+            //  Middle-cut rather than an end ellipsis: the file name is at the
+            //  end of a path and the drive at the start, and the end ellipsis
+            //  this used to rely on threw away the one part that says which
+            //  preset it is.
+            g.drawText (PresetBrowserPage::elideMiddle (pathFont, owner_.hoverDetail_,
+                                                        (float) hoverCol.getWidth() - 2.0f),
+                        hoverCol.removeFromTop (16),
+                        juce::Justification::centredRight, false);
         }
 
         // ---- row 3: what its author wrote -----------------------------------
@@ -1665,6 +1886,11 @@ namespace osui
 
             //  Two lines, word-wrapped, ellipsis when even those run out.
             //  Detail::getTooltip() is where the rest of it can be read.
+            //
+            //  `area` is kDescW wide here, not the whole strip: the hover
+            //  column was taken off the right before this point.  That is the
+            //  change - at 942px the note ran about 190 characters a line and
+            //  the eye could not find the next line.
             g.drawFittedText (e->description, area, juce::Justification::topLeft, 2, 0.95f);
         }
     }
@@ -1683,7 +1909,12 @@ namespace osui
             return {};
 
         const auto font = labelFont (metrics::kFontCaption);
-        const float width = (float) juce::jmax (80, getWidth() - kRailW - 8);
+
+        //  The measure paint() actually gives the note - kDescW, not the whole
+        //  strip, because the hover column is taken off the right first. The
+        //  answer has to follow the drawing: measured against the old full
+        //  width this said "two lines will do" for notes that now need three.
+        const float width = (float) kDescW;
 
         //  1.9 rather than 2.0: word wrapping never fills the last line exactly,
         //  so text that measures just under two lines still needs three.
