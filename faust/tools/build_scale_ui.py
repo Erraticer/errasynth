@@ -44,14 +44,26 @@ UI = os.path.join(FAUST, 'out', 'scale_lock', 'scale_lock.ui.json')
 #   居中 = (227 - 141) / 2 = 43 px = 0.19。实测上下留白 50 : 50。
 KEYS = [f'pc{k:02d}' for k in range(1, 13)]
 
+# 2026-11-09：范围轴改成一块**显示窗口**（里面画输入谱 + 两条贯穿竖线），
+# 不再是"一条轨加两个点"。窗口要有面积才看得见谱，所以它现在跟琴键一样高：
+#
+#   ┌──────────────┬─────────────────────┬──────┬──────┐
+#   │  一个八度     │  谱 + 两条竖线       │ amt  │ mix  │
+#   │  12 个琴键    │  240 Hz    2.4 kHz  │      │      │
+#   └──────────────┴─────────────────────┴──────┴──────┘
+#
+# ★ range 的 rect 比 keys 高 13 px：那 13 px 是**读数行**，画在窗口外面。
+#   画在窗口里会压在频谱上 —— 谱的底部正是能量最大的地方。
+# ★ 底部收在 0.830：卡片可视区只到 0.85（y > 0.85 会被卡片裁掉，踩过两次）。
 items = [
-    {'keys':  KEYS,          'rect': [0.040, 0.190, 0.300, 0.620]},
-    {'range': ['lo', 'hi'],  'rect': [0.380, 0.405, 0.360, 0.190]},
+    {'keys':  KEYS,          'rect': [0.040, 0.190, 0.300, 0.605]},
+    {'range': ['lo', 'hi'],  'rect': [0.380, 0.190, 0.360, 0.640]},
     {'param': 'amount',      'rect': [0.780, 0.225, 0.080, 0.550]},
     {'param': 'mix',         'rect': [0.880, 0.225, 0.080, 0.550]},
 ]
 
 os.makedirs(os.path.dirname(UI), exist_ok=True)
-with open(UI, 'w', encoding='utf-8') as f:
+with open(UI, 'w', encoding='utf-8', newline='\n') as f:
     json.dump({'canvas': {'rows': 3, 'items': items}}, f, indent=1)
+    f.write('\n')
 print(f'ui.json  {len(items)} 项 → {UI}')

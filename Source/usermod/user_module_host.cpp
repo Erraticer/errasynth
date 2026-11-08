@@ -568,6 +568,13 @@ bool UserModuleHost::prepare(double sample_rate, int max_block_size, int channel
   changed_.reserve(slot);
   gain_curve_.assign(static_cast<size_t>(max_block_size_), 0.f);
 
+  // ---- 输入快照（给 UI 的频谱显示）----
+  // 在 preheat 之前清一遍：preheat 也走 process()，它喂进去的是零块，
+  // 正好把 ring 擦干净，不会有一帧是上一个模块留下的声音。
+  scope_ring_.assign(kScopeSize, 0.f);
+  scope_write_.store(0, std::memory_order_relaxed);
+  scope_gen_.store(0, std::memory_order_relaxed);
+
   // ---- 增益 ----
   current_gain_ = 1.f;
   target_gain_.store(1.f, std::memory_order_relaxed);
@@ -584,6 +591,8 @@ bool UserModuleHost::prepare(double sample_rate, int max_block_size, int channel
 
 void UserModuleHost::unprepare() {
   prepared_ = false;
+  scope_ring_.clear();
+  scope_write_.store(0, std::memory_order_relaxed);
   destroyChannels();
   if (linker_) { wasmtime_linker_delete(linker_); linker_ = nullptr; }
   if (module_) { wasmtime_module_delete(module_); module_ = nullptr; }
@@ -715,6 +724,20 @@ void UserModuleHost::process(const float* const* in, float* const* out, int num_
   if (!prepared_ || num_samples <= 0) return;
   if (num_samples > max_block_size_) num_samples = max_block_size_;
 
+  // ---- 0) 输入快照 ----
+  // 放在静音早退**之前**：卡片上的频谱画的是"进来的是什么"，不是"模块在不在
+  // 跑"。旁通、静音、正在拆除的模块，输入照样在流，显示不该跟着黑掉。
+  if (!scope_ring_.empty() && in != nullptr && in[0] != nullptr) {
+    const int n = std::min(num_samples, kScopeSize);
+    const uint32_t w = scope_write_.load(std::memory_order_relaxed);
+    for (int i = 0; i < n; ++i)
+      scope_ring_[(w + static_cast<uint32_t>(i)) & (kScopeSize - 1)]
+          = in[0][num_samples - n + i];
+    scope_write_.store((w + static_cast<uint32_t>(n)) & (kScopeSize - 1),
+                       std::memory_order_release);
+    scope_gen_.fetch_add(1, std::memory_order_release);
+  }
+
   applyParameterChanges();
 
   const float tgt = target_gain_.load(std::memory_order_relaxed);
@@ -808,6 +831,26 @@ void UserModuleHost::process(const float* const* in, float* const* out, int num_
       }
     }
   }
+}
+
+// ---------------------------------------------------------------------------
+// 输入快照（UI 读）
+// ---------------------------------------------------------------------------
+int UserModuleHost::readScope(float* dest, int max_samples) const {
+  static_assert((kScopeSize & (kScopeSize - 1)) == 0, "kScopeSize must be a power of two");
+
+  if (dest == nullptr || max_samples <= 0 || scope_ring_.empty()) return 0;
+
+  const int n = std::min(max_samples, kScopeSize);
+  const uint32_t mask = static_cast<uint32_t>(kScopeSize - 1);
+  const uint32_t w = scope_write_.load(std::memory_order_acquire);
+
+  // 从写指针**往回**取 n 个：得到的是最近的一整段，按时间正序排好。
+  for (int i = 0; i < n; ++i) {
+    const uint32_t back = static_cast<uint32_t>(n - i);
+    dest[i] = scope_ring_[(w - back) & mask];
+  }
+  return n;
 }
 
 void UserModuleHost::reset() {
