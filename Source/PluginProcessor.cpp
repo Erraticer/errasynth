@@ -2335,32 +2335,39 @@ namespace
     //  patches "Bass - Ace Of Wands" while the folder above them is
     //  "ghost hank-Presets", so the folder alone labels 43% of that library and
     //  the folder plus the prefix labels most of it.
+    //  The nine roles, one row each: { role, words matched as substrings... }.
+    //  Hoisted out of inferStyleFromPath() because the same nine names are now
+    //  also the answer to "is this a style?" - a preset the AI saves states its
+    //  role, and a role the browser's filter cannot offer is not a role. Two
+    //  copies of this list would drift, and the drift would show up as presets
+    //  filed under a style that no button can reach.
+    //
+    //  Row 0 is the style, the rest are words matched as substrings, most
+    //  specific role first so "Future Bass" reads as a bass pack before it
+    //  reads as anything else.  "Arp" sits under Sequence rather than Lead
+    //  because that is what an arp folder holds in this library, and
+    //  "chord" under Keys because a chord patch is played, not led.
+    const char* const kStyleRows[][7] =
+    {
+        { "Bass",       "bass", "sub", "wub", "808", "reese", "growl" },
+        { "Keys",       "key",  "piano", "organ", "rhodes", "chord", "bell" },
+        { "Pad",        "pad",  "atmos", "ambient", "texture", "drone", "choir" },
+        { "Percussion", "percussion", "perc", "drum", "kick", "snare", "clap" },
+        { "Sequence",   "sequence", "seq", "arp", "rhythm", "gate", "ostinato" },
+        { "SFX",        "sfx",  "noise", "impact", "riser", "sweep", "foley" },
+        { "Experiment", "experiment", "weird", "glitch", "chaos", "random" },
+        { "Template",   "template", "init preset" },
+        { "Lead",       "lead", "pluck", "stab", "synth" },
+    };
+
     juce::String inferStyleFromPath (const juce::String& relPath)
     {
-        //  Row 0 is the style, the rest are words matched as substrings, most
-        //  specific role first so "Future Bass" reads as a bass pack before it
-        //  reads as anything else.  "Arp" sits under Sequence rather than Lead
-        //  because that is what an arp folder holds in this library, and
-        //  "chord" under Keys because a chord patch is played, not led.
-        static const char* const rows[][7] =
-        {
-            { "Bass",       "bass", "sub", "wub", "808", "reese", "growl" },
-            { "Keys",       "key",  "piano", "organ", "rhodes", "chord", "bell" },
-            { "Pad",        "pad",  "atmos", "ambient", "texture", "drone", "choir" },
-            { "Percussion", "percussion", "perc", "drum", "kick", "snare", "clap" },
-            { "Sequence",   "sequence", "seq", "arp", "rhythm", "gate", "ostinato" },
-            { "SFX",        "sfx",  "noise", "impact", "riser", "sweep", "foley" },
-            { "Experiment", "experiment", "weird", "glitch", "chaos", "random" },
-            { "Template",   "template", "init preset" },
-            { "Lead",       "lead", "pluck", "stab", "synth" },
-        };
-
         auto match = [] (const juce::String& hay) -> juce::String
         {
             if (hay.isEmpty())
                 return {};
 
-            for (const auto& row : rows)
+            for (const auto& row : kStyleRows)
                 for (size_t i = 1; i < 7 && row[i] != nullptr; ++i)
                     if (hay.contains (row[i]))
                         return row[0];
@@ -2716,6 +2723,27 @@ namespace
         const juce::String& key,
         const std::vector<ErraSynthAudioProcessor::PresetRoot>& roots,
         int gen);
+}
+
+//  At global scope, not with the table: a member of a class can only be defined
+//  in a namespace that encloses the class, and the anonymous namespace above
+//  does not.  kStyleRows is still reachable - the unnamed namespace injects its
+//  names into this one.
+juce::StringArray ErraSynthAudioProcessor::presetStyleNames()
+{
+    juce::StringArray names;
+
+    for (const auto& row : kStyleRows)
+        names.add (row[0]);
+
+    return names;
+}
+
+bool ErraSynthAudioProcessor::isPresetStyle (const juce::String& style)
+{
+    const auto asked = style.trim();
+
+    return asked.isNotEmpty() && presetStyleNames().contains (asked, true);
 }
 
 std::vector<ErraSynthAudioProcessor::PresetEntry> ErraSynthAudioProcessor::scanPresetLibrary (bool mayReturnStale)

@@ -106,6 +106,72 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
         if (ext != ".vital" && ext != ".errasynth" && ext != ".fxp")
             file = file.withFileExtension ("vital");
 
+        //  ---- what the file says about itself --------------------------------
+        //  The engine has carried author / comments / style since it was Vital
+        //  (synth_base.h: setAuthor / setComments / setStyle), and every one of
+        //  them is written by both of our own formats. Nothing in the fork ever
+        //  set them, so everything saved through here came out mute: the library
+        //  on this machine is ten presets whose author, comments and style are
+        //  all empty, which is also why a preset the AI made cannot be borrowed
+        //  from later - there is nothing in it to read.
+        //
+        //  A save is the only moment that can fix this, because it is the only
+        //  command that writes a preset. `import_preset` reads, `save` writes,
+        //  and there is no third door.
+        //
+        //  These land on the *current patch*, not just the file - that is the
+        //  point (a sound carries its own reason), but it means a note written
+        //  here shows up in the next save of anything else in this session, the
+        //  same way the preset name already did.
+        const auto textArg = [&request] (const char* key, juce::String& out) -> int
+        {
+            if (request.count (key) == 0)
+                return 0;                        // not asked for
+
+            if (! request[key].is_string())
+                return -1;                       // asked for, wrong type
+
+            out = juce::String::fromUTF8 (request[key].get<std::string>().c_str()).trim();
+            return 1;
+        };
+
+        juce::String note, style, author;
+        const int noteArg   = textArg ("note", note);
+        const int styleArg  = textArg ("style", style);
+        const int authorArg = textArg ("author", author);
+
+        if (noteArg < 0)   return fail ("'note' must be a string");
+        if (styleArg < 0)  return fail ("'style' must be a string");
+        if (authorArg < 0) return fail ("'author' must be a string");
+
+        const bool hasNote   = noteArg > 0;
+        const bool hasStyle  = styleArg > 0;
+        const bool hasAuthor = authorArg > 0;
+
+        if (hasStyle && ! ErraSynthAudioProcessor::isPresetStyle (style))
+        {
+            //  A style the browser cannot filter by is a preset filed nowhere,
+            //  so the refusal names the nine rather than accepting the typo.
+            return fail ("not a preset style: " + style.toStdString()
+                         + "; use one of: "
+                         + ErraSynthAudioProcessor::presetStyleNames()
+                               .joinIntoString (", ").toStdString());
+        }
+
+        //  .fxp is the one format with no room for any of this. Its free-text
+        //  slot is 62 usable bytes (PluginProcessor.cpp, kSerumTextBytes) and it
+        //  has no style field at all, so both would be dropped on the way out -
+        //  and a note that silently did not survive is worse than a refusal the
+        //  caller can act on. Author does exist there (0x49A0).
+        if (file.hasFileExtension ("fxp"))
+        {
+            if (hasNote)
+                return fail ("a .fxp has 62 bytes of free text, so a note cannot survive it; "
+                             "save as .errasynth to keep the note, or drop it");
+            if (hasStyle)
+                return fail ("a .fxp has no style field; save as .errasynth to state a style");
+        }
+
         if (file.existsAsFile() && ! overwrite)
             return fail ("'" + file.getFullPathName()
                          + "' already exists; pass overwrite:true to replace it");
@@ -113,8 +179,17 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
         bool okSave = false;
         {
             juce::WaitableEvent done;
-            juce::MessageManager::callAsync ([this, &file, &okSave, &done]
+            //  Set before saving, not after: savePreset() reads the engine's
+            //  author / comments / style off the worker's thread while it writes
+            //  the document, so setting them afterwards would stamp the file
+            //  with whatever it had before.
+            juce::MessageManager::callAsync ([this, &file, &okSave, &done,
+                                              hasNote, note, hasStyle, style, hasAuthor, author]
             {
+                if (hasNote)   processor.engine().setComments (note);
+                if (hasStyle)  processor.engine().setStyle (style);
+                if (hasAuthor) processor.engine().setAuthor (author);
+
                 okSave = processor.savePreset (file);
                 done.signal();
             });
@@ -126,6 +201,12 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
         b["saved"] = okSave;
         b["file"] = file.getFullPathName().toStdString();
         b["message"] = processor.lastImportMessage.toStdString();
+        //  Echoed so the caller can see what actually landed rather than what it
+        //  hoped to: a save that dropped the note is the failure this whole
+        //  parameter exists to prevent.
+        if (hasNote)   b["note"]   = note.toStdString();
+        if (hasStyle)  b["style"]  = style.toStdString();
+        if (hasAuthor) b["author"] = author.toStdString();
         if (! okSave) b["ok"] = false;
         return reply (b, envelope);
     }

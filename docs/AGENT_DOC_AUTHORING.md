@@ -119,6 +119,7 @@ version: 1
 | `scope` | `reference`/`recipe` 必填 | 本文件负责的**参数前缀**列表，漂移检测的输入 |
 | `when` | ✅ | 一句话说"什么时候该加载我"。**这段进索引、进常驻 system prompt** |
 | `tools` | ⬜ | 涉及的工具，纯提示，不参与校验 |
+| `preset` | `recipe` 必填 | 这篇配方是**哪个预设**的数（`preset: Pad - Slow Bloom`）。"预设 ↔ 配方"一一对应的另一半，由 `tools/preset_pack_check.py` 查 |
 | `version` | ⬜ | 整数，排查"这个 release 带的是哪版"时有用 |
 
 `scope` 写法：`scope: osc_1_*, osc_2_*, sample_*`，也接受 `scope: []`。
@@ -135,6 +136,7 @@ version: 1
 - **参数名一律用反引号包全名**。模型看得到，校验器也靠它抽取（§8）。
 - **写进已知的失败模式**。例：`set` 返回 `unknown control` 说明名字错了，用更短的前缀 `list` 去找真名。
 - **数值必须来自权威参数表**，不要凭印象。`list` 报的是**原始值**，UI 上显示的是乘过的——写文档时用 `list` 的值，并注明这一点。
+- **一个值写成"反引号全名 + 空格 + 裸数值"**：`` `filter_1_cutoff` 90 ``。这是 `recipe` 唯一的机检形状（见 §8）：名字对了而值越界，会 FATAL。带单位的数（`900Hz`、`20%`）不校验，也**别写**——引擎的 cutoff 是音高编号，不是赫兹。
 - **正文上限 4000 字符**。单次工具结果超过 `kMaxToolChars = 16000`（`AiPage.h`）会被截断，而一段文档就是作为 tool result 返回的，要留余量。构建期校验，超了报错。
 - persona（`prompts/system.md`）上限 6000 字符，因为它进的是 system message。
 
@@ -162,8 +164,9 @@ export ERRA_SYNTH_AGENT_DIR=/d/errasynth-ws/agent-preset/Source/ai
 
 ```bash
 python tools/validate_agent_docs.py            # 结构与清单
-python tools/validate_agent_docs.py --params   # 额外比对真实参数表（需要参数表可用）
-python tools/verify_agent_docs.py              # 校验器自身的 16 个坏 fixture
+python tools/validate_agent_docs.py --params   # 额外比对真实参数表：名字存在 + recipe 的值在范围内
+python tools/verify_agent_docs.py              # 校验器自身的 18 个坏 fixture
+python tools/preset_pack_check.py --self-test  # 预设包检查器自身的 7 个坏包
 ```
 
 构建期由 `ErraSynthAgentDocs` 目标自动跑，`ErraSynth` 依赖它。
@@ -182,6 +185,8 @@ python tools/verify_agent_docs.py              # 校验器自身的 16 个坏 fi
 | 正文字数 ≤ 4000 | FATAL | 见 §6 |
 | manifest 与 header 的 `type`/`scope` 一致性 | FATAL | 两处都写，就必须一致 |
 | 反引号里的参数名是否真实存在 | WARN | 附最接近的真实名 |
+| recipe 里的值越出控制范围 | FATAL | 只认 `` `全名` 42 `` 这一种写法；范围来自参数表 |
+| recipe 写出一个等于默认值的数 | WARN | 说了等于没说 |
 | `scope` 前缀命中率为 0 | WARN | 说明模块改名了，或 scope 写错了 |
 
 `--params` 比对时会豁免三类写法，因为它们不是参数名：
@@ -189,6 +194,8 @@ python tools/verify_agent_docs.py              # 校验器自身的 16 个坏 fi
 - 工具名（`list`、`set`、`mod_connect`）
 - 调制源（`env_1`、`lfo_2`、`random_1`、`macro_control_1`）
 - 占位写法（`lfo_N_fade_time` → 按 slot 1 试）
+
+范围比的是引擎的**显示域**——预设里存的就是这个域，`set` 收的也是——所以不需要任何换算。参数表 874 个名字里 818 个能读成数字范围，剩下 56 个（枚举与少数跨模块计数）的范围写成了表达式，检查器**跳过并报出条数**，不猜。
 
 WARN 不挡构建。它的用途是**给你一份待办清单**：模块改了参数，漂移报告指出来，人决定改文档还是改 scope。
 

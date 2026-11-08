@@ -4587,9 +4587,23 @@ private:
                           "picks the format (.errasynth is plain readable text, .vital is "
                           "the engine's own, .fxp is Serum 1). A file that already exists "
                           "is refused unless you pass overwrite - if the name is taken, "
-                          "save under a different one instead of forcing it.",
+                          "save under a different one instead of forcing it. "
+                          "Also write what the preset is FOR while you still remember: "
+                          "`note` is the only thing a later session can read back about "
+                          "why this sound sounds the way it does, and `style` files it "
+                          "where the browser's filter can find it. Keep the note to what "
+                          "another person would need: what it is, which three decisions "
+                          "make it work, and which knobs to turn for a variant. A preset "
+                          "saved without a note is a number nobody can borrow from.",
                   Json { { "path", pStr ("absolute path, e.g. "
                                          "C:/Users/me/Documents/ErraSynth/Presets/My Patch.errasynth") },
+                         { "note", pStr ("what this sound is for and why it works, in a few "
+                                         "lines; stored as the preset's comments and read "
+                                         "back by preset_read/list. Not available on .fxp "
+                                         "(62 bytes there)") },
+                         { "style", pStr ("one of: Bass, Keys, Pad, Percussion, Sequence, "
+                                          "SFX, Experiment, Template, Lead") },
+                         { "author", pStr ("optional: who made it") },
                          { "overwrite", pNum ("optional: 1 to replace an existing file") } },
                   Json { "path" }),
             tool ("settings", "Read the editor preferences: the library folders, the "
@@ -4689,10 +4703,22 @@ private:
                                          "that differs from default. Study material. Only "
                                          "serum (Serum 1), vital and errasynth patches can "
                                          "be read - serum2 is refused, its importer being "
-                                         "unfinished. Its wavetables are unaffected.",
+                                         "unfinished. Its wavetables are unaffected. "
+                                         "The answer is a difference, not a dump: "
+                                         "`nondefault` holds only the parameters that left "
+                                         "their default, `defaulted` counts the rest, "
+                                         "`modulations` lists the live matrix slots with "
+                                         "source, destination and amount, `wavetables` "
+                                         "names the tables it loads, and `notes` is what "
+                                         "the author wrote about it - read `notes` first, "
+                                         "because two presets can differ by forty numbers "
+                                         "and only the note says which three matter. Pass "
+                                         "full:1 only if you truly need every value.",
                   Json { { "library", pStr ("serum, vital or errasynth "
                                             "(serum2 is refused for presets)") },
-                         { "path", pStr ("file path relative to the library root") } },
+                         { "path", pStr ("file path relative to the library root") },
+                         { "full", pNum ("optional: 1 to return every parameter, not just "
+                                         "the ones that differ from default") } },
                   Json { "library", "path" }),
             tool ("generate_sample", "Ask a sound-generation model for a short clip and put "
                                      "it in the sample oscillator. Only for what synthesis "
@@ -5677,6 +5703,14 @@ private:
             // schema that asked for a boolean would make it guess a keyword.
             if (opt ("overwrite"))
                 req["overwrite"] = osai::requireNumberArg (args, "overwrite", "save") != 0.0;
+
+            //  What the preset is for. Passed through when present and left out
+            //  when not: an empty string means "clear it", which is a different
+            //  request from "do not touch it", and the server reads the
+            //  difference the same way.
+            for (const char* key : { "note", "style", "author" })
+                if (opt (key))
+                    req[key] = osai::requireStringArg (args, key, "save");
         }
         else if (name == "settings")
         {
@@ -5777,6 +5811,10 @@ private:
                     { "action", "preset_read" },
                     { "library", args["library"] },
                     { "path", args["path"] } };
+            //  Read as a number, like `save`'s overwrite: the model writes 1, and
+            //  a schema that asked for a boolean would make it guess a keyword.
+            if (opt ("full"))
+                req["full"] = osai::requireNumberArg (args, "full", "library_preset_read") != 0.0;
         }
         else if (name == "preset")
         {
