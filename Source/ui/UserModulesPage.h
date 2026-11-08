@@ -1314,6 +1314,10 @@ namespace osui
                 //   parameter belongs, and the grid is left as eight dials.
                 bypassParam_ = findBypassParameter();
 
+                //  ★ 必须在建旋钮**之前**：sidecar 里声明成琴键的参数不能再占一个
+                //    旋钮格位，否则同一批参数会以两种样子同时出现在卡片上。
+                preScanWidgets();
+
                 if (bypassParam_ >= 0)
                 {
                     const auto& bp = host_.parameterInfo (bypassParam_);
@@ -1369,6 +1373,9 @@ namespace osui
                 {
                     if (i == bypassParam_)
                         continue;   // it is in the header now, above
+
+                    if (isWidgetParam (i))
+                        continue;   // 画成琴键 / 范围轴了，见 PianoKeys、RangeAxis
 
                     const auto& p = host_.parameterInfo (i);
                     const std::string slotName = userModSlotName (position_, i);
@@ -1582,6 +1589,14 @@ namespace osui
                                                    canvasImageRects_.size());
                     for (size_t i = 0; i < count; ++i)
                         canvasImages_[i]->setBounds (canvasRectOf (area, canvasImageRects_[i]));
+
+                    //  钢琴键和图片同一套分数 → 像素转换，所以两者在任何窗口宽度下
+                    //  都对齐。它不在 canvasCells_ 里：那不是旋钮格位。
+                    if (keys_ != nullptr)
+                        keys_->setBounds (canvasRectOf (area, keysRect_));
+
+                    if (range_ != nullptr)
+                        range_->setBounds (canvasRectOf (area, rangeRect_));
                 }
 
                 for (int c = 0; c < cells; ++c)
@@ -1795,6 +1810,16 @@ namespace osui
             void syncFromEngine()
             {
                 dumpDestsOnce();
+
+                //  钢琴键和旋钮同一条刷新通路（卡片的 12 Hz timer）：工程载入、
+                //  撤销、以及别的界面改了参数，都会让点亮的键跟着走。
+                if (keys_ != nullptr)
+                    keys_->syncFromEngine ();
+
+                //  范围轴也一样。它自己带 lo / hi 两个数，所以拖线、宿主改参、
+                //  工程恢复三条路都会落到同一个 repaint 上。
+                if (range_ != nullptr)
+                    range_->syncFromEngine ();
 
                 // The header switch is fed the way the dials are - from the
                 // module, not from the engine - so a bypass restored with a
@@ -2053,6 +2078,533 @@ namespace osui
             //  into pixels, because a dial given 2% of a narrow window is a
             //  dial nobody can grab - and the collar has its own floor below
             //  that (moddrag::kCollarMinDialSize).
+            // ---- 12 个音级开关，画成一行钢琴键 ------------------------------------
+            //
+            //  这个模块的音阶不是"从 3 个预设里挑一个"，而是 12 个音级各自开关。
+            //  12 个旋钮读不出"这是个大调"；一行琴键可以 —— 7 白 5 黑，点亮的发紫，
+            //  一眼就是"我选了哪些音"。
+            //
+            //  ★ 不接调制（2026-11-08 定）：左键切换、拖过去连续涂，仅此而已。
+            //    琴键不挂调制环，也不抢拖拽 —— 这 12 个参数本来就不该被 LFO 驱动。
+            //  ★ 参数是 `nentry` 的 0/1，判定按 >= 0.5。读写都走宿主的
+            //    setParameter / pendingValue，模块里没有第二套状态。
+            //  ★ 白键/黑键的排列按钢琴的实际形状：黑键挂在第 0/1/3/4/5 号白键的
+            //    右边界上（C# D# F# G# A#），不是"每隔一个"。
+            class PianoKeys : public juce::Component,
+                              public juce::SettableTooltipClient
+            {
+            public:
+                PianoKeys (errasynth::UserModuleHost& host, std::vector<int> params)
+                    : host_ (host), params_ (std::move (params))
+                {
+                    setTooltip ("click a key to put that pitch class in the scale");
+                    setMouseCursor (juce::MouseCursor::PointingHandCursor);
+                    lit_.assign (params_.size(), false);
+                }
+
+                // 每 80 ms 由卡片的 timer 调一次（和旋钮同一条 syncFromEngine 通路）
+                void syncFromEngine()
+                {
+                    bool changed = false;
+
+                    for (size_t i = 0; i < params_.size(); ++i)
+                    {
+                        const bool on = host_.pendingValue (params_[i]) >= 0.5f;
+                        if (on != lit_[i]) { lit_[i] = on; changed = true; }
+                    }
+
+                    if (changed)
+                        repaint();
+                }
+
+                void paint (juce::Graphics& g) override
+                {
+                    auto r = getLocalBounds().toFloat();
+
+                    if (r.getWidth() < 28.0f || r.getHeight() < 24.0f)
+                        return;
+
+                    const float whiteW = r.getWidth() / 7.0f;
+                    const float blackW = whiteW * 0.58f;
+                    const float blackH = r.getHeight() * 0.62f;
+
+                    //  键床：整排裁成一块圆角的琴面。7 个白键各自画圆角会是
+                    //  一排"胶囊"，而且角上一缺就露出卡片底色；裁一次边，
+                    //  外角是圆的、内角是方的、缝还是缝 —— 才像一台琴。
+                    juce::Path bed;
+                    bed.addRoundedRectangle (r, 3.5f);
+
+                    {
+                        juce::Graphics::ScopedSaveState clip (g);
+                        g.reduceClipRegion (bed);
+
+                        for (int i = 0; i < 7; ++i)
+                            paintWhiteKey (g, juce::Rectangle<float> (r.getX() + (float) i * whiteW,
+                                                                      r.getY(), whiteW,
+                                                                      r.getHeight()),
+                                           kWhitePc[i]);
+
+                        //  键缝。只在键之间，不画在键面上。
+                        //  ★ 没有这一笔，7 个点亮的白键连成一整块紫板 —— 分界
+                        //    被黑键挡掉两处之后，剩下的也只有相邻键自己的圆角。
+                        g.setColour (juce::Colours::black.withAlpha (0.20f));
+
+                        for (int i = 1; i < 7; ++i)
+                            g.fillRect (juce::Rectangle<float> (r.getX() + (float) i * whiteW - 0.5f,
+                                                                r.getY(), 1.0f, r.getHeight()));
+
+                        for (int j = 0; j < 5; ++j)
+                        {
+                            const float cx = r.getX()
+                                           + (float) (kBlackAfterWhite[j] + 1) * whiteW;
+                            paintBlackKey (g, juce::Rectangle<float> (cx - blackW * 0.5f,
+                                                                      r.getY(), blackW, blackH),
+                                           kBlackPc[j]);
+                        }
+                    }
+
+                    //  外框：一圈极淡的暗线，把键盘和卡片分开。用 drawRounded 而
+                    //  不是描每一块键，所以只有最外面一圈，缝里没有双线。
+                    g.setColour (juce::Colours::black.withAlpha (0.10f));
+                    g.drawRoundedRectangle (r.reduced (0.5f), 3.5f, 1.0f);
+                }
+
+                void mouseDown (const juce::MouseEvent& e) override
+                {
+                    const int pc = keyAt (e.position);
+
+                    if (pc < 0)
+                        return;
+
+                    // 涂色的目标状态由**第一下**决定：按住拖过去是"全部点亮"或
+                    // "全部熄掉"，而不是把路过的每一个都反一次。
+                    paintState_ = ! isLit (pc);
+                    lastPainted_ = pc;
+                    apply (pc, paintState_);
+                }
+
+                void mouseDrag (const juce::MouseEvent& e) override
+                {
+                    const int pc = keyAt (e.position);
+
+                    if (pc < 0 || pc == lastPainted_)
+                        return;
+
+                    lastPainted_ = pc;
+                    apply (pc, paintState_);
+                }
+
+            private:
+                static constexpr int kWhitePc[7]        { 0, 2, 4, 5, 7, 9, 11 };
+                static constexpr int kBlackPc[5]        { 1, 3, 6, 8, 10 };
+                static constexpr int kBlackAfterWhite[5]{ 0, 1, 3, 4, 5 };
+                static constexpr const char* kNoteName[12]
+                {
+                    "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"
+                };
+
+                //  黑键在上层，先判它：琴键下半截才是白键。
+                //  ★ 名字不叫 hitTest：juce::Component 有个同名的虚函数（int,int），
+                //   重载在一起容易看错，也容易在某天不小心遮蔽它。
+                int keyAt (juce::Point<float> p) const
+                {
+                    //  ★ 必须和 paint() 用同一块矩形，否则最左/最右两键会有一
+                    //    部分点不到。
+                    const auto r = getLocalBounds().toFloat();
+                    const float whiteW = r.getWidth() / 7.0f;
+                    const float blackW = whiteW * 0.58f;
+                    const float blackH = r.getHeight() * 0.62f;
+
+                    for (int j = 0; j < 5; ++j)
+                    {
+                        const float cx = r.getX() + (float) (kBlackAfterWhite[j] + 1) * whiteW;
+
+                        if (juce::Rectangle<float> (cx - blackW * 0.5f, r.getY(), blackW, blackH)
+                                .contains (p))
+                            return kBlackPc[j];
+                    }
+
+                    if (p.x < r.getX() || p.x >= r.getRight())
+                        return -1;
+
+                    const int wi = juce::jlimit (0, 6, (int) ((p.x - r.getX()) / whiteW));
+                    return kWhitePc[wi];
+                }
+
+                void apply (int pc, bool on)
+                {
+                    if (pc < 0 || (size_t) pc >= params_.size())
+                        return;
+
+                    lit_[(size_t) pc] = on;
+                    host_.setParameter (params_[(size_t) pc], on ? 1.0f : 0.0f);
+                    repaint();
+                }
+
+                void paintWhiteKey (juce::Graphics& g, juce::Rectangle<float> key, int pc)
+                {
+                    const bool on = isLit (pc);
+                    const auto accent = (juce::Colour) osui::kAccentMatrix.base;
+                    const auto ivory  = (juce::Colour) osui::kKeyWhite;
+
+                    //  点亮 = accent，没点亮 = 皮肤的白键色。
+                    //  ★ 不走 neu::raised：它按"短边 30%"给圆角，44 px 宽的键会
+                    //    被修成 11 px 圆角，一排看过去是胶囊而不是琴键。这里只
+                    //    需要"上亮下暗"一句，厚度靠底边那条压暗表达。
+                    const auto fill = on ? accent : ivory;
+
+                    g.setColour (fill);
+                    g.fillRect (key);
+
+                    g.setGradientFill (
+                        juce::ColourGradient (juce::Colours::white.withAlpha (on ? 0.18f : 0.40f),
+                                              key.getX(), key.getY(),
+                                              juce::Colours::transparentWhite,
+                                              key.getX(), key.getY() + key.getHeight() * 0.45f,
+                                              false));
+                    g.fillRect (key);
+
+                    const float front = juce::jmin (10.0f, key.getHeight() * 0.14f);
+
+                    g.setGradientFill (
+                        juce::ColourGradient (juce::Colours::transparentBlack,
+                                              key.getX(), key.getBottom() - front,
+                                              juce::Colours::black.withAlpha (on ? 0.16f : 0.10f),
+                                              key.getX(), key.getBottom(), false));
+                    g.fillRect (key.withTop (key.getBottom() - front));
+
+                    //  音名贴底写。只有白键写：黑键再各写一串，一整排就是 12 个
+                    //  标签，密得看不清（真琴也只标 C）。
+                    drawNoteName (g, key, pc, fill, key.getBottom() - 16.0f,
+                                  key.getBottom() - 5.0f);
+                }
+
+                void paintBlackKey (juce::Graphics& g, juce::Rectangle<float> key, int pc)
+                {
+                    const bool on = isLit (pc);
+                    const auto accent = (juce::Colour) osui::kAccentMatrix.base;
+                    const auto black  = (juce::Colour) osui::kKeyBlack;
+
+                    //  黑键永远是"更深的那个"：点亮时是深紫而不是亮紫，否则
+                    //  黑白两档在满屏紫里分不出来。
+                    const auto fill = on ? accent.darker (0.34f) : black;
+
+                    //  上沿方、下沿圆：真琴的黑键是从琴面里长出来的，头朝下。
+                    juce::Path cap;
+                    cap.addRoundedRectangle (key, 3.0f);
+
+                    g.setColour (fill);
+                    g.fillPath (cap);
+                    g.fillRect (key.withHeight (3.0f));
+
+                    //  顶面高光。黑键立在一块浅色键面上，上沿不亮就是个洞。
+                    g.setColour (juce::Colours::white.withAlpha (on ? 0.20f : 0.11f));
+                    g.fillRect (key.withHeight (1.0f).reduced (1.5f, 0.0f));
+
+                    //  右侧压一道暗边，和右边的白键分开。
+                    g.setColour (juce::Colours::black.withAlpha (0.28f));
+                    g.fillRect (juce::Rectangle<float> (key.getRight() - 1.0f, key.getY() + 3.0f,
+                                                        1.0f, key.getHeight() - 3.0f));
+                }
+
+                bool isLit (int pc) const
+                {
+                    return (size_t) pc < lit_.size() && lit_[(size_t) pc];
+                }
+
+                //  音名。颜色按**实际填充**的明度挑，而不是按"黑白键"挑 ——
+                //  换皮肤时白键可能是深色的（这套皮肤就是），写死深字会消失。
+                void drawNoteName (juce::Graphics& g, juce::Rectangle<float> key, int pc,
+                                   juce::Colour fill, float top, float bottom)
+                {
+                    if (bottom - top < 7.0f)
+                        return;
+
+                    const auto dark = (juce::Colour) osui::kBodyText;
+
+                    g.setColour (fill.getPerceivedBrightness() > 0.55f
+                                     ? dark.withAlpha (0.55f)
+                                     : juce::Colours::white.withAlpha (0.72f));
+                    g.setFont (osui::labelFont (juce::jmin (10.0f, key.getWidth() * 0.46f)));
+
+                    g.drawText (kNoteName[pc],
+                                juce::Rectangle<float> (key.getX(), top,
+                                                        key.getWidth(), bottom - top),
+                                juce::Justification::centred, false);
+                }
+
+                errasynth::UserModuleHost& host_;
+                std::vector<int>           params_;   // 12 个，按 pc01..pc12 排
+                std::vector<bool>          lit_;
+                bool                       paintState_  = true;
+                int                        lastPainted_ = -1;
+            };
+
+            //  ------------------------------------------------------------------
+            //  处理范围：一条细轨 + 两个把手
+            //
+            //  卡片上没有 lo / hi 两个旋钮。两个圆盘说不出"从这一头到那一头"
+            //  这件事；而且 65 Hz → 1956 Hz 在旋钮上是线性刻度，低音区被挤成
+            //  3% 的行程，正好是最该细看的那一段。对数轨把每个八度给成等宽。
+            //
+            //  ★ 这里刻意只留三样东西：一条底轨、一段加粗的选中区、两个把手，
+            //    连刻度都不画。上一版在轨上铺了 60 根半音柱（想说"哪些谐波在
+            //    处理"），信息是对的，但 60 根等距竖条读起来是条形码 —— erra
+            //    的原话是"线不需要那么密，也不需要宽度挤满，极简即可"。要密度
+            //    把 lo / hi 收紧就行，不用柱子替用户表达。
+            //
+            //  轴的左右端不写死，取**参数自己的范围**：.dsp 里 HI_MAX 一改，
+            //  这里跟着变，不会出现"图上画到 1956、引擎只到 1200"的错位。
+            class RangeAxis : public juce::Component,
+                              public juce::SettableTooltipClient
+            {
+            public:
+                RangeAxis (errasynth::UserModuleHost& host, int loParam, int hiParam)
+                    : host_ (host), loParam_ (loParam), hiParam_ (hiParam)
+                {
+                    setTooltip ("drag either handle to move the processed band");
+                    setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
+
+                    const auto& lp = host_.parameterInfo (loParam_);
+                    const auto& hp = host_.parameterInfo (hiParam_);
+
+                    hzMin_ = juce::jmax (10.0f, juce::jmin (lp.min, hp.min));
+                    hzMax_ = juce::jmax (hzMin_ * 2.0f, juce::jmax (lp.max, hp.max));
+                    lo_    = host_.pendingValue (loParam_);
+                    hi_    = host_.pendingValue (hiParam_);
+                }
+
+                //  和旋钮同一条 80 ms 通路（卡片 timer → syncFromEngine）
+                void syncFromEngine()
+                {
+                    const float lo = host_.pendingValue (loParam_);
+                    const float hi = host_.pendingValue (hiParam_);
+
+                    if (std::abs (lo - lo_) < 1e-3f && std::abs (hi - hi_) < 1e-3f)
+                        return;
+
+                    lo_ = lo;
+                    hi_ = hi;
+                    repaint();
+                }
+
+                void paint (juce::Graphics& g) override
+                {
+                    const auto full = getLocalBounds().toFloat();
+
+                    if (full.getWidth() < 60.0f || full.getHeight() < 26.0f)
+                        return;
+
+                    const auto accent = (juce::Colour) osui::kAccentMatrix.base;
+                    const auto ink    = (juce::Colour) osui::kBodyText;
+                    const auto plate  = (juce::Colour) osui::kTextBg;
+
+                    //  竖排：轨在中线，两个读数在下面一行。
+                    const float labelH = 13.0f;
+                    const float y      = full.getY() + (full.getHeight() - labelH) * 0.5f;
+                    const float loX    = xOf (lo_);
+                    const float hiX    = xOf (hi_);
+
+                    //  ---- 底轨（整条）= "这个模块能处理的全部频率" ----
+                    g.setColour (ink.withAlpha (0.13f));
+                    g.fillRoundedRectangle (juce::Rectangle<float> (full.getX(), y - 1.0f,
+                                                                    full.getWidth(), 2.0f), 1.0f);
+
+                    //  ---- 选中段：两个把手之间加粗 ----
+                    g.setColour (accent);
+                    g.fillRoundedRectangle (juce::Rectangle<float> (loX, y - 1.5f,
+                                                                    juce::jmax (3.0f, hiX - loX),
+                                                                    3.0f), 1.5f);
+
+                    //  ---- 两个把手 ----
+                    //  先用底色挖空一圈：不挖的话把手和轨道粘成一条糖葫芦。
+                    for (const float x : { loX, hiX })
+                    {
+                        g.setColour (plate);
+                        g.fillEllipse (x - 6.0f, y - 6.0f, 12.0f, 12.0f);
+                        g.setColour (accent);
+                        g.fillEllipse (x - 4.5f, y - 4.5f, 9.0f, 9.0f);
+                    }
+
+                    //  ---- 读数 ----
+                    //  lo 的字往**左**排、hi 的往**右**排：两个把手靠得很近时
+                    //  （范围收窄）两串数字才会分开，而不是叠成一团。
+                    g.setFont (osui::labelFont (9.5f));
+
+                    const auto drawReadout = [&] (float x, float value, bool isLo)
+                    {
+                        auto r = juce::Rectangle<float> (0.0f, y + 7.0f, 66.0f, labelH);
+                        r.setCentre (juce::jlimit (full.getX() + 33.0f,
+                                                   full.getRight() - 33.0f, x),
+                                     r.getCentreY());
+
+                        g.setColour (ink.withAlpha (isLo ? 0.72f : 0.55f));
+                        g.drawText (hzText (value) + " Hz", r,
+                                    isLo ? juce::Justification::centredRight
+                                         : juce::Justification::centredLeft, false);
+                    };
+
+                    drawReadout (loX, lo_, true);
+                    drawReadout (hiX, hi_, false);
+                }
+
+                void mouseDown (const juce::MouseEvent& e) override
+                {
+                    dragging_ = pickLine (e.position.x);
+                    apply (e.position.x);
+                }
+
+                void mouseDrag (const juce::MouseEvent& e) override { apply (e.position.x); }
+                void mouseUp (const juce::MouseEvent&) override    { dragging_ = 0; }
+
+            private:
+                //  ★ 必须和 paint() 用同一块矩形，否则把手画在一处、命中区在
+                //    另一处，拖起来会「跳一下才跟上」。
+                //  两端各留 6 px：lo 的默认值就是最左端，把手画在真正的边上
+                //  会被卡片裁掉一半，看起来像丢了一个。
+                juce::Rectangle<float> axisBounds() const
+                {
+                    return getLocalBounds().toFloat().reduced (6.0f, 0.0f);
+                }
+
+                float xOf (float hz) const
+                {
+                    const auto t = axisBounds();
+                    const float f = std::log (juce::jmax (hzMin_, hz) / hzMin_)
+                                        / std::log (hzMax_ / hzMin_);
+                    return t.getX() + juce::jlimit (0.0f, 1.0f, f) * t.getWidth();
+                }
+
+                float hzOf (float x) const
+                {
+                    const auto t = axisBounds();
+                    const float f = juce::jlimit (0.0f, 1.0f,
+                                                  (x - t.getX()) / juce::jmax (1.0f, t.getWidth()));
+                    return hzMin_ * std::pow (hzMax_ / hzMin_, f);
+                }
+
+                int pickLine (float x) const
+                {
+                    const float dLo = std::abs (x - xOf (lo_));
+                    const float dHi = std::abs (x - xOf (hi_));
+
+                    //  两条线重合时往右拖应该是 hi、往左是 lo —— 否则把范围
+                    //  拖成一条线之后就再也分不开了。
+                    if (dLo < 12.0f && dHi < 12.0f)
+                        return x < xOf (lo_) ? 0 : 1;
+
+                    if (dLo < 12.0f) return 0;
+                    if (dHi < 12.0f) return 1;
+
+                    return dLo <= dHi ? 0 : 1;    // 点在空白处：跟着近的那条走
+                }
+
+                void apply (float x)
+                {
+                    const float hz = hzOf (x);
+
+                    if (dragging_ == 0)
+                    {
+                        lo_ = juce::jmin (hz, hi_);
+                        host_.setParameter (loParam_, lo_);
+                    }
+                    else
+                    {
+                        hi_ = juce::jmax (hz, lo_);
+                        host_.setParameter (hiParam_, hi_);
+                    }
+
+                    repaint();
+                }
+
+                //  这个模块的上限是 1956 Hz，写整数最准；"1.96k" 既丢精度又要
+                //  多读一位。只有超过 10 kHz（别的模块可能这么写）才缩写。
+                static juce::String hzText (float hz)
+                {
+                    return hz >= 10000.0f ? juce::String (hz / 1000.0f, 1) + "k"
+                                          : juce::String (juce::roundToInt (hz));
+                }
+
+                errasynth::UserModuleHost& host_;
+                int   loParam_ = -1;
+                int   hiParam_ = -1;
+                float hzMin_   = 20.0f;
+                float hzMax_   = 2000.0f;
+                float lo_      = 65.4f;
+                float hi_      = 1956.0f;
+                int   dragging_ = 0;      // 0 = lo, 1 = hi
+            };
+
+            //  参数名 → 参数下标。和 cellForParam 同一套宽松匹配（label / address /
+            //  address 末段 / shortname），但作用在**全部**参数上 —— sidecar 在旋钮
+            //  网格建好之前就要读一遍，那时 cellParams_ 还不存在。
+            int paramIndexByName (const juce::String& want) const
+            {
+                const auto normalise = [] (juce::String s)
+                {
+                    return s.trim().toLowerCase().replaceCharacter (' ', '_');
+                };
+                const auto w = normalise (want);
+
+                for (int i = 0; i < (int) host_.numParameters(); ++i)
+                {
+                    const auto& p = host_.parameterInfo (i);
+                    const juce::String address (p.address);
+                    const juce::String tail = address.fromLastOccurrenceOf ("/", false, false);
+
+                    if (normalise (juce::String (p.label)) == w || normalise (address) == w
+                        || normalise (tail) == w || normalise (juce::String (p.shortname)) == w)
+                        return i;
+                }
+                return -1;
+            }
+
+            //  在建旋钮**之前**读一遍 sidecar，把声明成自绘控件的参数挑出来 ——
+            //  它们不该再占一个旋钮格位。目前两类：`keys`（一个八度的 12 个琴键）
+            //  和 `range`（lo / hi 两条线）。读不到文件就什么也不做（没有 sidecar
+            //  的模块行为完全不变）。
+            void preScanWidgets()
+            {
+                widgetParams_.clear();
+
+                const juce::File file = juce::File (juce::String (host_.sourcePath()))
+                                            .withFileExtension ("ui.json");
+                if (! file.existsAsFile())
+                    return;
+
+                juce::var root;
+                if (juce::JSON::parse (file.loadFileAsString(), root).failed())
+                    return;
+
+                const auto itemsVar = root.getProperty ("canvas", juce::var())
+                                          .getProperty ("items", juce::var());
+                if (! itemsVar.isArray())
+                    return;
+
+                for (const auto& itemVar : *itemsVar.getArray())
+                {
+                    for (const char* key : { "keys", "range" })
+                    {
+                        const auto arr = itemVar.getProperty (key, juce::var());
+                        if (! arr.isArray())
+                            continue;
+
+                        for (const auto& nameVar : *arr.getArray())
+                        {
+                            const int idx = paramIndexByName (nameVar.toString());
+                            if (idx >= 0)
+                                widgetParams_.push_back (idx);
+                        }
+                    }
+                }
+            }
+
+            bool isWidgetParam (int param) const
+            {
+                return std::find (widgetParams_.begin(), widgetParams_.end(), param)
+                           != widgetParams_.end();
+            }
+
             struct CanvasItem
             {
                 int                   cell = -1;   // index into knobs_ / cellParams_
@@ -2101,6 +2653,73 @@ namespace osui
                                                         (float) (double) rectVar[1],
                                                         (float) (double) rectVar[2],
                                                         (float) (double) rectVar[3] };
+
+                    //  ---- 12 个音级开关，画成一行钢琴键 ----
+                    //  `keys` 是参数名的数组（pc01..pc12），按顺序画成一个八度。
+                    //  名字要写全：这里不假设"下标连续"，因为 Faust 把参数排成
+                    //  什么顺序是它的事，sidecar 说了算。
+                    if (itemVar.hasProperty ("keys"))
+                    {
+                        const auto keysVar = itemVar.getProperty ("keys", juce::var());
+                        if (! keysVar.isArray())
+                            continue;
+
+                        std::vector<int> keyIdx;
+                        for (const auto& nameVar : *keysVar.getArray())
+                        {
+                            const int idx = paramIndexByName (nameVar.toString());
+                            if (idx < 0)
+                            {
+                                moddrag::trace ("canvas      " + file.getFileName()
+                                                    + " no such key param: " + nameVar.toString());
+                                continue;
+                            }
+                            keyIdx.push_back (idx);
+                        }
+
+                        if (keyIdx.size () != 12)
+                        {
+                            moddrag::trace ("canvas      " + file.getFileName()
+                                                + " keys item needs 12 resolvable params, got "
+                                                + juce::String ((int) keyIdx.size ()));
+                            continue;
+                        }
+
+                        keys_ = std::make_unique<PianoKeys> (host_, keyIdx);
+                        addAndMakeVisible (*keys_);
+                        keys_->syncFromEngine ();
+                        keysRect_ = frac;
+                        continue;
+                    }
+
+                    //  ---- lo / hi 画成对数 Hz 轴上的两条线 ----
+                    //  `range` 是 [lo 名, hi 名]。两个名字都要能解析，少一个就
+                    //  整条丢 —— 只有一条线的范围轴没有意义，还会把那个参数
+                    //  从旋钮网格里摘掉却又不给用户任何操作入口。
+                    if (itemVar.hasProperty ("range"))
+                    {
+                        const auto rangeVar = itemVar.getProperty ("range", juce::var());
+                        if (! rangeVar.isArray() || rangeVar.size() < 2)
+                            continue;
+
+                        const int loIdx = paramIndexByName (rangeVar[0].toString());
+                        const int hiIdx = paramIndexByName (rangeVar[1].toString());
+
+                        if (loIdx < 0 || hiIdx < 0 || loIdx == hiIdx)
+                        {
+                            moddrag::trace ("canvas      " + file.getFileName()
+                                                + " range item needs two resolvable params");
+                            continue;
+                        }
+
+                        range_ = std::make_unique<RangeAxis> (host_, loIdx, hiIdx);
+                        addAndMakeVisible (*range_);
+                        range_->syncFromEngine();
+                        rangeRect_    = frac;
+                        rangeLoParam_ = loIdx;
+                        rangeHiParam_ = hiIdx;
+                        continue;
+                    }
 
                     //  `image` is answered before `param`: the two keys mean
                     //  different things and an item carrying both is a mistake
@@ -2210,7 +2829,8 @@ namespace osui
                                                          [] (const juce::Rectangle<float>& r)
                                                          { return ! r.isEmpty(); });
 
-                if (canvasItems_.empty() && canvasImageRects_.empty() && ! placedAnyMeter)
+                if (canvasItems_.empty() && canvasImageRects_.empty() && ! placedAnyMeter
+                    && keys_ == nullptr && range_ == nullptr)
                     return;
 
                 canvasActive_ = true;
@@ -2423,6 +3043,18 @@ namespace osui
             std::vector<std::unique_ptr<CanvasImage>> canvasImages_;
             std::vector<juce::Rectangle<float>>       canvasImageRects_;
 
+            //  12 个音级开关（sidecar 的 `keys` 项），一个八度画成一行琴键。
+            std::unique_ptr<PianoKeys>        keys_;
+            juce::Rectangle<float>            keysRect_;      // 声明的分数矩形
+
+            //  处理范围（sidecar 的 `range` 项）：对数 Hz 轴 + 两条可拖竖线。
+            std::unique_ptr<RangeAxis>        range_;
+            juce::Rectangle<float>            rangeRect_;
+            int                               rangeLoParam_ = -1;
+            int                               rangeHiParam_ = -1;
+
+            //  被自绘控件（琴键 / 范围轴）占用的参数下标：这些不再进旋钮网格。
+            std::vector<int>                  widgetParams_;
             //  One MeterWidget per bargraph the module declares. Built for every
             //  meter at construction, but only the ones the layout places are
             //  visible - see placeMeters().
