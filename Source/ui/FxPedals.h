@@ -2931,7 +2931,22 @@ namespace fxpedals
         std::vector<Slot> slots_;
         int pedalBandH_ = 0;
         bool dumpedSlots_ = false;
-        int selected_ = fxpedals::chainEffectIndex ("distortion");
+        //  Which pedal the page opens on. The default is the first one in the
+        //  chain, and ERRA_SYNTH_FX_PEDAL names another by its vital name -
+        //  "reverb", "delay", "eq". Same purpose as ERRA_SYNTH_TAB: the pedal
+        //  strip cannot be clicked on this machine (the injection has been dead
+        //  since 2026-10-17), so a shot of a specific detail band has to be
+        //  arranged before the window exists rather than after.
+        int selected_ = []
+        {
+            const auto wanted = juce::SystemStats::getEnvironmentVariable ("ERRA_SYNTH_FX_PEDAL", "");
+            if (wanted.isNotEmpty())
+                for (const auto& spec : fxpedals::pedalSpecs())
+                    if (wanted == juce::String (spec.vitalName))
+                        return fxpedals::chainEffectIndex (spec.vitalName);
+
+            return fxpedals::chainEffectIndex ("distortion");
+        }();
         int dragFrom_ = -1;
         int dragTo_ = -1;
         bool dragging_ = false;

@@ -308,15 +308,42 @@ namespace osui
         int restartSerial_ = -1;     // the last note serial a caller handed in
     };
 
+    // ---- the two parameters a picture's axes mean --------------------------
+    //
+    //  Declared up here rather than beside the gesture that uses it, because
+    //  EngineView describes its handles in these terms and EngineView comes
+    //  first. The struct is pure data; the pulling lives with the pictures, at
+    //  fxdrag::Pull.
+    namespace fxdrag
+    {
+        //  Named rather than hard-coded because the same picture stands behind
+        //  different pairs - F.FX writes a resonance, a delay's filter a spread -
+        //  and neither name belongs in the code that draws a curve. An empty
+        //  name means that axis does not exist: the distortion's plot is the
+        //  wave, so neither of its two sides is a parameter.
+        struct Axes
+        {
+            std::string across;
+            std::string down;
+        };
+    }
+
     // SettableTooltipClient is what provides setTooltip() - a bare Component
     // has no tooltip support of its own.
     class EngineView : public juce::Component,
                        public SyncCell,
+                       public moddrag::ModDropTarget,
                        public juce::SettableTooltipClient
     {
     public:
         EngineView (ErraSynthAudioProcessor& p, Accent accent)
-            : proc_ (p), accent_ (accent)
+            //  An empty destination on purpose: a picture only becomes a
+            //  modulation target for the handle the hand is on, and that is
+            //  set by noteDown. Wiring the picture to one of its parameters up
+            //  front would make the whole rectangle a target for a parameter
+            //  whose handle is at one corner of it.
+            :               moddrag::ModDropTarget (p, *this, std::string(), accent.base),
+              proc_ (p), accent_ (accent)
         {
             // The plot layer, not a region: an EngineView is an EngineView wherever it
             // is put down, so it carries its own tag and wins over whatever region
@@ -331,6 +358,10 @@ namespace osui
             plot_ = getLocalBounds().toFloat().reduced (3.0f);
             if (captionVisible_ && caption_.isNotEmpty())
                 plot_.removeFromTop (kCaptionH);
+
+            // Now that plot_ is real. A view whose handles sit at fractions of
+            // the plot has nothing to do until this has run once.
+            rebuildGrabs();
         }
 
         void paint (juce::Graphics& g) override
@@ -401,7 +432,102 @@ namespace osui
         // starts with mouse clicks off - so a view that does not override it
         // cannot be dragged at all, which is what the merged FILTER column and
         // every dock tile rely on.
-        virtual void setEditable (bool) {}
+        //
+        // The body lives here rather than in each of the nine because the three
+        // things it does - take the clicks, restore the pointer, rebuild the
+        // handles - are the same three everywhere. A view that overrides it is
+        // adding a tooltip, and calls back up.
+        virtual void setEditable (bool on)
+        {
+            if (on == editable_)
+                return;
+
+            editable_ = on;
+            setInterceptsMouseClicks (on, false);
+            setMouseCursor (juce::MouseCursor::NormalCursor);
+            rebuildGrabs();
+            repaint();
+        }
+
+        bool editable() const noexcept { return editable_; }
+
+        // ---- what a picture offers to the hand ------------------------------
+        //
+        //  A handle is a point on the picture and the pair of parameters that
+        //  point stands for. Listing them here, rather than solving the geometry
+        //  again inside each view's mouse code, is what makes the three gestures
+        //  one gesture on all nine pictures: a right click on a handle opens
+        //  that parameter's modulation menu, a double click puts it back, and a
+        //  drag that did not start on a handle moves nothing at all.
+        //
+        //  The last clause is the one that was wrong before this existed. The
+        //  drag used to be the whole rectangle - `travel` only asked whether the
+        //  left button was down - so pressing empty space beside a curve and
+        //  pulling sideways moved a cutoff. On a 686px picture that is most of
+        //  the picture, and it reads as the page having a mind of its own.
+        //
+        //  `reset` is the parameter a double click restores. Usually `across`,
+        //  but not always: the reverb's three handles each own a different
+        //  parameter and none of them is an axis, so each one names its own.
+        struct Grab
+        {
+            juce::Point<float> at;
+            fxdrag::Axes axes;
+            std::string reset;
+            juce::String what;      // the parameter's own spelling, for traces
+        };
+
+        // Rebuilt by whichever view knows where its handles go, after the plot
+        // has been laid out and after its values have moved.
+        void setGrabs (std::vector<Grab> g)
+        {
+            const size_t before = grabs_.size();
+            grabs_ = std::move (g);
+
+            if (hover_ >= (int) grabs_.size())
+                hover_ = -1;
+
+            //  The count and the positions, never the values: a test asks
+            //  "does this picture have a handle, and is it on the picture", and a
+            //  log line per poll of the ten numbers would bury both.
+            if (moddrag::traceEnabled() && grabs_.size() != before)
+            {
+                juce::String line ("fxgrab     " + juce::String ((int) grabs_.size())
+                                   + " handles  plot " + plot_.toString());
+                for (const auto& h : grabs_)
+                    line += "  [" + h.what + " " + juce::String (h.at.x, 0)
+                          + "," + juce::String (h.at.y, 0) + "]";
+                moddrag::trace (line);
+            }
+        }
+
+        const std::vector<Grab>& grabs() const { return grabs_; }
+        int grabCount() const { return (int) grabs_.size(); }
+
+        // Twelve pixels, not "the nearest one anywhere": a hand that lands a
+        // third of the way along a curve is aiming at the picture, not at a dot
+        // at the far end of it, and a grab radius that reaches across the plot
+        // is the old whole-rectangle behaviour wearing a dot.
+        static constexpr float kGrabRadius = 12.0f;
+
+        int grabAt (juce::Point<float> p) const
+        {
+            int best = -1;
+            float bestD = kGrabRadius;
+            for (int i = 0; i < (int) grabs_.size(); ++i)
+            {
+                const float d = grabs_[(size_t) i].at.getDistanceFrom (p);
+                if (d <= bestD)
+                {
+                    bestD = d;
+                    best = i;
+                }
+            }
+            return best;
+        }
+
+        int grabbed() const noexcept { return grabbed_; }
+        int hovered() const noexcept { return hover_; }
 
         // A view dropped into a dock tile brings its title with it, and a tile is
         // about 120px wide - the caption would be an ellipsis over the curve. The
@@ -437,6 +563,185 @@ namespace osui
     protected:
         virtual void drawPlot (juce::Graphics&, juce::Rectangle<float> area) = 0;
 
+        // Called once the plot rectangle has been settled, so a view can put its
+        // handles where the drawing put its landmarks. Before this the plot is
+        // 0x0 and every handle would land on the same corner.
+        virtual void rebuildGrabs() {}
+
+        // One handle moved by so much travel. The axes are the picture's own -
+        // a cutoff across and a resonance up on one, a drive up on another - so
+        // the view says what they are and the base class does the bookkeeping.
+        // False when the parameter would not move, which is also the answer for
+        // a picture that has handles but no gesture (the reverb's chorus is
+        // drawn, not dragged).
+        virtual bool moveGrab (int, juce::Point<int>) { return false; }
+
+        // ---- the pointer, arriving and leaving ------------------------------
+        void hoverAt (juce::Point<float> p)
+        {
+            const int h = grabAt (p);
+            if (h == hover_)
+                return;
+
+            hover_ = h;
+            setMouseCursor (h >= 0 ? juce::MouseCursor::DraggingHandCursor
+                                   : juce::MouseCursor::NormalCursor);
+
+            // On the dot, name the parameter - the picture's own tooltip says
+            // what the curve is, and this says which of its numbers is under the
+            // hand, which is the question a dot raises. Between dots the
+            // picture's own line comes back.
+            if (h >= 0 && grabs_[(size_t) h].what.isNotEmpty())
+                setTooltip ("Drag to move " + grabs_[(size_t) h].what
+                            + " - double-click to reset");
+            else
+                setTooltip (idleTip_);
+
+            repaint();
+        }
+
+        void clearHover()
+        {
+            if (hover_ < 0)
+                return;
+            hover_ = -1;
+            setMouseCursor (juce::MouseCursor::NormalCursor);
+            setTooltip (idleTip_);
+            repaint();
+        }
+
+        // A press: remember which handle, and answer the right button here so
+        // that nine pictures cannot answer it nine ways. False means there was
+        // no handle under the hand, and a drag that false reached moves nothing.
+        bool noteDown (const juce::MouseEvent& e)
+        {
+            last_ = e.getPosition();
+            grabbed_ = grabAt (e.position.toFloat());
+
+            if (e.mods.isPopupMenu())
+            {
+                if (grabbed_ >= 0)
+                    openModulationMenu (grabbed_);
+                grabbed_ = -1;
+                return false;
+            }
+
+            return grabbed_ >= 0;
+        }
+
+        void noteUp() { grabbed_ = -1; }
+
+        bool resetGrabAt (juce::Point<float> p)
+        {
+            const int h = grabAt (p);
+            return h >= 0 && resetGrab (h);
+        }
+
+        // The value a handle was born with. The same rule the dial beside the
+        // picture already has (ControlCells.h, KnobCell), so "put it back" is
+        // one gesture on this page rather than two.
+        bool resetGrab (int h)
+        {
+            if (h < 0 || h >= (int) grabs_.size())
+                return false;
+
+            const std::string& name = grabs_[(size_t) h].reset;
+            const auto* d = detailsFor (name);
+            if (d == nullptr)
+                return false;
+
+            if (std::abs (d->default_value - engineRawValue (proc_, name)) <= 1.0e-5f)
+                return false;
+
+            proc_.setControlValue (name, (vital::mono_float) d->default_value);
+            return true;
+        }
+
+        // "What is driving this" - the question the dial beside the picture can
+        // already answer and the picture could not. The destination is set first
+        // because ModDropTarget carries one name, and the hand has just said
+        // which of the picture's several it means.
+        void openModulationMenu (int h)
+        {
+            if (h < 0 || h >= (int) grabs_.size())
+                return;
+
+            openModulationMenuFor (grabs_[(size_t) h].reset);
+        }
+
+        // The same menu, named rather than indexed. The two pictures that keep
+        // their own hitTest - the reverb's three uprights and the compressor's
+        // twelve numbers - find their parameter their own way and come in here.
+        void openModulationMenuFor (const std::string& name)
+        {
+            if (name.empty())
+                return;
+
+            setDestination (name);
+            showMenu (this);
+        }
+
+        // The word the picture uses when the hand is not on a handle. Kept here
+        // because hoverAt and clearHover have to put it back verbatim, and a
+        // view that set its own tooltip directly would lose it on the first
+        // hover.
+        void setIdleTip (juce::String text)
+        {
+            idleTip_ = std::move (text);
+            if (hover_ < 0)
+                setTooltip (idleTip_);
+        }
+
+        // ---- the gesture, once ----------------------------------------------
+        //
+        //  Every picture on the FX page inherits these five. Before this each
+        //  view wrote its own mouseDown/mouseDrag/mouseUp, and two of the nine
+        //  had grown a double click on top - which is why only the reverb and
+        //  the compressor could be reset, and only they answered a right click
+        //  with anything.
+        //
+        //  A view that overrides one of these still owns the whole gesture for
+        //  its picture (the reverb's three uprights are caught by their own
+        //  hitTest), so nothing here is forced on a picture that has reasons of
+        //  its own.
+        void mouseDown (const juce::MouseEvent& e) override { noteDown (e); }
+
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            // Left button only: JUCE reports a drag of any button here, and the
+            // right one has just opened a menu.
+            if (grabbed_ < 0 || ! e.mods.isLeftButtonDown())
+                return;
+
+            const auto pos = e.getPosition();
+            const juce::Point<int> delta = pos - last_;
+            last_ = pos;
+
+            if (delta.isOrigin() || ! moveGrab (grabbed_, delta))
+                return;
+
+            // The handles move with the value, and not through syncFromEngine:
+            // that call returns early when its own window of numbers has not
+            // changed, and the dot would then sit still while the curve moved.
+            rebuildGrabs();
+            syncFromEngine();
+        }
+
+        void mouseUp (const juce::MouseEvent&) override { noteUp(); }
+
+        void mouseDoubleClick (const juce::MouseEvent& e) override
+        {
+            if (resetGrabAt (e.position.toFloat()))
+                syncFromEngine();
+        }
+
+        void mouseMove (const juce::MouseEvent& e) override
+        {
+            hoverAt (e.position.toFloat());
+        }
+
+        void mouseExit (const juce::MouseEvent&) override { clearHover(); }
+
         void setCaption (juce::String text)
         {
             if (text == caption_)
@@ -453,7 +758,15 @@ namespace osui
         juce::String caption_;
         bool captionVisible_ = true;
         bool captionMuted_ = false;
+        bool editable_ = false;
         int topInset_ = 0;
+
+        // ---- the handles and the hand ---------------------------------------
+        std::vector<Grab> grabs_;
+        int grabbed_ = -1;      // the handle a drag is holding, or -1
+        int hover_ = -1;        // the handle under the pointer, or -1
+        juce::Point<int> last_; // where the pointer was on the previous event
+        juce::String idleTip_;  // the picture's own tooltip, put back on exit
     };
 
     // ---- writing a table into the library folder ---------------------------
@@ -10488,6 +10801,47 @@ namespace osui
                                   r.getX(), r.getRight());
         }
 
+        // ---- the dot a picture puts on its own values ------------------------
+        //
+        //  A picture that can be pulled has to say so before the hand arrives.
+        //  The cursor only changes once the pointer is already on the dot, and
+        //  on a page of ten curves a draggable one and a readout one look
+        //  identical until then - which is most of why the dragging was
+        //  invisible on this page.
+        //
+        //  One drawing for all of them, because the gesture is one gesture. A
+        //  white core first, so the dot reads on top of its own curve whatever
+        //  the accent is; the ring then says whether the hand is on it.
+        inline void drawHandle (juce::Graphics& g, juce::Point<float> at,
+                                juce::Colour accent, bool hovered)
+        {
+            const float r = hovered ? 5.5f : 4.0f;
+
+            g.setColour (accent.withAlpha (hovered ? 0.20f : 0.10f));
+            g.fillEllipse (at.x - r - 3.0f, at.y - r - 3.0f,
+                           (r + 3.0f) * 2.0f, (r + 3.0f) * 2.0f);
+
+            g.setColour (juce::Colours::white.withAlpha (hovered ? 0.95f : 0.78f));
+            g.fillEllipse (at.x - r, at.y - r, r * 2.0f, r * 2.0f);
+
+            g.setColour (accent.withAlpha (hovered ? 1.0f : 0.80f));
+            g.drawEllipse (at.x - r, at.y - r, r * 2.0f, r * 2.0f, hovered ? 1.8f : 1.3f);
+        }
+
+        // Where a parameter sits across or up a plot, 0..1. Clamped, because a
+        // parameter can be parked outside the window a picture draws - a cutoff
+        // below the plot's floor - and a dot outside the frame is a dot nobody
+        // can catch.
+        inline float normOf (ErraSynthAudioProcessor& proc, const std::string& name)
+        {
+            if (const auto* d = detailsFor (name))
+                if (d->max > d->min)
+                    return juce::jlimit (0.0f, 1.0f,
+                                         (engineRawValue (proc, name) - d->min)
+                                             / (d->max - d->min));
+            return 0.0f;
+        }
+
         // How much travel one parameter's whole range is worth. Zero when the
         // parameter is not in the details table - the nudge below then does
         // nothing, rather than dividing by a range this file would have had to
@@ -10528,16 +10882,8 @@ namespace osui
     //  at once. More than one picture here does that, so it lives once.
     namespace fxdrag
     {
-        // The two parameters a picture edits, in the order its two axes mean
-        // them: across is the corner, down is whatever the other knob is. Named
-        // rather than hard-coded because the same picture stands behind
-        // different pairs - F.FX writes a resonance, a delay's filter a spread -
-        // and neither name belongs in the code that draws a curve.
-        struct Axes
-        {
-            std::string across;
-            std::string down;
-        };
+        //  `Axes` is declared up beside EngineView, which describes its handles
+        //  in these terms - see the note there.
 
         // The gesture, as a member of whichever picture has one. Interception
         // *is* the state - EngineView starts with mouse clicks off - so turning
@@ -10682,7 +11028,7 @@ namespace osui
               secondParam_ (secondParam),
               bar_ (kAccentFilter.base)
         {
-            setTooltip ("The shape this filter makes, from its own settings");
+            setIdleTip ("The shape this filter makes, from its own settings");
             otherOnScreen_ = false;       // no pair behind it
             setCaptionVisible (false);    // the band's own plate names the pedal
             syncFromEngine();
@@ -10706,31 +11052,47 @@ namespace osui
         // where the shape *is* the thing being tuned.
         void setEditable (bool on) override
         {
-            pull_.setEditable (*this, on,
-                               "Filter shape - drag sideways to move the cutoff,"
-                               " up and down for resonance",
-                               "The shape this filter makes, from its own settings");
+            EngineView::setEditable (on);
+            setIdleTip (on ? "Filter shape - drag the dot sideways for the cutoff,"
+                             " up and down for " + secondParam_
+                           : "The shape this filter makes, from its own settings");
         }
 
-        void mouseDown (const juce::MouseEvent& e) override
+        //  One dot, at the corner: `prefix_ + "cutoff"` across and
+        //  `prefix_ + secondParam_` up. `secondParam_`, not the word "resonance":
+        //  the same picture is what a delay's filter draws, where the vertical
+        //  axis is the pass band's width, and only the parameter name differs.
+        void rebuildGrabs() override
         {
-            pull_.begin (e);
+            if (! editable() || plot_.getWidth() < 8.0f)
+            {
+                setGrabs ({});
+                return;
+            }
+
+            const std::string across = prefix_ + "cutoff";
+            const std::string down = prefix_ + secondParam_;
+
+            //  Across is the curve's own corner rather than the parameter's
+            //  fraction of its range: the picture draws frequency logarithmically
+            //  and a dot at the linear fraction would sit off the corner it
+            //  names. Up is the vertical parameter's fraction, because that axis
+            //  is not drawn from anything the curve has a landmark for.
+            const float x = juce::jlimit (plot_.getX(), plot_.getRight(),
+                                          fxview::xForHz (plot_, (double) shown_.hz));
+            const float y = plot_.getY()
+                          + plot_.getHeight() * (1.0f - fxview::normOf (proc_, down));
+
+            setGrabs ({ { { x, y }, { across, down }, across, "cutoff" } });
         }
 
-        void mouseDrag (const juce::MouseEvent& e) override
+        bool moveGrab (int h, juce::Point<int> delta) override
         {
-            juce::Point<int> delta;
-            if (! pull_.travel (e, delta))
-                return;
+            if (h < 0 || h >= (int) grabs().size())
+                return false;
 
-            // `secondParam_`, not the word "resonance": the same picture is what
-            // a delay's filter draws, where the vertical axis is the pass band's
-            // width, and only the parameter name differs.
-            const fxdrag::Axes ax { prefix_ + "cutoff", prefix_ + secondParam_ };
-            if (! fxdrag::apply (ax, delta, plot_, proc_))
-                return;
-
-            syncFromEngine();
+            if (! fxdrag::apply (grabs()[(size_t) h].axes, delta, plot_, proc_))
+                return false;
 
             // The gesture, not only its result: a drag that changed nothing and
             // a drag that never arrived look the same from the outside, and the
@@ -10739,15 +11101,17 @@ namespace osui
             if (moddrag::traceEnabled())
             {
                 const float w = juce::jmax (1.0f, plot_.getWidth());
-                const float h = juce::jmax (1.0f, plot_.getHeight());
+                const float hh = juce::jmax (1.0f, plot_.getHeight());
                 moddrag::trace ("filterdrag  " + juce::String (prefix_)
                                 + " dx " + juce::String (delta.x)
                                 + " dy " + juce::String (delta.y)
                                 + " w " + juce::String ((int) w)
-                                + " h " + juce::String ((int) h)
+                                + " h " + juce::String ((int) hh)
                                 + " cutoff " + juce::String (engineRawValue (proc_, prefix_ + "cutoff"), 2)
                                 + " reso " + juce::String (engineRawValue (proc_, prefix_ + secondParam_), 4));
             }
+
+            return true;
         }
 
         // The merged FILTER column edits one filter at a time and shows both.
@@ -10826,6 +11190,11 @@ namespace osui
             if (captionVisible_)
                 r.removeFromTop ((int) kCaptionH);
             plot_ = r.toFloat();
+
+            // This view lays its own plot out (the selector bar and the caption
+            // line are stepped off it), so the base class's resized never runs
+            // and its rebuildGrabs never fires. Once per layout is enough.
+            rebuildGrabs();
         }
 
         void syncFromEngine() override
@@ -10902,6 +11271,7 @@ namespace osui
                         + fxview::hzText (s.hz) + "   Q "
                         + juce::String (juce::roundToInt (s.reso * 100.0f)) + "%"
                         + (s.on ? juce::String() : juce::String ("   OFF")));
+            rebuildGrabs();
             repaint();
         }
 
@@ -11216,6 +11586,12 @@ namespace osui
                 g.setColour (accent_.base.withAlpha (0.75f));
                 g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved,
                                                             juce::PathStrokeType::rounded));
+
+                //  The dot stays: a switched-out filter still has a cutoff, and
+                //  the point of a handle is that the picture can be edited
+                //  wherever it is drawn.
+                if (! grabs().empty())
+                    fxview::drawHandle (g, grabs()[0].at, accent_.base, hovered() == 0);
                 return;
             }
 
@@ -11240,6 +11616,9 @@ namespace osui
                 g.setColour (accent_.tip.withAlpha (0.8f));
                 g.drawVerticalLine ((int) cx, r.getY(), r.getBottom());
             }
+
+            if (! grabs().empty())
+                fxview::drawHandle (g, grabs()[0].at, accent_.base, hovered() == 0);
         }
 
     private:
@@ -11274,9 +11653,6 @@ namespace osui
         // The merged column draws both filters; the dock tile and any other
         // single-filter home keep the picture to themselves.
         bool otherOnScreen_ = true;
-        // The gesture, off until a home asks for it. Its state and the
-        // arithmetic both live in fxdrag, shared with the band's other picture.
-        fxdrag::Pull pull_;
         // The parameter the vertical axis means. "resonance" on a filter
         // section; a delay's filter names its pass band's width instead.
         //
@@ -11336,7 +11712,7 @@ namespace osui
             // The band's own plate already names the pedal, and this filter has
             // no pair to compare against.
             setCaptionVisible (false);
-            setTooltip ("This filter's pass band, from its own settings");
+            setIdleTip ("This filter's pass band, from its own settings");
             syncFromEngine();
         }
 
@@ -11346,38 +11722,55 @@ namespace osui
         // a read-only home lets the press through instead of swallowing it.
         void setEditable (bool on) override
         {
-            pull_.setEditable (*this, on,
-                               "Band shape - drag sideways to move the centre,"
-                               " up and down for the width",
-                               "This filter's pass band, from its own settings");
+            EngineView::setEditable (on);
+            setIdleTip (on ? "Band shape - drag the dot sideways to move the centre,"
+                             " up and down for the width"
+                           : "This filter's pass band, from its own settings");
         }
 
-        void mouseDown (const juce::MouseEvent& e) override { pull_.begin (e); }
-
-        void mouseDrag (const juce::MouseEvent& e) override
+        //  The dot sits on the band's own centre, at unity. Its height does not
+        //  move with the width, because the width is what it *changes*: a dot
+        //  that slid down the curve as the band widened would be reading the
+        //  number back at the hand instead of stating where the band is.
+        void rebuildGrabs() override
         {
-            juce::Point<int> delta;
-            if (! pull_.travel (e, delta))
+            if (! editable() || plot_.getWidth() < 8.0f)
+            {
+                setGrabs ({});
                 return;
+            }
 
-            const fxdrag::Axes ax { prefix_ + "cutoff", prefix_ + secondParam_ };
-            if (! fxdrag::apply (ax, delta, plot_, proc_))
-                return;
+            const auto window = fxview::DbWindow::filterMagnitude();
+            const float x = fxview::xForHz (plot_, (double) shown_.hz());
+            const float y = fxview::yForDb (plot_, 0.0, window);
 
-            syncFromEngine();
+            const std::string across = prefix_ + "cutoff";
+            setGrabs ({ { { x, y }, { across, prefix_ + secondParam_ },
+                          across, "centre frequency" } });
+        }
+
+        bool moveGrab (int h, juce::Point<int> delta) override
+        {
+            if (h < 0 || h >= (int) grabs().size())
+                return false;
+
+            if (! fxdrag::apply (grabs()[(size_t) h].axes, delta, plot_, proc_))
+                return false;
 
             if (moddrag::traceEnabled())
             {
                 const float w = juce::jmax (1.0f, plot_.getWidth());
-                const float h = juce::jmax (1.0f, plot_.getHeight());
+                const float hh = juce::jmax (1.0f, plot_.getHeight());
                 moddrag::trace ("banddrag  " + juce::String (prefix_)
                                 + " dx " + juce::String (delta.x)
                                 + " dy " + juce::String (delta.y)
                                 + " w " + juce::String ((int) w)
-                                + " h " + juce::String ((int) h)
+                                + " h " + juce::String ((int) hh)
                                 + " cutoff " + juce::String (engineRawValue (proc_, prefix_ + "cutoff"), 2)
                                 + " second " + juce::String (engineRawValue (proc_, prefix_ + secondParam_), 4));
             }
+
+            return true;
         }
 
         void syncFromEngine() override
@@ -11396,6 +11789,7 @@ namespace osui
             if (s.sameAs (shown_))
                 return;
             shown_ = s;
+            rebuildGrabs();
             repaint();
         }
 
@@ -11425,6 +11819,9 @@ namespace osui
                 g.setColour (accent_.base.withAlpha (0.75f));
                 g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved,
                                                             juce::PathStrokeType::rounded));
+
+                if (! grabs().empty())
+                    fxview::drawHandle (g, grabs()[0].at, accent_.base, hovered() == 0);
                 return;
             }
 
@@ -11441,6 +11838,9 @@ namespace osui
             g.setColour (accent_.base);
             g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved,
                                                         juce::PathStrokeType::rounded));
+
+            if (! grabs().empty())
+                fxview::drawHandle (g, grabs()[0].at, accent_.base, hovered() == 0);
         }
 
     private:
@@ -11516,7 +11916,6 @@ namespace osui
         std::string gatePrefix_;
         std::string secondParam_;
         Settings shown_;
-        fxdrag::Pull pull_;
     };
 
     // ---- an equaliser's worth of corners ------------------------------------
@@ -11551,7 +11950,7 @@ namespace osui
               gatePrefix_ (gatePrefix)
         {
             setCaptionVisible (false);
-            setTooltip ("This effect's three bands, from their own settings");
+            setIdleTip ("This effect's three bands, from their own settings");
             buildBands();
             syncFromEngine();
         }
@@ -11565,37 +11964,58 @@ namespace osui
         // every one of these parameters by name.
         void setEditable (bool on) override
         {
-            pull_.setEditable (*this, on,
-                               "Band shape - drag a handle sideways to move its corner,"
-                               " up and down for its gain",
-                               "The bands, from their own settings");
+            EngineView::setEditable (on);
+            setIdleTip (on ? "Band shape - drag a handle sideways to move its corner,"
+                             " up and down for its gain"
+                           : "The bands, from their own settings");
         }
 
-        void mouseDown (const juce::MouseEvent& e) override
+        //  One handle per band, at the corner and the gain its knobs hold, so the
+        //  marker and the number cannot come apart. Sorted by band and not by
+        //  position: the three are the EQ's LOW / MID / HIGH in the grid's own
+        //  order, and a hand that grabs the middle dot means the middle band.
+        void rebuildGrabs() override
         {
-            pull_.begin (e);
-            grabbed_ = nearestBand (e.position.toFloat());
-            repaint();
+            if (! editable() || plot_.getWidth() < 8.0f)
+            {
+                setGrabs ({});
+                return;
+            }
+
+            std::vector<Grab> out;
+            out.reserve (shown_.bands.size());
+
+            for (size_t i = 0; i < shown_.bands.size() && i < bands_.size(); ++i)
+            {
+                const BandSettings& bs = shown_.bands[i];
+                const Band& b = bands_[i];
+
+                Grab gr;
+                gr.at = { fxview::xForHz (plot_, (double) bs.hz()),
+                          fxview::yForDb (plot_, (double) bs.gain, window_) };
+                gr.axes = { b.prefix + "cutoff", b.prefix + "gain" };
+                gr.reset = b.prefix + "cutoff";
+                // The band's own word, so a hover names the one under the hand
+                // rather than three identical "cutoff"s.
+                gr.what = b.prefix == "eq_band_" ? "MID band"
+                        : (b.prefix == "eq_low_" ? "LOW band" : "HIGH band");
+                out.push_back (std::move (gr));
+            }
+
+            setGrabs (std::move (out));
         }
 
-        void mouseDrag (const juce::MouseEvent& e) override
+        bool moveGrab (int h, juce::Point<int> delta) override
         {
-            juce::Point<int> delta;
-            if (! pull_.travel (e, delta))
-                return;
-            if (grabbed_ < 0 || grabbed_ >= (int) bands_.size())
-                return;
+            if (h < 0 || h >= (int) grabs().size())
+                return false;
 
             // The band under the hand borrows both axes: sideways its corner,
             // up and down its gain. `gain` is the vertical axis here rather than
             // the second knob some other picture reads, because that is what a
             // band handle means.
-            const Band& b = bands_[(size_t) grabbed_];
-            const fxdrag::Axes ax { b.prefix + "cutoff", b.prefix + "gain" };
-            if (! fxdrag::apply (ax, delta, plot_, proc_))
-                return;
-
-            syncFromEngine();
+            if (! fxdrag::apply (grabs()[(size_t) h].axes, delta, plot_, proc_))
+                return false;
 
             // The gesture, not only its outcome: a drag that changed nothing and
             // a drag that never arrived look the same from outside, and the
@@ -11603,16 +12023,19 @@ namespace osui
             if (moddrag::traceEnabled())
             {
                 const float w = juce::jmax (1.0f, plot_.getWidth());
-                const float h = juce::jmax (1.0f, plot_.getHeight());
+                const float hh = juce::jmax (1.0f, plot_.getHeight());
+                const std::string& p = grabs()[(size_t) h].reset;
                 moddrag::trace ("stackdrag  " + juce::String ("eq")
-                                + "  band " + juce::String (grabbed_)
+                                + "  band " + juce::String (h)
                                 + "  dx " + juce::String (delta.x)
                                 + "  dy " + juce::String (delta.y)
                                 + "  w " + juce::String ((int) w)
-                                + "  h " + juce::String ((int) h)
-                                + "  cutoff " + juce::String (engineRawValue (proc_, b.prefix + "cutoff"), 2)
-                                + "  gain " + juce::String (engineRawValue (proc_, b.prefix + "gain"), 3));
+                                + "  h " + juce::String ((int) hh)
+                                + "  cutoff " + juce::String (engineRawValue (proc_, p), 2)
+                                + "  gain " + juce::String (engineRawValue (proc_, p.substr (0, p.size() - 6) + "gain"), 3));
             }
+
+            return true;
         }
 
         void syncFromEngine() override
@@ -11634,6 +12057,7 @@ namespace osui
             if (s.sameAs (shown_))
                 return;
             shown_ = s;
+            rebuildGrabs();
             repaint();
         }
 
@@ -11662,6 +12086,11 @@ namespace osui
                 g.setColour (accent_.base.withAlpha (0.75f));
                 g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved,
                                                             juce::PathStrokeType::rounded));
+
+                // The handles stay: a switched-out EQ still knows where its three
+                // bands are, and the dials beside it still edit them.
+                for (int i = 0; i < (int) grabs().size(); ++i)
+                    fxview::drawHandle (g, grabs()[(size_t) i].at, accent_.base, hovered() == i);
                 return;
             }
 
@@ -11680,26 +12109,10 @@ namespace osui
                                                         juce::PathStrokeType::rounded));
 
             // A handle per band, at its corner and at the gain its knob holds, so
-            // the marker and the number cannot come apart. The one under the hand
-            // is drawn larger with a ring - vital's own mark for the dragged band
-            // (equalizer_response.cpp:243-267), in this page's colours.
-            for (size_t i = 0; i < shown_.bands.size(); ++i)
-            {
-                const BandSettings& bs = shown_.bands[i];
-                const float hx = fxview::xForHz (r, (double) bs.hz());
-                const float hy = fxview::yForDb (r, (double) bs.gain, window_);
-                const bool held = (int) i == grabbed_;
-                const float radius = held ? 4.6f : 3.4f;
-
-                g.setColour (accent_.tip);
-                g.fillEllipse (hx - radius, hy - radius, radius * 2.0f, radius * 2.0f);
-                if (held)
-                {
-                    g.setColour (accent_.base);
-                    g.drawEllipse (hx - radius - 2.5f, hy - radius - 2.5f,
-                                   (radius + 2.5f) * 2.0f, (radius + 2.5f) * 2.0f, 1.4f);
-                }
-            }
+            // the marker and the number cannot come apart. Same dot as the other
+            // eight pictures, and the one under the hand is the one drawn lit.
+            for (int i = 0; i < (int) grabs().size(); ++i)
+                fxview::drawHandle (g, grabs()[(size_t) i].at, accent_.base, hovered() == i);
         }
 
     private:
@@ -11872,33 +12285,9 @@ namespace osui
             return p;
         }
 
-        // Which band the hand is on: the nearest handle, within a grab radius
-        // that scales with the picture rather than being a pixel count, so the
-        // same gesture works on a 286px band and a 586px one.
-        int nearestBand (juce::Point<float> at) const
-        {
-            int best = -1;
-            float bestDistance = 0.0f;
-            const float grab = juce::jmax (10.0f, plot_.getHeight() * 0.22f);
-
-            for (size_t i = 0; i < shown_.bands.size(); ++i)
-            {
-                const float hx = fxview::xForHz (plot_, (double) shown_.bands[i].hz());
-                const float hy = fxview::yForDb (plot_, (double) shown_.bands[i].gain, window_);
-                const float d = std::hypot (at.x - hx, at.y - hy);
-                if (d <= grab && (best < 0 || d < bestDistance))
-                {
-                    bestDistance = d;
-                    best = (int) i;
-                }
-            }
-            return best;
-        }
-
         std::string gatePrefix_;
         std::vector<Band> bands_;
         Settings shown_;
-        fxdrag::Pull pull_;
 
         // The level window this picture is drawn in, from the bands' own gain
         // parameters (buildBands) - see fxview::DbWindow::gain for why a gain
@@ -11906,7 +12295,6 @@ namespace osui
         double gainMin_ = 0.0;
         double gainMax_ = 0.0;
         fxview::DbWindow window_;
-        int grabbed_ = -1;
     };
 
     // ---- the reverb, drawn as the thing it is -------------------------------
@@ -12007,14 +12395,16 @@ namespace osui
             //  picture on this page: the grid beside this plot reaches the same
             //  three parameters, but the plot has to answer the gesture it has
             //  been given rather than do nothing.
-            if (e.mods.isRightButtonDown())
+            //
+            //  Through the base class rather than through a temporary
+            //  ModDropTarget: the view already is one, and a target built on the
+            //  stack for the duration of the menu is a second copy of the name
+            //  the menu outlives.
+            if (e.mods.isPopupMenu())
             {
                 const Part p = hitTest (e.position);
-                if (p == Part::none)
-                    return;
-
-                moddrag::ModDropTarget target (proc_, *this, paramFor (p), accent_.base);
-                target.showMenu (this);
+                if (p != Part::none)
+                    openModulationMenuFor (paramFor (p));
                 return;
             }
 
@@ -12427,7 +12817,7 @@ namespace osui
             : EngineView (proc, accent), gatePrefix_ (gatePrefix)
         {
             setCaptionVisible (false);
-            setTooltip ("Each band's compression curve, from its own thresholds and ratios");
+            setIdleTip ("Each band's compression curve, from its own thresholds and ratios");
 
             for (const char* p : { "compressor_low_", "compressor_band_", "compressor_high_" })
             {
@@ -12559,16 +12949,11 @@ namespace osui
             //  cell any more, so without this the only way to put an LFO on a
             //  threshold would be the matrix page's list - and the menu already
             //  has "Connect to", which is the half a drop provided.
-            if (e.mods.isRightButtonDown())
+            if (e.mods.isPopupMenu())
             {
                 const Hit h = hitTest (e.position);
                 if (h.valid())
-                {
-                    moddrag::ModDropTarget target (proc_, *this,
-                                                  bands_[(size_t) h.band].prefix + suffixOf (h.handle),
-                                                  accent_.base);
-                    target.showMenu (this);
-                }
+                    openModulationMenuFor (bands_[(size_t) h.band].prefix + suffixOf (h.handle));
                 return;
             }
 
@@ -13161,7 +13546,7 @@ namespace osui
             : EngineView (proc, accent)
         {
             setCaptionVisible (false);
-            setTooltip ("The comb the flanger makes, from its own feedback and delay frequency");
+            setIdleTip ("The comb the flanger makes, from its own feedback and delay frequency");
             syncFromEngine();
         }
 
@@ -13179,24 +13564,49 @@ namespace osui
         //  gate and this one does not.
         void setEditable (bool on) override
         {
-            pull_.setEditable (*this, on,
-                               "Drag across for the centre frequency, up and down for the feedback",
-                               "The comb the flanger makes, from its own feedback and delay frequency");
+            EngineView::setEditable (on);
+            setIdleTip (on ? "Drag the dot for the centre frequency and the feedback"
+                           : "The comb the flanger makes, from its own feedback and delay frequency");
         }
 
-        void mouseDown (const juce::MouseEvent& e) override { pull_.begin (e); }
-
-        void mouseDrag (const juce::MouseEvent& e) override
+        //  One dot, because the comb is solved out of one delay: its teeth all
+        //  move together. Across is where `flanger_center` sits in its range and
+        //  up is `flanger_feedback`, so the dot's two coordinates are the two
+        //  numbers the gesture writes - not a landmark on the curve, which would
+        //  be a third thing to keep in step with the drawing.
+        void rebuildGrabs() override
         {
-            juce::Point<int> delta;
-            if (! pull_.travel (e, delta))
+            if (! editable() || plot_.getWidth() < 8.0f)
+            {
+                setGrabs ({});
                 return;
+            }
 
-            const fxdrag::Axes ax { "flanger_center", "flanger_feedback" };
-            if (! fxdrag::apply (ax, delta, plot_, proc_))
-                return;
+            const float t = fxview::normOf (proc_, "flanger_center");
+            const float x = plot_.getX() + plot_.getWidth() * t;
 
-            syncFromEngine();
+            //  On the curve, not at the height of the number. The comb is solved
+            //  out of the two parameters, so a dot floating beside the teeth
+            //  reads as an unrelated mark; sitting on the curve, it says "this is
+            //  the reading you are about to move". The same formula the drawing
+            //  uses, so the two cannot come apart.
+            const double midi = shown_.delayMidi;
+            const double px = (double) x - (double) plot_.getX();
+            const double shaderX = 2.0 * px / (double) juce::jmax (1.0f, plot_.getWidth())
+                                   - midi / 64.0 - 1.0;
+            const double db = filterdraw::combResponseDb (
+                shaderX, 0.5, 0.0, shown_.resonance, 1.0, shown_.mix, 1.0, 1.0, 0.0, -48.0);
+            const float y = fxview::yForShaderDb (plot_, db);
+
+            setGrabs ({ { { x, y }, { "flanger_center", "flanger_feedback" },
+                          "flanger_center", "centre frequency" } });
+        }
+
+        bool moveGrab (int h, juce::Point<int> delta) override
+        {
+            if (h < 0 || h >= (int) grabs().size())
+                return false;
+            return fxdrag::apply (grabs()[(size_t) h].axes, delta, plot_, proc_);
         }
 
         void syncFromEngine() override
@@ -13214,6 +13624,7 @@ namespace osui
             if (s.sameAs (shown_))
                 return;
             shown_ = s;
+            rebuildGrabs();
             repaint();
         }
 
@@ -13252,6 +13663,9 @@ namespace osui
                                                         juce::PathStrokeType::rounded));
 
             fxview::drawShaderGrid (g, r);
+
+            if (! grabs().empty())
+                fxview::drawHandle (g, grabs()[0].at, accent_.base, hovered() == 0);
 
             // Last, so it sits over the grid. These two views used to say the
             // bypass in dimming alone - the curve drops to 45% and the grid
@@ -13305,7 +13719,6 @@ namespace osui
         }
 
         Settings shown_;
-        fxdrag::Pull pull_;
     };
 
     // The phaser's picture is the other way round: its four shaping numbers all
@@ -13320,7 +13733,7 @@ namespace osui
             : EngineView (proc, accent)
         {
             setCaptionVisible (false);
-            setTooltip ("The all-pass notches the phaser makes, from its own frequency and feedback");
+            setIdleTip ("The all-pass notches the phaser makes, from its own frequency and feedback");
             syncFromEngine();
         }
 
@@ -13333,24 +13746,44 @@ namespace osui
         //  value, and a bypassed phaser still has these two numbers.
         void setEditable (bool on) override
         {
-            pull_.setEditable (*this, on,
-                               "Drag across for the centre frequency, up and down for the feedback",
-                               "The all-pass notches the phaser makes, from its own frequency and feedback");
+            EngineView::setEditable (on);
+            setIdleTip (on ? "Drag the dot for the centre frequency and the feedback"
+                           : "The all-pass notches the phaser makes, from its own frequency and feedback");
         }
 
-        void mouseDown (const juce::MouseEvent& e) override { pull_.begin (e); }
-
-        void mouseDrag (const juce::MouseEvent& e) override
+        //  Same dot, same two numbers: `phaser_center` across (the engine
+        //  publishes the notches' position as a midi note, and centre is the
+        //  parameter that writes it) and `phaser_feedback` up, which is how deep
+        //  they cut. `phaser_blend` moves the three notch orders but neither of
+        //  the axes, so it stays on its dial.
+        void rebuildGrabs() override
         {
-            juce::Point<int> delta;
-            if (! pull_.travel (e, delta))
+            if (! editable() || plot_.getWidth() < 8.0f)
+            {
+                setGrabs ({});
                 return;
+            }
 
-            const fxdrag::Axes ax { "phaser_center", "phaser_feedback" };
-            if (! fxdrag::apply (ax, delta, plot_, proc_))
-                return;
+            const float t = fxview::normOf (proc_, "phaser_center");
+            const float x = plot_.getX() + plot_.getWidth() * t;
 
-            syncFromEngine();
+            //  On the curve, for the same reason the comb's dot is: the notches
+            //  are solved out of these two numbers, and a dot beside them is a
+            //  mark with no relation to the picture it sits on.
+            const double db = filterdraw::phaserResponseDb (
+                2.0 * (double) t - 1.0, shown_.cutoffNote, shown_.resonance, 0.0,
+                shown_.peak1, shown_.peak3, shown_.peak5, shown_.mix);
+            const float y = fxview::yForShaderDb (plot_, db);
+
+            setGrabs ({ { { x, y }, { "phaser_center", "phaser_feedback" },
+                          "phaser_center", "centre frequency" } });
+        }
+
+        bool moveGrab (int h, juce::Point<int> delta) override
+        {
+            if (h < 0 || h >= (int) grabs().size())
+                return false;
+            return fxdrag::apply (grabs()[(size_t) h].axes, delta, plot_, proc_);
         }
 
         void syncFromEngine() override
@@ -13369,6 +13802,7 @@ namespace osui
             if (s.sameAs (shown_))
                 return;
             shown_ = s;
+            rebuildGrabs();
             repaint();
         }
 
@@ -13402,6 +13836,9 @@ namespace osui
                                                         juce::PathStrokeType::rounded));
 
             fxview::drawShaderGrid (g, r);
+
+            if (! grabs().empty())
+                fxview::drawHandle (g, grabs()[0].at, accent_.base, hovered() == 0);
 
             // Last, so it sits over the grid. These two views used to say the
             // bypass in dimming alone - the curve drops to 45% and the grid
@@ -13449,11 +13886,9 @@ namespace osui
         }
 
         Settings shown_;
-        fxdrag::Pull pull_;
     };
 
-    // ---- SHIFT: the two channels' offsets -----------------------------------
-    //
+    // ---- SHIFT: the two channels' offsets -----------------------------------    //
     //  A frequency shifter is not a pitch shifter, and the difference is the
     //  whole sound: it adds a constant number of *hertz*, so a 100Hz partial
     //  moves as far as a 5kHz one and the result stops being harmonic. What the
@@ -13495,25 +13930,55 @@ namespace osui
         // whose effect the vertical gap between the lanes shows.
         void setEditable (bool on) override
         {
-            pull_.setEditable (*this, on,
-                               "Drag across for the shift, up and down for the width",
-                               "The two channels' shift offsets, against a common zero and the "
-                               "mirror the width pulls towards");
+            EngineView::setEditable (on);
+            setIdleTip (on ? "Drag across for the shift, up and down for the width"
+                           : "The two channels' shift offsets, against a common zero and the "
+                             "mirror the width pulls towards");
         }
 
-        void mouseDown (const juce::MouseEvent& e) override { pull_.begin (e); }
+        //  Two dots, one at the end of each lane, because the two bars are the
+        //  two channels and both are caught by the same pair: the lanes differ by
+        //  what `width` does, so either one is a fair place to take hold of it.
+        static constexpr float kReadoutW = 78.0f;   // the drawing's own column
 
-        void mouseDrag (const juce::MouseEvent& e) override
+        void rebuildGrabs() override
         {
-            juce::Point<int> delta;
-            if (! pull_.travel (e, delta))
+            if (! editable() || plot_.getWidth() < 60.0f)
+            {
+                setGrabs ({});
                 return;
+            }
+
+            //  The same carve the drawing makes - the right-hand column is the
+            //  readout, not the axis - so a dot lands on the end of its own bar.
+            const auto axis = plot_.withTrimmedRight (kReadoutW);
+            const float zeroX = axis.getCentreX();
+            const float halfW = juce::jmax (1.0f, axis.getWidth() * 0.5f - 2.0f);
+            auto xFor = [&] (float n)
+            {
+                return zeroX + juce::jlimit (-1.0f, 1.0f, n) * halfW;
+            };
+
+            const float value = shown_.span;
+            const float pulled = value * (1.0f - 2.0f * shown_.width);
+            const float leftN = shown_.swapped ? pulled : value;
+            const float rightN = shown_.swapped ? value : pulled;
+
+            const float laneL = axis.getY() + axis.getHeight() * 0.30f;
+            const float laneR = axis.getY() + axis.getHeight() * 0.72f;
 
             const fxdrag::Axes ax { gatePrefix_ + "shift", gatePrefix_ + "width" };
-            if (! fxdrag::apply (ax, delta, plot_, proc_))
-                return;
+            const std::string reset = gatePrefix_ + "shift";
 
-            syncFromEngine();
+            setGrabs ({ { { xFor (leftN), laneL }, ax, reset, "shift" },
+                        { { xFor (rightN), laneR }, ax, reset, "shift" } });
+        }
+
+        bool moveGrab (int h, juce::Point<int> delta) override
+        {
+            if (h < 0 || h >= (int) grabs().size())
+                return false;
+            return fxdrag::apply (grabs()[(size_t) h].axes, delta, plot_, proc_);
         }
 
         void syncFromEngine() override
@@ -13536,6 +14001,7 @@ namespace osui
             if (s.sameAs (shown_))
                 return;
             shown_ = s;
+            rebuildGrabs();
             repaint();
         }
 
@@ -13559,7 +14025,6 @@ namespace osui
             // The readout column is taken off the axis rather than drawn over it:
             // a bar that runs under its own number is a bar whose length cannot
             // be judged, and judging the length is the whole picture.
-            constexpr float kReadoutW = 78.0f;
             auto axis = r.withTrimmedRight (kReadoutW);
             auto readout = r.removeFromRight (kReadoutW).reduced (5.0f, 0.0f);
 
@@ -13622,6 +14087,9 @@ namespace osui
             // touches neither the bars nor the two readouts.
             if (! shown_.running)
                 fxview::drawBypassed (g, whole);
+
+            for (int i = 0; i < (int) grabs().size(); ++i)
+                fxview::drawHandle (g, grabs()[(size_t) i].at, accent_.base, hovered() == i);
         }
 
     private:
@@ -13719,7 +14187,6 @@ namespace osui
 
         std::string gatePrefix_;
         Settings shown_;
-        fxdrag::Pull pull_;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (FxShiftView)
     };
@@ -13732,7 +14199,7 @@ namespace osui
             : EngineView (proc, accent), gatePrefix_ (gatePrefix)
         {
             setCaptionVisible (false);
-            setTooltip ("What this distortion does to a wave, from its own settings");
+            setIdleTip ("What this distortion does to a wave, from its own settings");
             syncFromEngine();
         }
 
@@ -13742,36 +14209,55 @@ namespace osui
         // the gesture vital puts here.
         void setEditable (bool on) override
         {
-            pull_.setEditable (*this, on,
-                               "Curve shape - drag up and down for the drive",
-                               "What this distortion does to a wave, from its own settings");
+            EngineView::setEditable (on);
+            setIdleTip (on ? "Curve shape - drag the dot up and down for the drive"
+                           : "What this distortion does to a wave, from its own settings");
         }
 
-        void mouseDown (const juce::MouseEvent& e) override { pull_.begin (e); }
-
-        void mouseDrag (const juce::MouseEvent& e) override
+        //  The dot rides the curve, so the one number this picture edits is also
+        //  the one it shows moving. It is read at an input of +0.5 - every one of
+        //  the six shapers has its origin fixed at the middle of the picture, and
+        //  a handle there would sit still whatever the drive did.
+        void rebuildGrabs() override
         {
-            juce::Point<int> delta;
-            if (! pull_.travel (e, delta))
+            if (! editable() || plot_.getWidth() < 8.0f || plot_.getHeight() < 8.0f)
+            {
+                setGrabs ({});
                 return;
+            }
 
-            const fxdrag::Axes ax { {}, gatePrefix_ + "drive" };
-            if (! fxdrag::apply (ax, delta, plot_, proc_))
-                return;
+            const double drive = driveFor (shown_.type, (double) shown_.driveDb);
+            const double scale = (double) plot_.getHeight() * 0.5 * 0.92;
 
-            syncFromEngine();
+            const float x = plot_.getX() + plot_.getWidth() * 0.75f;
+            const float y = plot_.getCentreY()
+                          - (float) (juce::jlimit (-1.0, 1.0, shape (shown_.type, 0.5, drive)) * scale);
+
+            setGrabs ({ { { x, y }, { {}, gatePrefix_ + "drive" },
+                          gatePrefix_ + "drive", "drive" } });
+        }
+
+        bool moveGrab (int h, juce::Point<int> delta) override
+        {
+            if (h < 0 || h >= (int) grabs().size())
+                return false;
+
+            if (! fxdrag::apply (grabs()[(size_t) h].axes, delta, plot_, proc_))
+                return false;
 
             if (moddrag::traceEnabled())
             {
                 const float w = juce::jmax (1.0f, plot_.getWidth());
-                const float h = juce::jmax (1.0f, plot_.getHeight());
+                const float hh = juce::jmax (1.0f, plot_.getHeight());
                 moddrag::trace ("shapedrag  " + juce::String (gatePrefix_)
                                 + "  dx " + juce::String (delta.x)
                                 + "  dy " + juce::String (delta.y)
                                 + "  w " + juce::String ((int) w)
-                                + "  h " + juce::String ((int) h)
+                                + "  h " + juce::String ((int) hh)
                                 + "  drive " + juce::String (engineRawValue (proc_, gatePrefix_ + "drive"), 2));
             }
+
+            return true;
         }
 
         void syncFromEngine() override
@@ -13787,6 +14273,7 @@ namespace osui
             if (s.sameAs (shown_))
                 return;
             shown_ = s;
+            rebuildGrabs();
             repaint();
         }
 
@@ -13846,6 +14333,9 @@ namespace osui
                 g.setColour (accent_.base.withAlpha (0.75f));
                 g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved,
                                                             juce::PathStrokeType::rounded));
+
+                if (! grabs().empty())
+                    fxview::drawHandle (g, grabs()[0].at, accent_.base, hovered() == 0);
                 return;
             }
 
@@ -13879,6 +14369,9 @@ namespace osui
             g.setFont (osui::labelFont (10.0f));
             g.drawText (typeName (type) + "   " + juce::String (shown_.driveDb, 1) + " dB",
                         r.reduced (4.0f, 2.0f), juce::Justification::topLeft, false);
+
+            if (! grabs().empty())
+                fxview::drawHandle (g, grabs()[0].at, accent_.base, hovered() == 0);
         }
 
     private:
@@ -13968,7 +14461,6 @@ namespace osui
 
         std::string gatePrefix_;
         Settings shown_;
-        fxdrag::Pull pull_;
     };
 
     // ---- ANALYSIS: the output, as it is happening ---------------------------
