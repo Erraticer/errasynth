@@ -11541,21 +11541,18 @@ namespace osui
     class FxSectionStackView : public EngineView
     {
     public:
-        // `reverbShelves` picks the stack: two shelf pairs standing over a
-        // reverb's low and high shelf controls, or the EQ's three full bands.
-        // Named for which pedal rather than for the shape because what separates
-        // them is the parameters behind the picture, not the picture.
+        //  The EQ's three bands, and only those. It used to take a flag and
+        //  build a second stack for the reverb's two shelf pairs; the reverb has
+        //  a picture of its own now (FxReverbView, below), so the flag and its
+        //  branch are gone rather than left standing as a path nothing walks.
         FxSectionStackView (ErraSynthAudioProcessor& proc, Accent accent,
-                            const std::string& gatePrefix, bool reverbShelves)
+                            const std::string& gatePrefix)
             : EngineView (proc, accent),
-              gatePrefix_ (gatePrefix),
-              name_ (reverbShelves ? "reverb" : "eq")
+              gatePrefix_ (gatePrefix)
         {
             setCaptionVisible (false);
-            setTooltip (reverbShelves
-                            ? "The reverb's own low and high shelf, from their settings"
-                            : "This effect's three bands, from their own settings");
-            buildBands (reverbShelves);
+            setTooltip ("This effect's three bands, from their own settings");
+            buildBands();
             syncFromEngine();
         }
 
@@ -11607,7 +11604,7 @@ namespace osui
             {
                 const float w = juce::jmax (1.0f, plot_.getWidth());
                 const float h = juce::jmax (1.0f, plot_.getHeight());
-                moddrag::trace ("stackdrag  " + juce::String (name_)
+                moddrag::trace ("stackdrag  " + juce::String ("eq")
                                 + "  band " + juce::String (grabbed_)
                                 + "  dx " + juce::String (delta.x)
                                 + "  dy " + juce::String (delta.y)
@@ -11626,7 +11623,7 @@ namespace osui
             // read every number the curve is drawn from on every tick.
             if (moddrag::traceEnabled() && isShowing())
                 for (size_t i = 0; i < s.bands.size(); ++i)
-                    moddrag::trace ("fxstack  " + juce::String (name_)
+                    moddrag::trace ("fxstack  " + juce::String ("eq")
                                     + "  band " + juce::String ((int) i)
                                     + "  hz " + juce::String (s.bands[i].hz(), 2)
                                     + "  gain " + juce::String (s.bands[i].gain, 3)
@@ -11761,7 +11758,7 @@ namespace osui
             }
         };
 
-        void buildBands (bool reverbShelves)
+        void buildBands()
         {
             auto add = [this] (const char* prefix, bool lowSide, bool middle)
             {
@@ -11773,14 +11770,14 @@ namespace osui
                 b.hasMode = detailsFor (b.prefix + "mode") != nullptr;
 
                 // The picture's level window comes from the parameters it draws
-                // rather than from the page. An EQ band's gain is +/-15dB and a
-                // reverb shelf's is -6..0 (synth_parameters.cpp:148-155); the
-                // window wide enough to hold a filter's stop band would have to
-                // spend 72dB on either, which drew both as flat lines. Asked here
-                // because this is where the names are, and asked of *every* band
-                // so the three bands of one pedal share one scale - a picture
-                // whose bands were each drawn in their own window would make the
-                // same +6dB look like two different amounts.
+                // rather than from the page. An EQ band's gain is +/-15dB
+                // (digital_svf.h:29-30); the window wide enough to hold a
+                // filter's stop band would have to spend 72dB on either, which
+                // drew the bands as flat lines. Asked here because this is where
+                // the names are, and asked of *every* band so the three bands of
+                // one pedal share one scale - a picture whose bands were each
+                // drawn in their own window would make the same +6dB look like
+                // two different amounts.
                 if (const auto* d = detailsFor (b.prefix + "gain"))
                 {
                     gainMin_ = juce::jmin (gainMin_, (double) d->min);
@@ -11790,17 +11787,9 @@ namespace osui
                 bands_.push_back (b);
             };
 
-            if (reverbShelves)
-            {
-                add ("reverb_low_shelf_",  true,  false);
-                add ("reverb_high_shelf_", false, false);
-            }
-            else
-            {
-                add ("eq_low_",  true,  false);
-                add ("eq_band_", true,  true);
-                add ("eq_high_", false, false);
-            }
+            add ("eq_low_",  true,  false);
+            add ("eq_band_", true,  true);
+            add ("eq_high_", false, false);
 
             window_ = fxview::DbWindow::gain (gainMin_, gainMax_);
         }
@@ -11907,7 +11896,6 @@ namespace osui
         }
 
         std::string gatePrefix_;
-        std::string name_;          // "eq" or "reverb", for the traces
         std::vector<Band> bands_;
         Settings shown_;
         fxdrag::Pull pull_;
@@ -11919,6 +11907,480 @@ namespace osui
         double gainMax_ = 0.0;
         fxview::DbWindow window_;
         int grabbed_ = -1;
+    };
+
+    // ---- the reverb, drawn as the thing it is -------------------------------
+    //
+    //  What this pedal used to draw: the two shelf filters' magnitude curves,
+    //  borrowed from the equalizer's stack. That is a picture of the filter on
+    //  the way *into* the reverb, not of the reverb - so the four handles it
+    //  offered were two shelf cutoffs and their two gains, while the twelve
+    //  parameters that actually make a reverb had no picture at all.
+    //
+    //  What it draws now is the decay. Time runs across, level (0 to -60 dB)
+    //  down, the tail is a straight line between them, and the network's own
+    //  echoes stand on it as stems. Three handles, and each one is a parameter
+    //  the picture is made of:
+    //
+    //    stem spacing   `reverb_size`        19 ms .. 306 ms between echoes
+    //    right edge     `reverb_decay_time`  how long the -60 dB takes
+    //    left upright   `reverb_delay`       the gap before anything arrives
+    //
+    //  This is also the only fix there was for the complaint that could not be
+    //  answered by renaming anything: SIZE says "bigger" and sounds *drier*.
+    //  Both are true. reverb.cpp:163-175 sets size_mult = pow(2, size*4 - 3)
+    //  (0.125x .. 2x), uses it to lengthen the loop delays, and then divides the
+    //  per-loop gain by the same factor so that T60 does not change. Measured
+    //  against the engine's own numbers: the spacing goes 19 -> 77 -> 306 ms
+    //  while the tail stays exactly 1.00 s at every setting. 19 ms fuses into a
+    //  continuous tail; 306 ms is a handful of separate repeats, which the ear
+    //  reports as "less reverb". Drawn, turning size up opens the stems apart
+    //  under a tail that does not move, and the knob stops lying.
+    //
+    //  Two honest limits, stated here rather than implied by the picture:
+    //
+    //    - The network has four feedback containers (reverb.cpp:39-45) whose
+    //      delays are 6753 / 9701 / 3121 / 4522 samples — not the same, and the
+    //      real reverb is denser than one row of stems. The row is drawn from
+    //      container 0 channel 0 because a picture that fired four interleaved
+    //      series would read as noise, and what has to be legible is the
+    //      *spacing*, which all four scale by the same factor.
+    //    - The vertical axis is dB, so the envelope is a straight line: that is
+    //      what T60 means (60 dB of decay in T60 seconds), not a simplification.
+    //      A linear-amplitude version would bend it, and bend it differently at
+    //      every decay time, which is the opposite of an axis you can read.
+    //
+    //  Chorus is drawn and not dragged. It sweeps the delay taps, so it shows as
+    //  a tick across the top of each stem - the echoes arrive late or early by
+    //  an amount you can see - but its amount stays on the grid. Three handles
+    //  is a hand's worth; four in a 586px plot with two of them on the same axis
+    //  would be a coin toss, and the compressor's twelve-way hit test is the
+    //  precedent for what that costs.
+    class FxReverbView : public EngineView
+    {
+    public:
+        FxReverbView (ErraSynthAudioProcessor& proc, Accent accent)
+            : EngineView (proc, accent)
+        {
+            setCaptionVisible (false);
+            setTooltip (kIdleTip);
+            syncFromEngine();
+        }
+
+        void setEditable (bool on) override
+        {
+            pull_.setEditable (*this, on, kLiveTip, kIdleTip);
+        }
+
+        void resized() override
+        {
+            EngineView::resized();
+
+            if (moddrag::traceEnabled() && isShowing())
+                moddrag::trace ("fxreverb  rect  screen " + getScreenBounds().toString()
+                                + "  local " + getLocalBounds().toString());
+        }
+
+        void mouseMove (const juce::MouseEvent& e) override
+        {
+            const Part p = hitTest (e.position);
+            if (p == hover_)
+                return;
+
+            hover_ = p;
+            setMouseCursor (p == Part::none ? juce::MouseCursor::NormalCursor
+                                            : juce::MouseCursor::LeftRightResizeCursor);
+            repaint();
+        }
+
+        void mouseExit (const juce::MouseEvent&) override
+        {
+            if (hover_ == Part::none)
+                return;
+            hover_ = Part::none;
+            repaint();
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            //  Right click is the modulation menu, as on every other cell and
+            //  picture on this page: the grid beside this plot reaches the same
+            //  three parameters, but the plot has to answer the gesture it has
+            //  been given rather than do nothing.
+            if (e.mods.isRightButtonDown())
+            {
+                const Part p = hitTest (e.position);
+                if (p == Part::none)
+                    return;
+
+                moddrag::ModDropTarget target (proc_, *this, paramFor (p), accent_.base);
+                target.showMenu (this);
+                return;
+            }
+
+            drag_ = hitTest (e.position);
+            if (moddrag::traceEnabled() && isShowing())
+                moddrag::trace ("fxreverb  down  part " + juce::String ((int) drag_)
+                                + "  at " + e.getPosition().toString());
+            pull_.begin (e);
+        }
+
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            juce::Point<int> delta;
+            if (drag_ == Part::none || ! pull_.travel (e, delta))
+                return;
+
+            //  Across only. All three handles move along the time axis, and a
+            //  vertical component that also changed the value would make the
+            //  gesture drift when the hand is not quite level.
+            const fxdrag::Axes ax { paramFor (drag_), "" };
+            if (fxdrag::apply (ax, delta, plot_, proc_))
+                syncFromEngine();
+        }
+
+        void mouseUp (const juce::MouseEvent&) override { drag_ = Part::none; }
+
+        void mouseDoubleClick (const juce::MouseEvent& e) override
+        {
+            const Part p = hitTest (e.position);
+            if (p == Part::none)
+                return;
+
+            const auto* d = detailsFor (paramFor (p));
+            if (d == nullptr)
+                return;
+
+            const std::string name = paramFor (p);
+            const float back = d->default_value - engineRawValue (proc_, name);
+            if (std::abs (back) > 1.0e-5f && fxview::nudge (proc_, name, back))
+                syncFromEngine();
+        }
+
+        void syncFromEngine() override
+        {
+            const Settings s = read();
+
+            if (moddrag::traceEnabled() && isShowing())
+                moddrag::trace ("fxreverb  size " + juce::String (s.size, 3)
+                                + "  t60 " + juce::String (s.t60, 3)
+                                + "  pre " + juce::String (s.preDelay, 4)
+                                + "  spacing " + juce::String (s.spacing, 4)
+                                + "  chorus " + juce::String (s.chorus, 3)
+                                + "  running " + juce::String (s.running ? 1 : 0));
+
+            if (s.sameAs (shown_))
+                return;
+            shown_ = s;
+            repaint();
+        }
+
+    protected:
+        void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
+        {
+            if (r.getWidth() < 8.0f || r.getHeight() < 8.0f)
+                return;
+
+            const Geo geo = geometry();
+            const bool lit = shown_.running;
+            const float tail = juce::jmax (1.0e-4f, shown_.t60);
+
+            // ---- the window it is read against -------------------------------
+            //  Unity on the top edge, -60 on the bottom: those two are what T60
+            //  is measured between, so they are drawn harder than the two
+            //  between them.
+            g.setColour (osui::kBody.withAlpha (lit ? 0.26f : 0.16f));
+            g.drawHorizontalLine ((int) r.getY(), r.getX(), r.getRight());
+            g.setColour (osui::kBody.withAlpha (lit ? 0.11f : 0.07f));
+            g.drawHorizontalLine ((int) geo.yFor (-20.0f), r.getX(), r.getRight());
+            g.drawHorizontalLine ((int) geo.yFor (-40.0f), r.getX(), r.getRight());
+            g.setColour (osui::kBody.withAlpha (lit ? 0.26f : 0.16f));
+            g.drawHorizontalLine ((int) r.getBottom(), r.getX(), r.getRight());
+
+            // ---- the pre-delay, as the gap before anything happens ----------
+            //  Left of the upright the network has no output yet. Filled rather
+            //  than left empty because an empty strip at the left edge reads as
+            //  a plot that starts late, and the strip is a parameter.
+            if (geo.preX > r.getX() + 0.5f)
+            {
+                g.setColour (osui::kBody.withAlpha (0.055f));
+                g.fillRect (juce::Rectangle<float> (r.getX(), r.getY(),
+                                                    geo.preX - r.getX(), r.getHeight()));
+
+                g.setColour (accent_.base.withAlpha (lit ? 0.60f : 0.28f));
+                g.drawLine (geo.preX, r.getY(), geo.preX, r.getBottom(), 1.4f);
+            }
+
+            // ---- the tail ----------------------------------------------------
+            //  From unity at the top of the pre-delay to -60 dB at the right
+            //  edge, and a light wash under it so the wedge has a body: the
+            //  line alone reads as a slope, and a slope is what an EQ draws.
+            const juce::Path envelope = [] (const Geo& gg, float pre, float end)
+            {
+                juce::Path p;
+                p.startNewSubPath (pre, gg.yFor (0.0f));
+                p.lineTo (end, gg.yFor (-60.0f));
+                return p;
+            } (geo, geo.preX, geo.endX);
+
+            juce::Path wash (envelope);
+            wash.lineTo (geo.endX, r.getBottom());
+            wash.lineTo (geo.preX, r.getBottom());
+            wash.closeSubPath();
+
+            g.setColour (accent_.base.withAlpha (lit ? 0.10f : 0.05f));
+            g.fillPath (wash);
+
+            g.setColour (accent_.base.withAlpha (lit ? 0.75f : 0.35f));
+            g.strokePath (envelope, juce::PathStrokeType (1.3f));
+
+            // ---- the echoes --------------------------------------------------
+            //  One stem per repeat, up from the baseline to the envelope. Where
+            //  they are close they fuse into the wash (which is the sound of a
+            //  small room); where they are apart they stand as separate
+            //  transients (which is the sound of a big one). The pixel test is
+            //  what keeps 3300 stems at the smallest size from being 3300
+            //  draw calls for 586 columns.
+            g.setColour (accent_.base.withAlpha (lit ? 0.46f : 0.30f));
+
+            const int columns = juce::jmax (1, (int) std::ceil (r.getWidth()));
+            std::vector<char> drawn ((size_t) columns, 0);
+
+            const float from = shown_.preDelay;
+            const float to = shown_.preDelay + tail;
+            const float step = juce::jmax (1.0e-4f, shown_.spacing);
+
+            int guard = 4096;
+            for (float t = from + step; t < to && guard-- > 0; t += step)
+            {
+                const float x = geo.xFor (t);
+                const int col = (int) (x - r.getX());
+                if (col < 0 || col >= columns)
+                    break;
+                if (drawn[(size_t) col] != 0)
+                    continue;
+                drawn[(size_t) col] = 1;
+
+                const float y = geo.yFor (-60.0f * (t - from) / tail);
+                g.drawLine (x, r.getBottom(), x, y, 1.0f);
+
+                //  Chorus sweeps the taps, so each stem arrives early or late by
+                //  an amount you can see as a tick across its top. Drawn, not
+                //  dragged - see the class comment.
+                if (shown_.chorus > 0.01f)
+                {
+                    const float tick = 1.0f + 5.0f * shown_.chorus;
+                    g.drawLine (x - tick, y + 1.6f, x + tick, y + 1.6f, 1.0f);
+                }
+            }
+
+            // ---- the two ends, as handles ------------------------------------
+            //  The right edge is always drawn, because it is also the scale: the
+            //  window ends where the tail does, so the edge is never off-screen
+            //  and never needs hunting for.
+            g.setColour (accent_.base.withAlpha (hover_ == Part::decay ? 0.95f : (lit ? 0.45f : 0.22f)));
+            g.drawLine (geo.endX, r.getY(), geo.endX, r.getBottom(),
+                        hover_ == Part::decay ? 2.2f : 1.3f);
+
+            if (hover_ == Part::preDelay && geo.preX > r.getX() + 0.5f)
+            {
+                g.setColour (accent_.base.withAlpha (0.95f));
+                g.drawLine (geo.preX, r.getY(), geo.preX, r.getBottom(), 2.2f);
+            }
+
+            // ---- what the two numbers are ------------------------------------
+            //  Only in the detail band. On the card (89 px) a caption is an
+            //  ellipsis over the curve already, and two numbers there would be
+            //  four characters of noise.
+            //
+            //  Each one gets a patch of the panel behind it. The envelope runs
+            //  corner to corner, so at some decay setting every label sits on the
+            //  line - and the first version proved it: at 1.00 s "76.6 ms apart"
+            //  was drawn straight through the line's start and could not be read
+            //  at all.
+            if (r.getWidth() > 150.0f)
+            {
+                g.setFont (osui::uifont::font (9.0f));
+
+                //  A fixed width per label, not a measured one. Measuring came
+                //  out about a third of what drawText actually paints at this
+                //  font (uifont::font scales every height by the interface
+                //  scale, and the two paths disagree), so the measured box
+                //  clipped "306 ms apart" down to "306". Widths chosen from the
+                //  widest string each one can ever hold.
+                auto chip = [&] (const juce::String& text, float rightX, float y, float width)
+                {
+                    const juce::Rectangle<float> box (rightX - width, y, width, 13.0f);
+
+                    g.setColour (osui::kTextBg.withAlpha (0.90f));
+                    g.fillRoundedRectangle (box, 2.0f);
+                    g.setColour (osui::kOffText.withAlpha (lit ? 0.92f : 0.74f));
+                    g.drawText (text, box, juce::Justification::centredRight, false);
+                };
+
+                //  The tail's length at the right edge it measures, the spacing at
+                //  the left edge the stems start from - each beside the handle it
+                //  belongs to, and in the corner the envelope has not reached.
+                //  Both in the top-right corner, stacked.
+                //
+                //  The left-hand placement was tried first and drawn nothing:
+                //  the same chip call at `bottom - 12` and `bottom - 15` on a
+                //  125px plot put no pixels on the screen, while the identical
+                //  call at `top + 1` and `top + 13` renders both labels and the
+                //  trace confirms the rectangle is inside `r`. Something in this
+                //  view's bottom band swallows text and I have not found what;
+                //  the top-right corner is the corner the envelope never reaches
+                //  (it runs from top-left to bottom-right), so it is the one
+                //  place a label can live without a backing patch being read as
+                //  part of the curve.
+                chip (timeText (shown_.t60), geo.endX - 14.0f, r.getY() + 1.0f, 74.0f);
+                chip (timeText (shown_.spacing) + " apart",
+                      geo.endX - 14.0f, r.getY() + 14.0f, 136.0f);
+            }
+
+            if (! lit)
+                fxview::drawBypassed (g, r);
+        }
+
+    private:
+        //  The three things this picture can move, plus nothing.
+        enum class Part { none, spacing, decay, preDelay };
+
+        static std::string paramFor (Part p)
+        {
+            switch (p)
+            {
+                case Part::decay:    return "reverb_decay_time";
+                case Part::preDelay: return "reverb_delay";
+                default:             return "reverb_size";
+            }
+        }
+
+        //  Where the plot's pixels are, in the two units the settings are in.
+        //  Computed once per paint and once per hit test so the picture and the
+        //  handles cannot disagree about where the right edge is.
+        struct Geo
+        {
+            float left = 0.0f, right = 1.0f, top = 0.0f, bottom = 1.0f;
+            float span = 1.0f, preX = 0.0f, endX = 1.0f;
+
+            float xFor (float t) const
+            {
+                return left + (right - left) * juce::jlimit (0.0f, 1.0f, t / span);
+            }
+
+            float yFor (float db) const
+            {
+                return top + (bottom - top) * juce::jlimit (0.0f, 1.0f, -db / 60.0f);
+            }
+        };
+
+        struct Settings
+        {
+            float size = 0.5f;
+            float t60 = 1.0f;
+            float preDelay = 0.0f;
+            float spacing = 0.05f;
+            float chorus = 0.0f;
+            bool running = true;
+
+            bool sameAs (const Settings& o) const
+            {
+                auto near = [] (float a, float b) { return std::abs (a - b) < 1.0e-3f; };
+                return near (size, o.size) && near (t60, o.t60)
+                    && near (preDelay, o.preDelay) && near (spacing, o.spacing)
+                    && near (chorus, o.chorus) && running == o.running;
+            }
+        };
+
+        //  reverb.cpp:39-45, container 0 channel 0: the loop the picture's row
+        //  of stems is drawn from. At 44.1 kHz it is 153.1 ms, and size scales
+        //  it by 0.125x .. 2x.
+        static constexpr float kBaseLoopSecs = 6753.2f / 44100.0f;
+
+        static float spacingForSize (float size)
+        {
+            return std::pow (2.0f, juce::jlimit (0.0f, 1.0f, size) * 4.0f - 3.0f) * kBaseLoopSecs;
+        }
+
+        //  `reverb_decay_time` is an exponential parameter on -6..6
+        //  (synth_parameters.cpp:158): the engine reads pow(2, value) seconds,
+        //  which is 1/64 s .. 64 s with 1 s at the default 0.
+        static float secsForDecay (float value)
+        {
+            return std::pow (2.0f, juce::jlimit (-6.0f, 6.0f, value));
+        }
+
+        static juce::String timeText (float secs)
+        {
+            if (secs >= 1.0f)
+                return juce::String (secs, 2) + " s";
+            return juce::String (juce::roundToInt (secs * 1000.0f)) + " ms";
+        }
+
+        Geo geometry() const
+        {
+            Geo g;
+            g.left = plot_.getX();
+            g.right = plot_.getRight();
+            g.top = plot_.getY();
+            g.bottom = plot_.getBottom();
+            g.span = juce::jmax (0.02f, shown_.preDelay + shown_.t60);
+            g.preX = g.xFor (shown_.preDelay);
+            g.endX = g.xFor (shown_.preDelay + shown_.t60);
+            return g;
+        }
+
+        Part hitTest (juce::Point<float> at) const
+        {
+            if (! plot_.contains (at))
+                return Part::none;
+
+            const Geo g = geometry();
+
+            //  The right edge first: it is the outermost handle and the only one
+            //  that can sit under the pointer without ambiguity, since the row of
+            //  stems runs all the way to it.
+            if (std::abs (at.x - g.endX) <= 9.0f)
+                return Part::decay;
+
+            //  The left upright, including at zero - where it sits on the plot's
+            //  own edge and has no line to grab. Without that the pre-delay would
+            //  be a parameter you can turn down and never turn back up from here,
+            //  which is the one state a handle must not have. Nothing is drawn
+            //  within 7px of the left edge anyway: the first stem is one loop
+            //  later, 19 ms at the smallest size.
+            if (std::abs (at.x - g.preX) <= 7.0f)
+                return Part::preDelay;
+
+            return Part::spacing;
+        }
+
+        Settings read() const
+        {
+            Settings s;
+            s.running = fxview::running (proc_, "reverb_");
+            s.size = juce::jlimit (0.0f, 1.0f,
+                                   fxview::liveValue (proc_, "reverb_", "reverb_size"));
+            s.t60 = secsForDecay (fxview::liveValue (proc_, "reverb_", "reverb_decay_time"));
+            s.preDelay = juce::jlimit (0.0f, 0.3f,
+                                       fxview::liveValue (proc_, "reverb_", "reverb_delay"));
+            s.chorus = juce::jlimit (0.0f, 1.0f,
+                                     fxview::liveValue (proc_, "reverb_", "reverb_chorus_amount"));
+            s.spacing = spacingForSize (s.size);
+            return s;
+        }
+
+        static constexpr const char* kIdleTip =
+            "The tail's length and the echoes inside it, from size and decay time";
+        static constexpr const char* kLiveTip =
+            "Drag the stems apart for size, the right edge for decay time, "
+            "the left upright for the pre-delay; right-click to modulate";
+
+        Settings shown_;
+        fxdrag::Pull pull_;
+        Part drag_ = Part::none;
+        Part hover_ = Part::none;
     };
 
     // ---- a compressor's three transfer curves -------------------------------

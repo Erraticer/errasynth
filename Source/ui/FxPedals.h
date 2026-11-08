@@ -102,7 +102,12 @@ namespace fxpedals
         none,
         response,   // FilterResponseView: the shape a filter section makes
         band,       // FxBandResponseView: the pass band a delay/chorus filter makes
-        sections,   // FxSectionStackView: an EQ's three bands, or a reverb's two shelves
+        sections,   // FxSectionStackView: an EQ's three bands
+        // FxReverbView: the decay envelope with the network's echoes standing on
+        // it. It used to borrow `sections` and draw the two shelf filters, which
+        // is a picture of the filter on the way in rather than of the reverb -
+        // see the view's own comment for what that cost.
+        reverb,
         shape,      // FxDistortionView: what a distortion does to a wave
         compressor, // FxCompressorView: what each of the three bands does to a level
         comb,       // FxCombView: the comb a flanger's feedback makes
@@ -139,12 +144,6 @@ namespace fxpedals
         // detail band gives it a rectangle beside the grid. `none` on the rest:
         // a curve needs something to be a curve *of*.
         PedalView view = PedalView::none;
-        // `sections`: whether that stack is the reverb's two shelf pairs rather
-        // than the EQ's three full bands. A flag rather than a list because the
-        // two stacks are fixed and named in one place, in the view that draws
-        // them - and because the list is not a *choice* the pedal makes, it is
-        // which pedal it is.
-        bool viewShelves = false;
         const char* viewPrefix = nullptr;
         // The parameter the picture's vertical axis means, as the **suffix** the
         // views append to `viewPrefix` - `"resonance"` under `"filter_fx_"`, a
@@ -207,7 +206,7 @@ namespace fxpedals
               PedalView::shape },
             { "CHOR",  "chorus",            "chorus_",            kAccentChorus,  chorusLayout,
               "chorus_dry_wet",
-              PedalView::band, false, "chorus_", "spread" },
+              PedalView::band, "chorus_", "spread" },
             { "FLAN",  "flanger",           "flanger_",           kAccentFx,      flangerLayout,
               "flanger_dry_wet",
               PedalView::comb },
@@ -230,16 +229,16 @@ namespace fxpedals
               PedalView::sections },
             { "DELAY", "delay",             "delay_",             kAccentDelay,   delayLayout,
               "delay_dry_wet",
-              PedalView::band, false, "delay_filter_", "spread" },
+              PedalView::band, "delay_filter_", "spread" },
             { "REV",   "reverb",            "reverb_",            kAccentReverb,  reverbLayout,
               "reverb_dry_wet",
-              PedalView::sections, true },
+              PedalView::reverb },
             { "SHIFT", "frequency_shifter", "frequency_shifter_", kAccentShift,  frequencyShifterLayout,
               "frequency_shifter_dry_wet",
               PedalView::shift },
             { "F.FX",  "filter_fx",         "filter_fx_",         kAccentFilter,  filterFxLayout,
               "filter_fx_mix",
-              PedalView::response, false, "filter_fx_", "resonance" },
+              PedalView::response, "filter_fx_", "resonance" },
         };
         return specs;
     }
@@ -1988,8 +1987,13 @@ namespace fxpedals
                     // prefix: a stack names all of its bands and the only
                     // thing it needs from the spec is which effect has to be
                     // running for the readouts to mean anything.
-                    v = std::make_unique<FxSectionStackView> (proc_, spec_.accent, gate,
-                                                              spec_.viewShelves);
+                    v = std::make_unique<FxSectionStackView> (proc_, spec_.accent, gate);
+                    break;
+                case fxpedals::PedalView::reverb:
+                    // Same shape as the two above - the view knows which
+                    // parameters a reverb is made of, and takes only the accent
+                    // and the gate.
+                    v = std::make_unique<FxReverbView> (proc_, spec_.accent);
                     break;
                 case fxpedals::PedalView::shape:
                     v = std::make_unique<FxDistortionView> (proc_, spec_.accent, gate);
