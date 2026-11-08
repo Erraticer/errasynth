@@ -262,9 +262,12 @@ async function drawGlitch(outPath) {
   const PANELS = 5, pw = W / PANELS;
   for (let p = 0; p < PANELS; ++p) {
     const t = p / (PANELS - 1);
+    // ★ 2026-11-08 模块精简到 srr/drive/mix 三个旋钮，这里跟着只扫两个：
+    //   原来还扫 bits(16→3)/tone/glitch/level，那几个旋钮已经删了，
+    //   makeRunner 按名字设参数，多设一个会直接抛错。
     const out = M.render(inp, {
-      bypass: 0, mix: 1, level: 1, tone: 0.55, glitch: 0,
-      srr: 0.80 * t, bits: 16 - 13 * t, drive: t * t,   // drive 曲线本身很陡(1+38d)，用平方压头段
+      bypass: 0, mix: 1,
+      srr: 0.80 * t, drive: t * t,   // drive 曲线本身很陡(1+38d)，用平方压头段
     }, 500);
     const seg = out.subarray(out.length - 2000);       // ≈41 ms ≈ 2.2 个 55 Hz 周期
 
@@ -298,5 +301,9 @@ async function drawGlitch(outPath) {
 //  scale_lock / glitch_crush）。要恢复就把它从
 //  Documents/ErraSynth/_recycled_modules_20261024_factory/source/ 拿回来。
 const OUT_DIR = `${FAUST_DIR}/out`;
-await drawScaleLock(`${OUT_DIR}/scale_lock/scale_lock.png`);
-await drawGlitch(`${OUT_DIR}/glitch_crush/glitch_crush.png`);
+// 可选模块名：`node tools/gen_art.mjs glitch_crush` 只重画一个。
+// 不加参数 = 全画。★ 单独重画是为了不碰别人正在改的模块的贴图。
+const only = process.argv.slice(2);
+const want = n => only.length === 0 || only.includes(n);
+if (want('scale_lock')) await drawScaleLock(`${OUT_DIR}/scale_lock/scale_lock.png`);
+if (want('glitch_crush')) await drawGlitch(`${OUT_DIR}/glitch_crush/glitch_crush.png`);
