@@ -71,7 +71,8 @@
 namespace osui
 {
     class PresetBrowserPage : public juce::Component,
-                              public ostheme::SkinAware
+                              public ostheme::SkinAware,
+                              public juce::SettableTooltipClient
     {
     public:
         explicit PresetBrowserPage (ErraSynthAudioProcessor& p);
@@ -91,6 +92,14 @@ namespace osui
         void refreshSkinColours() override;
         void paint (juce::Graphics&) override;
         void resized() override;
+
+        //  The foot line answers the tooltip question itself, but JUCE will
+        //  never ask it: the strip is deliberately click-through, and hit-testing
+        //  skips such a component, so it is never "under the mouse".  The page is
+        //  what the pointer actually lands on down there, so the page forwards -
+        //  only while the pointer is inside the strip's rectangle, so hovering
+        //  the list or the rail still produces no bubble.
+        juce::String getTooltip() override;
 
     private:
         using Entry = ErraSynthAudioProcessor::PresetEntry;
@@ -1564,5 +1573,21 @@ namespace osui
         //  so text that measures just under two lines still needs three.
         return font.getStringWidthFloat (e->description) > width * 1.9f
                  ? e->description : juce::String();
+    }
+
+    //  The page is the component the tooltip machinery actually finds under the
+    //  pointer over the foot strip.  Two conditions, and both matter: the strip
+    //  is visible (the page also draws when the preset tab is not the current
+    //  one, and a tooltip from a hidden page would be a lie), and the pointer is
+    //  inside its rectangle - the page spans everything, so without that test
+    //  every pixel of the page would answer with the loaded preset's
+    //  description, including the list.
+    inline juce::String PresetBrowserPage::getTooltip()
+    {
+        if (detail_ == nullptr || ! detail_->isVisible())
+            return {};
+
+        const bool inside = detail_->getBounds().contains (getMouseXYRelative());
+        return inside ? detail_->getTooltip() : juce::String();
     }
 }
