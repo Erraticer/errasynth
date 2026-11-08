@@ -82,6 +82,147 @@ namespace osui
     //  the names rather than being written out at both call sites.
     inline constexpr int kUserModSlotsPerPosition = 8;
 
+    // ---- the header's three controls ---------------------------------------
+    //  Every juce::TextButton in this skin is a raised pill (see
+    //  ErraSynthLookAndFeel::drawButtonBackground), which is the right drawing
+    //  for a row of like-ranked controls and the wrong one for the single row
+    //  that has a rank.  This page used to open with four of them - LOAD .WASM,
+    //  the folder menu, REFRESH, COLLECT - and the row gave the eye no entry
+    //  point: the way in looked exactly like the maintenance buttons beside it.
+    //
+    //  So the rank is built into the control rather than borrowed from the
+    //  style: one filled with the page's accent, two flat until the pointer is
+    //  on them.  All three are juce::Button subclasses, because paintButton() is
+    //  the only thing that has to differ - the click, the enablement and the
+    //  tooltip are Button's already.
+    class PrimaryButton : public juce::Button
+    {
+    public:
+        explicit PrimaryButton (const juce::String& text) : juce::Button (text) {}
+
+        void paintButton (juce::Graphics& g, bool over, bool down) override
+        {
+            ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
+
+            const auto r = getLocalBounds().toFloat().reduced (0.0f, 2.0f);
+
+            //  The matrix accent, not a colour of its own: this page already
+            //  draws its piano keys in it, so the one filled control on the page
+            //  and the twelve lit keys agree about which page this is.
+            auto fill = juce::Colour (osui::kAccentMatrix.base);
+            if (! isEnabled()) fill = fill.withMultipliedAlpha (0.35f);
+            else if (down)     fill = fill.darker (0.12f);
+            else if (over)     fill = fill.brighter (0.10f);
+
+            g.setColour (fill);
+            g.fillRoundedRectangle (r, 4.0f);
+
+            //  contrasting() rather than a hard-coded white: the skins put
+            //  everything from amber to near-black in this slot.
+            g.setColour (fill.contrasting (0.92f));
+            g.setFont (osui::uifont::font (osui::metrics::kFontCaption, true));
+            g.drawText (getButtonText(), r.toNearestInt(), juce::Justification::centred, false);
+        }
+    };
+
+    class FlatTextButton : public juce::Button
+    {
+    public:
+        explicit FlatTextButton (const juce::String& text) : juce::Button (text) {}
+
+        void paintButton (juce::Graphics& g, bool over, bool down) override
+        {
+            ostheme::SectionScope sectionScope (*this);
+
+            const auto r = getLocalBounds().toFloat().reduced (0.0f, 2.0f);
+
+            //  Nothing at rest.  A maintenance button does not need to be a
+            //  shape on the page until somebody is aiming at it.
+            if (isEnabled() && (over || down))
+            {
+                g.setColour (osui::kBody.withAlpha (down ? 0.20f : 0.11f));
+                g.fillRoundedRectangle (r, 4.0f);
+            }
+
+            g.setColour (osui::kBodyText.withAlpha (! isEnabled() ? 0.30f
+                                                  : down         ? 0.95f
+                                                  : over         ? 0.85f
+                                                                 : 0.60f));
+            g.setFont (osui::uifont::font (osui::metrics::kFontCaption, true));
+            g.drawText (getButtonText(), r.toNearestInt(), juce::Justification::centred, false);
+        }
+    };
+
+    //  The folder menu, without a combo box.
+    //
+    //  A juce::ComboBox is the one control in this app whose *font* does not come
+    //  from the row it sits in: positionComboBoxText() in
+    //  ErraSynthLookAndFeel.h hands any box wider than 124px the stock 16px face,
+    //  and only the narrow dock cells fall through to the 10px rule.  Measured on
+    //  the header before this existed: 16px menu text against 11.5px buttons, on
+    //  one line - which is most of why the row read as assembled from parts.  A
+    //  Button that opens the same menu is one triangle of drawing, one face for
+    //  the whole row, and no pill.
+    class MenuButton : public juce::Button
+    {
+    public:
+        explicit MenuButton (const juce::String& text) : juce::Button (text) {}
+
+        //  A menu with no text (an empty Modules folder) is still a menu: the
+        //  arrow is what says "there is a list behind this".
+        static juce::Font menuFont()
+        {
+            return osui::uifont::font (osui::metrics::kFontCaption, true);
+        }
+
+        void paintButton (juce::Graphics& g, bool over, bool down) override
+        {
+            ostheme::SectionScope sectionScope (*this);
+
+            const auto r = getLocalBounds().toFloat().reduced (0.0f, 2.0f);
+            const auto font = menuFont();
+            const int textW = juce::roundToInt (font.getStringWidth (getButtonText()));
+
+            //  The tint hugs the word and its arrow, not the component.  The
+            //  component is given a fixed width so the row does not have to be
+            //  laid out again when the count in the label changes; the *drawing*
+            //  is what the eye reads, and a 150px tint around a 100px label
+            //  would put the arrow adrift in the middle of nothing - which is
+            //  exactly what the first cut of this looked like (arrow at 305,
+            //  word ending at 240).
+            const juce::Rectangle<float> lit (r.getX(), r.getY(),
+                                              (float) (6 + textW + 6 + 7 + 4), r.getHeight());
+            if (isEnabled() && (over || down))
+            {
+                g.setColour (osui::kBody.withAlpha (down ? 0.20f : 0.11f));
+                g.fillRoundedRectangle (lit, 4.0f);
+            }
+
+            //  The triangle is drawComboBox's own, to the pixel: 3.5 by 4.4, so
+            //  a menu here and a menu elsewhere on the page cannot come out at
+            //  two different sizes.  It sits six pixels past the last glyph
+            //  instead of nine in from the right edge: this control is a word
+            //  with an arrow after it, not a field with an arrow in its corner.
+            const float cy = r.getCentreY();
+            const float cx = r.getX() + 6.0f + (float) textW + 6.0f + 3.5f;
+            juce::Path arrow;
+            arrow.addTriangle (cx - 3.5f, cy - 2.0f, cx + 3.5f, cy - 2.0f, cx, cy + 2.4f);
+            g.setColour (osui::kBodyText.withAlpha (isEnabled() ? (over ? 0.80f : 0.55f)
+                                                                : 0.30f));
+            g.fillPath (arrow);
+
+            //  One step louder than REFRESH: this control carries a name (the
+            //  folder, and how many modules are in it), and a name is read at
+            //  0.75 where a verb is read at 0.60.
+            g.setColour (osui::kBodyText.withAlpha (isEnabled() ? (over ? 0.95f : 0.75f)
+                                                                : 0.30f));
+            g.setFont (font);
+            g.drawText (getButtonText(),
+                        r.withTrimmedLeft (6.0f).withTrimmedRight (14.0f).toNearestInt(),
+                        juce::Justification::centredLeft, false);
+        }
+    };
+
     class UserModulesPage : public juce::Component,
                             private juce::Timer
     {
@@ -92,6 +233,7 @@ namespace osui
             setOpaque (true);
 
             loadButton_.onClick = [this] { loadModuleViaChooser(); };
+            loadButton_.setTooltip ("Load a .wasm from anywhere on disk (its .json beside it).");
             addAndMakeVisible (loadButton_);
 
             // The Modules folder is the one place a user is told to put a
@@ -100,11 +242,26 @@ namespace osui
             // belongs.  Re-scanned, never cached - a module dropped in while the
             // synth is open should show up, and a stale list is wrong rather
             // than slow.
-            availableBox_.setTextWhenNothingSelected ("From Modules folder");
-            availableBox_.onChange = [this] { loadFromAvailableBox(); };
-            addAndMakeVisible (availableBox_);
+            availableButton_.onClick = [this] { showAvailableMenu(); };
+
+            //  This tooltip is where the page's one paragraph of prose went.  It
+            //  used to be a 10.5px line under the header - 148 characters
+            //  explaining what a module *is*, permanently on screen, at the top
+            //  of a page whose whole point is the cards below it.  It was the
+            //  largest block of text on the tab and said nothing a user needs at
+            //  the moment of loading one.  Tooltips are what this project keeps
+            //  for "true, but not now" (see the same choice on the origin
+            //  suffixes below).
+            availableButton_.setTooltip (
+                "Modules are mono-in/stereo-out DSP compiled from Faust to wasm, run after the "
+                "effect chain and before the output decimator.\n\n"
+                "factory - shipped with this build, found beside the plugin binary.\n"
+                "user - Documents\\ErraSynth\\Modules.\n"
+                "Same name in both: the user's copy wins, and is marked \"overrides factory\".");
+            addAndMakeVisible (availableButton_);
 
             refreshButton_.onClick = [this] { scanModulesDir(); };
+            refreshButton_.setTooltip ("Rescan the Modules folder.");
             addAndMakeVisible (refreshButton_);
 
             // collectGarbage() is what actually frees a removed module (after the
@@ -116,27 +273,18 @@ namespace osui
                     c->collectGarbage();
                 rebuild();
             };
+            collectButton_.setTooltip ("Free the modules already removed from the rack.");
             addAndMakeVisible (collectButton_);
 
+            //  Right-aligned, and it is the only text in the row: the chain's own
+            //  one-line report, which is where "added module #0" lands for six
+            //  seconds after a load.  Left-aligned it sat in the middle of the
+            //  row's empty half with nothing to anchor it to, which read as a
+            //  fragment rather than as a status.
             status_.setFont (osui::labelFont (10.5f));
-            ostheme::skinColour (status_, juce::Label::textColourId, osui::kBodyText);
-            status_.setJustificationType (juce::Justification::centredLeft);
+            ostheme::skinColour (status_, juce::Label::textColourId, osui::kBodyText, 0.75f);
+            status_.setJustificationType (juce::Justification::centredRight);
             addAndMakeVisible (status_);
-
-            hint_.setFont (osui::labelFont (10.5f));
-            ostheme::skinColour (hint_, juce::Label::textColourId, osui::kBodyText, 0.7f);
-            hint_.setJustificationType (juce::Justification::centredLeft);
-            hint_.setText ("Modules are mono-in/stereo-out DSP compiled from Faust to wasm. "
-                           "They run after the effect chain and before the output decimator, "
-                           "so they see the oversampled signal.",
-                           juce::dontSendNotification);
-            // The origin suffixes are short enough to read at a glance and too
-            // short to explain themselves, so the explanation lives here.
-            hint_.setTooltip ("factory - shipped with this build, found beside the plugin binary.\n"
-                              "user - Documents\\ErraSynth\\Modules.\n"
-                              "Same name in both: the user's copy wins, and is marked "
-                              "\"overrides factory\".");
-            addAndMakeVisible (hint_);
 
             empty_.setFont (osui::labelFont (12.0f));
             ostheme::skinColour (empty_, juce::Label::textColourId, osui::kBodyText, 0.5f);
@@ -202,22 +350,39 @@ namespace osui
             // and keeps 4px of padding of its own, so nothing touches.
             area.setBottom (getLocalBounds().getBottom());
 
+            //  One row, two clusters.  Left is the job - get a module into the
+            //  rack - and its three controls are ordered by how often they are
+            //  wanted, tight enough (6px) to read as one group.  Right is the
+            //  page's report and its one piece of housekeeping.  The gap between
+            //  them is the whole point of the row: it is what says the two
+            //  clusters are not the same kind of thing.
             auto top = area.removeFromTop (26);
-            loadButton_.setBounds (top.removeFromLeft (110).reduced (0, 2));
+            loadButton_.setBounds (top.removeFromLeft (104).reduced (0, 2));
             top.removeFromLeft (osui::metrics::kGapRow);
-            availableBox_.setBounds (top.removeFromLeft (240).reduced (0, 2));
+
+            //  Snug, from the label's own width.  A fixed box wide enough for
+            //  "Available modules (12)" left the arrow forty pixels from REFRESH
+            //  and the row stopped reading as one group; a fixed box narrow
+            //  enough for "(2)" clips when a third module arrives.  The label is
+            //  the only thing that knows, so it is asked - and scanModulesDir()
+            //  asks resized() again when the count changes.
+            const int menuW = 6 + juce::roundToInt (MenuButton::menuFont()
+                                                        .getStringWidth (availableButton_.getButtonText()))
+                            + 6 + 7 + 4;
+            availableButton_.setBounds (top.removeFromLeft (menuW).reduced (0, 2));
             top.removeFromLeft (osui::metrics::kGapRow);
-            refreshButton_.setBounds (top.removeFromLeft (78).reduced (0, 2));
-            collectButton_.setBounds (top.removeFromRight (80).reduced (0, 2));
+            refreshButton_.setBounds (top.removeFromLeft (64).reduced (0, 2));
+
+            collectButton_.setBounds (top.removeFromRight (62).reduced (0, 2));
+            top.removeFromRight (osui::metrics::kGapRow);
             if (top.getWidth() > 20)
                 status_.setBounds (top.reduced (8, 0));
 
-            // Two pixels rather than four and six.  The viewport is the only
-            // thing on this page that grows, so every pixel spent above it is a
-            // pixel off the bottom of a module card - and a card is exactly the
-            // height the frame constants say, which is the height that fits.
-            area.removeFromTop (osui::metrics::kGapHair);
-            hint_.setBounds (area.removeFromTop (18));
+            // The viewport is the only thing on this page that grows, so every
+            // pixel spent above it is a pixel off the bottom of a module card -
+            // and a card is exactly the height the frame constants say, which is
+            // the height that fits.  The 20px the hint line used to take now
+            // belongs to the rack.
             area.removeFromTop (osui::metrics::kGapHair);
 
             viewport_.setBounds (area);
@@ -1246,17 +1411,51 @@ namespace osui
 
                 art_.setVisible (! backdrop_.isValid());
 
+                // ---- the header: a name, then the numbers --------------------
+                //  It used to be one string - "ScaleLock   #0   17 params   (1 of
+                //  1)" - in one weight and one colour: four facts of three
+                //  different ranks, set as though they were one fact.  The name
+                //  is the only one anybody reads twice, so it gets the header to
+                //  itself, in the same bold kFontTitle the native panel titles
+                //  use - which is the language this card was the one exception
+                //  to (OSC / FILTER / ENV all head with a bold name and nothing
+                //  else).  The rest is what you go looking for rather than what
+                //  you scan, so it is small, grey, and on the far side of the
+                //  row.
                 const auto& info = host_.info();
-                title_.setText (juce::String (info.name.empty() ? "user module" : info.name)
-                                    + "   #" + juce::String (id_)
-                                    + "   " + juce::String ((int) host_.numParameters()) + " params"
-                                    + "   (" + juce::String (position + 1)
-                                    + " of " + juce::String (chainSize) + ")",
-                                juce::dontSendNotification);
-                title_.setFont (osui::valueFont (11.0f));
+                const juce::String name (info.name.empty() ? "user module" : info.name);
+                const int params = (int) host_.numParameters();
+
+                title_.setText (name, juce::dontSendNotification);
+                title_.setFont (osui::uifont::font (osui::metrics::kFontTitle, true));
                 ostheme::skinColour (title_, juce::Label::textColourId, osui::kHeadingText);
                 title_.setJustificationType (juce::Justification::centredLeft);
+                title_.setTooltip (name
+                                   + "\nid #" + juce::String (id_)
+                                   + ", " + juce::String (params) + " parameters"
+                                   + ", position " + juce::String (position + 1)
+                                   + " of " + juce::String (chainSize)
+                                   + "\n" + juce::String (host_.sourcePath()));
                 addAndMakeVisible (title_);
+
+                //  The chain position is only a fact when there is a chain to be
+                //  a position in: "(1 of 1)" on a one-module rack is a number
+                //  that can only ever read 1 of 1, and that is exactly the kind
+                //  of constant a header should not be spending pixels on.
+                const juce::String dot (juce::CharPointer_UTF8 ("\xc2\xb7"));
+                juce::String meta;
+                meta << "#" << juce::String (id_);
+                if (params > 0)
+                    meta << "   " + dot + "   " << juce::String (params) << " params";
+                if (chainSize > 1)
+                    meta << "   " + dot + "   " << juce::String (position + 1)
+                         << "/" << juce::String (chainSize);
+
+                meta_.setText (meta, juce::dontSendNotification);
+                meta_.setFont (osui::labelFont (9.5f));
+                ostheme::skinColour (meta_, juce::Label::textColourId, osui::kBodyText, 0.55f);
+                meta_.setJustificationType (juce::Justification::centredRight);
+                addAndMakeVisible (meta_);
 
                 // The loader reports non-fatal problems: an env symbol the host
                 // could not register, a JSON channel count that disagrees with
@@ -1514,6 +1713,25 @@ namespace osui
                     header.removeFromRight (osui::metrics::kGapRow);
                     bypass_->setBounds (header.removeFromRight (22).reduced (0, 1));
                     bypassLabel_.setBounds (header.removeFromRight (50));
+                }
+
+                //  The numbers sit left of the switches - they belong to the
+                //  module, not to the controls - and take exactly what their text
+                //  needs, capped at half the row so a narrow card still shows the
+                //  name: the name identifies the card, the numbers are footnotes
+                //  to it.  Placed after the switches because the row is consumed
+                //  from the right; placed before, the footnotes would own the
+                //  right edge and push REMOVE off the card.
+                if (meta_.getText().isNotEmpty())
+                {
+                    const int w = juce::jlimit (0, header.getWidth() / 2,
+                                                juce::roundToInt (meta_.getFont()
+                                                                      .getStringWidth (meta_.getText())) + 4);
+                    if (w > 0)
+                    {
+                        header.removeFromRight (osui::metrics::kGapRow);
+                        meta_.setBounds (header.removeFromRight (w));
+                    }
                 }
 
                 title_.setBounds (header);
@@ -3024,6 +3242,7 @@ namespace osui
             juce::Label      bypassLabel_;
             int              bypassParam_ = -1;
             juce::Label      title_;
+            juce::Label      meta_;           // id / param count / chain position
             juce::Label      warning_;
             ArtSlot          art_;            // the right-hand picture slot
             juce::Image      backdrop_;       // <name>.back.png, or invalid
@@ -3212,7 +3431,19 @@ namespace osui
             if (juce::Time::getMillisecondCounter() < statusHoldUntil_)
                 return;   // a recent hold() still owns the line
 
-            status_.setText (juce::String (c->describe()), juce::dontSendNotification);
+            //  At rest the line is empty, and this is the whole reason it can be.
+            //  describe() is a diagnostic - measured on a two-module chain:
+            //      usermod: chain=2 block<=256 ovs=2 sr=96000 active=0 owned1=0 queue=0
+            //  - forty-odd characters of counters sitting in the middle of the
+            //  header for as long as the synth is open.  It answers a question
+            //  nobody asked while looking at this page, and the rack below it
+            //  already answers the one they did (which modules are in the chain:
+            //  they are on screen as cards).  The line exists for hold(), which
+            //  is a *report about what just happened* - so it goes quiet when
+            //  nothing just happened.  The counters stay reachable through
+            //  REPORT, which is where a diagnostic belongs.
+            if (status_.getText().isNotEmpty())
+                status_.setText ({}, juce::dontSendNotification);
         }
 
         void timerCallback() override
@@ -3411,9 +3642,6 @@ namespace osui
             bool         overrides = false;  // a user module shadowing a factory one
         };
 
-        static constexpr int kPlaceholderId = 1;
-        static constexpr int kFirstItemId   = 2;
-
         void collectFrom (const juce::File& dir, ModuleOrigin origin)
         {
             if (! dir.isDirectory())
@@ -3485,13 +3713,37 @@ namespace osui
                        [] (const AvailableModule& a, const AvailableModule& b)
                        { return a.name.compareIgnoreCase (b.name) < 0; });
 
-            // Rebuilt wholesale on every scan.  The placeholder carries the count
-            // and is not selectable, so the box always reads as a list summary
-            // rather than as a chosen module.
-            availableBox_.clear (juce::dontSendNotification);
-            availableBox_.addItem ("Available modules (" + juce::String ((int) available_.size()) + ")",
-                                   kPlaceholderId);
-            availableBox_.setItemEnabled (kPlaceholderId, false);
+            //  The button says what the folder holds, and nothing else: the list
+            //  itself is the menu it opens (showAvailableMenu), which is built
+            //  from available_ at the moment it is asked for - so what the user
+            //  picks from cannot be a scan older than the click that opened it.
+            availableButton_.setButtonText (
+                available_.empty()
+                    ? juce::String ("No modules in folder")
+                    : "Available modules (" + juce::String ((int) available_.size()) + ")");
+
+            availableButton_.setEnabled (! available_.empty());
+
+            //  The label's width is where REFRESH starts (see resized), so the
+            //  row has to be laid out again when the count in it changes.  Guarded
+            //  because the constructor scans before the page has bounds.
+            if (getWidth() > 0)
+                resized();
+        }
+
+        //  What the combo box used to do on onChange.  Same items, same labels,
+        //  same source of truth (available_); the difference is that the menu is
+        //  assembled here rather than carried around in the control, so a rescan
+        //  cannot leave a stale row behind.
+        void showAvailableMenu()
+        {
+            if (available_.empty())
+                return;
+
+            const juce::String dot (juce::CharPointer_UTF8 ("\xc2\xb7"));
+
+            juce::PopupMenu menu;
+            menu.setLookAndFeel (&getLookAndFeel());   // a menu is a window of its own (see the LnF)
 
             for (int i = 0; i < (int) available_.size(); ++i)
             {
@@ -3500,34 +3752,26 @@ namespace osui
                 juce::String label = m.name;
 
                 if (m.origin == ModuleOrigin::factory)
-                    label << "   " + juce::String (juce::CharPointer_UTF8 ("\xc2\xb7")) + " factory";
+                    label << "   " + dot + " factory";
                 else if (m.overrides)
-                    label << "   " + juce::String (juce::CharPointer_UTF8 ("\xc2\xb7")) + " user, overrides factory";
+                    label << "   " + dot + " user, overrides factory";
 
+                //  A module with no .json cannot be loaded - the DSP state size
+                //  lives in it - so it is listed and greyed rather than offered
+                //  and refused.  That is the one thing the combo got wrong: it
+                //  was selectable and answered "missing metadata".
                 if (! m.complete)
                     label << "  (no .json)";
 
-                availableBox_.addItem (label, kFirstItemId + i);
+                menu.addItem (i + 1, label, m.complete);
             }
 
-            availableBox_.setSelectedId (kPlaceholderId, juce::dontSendNotification);
-        }
-
-        void loadFromAvailableBox()
-        {
-            const int id = availableBox_.getSelectedId();
-            if (id < kFirstItemId)
-                return;
-
-            const int index = id - kFirstItemId;
-            if (index < 0 || index >= (int) available_.size())
-                return;
-
-            loadModuleFile (available_[(size_t) index].wasm);
-
-            // Snap back to the folder summary: the box reports the folder, the
-            // loaded rack below reports what is in the chain.
-            availableBox_.setSelectedId (kPlaceholderId, juce::dontSendNotification);
+            menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&availableButton_),
+                                [this] (int result)
+                                {
+                                    if (result > 0 && result <= (int) available_.size())
+                                        loadModuleFile (available_[(size_t) (result - 1)].wasm);
+                                });
         }
 
         // ---- loading -----------------------------------------------------------
@@ -3611,13 +3855,14 @@ namespace osui
 
         bool tracedLayout_ = false;
 
-        juce::TextButton loadButton_    { "LOAD .WASM" };
-        juce::TextButton refreshButton_ { "REFRESH" };
-        juce::TextButton collectButton_ { "COLLECT" };
-        juce::ComboBox   availableBox_;
-        juce::Label      status_;
-        juce::Label      hint_;
-        juce::Label      empty_;
+        //  Rank, left to right: the filled one is the action, the flat ones are
+        //  the verbs nobody came here for.  See the three classes above.
+        PrimaryButton   loadButton_      { "LOAD .WASM" };
+        MenuButton      availableButton_ { "From Modules folder" };
+        FlatTextButton  refreshButton_   { "REFRESH" };
+        FlatTextButton  collectButton_   { "COLLECT" };
+        juce::Label     status_;
+        juce::Label     empty_;
 
         std::unique_ptr<juce::FileChooser> chooser_;
         std::unique_ptr<juce::FileChooser> relocateChooser_;   // why: the two pickers answer different questions
