@@ -1192,15 +1192,19 @@ namespace osui
         //    meant for a modulator must reach the dial, and this block sits
         //    behind the dials anyway.
         //
-        //  ★ It costs no modulation slot and no meter slot - it reads the same
-        //    pendingValue() the dial above it shows, so a card can carry both.
+        //  ★ It costs no modulation slot and no meter slot - it reads the slot's
+        //    driven value (the dial's own number, modulation included), so a
+        //    card can carry both.  See value01() for why that is not
+        //    pendingValue().
         class VizBlock : public juce::Component
         {
         public:
             enum class Style { stripes, gradient };
 
-            VizBlock (errasynth::UserModuleHost& host, int paramIndex, Style style)
-                : host_ (host), param_ (paramIndex), style_ (style)
+            VizBlock (ErraSynthAudioProcessor& proc, errasynth::UserModuleHost& host,
+                      int paramIndex, std::string slotName, Style style)
+                : proc_ (proc), host_ (host), param_ (paramIndex),
+                  slotName_ (std::move (slotName)), style_ (style)
             {
                 setInterceptsMouseClicks (false, false);
             }
@@ -1239,14 +1243,34 @@ namespace osui
             }
 
         private:
+            //  ★ 读驱动值，不读 pendingValue。
+            //
+            //  pendingValue() 是"最近一次写进去的期望值"：它要等音频块处理才
+            //  刷新 —— 音频没跑（standalone 空转）的时候拧旋钮，块是不动的；
+            //  更要紧的是它只有基值，调制器把参数推到哪里它一概不知道，于是
+            //  「LFO 扫着 crush，色块纹丝不动」。
+            //
+            //  osui::engineDrivenValue 就是别的页面画调制环用的那个口子（它
+            //  自己的注释写着 "the only place a modulator is visible"）：
+            //  有调制器连着就是调制后的值，没连着就回落到我们给的 fallback，
+            //  也就是旋钮的基值 —— 正好是"停掉调制回初始值"想要的语义，
+            //  而且是 Vital 自己的门槛（owner->enabled()），不是这里另造一套。
             float value01() const
             {
                 if (param_ < 0 || param_ >= host_.numParameters())
                     return 0.0f;
 
+                //  fallback 取引擎里的原始值而不是 pendingValue：后者要等音频
+                //  块，前者就是控制口当下的数。（engineRawValue 对不存在的
+                //  名字返回 0，所以先确认名字在表里，不然色块会静默归零。）
+                float base = host_.pendingValue (param_);
+                if (proc_.engine().getControls().count (slotName_) > 0)
+                    base = osui::engineRawValue (proc_, slotName_);
+
+                const float driven = osui::engineDrivenValue (proc_, slotName_, base);
+
                 const auto& info = host_.parameterInfo (param_);
-                return juce::jlimit (0.0f, 1.0f,
-                                     info.toNormalized (host_.pendingValue (param_)));
+                return juce::jlimit (0.0f, 1.0f, info.toNormalized (driven));
             }
 
             static juce::Colour light() { return juce::Colour (0xffc686e6); }   // #C686E6
@@ -1300,8 +1324,10 @@ namespace osui
                 g.fillRect (r);
             }
 
+            ErraSynthAudioProcessor& proc_;
             errasynth::UserModuleHost& host_;
             int    param_ = -1;
+            std::string slotName_;      // "user_mod_<k>_param_<n>" - the driven lookup key
             Style  style_ = Style::gradient;
             float  shown_ = -1.0f;      // -1 forces the first tick to paint
         };
@@ -3771,7 +3797,9 @@ namespace osui
                                                : VizBlock::Style::gradient;
 
                         auto* viz = canvasViz_.emplace_back (
-                                        std::make_unique<VizBlock> (host_, vi, style)).get();
+                                        std::make_unique<VizBlock> (
+                                            proc_, host_, vi,
+                                            userModSlotName (position_, vi), style)).get();
                         addChildComponent (*viz);
                         viz->setVisible (true);
 
