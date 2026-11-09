@@ -29,6 +29,11 @@
      "lo",
      "hi"
     ],
+    "eq": [
+     "eqFreq",
+     "eqGain",
+     "eqQ"
+    ],
     "rect": [
      0.34,
      0.19,

@@ -2756,10 +2756,20 @@ namespace osui
                               public juce::SettableTooltipClient
             {
             public:
-                RangeAxis (errasynth::UserModuleHost& host, int loParam, int hiParam)
-                    : host_ (host), loParam_ (loParam), hiParam_ (hiParam)
+                //  ★ 2026-11-09 晚（用户："那个 eq 怎么没在图形里显示啊，而且是要能
+                //    可视拖动的那个旋钮"）：EQ 现在画在同一个窗口里 —— 一条响应曲线
+                //    + 一个可拖的节点。三个参数从 sidecar 的 `eq` 数组传进来，
+                //    缺一个就整块不画（和 range 一样的规则：只有三个都在才成立）。
+                RangeAxis (errasynth::UserModuleHost& host, int loParam, int hiParam,
+                           int eqFreqParam = -1, int eqGainParam = -1, int eqQParam = -1)
+                    : host_ (host), loParam_ (loParam), hiParam_ (hiParam),
+                      eqFreqParam_ (eqFreqParam), eqGainParam_ (eqGainParam),
+                      eqQParam_ (eqQParam)
                 {
-                    setTooltip ("drag either line to move the processed band");
+                    //  ★ 不设 tooltip：JUCE 的 TooltipWindow 跟在光标旁边，正好糊在
+                    //    谱窗上（实测拖动时它盖掉左半边曲线）。发现性交给节点自己 ——
+                    //    指针一停就弹出"1.3 kHz +12.3 dB Q 2.32"那张读数卡，
+                    //    它同时也是"这里可以拖"的提示。
                     setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
 
                     const auto& lp = host_.parameterInfo (loParam_);
@@ -2769,6 +2779,13 @@ namespace osui
                     hzMax_ = juce::jmax (hzMin_ * 2.0f, juce::jmax (lp.max, hp.max));
                     lo_    = host_.pendingValue (loParam_);
                     hi_    = host_.pendingValue (hiParam_);
+
+                    if (hasEq())
+                    {
+                        eqFreq_ = host_.pendingValue (eqFreqParam_);
+                        eqGain_ = host_.pendingValue (eqGainParam_);
+                        eqQ_    = host_.pendingValue (eqQParam_);
+                    }
 
                     scope_.assign ((size_t) errasynth::UserModuleHost::kScopeSize, 0.0f);
                     window_.resize (scope_.size());
@@ -2798,6 +2815,27 @@ namespace osui
                         repaint();
                     }
 
+                    //  ★ EQ 三个也要同步：它们有**两个**入口（右边的旋钮、这里的
+                    //    节点），不管从哪边改，曲线都得跟着动。阈值取得比 lo/hi
+                    //    细一档 —— eqGain 的步长是 0.1 dB，用 1e-3 才抓得住。
+                    if (hasEq())
+                    {
+                        const float ef = host_.pendingValue (eqFreqParam_);
+                        const float eg = host_.pendingValue (eqGainParam_);
+                        const float eq = host_.pendingValue (eqQParam_);
+
+                        if (std::abs (ef - eqFreq_) >= 1e-4f
+                            || std::abs (eg - eqGain_) >= 1e-3f
+                            || std::abs (eq - eqQ_)    >= 1e-4f)
+                        {
+                            eqFreq_  = ef;
+                            eqGain_  = eg;
+                            eqQ_     = eq;
+                            eqDirty_ = true;
+                            repaint();
+                        }
+                    }
+
                     updateSpectrum();
                 }
 
@@ -2811,6 +2849,9 @@ namespace osui
                     const auto accent = (juce::Colour) osui::kAccentMatrix.base;
                     const auto ink    = (juce::Colour) osui::kBodyText;
                     const auto plate  = (juce::Colour) osui::kPlotBg;
+                    //  ★ EQ 用 kAccentEq 而不是和频谱同一个 accent：两条曲线叠在
+                    //    一起，颜色一样就分不出"这是输入"还是"这是我加的"。
+                    const auto eqCol  = (juce::Colour) osui::kAccentEq.base;
 
                     //  上：显示窗口。下：一行读数。
                     auto readout = bounds;
@@ -2871,13 +2912,121 @@ namespace osui
                             g.fillRect (win.withTrimmedLeft (hiX - win.getX()));
                     }
 
+                    //  ---- EQ 响应曲线 + 可拖节点 ----
+                    //  ★ 画在压暗层**之上**：EQ 挂在 wet + lowSig + highSig 之后，
+                    //    是**全频段**的，lo/hi 压暗区里它也照样生效 —— 被压暗层
+                    //    盖住就会读成"这一段 EQ 不管"。
+                    //  ★ 0 dB 用窗口的**中线**，不用频谱那条 −66..0 dB 的标度：
+                    //    频谱的 0 dB 在顶边，EQ 的 +18 dB 会直接顶出窗口；而
+                    //    "中线 = 0 dB、上下各占 42% 高度" 是图形 EQ 的惯例，
+                    //    ±18 dB 正好都放得下。
+                    if (hasEq())
+                    {
+                        juce::Graphics::ScopedSaveState clip (g);
+                        g.reduceClipRegion (windowPath);
+
+                        const float zeroY = win.getCentreY();
+
+                        g.setColour (ink.withAlpha (0.10f));
+                        g.fillRect (juce::Rectangle<float> (win.getX(), zeroY - 0.5f,
+                                                            win.getWidth(), 1.0f));
+
+                        if (eqDirty_
+                            || std::abs (eqCachedW_ - win.getWidth())  > 0.5f
+                            || std::abs (eqCachedH_ - win.getHeight()) > 0.5f)
+                            rebuildEqCurve (win);
+
+                        //  增益区做成一层很淡的底：曲线本身只有 1.4 px，
+                        //  在频谱的花纹上容易看丢，垫一层色块之后"提升了多少"
+                        //  是一眼能量出来的面积。
+                        juce::Path eqFill (eqPath_);
+                        //  ★ 基线端点用 axisBounds，不用窗口全宽：曲线本身只画在
+                        //    axisBounds 里（和两条竖线同一套 x 映射），用全宽收口
+                        //    会在两端各多出一个小三角。
+                        eqFill.lineTo (axisBounds().getRight(), zeroY);
+                        eqFill.lineTo (axisBounds().getX(),     zeroY);
+                        eqFill.closeSubPath();
+
+                        g.setColour (eqCol.withAlpha (0.14f));
+                        g.fillPath (eqFill);
+                        g.setColour (eqCol.withAlpha (0.82f));
+                        g.strokePath (eqPath_, juce::PathStrokeType (1.4f));
+
+                        //  ---- 节点：先垫一个底色圆当描边 ----
+                        //  ★ 不能靠"给圆描个白边"：这颗点会横穿频谱的亮色区，
+                        //    单一描边色总有一段看不见。底色圆 + 实心圆两笔，
+                        //    在任何背景上都留得出一圈对比。
+                        const auto  node = eqNode (win);
+                        const float r    = (dragging_ == kEq || hoverEq_) ? 5.6f : 4.4f;
+                        const auto  dot  = juce::Rectangle<float> (r * 2.0f, r * 2.0f)
+                                               .withCentre (node);
+
+                        //  ★ 位置在视图之外（轴是 lo/hi 的 240..5000，EQ 本身是
+                        //    40..16k，旋钮能把位置拧到轴外）时画成空心环：
+                        //    否则节点贴在边上，读起来像"就到了 240 Hz"。
+                        const float eqHz    = eqHzOf (eqFreq_);
+                        const bool  offView = eqHz < hzMin_ * 1.001f || eqHz > hzMax_ * 0.999f;
+
+                        g.setColour (plate.darker (0.12f).withAlpha (0.9f));
+                        g.fillEllipse (dot.expanded (1.6f));
+
+                        if (offView)
+                        {
+                            g.setColour (plate.darker (0.12f));
+                            g.fillEllipse (dot);
+                            g.setColour (eqCol.withAlpha (0.65f));
+                            g.drawEllipse (dot.reduced (0.5f), 1.8f);
+                        }
+                        else
+                        {
+                            g.setColour (eqCol);
+                            g.fillEllipse (dot);
+                            g.setColour (ink.withAlpha (0.55f));
+                            g.drawEllipse (dot, 1.0f);
+                        }
+
+                        //  ---- 拖动 / 悬停时的读数 ----
+                        if (dragging_ == kEq || hoverEq_)
+                        {
+                            const juce::String txt =
+                                hzText (eqHzOf (eqFreq_)) + "   "
+                                + (eqGain_ >= 0.05f ? "+" : "") + juce::String (eqGain_, 1)
+                                + " dB   Q " + juce::String (eqQOf (eqQ_), 2);
+
+                            g.setFont (osui::labelFont (9.0f));
+
+                            const float tw = juce::jmin (win.getWidth() - 8.0f,
+                                                         g.getCurrentFont().getStringWidthFloat (txt) + 10.0f);
+                            const float th = 13.0f;
+
+                            //  ★ 贴在节点**右侧**、垂直居中，放不下就翻到左侧。
+                            //    上下贴那版在节点接近顶部时会掉到曲线里面
+                            //    （+14 dB 时正好压住峰顶，读数压在线上看不清）。
+                            //    曲线的两侧总是往下走的，横向偏移最省地方。
+                            juce::Rectangle<float> tag (node.x + 11.0f, node.y - th * 0.5f, tw, th);
+
+                            if (tag.getRight() > win.getRight() - 2.0f)
+                                tag.setX (node.x - 11.0f - tw);
+
+                            tag.setX (juce::jlimit (win.getX() + 2.0f,
+                                                    win.getRight() - tw - 2.0f, tag.getX()));
+                            tag.setY (juce::jlimit (win.getY() + 1.0f,
+                                                    win.getBottom() - th - 1.0f, tag.getY()));
+
+                            g.setColour (plate.darker (0.16f).withAlpha (0.92f));
+                            g.fillRoundedRectangle (tag, 3.0f);
+                            g.setColour (ink.withAlpha (0.88f));
+                            g.drawText (txt, tag, juce::Justification::centred, false);
+                        }
+                    }
+
                     //  ---- 两条竖线 ----
                     //  1.4 px、贯穿窗口、**没有把手**。把手会把"边界"读成一个零件，
                     //  这两条线只是一把尺上的两个刻度；拖动仍然是整块命中。
                     for (const float x : { loX, hiX })
                     {
-                        const bool hot = (dragging_ == 0 && x == loX)
-                                          || (dragging_ == 1 && x == hiX);
+                        const bool hot = (dragging_ == kLo && x == loX)
+                                          || (dragging_ == kHi && x == hiX);
                         g.setColour (ink.withAlpha (hot ? 0.88f : 0.58f));
                         g.fillRect (juce::Rectangle<float> (x - 0.8f, win.getY(),
                                                             1.6f, win.getHeight()));
@@ -2929,12 +3078,75 @@ namespace osui
 
                 void mouseDown (const juce::MouseEvent& e) override
                 {
-                    dragging_ = pickLine (e.position.x);
-                    apply (e.position.x);
+                    dragging_ = pickTarget (e.position);
+                    apply (e.position);
                 }
 
-                void mouseDrag (const juce::MouseEvent& e) override { apply (e.position.x); }
-                void mouseUp (const juce::MouseEvent&) override    { dragging_ = 0; repaint(); }
+                void mouseDrag (const juce::MouseEvent& e) override { apply (e.position); }
+
+                void mouseUp (const juce::MouseEvent&) override
+                {
+                    dragging_ = kNone;
+                    repaint();
+                }
+
+                void mouseMove (const juce::MouseEvent& e) override
+                {
+                    const bool hot = hasEq() && nodeHit (e.position);
+
+                    if (hot != hoverEq_)
+                    {
+                        hoverEq_ = hot;
+                        //  指针形状跟着命中目标走：节点上是手，线上是左右箭头。
+                        setMouseCursor (hot ? juce::MouseCursor::PointingHandCursor
+                                            : juce::MouseCursor::LeftRightResizeCursor);
+                        repaint();
+                    }
+                }
+
+                //  双击节点 = 增益归零（图形 EQ 的惯例）。位置和 Q 留着 ——
+                //  "我不想要这个提升了"和"我要换个地方提"是两件事。
+                void mouseDoubleClick (const juce::MouseEvent& e) override
+                {
+                    if (hasEq() && nodeHit (e.position))
+                        setEq (eqFreq_, 0.0f, eqQ_);
+                }
+
+                void mouseExit (const juce::MouseEvent&) override
+                {
+                    if (hoverEq_)
+                    {
+                        hoverEq_ = false;
+                        setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
+                        repaint();
+                    }
+                }
+
+                //  ---- 滚轮改 Q ----
+                //  ★ 一个二维平面只放得下两个自由度（位置、增益），Q 是第三个。
+                //    选项有三：再挂一个旋钮（已经有了）、用右键拖、用滚轮。
+                //    滚轮最不容易误触 —— 它只在指针压在节点上时才接管，别处照旧
+                //    滚卡片。旋钮仍然在，两种入口写的是同一个参数。
+                void mouseWheelMove (const juce::MouseEvent& e,
+                                     const juce::MouseWheelDetails& wheel) override
+                {
+                    if (hasEq() && (nodeHit (e.position) || dragging_ == kEq))
+                    {
+                        //  ★ 按 deltaY 缩放，不要"有符号就加一格"：Windows 触摸板
+                        //    和一次快速滚动会给一个大的 deltaY，按格子算的话
+                        //    滚十格和滚一格效果一样（实测 delta 1440 只动了 0.02）。
+                        const float step = juce::jlimit (-0.06f, 0.06f,
+                                                         wheel.deltaY * 0.45f
+                                                             * (wheel.isReversed ? -1.0f : 1.0f));
+
+                        if (std::abs (step) > 1e-4f)
+                            setEq (eqFreq_, eqGain_, eqQ_ + step);
+
+                        return;
+                    }
+
+                    juce::Component::mouseWheelMove (e, wheel);
+                }
 
             private:
                 //  ★ 必须和 paint() 用同一块矩形，否则线画在一处、命中区在另一处。
@@ -2961,27 +3173,50 @@ namespace osui
                     return hzMin_ * std::pow (hzMax_ / hzMin_, f);
                 }
 
-                int pickLine (float x) const
+                int pickTarget (juce::Point<float> p) const
                 {
-                    const float dLo = std::abs (x - xOf (lo_));
-                    const float dHi = std::abs (x - xOf (hi_));
+                    //  ★ 节点优先于两条线。EQ 的默认位置 1 kHz 正好落在默认
+                    //    范围的几何中间（240 / 2.4k 的算术中点），和 hi 那条线
+                    //    的命中圈经常重叠 —— 谁先判决定"点这里到底在拖什么"。
+                    if (hasEq() && nodeHit (p))
+                        return kEq;
+
+                    const float dLo = std::abs (p.x - xOf (lo_));
+                    const float dHi = std::abs (p.x - xOf (hi_));
 
                     //  两条线重合时往右拖应该是 hi、往左是 lo —— 否则把范围
                     //  拖成一条线之后就再也分不开了。
                     if (dLo < 10.0f && dHi < 10.0f)
-                        return x < xOf (lo_) ? 0 : 1;
+                        return p.x < xOf (lo_) ? kLo : kHi;
 
-                    if (dLo < 10.0f) return 0;
-                    if (dHi < 10.0f) return 1;
+                    if (dLo < 10.0f) return kLo;
+                    if (dHi < 10.0f) return kHi;
 
-                    return dLo <= dHi ? 0 : 1;    // 点在空白处：跟着近的那条走
+                    return dLo <= dHi ? kLo : kHi;    // 点在空白处：跟着近的那条走
                 }
 
-                void apply (float x)
+                void apply (juce::Point<float> p)
                 {
-                    const float hz = hzOf (x);
+                    if (dragging_ == kNone)
+                        return;
 
-                    if (dragging_ == 0)
+                    if (dragging_ == kEq)
+                    {
+                        //  横 = 位置，纵 = 增益。**同一个拖动里两个都写**，
+                        //  这样一颗点就是完整的"往上提到哪儿、在哪提"。
+                        //  ★ 位置要走 hzOf（轴是 lo/hi 的 240..5000），
+                        //    再换成 DSP 的归一化 0..1。轴上拖不出去的地方
+                        //    参数也就到不了 —— 所见即所得。
+                        const float hz = hzOf (p.x);
+                        const float g  = gainOfY (p.y, eqWin());
+
+                        setEq (eqPOfHz (hz), g, eqQ_);
+                        return;
+                    }
+
+                    const float hz = hzOf (p.x);
+
+                    if (dragging_ == kLo)
                     {
                         lo_ = juce::jmin (hz, hi_);
                         host_.setParameter (loParam_, lo_);
@@ -2992,6 +3227,22 @@ namespace osui
                         host_.setParameter (hiParam_, hi_);
                     }
 
+                    repaint();
+                }
+
+                //  ★ 三个一起写、一起回读：分开写会让曲线在拖动时抖一帧
+                //    （先改位置再改增益，中间那一帧画的是半新半旧的状态）。
+                void setEq (float p, float g, float q)
+                {
+                    eqFreq_ = juce::jlimit (0.0f, 1.0f, p);
+                    eqGain_ = juce::jlimit (-kEqGainMax, kEqGainMax, g);
+                    eqQ_    = juce::jlimit (0.0f, 1.0f, q);
+
+                    host_.setParameter (eqFreqParam_, eqFreq_);
+                    host_.setParameter (eqGainParam_, eqGain_);
+                    host_.setParameter (eqQParam_,    eqQ_);
+
+                    eqDirty_ = true;
                     repaint();
                 }
 
@@ -3066,6 +3317,108 @@ namespace osui
                     repaint();
                 }
 
+                //  ---- EQ：参数映射 / 响应 / 曲线 ----
+                //  ★ 这三个常量和 .dsp 里必须**逐字一致**（eqHz/eQv/kEqGainMax）。
+                //    不一致的后果不是图画错，是"图上 1 kHz、听感在别的频率"，
+                //    而且两边各自都"正常"。
+                static constexpr float kEqHzMin   = 40.0f;
+                static constexpr float kEqHzSpan  = 400.0f;      // 40 × 400 = 16 kHz
+                static constexpr float kEqQMin    = 0.3f;
+                static constexpr float kEqQSpan   = 33.3333f;    // 0.3 × 33.33 = 10
+                static constexpr float kEqGainMax = 18.0f;
+                static constexpr float kEqHeight  = 0.42f;       // ±18 dB = ±42% 窗高
+
+                bool hasEq() const
+                {
+                    return eqFreqParam_ >= 0 && eqGainParam_ >= 0 && eqQParam_ >= 0;
+                }
+
+                static float eqHzOf (float p)
+                {
+                    return kEqHzMin * std::pow (kEqHzSpan, juce::jlimit (0.0f, 1.0f, p));
+                }
+
+                static float eqQOf (float p)
+                {
+                    return kEqQMin * std::pow (kEqQSpan, juce::jlimit (0.0f, 1.0f, p));
+                }
+
+                static float eqPOfHz (float hz)
+                {
+                    return std::log (juce::jmax (kEqHzMin, hz) / kEqHzMin) / std::log (kEqHzSpan);
+                }
+
+                //  显示窗口（去掉底部 13 px 的读数行）。必须和 paint 里那块**完全相同**。
+                juce::Rectangle<float> eqWin() const
+                {
+                    return getLocalBounds().toFloat().withTrimmedBottom (13.0f);
+                }
+
+                float yOfGain (float db, juce::Rectangle<float> win) const
+                {
+                    return win.getCentreY()
+                               - juce::jlimit (-1.6f, 1.6f, db / kEqGainMax)
+                                     * win.getHeight() * kEqHeight;
+                }
+
+                float gainOfY (float y, juce::Rectangle<float> win) const
+                {
+                    const float half = juce::jmax (1.0f, win.getHeight() * kEqHeight);
+                    return juce::jlimit (-kEqGainMax, kEqGainMax,
+                                         (win.getCentreY() - y) / half * kEqGainMax);
+                }
+
+                juce::Point<float> eqNode (juce::Rectangle<float> win) const
+                {
+                    return { xOf (eqHzOf (eqFreq_)), yOfGain (eqGain_, win) };
+                }
+
+                bool nodeHit (juce::Point<float> p) const
+                {
+                    return hasEq() && p.getDistanceFrom (eqNode (eqWin())) < 12.0f;
+                }
+
+                //  模拟域 peaking 的模：
+                //      H(s) = (s² + (A/Q)·s + 1) / (s² + s/(A·Q) + 1)，s = j·(f/fc)
+                //  ★ 用模拟原型而不是数字 RBJ：这里只要形状，而模拟式在 fc 处
+                //    **精确**等于设定增益（分子 jA/Q、分母 j/(AQ)，比值 A²），
+                //    也不依赖采样率。DSP 那边是 Zölzer 型（参数是带宽），中心和
+                //    −3 dB 宽度的定义一样，低 Q 时形状才有一点差别 —— 画不出那个差别。
+                double eqResponseDb (double hz) const
+                {
+                    const double fc = (double) eqHzOf (eqFreq_);
+                    const double q  = (double) eqQOf (eqQ_);
+                    const double A  = std::pow (10.0, (double) eqGain_ / 40.0);
+                    const double x  = hz / fc;
+                    const double re = 1.0 - x * x;
+                    const double nu = A / q * x;
+                    const double de = x / (A * q);
+
+                    return 10.0 * std::log10 ((re * re + nu * nu)
+                                                  / juce::jmax (1e-30, re * re + de * de));
+                }
+
+                void rebuildEqCurve (juce::Rectangle<float> win)
+                {
+                    eqPath_.clear();
+
+                    const auto t     = axisBounds();
+                    const int  steps = juce::jmax (2, (int) std::ceil (t.getWidth()));
+
+                    for (int i = 0; i < steps; ++i)
+                    {
+                        const float x = t.getX() + (float) i / (float) (steps - 1) * t.getWidth();
+                        const float y = yOfGain ((float) eqResponseDb ((double) hzOf (x)), win);
+
+                        if (i == 0) eqPath_.startNewSubPath (x, y);
+                        else        eqPath_.lineTo (x, y);
+                    }
+
+                    eqDirty_   = false;
+                    eqCachedW_ = win.getWidth();
+                    eqCachedH_ = win.getHeight();
+                }
+
                 static juce::String hzText (float hz)
                 {
                     if (hz >= 1000.0f)
@@ -3077,11 +3430,27 @@ namespace osui
                 errasynth::UserModuleHost& host_;
                 int   loParam_ = -1;
                 int   hiParam_ = -1;
-                float hzMin_   = 160.0f;
+                int   eqFreqParam_ = -1;
+                int   eqGainParam_ = -1;
+                int   eqQParam_    = -1;
+                float hzMin_   = 240.0f;
                 float hzMax_   = 5000.0f;
                 float lo_      = 240.0f;
                 float hi_      = 2400.0f;
-                int   dragging_ = 0;      // 0 = lo, 1 = hi
+
+                //  ★ 拖动目标用枚举而不是 0/1/2 的魔数：paint 里要判"哪一条线在
+                //    被拖"，读代码的人不该记住 2 是 EQ。
+                enum Target { kNone = -1, kLo = 0, kHi = 1, kEq = 2 };
+                int   dragging_ = kNone;
+                bool  hoverEq_  = false;
+
+                float eqFreq_ = 0.537f;        // 0..1（DSP 里指数映射成 40..16k）
+                float eqGain_ = 0.0f;          // dB
+                float eqQ_    = 0.343f;        // 0..1（DSP 里指数映射成 0.3..10）
+                juce::Path eqPath_;
+                bool  eqDirty_   = true;
+                float eqCachedW_ = -1.0f;
+                float eqCachedH_ = -1.0f;
 
                 static constexpr int kBins = 64;   // ≈ 19 个/八度，低频段才不用一块糊成平直线
                 std::vector<float> scope_;
@@ -3294,7 +3663,29 @@ namespace osui
                             continue;
                         }
 
-                        range_ = std::make_unique<RangeAxis> (host_, loIdx, hiIdx);
+                        //  ---- 可选的 `eq`：曲线 + 可拖节点 ----
+                        //  `eq` 是 [位置, 增益, Q] 三个参数名（顺序由 DSP 决定：
+                        //  eqFreq 是 0..1 的归一化位置、eqGain 是 dB、eqQ 是 0..1）。
+                        //  ★ 三个都要能解析 —— 少一个就当作没有 EQ：只画两条边界线，
+                        //    行为和上一版完全一样。**不能**画半条曲线，那种状态下
+                        //    节点拖的是哪个参数是说不清的。
+                        int eqF = -1, eqG = -1, eqQ = -1;
+                        if (const auto eqVar = itemVar.getProperty ("eq", juce::var());
+                            eqVar.isArray() && eqVar.size() >= 3)
+                        {
+                            eqF = paramIndexByName (eqVar[0].toString());
+                            eqG = paramIndexByName (eqVar[1].toString());
+                            eqQ = paramIndexByName (eqVar[2].toString());
+
+                            if (eqF < 0 || eqG < 0 || eqQ < 0)
+                            {
+                                moddrag::trace ("canvas      " + file.getFileName()
+                                                    + " eq needs three resolvable params");
+                                eqF = eqG = eqQ = -1;
+                            }
+                        }
+
+                        range_ = std::make_unique<RangeAxis> (host_, loIdx, hiIdx, eqF, eqG, eqQ);
                         addAndMakeVisible (*range_);
                         range_->syncFromEngine();
                         rangeRect_    = frac;
