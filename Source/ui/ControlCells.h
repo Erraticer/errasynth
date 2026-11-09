@@ -1083,7 +1083,16 @@ namespace osui
                 if (compact_)
                 {
                     dragY_ = e.getPosition().y;
-                    dragV_ = knob_.getValue();
+
+                    //  Only the first click of a burst records the value. The
+                    //  second press of a double-click arrives here too, a pixel
+                    //  or two away from the first, and a bar is short enough
+                    //  that those pixels are several percent of the range - so
+                    //  re-reading it here would record the drift instead of the
+                    //  number the user was pointing at, and the plate would open
+                    //  on the drift. mouseDoubleClick puts this back.
+                    if (e.getNumberOfClicks() <= 1)
+                        dragV_ = knob_.getValue();
 
                     //  The band along the bottom is the modulation's, not the
                     //  value's: a press there retunes the connection. This is the
@@ -1262,10 +1271,23 @@ namespace osui
 
         void mouseDoubleClick (const juce::MouseEvent& e) override
         {
+            traceEntry ("cell-dbl", compact_ ? 1 : 0, e.eventComponent == &knob_ ? 1 : 0);
+
             //  The dial answered this already and asked for the plate on the way;
             //  this cell is its mouse listener and would otherwise ask twice.
             if (e.eventComponent == &knob_)
                 return;
+
+            //  A bar drifts under the two presses of a double-click exactly as a
+            //  dial does, and its travel is short enough for a pixel to be worth
+            //  several percent of the range. Put back the value recorded by the
+            //  first press, so the plate opens on the number the user aimed at.
+            //  Resetting or committing from the plate is what changes it.
+            if (compact_ && dragV_ != knob_.getValue())
+            {
+                knob_.setValue (dragV_, juce::sendNotificationSync);
+                repaint();
+            }
 
             //  Everything else the cell shows - a readout bar, the caption, the
             //  padding - is the same request. One gesture, dials and bars alike.
@@ -1278,6 +1300,7 @@ namespace osui
         void requestValueEntry()
         {
             auto* entry = findValueEntry (*this);
+            traceEntry ("req", (long long) (entry != nullptr), 0);
             if (entry == nullptr)
                 return;
 

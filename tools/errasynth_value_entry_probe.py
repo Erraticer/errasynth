@@ -41,6 +41,8 @@ user32.mouse_event.argtypes = [wt.DWORD, wt.DWORD, wt.DWORD, wt.DWORD, ctypes.c_
 
 MOUSEEVENTF_LEFTDOWN = 0x0002
 MOUSEEVENTF_LEFTUP = 0x0004
+MOUSEEVENTF_RIGHTDOWN = 0x0008
+MOUSEEVENTF_RIGHTUP = 0x0010
 MOUSEEVENTF_MOVE = 0x0001
 
 RELEASE = r"ErraSynth_artefacts\Release\Standalone\ErraSynth.exe"
@@ -184,6 +186,21 @@ def double_click(sx, sy):
         time.sleep(0.06)
 
 
+def single_click(sx, sy, button="left"):
+    move_to(sx, sy)
+    down, up = ((MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP) if button == "right"
+                else (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP))
+    user32.mouse_event(down, 0, 0, 0, None)
+    time.sleep(0.04)
+    user32.mouse_event(up, 0, 0, 0, None)
+    time.sleep(0.30)
+
+
+def design_point(ox, oy, scale, text):
+    dx, dy = (float(v) for v in text.split(","))
+    return int(ox + dx * scale), int(oy + dy * scale)
+
+
 def tap(vk, shift=False):
     if shift:
         user32.keybd_event(VK_SHIFT, 0, 0, 0)
@@ -218,11 +235,32 @@ def main():
     ap.add_argument("--escape", action="store_true", help="press Esc instead of Enter")
     ap.add_argument("--arrows", type=int, default=0, help="Up (+) / Down (-) presses")
     ap.add_argument("--control", action="append", default=[], help="control to read")
+    # Some questions only exist away from the default: "does the plate's own
+    # bottom row put the value back" is unobservable on a control that is
+    # already sitting on its default. Set through the control port first, so the
+    # plate is the only thing the run is testing.
+    ap.add_argument("--pre-set", action="append", default=[],
+                    help="NAME=VALUE to set before the click")
     ap.add_argument("--all", action="store_true", help="report every parameter that moved")
     ap.add_argument("--shot", help="client screenshot before the double-click")
     ap.add_argument("--open-shot", help="client screenshot with the plate open")
     ap.add_argument("--after-shot", help="client screenshot after the commit")
+    # The modulation menu is the other way into the same plate: right-click a
+    # control, then pick "Set value...". Its presence is only visible, so this
+    # takes a picture instead of asserting.
+    ap.add_argument("--right-at", help="design X,Y to right-click first (then Esc)")
+    ap.add_argument("--menu-shot", help="client screenshot with the menu open")
+    # The plate's own bottom row is the reset. Clicking it means clicking inside
+    # the plate, i.e. at a point this script cannot derive - the trace line
+    # "place-xy / place-wh" says where the plate landed, and this takes that.
+    ap.add_argument("--then-click", help="design X,Y to click after the plate opens")
+    ap.add_argument("--then-shot", help="client screenshot after --then-click")
     ap.add_argument("--settle", type=float, default=0.6)
+    # The plate is placed in panel coordinates and clamped to the panel, so the
+    # question at another zoom is only "did the arithmetic survive the scale".
+    # The window's client size already scales, so the click mapping does too.
+    ap.add_argument("--ui-scale", type=float, default=0.0,
+                    help="write settings.json with this uiScale before launching")
     args = ap.parse_args()
 
     print("dpi awareness: %s" % dpi_aware())
@@ -233,6 +271,21 @@ def main():
     env = dict(os.environ)
     env["ERRA_SYNTH_SETTINGS_DIR"] = settings_dir
     env["ERRA_AI_SESSION_DIR"] = session_dir
+    # The "double-click -> plate" path is invisible to a control port and a failed
+    # open looks exactly like a click that never arrived. The synth writes one
+    # line per step to this file when the variable is set (ValueEntry.h).
+    env["ERRA_SYNTH_TRACE_ENTRY"] = "1"
+    trace_file = os.path.join(tempfile.gettempdir(), "erra_entry_trace.txt")
+    try:
+        os.remove(trace_file)
+    except OSError:
+        pass
+
+    if args.ui_scale > 0:
+        with open(os.path.join(settings_dir, "settings.json"), "w",
+                  encoding="utf-8") as fh:
+            json.dump({"uiScale": args.ui_scale}, fh)
+        print("settings.json: uiScale %s" % args.ui_scale)
 
     ed = subprocess.Popen([EXE], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           env=env, cwd=HERE)
@@ -269,13 +322,29 @@ def main():
 
         x0, y0, cw, ch = client_box(hwnd)
         scale = cw / float(DESIGN_W)
-        print("client %dx%d at %d,%d  scale %.4f" % (cw, ch, x0, y0, scale))
+        # The client area is not the panel. The standalone window draws its own
+        # title bar *inside* the client, above a body that is always 1060 x 701
+        # design px - so the panel starts some way down, and a click measured
+        # from the client's top-left lands that far too low. Every coordinate in
+        # this script is a panel coordinate, so the origin has to be measured:
+        # deriving it from the two known sizes keeps it right at every UI scale
+        # without this script knowing how tall the title bar is.
+        ox, oy = x0 + (cw - DESIGN_W * scale) / 2.0, y0 + ch - DESIGN_H * scale
+        print("client %dx%d at %d,%d  scale %.4f  panel origin %.0f,%.0f"
+              % (cw, ch, x0, y0, scale, ox, oy))
 
         if args.page:
             print("page: %s" % call({"cmd": "page", "name": args.page}))
             time.sleep(0.9)
 
         every = [p["name"] for p in call({"cmd": "list"})["params"]] if args.all else []
+
+        for item in args.pre_set:
+            n, _, v = item.partition("=")
+            print("pre-set %s = %s -> %s" % (n, v, call({"cmd": "set", "name": n,
+                                                        "value": float(v)})))
+        if args.pre_set:
+            time.sleep(0.4)
 
         def read(names):
             return call({"cmd": "get", "names": names})["values"] if names else {}
@@ -287,15 +356,34 @@ def main():
             grab(x0, y0, cw, ch, args.shot)
             print("shot: %s" % args.shot)
 
-        dx, dy = (float(v) for v in args.at.split(","))
-        sx, sy = int(x0 + dx * scale), int(y0 + dy * scale)
-        print("double-click at design %s -> screen %d,%d" % ((dx, dy), sx, sy))
+        if args.right_at:
+            rx, ry = design_point(ox, oy, scale, args.right_at)
+            print("right-click at design %s -> screen %d,%d" % (args.right_at, rx, ry))
+            single_click(rx, ry, "right")
+            time.sleep(args.settle)
+            if args.menu_shot:
+                grab(x0, y0, cw, ch, args.menu_shot)
+                print("menu shot: %s" % args.menu_shot)
+            tap(VK_ESCAPE)               # the menu is modal; close it either way
+            time.sleep(args.settle)
+
+        sx, sy = design_point(ox, oy, scale, args.at)
+        print("double-click at design %s -> screen %d,%d" % (args.at, sx, sy))
         double_click(sx, sy)
         time.sleep(args.settle)
 
         if args.open_shot:
             grab(x0, y0, cw, ch, args.open_shot)
             print("open shot: %s" % args.open_shot)
+
+        if args.then_click:
+            cx2, cy2 = design_point(ox, oy, scale, args.then_click)
+            print("click at design %s -> screen %d,%d" % (args.then_click, cx2, cy2))
+            single_click(cx2, cy2)
+            time.sleep(args.settle)
+            if args.then_shot:
+                grab(x0, y0, cw, ch, args.then_shot)
+                print("then shot: %s" % args.then_shot)
 
         for _ in range(abs(args.arrows)):
             tap(0x26 if args.arrows > 0 else 0x28)     # VK_UP / VK_DOWN
@@ -329,6 +417,17 @@ def main():
                 print("    %-28s %s -> %s" % (n, b, a))
 
         print(json.dumps({"before": before, "after": after}, indent=1))
+
+        # The trace answers the one question a screenshot cannot: did the
+        # double-click reach a control at all?
+        if os.path.exists(trace_file):
+            with open(trace_file, encoding="utf-8", errors="replace") as fh:
+                lines = [ln.rstrip() for ln in fh if ln.strip()]
+            print("trace (%d lines):" % len(lines))
+            for ln in lines[-12:]:
+                print("  " + ln)
+        else:
+            print("trace: none written - no double-click reached a cell")
     finally:
         try:
             ed.terminate()

@@ -1,5 +1,8 @@
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <cstdio>
+#include <cstdlib>
+#include <mutex>
 #include "ErraSynthTheme.h"
 #include "NeuStyle.h"
 #include "Theme.h"
@@ -36,6 +39,27 @@
 // ============================================================================
 namespace osui
 {
+    //  ERRA_SYNTH_TRACE_ENTRY=1 writes every step of "double-click -> plate" to
+    //  a file. There is no other way to see this path: a plate that fails to open
+    //  looks exactly like a double-click that never arrived, and a probe can only
+    //  photograph the result. Off unless the variable is set, and it names the
+    //  window rather than a value, so two instances cannot interleave.
+    inline void traceEntry (const char* what, long long a = 0, long long b = 0)
+    {
+        if (std::getenv ("ERRA_SYNTH_TRACE_ENTRY") == nullptr)
+            return;
+
+        static std::mutex mu;
+        const std::lock_guard<std::mutex> lock (mu);
+        const auto path = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                              .getChildFile ("erra_entry_trace.txt");
+        if (auto* f = std::fopen (path.getFullPathName().toRawUTF8(), "a"))
+        {
+            std::fprintf (f, "%s %lld %lld\n", what, a, b);
+            std::fclose (f);
+        }
+    }
+
     class ValueEntry : public juce::Component,
                        public ostheme::SkinAware
     {
@@ -143,7 +167,10 @@ namespace osui
                       CommitFn commit, StepFn step, Action reset, Action cancel)
         {
             if (getParentComponent() == nullptr)
+            {
+                traceEntry ("open-no-host");
                 return false;
+            }
 
             // A second double-click elsewhere while this one is open: the first
             // control has to be let go, or its text would stay frozen behind a
@@ -176,6 +203,7 @@ namespace osui
             setVisible (true);
             toFront (true);
             editor_.grabKeyboardFocus();
+            traceEntry ("open-ok", getWidth(), getHeight());
             return true;
         }
 
@@ -253,6 +281,14 @@ namespace osui
             // Clicking the hint line is the reset. Anywhere else is "I am still
             // editing" - swallowed so the press cannot reach the control under
             // the plate.
+            //
+            // Traced because "nothing happened" has three different causes here
+            // (the press never arrived, it arrived outside the row, it arrived
+            // on the row with no reset to run) and a screenshot cannot tell them
+            // apart. See errasynth_value_entry_probe.py.
+            traceEntry ("down-y", e.getPosition().y,
+                        defaultArea_.contains (e.getPosition()) ? 1 : 0);
+
             if (defaultArea_.contains (e.getPosition()))
             {
                 if (reset_)
@@ -350,6 +386,12 @@ namespace osui
             y = juce::jlimit (kShade, juce::jmax (kShade, host->getHeight() - h - kShade), y);
 
             setBounds (x, y, w, h);
+
+            //  Where it landed, in the host's coordinates. A probe cannot read a
+            //  component, so this line is how a test knows where the plate's own
+            //  bottom "default" row is - see errasynth_value_entry_probe.py.
+            traceEntry ("place-xy", x, y);
+            traceEntry ("place-wh", w, h);
         }
 
         void applyStep (int notches)

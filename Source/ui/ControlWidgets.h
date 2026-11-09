@@ -724,6 +724,19 @@ namespace osui
 
         void mouseDown (const juce::MouseEvent& e) override
         {
+            // Where the value stood before this press, so a double-click can put
+            // it back: the two presses of a double-click travel a pixel or two,
+            // and on a 96-semitone parameter two pixels are four semitones - the
+            // plate would open on -4 and look like it had eaten the value.
+            //
+            // Recorded before the readout-box test below, and only for the first
+            // click of a burst: the box forwards its events here as a listener,
+            // so a press on the number would otherwise leave this holding the
+            // value of some earlier, unrelated press - and the plate would open
+            // on that instead of on the number under the cursor.
+            if (e.getNumberOfClicks() <= 1)
+                valueOnPress_ = getValue();
+
             // The readout box is read-only now, and it reports its events to this
             // slider as a listener - so without this line a press there would
             // start a drag measured from *the box's* origin, i.e. the dial would
@@ -794,6 +807,15 @@ namespace osui
             // that moved to the plate's own bottom line and to Reset in the
             // modulation menu (2026-11-09), which is what let one double-click
             // rule cover every numeric control in the editor.
+            //
+            // The value goes back to where the press found it first. A
+            // double-click is two drags that never moved, but JUCE reports a
+            // pixel of travel for the second press now and then, and one pixel
+            // of a 96-semitone range is two semitones. Undoing it here is what
+            // makes the plate open on the number the user was looking at.
+            if (valueOnPress_ != getValue())
+                setValue (valueOnPress_, juce::sendNotificationSync);
+
             if (entryRequest_)
                 entryRequest_();
         }
@@ -1232,6 +1254,9 @@ namespace osui
         juce::Label* readoutBox_ = nullptr; // the read-only number under the dial
         bool editing_ = false;              // the entry plate is open on this control
         std::function<void()> entryRequest_; // the cell's "open the plate" action
+        // The value the first press of a click found, so a double-click can put
+        // it back before the plate opens - see mouseDown / mouseDoubleClick.
+        double valueOnPress_ = 0.0;
 
         std::function<moddrag::CollarHit (float)> collarProbe_;
         std::function<void (int)> collarHover_;       // -1 = nothing under the pointer
