@@ -1940,13 +1940,22 @@ namespace osui
     // keys, five black, the octave's missing black key at pair 2 (between E and
     // F), the black row raised by 0.866 of a key and the white row hung below
     // it. `area` is the band the keys are centred in.
+    //
+    // The three ratios are named at file scope because the call-out's *size* is
+    // derived from them: layoutQuantizeKeys turns a width into a key size, and a
+    // panel that wants a given key size has to run the same arithmetic backwards.
+    // Two copies of these numbers is how the panel and its contents drift apart.
+    inline constexpr float kQuantizeKeyHeightMult = 0.86602540378f;
+    inline constexpr float kQuantizeKeyPaddingRatio = 0.03f;
+    inline constexpr float kQuantizeKeyOuterRatio = 0.11f;
+
     inline void layoutQuantizeKeys (juce::Rectangle<float>* bounds, juce::Rectangle<float> area)
     {
         constexpr int kWhiteKeys = 7;
         constexpr int kMissingBlackKey = 2;
-        constexpr float kHeightDifferenceMult = 0.86602540378f;
-        constexpr float kPaddingRatio = 0.03f;
-        constexpr float kOuterPaddingRatio = 0.11f;
+        constexpr float kHeightDifferenceMult = kQuantizeKeyHeightMult;
+        constexpr float kPaddingRatio = kQuantizeKeyPaddingRatio;
+        constexpr float kOuterPaddingRatio = kQuantizeKeyOuterRatio;
 
         const float width = area.getWidth();
         const float inner = width * kPaddingRatio;
@@ -2027,11 +2036,11 @@ namespace osui
             ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
             publishGeometry();
 
-            auto full = getLocalBounds().toFloat().reduced (0.5f);
-            g.setColour (osui::kTextBg);
-            g.fillRoundedRectangle (full, 5.0f);
-            g.setColour (osui::kBody.withAlpha (0.75f));
-            g.drawRoundedRectangle (full, 5.0f, 1.0f);
+            //  The plate is the call-out box's, not this component's:
+            //  CallOutBox draws a bubble path that is this component's bounds
+            //  expanded by 4.5px, so drawing a rounded rectangle here as well
+            //  produced a second, smaller plate inside the first with two rims
+            //  4.5px apart. See ErraSynthLookAndFeel::drawCallOutBoxBackground.
 
             // Vital's own title, so the same control reads the same in both.
             g.setColour (osui::kHeadingText);
@@ -2404,12 +2413,47 @@ namespace osui
                 return;
             }
 
-            // Vital's own proportions (transpose_quantize.cpp:222-226): four
-            // times the button's width, 0.6 of that in height. Floored and
-            // capped so a narrow train cell still gets a keyboard you can aim
-            // at and a wide panel cell does not get a comically large one.
-            const int w = juce::jlimit (200, 340, getWidth() * 4);
-            const int h = juce::roundToInt (w * 0.6f);
+            openKeyboard();
+        }
+
+        //  The snap keyboard, opened.
+        //
+        //  Named rather than inlined into mouseDown for the same reason
+        //  ERRA_SYNTH_SKIN_DESIGNER exists: a callout is a top-level window, so a
+        //  test cannot click it open and photograph it, and a UI check that
+        //  cannot open the panel cannot measure whether it still fits its
+        //  content. Everything below is unchanged from when it was the body of
+        //  mouseDown.
+        void openKeyboard()
+        {
+            //  Sized by what is in it, not by the cell that opened it.
+            //
+            //  This used to be vital's proportions (transpose_quantize.cpp:222-226):
+            //  four times the cell's width, 0.6 of that in height. Those are the
+            //  proportions of a *keyboard* - tall white keys that want to be
+            //  looked at - but this panel draws the twelve keys as dots, so every
+            //  one of those pixels went to the band above and below the two rows
+            //  and the dots ended up centred in a large empty plate. Measured at
+            //  a 43px train cell: 340x204 for content that needs 263x94.
+            //
+            //  So the width is derived from the key size the layout will produce,
+            //  which is the one number that decides how the panel reads.
+            //  layoutQuantizeKeys gives each key 0.6 of the inner width over
+            //  seven keys, so an inner width of 35/3 keys is the inverse of it.
+            constexpr float kKeySize = 22.0f;           // aims well at 100% and 75%
+            constexpr float kKeyToInnerWidth = 35.0f / 3.0f;
+            constexpr float kInset = 3.0f;              // QuantizeCallOut::resized
+            constexpr float kTitleHeight = 16.0f;
+            constexpr float kPillHeight = 24.0f;
+
+            const float innerWidth = kKeySize * kKeyToInnerWidth;
+            const float keyBand = kKeySize
+                                + kQuantizeKeyHeightMult
+                                    * (kKeySize + innerWidth * kQuantizeKeyPaddingRatio);
+
+            const int w = juce::roundToInt (innerWidth + 2.0f * kInset);
+            const int h = juce::roundToInt (kTitleHeight + keyBand + kPillHeight
+                                            + 2.0f * kInset);
 
             auto* callout = new QuantizeCallOut (proc_, name_, accent_);
             callout->setSize (w, h);
@@ -2417,8 +2461,21 @@ namespace osui
             juce::Component::SafePointer<QuantizeCell> safe (this);
             callout->onChanged = [safe] { if (safe != nullptr) safe->syncFromEngine(); };
 
-            juce::CallOutBox::launchAsynchronously (
+            auto& box = juce::CallOutBox::launchAsynchronously (
                 std::unique_ptr<juce::Component> (callout), getScreenBounds(), nullptr);
+
+            //  The box draws its own background, through the look-and-feel it
+            //  inherits - and a callout is parented to the desktop, so what it
+            //  inherits is JUCE's default, not this window's. Measured on the
+            //  running build: the plate came out rgb(31,42,47) at 0.94 alpha,
+            //  i.e. V4's dark one, with V4's shadow. Nothing above could fix
+            //  that from the content side, because QuantizeCallOut used to paint
+            //  a plate of its own over the top and no longer does.
+            //
+            //  setLookAndFeel re-runs resized() (CallOutBox::lookAndFeelChanged),
+            //  so the border and the bubble path are recomputed with our skin
+            //  rather than only the colours.
+            box.setLookAndFeel (&getLookAndFeel());
         }
 
         void paint (juce::Graphics& g) override

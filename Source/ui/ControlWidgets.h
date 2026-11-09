@@ -1050,6 +1050,23 @@ namespace osui
 
         const std::string& paramName() const { return name_; }
 
+        //  Where this box is, and how many rows it is about to offer.
+        //
+        //  A ComboBox records nothing about itself, so "the menu's rows are now
+        //  22px everywhere" is not checkable by a probe: it cannot find the box
+        //  to click. Published from showPopup rather than from resized() because
+        //  resized() runs while the row is still being placed, and the menu it
+        //  describes is opened later than that.
+        void showPopup() override
+        {
+            if (moddrag::traceEnabled())
+                moddrag::trace ("choicebox  param " + juce::String (name_)
+                                + "  screen " + getScreenBounds().toString()
+                                + "  items " + juce::String (getNumItems()));
+
+            juce::ComboBox::showPopup();
+        }
+
         void syncFromEngine()
         {
             if (details_ == nullptr)

@@ -58,6 +58,7 @@
 // ============================================================================
 
 #include <juce_gui_basics/juce_gui_basics.h>
+#include "Menu.h"                  // osui::menu: one way to open a popup
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -1030,7 +1031,7 @@ namespace osui
                         //  offer is its root - the one key the row already names
                         //  as its own centre. The map does have an axis, and
                         //  offers the key under the pointer instead.
-                        showZoneMenu (row, table_.rows[(size_t) row].root);
+                        showZoneMenu (row, table_.rows[(size_t) row].root, e.getScreenPosition());
                     }
                     return;
                 }
@@ -1041,7 +1042,7 @@ namespace osui
                     if (hit.zone >= 0)
                     {
                         selectRow (hit.zone);
-                        showZoneMenu (hit.zone, keyAt (p.x));
+                        showZoneMenu (hit.zone, keyAt (p.x), e.getScreenPosition());
                     }
                 }
 
@@ -1688,7 +1689,7 @@ namespace osui
         //  one-way and a 17px row has no space for a target that must be aimed
         //  at. The heading is the row's own name so the menu cannot be opened on
         //  one row and read as another.
-        void showZoneMenu (int row, int cutKey)
+        void showZoneMenu (int row, int cutKey, juce::Point<int> screenAt)
         {
             if (row < 0 || row >= table_.count())
                 return;
@@ -1733,10 +1734,13 @@ namespace osui
             //  preset load or a close would do it. SafePointer rather than
             //  `this` for that reason, not for style.
             juce::Component::SafePointer<SampleZoneOverlay> safe (this);
-            m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this),
-                             [safe, row, cutKey] (int result)
-                             {
-                                 if (safe == nullptr)
+            //  At the click. This overlay covers the whole sample area, so an
+            //  anchor on the overlay put the menu in its top-left corner - the
+            //  far side of the map from the row that was right-clicked.
+            osui::menu::showAt (m, *this, screenAt,
+                                [safe, row, cutKey] (int result)
+                                {
+                                    if (safe == nullptr)
                                      return;
 
                                  if (result == 1)

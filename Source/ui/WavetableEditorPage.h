@@ -1,5 +1,6 @@
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
+#include "Menu.h"                  // osui::menu: one way to open a popup
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -385,7 +386,7 @@ namespace osui
             {
                 if (e.mods.isPopupMenu())
                 {
-                    showWaveMenu();
+                    showWaveMenu (e.getScreenPosition());
                     return;
                 }
 
@@ -408,7 +409,7 @@ namespace osui
                 {
                     barHover_ = barAt (panel, p.x);
                     barHoverPanel_ = phase ? 1 : 0;
-                    showSpectrumMenu (phase);
+                    showSpectrumMenu (phase, e.getScreenPosition());
                     return;
                 }
 
@@ -440,7 +441,7 @@ namespace osui
 
                 if (e.mods.isPopupMenu())
                 {
-                    showFrameMenu (cell);
+                    showFrameMenu (cell, e.getScreenPosition());
                     return;
                 }
 
@@ -1256,7 +1257,7 @@ namespace osui
         // Vital's own organizer carries the same pair
         // (wavetable_organizer.cpp:495-501), with Remove disabled when there is
         // nothing under the pointer to remove.
-        void showFrameMenu (int cell)
+        void showFrameMenu (int cell, juce::Point<int> screenAt)
         {
             auto* component = selectedComponent();
             if (component == nullptr)
@@ -1270,8 +1271,9 @@ namespace osui
             menu.addSeparator();
             menu.addItem (3, "What can be done here");
 
-            menu.setLookAndFeel (&getLookAndFeel());    // its own window: see ErraSynthLookAndFeel.h
-            menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this),
+            //  At the click: the page is the whole overlay, so anchoring here put
+            //  every right-click menu in the page's own top-left corner.
+            osui::menu::showAt (menu, *this, screenAt,
                                 [this, cell] (int result)
                                 {
                                     if (result == 1 || result == 2)
@@ -2212,7 +2214,7 @@ namespace osui
         // (bar_editor.cpp), with its names and its meanings. Clear is the
         // spectrum's zero rather than silence - the table re-normalises on render,
         // the same note applyWaveCommand() carries for the canvas.
-        void showSpectrumMenu (bool phase)
+        void showSpectrumMenu (bool phase, juce::Point<int> screenAt)
         {
             juce::PopupMenu menu;
             menu.addItem (1, "Clear");
@@ -2222,8 +2224,7 @@ namespace osui
             menu.addItem (5, "Clear Even");
             menu.addItem (6, "Randomize");
 
-            menu.setLookAndFeel (&getLookAndFeel());    // its own window: see ErraSynthLookAndFeel.h
-            menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this),
+            osui::menu::showAt (menu, *this, screenAt,
                                 [this, phase] (int result)
                                 {
                                     if (result != 0)
@@ -2283,7 +2284,7 @@ namespace osui
             repaint();
         }
 
-        void showWaveMenu()
+        void showWaveMenu (juce::Point<int> screenAt)
         {
             juce::PopupMenu menu;
             menu.addItem (1, "Clear");
@@ -2292,8 +2293,7 @@ namespace osui
             menu.addSeparator();
             menu.addItem (4, "What can be drawn here");
 
-            menu.setLookAndFeel (&getLookAndFeel());    // its own window: see ErraSynthLookAndFeel.h
-            menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this),
+            osui::menu::showAt (menu, *this, screenAt,
                                 [this] (int result)
                                 {
                                     if (result == 0)

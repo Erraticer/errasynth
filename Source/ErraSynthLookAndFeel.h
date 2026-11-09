@@ -415,18 +415,110 @@ public:
     //
     //  A PopupMenu is still MADE of this: its window is a top-level component
     //  and resolves the *desktop* LookAndFeel rather than the editor's, so the
-    //  font below is only half the answer - every call site also hands its menu
-    //  this LookAndFeel (menu.setLookAndFeel (&getLookAndFeel()), one line at
-    //  each of the 18 showMenuAsync calls; two of them are helpers - showBarMenu
-    //  and runMenu - and take it from the component they were handed).
+    //  font below is only half the answer - the other half is that every menu
+    //  has to be told which LookAndFeel to use. That is no longer written at
+    //  each call site: ui/Menu.h does it once, and every popup in the editor
+    //  opens through it.
     juce::Font getPopupMenuFont() override
     {
         return osui::uifont::font (11.5f);
     }
 
+    //  ------------------------------------------------------------------
+    //  One row height for every menu, because nothing ever set one.
+    //
+    //  The font was already the same everywhere (above), but the rows were
+    //  not, and the mechanism is a single line inside JUCE:
+    //
+    //      juce_LookAndFeel_V2.cpp:1301  ->  .withStandardItemHeight (label.getHeight())
+    //      juce_LookAndFeel_V2.cpp:886   ->  idealHeight = standardMenuItemHeight
+    //      juce_LookAndFeel_V2.cpp:889   ->  idealWidth  = textWidth + idealHeight * 2
+    //
+    //  A ComboBox hands its own height in as the row height, so the row was
+    //  whatever the cell happened to be - and the width then followed from the
+    //  row, which is why the same 11.5px face looked like two different sizes
+    //  and why the same list padding was 24px in one menu and 64px in another.
+    //  Measured over the six menus in the report: rows of 32, 32, 32, 20 and 17
+    //  px, in three different paddings, from one font.
+    //
+    //  Overriding the *ideal size* rather than the options is deliberate: the
+    //  options hook only covers ComboBoxes, while every popup in the editor -
+    //  the bars' library lists, the matrix's source menus, the curve editors'
+    //  right-click menus - measures itself through this function.
+    //
+    //  The caller's height is ignored on purpose. A 30px mod box and a 17px
+    //  sync box now draw the same 22px rows, which is also what makes the
+    //  menus that are reached from *different* controls on the same row line up.
+    static constexpr int kMenuItemHeight      = 22;
+    static constexpr int kMenuSeparatorHeight = 9;
+
+    //  Left+right breathing room, in addition to the slot drawPopupMenuItem
+    //  reserves for a tick. That slot is `(height - 2) / 1.3` rounded, i.e. the
+    //  space a tick shape needs, and it is reserved for every item whether it
+    //  is ticked or not - which is what keeps ticked and unticked labels on one
+    //  left edge. The width has to include it or a long item is squeezed by
+    //  drawFittedText instead of being given a wider menu.
+    static constexpr int kMenuItemTextInset = 10;
+
+    void getIdealPopupMenuItemSizeWithOptions (const juce::String& text, bool isSeparator,
+                                               int, int& idealWidth, int& idealHeight,
+                                               const juce::PopupMenu::Options&) override
+    {
+        if (isSeparator)
+        {
+            idealWidth  = 50;
+            idealHeight = kMenuSeparatorHeight;
+            return;
+        }
+
+        const int tickSlot = juce::roundToInt ((float) (kMenuItemHeight - 2) / 1.3f);
+
+        idealHeight = kMenuItemHeight;
+        idealWidth  = juce::GlyphArrangement::getStringWidthInt (getPopupMenuFont(), text)
+                        + tickSlot + 2 * kMenuItemTextInset;
+    }
+
     juce::Font getAlertWindowFont() override
     {
         return osui::uifont::font (12.0f);
+    }
+
+    //  A call-out box is the third surface JUCE draws in a window of its own,
+    //  and V4's version of it is the dark scheme's: a black shadow at 0.7 alpha
+    //  through an 8px blur, then the widget background and a 2px outline on top.
+    //  Around a light plate that reads as a *hard black rim*, because the
+    //  bubble path is the content expanded by 4.5px and the plate's own window is
+    //  only as big as the path plus the 20px arrow margin - so the blur has
+    //  nowhere to fall and the part that lands inside the window is the densest
+    //  part of it. Measured on the TRANSPOSE SNAP call-out: the ring around the
+    //  plate ran #000000 to #2a2a2a.
+    //
+    //  Same plate as everything else here, with a shadow light enough to read as
+    //  depth rather than as a border.
+    void drawCallOutBoxBackground (juce::CallOutBox& box, juce::Graphics& g,
+                                   const juce::Path& path, juce::Image& cachedImage) override
+    {
+        if (cachedImage.isNull())
+        {
+            cachedImage = juce::Image (juce::Image::ARGB, box.getWidth(), box.getHeight(), true);
+            juce::Graphics shadowGraphics (cachedImage);
+            juce::DropShadow (juce::Colours::black.withAlpha (0.16f), 7, { 0, 3 })
+                .drawForPath (shadowGraphics, path);
+        }
+
+        g.drawImageAt (cachedImage, 0, 0);
+
+        g.setColour (oslaf::kTextBg);
+        g.fillPath (path);
+        g.setColour (oslaf::kBody.withAlpha (0.75f));
+        g.strokePath (path, juce::PathStrokeType (1.0f));
+    }
+
+    //  V2's 9px is the dark scheme's roundness on a 20px border. 6 matches the
+    //  panels underneath it.
+    float getCallOutBoxCornerSize (const juce::CallOutBox&) override
+    {
+        return 6.0f;
     }
 
     //  Sized with the same face that drawTooltip draws with.  JUCE's own

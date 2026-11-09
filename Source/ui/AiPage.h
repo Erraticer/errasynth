@@ -1,6 +1,7 @@
 #pragma once
 
 #include <juce_gui_basics/juce_gui_basics.h>
+#include "Menu.h"                  // osui::menu: one way to open a popup
 
 // The log's tool cards animate their own height. JUCE 8's animation code runs
 // off the vblank of the display the component is on, which is the whole reason
@@ -1702,9 +1703,8 @@ private:
             juce::PopupMenu menu;
             menu.addItem (1, "Copy");
 
-            menu.setLookAndFeel (&getLookAndFeel());    // its own window: see ErraSynthLookAndFeel.h
-            menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this),
-                                [payload] (int choice)
+            osui::menu::show (menu, *this,
+                              [payload] (int choice)
             {
                 if (choice == 1)
                     juce::SystemClipboard::copyTextToClipboard (payload);
@@ -2505,9 +2505,8 @@ private:
         // The address is captured by value and the component by SafePointer:
         // the menu outlives this call, and an entry list that changed while it
         // was open would make a positional id point at the wrong row.
-        menu.setLookAndFeel (&getLookAndFeel());    // its own window: see ErraSynthLookAndFeel.h
-        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&box_),
-                            [safe = juce::Component::SafePointer<PresetRow> (this), urls] (int choice)
+        osui::menu::show (menu, box_,
+                          [safe = juce::Component::SafePointer<PresetRow> (this), urls] (int choice)
         {
             if (safe != nullptr && choice > 0 && choice <= urls.size() && safe->onForget)
                 safe->onForget (urls[choice - 1]);
@@ -3681,9 +3680,8 @@ public:
             urls.add (c.baseUrl);
         }
 
-        menu.setLookAndFeel (&getLookAndFeel());    // its own window: see ErraSynthLookAndFeel.h
-        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&genBox_),
-                            [safe = juce::Component::SafePointer<AiPage> (this), urls] (int choice)
+        osui::menu::show (menu, genBox_,
+                          [safe = juce::Component::SafePointer<AiPage> (this), urls] (int choice)
         {
             if (safe != nullptr && choice > 0 && choice <= urls.size())
             {

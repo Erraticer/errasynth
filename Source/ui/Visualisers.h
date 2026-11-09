@@ -9,6 +9,7 @@
 #include <vector>
 #include "ControlCells.h"
 #include "ModDrag.h"
+#include "Menu.h"                   // osui::menu::show/showAt: one way to open a menu
 #include "ErraSynthTheme.h"
 #include "NeuStyle.h"
 #include "futils.h"
@@ -822,21 +823,26 @@ namespace osui
     // callable rather than a std::function: a lambda does not deduce to one, and
     // asking every caller to spell the type out is how a helper stops being
     // worth having.
+    //
+    // `anchor` is the pill, not the bar: a menu is left-aligned under its target
+    // (juce_PopupMenu.cpp:856-882), and on a strip that is 300px wide the
+    // difference between "under the name I clicked" and "under the strip" is
+    // the difference between two clicks that look like they belong to different
+    // features. The one caller that passes a view instead of a pill is the
+    // view's own right-click menu, where the view *is* what was clicked.
     template <typename Owner, typename OnChosen>
-    inline void showBarMenu (juce::Component& bar, juce::PopupMenu menu, Owner* owner,
+    inline void showBarMenu (juce::Component& anchor, juce::PopupMenu menu, Owner* owner,
                              OnChosen onChosen)
     {
         juce::Component::SafePointer<Owner> safe (owner);
-        //  From the bar: a menu is its own window and would otherwise resolve
-        //  the desktop LookAndFeel rather than this one. One line here covers
-        //  every bar that opens a menu through this helper.
-        menu.setLookAndFeel (&bar.getLookAndFeel());
-        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&bar),
-                            [safe, onChosen] (int result)
-                            {
-                                if (safe != nullptr && result > 0)
-                                    onChosen (*safe, result);
-                            });
+        //  From the anchor: a menu is its own window and would otherwise resolve
+        //  the desktop LookAndFeel rather than this one. One call here covers
+        //  every bar that opens a menu through this helper - see ui/Menu.h.
+        osui::menu::show (menu, anchor, [safe, onChosen] (int result)
+        {
+            if (safe != nullptr && result > 0)
+                onChosen (*safe, result);
+        });
     }
 
     // The `< name >` strip along a WaveView's top edge. The arrows step through
@@ -1353,6 +1359,15 @@ namespace osui
                 name_->setBounds (r.reduced (1, 0));
             }
         }
+
+        //  The name pill itself - what a menu about this bar should hang from.
+        //
+        //  Passing the whole bar as the target put the library list at the top
+        //  *left* of the strip, up to 340px away from the pill that was clicked,
+        //  because JUCE left-aligns a menu with its target and the target was
+        //  the bar. The pill is the thing the pointer is on; it is also what the
+        //  menu is about.
+        juce::Component& namePill() { return *name_; }
 
         // Published on every sync rather than from resized(): resized() runs
         // during layout, before the bar is on screen, so a test that watched
@@ -3920,7 +3935,7 @@ namespace osui
             if (tables_.empty())
             {
                 top.addItem (-1, "no wavetables found", false, false);
-                showBarMenu (bar_, std::move (top), this, [] (WaveView&, int) {});
+                showBarMenu (bar_.namePill(), std::move (top), this, [] (WaveView&, int) {});
                 return;
             }
 
@@ -4010,7 +4025,7 @@ namespace osui
                 top.addSubMenu (lib.name, byFolder, true, nullptr, lib.name == currentLib);
             }
 
-            showBarMenu (bar_, std::move (top), this,
+            showBarMenu (bar_.namePill(), std::move (top), this,
                          [] (WaveView& v, int result)
                          {
                              const int index = result - 1;
@@ -6213,7 +6228,7 @@ namespace osui
 
             if (e.mods.isPopupMenu())
             {
-                showMenu (activePoint_);
+                showMenu (activePoint_, e.getScreenPosition());
                 activePoint_ = activePower_ = -1;
                 repaint();
                 return;
@@ -6534,7 +6549,7 @@ namespace osui
             return best;
         }
 
-        void showMenu (int point)
+        void showMenu (int point, juce::Point<int> screenAt)
         {
             juce::PopupMenu menu;
             if (point > 0 && point < (int) points_.size() - 1)
@@ -6547,8 +6562,10 @@ namespace osui
             menu.addSeparator();
             menu.addItem (4, "Reset every power");
 
-            menu.setLookAndFeel (&getLookAndFeel());    // its own window: see ErraSynthLookAndFeel.h
-            menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this),
+            //  At the click, not at the view's top-left corner: this view is
+            //  most of the page, and a menu that opened 400px away from the
+            //  point that was right-clicked read as belonging to something else.
+            osui::menu::showAt (menu, *this, screenAt,
                                 [this, point] (int result)
                                 {
                                     if (result == 0 || line_ == nullptr)
@@ -8182,7 +8199,7 @@ namespace osui
             if (hits.empty())
             {
                 top.addItem (-1, "no samples found", false, false);
-                showBarMenu (bar_, std::move (top), this, [] (SampleView&, int) {});
+                showBarMenu (bar_.namePill(), std::move (top), this, [] (SampleView&, int) {});
                 return;
             }
 
@@ -8221,7 +8238,7 @@ namespace osui
             for (const auto& name : order)
                 top.addSubMenu (name, groups[name], true, nullptr, name == currentGroup);
 
-            showBarMenu (bar_, std::move (top), this,
+            showBarMenu (bar_.namePill(), std::move (top), this,
                          [hits] (SampleView& v, int result)
                          {
                              const int index = result - 1;
@@ -8901,14 +8918,15 @@ namespace osui
 
             // Anchored on the grip rather than on the mouse: the menu belongs to
             // the fade, and a click that moved a pixel should not move the menu
-            // with it.
+            // with it. The rectangle is what keeps that; showAt would collapse
+            // it to the point.
             const auto origin = getScreenBounds().getPosition();
             const auto c = fadeCentre (isIn);
-            menu.setLookAndFeel (&getLookAndFeel());    // its own window: see ErraSynthLookAndFeel.h
-            menu.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (
-                                    juce::Rectangle<int> (origin.getX() + (int) c.x - 24,
-                                                          origin.getY() + (int) c.y - 8, 48, 16)),
-                                [this, isIn] (int result)
+            osui::menu::showWith (menu, *this,
+                                  juce::PopupMenu::Options().withTargetScreenArea (
+                                      juce::Rectangle<int> (origin.getX() + (int) c.x - 24,
+                                                            origin.getY() + (int) c.y - 8, 48, 16)),
+                                  [this, isIn] (int result)
                                 {
                                     if (result <= 0)
                                         return;
@@ -9019,13 +9037,8 @@ namespace osui
             juce::PopupMenu menu;
             menu.addItem (1, "Save as...");
 
-            //  Its own window, so it does not inherit this component's skin -
-            //  the same line every popup in the editor carries.
-            menu.setLookAndFeel (&getLookAndFeel());
-
             juce::Component::SafePointer<SampleView> safe (this);
-            menu.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (
-                                    juce::Rectangle<int> (screenAt.x, screenAt.y, 1, 1)),
+            osui::menu::showAt (menu, *this, screenAt,
                                 [safe] (int result)
                                 {
                                     if (safe == nullptr || result <= 0)
@@ -11383,7 +11396,7 @@ namespace osui
                                 model == currentModel);
             }
 
-            showBarMenu (bar_, std::move (top), this,
+            showBarMenu (bar_.namePill(), std::move (top), this,
                          [] (FilterResponseView& v, int result)
                          {
                              const int id = result - 1;

@@ -1,5 +1,6 @@
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
+#include "Menu.h"                  // osui::menu: one way to open a popup
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -632,20 +633,20 @@ namespace moddrag
                 add (root, "Show in matrix", true, false, showInMatrix_);
             }
 
-            juce::PopupMenu::Options options;
-            if (safeAnchor != nullptr)
-            {
-                options = options.withTargetComponent (safeAnchor);
-                //  A menu is its own window and would otherwise resolve the
-                //  desktop LookAndFeel - see ErraSynthLookAndFeel.h.
-                root.setLookAndFeel (&safeAnchor->getLookAndFeel());
-            }
-
-            root.showMenuAsync (options, [actions] (int result)
+            auto onResult = [actions] (int result)
             {
                 if (result >= 1 && result <= (int) actions->size())
                     (*actions)[(size_t) result - 1]();
-            });
+            };
+
+            //  Under the cell that was right-clicked. When there is no anchor
+            //  at all - a menu built before the target was known - it still has
+            //  to open, so the unanchored path stays; see ui/Menu.h for why the
+            //  anchoring call also carries the LookAndFeel.
+            if (safeAnchor != nullptr)
+                osui::menu::show (root, *safeAnchor, onResult);
+            else
+                root.showMenuAsync (juce::PopupMenu::Options(), onResult);
         }
 
         // ---- the state a cell draws with ------------------------------------
