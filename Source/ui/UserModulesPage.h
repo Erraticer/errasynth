@@ -717,6 +717,20 @@ namespace osui
                 return std::abs ((double) baseValue() - getValue()) > 1.0e-4;
             }
 
+            //  这个槽上有没有一条**真在起作用**的连接：有量、没被旁路。
+            //
+            //  refreshConnections() 在每一拍的这个调用之前先跑，所以 pending_
+            //  就是当前的连接表 —— 不必再问引擎一次（问出来的
+            //  getNumModulations() 把旁路掉的连接也算进去了）。
+            bool hasActiveModulation() const
+            {
+                for (const auto& p : pending_)
+                    if (! p.bypassed && std::abs (p.amount) > 1.0e-6)
+                        return true;
+
+                return false;
+            }
+
             // Called on the page's timer.  Reads the engine's own link table
             // rather than keeping a second copy of it, so a connection made
             // anywhere else - the matrix, a preset load - shows up here too.
@@ -2252,33 +2266,46 @@ namespace osui
                     if (auto* slot = dynamic_cast<SlotKnob*> (k.get()))
                         slot->refreshConnections();
 
-                for (int i = 0; i < (int) knobs_.size(); ++i)
-                    if (auto* slot = dynamic_cast<SlotKnob*> (knobs_[(size_t) i].get()))
-                        slot->syncFromEngine (host_.pendingValue (cellParams_[(size_t) i]));
-
-                // ★ A disconnected slot stops being pushed - UserModuleRack::
-                //   pushSlotValues only speaks for a slot while something is
-                //   connected to it, which is what keeps an idle slot from
-                //   dragging every dial down to its 0 default.  The cost is that
-                //   the module keeps the last modulated value forever, so the dial
-                //   on screen would go on lying about the sound.  Pull the module
-                //   back to the dial the moment the connection goes away.
+                // ★★ 每个旋钮这一拍显示什么、要不要把 base 推回模块。
                 //
-                //   ★★ The *base*, not the value the dial is showing. After the
-                //   disconnect the module still holds the last modulated value and
-                //   the dial was last told to show it, so pushing that back would
-                //   freeze the sound at the very value this is here to undo.
+                //   两件事叠在一起，缺一个就会出现"旋钮停在某个值上回不去"：
+                //
+                //   ① 槽里的数是从引擎的 mono 调制求和缓冲读的。**没有声部在跑的
+                //      时候那张缓冲不重算**，读到的是最后一个音释放那一瞬的残值 ——
+                //      PluginProcessor.cpp 的 drivenControlValue() 为同一件事写过
+                //      注释（实测 distortion_drive 在最后一个音释放 8 秒后仍读
+                //      32.77）。Vital 自己的编辑器遇到这个条件时回落到旋钮自己存的
+                //      值，这里照抄同一条规则。
+                //   ② 一条连接被 **bypass** 之后仍然挂在调制表上，于是
+                //      SynthModule::updateAllModulationSwitches() 的
+                //      `connectedInputs() > 1` 依然成立、开关仍然是 1，
+                //      UserModuleRack 就一直认为这个槽"被调制着"，每块把冻结的求和
+                //      值再写一次。先前这里用的是 getNumModulations() > 0 —— 它数的
+                //      正是"挂在表上的连接数"，旁路的那条也占一个 —— 所以旁路之后
+                //      这条回落路径从来没执行过。
+                //      实测（装机版，22:57 构建）：挂 LFO 指针动 32 px，旁路后
+                //      0 px 不动，断开后才动 32 px 回到原位。
+                const bool voices = proc_.voicesActive();
+
                 for (int i = 0; i < (int) knobs_.size(); ++i)
                 {
-                    const int param = paramOfCell (i);
-                    const bool live = proc_.engine().getNumModulations (
-                                          userModSlotName (position_, param)) > 0;
+                    auto* slot = dynamic_cast<SlotKnob*> (knobs_[(size_t) i].get());
+                    if (slot == nullptr)
+                        continue;
 
-                    if (slotWasConnected_[(size_t) i] && ! live)
-                        if (auto* slot = dynamic_cast<SlotKnob*> (knobs_[(size_t) i].get()))
-                            host_.setParameter (param, slot->baseValue());
+                    const int   param  = paramOfCell (i);
+                    const bool  driven = voices && slot->hasActiveModulation();
+                    const float base   = slot->baseValue();
 
-                    slotWasConnected_[(size_t) i] = live;
+                    slot->syncFromEngine (driven ? host_.pendingValue (param) : base);
+
+                    //  下降沿（调制真的不再起作用了）把 base 推回模块一次。
+                    //  ★ 推 base 而不是旋钮此刻显示的数：后者正是被冻结的那一个，
+                    //    把它写回去等于把要撤销的东西再确认一遍。
+                    if (slotWasConnected_[(size_t) i] && ! driven)
+                        host_.setParameter (param, base);
+
+                    slotWasConnected_[(size_t) i] = driven;
                 }
 
                 // The meters, on the same tick as the dials: a level that
@@ -3511,16 +3538,23 @@ namespace osui
             }
 
             //  在建旋钮**之前**读一遍 sidecar，把声明成自绘控件的参数挑出来 ——
-            //  它们不该再占一个旋钮格位。目前两类：`keys`（一个八度的 12 个琴键）
-            //  和 `range`（lo / hi 两条线）。读不到文件就什么也不做（没有 sidecar
-            //  的模块行为完全不变）。
+            //  它们不该再占一个旋钮格位。目前三类：`keys`（一个八度的 12 个琴键）、
+            //  `range`（lo / hi 两条线）和 `eq`（范围轴上那个节点的位置 / 增益 / Q）。
+            //  读不到文件就什么也不做（没有 sidecar 的模块行为完全不变）。
             //
-            //  ★ 2026-11-09：`range` 里的参数**只在没有被 `param` 显式声明时才摘**。
-            //    原因：scale_lock 把 lo / hi 同时放到两个地方 —— 谱窗里能拖两根线，
-            //    右边还有两个旋钮做精调。起初 range 无条件摘参数，于是那两个旋钮
+            //  ★★ 这个函数是**唯一**能让一个参数不建旋钮的地方。宿主先给每个参数
+            //    建旋钮、再由 sidecar 挪位；`param` 条目只负责给坐标，删掉它不会
+            //    删掉旋钮，那颗旋钮只是留在默认格位上(layoutFromSidecar 末尾：
+            //    "a cell the sidecar does not mention keeps its grid position"）。
+            //    所以把 eqFreq / eqGain / eqQ 的 `param` 条目撤掉之后，它们必须
+            //    继续留在 `eq` 数组里，否则三颗旋钮会掉回网格、压到琴键上。
+            //
+            //  ★ 2026-11-09：`range` / `eq` 里的参数**只在没有被 `param` 显式声明时
+            //    才摘**。原因：scale_lock 曾把 lo / hi 同时放到两个地方 —— 谱窗里
+            //    能拖两根线，右边另有两个旋钮做精调。起初无条件摘，于是那两个旋钮
             //    根本不会被创建（cellForParam 找不到，静默丢弃），而 sidecar 里
-            //    明明写着它们。现在"显式声明"赢过"默认摘除"：
-            //    只有 range 独占那两个参数时，才让它们退化成纯拖拽。
+            //    明明写着它们。现在"显式声明"赢过"默认摘除" —— 这也让"图上拖 + 旋钮
+            //    精调"和"只有图上拖"两种模块用同一套规则，不必再分叉。
             void preScanWidgets()
             {
                 widgetParams_.clear();
@@ -3564,6 +3598,25 @@ namespace osui
 
                     //  `range`：只有没被 param 条目认领的参数才摘。
                     if (const auto arr = itemVar.getProperty ("range", juce::var()); arr.isArray())
+                    {
+                        for (const auto& nameVar : *arr.getArray())
+                        {
+                            const int idx = paramIndexByName (nameVar.toString());
+                            if (idx >= 0
+                                && std::find (knobParams.begin(), knobParams.end(), idx)
+                                       == knobParams.end())
+                                widgetParams_.push_back (idx);
+                        }
+                    }
+
+                    //  `eq`：范围轴上那个可拖节点的三个参数（位置 / 增益 / Q）。
+                    //  ★ 这段是后补的，而且**不补就是一个看得见的 bug**：宿主是先给
+                    //    每个参数建旋钮、再由 sidecar 挪位（见 layoutFromSidecar 末尾
+                    //    "a cell the sidecar does not mention keeps its grid position"）。
+                    //    所以删掉某参数的 `param` 条目**不等于**删掉它的旋钮 —— 那颗旋钮
+                    //    会留在一个默认格位上，压到琴键左边去。eq 三个参数只在 `eq`
+                    //    数组里出现，之前没人扫，正是这个坑。
+                    if (const auto arr = itemVar.getProperty ("eq", juce::var()); arr.isArray())
                     {
                         for (const auto& nameVar : *arr.getArray())
                         {
