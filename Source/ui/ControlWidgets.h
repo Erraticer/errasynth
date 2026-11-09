@@ -351,8 +351,18 @@ namespace osui
             accent_ = accent;
 
             setSliderStyle (juce::Slider::RotaryVerticalDrag);
-            setTextBoxStyle (juce::Slider::TextBoxBelow, false, kReadoutBoxWidth, osui::metrics::kKnobValue);
-            setDoubleClickReturnValue (true, details_ ? details_->default_value : 0.0);
+            // Read-only on purpose: the box is the *display*, and typing a value
+            // happens in the floating entry plate (see ValueEntry.h) rather than
+            // in JUCE's own 12px-high label editor. A read-only label does not
+            // start an editor on a click, and it still reports a double-click to
+            // its mouse listeners - which is how the plate is asked for.
+            setTextBoxStyle (juce::Slider::TextBoxBelow, true, kReadoutBoxWidth, osui::metrics::kKnobValue);
+            // JUCE's own "double-click returns to default" is off: double-click
+            // is the typed-value gesture now (2026-11-09), and with this on the
+            // plate would open over a value the gesture had already reset. The
+            // way back to default is the plate's bottom line, or Reset in the
+            // modulation menu.
+            setDoubleClickReturnValue (false, details_ ? details_->default_value : 0.0);
             ostheme::skinColour (*this, juce::Slider::rotarySliderFillColourId, accent);
             ostheme::skinColour (*this, juce::Slider::thumbColourId, accentTip);
             setColour (juce::Slider::textBoxBackgroundColourId, juce::Colours::transparentBlack);
@@ -402,6 +412,7 @@ namespace osui
         void resized() override
         {
             juce::Slider::resized();
+            hookReadoutBox();
             updateText();
         }
 
@@ -433,8 +444,13 @@ namespace osui
                 syncing_ = true;
                 setValue ((double) shown, juce::dontSendNotification);
                 syncing_ = false;
-                // the readout has to follow even when the value rounds to the same text
-                updateText();
+                // The readout has to follow even when the value rounds to the
+                // same text - except while the entry plate is open, where
+                // rewriting the field would eat what is being typed. Only the
+                // text is held: the dial keeps following the modulation, so the
+                // user can still see what the sound is doing.
+                if (! editing_)
+                    updateText();
                 repaint();
             }
             live_ = live;
@@ -511,6 +527,163 @@ namespace osui
         //  text has to be budgeted against that box, not against this slider's.
         juce::String readoutTextFor (int widthPx) { return displayText (getValue(), widthPx); }
 
+        // ---- the typed-value plate ------------------------------------------
+        //  What the floating entry plate (ValueEntry.h) needs from this control.
+        //  Assembled by the cell, which owns the geometry and the double-click;
+        //  nothing in this class knows the plate exists.
+        //
+        //  Text rather than a number on the way in, deliberately: what the user
+        //  typed may carry a unit ("50%") or want the ramp that only parseText
+        //  knows about, and one parser for both the plate and JUCE's own text
+        //  path is what keeps them from disagreeing.
+        juce::String entryName() const
+        {
+            return details_ != nullptr ? juce::String (details_->display_name)
+                                       : juce::String (name_);
+        }
+
+        juce::String entryUnits() const
+        {
+            return details_ != nullptr ? juce::String (details_->display_units) : juce::String();
+        }
+
+        // kIndexed and the labelled parameters are the two that cannot hold a
+        // fraction - the same test the wheel makes, for the same reason.
+        bool entryWholeUnits() const
+        {
+            return details_ != nullptr
+                && (details_->value_scale == vital::ValueDetails::kIndexed
+                    || details_->string_lookup != nullptr);
+        }
+
+        // The field's starting text: displayed units, and enough decimals to be
+        // worth editing. Nothing is shortened - the plate has room, unlike the
+        // 12px box under the dial.
+        juce::String entryText() const
+        {
+            if (details_ == nullptr)
+                return formatNumber (getValue());
+
+            const double shown = toDisplayed (getValue(), *details_);
+            if (entryWholeUnits())
+                return juce::String (juce::roundToInt (shown));
+
+            const double a = std::abs (shown);
+            const int dec = a >= 1000.0 ? 1 : (a >= 10.0 ? 2 : 3);
+            return juce::String (shown, dec);
+        }
+
+        juce::String entryRange() const
+        {
+            if (details_ == nullptr)
+                return {};
+
+            const double a = toDisplayed (details_->min, *details_);
+            const double b = toDisplayed (details_->max, *details_);
+            const int dec = entryWholeUnits() ? 0
+                                              : (std::abs (juce::jmax (a, b)) >= 10.0 ? 1 : 2);
+
+            // jmin/jmax, not a and b: display_invert turns the range inside out
+            // (a frequency reads 1/v), and a hint saying "20 kHz - 20 Hz" is
+            // worse than no hint.
+            auto s = juce::String (juce::jmin (a, b), dec) + " - "
+                   + juce::String (juce::jmax (a, b), dec);
+
+            const auto u = shortenUnits (juce::String (details_->display_units));
+            if (u.isNotEmpty())
+                s += " " + u;
+            return s;
+        }
+
+        juce::String entryDefault() const
+        {
+            if (details_ == nullptr)
+                return {};
+
+            const double d = toDisplayed (details_->default_value, *details_);
+            auto s = juce::String ("default ")
+                   + juce::String (d, entryWholeUnits() ? 0 : (std::abs (d) >= 10.0 ? 1 : 2));
+
+            const auto u = shortenUnits (juce::String (details_->display_units));
+            if (u.isNotEmpty())
+                s += " " + u;
+            return s;
+        }
+
+        juce::Colour entryAccent() const { return (juce::Colour) accent_; }
+
+        // Everything the field carries, parsed. parseText already reads "%" and
+        // runs fromDisplayed, so a value typed here and a value typed into
+        // JUCE's own box land on the same raw number.
+        void commitEntryText (const juce::String& text)
+        {
+            if (details_ == nullptr)
+                return;
+
+            double raw = parseText (text);
+            if (! std::isfinite (raw))
+                return;
+
+            raw = juce::jlimit ((double) details_->min, (double) details_->max, raw);
+            if (entryWholeUnits())
+                raw = std::round (raw);
+
+            setValue (raw, juce::sendNotificationSync);
+            updateText();
+            repaint();
+        }
+
+        // One arrow key in the plate: the same arithmetic as a wheel notch, so
+        // the two gestures cannot disagree about what a step is. Returns the new
+        // value in displayed units.
+        double stepEntry (double shown, int notches)
+        {
+            if (details_ == nullptr)
+                return shown;
+
+            double raw = fromDisplayed (shown, *details_);
+            if (! std::isfinite (raw))
+                return shown;
+
+            raw = juce::jlimit ((double) details_->min, (double) details_->max, raw);
+            const double span = (double) details_->max - (double) details_->min;
+
+            double next = entryWholeUnits()
+                              ? std::round (raw) + (notches > 0 ? 1.0 : -1.0)
+                              : raw + (double) notches * kWheelTravelPerNotch * span;
+
+            next = juce::jlimit ((double) details_->min, (double) details_->max, next);
+            return toDisplayed (next, *details_);
+        }
+
+        void resetToDefault()
+        {
+            if (details_ == nullptr)
+                return;
+
+            setValue ((double) details_->default_value, juce::sendNotificationSync);
+            updateText();
+            repaint();
+        }
+
+        // Held while the plate is up - see syncFromEngine: the text is not
+        // rewritten from under the caret, the dial keeps moving regardless.
+        void setEditing (bool on)
+        {
+            if (on == editing_)
+                return;
+
+            editing_ = on;
+            if (! on)
+                updateText();
+        }
+
+        bool isEditing() const noexcept { return editing_; }
+
+        // The cell decides what a double-click means; this is only how it gets
+        // told that one happened.
+        void setEntryRequestHandler (std::function<void()> fn) { entryRequest_ = std::move (fn); }
+
         // ---- the collar: retuning a connection on the control itself ---------
         //  A connection can already be *seen* on the dial - that is what the
         //  collar is for - but seeing it is not the same as being able to change
@@ -551,6 +724,14 @@ namespace osui
 
         void mouseDown (const juce::MouseEvent& e) override
         {
+            // The readout box is read-only now, and it reports its events to this
+            // slider as a listener - so without this line a press there would
+            // start a drag measured from *the box's* origin, i.e. the dial would
+            // jump to whatever angle that corner happens to mean. A press on the
+            // number does nothing until it becomes a double-click.
+            if (e.eventComponent == readoutBox_)
+                return;
+
             // Left only. A right press in the collar is still the modulation
             // menu, which the cell opens from its own listener.
             if (e.mods.isLeftButtonDown() && claimCollar (e.getPosition()))
@@ -561,6 +742,10 @@ namespace osui
 
         void mouseDrag (const juce::MouseEvent& e) override
         {
+            // See mouseDown: a drag that began on the number is not the dial's.
+            if (e.eventComponent == readoutBox_)
+                return;
+
             if (collarGrabbed_)
             {
                 // Up is deeper, matching the dial underneath and every other
@@ -581,6 +766,9 @@ namespace osui
 
         void mouseUp (const juce::MouseEvent& e) override
         {
+            if (e.eventComponent == readoutBox_)
+                return;
+
             if (collarGrabbed_)
             {
                 collarGrabbed_ = false;
@@ -595,17 +783,32 @@ namespace osui
 
         void mouseDoubleClick (const juce::MouseEvent& e) override
         {
-            // The dial's double-click returns it to its default value. In the
-            // collar that would reset a value the user was not aiming at.
+            // The collar is the modulation's: a double-click in the band is a
+            // miss aimed at a connection, not a request to type a value.
             moddrag::CollarGeometry geo;
-            if (inCollar (e.getPosition(), &geo))
+            if (e.eventComponent == this && inCollar (e.getPosition(), &geo))
                 return;
 
-            juce::Slider::mouseDoubleClick (e);
+            // Everything else - the dial, the readout box, the padding around
+            // them - is "type this value". The gesture used to reset to default;
+            // that moved to the plate's own bottom line and to Reset in the
+            // modulation menu (2026-11-09), which is what let one double-click
+            // rule cover every numeric control in the editor.
+            if (entryRequest_)
+                entryRequest_();
         }
 
         void mouseMove (const juce::MouseEvent& e) override
         {
+            // A move over the readout box is in the box's coordinates, which
+            // would be read as a position on the dial. Nothing there is the
+            // collar, and the cursor is the box's own I-beam.
+            if (e.eventComponent == readoutBox_)
+            {
+                setHoverIndex (-1);
+                return;
+            }
+
             updateHover (e.getPosition());
             juce::Slider::mouseMove (e);
         }
@@ -782,6 +985,44 @@ namespace osui
         }
 
     private:
+        // The number under the dial is a child label JUCE builds for us, and it
+        // is read-only - so a click on it goes nowhere unless this slider is
+        // listening. Found by walking the children rather than by keeping the
+        // pointer from setTextBoxStyle, because the LookAndFeel destroys and
+        // re-creates the label on every skin change.
+        void hookReadoutBox()
+        {
+            juce::Label* box = nullptr;
+            for (auto* c : getChildren())
+                if (auto* l = dynamic_cast<juce::Label*> (c))
+                {
+                    box = l;
+                    break;
+                }
+
+            if (box == readoutBox_)
+                return;
+
+            readoutBox_ = box;
+            if (box != nullptr)
+            {
+                box->addMouseListener (this, false);
+                // The only affordance a 12px box can carry: a text cursor. An
+                // outline would cost digits, and a tooltip needs a hover dwell
+                // the gesture does not have.
+                box->setMouseCursor (juce::MouseCursor::IBeamCursor);
+            }
+        }
+
+        // Re-attached, not remembered: juce_Slider's own lookAndFeelChanged
+        // drops the label and builds another, and a stale pointer here would be
+        // the label of the previous skin.
+        void lookAndFeelChanged() override
+        {
+            juce::Slider::lookAndFeelChanged();
+            hookReadoutBox();
+        }
+
         // The one place that decides whether this dial has a box under it.
         //
         // Two flags feed it - the dock's compact tier and the train's floating
@@ -798,7 +1039,7 @@ namespace osui
         {
             const bool none = compact_ || readoutHidden_;
             setTextBoxStyle (none ? juce::Slider::NoTextBox : juce::Slider::TextBoxBelow,
-                             false, none ? 0 : kReadoutBoxWidth,
+                             true, none ? 0 : kReadoutBoxWidth,
                              none ? 0 : osui::metrics::kKnobValue);
             updateText();
         }
@@ -988,6 +1229,9 @@ namespace osui
         float baseValue_ = 0.0f;     // the engine's own value, modulation excluded
         bool live_ = false;          // a modulator is currently moving the readout
         juce::Time lastWheelTime_;   // see mouseWheelMove: one wheel, one move
+        juce::Label* readoutBox_ = nullptr; // the read-only number under the dial
+        bool editing_ = false;              // the entry plate is open on this control
+        std::function<void()> entryRequest_; // the cell's "open the plate" action
 
         std::function<moddrag::CollarHit (float)> collarProbe_;
         std::function<void (int)> collarHover_;       // -1 = nothing under the pointer

@@ -546,6 +546,19 @@ namespace moddrag
 
             juce::PopupMenu root;
 
+            //  The two commands the double-click no longer carries (2026-11-09):
+            //  "type this value" and "back to the parameter's default". Above
+            //  everything else because they are about the control itself, and
+            //  the rest of the menu is about what is driving it.
+            if (setValueRequest_ != nullptr || resetRequest_ != nullptr)
+            {
+                add (root, "Set value...", setValueRequest_ != nullptr, false,
+                     [this] { if (setValueRequest_) setValueRequest_(); });
+                add (root, "Reset to default", resetRequest_ != nullptr, false,
+                     [this] { if (resetRequest_) resetRequest_(); });
+                root.addSeparator();
+            }
+
             if (mine.empty())
             {
                 add (root, "nothing is driving this yet", false, false, [] {});
@@ -693,6 +706,17 @@ namespace moddrag
         // exist, so a cell never has to know which tab index the matrix is.
         void setShowInMatrixHandler (std::function<void()> fn) { showInMatrix_ = std::move (fn); }
 
+        //  The two value commands a double-click used to cover. Installed only by
+        //  a cell that holds a number (KnobCell); a dropdown leaves them empty
+        //  and the menu shows neither, because a list's "default" is a word and
+        //  typing one is a different feature (see ValueEntry.h).
+        void setValueEntryRequests (std::function<void()> openEntry,
+                                    std::function<void()> resetToDefault)
+        {
+            setValueRequest_ = std::move (openEntry);
+            resetRequest_ = std::move (resetToDefault);
+        }
+
     private:
         bool isDestination() { return proc_.isModulationDestination (paramName_); }
 
@@ -797,6 +821,8 @@ namespace moddrag
         std::function<void (const std::string&, int)> onDropped_;
         std::function<void()> changed_;
         std::function<void()> showInMatrix_;
+        std::function<void()> setValueRequest_;   // "Set value..." - see setValueEntryRequests
+        std::function<void()> resetRequest_;      // "Reset to default"
         bool hot_ = false;
         bool hint_ = false;
 

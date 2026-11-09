@@ -10,6 +10,7 @@
 #include "ErraSynthTheme.h"
 #include "NeuStyle.h"
 #include "ValueBubble.h"
+#include "ValueEntry.h"               // the typed-value plate a double-click opens
 #include "synth_constants.h"          // vital::constants::kFormant - one of the dead rules
 
 // ============================================================================
@@ -513,6 +514,14 @@ namespace osui
             // aiming at the knob.
             knob_.addMouseListener (this, false);
             setChangeHandler ([this] { syncFromEngine(); repaint(); });
+
+            // Double-clicking any part of the control - the dial, the readout
+            // box, the padding - asks for the typed-value plate. The cell owns
+            // that decision because the plate needs a cell to hang off, and
+            // because a readout bar has no dial to click at all.
+            knob_.setEntryRequestHandler ([this] { requestValueEntry(); });
+            setValueEntryRequests ([this] { requestValueEntry(); },
+                                   [this] { knob_.resetToDefault(); });
 
             // A dial knows where it is sitting, so a source dropped on it takes
             // the travel that is left rather than a fixed amount. See
@@ -1253,20 +1262,67 @@ namespace osui
 
         void mouseDoubleClick (const juce::MouseEvent& e) override
         {
-            if (compact_)
-            {
-                knob_.setValue (knob_.getDoubleClickReturnValue(),
-                                juce::sendNotificationSync);
-
-                //  The bar has no dial to redraw itself, and syncFromEngine only
-                //  repaints when the value it reads *changes* - this write has
-                //  already put the default in the engine, so the next poll sees no
-                //  change and the number sat on the frame from before the
-                //  double-click. Same defect as the drag above, same line.
-                repaint();
+            //  The dial answered this already and asked for the plate on the way;
+            //  this cell is its mouse listener and would otherwise ask twice.
+            if (e.eventComponent == &knob_)
                 return;
-            }
-            juce::Component::mouseDoubleClick (e);
+
+            //  Everything else the cell shows - a readout bar, the caption, the
+            //  padding - is the same request. One gesture, dials and bars alike.
+            requestValueEntry();
+        }
+
+        //  The typed-value plate, asked for from a dial, a readout bar, or the
+        //  modulation menu's "Set value...". One path, so the three cannot
+        //  disagree about which value the field starts from.
+        void requestValueEntry()
+        {
+            auto* entry = findValueEntry (*this);
+            if (entry == nullptr)
+                return;
+
+            //  The hover reading sits exactly where the plate would open.
+            if (auto* bubble = findValueBubble (*this))
+                bubble->hideFor (caption_);
+
+            ValueEntry::Spec spec;
+            spec.name     = knob_.entryName();
+            spec.units    = knob_.entryUnits();
+            spec.text     = knob_.entryText();
+            spec.range    = knob_.entryRange();
+            spec.fallback = knob_.entryDefault();
+            spec.accent   = knob_.entryAccent();
+
+            auto* knob = &knob_;
+            knob->setEditing (true);
+
+            //  A step keeps the plate open (the next arrow key is the usual next
+            //  thing); closing is what clears the flag, and resetting or
+            //  committing closes the plate.
+            entry->openFor (*this, spec,
+                            [this, knob] (const juce::String& text)
+                            {
+                                knob->commitEntryText (text);
+                                knob->setEditing (false);
+                                //  A readout bar draws its own number and has no
+                                //  dial to repaint itself; syncFromEngine only
+                                //  repaints when the value it *reads* changes,
+                                //  and this write has already put the value in
+                                //  the knob - same defect the drag and the wheel
+                                //  document above.
+                                repaint();
+                            },
+                            [knob] (double shown, int notches)
+                            {
+                                return knob->stepEntry (shown, notches);
+                            },
+                            [this, knob]
+                            {
+                                knob->resetToDefault();
+                                knob->setEditing (false);
+                                repaint();
+                            },
+                            [knob] { knob->setEditing (false); });
         }
 
         void mouseExit (const juce::MouseEvent& e) override

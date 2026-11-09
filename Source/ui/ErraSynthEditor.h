@@ -20,6 +20,7 @@
 #include "SkinDesigner.h"
 #include "SubTabs.h"
 #include "ValueBubble.h"
+#include "ValueEntry.h"
 // osui::kUiScales and the preference behind it. Included rather than reached
 // through whichever header happened to pull it in: the one thing this file must
 // not do is depend on a chain of includes it does not name.
@@ -1360,6 +1361,11 @@ private:
     // what puts it on refreshSkinTree's walk, which is what makes a skin change
     // reach it.
     std::unique_ptr<osui::ValueBubble> valueBubble_;
+    // The typed-value plate. Same arrangement: parented to body_ in the
+    // constructor with addChildComponent, owned here, on the skin walk. One
+    // instance for the editor because only one field can be open at a time and
+    // a second would only ever be asked for by a bug.
+    std::unique_ptr<osui::ValueEntry> valueEntry_;
     // A top-level window of its own, so it survives the editor ceasing to be
     // the front window - which is the whole point of it. Held by unique_ptr
     // because that is what makes "one deletion path" true instead of a rule
