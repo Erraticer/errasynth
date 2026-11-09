@@ -82,27 +82,10 @@ with { driveS = drive; };
 //   压到 0.84（听感直接软一档）。硬限幅只在极端参数下才介入。
 limit(y) = max(-1.0, min(1.0, y));
 
-process(x) = out : taps
+process(x) = out
 with {
     wet = x : crushSig : driveSig : limit;
     // ★ 干路必须逐位精确（mix=0 闸门要求 max|out-in| = 0），所以任何软处理
     //   只能作用在 wet 上。删掉 bypass 后 mix=0 就是唯一的"纯干"路径。
     out = x * (1.0 - mix) + wet * mix;
-
-    // ------------------------------------------------------------ 表头（meter）
-    // 不占参数位（params_ / meters_ 是宿主侧两条独立 vector）。
-    sq(v)    = v * v;
-    clip1(v) = max(0.0, min(1.0, v));
-    dbOf(v)  = log(max(v, 1e-5)) * 8.685889638;
-    taps(y)  = attach(y, attach(mFold(x), mOut(y)));
-
-    // fold：折返深度 = 驱动后峰值（未折叠）。amp_follower 自带取绝对值。
-    // ★ 旧版是 *(0.125) 线性归一，实测 2.4×输入峰值 ⇒ 输入 0.42 以上全贴顶，
-    //   表头等于没有信息。*(1/24) + sqrt 让 0.005..0.9 的输入全程有分辨率。
-    mFold(v) = v : *(1.0 + drive * 38.0) : an.amp_follower_ar(0.02, 0.20)
-                 : *(1.0 / 24.0) : sqrt : clip1 : vbargraph("fold", 0, 1);
-
-    // out_lvl：RMS 换算成 dBFS（-60..0）
-    mOut(v)  = v : sq : an.amp_follower_ar(0.05, 0.30) : sqrt : dbOf
-                 : vbargraph("out_lvl", -60, 0);
 };
