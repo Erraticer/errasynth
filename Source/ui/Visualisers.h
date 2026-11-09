@@ -12297,6 +12297,414 @@ namespace osui
         fxview::DbWindow window_;
     };
 
+    // ---- the delay, drawn as the thing it is --------------------------------
+    //
+    //  What this pedal used to draw: the magnitude of the one-pole filter that
+    //  sits inside its feedback path, borrowed from the filter band's picture.
+    //  That is a curve of the filter on the way *into* the repeats, and it says
+    //  nothing about the repeats - which is the whole effect. Nine of this
+    //  pedal's eleven controls write numbers the borrowed curve never showed:
+    //  the two delay times, the feedback, the style.
+    //
+    //  What it draws now is the timeline. Time runs across to the engine's own
+    //  ceiling (DelayModule::kMaxDelayTime, 4 s), the input arrives at the left
+    //  edge, and every repeat stands where it arrives - one period apart, each
+    //  one shorter than the last by the feedback. Two taps are drawn because
+    //  three of the four styles have two delay lines (delay.cpp:71-92):
+    //  Stereo gives the aux line the right channel, PingPong gives it the right
+    //  channel and pins that channel's feedback to 1, MidPingPong makes the
+    //  left channel the *sum* of the two. Mono has no second line, so the
+    //  picture leaves the second upright out rather than drawing a tap that
+    //  does nothing.
+    //
+    //  The axis is logarithmic, because the parameter is. `delay_frequency` is
+    //  log2(Hz) from -2 to 9 (synth_parameters.cpp:67), which is a period of
+    //  4 s down to 2 ms - eleven octaves - and a linear axis would put every
+    //  usable setting in the leftmost 15 pixels. The cost is that repeats are
+    //  not evenly spaced on screen; the decade grid is drawn so the narrowing
+    //  is read as an axis and not as a mistake.
+    class FxDelayView : public EngineView
+    {
+    public:
+        FxDelayView (ErraSynthAudioProcessor& proc, Accent accent, const std::string& gatePrefix)
+            : EngineView (proc, accent), gatePrefix_ (gatePrefix)
+        {
+            setCaptionVisible (false);
+            setIdleTip ("The repeats this delay makes, from its own times and feedback");
+            syncFromEngine();
+        }
+
+        void setEditable (bool on) override
+        {
+            EngineView::setEditable (on);
+            setIdleTip (on ? "Drag a tap sideways for its time, the dot on the tail up and"
+                             " down for the feedback"
+                           : "The repeats this delay makes, from its own times and feedback");
+        }
+
+        // ---- the three handles ----------------------------------------------
+        //
+        //  The two taps, at the foot of the plot where their uprights meet the
+        //  axis, and the feedback on the tail's second repeat. The taps carry
+        //  their time value horizontally; the feedback dot is vertical only,
+        //  because the horizontal position of a repeat is its time and moving
+        //  that with a vertical gesture would be two parameters on one axis.
+        void rebuildGrabs() override
+        {
+            if (! editable() || plot_.getWidth() < 60.0f || plot_.getHeight() < 30.0f)
+            {
+                setGrabs ({});
+                return;
+            }
+
+            const float foot = plot_.getBottom();
+            std::vector<Grab> out;
+
+            //  Kept inside the frame. A 1.4 s delay has its tap at 86% of the
+            //  axis and a 3 s one at 95%, where half of a 9px dot is off the
+            //  edge and cannot be caught - the value is still the value, the
+            //  handle just cannot leave the picture.
+            const auto inside = [&] (float x)
+            {
+                return juce::jlimit (plot_.getX() + 6.0f, plot_.getRight() - 6.0f, x);
+            };
+
+            const std::string mainName = gatePrefix_ + "frequency";
+            out.push_back (Grab { { inside (xFor (plot_, shown_.period)), foot },
+                                  fxdrag::Axes { mainName, std::string() },
+                                  mainName, "time" });
+
+            if (shown_.usesAux())
+            {
+                const std::string auxName = gatePrefix_ + "aux_frequency";
+                out.push_back (Grab { { inside (xFor (plot_, shown_.periodAux)), foot - 13.0f },
+                                      fxdrag::Axes { auxName, std::string() },
+                                      auxName, "aux time" });
+            }
+
+            //  The tail's second repeat, which is the one place the feedback is
+            //  legible as a height: the first repeat is always full height, and
+            //  by the third the drop may already be past the floor.
+            const float second = shown_.period * 2.0f;
+            if (second >= kMinPeriod && second <= kMaxPeriod)
+            {
+                const float h = juce::jlimit (0.06f, 1.0f, std::abs (shown_.feedback));
+                const std::string fbName = gatePrefix_ + "feedback";
+                out.push_back (Grab { { inside (xFor (plot_, second)),
+                                        plot_.getBottom() - plot_.getHeight() * kTailFraction * h },
+                                      fxdrag::Axes { std::string(), fbName },
+                                      fbName, "feedback" });
+            }
+
+            setGrabs (std::move (out));
+        }
+
+        bool moveGrab (int h, juce::Point<int> delta) override
+        {
+            if (h < 0 || h >= (int) grabs().size())
+                return false;
+            return fxdrag::apply (grabs()[(size_t) h].axes, delta, plot_, proc_);
+        }
+
+        void syncFromEngine() override
+        {
+            const Settings s = read();
+
+            if (moddrag::traceEnabled() && isShowing())
+                moddrag::trace ("fxdelay  main " + juce::String (s.period, 4)
+                                + "  aux " + juce::String (s.periodAux, 4)
+                                + "  fb " + juce::String (s.feedback, 3)
+                                + "  damp " + juce::String (s.damping, 3)
+                                + "  style " + juce::String (s.style)
+                                + "  running " + juce::String (s.running ? 1 : 0));
+
+            if (s.sameAs (shown_))
+                return;
+            shown_ = s;
+            rebuildGrabs();
+            repaint();
+        }
+
+    protected:
+        //  The engine's own window: 4 s is kMaxDelayTime, and 2 ms is what
+        //  delay_frequency's top of range (512 Hz) is worth at 44.1 kHz.
+        static constexpr float kMinPeriod = 0.002f;
+        static constexpr float kMaxPeriod = 4.0f;
+
+        //  How much of the plot the first repeat fills. The rest is left for the
+        //  tap labels and for the stems to keep their heads off the edge.
+        static constexpr float kTailFraction = 0.82f;
+
+        static float xFor (juce::Rectangle<float> r, float period)
+        {
+            const double t = std::log2 (juce::jlimit (kMinPeriod, kMaxPeriod, period)
+                                        / kMinPeriod)
+                           / std::log2 (kMaxPeriod / kMinPeriod);
+            return r.getX() + r.getWidth() * (float) t;
+        }
+
+        void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
+        {
+            if (r.getWidth() < 60.0f || r.getHeight() < 30.0f)
+                return;
+
+            const float baseY = r.getBottom();
+            const float tailH = r.getHeight() * kTailFraction;
+            const float alpha = shown_.running ? 1.0f : 0.45f;
+
+            // ---- the axis ---------------------------------------------------
+            //  A line per power of two, but only where there is room for one:
+            //  the same picture is 280px in this band and 89px on the card, and
+            //  eleven lines in 89 pixels is a grey smear rather than an axis.
+            //  The decade lines are the last to go, because they are the ones a
+            //  reader can name.
+            const float spacing = xFor (r, kMinPeriod * 2.0f) - xFor (r, kMinPeriod);
+            const bool everyOctave = r.getWidth() > 60.0f * 8.0f;
+
+            g.setColour (osui::kBody.withAlpha (everyOctave ? 0.16f : 0.0f));
+            if (everyOctave)
+                for (float p = kMinPeriod; p <= kMaxPeriod; p *= 2.0f)
+                    g.drawVerticalLine ((int) xFor (r, p), r.getY(), baseY);
+            else
+            {
+                juce::ignoreUnused (spacing);
+                for (float p = 0.01f; p <= kMaxPeriod; p *= 10.0f)
+                {
+                    g.setColour (osui::kBody.withAlpha (0.16f));
+                    g.drawVerticalLine ((int) xFor (r, p), r.getY(), baseY);
+                }
+            }
+
+            g.setColour (osui::kBody.withAlpha (0.32f));
+            g.drawHorizontalLine ((int) baseY, r.getX(), r.getRight());
+
+            // ---- the two taps -----------------------------------------------
+            //  Filled up from the axis to the first repeat's height, because a
+            //  tap is where the line leaves and the wall says how much of the
+            //  window it has used.
+            const juce::Colour main = accent_.base;
+            const juce::Colour aux = accent_.tip;
+
+            auto tap = [&] (float period, juce::Colour colour, float foot)
+            {
+                const float x = xFor (r, period);
+                g.setColour (colour.withAlpha (0.10f * alpha));
+                g.fillRect (juce::Rectangle<float> (x - 1.0f, r.getY(),
+                                                    2.0f, baseY - r.getY()));
+                g.setColour (colour.withAlpha (0.75f * alpha));
+                g.drawLine (x, r.getY(), x, foot, 1.4f);
+            };
+
+            tap (shown_.period, main, baseY);
+            if (shown_.usesAux())
+                tap (shown_.periodAux, aux, baseY - 10.0f);
+
+            // ---- the tail ----------------------------------------------------
+            //  Repeat n arrives at n x period and has feedback^(n-1) of its
+            //  level left. Stems rather than a smooth curve: a delay's repeats
+            //  are discrete arrivals, and the gap between two of them *is* the
+            //  sound.
+            const float fb = juce::jlimit (0.0f, 0.995f, std::abs (shown_.feedback));
+
+            juce::Path tail;
+            bool started = false;
+            int drawn = 0;
+
+            for (int n = 1; n <= 96; ++n)
+            {
+                const float t = shown_.period * (float) n;
+                if (t > kMaxPeriod)
+                    break;
+
+                const float h = std::pow (fb, (float) (n - 1));
+                if (h < 0.02f)
+                    break;
+
+                const float x = xFor (r, t);
+                const float y = baseY - tailH * h;
+
+                if (! started)
+                {
+                    //  The tail starts where the first repeat lands. Before that
+                    //  the wet signal is silence, and a line drawn in from the
+                    //  left edge would say the input was already there at full
+                    //  level - which is the dry signal's story, not this one's.
+                    tail.startNewSubPath (x, y);
+                    started = true;
+                }
+                else
+                    tail.lineTo (x, y);
+
+                //  Damping rounds the repeats off one by one, so it is drawn as
+                //  the stems losing their tops: darker and shorter than the
+                //  feedback alone would make them.
+                const float damped = 1.0f - 0.45f * shown_.damping;
+                g.setColour (main.withAlpha ((0.30f + 0.55f * h) * damped * alpha));
+                g.drawLine (x, baseY, x, y, 1.0f);
+
+                if (h > 0.06f)
+                {
+                    g.setColour (main.withAlpha (0.85f * damped * alpha));
+                    g.fillEllipse (x - 1.8f, y - 1.8f, 3.6f, 3.6f);
+                }
+
+                ++drawn;
+            }
+
+            if (started)
+            {
+                g.setColour (main.withAlpha (0.80f * alpha));
+                g.strokePath (tail, juce::PathStrokeType (1.3f, juce::PathStrokeType::curved,
+                                                                juce::PathStrokeType::rounded));
+            }
+
+            // ---- the aux line's own repeats ----------------------------------
+            //  Fainter, and only the first four. Two interleaved series drawn
+            //  equally loud is a thicker picture rather than a clearer one: what
+            //  has to be legible is that there are two lines and where each
+            //  one's first repeat lands, and the main tail already carries the
+            //  decay.
+            if (shown_.usesAux())
+            {
+                for (int n = 1; n <= 4; ++n)
+                {
+                    const float t = shown_.periodAux * (float) n;
+                    if (t > kMaxPeriod)
+                        break;
+
+                    const float h = std::pow (fb, (float) (n - 1)) * 0.55f;
+                    if (h < 0.04f)
+                        break;
+
+                    const float x = xFor (r, t);
+                    g.setColour (aux.withAlpha ((0.20f + 0.55f * h) * alpha));
+                    g.drawLine (x, baseY, x, baseY - tailH * h, 1.0f);
+                }
+            }
+
+            // ---- what the numbers are ---------------------------------------
+            //  In the detail band only: on the card (89 px) the two words would
+            //  be the whole picture.
+            if (r.getWidth() > 200.0f)
+            {
+                g.setFont (osui::labelFont (9.5f));
+                g.setColour (osui::kOffText.withAlpha (0.85f * alpha));
+                g.drawText (juce::String (timeText (shown_.period)) + "   "
+                            + styleName (shown_.style),
+                            r.reduced (4.0f, 2.0f), juce::Justification::topLeft, false);
+
+                if (shown_.usesAux())
+                {
+                    g.setColour (aux.withAlpha (0.85f * alpha));
+                    g.drawText ("aux " + juce::String (timeText (shown_.periodAux)),
+                                r.reduced (4.0f, 2.0f), juce::Justification::topRight, false);
+                }
+            }
+
+            if (! shown_.running)
+                fxview::drawBypassed (g, r);
+
+            for (int i = 0; i < (int) grabs().size(); ++i)
+                fxview::drawHandle (g, grabs()[(size_t) i].at, accent_.base, hovered() == i);
+        }
+
+    private:
+        struct Settings
+        {
+            float period = 0.25f;      // seconds, the main line
+            float periodAux = 0.25f;
+            float feedback = 0.5f;
+            float damping = 0.5f;
+            int style = 0;
+            bool running = true;
+
+            //  Mono has one line. The other three read the aux frequency
+            //  (delay.cpp:71-73), so on those the second upright is a real tap.
+            bool usesAux() const { return style >= 1 && style <= 3; }
+
+            bool sameAs (const Settings& o) const
+            {
+                auto near = [] (float a, float b) { return std::abs (a - b) < 1.0e-3f; };
+                return near (period, o.period) && near (periodAux, o.periodAux)
+                    && near (feedback, o.feedback) && near (damping, o.damping)
+                    && style == o.style && running == o.running;
+            }
+        };
+
+        Settings read() const
+        {
+            Settings s;
+            s.running = fxview::running (proc_, gatePrefix_);
+            s.style = juce::jlimit (0, 3, juce::roundToInt (engineRawValue (proc_, gatePrefix_ + "style")));
+            s.feedback = juce::jlimit (-1.0f, 1.0f,
+                                       engineRawValue (proc_, gatePrefix_ + "feedback"));
+            s.damping = juce::jlimit (0.0f, 1.0f,
+                                      engineRawValue (proc_, gatePrefix_ + "damping"));
+
+            s.period = periodOf (gatePrefix_ + "frequency",
+                                 engineRawValue (proc_, gatePrefix_ + "sync"),
+                                 engineRawValue (proc_, gatePrefix_ + "tempo"));
+            s.periodAux = periodOf (gatePrefix_ + "aux_frequency",
+                                    engineRawValue (proc_, gatePrefix_ + "aux_sync"),
+                                    engineRawValue (proc_, gatePrefix_ + "aux_tempo"));
+            return s;
+        }
+
+        //  The period the engine will actually use. Two paths, exactly as
+        //  TempoChooser has them (operators.cpp:318-344): free mode reads the
+        //  frequency parameter, and the three synced modes make a frequency out
+        //  of the tempo index and the host's clock. The parameter is log2(Hz),
+        //  which is why the free path is a power and not a divide.
+        float periodOf (const std::string& frequencyName, float syncRaw, float tempoRaw) const
+        {
+            const int sync = juce::jlimit (0, 3, juce::roundToInt (syncRaw));
+
+            if (sync == 0)   // kFrequencyMode
+            {
+                const double hz = std::pow (2.0, (double) engineRawValue (proc_, frequencyName));
+                return (float) (1.0 / juce::jmax (1.0e-6, hz));
+            }
+
+            const double bpm = proc_.hostClockAvailable() ? proc_.uiBpm() : proc_.internalBpm();
+            const int index = juce::jlimit (0, vital::constants::kNumSyncedFrequencyRatios - 1,
+                                            juce::roundToInt (tempoRaw + 0.3f));
+            double ratio = (double) vital::constants::kSyncedFrequencyRatios[index];
+
+            if (sync == 2)        // kDottedMode
+                ratio *= 2.0 / 3.0;
+            else if (sync == 3)   // kTripletMode
+                ratio *= 3.0 / 2.0;
+
+            const double frequency = ratio * (bpm / 60.0);
+            return (float) (1.0 / juce::jmax (1.0e-6, frequency));
+        }
+
+        //  Whole milliseconds, always. A delay time is read to the millisecond
+        //  and not to three of them, and `juce::String (float, int)` was
+        //  measured here returning 153.893 where the call asked for no decimals -
+        //  an int built from roundToInt cannot do that.
+        static juce::String timeText (float seconds)
+        {
+            return juce::String (juce::roundToInt (seconds * 1000.0f)) + " ms";
+        }
+
+        //  The four styles, named the way the engine's enum does (delay.h:57-62).
+        static juce::String styleName (int style)
+        {
+            switch (style)
+            {
+                case 0:  return "MONO";
+                case 1:  return "STEREO";
+                case 2:  return "PING PONG";
+                case 3:  return "MID PING PONG";
+                default: return {};
+            }
+        }
+
+        std::string gatePrefix_;
+        Settings shown_;
+    };
+
     // ---- the reverb, drawn as the thing it is -------------------------------
     //
     //  What this pedal used to draw: the two shelf filters' magnitude curves,
