@@ -7,6 +7,9 @@
 #include "FxPedals.h"
 #include "ImportReport.h"
 #include "ModDrag.h"                // osui::moddrag::trace - the drag trail, and the mascot's
+#include "ControlCells.h"           // osui::QuantizeCell - the probe's snap keyboard
+#include "ControlWidgets.h"         // osui::ControlChoice - the probe's dropdowns
+#include "Menu.h"                   // osui::menu: one way to open a popup
 #include "RecordingPage.h"          // the REC tab: the synth's own output, captured and edited
 #include "PianoRollPage.h"          // the ROLL tab: the step grid that plays the pattern
 #include "PresetBrowserPage.h"      // the PRESETS tab: the library every other tab loads from
@@ -497,9 +500,8 @@ namespace osui
             menu.addItem (2, "Hide the mascot");
 
             juce::Component::SafePointer<MascotBody> safe (this);
-            menu.setLookAndFeel (&getLookAndFeel());    // its own window: see ErraSynthLookAndFeel.h
-            menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this),
-                                [safe, names] (int result)
+            osui::menu::show (menu, *this,
+                              [safe, names] (int result)
                                 {
                                     if (safe == nullptr)
                                         return;
@@ -919,9 +921,8 @@ namespace osui
         //  slot. Nothing here needs a button of its own.
         menu.addSeparator();
         menu.addItem (4, "Preset notes...");
-        menu.setLookAndFeel (&getLookAndFeel());    // its own window: see ErraSynthLookAndFeel.h
-        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&save_),
-                            [safe = juce::Component::SafePointer (this)] (int choice)
+        osui::menu::show (menu, save_,
+                          [safe = juce::Component::SafePointer (this)] (int choice)
         {
             if (safe == nullptr)
                 return;
@@ -1223,9 +1224,8 @@ namespace osui
         menu.addSeparator();
         menu.addItem (kLibrarySettingsItem, "Library settings...");
 
-        menu.setLookAndFeel (&getLookAndFeel());    // its own window: see ErraSynthLookAndFeel.h
-        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&preset_),
-                            [safe = juce::Component::SafePointer (this), list] (int id)
+        osui::menu::show (menu, preset_,
+                          [safe = juce::Component::SafePointer (this), list] (int id)
         {
             if (safe == nullptr)
                 return;
@@ -1497,9 +1497,8 @@ namespace osui
         if (fits < osui::kUiScales.back() - 0.001f)
             menu.addSectionHeader ("greyed = taller than this screen");
 
-        menu.setLookAndFeel (&getLookAndFeel());    // its own window: see ErraSynthLookAndFeel.h
-        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&size_),
-                            [safe = juce::Component::SafePointer (this)] (int choice)
+        osui::menu::show (menu, size_,
+                          [safe = juce::Component::SafePointer (this)] (int choice)
         {
             if (safe == nullptr || choice <= 0)
                 return;
@@ -1569,9 +1568,8 @@ namespace osui
         menu.addItem (kSkinMenuOpenDesigner, "Open skin designer");
         menu.addItem (kSkinMenuOpenFolder,   "Open skin folder");
 
-        menu.setLookAndFeel (&getLookAndFeel());    // its own window: see ErraSynthLookAndFeel.h
-        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&skin_),
-                            [safe = juce::Component::SafePointer (this)] (int choice)
+        osui::menu::show (menu, skin_,
+                          [safe = juce::Component::SafePointer (this)] (int choice)
         {
             if (safe == nullptr || choice <= 0)
                 return;
@@ -3375,22 +3373,19 @@ namespace osui
                       std::shared_ptr<MenuActions> actions)
         {
             juce::Component::SafePointer<juce::Component> safeAnchor (anchor);
-            juce::PopupMenu::Options options;
-            if (safeAnchor != nullptr)
-            {
-                options = options.withTargetComponent (safeAnchor);
-                //  From the anchor, not from a member: this is a free function
-                //  and the anchor is the only component in reach. Its
-                //  LookAndFeel is the editor's, inherited - see
-                //  ErraSynthLookAndFeel.h for why a menu needs telling.
-                menu.setLookAndFeel (&safeAnchor->getLookAndFeel());
-            }
-
-            menu.showMenuAsync (options, [actions] (int result)
+            auto onResult = [actions] (int result)
             {
                 if (result >= 1 && result <= (int) actions->size())
                     (*actions)[(size_t) result - 1]();
-            });
+            };
+
+            //  From the anchor, not from a member: this is a free function and
+            //  the anchor is the only component in reach - see ui/Menu.h for why
+            //  the anchoring call also carries the LookAndFeel.
+            if (safeAnchor != nullptr)
+                osui::menu::show (menu, *safeAnchor, onResult);
+            else
+                menu.showMenuAsync (juce::PopupMenu::Options(), onResult);
         }
     }
 
@@ -4969,6 +4964,53 @@ ErraSynthSkinBootstrap::ErraSynthSkinBootstrap()
 }
 
 // ============================================================================
+//  The two panels that open as their own window
+// ============================================================================
+//
+//  A dropdown menu and a snap keyboard are both top-level windows, drawn over
+//  the editor rather than in it, and neither can be opened by a posted click -
+//  measured: the click reaches the control (the trace grows) but ComboBox's
+//  showPopup never runs, so the menu is never built.  That leaves two surfaces
+//  of this UI with no way to photograph them, which is why ERRA_SYNTH_PROBE_MENU
+//  and ERRA_SYNTH_PROBE_SNAP exist: an index, counted in reading order over
+//  whatever is on screen, and the panel opens on a timer once the window has a
+//  size.  Same family as ERRA_SYNTH_TAB and ERRA_SYNTH_SKIN_DESIGNER - a state
+//  a test cannot reach with a mouse.
+namespace
+{
+    template <typename T>
+    void collectOnScreen (juce::Component& c, std::vector<T*>& out)
+    {
+        for (auto* child : c.getChildren())
+        {
+            if (auto* hit = dynamic_cast<T*> (child))
+                if (hit->isShowing() && hit->getScreenBounds().getWidth() > 0)
+                    out.push_back (hit);
+
+            collectOnScreen (*child, out);
+        }
+    }
+
+    template <typename T>
+    T* nthOnScreen (juce::Component& root, int index)
+    {
+        std::vector<T*> found;
+        collectOnScreen (root, found);
+
+        std::sort (found.begin(), found.end(), [] (T* a, T* b)
+        {
+            const auto ra = a->getScreenBounds();
+            const auto rb = b->getScreenBounds();
+            // Reading order: the row first, so a probe index walks the page the
+            // way the eye does and stays stable when a control moves sideways.
+            return ra.getY() != rb.getY() ? ra.getY() < rb.getY() : ra.getX() < rb.getX();
+        });
+
+        return (index >= 0 && index < (int) found.size()) ? found[(size_t) index] : nullptr;
+    }
+}
+
+// ============================================================================
 //  ErraSynthEditor
 // ============================================================================
 ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
@@ -5257,6 +5299,77 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
     // envelope stage, the wave display's sweep) need better than 20 to read as
     // movement rather than as a stutter.
     startTimerHz (30);
+
+    // ERRA_SYNTH_PROBE_MENU=<n> / ERRA_SYNTH_PROBE_SNAP=<n>: open the n-th
+    // dropdown, or the n-th snap cell's keyboard, once the window is laid out.
+    // See the banner above nthOnScreen for why a mouse cannot do this.
+    //
+    // The delay is not a fudge: neither panel can be positioned against an
+    // anchor that has not been placed yet, and this is the first moment after
+    // the constructor that has one.
+    {
+        juce::Component::SafePointer<juce::Component> root (&body_);
+
+        if (const char* want = std::getenv ("ERRA_SYNTH_PROBE_MENU"))
+        {
+            const int which = juce::String (want).getIntValue();
+            juce::Timer::callAfterDelay (1200, [root, which]
+            {
+                if (root != nullptr)
+                    if (auto* box = nthOnScreen<osui::ControlChoice> (*root, which))
+                        box->showPopup();
+            });
+        }
+
+        if (const char* want = std::getenv ("ERRA_SYNTH_PROBE_SNAP"))
+        {
+            const int which = juce::String (want).getIntValue();
+            juce::Timer::callAfterDelay (1200, [root, which]
+            {
+                if (root != nullptr)
+                    if (auto* cell = nthOnScreen<osui::QuantizeCell> (*root, which))
+                        cell->openKeyboard();
+            });
+        }
+
+        // ERRA_SYNTH_PROBE_SHOT=<dir>: write every top-level window that is not
+        // this editor out as a PNG.
+        //
+        // A menu and a callout are layered windows with a transparent
+        // background, and a desktop grab of one comes back either empty or
+        // showing whatever is behind it - measured twice, as an editor slice and
+        // as a flat block of wallpaper. Their own paint is the only faithful
+        // copy, and this is the only place that can ask for it.
+        if (const char* dir = std::getenv ("ERRA_SYNTH_PROBE_SHOT"))
+        {
+            const juce::File out { juce::String (dir) };
+            out.createDirectory();
+            juce::Timer::callAfterDelay (2400, [out]
+            {
+                auto& desk = juce::Desktop::getInstance();
+
+                for (int i = 0; i < desk.getNumComponents(); ++i)
+                {
+                    auto* c = desk.getComponent (i);
+                    if (c == nullptr || c->getWidth() < 20 || c->getHeight() < 20)
+                        continue;
+
+                    const auto img = c->createComponentSnapshot (c->getLocalBounds(),
+                                                                 false, 2.0f);
+                    const auto name = "win_" + juce::String (i) + "_"
+                                    + juce::String (c->getWidth()) + "x"
+                                    + juce::String (c->getHeight()) + ".png";
+                    auto f = out.getChildFile (name);
+                    f.deleteFile();
+                    if (auto s = f.createOutputStream())
+                    {
+                        juce::PNGImageFormat png;
+                        png.writeImageToStream (img, *s);
+                    }
+                }
+            });
+        }
+    }
 }
 
 ErraSynthEditor::~ErraSynthEditor()

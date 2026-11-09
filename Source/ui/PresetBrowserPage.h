@@ -1,5 +1,6 @@
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
+#include "Menu.h"                  // osui::menu: one way to open a popup
 #include <map>
 #include <memory>
 #include <vector>
@@ -1206,11 +1207,14 @@ namespace osui
                           styleFilter_.equalsIgnoreCase ("none"));
         }
 
-        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&styleButton_),
-                            [this, names] (int result)
-                            {
-                                if (result == 0)
-                                    return;
+        //  Was a bare showMenuAsync: the only menu in the editor that never told
+        //  its window to use this LookAndFeel, so it drew V4's dark plate in
+        //  17px Arial over the light interface. See ui/Menu.h.
+        osui::menu::show (menu, styleButton_,
+                          [this, names] (int result)
+                          {
+                              if (result == 0)
+                                  return;
 
                                 if (result == 1)
                                 {

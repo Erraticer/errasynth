@@ -1,5 +1,6 @@
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
+#include "Menu.h"                  // osui::menu: one way to open a popup
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -623,16 +624,15 @@ namespace osui
 
             juce::Component::SafePointer<RemapCurvePanel> safe (this);
             const int slot = slot_;
-            menu.setLookAndFeel (&getLookAndFeel());    // its own window: see ErraSynthLookAndFeel.h
-            menu.showMenuAsync (
-                juce::PopupMenu::Options().withTargetScreenArea (
-                    localAreaToGlobal (juce::Rectangle<int> (where.x, where.y, 1, 1))),
-                [safe, slot, point] (int result)
-                {
-                    if (result == 0 || safe == nullptr || safe->slot_ != slot)
-                        return;
-                    safe->applyMenuChoice (result, point);
-                });
+            osui::menu::showAt (menu, *this,
+                                localAreaToGlobal (juce::Rectangle<int> (where.x, where.y, 1, 1))
+                                    .getPosition(),
+                                [safe, slot, point] (int result)
+                                {
+                                    if (result == 0 || safe == nullptr || safe->slot_ != slot)
+                                        return;
+                                    safe->applyMenuChoice (result, point);
+                                });
         }
 
         void applyMenuChoice (int choice, int point)

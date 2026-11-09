@@ -1,5 +1,6 @@
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
+#include "Menu.h"                  // osui::menu: one way to open a popup
 #include <algorithm>
 #include <functional>
 #include <memory>
@@ -4162,7 +4163,6 @@ namespace osui
             const juce::String dot (juce::CharPointer_UTF8 ("\xc2\xb7"));
 
             juce::PopupMenu menu;
-            menu.setLookAndFeel (&getLookAndFeel());   // a menu is a window of its own (see the LnF)
 
             for (int i = 0; i < (int) available_.size(); ++i)
             {
@@ -4185,11 +4185,13 @@ namespace osui
                 menu.addItem (i + 1, label, m.complete);
             }
 
-            menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&availableButton_),
-                                [this] (int result)
-                                {
-                                    if (result > 0 && result <= (int) available_.size())
-                                        loadModuleFile (available_[(size_t) (result - 1)].wasm);
+            //  Also a bare showMenuAsync before: no LookAndFeel, so this list
+            //  drew in the desktop's dark V4 skin. See ui/Menu.h.
+            osui::menu::show (menu, availableButton_,
+                              [this] (int result)
+                              {
+                                  if (result > 0 && result <= (int) available_.size())
+                                      loadModuleFile (available_[(size_t) (result - 1)].wasm);
                                 });
         }
 
