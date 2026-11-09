@@ -310,6 +310,36 @@ namespace osui
             scanModulesDir();   // fill the folder picker before the first paint
             rebuild();
             startTimerHz (12);
+
+            //  ---- 自动化入口：ERRA_LOAD_MODULE=<path.wasm> ----
+            //  这个页面唯一的加载入口是「点按钮 → 菜单 / 文件对话框」，而两者都是
+            //  JUCE 的模态弹窗：脚本用 SetCursorPos + mouse_event 点它们时，第一下
+            //  往往只把窗口激活、不触发按钮（前台锁），于是截图脚本在这条路上反复
+            //  点到空处。留一个环境变量做入口，验证 UI 就不需要合成鼠标了。
+            //  ★ 生产里它什么都不做：环境变量没设就是一条 if。
+            //  ★ 延后一拍再加载：构造函数里 engine 还没建好，chain() 会是空指针，
+            //    loadModuleFile 会以 "engine not ready" 直接返回。
+            {
+                juce::Component::SafePointer<UserModulesPage> safe (this);
+
+                juce::MessageManager::callAsync ([safe]
+                {
+                    if (safe == nullptr)
+                        return;
+
+                    if (const char* autoLoad = std::getenv ("ERRA_LOAD_MODULE"))
+                    {
+                        //  ★ 必须用花括号：`File file (String (x))` 是 the most
+                        //    vexing parse —— 编译器把它读成"声明一个叫 file、
+                        //    接受 String 返回 File 的函数"，于是下一行报 C2228
+                        //    （对函数类型用 .existsAsFile）。花括号没有这个歧义。
+                        const juce::File file { juce::String (autoLoad) };
+
+                        if (file.existsAsFile())
+                            safe->loadModuleFile (file);
+                    }
+                });
+            }
         }
 
         ~UserModulesPage() override { stopTimer(); }
@@ -2939,6 +2969,13 @@ namespace osui
             //  它们不该再占一个旋钮格位。目前两类：`keys`（一个八度的 12 个琴键）
             //  和 `range`（lo / hi 两条线）。读不到文件就什么也不做（没有 sidecar
             //  的模块行为完全不变）。
+            //
+            //  ★ 2026-11-09：`range` 里的参数**只在没有被 `param` 显式声明时才摘**。
+            //    原因：scale_lock 把 lo / hi 同时放到两个地方 —— 谱窗里能拖两根线，
+            //    右边还有两个旋钮做精调。起初 range 无条件摘参数，于是那两个旋钮
+            //    根本不会被创建（cellForParam 找不到，静默丢弃），而 sidecar 里
+            //    明明写着它们。现在"显式声明"赢过"默认摘除"：
+            //    只有 range 独占那两个参数时，才让它们退化成纯拖拽。
             void preScanWidgets()
             {
                 widgetParams_.clear();
@@ -2957,18 +2994,38 @@ namespace osui
                 if (! itemsVar.isArray())
                     return;
 
+                //  先收"被显式声明成旋钮"的参数，再决定 range 要摘谁。
+                std::vector<int> knobParams;
                 for (const auto& itemVar : *itemsVar.getArray())
                 {
-                    for (const char* key : { "keys", "range" })
-                    {
-                        const auto arr = itemVar.getProperty (key, juce::var());
-                        if (! arr.isArray())
-                            continue;
+                    if (! itemVar.hasProperty ("param"))
+                        continue;
 
+                    const int idx = paramIndexByName (
+                        itemVar.getProperty ("param", juce::var()).toString());
+                    if (idx >= 0)
+                        knobParams.push_back (idx);
+                }
+
+                for (const auto& itemVar : *itemsVar.getArray())
+                {
+                    //  `keys`：12 个音级永远不建旋钮，它们只有琴键一种样子。
+                    if (const auto arr = itemVar.getProperty ("keys", juce::var()); arr.isArray())
+                    {
+                        for (const auto& nameVar : *arr.getArray())
+                            if (const int idx = paramIndexByName (nameVar.toString()); idx >= 0)
+                                widgetParams_.push_back (idx);
+                    }
+
+                    //  `range`：只有没被 param 条目认领的参数才摘。
+                    if (const auto arr = itemVar.getProperty ("range", juce::var()); arr.isArray())
+                    {
                         for (const auto& nameVar : *arr.getArray())
                         {
                             const int idx = paramIndexByName (nameVar.toString());
-                            if (idx >= 0)
+                            if (idx >= 0
+                                && std::find (knobParams.begin(), knobParams.end(), idx)
+                                       == knobParams.end())
                                 widgetParams_.push_back (idx);
                         }
                     }
