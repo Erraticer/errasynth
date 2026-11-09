@@ -101,8 +101,13 @@ namespace fxpedals
     {
         none,
         response,   // FilterResponseView: the shape a filter section makes
-        band,       // FxBandResponseView: the pass band a delay/chorus filter makes
+        band,       // FxBandResponseView: the pass band a chorus filter makes
         sections,   // FxSectionStackView: an EQ's three bands
+        // FxDelayView: the timeline - a tap per delay line, a stem per repeat,
+        // and the tail they make. It used to borrow `band`, which drew the
+        // one-pole filter inside its feedback path: a picture of the tone on the
+        // way into the repeats, with every time and the style invisible.
+        delay,
         // FxReverbView: the decay envelope with the network's echoes standing on
         // it. It used to borrow `sections` and draw the two shelf filters, which
         // is a picture of the filter on the way in rather than of the reverb -
@@ -229,7 +234,7 @@ namespace fxpedals
               PedalView::sections },
             { "DELAY", "delay",             "delay_",             kAccentDelay,   delayLayout,
               "delay_dry_wet",
-              PedalView::band, "delay_filter_", "spread" },
+              PedalView::delay },
             { "REV",   "reverb",            "reverb_",            kAccentReverb,  reverbLayout,
               "reverb_dry_wet",
               PedalView::reverb },
@@ -1988,6 +1993,13 @@ namespace fxpedals
                     // thing it needs from the spec is which effect has to be
                     // running for the readouts to mean anything.
                     v = std::make_unique<FxSectionStackView> (proc_, spec_.accent, gate);
+                    break;
+                case fxpedals::PedalView::delay:
+                    // Takes the gate, unlike the reverb: a switched-out delay
+                    // publishes nothing, and the picture has to say "these are
+                    // the times you set, nothing is running" rather than dim a
+                    // tail that does not exist.
+                    v = std::make_unique<FxDelayView> (proc_, spec_.accent, gate);
                     break;
                 case fxpedals::PedalView::reverb:
                     // Same shape as the two above - the view knows which
