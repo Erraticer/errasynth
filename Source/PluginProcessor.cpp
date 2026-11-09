@@ -5366,11 +5366,20 @@ bool ErraSynthAudioProcessor::renderLoadedNote (double seconds, int note, float 
     //  Bypassed here and nowhere else: playing the patch back still goes through
     //  the chain, which is what a render should do.  Only the diagnostic looks
     //  past it, and the analysis reply says so.
+    //
+    //  ERRA_RACK_IN_RENDER=1 turns that off for one run.  Without it there is no
+    //  way to measure a user module at all: every render skips the rack, so a
+    //  module whose parameter does nothing and a module that is working sound
+    //  exactly alike, and "is the automation reaching the wasm" has no answer.
+    //  The default stays bypassed - the match path depends on these numbers
+    //  describing the synth and not whatever the project has loaded.
     struct RackBypass
     {
         explicit RackBypass (vital::UserModuleRack* r) : rack (r)
         {
-            if (rack != nullptr)
+            const bool includeRack = std::getenv ("ERRA_RACK_IN_RENDER") != nullptr;
+
+            if (rack != nullptr && ! includeRack)
                 rack->setBypassed (true);
 
             //  ERRA_RACK_DIAG=<path>: say which rack the diagnostic found and
