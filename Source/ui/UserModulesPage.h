@@ -1170,6 +1170,141 @@ namespace osui
             juce::Image image_;
         };
 
+        // ---- a block that follows a parameter, not a signal --------------------
+        //
+        //  A canvas image is dead pixels.  It can only say "this is what the knob
+        //  does at some position", and then it sits there while the knob moves -
+        //  which reads as a lie the moment the player touches the dial.  This is
+        //  the same idea with the parameter wired in: the page asks the slot for
+        //  its value on the 12 Hz tick and redraws, so the block *is* the state.
+        //
+        //  Two shapes, because the two parameters say different things:
+        //    stripes  - bit depth.  Bar width 5 -> 26px and colour light -> deep,
+        //               so 16 bit is a fine even rake and 2 bit is four fat bars.
+        //    gradient - drive.  A 45-degree light-to-dark ramp, deeper as the
+        //               knob goes up.  Diagonal and not horizontal: a
+        //               left-to-right ramp reads as a colour swatch, a diagonal
+        //               reads as something being pushed down.
+        //
+        //  ★ Read-only, and it has to stay that way.  setInterceptsMouseClicks
+        //    (false, false) for exactly the reason CanvasImage has it: a drag
+        //    meant for a modulator must reach the dial, and this block sits
+        //    behind the dials anyway.
+        //
+        //  ★ It costs no modulation slot and no meter slot - it reads the same
+        //    pendingValue() the dial above it shows, so a card can carry both.
+        class VizBlock : public juce::Component
+        {
+        public:
+            enum class Style { stripes, gradient };
+
+            VizBlock (errasynth::UserModuleHost& host, int paramIndex, Style style)
+                : host_ (host), param_ (paramIndex), style_ (style)
+            {
+                setInterceptsMouseClicks (false, false);
+            }
+
+            //  Page tick.  Threshold rather than "repaint every 83 ms": a block
+            //  that repaints on an unchanged value is a repaint the card pays for
+            //  on every card, and 0.002 is below one pixel of bar width here.
+            void sync()
+            {
+                const float v = value01();
+                if (std::abs (v - shown_) > 0.002f)
+                {
+                    shown_ = v;
+                    repaint();
+                }
+            }
+
+            void paint (juce::Graphics& g) override
+            {
+                const auto r = getLocalBounds().toFloat();
+                if (r.getWidth() < 8.0f || r.getHeight() < 8.0f)
+                    return;
+
+                const float t = juce::jlimit (0.0f, 1.0f, shown_);
+
+                juce::Path clip;
+                clip.addRoundedRectangle (r, juce::jmin (9.0f, r.getHeight() * 0.12f));
+
+                juce::Graphics::ScopedSaveState save (g);
+                g.reduceClipRegion (clip);
+
+                if (style_ == Style::stripes)
+                    paintStripes (g, r, t);
+                else
+                    paintGradient (g, r, t);
+            }
+
+        private:
+            float value01() const
+            {
+                if (param_ < 0 || param_ >= host_.numParameters())
+                    return 0.0f;
+
+                const auto& info = host_.parameterInfo (param_);
+                return juce::jlimit (0.0f, 1.0f,
+                                     info.toNormalized (host_.pendingValue (param_)));
+            }
+
+            static juce::Colour light() { return juce::Colour (0xffc686e6); }   // #C686E6
+            static juce::Colour deep()  { return juce::Colour (0xff4c1a6a); }   // #4C1A6A
+
+            void paintStripes (juce::Graphics& g, juce::Rectangle<float> r, float t)
+            {
+                //  One colour for the whole block, because t describes the block
+                //  as a whole: crush 0.30 means "the whole thing is 4 px bars".
+                //  The static PNG had an internal light-to-deep ramp, but that
+                //  ramp was describing the *range* of the knob - a live block has
+                //  no range to describe, only a state.
+                const auto bar = light().interpolatedWith (deep(), t * 0.85f);
+
+                g.setColour (bar.withAlpha (0.10f));
+                g.fillRect (r);
+
+                //  Bar width is the message.  5 px at 16 bit, 26 px at 2 bit,
+                //  with a fixed 3 px tooth so the count stays countable instead
+                //  of melting into a solid block at the top of the travel.
+                const float width  = 5.0f + 21.0f * std::pow (t, 1.25f);
+                const float stride = width + 3.0f;
+
+                g.setColour (bar.withAlpha (0.62f + 0.30f * t));
+                for (float x = r.getX(); x < r.getRight(); x += stride)
+                    g.fillRect (juce::Rectangle<float> (x, r.getY(),
+                                                        juce::jmin (width, r.getRight() - x),
+                                                        r.getHeight()));
+            }
+
+            void paintGradient (juce::Graphics& g, juce::Rectangle<float> r, float t)
+            {
+                //  The two ends both move with t, so the block reads darker at
+                //  every point of the travel rather than turning into one flat
+                //  colour at the top of it.
+                const auto a = light().interpolatedWith (deep(), 0.10f + 0.55f * t);
+                const auto b = light().interpolatedWith (deep(), 0.55f + 0.45f * t);
+
+                g.setGradientFill (juce::ColourGradient (a, r.getX(), r.getY(),
+                                                         b, r.getRight(), r.getBottom(),
+                                                         false));
+                g.fillRect (r);
+
+                //  A little lift in the top-left so a dark block still reads as a
+                //  lit surface instead of a hole in the card.
+                juce::ColourGradient sheen (juce::Colours::white.withAlpha (0.14f),
+                                            r.getX(), r.getY(),
+                                            juce::Colours::transparentWhite,
+                                            r.getRight(), r.getBottom(), false);
+                g.setGradientFill (sheen);
+                g.fillRect (r);
+            }
+
+            errasynth::UserModuleHost& host_;
+            int    param_ = -1;
+            Style  style_ = Style::gradient;
+            float  shown_ = -1.0f;      // -1 forces the first tick to paint
+        };
+
         // ---- a bargraph the module itself drives -------------------------------
         //
         //  This is the half of "visualisation" that costs the module author
@@ -1838,6 +1973,13 @@ namespace osui
                     for (size_t i = 0; i < count; ++i)
                         canvasImages_[i]->setBounds (canvasRectOf (area, canvasImageRects_[i]));
 
+                    //  Blocks follow the same fraction -> pixel conversion, so a
+                    //  block and the dial it belongs to line up at any width.
+                    const auto vizCount = juce::jmin (canvasViz_.size(),
+                                                      canvasVizRects_.size());
+                    for (size_t i = 0; i < vizCount; ++i)
+                        canvasViz_[i]->setBounds (canvasRectOf (area, canvasVizRects_[i]));
+
                     //  钢琴键和图片同一套分数 → 像素转换，所以两者在任何窗口宽度下
                     //  都对齐。它不在 canvasCells_ 里：那不是旋钮格位。
                     if (keys_ != nullptr)
@@ -2118,6 +2260,13 @@ namespace osui
                 for (auto& m : meterWidgets_)
                     if (m->isVisible())
                         m->sync();
+
+                // The live blocks read the same pendingValue() the dials above
+                // were just given, on the same tick - a block that lagged its own
+                // dial by one tick would look like a knob that does not work.
+                for (auto& v : canvasViz_)
+                    if (v->isVisible())
+                        v->sync();
             }
 
             // The dump every other page that owns drop targets already does, for
@@ -3199,6 +3348,45 @@ namespace osui
                         continue;
                     }
 
+                    //  ---- a block that follows a parameter ----
+                    //  Answered before `param` for the same reason `image` is: an
+                    //  item carrying both is a mistake, and the block wins because
+                    //  a dial with no cell would be drawn somewhere the author did
+                    //  not ask for.
+                    //
+                    //  `viz` is the parameter name; `style` is "stripes" or
+                    //  "gradient" and defaults to gradient.  An unknown parameter
+                    //  is a typo, so it is traced and dropped - the same rule the
+                    //  dial branch uses.
+                    if (itemVar.hasProperty ("viz"))
+                    {
+                        const juce::String want =
+                            itemVar.getProperty ("viz", juce::var()).toString().trim();
+                        const int vi = host_.findParameter (want.toStdString());
+
+                        if (vi < 0)
+                        {
+                            moddrag::trace ("canvas      " + file.getFileName()
+                                                + " no such param for viz: " + want);
+                            continue;
+                        }
+
+                        const juce::String styleName =
+                            itemVar.getProperty ("style", juce::var()).toString().trim();
+
+                        const auto style = styleName.equalsIgnoreCase ("stripes")
+                                               ? VizBlock::Style::stripes
+                                               : VizBlock::Style::gradient;
+
+                        auto* viz = canvasViz_.emplace_back (
+                                        std::make_unique<VizBlock> (host_, vi, style)).get();
+                        addChildComponent (*viz);
+                        viz->setVisible (true);
+
+                        canvasVizRects_.push_back (frac);
+                        continue;
+                    }
+
                     //  ---- a bargraph the module declares ----
                     //  Named like every other item: by the .dsp author's own
                     //  spelling.  Matched against meters_, not params_ - the two
@@ -3251,6 +3439,14 @@ namespace osui
                 for (auto it = canvasImages_.rbegin(); it != canvasImages_.rend(); ++it)
                     (*it)->toBack();
 
+                //  Blocks go behind the dials too, and after the images so a
+                //  module that ships both gets its picture at the very bottom and
+                //  its live blocks over it.  Neither overlaps a dial in practice,
+                //  but the order has to be *stated* or it depends on which file
+                //  the author happened to list first.
+                for (auto it = canvasViz_.rbegin(); it != canvasViz_.rend(); ++it)
+                    (*it)->toBack();
+
                 //  A sidecar that only places meters is still a sidecar: it has
                 //  nothing to put in the dial grid, but "canvas is active" is
                 //  what makes the artwork slot give up its 334px - and a meter
@@ -3262,7 +3458,8 @@ namespace osui
                                                          [] (const juce::Rectangle<float>& r)
                                                          { return ! r.isEmpty(); });
 
-                if (canvasItems_.empty() && canvasImageRects_.empty() && ! placedAnyMeter
+                if (canvasItems_.empty() && canvasImageRects_.empty()
+                    && canvasVizRects_.empty() && ! placedAnyMeter
                     && keys_ == nullptr && range_ == nullptr)
                     return;
 
@@ -3476,6 +3673,13 @@ namespace osui
             //  resized()).
             std::vector<std::unique_ptr<CanvasImage>> canvasImages_;
             std::vector<juce::Rectangle<float>>       canvasImageRects_;
+
+            //  `viz` items: a block drawn from a parameter's own value rather
+            //  than from a picture.  Same one-component-per-item shape as the
+            //  images above (including the toBack() pass, so neither can cover a
+            //  dial or eat its drag).
+            std::vector<std::unique_ptr<VizBlock>>    canvasViz_;
+            std::vector<juce::Rectangle<float>>       canvasVizRects_;
 
             //  12 个音级开关（sidecar 的 `keys` 项），一个八度画成一行琴键。
             std::unique_ptr<PianoKeys>        keys_;
