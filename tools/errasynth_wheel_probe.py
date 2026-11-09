@@ -75,6 +75,7 @@ def hwnd_for(pid):
 
     user32.EnumWindows(proto(cb), 0)
     best = None
+    best_area = 0
     for hwnd in found:
         if not user32.IsWindowVisible(hwnd):
             continue
@@ -82,13 +83,21 @@ def hwnd_for(pid):
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(p))
         if p.value != pid:
             continue
+        # The process also puts up a tiny helper window; it is visible and it can
+        # even carry the title, but it is not the editor. Take the biggest one
+        # instead of the first - a 192x192 window has no panel in it to aim at.
+        rect = wt.RECT()
+        user32.GetClientRect(hwnd, ctypes.byref(rect))
+        w, h = rect.right, rect.bottom
+        if w < 500 or h < 350:
+            continue
         n = user32.GetWindowTextLengthW(hwnd)
         buf = ctypes.create_unicode_buffer(n + 1)
         user32.GetWindowTextW(hwnd, buf, n + 1)
         if buf.value == "ErraSynth":
             return hwnd
-        if best is None:
-            best = hwnd
+        if w * h > best_area:
+            best, best_area = hwnd, w * h
     return best
 
 
@@ -176,8 +185,15 @@ def main():
 
         x0, y0, cw, ch = client_box(hwnd)
         scale = cw / float(DESIGN_W)
-        print("client %dx%d at %d,%d  scale %.4f  (design %dx%d)"
-              % (cw, ch, x0, y0, scale, DESIGN_W, DESIGN_H))
+        # The panel does not start at the client's top-left: the standalone draws
+        # its own title bar *inside* the client area, so the panel hangs off the
+        # bottom of it by ~40 design px. Aiming at the client origin put every
+        # --at coordinate that far too low - it only looked right because the
+        # knob cells are tall enough to catch a point 27 design px off. Measure
+        # the origin from the two known sizes instead of guessing the bar height.
+        ox, oy = x0 + (cw - DESIGN_W * scale) / 2.0, y0 + ch - DESIGN_H * scale
+        print("client %dx%d at %d,%d  scale %.4f  panel origin %.0f,%.0f  (design %dx%d)"
+              % (cw, ch, x0, y0, scale, ox, oy, DESIGN_W, DESIGN_H))
 
         if args.shot:
             grab(x0, y0, cw, ch, args.shot)
@@ -218,7 +234,7 @@ def main():
                       for p in args.at.split(";") if p.strip()]
 
             for dx, dy in points:
-                sx, sy = int(x0 + dx * scale), int(y0 + dy * scale)
+                sx, sy = int(ox + dx * scale), int(oy + dy * scale)
                 print("wheel: %d notches at design %s -> screen %d,%d"
                       % (args.notches, (dx, dy), sx, sy))
 

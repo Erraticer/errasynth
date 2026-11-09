@@ -5104,6 +5104,13 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
     valueBubble_ = std::make_unique<osui::ValueBubble>();
     body_.addChildComponent (*valueBubble_);
 
+    // The typed-value plate, on the same terms as the bubble above: one for the
+    // whole editor (only one field can be open), a child of body_ so it scales
+    // with the dials and is reached by the skin walk. Unlike the bubble it takes
+    // the mouse and the keyboard - it *is* the editor for the number.
+    valueEntry_ = std::make_unique<osui::ValueEntry>();
+    body_.addChildComponent (*valueEntry_);
+
     // The dock sits along the bottom of the window, outside the tabs, not above
     // the pages. Dragging a source onto a control is the gesture the whole
     // editor is arranged around, so the things you drag have to stay reachable
