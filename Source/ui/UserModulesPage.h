@@ -2807,6 +2807,7 @@ namespace osui
             //  轴的左右端不写死，取**参数自己的范围**：.dsp 里 HI_MAX 一改，
             //  这里跟着变，不会出现"图上画到 1956、引擎只到 1200"的错位。
             class RangeAxis : public juce::Component,
+                              public moddrag::ModDropTarget,
                               public juce::SettableTooltipClient
             {
             public:
@@ -2814,9 +2815,17 @@ namespace osui
                 //    可视拖动的那个旋钮"）：EQ 现在画在同一个窗口里 —— 一条响应曲线
                 //    + 一个可拖的节点。三个参数从 sidecar 的 `eq` 数组传进来，
                 //    缺一个就整块不画（和 range 一样的规则：只有三个都在才成立）。
-                RangeAxis (errasynth::UserModuleHost& host, int loParam, int hiParam,
+                //
+                //  ★ 2026-11-10（用户："eq 和那个频率那里可以支持 lfo 之类的控制"）：
+                //    这个组件现在自己就是落点，一个组件对五个目标 —— 两条边界线
+                //    + 节点的频率/增益/Q。见 ModDropTarget::destinationAt()。
+                //    proc / position 就是为了拼出那五个槽名（user_mod_<k>_param_<n>）。
+                RangeAxis (ErraSynthAudioProcessor& proc, int position,
+                           errasynth::UserModuleHost& host, int loParam, int hiParam,
                            int eqFreqParam = -1, int eqGainParam = -1, int eqQParam = -1)
-                    : host_ (host), loParam_ (loParam), hiParam_ (hiParam),
+                    : ModDropTarget (proc, *this, std::string(), osui::kAccentEq.base),
+                      host_ (host), position_ (position),
+                      loParam_ (loParam), hiParam_ (hiParam),
                       eqFreqParam_ (eqFreqParam), eqGainParam_ (eqGainParam),
                       eqQParam_ (eqQParam)
                 {
@@ -2852,6 +2861,107 @@ namespace osui
 
                     for (auto& b : bins_)
                         b = 0.0f;
+
+                    //  ---- 把这五个参数的"基值"种进调制槽 ------------------
+                    //  ★ 旋钮那一路在建旋钮时写了一次（见 ModuleCard 的 knob
+                    //    循环），这里必须补同样的一次，否则槽基值停在参数表的
+                    //    出厂值 0 上：EQ 的位置默认是 0.537，槽里却是 0，一旦挂上
+                    //    LFO，base + sum 从 0 起算，节点会被一把拽到 40 Hz 那头
+                    //    再也回不来（实测截图：节点钉在谱窗最左端）。
+                    seedBases();
+
+                    //  ★ 落点深度用"这个参数还剩多少行程"算，和旋钮同一套
+                    //    （moddrag::defaultAmount）。落到哪个目标由手的位置决定，
+                    //    所以这个锚点也得跟着目标走 —— 见 chipHot / destinationAt。
+                    setAnchor ([this] { return dropAnchor01_; });
+                    setChangeHandler ([this] { refreshMods(); repaint(); });
+                }
+
+                //  ---- 落点：一个组件，五个目标 ---------------------------------
+                //  lo / hi 两条线各自只有一个含义，按距离分就够了。节点不是：
+                //  一个圆点上压着三个参数（横=频率、纵=增益、滚轮=Q），距离分
+                //  不开，所以拖动一进来就在节点旁边摆三颗小牌，落到哪颗就调制
+                //  哪个 —— 手不用猜，读代码的也不用猜。
+                bool wantsDragAt (juce::Point<int> p) override
+                {
+                    juce::ignoreUnused (p);
+
+                    for (const int param : targets())
+                        if (param >= 0 && processor().isModulationDestination (slotFor (param)))
+                            return true;
+
+                    return false;
+                }
+
+                std::string destinationAt (juce::Point<int> p) const override
+                {
+                    const juce::Point<float> f ((float) p.x, (float) p.y);
+
+                    if (chipsShown_ && hasEq())
+                        for (int i = 0; i < 3; ++i)
+                            if (chipParam (i) >= 0 && chipRect (i, eqWin()).contains (f))
+                                return slotFor (chipParam (i));
+
+                    return slotFor (paramAt (f));
+                }
+
+                void itemDragEnter (const SourceDetails& d) override
+                {
+                    //  拖动一进来就把三颗牌摆出来（而不是等手先靠近节点）：
+                    //  用户得先看见有得选，才会去选。
+                    chipsShown_ = hasEq();
+                    chipHot_    = -1;
+                    itemDragMove (d);
+                }
+
+                void itemDragMove (const SourceDetails& d) override
+                {
+                    const juce::Point<float> f ((float) d.localPosition.x,
+                                                (float) d.localPosition.y);
+                    const auto win = eqWin();
+
+                    int hot = -1;
+                    if (chipsShown_)
+                        for (int i = 0; i < 3; ++i)
+                            if (chipRect (i, win).contains (f))
+                                hot = i;
+
+                    //  ★ 深度用"这个目标还剩多少行程"，和旋钮同一个算式
+                    //    （moddrag::defaultAmount）。所以锚点必须跟着手上的目标
+                    //    换 —— 频率停在 0.54 和 Q 停在 0.34 的剩余行程差很远。
+                    //    ★ 没压在三颗牌上时也要算：直接落在节点/边界线上的那次
+                    //      拖动（实测最常用的一条路）同样得拿到自己的锚点，否则
+                    //      深度一律是 0.25 的地板值。
+                    const int over = hot >= 0 ? chipParam (hot) : paramAt (f);
+                    dropAnchor01_ = over >= 0 ? (double) base01 (over) : -1.0;
+
+                    if (hot != chipHot_)
+                    {
+                        chipHot_ = hot;
+                        repaint();
+                    }
+                }
+
+                void itemDragExit (const SourceDetails&) override
+                {
+                    if (! chipsShown_ && chipHot_ < 0)
+                        return;
+
+                    chipsShown_ = false;
+                    chipHot_    = -1;
+                    repaint();
+                }
+
+                void itemDropped (const SourceDetails& d) override
+                {
+                    //  ★ 先落再收起牌子：itemDropped 要靠 chipsShown_ 去问
+                    //    destinationAt()，先收就把"落在哪颗牌上"擦掉了。
+                    ModDropTarget::itemDropped (d);
+
+                    chipsShown_ = false;
+                    chipHot_    = -1;
+                    refreshMods();
+                    repaint();
                 }
 
                 //  和旋钮同一条 80 ms 通路（卡片 timer → syncFromEngine）。
@@ -2891,6 +3001,11 @@ namespace osui
                     }
 
                     updateSpectrum();
+
+                    //  ★ 连线表也要每拍看一眼：连接可以从别处建/拆（矩阵页、
+                    //    控制台、拖动），这里只是把它画出来，所以没有"我建的
+                    //    我记住"这条捷径 —— 那会漏掉别的入口。
+                    refreshMods();
                 }
 
                 void paint (juce::Graphics& g) override
@@ -2966,6 +3081,16 @@ namespace osui
                             g.fillRect (win.withTrimmedLeft (hiX - win.getX()));
                     }
 
+                    //  ---- 被调制的把手：它会扫过的那一段 ----
+                    //  在曲线之前画：带子是被推着的那个把手的地面，本体要压在
+                    //  它上面。eqQ 没有轴，这一层跳过，交给曲线影子。
+                    if (! mods_.empty())
+                    {
+                        juce::Graphics::ScopedSaveState clip (g);
+                        g.reduceClipRegion (windowPath);
+                        paintSweeps (g, win);
+                    }
+
                     //  ---- EQ 响应曲线 + 可拖节点 ----
                     //  ★ 画在压暗层**之上**：EQ 挂在 wet + lowSig + highSig 之后，
                     //    是**全频段**的，lo/hi 压暗区里它也照样生效 —— 被压暗层
@@ -3006,6 +3131,47 @@ namespace osui
                         g.setColour (eqCol.withAlpha (0.82f));
                         g.strokePath (eqPath_, juce::PathStrokeType (1.4f));
 
+                        //  ---- 被调制时：曲线会摆到哪儿 ----
+                        //  曲线本身已经跟着调制在动（三个值读的都是模块的实时值），
+                        //  但"摆到哪儿为止"看不出来。影子用**基值**画到极值，
+                        //  所以它不抖 —— 动的是本体，影子是刻度。
+                        {
+                            const float f0 = base01 (eqFreqParam_);
+                            const float g0 = host_.parameterInfo (eqGainParam_)
+                                                 .fromNormalized (base01 (eqGainParam_));
+                            const float q0 = base01 (eqQParam_);
+
+                            int drawn = 0;
+
+                            for (const auto& m : mods_)
+                            {
+                                if (m.bypassed || drawn >= 3)
+                                    continue;
+                                if (m.param == loParam_ || m.param == hiParam_ || ! hasSlot (m.param))
+                                    continue;
+
+                                const int signs = m.bipolar ? 2 : 1;
+
+                                for (int s = 0; s < signs && drawn < 3; ++s)
+                                {
+                                    const float d01 = base01 (m.param)
+                                                      + (s == 0 ? m.amount : -m.amount);
+                                    const float val = host_.parameterInfo (m.param)
+                                                          .fromNormalized (juce::jlimit (0.0f, 1.0f, d01));
+
+                                    float f = f0, gain = g0, q = q0;
+                                    if      (m.param == eqFreqParam_) f    = val;
+                                    else if (m.param == eqGainParam_) gain = val;
+                                    else                              q    = val;
+
+                                    const auto shadow = eqPathFor (win, f, gain, q);
+                                    g.setColour (m.colour.withAlpha (0.60f));
+                                    g.strokePath (shadow, juce::PathStrokeType (1.1f));
+                                    ++drawn;
+                                }
+                            }
+                        }
+
                         //  ---- 节点：先垫一个底色圆当描边 ----
                         //  ★ 不能靠"给圆描个白边"：这颗点会横穿频谱的亮色区，
                         //    单一描边色总有一段看不见。底色圆 + 实心圆两笔，
@@ -3037,6 +3203,22 @@ namespace osui
                             g.fillEllipse (dot);
                             g.setColour (ink.withAlpha (0.55f));
                             g.drawEllipse (dot, 1.0f);
+                        }
+
+                        //  ---- 被调制的节点：外面套一圈源色 ----
+                        //  和旋钮上那道调制环是同一句话："这个参数现在有人在推"。
+                        //  被旁路的连接不套 —— 它不再改变声音，就不该像是活的。
+                        for (const auto& m : mods_)
+                        {
+                            if (m.bypassed)
+                                continue;
+                            if (m.param != eqFreqParam_ && m.param != eqGainParam_
+                                && m.param != eqQParam_)
+                                continue;
+
+                            g.setColour (m.colour.withAlpha (0.85f));
+                            g.drawEllipse (dot.expanded (3.4f), 1.4f);
+                            break;
                         }
 
                         //  ---- 拖动 / 悬停时的读数 ----
@@ -3086,6 +3268,31 @@ namespace osui
                                                             1.6f, win.getHeight()));
                     }
 
+                    //  ---- 拖动中的三颗牌 ----
+                    //  ★ 只在拖动真的悬停在这块谱窗上时出现：平时它们是三个
+                    //    看不见的按钮，占了这块唯一的数据区。
+                    if (chipsShown_ && hasEq())
+                    {
+                        g.setFont (osui::labelFont (9.0f));
+
+                        for (int i = 0; i < 3; ++i)
+                        {
+                            if (chipParam (i) < 0)
+                                continue;
+
+                            const auto r   = chipRect (i, win);
+                            const bool hot = (i == chipHot_);
+
+                            g.setColour (hot ? eqCol.withAlpha (0.94f)
+                                             : plate.darker (0.20f).withAlpha (0.94f));
+                            g.fillRoundedRectangle (r, 3.0f);
+                            g.setColour (hot ? plate.brighter (0.60f) : ink.withAlpha (0.28f));
+                            g.drawRoundedRectangle (r, 3.0f, 1.0f);
+                            g.setColour (hot ? plate.brighter (0.95f) : ink.withAlpha (0.80f));
+                            g.drawText (chipLabel (i), r, juce::Justification::centred, false);
+                        }
+                    }
+
                     //  ---- 读数 ----
                     //  ★ 贴着各自的线，不是居中对齐到线上。居中那版在默认 240 / 2.4k
                     //    时看着没问题，一旦把范围收窄（实测拖到 240~504 Hz）两串
@@ -3132,6 +3339,24 @@ namespace osui
 
                 void mouseDown (const juce::MouseEvent& e) override
                 {
+                    //  ---- 右键 = 这颗把手上那条连接 ----
+                    //  和旋钮同一个菜单（ModDropTarget::showMenu）：改量、双极、
+                    //  旁路、拆掉。图形里本来没有这个东西，于是"我怎么把这根线
+                    //  去掉"唯一的答案是去矩阵页找 —— 那不是一个能用的答案。
+                    if (e.mods.isPopupMenu())
+                    {
+                        const int param = paramAt (e.position);
+
+                        if (param >= 0)
+                        {
+                            setDestination (slotFor (param));
+                            dropAnchor01_ = (double) base01 (param);
+                            showMenu (this);
+                        }
+
+                        return;
+                    }
+
                     dragging_ = pickTarget (e.position);
                     apply (e.position);
                 }
@@ -3203,6 +3428,184 @@ namespace osui
                 }
 
             private:
+                // ---- 五个目标的名字 ------------------------------------------
+                //  槽名的拼法只有一处（osui::userModSlotName）。这里再写一遍，
+                //  就会出现"拖得动但拖错参数"这种静默错位。
+                std::string slotFor (int param) const
+                {
+                    return param < 0 ? std::string()
+                                     : osui::userModSlotName (position_, param);
+                }
+
+                std::array<int, 5> targets() const
+                {
+                    return { loParam_, hiParam_, eqFreqParam_, eqGainParam_, eqQParam_ };
+                }
+
+                int chipParam (int i) const
+                {
+                    return i == 0 ? eqFreqParam_ : (i == 1 ? eqGainParam_ : eqQParam_);
+                }
+
+                static juce::String chipLabel (int i)
+                {
+                    return i == 0 ? "FREQ" : (i == 1 ? "GAIN" : "Q");
+                }
+
+                //  三颗牌竖排在节点旁边，右侧放不下就翻到左边，整体夹在窗内。
+                //  ★ 不跟着指针走：牌要能被瞄准，就不能在手下逃。
+                //  ★ 也不跟着**节点**走：节点画的是实时值，挂着 LFO 时它一直在
+                //    扫，牌子跟着扫就等于每次都要重新瞄一遍。位置取**基值**。
+                juce::Rectangle<float> chipRect (int i, juce::Rectangle<float> win) const
+                {
+                    constexpr float cw = 38.0f, ch = 14.0f, gap = 3.0f;
+                    const float stackH = ch * 3.0f + gap * 2.0f;
+
+                    const auto node = basePoint (win);
+
+                    float x = node.x + 12.0f;
+                    if (x + cw > win.getRight() - 2.0f)
+                        x = node.x - 12.0f - cw;
+
+                    x = juce::jlimit (win.getX() + 2.0f, win.getRight() - cw - 2.0f, x);
+
+                    const float y0 = juce::jlimit (win.getY() + 2.0f,
+                                                   win.getBottom() - stackH - 2.0f,
+                                                   node.y - stackH * 0.5f);
+
+                    return { x, y0 + (float) i * (ch + gap), cw, ch };
+                }
+
+                //  节点在**基值**上的位置。挂着调制时 eqNode() 画的是实时值，
+                //  一直在扫；牌子和扫幅带子这类"坐标系"必须钉在基值上。
+                juce::Point<float> basePoint (juce::Rectangle<float> win) const
+                {
+                    if (! hasEq())
+                        return win.getCentre();
+
+                    const float gainDb = host_.parameterInfo (eqGainParam_)
+                                             .fromNormalized (base01 (eqGainParam_));
+
+                    return { xOf (eqHzOf (base01 (eqFreqParam_))), yOfGain (gainDb, win) };
+                }
+
+                //  这个位置压的是哪个参数。不含三颗牌 —— 牌画在节点边上、和节点
+                //  那 12 px 的命中圈重叠，所以 destinationAt() 先判牌再走这里。
+                int paramAt (juce::Point<float> f) const
+                {
+                    if (hasEq() && nodeHit (f))
+                        return eqFreqParam_;
+
+                    const float dLo = std::abs (f.x - xOf (lo_));
+                    const float dHi = std::abs (f.x - xOf (hi_));
+
+                    if (dLo < 12.0f && dLo <= dHi) return loParam_;
+                    if (dHi < 12.0f)               return hiParam_;
+                    return -1;
+                }
+
+                //  引擎给每个位置注册的是固定 8 个槽（kUserModSlotsPerPosition，
+                //  见 D:/vital 的 UserModuleRack::buildParameterSlots）。第 9 个
+                //  参数往后没有槽 —— 能拖、能画、但没有地方存基值，所以两条路
+                //  都要先问这一句，否则影子会拿一个不存在的 0 当基值画。
+                static bool hasSlot (int param)
+                {
+                    return param >= 0 && param < osui::kUserModSlotsPerPosition;
+                }
+
+                //  槽里的**基值**（0..1）。和旋钮读的是同一个数（engineRawValue），
+                //  绝不能用 lo_ / eqFreq_ —— 那两个是加过调制的实时值，拿它当
+                //  基值画影子，影子会跟着 LFO 一起抖，等于什么都没说。
+                float base01 (int param) const
+                {
+                    if (param < 0)
+                        return 0.0f;
+
+                    if (! hasSlot (param))
+                        return host_.parameterInfo (param).toNormalized (host_.pendingValue (param));
+
+                    return osui::engineRawValue (processor(), slotFor (param));
+                }
+
+                float xOfParam01 (int param, float v01) const
+                {
+                    return xOf (host_.parameterInfo (param)
+                                    .fromNormalized (juce::jlimit (0.0f, 1.0f, v01)));
+                }
+
+                // ---- 基值回写 -------------------------------------------------
+                //  ★ "能挂调制"和"挂了就废"之间的那条线。槽里存的是基值，模块
+                //    拿到的是 base + sum（UserModuleRack::pushSlotValues）。图形
+                //    参数改了基值却不写槽，下一次推值就把它拖回旧位置 —— 表现
+                //    为"挂上 LFO 以后节点拖不动"。旋钮那一路一直有这一句，图形
+                //    这一路从来没过，所以这五个参数此前只能靠控制台连线才会动。
+                void writeBase (int param, float value)
+                {
+                    if (param < 0)
+                        return;
+
+                    processor().setControlValue (
+                        slotFor (param),
+                        (vital::mono_float) host_.parameterInfo (param).toNormalized (value));
+                }
+
+                void seedBases()
+                {
+                    for (const int param : targets())
+                        if (param >= 0)
+                            writeBase (param, host_.pendingValue (param));
+                }
+
+                // ---- 现在都有谁挂在这五个参数上（画用） ----------------------
+                struct Mark
+                {
+                    int          param    = -1;
+                    int          slot     = 0;
+                    std::string  source;
+                    juce::Colour colour;
+                    float        amount   = 0.0f;
+                    bool         bipolar  = false;
+                    bool         bypassed = false;
+
+                    bool operator== (const Mark& o) const
+                    {
+                        return param == o.param && slot == o.slot && source == o.source
+                            && colour == o.colour && amount == o.amount
+                            && bipolar == o.bipolar && bypassed == o.bypassed;
+                    }
+                };
+
+                void refreshMods()
+                {
+                    std::vector<Mark> next;
+                    const auto names = targets();
+
+                    for (const auto& link : processor().modulationLinks())
+                        for (const int param : names)
+                        {
+                            if (param < 0 || link.destination != slotFor (param))
+                                continue;
+
+                            Mark m;
+                            m.param    = param;
+                            m.slot     = link.slot;
+                            m.source   = link.source;
+                            m.colour   = moddrag::colourForSource (link.source);
+                            m.amount   = link.amount;
+                            m.bipolar  = link.bipolar;
+                            m.bypassed = link.bypassed;
+                            next.push_back (std::move (m));
+                            break;
+                        }
+
+                    if (next.size() == mods_.size()
+                        && std::equal (next.begin(), next.end(), mods_.begin()))
+                        return;
+
+                    mods_ = std::move (next);
+                    repaint();
+                }
+
                 //  ★ 必须和 paint() 用同一块矩形，否则线画在一处、命中区在另一处。
                 //  两端各留 6 px：lo 默认离左端很近，线画在真正的边上是贴边的，
                 //  拖动命中区会有一半在组件之外。
@@ -3274,11 +3677,13 @@ namespace osui
                     {
                         lo_ = juce::jmin (hz, hi_);
                         host_.setParameter (loParam_, lo_);
+                        writeBase (loParam_, lo_);
                     }
                     else
                     {
                         hi_ = juce::jmax (hz, lo_);
                         host_.setParameter (hiParam_, hi_);
+                        writeBase (hiParam_, hi_);
                     }
 
                     repaint();
@@ -3295,6 +3700,13 @@ namespace osui
                     host_.setParameter (eqFreqParam_, eqFreq_);
                     host_.setParameter (eqGainParam_, eqGain_);
                     host_.setParameter (eqQParam_,    eqQ_);
+
+                    //  ★ 基值必须同时写进三个调制槽：模块拿到的不是参数本身，
+                    //    而是槽里的 base + sum。少这三行，挂上调制之后手就拖不动了
+                    //    （下一拍 pushSlotValues 用槽里的旧基值把模块拽回去）。
+                    writeBase (eqFreqParam_, eqFreq_);
+                    writeBase (eqGainParam_, eqGain_);
+                    writeBase (eqQParam_,    eqQ_);
 
                     eqDirty_ = true;
                     repaint();
@@ -3440,9 +3852,16 @@ namespace osui
                 //    −3 dB 宽度的定义一样，低 Q 时形状才有一点差别 —— 画不出那个差别。
                 double eqResponseDb (double hz) const
                 {
-                    const double fc = (double) eqHzOf (eqFreq_);
-                    const double q  = (double) eqQOf (eqQ_);
-                    const double A  = std::pow (10.0, (double) eqGain_ / 40.0);
+                    return eqResponseDbAt (hz, (double) eqHzOf (eqFreq_),
+                                           (double) eqQOf (eqQ_), (double) eqGain_);
+                }
+
+                //  ★ 参数化版本：调制影子要拿"基值 + 摆幅"重画同一条曲线，
+                //    和实时曲线必须是**同一个函数**，否则影子和本体形状对不上，
+                //    看起来就像两个不同的 EQ。
+                static double eqResponseDbAt (double hz, double fc, double q, double gainDb)
+                {
+                    const double A  = std::pow (10.0, gainDb / 40.0);
                     const double x  = hz / fc;
                     const double re = 1.0 - x * x;
                     const double nu = A / q * x;
@@ -3452,25 +3871,113 @@ namespace osui
                                                   / juce::jmax (1e-30, re * re + de * de));
                 }
 
-                void rebuildEqCurve (juce::Rectangle<float> win)
+                //  一条响应曲线，参数显式给出（f01 是 0..1 的位置、q01 是 0..1
+                //  的 Q、gainDb 是 dB）。
+                juce::Path eqPathFor (juce::Rectangle<float> win, float f01,
+                                      float gainDb, float q01) const
                 {
-                    eqPath_.clear();
+                    juce::Path path;
 
                     const auto t     = axisBounds();
                     const int  steps = juce::jmax (2, (int) std::ceil (t.getWidth()));
+                    const double fc  = (double) eqHzOf (f01);
+                    const double q   = (double) eqQOf (q01);
 
                     for (int i = 0; i < steps; ++i)
                     {
                         const float x = t.getX() + (float) i / (float) (steps - 1) * t.getWidth();
-                        const float y = yOfGain ((float) eqResponseDb ((double) hzOf (x)), win);
+                        const float y = yOfGain ((float) eqResponseDbAt ((double) hzOf (x), fc, q,
+                                                                         (double) gainDb), win);
 
-                        if (i == 0) eqPath_.startNewSubPath (x, y);
-                        else        eqPath_.lineTo (x, y);
+                        if (i == 0) path.startNewSubPath (x, y);
+                        else        path.lineTo (x, y);
                     }
+
+                    return path;
+                }
+
+                void rebuildEqCurve (juce::Rectangle<float> win)
+                {
+                    eqPath_ = eqPathFor (win, eqFreq_, eqGain_, eqQ_);
 
                     eqDirty_   = false;
                     eqCachedW_ = win.getWidth();
                     eqCachedH_ = win.getHeight();
+                }
+
+                //  ---- 被调制的把手会扫过的那一段 ------------------------------
+                //  曲线本体已经跟着调制在动，但"动到哪儿为止"看不出来。带子就是
+                //  那个范围，两端各一根短标 —— 方向和幅度都可读。
+                //  ★ 双极连接要往两边画：±amount 才是它真实的摆幅，只画 +amount
+                //    会让人以为这是单向调制（实测第一版就画错了一半）。
+                void paintSweeps (juce::Graphics& g, juce::Rectangle<float> win) const
+                {
+                    const bool eq = hasEq();
+                    const juce::Point<float> node = basePoint (win);   // ★ 基值，不是实时值
+
+                    for (const auto& m : mods_)
+                    {
+                        if (m.bypassed || ! hasSlot (m.param))
+                            continue;
+
+                        const float b01  = base01 (m.param);
+                        const float span = std::abs (m.amount);
+                        const float lo01 = juce::jlimit (0.0f, 1.0f, b01 - (m.bipolar ? span : 0.0f));
+                        const float hi01 = juce::jlimit (0.0f, 1.0f, b01 + span);
+
+                        juce::Rectangle<float> band;
+
+                        if (m.param == loParam_ || m.param == hiParam_)
+                        {
+                            const float xa = xOfParam01 (m.param, lo01);
+                            const float xb = xOfParam01 (m.param, hi01);
+                            band = { juce::jmin (xa, xb), win.getY(),
+                                     std::abs (xb - xa), win.getHeight() };
+                        }
+                        else if (eq && m.param == eqFreqParam_)
+                        {
+                            const float xa = xOf (eqHzOf (lo01));
+                            const float xb = xOf (eqHzOf (hi01));
+                            band = { juce::jmin (xa, xb), node.y - 7.0f,
+                                     std::abs (xb - xa), 14.0f };
+                        }
+                        else if (eq && m.param == eqGainParam_)
+                        {
+                            const auto& info = host_.parameterInfo (m.param);
+                            const float ya = yOfGain (info.fromNormalized (lo01), win);
+                            const float yb = yOfGain (info.fromNormalized (hi01), win);
+                            band = { node.x - 7.0f, juce::jmin (ya, yb),
+                                     14.0f, std::abs (yb - ya) };
+                        }
+                        else
+                        {
+                            continue;   // eqQ：没有轴，交给曲线影子
+                        }
+
+                        if (band.getWidth() < 1.5f || band.getHeight() < 1.5f)
+                            continue;
+
+                        g.setColour (m.colour.withAlpha (0.17f));
+                        g.fillRect (band);
+
+                        //  两端各一根短标，读的是"扫到哪儿"，不是"现在在哪儿"。
+                        g.setColour (m.colour.withAlpha (0.52f));
+
+                        if (band.getWidth() > band.getHeight())
+                        {
+                            g.fillRect (juce::Rectangle<float> (band.getX(), band.getY(),
+                                                                1.2f, band.getHeight()));
+                            g.fillRect (juce::Rectangle<float> (band.getRight() - 1.2f, band.getY(),
+                                                                1.2f, band.getHeight()));
+                        }
+                        else
+                        {
+                            g.fillRect (juce::Rectangle<float> (band.getX(), band.getY(),
+                                                                band.getWidth(), 1.2f));
+                            g.fillRect (juce::Rectangle<float> (band.getX(), band.getBottom() - 1.2f,
+                                                                band.getWidth(), 1.2f));
+                        }
+                    }
                 }
 
                 static juce::String hzText (float hz)
@@ -3482,6 +3989,7 @@ namespace osui
                 }
 
                 errasynth::UserModuleHost& host_;
+                int   position_ = 0;              // 链上位置 —— user_mod_<k>_param_<n> 的 k
                 int   loParam_ = -1;
                 int   hiParam_ = -1;
                 int   eqFreqParam_ = -1;
@@ -3511,6 +4019,13 @@ namespace osui
                 std::vector<float> window_;
                 float    bins_[kBins] {};
                 uint32_t lastGen_ = 0;
+
+                //  ---- 落点状态（见 destinationAt / itemDrag*） ----
+                bool chipsShown_ = false;      // 拖动是否正悬停在这块谱窗上
+                int  chipHot_    = -1;         // 手停在 0=FREQ / 1=GAIN / 2=Q
+                double dropAnchor01_ = -1.0;   // 这个目标还剩多少行程（-1 = 没有目标）
+
+                std::vector<Mark> mods_;       // 挂在这五个参数上的连线，见 refreshMods()
             };
 
             //  参数名 → 参数下标。和 cellForParam 同一套宽松匹配（label / address /
@@ -3765,7 +4280,9 @@ namespace osui
                             }
                         }
 
-                        range_ = std::make_unique<RangeAxis> (host_, loIdx, hiIdx, eqF, eqG, eqQ);
+                        range_ = std::make_unique<RangeAxis> (proc_, position_,
+                                                              host_, loIdx, hiIdx,
+                                                              eqF, eqG, eqQ);
                         addAndMakeVisible (*range_);
                         range_->syncFromEngine();
                         rangeRect_    = frac;
