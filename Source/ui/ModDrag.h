@@ -361,7 +361,31 @@ namespace moddrag
         // cannot keep.
         bool isInterestedInDragSource (const SourceDetails& d) override
         {
-            return sourceIn (d.description).isNotEmpty() && isDestination();
+            return sourceIn (d.description).isNotEmpty() && wantsDragAt (d.localPosition);
+        }
+
+        //  ---- one control, several destinations -------------------------------
+        //  用户模块页的谱窗不是一颗旋钮：一个组件里装着五样东西（lo、hi 两条
+        //  边界线 + EQ 节点的频率/增益/Q）。它既要回答"手在这个位置落下来，
+        //  算给哪个参数"，也要在还真说不出目标的时候先把拖动收进来（好把可选
+        //  的那几个摆出来给用户挑）。所以是两个问题、两个钩子：
+        //
+        //    destinationAt()  「落在这里 = 哪个目标」，空串 = 这里不接。
+        //    wantsDragAt()    「要不要让这次拖动进入本组件」，默认 = 上面那个
+        //                     有答案。组件需要先展开再让用户选，就覆写它。
+        //
+        //  ★ 单目标的控件一个字都不用改：默认实现返回构造时那个名字。
+        virtual std::string destinationAt (juce::Point<int> localPos) const
+        {
+            juce::ignoreUnused (localPos);
+            return paramName_;
+        }
+
+        //  Non-const on purpose: the answer comes from the engine's own tables,
+        //  and asking them is not a const operation (isModulationDestination).
+        virtual bool wantsDragAt (juce::Point<int> localPos)
+        {
+            return proc_.isModulationDestination (destinationAt (localPos));
         }
 
         // Whether the engine would take a modulation on this control, which is
@@ -393,10 +417,16 @@ namespace moddrag
             setHot (false);
 
             const juce::String source = sourceIn (d.description);
-            if (source.isEmpty() || ! isDestination())
+            //  Which of this component's destinations the hand came down on.
+            //  A single-target control answers with the one name it was built
+            //  with; the spectrum window answers with whichever handle is under
+            //  the pointer, and with nothing at all for the rest of the plate.
+            const std::string dest = destinationAt (d.localPosition);
+
+            if (source.isEmpty() || dest.empty() || ! proc_.isModulationDestination (dest))
             {
                 clearIncoming();
-                trace ("  dropped    REJECTED source=" + source + " dest=" + juce::String (paramName_));
+                trace ("  dropped    REJECTED source=" + source + " dest=" + juce::String (dest));
                 return;
             }
 
@@ -407,14 +437,14 @@ namespace moddrag
             const bool tuned = incomingArmed_;
             clearIncoming();
 
-            const int slot = connect (source.toStdString(), amount);
+            const int slot = connectTo (source.toStdString(), amount, dest);
             if (slot <= 0)                       // all 64 slots taken
             {
-                trace ("  dropped    NO SLOT for " + source + " -> " + juce::String (paramName_));
+                trace ("  dropped    NO SLOT for " + source + " -> " + juce::String (dest));
                 return;
             }
 
-            trace ("  dropped    " + source + " -> " + juce::String (paramName_)
+            trace ("  dropped    " + source + " -> " + juce::String (dest)
                    + "  slot " + juce::String (slot)
                    + "  amount " + juce::String (amount, 3)
                    + "  base " + juce::String (incomingBase_, 3)
@@ -437,10 +467,19 @@ namespace moddrag
         // parameter slot it landed in, or 0 when the engine is full.
         int connect (const std::string& source, double amount)
         {
-            if (! isDestination())
+            return connectTo (source, amount, paramName_);
+        }
+
+        // The same, aimed at a named destination. A component with more than one
+        // control inside it has to say *which* one a drop meant, and it must say
+        // it at the moment of the drop rather than by writing this->paramName_
+        // first - the menu is still built from that field.
+        int connectTo (const std::string& source, double amount, const std::string& dest)
+        {
+            if (dest.empty() || ! proc_.isModulationDestination (dest))
                 return 0;
 
-            const int slot = proc_.connectModulation (source, paramName_);
+            const int slot = proc_.connectModulation (source, dest);
             if (slot <= 0)
                 return 0;
 
