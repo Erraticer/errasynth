@@ -1783,45 +1783,11 @@ namespace osui
                         continue;   // 画成琴键 / 范围轴了，见 PianoKeys、RangeAxis
 
                     const auto& p = host_.parameterInfo (i);
-                    const std::string slotName = userModSlotName (position_, i);
 
-                    auto knob = std::make_unique<SlotKnob> (proc_, slotName,
+                    auto knob = std::make_unique<SlotKnob> (proc_, userModSlotName (position_, i),
                                                             osui::kAccentMatrix.base,
                                                             osui::kAccentMatrix.tip);
-                    knob->setRange ((double) p.min, (double) p.max, (double) juce::jmax (1e-6f, p.step));
-                    knob->setValue ((double) host_.pendingValue (i), juce::dontSendNotification);
-                    knob->setDoubleClickReturnValue (true, (double) p.init);
-                    knob->setTooltip (juce::String (p.label.empty() ? p.address : p.label)
-                                          + "   [" + juce::String (p.min, 3) + " .. " + juce::String (p.max, 3) + "]"
-                                          + "   -   " + juce::String (slotName)
-                                          + " (drag a modulator onto it)");
-
-                    const int index = i;
-                    knob->onValueChange = [this, index, slotName, info = p,
-                                           knobPtr = knob.get()]
-                    {
-                        const float value = (float) knobPtr->getValue();
-                        host_.setParameter (index, value);
-
-                        // ★ The slot's BASE is the knob's position, not the other
-                        //   way round.  Without this line a drop would modulate
-                        //   from 0 and throw the knob's setting away the moment a
-                        //   source landed on it; with it, the drop swings around
-                        //   where the user left the dial - which is what the same
-                        //   gesture does everywhere else in this plugin.
-                        //   The slot is a 0..1 parameter (synth_parameters.cpp),
-                        //   so the normalised value is what setControlValue wants.
-                        proc_.setControlValue (slotName,
-                                               (vital::mono_float) info.toNormalized (value));
-                    };
-
-                    // Seed the base from the value the module initialised the
-                    // parameter to, so the first drop swings around the sound the
-                    // user already has instead of snapping it to 0.  Harmless
-                    // while nothing is connected: pushSlotValues() skips a slot
-                    // with no connection, so this alone changes no audio.
-                    proc_.setControlValue (slotName,
-                                           (vital::mono_float) p.toNormalized ((float) host_.pendingValue (i)));
+                    configureSlotKnob (*knob, i);
 
                     addAndMakeVisible (*knob);
                     knobs_.push_back (std::move (knob));
@@ -2028,6 +1994,9 @@ namespace osui
 
                     if (range_ != nullptr)
                         range_->setBounds (canvasRectOf (area, rangeRect_));
+
+                    //  谱窗下面那行旋钮（sidecar 的 `knobs`）。
+                    layoutCanvasSlotKnobs (area);
                 }
 
                 for (int c = 0; c < cells; ++c)
@@ -2220,20 +2189,76 @@ namespace osui
                 g.drawRoundedRectangle (r, 5.0f, 1.0f);
             }
 
+            //  一颗槽旋钮怎么接上模块：范围、初始值、双击复位、工具提示，以及
+            //  改值时**同时**写模块参数和槽基值。
+            //
+            //  ★ 最后那一句是"能挂调制"和"挂了就废"之间的分界线：槽里存的是
+            //    基值，模块拿到的是 base + sum（UserModuleRack::pushSlotValues）。
+            //    只写模块不写槽，挂上 LFO 之后下一次推值就把旋钮拽回旧位置。
+            //    谱窗那条路为漏这一句付过一次代价（见 RangeAxis::seedBases 的
+            //    注释），所以这里由**一个函数**负责，别处只调用、不复制。
+            void configureSlotKnob (SlotKnob& knob, int param)
+            {
+                const auto& p = host_.parameterInfo (param);
+                const std::string slotName = userModSlotName (position_, param);
+
+                knob.setRange ((double) p.min, (double) p.max,
+                               (double) juce::jmax (1e-6f, p.step));
+                knob.setValue ((double) host_.pendingValue (param), juce::dontSendNotification);
+                knob.setDoubleClickReturnValue (true, (double) p.init);
+                knob.setTooltip (juce::String (p.label.empty() ? p.address : p.label)
+                                     + "   [" + juce::String (p.min, 3) + " .. "
+                                     + juce::String (p.max, 3) + "]"
+                                     + "   -   " + juce::String (slotName)
+                                     + " (drag a modulator onto it)");
+
+                knob.onValueChange = [this, param, slotName, info = p, ptr = &knob]
+                {
+                    const float value = (float) ptr->getValue();
+                    host_.setParameter (param, value);
+
+                    //  The slot's BASE is the knob's position, not the other way
+                    //  round: without this a drop would modulate from 0 and throw
+                    //  the dial's setting away the moment a source landed on it.
+                    //  The slot is a 0..1 parameter (synth_parameters.cpp), so the
+                    //  normalised value is what setControlValue wants.
+                    proc_.setControlValue (slotName,
+                                           (vital::mono_float) info.toNormalized (value));
+                };
+
+                //  Seed the base from the value the module initialised the
+                //  parameter to, so the first drop swings around the sound the
+                //  user already has instead of snapping it to 0.  Harmless while
+                //  nothing is connected: pushSlotValues() skips a slot with no
+                //  connection, so this alone changes no audio.
+                proc_.setControlValue (slotName,
+                                       (vital::mono_float) p.toNormalized ((float) host_.pendingValue (param)));
+            }
+
             // The editor lights every reachable drop target for the duration of a
             // drag - that is how a user sees where a source can land before
             // letting go.  It reaches these dials the same way it reaches the
             // native ones, one level down: card by card.
             void setDropHintVisible (bool on)
             {
-                for (auto& k : knobs_)
-                    if (auto* target = dynamic_cast<moddrag::ModDropTarget*> (k.get()))
+                const auto light = [on] (juce::Component& c)
+                {
+                    if (auto* target = dynamic_cast<moddrag::ModDropTarget*> (&c))
                     {
                         if (on)
                             target->beginDragHint();
                         else
                             target->endDragHint();
                     }
+                };
+
+                for (auto& k : knobs_)
+                    light (*k);
+
+                //  谱窗下面那行也是落点，而且现在**只有**它是 —— 不亮就等于
+                //  "这一页没有地方能落"。
+                for (auto& k : canvasSlotKnobs_)
+                    light (*k);
             }
 
             // Called on the page's timer.  dontSendNotification, or every tick
@@ -2289,24 +2314,19 @@ namespace osui
 
                 for (int i = 0; i < (int) knobs_.size(); ++i)
                 {
-                    auto* slot = dynamic_cast<SlotKnob*> (knobs_[(size_t) i].get());
-                    if (slot == nullptr)
-                        continue;
-
-                    const int   param  = paramOfCell (i);
-                    const bool  driven = voices && slot->hasActiveModulation();
-                    const float base   = slot->baseValue();
-
-                    slot->syncFromEngine (driven ? host_.pendingValue (param) : base);
-
-                    //  下降沿（调制真的不再起作用了）把 base 推回模块一次。
-                    //  ★ 推 base 而不是旋钮此刻显示的数：后者正是被冻结的那一个，
-                    //    把它写回去等于把要撤销的东西再确认一遍。
-                    if (slotWasConnected_[(size_t) i] && ! driven)
-                        host_.setParameter (param, base);
-
-                    slotWasConnected_[(size_t) i] = driven;
+                    if (auto* slot = dynamic_cast<SlotKnob*> (knobs_[(size_t) i].get()))
+                        slotWasConnected_[(size_t) i] =
+                            tickSlotKnob (*slot, paramOfCell (i), voices,
+                                          slotWasConnected_[(size_t) i]);
                 }
+
+                //  谱窗下面那行走**同一条**路（同一个函数、同一个 voices）。
+                //  这一行是这一轮新加的落点，漏掉它等于漏掉落点。
+                for (int i = 0; i < (int) canvasSlotKnobs_.size(); ++i)
+                    canvasSlotDriven_[(size_t) i] =
+                        tickSlotKnob (*canvasSlotKnobs_[(size_t) i],
+                                      canvasSlotParams_[(size_t) i], voices,
+                                      canvasSlotDriven_[(size_t) i]);
 
                 // The meters, on the same tick as the dials: a level that
                 // updates at a different rate from the knob it sits beside
@@ -2323,6 +2343,48 @@ namespace osui
                         v->sync();
             }
 
+            //  ★★ 一颗槽旋钮这一拍显示什么、要不要把 base 推回模块。
+            //
+            //   两件事叠在一起，缺一个就会出现"旋钮停在某个值上回不去"：
+            //
+            //   ① 槽里的数是从引擎的 mono 调制求和缓冲读的。**没有声部在跑的
+            //      时候那张缓冲不重算**，读到的是最后一个音释放那一瞬的残值 ——
+            //      PluginProcessor.cpp 的 drivenControlValue() 为同一件事写过
+            //      注释（实测 distortion_drive 在最后一个音释放 8 秒后仍读
+            //      32.77）。Vital 自己的编辑器遇到这个条件时回落到旋钮自己存的
+            //      值，这里照抄同一条规则。
+            //   ② 一条连接被 **bypass** 之后仍然挂在调制表上，于是
+            //      SynthModule::updateAllModulationSwitches() 的
+            //      `connectedInputs() > 1` 依然成立、开关仍然是 1，
+            //      UserModuleRack 就一直认为这个槽"被调制着"，每块把冻结的求和
+            //      值再写一次。先前这里用的是 getNumModulations() > 0 —— 它数的
+            //      正是"挂在表上的连接数"，旁路的那条也占一个 —— 所以旁路之后
+            //      这条回落路径从来没执行过。
+            //      实测（装机版，22:57 构建）：挂 LFO 指针动 32 px，旁路后
+            //      0 px 不动，断开后才动 32 px 回到原位。
+            //
+            //  ★ 抽成一个函数而不是在两处各写一遍：格位旋钮和谱窗下面那行
+            //    走的是同一个引擎槽，差一个字就会出现"上面那颗回得去、下面
+            //    这颗回不来"这种极难查的错。
+            //  ★ 返回"这一拍它是不是真的被推着"，由调用方存进自己的下降沿表。
+            //    不用 bool& 出参：调用方存在 std::vector<bool> 里，`operator[]`
+            //    返回的是代理对象，绑不到 bool& 上（这里已经编译错过一次）。
+            bool tickSlotKnob (SlotKnob& slot, int param, bool voices, bool wasDriven)
+            {
+                const bool  driven = voices && slot.hasActiveModulation();
+                const float base   = slot.baseValue();
+
+                slot.syncFromEngine (driven ? host_.pendingValue (param) : base);
+
+                //  下降沿（调制真的不再起作用了）把 base 推回模块一次。
+                //  ★ 推 base 而不是旋钮此刻显示的数：后者正是被冻结的那一个，
+                //    把它写回去等于把要撤销的东西再确认一遍。
+                if (wasDriven && ! driven)
+                    host_.setParameter (param, base);
+
+                return driven;
+            }
+
             // The dump every other page that owns drop targets already does, for
             // the same reason ParamPanel gives: a test finds a target by reading
             // its rectangle instead of deriving the layout through three levels
@@ -2335,7 +2397,30 @@ namespace osui
                     return;
 
                 dumpedDests_ = true;
+
+                //  ★ 诊断：把窗口的屏幕矩形与显示器缩放写进 trace。
+                //    下面那些 "screen" 数字是 JUCE 的坐标，而自动化脚本用
+                //    SetCursorPos 走的是物理像素，两者差一个缩放。写一行下来，
+                //    脚本就不必去猜"这次是 1.0 还是 1.5"（实测同一天里出现过
+                //    两种，取决于窗口显示时 JUCE 对 DPI 的识别时机）。
+                if (auto* top = getTopLevelComponent())
+                {
+                    const auto sr = top->getScreenBounds();
+                    const auto* disp = juce::Desktop::getInstance().getDisplays()
+                                           .getDisplayForRect (sr);
+                    moddrag::trace ("window      screen " + sr.toString()
+                                    + "  scale " + juce::String (disp != nullptr ? disp->scale
+                                                                                : -1.0f, 3));
+                }
                 for (auto& k : knobs_)
+                    if (auto* target = dynamic_cast<moddrag::ModDropTarget*> (k.get()))
+                        if (target->acceptsDrop())
+                            moddrag::trace ("dest        "
+                                            + juce::String (target->destination())
+                                            + "  screen " + k->getScreenBounds().toString());
+
+                //  谱窗下面那行现在是**唯一**的落点，测试靠这段矩形找它。
+                for (auto& k : canvasSlotKnobs_)
                     if (auto* target = dynamic_cast<moddrag::ModDropTarget*> (k.get()))
                         if (target->acceptsDrop())
                             moddrag::trace ("dest        "
@@ -2816,10 +2901,15 @@ namespace osui
                 //    + 一个可拖的节点。三个参数从 sidecar 的 `eq` 数组传进来，
                 //    缺一个就整块不画（和 range 一样的规则：只有三个都在才成立）。
                 //
-                //  ★ 2026-11-10（用户："eq 和那个频率那里可以支持 lfo 之类的控制"）：
-                //    这个组件现在自己就是落点，一个组件对五个目标 —— 两条边界线
-                //    + 节点的频率/增益/Q。见 ModDropTarget::destinationAt()。
-                //    proc / position 就是为了拼出那五个槽名（user_mod_<k>_param_<n>）。
+                //  ★ 2026-11-10 晚（用户："5 颗旋钮嵌在谱窗底部…开干吧"）：这块
+                //    谱窗**不接**调制拖动了。挂调制走 sidecar `knobs` 声明的那行
+                //    旋钮（每颗都是 SlotKnob，落点零歧义）；这里只剩拖值，也就是
+                //    粗调：横=频率、竖=增益、滚轮=Q、双击归零。
+                //
+                //    上一版这里自己是落点（一个组件对五个目标，靠三颗牌二次选择），
+                //    实测手感不好 —— 节点直径 12 px，两条线只有 1 px，而挂调制在
+                //    这个 App 里处处都是"拖到旋钮上"的零决策动作。留着 proc /
+                //    position 是因为右键菜单和基值回写仍然要拼槽名。
                 RangeAxis (ErraSynthAudioProcessor& proc, int position,
                            errasynth::UserModuleHost& host, int loParam, int hiParam,
                            int eqFreqParam = -1, int eqGainParam = -1, int eqQParam = -1)
@@ -2870,99 +2960,29 @@ namespace osui
                     //    再也回不来（实测截图：节点钉在谱窗最左端）。
                     seedBases();
 
-                    //  ★ 落点深度用"这个参数还剩多少行程"算，和旋钮同一套
-                    //    （moddrag::defaultAmount）。落到哪个目标由手的位置决定，
-                    //    所以这个锚点也得跟着目标走 —— 见 chipHot / destinationAt。
-                    setAnchor ([this] { return dropAnchor01_; });
+                    //  ★ 2026-11-10 晚（用户："5 颗旋钮嵌在谱窗底部…开干吧"）：
+                    //    落点交回给旋钮。谱窗下面那行（sidecar 的 `knobs`）每颗都是
+                    //    SlotKnob，自带调制环、右键、双击归零和"还剩多少行程"的深度；
+                    //    这里只保留**拖值**那套手势（横=频率、纵=增益、滚轮=Q），
+                    //    也就是"粗调"。理由不再重述：一个圆点压着三个参数，距离
+                    //    分不开，只能靠三颗牌二次选择 —— 而挂调制本该是零决策动作。
                     setChangeHandler ([this] { refreshMods(); repaint(); });
                 }
 
-                //  ---- 落点：一个组件，五个目标 ---------------------------------
-                //  lo / hi 两条线各自只有一个含义，按距离分就够了。节点不是：
-                //  一个圆点上压着三个参数（横=频率、纵=增益、滚轮=Q），距离分
-                //  不开，所以拖动一进来就在节点旁边摆三颗小牌，落到哪颗就调制
-                //  哪个 —— 手不用猜，读代码的也不用猜。
-                bool wantsDragAt (juce::Point<int> p) override
-                {
-                    juce::ignoreUnused (p);
+                //  ---- 这里不再是落点 -------------------------------------------
+                //  2026-11-10 晚（用户："5 颗旋钮嵌在谱窗底部…开干吧"）：挂调制
+                //  这条路整个交给下面那行旋钮 —— 每颗都是 SlotKnob，落点零歧义，
+                //  还自带调制环、右键和"还剩多少行程"的深度。谱窗只留**拖值**
+                //  （横=频率、纵=增益、滚轮=Q），也就是粗调。
+                //
+                //  保留继承而不是拔掉 ModDropTarget：右键菜单还要用它
+                //  （mouseDown 里 setDestination + showMenu）。"不接受拖动"和
+                //  "不能改量"是两件事，前者是这一轮要的，后者不是。
+                bool wantsDragAt (juce::Point<int>) override { return false; }
 
-                    for (const int param : targets())
-                        if (param >= 0 && processor().isModulationDestination (slotFor (param)))
-                            return true;
-
-                    return false;
-                }
-
-                std::string destinationAt (juce::Point<int> p) const override
-                {
-                    const juce::Point<float> f ((float) p.x, (float) p.y);
-
-                    if (chipsShown_ && hasEq())
-                        for (int i = 0; i < 3; ++i)
-                            if (chipParam (i) >= 0 && chipRect (i, eqWin()).contains (f))
-                                return slotFor (chipParam (i));
-
-                    return slotFor (paramAt (f));
-                }
-
-                void itemDragEnter (const SourceDetails& d) override
-                {
-                    //  拖动一进来就把三颗牌摆出来（而不是等手先靠近节点）：
-                    //  用户得先看见有得选，才会去选。
-                    chipsShown_ = hasEq();
-                    chipHot_    = -1;
-                    itemDragMove (d);
-                }
-
-                void itemDragMove (const SourceDetails& d) override
-                {
-                    const juce::Point<float> f ((float) d.localPosition.x,
-                                                (float) d.localPosition.y);
-                    const auto win = eqWin();
-
-                    int hot = -1;
-                    if (chipsShown_)
-                        for (int i = 0; i < 3; ++i)
-                            if (chipRect (i, win).contains (f))
-                                hot = i;
-
-                    //  ★ 深度用"这个目标还剩多少行程"，和旋钮同一个算式
-                    //    （moddrag::defaultAmount）。所以锚点必须跟着手上的目标
-                    //    换 —— 频率停在 0.54 和 Q 停在 0.34 的剩余行程差很远。
-                    //    ★ 没压在三颗牌上时也要算：直接落在节点/边界线上的那次
-                    //      拖动（实测最常用的一条路）同样得拿到自己的锚点，否则
-                    //      深度一律是 0.25 的地板值。
-                    const int over = hot >= 0 ? chipParam (hot) : paramAt (f);
-                    dropAnchor01_ = over >= 0 ? (double) base01 (over) : -1.0;
-
-                    if (hot != chipHot_)
-                    {
-                        chipHot_ = hot;
-                        repaint();
-                    }
-                }
-
-                void itemDragExit (const SourceDetails&) override
-                {
-                    if (! chipsShown_ && chipHot_ < 0)
-                        return;
-
-                    chipsShown_ = false;
-                    chipHot_    = -1;
-                    repaint();
-                }
-
-                void itemDropped (const SourceDetails& d) override
-                {
-                    //  ★ 先落再收起牌子：itemDropped 要靠 chipsShown_ 去问
-                    //    destinationAt()，先收就把"落在哪颗牌上"擦掉了。
-                    ModDropTarget::itemDropped (d);
-
-                    chipsShown_ = false;
-                    chipHot_    = -1;
-                    refreshMods();
-                    repaint();
-                }
+                //  接受了才该亮；这里一律不接受，所以也不留任何提示。
+                void itemDragEnter (const SourceDetails&) override {}
+                void itemDragExit  (const SourceDetails&) override {}
 
                 //  和旋钮同一条 80 ms 通路（卡片 timer → syncFromEngine）。
                 //  ★ 频谱每帧都在动，所以这一路不能只看 lo/hi 变没变：它是这张
@@ -3268,31 +3288,6 @@ namespace osui
                                                             1.6f, win.getHeight()));
                     }
 
-                    //  ---- 拖动中的三颗牌 ----
-                    //  ★ 只在拖动真的悬停在这块谱窗上时出现：平时它们是三个
-                    //    看不见的按钮，占了这块唯一的数据区。
-                    if (chipsShown_ && hasEq())
-                    {
-                        g.setFont (osui::labelFont (9.0f));
-
-                        for (int i = 0; i < 3; ++i)
-                        {
-                            if (chipParam (i) < 0)
-                                continue;
-
-                            const auto r   = chipRect (i, win);
-                            const bool hot = (i == chipHot_);
-
-                            g.setColour (hot ? eqCol.withAlpha (0.94f)
-                                             : plate.darker (0.20f).withAlpha (0.94f));
-                            g.fillRoundedRectangle (r, 3.0f);
-                            g.setColour (hot ? plate.brighter (0.60f) : ink.withAlpha (0.28f));
-                            g.drawRoundedRectangle (r, 3.0f, 1.0f);
-                            g.setColour (hot ? plate.brighter (0.95f) : ink.withAlpha (0.80f));
-                            g.drawText (chipLabel (i), r, juce::Justification::centred, false);
-                        }
-                    }
-
                     //  ---- 读数 ----
                     //  ★ 贴着各自的线，不是居中对齐到线上。居中那版在默认 240 / 2.4k
                     //    时看着没问题，一旦把范围收窄（实测拖到 240~504 Hz）两串
@@ -3350,7 +3345,6 @@ namespace osui
                         if (param >= 0)
                         {
                             setDestination (slotFor (param));
-                            dropAnchor01_ = (double) base01 (param);
                             showMenu (this);
                         }
 
@@ -3442,42 +3436,8 @@ namespace osui
                     return { loParam_, hiParam_, eqFreqParam_, eqGainParam_, eqQParam_ };
                 }
 
-                int chipParam (int i) const
-                {
-                    return i == 0 ? eqFreqParam_ : (i == 1 ? eqGainParam_ : eqQParam_);
-                }
-
-                static juce::String chipLabel (int i)
-                {
-                    return i == 0 ? "FREQ" : (i == 1 ? "GAIN" : "Q");
-                }
-
-                //  三颗牌竖排在节点旁边，右侧放不下就翻到左边，整体夹在窗内。
-                //  ★ 不跟着指针走：牌要能被瞄准，就不能在手下逃。
-                //  ★ 也不跟着**节点**走：节点画的是实时值，挂着 LFO 时它一直在
-                //    扫，牌子跟着扫就等于每次都要重新瞄一遍。位置取**基值**。
-                juce::Rectangle<float> chipRect (int i, juce::Rectangle<float> win) const
-                {
-                    constexpr float cw = 38.0f, ch = 14.0f, gap = 3.0f;
-                    const float stackH = ch * 3.0f + gap * 2.0f;
-
-                    const auto node = basePoint (win);
-
-                    float x = node.x + 12.0f;
-                    if (x + cw > win.getRight() - 2.0f)
-                        x = node.x - 12.0f - cw;
-
-                    x = juce::jlimit (win.getX() + 2.0f, win.getRight() - cw - 2.0f, x);
-
-                    const float y0 = juce::jlimit (win.getY() + 2.0f,
-                                                   win.getBottom() - stackH - 2.0f,
-                                                   node.y - stackH * 0.5f);
-
-                    return { x, y0 + (float) i * (ch + gap), cw, ch };
-                }
-
                 //  节点在**基值**上的位置。挂着调制时 eqNode() 画的是实时值，
-                //  一直在扫；牌子和扫幅带子这类"坐标系"必须钉在基值上。
+                //  一直在扫；扫幅带子这类"坐标系"必须钉在基值上。
                 juce::Point<float> basePoint (juce::Rectangle<float> win) const
                 {
                     if (! hasEq())
@@ -3489,8 +3449,8 @@ namespace osui
                     return { xOf (eqHzOf (base01 (eqFreqParam_))), yOfGain (gainDb, win) };
                 }
 
-                //  这个位置压的是哪个参数。不含三颗牌 —— 牌画在节点边上、和节点
-                //  那 12 px 的命中圈重叠，所以 destinationAt() 先判牌再走这里。
+                //  这个位置压的是哪个参数：节点（频率）或两条边界线之一。
+                //  右键菜单用它决定"这一下弹的是哪条连接"。
                 int paramAt (juce::Point<float> f) const
                 {
                     if (hasEq() && nodeHit (f))
@@ -4020,11 +3980,6 @@ namespace osui
                 float    bins_[kBins] {};
                 uint32_t lastGen_ = 0;
 
-                //  ---- 落点状态（见 destinationAt / itemDrag*） ----
-                bool chipsShown_ = false;      // 拖动是否正悬停在这块谱窗上
-                int  chipHot_    = -1;         // 手停在 0=FREQ / 1=GAIN / 2=Q
-                double dropAnchor01_ = -1.0;   // 这个目标还剩多少行程（-1 = 没有目标）
-
                 std::vector<Mark> mods_;       // 挂在这五个参数上的连线，见 refreshMods()
             };
 
@@ -4132,6 +4087,20 @@ namespace osui
                     //    会留在一个默认格位上，压到琴键左边去。eq 三个参数只在 `eq`
                     //    数组里出现，之前没人扫，正是这个坑。
                     if (const auto arr = itemVar.getProperty ("eq", juce::var()); arr.isArray())
+                    {
+                        for (const auto& nameVar : *arr.getArray())
+                        {
+                            const int idx = paramIndexByName (nameVar.toString());
+                            if (idx >= 0
+                                && std::find (knobParams.begin(), knobParams.end(), idx)
+                                       == knobParams.end())
+                                widgetParams_.push_back (idx);
+                        }
+                    }
+                    //  `knobs`：谱窗下面那行显式摆放的旋钮。它们当然不是格位旋钮
+                    //  —— 摘掉格位版本正是这一项存在的前提，否则同一参数会有两颗
+                    //  旋钮画在同一张卡上（格位那颗留在默认格子，压住琴键）。
+                    if (const auto arr = itemVar.getProperty ("knobs", juce::var()); arr.isArray())
                     {
                         for (const auto& nameVar : *arr.getArray())
                         {
@@ -4288,6 +4257,65 @@ namespace osui
                         rangeRect_    = frac;
                         rangeLoParam_ = loIdx;
                         rangeHiParam_ = hiIdx;
+                        continue;
+                    }
+
+                    //  ---- `knobs`：一行显式摆放的旋钮 ------------------------
+                    //  ★ 2026-11-10 晚（用户："5 颗旋钮嵌在谱窗底部…开干吧"）：
+                    //    挂调制从图形的二次选择（拖进谱窗 → 再挑 FREQ/GAIN/Q）
+                    //    换回全 App 通用的那个动作 —— 拖到旋钮上。旋钮本身是
+                    //    SlotKnob，调制环、右键菜单、双击复位、落点深度全是现成的。
+                    //
+                    //  ★ 声明式，不写死"有 eq 就长 5 颗"：sidecar 说摆哪几个参数、
+                    //    占哪块矩形，宿主把这块矩形等分成 N 份。这样换个模块（或者
+                    //    以后想摆 3 颗）不用改宿主。可选的 `labels` 覆盖显示名 ——
+                    //    参数带的是 `eqFreq` 这种技术名，一格只有 61 px，`FREQ`
+                    //    更合适；没写就退回技术名，不报错。
+                    //  ★ 这些参数必须同时出现在 preScanWidgets 的扫描里，否则宿主
+                    //    先给它们建的那颗格位旋钮会留在默认位置压住琴键 ——
+                    //    见 preScanWidgets 里 `knobs` 那一段。
+                    if (const auto arr = itemVar.getProperty ("knobs", juce::var()); arr.isArray())
+                    {
+                        const auto labels = itemVar.getProperty ("labels", juce::var());
+
+                        for (const auto& nameVar : *arr.getArray())
+                        {
+                            const int idx = paramIndexByName (nameVar.toString());
+                            if (idx < 0)
+                            {
+                                moddrag::trace ("canvas      " + file.getFileName()
+                                                    + " knobs item: unresolved " + nameVar.toString());
+                                continue;
+                            }
+
+                            auto knob = std::make_unique<SlotKnob> (
+                                proc_, userModSlotName (position_, idx),
+                                osui::kAccentMatrix.base, osui::kAccentMatrix.tip);
+                            configureSlotKnob (*knob, idx);
+                            addAndMakeVisible (*knob);
+
+                            const auto& p = host_.parameterInfo (idx);
+                            juce::String text (p.label.empty() ? p.address : p.label);
+
+                            if (const auto over = labels.getProperty (nameVar.toString(), juce::var());
+                                over.isString() && over.toString().isNotEmpty())
+                                text = over.toString();
+
+                            auto caption = std::make_unique<juce::Label>();
+                            caption->setText (text, juce::dontSendNotification);
+                            caption->setFont (osui::labelFont (9.5f));
+                            ostheme::skinColour (*caption, juce::Label::textColourId,
+                                                 osui::kBodyText, 0.8f);
+                            caption->setJustificationType (juce::Justification::centred);
+                            addAndMakeVisible (*caption);
+
+                            canvasSlotKnobs_.push_back (std::move (knob));
+                            canvasSlotCaptions_.push_back (std::move (caption));
+                            canvasSlotParams_.push_back (idx);
+                        }
+
+                        canvasSlotKnobRect_ = frac;
+                        canvasSlotDriven_.assign (canvasSlotKnobs_.size(), false);
                         continue;
                     }
 
@@ -4450,7 +4478,8 @@ namespace osui
 
                 if (canvasItems_.empty() && canvasImageRects_.empty()
                     && canvasVizRects_.empty() && ! placedAnyMeter
-                    && keys_ == nullptr && range_ == nullptr)
+                    && keys_ == nullptr && range_ == nullptr
+                    && canvasSlotKnobs_.empty())
                     return;
 
                 canvasActive_ = true;
@@ -4513,6 +4542,37 @@ namespace osui
                 //  and not another - is the failure mode this format exists to
                 //  avoid.
                 return r.constrainedWithin (area);
+            }
+
+            //  谱窗下面那行：一块矩形等分成 N 份，每份"旋钮在上、名字在下"。
+            //  切法和格位旋钮一致（kCaptionH 是那条名字的高度），但垂直方向
+            //  **不留边**：一行只有 36 px，扣掉 12 px 名字就剩 24 px，而
+            //  moddrag::kCollarMinDialSize 是 22 —— 再让 1 px 就没有调制环，
+            //  也就没有落点了。横向照旧让 kCellPad。
+            void layoutCanvasSlotKnobs (juce::Rectangle<int> area)
+            {
+                const int n = (int) canvasSlotKnobs_.size();
+                if (n == 0)
+                    return;
+
+                const auto row = canvasRectOf (area, canvasSlotKnobRect_);
+
+                for (int i = 0; i < n; ++i)
+                {
+                    //  用整数边界切，最后一颗吃掉舍入余数：浮点累加会让最右边
+                    //  多出或少掉 1 px，五颗排在一起看得出来。
+                    const int x0 = row.getX() + row.getWidth() * i / n;
+                    const int x1 = row.getX() + row.getWidth() * (i + 1) / n;
+
+                    auto cell = juce::Rectangle<int> (x0, row.getY(),
+                                                      x1 - x0, row.getHeight());
+                    const int capH = juce::jmin (kCaptionH,
+                                                 juce::jmax (0, cell.getHeight() - 8));
+
+                    canvasSlotKnobs_[(size_t) i]->setBounds (
+                        cell.removeFromTop (cell.getHeight() - capH).reduced (kCellPad, 0));
+                    canvasSlotCaptions_[(size_t) i]->setBounds (cell);
+                }
             }
 
             void rebuildCanvasCells (juce::Rectangle<int> area)
@@ -4680,6 +4740,16 @@ namespace osui
             juce::Rectangle<float>            rangeRect_;
             int                               rangeLoParam_ = -1;
             int                               rangeHiParam_ = -1;
+
+            //  一行显式摆放的旋钮（sidecar 的 `knobs` 项）。
+            //  ★ 和上面的 knobs_ 分开存：那一组是**格位**，下标同时是格位号
+            //    （paramOfCell 靠它反查参数），塞进这行会把整个网格算错。
+            //    这一组不参与格位布局，只按 canvasSlotKnobRect_ 等分摆放。
+            std::vector<std::unique_ptr<SlotKnob>>    canvasSlotKnobs_;
+            std::vector<std::unique_ptr<juce::Label>> canvasSlotCaptions_;
+            std::vector<int>                          canvasSlotParams_;
+            std::vector<bool>                         canvasSlotDriven_;   // 上一拍是否真被推着
+            juce::Rectangle<float>                    canvasSlotKnobRect_;
 
             //  被自绘控件（琴键 / 范围轴）占用的参数下标：这些不再进旋钮网格。
             std::vector<int>                  widgetParams_;
