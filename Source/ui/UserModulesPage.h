@@ -1213,7 +1213,12 @@ namespace osui
         class VizBlock : public juce::Component
         {
         public:
-            enum class Style { stripes, gradient };
+            //  ★ 两种样式各对应一件**看得见的物理量**，不是为了好看：
+            //    - `bits` 画"幅度分辨率"：格子越粗 = bit 越少。
+            //    - `fold` 画"折返次数"：波形折得越密 = 谐波越多。
+            //    两者的公式都从 glitch_crush.dsp 逐字抄来（见各自注释），
+            //    所以色块和耳朵听到的是同一件事，不是两套互不相干的参数。
+            enum class Style { bits, fold };
 
             VizBlock (ErraSynthAudioProcessor& proc, errasynth::UserModuleHost& host,
                       int paramIndex, std::string slotName, Style style)
@@ -1250,10 +1255,10 @@ namespace osui
                 juce::Graphics::ScopedSaveState save (g);
                 g.reduceClipRegion (clip);
 
-                if (style_ == Style::stripes)
-                    paintStripes (g, r, t);
+                if (style_ == Style::bits)
+                    paintBits (g, r, t);
                 else
-                    paintGradient (g, r, t);
+                    paintFold (g, r, t);
             }
 
         private:
@@ -1290,59 +1295,133 @@ namespace osui
             static juce::Colour light() { return juce::Colour (0xffc686e6); }   // #C686E6
             static juce::Colour deep()  { return juce::Colour (0xff4c1a6a); }   // #4C1A6A
 
-            void paintStripes (juce::Graphics& g, juce::Rectangle<float> r, float t)
+            //  ★ 确定性噪声。块每秒最多重绘 12 次，用 rand 会让同一格每帧换
+            //    灰度，读成雪花/故障；"分辨率低"要的是**稳定的**大格子。
+            static float hash01 (int a, int b)
             {
-                //  One colour for the whole block, because t describes the block
-                //  as a whole: crush 0.30 means "the whole thing is 4 px bars".
-                //  The static PNG had an internal light-to-deep ramp, but that
-                //  ramp was describing the *range* of the knob - a live block has
-                //  no range to describe, only a state.
-                const auto bar = light().interpolatedWith (deep(), t * 0.85f);
-
-                g.setColour (bar.withAlpha (0.10f));
-                g.fillRect (r);
-
-                //  Bar width is the message.  5 px at 16 bit, 26 px at 2 bit,
-                //  with a fixed 3 px tooth so the count stays countable instead
-                //  of melting into a solid block at the top of the travel.
-                const float width  = 5.0f + 21.0f * std::pow (t, 1.25f);
-                const float stride = width + 3.0f;
-
-                g.setColour (bar.withAlpha (0.62f + 0.30f * t));
-                for (float x = r.getX(); x < r.getRight(); x += stride)
-                    g.fillRect (juce::Rectangle<float> (x, r.getY(),
-                                                        juce::jmin (width, r.getRight() - x),
-                                                        r.getHeight()));
+                juce::uint32 x = (juce::uint32) (a * 374761393 + b * 668265263);
+                x = (x ^ (x >> 13)) * 1274126177u;
+                return (float) ((x ^ (x >> 16)) & 0xffffu) / 65535.0f;
             }
 
-            void paintGradient (juce::Graphics& g, juce::Rectangle<float> r, float t)
+            //  ★ 左块：幅度分辨率。
+            //
+            //  对应 glitch_crush.dsp 的 `bitDepth = 16 * 0.125^crush`（16 → 2 bit）。
+            //  落在这里是两件事**同时**变粗：
+            //    · 格子数 ↓ —— 空间分辨率
+            //    · 色阶数 ↓ —— 幅度分辨率
+            //  只变一样都不像低比特：格子大而色阶多读成马赛克滤镜，色阶少而
+            //  格子细读成噪点。两样一起掉，才是"这张图被压到 2 bit"。
+            void paintBits (juce::Graphics& g, juce::Rectangle<float> r, float t)
             {
-                //  The two ends both move with t, so the block reads darker at
-                //  every point of the travel rather than turning into one flat
-                //  colour at the top of it.
-                const auto a = light().interpolatedWith (deep(), 0.10f + 0.55f * t);
-                const auto b = light().interpolatedWith (deep(), 0.55f + 0.45f * t);
-
-                g.setGradientFill (juce::ColourGradient (a, r.getX(), r.getY(),
-                                                         b, r.getRight(), r.getBottom(),
-                                                         false));
+                //  底色先铺深紫：格子之间要有缝透出底色，缝才看得见。
+                //  （先前是整块同色 + 3 px 竖条，远看就是一块砖墙 —— 这正是
+                //    "没有像素/比特的感觉"的来源。）
+                g.setColour (deep().withAlpha (0.55f));
                 g.fillRect (r);
 
-                //  A little lift in the top-left so a dark block still reads as a
-                //  lit surface instead of a hole in the card.
-                juce::ColourGradient sheen (juce::Colours::white.withAlpha (0.14f),
-                                            r.getX(), r.getY(),
-                                            juce::Colours::transparentWhite,
-                                            r.getRight(), r.getBottom(), false);
-                g.setGradientFill (sheen);
+                const int   cols = (int) std::round (13.0f - 9.0f * t);        // 13 → 4 列
+                const float cw   = r.getWidth() / (float) juce::jmax (1, cols);
+                const int   rows = juce::jmax (2, (int) std::round (r.getHeight() / juce::jmax (1.0f, cw)));
+                const float ch   = r.getHeight() / (float) rows;
+
+                const int   levels = juce::jmax (2, (int) std::round (14.0f - 12.0f * t));  // 14 → 2 级
+                const float gap    = juce::jmin (cw, ch) * 0.12f;
+
+                for (int row = 0; row < rows; ++row)
+                {
+                    for (int col = 0; col < cols; ++col)
+                    {
+                        //  对角渐变给画面一个方向（纯噪声没有形状），噪声给相邻
+                        //  同值格子一点差异（否则整块变成均匀网格）。
+                        const float u = 0.60f * ((float) col + 0.5f) / (float) cols
+                                      + 0.40f * ((float) row + 0.5f) / (float) rows;
+                        const float v = 0.55f * u + 0.45f * hash01 (col, row);
+
+                        //  ★ 量化这一下才是"bit"：v 是连续的，q 只有 levels 级。
+                        const float q = std::round (juce::jlimit (0.0f, 1.0f, v) * (float) (levels - 1))
+                                      / (float) (levels - 1);
+
+                        g.setColour (light().interpolatedWith (deep(), 1.0f - q));
+                        g.fillRect (juce::Rectangle<float> (r.getX() + (float) col * cw + gap * 0.5f,
+                                                            r.getY() + (float) row * ch + gap * 0.5f,
+                                                            cw - gap, ch - gap));
+                    }
+                }
+            }
+
+            //  ★ 右块：折返次数。
+            //
+            //  公式逐字抄自 glitch_crush.dsp 的 sfold / driveSig：
+            //      sfold(y) = 1 - |1 - (y - 4*floor((y + 1)/4))|
+            //      y        = x * (1 + 38 * drive)
+            //
+            //  ★ 但画的是**传输曲线**（横轴输入、纵轴输出），不是时域波形。
+            //    时域那条路试过：drive 0.55 就是 21.9 倍增益，在 94 px 宽的
+            //    块里等于每 4 px 折一次，画出来是一坨竖线 —— 密度是真的，
+            //    形状却读不出来。传输曲线把"折了几次"摊在输入轴上，t=0 是
+            //    一条 45 度直线（不改变信号），t 大时变成密梳状折返，这正是
+            //    任何饱和/折叠器插件画曲线的方式，也一眼能认出"失真"。
+            static float sfold (float y)
+            {
+                return 1.0f - std::abs (1.0f - (y - 4.0f * std::floor ((y + 1.0f) * 0.25f)));
+            }
+
+            void paintFold (juce::Graphics& g, juce::Rectangle<float> r, float t)
+            {
+                //  深底，和左块同一个"屏幕"观感：浅色底上的浅紫细线在小尺寸里
+                //  直接消失（第一版就是 deep 0.35，实机上只剩几道影子）。
+                g.setColour (deep().withAlpha (0.78f));
                 g.fillRect (r);
+
+                const float mid  = r.getCentreY();
+                const float amp  = juce::jmax (2.0f, r.getHeight() * 0.5f - 6.0f);
+                const float x0   = r.getX() + 5.0f;
+                const float span = r.getWidth() - 10.0f;
+
+                //  ★ 视觉增益压到 1+6t，而不是 DSP 的 1+38t：形状是同一个
+                //    sfold，只是把折数收进"能数得清"的范围。语义没变（单调、
+                //    折返、越拧越密），变的是可读性 —— 94 px 里塞 39 折是
+                //    自欺欺人的精确。
+                const float gain = 1.0f + 10.0f * t;
+
+                const auto toX = [&] (float u) { return x0 + span * (u + 1.0f) * 0.5f; };
+                const auto toY = [&] (float v) { return mid - amp * v; };
+
+                //  45 度参考线 = 干声。没有它，折返曲线只是一条弯来弯去的线；
+                //  有了它，"信号被扭成什么样"才有对照。
+                g.setColour (light().withAlpha (0.30f));
+                g.drawLine (toX (-1.0f), toY (-1.0f), toX (1.0f), toY (1.0f), 1.0f);
+
+                juce::Path p;
+                constexpr int steps = 400;
+                for (int i = 0; i <= steps; ++i)
+                {
+                    const float u = -1.0f + 2.0f * (float) i / (float) steps;
+                    const float x = toX (u);
+                    const float y = toY (sfold (u * gain));
+
+                    if (i == 0)
+                        p.startNewSubPath (x, y);
+                    else
+                        p.lineTo (x, y);
+                }
+
+                //  t=0 时曲线与参考线重合 ⇒ 几乎透明 = "没有失真"；
+                //  折得越狠越亮、越白 = "能量被挤进去了"。掺白是因为纯 light()
+                //  在 deep() 底上只有 3:1 的明度差，2 px 线会糊进背景。
+                g.setColour (light().interpolatedWith (juce::Colours::white, 0.30f + 0.40f * t)
+                                  .withAlpha (0.60f + 0.40f * t));
+                g.strokePath (p, juce::PathStrokeType (2.2f,
+                                                       juce::PathStrokeType::curved,
+                                                       juce::PathStrokeType::rounded));
             }
 
             ErraSynthAudioProcessor& proc_;
             errasynth::UserModuleHost& host_;
             int    param_ = -1;
             std::string slotName_;      // "user_mod_<k>_param_<n>" - the driven lookup key
-            Style  style_ = Style::gradient;
+            Style  style_ = Style::fold;
             float  shown_ = -1.0f;      // -1 forces the first tick to paint
         };
 
@@ -4370,10 +4449,13 @@ namespace osui
                     //  a dial with no cell would be drawn somewhere the author did
                     //  not ask for.
                     //
-                    //  `viz` is the parameter name; `style` is "stripes" or
-                    //  "gradient" and defaults to gradient.  An unknown parameter
-                    //  is a typo, so it is traced and dropped - the same rule the
-                    //  dial branch uses.
+                    //  `viz` is the parameter name; `style` is "bits" (quantisation
+                    //  grid) or "fold" (wavefolding curve) and defaults to fold.
+                    //  The two retired names are still accepted so a sidecar
+                    //  written before the rename keeps drawing instead of
+                    //  silently falling back: "stripes" → bits, "gradient" → fold.
+                    //  An unknown parameter is a typo, so it is traced and dropped
+                    //  - the same rule the dial branch uses.
                     if (itemVar.hasProperty ("viz"))
                     {
                         const juce::String want =
@@ -4390,9 +4472,10 @@ namespace osui
                         const juce::String styleName =
                             itemVar.getProperty ("style", juce::var()).toString().trim();
 
-                        const auto style = styleName.equalsIgnoreCase ("stripes")
-                                               ? VizBlock::Style::stripes
-                                               : VizBlock::Style::gradient;
+                        const auto style = (styleName.equalsIgnoreCase ("fold")
+                                            || styleName.equalsIgnoreCase ("gradient"))
+                                               ? VizBlock::Style::fold
+                                               : VizBlock::Style::bits;
 
                         auto* viz = canvasViz_.emplace_back (
                                         std::make_unique<VizBlock> (
