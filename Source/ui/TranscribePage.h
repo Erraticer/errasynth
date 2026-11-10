@@ -218,7 +218,6 @@ private:
     void paintFileRow (juce::Graphics&);
     void paintWave (juce::Graphics&);
     void paintSelectionRow (juce::Graphics&);
-    void paintActionRow (juce::Graphics&);
     void paintStatus (juce::Graphics&);
 
     void dress (juce::TextButton&, bool on);

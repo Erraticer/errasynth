@@ -171,10 +171,15 @@ SAMPLE 页 **一个控件都没加**。理由是那页已经很挤（310 px 高�
 问题的另一半，所以它在同一页：
 
 ```
-[Transcribe to roll]  [Cut to kit]  [Selection|Whole file]   Both replace what is there
+[Transcribe to roll]  [Cut to kit]  [Selection|Whole file]
 35 hits  C1-A#3  39 ms                                    [Open in SAMPLE]
 Replaced 1 zone on SAMPLE        [more hits] [fewer hits] [start at C2]
 ```
+
+按钮行右边原来有一句 `Both replace what is there`，2026-11-10 删掉了：两个出口
+都是整表替换，这句话在解释一个不存在的歧义；真要交代，结果行的 `Replaced N zones`
+就在下一行。选区行右边的 `hold the selection to hear it` 同一批删掉——按波形试听
+是用户自带的手势，只在按住时留 `playing the selection` 作为"这一下按到了"的应答。
 
 - 用**选区**切，不是整个文件。用户在这里做的所有决定都是关于那一段的。
 - **切完不跳页。** 结果行右边是一个 `Open in SAMPLE` 按钮，去不去由用户定。

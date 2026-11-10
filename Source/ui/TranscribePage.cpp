@@ -1401,7 +1401,6 @@ void TranscribePage::paint (juce::Graphics& g)
     paintFileRow (g);
     paintWave (g);
     paintSelectionRow (g);
-    paintActionRow (g);
     paintStatus (g);
 }
 
@@ -1579,27 +1578,16 @@ void TranscribePage::paintSelectionRow (juce::Graphics& g)
 
     g.drawText (text, r, juce::Justification::centredLeft);
 
-    g.setColour (kOffText.withAlpha (0.85f));
-    g.setFont (juce::Font (juce::FontOptions (11.0f)));
-    g.drawText (auditioning_ ? "playing the selection" : "hold the selection to hear it",
-                r, juce::Justification::centredRight);
-}
-
-void TranscribePage::paintActionRow (juce::Graphics& g)
-{
-    auto r = actionRow();
-    r.removeFromLeft (kTranscribeW + osui::metrics::kGap + kCutW
-                      + osui::metrics::kGapSection);
-
-    //  Same cursor the buttons were placed with, so the sentence starts where
-    //  the chips end rather than under them.
-    if (scopeWholeAvailable())
-        r.removeFromLeft (kScopeSelW + kKitBtnGap + kScopeAllW
-                          + osui::metrics::kGapSection);
-
-    g.setColour (kOffText.withAlpha (0.85f));
-    g.setFont (juce::Font (juce::FontOptions (11.0f)));
-    g.drawText ("Both replace what is there", r, juce::Justification::centredLeft);
+    //  No "hold the selection to hear it": pressing a waveform to audition it is
+    //  a gesture people bring with them, and on this page it was the third line
+    //  explaining something the picture already shows. What stays is the answer
+    //  a press needs - audio alone is not proof that the press landed.
+    if (auditioning_)
+    {
+        g.setColour (kOffText.withAlpha (0.85f));
+        g.setFont (juce::Font (juce::FontOptions (11.0f)));
+        g.drawText ("playing the selection", r, juce::Justification::centredRight);
+    }
 }
 
 void TranscribePage::paintStatus (juce::Graphics& g)
