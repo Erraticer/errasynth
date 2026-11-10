@@ -1350,18 +1350,29 @@ namespace osui
                 }
             }
 
-            //  ★ 右块：折返次数。
+            //  ★ 右块：drive 把一条正弦折成什么样。
             //
             //  公式逐字抄自 glitch_crush.dsp 的 sfold / driveSig：
-            //      sfold(y) = 1 - |1 - (y - 4*floor((y + 1)/4))|
+            //      sfold(y) = 1 - |1 - (y - 4*floor((y+1)/4))|
             //      y        = x * (1 + 38 * drive)
             //
-            //  ★ 但画的是**传输曲线**（横轴输入、纵轴输出），不是时域波形。
-            //    时域那条路试过：drive 0.55 就是 21.9 倍增益，在 94 px 宽的
-            //    块里等于每 4 px 折一次，画出来是一坨竖线 —— 密度是真的，
-            //    形状却读不出来。传输曲线把"折了几次"摊在输入轴上，t=0 是
-            //    一条 45 度直线（不改变信号），t 大时变成密梳状折返，这正是
-            //    任何饱和/折叠器插件画曲线的方式，也一眼能认出"失真"。
+            //  ★ 两个已否决的画法，写在这里省得再走一遍：
+            //
+            //  1) 时域、DSP 的 1+38t 增益。drive 0.55 就是 21.9 倍，在 97 px
+            //     宽的块里等于每 2 px 折一个来回 —— 实机是一坨竖线。密度是
+            //     真的，形状读不出。
+            //  2) 传输曲线（横轴输入、纵轴输出），照着 sfold 描点，gain 降到
+            //     1+6t。这一版活到了实机：出来是**三角波**。因为 gain 6 时
+            //     折返已经把正弦每一段压成近直线，而"全由直线段连成、顶点在
+            //     上下两条水平线上"就是三角波的定义。公式没错，读出来的东西
+            //     错了 —— 用户看到的是"三角波图标"，不是"波形被压爆了"。
+            //
+            //  现在：时域，但**两条线**。淡的一条是干声（gain 1，不折），亮的
+            //  一条是折返后的。t=0 两条完全重合 = 一条干净正弦 = 没有失真；
+            //  越拧白线折得越狠，两线的间距就是"被扭掉多少"。这个读法不需要
+            //  看懂传递函数：一条好的正弦和一条被绞过的正弦，形状差异本身
+            //  就是失真。gain 收到 1+1.6t，保住折角附近的**曲率** —— 有曲率
+            //  才读成"被折的正弦"，全直线就退回三角波。
             static float sfold (float y)
             {
                 return 1.0f - std::abs (1.0f - (y - 4.0f * std::floor ((y + 1.0f) * 0.25f)));
@@ -1370,51 +1381,58 @@ namespace osui
             void paintFold (juce::Graphics& g, juce::Rectangle<float> r, float t)
             {
                 //  深底，和左块同一个"屏幕"观感：浅色底上的浅紫细线在小尺寸里
-                //  直接消失（第一版就是 deep 0.35，实机上只剩几道影子）。
+                //  直接消失（更早一版是 deep 0.35，实机上只剩几道影子）。
                 g.setColour (deep().withAlpha (0.78f));
                 g.fillRect (r);
 
                 const float mid  = r.getCentreY();
-                const float amp  = juce::jmax (2.0f, r.getHeight() * 0.5f - 6.0f);
+                const float amp  = juce::jmax (2.0f, r.getHeight() * 0.5f - 7.0f);
                 const float x0   = r.getX() + 5.0f;
                 const float span = r.getWidth() - 10.0f;
+                const float gain = 1.0f + 1.6f * t;
 
-                //  ★ 视觉增益压到 1+6t，而不是 DSP 的 1+38t：形状是同一个
-                //    sfold，只是把折数收进"能数得清"的范围。语义没变（单调、
-                //    折返、越拧越密），变的是可读性 —— 94 px 里塞 39 折是
-                //    自欺欺人的精确。
-                const float gain = 1.0f + 10.0f * t;
+                //  1.25 个周期：一屏里能看到"上-回-下"三段，折返才显出来；
+                //  只画半周期的话折得再狠也只是一段弯弧。
+                constexpr float cycles = 1.25f;
+                constexpr int   steps  = 360;
 
-                const auto toX = [&] (float u) { return x0 + span * (u + 1.0f) * 0.5f; };
-                const auto toY = [&] (float v) { return mid - amp * v; };
+                //  零轴。折返是对称的，有中线才数得出"上下各折了几下"。
+                g.setColour (light().withAlpha (0.10f));
+                g.fillRect (juce::Rectangle<float> (x0, mid - 0.5f, span, 1.0f));
 
-                //  45 度参考线 = 干声。没有它，折返曲线只是一条弯来弯去的线；
-                //  有了它，"信号被扭成什么样"才有对照。
-                g.setColour (light().withAlpha (0.30f));
-                g.drawLine (toX (-1.0f), toY (-1.0f), toX (1.0f), toY (1.0f), 1.0f);
-
-                juce::Path p;
-                constexpr int steps = 400;
-                for (int i = 0; i <= steps; ++i)
+                const auto trace = [&] (float gainToUse, juce::Path& p)
                 {
-                    const float u = -1.0f + 2.0f * (float) i / (float) steps;
-                    const float x = toX (u);
-                    const float y = toY (sfold (u * gain));
+                    for (int i = 0; i <= steps; ++i)
+                    {
+                        const float u = (float) i / (float) steps;
+                        const float s = std::sin (u * juce::MathConstants<float>::twoPi * cycles);
+                        const float x = x0 + span * u;
+                        const float y = mid - amp * sfold (s * gainToUse);
 
-                    if (i == 0)
-                        p.startNewSubPath (x, y);
-                    else
-                        p.lineTo (x, y);
-                }
+                        if (i == 0)
+                            p.startNewSubPath (x, y);
+                        else
+                            p.lineTo (x, y);
+                    }
+                };
 
-                //  t=0 时曲线与参考线重合 ⇒ 几乎透明 = "没有失真"；
-                //  折得越狠越亮、越白 = "能量被挤进去了"。掺白是因为纯 light()
+                //  干声先画、淡一档细一档：t=0 时它正好被白线盖住，看到的就是
+                //  一条干净正弦；t>0 时它从白线下面露出来，充当"原来长这样"。
+                juce::Path dry;
+                trace (1.0f, dry);
+                g.setColour (light().withAlpha (0.42f));
+                g.strokePath (dry, juce::PathStrokeType (1.0f));
+
+                juce::Path wet;
+                trace (gain, wet);
+
+                //  折得越狠越白越亮 = "能量被挤进去了"。掺白是因为纯 light()
                 //  在 deep() 底上只有 3:1 的明度差，2 px 线会糊进背景。
-                g.setColour (light().interpolatedWith (juce::Colours::white, 0.30f + 0.40f * t)
-                                  .withAlpha (0.60f + 0.40f * t));
-                g.strokePath (p, juce::PathStrokeType (2.2f,
-                                                       juce::PathStrokeType::curved,
-                                                       juce::PathStrokeType::rounded));
+                g.setColour (light().interpolatedWith (juce::Colours::white, 0.35f + 0.35f * t)
+                                  .withAlpha (0.70f + 0.30f * t));
+                g.strokePath (wet, juce::PathStrokeType (2.4f,
+                                                         juce::PathStrokeType::curved,
+                                                         juce::PathStrokeType::rounded));
             }
 
             ErraSynthAudioProcessor& proc_;
