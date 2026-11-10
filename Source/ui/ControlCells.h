@@ -2028,17 +2028,34 @@ namespace osui
     inline constexpr float kQuantizeKeyPaddingRatio = 0.03f;
     inline constexpr float kQuantizeKeyOuterRatio = 0.11f;
 
-    inline void layoutQuantizeKeys (juce::Rectangle<float>* bounds, juce::Rectangle<float> area)
+    // The call-out's geometry, shared by the code that sizes the box and the
+    // code that lays it out. Both used to hold their own copy of 3 / 16 / 24,
+    // which is exactly the drift this file has been bitten by before.
+    inline constexpr float kQuantizeCallOutKeySize  = 22.0f;
+    inline constexpr float kQuantizeCallOutInset    = 3.0f;   // window edge to content
+    inline constexpr float kQuantizeCallOutTitleH   = 16.0f;
+    inline constexpr float kQuantizeCallOutPillH    = 20.0f;
+    inline constexpr float kQuantizeCallOutPillGap  = 6.0f;   // keys to the pill
+    inline constexpr float kQuantizeCallOutPad      = 8.0f;   // content edge to keys
+
+    //  `outerPadding` defaults to vital's 0.11 of the area, which is right for
+    //  the cell preview: there the keyboard is a strip inside a fixed cell and
+    //  the margin is part of the look. A call-out is sized *to* its keys, so it
+    //  passes 0 and lets `area` be the key band itself - otherwise the outer
+    //  margin is paid for twice (once in the box's width, once inside it) and
+    //  the keys float 28px off each edge with the pill spanning wider than them.
+    inline void layoutQuantizeKeys (juce::Rectangle<float>* bounds, juce::Rectangle<float> area,
+                                    float outerPadding = -1.0f)
     {
         constexpr int kWhiteKeys = 7;
         constexpr int kMissingBlackKey = 2;
         constexpr float kHeightDifferenceMult = kQuantizeKeyHeightMult;
         constexpr float kPaddingRatio = kQuantizeKeyPaddingRatio;
-        constexpr float kOuterPaddingRatio = kQuantizeKeyOuterRatio;
 
         const float width = area.getWidth();
         const float inner = width * kPaddingRatio;
-        const float outer = width * kOuterPaddingRatio;
+        const float outer = outerPadding < 0.0f ? width * kQuantizeKeyOuterRatio
+                                                : outerPadding;
         const float key = (width - (kWhiteKeys - 1) * inner - 2.0f * outer) / kWhiteKeys;
         const float yMid = area.getY() + (area.getHeight() - key) * 0.5f;
         const float offset = kHeightDifferenceMult * (key + inner);
@@ -2102,10 +2119,20 @@ namespace osui
 
         void resized() override
         {
-            auto r = getLocalBounds().toFloat().reduced (3.0f);
-            title_ = r.removeFromTop (16.0f);
-            globalPill_ = r.removeFromBottom (24.0f).reduced (0.0f, 2.0f);
-            layoutQuantizeKeys (keys_, r);
+            //  The keys and the pill share one column: `column` is the content
+            //  reduced by the same pad on both sides, so the two stack instead
+            //  of reading as a narrow deck above a wider bar. The title keeps
+            //  the full content width - it is centred text, nothing to align.
+            auto outer = getLocalBounds().toFloat().reduced (kQuantizeCallOutInset);
+            auto column = outer.reduced (kQuantizeCallOutPad, 0.0f);
+
+            title_ = outer.removeFromTop (kQuantizeCallOutTitleH);
+            column = column.withTrimmedTop (kQuantizeCallOutTitleH);
+
+            globalPill_ = column.removeFromBottom (kQuantizeCallOutPillH);
+            column.removeFromBottom (kQuantizeCallOutPillGap);
+
+            layoutQuantizeKeys (keys_, column, 0.0f);
             publishPending_ = true;
             repaint();
         }
@@ -2517,22 +2544,31 @@ namespace osui
             //
             //  So the width is derived from the key size the layout will produce,
             //  which is the one number that decides how the panel reads.
-            //  layoutQuantizeKeys gives each key 0.6 of the inner width over
-            //  seven keys, so an inner width of 35/3 keys is the inverse of it.
-            constexpr float kKeySize = 22.0f;           // aims well at 100% and 75%
-            constexpr float kKeyToInnerWidth = 35.0f / 3.0f;
-            constexpr float kInset = 3.0f;              // QuantizeCallOut::resized
-            constexpr float kTitleHeight = 16.0f;
-            constexpr float kPillHeight = 24.0f;
+            //
+            //  layoutQuantizeKeys gives each of the seven white keys 1/7 of the
+            //  area minus the six gaps between them, the gaps being 0.03 of the
+            //  area; inverting that gives the area width for a wanted key size.
+            //  The area *is* the key band here (outer padding 0) - vital's 0.11
+            //  outer margin is what left the keys floating in the middle of a
+            //  271-wide plate. The pad below is the only margin they get.
+            //
+            //  Measured before this: content 263 wide, but the keys only spanned
+            //  200 of it - 28px of plate on each side - while the pill ran the
+            //  full 257. A narrow deck on a wider bar. Now both span 188.
+            constexpr float kKeySize = kQuantizeCallOutKeySize;
 
-            const float innerWidth = kKeySize * kKeyToInnerWidth;
-            const float keyBand = kKeySize
-                                + kQuantizeKeyHeightMult
-                                    * (kKeySize + innerWidth * kQuantizeKeyPaddingRatio);
+            const float keyArea = (7.0f * kKeySize)
+                                / (1.0f - 6.0f * kQuantizeKeyPaddingRatio);
+            const float inner = keyArea * kQuantizeKeyPaddingRatio;
+            const float keyBand = kKeySize + kQuantizeKeyHeightMult * (kKeySize + inner);
 
-            const int w = juce::roundToInt (innerWidth + 2.0f * kInset);
-            const int h = juce::roundToInt (kTitleHeight + keyBand + kPillHeight
-                                            + 2.0f * kInset);
+            const int w = juce::roundToInt (keyArea + 2.0f * (kQuantizeCallOutPad
+                                                              + kQuantizeCallOutInset));
+            const int h = juce::roundToInt (2.0f * kQuantizeCallOutInset
+                                            + kQuantizeCallOutTitleH
+                                            + keyBand
+                                            + kQuantizeCallOutPillGap
+                                            + kQuantizeCallOutPillH);
 
             auto* callout = new QuantizeCallOut (proc_, name_, accent_);
             callout->setSize (w, h);
