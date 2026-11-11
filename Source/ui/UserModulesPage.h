@@ -1292,8 +1292,37 @@ namespace osui
                 return juce::jlimit (0.0f, 1.0f, info.toNormalized (driven));
             }
 
-            static juce::Colour light() { return juce::Colour (0xffc686e6); }   // #C686E6
-            static juce::Colour deep()  { return juce::Colour (0xff4c1a6a); }   // #4C1A6A
+            //  ---- 两块图形共用的调色板 -------------------------------
+            //
+            //  ★ 2026-11-11（用户："图块颜色是紫色的？感觉不好看，bitcrush 那边
+            //    黑白更好，drive 那边能不能用颜色表示程度"）：之前两块都是
+            //    #C686E6 到 #4C1A6A 的紫色实心块。问题不只是"不好看"——
+            //    紫色在这套界面里是旋钮的强调色，可操作的东西才是紫的；
+            //    两个纯装饰块也涂成紫的，等于把唯一的强调色用在了不可交互的
+            //    地方，卡片里就没有"哪个能拧"的层次了。
+            //
+            //  现在两块共用同一层中性深底（= 一块屏），图案自己去编码信息：
+            //    · 左块无彩 —— 比特精度说的是"信息少了多少"，灰阶最直接，
+            //      而且去色之后"降级"这件事不会被色相干扰。
+            //    · 右块有彩 —— 失真说的是"能量被挤进去了"，冷 → 热是音频界
+            //      通用语汇（clean 冷、distorted 热）。同一张卡上一个无彩、
+            //      一个有彩，两件事一眼分得开。
+            static juce::Colour screenBg() { return juce::Colour (0xff1f1c26); }   // 屏幕底，中性深灰
+            static juce::Colour inkLo()    { return juce::Colour (0xff403d4c); }   // 最暗的格
+            static juce::Colour inkHi()    { return juce::Colour (0xfff7f5fa); }   // 最亮的格（近白）
+
+            //  drive 的冷暖带：青 → 琥珀 → 橙红。三段而不是两端，因为
+            //  clean→hot 中间要有一档"开始脏了"的暖黄，否则 0→1 直接
+            //  从青跳到橙，半程的值反而难判断。
+            static juce::Colour driveColour (float t)
+            {
+                const auto cool = juce::Colour (0xff58c8e8);   // 干净：冷青
+                const auto warm = juce::Colour (0xffffcf5c);   // 中段：琥珀
+                const auto hot  = juce::Colour (0xffff5a33);   // 折满：橙红
+
+                return t < 0.5f ? cool.interpolatedWith (warm, t * 2.0f)
+                                : warm.interpolatedWith (hot, (t - 0.5f) * 2.0f);
+            }
 
             //  ★ 确定性噪声。块每秒最多重绘 12 次，用 rand 会让同一格每帧换
             //    灰度，读成雪花/故障；"分辨率低"要的是**稳定的**大格子。
@@ -1314,10 +1343,13 @@ namespace osui
             //  格子细读成噪点。两样一起掉，才是"这张图被压到 2 bit"。
             void paintBits (juce::Graphics& g, juce::Rectangle<float> r, float t)
             {
-                //  底色先铺深紫：格子之间要有缝透出底色，缝才看得见。
+                //  底色先铺满：格子之间要有缝透出底色，缝才看得见。
                 //  （先前是整块同色 + 3 px 竖条，远看就是一块砖墙 —— 这正是
                 //    "没有像素/比特的感觉"的来源。）
-                g.setColour (deep().withAlpha (0.55f));
+                //
+                //  现在是不透明的中性深底、格子走灰阶：黑底上的白点阵是
+                //  "低分辨率"最直接的图形语言，也把紫色让回给旋钮。
+                g.setColour (screenBg());
                 g.fillRect (r);
 
                 const int   cols = (int) std::round (13.0f - 9.0f * t);        // 13 → 4 列
@@ -1338,11 +1370,21 @@ namespace osui
                                       + 0.40f * ((float) row + 0.5f) / (float) rows;
                         const float v = 0.55f * u + 0.45f * hash01 (col, row);
 
+                        //  ★ gamma 1.35：把灰调压向暗端。不压的话 v 集中在
+                        //    中间值，满屏都是"中灰格子" —— 实机上读成一张
+                        //    网格纸，而不是"黑底上的亮点阵"。压低中段之后
+                        //    亮点才跳出来，低比特才像低比特。
+                        const float vg = std::pow (juce::jlimit (0.0f, 1.0f, v), 1.35f);
+
                         //  ★ 量化这一下才是"bit"：v 是连续的，q 只有 levels 级。
-                        const float q = std::round (juce::jlimit (0.0f, 1.0f, v) * (float) (levels - 1))
+                        const float q = std::round (vg * (float) (levels - 1))
                                       / (float) (levels - 1);
 
-                        g.setColour (light().interpolatedWith (deep(), 1.0f - q));
+                        //  灰阶而不是紫→紫：q 就是"这一格有几个比特"的直接
+                        //  读数，2 bit 时黑压压一片只剩两档，16 bit 时是连续
+                        //  的灰度图。掺一点**色相不动、只动明度**的插值，所以
+                        //  低比特不会忽然变"彩色噪点"。
+                        g.setColour (inkLo().interpolatedWith (inkHi(), q));
                         g.fillRect (juce::Rectangle<float> (r.getX() + (float) col * cw + gap * 0.5f,
                                                             r.getY() + (float) row * ch + gap * 0.5f,
                                                             cw - gap, ch - gap));
@@ -1380,9 +1422,13 @@ namespace osui
 
             void paintFold (juce::Graphics& g, juce::Rectangle<float> r, float t)
             {
-                //  深底，和左块同一个"屏幕"观感：浅色底上的浅紫细线在小尺寸里
-                //  直接消失（更早一版是 deep 0.35，实机上只剩几道影子）。
-                g.setColour (deep().withAlpha (0.78f));
+                //  同一层屏底 + 一层随 t 变浓的同色相微光。微光不参与读数
+                //  （太淡，认不出具体色相），但它让"整块在升温"可读 ——
+                //  扫一眼卡片就知道 drive 拧到哪了，不用去分辨折角数量。
+                g.setColour (screenBg());
+                g.fillRect (r);
+
+                g.setColour (driveColour (t).withAlpha (0.05f + 0.10f * t));
                 g.fillRect (r);
 
                 const float mid  = r.getCentreY();
@@ -1397,7 +1443,8 @@ namespace osui
                 constexpr int   steps  = 360;
 
                 //  零轴。折返是对称的，有中线才数得出"上下各折了几下"。
-                g.setColour (light().withAlpha (0.10f));
+                //  中性灰而不是彩色：它是坐标系，不该被当成信号的一部分。
+                g.setColour (inkHi().withAlpha (0.12f));
                 g.fillRect (juce::Rectangle<float> (x0, mid - 0.5f, span, 1.0f));
 
                 const auto trace = [&] (float gainToUse, juce::Path& p)
@@ -1416,20 +1463,23 @@ namespace osui
                     }
                 };
 
-                //  干声先画、淡一档细一档：t=0 时它正好被白线盖住，看到的就是
-                //  一条干净正弦；t>0 时它从白线下面露出来，充当"原来长这样"。
+                //  干声先画、暗一档细一档：t=0 时它正好被折返线盖住，看到的
+                //  就是一条干净正弦；t>0 时它从下面露出来，充当"原来长这样"。
+                //  刻意保持**无彩**：干声不带程度信息，它只是参照物；有彩的
+                //  那条才是"现在的状态"，所以颜色只出现在折返线上。
                 juce::Path dry;
                 trace (1.0f, dry);
-                g.setColour (light().withAlpha (0.42f));
+                g.setColour (juce::Colour (0xffa8a3b4).withAlpha (0.55f));
                 g.strokePath (dry, juce::PathStrokeType (1.0f));
 
                 juce::Path wet;
                 trace (gain, wet);
 
-                //  折得越狠越白越亮 = "能量被挤进去了"。掺白是因为纯 light()
-                //  在 deep() 底上只有 3:1 的明度差，2 px 线会糊进背景。
-                g.setColour (light().interpolatedWith (juce::Colours::white, 0.35f + 0.35f * t)
-                                  .withAlpha (0.70f + 0.30f * t));
+                //  折返线 = 程度本身：冷青（干净）→ 琥珀（开始脏）→ 橙红
+                //  （折满）。色相 + 明度一起走，所以色弱的用户也能从亮度
+                //  读出同一个方向。
+                g.setColour (driveColour (t).brighter (0.10f * t)
+                                            .withAlpha (0.78f + 0.22f * t));
                 g.strokePath (wet, juce::PathStrokeType (2.4f,
                                                          juce::PathStrokeType::curved,
                                                          juce::PathStrokeType::rounded));
