@@ -2371,8 +2371,10 @@ namespace osui
 
                 //  范围轴也一样。它自己带 lo / hi 两个数，所以拖线、宿主改参、
                 //  工程恢复三条路都会落到同一个 repaint 上。
-                if (range_ != nullptr)
-                    range_->syncFromEngine ();
+                //  ★ 但**顺序**现在有要求：它读的是 slotValueOf()，而那张
+                //    driven 表是下面旋钮循环写出来的。放在旋钮之前就等于永远
+                //    晚一拍 —— 关掉调制时肉眼看得见的那一帧"图还停在原地"。
+                //    所以它挪到两个旋钮循环之后（见下面），这里不再调用。
 
                 // The header switch is fed the way the dials are - from the
                 // module, not from the engine - so a bypass restored with a
@@ -2424,6 +2426,12 @@ namespace osui
                         tickSlotKnob (*canvasSlotKnobs_[(size_t) i],
                                       canvasSlotParams_[(size_t) i], voices,
                                       canvasSlotDriven_[(size_t) i]);
+
+                //  范围轴（琴键、EQ 曲线）在**旋钮之后**同步：它读 slotValueOf()，
+                //  而 driven 表是上面两个循环刚写好的。顺序反了就是"旋钮回了、
+                //  图晚 80 ms 才回"，正是用户报的那一帧。
+                if (range_ != nullptr)
+                    range_->syncFromEngine ();
 
                 // The meters, on the same tick as the dials: a level that
                 // updates at a different rate from the knob it sits beside
@@ -2480,6 +2488,35 @@ namespace osui
                     host_.setParameter (param, base);
 
                 return driven;
+            }
+
+            //  ★★ 一个参数这一拍"该显示什么"—— 谱窗和槽旋钮共用的唯一答案。
+            //
+            //  2026-11-11（用户："lfo 停下来旋钮回初始值，图没回"）：旋钮那条
+            //  路早就按"真的被推着 ? 引擎实时值 : 槽基值"在走了，谱窗却直接读
+            //  host_.pendingValue()。而模块参数是每块被 pushSlotValues 写成
+            //  base + sum 的那个数 —— 求和缓冲一旦冻结（没有声部、或调制器被
+            //  关掉），它就把冻结值一遍遍写回去，谱窗于是停在 LFO 死掉的地方。
+            //
+            //  现在两边问同一个函数，就没有"一边回一边不回"的空间了。判据用
+            //  的是这一拍 tickSlotKnob 刚算出来的 driven 表，所以旋钮和图永远
+            //  说的是同一个时刻的话。
+            //
+            //  没有槽旋钮的参数（老 sidecar 只声明了 range，或者第 9 个往后
+            //  没有引擎槽的参数）只能读模块值 —— 那和改动前一样，不是退步。
+            float slotValueOf (int param) const
+            {
+                const auto n = juce::jmin (canvasSlotParams_.size(),
+                                           juce::jmin (canvasSlotKnobs_.size(),
+                                                       canvasSlotDriven_.size()));
+
+                for (size_t i = 0; i < n; ++i)
+                    if (canvasSlotParams_[i] == param)
+                        return canvasSlotDriven_[i]
+                                   ? host_.pendingValue (param)
+                                   : canvasSlotKnobs_[i]->baseValue();
+
+                return host_.pendingValue (param);
             }
 
             // The dump every other page that owns drop targets already does, for
@@ -3066,6 +3103,32 @@ namespace osui
                     setChangeHandler ([this] { refreshMods(); repaint(); });
                 }
 
+                //  ---- 这张图的实时值从哪儿来 --------------------------------
+                //  ★ 2026-11-11（用户实测："我用 lfo 控制旋钮的时候，停下来，
+                //    旋钮会回到初始值，但是图没回"）。
+                //
+                //    两处读的是**两个不同的数**，这就是差别的全部来源：
+                //      · 旋钮 → tickSlotKnob()：真的被推着才读引擎的实时值，
+                //        否则读槽基值。这是 11-09 那轮定的规则（没有声部在跑
+                //        时求和缓冲不重算，读到的是最后一个音释放那一瞬的残值）。
+                //      · 这张图 → host_.pendingValue()：那是**模块参数**，
+                //        而 UserModuleRack::pushSlotValues 每个音频块都会把
+                //        base + sum 写进去（WasmModuleChain::setParameter →
+                //        UserModuleHost::setParameterNormalized），求和缓冲一
+                //        冻结，它就把那个冻结值一遍遍写回来。于是旋钮回了基值、
+                //        图钉在 LFO 死掉的位置上，两边永远对不上。
+                //
+                //    所以这里不再自己决定读什么：由卡片挂进来的这个回调按
+                //    **旋钮那条判据**回答（见 ModuleCard::slotValueOf）。没挂
+                //    回调（老路径）就维持原样，读模块参数。
+                std::function<float (int)> liveValue;
+
+                float valueOf (int param) const
+                {
+                    return (liveValue && param >= 0) ? liveValue (param)
+                                                     : host_.pendingValue (param);
+                }
+
                 //  ---- 这里不再是落点 -------------------------------------------
                 //  2026-11-10 晚（用户："5 颗旋钮嵌在谱窗底部…开干吧"）：挂调制
                 //  这条路整个交给下面那行旋钮 —— 每颗都是 SlotKnob，落点零歧义，
@@ -3086,8 +3149,8 @@ namespace osui
                 //    卡上唯一会自己变的东西。
                 void syncFromEngine()
                 {
-                    const float lo = host_.pendingValue (loParam_);
-                    const float hi = host_.pendingValue (hiParam_);
+                    const float lo = valueOf (loParam_);
+                    const float hi = valueOf (hiParam_);
 
                     if (std::abs (lo - lo_) >= 1e-3f || std::abs (hi - hi_) >= 1e-3f)
                     {
@@ -3101,9 +3164,9 @@ namespace osui
                     //    细一档 —— eqGain 的步长是 0.1 dB，用 1e-3 才抓得住。
                     if (hasEq())
                     {
-                        const float ef = host_.pendingValue (eqFreqParam_);
-                        const float eg = host_.pendingValue (eqGainParam_);
-                        const float eq = host_.pendingValue (eqQParam_);
+                        const float ef = valueOf (eqFreqParam_);
+                        const float eg = valueOf (eqGainParam_);
+                        const float eq = valueOf (eqQParam_);
 
                         if (std::abs (ef - eqFreq_) >= 1e-4f
                             || std::abs (eg - eqGain_) >= 1e-3f
@@ -4349,6 +4412,13 @@ namespace osui
                         range_ = std::make_unique<RangeAxis> (proc_, position_,
                                                               host_, loIdx, hiIdx,
                                                               eqF, eqG, eqQ);
+
+                        //  ★ 2026-11-11：图的实时值交给卡片按**旋钮那条判据**
+                        //    回答。放在这里而不是构造函数参数里，是因为 `knobs`
+                        //    那一项在这段之后才解析 —— 回调要到第一次 sync
+                        //    才有内容可查，此时旋钮已经建好了。
+                        range_->liveValue = [this] (int p) { return slotValueOf (p); };
+
                         addAndMakeVisible (*range_);
                         range_->syncFromEngine();
                         rangeRect_    = frac;
