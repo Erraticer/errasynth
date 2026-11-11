@@ -2144,6 +2144,33 @@ namespace osui
 
                     //  谱窗下面那行旋钮（sidecar 的 `knobs`）。
                     layoutCanvasSlotKnobs (area);
+
+                    //  ---- 谱窗 + 那行旋钮 = 一块板 ---------------------------
+                    //  ★ 2026-11-11（用户："五个旋钮和那个图像能不能做成更一体
+                    //    的啊"）：这两块原来各画各的 —— 谱窗一个圆角凹槽、旋钮
+                    //    行直接坐在卡片底色上，中间隔 4 px 卡片色，读起来是
+                    //    "一个显示窗"加"一排控件"。合并成一块之后它们共用一层
+                    //    底色和一圈圆角，旋钮就在窗里。
+                    //
+                    //    板由卡片画（paintCanvasPanel），因为要跨越两个子组件；
+                    //    谱窗因此把自己的那层填色关掉（RangeAxis::ownPlate_）。
+                    canvasEqPanel_ = {};
+
+                    if (range_ != nullptr)
+                    {
+                        if (! canvasSlotKnobs_.empty())
+                        {
+                            auto pr = canvasRectOf (area, canvasSlotKnobRect_);
+                            pr = pr.getUnion (range_->getBounds());
+
+                            //  横向只放 4 px：右边 depth 就在 8 px 外，多一点
+                            //  两块就亲在一起了。纵向 5 px 是为了兜住读数行和
+                            //  旋钮名字，不是留白。
+                            canvasEqPanel_ = pr.expanded (4, 5).toFloat();
+                        }
+
+                        range_->ownPlate_ = canvasEqPanel_.isEmpty();
+                    }
                 }
 
                 for (int c = 0; c < cells; ++c)
@@ -2286,6 +2313,26 @@ namespace osui
                 g.fillRect (r);
             }
 
+            //  谱窗和它下面那行旋钮的公用底板。一块圆角矩形，颜色 = 谱窗原来那层
+            //  （kPlotBg 再压 12%），于是"窗"长到了旋钮上，而不是旋钮贴在窗外面。
+            //
+            //  ★ 只画一次，在 paint() 里、所有子组件之下；子组件自己不透明，所以
+            //    板只需要管到自己那一层。矩形空 = 这个模块没有可合并的两块（比如
+            //    只有谱窗、没有 `knobs`），那就什么都不画，旧样子不变。
+            void paintCanvasPanel (juce::Graphics& g) const
+            {
+                if (canvasEqPanel_.isEmpty())
+                    return;
+
+                juce::Path p;
+                p.addRoundedRectangle (canvasEqPanel_, 6.0f);
+
+                g.setColour (juce::Colour (osui::kPlotBg).darker (0.12f));
+                g.fillPath (p);
+                g.setColour (juce::Colour (osui::kBodyText).withAlpha (0.13f));
+                g.strokePath (p, juce::PathStrokeType (1.0f));
+            }
+
             void paint (juce::Graphics& g) override
             {
                 ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
@@ -2311,6 +2358,7 @@ namespace osui
                     // a card without one, which is what keeps a row of cards
                     // reading as a row.
                     paintBackdrop (g, r, corner);
+                    paintCanvasPanel (g);
 
                     if (host_.isRemoveRequested())
                     {
@@ -2328,6 +2376,7 @@ namespace osui
                 //   so the two skins cannot come to disagree about what a card's
                 //   picture is - see paintBackdrop() for the scrim's argument.
                 paintBackdrop (g, r, 5.0f);
+                paintCanvasPanel (g);
 
                 // A removed module is still draining its fade, so say so rather
                 // than leaving a card that looks live but is silent.
@@ -3173,6 +3222,12 @@ namespace osui
                 //    回调（老路径）就维持原样，读模块参数。
                 std::function<float (int)> liveValue;
 
+                //  ★ 2026-11-11：这块图底下有没有别人画的板。默认有 —— 一个
+                //    自己站着的谱窗必须自己填底色，否则它就是一串浮在卡片上的
+                //    曲线。卡片把谱窗和旋钮行合并成一块时（scale_lock 的
+                //    `knobs` 就在它下面）把它拨成 false，于是两张皮变一张。
+                bool ownPlate_ = true;
+
                 float valueOf (int param) const
                 {
                     return (liveValue && param >= 0) ? liveValue (param)
@@ -3267,10 +3322,20 @@ namespace osui
                     //    232,236,244），"一块显示窗"就退化成了"一块略深的地方"。
                     //    再压 12% 才拉开到 25 级，够看出这是个窗口，又不至于
                     //    在浅色皮肤上砸出一个黑洞。
-                    g.setColour (plate.darker (0.12f));
-                    g.fillPath (windowPath);
-                    g.setColour (ink.withAlpha (0.15f));
-                    g.strokePath (windowPath, juce::PathStrokeType (1.0f));
+                    //
+                    //  ★ 2026-11-11（用户："五个旋钮和那个图像能不能做成更一体
+                    //    的啊"）：卡片把谱窗和下面那行旋钮画成**一块板**时
+                    //    （ModuleCard::paintCanvasPanel），这一层就不填了。
+                    //    填了就退化成"窗中窗"：两块同色但各自带圆角和描边的
+                    //    矩形叠在一起，交界那两道线比不画还显眼 —— 而这一轮
+                    //    要的恰恰是"图和旋钮是同一件事"。
+                    if (ownPlate_)
+                    {
+                        g.setColour (plate.darker (0.12f));
+                        g.fillPath (windowPath);
+                        g.setColour (ink.withAlpha (0.15f));
+                        g.strokePath (windowPath, juce::PathStrokeType (1.0f));
+                    }
 
                     const float loX = xOf (lo_);
                     const float hiX = xOf (hi_);
@@ -4520,9 +4585,11 @@ namespace osui
 
                             auto caption = std::make_unique<juce::Label>();
                             caption->setText (text, juce::dontSendNotification);
-                            caption->setFont (osui::labelFont (9.5f));
+                            caption->setFont (osui::labelFont (10.0f));
+                            //  ★ 0.95 而不是 0.8：这行名字现在坐在深色板上
+                            //    （不再是卡片底色），同样的 alpha 会淡掉一档。
                             ostheme::skinColour (*caption, juce::Label::textColourId,
-                                                 osui::kBodyText, 0.8f);
+                                                 osui::kBodyText, 0.95f);
                             caption->setJustificationType (juce::Justification::centred);
                             addAndMakeVisible (*caption);
 
@@ -4971,6 +5038,11 @@ namespace osui
             std::vector<int>                          canvasSlotParams_;
             std::vector<bool>                         canvasSlotDriven_;   // 上一拍是否真被推着
             juce::Rectangle<float>                    canvasSlotKnobRect_;
+
+            //  一块板：谱窗 + 它下面那行旋钮。像素矩形在 resized() 里算，
+            //  paint() 里画在两者之下。空 = 这一对不存在（没有谱窗，或者没有
+            //  `knobs`），那就维持旧样子，没有板要多画。
+            juce::Rectangle<float>                    canvasEqPanel_;
 
             //  被自绘控件（琴键 / 范围轴）占用的参数下标：这些不再进旋钮网格。
             std::vector<int>                  widgetParams_;
