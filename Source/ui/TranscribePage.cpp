@@ -27,8 +27,11 @@ juce::AudioFormatManager& formats()
     return manager;
 }
 
-//  Header height, in one place: the title, the rule under it, the subtitle.
-constexpr int kHeaderH = 24 + 1 + osui::metrics::kGap + 18;
+//  Header height, in one place: the title and the rule under it. The subtitle
+//  that used to sit under the rule was decoration - the page name is already
+//  the title, and the drop area says what to do with a recording - so its 26 px
+//  now belong to the waveform, which is the only block here that grows.
+constexpr int kHeaderH = 24 + 1;
 
 constexpr int kFileRowH   = 24;
 constexpr int kSelRowH    = 20;
@@ -95,12 +98,6 @@ juce::String noteName (int pitch)
 juce::String keyName (int key)
 {
     return juce::MidiMessage::getMidiNoteName (key, true, true, 3);
-}
-
-juce::String minutesSeconds (double seconds)
-{
-    const int total = (int) std::round (juce::jmax (0.0, seconds));
-    return juce::String (total / 60) + ":" + juce::String (total % 60).paddedLeft ('0', 2);
 }
 
 bool isAudioFile (const juce::File& f)
@@ -751,7 +748,7 @@ bool TranscribePage::loadFile (const juce::File& f)
     rangeText_.clear();
     elapsedMs_ = 0.0;
     kind_ = Kind::roll;
-    kitPieces_ = kitFirstKey_ = kitLastKey_ = kitDropped_ = kitReplaced_ = 0;
+    kitPieces_ = kitFirstKey_ = kitLastKey_ = kitDropped_ = 0;
     kitMs_ = 0.0;
     kitDetail_.clear();
 
@@ -784,7 +781,7 @@ void TranscribePage::clearFile()
     rangeText_.clear();
     elapsedMs_ = 0.0;
     kind_ = Kind::roll;
-    kitPieces_ = kitFirstKey_ = kitLastKey_ = kitDropped_ = kitReplaced_ = 0;
+    kitPieces_ = kitFirstKey_ = kitLastKey_ = kitDropped_ = 0;
     kitMs_ = 0.0;
     kitDetail_.clear();
     cutWholeFile_   = false;
@@ -1145,7 +1142,6 @@ void TranscribePage::finishCut (const ErraSynthAudioProcessor::SliceKitReport& r
     kitFirstKey_ = report.firstKey;
     kitLastKey_  = report.lastKey;
     kitDropped_  = report.droppedOver;
-    kitReplaced_ = report.replacedZones;
     kitForced_   = report.forced;
     kitForcePieces_ = 0;
     kitDetail_.clear();
@@ -1414,13 +1410,6 @@ void TranscribePage::paintHeader (juce::Graphics& g)
 
     g.setColour (kBorder.withAlpha (0.35f));
     g.fillRect (r.removeFromTop (1));
-
-    r.removeFromTop (osui::metrics::kGap);
-
-    g.setColour (kBodyText);
-    g.setFont (juce::Font (juce::FontOptions (12.0f)));
-    g.drawText ("A recording goes in, notes come out.",
-                r.removeFromTop (18), juce::Justification::centredLeft);
 }
 
 void TranscribePage::paintDropArea (juce::Graphics& g)
@@ -1472,8 +1461,10 @@ void TranscribePage::paintFileRow (juce::Graphics& g)
     g.drawText (file_.getFileName(), r.withTrimmedRight (160),
                 juce::Justification::centredLeft, true);
 
-    const juce::String info = minutesSeconds (seconds_) + "   "
-                            + juce::String (rate_ / 1000.0, 1) + " kHz   "
+    //  Rate and length. "0:09" used to lead this line and was the same duration
+    //  as the "8.73 s" that ends it, rounded the other way - one number measured
+    //  twice reads as two facts until you check.
+    const juce::String info = juce::String (rate_ / 1000.0, 1) + " kHz   "
                             + juce::String (seconds_, 2) + " s";
 
     g.setColour (kOffText);
@@ -1646,31 +1637,42 @@ void TranscribePage::paintStatus (juce::Graphics& g)
                         r.removeFromTop (20).withTrimmedRight (kOpenKitW + 10),
                         juce::Justification::centredLeft);
 
-            juce::String dim = kitReplaced_ > 0
-                                 ? "Replaced " + juce::String (kitReplaced_)
-                                       + (kitReplaced_ == 1 ? " zone" : " zones") + " on SAMPLE"
-                                 : "On SAMPLE now";
+            //  The second line is only for what the first one does not already
+            //  say. "Replaced 23 zones on SAMPLE" used to open it on every
+            //  successful cut: 23 is the first number on the line above, and the
+            //  zone table is where you go to see them. Saying "I did the thing
+            //  you asked for" costs a line and answers nothing.
+            //
+            //  Two things are worth the line: a forced kit, which otherwise
+            //  reads exactly like a normal one (these are 64 windows of a
+            //  continuous sound, not 64 of its 280 hits), and hits that fell
+            //  past the last key, which are silently missing from the kit.
+            juce::String dim;
 
-            //  A forced kit admits it here, with both numbers. Without it the row
-            //  reads exactly like a normal 64-hit kit, and the one thing that
-            //  makes it a different product - that these are 64 windows of a
-            //  continuous sound, not 64 of its 280 hits - would be invisible.
             if (kitForced_ && kitOnsets_ > 0)
-                dim << "   -   cut anyway: " << juce::String (kitPieces_)
+                dim << "cut anyway: " << juce::String (kitPieces_)
                     << " of " << juce::String (kitOnsets_) << " cuts";
 
             if (kitDropped_ > 0)
-                dim << "   -   " << juce::String (kitDropped_)
+            {
+                if (dim.isNotEmpty())
+                    dim << "   -   ";
+
+                dim << juce::String (kitDropped_)
                     << (kitDropped_ == 1 ? " hit" : " hits") << " fell past the last key";
+            }
 
             //  Where the cut landed, on the same band as the three buttons that
             //  cut again, and stopping short of them. The zone table already
             //  carries the file's name, so repeating it here would be the third
             //  place the same eight characters appear.
-            g.setColour (kOffText.withAlpha (0.85f));
-            g.setFont (juce::Font (juce::FontOptions (11.0f)));
-            g.drawFittedText (dim, r.withTrimmedTop (2).withTrimmedRight (kKitKnobsW + 10),
-                              juce::Justification::centredLeft, 1);
+            if (dim.isNotEmpty())
+            {
+                g.setColour (kOffText.withAlpha (0.85f));
+                g.setFont (juce::Font (juce::FontOptions (11.0f)));
+                g.drawFittedText (dim, r.withTrimmedTop (2).withTrimmedRight (kKitKnobsW + 10),
+                                  juce::Justification::centredLeft, 1);
+            }
 
             return;
         }

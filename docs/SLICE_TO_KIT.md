@@ -173,13 +173,21 @@ SAMPLE 页 **一个控件都没加**。理由是那页已经很挤（310 px 高�
 ```
 [Transcribe to roll]  [Cut to kit]  [Selection|Whole file]
 35 hits  C1-A#3  39 ms                                    [Open in SAMPLE]
-Replaced 1 zone on SAMPLE        [more hits] [fewer hits] [start at C2]
+                                 [more hits] [fewer hits] [start at C2]
 ```
 
 按钮行右边原来有一句 `Both replace what is there`，2026-11-10 删掉了：两个出口
-都是整表替换，这句话在解释一个不存在的歧义；真要交代，结果行的 `Replaced N zones`
-就在下一行。选区行右边的 `hold the selection to hear it` 同一批删掉——按波形试听
-是用户自带的手势，只在按住时留 `playing the selection` 作为"这一下按到了"的应答。
+都是整表替换，这句话在解释一个不存在的歧义。选区行右边的
+`hold the selection to hear it` 同一批删掉——按波形试听是用户自带的手势，只在
+按住时留 `playing the selection` 作为"这一下按到了"的应答。
+
+同一批还删了三处（2026-11-11）：标题下的 `A recording goes in, notes come out.`
+（装饰文案，`kHeaderH` 从 51 降到 25，**那 26 px 全给了波形**）、文件行右侧的
+`0:09`（和同行的 `8.73 s` 是同一个时长，`minutesSeconds()` 随之删除）、以及
+结果行第二行的 `Replaced N zones on SAMPLE`（`N` 就是上一行第一个数，正常路径
+不再画第二行）。第二行现在只在两件事上出现：`cut anyway: 64 of 278 cuts`
+（强制 kit，否则读起来和正常 kit 一样）和 `4 hits fell past the last key`
+（丢了的片，在 kit 里是静默缺失的）。
 
 - 用**选区**切，不是整个文件。用户在这里做的所有决定都是关于那一段的。
 - **切完不跳页。** 结果行右边是一个 `Open in SAMPLE` 按钮，去不去由用户定。
@@ -189,7 +197,7 @@ Replaced 1 zone on SAMPLE        [more hits] [fewer hits] [start at C2]
   同一个区间重切。默认 `firstKey 36` / `maxKeys 64` / `sensitivity 0.4` 与控制口
   那条入口完全一致（两条路都走 `sliceBufferToKit`，不会漂移）。
 - 结果写在本页 statusRow（原来是转谱的"进度 / 结果 / 报错"那一行）：
-  `35 hits  C1-A#3  39 ms` / `Replaced 35 zones on SAMPLE`。
+  第一行 `35 hits  C1-A#3  39 ms`，第二行只在有异常时才出现（见上）。
 - 拒绝也写在这行，两行：红色是 `headline`（"this is continuous sound, not hits"），
   灰色是数字（"294 cuts in 30.0 s (9.8/s) - a kit needs gaps between hits -
   the zone table was not touched"）。**拒绝通常不给按钮**：这一下的语义是"换一段

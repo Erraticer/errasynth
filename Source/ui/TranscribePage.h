@@ -284,7 +284,6 @@ private:
     int    kitFirstKey_ = 0;
     int    kitLastKey_ = 0;
     int    kitDropped_ = 0;      //  hits past the last key the kit was given
-    int    kitReplaced_ = 0;     //  rows the zone table had before this cut
     double kitMs_ = 0.0;
     juce::String kitDetail_;     //  the detector's own sentence, on a refusal
 
