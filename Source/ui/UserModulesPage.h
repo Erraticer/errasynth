@@ -392,11 +392,11 @@ namespace osui
             top.removeFromLeft (osui::metrics::kGapRow);
 
             //  Snug, from the label's own width.  A fixed box wide enough for
-            //  "Available modules (12)" left the arrow forty pixels from REFRESH
-            //  and the row stopped reading as one group; a fixed box narrow
-            //  enough for "(2)" clips when a third module arrives.  The label is
-            //  the only thing that knows, so it is asked - and scanModulesDir()
-            //  asks resized() again when the count changes.
+            //  the longest label this button ever carried left the arrow forty
+            //  pixels from REFRESH and the row stopped reading as one group; a
+            //  fixed box narrow enough for the shortest clips as soon as the
+            //  text changes.  The label is the only thing that knows, so it is
+            //  asked - and scanModulesDir() asks resized() again when it changes.
             const int menuW = 6 + juce::roundToInt (MenuButton::menuFont()
                                                         .getStringWidth (availableButton_.getButtonText()))
                             + 6 + 7 + 4;
@@ -5489,10 +5489,15 @@ namespace osui
             //  itself is the menu it opens (showAvailableMenu), which is built
             //  from available_ at the moment it is asked for - so what the user
             //  picks from cannot be a scan older than the click that opened it.
-            availableButton_.setButtonText (
-                available_.empty()
-                    ? juce::String ("No modules in folder")
-                    : "Available modules (" + juce::String ((int) available_.size()) + ")");
+            //
+            //  One word, no count.  It used to read "Available modules (2)",
+            //  which is three pieces of information where the arrow already says
+            //  "there is a list here" and the list itself says how many.  The
+            //  empty case keeps a short sentence because a greyed-out button
+            //  that still says "Available" would read as a bug rather than as
+            //  "the folder is empty".
+            availableButton_.setButtonText (available_.empty() ? juce::String ("No modules")
+                                                              : juce::String ("Available"));
 
             availableButton_.setEnabled (! available_.empty());
 
@@ -5631,7 +5636,7 @@ namespace osui
         //  Rank, left to right: the filled one is the action, the flat ones are
         //  the verbs nobody came here for.  See the three classes above.
         PrimaryButton   loadButton_      { "LOAD .WASM" };
-        MenuButton      availableButton_ { "From Modules folder" };
+        MenuButton      availableButton_ { "Available" };   // scanModulesDir() keeps it current
         FlatTextButton  refreshButton_   { "REFRESH" };
         FlatTextButton  collectButton_   { "COLLECT" };
         juce::Label     status_;
