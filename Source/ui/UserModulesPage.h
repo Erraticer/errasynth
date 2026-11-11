@@ -3254,8 +3254,17 @@ namespace osui
                 //    卡上唯一会自己变的东西。
                 void syncFromEngine()
                 {
-                    const float lo = valueOf (loParam_);
-                    const float hi = valueOf (hiParam_);
+                    //  ★ 2026-11-11（用户："我在图式上调节的时候好像会跳"）：
+                    //    正在被拖的那个参数不回读。挂着调制时 valueOf() 给的是
+                    //    base + sum（模块参数），而 apply() 刚写进去的是基值 ——
+                    //    每 80 ms 被实时值覆盖一次，手感就是"一边拖一边被弹开"。
+                    //    松手后下一拍自然接回来，不用特殊处理。
+                    const bool dragLo = (dragging_ == kLo);
+                    const bool dragHi = (dragging_ == kHi);
+                    const bool dragEq = (dragging_ == kEq);
+
+                    const float lo = dragLo ? lo_ : valueOf (loParam_);
+                    const float hi = dragHi ? hi_ : valueOf (hiParam_);
 
                     if (std::abs (lo - lo_) >= 1e-3f || std::abs (hi - hi_) >= 1e-3f)
                     {
@@ -3267,7 +3276,7 @@ namespace osui
                     //  ★ EQ 三个也要同步：它们有**两个**入口（右边的旋钮、这里的
                     //    节点），不管从哪边改，曲线都得跟着动。阈值取得比 lo/hi
                     //    细一档 —— eqGain 的步长是 0.1 dB，用 1e-3 才抓得住。
-                    if (hasEq())
+                    if (hasEq() && ! dragEq)
                     {
                         const float ef = valueOf (eqFreqParam_);
                         const float eg = valueOf (eqGainParam_);
@@ -3376,15 +3385,16 @@ namespace osui
                             g.fillRect (win.withTrimmedLeft (hiX - win.getX()));
                     }
 
-                    //  ---- 被调制的把手：它会扫过的那一段 ----
-                    //  在曲线之前画：带子是被推着的那个把手的地面，本体要压在
-                    //  它上面。eqQ 没有轴，这一层跳过，交给曲线影子。
-                    if (! mods_.empty())
-                    {
-                        juce::Graphics::ScopedSaveState clip (g);
-                        g.reduceClipRegion (windowPath);
-                        paintSweeps (g, win);
-                    }
+                    //  ★ 2026-11-11（用户："我觉得不需要有虚影，就是调制范围和最大
+                    //    距离位置这种，看着太乱了"）：这里原本还画两样东西 ——
+                    //    被调制把手会扫过的那条**色带**（含两端短标）、以及一条用
+                    //    基值画到极值的**影子曲线**。两样都删了。
+                    //
+                    //    删得掉的理由是它们想说的那句话已经有别的说法：节点外面
+                    //    那圈源色（见下面"被调制的节点"）、旋钮上的调制环、以及
+                    //    曲线本身跟着实时值在摆。多出来的这两层是在同一块几十像素
+                    //    高的窗口里再讲一遍同一句话，代价是把频谱盖掉一大块 ——
+                    //    三条连接一起挂上时（实测）窗口基本看不见了。
 
                     //  ---- EQ 响应曲线 + 可拖节点 ----
                     //  ★ 画在压暗层**之上**：EQ 挂在 wet + lowSig + highSig 之后，
@@ -3426,46 +3436,10 @@ namespace osui
                         g.setColour (eqCol.withAlpha (0.82f));
                         g.strokePath (eqPath_, juce::PathStrokeType (1.4f));
 
-                        //  ---- 被调制时：曲线会摆到哪儿 ----
-                        //  曲线本身已经跟着调制在动（三个值读的都是模块的实时值），
-                        //  但"摆到哪儿为止"看不出来。影子用**基值**画到极值，
-                        //  所以它不抖 —— 动的是本体，影子是刻度。
-                        {
-                            const float f0 = base01 (eqFreqParam_);
-                            const float g0 = host_.parameterInfo (eqGainParam_)
-                                                 .fromNormalized (base01 (eqGainParam_));
-                            const float q0 = base01 (eqQParam_);
-
-                            int drawn = 0;
-
-                            for (const auto& m : mods_)
-                            {
-                                if (m.bypassed || drawn >= 3)
-                                    continue;
-                                if (m.param == loParam_ || m.param == hiParam_ || ! hasSlot (m.param))
-                                    continue;
-
-                                const int signs = m.bipolar ? 2 : 1;
-
-                                for (int s = 0; s < signs && drawn < 3; ++s)
-                                {
-                                    const float d01 = base01 (m.param)
-                                                      + (s == 0 ? m.amount : -m.amount);
-                                    const float val = host_.parameterInfo (m.param)
-                                                          .fromNormalized (juce::jlimit (0.0f, 1.0f, d01));
-
-                                    float f = f0, gain = g0, q = q0;
-                                    if      (m.param == eqFreqParam_) f    = val;
-                                    else if (m.param == eqGainParam_) gain = val;
-                                    else                              q    = val;
-
-                                    const auto shadow = eqPathFor (win, f, gain, q);
-                                    g.setColour (m.colour.withAlpha (0.60f));
-                                    g.strokePath (shadow, juce::PathStrokeType (1.1f));
-                                    ++drawn;
-                                }
-                            }
-                        }
+                        //  ★ 影子曲线（用基值画到 ±amount 的极值）已经删掉，同上面
+                        //    那条色带：它和"节点外套一圈源色"说的是同一件事，而
+                        //    曲线本体会跟着实时值摆，极值那一眼不如把频谱让出来。
+                        //    节点仍然是最清楚的那一笔 —— 位置和高度都是实时值。
 
                         //  ---- 节点：先垫一个底色圆当描边 ----
                         //  ★ 不能靠"给圆描个白边"：这颗点会横穿频谱的亮色区，
@@ -3627,7 +3601,20 @@ namespace osui
                     }
 
                     dragging_ = pickTarget (e.position);
-                    apply (e.position);
+
+                    //  ★ 2026-11-11（用户："我在图式上调节的时候好像会跳"）：
+                    //    apply() 以前直接拿光标位置当真值（hzOf(p.x)），于是按下
+                    //    那一瞬就跳——节点半径 12 px 的命中圈里，你几乎不可能正好
+                    //    点在圆心，差 8 px 就等于先把节点瞬移 8 px 到光标底下；
+                    //    纵向更糟，±18 dB 只有 ±22 px 的行程，差 8 px 就是 6.5 dB。
+                    //
+                    //    现在记下"按下时目标在哪"（dragOrigin_），拖动一律按**差量**
+                    //    走：光标移多少，目标移多少。点偏了也一步不跳。
+                    if (dragging_ != kNone)
+                    {
+                        dragFrom_   = e.position;
+                        dragOrigin_ = originOf (dragging_);
+                    }
                 }
 
                 void mouseDrag (const juce::MouseEvent& e) override { apply (e.position); }
@@ -3654,10 +3641,15 @@ namespace osui
 
                 //  双击节点 = 增益归零（图形 EQ 的惯例）。位置和 Q 留着 ——
                 //  "我不想要这个提升了"和"我要换个地方提"是两件事。
+                //  ★ 位置和 Q 从 eqBase() 取：挂着调制时 eqFreq_ / eqQ_ 是实时值，
+                //    拿它写回去等于一次双击顺手把 LFO 的瞬时偏移定成基值。
                 void mouseDoubleClick (const juce::MouseEvent& e) override
                 {
                     if (hasEq() && nodeHit (e.position))
-                        setEq (eqFreq_, 0.0f, eqQ_);
+                    {
+                        const auto b = eqBase();
+                        setEq (b.f01, 0.0f, b.q01);
+                    }
                 }
 
                 void mouseExit (const juce::MouseEvent&) override
@@ -3688,7 +3680,13 @@ namespace osui
                                                              * (wheel.isReversed ? -1.0f : 1.0f));
 
                         if (std::abs (step) > 1e-4f)
-                            setEq (eqFreq_, eqGain_, eqQ_ + step);
+                        {
+                            //  ★ 三个数都从 eqBase() 起算，理由同双击：eqQ_ 挂着
+                            //    调制时是实时值，"在实时值上加一格"会让整条曲线
+                            //    跟着那一下跳 —— 而滚轮改的只是 Q。
+                            const auto b = eqBase();
+                            setEq (b.f01, b.gainDb, b.q01 + step);
+                        }
 
                         return;
                     }
@@ -3709,19 +3707,6 @@ namespace osui
                 std::array<int, 5> targets() const
                 {
                     return { loParam_, hiParam_, eqFreqParam_, eqGainParam_, eqQParam_ };
-                }
-
-                //  节点在**基值**上的位置。挂着调制时 eqNode() 画的是实时值，
-                //  一直在扫；扫幅带子这类"坐标系"必须钉在基值上。
-                juce::Point<float> basePoint (juce::Rectangle<float> win) const
-                {
-                    if (! hasEq())
-                        return win.getCentre();
-
-                    const float gainDb = host_.parameterInfo (eqGainParam_)
-                                             .fromNormalized (base01 (eqGainParam_));
-
-                    return { xOf (eqHzOf (base01 (eqFreqParam_))), yOfGain (gainDb, win) };
                 }
 
                 //  这个位置压的是哪个参数：节点（频率）或两条边界线之一。
@@ -3750,7 +3735,8 @@ namespace osui
 
                 //  槽里的**基值**（0..1）。和旋钮读的是同一个数（engineRawValue），
                 //  绝不能用 lo_ / eqFreq_ —— 那两个是加过调制的实时值，拿它当
-                //  基值画影子，影子会跟着 LFO 一起抖，等于什么都没说。
+                //  基准往下推一格，等于把 LFO 那一瞬间的偏移吃了进去（滚轮改 Q
+                //  时就是"一转就把整个曲线跳一下"）。
                 float base01 (int param) const
                 {
                     if (param < 0)
@@ -3760,12 +3746,6 @@ namespace osui
                         return host_.parameterInfo (param).toNormalized (host_.pendingValue (param));
 
                     return osui::engineRawValue (processor(), slotFor (param));
-                }
-
-                float xOfParam01 (int param, float v01) const
-                {
-                    return xOf (host_.parameterInfo (param)
-                                    .fromNormalized (juce::jlimit (0.0f, 1.0f, v01)));
                 }
 
                 // ---- 基值回写 -------------------------------------------------
@@ -3789,6 +3769,26 @@ namespace osui
                     for (const int param : targets())
                         if (param >= 0)
                             writeBase (param, host_.pendingValue (param));
+                }
+
+                // ---- EQ 三个参数的**基值** -----------------------------------
+                //  ★ 成员 eqFreq_ / eqGain_ / eqQ_ 是"现在画在哪儿"（挂着调制时是
+                //    实时值），而任何**写回**都要从基值起算：拿实时值当底，等于把
+                //    LFO 那一瞬间的偏移腌进基值 —— 表现是一次滚轮/双击/拖动之后
+                //    整条曲线跳一下，而且再也回不到原来的位置。
+                struct EqBase { float f01 = 0.537f; float gainDb = 0.0f; float q01 = 0.343f; };
+
+                EqBase eqBase() const
+                {
+                    EqBase b;
+
+                    b.f01    = hasSlot (eqFreqParam_) ? base01 (eqFreqParam_) : eqFreq_;
+                    b.q01    = hasSlot (eqQParam_)    ? base01 (eqQParam_)    : eqQ_;
+                    b.gainDb = hasSlot (eqGainParam_)
+                                   ? host_.parameterInfo (eqGainParam_)
+                                         .fromNormalized (base01 (eqGainParam_))
+                                   : eqGain_;
+                    return b;
                 }
 
                 // ---- 现在都有谁挂在这五个参数上（画用） ----------------------
@@ -3878,19 +3878,38 @@ namespace osui
 
                     //  两条线重合时往右拖应该是 hi、往左是 lo —— 否则把范围
                     //  拖成一条线之后就再也分不开了。
-                    if (dLo < 10.0f && dHi < 10.0f)
+                    if (dLo < kLineGrab && dHi < kLineGrab)
                         return p.x < xOf (lo_) ? kLo : kHi;
 
-                    if (dLo < 10.0f) return kLo;
-                    if (dHi < 10.0f) return kHi;
+                    if (dLo < kLineGrab) return kLo;
+                    if (dHi < kLineGrab) return kHi;
 
-                    return dLo <= dHi ? kLo : kHi;    // 点在空白处：跟着近的那条走
+                    //  ★ 2026-11-11（"我在图式上调节的时候好像会跳"）：原来这里是
+                    //    `dLo <= dHi ? kLo : kHi` —— 点在窗口正中间也会去抓最近的那
+                    //    条线，一按就把线拽到光标底下（那一下能跨半个八度）。空白处
+                    //    现在什么都不抓：这块窗口本来就不是"点哪拖哪"的控件。
+                    return kNone;
+                }
+
+                //  拖动开始时目标在屏幕上的位置。EQ 要两个坐标，两条线只要 x。
+                juce::Point<float> originOf (int target) const
+                {
+                    if (target == kEq)
+                        return eqNode (eqWin());
+
+                    return { xOf (target == kLo ? lo_ : hi_), eqWin().getCentreY() };
                 }
 
                 void apply (juce::Point<float> p)
                 {
                     if (dragging_ == kNone)
                         return;
+
+                    //  ★ 一律按**差量**走（鼠标移多少，目标移多少），不按绝对位置。
+                    //    绝对位置在按下的那一刻就跳：命中圈 12 px、纵向 ±22 px 行程，
+                    //    几乎不可能正中，差的那些像素会立刻算进值里。
+                    const juce::Point<float> at { dragOrigin_.x + (p.x - dragFrom_.x),
+                                                  dragOrigin_.y + (p.y - dragFrom_.y) };
 
                     if (dragging_ == kEq)
                     {
@@ -3899,14 +3918,14 @@ namespace osui
                         //  ★ 位置要走 hzOf（轴是 lo/hi 的 240..5000），
                         //    再换成 DSP 的归一化 0..1。轴上拖不出去的地方
                         //    参数也就到不了 —— 所见即所得。
-                        const float hz = hzOf (p.x);
-                        const float g  = gainOfY (p.y, eqWin());
-
-                        setEq (eqPOfHz (hz), g, eqQ_);
+                        //
+                        //  ★ Q 从 eqBase() 取，不用 eqQ_（见 EqBase 的注释）。
+                        const auto b = eqBase();
+                        setEq (eqPOfHz (hzOf (at.x)), gainOfY (at.y, eqWin()), b.q01);
                         return;
                     }
 
-                    const float hz = hzOf (p.x);
+                    const float hz = hzOf (at.x);
 
                     if (dragging_ == kLo)
                     {
@@ -4140,81 +4159,6 @@ namespace osui
                     eqCachedH_ = win.getHeight();
                 }
 
-                //  ---- 被调制的把手会扫过的那一段 ------------------------------
-                //  曲线本体已经跟着调制在动，但"动到哪儿为止"看不出来。带子就是
-                //  那个范围，两端各一根短标 —— 方向和幅度都可读。
-                //  ★ 双极连接要往两边画：±amount 才是它真实的摆幅，只画 +amount
-                //    会让人以为这是单向调制（实测第一版就画错了一半）。
-                void paintSweeps (juce::Graphics& g, juce::Rectangle<float> win) const
-                {
-                    const bool eq = hasEq();
-                    const juce::Point<float> node = basePoint (win);   // ★ 基值，不是实时值
-
-                    for (const auto& m : mods_)
-                    {
-                        if (m.bypassed || ! hasSlot (m.param))
-                            continue;
-
-                        const float b01  = base01 (m.param);
-                        const float span = std::abs (m.amount);
-                        const float lo01 = juce::jlimit (0.0f, 1.0f, b01 - (m.bipolar ? span : 0.0f));
-                        const float hi01 = juce::jlimit (0.0f, 1.0f, b01 + span);
-
-                        juce::Rectangle<float> band;
-
-                        if (m.param == loParam_ || m.param == hiParam_)
-                        {
-                            const float xa = xOfParam01 (m.param, lo01);
-                            const float xb = xOfParam01 (m.param, hi01);
-                            band = { juce::jmin (xa, xb), win.getY(),
-                                     std::abs (xb - xa), win.getHeight() };
-                        }
-                        else if (eq && m.param == eqFreqParam_)
-                        {
-                            const float xa = xOf (eqHzOf (lo01));
-                            const float xb = xOf (eqHzOf (hi01));
-                            band = { juce::jmin (xa, xb), node.y - 7.0f,
-                                     std::abs (xb - xa), 14.0f };
-                        }
-                        else if (eq && m.param == eqGainParam_)
-                        {
-                            const auto& info = host_.parameterInfo (m.param);
-                            const float ya = yOfGain (info.fromNormalized (lo01), win);
-                            const float yb = yOfGain (info.fromNormalized (hi01), win);
-                            band = { node.x - 7.0f, juce::jmin (ya, yb),
-                                     14.0f, std::abs (yb - ya) };
-                        }
-                        else
-                        {
-                            continue;   // eqQ：没有轴，交给曲线影子
-                        }
-
-                        if (band.getWidth() < 1.5f || band.getHeight() < 1.5f)
-                            continue;
-
-                        g.setColour (m.colour.withAlpha (0.17f));
-                        g.fillRect (band);
-
-                        //  两端各一根短标，读的是"扫到哪儿"，不是"现在在哪儿"。
-                        g.setColour (m.colour.withAlpha (0.52f));
-
-                        if (band.getWidth() > band.getHeight())
-                        {
-                            g.fillRect (juce::Rectangle<float> (band.getX(), band.getY(),
-                                                                1.2f, band.getHeight()));
-                            g.fillRect (juce::Rectangle<float> (band.getRight() - 1.2f, band.getY(),
-                                                                1.2f, band.getHeight()));
-                        }
-                        else
-                        {
-                            g.fillRect (juce::Rectangle<float> (band.getX(), band.getY(),
-                                                                band.getWidth(), 1.2f));
-                            g.fillRect (juce::Rectangle<float> (band.getX(), band.getBottom() - 1.2f,
-                                                                band.getWidth(), 1.2f));
-                        }
-                    }
-                }
-
                 static juce::String hzText (float hz)
                 {
                     if (hz >= 1000.0f)
@@ -4240,6 +4184,16 @@ namespace osui
                 enum Target { kNone = -1, kLo = 0, kHi = 1, kEq = 2 };
                 int   dragging_ = kNone;
                 bool  hoverEq_  = false;
+
+                //  ★ 2026-11-11：拖动锚点。dragFrom_ 是按下时光标的位置，
+                //  dragOrigin_ 是那一刻目标的位置；apply() 只消费两者的**差**。
+                //  两个都在 mouseDown 里写，mouseUp 不需要清（下一次按下覆盖）。
+                juce::Point<float> dragFrom_   { 0.0f, 0.0f };
+                juce::Point<float> dragOrigin_ { 0.0f, 0.0f };
+
+                //  两条边界线的抓取半径。原来是 10，现在 14：不再有"点空白兜底
+                //  抓最近那条"之后，这个数就是唯一的可达范围，太窄会显得拖不动。
+                static constexpr float kLineGrab = 14.0f;
 
                 float eqFreq_ = 0.537f;        // 0..1（DSP 里指数映射成 40..16k）
                 float eqGain_ = 0.0f;          // dB
