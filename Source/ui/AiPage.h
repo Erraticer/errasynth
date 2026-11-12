@@ -2081,18 +2081,25 @@ private:
             const int w = juce::jmin (getWidth() - 40, 640);
             const int cy = getHeight() / 2;
 
+            // The name on its own. A second line under it - "I can read and
+            // change any parameter, and wire the modulation matrix." - used to
+            // state in eleven words what the three chips below state by being
+            // three things you can type, and it was the palest, smallest text
+            // on an otherwise empty canvas, so it cost attention and bought
+            // nothing. The chips are the sentence.
+            //
+            // The block keeps its position rather than moving down: the title
+            // is what the eye lands on, and the chips were always the second
+            // half of the same group.
             juce::AttributedString s;
             s.append ("ErraSynth Agent",
                       osui::uifont::font (osui::metrics::kFontDisplay, true),
                       kHeadingText);
-            s.append ("\nI can read and change any parameter, and wire the modulation matrix.",
-                      osui::uifont::font (osui::metrics::kFontTitle),
-                      kBodyText.withAlpha (0.62f));
             s.setJustification (juce::Justification::centred);
 
             juce::TextLayout tl;
             tl.createLayout (s, (float) w);
-            tl.draw (g, { (float) ((getWidth() - w) / 2), (float) (cy - 62), (float) w, 56.0f });
+            tl.draw (g, { (float) ((getWidth() - w) / 2), (float) (cy - 44), (float) w, 32.0f });
 
             const auto chips = chipRects();
             for (const auto& c : chips)
@@ -2524,14 +2531,17 @@ private:
 //
 // It used to be a Label reading "chat: https://api.deepseek.com     audio: off"
 // - the summary of a form, printed in the form's own voice. What a folded block
-// owes the eye is a *state*: which service this page talks to, where it lives,
-// and where to click to change it. So this is drawn rather than typed - a state
-// dot, the name of the picked service, its address in a quieter voice, the
-// audio service after the chat one, and an EDIT affordance on the right.
+// owes the eye is a *state*: which service this page talks to and where it
+// lives. So this is drawn rather than typed - a state dot, the name of the
+// picked service, its address in a quieter voice, and a chevron on the right.
 //
-// The whole row is the click target. EDIT is forty pixels of text and the row
-// is what the click is about - the same reading as a card that opens from
-// anywhere on its header.
+// Three facts, not five. The audio service and an "edit" affordance were
+// dropped from this row on 2026-11-12: the row is one question, and a word for
+// how to change the answer sat next to the answer itself and read as a third
+// service name.
+//
+// The whole row is the click target, which is why the chevron is painted rather
+// than placed: a button in that corner would be a second target for one gesture.
 class ConnSummary : public juce::Component
 {
 public:
@@ -2587,59 +2597,14 @@ public:
         g.setColour (configured ? kAccentVoice.base : kOffText.withAlpha (0.4f));
         g.fillEllipse (dot.toFloat());
 
-        // EDIT first, then the audio half, then the chat half. Reserving from
-        // the right in that order is what makes a long address shorten instead
-        // of pushing the affordance off the row - and the chat service, which
-        // is what this page is for, is the last of the three to give way.
-        g.setFont (labelFont (11.0f));
-        // Readable at rest, and not only under the pointer. At 0.5 this was the
-        // palest thing on the row while being the row's only affordance: the
-        // line announced "sound . openspeech" and left the way in to be looked
-        // for, where a control that pale reads as a divider. Hover still
-        // deepens it; it is no longer what reveals it.
-        g.setColour (kBodyText.withAlpha (hover ? 0.95f : 0.72f));
-        g.drawText ("edit", row.removeFromRight (42), juce::Justification::centredRight, false);
-        row.removeFromRight (12);
-
-        if (soundUrl_.isNotEmpty())
-        {
-            g.setFont (labelFont (11.5f));
-            // The service's first name only: the row is a summary, and the full
-            // label is one click away in the group it stands for.
-            juce::String shortName = soundName_.upToFirstOccurrenceOf (".", false, true);
-            if (shortName.isEmpty())
-                shortName = soundName_;
-            // U+00B7, spelled as bytes for the reason every non-ASCII literal in
-            // Source/ui/ is: a const char* is read one byte per code point here.
-            const juce::String text = "sound "
-                                      + juce::String::fromUTF8 ("\xC2\xB7 ") + shortName;
-            const int w = juce::jmin (row.getWidth() / 2,
-                                      (int) std::ceil (g.getCurrentFont().getStringWidthFloat (text)) + 2);
-            if (w > 24)
-            {
-                g.setColour (kOffText.withAlpha (hover ? 1.0f : 0.85f));
-                g.drawText (text, row.removeFromRight (w), juce::Justification::centredRight, true);
-                row.removeFromRight (14);
-
-                // Four facts ride on this row and they are not four of a kind:
-                // the dot, the name and the address answer "what am I talking
-                // to", while the two on the right answer "what else is wired
-                // up" and "how do I change either". Unseparated they read as
-                // one list of equal things - which is exactly how "edit" came
-                // to look like a third service name. The rule is the whole of
-                // the grouping, and it costs nothing: the 14px it sits in was
-                // already reserved by the removeFromRight above.
-                //
-                // +6.5 and not -6.5: the two removals have already walked the
-                // rect's right edge back past the hole, so the hole is
-                // [getRight(), getRight() + 14) and its centre is ahead of it.
-                g.setColour (kBodyText.withAlpha (0.25f));
-                g.fillRect (juce::Rectangle<float> ((float) row.getRight() + 6.5f,
-                                                    (float) row.getY() + 4.0f,
-                                                    1.0f,
-                                                    (float) juce::jmax (6, row.getHeight() - 8)));
-            }
-        }
+        // The chevron is what is left of the affordance. "edit" was forty-two
+        // pixels of a word for a gesture the whole row already accepts, and the
+        // audio service was a third name on a line whose one job is to answer
+        // "what am I talking to" - together they made the way in read as a
+        // third service. A nine-pixel triangle says "there is more under this
+        // line" for a sixteenth of the width, and it is the same triangle the
+        // row's own caret draws when the block is open.
+        auto chevron = row.removeFromRight (16);
 
         // The name at full size and bold: it is the answer to "what am I talking
         // to", which is the question a folded line exists to answer.
@@ -2661,6 +2626,16 @@ public:
             host = host.substring (schemeEnd + 3);
         g.drawText (host.isEmpty() ? juce::String ("no address yet") : host,
                     row, juce::Justification::centredLeft, true);
+
+        // Painted from the component's own bounds, the way FoldCaret does it,
+        // so the two triangles are the same gesture in the same voice. A button
+        // here would be a second click target on a row that is already one.
+        const float cx = (float) chevron.getCentreX();
+        const float cy = (float) chevron.getCentreY();
+        juce::Path caret;
+        caret.addTriangle (cx - 4.0f, cy - 1.5f, cx + 4.0f, cy - 1.5f, cx, cy + 3.0f);
+        g.setColour (kBodyText.withAlpha (hover ? 0.85f : 0.5f));
+        g.fillPath (caret);
     }
 
     void mouseEnter (const juce::MouseEvent&) override
@@ -2699,14 +2674,21 @@ public:
         addAndMakeVisible (status_);
         status_.setFont (labelFont (11.5f));
         ostheme::skinColour (status_, juce::Label::textColourId, kOffText);
-        status_.setText ("idle", juce::dontSendNotification);
+        // Empty at rest. The line is where "thinking...", an error and a wait
+        // for consent appear; a word announcing that nothing is happening was
+        // on every screenshot of this page and said only that.
+        status_.setText ({}, juce::dontSendNotification);
 
         addAndMakeVisible (dots_);
         dots_.setVisible (false);
 
         addAndMakeVisible (log_);
         addAndMakeVisible (process_);
-        process_.setButtonText ("process");
+        // Named for what it does rather than for the word the transcript uses
+        // for its rows. It is a reading preference, not a property of the
+        // page's main surface, so it lives in the fold with the other
+        // preferences - see resized().
+        process_.setButtonText ("show tool steps");
         ostheme::skinColour (process_, juce::ToggleButton::textColourId, kBodyText, 0.8f);
         ostheme::skinColour (process_, juce::ToggleButton::tickColourId, kAccentVoice.base);
         ostheme::skinColour (process_, juce::ToggleButton::tickDisabledColourId, kBodyText, 0.3f);
@@ -4080,7 +4062,7 @@ public:
     {
         auto r = getLocalBounds().reduced (osui::metrics::kPageEdgeX);
 
-        // The block is six rows tall open and one folded, and foldT_ decides
+        // The block is seven rows tall open and one folded, and foldT_ decides
         // which: 0 folded, 1 open. Every row the fold covers is sized by it, so
         // opening is the content sliding out from under the caret rather than
         // one layout replacing another - and the same arithmetic serves the
@@ -4222,9 +4204,21 @@ public:
             notesLabel_.setBounds (notesRow);
         }
 
+        openGap (osui::metrics::kGapChip);
+        {
+            // The tool-step switch is a reading preference, not a connection,
+            // and it is the last row of the fold for that reason: the rows
+            // above change who the page talks to, this one changes what the
+            // transcript shows. It used to sit beside the status line under
+            // the input box, where it was a word with no sentence around it
+            // on a row that only otherwise carries news.
+            auto stepsRow = openRow (rowH);
+            stepsRow.removeFromLeft (indent);
+            process_.setBounds (stepsRow);
+        }
+
         r.removeFromTop (osui::metrics::kGap);
         auto statusRow = r.removeFromBottom (18);
-        process_.setBounds (statusRow.removeFromRight (90));
         dots_.setBounds (statusRow.removeFromRight (24));
         status_.setBounds (statusRow);
 
@@ -6881,7 +6875,12 @@ private:
         const bool running = status.contains ("thinking") || status.contains ("working");
         dots_.setVisible (running);
         dots_.setRunning (running);
-        if (status.isNotEmpty())
+        // Compared rather than guarded on emptiness. "idle" now arrives as an
+        // empty string, and that empty string is exactly the update that has
+        // to land: guarded, the last "thinking..." would stay on screen for
+        // the rest of the session, because setStatus() already swapped the
+        // word out of statusLine_ and nothing would ever replace it.
+        if (status != status_.getText())
             status_.setText (status, juce::dontSendNotification);
     }
 
@@ -7002,8 +7001,12 @@ private:
 
     void setStatus (const juce::String& s)
     {
+        // "idle" is the absence of news, and it is stored as nothing, so the
+        // line under the input box holds words only while there are some. The
+        // mapping lives here rather than at the five call sites: a caller that
+        // asks for the word back gets the same nothing as the rest.
         const juce::ScopedLock sl (queueLock_);
-        statusLine_ = s;
+        statusLine_ = (s == "idle") ? juce::String() : s;
     }
 
     ErraSynthAudioProcessor& processor_;
