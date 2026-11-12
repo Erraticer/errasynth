@@ -2041,6 +2041,24 @@ private:
             }
         }
 
+        // The welcome block is one group, not two: a name, and the three things
+        // you can type under it. Both halves take their y from blockTop() so
+        // the gap between them is stated once. It used to be two independent
+        // offsets off getHeight() / 2 - -44 for the title, +26 for the chips -
+        // and the 32px box the title was drawn into turned that into 65px of
+        // air on screen, nearly three chip heights. At that distance the chips
+        // stop reading as the second half of the name and start reading as a
+        // separate band that happens to be nearby. 20 is a heading's gap to the
+        // content it introduces.
+        static constexpr int kTitleH   = 20;   // one line at kFontDisplay
+        static constexpr int kBlockGap = 20;
+        static constexpr int kChipH    = 23;
+
+        static int blockTop (int h)
+        {
+            return h / 2 - (kTitleH + kBlockGap + kChipH) / 2;
+        }
+
         // Where the chips are, derived from the bounds rather than cached from a
         // paint pass: a hit test that only starts working after the first
         // repaint is a hit test that misses the first click.
@@ -2048,7 +2066,7 @@ private:
         {
             std::array<juce::Rectangle<int>, kChipCount> out {};
             const auto font = osui::labelFont (osui::metrics::kFontTitle);
-            constexpr int kPadX = 11, kH = 23, kGap = 7;
+            constexpr int kPadX = 11, kGap = 7;
 
             int widths[kChipCount] {};
             int total = -kGap;
@@ -2059,10 +2077,10 @@ private:
             }
 
             int x = (getWidth() - total) / 2;
-            const int y = getHeight() / 2 + 26;
+            const int y = blockTop (getHeight()) + kTitleH + kBlockGap;
             for (int i = 0; i < kChipCount; ++i)
             {
-                out[(size_t) i] = { x, y, widths[i], kH };
+                out[(size_t) i] = { x, y, widths[i], kChipH };
                 x += widths[i] + kGap;
             }
             return out;
@@ -2078,8 +2096,11 @@ private:
 
             // The block is centred on the *visible* well, which is what its own
             // bounds are while there is nothing in the transcript to scroll.
+            // Both halves sit off blockTop() rather than off cy directly - see
+            // the note there: the two used to be placed independently, and the
+            // gap between a heading and its own content is the one distance
+            // here that cannot be left to two separate subtractions.
             const int w = juce::jmin (getWidth() - 40, 640);
-            const int cy = getHeight() / 2;
 
             // The name on its own. A second line under it - "I can read and
             // change any parameter, and wire the modulation matrix." - used to
@@ -2087,10 +2108,6 @@ private:
             // three things you can type, and it was the palest, smallest text
             // on an otherwise empty canvas, so it cost attention and bought
             // nothing. The chips are the sentence.
-            //
-            // The block keeps its position rather than moving down: the title
-            // is what the eye lands on, and the chips were always the second
-            // half of the same group.
             juce::AttributedString s;
             s.append ("ErraSynth Agent",
                       osui::uifont::font (osui::metrics::kFontDisplay, true),
@@ -2099,7 +2116,8 @@ private:
 
             juce::TextLayout tl;
             tl.createLayout (s, (float) w);
-            tl.draw (g, { (float) ((getWidth() - w) / 2), (float) (cy - 44), (float) w, 32.0f });
+            tl.draw (g, { (float) ((getWidth() - w) / 2), (float) blockTop (getHeight()),
+                          (float) w, (float) kTitleH });
 
             const auto chips = chipRects();
             for (const auto& c : chips)
