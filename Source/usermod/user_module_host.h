@@ -210,6 +210,25 @@ class UserModuleHost {
   int  id() const { return id_; }
   void setId(int v) { id_ = v; }
 
+  //  The parameter slot this module owns: 0..7, i.e. the k in the engine's
+  //  user_mod_<k>_param_<n> names.  Assigned once by WasmModuleChain::addModule
+  //  and never changed for the life of the module - NOT the chain position.
+  //
+  //  Why it exists: the 64 slot parameters in vital's table are the only way a
+  //  DAW automation lane or a modulator can reach a user module, and those names
+  //  cannot carry a module's identity (the table is static, the module is a file
+  //  the user can swap at any time).  Binding a slot to a position instead meant
+  //  a lane written at position 1 followed the position, not the module, so
+  //  dragging two cards past each other handed one module's automation to the
+  //  other.  A slot that travels with the module makes reordering a change of
+  //  processing order only, which is what it looks like on screen.
+  //
+  //  Plain int, not atomic: written by the message thread in addModule before
+  //  the module is handed to the audio thread through the command queue, and the
+  //  queue's release/acquire pair is what publishes it.  Same footing as id_.
+  int  slot() const { return slot_; }
+  void setSlot(int v) { slot_ = v; }
+
   void requestRemove() { remove_requested_.store(true, std::memory_order_release); setTargetGain(0.f); }
   bool isRemoveRequested() const { return remove_requested_.load(std::memory_order_acquire); }
 
@@ -302,6 +321,7 @@ class UserModuleHost {
   std::atomic<bool>     detached_{false};
   std::atomic<uint64_t> detached_at_block_{0};
   int                   id_ = -1;
+  int                   slot_ = -1;   // 见 slot()：参数槽位，与链上位置无关
 
   std::string              error_;
   std::vector<std::string> warnings_;

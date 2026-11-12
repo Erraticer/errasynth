@@ -62,20 +62,18 @@ class WasmModuleChain : public vital::UserModuleChain {
   void reset() override;
 
   // Audio thread; the rack calls this once per block with each parameter slot's
-  // current value.  module_index is the position in the chain (not a module id)
-  // — the same index the user_mod_<k>_param_<j> slots in
-  // common/synth_parameters.cpp name — and normalized_value is 0..1.
+  // current value.  module_index is the SLOT the module owns (UserModuleHost::
+  // slot()), not its position in the chain - see the note on slot() for why the
+  // two had to come apart.  normalized_value is 0..1.
   //
-  // An unknown position or parameter index is a silent no-op, and that is
-  // normal rather than an error: slots outlive the modules they are bound to
-  // (load_save.cpp drops a modulation connection it cannot resolve, so the
-  // slots have to exist whether or not anything is loaded), and a user's cable
-  // pointing at an empty position is a state, not a fault.
+  // A slot with nothing in it is a silent no-op, and that is normal rather than
+  // an error: slots outlive the modules they are bound to (load_save.cpp drops a
+  // modulation connection it cannot resolve, so the slots have to exist whether
+  // or not anything is loaded), and a user's cable pointing at an empty slot is
+  // a state, not a fault.
   //
-  // Read off active_, not owned_: active_ is the order the signal actually
-  // runs in after any mid-chain moves, and it is audio-thread only, which is
-  // the same thread this call arrives on — so no lock, and nothing to race
-  // applyCommands() with.
+  // Resolved through slot_hosts_, which the audio thread owns outright, rather
+  // than by scanning active_: this is on the per-block path 64 times over.
   void setParameter(int module_index, int param_index, float normalized_value) override;
 
   // ======================= message thread =======================
@@ -88,7 +86,15 @@ class WasmModuleChain : public vital::UserModuleChain {
 
   // Takes over a loaded module.  insert_index: 0 = front of chain, -1 = append.
   // Returns the module id (>= 0), or -1 with the reason in lastError().
-  int addModule(std::unique_ptr<UserModuleHost> host, int insert_index = -1);
+  //
+  // preferred_slot asks for a particular parameter slot, and is how a project
+  // puts its modules back where their automation lanes expect them; -1 means
+  // "lowest slot nobody is using".  A slot that is taken is ignored and the
+  // lowest free one is used instead - a project saved on a machine that had
+  // already lost a module must still open, and a module in the wrong slot still
+  // makes sound, it just will not answer that old lane.
+  int addModule(std::unique_ptr<UserModuleHost> host, int insert_index = -1,
+                int preferred_slot = -1);
 
   // Marks the module for removal and mutes it; the audio thread does the actual
   // detach once the fade has finished.
@@ -138,6 +144,7 @@ class WasmModuleChain : public vital::UserModuleChain {
     CmdKind         kind = kCmdAdd;
     UserModuleHost* host = nullptr;
     int             index = -1;
+    int             slot = -1;   // kCmdAdd only: the parameter slot it takes
   };
 
   bool pushCommand(const Command& command);
@@ -162,6 +169,14 @@ class WasmModuleChain : public vital::UserModuleChain {
   int                          active_ids_[kMaxModules] = {0};
   std::atomic<int>             active_count_{0};
   std::atomic<uint64_t>        block_count_{0};
+
+  // Slot -> module, for setParameter().  Audio-thread only, exactly like
+  // active_, and for the same reason: both are written in applyCommands() and
+  // when a faded-out module detaches, and read on that same thread by
+  // UserModuleRack::pushSlotValues().  Deliberately not derived from active_ -
+  // a slot is a property of the module, so reordering the chain must not move
+  // it, and this array is the one place that says so.
+  UserModuleHost*              slot_hosts_[kMaxModules] = {};
 
   // ---- lock-free SPSC queue: producer is a message-thread call under
   //      api_mutex_, consumer is the audio thread ----
