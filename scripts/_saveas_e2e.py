@@ -172,6 +172,21 @@ def read_trace(path):
         return ""
 
 
+def wait_for_matches(pattern, path, want, since, timeout=4.0):
+    """The matches added after `since`, waiting until there are `want` of them.
+
+    Waits rather than reads once: the page's line for a press lands a frame or
+    two later, and a single read turns "not written yet" into "the page never
+    saw the press".
+    """
+    deadline = time.time() + timeout
+    while True:
+        found = pattern.findall(read_trace(path))
+        if len(found) - since >= want or time.time() >= deadline:
+            return found[since:]
+        time.sleep(0.15)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", default=r"D:/osb-ws_sampler/ErraSynth_artefacts/Release/Standalone/ErraSynth.exe")
@@ -235,14 +250,34 @@ def main():
         print("client %dx%d   hwnd %s" % (cw, ch, hwnd))
 
         # ---- calibrate: two presses, read back where the page put them ----
-        base_x, base_y = cw // 2 - 40, ch // 2
-        click(hwnd, base_x, base_y)
-        click(hwnd, base_x + 80, base_y)
+        #  Aimed *above* the picture, at about a fifth of the window's height.
+        #  Both reasons are measured, not preferred:
+        #
+        #  - inside the picture the first press starts an audition and the second
+        #    one stops it, which writes no `samplepreview` line at all - two
+        #    presses, one line, and this aborted on that twice;
+        #  - the window's middle lands ~12px above the bottom edge of a 223-tall
+        #    picture, which is the trim band, and a press on a grip writes nothing
+        #    either - it is neither an audition nor a miss.
+        #
+        #  Above the picture every press is refused, and a refusal prints the
+        #  point it was refused at. The other candidates are there for a window
+        #  whose picture sits somewhere else; the last one is the old middle.
+        presses = []
+        for fy in (0.20, 0.16, 0.42):
+            base_x, base_y = cw // 2 - 40, int(ch * fy)
+            seen = len(PREVIEW_RE.findall(read_trace(trace)))
+            click(hwnd, base_x, base_y)
+            click(hwnd, base_x + 80, base_y)
+            got = wait_for_matches(PREVIEW_RE, trace, 2, seen)
+            if len(got) >= 2:
+                presses = got[:2]
+                break
+            print("retry: %d of 2 presses seen at y = %.2f of the client" % (len(got), fy))
 
-        text = read_trace(trace)
-        presses = PREVIEW_RE.findall(text)[-2:]
         if len(presses) < 2:
-            print("ABORT: the page did not see two presses (%d).\n%s" % (len(presses), text[-500:]))
+            print("ABORT: the page did not see two presses (%d).\n%s"
+                  % (len(presses), read_trace(trace)[-500:]))
             return 2
 
         (_, px1, py1), (_, px2, _) = presses
