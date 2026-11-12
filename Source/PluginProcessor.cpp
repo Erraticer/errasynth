@@ -5931,11 +5931,17 @@ void ErraSynthAudioProcessor::userModulesFromJson (const juce::String& json)
                         host->setParameterByName (kv.first, (float) kv.second->number);
 
         //  The slot this module owned when the project was saved, so its
-        //  automation lanes find it again after a reorder.  A project written
-        //  before slots travelled with modules has no such key: -1 then means
-        //  "lowest free", and because modules are restored in chain order that
-        //  reproduces exactly the layout those projects were saved with.
-        if (chain->addModule (std::move (host), -1, mod->intOr ("slot", -1)) >= 0)
+        //  automation lanes find it again after a reorder.
+        //
+        //  A project written before slots travelled with modules has no such
+        //  key, and the fallback is not "any free slot" but `restored` - the
+        //  number of modules already put back.  That is precisely the slot this
+        //  module used to get under the old position-based rule, including the
+        //  case where an earlier module was missing: that one never reached the
+        //  rack, so it never took a position, and the next module moved up.  So
+        //  an old project reproduces its old layout bit for bit, and a new one
+        //  is exact even when something is missing.
+        if (chain->addModule (std::move (host), -1, mod->intOr ("slot", restored)) >= 0)
             ++restored;
     }
 
