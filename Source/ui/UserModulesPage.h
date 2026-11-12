@@ -640,7 +640,6 @@ namespace osui
                     moddrag::paintModulationRing (g, dial,
                                                   sweep.startAngleRadians, sweep.endAngleRadians,
                                                   rings);
-                    paintBaseTick (g, dial);
                 }
 
                 moddrag::paintDropMark (g, getLocalBounds(), dropHot(), dropHint(), dropAccent());
@@ -953,34 +952,6 @@ namespace osui
                 }
 
                 moddrag::trace (line);
-            }
-
-            // Where the dial settles when the modulators let go. Drawn only while
-            // something is actually driving the slot: with nothing driving it, the
-            // tick would sit exactly under the pointer and say nothing.
-            void paintBaseTick (juce::Graphics& g, juce::Rectangle<int> dial)
-            {
-                if (! modulated())
-                    return;
-
-                const auto geo = moddrag::collarOf (dial);
-                if (! geo.valid)
-                    return;
-
-                const auto sweep = getRotaryParameters();
-                const float span = sweep.endAngleRadians - sweep.startAngleRadians;
-                const float angle = sweep.startAngleRadians + (float) basePosition() * span;
-                const auto dir = juce::Point<float> (std::cos (angle), std::sin (angle));
-
-                const float r0 = geo.arcRadius - geo.thickness * 1.4f;
-                const float r1 = geo.arcRadius + geo.thickness * 0.4f;
-
-                juce::Path tick;
-                tick.startNewSubPath (geo.centre + dir * r0);
-                tick.lineTo (geo.centre + dir * r1);
-                g.setColour (juce::Colours::white.withAlpha (0.85f));
-                g.strokePath (tick, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved,
-                                                               juce::PathStrokeType::rounded));
             }
 
             std::vector<Pending> pending_;
