@@ -204,6 +204,45 @@ namespace moddrag
         return "PERF";
     }
 
+    // ---- does this source hold still? ---------------------------------------
+    //  Most of what drives a control moves on its own: an LFO, an envelope, the
+    //  random source. The band those draw is an *interval* - everywhere the
+    //  value could be a moment from now - and that is the honest picture,
+    //  because the thing pushing will visit every point of it.
+    //
+    //  A macro is not one of those. It is a number the user sets and nothing
+    //  else ever moves, so the only place it pushes to is where it is right now.
+    //  Drawing it the full interval claims the knob will travel somewhere it
+    //  never goes, and a macro sitting at zero - its default - drew a collar at
+    //  full depth over a connection that was contributing nothing at all. That
+    //  reads as "the band did not follow the macro", and it was the band telling
+    //  the truth about a different question.
+    //
+    //  The performance sources hold a value too, but they hold *zero* between
+    //  notes. Shrinking their bands to nothing whenever the hand is off the
+    //  keyboard would be the opposite mistake, so they are left alone.
+    inline bool isStaticSource (const std::string& source)
+    {
+        return source.compare (0, 14, "macro_control_") == 0;
+    }
+
+    //  What that source is worth right now, 0..1, or -1 for a source whose band
+    //  means "the whole interval". The callers hand this straight to
+    //  makeModRing(), so the sentinel has to live here rather than being spelled
+    //  out at each call site.
+    inline float staticSourceLevel (ErraSynthAudioProcessor& proc, const std::string& source)
+    {
+        if (! isStaticSource (source))
+            return -1.0f;
+
+        const auto& controls = proc.engine().getControls();
+        auto it = controls.find (source);
+        if (it == controls.end() || it->second == nullptr)
+            return -1.0f;
+
+        return juce::jlimit (0.0f, 1.0f, it->second->value());
+    }
+
     //  The *handle* form. A caller that stores what this returns keeps following
     //  the skin; one that only wants a colour for right now uses the resolved
     //  wrapper below. Both exist because both callers exist, and because the two
@@ -923,6 +962,12 @@ namespace moddrag
         float to = 0.0f;
         bool bypassed = false;
 
+        //  Where the source sits, when it sits anywhere. -1 for a source that
+        //  sweeps by itself, which is every one of them but a macro: those are
+        //  drawn as the interval they cover, and this is what tells the painter
+        //  the difference. See isStaticSource().
+        float drive = -1.0f;
+
         // A connection that has not been made yet - what a source being dragged
         // over this control would land as, if the hand let go here. Drawn
         // quieter, because "would" and "does" must not look the same.
@@ -936,7 +981,8 @@ namespace moddrag
         bool operator== (const ModRing& o) const
         {
             return colour == o.colour && from == o.from && to == o.to
-                && bypassed == o.bypassed && preview == o.preview && hot == o.hot;
+                && bypassed == o.bypassed && preview == o.preview && hot == o.hot
+                && drive == o.drive;
         }
         bool operator!= (const ModRing& o) const { return ! (*this == o); }
     };
@@ -1069,15 +1115,40 @@ namespace moddrag
     };
 
     // Where a source would take the control it is sitting on.
-    //  anchor01 is where the dial is now, amount is the engine's -1..1.
+    //  anchor01 is where the dial is now, amount is the engine's -1..1, and
+    //  `drive` is staticSourceLevel(): the source's own position for one that
+    //  holds still, or -1 for one that sweeps.
+    //
+    //  The two shapes are the engine's own arithmetic. A connection contributes
+    //  (source + bipolar_offset) * amount * destination_scale, and
+    //  destination_scale is the parameter's max - min - i.e. one amount unit
+    //  spans the whole range, which is why the number can be used as a fraction
+    //  of the travel directly. A source at full throw therefore lands on
+    //  anchor + amount, a source at zero lands on the anchor, and a bipolar one
+    //  is the same sum about the middle of the source's range.
+    //
+    //  With no drive, "where it can go" is that sum's envelope over source 0..1,
+    //  which is what a sweeping source actually covers. With a drive, it is the
+    //  single point the source reaches now - and the two must not be confused,
+    //  because one is a destination and the other is a fact.
     inline ModRing makeModRing (juce::Colour colour, double anchor01, double amount,
-                                bool bipolar, bool bypassed)
+                                bool bipolar, bool bypassed, float drive = -1.0f)
     {
         ModRing ring;
         ring.colour = colour;
         ring.bypassed = bypassed;
+        ring.drive = drive;
 
         const double anchor = juce::jlimit (0.0, 1.0, anchor01);
+        if (drive >= 0.0f)
+        {
+            const double at = juce::jlimit (0.0, 1.0, (double) drive);
+            const double push = (bipolar ? at - 0.5 : at) * amount;
+            ring.from = (float) anchor;
+            ring.to   = (float) juce::jlimit (0.0, 1.0, anchor + push);
+            return ring;
+        }
+
         if (bipolar)
         {
             const double half = std::abs (amount) * 0.5;
@@ -1212,7 +1283,17 @@ namespace moddrag
         // same width. A connection clamped hard against an end of the travel
         // has nothing left to say, and a two-pixel stub for it would read as a
         // rendering fault rather than as a limit.
-        struct Band { float a0 = 0.0f, a1 = 0.0f; const ModRing* ring = nullptr; };
+        struct Band
+        {
+            float a0 = 0.0f, a1 = 0.0f;
+            const ModRing* ring = nullptr;
+
+            //  Leaving the source where it is pushes the value nowhere: a macro
+            //  at zero, or a bipolar one at the middle of its range. Still
+            //  connected, but with nothing to say about where the value goes,
+            //  so it is drawn as a mark where it stands rather than as a band.
+            bool idle = false;
+        };
         std::vector<Band> bands;
         bands.reserve (rings.size());
 
@@ -1221,9 +1302,20 @@ namespace moddrag
             const float a0 = startAngle + juce::jlimit (0.0f, 1.0f, ring.from) * span;
             const float a1 = startAngle + juce::jlimit (0.0f, 1.0f, ring.to) * span;
             if (std::abs (a1 - a0) < 0.02f)
-                continue;
+            {
+                //  A sweeping source that happens to be flat has nothing to
+                //  draw and will have something again in a moment - dropped, as
+                //  it always was. A *fixed* source with no push is a state, and
+                //  a state that draws nothing is indistinguishable from a
+                //  connection that has been taken off.
+                if (ring.drive < 0.0f)
+                    continue;
 
-            bands.push_back ({ juce::jmin (a0, a1), juce::jmax (a0, a1), &ring });
+                bands.push_back ({ a0 - 0.16f, a0 + 0.16f, &ring, true });
+                continue;
+            }
+
+            bands.push_back ({ juce::jmin (a0, a1), juce::jmax (a0, a1), &ring, false });
         }
 
         if (bands.empty())
@@ -1277,6 +1369,22 @@ namespace moddrag
                                    ? ring.colour.withMultipliedSaturation (0.35f)
                                                 .withMultipliedBrightness (0.85f)
                                    : ring.colour.withMultipliedBrightness (1.12f);
+
+            //  A dot where the source stands, instead of a band it does not
+            //  have. Sized off the lane rather than off a constant so it keeps
+            //  the weight of the band it replaces - but with a floor, because
+            //  the smallest dials give the lane 1.4px and a 1.4px dot on a 23px
+            //  knob is not a mark, it is a smudge. Filled rather than stroked:
+            //  a hollow ring this small reads as a rendering fault.
+            if (band.idle)
+            {
+                const float dotSize = juce::jmax (3.2f, bandW * 1.8f);
+                const auto at = juce::Point<float> (centreX, centreY)
+                                    .getPointOnCircumference (r, (band.a0 + band.a1) * 0.5f);
+                g.setColour (ink.withAlpha (ring.bypassed ? 0.45f : 0.90f));
+                g.fillEllipse (juce::Rectangle<float> (dotSize, dotSize).withCentre (at));
+                continue;
+            }
 
             // And a preview is quieter still: it is a connection that does not
             // exist yet, and it must not read as one that does.
