@@ -371,9 +371,9 @@ def editor_claim(text, claimed):
 # A third claim shape, and the reason this has more prose than code: the editor
 # claims these 64 names from a *nested* loop through a *function*
 #
-#     for (int pos = 0; pos < WasmModuleChain::kMaxModules; ++pos)
-#       for (int slot = 0; slot < kUserModSlotsPerPosition; ++slot)
-#         claimed.insert (osui::userModSlotName (pos, slot));
+#     for (int slot = 0; slot < WasmModuleChain::kMaxModules; ++slot)
+#       for (int param = 0; param < kUserModSlotsPerModule; ++param)
+#         claimed.insert (osui::userModSlotName (slot, param));
 #
 # which is neither a `"stem" + std::to_string(i) + "tail"` pair (STEM_CLAIM) nor
 # a bare literal (PLAIN_CLAIM). Unread, the report went on listing 64 parameters
@@ -383,18 +383,18 @@ def editor_claim(text, claimed):
 # parser: the two regexes below stay the two shapes they always were.
 #
 # Nothing is copied. The counts come out of the constants that hold them
-# (WasmModuleChain::kMaxModules, kUserModSlotsPerPosition) and the spelling out
+# (WasmModuleChain::kMaxModules, kUserModSlotsPerModule) and the spelling out
 # of userModSlotName()'s own body, so renaming a slot or resizing the rack moves
 # the report with it. If either moves out of the shapes below, the caller is
 # told rather than handed a silently wrong census.
 USER_MOD_CALL = re.compile(r'claimed\.insert\s*\(\s*(?:osui::)?userModSlotName\s*\(')
 USER_MOD_FN = re.compile(
     r'userModSlotName\s*\([^)]*\)[^{]*\{\s*return\s*"([^"]*)"'
-    r'\s*\+\s*std::to_string\s*\(\s*position\s*\+\s*1\s*\)'
+    r'\s*\+\s*std::to_string\s*\(\s*slot\s*\+\s*1\s*\)'
     r'\s*\+\s*"([^"]*)"'
     r'\s*\+\s*std::to_string\s*\(\s*paramIndex\s*\+\s*1\s*\)', re.S)
 USER_MOD_POSITIONS = re.compile(r'kMaxModules\s*=\s*(\d+)')
-USER_MOD_SLOTS = re.compile(r'kUserModSlotsPerPosition\s*=\s*(\d+)')
+USER_MOD_SLOTS = re.compile(r'kUserModSlotsPerModule\s*=\s*(\d+)')
 
 
 def user_mod_claim(claimed, unknown):

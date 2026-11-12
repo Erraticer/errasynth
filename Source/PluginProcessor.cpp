@@ -5787,6 +5787,13 @@ juce::String ErraSynthAudioProcessor::userModulesToJson() const
         appendJsonString (out, juce::String (host->sourcePath()).replaceCharacter ('\\', '/'));
         out << ",\"name\":";
         appendJsonString (out, juce::String (host->info().name));
+        //  Which user_mod_<k>_param_<n> family this module answers to.  It is not
+        //  the chain position - see UserModuleHost::slot() - and it has to be in
+        //  the file: a project saved after its cards were dragged around would
+        //  otherwise reopen with every module back in chain order, i.e. in
+        //  different slots than the automation lanes were written against, and
+        //  the mix-up would be waiting for the next play.
+        out << ",\"slot\":" << host->slot();
         out << ",\"params\":{";
 
         bool firstParam = true;
@@ -5923,7 +5930,12 @@ void ErraSynthAudioProcessor::userModulesFromJson (const juce::String& json)
                     if (kv.second != nullptr && kv.second->isNum())
                         host->setParameterByName (kv.first, (float) kv.second->number);
 
-        if (chain->addModule (std::move (host)) >= 0)
+        //  The slot this module owned when the project was saved, so its
+        //  automation lanes find it again after a reorder.  A project written
+        //  before slots travelled with modules has no such key: -1 then means
+        //  "lowest free", and because modules are restored in chain order that
+        //  reproduces exactly the layout those projects were saved with.
+        if (chain->addModule (std::move (host), -1, mod->intOr ("slot", -1)) >= 0)
             ++restored;
     }
 

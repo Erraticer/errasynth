@@ -67,11 +67,17 @@ void WasmModuleChain::prepare(double sample_rate, int max_block_size, int oversa
   active_.reserve(kMaxModules);
   active_count_.store(0, std::memory_order_release);
 
+  // slot_hosts_ follows active_ everywhere: an entry here is only ever a
+  // shortcut to something active_ also holds, so leaving stale pointers behind
+  // would let setParameter() reach a module the chain has let go of.
+  std::fill(std::begin(slot_hosts_), std::end(slot_hosts_), nullptr);
+
   prepared_ = true;
 }
 
 // ---------------------------------------------------------------------------
-int WasmModuleChain::addModule(std::unique_ptr<UserModuleHost> host, int insert_index) {
+int WasmModuleChain::addModule(std::unique_ptr<UserModuleHost> host, int insert_index,
+                               int preferred_slot) {
   std::lock_guard<std::mutex> lock(api_mutex_);
   error_.clear();
 
@@ -83,6 +89,35 @@ int WasmModuleChain::addModule(std::unique_ptr<UserModuleHost> host, int insert_
     return -1;
   }
 
+  // A slot is which set of user_mod_<k>_param_<n> this module answers to, and it
+  // lives as long as the module does.  Two rules, in this order:
+  //
+  //   1. Honour preferred_slot when it is free.  That is a project reopening,
+  //      and the number came out of that project's own file - putting the module
+  //      back anywhere else would point its automation lanes at a stranger.
+  //   2. Otherwise take the lowest free one.  "Free" is judged over owned_, not
+  //      over active_: a module that has been asked to leave is still holding
+  //      its slot while it fades, and handing that slot to the newcomer would
+  //      put two modules on one name for the length of the fade.
+  //
+  // No failure case follows from this: owned_.size() < kMaxModules here, so at
+  // least one of the eight is free.
+  int slot = -1;
+  auto slot_is_taken = [this] (int candidate) {
+    for (const auto& other : owned_)
+      if (other != nullptr && other->slot() == candidate)
+        return true;
+    return false;
+  };
+
+  if (preferred_slot >= 0 && preferred_slot < kMaxModules && !slot_is_taken (preferred_slot))
+    slot = preferred_slot;
+  else
+    for (int candidate = 0; candidate < kMaxModules; ++candidate)
+      if (!slot_is_taken (candidate)) { slot = candidate; break; }
+
+  if (slot < 0) { error_ = "no free parameter slot"; return -1; }
+
   // All the expensive work happens here, on the message thread: instantiate,
   // lay out memory, init, preheat.
   if (!host->prepare(sample_rate_, max_block_size_, kMaxChannels, oversample_)) {
@@ -92,6 +127,7 @@ int WasmModuleChain::addModule(std::unique_ptr<UserModuleHost> host, int insert_
 
   const int id = next_id_++;
   host->setId(id);
+  host->setSlot(slot);
   host->setRampSeconds(ramp_seconds_);
   // Enter silent; the audio thread raises the target to 1 and the fade runs.
   host->snapGain(0.f);
@@ -103,6 +139,7 @@ int WasmModuleChain::addModule(std::unique_ptr<UserModuleHost> host, int insert_
   command.kind  = kCmdAdd;
   command.host  = raw;
   command.index = insert_index;
+  command.slot  = slot;
   if (!pushCommand(command)) {
     owned_.pop_back();   // queue full — roll back; the unique_ptr destroys it
     error_ = "command queue full (audio thread not consuming?), try again";
@@ -196,6 +233,7 @@ void WasmModuleChain::clear() {
   owned_.clear();
   active_.clear();
   active_count_.store(0, std::memory_order_release);
+  std::fill(std::begin(slot_hosts_), std::end(slot_hosts_), nullptr);
   q_head_.store(0, std::memory_order_relaxed);
   q_tail_.store(0, std::memory_order_relaxed);
   error_.clear();
@@ -276,6 +314,16 @@ void WasmModuleChain::applyCommands() {
       index = static_cast<int>(active_.size());
     active_.insert(active_.begin() + index, command.host);   // reserved: no alloc
 
+    // Bind the slot here rather than in addModule: until this block boundary
+    // the module is not in the chain, so a parameter pushed at it would be a
+    // push at nothing.  The guard is belt and braces - addModule hands out a
+    // free slot under api_mutex_ - but slot_hosts_ is a fixed array indexed by
+    // a number that arrives from the message thread, and an out-of-range write
+    // here would corrupt the object on the audio thread.
+    const int slot = command.slot;
+    if (slot >= 0 && slot < kMaxModules && slot_hosts_[slot] == nullptr)
+      slot_hosts_[slot] = command.host;
+
     // If it was already asked to go away, do not fade it in only to fade it out.
     if (!command.host->isRemoveRequested())
       command.host->setTargetGain(1.f);
@@ -335,6 +383,13 @@ void WasmModuleChain::process(const float* const* audio_in, float* const* audio_
   for (size_t i = 0; i < active_.size();) {
     UserModuleHost* host = active_[i];
     if (host->isRemoveRequested() && host->isSilent()) {
+      // Release the slot along with the chain entry.  A slot that still resolved
+      // to this module would keep pushing parameters into a host that
+      // collectGarbage() is free to destroy on the next message-thread call.
+      const int slot = host->slot();
+      if (slot >= 0 && slot < kMaxModules && slot_hosts_[slot] == host)
+        slot_hosts_[slot] = nullptr;
+
       host->markDetached(blocks);
       active_.erase(active_.begin() + i);   // already pure pass-through, so no click
       changed = true;
@@ -353,13 +408,17 @@ void WasmModuleChain::reset() {
 }
 
 void WasmModuleChain::setParameter(int module_index, int param_index, float normalized_value) {
-  // Audio thread, same thread that owns active_ (see the header).  A position
-  // past the end of the chain is the normal "that slot is not occupied" case,
-  // not a bug: the slots exist independently of what is loaded.
-  if (module_index < 0 || module_index >= static_cast<int>(active_.size()))
+  // Audio thread, same thread that owns slot_hosts_.  module_index is the slot
+  // the module holds (UserModuleHost::slot()), not where it sits in the chain,
+  // which is the whole point: a DAW lane or a modulator is addressed by slot,
+  // so dragging two cards past each other leaves every lane on its own module.
+  //
+  // An empty or out-of-range slot is the normal "nothing listens here" case, not
+  // a bug: slots outlive the modules they are bound to.
+  if (module_index < 0 || module_index >= kMaxModules)
     return;
 
-  UserModuleHost* host = active_[static_cast<size_t>(module_index)];
+  UserModuleHost* host = slot_hosts_[module_index];
   if (host == nullptr)
     return;
 

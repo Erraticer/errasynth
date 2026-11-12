@@ -61,27 +61,39 @@ namespace osui
     //  spelling living here would present as "the drag does nothing", with no
     //  error printed anywhere.
     //
-    //  POSITION, not identity: slot m belongs to whichever module currently sits
-    //  at chain position m, so moving a module moves its slots and a connection
-    //  made before the move keeps pointing at the position it was made against.
-    //  That is the gap this project calls P2 - not something this page can fix.
-    inline std::string userModSlotName (int position, int paramIndex)
+    //  SLOT, not position.  The first argument is UserModuleHost::slot() - the
+    //  number the module was given when it was loaded and keeps until it is
+    //  unloaded - and deliberately NOT where its card sits in the chain.
+    //
+    //  This used to be the chain position, and the cost was silent: the 64 slot
+    //  parameters are the only way a DAW lane or a modulator can reach a user
+    //  module, so a lane written against position 1 stayed on position 1.  Drag
+    //  two cards past each other and the automation that was shaping one module
+    //  was now shaping the other, with nothing on screen to say so.  Binding the
+    //  name to the module instead makes a reorder a change of processing order
+    //  only, which is what moving a card looks like it should do.
+    inline std::string userModSlotName (int slot, int paramIndex)
     {
-        return "user_mod_" + std::to_string (position + 1)
+        return "user_mod_" + std::to_string (slot + 1)
              + "_param_" + std::to_string (paramIndex + 1);
     }
 
-    //  How many slots the engine registers per rack position.  It is not a
-    //  property of the module sitting there: a module with five parameters still
-    //  gets eight slots (user_mod_<k>_param_1..8), because the table registers
-    //  them unconditionally - load_save.cpp drops a modulation connection whose
+    //  How many slots the engine registers per module.  It is not a property of
+    //  the module: a module with five parameters still gets eight slots
+    //  (user_mod_<k>_param_1..8), because the table registers them
+    //  unconditionally - load_save.cpp drops a modulation connection whose
     //  destination it cannot find, so a slot a patch once aimed at has to keep
     //  its name whether or not a module is loaded.  The card grid is built to
     //  this number (four to a row, see ModuleCard::kGridCols) and the editor
     //  names exactly this many when it retires them from the SETTINGS overlay's
     //  MORE catch-all, so the number lives beside the one function that spells
     //  the names rather than being written out at both call sites.
-    inline constexpr int kUserModSlotsPerPosition = 8;
+    //
+    //  "Per module", not "per position": a slot belongs to a module for as long
+    //  as that module is loaded (see UserModuleHost::slot()), so there are as
+    //  many slots as there can be modules - kMaxModules is 8, which is why this
+    //  is 8.
+    inline constexpr int kUserModSlotsPerModule = 8;
 
     // ---- the header's three controls ---------------------------------------
     //  Every juce::TextButton in this skin is a raised pill (see
@@ -1693,7 +1705,6 @@ namespace osui
                   host_ (host),
                   onRemove_ (std::move (onRemove)),
                   onNudge_ (std::move (onNudge)),
-                  position_ (position),
                   id_ (host.id())
             {
                 // Behind everything: the picture slot is the card's background
@@ -1844,7 +1855,7 @@ namespace osui
                 if (bypassParam_ >= 0)
                 {
                     const auto& bp = host_.parameterInfo (bypassParam_);
-                    const std::string bypassSlot = userModSlotName (position_, bypassParam_);
+                    const std::string bypassSlot = userModSlotName (host_.slot(), bypassParam_);
 
                     bypass_ = std::make_unique<ControlSwitch> (proc_, bypassSlot,
                                                                osui::kDanger,
@@ -1867,7 +1878,7 @@ namespace osui
                         const float v = on ? bp.max : bp.min;
 
                         host_.setParameter (bypassParam_, v);
-                        proc_.setControlValue (userModSlotName (position_, bypassParam_),
+                        proc_.setControlValue (userModSlotName (host_.slot(), bypassParam_),
                                                (vital::mono_float) bp.toNormalized (v));
                     };
                     bypass_->setToggleState (host_.pendingValue (bypassParam_) >= 0.5f,
@@ -1902,7 +1913,7 @@ namespace osui
 
                     const auto& p = host_.parameterInfo (i);
 
-                    auto knob = std::make_unique<SlotKnob> (proc_, userModSlotName (position_, i),
+                    auto knob = std::make_unique<SlotKnob> (proc_, userModSlotName (host_.slot(), i),
                                                             osui::kAccentMatrix.base,
                                                             osui::kAccentMatrix.tip);
                     configureSlotKnob (*knob, i);
@@ -2367,7 +2378,7 @@ namespace osui
             void configureSlotKnob (SlotKnob& knob, int param)
             {
                 const auto& p = host_.parameterInfo (param);
-                const std::string slotName = userModSlotName (position_, param);
+                const std::string slotName = userModSlotName (host_.slot(), param);
 
                 knob.setRange ((double) p.min, (double) p.max,
                                (double) juce::jmax (1e-6f, p.step));
@@ -3112,13 +3123,13 @@ namespace osui
                 //
                 //    上一版这里自己是落点（一个组件对五个目标，靠三颗牌二次选择），
                 //    实测手感不好 —— 节点直径 12 px，两条线只有 1 px，而挂调制在
-                //    这个 App 里处处都是"拖到旋钮上"的零决策动作。留着 proc /
-                //    position 是因为右键菜单和基值回写仍然要拼槽名。
-                RangeAxis (ErraSynthAudioProcessor& proc, int position,
+                //    这个 App 里处处都是"拖到旋钮上"的零决策动作。留着 proc 是因为
+                //    右键菜单和基值回写仍然要拼槽名，而槽名取自 host_.slot()。
+                RangeAxis (ErraSynthAudioProcessor& proc,
                            errasynth::UserModuleHost& host, int loParam, int hiParam,
                            int eqFreqParam = -1, int eqGainParam = -1, int eqQParam = -1)
                     : ModDropTarget (proc, *this, std::string(), osui::kAccentEq.base),
-                      host_ (host), position_ (position),
+                      host_ (host),
                       loParam_ (loParam), hiParam_ (hiParam),
                       eqFreqParam_ (eqFreqParam), eqGainParam_ (eqGainParam),
                       eqQParam_ (eqQParam)
@@ -3672,7 +3683,7 @@ namespace osui
                 std::string slotFor (int param) const
                 {
                     return param < 0 ? std::string()
-                                     : osui::userModSlotName (position_, param);
+                                     : osui::userModSlotName (host_.slot(), param);
                 }
 
                 std::array<int, 5> targets() const
@@ -3695,13 +3706,13 @@ namespace osui
                     return -1;
                 }
 
-                //  引擎给每个位置注册的是固定 8 个槽（kUserModSlotsPerPosition，
+                //  引擎给每个模块注册的是固定 8 个槽（kUserModSlotsPerModule，
                 //  见 D:/vital 的 UserModuleRack::buildParameterSlots）。第 9 个
                 //  参数往后没有槽 —— 能拖、能画、但没有地方存基值，所以两条路
                 //  都要先问这一句，否则影子会拿一个不存在的 0 当基值画。
                 static bool hasSlot (int param)
                 {
-                    return param >= 0 && param < osui::kUserModSlotsPerPosition;
+                    return param >= 0 && param < osui::kUserModSlotsPerModule;
                 }
 
                 //  槽里的**基值**（0..1）。和旋钮读的是同一个数（engineRawValue），
@@ -4139,7 +4150,7 @@ namespace osui
                 }
 
                 errasynth::UserModuleHost& host_;
-                int   position_ = 0;              // 链上位置 —— user_mod_<k>_param_<n> 的 k
+                //  没有 position 成员：槽名一律取自 host_.slot()，见 slotFor()。
                 int   loParam_ = -1;
                 int   hiParam_ = -1;
                 int   eqFreqParam_ = -1;
@@ -4449,7 +4460,7 @@ namespace osui
                             }
                         }
 
-                        range_ = std::make_unique<RangeAxis> (proc_, position_,
+                        range_ = std::make_unique<RangeAxis> (proc_,
                                                               host_, loIdx, hiIdx,
                                                               eqF, eqG, eqQ);
 
@@ -4496,7 +4507,7 @@ namespace osui
                             }
 
                             auto knob = std::make_unique<SlotKnob> (
-                                proc_, userModSlotName (position_, idx),
+                                proc_, userModSlotName (host_.slot(), idx),
                                 osui::kAccentMatrix.base, osui::kAccentMatrix.tip);
                             configureSlotKnob (*knob, idx);
                             addAndMakeVisible (*knob);
@@ -4610,7 +4621,7 @@ namespace osui
                         auto* viz = canvasViz_.emplace_back (
                                         std::make_unique<VizBlock> (
                                             proc_, host_, vi,
-                                            userModSlotName (position_, vi), style)).get();
+                                            userModSlotName (host_.slot(), vi), style)).get();
                         addChildComponent (*viz);
                         viz->setVisible (true);
 
@@ -4904,7 +4915,11 @@ namespace osui
             errasynth::UserModuleHost& host_;
             std::function<void (int)>    onRemove_;
             std::function<void (int, int)> onNudge_;
-            int                        position_ = 0;
+            //  No position member: the chain position is a constructor argument
+            //  (the title and the up/down buttons read it there) and stops being
+            //  a fact the moment a card is rebuilt.  Everything that needs to
+            //  address this module's parameters asks host_.slot(), which does
+            //  not move when the card does.
             int                        id_ = -1;
             bool                       hasWarnings_ = false;
             bool                       dumpedDests_ = false;

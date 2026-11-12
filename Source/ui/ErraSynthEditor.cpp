@@ -5644,25 +5644,28 @@ void ErraSynthEditor::buildPages()
     }
 
     // ---- the user-module rack's modulation slots ---------------------------
-    //  The engine registers a modulation slot for every rack position, eight to
-    //  a position, whether or not a module is loaded - kUserModSlotsPerPosition
-    //  carries that contract and the reason it is unconditional. The MODULES
-    //  page is where these belong, and its cards do draw a dial per slot, but
-    //  only for a position that currently holds a module
-    //  (UserModulesPage::rebuild walks chain()->modules()). With the rack empty
-    //  there are no cards at all, nothing names the 64 slots, and every one of
-    //  them falls through to the SETTINGS overlay's MORE catch-all as a wall of
-    //  dials that read 0 and control nothing - the panel a user opens SETTINGS
-    //  to find.
+    //  The engine registers a modulation slot for every module, eight to a
+    //  module, whether or not one is loaded - kUserModSlotsPerModule carries that
+    //  contract and the reason it is unconditional. The MODULES page is where
+    //  these belong, and its cards do draw a dial per slot, but only for a
+    //  module that is actually loaded (UserModulesPage::rebuild walks
+    //  chain()->modules()). With the rack empty there are no cards at all,
+    //  nothing names the 64 slots, and every one of them falls through to the
+    //  SETTINGS overlay's MORE catch-all as a wall of dials that read 0 and
+    //  control nothing - the panel a user opens SETTINGS to find.
     //
     //  Claimed here rather than at the MODULES page below on purpose: the
     //  catch-all's ledger is settled at the end of the SETTINGS block and this is
     //  the last point before it. The claim deliberately does not depend on what
     //  is loaded - a parameter the engine has belongs to the page that draws it,
     //  whether or not that page has anything to draw today.
-    for (int pos = 0; pos < errasynth::WasmModuleChain::kMaxModules; ++pos)
-        for (int slot = 0; slot < osui::kUserModSlotsPerPosition; ++slot)
-            claimed.insert (osui::userModSlotName (pos, slot));
+    //
+    //  The walk is over every name the table can hold, not over the modules that
+    //  exist: these 64 parameters are registered unconditionally, and an empty
+    //  slot has to be claimed by this page just as much as a used one.
+    for (int slot = 0; slot < errasynth::WasmModuleChain::kMaxModules; ++slot)
+        for (int param = 0; param < osui::kUserModSlotsPerModule; ++param)
+            claimed.insert (osui::userModSlotName (slot, param));
 
     // ---- SETTINGS overlay: the former VOICE and MIX tabs -----------------------
     //  The macros are the dock's now, so they are not repeated here. Everything
