@@ -1860,8 +1860,13 @@ namespace osui
                     bypass_ = std::make_unique<ControlSwitch> (proc_, bypassSlot,
                                                                osui::kDanger,
                                                                osui::SwitchMark::bypass);
+                    //  The slot's engine name is deliberately not in this
+                    //  tooltip any more.  It used to read "... - user_mod_3_param_1
+                    //  (on = bypassed)", which was fine while the number was also
+                    //  the card's position; now that a slot travels with its
+                    //  module, the number would disagree with the card the user
+                    //  is looking at, and there is nothing they can do with it.
                     bypass_->setTooltip (juce::String (bp.label.empty() ? bp.address : bp.label)
-                                             + "   -   " + juce::String (bypassSlot)
                                              + "   (on = bypassed)");
 
                     // ControlSwitch's own click handler goes through the
@@ -2384,11 +2389,13 @@ namespace osui
                                (double) juce::jmax (1e-6f, p.step));
                 knob.setValue ((double) host_.pendingValue (param), juce::dontSendNotification);
                 knob.setDoubleClickReturnValue (true, (double) p.init);
+                //  Same as the bypass switch above: no slot name.  A number
+                //  that no longer matches the card's position is noise, and the
+                //  user never typed it anywhere.
                 knob.setTooltip (juce::String (p.label.empty() ? p.address : p.label)
                                      + "   [" + juce::String (p.min, 3) + " .. "
                                      + juce::String (p.max, 3) + "]"
-                                     + "   -   " + juce::String (slotName)
-                                     + " (drag a modulator onto it)");
+                                     + "   -   drag a modulator onto it");
 
                 knob.onValueChange = [this, param, slotName, info = p, ptr = &knob]
                 {
