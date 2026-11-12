@@ -1319,29 +1319,44 @@ namespace osui
             //  ★ 左块：幅度分辨率。
             //
             //  对应 glitch_crush.dsp 的 `bitDepth = 16 * 0.125^crush`（16 → 2 bit）。
-            //  落在这里是两件事**同时**变粗：
-            //    · 格子数 ↓ —— 空间分辨率
-            //    · 色阶数 ↓ —— 幅度分辨率
-            //  只变一样都不像低比特：格子大而色阶多读成马赛克滤镜，色阶少而
-            //  格子细读成噪点。两样一起掉，才是"这张图被压到 2 bit"。
+            //
+            //  ★ 格栅**钉死**，不随参数变。上一版是 13 → 4 列随 crush 缩，
+            //    那等于把同一张图用最近邻放大 —— 实机读成马赛克滤镜，
+            //    用户的评价是"很塑料"。参数现在只动两件事：色阶数、抖动图案。
+            //
+            //  ★ "柔化的像素"是两层叠出来的，缺一层都不对：
+            //    1) 先在 cols×rows 的低分辨率图上画量化后的格子，整块用
+            //       drawImage 双线性放大 ⇒ 边缘是渐变的，不是硬切；
+            //       但**只有这一层**会糊成色带，看不出是像素；
+            //    2) 再把硬格以 0.55 叠回去 ⇒ 格子结构回来。
+            //       但**只有硬格**就是马赛克（上一版）。两层都要。
+            //
+            //  ★ Bayer 4×4 抖动才是"低比特"的关键读法：levels 只剩 2 时，
+            //    不抖就是一整片黑加几个白块；抖过之后中间调靠**点密度**
+            //    表达，才读成"老游戏的 2 bit 图"而不是"海报化滤镜"。
             void paintBits (juce::Graphics& g, juce::Rectangle<float> r, float t)
             {
-                //  底色先铺满：格子之间要有缝透出底色，缝才看得见。
-                //  （先前是整块同色 + 3 px 竖条，远看就是一块砖墙 —— 这正是
-                //    "没有像素/比特的感觉"的来源。）
-                //
-                //  现在是不透明的中性深底、格子走灰阶：黑底上的白点阵是
-                //  "低分辨率"最直接的图形语言，也把紫色让回给旋钮。
                 g.setColour (screenBg());
                 g.fillRect (r);
 
-                const int   cols = (int) std::round (13.0f - 9.0f * t);        // 13 → 4 列
-                const float cw   = r.getWidth() / (float) juce::jmax (1, cols);
-                const int   rows = juce::jmax (2, (int) std::round (r.getHeight() / juce::jmax (1.0f, cw)));
-                const float ch   = r.getHeight() / (float) rows;
+                //  一格 7 px 逻辑：块宽 94 ⇒ 13 列。这个数**不随 t 变**，
+                //  否则就是"用 Ctrl+T 放大"的观感。
+                constexpr float kCell = 7.0f;
+                const int cols = juce::jlimit (8, 16, (int) std::round (r.getWidth()  / kCell));
+                const int rows = juce::jlimit (6, 14, (int) std::round (r.getHeight() / kCell));
 
-                const int   levels = juce::jmax (2, (int) std::round (14.0f - 12.0f * t));  // 14 → 2 级
-                const float gap    = juce::jmin (cw, ch) * 0.12f;
+                const float cw = r.getWidth()  / (float) cols;
+                const float ch = r.getHeight() / (float) rows;
+
+                //  16 → 2 级：levels 就是"这一格还剩几个比特"的读数。
+                const int levels = juce::jmax (2, (int) std::round (16.0f - 14.0f * t));
+
+                static const int kBayer[4][4] = { {  0,  8,  2, 10 },
+                                                  { 12,  4, 14,  6 },
+                                                  {  3, 11,  1,  9 },
+                                                  { 15,  7, 13,  5 } };
+
+                juce::Image low (juce::Image::RGB, cols, rows, false);
 
                 for (int row = 0; row < rows; ++row)
                 {
@@ -1353,26 +1368,42 @@ namespace osui
                                       + 0.40f * ((float) row + 0.5f) / (float) rows;
                         const float v = 0.55f * u + 0.45f * hash01 (col, row);
 
-                        //  ★ gamma 1.35：把灰调压向暗端。不压的话 v 集中在
-                        //    中间值，满屏都是"中灰格子" —— 实机上读成一张
-                        //    网格纸，而不是"黑底上的亮点阵"。压低中段之后
-                        //    亮点才跳出来，低比特才像低比特。
+                        //  gamma 1.35：把灰调压向暗端，亮点才跳出来。不压的话
+                        //  v 集中在中段，实机读成一张"网格纸"。
                         const float vg = std::pow (juce::jlimit (0.0f, 1.0f, v), 1.35f);
 
-                        //  ★ 量化这一下才是"bit"：v 是连续的，q 只有 levels 级。
-                        const float q = std::round (vg * (float) (levels - 1))
-                                      / (float) (levels - 1);
+                        //  抖动：用 Bayer 阈值把量化点提前或推迟一档，于是
+                        //  levels 只有 2 时相邻格子一半黑一半白，平均下来仍是
+                        //  原来的亮度 —— 2 bit 图能表现灰阶就是这个原理。
+                        const float th = (float) kBayer[row & 3][col & 3] / 16.0f;
+                        const float q  = juce::jlimit (0.0f, 1.0f,
+                                                       std::floor (vg * (float) levels + th)
+                                                       / (float) levels);
 
-                        //  灰阶而不是紫→紫：q 就是"这一格有几个比特"的直接
-                        //  读数，2 bit 时黑压压一片只剩两档，16 bit 时是连续
-                        //  的灰度图。掺一点**色相不动、只动明度**的插值，所以
-                        //  低比特不会忽然变"彩色噪点"。
-                        g.setColour (inkLo().interpolatedWith (inkHi(), q));
+                        low.setPixelAt (col, row, inkLo().interpolatedWith (inkHi(), q));
+                    }
+                }
+
+                //  第一层：放大（默认双线性插值）—— 这一层负责"模糊"。
+                g.drawImage (low, r);
+
+                //  第二层：硬格叠回去 —— 这一层负责"像素"。
+                //  缝留 6%：比像素本身窄，露出一点点柔化层，边界才不会又变硬。
+                const float gap = juce::jmin (cw, ch) * 0.06f;
+                g.setOpacity (0.55f);
+
+                for (int row = 0; row < rows; ++row)
+                {
+                    for (int col = 0; col < cols; ++col)
+                    {
+                        g.setColour (low.getPixelAt (col, row));
                         g.fillRect (juce::Rectangle<float> (r.getX() + (float) col * cw + gap * 0.5f,
                                                             r.getY() + (float) row * ch + gap * 0.5f,
                                                             cw - gap, ch - gap));
                     }
                 }
+
+                g.setOpacity (1.0f);
             }
 
             //  ★ 右块：drive 把一条正弦折成什么样。
@@ -1759,32 +1790,36 @@ namespace osui
                 //  row.
                 const auto& info = host_.info();
                 const juce::String name (info.name.empty() ? "user module" : info.name);
-                const int params = (int) host_.numParameters();
 
                 title_.setText (name, juce::dontSendNotification);
                 title_.setFont (osui::uifont::font (osui::metrics::kFontTitle, true));
                 ostheme::skinColour (title_, juce::Label::textColourId, osui::kHeadingText);
                 title_.setJustificationType (juce::Justification::centredLeft);
                 title_.setTooltip (name
-                                   + "\nid #" + juce::String (id_)
-                                   + ", " + juce::String (params) + " parameters"
-                                   + ", position " + juce::String (position + 1)
-                                   + " of " + juce::String (chainSize)
+                                   + (chainSize > 1
+                                          ? "\nposition " + juce::String (position + 1)
+                                                + " of " + juce::String (chainSize)
+                                          : juce::String())
                                    + "\n" + juce::String (host_.sourcePath()));
                 addAndMakeVisible (title_);
 
-                //  The chain position is only a fact when there is a chain to be
-                //  a position in: "(1 of 1)" on a one-module rack is a number
-                //  that can only ever read 1 of 1, and that is exactly the kind
-                //  of constant a header should not be spending pixels on.
-                const juce::String dot (juce::CharPointer_UTF8 ("\xc2\xb7"));
+                //  Only the chain position earns a place in the header now, and
+                //  only when there is a chain to be a position in.
+                //
+                //  It used to read "#0  ·  19 params  ·  1/1": three numbers
+                //  behind two dots, set as though they were one fact. They are
+                //  not. "19 params" is true of every copy of a module and says
+                //  nothing about what this copy does, and "#0" is an allocator's
+                //  number - nothing on screen is spelled in it, so there is
+                //  nothing to compare it against, and the card is already
+                //  identified by the name above it and by hand on the grid. The
+                //  position is the one that moves, and the one the user can act
+                //  on: drag a card and the numbers follow. On a one-module rack
+                //  it can only ever read 1 of 1 - a constant, and exactly the
+                //  kind of thing a header should not be spending pixels on.
                 juce::String meta;
-                meta << "#" << juce::String (id_);
-                if (params > 0)
-                    meta << "   " + dot + "   " << juce::String (params) << " params";
                 if (chainSize > 1)
-                    meta << "   " + dot + "   " << juce::String (position + 1)
-                         << "/" << juce::String (chainSize);
+                    meta << juce::String (position + 1) << "/" << juce::String (chainSize);
 
                 meta_.setText (meta, juce::dontSendNotification);
                 meta_.setFont (osui::labelFont (9.5f));
@@ -4939,7 +4974,7 @@ namespace osui
             juce::Label      bypassLabel_;
             int              bypassParam_ = -1;
             juce::Label      title_;
-            juce::Label      meta_;           // id / param count / chain position
+            juce::Label      meta_;           // chain position ("2/3"); empty on a one-module rack
             juce::Label      warning_;
             ArtSlot          art_;            // the right-hand picture slot
             juce::Image      backdrop_;       // <name>.back.png, or invalid
@@ -5536,11 +5571,16 @@ namespace osui
             }
 
             auto* c = chain();
+            //  The toast names the module, not its id: "#0" is an allocator's
+            //  number, and nothing the user can see or type is spelled in it.
+            const juce::String addedName (host->info().name.empty()
+                                              ? juce::String ("module")
+                                              : juce::String (host->info().name));
             const int id = (c != nullptr) ? c->addModule (std::move (host)) : -1;
             if (id < 0)
                 hold ("add failed: " + juce::String (c ? c->lastError() : "no chain"));
             else
-                hold ("added module #" + juce::String (id));
+                hold ("added " + addedName);
 
             rebuild();
         }
