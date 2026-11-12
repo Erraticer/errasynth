@@ -7372,6 +7372,16 @@ namespace osui
             bar_.setVisible (showBar);
             topInset_ = showBar ? kBarHeight + 2 : 0;
 
+            //  The caption's words depend on whether the bar above already spells
+            //  the sample out, so a layout that crosses the bar's size threshold
+            //  has to re-ask. In practice this fires once, when a page first gets
+            //  its size - the same view never changes home.
+            if (showBar != barShown_)
+            {
+                barShown_ = showBar;
+                refreshCaption();
+            }
+
             //  The name bar above spells the sample out in its own plate, so the
             //  caption under it is a note about the audio rather than the name of
             //  the panel - see EngineView::setCaptionMuted. Tied to the bar
@@ -7387,7 +7397,11 @@ namespace osui
                 bar_.setBounds (r.removeFromTop (kBarHeight));
                 r.removeFromTop (osui::metrics::kGapHair);
             }
-            if (captionVisible_ && caption_.isNotEmpty())
+            //  The row is kept even while the caption is empty, which is the
+            //  SAMPLE page's idle state: reserving it means the first pixel of a
+            //  trim drag - the first thing the row ever has to say - does not drop
+            //  the whole waveform 11px under the cursor that is dragging it.
+            if (captionVisible_ && (barShown_ || caption_.isNotEmpty()))
                 r.removeFromTop ((int) kCaptionH);
             plot_ = r.toFloat();
 
@@ -8598,57 +8612,123 @@ namespace osui
         }
 
         // ---- what the edit does to the caption -------------------------------
-        //  The row is shared with the OSC train's 58px picture, so the two
-        //  additions appear only while there is an edit. A row that always carried
-        //  "-> 1774 ms   LVL 0.0 dB" would be three numbers wider on the common
-        //  case of no edit at all, and the first two fields still read exactly as
-        //  they always have - a test that greps them is not run over by this.
+        //  Three cases, and only the first two say anything just by existing:
+        //
+        //   a take still being recorded   progress against the limit the axis is
+        //                                 drawn to. The clip form below would
+        //                                 report that limit as the take's length
+        //                                 from its very first frame.
+        //   a picture with no bar above   the OSC train's 58px SMP tab, where the
+        //                                 line is the only place the sample is
+        //                                 spelled out - name, count, rate, length.
+        //   the SAMPLE page               the bar above already says the name and
+        //                                 the axis below already says the length.
+        //                                 What is left is what the *edit* did, and
+        //                                 until there is an edit the line is empty.
+        //
+        //  The third case used to print the name again in grey underneath the
+        //  plate that already had it, then a sample count and a rate - three
+        //  numbers that describe the file rather than the picture, in the one
+        //  place on the page the eye lands first. Restating what is already on
+        //  screen is not a caption, it is a second title.
         void refreshCaption()
         {
-            //  A recording in progress is the one caption about the *recorder*
-            //  rather than about a clip: the first number is where it has got to
-            //  and the second is the limit the axis is drawn to. The clip form
-            //  below would report that limit as the take's length from the first
-            //  frame of it - "10000 ms" for a take a tenth of a second old.
+            //  Before the first sync there is nothing to describe: a -1 length and
+            //  no name is "not looked at yet", not "empty". Saying NO SAMPLE here
+            //  would put the empty state on screen for the frame between a page
+            //  getting its size and its first tick.
+            if (shownLength_ < 0 && shownName_.isEmpty() && ! live())
+                return;
+
+            juce::String text;
+
             if (live())
             {
+                //  A recording in progress is the one caption about the
+                //  *recorder* rather than about a clip: the first number is where
+                //  it has got to and the second is the limit the axis is drawn
+                //  to. The clip form below would report that limit as the take's
+                //  length from its first frame - "10000 ms" for a take a tenth of
+                //  a second old.
                 const double rate = juce::jmax (1.0, (double) shownRate_);
-                setCaption (takeName_ + "   RECORDING   "
-                            + juce::String ((double) liveSamples_ / rate, 2)
-                            + " / " + juce::String ((double) shownLength_ / rate, 1) + " s");
-                return;
+                text = takeName_ + "   RECORDING   "
+                     + juce::String ((double) liveSamples_ / rate, 2)
+                     + " / " + juce::String ((double) shownLength_ / rate, 1) + " s";
             }
-
-            if (shownLength_ <= 0 && shownName_.isEmpty())
+            else if (shownLength_ <= 0 && shownName_.isEmpty())
             {
-                setCaption ("NO SAMPLE");
-                return;
+                text = "NO SAMPLE";
             }
-
-            const juce::String shown (shownName_.isEmpty() ? juce::String ("SAMPLE") : shownName_);
-            const juce::String ms (shownRate_ > 0 ? 1000.0 * shownLength_ / shownRate_ : 0.0, 0);
-            juce::String text = shown + "   " + juce::String (shownLength_) + " @ "
-                              + juce::String (shownRate_ / 1000.0, 1) + "k   " + ms + " ms";
-
-            if (! edit_.isDefault())
+            else if (barShown_)
             {
-                const double keptMs = shownRate_ > 0
-                    ? 1000.0 * (double) shownLength_ * (double) edit_.kept() / shownRate_ : 0.0;
-                text << "   -> " << juce::String (keptMs, 0) << " ms";
-                if (std::abs (edit_.levelDb) > 0.05f)
-                    text << "   LVL " << juce::String (edit_.levelDb, 1) << " dB";
-
-                //  The shape, and only while there is one: the handle draws the
-                //  shape, not the parameter, so a curve dragged somewhere flat
-                //  enough to look like the old straight line still says which way
-                //  it was dragged. Written through the menu's own namer, so the
-                //  two readouts of one number cannot end up disagreeing.
-                if (std::abs (edit_.curveIn) > 0.02f || edit_.curveIn >= sampleedit::kCurveS)
-                    text << "   FI " << sampleedit::curveName (edit_.curveIn);
-                if (std::abs (edit_.curveOut) > 0.02f || edit_.curveOut >= sampleedit::kCurveS)
-                    text << "   FO " << sampleedit::curveName (edit_.curveOut);
+                //  Empty is a state this row is allowed to be in - it is what the
+                //  SAMPLE page looks like until something is changed. resized()
+                //  keeps the row's height either way, so the waveform does not
+                //  jump on the first pixel of a trim drag.
+                text = editNote();
             }
+            else
+            {
+                const juce::String shown (shownName_.isEmpty() ? juce::String ("SAMPLE")
+                                                               : shownName_);
+                const juce::String ms (shownRate_ > 0 ? 1000.0 * shownLength_ / shownRate_ : 0.0, 0);
+                text = shown + "   " + juce::String (shownLength_) + " @ "
+                     + juce::String (shownRate_ / 1000.0, 1) + "k   " + ms + " ms";
+
+                const juce::String note = editNote();
+                if (note.isNotEmpty())
+                    text << "   " << note;
+            }
+
+            //  Written on every refresh rather than only when it changes: "the
+            //  row under the bar is empty on the SAMPLE page" is the whole of
+            //  what this change claims, and a claim about absence needs
+            //  something in the record that could have said otherwise. The size
+            //  is in the line because three views share this code - the sample
+            //  page, the REC page's clip and the 58px SMP tab - and a probe
+            //  reading the last line was reading whichever of them happened to
+            //  answer last.
+            if (moddrag::traceEnabled())
+                moddrag::trace ("samplecaption " + juce::String (getWidth()) + "x"
+                                + juce::String (getHeight())
+                                + " bar=" + juce::String (barShown_ ? 1 : 0)
+                                + " live=" + juce::String (live() ? 1 : 0)
+                                + " \"" + text + "\"");
+
             setCaption (text);
+        }
+
+        //  What the edit did, as one run of text - the length it now plays, its
+        //  level, and the two fade shapes - or nothing while it is untouched.
+        //  One function rather than two copies because two of the three caption
+        //  forms above want the same words at different indents, and these are
+        //  the only words that had to survive the deletion of the line around
+        //  them.
+        //
+        //  The shape is written only while there is one: the handle draws the
+        //  shape, not the parameter, so a curve dragged somewhere flat enough to
+        //  look like the old straight line still says which way it was dragged.
+        //  Written through the menu's own namer, so the two readouts of one
+        //  number cannot end up disagreeing.
+        juce::String editNote() const
+        {
+            if (edit_.isDefault())
+                return {};
+
+            const double keptMs = shownRate_ > 0
+                ? 1000.0 * (double) shownLength_ * (double) edit_.kept() / shownRate_ : 0.0;
+
+            juce::String text = "-> " + juce::String (keptMs, 0) + " ms";
+
+            if (std::abs (edit_.levelDb) > 0.05f)
+                text << "   LVL " << juce::String (edit_.levelDb, 1) << " dB";
+
+            if (std::abs (edit_.curveIn) > 0.02f || edit_.curveIn >= sampleedit::kCurveS)
+                text << "   FI " << sampleedit::curveName (edit_.curveIn);
+            if (std::abs (edit_.curveOut) > 0.02f || edit_.curveOut >= sampleedit::kCurveS)
+                text << "   FO " << sampleedit::curveName (edit_.curveOut);
+
+            return text;
         }
 
         //  Whether each of the strip's two editor controls has anything to do.
@@ -9654,6 +9734,11 @@ namespace osui
         juce::String shownName_;
         float phase_ = 0.0f;         // the last tick's position: the trail's delta
         bool wasPlaying_ = false;
+        //  Whether the name bar is on screen. Read by refreshCaption, because a
+        //  bar already spelling the sample out is the reason the caption under it
+        //  does not have to - and by resized, which keeps the caption's row even
+        //  when it is empty so the picture does not move when an edit fills it.
+        bool barShown_ = false;
         WavetableBar bar_ { kAccentOsc.base };
 
         // The list the bar's [n/m] pill opens. A child of this view, invisible
