@@ -884,6 +884,21 @@ namespace osui
                 publishCollar();
             }
 
+            //  A macro sitting on this knob is read here, not pushed here: no
+            //  parameter changes when it turns, so nothing tells this cell its
+            //  band has moved. Folded into one number because most cells have no
+            //  fixed source at all and this runs on every cell twenty times a
+            //  second - the sum is only read when it differs from last time.
+            float fixed = 0.0f;
+            for (const auto& p : pending_)
+                fixed = fixed * 37.0f + moddrag::staticSourceLevel (processor(), p.source);
+
+            if (std::abs (fixed - lastFixedSource_) > 1.0e-4f)
+            {
+                lastFixedSource_ = fixed;
+                repaint();
+            }
+
             // The one cell whose number is on screen re-reads it, so a modulated
             // control's bubble follows the modulator the way its readout used
             // to. Guarded by the flag rather than by asking the bubble: this runs
@@ -1022,6 +1037,11 @@ namespace osui
             // value would chase it around the collar.
             const double anchor = basePosition();
 
+            // How far each band reaches is not always the same question. A
+            // sweeping source is asked "where could you take this", and the
+            // answer is an interval; a macro is asked "where are you taking it
+            // right now", because it is never anywhere else. Both answers come
+            // out of makeModRing - see the drive argument there.
             std::vector<moddrag::ModRing> rings;
             rings.reserve (pending_.size() + 1);
 
@@ -1029,7 +1049,8 @@ namespace osui
             {
                 const auto& p = pending_[(size_t) i];
                 auto ring = moddrag::makeModRing (p.colour, anchor, p.amount,
-                                                  p.bipolar, p.bypassed);
+                                                  p.bipolar, p.bypassed,
+                                                  moddrag::staticSourceLevel (processor(), p.source));
                 ring.hot = (i == collarHover_);      // the band a press would take
                 rings.push_back (ring);
             }
@@ -1729,6 +1750,13 @@ namespace osui
         double amountNow_ = 0.0;
         std::vector<Pending> pending_;
         int collarHover_ = -1;       // the band a press would take hold of
+
+        //  Last value of the fixed sources on this knob, folded into one number
+        //  so the 20Hz tick can tell "a macro moved" from "nothing happened".
+        //  A macro turn is a number changing, not an event this cell is told
+        //  about, so without this the collar would only catch up when something
+        //  else happened to redraw it. See syncFromEngine.
+        float lastFixedSource_ = 0.0f;
 
         // The wider caption the column draws over this cell, when it draws one;
         // empty otherwise, and then the caption above is the name. See
