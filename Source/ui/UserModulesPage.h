@@ -1291,7 +1291,7 @@ namespace osui
             //      通用语汇（clean 冷、distorted 热）。同一张卡上一个无彩、
             //      一个有彩，两件事一眼分得开。
             static juce::Colour screenBg() { return juce::Colour (0xff1f1c26); }   // 屏幕底，中性深灰
-            static juce::Colour inkLo()    { return juce::Colour (0xff403d4c); }   // 最暗的格
+            static juce::Colour inkLo()    { return juce::Colour (0xff2e2b38); }   // 最暗的格（只比屏底亮一点）
             static juce::Colour inkHi()    { return juce::Colour (0xfff7f5fa); }   // 最亮的格（近白）
 
             //  drive 的冷暖带：青 → 琥珀 → 橙红。三段而不是两端，因为
@@ -1348,8 +1348,12 @@ namespace osui
                 const float cw = r.getWidth()  / (float) cols;
                 const float ch = r.getHeight() / (float) rows;
 
-                //  16 → 2 级：levels 就是"这一格还剩几个比特"的读数。
-                const int levels = juce::jmax (2, (int) std::round (16.0f - 14.0f * t));
+                //  ★ 用 DSP 自己的换算式，不用线性：`bitDepth = 16 * 0.125^crush`。
+                //    线性（16-14t）在 0.5 处给 9 级，跟 0.05 的 16 级看着几乎
+                //    没差别 —— 实机三档里前两档差点分不出来。指数式在 0.5 处
+                //    是 5.7 级，档档都有台阶。
+                const float bits   = 16.0f * std::pow (0.125f, juce::jlimit (0.0f, 1.0f, t));
+                const int   levels = juce::jmax (3, (int) std::round (bits));
 
                 static const int kBayer[4][4] = { {  0,  8,  2, 10 },
                                                   { 12,  4, 14,  6 },
@@ -1357,6 +1361,11 @@ namespace osui
                                                   { 15,  7, 13,  5 } };
 
                 juce::Image low (juce::Image::RGB, cols, rows, false);
+
+                //  q 存一份：柔化层要压暗、硬格要原色，两层同源才不会出现
+                //  "提亮回去"的偏色（withMultipliedBrightness 会把暗格也一起
+                //  拉起来，黑就不是黑了）。
+                std::vector<float> qs ((size_t) (cols * rows), 0.0f);
 
                 for (int row = 0; row < rows; ++row)
                 {
@@ -1368,9 +1377,17 @@ namespace osui
                                       + 0.40f * ((float) row + 0.5f) / (float) rows;
                         const float v = 0.55f * u + 0.45f * hash01 (col, row);
 
-                        //  gamma 1.35：把灰调压向暗端，亮点才跳出来。不压的话
-                        //  v 集中在中段，实机读成一张"网格纸"。
-                        const float vg = std::pow (juce::jlimit (0.0f, 1.0f, v), 1.35f);
+                        //  ★ 把亮度场拉开：v 天生集中在中段（0.55·渐变 + 0.45·噪声，
+                        //    两者都不极端），gamma 只能整体压暗、拉不开差距 ——
+                        //    实机就是"满屏中灰格子"。smoothstep 才把中段往两端推。
+                        //
+                        //  ★ 但**推多少要随 t 变**：一上来就推满，crush 0.05 也成了
+                        //    黑白马赛克，三档看不出区别。k 从 0.30 涨到 0.85 ——
+                        //    高比特留连续的灰，低比特才极端。
+                        const float vs = juce::jlimit (0.0f, 1.0f, (v - 0.26f) / 0.50f);
+                        const float vss = vs * vs * (3.0f - 2.0f * vs);
+                        const float k   = 0.30f + 0.55f * juce::jlimit (0.0f, 1.0f, t);
+                        const float vg  = juce::jlimit (0.0f, 1.0f, v * (1.0f - k) + vss * k);
 
                         //  抖动：用 Bayer 阈值把量化点提前或推迟一档，于是
                         //  levels 只有 2 时相邻格子一半黑一半白，平均下来仍是
@@ -1380,23 +1397,35 @@ namespace osui
                                                        std::floor (vg * (float) levels + th)
                                                        / (float) levels);
 
-                        low.setPixelAt (col, row, inkLo().interpolatedWith (inkHi(), q));
+                        qs[(size_t) (row * cols + col)] = q;
+
+                        //  ★ 柔化层压到 0.55：它只是"光晕"，不是画面主体。
+                        //    不压的话它会顶替硬格成为主色，实机就是一坨糊的
+                        //    色块拼贴 —— 第一版就是这么糊的。
+                        low.setPixelAt (col, row, inkLo().interpolatedWith (inkHi(), q * 0.60f));
                     }
                 }
 
                 //  第一层：放大（默认双线性插值）—— 这一层负责"模糊"。
+                //  ★ 0.72 而不是不透明：这一层是"蒙版"，底下的深屏得透出来。
+                //    铺满不透明的话，整块就变成一片中灰的贴图 —— 实机上看
+                //    左块明显比右边波形块"平"，因为深底被吃光了，没有屏幕感。
+                g.setOpacity (0.72f);
                 g.drawImage (low, r);
 
                 //  第二层：硬格叠回去 —— 这一层负责"像素"。
-                //  缝留 6%：比像素本身窄，露出一点点柔化层，边界才不会又变硬。
-                const float gap = juce::jmin (cw, ch) * 0.06f;
-                g.setOpacity (0.55f);
+                //  0.80 而不是 0.55：柔化层压过之后，硬格得回到主导，
+                //  否则边界又散开。缝 1.5%：几乎无缝，只拿来断开相接的同色格。
+                const float gap = juce::jmin (cw, ch) * 0.015f;
+                g.setOpacity (0.80f);
 
                 for (int row = 0; row < rows; ++row)
                 {
                     for (int col = 0; col < cols; ++col)
                     {
-                        g.setColour (low.getPixelAt (col, row));
+                        //  硬格取**未压暗**的 q：亮格才够亮，低比特时
+                        //  黑白的对比才立得住。
+                        g.setColour (inkLo().interpolatedWith (inkHi(), qs[(size_t) (row * cols + col)]));
                         g.fillRect (juce::Rectangle<float> (r.getX() + (float) col * cw + gap * 0.5f,
                                                             r.getY() + (float) row * ch + gap * 0.5f,
                                                             cw - gap, ch - gap));
