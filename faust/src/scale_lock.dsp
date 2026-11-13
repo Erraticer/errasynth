@@ -227,7 +227,21 @@ tEnv = 0.030;                 // 包络跟随 30 ms（原来是一个旋钮，�
 //   旧版所有带都走 env×sin，于是"亮键"也在重合成 —— 它们被输入泄漏顶起来之后，
 //   各唱自己的中心频率，一个纯音就多出 6~7 个附音。这就是那个"泛音云"。
 //   亮键直通之后，12 键全亮 = 纯直通（实测 1 个峰），调内内容不再被重写。
-bandRaw(i, x)  = x : fi.resonbp(fc(i), Q, 1.0);
+// ★★ 2026-11-13：gain 从 1.0 改成 **1.0 / Q**。这不是调音色，是修一个 32 dB 的标定错。
+//    fi.resonbp(fc, Q, gain) 的**峰增益 = Q × gain**（node/libfaust 实测：
+//      resonbp(1000, Q=40, gain=1.0)  → 峰值 x40.00
+//      resonbp(1000, Q=40, gain=1/Q)  → 峰值 x1.00）
+//    原来每带 +32 dB，54 带求和后 wet0 = +33 dB。而 lc 的限幅是 0.15..3.0，
+//    最多只压 −16 dB ⇒ 它长年贴在地板 0.15 上（AGC 等于失效），净 +15 dB 直接
+//    送进 soft(T=1)。soft 在 y≈0.5 就开始弯，于是**每个音都在软压缩区里发声**。
+//    实测（12 键全亮 + depth=0，数学上应 1:1 直通）：
+//      THD −18.7 dB（11.6%）、电平 +14.4 dB；输入 0.35 时 29% 样本撞到 0.99。
+//    换成 1/Q 之后同一测试 THD −74.4 dB、电平 −2.0 dB、零削波。
+//    ★ 归一化只改电平不改形状：bandEnv / bandMove / bandSig 全部线性依赖
+//      bandRaw，一起缩放 ⇒ depth 的交叉淡化比例、频谱形状都不变。
+//    ★ 顺带把 `lc` 从"贴地板"救回工作区（实测输出稳定在 −2 dB），两端直通
+//      lowSig + highSig 也才回到同一量级（原来被湿路压掉 33 dB 听不见）。
+bandRaw(i, x)  = x : fi.resonbp(fc(i), Q, 1.0 / Q);
 bandEnv(i, x)  = bandRaw(i, x) : an.amp_follower_ar(tEnv, tEnv * 2.0);
 // ★ 振荡器相位: os.phasor(1.0, f) 是 (period, freq)，首参不是频率（踩过）
 bandMove(i, x) = bandEnv(i, x) * sin(2.0 * ma.PI * os.phasor(1.0, ftarget(i)));
