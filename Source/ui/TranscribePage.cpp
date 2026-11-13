@@ -56,11 +56,18 @@ constexpr int kScopeChipH = 22;
 //  offers: one leaves for the kit, the other changes what the kit is. Widths are
 //  what the words need at the size a 20 px button gets, plus a little.
 constexpr int kOpenKitW  = 148;
-constexpr int kMoreHitsW = 62;
-constexpr int kFewerHitsW = 72;
+constexpr int kMoreHitsW = 84;      //  "more sounds" is the wider of the two labels
+constexpr int kFewerHitsW = 94;     //  "fewer sounds"
 constexpr int kBaseKeyW  = 76;
 constexpr int kKitBtnGap = 6;
 constexpr int kKitKnobsW = kMoreHitsW + kKitBtnGap + kFewerHitsW + kKitBtnGap + kBaseKeyW;
+
+//  What one key holds: one hit, or one sound. The pair sits at the right end of
+//  the action row, on the side that had the sentence about both exits replacing
+//  the table - which is the same question ("what is this cut going to make"),
+//  and the row's left half is where the two exits have to stay put.
+constexpr int kPerHitW   = 62;
+constexpr int kPerSoundW = 78;
 
 //  Wide enough for "cut anyway (64)" at 20 px, which is the widest the label
 //  gets: the count is capped by the same maxKeys the cut is, and 64 is the
@@ -190,7 +197,7 @@ TranscribePage::TranscribePage (ErraSynthAudioProcessor& p)
     cut_.setButtonText ("Cut to kit");
     dress (cut_, false);
     cut_.onClick = [this] { beginCut (false); };
-    cut_.setTooltip ("Cut the selection into one key per hit and load it on SAMPLE");
+    cut_.setTooltip ("Cut the selection into a kit on SAMPLE: one key per sound, or per hit");
     addAndMakeVisible (cut_);
 
     //  The refusal's way out. It lives here rather than in the constructor's
@@ -230,20 +237,48 @@ TranscribePage::TranscribePage (ErraSynthAudioProcessor& p)
                           + juce::String (barsSeconds(), 0) + " s, but a kit can be longer");
     addAndMakeVisible (scopeAll_);
 
+    //  What one key holds. Same shape as the scope chips - one filled, one
+    //  outline - because they are the same kind of question, and they answer it
+    //  about the next cut either way.
+    //
+    //  "Per sound" is the default and is not merely one of two: one hit per key
+    //  is a description of a loop (every 110 ms fragment of the same hat on its
+    //  own key), and what a player wants from a kit is the sounds. The other chip
+    //  is there because re-sequencing a loop is a real job and that mode does it
+    //  exactly.
+    perHit_.setButtonText ("Per hit");
+    dress (perHit_, false);
+    perHit_.onClick = [this] { setSoundMode (false); };
+    perHit_.setTooltip ("One key per hit: the loop taken apart, in time order. "
+                        "For re-sequencing the groove, not for playing it");
+    addAndMakeVisible (perHit_);
+
+    perSound_.setButtonText ("Per sound");
+    dress (perSound_, true);
+    perSound_.onClick = [this] { setSoundMode (true); };
+    perSound_.setTooltip ("One key per distinct sound, each the fullest take of it in the "
+                          "selection. Fewer keys, inside one octave, and every one playable");
+    addAndMakeVisible (perSound_);
+
     //  The three knobs the result row offers after a cut. They are phrased by
     //  what the user gets ("more hits"), not by what the detector calls the
     //  number it changes, because the detector's word for it - margin - appears
     //  nowhere else on this page or any other.
+    //
+    //  Under "Per sound" the pair means something else, and the label says which
+    //  (see resized): how far apart two hits may be and still be one instrument.
+    //  Same two buttons, because it is the same question - "give me more keys" -
+    //  and the mechanism behind it is the only thing that changed.
     moreHits_.setButtonText ("more hits");
     dress (moreHits_, false);
-    moreHits_.onClick = [this] { recut (0, +0.15f); };
+    moreHits_.onClick = [this] { nudge (true); };
     moreHits_.setTooltip ("Lower the detector's threshold and cut again: quieter "
                           "transients start counting as hits");
     addAndMakeVisible (moreHits_);
 
     fewerHits_.setButtonText ("fewer hits");
     dress (fewerHits_, false);
-    fewerHits_.onClick = [this] { recut (0, -0.15f); };
+    fewerHits_.onClick = [this] { nudge (false); };
     fewerHits_.setTooltip ("Raise the detector's threshold and cut again: the "
                            "quiet pieces between the obvious hits stop counting");
     addAndMakeVisible (fewerHits_);
@@ -444,6 +479,20 @@ void TranscribePage::resized()
         dress (scopeAll_,   cutWholeFile_);
     }
 
+    //  One key per sound or per hit, always available while there is a file: it
+    //  is not a fallback for long material the way the scope chips are, it is the
+    //  question the whole row is asking.
+    perHit_.setVisible (haveFile);
+    perSound_.setVisible (haveFile);
+    perHit_.setEnabled (! running);
+    perSound_.setEnabled (! running);
+
+    if (haveFile)
+    {
+        dress (perHit_,   ! cutOnePerSound_);
+        dress (perSound_, cutOnePerSound_);
+    }
+
     //  The result row's buttons live and die with the kit they describe. No
     //  "disabled while empty" state: before the first cut there is no result to
     //  act on, and a row of grey words is worse than a row of none.
@@ -500,6 +549,14 @@ void TranscribePage::resized()
                                .withSizeKeepingCentre (kScopeAllW, kScopeChipH));
     }
 
+    //  From the right, so the two exits keep the positions they have always had:
+    //  a setting that appears next to an action must not move the action.
+    perSound_.setBounds (ar.removeFromRight (kPerSoundW)
+                           .withSizeKeepingCentre (kPerSoundW, kScopeChipH));
+    ar.removeFromRight (kKitBtnGap);
+    perHit_.setBounds (ar.removeFromRight (kPerHitW)
+                         .withSizeKeepingCentre (kPerHitW, kScopeChipH));
+
     if (kitVisible)
     {
         auto top = statusRow().removeFromTop (20);
@@ -517,11 +574,34 @@ void TranscribePage::resized()
                                    .withSizeKeepingCentre (kMoreHitsW, 20));
 
         //  At the end of the travel each knob says so by going quiet: there is
-        //  no sensitivity past 1.0 and none below 0.1, and a button that keeps
-        //  its invitation while doing nothing is the failure mode this project
-        //  keeps re-learning.
-        moreHits_.setEnabled  (cutSensitivity_ < 1.0f);
-        fewerHits_.setEnabled (cutSensitivity_ > 0.1f);
+        //  no sensitivity past 1.0 and none below 0.1, no merge distance below
+        //  2 dB (nothing merges) and none above 9 dB (everything does), and a
+        //  button that keeps its invitation while doing nothing is the failure
+        //  mode this project keeps re-learning.
+        moreHits_.setEnabled  (cutOnePerSound_ ? cutMergeDb_ > 2.0f : cutSensitivity_ < 1.0f);
+        fewerHits_.setEnabled (cutOnePerSound_ ? cutMergeDb_ < 9.0f : cutSensitivity_ > 0.1f);
+
+        //  Which number these two move depends on what one key holds, so the
+        //  label says it. Fixed widths (see kMoreHitsW) are sized for the longer
+        //  of the two labels, so the pair does not jump when the mode changes.
+        if (cutOnePerSound_)
+        {
+            moreHits_.setButtonText ("more sounds");
+            fewerHits_.setButtonText ("fewer sounds");
+            moreHits_.setTooltip ("Count two hits as one instrument only when they are closer than "
+                                  "this, and cut again: more keys, more nuance, less overlap");
+            fewerHits_.setTooltip ("Count more distant hits as the same instrument and cut again: "
+                                   "fewer keys, each one a longer sound");
+        }
+        else
+        {
+            moreHits_.setButtonText ("more hits");
+            fewerHits_.setButtonText ("fewer hits");
+            moreHits_.setTooltip ("Lower the detector's threshold and cut again: quieter "
+                                  "transients start counting as hits");
+            fewerHits_.setTooltip ("Raise the detector's threshold and cut again: the quiet "
+                                   "pieces between the obvious hits stop counting");
+        }
 
         //  The label is the action, not the state: "start at C2" while the kit
         //  starts at C1. Pressing it is what moves the start.
@@ -749,14 +829,21 @@ bool TranscribePage::loadFile (const juce::File& f)
     elapsedMs_ = 0.0;
     kind_ = Kind::roll;
     kitPieces_ = kitFirstKey_ = kitLastKey_ = kitDropped_ = 0;
+    kitOnsets_ = 0;
+    kitSounds_ = kitFolded_ = 0;
     kitMs_ = 0.0;
     kitDetail_.clear();
 
     //  Another file, another answer: the scope and the two knobs describe the
     //  material they were chosen for. Kept across a re-cut, reset here.
+    //
+    //  The mode is the exception: "one key per sound" is a way of working rather
+    //  than a setting arrived at for one take, so switching to it once should not
+    //  have to be repeated for every file.
     cutWholeFile_   = false;
     cutFirstKey_    = 36;
     cutSensitivity_ = 0.4f;
+    cutMergeDb_     = 4.5f;
 
     resized();
     repaint();
@@ -1003,6 +1090,8 @@ void TranscribePage::beginCut (bool force)
                           + "  whole " + juce::String ((int) cutWholeFile_)
                           + "  from " + juce::String (cutFirstKey_)
                           + "  sens " + juce::String (cutSensitivity_, 2)
+                          + "  sound " + juce::String ((int) cutOnePerSound_)
+                          + "  merge " + juce::String (cutMergeDb_, 1)
                           + "  force " + juce::String ((int) force));
 
     if (state_ == State::running || ! file_.existsAsFile())
@@ -1057,13 +1146,53 @@ void TranscribePage::runCut (bool force)
     //  firstKey 36 is C1 in the zone table's spelling, which leaves the octave
     //  under the kit for the user's own zones; 64 keys is the roll's own span,
     //  so a kit never needs a key the same performance could not play. The
-    //  control port's defaults are the same three numbers, so the two doors to
-    //  this cut produce the same table.
+    //  control port's defaults are the same numbers, so the two doors to this
+    //  cut produce the same table.
     const auto report = proc_.sliceFileSpanToKit (file_, start, span,
                                                   file_.getFileNameWithoutExtension(),
-                                                  cutFirstKey_, 64, cutSensitivity_, force);
+                                                  cutFirstKey_, 64, cutSensitivity_, force,
+                                                  cutOnePerSound_, cutMergeDb_);
 
     finishCut (report);
+}
+
+void TranscribePage::nudge (bool more)
+{
+    //  "Per sound" counts sounds, so the knob behind it is how far apart two hits
+    //  may be and still be one instrument: tighten and the grouping finds more,
+    //  loosen and it finds fewer. Sensitivity is deliberately untouched - it
+    //  decides which hits exist at all, and in this mode the user is not counting
+    //  hits.
+    if (cutOnePerSound_)
+    {
+        cutMergeDb_ = juce::jlimit (2.0f, 9.0f, cutMergeDb_ + (more ? -1.0f : 1.0f));
+        recut (0, 0.0f);
+        return;
+    }
+
+    recut (0, more ? 0.15f : -0.15f);
+}
+
+void TranscribePage::setSoundMode (bool onePerSound)
+{
+    if (cutOnePerSound_ == onePerSound)
+        return;
+
+    cutOnePerSound_ = onePerSound;
+
+    //  A kit on screen was made under the old answer, so the chips would be
+    //  describing a keyboard that is not there. Cut again with everything else
+    //  held - the same way the three knobs under the result behave, and cheap:
+    //  the whole-file case is the slowest thing here and it is under half a
+    //  second.
+    if (state_ == State::done && kind_ == Kind::kit && file_.existsAsFile())
+    {
+        recut (0, 0.0f);
+        return;
+    }
+
+    resized();
+    repaint();
 }
 
 void TranscribePage::recut (int firstKeyShift, float sensitivityShift)
@@ -1142,6 +1271,9 @@ void TranscribePage::finishCut (const ErraSynthAudioProcessor::SliceKitReport& r
     kitFirstKey_ = report.firstKey;
     kitLastKey_  = report.lastKey;
     kitDropped_  = report.droppedOver;
+    kitOnsets_   = report.onsetsFound;
+    kitSounds_   = report.sounds;
+    kitFolded_   = report.foldedHits;
     kitForced_   = report.forced;
     kitForcePieces_ = 0;
     kitDetail_.clear();
@@ -1631,7 +1763,13 @@ void TranscribePage::paintStatus (juce::Graphics& g)
             //  line, so the text stops short of it rather than running under it.
             g.setColour (kHeadingText);
             g.setFont (juce::Font (juce::FontOptions (14.0f)));
-            g.drawText (juce::String (kitPieces_) + (kitPieces_ == 1 ? " hit   " : " hits   ")
+
+            //  "Sounds" when the grouping ran, "hits" when every key is a hit:
+            //  the number is the keyboard either way, and the noun is what makes
+            //  it readable without counting keys.
+            const juce::String noun = kitSounds_ > 0 ? "sound" : "hit";
+
+            g.drawText (juce::String (kitPieces_) + " " + noun + (kitPieces_ == 1 ? "" : "s") + "   "
                             + keyName (kitFirstKey_) + "-" + keyName (kitLastKey_)
                             + "   " + juce::String (juce::roundToInt (kitMs_)) + " ms",
                         r.removeFromTop (20).withTrimmedRight (kOpenKitW + 10),
@@ -1649,9 +1787,28 @@ void TranscribePage::paintStatus (juce::Graphics& g)
             //  past the last key, which are silently missing from the kit.
             juce::String dim;
 
+            //  Where the keys came from, when that is not the same number as the
+            //  keys themselves: "9 sounds" over "12 hits" is the grouping doing
+            //  its job, and "24 hits" over "35 hits" is eleven hits that arrived
+            //  too soon to be keys of their own. Said once, in the order it
+            //  happened.
+            if (kitOnsets_ > 0 && (kitSounds_ > 0 || kitFolded_ > 0))
+            {
+                dim << "from " << juce::String (kitOnsets_)
+                    << (kitOnsets_ == 1 ? " hit" : " hits");
+
+                if (kitFolded_ > 0)
+                    dim << ", " << juce::String (kitFolded_) << " too close to split";
+            }
+
             if (kitForced_ && kitOnsets_ > 0)
+            {
+                if (dim.isNotEmpty())
+                    dim << "   -   ";
+
                 dim << "cut anyway: " << juce::String (kitPieces_)
                     << " of " << juce::String (kitOnsets_) << " cuts";
+            }
 
             if (kitDropped_ > 0)
             {

@@ -4526,17 +4526,18 @@ namespace
 //  describes. lengthSeconds 0 means "to the end".
 ErraSynthAudioProcessor::SliceKitReport
 ErraSynthAudioProcessor::sliceSampleToKit (const juce::File& wav, int firstKey, int maxKeys,
-                                           float sensitivity, bool force)
+                                           float sensitivity, bool force,
+                                           bool onePerSound, float soundMergeDb)
 {
     return sliceFileSpanToKit (wav, 0.0, 0.0, wav.getFileNameWithoutExtension(),
-                               firstKey, maxKeys, sensitivity, force);
+                               firstKey, maxKeys, sensitivity, force, onePerSound, soundMergeDb);
 }
 
 ErraSynthAudioProcessor::SliceKitReport
 ErraSynthAudioProcessor::sliceFileSpanToKit (const juce::File& wav, double startSeconds,
                                              double lengthSeconds, const juce::String& label,
                                              int firstKey, int maxKeys, float sensitivity,
-                                             bool force)
+                                             bool force, bool onePerSound, float soundMergeDb)
 {
     SliceKitReport report;
 
@@ -4596,7 +4597,7 @@ ErraSynthAudioProcessor::sliceFileSpanToKit (const juce::File& wav, double start
 
     report = sliceBufferToKit (std::move (audio), sourceRate,
                                label.isNotEmpty() ? label : wav.getFileNameWithoutExtension(),
-                               firstKey, maxKeys, sensitivity, force);
+                               firstKey, maxKeys, sensitivity, force, onePerSound, soundMergeDb);
 
     //  Where the sample came from, so SAMPLE's browser shows the file the kit was
     //  cut out of rather than nothing. Set here and not in the core because the
@@ -4612,7 +4613,7 @@ ErraSynthAudioProcessor::SliceKitReport
 ErraSynthAudioProcessor::sliceBufferToKit (juce::AudioBuffer<float> audio, double sampleRate,
                                            const juce::String& label,
                                            int firstKey, int maxKeys, float sensitivity,
-                                           bool force)
+                                           bool force, bool onePerSound, float soundMergeDb)
 {
     SliceKitReport report;
 
@@ -4670,6 +4671,8 @@ ErraSynthAudioProcessor::sliceBufferToKit (juce::AudioBuffer<float> audio, doubl
     options.sensitivity = juce::jlimit (0.0f, 1.0f, sensitivity);
     options.maxSlices = maxKeys;
     options.force = force;
+    options.onePerSound = onePerSound;
+    options.soundMergeDb = juce::jlimit (1.0f, 12.0f, soundMergeDb);
 
     const double started = juce::Time::getMillisecondCounterHiRes();
 
@@ -4688,6 +4691,8 @@ ErraSynthAudioProcessor::sliceBufferToKit (juce::AudioBuffer<float> audio, doubl
     report.localMaxima = sliced.localMaxima;
     report.density = sliced.density;
     report.droppedOver = sliced.droppedOver;
+    report.sounds = sliced.soundsFound;
+    report.foldedHits = sliced.hitsFolded;
     report.seconds = sourceSeconds;
     report.sampleRate = (int) sourceRate;
     report.channels = sourceChannels;
@@ -4803,7 +4808,12 @@ ErraSynthAudioProcessor::sliceBufferToKit (juce::AudioBuffer<float> audio, doubl
     report.lastKey = firstKey + built - 1;
     report.milliseconds = juce::Time::getMillisecondCounterHiRes() - started;
 
-    report.message = juce::String (built) + " piece" + (built == 1 ? "" : "s")
+    //  "Sounds" only when the grouping ran: one key per hit is still the honest
+    //  word for a kit that is one key per hit, and calling that "9 sounds" would
+    //  claim a grouping the user turned off.
+    report.message = juce::String (built)
+                   + (sliced.soundsFound > 0 ? (built == 1 ? " sound" : " sounds")
+                                             : (built == 1 ? " piece" : " pieces"))
                    + "  " + kitKeyName (report.firstKey) + "-" + kitKeyName (report.lastKey)
                    + "  " + (label.isNotEmpty() ? label : juce::String ("kit"));
 

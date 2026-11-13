@@ -70,6 +70,22 @@ struct Options
     //  that plays 6 ms of nothing is a key the user reports as broken.
     int minPieceMs = 25;
 
+    //  ... and this is the same judgement one level up: a cut closer than this
+    //  to the piece it would start does not become a key, so that hit stays
+    //  inside the piece before it and the piece holds two hits.
+    //
+    //  A fragment is a detector artefact; this is a real hit that came too soon
+    //  to be playable on its own. The two failure modes are different - 25 ms is
+    //  "this cannot be a sound", 150 ms is "this cannot be an instrument" - and
+    //  measured on real material the second one dominates: without it the
+    //  shortest keys were 41-75 ms (nine of 35 under 100 ms on a drum loop, 39
+    //  of 62 on a piano phrase, where the piece is whatever was left before the
+    //  next note). With it, no key under 180 ms and a drum loop went 35 hits ->
+    //  24 pieces. The tail of the merged hit is not lost; it is at the end of a
+    //  piece that plays a short chunk of the groove, which is a thing a keyboard
+    //  can play.
+    int minKeyMs = 150;
+
     //  Two hits closer than this to the sound's own end produce a piece with
     //  almost no tail; the ceiling keeps a long take from producing more keys
     //  than the table has.
@@ -102,6 +118,35 @@ struct Options
     //  equal window across the whole material: same count, all of it covered.
     //  See `thinOnePerWindow` in Slicer.cpp.
     bool force = false;
+
+    //  One key per *sound*, not one per hit.
+    //
+    //  One hit, one key is a description of the audio, and for re-sequencing a
+    //  loop that is exactly right. As an instrument it is not: a 30 s drum take
+    //  detects 134 hits, the table holds 64 keys, and a keyboard where every key
+    //  plays one 110 ms fragment of the same hat is not a kit - it is the loop,
+    //  taken apart. What the user wants from a kit is the *sounds*: kick, snare,
+    //  hat, and the few combos the take actually contains.
+    //
+    //  So the pieces are grouped by timbre and one instance per group is kept -
+    //  the one that had decayed furthest at its own cut, i.e. the least
+    //  truncated of that sound. Measured on real material: a drum loop 35 hits
+    //  -> 7 sounds, 30 s of drums 134 -> 7, a real drum stem 64 -> 3, a piano
+    //  phrase 62 -> 12. Keys land inside one octave instead of five.
+    //
+    //  The instance is chosen, not synthesised: the family's longest natural
+    //  take is the answer to "too short", and a hat that is 75 ms in every
+    //  instance stays 75 ms because that is what a closed hat is.
+    bool onePerSound = true;
+
+    //  How far apart two pieces' band shapes may be and still count as the same
+    //  instrument, as an RMS over nine log bands in dB (see Slicer.cpp).
+    //
+    //  4.5 dB is where a drum loop's eight-ish sounds stay apart while the same
+    //  snare struck twice lands together. It is deliberately on the tight side:
+    //  under-merging gives the user more keys than they wanted and a button to
+    //  reduce them, over-merging takes a sound away with nothing to press.
+    float soundMergeDb = 4.5f;
 };
 
 struct Result
@@ -118,6 +163,20 @@ struct Result
     int droppedSilent = 0;
     int droppedOver = 0;            //  past maxSlices
     float density = 0.0f;           //  hits per second the detector found
+
+    //  Hits that were too close to the piece before them to become their own
+    //  key (Options::minKeyMs). They are not lost - each one is inside the piece
+    //  it was merged into - but the count is the difference between "the file
+    //  had 35 hits" and "the kit has 24 keys", and a user who is looking at a
+    //  keyboard with 24 keys on it deserves that number.
+    int hitsFolded = 0;
+
+    //  Sounds, when Options::onePerSound grouped the pieces. `soundsFound` is
+    //  how many timbres the grouping found (and therefore how many keys the kit
+    //  was meant to have, before the ceiling); `soundsDropped` is what the
+    //  ceiling then took away.
+    int soundsFound = 0;
+    int soundsDropped = 0;
 
     //  Written only when the density guard fired, in both directions: a caller
     //  that was refused needs the number to *offer* the cut ("cut anyway (64)")
