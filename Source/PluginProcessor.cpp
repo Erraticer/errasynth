@@ -227,6 +227,34 @@ static void keepUserModuleState (json& data, vital::control_map& controls)
     }
 }
 
+//  .vital does not come through stateToStringForFile: saveToFile() is the
+//  engine's own writer (SynthBase::saveToFile -> saveToJson), which knows nothing
+//  about user modules.  Rewrite the file on disk afterwards, the same way
+//  stampVitalVersionForForeignHosts() does - one parse, the same strip, one dump.
+//  The round trip is lossless here: the file *is* a compact dump of this exact
+//  json type with the same (sorted) key order, and nlohmann emits floats in a
+//  shortest round-trip form, so re-serialising changes nothing but the keys we
+//  removed.  A file that carries none is left untouched, byte for byte.
+static bool stripUserModuleKeysFromFile (const juce::File& file)
+{
+    json parsed;
+    try {
+        parsed = json::parse (file.loadFileAsString().toStdString(), nullptr);
+    }
+    catch (const std::exception&) {
+        return false;
+    }
+
+    const std::string before = parsed.dump();
+    stripUserModuleState (parsed);
+    const std::string after = parsed.dump();
+
+    if (before == after)
+        return true;
+
+    return file.replaceWithText (juce::String (after));
+}
+
 juce::String VitalEngine::stateToString()
 {
     json data = LoadSave::stateToJson (this, getCriticalSection());
@@ -4392,6 +4420,13 @@ bool ErraSynthAudioProcessor::savePreset (const juce::File& f){
     else
     {
         ok = vital->saveToFile (out);
+
+        //  The same rule as the .errasynth branch, applied after the fact: the
+        //  engine's writer has no notion of user modules, so the keys are still
+        //  in the file it just wrote.  Before the version stamp, so a failure
+        //  here is reported as what it is rather than as a bad stamp.
+        if (ok && ! stripUserModuleKeysFromFile (out))
+            return failImport ("could not drop module settings from " + out.getFileName());
 
         //  A .vital we hand to someone else has to be loadable by *their*
         //  Vital, and the engine stamps it with a version string no real Vital
