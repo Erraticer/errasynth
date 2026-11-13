@@ -288,6 +288,7 @@ namespace osui
         ~MascotBody() override;
 
         void paint (juce::Graphics&) override;
+        void resized() override;
         void mouseDown (const juce::MouseEvent&) override;
         void mouseDrag (const juce::MouseEvent&) override;
         void mouseUp (const juce::MouseEvent&) override;
@@ -330,6 +331,14 @@ namespace osui
         juce::String       packError_;
 
         ErraSynthAudioProcessor& proc_;
+
+        //  The engine's output, under the character. Both read the engine's own
+        //  history through a pointer and both are driven from this body's timer
+        //  - they were in the SETTINGS card's right column until the card was
+        //  restructured, and a scope is worth having on screen while playing
+        //  rather than only while a dialog is open.
+        osui::AnalysisScopeView    scope_;
+        osui::AnalysisSpectrumView spectrum_;
         // An impossible position, so the first tick already reads as movement
         // and a freshly opened window does not start out looking stopped.
         double lastPpq_ = 1.0e18;
@@ -368,7 +377,7 @@ namespace osui
 
         // Where a new window goes: the remembered spot, or a corner of the
         // primary display when there is none or it no longer lands on a screen.
-        static juce::Rectangle<int> restoredBounds (int size);
+        static juce::Rectangle<int> restoredBounds (int width, int height);
 
     private:
         void applyMascotScale (float scale);

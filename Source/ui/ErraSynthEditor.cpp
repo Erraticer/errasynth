@@ -116,58 +116,96 @@ namespace osui
         //  The window's geometry, in the terms the format is defined in
         //  (docs/MASCOT_FORMAT.md 6.1):
         //
-        //      120 = 6 x 2 + 108        (width)
-        //      120 = 6 x 2 + 88 + 20    (height; 88 of canvas + the BPM strip)
+        //      120 = 6 x 2 + 108              (width)
+        //      196 = 6 x 2 + 88 + 36 + 4 + 36 + 20
+        //                                     (height; 88 of canvas, two analysis
+        //                                      slots of 36 with a 4 gap, 20 strip)
         //
         //  Which is why scaling the window is *not* 120 * factor: the padding
         //  and the strip scale with it. Only multiplying 120 leaves the canvas
         //  short of the edges at 2.0 and cropped at 1.25 - the two failure modes
         //  the whole setting is judged by.
+        //
+        //  The window stopped being square when the two pictures moved here from
+        //  the SETTINGS card, so `width` and `height` are now two numbers and
+        //  every place that used to pass one size passes both. A single number
+        //  was the whole reason this could be a square in the first place.
         constexpr int kMascotPad     = 6;
         constexpr int kMascotCanvasW = 108;
         constexpr int kMascotCanvasH = 88;
+        constexpr int kMascotScopeH  = 36;   // one picture, under the character
+        constexpr int kMascotScopeGap = 4;
 
         struct MascotMetrics
         {
-            int pad, strip, canvasW, canvasH, size;
+            int pad, strip, canvasW, canvasH;
+            int slot,     // one picture
+                gap,      // between the two
+                analysis, // both pictures and the gap
+                width, height;
         };
 
         MascotMetrics mascotMetrics (float scale)
         {
             MascotMetrics m { };
-            m.pad     = juce::roundToInt ((float) kMascotPad     * scale);
-            m.strip   = juce::roundToInt ((float) kBpmStrip      * scale);
-            m.canvasW = juce::roundToInt ((float) kMascotCanvasW * scale);
-            m.canvasH = juce::roundToInt ((float) kMascotCanvasH * scale);
+            m.pad     = juce::roundToInt ((float) kMascotPad      * scale);
+            m.strip   = juce::roundToInt ((float) kBpmStrip       * scale);
+            m.canvasW = juce::roundToInt ((float) kMascotCanvasW  * scale);
+            m.canvasH = juce::roundToInt ((float) kMascotCanvasH  * scale);
+            m.slot    = juce::roundToInt ((float) kMascotScopeH   * scale);
+            m.gap     = juce::roundToInt ((float) kMascotScopeGap * scale);
+            m.analysis = m.slot * 2 + m.gap;
 
             //  Width is the authority for the window size; the canvas height is
-            //  then whatever is left above the strip. At every step in
-            //  kMascotScales the two agree exactly (1.25: 151 = 8x2+135, and
-            //  8x2+110+25 = 151), so nothing is letterboxed. Taking the height
-            //  as the authority instead would round the other way and leave a
-            //  one-pixel band of background down one side.
-            m.size = m.pad * 2 + m.canvasW;
+            //  then whatever is left above the two pictures and the strip. At
+            //  every step in kMascotScales the two agree exactly (1.25: 151 =
+            //  8x2+135, and 8x2+110+25 = 151), so nothing is letterboxed. Taking
+            //  the height as the authority instead would round the other way and
+            //  leave a one-pixel band of background down one side.
+            m.width  = m.pad * 2 + m.canvasW;
+            m.height = m.pad * 2 + m.canvasH + m.analysis + m.strip;
             return m;
         }
 
         // Where a window with no remembered place goes: inside the bottom-right
         // of the primary display, clear of the taskbar and inset from the corner
         // so it does not look glued to the edge of the screen.
-        juce::Rectangle<int> defaultMascotBounds (int size)
+        juce::Rectangle<int> defaultMascotBounds (int width, int height)
         {
             const auto* primary = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay();
             const auto area = primary != nullptr ? primary->userArea
                                                  : juce::Rectangle<int> (0, 0, 1280, 720);
-            return { area.getRight() - size - 32, area.getBottom() - size - 48, size, size };
+            return { area.getRight() - width - 32, area.getBottom() - height - 48,
+                     width, height };
         }
     }
 
-    MascotBody::MascotBody (ErraSynthAudioProcessor& proc) : proc_ (proc)
+    MascotBody::MascotBody (ErraSynthAudioProcessor& proc)
+        : proc_ (proc),
+          scope_ (proc, osui::kAccentVoice),
+          spectrum_ (proc, osui::kAccentVoice)
     {
         // Nothing in this window ever wants the keyboard: a plugin window that
         // takes focus while someone is playing a MIDI keyboard swallows the
         // notes they are playing, and this one is up the entire time.
         setWantsKeyboardFocus (false);
+
+        //  The two pictures that used to sit in the SETTINGS card's right column,
+        //  under the character instead. They are here rather than in that card
+        //  for one reason: a scope is worth looking at while playing, and the
+        //  card is closed most of the time. This window is up the whole session,
+        //  sits over the host, and has a 30 Hz timer of its own to drive them.
+        //
+        //  Pointers into the engine's own history, not copies of it - see
+        //  setMemory on either class for why. The captions are switched off: an
+        //  EngineView spends 11px on a title, which at this size is a third of
+        //  the picture, and these two are named by their position.
+        scope_.setCaptionVisible (false);
+        spectrum_.setCaptionVisible (false);
+        scope_.setMemory (proc.engine().getOscilloscopeMemory());
+        spectrum_.setMemory (proc.engine().getAudioMemory());
+        addAndMakeVisible (scope_);
+        addAndMakeVisible (spectrum_);
 
         // The character the user last chose.  A name that is no longer on disk
         // is not an error here either: loadCharacter leaves the pack empty and
@@ -176,11 +214,64 @@ namespace osui
         loadCharacter (osui::UiSettings::get().mascotName());
 
         startTimerHz (30);
+
+        // ERRA_SYNTH_MASCOT_SNAP=<file.png> writes this window out as a PNG.
+        // Deferred, and through a SafePointer, because this runs inside the
+        // window's construction: the body has no parent yet, and a snapshot then
+        // is a picture of a zero-sized component. Same shape as the SETTINGS
+        // overlay's flag.
+        if (const char* snap = std::getenv ("ERRA_SYNTH_MASCOT_SNAP"))
+        {
+            const juce::String path (snap);
+
+            //  How long to wait, in ms. 1200 is enough for a silent window; a
+            //  test that wants the two pictures with sound in them has to press
+            //  a note through the control port first, which cannot happen until
+            //  the port is listening - so the wait is a knob.
+            int delayMs = 1200;
+
+            if (const char* ms = std::getenv ("ERRA_SYNTH_MASCOT_SNAP_MS"))
+                delayMs = juce::jlimit (100, 120000, juce::String (ms).getIntValue());
+
+            juce::Timer::callAfterDelay (delayMs, [safe = juce::Component::SafePointer<MascotBody> (this),
+                                                  path]
+            {
+                if (safe == nullptr)
+                    return;
+
+                const auto image = safe->createComponentSnapshot (safe->getLocalBounds(), true, 1.0f);
+                const juce::File file { path };
+                file.getParentDirectory().createDirectory();
+                file.deleteFile();
+
+                if (juce::FileOutputStream stream { file }; stream.openedOk())
+                {
+                    juce::PNGImageFormat png;
+                    png.writeImageToStream (image, stream);
+                }
+            });
+        }
     }
 
     MascotBody::~MascotBody()
     {
         stopTimer();
+    }
+
+    //  The two pictures, under the character and above the readout. Their
+    //  arithmetic is the same as paint()'s, which is the point: paint carves the
+    //  same three bands off the stage, so a picture can never be laid out where
+    //  the character is being drawn.
+    void MascotBody::resized()
+    {
+        const auto m = mascotMetrics (scale_);
+
+        auto stage = getLocalBounds().reduced (m.pad, m.pad);
+        stage.removeFromBottom (m.strip);                     // the BPM readout
+        auto analysis = stage.removeFromBottom (m.analysis);
+
+        scope_.setBounds (analysis.removeFromTop (m.slot));
+        spectrum_.setBounds (analysis.withTrimmedTop (m.gap));
     }
 
     juce::Rectangle<int> MascotBody::closeButtonArea() const
@@ -283,6 +374,13 @@ namespace osui
 
         lastMoving_ = moving_;
 
+        //  The pictures. The scope reads the engine's buffer at paint time, so
+        //  all it needs is the ask; the spectrogram has an FFT behind it and
+        //  refuses to run while nothing is looking at it, which is correct here
+        //  too - this timer only ticks while the window is up.
+        scope_.syncFromEngine();
+        spectrum_.update();
+
         repaint();
     }
 
@@ -303,6 +401,12 @@ namespace osui
 
         auto stage = getLocalBounds().reduced (m.pad, m.pad);
         auto readout = stage.removeFromBottom (m.strip);
+        //  The two pictures own the band above the readout and paint themselves,
+        //  so the character is confined to what is left. Without this the
+        //  character would be drawn at the size of a stage that still included
+        //  their band - and a frame that is centred in a taller box than the one
+        //  it is looked at in sits low, over the scope.
+        stage.removeFromBottom (m.analysis);
 
         // The character: the user's frames when there is a pack, and the
         // built-in drawing when there is not.  Since the shipped character is
@@ -587,14 +691,14 @@ namespace osui
         }
     }
 
-    juce::Rectangle<int> MascotWindow::restoredBounds (int size)
+    juce::Rectangle<int> MascotWindow::restoredBounds (int width, int height)
     {
         const int x = osui::UiSettings::get().mascotX();
         const int y = osui::UiSettings::get().mascotY();
 
         if (x >= 0 && y >= 0)
         {
-            const juce::Rectangle<int> remembered (x, y, size, size);
+            const juce::Rectangle<int> remembered (x, y, width, height);
 
             // A remembered position is only usable if it still lands on a screen
             // that is plugged in. Undocking a laptop, or unplugging the second
@@ -611,7 +715,7 @@ namespace osui
             }
         }
 
-        return defaultMascotBounds (size);
+        return defaultMascotBounds (width, height);
     }
 
     MascotWindow::MascotWindow (ErraSynthAudioProcessor& proc)
@@ -646,13 +750,13 @@ namespace osui
             //  at: putting a 2.0 window back into a 1.0-sized corner would leave
             //  it hanging off the edge it was meant to be clear of.
             const auto current = mascotMetrics (osui::UiSettings::get().mascotScale());
-            setBounds (defaultMascotBounds (current.size));
+            setBounds (defaultMascotBounds (current.width, current.height));
             savePosition();
         };
         body_->onScaleRequest = [this] (float s) { applyMascotScale (s); };
         setContentOwned (body_, false);
 
-        setBounds (restoredBounds (startMetrics.size));
+        setBounds (restoredBounds (startMetrics.width, startMetrics.height));
 
         // Over everything, the host's own window included. That is the whole
         // difference between this and an overlay: an overlay is inside the
@@ -697,10 +801,10 @@ namespace osui
         const auto m = mascotMetrics (s);
         body_->setMascotScale (s);
 
-        if (getWidth() == m.size && getHeight() == m.size)
+        if (getWidth() == m.width && getHeight() == m.height)
             return;
 
-        juce::Rectangle<int> next (getX(), getY(), m.size, m.size);
+        juce::Rectangle<int> next (getX(), getY(), m.width, m.height);
 
         if (const auto* display = juce::Desktop::getInstance().getDisplays()
                                       .getDisplayForRect (next))
@@ -710,17 +814,17 @@ namespace osui
             //  stays at the area's left/top edge instead of being pushed off it
             //  by a negative range.
             next.setX (juce::jlimit (area.getX(),
-                                     juce::jmax (area.getX(), area.getRight() - m.size),
+                                     juce::jmax (area.getX(), area.getRight() - m.width),
                                      next.getX()));
             next.setY (juce::jlimit (area.getY(),
-                                     juce::jmax (area.getY(), area.getBottom() - m.size),
+                                     juce::jmax (area.getY(), area.getBottom() - m.height),
                                      next.getY()));
         }
         else
         {
             //  Its remembered corner is on no display at all (the monitor was
             //  unplugged). Same rule restoredBounds applies at startup.
-            next = defaultMascotBounds (m.size);
+            next = defaultMascotBounds (m.width, m.height);
         }
 
         setBounds (next);
@@ -2593,11 +2697,13 @@ namespace osui
         }
 
         //  kCardBg, one step above kWidgetBg: the card is a sheet laid on top of
-        //  what is behind it, and a fill one step up is what says so.
+        //  what is behind it, and a fill one step up is what says so. Radius 6,
+        //  the card role - docs/UI_DE_AI_PLAN.md §2.3 puts every panel, popup
+        //  and overlay on one value, and this page had its own 8.
         g.setColour (osui::kCardBg);
-        g.fillRoundedRectangle (card_.toFloat(), 8.0f);
+        g.fillRoundedRectangle (card_.toFloat(), 6.0f);
         g.setColour (osui::kBorder.withAlpha (0.5f));
-        g.drawRoundedRectangle (card_.toFloat().reduced (0.5f), 8.0f, 1.0f);
+        g.drawRoundedRectangle (card_.toFloat().reduced (0.5f), 6.0f, 1.0f);
 
         //  The table's surface, and the reason it is drawn here rather than left
         //  to the page inside it: kPageBg is the colour panels are raised from
@@ -5469,9 +5575,15 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
     // The mascot, unless it has been hidden. Built here rather than lazily on
     // first use: "installed" should mean the character is already sitting on the
     // desktop, and the editor owns it either way.
+    //
+    // ERRA_SYNTH_MASCOT=1 puts it up regardless of the setting, and
+    // ERRA_SYNTH_MASCOT_SNAP=<file.png> writes the body out as a PNG after it has
+    // been laid out. Same pair as the SETTINGS overlay's flags, for the same
+    // reason: this window is a top-level one the screenshot probe cannot open,
+    // so without them the two pictures under the character have no photograph.
     bar_.onMascot = [this] { toggleMascot(); };
     bar_.updateMascotButton();
-    if (osui::UiSettings::get().mascotOn())
+    if (osui::UiSettings::get().mascotOn() || std::getenv ("ERRA_SYNTH_MASCOT") != nullptr)
         toggleMascot();
 
     // ERRA_SYNTH_SKIN_EDIT, applied here - after the whole tree exists and after

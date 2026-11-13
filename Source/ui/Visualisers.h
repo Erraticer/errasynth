@@ -15003,6 +15003,20 @@ namespace osui
     //
     //  Neither writes to the engine. They are read-only pictures of the output,
     //  which is also why they are the one pair of views that takes no parameter.
+    //
+    //  Silence said out loud, once for both: an idle scope used to be a grid
+    //  with a flat accent line across the middle, and a flat accent line across
+    //  an empty boxed rectangle reads as a rendering fault rather than as "the
+    //  patch is not playing" - docs/UI_DE_AI_PLAN.md 5 names this exact state.
+    //  Now that the pair sits on the desktop in the mascot window, silence is
+    //  the state they are in most of the time, so it has to be a word.
+    inline void drawNoSignal (juce::Graphics& g, juce::Rectangle<float> area)
+    {
+        g.setColour (osui::kBodyText.withAlpha (0.38f));
+        g.setFont (osui::uifont::font (9.0f, false));
+        g.drawText ("NO SIGNAL", area, juce::Justification::centred, false);
+    }
+
     class AnalysisScopeView : public EngineView
     {
     public:
@@ -15028,15 +15042,29 @@ namespace osui
             // is what the scope shows, matching Vital's own read.
             constexpr int kHalf = vital::kOscilloscopeMemoryResolution;
 
+            //  Silence, asked before the grid rather than after it: the word has
+            //  to have something clean to sit on. A flat accent line across an
+            //  empty boxed rectangle reads as a rendering fault, and so does a
+            //  word struck through by three grid lines (docs/UI_DE_AI_PLAN.md 5)
+            //  - which is what the first cut of this did, measured at 1.5 scale
+            //  in the mascot window.
+            bool silent = memory_ == nullptr;
+            for (int i = 1; ! silent && i < kHalf; ++i)
+                silent = std::abs (memory_[i][0]) < 1.0e-5f
+                      && std::abs (memory_[i][1]) < 1.0e-5f;
+
+            if (silent)
+                drawNoSignal (g, area);
+
+            if (silent || area.getWidth() < 4.0f)
+                return;
+
             g.setColour (osui::kBorder.withAlpha (0.5f));
             for (int i = 1; i < 4; ++i)
             {
                 const float y = area.getY() + area.getHeight() * (float) i / 4.0f;
                 g.drawHorizontalLine ((int) y, area.getX(), area.getRight());
             }
-
-            if (memory_ == nullptr || area.getWidth() < 4.0f)
-                return;
 
             // Trigger on the first upward zero crossing, the way a hardware
             // scope does - without it a steady tone would slide sideways every
@@ -15160,6 +15188,21 @@ namespace osui
             const int best = (int) area.getWidth() / (kPoints * 2);
             const float gap = best >= 1 ? 1.0f : 0.0f;
             const float barW = juce::jmax (1.0f, area.getWidth() / (float) kPoints - gap);
+
+            //  Asked before the bars are drawn, and of both the target and the
+            //  release: a bar that is still falling from a note that ended must
+            //  finish falling before the box says there is nothing to show.
+            {
+                float loudest = 0.0f;
+                for (int i = 0; i < kPoints; ++i)
+                    loudest = juce::jmax (loudest, bands_[(size_t) i], smoothed_[(size_t) i]);
+
+                if (loudest < 1.0e-4f)
+                {
+                    drawNoSignal (g, area);
+                    return;
+                }
+            }
 
             for (int i = 0; i < kPoints; ++i)
             {
