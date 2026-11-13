@@ -1,6 +1,12 @@
 // ============================================================================
-//  scale_lock — 音阶锁定
+//  color_machine — 音阶锁定（显示名 Color Machine）
 // ============================================================================
+//  ★ 2026-11-13 改名：原来叫 scale_lock / ScaleLock。文件基名决定模块 id 与
+//    产物目录（faust/build.mjs 的 moduleNameFor），`declare name` 决定参数地址
+//    前缀。两处一起改成 ColorMachine ⇒ 地址从 /ScaleLock/* 变成 /ColorMachine/*。
+//    卡片上印的 "Color Machine"（带空格）是 build 之后对 json 根 name 做的
+//    后处理 —— 故意不让空格进地址，否则宿主里会变成 "/Color Machine/pc01"。
+//    代价：改名前的工程按旧地址存参数，恢复后参数回默认值。
 //  一句话：把输入的频谱按**半音分辨率**切开，凡是不在**点亮的那 12 个音级**上的带，
 //  就地搬到最近的亮键上去。听起来像"弹错的音被自动纠正到调内"。
 //
@@ -67,7 +73,7 @@
 //           把 EQ 的输出直接送去削顶。
 // ============================================================================
 
-declare name "ScaleLock";
+declare name "ColorMachine";
 declare author "ErraSynth";
 declare license "MIT";
 

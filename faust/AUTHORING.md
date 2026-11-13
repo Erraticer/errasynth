@@ -65,11 +65,11 @@ faust/
 （这是宿主扫描的契约，不是建议 —— 详见 2.2。）
 
 ```
-out/scale_lock/
-    scale_lock.wasm          ← 算法（必需）
-    scale_lock.json          ← 参数表 + 状态区大小（必需）
-    scale_lock.png           ← 脸，画在卡片右侧的槽里（可选，见 2.3）
-    scale_lock.ui.json       ← 卡片布局（可选，见 2.5；没有就走默认网格）
+out/color_machine/
+    color_machine.wasm          ← 算法（必需）
+    color_machine.json          ← 参数表 + 状态区大小（必需）
+    color_machine.png           ← 脸，画在卡片右侧的槽里（可选，见 2.3）
+    color_machine.ui.json       ← 卡片布局（可选，见 2.5；没有就走默认网格）
 ```
 
 `src/foo.dsp` ⇄ `out/foo/foo.wasm` + `out/foo/foo.json`，**三者同名**。模块名会被用作参数地址前缀
@@ -78,7 +78,7 @@ out/scale_lock/
 仓库里现有两个模块，都能当范例（**从 `glitch_crush.dsp` 开始改最省事**，137 行、8 参数、带贴图和 3 个表头）：
 - `glitch_crush.dsp` —— **最小完整模板**：降采样 / 位压 / 折叠 / 卡顿保持，
   8 个参数正好占满调制槽，自带 `.ui.json` 和 3 个表头（`fold` / `stut` / `out_lvl`）。
-- `scale_lock.dsp` —— **音高 / 频谱类**范例：60 个半音带（C2–B6）的 vocoder 重合成，
+- `color_machine.dsp` —— **音高 / 频谱类**范例：60 个半音带（C2–B6）的 vocoder 重合成，
   把频谱吸附到选定音阶。**120 个表头**（60 带能量 + 60 音阶掩码）。7% 单核。
   里面记着三个坑：`select2` 的参数顺序是反的、air 分频点必须等于最高带中心、
   vocoder 电平要用 RMS 自适应跟输入；以及"加表头会把音频改掉"那两条（见 `UI_GUIDE.md §7.6`）。
@@ -97,9 +97,9 @@ out/scale_lock/
 > 「文件夹里有**跟自己同名**的 `.wasm`」的目录：
 >
 > ```
-> Modules/scale_lock/scale_lock.wasm        ✅
-> Modules/scale_lock.wasm                   ❌ 看不见（顶层文件）
-> Modules/scale_lock/v2.wasm                ❌ 看不见（跟文件夹不同名）
+> Modules/color_machine/color_machine.wasm        ✅
+> Modules/color_machine.wasm                   ❌ 看不见（顶层文件）
+> Modules/color_machine/v2.wasm                ❌ 看不见（跟文件夹不同名）
 > Modules/_wip/notes.txt                    ❌ 没有同名 wasm ⇒ 整个目录跳过（正是想要的效果）
 > ```
 >
@@ -113,7 +113,7 @@ out/scale_lock/
 ### 2.3 贴图（可选）：文件夹里与 `.wasm` 同名的 `.png`
 
 MODULES 页每张卡片右侧有一个贴图槽，画的是**模块自己的脸**。它读
-**和 `.wasm` 同名的 `.png`** —— `scale_lock.wasm` 配 `scale_lock.png`，
+**和 `.wasm` 同名的 `.png`** —— `color_machine.wasm` 配 `color_machine.png`，
 和 `.json` 完全一样的命名规则（只是多了一层文件夹）。所以给模块配图 = 往文件夹里
 多放一个文件，**不用改 `.dsp`、不用改 `.json`、不用改任何元数据**。
 
@@ -135,11 +135,11 @@ MODULES 页每张卡片右侧有一个贴图槽，画的是**模块自己的脸*
 > 想画"横跨整卡"的长图，那是 `<name>.back.png`（2.4）的活。
 
 ```
-Documents\ErraSynth\Modules\scale_lock\
-    scale_lock.wasm          ← 算法（必需）
-    scale_lock.json          ← 参数表（必需）
-    scale_lock.png           ← 脸（可选，本节）
-    scale_lock.ui.json       ← 卡片布局（可选，见 2.5）
+Documents\ErraSynth\Modules\color_machine\
+    color_machine.wasm          ← 算法（必需）
+    color_machine.json          ← 参数表（必需）
+    color_machine.png           ← 脸（可选，本节）
+    color_machine.ui.json       ← 卡片布局（可选，见 2.5）
 ```
 
 > ⚠ 走 **factory** 目录的模块，贴图要放进 `faust/out/<name>/`。放别处的话，
@@ -187,7 +187,7 @@ ErraSynth 的效果器节点是"进多少出多少"，**没有侧链**。所以�
 
 - `process(x) = ...` 单声道（1/1，宿主会自动跑两路）或显式立体声 `process = _, _ : ...`（2/2）。
 - 经典 color bass 那套 **carrier + modulator 的 Vocoder 做不了**（需要两条独立输入）。
-  要在无侧链约束下出效果，得靠"**对输入自身做非线性/调谐处理**"（`scale_lock` 的 60 带
+  要在无侧链约束下出效果，得靠"**对输入自身做非线性/调谐处理**"（`color_machine` 的 60 带
   音阶吸附就是这么干的：一路输入切成 60 个谐振带，再按选定音阶重合成）。
 
 ### 3.2 参数：必须用滑块/复选框声明
@@ -234,7 +234,7 @@ UI 侧跟着这条走：卡片的旋钮格位按实际参数个数排（4 列一
 > | `root scale decay tone spread mix level bypass` | `bypass` `decay` `level` `mix` `root` `scale` `spread` `tone` |
 > | `drive tone level bypass` | `bypass` `drive` `level` `tone` |
 > | `rate depth q level bypass` | `bypass` `depth` `level` `q` `rate` |
-> | `air bypass key level mix scale smooth strength`（`scale_lock`） | `air` `bypass` `key` `level` `mix` `scale` `smooth` `strength` |
+> | `air bypass key level mix scale smooth strength`（`color_machine`） | `air` `bypass` `key` `level` `mix` `scale` `smooth` `strength` |
 > | `bits bypass drive glitch level mix srr tone`（`glitch_crush`） | `bits` `bypass` `drive` `glitch` `level` `mix` `srr` `tone` |
 >
 > 两个后果必须知道：
@@ -243,7 +243,7 @@ UI 侧跟着这条走：卡片的旋钮格位按实际参数个数排（4 列一
 >    实际可用槽只剩 7 个。想避开只能把它改名到字母表末尾（`z_bypass`，难听但有效），
 >    或者让宿主改成**跳过后再绑**（`UserParamInfo::is_bool` 现成，属宿主侧改动）。
 >    ⚠ 但"第 1 槽"不是"bypass 的固有位置"：只要有一个**字母序更靠前**的参数名，
->    bypass 就会退到后面。例：`scale_lock` 有 `air` ⇒ 槽位是
+>    bypass 就会退到后面。例：`color_machine` 有 `air` ⇒ 槽位是
 >    `param_1=air, param_2=bypass`；`glitch_crush` 有 `bits` ⇒
 >    `param_1=bits, param_2=bypass`（两个都实测）。宿主找 bypass 用的是
 >    `findBypassParameter()` —— 找**第一个 `is_bool` 的参数**（`UserModulesPage.h:1587`），
