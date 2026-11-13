@@ -692,13 +692,20 @@ namespace fxpedals
         void paint (juce::Graphics& g) override
         {
             ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
-            auto r = getLocalBounds().reduced (1);
+            auto r = getLocalBounds().reduced (kSidePad, 1);
             if (r.getHeight() < 8)
                 return;
 
             // The name and the number on one line above the track, rather than
             // the number inside it: a readout drawn on the fill is unreadable
             // for exactly the half of the travel where the fill is under it.
+            //
+            // Both ends step in by kSidePad because the well behind this bar is
+            // a rounded rect with a hairline on it: at a 1px inset the M's stem
+            // and the % sat *on* that line, and at the 75% interface scale the
+            // line is under a pixel wide, so the two read as one smudge. The
+            // inset is the same one xFor uses, so the text, the fill and the
+            // groove all stop at the same two columns.
             auto head = r.removeFromTop (kHeadH);
             g.setColour (osui::kBodyText);
             g.setFont (osui::labelFont (9.5f));
@@ -828,6 +835,14 @@ namespace fxpedals
     private:
         static constexpr int kHeadH = 13;
 
+        //  How far the bar's own ink stops from the cell's edge. It used to be
+        //  1, which is inside the well's hairline rather than inside the well:
+        //  the caption's first stem and the readout's last glyph were drawn over
+        //  the border of the rounded rect they sit in. 3 leaves a clear gap at
+        //  every interface scale, and the groove and the caption share it so the
+        //  three stop on the same column.
+        static constexpr int kSidePad = 3;
+
         // One whole unit of amount per this many pixels of vertical drag: the
         // collar's own sensitivity (ControlKnob::kCollarPixelsPerUnit), because
         // one gesture on two controls must not ask the hand to learn two
@@ -857,11 +872,11 @@ namespace fxpedals
         };
 
         // What the track and the strip are both measured in: the bar less its
-        // 1px inset and the readout line on top. Empty when the bar is too short
-        // to draw any of it.
+        // kSidePad inset and the readout line on top. Empty when the bar is too
+        // short to draw any of it.
         juce::Rectangle<int> belowHead() const
         {
-            auto r = getLocalBounds().reduced (1);
+            auto r = getLocalBounds().reduced (kSidePad, 1);
             if (r.getHeight() < 8)
                 return {};
 
@@ -967,14 +982,15 @@ namespace fxpedals
             return best;
         }
 
-        // Insets the travel 1px at each end so a value sitting on either stop
-        // does not paint over the track's rounded edge and read as an overshoot.
+        // Insets the travel kSidePad at each end - the same inset the caption and
+        // the groove use - so a value sitting on either stop does not paint over
+        // the track's rounded edge and read as an overshoot.
         float xFor (float v) const
         {
             if (max_ - min_ < 1.0e-9)
                 return (float) getWidth() * 0.5f;
             const double t = ((double) v - min_) / (max_ - min_);
-            const float x0 = 1.0f, x1 = (float) getWidth() - 1.0f;
+            const float x0 = (float) kSidePad, x1 = (float) getWidth() - (float) kSidePad;
             return x0 + (float) juce::jlimit (0.0, 1.0, t) * (x1 - x0);
         }
 
@@ -1097,7 +1113,10 @@ namespace fxpedals
 
         void setFromX (float px)
         {
-            const float x0 = 1.0f, x1 = (float) getWidth() - 1.0f;
+            //  The inverse of xFor, and the same two columns: a press on the very
+            //  edge of the ink maps to the stop, not to a value the paint would
+            //  then draw outside the groove.
+            const float x0 = (float) kSidePad, x1 = (float) getWidth() - (float) kSidePad;
             const double span = (double) juce::jmax (1.0f, x1 - x0);
             const double t = juce::jlimit (0.0, 1.0, ((double) px - x0) / span);
             apply (min_ + t * (max_ - min_));
