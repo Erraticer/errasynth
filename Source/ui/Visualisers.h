@@ -4807,7 +4807,13 @@ namespace osui
             juce::Graphics::ScopedSaveState clipped (g);
             g.reduceClipRegion (plot.toNearestInt());
 
-            const float yBottom = plot.getBottom() - 1.0f;
+            //  The fill reaches the plot's own edge, not one pixel above it.
+            //  It used to stop short - the inset was there for the curve's
+            //  stroke, and applying it to the fill as well left a white line
+            //  between the shaded area and the ruler that read as the envelope
+            //  not coming down all the way. The stroke keeps half a pixel of
+            //  room through yAt; the area underneath it does not need any.
+            const float yBottom = plot.getBottom();
             const float sustainY = yAt (plot, sustainValue());
 
             juce::Path p;
@@ -5712,7 +5718,11 @@ namespace osui
                 if (x + width > all.getRight())
                     break;
 
-                g.setColour (osui::kBody.withAlpha (0.66f));
+                //  Body text, not body. `kBody` is the hairline-and-decoration
+                //  slot: at 0.66 alpha on this plate the scale was legible only
+                //  if you already knew it read 500ms, which is not a scale.
+                //  The grid lines stay on kBody - they are meant to recede.
+                g.setColour (osui::kBodyText.withAlpha (0.88f));
                 g.drawText (label, juce::Rectangle<float> (x + 2.0f, plot.getBottom() + 0.5f,
                                                            width, kRulerHeight - 1.5f),
                             juce::Justification::centredLeft, false);
@@ -5775,18 +5785,24 @@ namespace osui
 
         static float yAt (const juce::Rectangle<float>& r, float value)
         {
-            const float bottom = r.getBottom() - 1.0f;
-            const float top    = r.getY() + 1.0f;
+            //  Half a pixel of inset, not a whole one. The stroke is 1.4 wide,
+            //  so a centre on the edge hangs 0.2px outside and the clip takes
+            //  that; a centre a whole pixel inside leaves a visible band of
+            //  background under a full sustain - the "it never comes all the
+            //  way down" the LFO never showed, because its curve is measured
+            //  straight off the plot's edge.
+            const float bottom = r.getBottom() - 0.5f;
+            const float top    = r.getY() + 0.5f;
             return bottom - (bottom - top) * juce::jlimit (0.0f, 1.0f, value);
         }
 
         // The exact inverse of yAt(), so a drag reads the level the drawing
-        // would have put at that height. Its own 1px inset is the whole reason
-        // it is not written out at the call site.
+        // would have put at that height. Its own half-pixel inset is the whole
+        // reason it is not written out at the call site.
         static float valueAt (const juce::Rectangle<float>& r, float y)
         {
-            const float bottom = r.getBottom() - 1.0f;
-            const float top    = r.getY() + 1.0f;
+            const float bottom = r.getBottom() - 0.5f;
+            const float top    = r.getY() + 0.5f;
             return juce::jlimit (0.0f, 1.0f, (bottom - y) / juce::jmax (1.0e-5f, bottom - top));
         }
 
