@@ -1316,6 +1316,33 @@ namespace osui
                 return (float) ((x ^ (x >> 16)) & 0xffffu) / 65535.0f;
             }
 
+            //  ★ 低频值噪声：在粗网格上取 hash，格内做双线性插值。
+            //
+            //  ★★ 不能写成 hash01(col / nscale, row / nscale)。那样相邻的
+            //     nscale×nscale 格共用**一粒**哈希，得到的是与格子严丝合缝
+            //     的方块 —— 离线渲染出来就是马赛克拼贴，正好是用户当初否掉
+            //     的"很塑料"观感，只是把"放大"换成了"合并"。
+            //     插值之后块边界是斜的、有机的，读成"一张低分辨率的真图"。
+            //
+            //  ★ scale == 1 时 fx == fy == 0（nx 是整数），结果退化成
+            //     hash01(col, row)，所以低档那端和旧的逐格噪声逐像素相同：
+            //     要变的只是高档。
+            static float valueNoise (float x, float y, float scale)
+            {
+                const float nx = x / scale, ny = y / scale;
+                const int   ix = (int) std::floor (nx), iy = (int) std::floor (ny);
+                const float fx = nx - (float) ix, fy = ny - (float) iy;
+
+                const float n00 = hash01 (ix,     iy);
+                const float n10 = hash01 (ix + 1, iy);
+                const float n01 = hash01 (ix,     iy + 1);
+                const float n11 = hash01 (ix + 1, iy + 1);
+
+                const float top = n00 + (n10 - n00) * fx;
+                const float bot = n01 + (n11 - n01) * fx;
+                return top + (bot - top) * fy;
+            }
+
             //  ★ 左块：幅度分辨率。
             //
             //  对应 glitch_crush.dsp 的 `bitDepth = 16 * 0.125^crush`（16 → 2 bit）。
@@ -1348,12 +1375,49 @@ namespace osui
                 const float cw = r.getWidth()  / (float) cols;
                 const float ch = r.getHeight() / (float) rows;
 
+                const float tt = juce::jlimit (0.0f, 1.0f, t);
+
                 //  ★ 用 DSP 自己的换算式，不用线性：`bitDepth = 16 * 0.125^crush`。
                 //    线性（16-14t）在 0.5 处给 9 级，跟 0.05 的 16 级看着几乎
                 //    没差别 —— 实机三档里前两档差点分不出来。指数式在 0.5 处
                 //    是 5.7 级，档档都有台阶。
-                const float bits   = 16.0f * std::pow (0.125f, juce::jlimit (0.0f, 1.0f, t));
-                const int   levels = juce::jmax (3, (int) std::round (bits));
+                //
+                //  ★ 下限 2 而不是 3：满档就是 DSP 的 16*0.125 = 2 bit，卡在
+                //    3 级等于把最该难看的那一档削平了 —— 满档反倒不如半档黑。
+                const float bits   = 16.0f * std::pow (0.125f, tt);
+                const int   levels = juce::jmax (2, (int) std::round (bits));
+
+                //  ★★★ 2026-11-13（用户："左侧那个图变化的太不明显了"）
+                //
+                //    上一版把"低比特"全押在 levels 一个数上，于是三档几乎
+                //    一样。根因是**抖动一直是满强度**：Bayer 阈值铺满 [0,1)，
+                //    把量化台阶抹成了网点密度 —— 16 级和 2 级抖完平均亮度
+                //    相同，人眼读到的是同一张颗粒纹理。抖动保住了"老游戏
+                //    灰阶"的真实感，代价恰好是**程度不可读**。保真和可读在
+                //    这里互相打架，而用户要的是后者。
+                //
+                //    现在"信息在减少"同时压在四个维度上，且四条都朝同一个
+                //    方向推，所以三档之间是叠加拉开、不是各自挪一点：
+                //      1) 量化级数   16 → 2        （值域）
+                //      2) 抖动强度   0.95 → 0.10   （台阶硬起来）
+                //      3) 噪声簇尺度 1 → 3 格      （图案本身变粗）
+                //      4) 硬格权重   0.58 → 0.93   （从"图"滑向"块"）
+                //
+                //    ★ 第 3 条是这次的重点。用户当初否掉的是"把同一张图用
+                //      最近邻放大"（他的原话是"很塑料"）；**画面本身的信息
+                //      变少**是另一回事：格栅一格没动，是一格里的内容被合并
+                //      成了 3×3 的大簇 —— 读出来是低分辨率的真图，不是被
+                //      拉皮的图。
+                const float dither = 0.95f - 0.85f * tt;
+
+                //  ★ th 的"无抖动"点是 0.5，不是 0：floor(vg*L + 0.5)/L 就是
+                //    四舍五入，等价于硬台阶。所以这里是在"满抖阈值"与 0.5
+                //    之间插值。若写成 th*系数 就只是缩小抖动幅度，永远到不了
+                //    硬台阶 —— 上一版正是这个坑。
+                //
+                //  ★ 噪声尺度是连续的 float（1 → 3 格），不是整数量化：5 档
+                //    旋程里每一点都该有自己的画面，而不是四档共用三个值。
+                const float nscale = 1.0f + 2.0f * tt;
 
                 static const int kBayer[4][4] = { {  0,  8,  2, 10 },
                                                   { 12,  4, 14,  6 },
@@ -1375,34 +1439,48 @@ namespace osui
                         //  同值格子一点差异（否则整块变成均匀网格）。
                         const float u = 0.60f * ((float) col + 0.5f) / (float) cols
                                       + 0.40f * ((float) row + 0.5f) / (float) rows;
-                        const float v = 0.55f * u + 0.45f * hash01 (col, row);
+
+                        //  噪声权重随 t 抬（0.45 → 0.70）：簇内得更接近同色，
+                        //  大块才立得住；否则 u 的渐变会把粗噪声又抹回一片
+                        //  平滑过渡，白结块一场。
+                        const float nw = 0.45f + 0.25f * tt;
+                        const float v  = (1.0f - nw) * u
+                                       + nw * valueNoise ((float) col, (float) row, nscale);
 
                         //  ★ 把亮度场拉开：v 天生集中在中段（0.55·渐变 + 0.45·噪声，
                         //    两者都不极端），gamma 只能整体压暗、拉不开差距 ——
                         //    实机就是"满屏中灰格子"。smoothstep 才把中段往两端推。
                         //
                         //  ★ 但**推多少要随 t 变**：一上来就推满，crush 0.05 也成了
-                        //    黑白马赛克，三档看不出区别。k 从 0.30 涨到 0.85 ——
-                        //    高比特留连续的灰，低比特才极端。
+                        //    黑白马赛克，三档看不出区别。k 从 0.35 涨到 0.95。
+                        //  ★ 起点 0.35 而不是 0.15（试过）：0.15 时低档整块是
+                        //    一片中灰 —— "连续"是连续了，可它读成"糊"而不是
+                        //    "清晰"。高保真那一端得先像一张正常的灰度图。
                         const float vs = juce::jlimit (0.0f, 1.0f, (v - 0.26f) / 0.50f);
                         const float vss = vs * vs * (3.0f - 2.0f * vs);
-                        const float k   = 0.30f + 0.55f * juce::jlimit (0.0f, 1.0f, t);
+                        const float k   = 0.35f + 0.60f * tt;
                         const float vg  = juce::jlimit (0.0f, 1.0f, v * (1.0f - k) + vss * k);
 
                         //  抖动：用 Bayer 阈值把量化点提前或推迟一档，于是
                         //  levels 只有 2 时相邻格子一半黑一半白，平均下来仍是
                         //  原来的亮度 —— 2 bit 图能表现灰阶就是这个原理。
-                        const float th = (float) kBayer[row & 3][col & 3] / 16.0f;
+                        //  ★ 强度由 dither 控：t=0 满抖（连续的灰），t=1 收敛到
+                        //    0.5（四舍五入 = 硬台阶，黑白分明）。
+                        const float bayer = (float) kBayer[row & 3][col & 3] / 16.0f;
+                        const float th    = 0.5f + (bayer - 0.5f) * dither;
                         const float q  = juce::jlimit (0.0f, 1.0f,
                                                        std::floor (vg * (float) levels + th)
                                                        / (float) levels);
 
                         qs[(size_t) (row * cols + col)] = q;
 
-                        //  ★ 柔化层压到 0.55：它只是"光晕"，不是画面主体。
+                        //  ★ 柔化层压到 0.62：它只是"光晕"，不是画面主体。
                         //    不压的话它会顶替硬格成为主色，实机就是一坨糊的
                         //    色块拼贴 —— 第一版就是这么糊的。
-                        low.setPixelAt (col, row, inkLo().interpolatedWith (inkHi(), q * 0.60f));
+                        //  ★ 而且它要**随 t 退**（0.75 → 0.50）：低比特档里
+                        //    硬格才是主角，柔化层还亮着就成了两边打架，黑白
+                        //    起不来。
+                        low.setPixelAt (col, row, inkLo().interpolatedWith (inkHi(), q * (0.75f - 0.25f * tt)));
                     }
                 }
 
@@ -1414,10 +1492,12 @@ namespace osui
                 g.drawImage (low, r);
 
                 //  第二层：硬格叠回去 —— 这一层负责"像素"。
-                //  0.80 而不是 0.55：柔化层压过之后，硬格得回到主导，
-                //  否则边界又散开。缝 1.5%：几乎无缝，只拿来断开相接的同色格。
+                //  ★ 0.58 → 0.93 随 t 涨：t=0 硬格只是把柔化层"钉"出格子
+                //    （读起来是一张带格纹的平滑图），t=1 硬格完全接管
+                //    （读起来是一堆方块）。这一条是"图 → 块"的质变开关，
+                //    光靠 levels 掉下去只会变脏，不会变"块"。
                 const float gap = juce::jmin (cw, ch) * 0.015f;
-                g.setOpacity (0.80f);
+                g.setOpacity (0.58f + 0.35f * tt);
 
                 for (int row = 0; row < rows; ++row)
                 {
