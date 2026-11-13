@@ -278,7 +278,7 @@ EOF
         "$NAME/build-macos.sh" \
         "$NAME/.revision.txt" \
         "$NAME/opensynth/CMakeLists.txt" \
-        "$NAME/opensynth/faust/out/scale_lock" \
+        "$NAME/opensynth/faust/out/color_machine" \
         "$NAME/opensynth/third_party/wasmtime/include/wasmtime.h"
     do
         in_archive "$f" || die "missing from the update archive: $f"
@@ -414,7 +414,7 @@ for f in \
     "$NAME/.revision.txt" \
     "$NAME/opensynth/CMakeLists.txt" \
     "$NAME/opensynth/build-macos.sh" \
-    "$NAME/opensynth/faust/out/scale_lock" \
+    "$NAME/opensynth/faust/out/color_machine" \
     "$NAME/opensynth/third_party/wasmtime/include/wasmtime.h" \
     "$NAME/JUCE/CMakeLists.txt" \
     "$NAME/vital-src/src"

@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
-# faust/tools/build_scale_ui.py —— 生成 scale_lock.ui.json
+# faust/tools/build_scale_ui.py —— 生成 color_machine.ui.json
 #
 # 这个脚本原来是生成 120 行 bargraph 表头 + ui.json 的。表头已经删了（见
-# scale_lock.dsp 里的注释），所以现在它只做一件事：把卡片布局写成 sidecar。
+# color_machine.dsp 里的注释），所以现在它只做一件事：把卡片布局写成 sidecar。
+#
+# ★ 2026-11-13 模块改名：scale_lock → color_machine（卡片上印 "Color Machine"）。
+#   文件名刻意保留 build_scale_ui.py 没改 —— 它是"这张卡片"的布局脚本，改的是
+#   模块名而不是布局，跟着改名只会让 git 历史更难读。要改就整条链一起改。
 #
 # 卡片内容区是 4 行 × 68 px = 272 px 高，坐标全部是 0..1 的分数，见
 # Source/ui/UserModulesPage.h 的 canvasRectOf()。
@@ -61,7 +65,7 @@ import os
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FAUST = os.path.dirname(HERE)
-UI = os.path.join(FAUST, 'out', 'scale_lock', 'scale_lock.ui.json')
+UI = os.path.join(FAUST, 'out', 'color_machine', 'color_machine.ui.json')
 
 KEYS = [f'pc{k:02d}' for k in range(1, 13)]
 

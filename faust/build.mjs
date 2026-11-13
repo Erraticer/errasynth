@@ -115,6 +115,36 @@ function checkImports(imports, { known, unsupported }) {
 // -ftz 0       : 保留 denormal，避免极小信号下行为异常
 const FAUST_ARGS = '-I libraries/ -lang wasm-i -single -ftz 0';
 
+// ---------------------------------------------------------------------------
+// 显示名覆盖：模块 id 是合法标识符，卡片上想印的东西不一定是
+//
+//   模块 id 有两个地方要用它：产物目录/文件名，以及 `declare name` 决定的参数
+//   地址前缀（/ColorMachine/pc01）。两处都必须是**无空格**的标识符，否则宿主里
+//   会出现 "/Color Machine/pc01" 这种地址。
+//
+//   但卡片标题读的是 json 根部的 `name`（Source/usermod/user_module_host.cpp
+//   的 `root.strOr("name","")`，UserModulesPage.h 再拿它当标题）。所以显示名
+//   在编译之后覆写一次就够，地址一个字符都不动。
+//
+//   ★ 写在脚本里而不是手改 json：手改的版本会在下一次 build 被 libfaust 产出的
+//     原始 json 覆盖掉，而且"生成物与脚本不一致"是这里最难查的一类问题。
+const DISPLAY_NAMES = {
+  color_machine: 'Color Machine',
+};
+
+function applyDisplayName(meta, dspName) {
+  const display = DISPLAY_NAMES[dspName];
+  if (!display) return;
+  meta.name = display;
+  // vgroup 的 label 也是从 declare name 来的（"ColorMachine" —— 和文件基名
+  // "color_machine" 大小写/下划线都不一样），所以按"去掉非字母数字再小写"比，
+  // 不按字符串相等比。宿主不读这个 label，改它只是让 json 里看到的和卡片一致。
+  const key = s => String(s || '').replace(/[^A-Za-z0-9]/g, '').toLowerCase();
+  for (const n of meta.ui || [])
+    if (n && n.type === 'vgroup' && key(n.label) === key(dspName)) n.label = display;
+}
+
+
 function moduleNameFor(dspPath) {
   // Faust 里的模块名会变成参数地址前缀（/name/param），必须是合法标识符
   return path.basename(dspPath, path.extname(dspPath))
@@ -138,6 +168,10 @@ async function buildOne(compiler, gen, dspPath, { known, unsupported }, { quiet 
   const code     = gen.factory.code;
   const jsonText = gen.factory.json;
   const meta     = JSON.parse(jsonText);
+
+  // 显示名在这里覆写（见 DISPLAY_NAMES）。改的是 meta 而不是 jsonText，
+  // 所以落盘的那份 json 必须由 meta 重新序列化 —— 直接写 jsonText 等于白改。
+  applyDisplayName(meta, dspName);
 
   // 参数表（vgroup/hgroup/tgroup 是分组，递归摊平）
   const flat = [];
@@ -180,7 +214,7 @@ async function buildOne(compiler, gen, dspPath, { known, unsupported }, { quiet 
   const modDir = path.join(OUT_DIR, dspName);
   if (!existsSync(modDir)) mkdirSync(modDir, { recursive: true });
   writeFileSync(path.join(modDir, dspName + '.wasm'), code);
-  writeFileSync(path.join(modDir, dspName + '.json'), jsonText);
+  writeFileSync(path.join(modDir, dspName + '.json'), JSON.stringify(meta));
   if (!quiet) console.log(`   -> out/${dspName}/${dspName}.wasm + .json`);
 
   return { name: dspName, ok: true, bytes: code.length, params: adjustable.length };

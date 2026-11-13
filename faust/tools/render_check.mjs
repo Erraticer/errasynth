@@ -12,8 +12,8 @@
 //     · mix=0 是不是全干、level=0 是不是静音
 //
 // 用法（任意工作目录；脚本自己切到 faust/）：
-//   node tools/render_check.mjs scale_lock
-//   node tools/render_check.mjs scale_lock --sine 523.25 --secs 6
+//   node tools/render_check.mjs color_machine
+//   node tools/render_check.mjs color_machine --sine 523.25 --secs 6
 //   node tools/render_check.mjs glitch_crush --param drive=12 --wav /tmp/a.wav
 //   node tools/render_check.mjs --all
 //

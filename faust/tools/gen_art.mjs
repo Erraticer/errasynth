@@ -12,7 +12,7 @@
 // 想看某张图是怎么来的，读下方两个 draw* 函数：参数怎么设、素材是什么、量了什么。
 
 // 用模块**真跑出来的数据**画卡片贴图（画布尺寸按模块给，见下方 setCanvasSize）
-//   scale_lock     : 1320×544 不透明底，60 个半音带，宽柱=输出、暗刻度=输入
+//   color_machine  : 1320×544 不透明底，60 个半音带，宽柱=输出、暗刻度=输入
 //   glitch_crush   : 660×260 **透明**底，一条 55 Hz 正弦从左到右崩坏（8 段真采样）
 // ★ 参数必须在 E.init() **之后**设 —— init 会 instanceResetUserInterface，把之前设的全冲掉
 //   （第一版三张图全是"默认参数"下的输出，就是因为这个）
@@ -24,7 +24,7 @@ const FAUST_DIR = path.resolve(path.dirname(new URL(import.meta.url).pathname.re
 // ★ 贴图槽实际是 334×136（2.46:1）⇒ 出图 1320×544（2.43:1）才不会被 cover 裁掉两侧。
 //   原先的 1348×272 是 4.96:1，等于左右各丢掉约一半（color_motion 也一样）。
 //
-// ★ 2026-11-08 起画布尺寸**按模块给**（不是全局常量）：scale_lock 仍是
+// ★ 2026-11-08 起画布尺寸**按模块给**（不是全局常量）：color_machine 仍是
 //   1320×544 的不透明底图，glitch_crush 改成 660×260 的**透明**底图。
 //   两个 draw* 各自先调 setCanvasSize()，所以只重画一个模块也不会串尺寸。
 let W = 1320, H = 544;
@@ -103,7 +103,7 @@ function background(buf, glowX = 0.35, glowY = 0.45) {
 }
 
 // ---------------------------------------------------------------- PNG
-//  写 buf 里**真实的 alpha**：不透明底的图（scale_lock）整幅是 1 ⇒ 仍是 255，
+//  写 buf 里**真实的 alpha**：不透明底的图（color_machine）整幅是 1 ⇒ 仍是 255，
 //  透明底的图（glitch_crush）才能透出卡片底色。
 function encodePNG(buf, outPath) {
   const raw = Buffer.alloc((W * 4 + 1) * H);
@@ -217,10 +217,10 @@ function normalizeDb(vals, range = 42) {
   return vals.map(v => clamp01((v - (mx - range)) / range));
 }
 
-// ================================================================ scale_lock
-async function drawScaleLock(outPath) {
+// ================================================================ color_machine
+async function drawColorMachine(outPath) {
   setCanvasSize(1320, 544);          // 不透明底大图（见文件头）
-  const M = await makeRunner('scale_lock');
+  const M = await makeRunner('color_machine');
   const B = 60, LO = 65.4064;
   const fc = i => LO * Math.pow(2, i / 12);
   const N = SR * 1.0;
@@ -369,12 +369,12 @@ async function drawGlitch(outPath) {
 
 // ================================================================ main
 //  spectral_morph 的贴图段已随该模块一起移出仓库（2026-10-24，只保留
-//  scale_lock / glitch_crush）。要恢复就把它从
+//  color_machine / glitch_crush）。要恢复就把它从
 //  Documents/ErraSynth/_recycled_modules_20261024_factory/source/ 拿回来。
 const OUT_DIR = `${FAUST_DIR}/out`;
 // 可选模块名：`node tools/gen_art.mjs glitch_crush` 只重画一个。
 // 不加参数 = 全画。★ 单独重画是为了不碰别人正在改的模块的贴图。
 const only = process.argv.slice(2);
 const want = n => only.length === 0 || only.includes(n);
-if (want('scale_lock')) await drawScaleLock(`${OUT_DIR}/scale_lock/scale_lock.png`);
+if (want('color_machine')) await drawColorMachine(`${OUT_DIR}/color_machine/color_machine.png`);
 if (want('glitch_crush')) await drawGlitch(`${OUT_DIR}/glitch_crush/glitch_crush.png`);
