@@ -921,25 +921,34 @@ namespace osui
 
             //  The first live connection, if any. Read here because the tick's
             //  shape depends on it, and the band below needs the same number.
-            double amount = 0.0;
+            //
+            //  The band is taken from the same function the dial's collar is
+            //  built from, because it is the same question: where can this
+            //  source put the value. Asked separately, the two drifted - this
+            //  bar multiplied every amount by 0.5, on the reasoning that "half
+            //  is what this engine's modulation tops out at". Half is what a
+            //  *bipolar* connection tops out at, and bipolar is off unless the
+            //  user turns it on, so an ordinary connection was drawn at half its
+            //  real reach while the collar beside it showed the whole of it.
+            moddrag::ModRing band;
+            bool modulated = false;
             juce::Colour bandColour = knob_.accent();
-            bool haveColour = false;
 
             for (const auto& p : pending_)
             {
-                if (p.bypassed)
+                //  A connection pushing nothing cannot say how far the band
+                //  goes, and taking it would spend the bar's one colour on a
+                //  line that draws nothing.
+                if (p.bypassed || std::abs (p.amount) <= 0.005)
                     continue;
 
-                amount = p.amount;
-                if (! haveColour)
-                {
-                    bandColour = p.colour;
-                    haveColour = true;
-                }
+                band = moddrag::makeModRing (p.colour, basePosition(), p.amount,
+                                             p.bipolar, p.bypassed,
+                                             moddrag::staticSourceLevel (processor(), p.source));
+                bandColour = p.colour;
+                modulated = true;
                 break;
             }
-
-            const bool modulated = std::abs (amount) > 0.005;
 
             //  The value's mark, and only when there is a connection to be
             //  measured: a short stub at the foot, never a full-height line.
@@ -990,14 +999,16 @@ namespace osui
             }
 
             //  The modulation band is an interval on the bar's own axis: it runs
-            //  from where the value is now to where the connection pulls it, and
-            //  the tick at the value's end is the reading.
+            //  from the lowest place the connection can put the value to the
+            //  highest, and the tick at the base value is the reading.
             //
-            //  One direction only, never a symmetric band around the value. An
-            //  LFO swings on its own and has its own depth control; drawing a
-            //  two-sided band here would put a second, differently-behaved amount
-            //  on the same stripe, and the drag that changes one cannot be told
-            //  from the drag that changes the other.
+            //  Usually one-sided: a unipolar source only ever pushes up from
+            //  where the knob is set. A bipolar connection really is two-sided -
+            //  the engine maps its 0..1 source onto -0.5..+0.5 - and drawing only
+            //  its upper arm would claim a reach half of what the sound has. So
+            //  the band follows the connection's polarity instead of a house
+            //  rule, which is also what keeps it agreeing with the collar on the
+            //  dial form of the same parameter.
             if (modulated)
             {
                 const auto box = getLocalBounds();
@@ -1008,11 +1019,11 @@ namespace osui
                 const float by = (float) box.getBottom() - 4.5f;
 
                 const float base = (float) basePosition();
-                //  amount is a fraction of the whole range; half of it is what
-                //  this engine's modulation tops out at either way.
-                const float end = juce::jlimit (0.0f, 1.0f, base + (float) amount * 0.5f);
-                const float lo = juce::jmin (base, end);
-                const float hi = juce::jmax (base, end);
+                //  Both ends come from makeModRing, already clamped to the
+                //  travel: computing them here is what let this bar and the
+                //  collar disagree in the first place.
+                const float lo = juce::jmin (band.from, band.to);
+                const float hi = juce::jmax (band.from, band.to);
 
                 //  4px and solid. At 2.5px and 85% it was 1.9px on a 75% page
                 //  and disappeared into the light track - the one thing on this
