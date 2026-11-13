@@ -1732,13 +1732,119 @@ namespace osui
     // ========================================================================
     //  SettingsOverlay
     // ========================================================================
+    // ---- this page's two control kinds -------------------------------------
+    //  A capsule switch and a two-tier button. Both read the same theme slots
+    //  every other control on the card does, so a skin change moves them with
+    //  it, and both are drawn on the neu and the flat path: neu recesses the
+    //  track of an off switch, flat outlines it. A control that only looked
+    //  right in one of them would be half a control.
+    void SettingsOverlay::Controls::drawToggleButton (juce::Graphics& g, juce::ToggleButton& b,
+                                                      bool over, bool down)
+    {
+        ostheme::SectionScope sectionScope (b);   // this paint's region (Theme.h)
+
+        const bool on = b.getToggleState();
+        const auto accent = osui::kAccentVoice.base;
+
+        constexpr float trackH = 16.0f;
+        constexpr float trackW = 28.0f;
+        juce::Rectangle<float> track (0.0f, ((float) b.getHeight() - trackH) * 0.5f, trackW, trackH);
+
+        if (on)
+        {
+            g.setColour (accent.withAlpha (down ? 0.95f : (over ? 0.92f : 0.82f)));
+            g.fillRoundedRectangle (track, trackH * 0.5f);
+        }
+        else
+        {
+            //  Off is a groove with an edge, drawn the same way in both styles.
+            //  It was neu::inset of kWidgetBg, which on this card's fill was a
+            //  switch that could not be seen until you pointed at it - and an
+            //  invisible "off" reads as "missing", not as "off".
+            g.setColour (osui::kFieldBgDeep);
+            g.fillRoundedRectangle (track, trackH * 0.5f);
+            g.setColour (osui::kBorder.withAlpha (over ? 0.80f : 0.55f));
+            g.drawRoundedRectangle (track.reduced (0.5f), trackH * 0.5f, 1.0f);
+        }
+
+        //  The knob is the card's own colour while the switch is on, so it reads
+        //  as a hole punched through the lit track - the same "state is a light,
+        //  the socket is the control" reading the module lamps already use.
+        constexpr float knob = 12.0f;
+        const float knobX = on ? track.getRight() - knob - 2.0f : track.getX() + 2.0f;
+        g.setColour (on ? osui::kCardBg : osui::kWidgetBg);
+        g.fillEllipse (knobX, track.getCentreY() - knob * 0.5f, knob, knob);
+
+        g.setFont (osui::labelFont (10.5f));
+        g.setColour (osui::kBodyText.withAlpha (on ? 0.85f : (over ? 0.70f : 0.58f)));
+        g.drawText (b.getButtonText(),
+                    juce::Rectangle<int> ((int) trackW + 10, 0, b.getWidth() - (int) trackW - 10, b.getHeight()),
+                    juce::Justification::centredLeft, true);
+    }
+
+    void SettingsOverlay::Controls::drawButtonBackground (juce::Graphics& g, juce::Button& b,
+                                                          const juce::Colour& backgroundColour,
+                                                          bool over, bool down)
+    {
+        ostheme::SectionScope sectionScope (b);
+
+        const bool primary = (bool) b.getProperties().getWithDefault ("primary", false);
+        const auto r = b.getLocalBounds().toFloat().reduced (0.5f);
+        constexpr float corner = 4.0f;
+
+        //  The face is still the editor's: barButtonFace() is what decides
+        //  whether this skin raises its buttons or draws them flat, and it is
+        //  passed in as `backgroundColour` by the caller. These four branches are
+        //  the same four the editor's own drawButtonBackground has, because a
+        //  second button drawing is unavoidable once one of them needs a rim -
+        //  what is avoided here is a second *style*.
+        if (osui::neu::on())
+            osui::neu::raised (g, r, corner, backgroundColour, down ? 0.35f : 0.60f);
+        else
+        {
+            g.setColour (down ? backgroundColour.brighter (0.22f)
+                              : (over ? backgroundColour.brighter (0.11f) : backgroundColour));
+            g.fillRoundedRectangle (r, corner);
+        }
+
+        //  Two weights, said with one line. A row of three buttons where one of
+        //  them is the reason the row exists has to show which one that is; the
+        //  primary gets the accent wash (from refreshSkinColours) and a rim in
+        //  the accent, the others get a hairline where the card used to end.
+        if (primary)
+        {
+            g.setColour (osui::kAccentVoice.base.withAlpha (over ? 0.55f : 0.38f));
+            g.drawRoundedRectangle (r, corner, 1.0f);
+        }
+        else
+        {
+            g.setColour (osui::kBorder.withAlpha (over ? 0.50f : 0.30f));
+            g.drawRoundedRectangle (r, corner, 1.0f);
+        }
+    }
+
+    SettingsOverlay::~SettingsOverlay()
+    {
+        //  Hand every switch back before the look-and-feel goes. Member order
+        //  already puts them apart - `controls_` is first, so it dies last - but
+        //  a raw pointer that outlives its target is not something to leave to
+        //  declaration order alone.
+        juce::Component* const owned[] = { &aiAudition_, &aiDeepThink_, &redact_, &importTrace_,
+                                           &instanceCards_, &close_, &openLogs_, &saveDiag_,
+                                           &bundleGo_, &bundleBack_ };
+        for (auto* c : owned)
+            c->setLookAndFeel (nullptr);
+    }
+
     SettingsOverlay::SettingsOverlay (ErraSynthAudioProcessor& proc)
         : proc_ (proc),
-          page_ (proc),
-          scope_ (proc, osui::kAccentVoice),
-          spectrum_ (proc, osui::kAccentVoice)
+          page_ (proc)
     {
         addAndMakeVisible (page_);
+        //  The sheet behind the grid is drawn by the overlay, sized to the grid
+        //  (SettingsOverlay::relayout) instead of stretched over the whole
+        //  body - so the page must not paint one of its own on top of it.
+        page_.setPageFillVisible (false);
 
         // The six panels the VOICE and MIX tabs used to carry. Grouped here in
         // one place, three across, in the order a session touches them: how
@@ -1770,6 +1876,10 @@ namespace osui
         setupTabs_.addTab ("OUTPUT & ROUTING", osui::kAccentVoice.base);
         setupTabs_.addTab ("OSC ADV",          osui::kAccentOsc.base);
         setupTabs_.addTab ("MORE",             osui::kAccentVoice.base);
+        //  Each label as wide as its own text. Four equal 150px columns in a
+        //  980px strip left a third of the strip empty and spread the four
+        //  words out until they read as four separate things.
+        setupTabs_.setFitToText (true);
         //  A build with no leftover parameters has no MORE panel, so there is
         //  no fourth page. The strip keeps its four labels - it cannot drop
         //  one - so the switch is put back rather than leaving a highlighted
@@ -1784,31 +1894,38 @@ namespace osui
             }
 
             page_.setActiveGroup (index);
+            //  The table's height changed, so everything under it has to move,
+            //  not just the surface behind it.
+            relayout();
         };
         addAndMakeVisible (setupTabs_);
 
-        // The ANALYSIS pair. The engine has been filling both buffers since the
-        // fork began - SynthBase::pushOscilloscopeMemory and its stereo
-        // counterpart run on every block - and the wrapper already exposes
-        // getOscilloscopeMemory()/getAudioMemory(). Nothing new is computed
-        // here; these are the first two views in this editor to read them.
-        scope_.setMemory (proc.engine().getOscilloscopeMemory());
-        spectrum_.setMemory (proc.engine().getAudioMemory());
-        addAndMakeVisible (scope_);
-        addAndMakeVisible (spectrum_);
+        //  The ANALYSIS pair used to sit in this card's right column, which is
+        //  what made the page three different widths at once: tabs and knobs in
+        //  654, the views in 330, and the library rows in 992 across the bottom.
+        //  It is not a setting - it is a monitor, and it is on screen the whole
+        //  time anyway, because the mascot window is. See MascotBody, which now
+        //  draws both views under the character.
 
         // The library folders the AI's library_* tools browse. Empty means
         // "find it the usual way"; each edit saves straight into UiSettings
         // and the next library command resolves from it - no restart.
-        libTitle_.setFont (osui::labelFont (10.5f));
-        ostheme::skinColour (libTitle_, juce::Label::textColourId, osui::kBodyText, 0.6f);
-        libTitle_.setJustificationType (juce::Justification::centredLeft);
+        //
+        //  A section heading is a heading: same weight as a panel's title, and
+        //  brighter than the thing it heads. It used to be 10.5 at 0.6 - the
+        //  same size and the same alpha as the explanatory notes under the
+        //  switches, which put "LIBRARY" at the bottom of the page's hierarchy
+        //  while the note telling you what turning a switch off costs was at the
+        //  top of it.
+        libTitle_.setFont (osui::valueFont (osui::metrics::kFontTitle));
+        ostheme::skinColour (libTitle_, juce::Label::textColourId, osui::kHeadingText, 0.9f);
+        libTitle_.setJustificationType (juce::Justification::centredRight);
         addAndMakeVisible (libTitle_);
         for (auto* tag : { &vitalTag_, &serumTag_, &serum2Tag_, &contentTag_, &generatedTag_ })
         {
             tag->setFont (osui::labelFont (10.5f));
-            tag->setColour (juce::Label::textColourId, osui::kBodyText.withAlpha (0.55f));
-            tag->setJustificationType (juce::Justification::centredLeft);
+            tag->setColour (juce::Label::textColourId, osui::kBodyText.withAlpha (0.62f));
+            tag->setJustificationType (juce::Justification::centredRight);
             addAndMakeVisible (tag);
         }
         for (auto* ed : { &vitalDir_, &serumDir_, &serum2Dir_, &contentDir_, &generatedDir_ })
@@ -1816,21 +1933,35 @@ namespace osui
             addAndMakeVisible (ed);
             ed->setMultiLine (false, false);
             ed->setFont (osui::labelFont (12.0f));
-            ed->setColour (juce::TextEditor::backgroundColourId, osui::kFieldBg);
+            //  kFieldBgDeep, not kFieldBg: the shallow one is a shade off the
+            //  card, and a field that does not read as a groove reads as a
+            //  disabled label. The editor's own LAF already cuts the groove
+            //  (fillTextEditorBackground) - what was missing is the depth.
+            ed->setColour (juce::TextEditor::backgroundColourId, osui::kFieldBgDeep);
             ed->setColour (juce::TextEditor::textColourId, osui::kBodyText);
             ed->setColour (juce::TextEditor::outlineColourId, osui::kBorder);
+            //  A caret and a selection are the only two things that say "you can
+            //  type here" before you have typed. Both were the stock V4 blue.
+            ed->setColour (juce::CaretComponent::caretColourId, osui::kAccentVoice.base);
+            ed->setColour (juce::TextEditor::highlightColourId, osui::kAccentVoice.base.withAlpha (0.22f));
+            ed->setColour (juce::TextEditor::highlightedTextColourId, osui::kHeadingText);
         }
-        vitalDir_.setTextToShowWhenEmpty ("(default: Documents/Vital)", osui::kBodyText.withAlpha (0.3f));
-        serumDir_.setTextToShowWhenEmpty ("(default: Documents/Xfer/Serum Presets)", osui::kBodyText.withAlpha (0.3f));
-        serum2Dir_.setTextToShowWhenEmpty ("(default: Documents/Xfer/Serum 2 Presets)", osui::kBodyText.withAlpha (0.3f));
+        //  0.42 rather than 0.30. The hint inside an empty path box is the only
+        //  thing naming the default location, and at 0.30 on this card's
+        //  background it measured as a smudge rather than as text - the page's
+        //  readable-text floor is 0.45, and a placeholder is allowed under it by
+        //  exactly as much as it is allowed to be secondary.
+        vitalDir_.setTextToShowWhenEmpty ("(default: Documents/Vital)", osui::kBodyText.withAlpha (0.42f));
+        serumDir_.setTextToShowWhenEmpty ("(default: Documents/Xfer/Serum Presets)", osui::kBodyText.withAlpha (0.42f));
+        serum2Dir_.setTextToShowWhenEmpty ("(default: Documents/Xfer/Serum 2 Presets)", osui::kBodyText.withAlpha (0.42f));
         // No "Documents/ErraSynth" in the placeholder text: on the one platform
         // where this row matters the resolved folder is not that, and a hint
         // that names the wrong folder is worse than no hint.
-        contentDir_.setTextToShowWhenEmpty ("(default: your Documents folder)", osui::kBodyText.withAlpha (0.3f));
+        contentDir_.setTextToShowWhenEmpty ("(default: your Documents folder)", osui::kBodyText.withAlpha (0.42f));
         // No path in this hint: the default is inside a tree whose location is
         // itself settable, so naming one would be wrong on the machine where the
         // row above was filled in.
-        generatedDir_.setTextToShowWhenEmpty ("(default: Generated inside the content folder)", osui::kBodyText.withAlpha (0.3f));
+        generatedDir_.setTextToShowWhenEmpty ("(default: Generated inside the content folder)", osui::kBodyText.withAlpha (0.42f));
         vitalDir_.setText (osui::UiSettings::get().vitalDir(), juce::dontSendNotification);
         serumDir_.setText (osui::UiSettings::get().serumDir(), juce::dontSendNotification);
         serum2Dir_.setText (osui::UiSettings::get().serum2Dir(), juce::dontSendNotification);
@@ -1848,6 +1979,7 @@ namespace osui
         //  it. Written straight into UiSettings, which AiPage reads per request -
         //  so a flip here takes effect on the next message, not on the next
         //  window.
+        aiAudition_.setLookAndFeel (&controls_);
         aiAudition_.setToggleState (osui::UiSettings::get().aiAudition(),
                                     juce::dontSendNotification);
         aiAudition_.setTooltip ("off = the AI's note tools are not offered to it at all; "
@@ -1873,6 +2005,7 @@ namespace osui
         //  into the page, so a flip here takes effect on the next message - the
         //  provider is rebuilt per request (AiPage::send reads it there), which
         //  is also why this cannot be a switch that needs a restart.
+        aiDeepThink_.setLookAndFeel (&controls_);
         aiDeepThink_.setToggleState (osui::UiSettings::get().aiDeepThink(),
                                      juce::dontSendNotification);
         aiDeepThink_.setTooltip ("on = it thinks before answering, through /v1/responses; "
@@ -1931,9 +2064,9 @@ namespace osui
         // so it becomes a button - and the commit stamp under it is the other
         // half of the same problem, because a report that cannot say which build
         // it came from cannot be acted on.
-        diagTitle_.setFont (osui::labelFont (10.5f));
-        ostheme::skinColour (diagTitle_, juce::Label::textColourId, osui::kBodyText, 0.6f);
-        diagTitle_.setJustificationType (juce::Justification::centredLeft);
+        diagTitle_.setFont (osui::valueFont (osui::metrics::kFontTitle));
+        ostheme::skinColour (diagTitle_, juce::Label::textColourId, osui::kHeadingText, 0.9f);
+        diagTitle_.setJustificationType (juce::Justification::centredRight);
         addAndMakeVisible (diagTitle_);
 
         const auto logDir = osui::diagnostics::logDirectory();
@@ -1963,8 +2096,13 @@ namespace osui
         for (auto* b : { &openLogs_, &saveDiag_ })
         {
             ostheme::skinColour (*b, juce::TextButton::textColourOffId, osui::kHeadingText);
+            b->setLookAndFeel (&controls_);
             addAndMakeVisible (*b);
         }
+        //  Two weights, because there are two intentions: OPEN FOLDER is a way
+        //  out of the row, SAVE BUNDLE is what the row is for. Three identical
+        //  grey slabs said neither. The weight is resolved in refreshSkinColours().
+        saveDiag_.getProperties().set ("primary", true);
         openLogs_.setTooltip ("open the log folder in Explorer / Finder");
         saveDiag_.setTooltip ("write a zip with this build's version and the most recent logs");
 
@@ -2049,6 +2187,7 @@ namespace osui
             ostheme::skinColour (*t, juce::ToggleButton::textColourId, osui::kBodyText, 0.85f);
             ostheme::skinColour (*t, juce::ToggleButton::tickColourId, osui::kAccentVoice.base);
             ostheme::skinColour (*t, juce::ToggleButton::tickDisabledColourId, osui::kBodyText, 0.35f);
+            t->setLookAndFeel (&controls_);
             t->onClick = [this] { refreshBundlePlan(); };
             addChildComponent (*t);
         }
@@ -2056,8 +2195,11 @@ namespace osui
         for (auto* b : { &bundleGo_, &bundleBack_ })
         {
             ostheme::skinColour (*b, juce::TextButton::textColourOffId, osui::kHeadingText);
+            b->setLookAndFeel (&controls_);
             addChildComponent (*b);
         }
+        // SAVE is the one thing this view is for; BACK is the way out of it.
+        bundleGo_.getProperties().set ("primary", true);
         bundleGo_.setTooltip ("write the zip, with exactly the contents listed above");
         bundleGo_.onClick = [this] { saveDiagnostics(); };
         bundleBack_.onClick = [this] { setBundleMode (false); };
@@ -2065,6 +2207,7 @@ namespace osui
         ostheme::skinColour (close_, juce::TextButton::textColourOffId, osui::kHeadingText);
         // CLOSE wears the same computed face as the bar's buttons; the method is
         // the single place that says so, and this is its other caller.
+        close_.setLookAndFeel (&controls_);
         refreshSkinColours();
         close_.onClick = [this] { if (onClose != nullptr) onClose(); };
         addAndMakeVisible (close_);
@@ -2097,6 +2240,10 @@ namespace osui
 
         page_.setPanelGroups (std::move (group));
         page_.setActiveGroup (juce::jlimit (0, kLastPage, setupTabs_.currentIndex()));
+
+        //  The plate is measured against a grid that just changed size, so the
+        //  guess made when the overlay was first laid out is stale by one page.
+        relayout();
     }
 
     // SkinAware. Only the buttons are computed here; everything else in the
@@ -2252,8 +2399,23 @@ namespace osui
 
     void SettingsOverlay::refreshSkinColours()
     {
+        //  Three buttons used to be one button drawn three times. The face still
+        //  comes from the editor, because that face is the one that knows whether
+        //  this skin is `neu` or `flat` - what changes here is only which of the
+        //  three is the one the row exists for. An accent-washed face and an
+        //  accent label say "this is the action"; a plain face and a body-coloured
+        //  label say "this is the way out".
         for (auto* b : { &close_, &openLogs_, &saveDiag_, &bundleGo_, &bundleBack_ })
-            b->setColour (juce::TextButton::buttonColourId, barButtonFace());
+        {
+            const bool primary = (bool) b->getProperties().getWithDefault ("primary", false);
+            const auto face = barButtonFace();
+
+            b->setColour (juce::TextButton::buttonColourId,
+                          primary ? face.interpolatedWith (osui::kAccentVoice.base, 0.14f) : face);
+            ostheme::skinColour (*b, juce::TextButton::textColourOffId,
+                                 primary ? osui::kAccentVoice.base : osui::kBodyText,
+                                 primary ? 1.0f : 0.75f);
+        }
     }
 
     // A path can be wrong in a way nothing else reports.  An empty box is fine -
@@ -2420,10 +2582,38 @@ namespace osui
     {
         g.fillAll (juce::Colours::black.withAlpha (0.58f));
 
-        g.setColour (osui::kWidgetBg);
-        g.fillRoundedRectangle (card_.toFloat(), 5.0f);
-        g.setColour (osui::kBorder.withAlpha (0.9f));
-        g.drawRoundedRectangle (card_.toFloat(), 5.0f, 1.0f);
+        //  A shadow, because without one this card is a sheet of paper lying on
+        //  the mask rather than a panel above it - and the page underneath it
+        //  already has depth, so the overlay was the one surface in the app
+        //  without any. Warm and wide rather than tight: at this size a short
+        //  blur reads as a thick outline.
+        {
+            const juce::DropShadow shadow (juce::Colours::black.withAlpha (0.30f), 40, { 0, 16 });
+            shadow.drawForRectangle (g, card_);
+        }
+
+        //  kCardBg, one step above kWidgetBg: the card is a sheet laid on top of
+        //  what is behind it, and a fill one step up is what says so.
+        g.setColour (osui::kCardBg);
+        g.fillRoundedRectangle (card_.toFloat(), 8.0f);
+        g.setColour (osui::kBorder.withAlpha (0.5f));
+        g.drawRoundedRectangle (card_.toFloat().reduced (0.5f), 8.0f, 1.0f);
+
+        //  The table's surface, and the reason it is drawn here rather than left
+        //  to the page inside it: kPageBg is the colour panels are raised from
+        //  everywhere else in this app, so it is the right one - but it is only
+        //  right over the area the grid occupies. Painted by ParamPage it filled
+        //  the whole body, which is what made a page with one row of controls
+        //  read as a table that was 50% empty instead of as a card with a
+        //  margin under a short table. Sized to the grid, rounded, and outlined
+        //  so the end of it is an edge rather than a fade.
+        if (! bundleMode_ && ! pagePlate_.isEmpty())
+        {
+            g.setColour (osui::kPageBg);
+            g.fillRoundedRectangle (pagePlate_.toFloat(), 6.0f);
+            g.setColour (osui::kBorder.withAlpha (0.28f));
+            g.drawRoundedRectangle (pagePlate_.toFloat().reduced (0.5f), 6.0f, 1.0f);
+        }
 
         g.setFont (osui::valueFont (12.5f));
         g.setColour (osui::kHeadingText);
@@ -2434,23 +2624,19 @@ namespace osui
         //  paint puts it at 34.
         g.drawText (bundleMode_ ? "EXPORT" : "SETTINGS", header_.withWidth (96),
                     juce::Justification::centredLeft, false);
-        g.setFont (osui::labelFont (10.5f));
-        g.setColour (osui::kBodyText.withAlpha (0.6f));
-        g.drawText (bundleMode_ ? "nothing is written until SAVE - read the list first"
-                                : "voice, glide, wheels, output, routing, analysis, libraries, diagnostics",
-                    header_, juce::Justification::centredRight, false);
 
-        // The rules above the two bottom rows. Their y comes from resized(),
-        // because it is a function of the layout rather than of the paint - and
-        // while the preview is up neither of those rows is on screen.
-        if (! bundleMode_)
+        //  The sentence that used to sit here - "voice, glide, wheels, output,
+        //  routing, analysis, libraries, diagnostics" - was the tab strip's own
+        //  labels read out again, in the one place on the card where the eye
+        //  lands first. The strip says it, in the order it happens, and it says
+        //  it by being clickable. EXPRESSION keeps a line because it is a view
+        //  that has a consequence and no switch of its own.
+        if (bundleMode_)
         {
-            g.setColour (osui::kBorder.withAlpha (0.45f));
-
-            for (const int y : { diagRuleY_, libRuleY_ })
-                if (y > 0)
-                    g.drawHorizontalLine (y, (float) (card_.getX() + 14),
-                                          (float) (card_.getRight() - 14));
+            g.setFont (osui::labelFont (10.5f));
+            g.setColour (osui::kBodyText.withAlpha (0.62f));
+            g.drawText ("nothing is written until SAVE - read the list first",
+                        header_, juce::Justification::centredRight, false);
         }
     }
 
@@ -2461,10 +2647,13 @@ namespace osui
                                       juce::jmin (area.getHeight() - 40, 652))
                     .withCentre (area.getCentre());
 
-        auto body = card_.reduced (14, 10);
-        header_ = body.removeFromTop (22);
-        body.removeFromTop (osui::metrics::kGapRow);
-        close_.setBounds (header_.removeFromRight (70).removeFromBottom (20));
+        auto body = card_.reduced (Layout::pad);
+        header_ = body.removeFromTop (Layout::header);
+        body.removeFromTop (Layout::blockGap);
+        //  A copy, not header_ itself: CLOSE is 72 wide and the title has to
+        //  keep the rest of the strip, so the two must not share a rectangle.
+        close_.setBounds (header_.withWidth (72).withX (header_.getRight() - 72)
+                              .withSizeKeepingCentre (72, 20));
 
         // The preview owns what is left of the card while it is up. One layout
         // with an early return, rather than two sets of bounds that would have
@@ -2501,124 +2690,161 @@ namespace osui
             return;
         }
 
-        //  Three rows now: VITAL/SERUM, SERUM2/CONTENT, and GENERATED on a line
-        //  of its own. 58 was two 26px rows and the 6px between them; 90 is the
-        //  same arithmetic three times, and the 32px comes out of the parameter
-        //  page above, which is the one thing on this overlay that can spare it.
+        // ---- the card, top-down ---------------------------------------------
+        //  Two things were true here at once and no longer are. The fixed block
+        //  under the table - library, diagnostics, footer - was measured off the
+        //  bottom first so a tall table could never push it off the card, and the
+        //  table then took whatever was left. Together those made the table
+        //  ~355px tall whether its grid held one row of controls or six, which is
+        //  where "page 1 is half empty" came from: a work surface shaped like a
+        //  full page with nothing in its lower half, and no edge to say so.
         //
-        //  A fourth row for the audition switch, and the same 32px argument: the
-        //  roots say what the AI may read and this says whether it may make a
-        //  sound, so the two belong to one block. 122 is four 26px rows.
+        //  Now the table is as tall as its grid, the library block sits directly
+        //  under it, and only the action band stays pinned to the bottom edge.
+        //  The slack therefore lands between the last section and that band,
+        //  at the end of the card, instead of opening a hole in the middle of it
+        //  - which the eye reads as something that failed to load. The band is
+        //  the one thing here that must not move between pages: SAVE BUNDLE...
+        //  is at the same corner on all four, and the two lines under it say
+        //  which build they came from.
         //
-        //  A fifth for deep thinking, taken from the same place: 154 is five
-        //  26px rows. It is the same trade the other three took - the parameter
-        //  table above absorbs a row into its MORE catch-all - and the switch
-        //  belongs beside the one it is the opposite of.
-        auto lib = body.removeFromBottom (154);
-        body.removeFromBottom (osui::metrics::kGapRowWide);
-        libRuleY_ = lib.getY() - 5;
+        //  The reservation is still made up front, so a grid too tall for its
+        //  page clips and scrolls rather than pushing anything out of the card.
 
-        // The DIAGNOSTICS block goes above the library row rather than beside
-        // it: the library row is what a session starts from and this is what a
-        // bug report starts from, and the two do not deserve equal billing.
-        // Forty-two pixels is a 24px control row plus the status line under it.
-        auto diag = body.removeFromBottom (42);
-        body.removeFromBottom (osui::metrics::kGapRowWide);
-        diagRuleY_ = diag.getY() - 5;
+        //  The rest of this function's work - the table, the library block, the
+        //  diagnostics row - lives in relayout(), because the page's own height
+        //  changes when the tab changes and that is not a resize of the overlay.
+        relayout();
+    }
 
-        // The ANALYSIS pair takes the last grid cell - the MORE catch-all
-        // claims what is left of the parameter table, so this is subtracted
-        // *before* the page measures itself, or a patch with many unplaced
-        // parameters would grow a panel underneath these two.
-        auto analysis = body.removeFromRight (juce::jmin (330, body.getWidth() / 3));
-        body.removeFromRight (osui::metrics::kGapGroup);
-        auto scopeRow = analysis.removeFromTop (analysis.getHeight() / 2);
-        scope_.setBounds (scopeRow.reduced (0, 2));
-        spectrum_.setBounds (analysis.reduced (0, 2));
+    void SettingsOverlay::relayout()
+    {
+        if (bundleMode_ || card_.isEmpty())
+            return;
 
-        //  The strip spans the page column only, not the whole card: the
-        //  analysis pair beside it is not paged, and a strip running under it
-        //  would offer to switch something that does not switch.
-        auto tabRow = body.removeFromTop (22);
-        body.removeFromTop (osui::metrics::kGapRow);
+        auto body = card_.reduced (Layout::pad);
+        body.removeFromTop (Layout::header);
+        body.removeFromTop (Layout::blockGap);
+
+        //  The bottom band: the one action this card has that changes something
+        //  on disk, and the two lines that say what it was built from. Pinned to
+        //  the bottom edge rather than following the content, because it is a
+        //  band and not a paragraph - and because SAVE BUNDLE... belongs in the
+        //  corner the eye finishes in, at the same place on all four pages,
+        //  whether the page above it ended at y=300 or at y=600.
+        diagState_.setBounds (body.removeFromBottom (Layout::footer));
+        body.removeFromBottom (Layout::blockGap);
+        auto diag = body.removeFromBottom (Layout::diagRow);
+        body.removeFromBottom (Layout::sectionGap);
+
+        //  And the table takes everything left, under a strip that now spans the
+        //  card rather than stopping in mid-air at a column edge that is no
+        //  longer there.
+        auto tabRow = body.removeFromTop (Layout::tabStrip);
+        body.removeFromTop (Layout::blockGap);
         setupTabs_.setBounds (tabRow);
 
-        page_.setBounds (body);
+        //  Library roots, their five paths, and the two switches that say what
+        //  the page may do with them: one block, one gutter. It follows the
+        //  table down instead of being pinned, so the two read as one column of
+        //  content and the slack ends up between the last section and the band.
+        const int libH = Layout::title + Layout::blockGap
+                       + 3 * Layout::row + 2 * Layout::libRowGap + Layout::blockGap
+                       + 2 * Layout::switchRow + Layout::libRowGap;
+        const int pageMax = juce::jmax (48, body.getHeight()
+                                              - Layout::sectionGap - libH);
+
+        //  Two passes, because a grid's height is only knowable once it has a
+        //  width: give the page all the room the reservation allows, ask the
+        //  grid how tall it actually is, then take the rest of it back.
+        page_.setBounds (body.withHeight (pageMax));
+        const int plateH = juce::jlimit (48, pageMax, page_.contentHeight() + 4);
+        page_.setBounds (body.withHeight (plateH));
+
+        pagePlate_ = page_.getBounds();
+
+        auto lib = body.withTop (body.getY() + plateH + Layout::sectionGap)
+                       .withHeight (libH);
 
         // ---- the diagnostics row ----
         // The path takes whatever the two buttons do not, and the buttons are
         // measured from the right so their labels can never push the row wider
-        // than the card.
-        auto diagRow = diag.removeFromTop (24);
-        diagTitle_.setBounds (diagRow.removeFromLeft (62));
-        diagRow.removeFromLeft (osui::metrics::kGapGroup);
-        saveDiag_.setBounds (diagRow.removeFromRight (124));
-        diagRow.removeFromRight (osui::metrics::kGapRow);
-        openLogs_.setBounds (diagRow.removeFromRight (110));
-        diagRow.removeFromRight (osui::metrics::kGapRow);
-        logDir_.setBounds (diagRow);
-        diagState_.setBounds (diag.removeFromTop (14).withTrimmedTop (2));
+        // than the card. The section's own name sits in the gutter, right
+        // aligned, exactly where every row tag on this card sits.
+        {
+            diagTitle_.setBounds (diag.removeFromLeft (Layout::gutter));
+            diag.removeFromLeft (Layout::blockGap);
 
-        libTitle_.setBounds (lib.removeFromLeft (62));
-        lib.removeFromLeft (osui::metrics::kGapGroup);
-        // Two rows of two, not four across. Each group is 54 (tag) + 4 + the
-        // editor + 6 + 74 (verdict) + 12 (gap) = 150 fixed, so four across a
-        // 1020-wide card leaves ~80px per editor - eight visible characters of
-        // a path. Two across leaves ~330, which is a path you can check by eye
-        // without opening it.
-        auto libRow1 = lib.removeFromTop (26);
-        lib.removeFromTop (osui::metrics::kGapRow);
-        auto libRow2 = lib.removeFromTop (26);
-        lib.removeFromTop (osui::metrics::kGapRow);
-        auto libRow3 = lib.removeFromTop (26);
-        lib.removeFromTop (osui::metrics::kGapRow);
-        auto libRow4 = lib;
+            saveDiag_.setBounds (diag.removeFromRight (124));
+            diag.removeFromRight (Layout::blockGap);
+            openLogs_.setBounds (diag.removeFromRight (110));
+            diag.removeFromRight (Layout::blockGap);
+            logDir_.setBounds (diag);
+        }
+
+        libTitle_.setBounds (lib.removeFromTop (Layout::title).removeFromLeft (Layout::gutter));
+        lib.removeFromTop (Layout::blockGap);
+
+        auto libRow1 = lib.removeFromTop (Layout::row);
+        lib.removeFromTop (Layout::libRowGap);
+        auto libRow2 = lib.removeFromTop (Layout::row);
+        lib.removeFromTop (Layout::libRowGap);
+        auto libRow3 = lib.removeFromTop (Layout::row);
+        lib.removeFromTop (Layout::blockGap);
+        auto switchRow1 = lib.removeFromTop (Layout::switchRow);
+        lib.removeFromTop (Layout::libRowGap);
+        auto switchRow2 = lib;
 
         //  VITAL/SERUM, then SERUM2/CONTENT: the three imported libraries stay
-        //  together on the top row and the synth's own tree gets the bottom
-        //  right, which is also where the eye ends.
-        const int cellW = juce::jmax (160, (lib.getWidth() - 150 * 2 - 12) / 2);
+        //  together on the top row and the synth's own tree gets the row below,
+        //  which is also where the eye ends.
+        //
+        //  Two across now that the analysis column is gone: a cell is
+        //  (980 - 12) / 2 = 484, which leaves a path ~298px. That is the length
+        //  the old layout chose on purpose ("a path you can check by eye without
+        //  opening it" was ~330), so the restructure costs the path boxes
+        //  nothing after all.
+        const int cellW = (lib.getWidth() - Layout::libGap) / 2;
+        const int fieldW = cellW - Layout::gutter - 2 * Layout::blockGap - Layout::verdict;
+
         auto place = [&] (juce::Rectangle<int>& row, juce::Label& tag,
                           juce::TextEditor& ed, juce::Label& state, int w)
         {
-            tag.setBounds (row.removeFromLeft (54));
-            row.removeFromLeft (osui::metrics::kGap);
+            tag.setBounds (row.removeFromLeft (Layout::gutter));
+            row.removeFromLeft (Layout::blockGap);
             ed.setBounds (row.removeFromLeft (w));
-            row.removeFromLeft (osui::metrics::kGapRow);
-            state.setBounds (row.removeFromLeft (74));
-            row.removeFromLeft (osui::metrics::kGapSection);
+            row.removeFromLeft (Layout::blockGap);
+            state.setBounds (row.removeFromLeft (Layout::verdict));
+            row.removeFromLeft (Layout::libGap);
         };
-        place (libRow1, vitalTag_, vitalDir_, vitalState_, cellW);
-        place (libRow1, serumTag_, serumDir_, serumState_, juce::jmax (100, libRow1.getWidth() - 150));
-        place (libRow2, serum2Tag_, serum2Dir_, serum2State_, cellW);
-        place (libRow2, contentTag_, contentDir_, contentState_, juce::jmax (100, libRow2.getWidth() - 150));
+        place (libRow1, vitalTag_, vitalDir_, vitalState_, fieldW);
+        place (libRow1, serumTag_, serumDir_, serumState_, fieldW);
+        place (libRow2, serum2Tag_, serum2Dir_, serum2State_, fieldW);
+        place (libRow2, contentTag_, contentDir_, contentState_, fieldW);
 
         //  Full width rather than a half-cell: this is the one path here that
         //  may legitimately be on another disk, and another disk is an absolute
-        //  path - the ~330px a half-cell gives shows about twenty characters of
-        //  it. One row of its own costs 32px and buys a path you can read.
+        //  path - which is longer than anything else in this block.
         place (libRow3, generatedTag_, generatedDir_, generatedState_,
-               juce::jmax (100, libRow3.getWidth() - 150));
+               libRow3.getWidth() - Layout::gutter - 2 * Layout::blockGap - Layout::verdict);
 
-        //  The switch row. Indented past the tag column so the checkbox lines up
+        //  The switch rows. Indented past the label column so a switch lines up
         //  with the editors above it rather than with their tags - it is content,
         //  not a label for content - and the sentence beside it is the price of
         //  turning it off, which is the one thing a user deciding needs to know:
         //  it keeps the offline measurement, it loses only the sound.
-        auto switchRow = libRow4.removeFromTop (24);
-        switchRow.removeFromLeft (54 + osui::metrics::kGap);
-        aiAudition_.setBounds (switchRow.removeFromLeft (juce::jmin (206, switchRow.getWidth())));
-        switchRow.removeFromLeft (osui::metrics::kGapRow);
-        aiAuditionNote_.setBounds (switchRow);
+        auto placeSwitch = [&] (juce::Rectangle<int>& row, juce::ToggleButton& sw,
+                                juce::Label& note)
+        {
+            row.removeFromLeft (Layout::gutter + Layout::blockGap);
+            sw.setBounds (row.removeFromLeft (juce::jmin (210, row.getWidth())));
+            row.removeFromLeft (Layout::blockGap);
+            note.setBounds (row);
+        };
+        placeSwitch (switchRow1, aiAudition_, aiAuditionNote_);
+        placeSwitch (switchRow2, aiDeepThink_, aiDeepThinkNote_);
 
-        //  The same measurement, one row down, so the two checkboxes line up with
-        //  each other as well as with the editors above.
-        libRow4.removeFromTop (osui::metrics::kGapRow);
-        auto thinkRow = libRow4;
-        thinkRow.removeFromLeft (54 + osui::metrics::kGap);
-        aiDeepThink_.setBounds (thinkRow.removeFromLeft (juce::jmin (206, thinkRow.getWidth())));
-        thinkRow.removeFromLeft (osui::metrics::kGapRow);
-        aiDeepThinkNote_.setBounds (thinkRow);
+        repaint();
     }
 
     // The export, in two steps because the file chooser is asynchronous: this
@@ -2682,15 +2908,13 @@ namespace osui
 
     //  Swaps the card between the settings rows and the list of what a bundle
     //  would carry. Components are hidden rather than destroyed: the settings
-    //  side owns the parameter table's page and the two analysis views, and
-    //  rebuilding those on the way back would be a great deal of work to avoid a
-    //  setVisible.
+    //  side owns the parameter table's page, and rebuilding that on the way back
+    //  would be a great deal of work to avoid a setVisible.
     void SettingsOverlay::setBundleMode (bool on)
     {
         bundleMode_ = on;
 
-        for (auto* c : { (juce::Component*) &page_,        (juce::Component*) &scope_,
-                         (juce::Component*) &spectrum_,    (juce::Component*) &libTitle_,
+        for (auto* c : { (juce::Component*) &page_,        (juce::Component*) &libTitle_,
                          (juce::Component*) &vitalTag_,    (juce::Component*) &serumTag_,
                          (juce::Component*) &serum2Tag_,   (juce::Component*) &contentTag_,
                          (juce::Component*) &generatedTag_,
@@ -2972,7 +3196,8 @@ namespace osui
 
     void ParamPage::paint (juce::Graphics& g)
     {
-        g.fillAll (osui::kPageBg);
+        if (pageFill_)
+            g.fillAll (osui::kPageBg);
     }
 
     // ========================================================================
@@ -6125,14 +6350,9 @@ void ErraSynthEditor::timerCallback()
 
     dock_.syncFromEngine();
 
-    // The two analysis views have to be *pumped* rather than polled. The
-    // spectrogram needs it because it runs an FFT; the scope needs it because
-    // nothing else on this timer reaches it - an EngineView's syncFromEngine()
-    // is a bare repaint(), and the overlay's page is on none of the sync lists
-    // the loop above walks. Pumping only while the overlay is visible is still
-    // the right gate: neither view can be seen when it is closed.
-    if (settingsPanel_ != nullptr && settingsPanel_->isVisible())
-        settingsPanel_->pumpAnalysis();
+    // The two analysis views left this overlay for the mascot window, which has
+    // a timer of its own and pumps them there - so there is nothing to gate on
+    // `settingsPanel_->isVisible()` any more. See MascotBody::timerCallback.
 
     // The wavetable editor reads the table, the frame and the creator's
     // component list, all of which other things move - a modulator on the frame
@@ -6606,6 +6826,51 @@ void ErraSynthEditor::openSettings()
     //  asked for before this editor has a peer, which is after construction.
     noteWindowScaling();
     settingsPanel_->refreshDiagnosticsLine();
+
+    // ERRA_SYNTH_SETUP_TAB=<0..3> lands on that partition of the parameter
+    // table. Same reason as ERRA_SYNTH_SETUP above: the overlay has no tab to
+    // select from outside and a screenshot test cannot click the strip, so
+    // without this flag three of the four pages have no photographable entry
+    // point at all. Out-of-range values are clamped rather than ignored, so a
+    // probe that asks for a page this build does not have still gets an image
+    // of the last one instead of silently photographing page 0.
+    if (const char* setupTab = std::getenv ("ERRA_SYNTH_SETUP_TAB"))
+        settingsPanel_->selectTab (juce::jlimit (0, 3, std::atoi (setupTab)));
+
+    // ERRA_SYNTH_SETUP_SNAP=<file.png> writes this overlay out as a PNG and does
+    // not photograph the screen. The difference matters: this build draws at the
+    // desktop scale into a window sized in logical pixels, so a screen grab of
+    // this page is both mis-aligned (JUCE re-positions the window after it is
+    // measured) and the wrong size - and the same trap is already documented for
+    // `page --snapshot`, which renders the component for exactly this reason.
+    // Asking the overlay to draw itself is the only image whose pixels are the
+    // layout's numbers.
+    if (const char* snap = std::getenv ("ERRA_SYNTH_SETUP_SNAP"))
+    {
+        const juce::String path (snap);
+
+        // Deferred by a frame or two rather than done here: openSettings() runs
+        // from the editor's constructor, before this tree has been laid out, and
+        // a snapshot taken then is a picture of zero-sized children.
+        juce::Timer::callAfterDelay (900, [safe = juce::Component::SafePointer<osui::SettingsOverlay> (settingsPanel_.get()),
+                                           path]
+        {
+            if (safe == nullptr)
+                return;
+
+            const auto image = safe->createComponentSnapshot (safe->getLocalBounds(), true, 1.0f);
+            const juce::File file { path };
+            file.getParentDirectory().createDirectory();
+            file.deleteFile();
+
+            if (juce::FileOutputStream stream { file }; stream.openedOk())
+            {
+                juce::PNGImageFormat png;
+                png.writeImageToStream (image, stream);
+            }
+        });
+    }
+
     repaint();
 }
 

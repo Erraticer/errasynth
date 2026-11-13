@@ -418,6 +418,23 @@ namespace osui
 
         int panelCount() const { return (int) entries_.size(); }
 
+        //  How tall the grid actually is, right now, for the page on screen.
+        //  The overlay draws a surface behind the table and sizes it from this
+        //  rather than from the space it was given: a page with one row of six
+        //  controls is a short plate, not a tall one that is 50% empty.
+        int contentHeight() const { return content_.getHeight(); }
+
+        //  Whether this page paints the sheet behind the panels itself. True
+        //  everywhere it has always been - a tab of the main editor fills its
+        //  whole page with kPageBg and that fill *is* the page. The SETTINGS
+        //  overlay is the exception: its sheet hugs the grid rather than the
+        //  space it was given, so the overlay draws that sheet and the page
+        //  must keep its hands off it. Measured before the flag existed: the
+        //  plate was laid out correctly (200px for a 196px grid) and painted
+        //  with juce::Colours::red, and not one red pixel reached the image,
+        //  because this fillAll covered it.
+        void setPageFillVisible (bool on) { pageFill_ = on; repaint(); }
+
         // Paging, for a page whose panels do not fit the height it is given.
         //
         // `groupOfPanel` is a partition of the panels in add order - panel i
@@ -456,6 +473,7 @@ namespace osui
         juce::OwnedArray<ParamPanel> panels_;
         std::vector<ParamPanel*> entries_;
         int gridCols_ = 1;
+        bool pageFill_ = true;
         bool fillHeight_ = false;
 
         // Empty unless setPanelGroups() was given a list that matches entries_.
@@ -476,6 +494,7 @@ namespace osui
     {
     public:
         explicit SettingsOverlay (ErraSynthAudioProcessor& proc);
+        ~SettingsOverlay() override;
 
         // SkinAware. CLOSE is drawn with the same computed face as the bar's
         // buttons - `neu::on()` chooses between two slots - so it is re-derived
@@ -495,24 +514,13 @@ namespace osui
         // to "show everything" rather than hiding what it does not know about.
         void applyPaging();
 
-        // Both views read the engine's own output history, and both have to be
-        // driven from the editor's timer. This runs only while the overlay is on
-        // screen, which is the point: an FFT nobody is looking at is wasted work.
-        //
-        // The scope is pumped for the same reason as the spectrogram, even though
-        // it is the cheaper of the two. syncFromEngine() on an EngineView is a
-        // bare repaint() - correct, but nothing calls it while the overlay is
-        // merely *visible*: the editor's timer polls pages_, modulePages_,
-        // trainPages_ and the dock, and the overlay's page is on none of those
-        // lists. Leaving the scope out of this call meant it repainted only when
-        // the window was invalidated for some unrelated reason, so a held note
-        // drew the buffer from whenever the last repaint happened to land.
-        void pumpAnalysis()
-        {
-            scope_.syncFromEngine();
-            spectrum_.update();
-            spectrum_.repaint();
-        }
+        // Brings one partition of the parameter table to the front. Exists for
+        // the screenshot probe: this overlay is not a tab, so `page` cannot
+        // reach it, and injected clicks never arrive (see the banner in
+        // ControlServer_Page.cpp). Without this only page 0 is photographable.
+        // Notifies, so the tab strip's onChange runs and the page is partitioned
+        // exactly as a click would have partitioned it.
+        void selectTab (int index) { setupTabs_.setCurrentIndex (index, true); }
 
         // Re-answers "does this folder actually resolve, and how much is in it"
         // for the three path boxes.  Called when the overlay opens and when a
@@ -537,9 +545,37 @@ namespace osui
         // exposes, and how many controls the engine has. Everything else the row
         // shows comes from the build stamp and the log folder.
         ErraSynthAudioProcessor& proc_;
+
+        //  One control kind on this card was a JUCE default and it showed: a
+        //  square tick box beside round knobs. A look-and-feel of this page's
+        //  own, rather than a change to the editor's - the editor's is every
+        //  page in the app, and this is one card.
+        //
+        //  Only the switch is drawn here. The buttons keep the editor's own
+        //  face, because that face already resolves `neu` against `flat` and a
+        //  second drawing of it would be a second answer to the same question -
+        //  their hierarchy is done with the accent and with type instead, in
+        //  refreshSkinColours().
+        struct Controls : public juce::LookAndFeel_V4
+        {
+            void drawToggleButton (juce::Graphics&, juce::ToggleButton&, bool over, bool down) override;
+            void drawButtonBackground (juce::Graphics&, juce::Button&, const juce::Colour&,
+                                       bool over, bool down) override;
+        };
+
+        Controls controls_;
+
         ParamPage page_;
         juce::TextButton close_ { "CLOSE" };
         juce::Rectangle<int> card_, header_;
+
+        //  The sheet the parameter table sits on. Its bounds are the page's,
+        //  remembered here because paint() cannot ask resized() for arithmetic
+        //  and this is the one rectangle on the card that has to be drawn rather
+        //  than laid out: it is the page colour panels are raised from, and it
+        //  stops where the grid stops instead of filling the card's whole lower
+        //  half. See SettingsOverlay::relayout() for how it is measured.
+        juce::Rectangle<int> pagePlate_;
 
         //  The page's own tab strip. Ten panels three across is four rows, and
         //  the tallest of them (VOICE) is taller than the whole page area, so
@@ -549,21 +585,32 @@ namespace osui
         //  given, and the strip says which three you are looking at.
         osui::SubTabStrip setupTabs_;
 
-        // The rules above the two bottom rows, remembered rather than recomputed
-        // in paint(): they are a function of the layout, and the layout is
-        // resized()'s business.
-        int diagRuleY_ = 0, libRuleY_ = 0;
+        //  Every number this page is laid out from. They were literals inline in
+        //  resized() - 154, 42, 62, 54, 74, 330 - and the next person had to
+        //  re-derive what each one meant. One place, named, so an edit to the
+        //  page's rhythm is an edit to the page's rhythm rather than to five
+        //  separate arithmetic expressions.
+        struct Layout
+        {
+            static constexpr int pad        = 16;   // card edge → content
+            static constexpr int header     = 22;
+            static constexpr int tabStrip   = 24;
+            static constexpr int sectionGap = 8;    // page → LIBRARY
+            static constexpr int blockGap   = 7;    // inside one block
+            static constexpr int title      = 14;   // a section's own heading row
+            static constexpr int row        = 22;   // one path row
+            static constexpr int switchRow  = 20;   // a capsule switch and its note
+            static constexpr int diagRow    = 22;
+            static constexpr int footer     = 12;
+            static constexpr int gutter     = 96;   // label column, right aligned
+            static constexpr int verdict    = 74;
+            static constexpr int libGap     = 12;   // between the two path columns
 
-        // Vital's ADVANCED page ends in an ANALYSIS box - an oscilloscope over
-        // a spectrogram, both fed from the engine's own output history. The
-        // engine has been recording that history all along; this is the first
-        // consumer the fork's own editor has had for it. They sit in the
-        // overlay's last grid cell, which the MORE catch-all never fills.
-        // They are constructed from the processor, which the overlay already
-        // has, so they are declared here and given their arguments in the
-        // constructor's initializer list.
-        AnalysisScopeView scope_;
-        AnalysisSpectrumView spectrum_;
+            //  Tight inside the library block and generous between blocks: six
+            //  gaps live in there, and six 8s is where the parameter table's
+            //  last row went.
+            static constexpr int libRowGap  = 6;
+        };
 
         // The library folders the AI's library_* tools browse. Empty means
         // "the usual Documents location"; edited here, saved by UiSettings.
@@ -625,6 +672,11 @@ namespace osui
         juce::TextButton saveDiag_ { "SAVE BUNDLE..." };
         std::unique_ptr<juce::FileChooser> diagChooser_;
 
+        //  Lays out everything under the header, in flow order. resized() calls
+        //  it, and so does anything that changes the visible group: switching
+        //  tabs re-lays the grid but not this overlay, and the sections under
+        //  the table have to follow the grid's new height.
+        void relayout();
         void saveDiagnostics();
         void writeDiagnostics (const juce::File& target);
 

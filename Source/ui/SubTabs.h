@@ -39,6 +39,20 @@ namespace osui
         int count() const { return (int) tabs_.size(); }
         int currentIndex() const { return current_; }
 
+        //  Fit each label to its own text instead of sharing the strip equally.
+        //  Four short words across a wide strip is 150 each even at 980 (the
+        //  width is capped below), which reads as four loose labels rather than
+        //  as one choice with four options. Off by default: the main tab strip
+        //  keeps its equal columns, because those line up with the panels under
+        //  them.
+        void setFitToText (bool should)
+        {
+            if (fitToText_ == should)
+                return;
+            fitToText_ = should;
+            repaint();
+        }
+
         void setCurrentIndex (int index, bool notify)
         {
             const int clamped = juce::jlimit (0, juce::jmax (0, count() - 1), index);
@@ -62,9 +76,6 @@ namespace osui
             if (tabs_.empty())
                 return;
 
-            const int w = tabWidth();
-            int x = 0;
-
             // ---- neumorphic path --------------------------------------------
             //  Only the selected tab is an object; the rest are text on the page.
             //  A strip of four raised pills would read as four buttons, and a tab
@@ -74,7 +85,7 @@ namespace osui
                 for (int i = 0; i < (int) tabs_.size(); ++i)
                 {
                     const auto& tab = tabs_[(size_t) i];
-                    juce::Rectangle<int> r (x, 0, w, getHeight());
+                    juce::Rectangle<int> r (xOf (i), 0, tabWidth (i), getHeight());
 
                     const bool selected = i == current_;
                     const bool hot = i == hover_;
@@ -90,11 +101,9 @@ namespace osui
                     }
 
                     g.setColour (selected ? osui::kHeadingText
-                                          : osui::kBodyText.withAlpha (hot ? 0.95f : 0.62f));
+                                          : osui::kBodyText.withAlpha (hot ? 0.80f : 0.50f));
                     g.setFont (osui::uifont::font (osui::metrics::kFontCaption, ((int) (selected ? juce::Font::bold : juce::Font::plain) != 0)));
                     g.drawText (tab.first, r.reduced (6, 0), juce::Justification::centred, false);
-
-                    x += w;
                 }
                 return;
             }
@@ -103,7 +112,7 @@ namespace osui
             for (int i = 0; i < (int) tabs_.size(); ++i)
             {
                 const auto& tab = tabs_[(size_t) i];
-                juce::Rectangle<int> r (x, 0, w, getHeight());
+                juce::Rectangle<int> r (xOf (i), 0, tabWidth (i), getHeight());
 
                 const bool selected = i == current_;
                 const bool hot = i == hover_;
@@ -122,11 +131,9 @@ namespace osui
                 }
 
                 g.setColour (selected ? osui::kHeadingText
-                                      : osui::kBodyText.withAlpha (hot ? 0.95f : 0.62f));
+                                      : osui::kBodyText.withAlpha (hot ? 0.80f : 0.50f));
                 g.setFont (osui::uifont::font (osui::metrics::kFontCaption, ((int) (selected ? juce::Font::bold : juce::Font::plain) != 0)));
                 g.drawText (tab.first, r.reduced (6, 0), juce::Justification::centred, false);
-
-                x += w;
             }
 
             // A hairline under the whole strip, so it reads as a divider between
@@ -165,23 +172,46 @@ namespace osui
         // A fixed width per tab rather than a share of the strip: a page whose
         // modules are named differently ("OSC 1" against "FILTER FX") should not
         // have its tabs move when one of them is added.
-        int tabWidth() const
+        int tabWidth (int index) const
         {
-            const int n = juce::jmax (1, count());
-            return juce::jmin (150, juce::jmax (56, getWidth() / n));
+            if (! fitToText_)
+            {
+                const int n = juce::jmax (1, count());
+                return juce::jmin (150, juce::jmax (56, getWidth() / n));
+            }
+
+            const auto face = osui::uifont::font (osui::metrics::kFontCaption, false);
+            const int text = (int) std::ceil (face.getStringWidthFloat (tabs_[(size_t) index].first));
+            return juce::jlimit (48, 220, text + 2 * kFitPadX);
+        }
+
+        int xOf (int index) const
+        {
+            int x = 0;
+            for (int i = 0; i < index && i < count(); ++i)
+                x += tabWidth (i);
+            return x;
         }
 
         int indexAt (int x) const
         {
             if (tabs_.empty() || x < 0)
                 return -1;
-            const int w = tabWidth();
-            const int index = x / juce::jmax (1, w);
-            return index < count() ? index : -1;
+
+            for (int i = 0; i < count(); ++i)
+            {
+                const int left = xOf (i);
+                if (x < left + tabWidth (i))
+                    return i;
+            }
+
+            return -1;
         }
 
         std::vector<std::pair<juce::String, ostheme::ThemeColour>> tabs_;
         int current_ = 0;
         int hover_ = -1;
+        bool fitToText_ = false;
+        static constexpr int kFitPadX = 13;
     };
 }
