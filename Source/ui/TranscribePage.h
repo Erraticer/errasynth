@@ -189,6 +189,16 @@ private:
         try harder" - no dialog, no undo, no second file. */
     void recut (int firstKeyShift, float sensitivityShift);
 
+    /** The result row's two "give me more/less" buttons, whose meaning depends on
+        what one key holds: sensitivity while every key is a hit, the merge
+        distance while every key is a sound. */
+    void nudge (bool more);
+
+    /** One key per sound or one per hit. A setting, not an action - but when a
+        kit is already on screen the new answer is cut straight away, because the
+        question the chips answer is "what should the keyboard hold". */
+    void setSoundMode (bool onePerSound);
+
     /** Which span the current scope chip selects. */
     bool   scopeWholeAvailable() const;
 
@@ -238,6 +248,7 @@ private:
     //  only on material longer than the roll can hold, the three knobs only
     //  after a cut has landed, the hand-over only when there is a kit to open.
     juce::TextButton scopeSel_, scopeAll_, moreHits_, fewerHits_, baseKey_, openKit_;
+    juce::TextButton perHit_, perSound_;
 
     //  And the one button that appears on a refusal instead of on a result:
     //  "cut anyway (64)", offered only when the refusal was the density guard -
@@ -284,6 +295,8 @@ private:
     int    kitFirstKey_ = 0;
     int    kitLastKey_ = 0;
     int    kitDropped_ = 0;      //  hits past the last key the kit was given
+    int    kitSounds_ = 0;       //  distinct sounds the grouping found (0 = one key per hit)
+    int    kitFolded_ = 0;       //  hits kept with the hit before them, too close to split
     double kitMs_ = 0.0;
     juce::String kitDetail_;     //  the detector's own sentence, on a refusal
 
@@ -301,6 +314,13 @@ private:
     bool   cutWholeFile_   = false;
     int    cutFirstKey_    = 36;
     float  cutSensitivity_ = 0.4f;
+
+    //  What one key holds, and - when it holds a sound - how far apart two hits
+    //  may be and still count as the same instrument. The mode survives a file
+    //  change (it is a way of working); the merge distance does not (it is a
+    //  setting arrived at for one take, like sensitivity).
+    bool   cutOnePerSound_ = true;
+    float  cutMergeDb_     = 4.5f;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TranscribePage)
 };

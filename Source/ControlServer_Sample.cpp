@@ -215,11 +215,20 @@ juce::String ControlServer::handleSample (const Json& request, const Json& envel
         //  answer, so the port and the page refuse the same material.
         const bool force = request.value ("force", false);
 
+        //  One key per sound, which is what the page does by default. A probe
+        //  that wants the raw one-hit-one-key table passes onePerSound=false;
+        //  keeping the default the same on both doors is the point, so a probe
+        //  measures what the user gets.
+        const bool onePerSound = request.value ("onePerSound", true);
+        const float soundMergeDb = (float) request.value ("soundMergeDb", 4.5);
+
         ErraSynthAudioProcessor::SliceKitReport report;
 
-        const bool ran = onMessageThread ([this, &report, &file, firstKey, maxKeys, sensitivity, force]
+        const bool ran = onMessageThread ([this, &report, &file, firstKey, maxKeys, sensitivity,
+                                           force, onePerSound, soundMergeDb]
             {
-                report = processor.sliceSampleToKit (file, firstKey, maxKeys, sensitivity, force);
+                report = processor.sliceSampleToKit (file, firstKey, maxKeys, sensitivity,
+                                                     force, onePerSound, soundMergeDb);
             }, 30000);
 
         if (! ran)
@@ -232,6 +241,8 @@ juce::String ControlServer::handleSample (const Json& request, const Json& envel
         b["lastKey"] = report.lastKey;
         b["onsetsFound"] = report.onsetsFound;
         b["droppedOver"] = report.droppedOver;
+        b["sounds"] = report.sounds;
+        b["foldedHits"] = report.foldedHits;
         b["forced"] = report.forced;
         b["forcePieces"] = report.forcePieces;
         b["replacedZones"] = report.replacedZones;
