@@ -137,6 +137,96 @@ SynthGuiInterface* VitalEngine::getGuiInterface()
     return owner_.guiInterface();
 }
 
+//==============================================================================
+//  Presets do not carry user-module state.
+//
+//  A preset is a document about the instrument: engine controls plus the
+//  modulation connections between them.  A wasm module's parameters are not in
+//  that set.  They belong to the *project* blob, where userModulesToJson() keys
+//  them by parameter address, deliberately - an address survives reordering,
+//  renaming and recompiling, a slot number survives none of those things.
+//
+//  Writing them into a preset as user_mod_<k>_param_<n> therefore bakes in the
+//  slot the module happened to occupy on the day the preset was saved.  Load
+//  that file with a different rack and the values land on whatever module now
+//  answers to slot k - a silent sabotage of a different patch.  Measured on the
+//  library that shipped this rule: 18 presets carried 64 zero-valued keys and
+//  Default.errasynth carried six live ones (slot 1, params 2..5/7/8), so this
+//  was not theoretical.
+//
+//  So the writer drops them and the reader (keepUserModuleState) fills the gap
+//  with whatever the rack holds at that moment: loading a preset leaves the
+//  modules alone.  Project save/load never comes through here - it uses
+//  stateToString() - so a project still keeps its module values.
+static bool isUserModuleKey (const std::string& key)
+{
+    return key.rfind ("user_mod_", 0) == 0;
+}
+
+static void stripUserModuleState (json& data)
+{
+    auto settings_it = data.find ("settings");
+    if (settings_it == data.end() || ! settings_it->is_object())
+        return;
+
+    json& settings = *settings_it;
+
+    for (auto it = settings.begin(); it != settings.end(); )
+    {
+        if (isUserModuleKey (it.key()))
+            it = settings.erase (it);
+        else
+            ++it;
+    }
+
+    //  A modulation whose destination is a module parameter is module state for
+    //  the same reason: it names slot k, not a module.  Saved, it would come
+    //  back attached to whichever module holds that slot next time.
+    auto modulations_it = settings.find ("modulations");
+    if (modulations_it != settings.end() && modulations_it->is_array())
+    {
+        json kept = json::array();
+        for (auto& modulation : *modulations_it)
+        {
+            const bool is_user_module_route =
+                modulation.is_object()
+                && modulation.count ("destination") == 1
+                && modulation["destination"].is_string()
+                && isUserModuleKey (modulation["destination"].get<std::string>());
+
+            if (! is_user_module_route)
+                kept.push_back (std::move (modulation));
+        }
+        *modulations_it = std::move (kept);
+    }
+}
+
+//  The reading half.  Files written before the rule above still name all 64
+//  controls, and LoadSave::loadControls() resets any control the document does
+//  not name - so a preset saved without them would zero every module parameter
+//  on load.  Fill in only the ones the document is missing, from the live
+//  controls: a new preset (no such keys) then leaves the rack untouched, and an
+//  old one keeps the values it wrote, which is what "do not sanitise the old
+//  files" means here.  Existing keys are never overwritten.
+static void keepUserModuleState (json& data, vital::control_map& controls)
+{
+    auto settings_it = data.find ("settings");
+    if (settings_it == data.end() || ! settings_it->is_object())
+        return;
+
+    json& settings = *settings_it;
+
+    for (auto& control : controls)
+    {
+        if (! isUserModuleKey (control.first))
+            continue;
+        if (settings.count (control.first))
+            continue;
+
+        settings[control.first] = control.second->value();
+    }
+}
+
 juce::String VitalEngine::stateToString()
 {
     json data = LoadSave::stateToJson (this, getCriticalSection());
@@ -148,6 +238,7 @@ juce::String VitalEngine::stateToStringForFile (const juce::File& target, juce::
 {
     json data = LoadSave::stateToJson (this, getCriticalSection());
     data["tuning"] = getTuning()->stateToJson();
+    stripUserModuleState (data);
 
     // Built in full first, moved out afterwards, and the move is the last thing
     // that touches the document: preset_assets::externalise() only assigns the
@@ -187,6 +278,12 @@ bool VitalEngine::loadPresetFile (const juce::File& f, std::string& error)
             return false;
         }
     }
+
+    //  Before the document reaches the engine: leave the rack's module values
+    //  alone.  See keepUserModuleState() - this has to happen after the asset
+    //  fold, which rewrites the sample field, and before loadFromJson(), which
+    //  is where loadControls() decides what a missing key means.
+    keepUserModuleState (parsed, getControls());
 
     if (! loadFromJson (parsed))
     {
