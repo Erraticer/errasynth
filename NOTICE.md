@@ -174,6 +174,23 @@ practice, and all of which is re-stated here in this plugin's own terms (steps,
 `pattern_set`, one pattern per layer). `write_a_chord_part.md` and the rest are
 written from general theory and contain nothing from that document at all.
 
+The set that tells it how to write a part - `write_a_bassline.md`,
+`write_a_beat.md` and `write_an_arp.md`, routed from
+`write_for_this_patch.md` - owes its **shape** to
+[`jeremyruppel/claude-collider`](https://github.com/jeremyruppel/claude-collider),
+`.claude/skills/songwriting/`, which is MIT: *Copyright (c) 2025 Jeremy Ruppel*.
+What came across is the division of the subject by *part* rather than by
+instrument, and three principles that are general practice anyway: keep each part
+in its own register, give one part the steady rhythm so another can syncopate it,
+and repeat once before you vary. No text is reproduced, and the numbers here are
+not theirs - they are this engine's: steps and ticks, `pattern_set`'s four
+fields, the `swing` scale from 0 to half a step, and a measured velocity that is
+a modulation source rather than a volume.
+
+Where a number is a convention rather than a rule - a note held for roughly half
+to ninety percent of its slot, a staccato near a third - it is recorded because
+it is checkable against the grid, not because it was quoted from anywhere.
+
 Deliberately, nothing in this directory is taken from CC-BY-SA or share-alike
 material (Wikipedia, Open Music Theory and the like), and no exercise, example or
 example melody from any published method book is copied. Rules and facts are not

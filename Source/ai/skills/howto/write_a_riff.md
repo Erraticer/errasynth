@@ -21,6 +21,11 @@ This page is about the notes showing the patch off. If what they want is a line
 they can hum back, that is `write_a_melody`; if they asked for a progression to
 sit under something, that is `write_a_chord_part`.
 
+And if you have not measured the patch yet, read `write_for_this_patch` first.
+The envelope decides whether sixteenths exist for this sound at all, and a
+bassline, a beat and an arp each have their own page there. Write for the patch
+you loaded, not for the genre the preset name hints at.
+
 ## The sequence
 
 1. **`pattern_get` first, always.** `pattern_set` replaces the roll - it does not
@@ -32,8 +37,9 @@ sit under something, that is `write_a_chord_part`.
    how many steps the loop is.
 3. **A note is `{start, pitch, velocity, length}`** - all of them in steps except
    `pitch`, which is a MIDI number (60 is middle C). `velocity` is 0..1.
-4. **`swing` 0..1** pushes every second step late; around 0.5 is the shuffle
-   feel.
+4. **`swing` 0..1** delays the odd steps by up to half a step: 0 straight,
+   about 0.3 a light push, 0.67 the triplet shuffle. Do not treat 0.5 as
+   "neutral" - half of half a step is already a shuffle.
 5. **`note_on` it before you call it done.** A line you have not heard is a
    guess, the same as a patch you have not heard.
 

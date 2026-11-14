@@ -39,6 +39,14 @@ Four ways to develop it, in the order they usually work:
 - fragment it - keep the first two notes, drop the rest, then silence
 - sequence it up a third, once; twice in a row is an exercise
 
+## A melody may be two notes thick
+
+Doubling the line an octave up, or putting the fifth under a long note, is still
+one line: it is a colour, not a harmony, and it costs nothing in clarity. What
+breaks it is holding a chord for a whole bar while the tune keeps moving - at
+that point you are writing `write_a_chord_part` and the melody has become a
+texture.
+
 ## Contour
 
 Steps are glue, leaps are punctuation. A line made of leaps is an arpeggio, not a

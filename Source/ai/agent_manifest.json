@@ -105,6 +105,30 @@
       "scope": []
     },
     {
+      "id": "write_for_this_patch",
+      "file": "skills/howto/write_for_this_patch.md",
+      "type": "howto",
+      "scope": ["env_1_*", "polyphony", "portamento_*", "sample_*"]
+    },
+    {
+      "id": "write_a_bassline",
+      "file": "skills/howto/write_a_bassline.md",
+      "type": "howto",
+      "scope": []
+    },
+    {
+      "id": "write_a_beat",
+      "file": "skills/howto/write_a_beat.md",
+      "type": "howto",
+      "scope": ["velocity_track"]
+    },
+    {
+      "id": "write_an_arp",
+      "file": "skills/howto/write_an_arp.md",
+      "type": "howto",
+      "scope": []
+    },
+    {
       "id": "measure",
       "file": "skills/howto/measure.md",
       "type": "howto",
