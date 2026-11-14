@@ -96,7 +96,7 @@ AI 页 ⇒ `run()` 的 worker。两个都不是消息线程 —— 这是 `analy
 
 | 关卡 | 命令 | 判据 | **它盲在哪** |
 |---|---|---|---|
-| 1. 文档校验 | 构建时自动跑 | `13 documents + persona`，0 FATAL 0 WARN | 只查文档，不查代码 |
+| 1. 文档校验 | 构建时自动跑 | `19 documents + persona`，0 FATAL 0 WARN | 只查文档，不查代码 |
 | 2. 构建 | `scripts/build-line.ps1 -BuildTree <树>` | 日志末行 `exit=0`，0 个 `error C` | 编过 ≠ 行为对 |
 | 3. 离线断言 | `tools/ai_provider_test.ps1` | **读 `checks=N pass=N fail=0`**，不是 `RESULT: PASS` | ⚠️ 独立 TU，**碰不到 `AiPage.h`** ⇒ 工具定义/分发全在盲区 |
 | 4. 真机 | 见下 | 脚本的 `checks=` 行 | 只在 stub 严格的范围内有效 |
