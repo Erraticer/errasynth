@@ -93,6 +93,18 @@
       "scope": []
     },
     {
+      "id": "write_a_melody",
+      "file": "skills/howto/write_a_melody.md",
+      "type": "howto",
+      "scope": []
+    },
+    {
+      "id": "write_a_chord_part",
+      "file": "skills/howto/write_a_chord_part.md",
+      "type": "howto",
+      "scope": []
+    },
+    {
       "id": "measure",
       "file": "skills/howto/measure.md",
       "type": "howto",

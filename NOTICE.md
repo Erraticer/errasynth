@@ -156,7 +156,31 @@ importer. Those tables were **transplanted from the serum2vital project (GPLv3,
 Ben Tesser)** — they are not extracted from Xfer's binaries. See the header
 comment in that file.
 
-## 6. Trademarks
+## 6. The assistant's knowledge documents
+
+`Source/ai/prompts/` and `Source/ai/skills/` are compiled into the plugin and
+read by the assistant at run time: the persona, the parameter references, and the
+how-tos that tell it how to build a sound and write a part. They are this
+project's own writing and are covered by its GPLv3 grant like the rest of the
+source.
+
+One of them, `skills/howto/write_a_melody.md`, had its **structure** informed by
+[`jeffreytse/grimoire-core`](https://github.com/jeffreytse/grimoire-core),
+`skills/music/theory/write-melody`, which is MIT: *Copyright (c) 2026 Jeffrey
+Tse*. No text from it is reproduced. What came across is the order of the ideas -
+a motif of a few notes, exact repetition before development, one climax in the
+last third, a phrase that asks and then answers - all of which is general
+practice, and all of which is re-stated here in this plugin's own terms (steps,
+`pattern_set`, one pattern per layer). `write_a_chord_part.md` and the rest are
+written from general theory and contain nothing from that document at all.
+
+Deliberately, nothing in this directory is taken from CC-BY-SA or share-alike
+material (Wikipedia, Open Music Theory and the like), and no exercise, example or
+example melody from any published method book is copied. Rules and facts are not
+protected by copyright and wording is, so the safest route and the one taken here
+is: read for the ideas, write the words ourselves.
+
+## 7. Trademarks
 
 - **vital** is a project by Matt Tytel. ErraSynth is a fork of it and is not
   affiliated with or endorsed by its author.
@@ -165,7 +189,7 @@ comment in that file.
   formats those products write, in order to interoperate with them.
 - **JUCE** is a trademark of Raw Material Software Limited.
 
-## 7. Not in this repository
+## 8. Not in this repository
 
 - **VST2 SDK headers.** Steinberg's licence forbids redistributing them, so they
   are not committed; a VST2 build needs the user to supply them (see `README.md`).

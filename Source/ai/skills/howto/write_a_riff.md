@@ -17,6 +17,10 @@ to somebody else's work. Offer first, write after - and say what the riff would
 be ("a four-note hook on the offbeats"), because "want a riff?" is not an offer
 anyone can answer.
 
+This page is about the notes showing the patch off. If what they want is a line
+they can hum back, that is `write_a_melody`; if they asked for a progression to
+sit under something, that is `write_a_chord_part`.
+
 ## The sequence
 
 1. **`pattern_get` first, always.** `pattern_set` replaces the roll - it does not
