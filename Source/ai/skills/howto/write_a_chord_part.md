@@ -72,7 +72,7 @@ Four bars, one chord per bar unless said otherwise.
      [48,47,.8,16],[48,50,.8,16],[48,55,.8,16]]
 
 Read down the columns: the bottom holds C then walks to B, the middle holds E
-then steps up, the top holds G then A. Nothing jumps.
+then moves by step, the top holds G then A. Nothing jumps.
 
 A pad fills the bar; a stab wants a sixteenth and silence. Which is a question
 about the patch - ask what has been made.

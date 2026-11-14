@@ -48,8 +48,8 @@ chosen rather than accidental.
 Three leaps in the same direction, and the ear stops hearing a line and starts
 hearing a chord.
 
-Range: keep the whole thing inside five to seven scale degrees. A hook wider than
-six is hard to remember even when it is easy to sing.
+Range: keep the whole thing inside a fifth to a seventh. A hook wider than a
+sixth is hard to remember even when it is easy to sing.
 
 ## The top note
 
