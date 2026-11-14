@@ -305,6 +305,10 @@ namespace osui
         // A step from osui::kMascotScales, asked for by the Size menu. The
         // window owns the size, so it is the one that resizes and persists.
         std::function<void(float)> onScaleRequest;
+        // Switches the two analyse views on or off, asked for by the Analysis
+        // menu item. Same reason it goes through the window as the size does:
+        // the views change the height, and the height is the window's business.
+        std::function<void(bool)> onAnalysisRequest;
 
         //  The step this body is drawing at. It is the window's size, so the
         //  body cannot derive it and is told instead - one number, one place it
@@ -381,6 +385,10 @@ namespace osui
 
     private:
         void applyMascotScale (float scale);
+        //  Re-sizes from the current settings: the scale step and whether the
+        //  two analyse views are on. Both change the height, and both have to go
+        //  through the same clamping and off-screen fallback.
+        void applyLayout();
 
         MascotBody* body_ = nullptr;    // owned by setContentOwned
     };

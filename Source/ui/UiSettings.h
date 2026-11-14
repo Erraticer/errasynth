@@ -513,6 +513,25 @@ namespace osui
             mascotScale_ = s; save();
         }
 
+        // ---- whether the desktop window carries the two analyse views --------
+        //  Off by default. The window's job is to be a character standing on the
+        //  desktop; a pair of graphs under it turns that into a small dashboard,
+        //  and a dashboard is what someone wants some of the time rather than
+        //  what they want up permanently. They were moved here from the SETTINGS
+        //  card because a scope is worth watching while playing - this keeps
+        //  that, without spending the window's height on it by default.
+        //
+        //  A settings file that predates this key reads as false, which is the
+        //  deliberate direction: an install that has never seen the key is one
+        //  that has never had these views on the desktop either.
+        bool mascotAnalysis() const { return mascotAnalysis_; }
+
+        void setMascotAnalysis (bool on)
+        {
+            if (on == mascotAnalysis_) return;
+            mascotAnalysis_ = on; save();
+        }
+
         // ---- the ROLL page's display switches --------------------------------
         //  Small choices about how the step grid is drawn and how its edits
         //  snap. They are preferences rather than preset state for the reason
@@ -781,6 +800,10 @@ namespace osui
                 mascotName_ = obj->getProperty ("mascotName").toString();
             if (obj->hasProperty ("mascotScale"))
                 mascotScale_ = snapMascotScale ((float) (double) obj->getProperty ("mascotScale"));
+            //  Absent reads as false, which is what a file written before these
+            //  views existed should mean: that install has never had them on.
+            if (obj->hasProperty ("mascotAnalysis"))
+                mascotAnalysis_ = (bool) obj->getProperty ("mascotAnalysis");
 
             // hasProperty for all three, and it matters most for rollFlags: its
             // default has six bits set, so reading an absent key blind would
@@ -857,6 +880,7 @@ namespace osui
             obj->setProperty ("mascotY", mascotY_);
             obj->setProperty ("mascotName", mascotName_);
             obj->setProperty ("mascotScale", mascotScale_);
+            obj->setProperty ("mascotAnalysis", mascotAnalysis_);
             obj->setProperty ("rollFlags", rollFlags_);
             obj->setProperty ("rollContrast", rollContrast_);
             obj->setProperty ("rollKeyLabels", rollKeyLabels_);
@@ -910,6 +934,7 @@ namespace osui
         int mascotY_ = -1;
         juce::String mascotName_ { "Default" };   // the shipped character's folder
         float mascotScale_ = 1.0f;                // one of kMascotScales; 1.0 is the designed size
+        bool  mascotAnalysis_ = false;            // the two views under the character
 
         // The piano roll's edit settings. Snap 0 = one step: the grid the page
         // has always drawn, so the model's new precision costs nothing until
