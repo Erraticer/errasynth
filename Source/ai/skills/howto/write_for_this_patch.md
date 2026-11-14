@@ -3,7 +3,7 @@ name: write_for_this_patch
 type: howto
 scope: [env_1_*, polyphony, portamento_*, sample_*]
 when: 要在钢琴窗里给某个音色写音符之前 —— 先量这个音色允许写什么，再决定写成低音、节奏、琶音还是旋律
-tools: get, preset_read, pattern_get, pattern_set, note_on, note_chord, sound_off, measure
+tools: get, preset, library_preset_read, pattern_get, pattern_set, note_on, note_chord, sound_off, measure
 version: 1
 ---
 
@@ -27,8 +27,11 @@ So `get` first. Four reads decide most of what you are allowed to write:
 
 Then two flags: `sample_on` with `sample_keytrack` both at 1 means pitch is
 playback speed, so a melody retunes the sample. Stay near its root or treat it
-as texture. `preset_read` also returns the patch's own notes - when they say
-"slow swell", that is the same fact in words.
+as texture.
+
+The patch also has a description. `preset` names what is loaded, and
+`library_preset_read` that name returns the author's own `notes` - when they say
+"slow swell, play it long", that is the four numbers above said in words.
 
 ## Polyphony is allowed. Two jobs are not.
 
