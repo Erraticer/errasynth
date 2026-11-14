@@ -615,8 +615,14 @@ namespace osui
             // hand, which is the question a dot raises. Between dots the
             // picture's own line comes back.
             if (h >= 0 && grabs_[(size_t) h].what.isNotEmpty())
-                setTooltip ("Drag to move " + grabs_[(size_t) h].what
-                            + " - double-click to reset");
+            {
+                juce::String tip = "Drag to move " + grabs_[(size_t) h].what
+                                 + " - double-click to reset";
+                const juce::String extra = handleTip (h);
+                if (extra.isNotEmpty())
+                    tip += ", " + extra;
+                setTooltip (tip);
+            }
             else
                 setTooltip (idleTip_);
 
@@ -764,6 +770,40 @@ namespace osui
         }
 
         void mouseExit (const juce::MouseEvent&) override { clearHover(); }
+
+        //  A third gesture, for the one parameter the two axes had no room for.
+        //  On the EQ that is the band's Q: a bell's width is the shape of the
+        //  curve, not a place on it, so there is no dot to put a hand on. While
+        //  the picture is the whole band - no drawer open - the wheel is the
+        //  only input left, and it is what lets the shut band still reach nine
+        //  of the twelve parameters instead of six.
+        //
+        //  Returns whether the view wanted the notch, so a picture with nothing
+        //  to scroll does not swallow one.
+        virtual bool wheelGrab (int, int) { return false; }
+
+        //  What the wheel does on this dot, for the tooltip. A picture whose
+        //  handles carry exactly two parameters each has nothing to add here,
+        //  and the other eight say nothing.
+        virtual juce::String handleTip (int) { return {}; }
+
+        void mouseWheelMove (const juce::MouseEvent& e,
+                             const juce::MouseWheelDetails& w) override
+        {
+            if (! editable_)
+                return;
+
+            const int h = grabAt (e.position.toFloat());
+            if (h < 0)
+                return;
+
+            //  One notch is one step whichever way the platform reports it: a
+            //  trackpad's fractional deltas would otherwise make the step depend
+            //  on how fast the hand moved.
+            const int steps = w.deltaY > 0.0f ? 1 : (w.deltaY < 0.0f ? -1 : 0);
+            if (steps != 0 && wheelGrab (h, steps))
+                repaint();
+        }
 
         void setCaption (juce::String text)
         {
@@ -12121,7 +12161,7 @@ namespace osui
         {
             EngineView::setEditable (on);
             setIdleTip (on ? "Band shape - drag a handle sideways to move its corner,"
-                             " up and down for its gain"
+                             " up and down for its gain, wheel for its Q"
                            : "The bands, from their own settings");
         }
 
@@ -12193,6 +12233,31 @@ namespace osui
             return true;
         }
 
+        //  The band's Q, on the wheel. There is no dot for it: a bell's width is
+        //  the shape of the curve rather than a place on it, which is why the
+        //  old grid had to carry it as a knob. 0.02 a notch across a 0..1
+        //  parameter is fifty notches end to end - the same order as a dial's
+        //  travel, so it is adjustable rather than only nudgeable.
+        bool wheelGrab (int h, int steps) override
+        {
+            if (h < 0 || h >= (int) bands_.size() || ! bands_[(size_t) h].hasReso)
+                return false;
+
+            if (! fxview::nudge (proc_, bands_[(size_t) h].prefix + "resonance",
+                                 (float) steps * 0.02f))
+                return false;
+
+            syncFromEngine();
+            return true;
+        }
+
+        juce::String handleTip (int h) override
+        {
+            return (h >= 0 && h < (int) bands_.size() && bands_[(size_t) h].hasReso)
+                     ? juce::String ("wheel for Q")
+                     : juce::String();
+        }
+
         void syncFromEngine() override
         {
             const Settings s = read();
@@ -12227,11 +12292,32 @@ namespace osui
             // deliberately *not* the same one: this picture is a gain curve, so
             // it is read in its own window and unity is the middle line - see
             // fxview::DbWindow::gain, and window_ for where the range comes from.
+            //
+            //  The grid stops eleven pixels short of the bottom, because that
+            //  strip is where the decades are named. Three unlabelled uprights
+            //  are three lines; a corner cannot be read off them without
+            //  counting decades, which is exactly what an EQ is not.
+            const float axisY = r.getBottom() - 11.0f;
+
             g.setColour (osui::kBody.withAlpha (0.18f));
             for (double hz = 100.0; hz < fxview::kFMax; hz *= 10.0)
-                g.drawVerticalLine ((int) fxview::xForHz (r, hz), r.getY(), r.getBottom());
+                g.drawVerticalLine ((int) fxview::xForHz (r, hz), r.getY(), axisY);
             g.setColour (osui::kBody.withAlpha (0.35f));
             g.drawHorizontalLine ((int) fxview::yForDb (r, 0.0, window_), r.getX(), r.getRight());
+
+            {
+                static const char* words[] = { "100", "1k", "10k" };
+                g.setColour (osui::kOffText.withAlpha (0.85f));
+                g.setFont (osui::labelFont (8.0f));
+                for (int i = 0; i < 3; ++i)
+                {
+                    const double hz = i == 0 ? 100.0 : (i == 1 ? 1000.0 : 10000.0);
+                    g.drawText (words[i],
+                                juce::Rectangle<float> (fxview::xForHz (r, hz) - 15.0f,
+                                                        axisY + 1.0f, 30.0f, 10.0f),
+                                juce::Justification::centred, false);
+                }
+            }
 
             const juce::Path p = buildCurve (r, shown_, window_);
 
@@ -12246,6 +12332,8 @@ namespace osui
                 // bands are, and the dials beside it still edit them.
                 for (int i = 0; i < (int) grabs().size(); ++i)
                     fxview::drawHandle (g, grabs()[(size_t) i].at, accent_.base, hovered() == i);
+
+                drawBandLabels (g, r);
                 return;
             }
 
@@ -12254,7 +12342,11 @@ namespace osui
             filled.lineTo (r.getX(), fxview::yForDb (r, window_.bottom, window_));
             filled.closeSubPath();
 
-            g.setColour (accent_.base.withAlpha (neu::areaAlpha (0.14f)));
+            //  0.22 rather than the 0.14 the filter pictures use: this curve is
+            //  read against a window only +/-15dB tall, so the area under it is
+            //  a third of the height a filter's band fills, and at 0.14 the fill
+            //  was the same colour as the panel.
+            g.setColour (accent_.base.withAlpha (neu::areaAlpha (0.22f)));
             g.fillPath (filled);
             g.setColour (accent_.base.withAlpha (0.28f));
             g.strokePath (p, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved,
@@ -12268,6 +12360,58 @@ namespace osui
             // eight pictures, and the one under the hand is the one drawn lit.
             for (int i = 0; i < (int) grabs().size(); ++i)
                 fxview::drawHandle (g, grabs()[(size_t) i].at, accent_.base, hovered() == i);
+
+            drawBandLabels (g, r);
+        }
+
+        //  What each dot is. Three identical rings say "there are three bands"
+        //  and nothing else - not which one is under the hand, not what it is
+        //  set to. The band's own word, its corner and its gain, beside the dot:
+        //  the name the drawer shows and the number the knob holds, on the
+        //  picture, so the closed band reads without opening anything.
+        void drawBandLabels (juce::Graphics& g, juce::Rectangle<float> r)
+        {
+            if (shown_.bands.empty())
+                return;
+
+            g.setFont (osui::labelFont (8.5f));
+
+            const int n = juce::jmin ((int) grabs().size(), (int) shown_.bands.size());
+            for (int i = 0; i < n && i < (int) bands_.size(); ++i)
+            {
+                const BandSettings& bs = shown_.bands[(size_t) i];
+                const juce::Point<float> at = grabs()[(size_t) i].at;
+
+                const char* name = bands_[(size_t) i].prefix == "eq_band_" ? "MID"
+                                 : (bands_[(size_t) i].prefix == "eq_low_" ? "LOW" : "HIGH");
+
+                const int db = juce::roundToInt (bs.gain);
+                //  The word and the number only. The corner is already the dot's
+                //  x - the decade labels underneath say what that x means - and
+                //  three labels carrying a frequency each would overlap at the
+                //  100-200px the bands sit apart on a 632px picture.
+                const juce::String text = juce::String (name) + "  "
+                                        + (db > 0 ? "+" : "") + juce::String (db) + "dB";
+
+                const float w = 54.0f, h = 11.0f;
+                const float x = juce::jlimit (r.getX() + 1.0f,
+                                              juce::jmax (r.getX() + 1.0f, r.getRight() - w - 1.0f),
+                                              at.x - w * 0.5f);
+
+                //  On the side the curve is not. A cut sits below the line and a
+                //  boost above it, so the label follows the band rather than a
+                //  fixed rule - three labels all placed above their dots put the
+                //  middle one straight through the notch it was describing.
+                float y = bs.gain >= 0.0f ? at.y - h - 6.0f : at.y + 7.0f;
+                if (y < r.getY() + 1.0f)
+                    y = at.y + 7.0f;
+                if (y + h > r.getBottom() - 12.0f)
+                    y = at.y - h - 6.0f;
+
+                g.setColour (accent_.tip.withAlpha (hovered() == i ? 1.0f : 0.85f));
+                g.drawText (text, juce::Rectangle<float> (x, y, w, h),
+                            juce::Justification::centred, false);
+            }
         }
 
     private:
