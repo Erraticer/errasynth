@@ -328,11 +328,67 @@ namespace osui
         //  pack on first run (ErraSynthAudioProcessor::ensureFactoryMascot).
         void loadCharacter (const juce::String& name);
         void selectCharacter (const juce::String& name);
-        void paintPack (juce::Graphics&, juce::Rectangle<int> stage);
-        void paintVector (juce::Graphics&, juce::Rectangle<int> stage);
+        void paintPack (juce::Graphics&, juce::Rectangle<int> stage, juce::Rectangle<int> reflect);
+        void paintVector (juce::Graphics&, juce::Rectangle<int> stage, juce::Rectangle<int> reflect);
+
+        //  Everything this window shows, into whatever context is given. paint()
+        //  is not where the window is drawn any more - see blitToWindow - but the
+        //  snapshot hook and the non-Windows path still go through here, and one
+        //  function that both call is the only way those two cannot drift.
+        void paintContent (juce::Graphics&);
+
+        //  Puts paintContent's output on the screen.
+        //
+        //  Not through the peer: this window is per-pixel transparent, and a
+        //  per-pixel transparent JUCE window paints into a DIB it then hands to
+        //  UpdateLayeredWindow - and a bitmap drawn into that DIB never arrives.
+        //  Shapes, text and gradients do; a character frame does not. So the
+        //  frame is rendered into an image of our own and uploaded here.
+        void blitToWindow();
+
+        //  blitToWindow, but after the current message finishes. Used from
+        //  paint(), because JUCE uploads its own (transparent) DIB after paint()
+        //  returns, and the two uploads have to be in that order.
+        void requestBlit();
+
+        //  The last row of a frame that has anything in it. A pack frame is a
+        //  canvas, not a silhouette - the author leaves transparent margin under
+        //  the character - and a mirror anchored to the frame's edge hangs below
+        //  the feet by however much margin there happens to be.
+        int contentBottomFor (const juce::Image& frame);
+
+        //  The mirrored, faded copy of one frame that sits under the character.
+        //  Built from the frame that is on screen and kept until the animation
+        //  moves to the next one - see the definition for why it is not rebuilt
+        //  per repaint.
+        const juce::Image& reflectionFor (const juce::Image& frame, int contentBottom, int rows);
 
         osui::mascot::Pack pack_;
         juce::String       packError_;
+
+        //  The frame the cached answers were derived from, and what they were.
+        //  The frame is the key and not enough on its own for the reflection:
+        //  the same frame at another scale is a reflection of a different height,
+        //  and reusing the old one would draw it at the wrong aspect.
+        const void* feetFrame_  = nullptr;
+        int         feetRow_    = 0;
+        const void* reflFrame_  = nullptr;
+        int         reflBottom_ = 0;
+        int         reflRows_   = 0;
+        juce::Image refl_;
+
+        //  The upload path. The image is ours (a software image, so drawing a
+        //  bitmap into it works); the three void* are the GDI objects that carry
+        //  it to the window - a DC, a DIB section and its pixels - recreated only
+        //  when the window changes size. Kept as void* so this header does not
+        //  start needing windows.h.
+        juce::Image blitImage_;
+        void*       blitDc_     = nullptr;
+        void*       blitBitmap_ = nullptr;
+        void*       blitBits_   = nullptr;
+        int         blitW_      = 0;
+        int         blitH_      = 0;
+        bool        blitQueued_ = false;
 
         ErraSynthAudioProcessor& proc_;
 
@@ -359,6 +415,16 @@ namespace osui
         double idlePhase_ = 0.0;    // free-running, for a stopped transport
         bool   moving_ = false;     // did the song position change this tick
         bool   closeHot_ = false;   // is the pointer over the x
+        //  Is the pointer anywhere in this window's rectangle. Separate from
+        //  closeHot_, which is about one small box: everything the body has to
+        //  say about the window - the x and the tempo - is said on hover, because
+        //  a character sitting on the desktop should be a character and not a
+        //  panel.
+        //
+        //  Read off the cursor in blitToWindow rather than from mouse events,
+        //  because most of this window is transparent and the pointer crossing
+        //  the empty parts produces no events at all.
+        bool   hover_    = false;
         float  scale_  = 1.0f;      // one of osui::kMascotScales; see setMascotScale
         juce::Point<int> dragFrom_, windowAt_;
     };

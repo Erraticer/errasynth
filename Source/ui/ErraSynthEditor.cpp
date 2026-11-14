@@ -21,6 +21,24 @@
 #include "../PresetAssets.h"          // M3: when a preset becomes two things on disk
 #include "synth_constants.h"          // vital::kMaxModulationConnections
 
+//  The one place the mascot window needs Win32 directly: it uploads its own
+//  pixels (see MascotBody::blitToWindow). The header keeps those members as
+//  void* so this stays local to this file - every other translation unit that
+//  includes it would otherwise inherit these macros.
+//
+//  Lean and NOMINMAX so windows.h brings GDI without winsock, OLE or the min/max
+//  macros. It goes after the project's own headers for the same reason: nothing
+//  that was already parsed can be rewritten by what it defines.
+#if JUCE_WINDOWS
+ #ifndef WIN32_LEAN_AND_MEAN
+  #define WIN32_LEAN_AND_MEAN
+ #endif
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
+ #include <windows.h>
+#endif
+
 // ============================================================================
 //  PresetBar
 // ============================================================================
@@ -120,9 +138,10 @@ namespace osui
         //  (docs/MASCOT_FORMAT.md 6.1):
         //
         //      120 = 6 x 2 + 108              (width)
-        //      196 = 6 x 2 + 88 + 36 + 4 + 36 + 20
-        //                                     (height; 88 of canvas, two analysis
-        //                                      slots of 36 with a 4 gap, 20 strip)
+        //      226 = 6 x 2 + 88 + 30 + 36 + 4 + 36 + 20
+        //                                     (height; 88 of canvas, 30 of
+        //                                      reflection, two analysis slots of
+        //                                      36 with a 4 gap, 20 strip)
         //
         //  Which is why scaling the window is *not* 120 * factor: the padding
         //  and the strip scale with it. Only multiplying 120 leaves the canvas
@@ -138,11 +157,19 @@ namespace osui
         constexpr int kMascotCanvasH = 88;
         constexpr int kMascotScopeH  = 36;   // one picture, under the character
         constexpr int kMascotScopeGap = 4;
+        //  The band under the character that holds its reflection.  A third of
+        //  the canvas: enough for the mirror to read as one, short enough that
+        //  the character is still the thing the window is about.  It is a band of
+        //  its own rather than part of the canvas because the stage centres the
+        //  frame inside itself - a reflection drawn at the stage's edge would
+        //  hang below the feet by however much that centring left spare.
+        constexpr int kMascotReflectH = 30;
 
         struct MascotMetrics
         {
             int pad, strip, canvasW, canvasH;
-            int slot,     // one picture
+            int reflect,  // the band under the character that holds its mirror
+                slot,     // one picture
                 gap,      // between the two
                 analysis, // both pictures and the gap
                 width, height;
@@ -157,6 +184,7 @@ namespace osui
             m.canvasH = juce::roundToInt ((float) kMascotCanvasH  * scale);
             m.slot    = juce::roundToInt ((float) kMascotScopeH   * scale);
             m.gap     = juce::roundToInt ((float) kMascotScopeGap * scale);
+            m.reflect = juce::roundToInt ((float) kMascotReflectH * scale);
 
             //  Nothing, or both pictures and the gap between them. The views are
             //  off by default (UiSettings::mascotAnalysis), so the ordinary
@@ -172,7 +200,7 @@ namespace osui
             //  the height as the authority instead would round the other way and
             //  leave a one-pixel band of background down one side.
             m.width  = m.pad * 2 + m.canvasW;
-            m.height = m.pad * 2 + m.canvasH + m.analysis + m.strip;
+            m.height = m.pad * 2 + m.canvasH + m.reflect + m.analysis + m.strip;
             return m;
         }
 
@@ -273,6 +301,16 @@ namespace osui
     MascotBody::~MascotBody()
     {
         stopTimer();
+
+       #if JUCE_WINDOWS
+        //  The DC, the DIB and its pixels outlive the window by nothing: they are
+        //  ours, not the peer's, so nothing else is going to free them.
+        if (blitBitmap_ != nullptr)
+            DeleteObject ((HBITMAP) blitBitmap_);
+
+        if (blitDc_ != nullptr)
+            DeleteDC ((HDC) blitDc_);
+       #endif
     }
 
     //  The two pictures, under the character and above the readout. Their
@@ -286,6 +324,7 @@ namespace osui
         auto stage = getLocalBounds().reduced (m.pad, m.pad);
         stage.removeFromBottom (m.strip);                     // the BPM readout
         auto analysis = stage.removeFromBottom (m.analysis);
+        stage.removeFromBottom (m.reflect);                   // the mirror
 
         //  Switched off rather than merely zero-sized: an EngineView still runs
         //  its own paint and (for the spectrum) its own FFT if it believes it is
@@ -408,23 +447,243 @@ namespace osui
         if (scope_.isVisible())    scope_.syncFromEngine();
         if (spectrum_.isVisible()) spectrum_.update();
 
-        repaint();
+        //  The tick is what moves the character and the upload is what makes it
+        //  visible - not a repaint, which would only ask the peer to draw into a
+        //  DIB a frame cannot survive (see paint / blitToWindow). With both
+        //  pictures off nothing else is painting this window, so this is the only
+        //  thing keeping it on screen.
+        blitToWindow();
     }
 
+    //  The window's paint is a hand-off, not a drawing.
+    //
+    //  This window is per-pixel transparent, and in this JUCE a bitmap drawn
+    //  into the DIB that the peer hands to UpdateLayeredWindow never reaches the
+    //  screen - shapes, text and gradients arrive, a character frame does not,
+    //  which was measured one primitive at a time (fillRect / fillEllipse /
+    //  setGradientFill / drawText all land; drawImage and drawImageAt, from any
+    //  source and at any quality, do not). So the pixels are uploaded by
+    //  blitToWindow instead, out of an image of our own, and what JUCE uploads
+    //  here is an empty window.
+    //
+    //  It still has to be *asked* to finish first: the peer uploads its own DIB
+    //  after paint() returns, so blitting from inside paint() would be undone.
+    //  requestBlit defers ours to the next message, which is after that upload
+    //  and still inside the same frame - see the ordering note there.
     void MascotBody::paint (juce::Graphics& g)
     {
-        const auto m = mascotMetrics (scale_, UiSettings::get().mascotAnalysis());
-        const auto card = getLocalBounds().toFloat().reduced (0.5f);
+       #if JUCE_WINDOWS
+        juce::ignoreUnused (g);
+        requestBlit();
+       #else
+        //  Everywhere else the peer's own painting is the whole story, so draw.
+        paintContent (g);
+       #endif
+    }
 
-        // An opaque rounded panel rather than a transparent window. A see-through
-        // top-level window has to have its alpha arranged with the peer, and that
-        // is a cost on every repaint - which for a window that is up all the time
-        // is a permanent tax. The character also needs something to be seen
-        // against.
-        g.setColour (osui::kWidgetBg);
-        g.fillRoundedRectangle (card, (float) m.pad + 4.0f);
-        g.setColour (osui::kBody.withAlpha (0.4f));
-        g.drawRoundedRectangle (card, (float) m.pad + 4.0f, 1.0f);
+    void MascotBody::requestBlit()
+    {
+        if (blitQueued_)
+            return;
+
+        blitQueued_ = true;
+
+        juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<MascotBody> (this)]
+        {
+            if (safe == nullptr)
+                return;
+
+            safe->blitQueued_ = false;
+            safe->blitToWindow();
+        });
+    }
+
+    //  Our own UpdateLayeredWindow, from our own image.
+    //
+    //  The image is a software one on purpose: drawing a bitmap into it is the
+    //  one thing that provably works here, and it is also the only image type
+    //  that survives being handed to UpdateLayeredWindow as a plain DIB.
+    //
+    //  The physical size is taken from the window, not from the scale factor:
+    //  the two round differently by a pixel, and a DIB one pixel short of the
+    //  window leaves a smear down one edge.
+    void MascotBody::blitToWindow()
+    {
+       #if JUCE_WINDOWS
+        auto* top = getTopLevelComponent();
+
+        if (top == nullptr || getWidth() <= 0 || getHeight() <= 0)
+            return;
+
+        auto* peer = top->getPeer();
+
+        if (peer == nullptr)
+            return;
+
+        auto* hwnd = static_cast<HWND> (peer->getNativeHandle());
+
+        if (hwnd == nullptr)
+            return;
+
+        RECT windowRect { };
+
+        if (GetWindowRect (hwnd, &windowRect) == FALSE)
+            return;
+
+        const int w = (int) (windowRect.right - windowRect.left);
+        const int h = (int) (windowRect.bottom - windowRect.top);
+
+        if (w <= 0 || h <= 0)
+            return;
+
+        const float scale = (float) w / (float) juce::jmax (1, top->getWidth());
+
+        //  Hover, read from the cursor rather than from mouse events.
+        //
+        //  This window is transparent wherever the character is not, and a
+        //  layered window is hit-tested per pixel, so the pointer crossing the
+        //  empty space around the character is not a mouse event at all. The two
+        //  things hover draws both live outside the character - the tempo chip
+        //  under it, the x in the corner of the window - so asking the window
+        //  whether it is hovered can only ever answer "not yet": the controls
+        //  appear for a pointer that is already on the character, which is not
+        //  where they are, and the x can never be clicked because its own corner
+        //  is empty until it is drawn.
+        //
+        //  The cursor is a fact regardless, and reading it here keeps the whole
+        //  question in one coordinate system: the window rect and GetCursorPos
+        //  are both in physical pixels, and `scale` is already the conversion
+        //  this function needs for the upload itself.
+        {
+            POINT cursor { };
+
+            if (GetCursorPos (&cursor))
+            {
+                const auto local = juce::Point<float> ((float) (cursor.x - windowRect.left) / scale,
+                                                       (float) (cursor.y - windowRect.top) / scale);
+
+                //  Expanded by one: the body sits inside the window by a border
+                //  the window rect does not know about, and one pixel is nothing
+                //  next to a 24 px box.
+                const bool wasHover = hover_;
+                const bool wasHot   = closeHot_;
+
+                hover_    = getLocalBounds().toFloat().expanded (1.0f).contains (local);
+                closeHot_ = hover_ && closeButtonArea().toFloat().contains (local);
+
+                if (hover_ != wasHover || closeHot_ != wasHot)
+                    osui::moddrag::trace ("mascot hover " + juce::String (hover_ ? 1 : 0)
+                                          + " hot " + juce::String (closeHot_ ? 1 : 0)
+                                          + " local " + juce::String (local.x, 1) + " "
+                                          + juce::String (local.y, 1));
+            }
+        }
+
+        if (blitW_ != w || blitH_ != h)
+        {
+            blitW_ = w;
+            blitH_ = h;
+
+            blitImage_ = juce::SoftwareImageType().convert (
+                             juce::Image (juce::Image::ARGB, w, h, true));
+
+            if (blitBitmap_ != nullptr)
+            {
+                DeleteObject ((HBITMAP) blitBitmap_);
+                blitBitmap_ = nullptr;
+                blitBits_   = nullptr;
+            }
+
+            if (blitDc_ == nullptr)
+            {
+                auto* screenDc = GetDC (nullptr);
+                blitDc_ = CreateCompatibleDC (screenDc);
+                ReleaseDC (nullptr, screenDc);
+            }
+
+            if (blitDc_ != nullptr)
+            {
+                BITMAPINFO info { };
+                info.bmiHeader.biSize        = sizeof (BITMAPINFOHEADER);
+                info.bmiHeader.biWidth       = w;
+                info.bmiHeader.biHeight      = -h;  // top-down: row 0 of the image is the top one
+                info.bmiHeader.biPlanes      = 1;
+                info.bmiHeader.biBitCount    = 32;
+                info.bmiHeader.biCompression = BI_RGB;
+
+                blitBitmap_ = CreateDIBSection ((HDC) blitDc_, &info, DIB_RGB_COLORS,
+                                                &blitBits_, nullptr, 0);
+            }
+        }
+
+        if (blitBitmap_ == nullptr || blitBits_ == nullptr || ! blitImage_.isValid())
+            return;
+
+        {
+            blitImage_.clear (blitImage_.getBounds());
+
+            juce::Graphics g (blitImage_);
+            g.addTransform (juce::AffineTransform::scale (scale));
+
+            paintContent (g);
+
+            //  The two pictures are child components and JUCE would paint them
+            //  into its own DIB - which, being the half that does work, would
+            //  then be followed by an empty upload of ours and they would
+            //  disappear. They are painted here instead, into the same image as
+            //  the character, so there is one picture and one upload.
+            for (auto* child : getChildren())
+            {
+                if (child == nullptr || ! child->isVisible())
+                    continue;
+
+                g.saveState();
+                g.setOrigin (child->getPosition());
+                g.reduceClipRegion (child->getLocalBounds());
+
+                //  A backdrop, because there is no card behind them any more.
+                //  The two views draw a border and their contents and leave the
+                //  middle to whatever they are sitting on - which used to be the
+                //  SETTINGS card. On a desktop that middle is the wallpaper, and
+                //  an outline with the wallpaper showing through reads as a
+                //  broken panel rather than a transparent one.
+                g.setColour (osui::kPageBg.withAlpha (0.55f));
+                g.fillRoundedRectangle (child->getLocalBounds().toFloat(), 5.0f * scale_);
+
+                child->paint (g);
+                g.restoreState();
+            }
+        }
+
+        {
+            //  Premultiplied BGRA in, premultiplied BGRA out: a row copy is the
+            //  whole conversion, which is why this is cheaper than any API that
+            //  would do it properly.
+            const juce::Image::BitmapData src (blitImage_, juce::Image::BitmapData::readOnly);
+            const size_t rowBytes = (size_t) w * 4;
+
+            for (int y = 0; y < h; ++y)
+                std::memcpy ((juce::uint8*) blitBits_ + (size_t) y * rowBytes,
+                             src.getLinePointer (y), rowBytes);
+        }
+
+        auto* memDc = (HDC) blitDc_;
+        const HGDIOBJ oldBitmap = SelectObject (memDc, (HBITMAP) blitBitmap_);
+
+        POINT destination { (LONG) windowRect.left, (LONG) windowRect.top };
+        POINT source { 0, 0 };
+        SIZE  size { (LONG) w, (LONG) h };
+        BLENDFUNCTION blend { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+
+        UpdateLayeredWindow (hwnd, nullptr, &destination, &size, memDc, &source, 0, &blend, ULW_ALPHA);
+
+        SelectObject (memDc, oldBitmap);
+       #endif
+    }
+
+    void MascotBody::paintContent (juce::Graphics& g)
+    {
+        const auto m = mascotMetrics (scale_, UiSettings::get().mascotAnalysis());
 
         auto stage = getLocalBounds().reduced (m.pad, m.pad);
         auto readout = stage.removeFromBottom (m.strip);
@@ -434,6 +693,7 @@ namespace osui
         //  their band - and a frame that is centred in a taller box than the one
         //  it is looked at in sits low, over the scope.
         stage.removeFromBottom (m.analysis);
+        auto reflect = stage.removeFromBottom (m.reflect);
 
         // The character: the user's frames when there is a pack, and the
         // built-in drawing when there is not.  Since the shipped character is
@@ -443,31 +703,60 @@ namespace osui
         // with nothing in it reads as a crash, and this reads as the character
         // the plugin shipped with.
         if (pack_.isValid())
-            paintPack (g, stage);
+            paintPack (g, stage, reflect);
         else
-            paintVector (g, stage);
+            paintVector (g, stage, reflect);
 
         // The readout. It is here because "the synth can read the host's tempo"
         // is otherwise a claim rather than an observation - this makes it a
         // number you can watch move when you drag the tempo in the host.
-        const double bpm = proc_.uiBpm();
-        g.setColour (osui::kBody.withAlpha (0.7f));
-        g.setFont (osui::labelFont (10.5f * scale_));
-        g.drawText (bpm > 0.0 ? juce::String (bpm, 1) + " BPM" : juce::String ("no host"),
-                    readout, juce::Justification::centred);
+        //
+        //  On hover, like the x. There is no colour that survives both a light
+        //  and a dark wallpaper, so a permanent readout would either need a chip
+        //  that turns the corner of the character into a UI panel - which is
+        //  what this window just stopped being - or be unreadable half the time.
+        //  Both are hover-only for the same reason: a bare character with a
+        //  caption under it is a card again, and the card is what was removed.
+        if (hover_)
+        {
+            const double bpm = proc_.uiBpm();
+            const auto   text = bpm > 0.0 ? juce::String (bpm, 1) + " BPM" : juce::String ("no host");
+            g.setFont (osui::labelFont (10.5f * scale_));
+            //  Shorter than the band it sits in. A chip that fills the strip edge
+            //  to edge reads as a bar bolted to the bottom of the window; a pill
+            //  with air around it reads as a bubble that appeared.
+            const auto chip = juce::Rectangle<float> (
+                                  juce::jmin ((float) readout.getWidth(),
+                                              g.getCurrentFont().getStringWidthFloat (text)
+                                                  + 9.0f * scale_),
+                                  (float) readout.getHeight() * 0.78f)
+                                  .withCentre (readout.toFloat().getCentre());
+            g.setColour (osui::kPageBg.withAlpha (0.70f));
+            g.fillRoundedRectangle (chip, chip.getHeight() * 0.5f);
+            g.setColour (osui::kBody.withAlpha (0.85f));
+            g.drawText (text, readout, juce::Justification::centred);
+        }
 
         // The close affordance, and only while the pointer is in the window: a
         // permanent x on a character would make it a dialog about a character.
+        //
+        //  It is drawn solid, and that is what makes it clickable. A layered
+        //  window is hit-tested per pixel against the alpha it was last uploaded
+        //  with, so a button drawn at 85% is a button whose pixels may or may not
+        //  belong to the window; at full opacity the click lands on this window
+        //  by definition, the moment the button is on screen.
         if (closeHot_)
         {
             const auto box = closeButtonArea().toFloat();
-            g.setColour (osui::kPageBg.withAlpha (0.85f));
+            g.setColour (osui::kPageBg);
             g.fillRoundedRectangle (box, 4.0f * scale_);
             g.setColour (osui::kBody);
             g.drawLine (box.getX() + 5.0f * scale_, box.getY() + 5.0f * scale_,
-                        box.getRight() - 5.0f * scale_, box.getBottom() - 5.0f * scale_, 1.5f);
+                        box.getRight() - 5.0f * scale_, box.getBottom() - 5.0f * scale_,
+                        juce::jmax (1.0f, 1.0f * scale_));
             g.drawLine (box.getRight() - 5.0f * scale_, box.getY() + 5.0f * scale_,
-                        box.getX() + 5.0f * scale_, box.getBottom() - 5.0f * scale_, 1.5f);
+                        box.getX() + 5.0f * scale_, box.getBottom() - 5.0f * scale_,
+                        juce::jmax (1.0f, 1.0f * scale_));
         }
     }
 
@@ -475,7 +764,8 @@ namespace osui
     //  picks one and draws it.  The jump, the squash and the blink are all in
     //  the frames, which is the point of the format - an engine that animated as
     //  well would be animating twice (docs/MASCOT_FORMAT.md 8).
-    void MascotBody::paintPack (juce::Graphics& g, juce::Rectangle<int> stage)
+    void MascotBody::paintPack (juce::Graphics& g, juce::Rectangle<int> stage,
+                                juce::Rectangle<int> reflect)
     {
         const auto state = moving_ ? osui::mascot::State::active
                                    : osui::mascot::State::idle;
@@ -485,14 +775,178 @@ namespace osui
             return;
 
         const int idx = pack_.frameIndexFor (state, moving_ ? beatPhase_ : idlePhase_);
+        const auto& frame = clip.frames.getReference (idx);
 
         //  Centred rather than stretched: a frame is drawn at the aspect its
         //  author made it at, so a canvas that is not exactly this window's
         //  108x88 is letterboxed instead of squashed.  The canvas still decides
         //  how much of the stage the character fills, because the frames are
         //  sized against it.
-        g.drawImage (clip.frames.getReference (idx), stage.toFloat(),
-                     juce::RectanglePlacement::centred);
+        //
+        //  The frame's own rectangle is kept because the reflection has to start
+        //  at the character's feet, and the stage is taller than the frame: its
+        //  bottom edge is up to half the letterbox below them.
+        const auto placed = juce::RectanglePlacement (juce::RectanglePlacement::centred)
+                                .appliedTo (juce::Rectangle<float> ((float) frame.getWidth(),
+                                                                    (float) frame.getHeight()),
+                                            stage.toFloat());
+
+        //  Below the character, not behind it. The mirror is drawn first so a
+        //  frame with soft edges - which is most of them - composites over its
+        //  own reflection rather than under it.
+        //
+        //  Anchored at the feet and grown downwards until the band runs out, so
+        //  the mirror and the character are one picture. It is allowed to run
+        //  into the letterbox under the character: nothing else is painted there,
+        //  and stopping at the frame's edge is exactly the gap this avoids.
+        const float sy     = placed.getHeight() / (float) juce::jmax (1, frame.getHeight());
+        const int   feet   = contentBottomFor (frame);
+        const float feetY  = placed.getY() + (float) (feet + 1) * sy;
+        const int   rows   = juce::jmax (0, juce::roundToInt (((float) reflect.getBottom() - feetY) / sy));
+
+        if (rows > 0)
+        {
+            const auto& refl = reflectionFor (frame, feet, rows);
+            g.drawImage (refl, juce::Rectangle<float> (placed.getX(), feetY, placed.getWidth(),
+                                                      (float) rows * sy),
+                         juce::RectanglePlacement::stretchToFit);
+        }
+
+        g.drawImage (frame, placed);
+    }
+
+    //  The mirror under the character.
+    //
+    //  Only the rows that will be seen are built, and they are counted from the
+    //  character's feet rather than from the frame's edge: a frame is 88 canvas
+    //  pixels of canvas around a smaller drawing, so anchoring at the edge leaves
+    //  the mirror hanging in the letterbox. The fade is measured against what is
+    //  visible, too, or it reaches the bottom of the window still at 30% and the
+    //  reflection ends in a hard edge.
+    //
+    //  Cached, because the fade is four multiplies per pixel and the picture only
+    //  changes when the animation moves to the next frame. Rebuilding it on every
+    //  upload would put that in the middle of a 30 Hz timer for no gain.
+    const juce::Image& MascotBody::reflectionFor (const juce::Image& frame, int contentBottom, int rows)
+    {
+        if (refl_.isValid()
+            && reflFrame_  == frame.getPixelData().get()
+            && reflBottom_ == contentBottom
+            && reflRows_   == rows)
+            return refl_;
+
+        const int w = frame.getWidth();
+        const int h = frame.getHeight();
+
+        refl_ = juce::Image (juce::Image::ARGB, w, juce::jmax (1, rows), true);
+        juce::Image::BitmapData out (refl_, juce::Image::BitmapData::readWrite);
+        juce::Image::BitmapData in (frame, juce::Image::BitmapData::readOnly);
+
+        for (int y = 0; y < rows; ++y)
+        {
+            //  Upside down, starting at the feet: row 0 of the mirror is the
+            //  frame's last row with anything in it, and every row after it walks
+            //  up the character. Rows that run off the top of the frame stay
+            //  transparent - the character is not tall enough to fill the band.
+            const int srcRow = contentBottom - y;
+
+            if (! juce::isPositiveAndBelow (srcRow, h))
+                continue;
+
+            const auto* src = in.getLinePointer (srcRow);
+            auto*       dst = out.getLinePointer (y);
+
+            //  Full strength where it meets the character, gone before the bottom
+            //  of the band. The exponent is what makes it fall away like a
+            //  reflection rather than a gradient: linear reads as a fade, this
+            //  reads as a surface.
+            const float t = rows > 1 ? (float) y / (float) (rows - 1) : 0.0f;
+            const float a = 0.34f * std::pow (1.0f - t, 2.2f);
+
+            for (int x = 0; x < w; ++x)
+            {
+                //  All four channels, not just alpha. An Image is premultiplied,
+                //  so dropping the alpha alone would leave a pixel claiming more
+                //  colour than its alpha can carry, and the reflection would
+                //  brighten as it faded instead of disappearing.
+                for (int c = 0; c < 4; ++c)
+                    dst[x * 4 + c] = (juce::uint8) ((float) src[x * 4 + c] * a);
+            }
+        }
+
+        //  And then a blur, because an upside-down copy is a mirror image and not
+        //  a reflection. Without it the detail in the character - the eyes, the
+        //  folds in a dress - comes back just as sharp, upside down, and the eye
+        //  reads a second character rather than a surface. Two separable [1 2 1]
+        //  passes are enough for a picture that is already only a few dozen
+        //  pixels tall, and they are free here: the buffer is built once per
+        //  animation frame, not once per repaint.
+        {
+            std::vector<juce::uint8> a (static_cast<size_t> (w) * 4), b (static_cast<size_t> (w) * 4);
+
+            for (int y = 0; y < rows; ++y)   // horizontally
+            {
+                auto* line = out.getLinePointer (y);
+                std::memcpy (a.data(), line, static_cast<size_t> (w) * 4);
+
+                for (int x = 0; x < w; ++x)
+                {
+                    const int l = juce::jmax (0, x - 1);
+                    const int r = juce::jmin (w - 1, x + 1);
+
+                    for (int c = 0; c < 4; ++c)
+                        line[x * 4 + c] = (juce::uint8) ((a[(size_t) l * 4 + c]
+                                                          + 2 * a[(size_t) x * 4 + c]
+                                                          + a[(size_t) r * 4 + c]) / 4);
+                }
+            }
+
+            for (int y = 0; y < rows; ++y)   // and vertically
+            {
+                std::memcpy (a.data(), out.getLinePointer (y), static_cast<size_t> (w) * 4);
+
+                if (y > 0)          std::memcpy (b.data(), out.getLinePointer (y - 1), static_cast<size_t> (w) * 4);
+                else                std::memcpy (b.data(), a.data(), static_cast<size_t> (w) * 4);
+
+                const juce::uint8* below = y + 1 < rows ? out.getLinePointer (y + 1) : a.data();
+                auto* line = out.getLinePointer (y);
+
+                for (size_t i = 0; i < static_cast<size_t> (w) * 4; ++i)
+                    line[i] = (juce::uint8) ((b[i] + 2 * a[i] + below[i]) / 4);
+            }
+        }
+
+        reflFrame_  = frame.getPixelData().get();
+        reflBottom_ = contentBottom;
+        reflRows_   = rows;
+        return refl_;
+    }
+
+    int MascotBody::contentBottomFor (const juce::Image& frame)
+    {
+        if (feetFrame_ == frame.getPixelData().get())
+            return feetRow_;
+
+        juce::Image::BitmapData in (frame, juce::Image::BitmapData::readOnly);
+
+        int  row   = frame.getHeight() - 1;
+        bool empty = true;
+
+        for (; row >= 0 && empty; --row)
+        {
+            const auto* p = in.getLinePointer (row);
+
+            for (int x = 0; x < frame.getWidth(); ++x)
+                if (p[x * 4 + 3] > 8)
+                {
+                    empty = false;
+                    break;
+                }
+        }
+
+        feetRow_   = juce::jmax (0, row + 1);   // the loop has already stepped past it
+        feetFrame_ = frame.getPixelData().get();
+        return feetRow_;
     }
 
     //  The built-in character, kept as the fallback.  This is the drawing the
@@ -500,7 +954,8 @@ namespace osui
     //  what the Default pack was baked from
     //  (ErraSynthAudioProcessor::ensureFactoryMascot) - the two look the same on
     //  purpose.
-    void MascotBody::paintVector (juce::Graphics& g, juce::Rectangle<int> stage)
+    void MascotBody::paintVector (juce::Graphics& g, juce::Rectangle<int> stage,
+                                  juce::Rectangle<int> reflect)
     {
         // One beat of sine: zero at the beat itself and one halfway through.
         // That is the shape of a step - down on the beat, up between beats.
@@ -520,6 +975,21 @@ namespace osui
         const float cx     = (float) stage.getCentreX();
         const float ground = (float) stage.getBottom() - 5.0f;
         const float lift   = hop * 10.0f;
+
+        //  A shadow on the ground rather than a mirror. The built-in character is
+        //  a handful of rounded rectangles, and a mirrored stack of them reads as
+        //  a second, paler character instead of a reflection - the pack path gets
+        //  the mirror because a drawn character has the detail that makes one
+        //  legible, and this one does not.
+        if (! reflect.isEmpty())
+        {
+            const float rx = bodyW * (0.60f - 0.06f * hop);
+            const float ry = juce::jmax (1.5f, (float) reflect.getHeight() * 0.16f);
+            g.setGradientFill (juce::ColourGradient (
+                osui::kAccentVoice.base.withAlpha (0.20f), cx, ground - ry,
+                osui::kAccentVoice.base.withAlpha (0.0f), cx, ground + ry, false));
+            g.fillEllipse (cx - rx, ground - ry, rx * 2.0f, ry * 2.0f);
+        }
 
         // Feet first, so the body sits on them rather than over them.
         g.setColour (osui::kAccentVoice.base.withAlpha (0.7f));
@@ -551,7 +1021,7 @@ namespace osui
         if (e.mods.isPopupMenu())
             return;                     // the menu opens on mouse-up
 
-        if (closeHot_ && closeButtonArea().contains (e.getPosition()))
+        if (closeButtonArea().contains (e.getPosition()))
         {
             osui::moddrag::trace ("mascot close click pt " + juce::String (e.getPosition().x) + " "
                          + juce::String (e.getPosition().y));
@@ -689,23 +1159,21 @@ namespace osui
 
     void MascotBody::mouseMove (const juce::MouseEvent& e)
     {
-        const bool wasHot = closeHot_;
+        //  Hover is not decided here - it is read off the cursor in
+        //  blitToWindow, because most of this window is transparent and the
+        //  pointer crossing that empty space never becomes a mouse event. What
+        //  arrives here is a move over the character, which is the one place the
+        //  two readings agree.
+        //
+        // "The x never appears" has three causes a screenshot cannot tell apart:
+        // the move never arrived, it arrived at another point, or it arrived here
+        // and the hit test said no. Only the last is a bug in the hit test, so
+        // the trail carries the misses too - logging only the hits omits exactly
+        // the two cases worth looking at. With ERRA_SYNTH_TRACE_DRAG unset none
+        // of it runs.
         const bool hot = closeButtonArea().contains (e.getPosition());
 
-        if (hot != closeHot_)
-        {
-            closeHot_ = hot;
-            repaint();
-        }
-
-        // The x only exists while the pointer is in the window, and "it never
-        // appears" has three causes a screenshot cannot tell apart: the move
-        // never arrived, it arrived at another point, or it arrived here and the
-        // hit test said no. Only the last of those is a bug in the hit test, so
-        // the trail has to carry the misses too - logging only the hits omits
-        // exactly the two cases worth looking at. Bounded, and with
-        // ERRA_SYNTH_TRACE_DRAG unset none of it runs.
-        if (hot != wasHot || movesLogged_++ < 24)
+        if (movesLogged_++ < 24)
             osui::moddrag::trace ("mascot move pt "
                                   + juce::String (e.getPosition().x) + " "
                                   + juce::String (e.getPosition().y)
@@ -724,12 +1192,6 @@ namespace osui
     void MascotBody::mouseExit (const juce::MouseEvent&)
     {
         osui::moddrag::trace ("mascot exit");
-
-        if (closeHot_)
-        {
-            closeHot_ = false;
-            repaint();
-        }
     }
 
     juce::Rectangle<int> MascotWindow::restoredBounds (int width, int height)
@@ -774,7 +1236,12 @@ namespace osui
         // make it a dialog about a character.
         setTitleBarHeight (0);
         setResizable (false, false);
-        setOpaque (true);
+        //  Not opaque, and it is not a style choice: this is the flag JUCE reads
+        //  to decide whether a window gets per-pixel transparency at all
+        //  (HWNDComponentPeer::computeTransparencyKind - no title bar *and* not
+        //  opaque). An opaque window here is a white rectangle with a character
+        //  somewhere inside it.
+        setOpaque (false);
         setWantsKeyboardFocus (false);
 
         body_ = new MascotBody (proc);
