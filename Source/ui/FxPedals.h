@@ -2272,9 +2272,21 @@ namespace fxpedals
 
             //  A drawer is a state, and a state a screenshot cannot reach is a
             //  state nobody has looked at. Mouse injection on this machine has
-            //  been broken since October, so the band can be told to start open.
-            drawerOpen_ = juce::SystemStats::getEnvironmentVariable ("ERRA_FX_DRAWER", "0") == "1";
+            //  been broken since October, so the band can be told to start open -
+            //  and, with "2", to start shut and open itself once, which is the
+            //  path a click takes and the one that was empty when it was first
+            //  wired up: cells hidden by the shut layout were never shown again.
+            const auto mode = juce::SystemStats::getEnvironmentVariable ("ERRA_FX_DRAWER", "0");
+            drawerOpen_ = mode == "1";
             tab_.setOpen (drawerOpen_);
+
+            if (mode == "2")
+                juce::Timer::callAfterDelay (2500,
+                    [safe = juce::Component::SafePointer<FxDetail> (this)]
+                    {
+                        if (safe != nullptr)
+                            safe->setDrawerOpen (true);
+                    });
         }
 
         // Two rows is what 131px affords at dial 40, and it is the default. A
@@ -2629,6 +2641,15 @@ namespace fxpedals
 
                 if (view_ != nullptr)
                     view_->setBounds (area);
+
+                //  ...and back on screen. The shut branch above turns them off
+                //  rather than taking them out, and nothing else turns them back
+                //  on: applyGates does, but it only runs when a gate changes.
+                //  Without this line a drawer opened by hand is an empty panel -
+                //  it looked filled only when it started open, because the cells
+                //  had never been hidden.
+                for (auto& c : cells_)
+                    c.comp->setVisible (true);
 
                 //  Two rows, and each group gets columns in proportion to what
                 //  it holds: `ceil(n / 2)` of them. The EQ's three groups of

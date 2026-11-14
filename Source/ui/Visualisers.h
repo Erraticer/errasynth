@@ -749,11 +749,13 @@ namespace osui
             if (delta.isOrigin() || ! moveGrab (grabbed_, delta))
                 return;
 
-            // The handles move with the value, and not through syncFromEngine:
-            // that call returns early when its own window of numbers has not
-            // changed, and the dot would then sit still while the curve moved.
-            rebuildGrabs();
+            //  Numbers first, then the handles. syncFromEngine early-returns when
+            //  its own window of values has not moved, so the explicit
+            //  rebuildGrabs after it is the belt to that braces: the dot is
+            //  placed from values, and placing it from values that have not been
+            //  read yet leaves it one drag behind the curve.
             syncFromEngine();
+            rebuildGrabs();
         }
 
         void mouseUp (const juce::MouseEvent&) override { noteUp(); }
@@ -12165,10 +12167,16 @@ namespace osui
                            : "The bands, from their own settings");
         }
 
-        //  One handle per band, at the corner and the gain its knobs hold, so the
-        //  marker and the number cannot come apart. Sorted by band and not by
-        //  position: the three are the EQ's LOW / MID / HIGH in the grid's own
-        //  order, and a hand that grabs the middle dot means the middle band.
+        //  One handle per band, on the curve the band is making rather than at
+        //  its gain parameter's own height. The two are the same for a bell and
+        //  half a boost apart for a shelf - a corner is by definition the point
+        //  where a shelf has reached half its gain, so a dot drawn at
+        //  (cutoff, gain) floats above the line by half the lift: 9dB of boost
+        //  put its handle 4.5dB clear of the curve it was producing, and a hand
+        //  that grabs a dot and watches it leave the line reads that as "not
+        //  following". Sorted by band and not by position: the three are the
+        //  EQ's LOW / MID / HIGH in the grid's own order, and a hand that grabs
+        //  the middle dot means the middle band.
         void rebuildGrabs() override
         {
             if (! editable() || plot_.getWidth() < 8.0f)
@@ -12187,7 +12195,7 @@ namespace osui
 
                 Grab gr;
                 gr.at = { fxview::xForHz (plot_, (double) bs.hz()),
-                          fxview::yForDb (plot_, (double) bs.gain, window_) };
+                          fxview::yForDb (plot_, curveDbAt (shown_, bs.hz()), window_) };
                 gr.axes = { b.prefix + "cutoff", b.prefix + "gain" };
                 gr.reset = b.prefix + "cutoff";
                 // The band's own word, so a hover names the one under the hand
@@ -12398,11 +12406,11 @@ namespace osui
                                               juce::jmax (r.getX() + 1.0f, r.getRight() - w - 1.0f),
                                               at.x - w * 0.5f);
 
-                //  On the side the curve is not. A cut sits below the line and a
-                //  boost above it, so the label follows the band rather than a
-                //  fixed rule - three labels all placed above their dots put the
-                //  middle one straight through the notch it was describing.
-                float y = bs.gain >= 0.0f ? at.y - h - 6.0f : at.y + 7.0f;
+                //  On the side the curve is not. The dot sits on the line now, so
+                //  the side is decided by which half of the window it is in: a
+                //  band above unity takes its label above the line, one below
+                //  takes it underneath.
+                float y = at.y <= r.getCentreY() ? at.y - h - 6.0f : at.y + 7.0f;
                 if (y < r.getY() + 1.0f)
                     y = at.y + 7.0f;
                 if (y + h > r.getBottom() - 12.0f)
@@ -12560,6 +12568,18 @@ namespace osui
             return 2.0 * filterdraw::shelfDb (bs.lowSide, w, (double) bs.gain * 0.5);
         }
 
+        //  What the whole stack sums to at one frequency: where the drawn curve
+        //  actually is. The handles are put on it rather than on their own
+        //  parameters (see rebuildGrabs), and buildCurve walks it, so the
+        //  picture and the dots cannot disagree about where the line runs.
+        static double curveDbAt (const Settings& s, double hz)
+        {
+            double db = 0.0;
+            for (const BandSettings& bs : s.bands)
+                db += bandDb (bs, hz);
+            return db;
+        }
+
         static juce::Path buildCurve (juce::Rectangle<float> r, const Settings& s,
                                       fxview::DbWindow window)
         {
@@ -12570,9 +12590,7 @@ namespace osui
                 const double t = (double) i / (double) steps;
                 const double hz = fxview::kFMin * std::pow (fxview::kFMax / fxview::kFMin, t);
 
-                double db = 0.0;
-                for (const BandSettings& bs : s.bands)
-                    db += bandDb (bs, hz);
+                const double db = curveDbAt (s, hz);
 
                 const float x = fxview::xForHz (r, hz);
                 const float y = fxview::yForDb (r, db, window);
