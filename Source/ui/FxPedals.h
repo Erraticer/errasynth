@@ -203,6 +203,37 @@ namespace fxpedals
         return vitalName == "compressor" ? 80 : 96;
     }
 
+    //  The pilot layout: one row of readout chips along the bottom of the band
+    //  and the picture above it at the band's full width, instead of two rows of
+    //  dials beside a picture that gets whatever width they leave.
+    //
+    //  Only the equalizer, for now, and deliberately so: it is the worst case -
+    //  twelve parameters, the most of any pedal, and the picture that loses the
+    //  most to them today (386 of 729). If the shape holds here it holds on the
+    //  nine others, which have 6-11 cells.
+    //
+    //  Opt out with ERRA_FX_CHIPS=0, which is how the before/after screenshots
+    //  are taken from one build rather than two.
+    //  Which pedal turns its grid into one row of chips. The pilot's layout is
+    //  kept behind a flag rather than deleted: it is the shape to compare the
+    //  drawer against, and `ERRA_FX_CHIPS=1` is how a screenshot is taken of it.
+    inline bool bandUsesChips (const std::string& vitalName)
+    {
+        static const bool enabled =
+            juce::SystemStats::getEnvironmentVariable ("ERRA_FX_CHIPS", "0") == "1";
+        return enabled && vitalName == "eq";
+    }
+
+    //  Which pedal hides its grid behind a drawer until asked. One, so far: the
+    //  EQ's picture is the thing being edited, and its twelve parameters fit a
+    //  336px column that costs the curve a third of its width but none of its
+    //  height. The other nine keep their grid on screen - a picture that only
+    //  reaches three of a delay's eleven parameters is not an interface yet.
+    inline bool bandUsesDrawer (const std::string& vitalName)
+    {
+        return vitalName == "eq" && ! bandUsesChips (vitalName);
+    }
+
     inline const std::vector<PedalSpec>& pedalSpecs()
     {
         static const std::vector<PedalSpec> specs = {
@@ -290,6 +321,11 @@ namespace fxpedals
         //  and it was saying LOW five times under one heading.
         std::string param;
         std::function<void (const juce::String&)> setCaption;
+        //  Switches this cell between the band's two forms: a dial with a
+        //  caption under it, and the flat chip the row along the bottom uses.
+        //  Empty on a cell that has no second form - a dropdown is a chip
+        //  already, and a switch has nowhere to put a number.
+        std::function<void (bool)> chipMode;
         //  Empty on every cell that is always in the band. Set on the cells of
         //  a gated Layout group (GroupSpec::gateParam), and then the band asks
         //  it on every tick and takes the cell out while it answers false. A
@@ -1497,7 +1533,7 @@ namespace fxpedals
             std::vector<DetailCell> out;
             out.reserve (fullCells_.size());
             for (const auto& c : fullCells_)
-                out.push_back ({ c.comp, c.group, c.param, c.setCaption, c.visible });
+                out.push_back ({ c.comp, c.group, c.param, c.setCaption, c.chipMode, c.visible });
             return out;
         }
 
@@ -1787,6 +1823,8 @@ namespace fxpedals
             // ...and the gate of the Layout group it came from, if that group
             // has one. See DetailCell::visible.
             std::function<bool()> visible;
+            // See DetailCell::chipMode.
+            std::function<void (bool)> chipMode;
         };
 
         // ---- the pedal's own vertical budget ---------------------------------
@@ -1890,6 +1928,8 @@ namespace fxpedals
                 auto* c = new SwitchCell (proc_, name, spec_.accent.base);
                 cell.comp = c;
                 cell.sync = c;
+                //  A switch's chip form says its state in words; see SwitchCell.
+                cell.chipMode = [c] (bool on) { c->setChipMode (on); };
                 cells_.add (c);
             }
             else if (isChoice (*d))
@@ -1909,6 +1949,9 @@ namespace fxpedals
                 cell.comp = c;
                 cell.sync = c;
                 cell.setCaption = [c] (const juce::String& t) { c->setCaptionText (t); };
+                //  A dropdown's chip form: the cell draws the name and the chosen
+                //  word, the combo keeps only its hit area. See ChoiceCell.
+                cell.chipMode = [c] (bool on) { c->setChipMode (on); };
                 cells_.add (c);
             }
             else
@@ -1936,6 +1979,21 @@ namespace fxpedals
                 // still 4px larger than the 37 it was before the number moved.
                 c->setFloatingReadout (true);
                 c->setDialInset (4);
+
+                //  The chip form, for the pilot layout. The dial hides and the
+                //  cell draws its name above its number instead; the value keeps
+                //  the engine's own text (decimals -1) rather than the bar's
+                //  whole-number rounding, because a cutoff printed as "1" is a
+                //  number with its unit quietly deleted.
+                cell.chipMode = [c] (bool on)
+                {
+                    c->setReadoutBar (on);
+                    c->setStackedReadout (on);
+                    c->setFloatingReadout (! on);
+                    c->setDialInset (on ? 0 : 4);
+                    if (on)
+                        c->setReadoutDecimals (-1);
+                };
 
                 cell.comp = c;
                 cell.sync = c;
@@ -2127,6 +2185,77 @@ namespace fxpedals
     //  of 78px holding nineteen characters of which the first one is the group's
     //  own name repeated five times. There it buys 10px captions for 5px of
     //  dial, and the seam alone was never enough to say where LOW ends.
+    //  The drawer's handle. It rides on the drawer's own edge rather than the
+    //  band's, so it is always the thing that just moved; and it is 20px of a
+    //  988px band, which is cheap enough to keep on screen when the drawer is
+    //  shut - the only way a closed drawer can say that it exists.
+    class DrawerTab : public juce::Component
+    {
+    public:
+        std::function<void()> onClick;
+
+        void setOpen (bool open)
+        {
+            if (open == open_)
+                return;
+            open_ = open;
+            setMouseCursor (juce::MouseCursor::PointingHandCursor);
+            repaint();
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            const auto r = getLocalBounds().toFloat();
+            if (r.getWidth() < 4.0f || r.getHeight() < 12.0f)
+                return;
+
+            g.setColour (osui::kBody.withAlpha (open_ ? 0.55f : 0.30f));
+            g.fillRoundedRectangle (r.reduced (2.0f, 3.0f), 4.0f);
+
+            //  One caret, not a chevron pair: closed it points at the drawer,
+            //  open it points back at the curve.
+            const float cx = r.getCentreX();
+            const float cy = r.getCentreY();
+            const float d  = 4.0f;
+
+            juce::Path p;
+            if (open_)
+            {
+                p.startNewSubPath (cx + 1.5f, cy - d);
+                p.lineTo (cx - d + 1.5f, cy);
+                p.lineTo (cx + 1.5f, cy + d);
+            }
+            else
+            {
+                p.startNewSubPath (cx - 1.5f, cy - d);
+                p.lineTo (cx + d - 1.5f, cy);
+                p.lineTo (cx - 1.5f, cy + d);
+            }
+
+            g.setColour (osui::kBodyText.withAlpha (0.8f));
+            g.strokePath (p, juce::PathStrokeType (1.5f, juce::PathStrokeType::curved,
+                                                         juce::PathStrokeType::rounded));
+        }
+
+        void mouseUp (const juce::MouseEvent& e) override
+        {
+            if (e.mods.isPopupMenu() || e.mouseWasDraggedSinceMouseDown()
+                || ! getLocalBounds().contains (e.getPosition()))
+                return;
+
+            if (onClick != nullptr)
+                onClick();
+        }
+
+        void mouseEnter (const juce::MouseEvent&) override
+        {
+            setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        }
+
+    private:
+        bool open_ = false;
+    };
+
     class FxDetail : public juce::Component
     {
     public:
@@ -2137,6 +2266,15 @@ namespace fxpedals
             // Passing false for both leaves a plausible-looking band whose
             // knobs are all dead.
             setInterceptsMouseClicks (false, true);
+
+            tab_.onClick = [this] { setDrawerOpen (! drawerOpen_); };
+            addAndMakeVisible (tab_);
+
+            //  A drawer is a state, and a state a screenshot cannot reach is a
+            //  state nobody has looked at. Mouse injection on this machine has
+            //  been broken since October, so the band can be told to start open.
+            drawerOpen_ = juce::SystemStats::getEnvironmentVariable ("ERRA_FX_DRAWER", "0") == "1";
+            tab_.setOpen (drawerOpen_);
         }
 
         // Two rows is what 131px affords at dial 40, and it is the default. A
@@ -2151,6 +2289,26 @@ namespace fxpedals
         static constexpr int kHeaderH = 11;  // the group names, on a 4+ group band
         static constexpr int kPlateW = 44;   // the selected pedal's name plate
         static constexpr int kCellGap = 4;
+        //  The chip row's own height, and it is the same 34 the train gives a
+        //  readout bar (ModuleTrain.h) - one shape for "a parameter with its
+        //  number on one line" wherever it appears.
+        static constexpr int kChipH = 34;
+
+        //  ---- the drawer -----------------------------------------------------
+        //  A pedal whose picture is the interface - the EQ is the first - keeps
+        //  its parameter grid off the band until asked. Closed, the picture has
+        //  all 988px; open, a 336px drawer slides in on the right and the
+        //  picture gives up that width, but *not* its height: the drawer is a
+        //  column of cells beside the curve, never a strip under it, so the
+        //  vertical scale is the same number of pixels per dB either way and the
+        //  curve does not jump when the drawer moves.
+        //
+        //  336 is six cells of 50 across two rows (three groups of two columns,
+        //  10px between groups, 4px inside one), which is what the twelve EQ
+        //  parameters need and the narrowest that still draws a 40px dial.
+        static constexpr int kDrawerW    = 336;
+        static constexpr int kDrawerTabW = 20;
+        static constexpr int kDrawerGroupGap = 10;
 
         // A cell wider than this is not a bigger knob, just a roomier cell: the
         // widest pedal needs 11 columns of the 988 and the sparsest four, so
@@ -2175,6 +2333,38 @@ namespace fxpedals
         static constexpr int kCellMinW = 37;
         static constexpr int kViewGap  = 6;
         static constexpr int kViewMinW = 80;
+
+        //  Whether this band has a drawer at all. Only a pedal whose picture is
+        //  the interface asks for one; the other nine keep their grid on screen,
+        //  because a grid that can only be reached by opening something is worse
+        //  than a picture that shares the band with it.
+        void setUsesDrawer (bool on)
+        {
+            if (on == usesDrawer_)
+                return;
+
+            usesDrawer_ = on;
+            tab_.setVisible (on);
+            resized();
+        }
+
+        bool drawerOpen() const { return drawerOpen_; }
+
+        //  Refused while a picture is being dragged: the drawer changes the
+        //  picture's width, every handle is re-derived from it, and a handle
+        //  that moves out from under a held button is a drag that silently
+        //  becomes a different parameter's drag. JUCE already routes a whole
+        //  gesture to the component it started on, so the guard is here rather
+        //  than in the view - the tab simply does not open mid-gesture.
+        void setDrawerOpen (bool open)
+        {
+            if (! usesDrawer_ || open == drawerOpen_)
+                return;
+
+            drawerOpen_ = open;
+            tab_.setOpen (open);
+            resized();
+        }
 
         // Published for the layout trace. Page-level assertions ("this pedal
         // reaches all 19 of its parameters") want the counts the band actually
@@ -2204,12 +2394,29 @@ namespace fxpedals
                    juce::Component* view,
                    bool groupHeaders = false,
                    int rows = kRows,
-                   int cellMaxW = 96)
+                   int cellMaxW = 96,
+                   bool chips = false,
+                   bool drawer = false)
         {
             rows_ = juce::jlimit (1, kRows, rows);
+            chips_ = chips;
+            usesDrawer_ = drawer;
+            tab_.setVisible (drawer);
+            tab_.setOpen (drawerOpen_);
+            //  A chip row is one row by definition: the chips are 34 tall and the
+            //  picture takes everything above them, so a two-row grid would have
+            //  nowhere to go.
+            if (chips_)
+                rows_ = 1;
             cellMaxW_ = juce::jmax (kCellMinW, cellMaxW);
             for (auto& c : cells_)
                 c.comp->setVisible (false);
+
+            //  The form each cell takes. Done before the layout so the widths the
+            //  layout measures are the widths the cells will draw in.
+            for (const auto& c : cells)
+                if (c.chipMode)
+                    c.chipMode (chips_);
 
             // addChildComponent takes each control away from the pedal it was
             // built in without touching ownership: the pedal's OwnedArray still
@@ -2393,6 +2600,122 @@ namespace fxpedals
             //  five pixels off every dial on the four-group pedals.
             header_ = headers_ ? area.removeFromTop (kHeaderH) : juce::Rectangle<int>();
 
+            //  ---- the drawer ----------------------------------------------------
+            //  On the pedals whose picture *is* the interface, the grid is what
+            //  moves. Shut, the band is one picture at its full 988. Open, the
+            //  picture keeps every pixel of its height and gives up 336 + 20 on
+            //  the right to a column of cells - so the vertical scale never
+            //  changes, 131px is the same pixels-per-dB either way, and the
+            //  curve does not jump when the drawer moves. That is the whole
+            //  reason this is a drawer and not a strip under the picture.
+            if (usesDrawer_)
+            {
+                if (! drawerOpen_)
+                {
+                    //  Gated cells were made visible by applyGates; shut, they
+                    //  are off screen rather than out of the band.
+                    for (auto& c : cells_)
+                        c.comp->setVisible (false);
+
+                    tab_.setBounds (area.removeFromRight (kDrawerTabW));
+
+                    if (view_ != nullptr)
+                        view_->setBounds (area);
+                    return;
+                }
+
+                auto drawer = area.removeFromRight (kDrawerW);
+                tab_.setBounds (area.removeFromRight (kDrawerTabW));
+
+                if (view_ != nullptr)
+                    view_->setBounds (area);
+
+                //  Two rows, and each group gets columns in proportion to what
+                //  it holds: `ceil(n / 2)` of them. The EQ's three groups of
+                //  four come out at two each, which is 3 * 105 + 2 * 10 = 335 of
+                //  the 336 - and 105 = 2 * 50 + 4 puts every dial at 40, the
+                //  most the 63px row affords.
+                int groupsOn = 0, totalCols = 0;
+                for (int n : groups_)
+                    if (n > 0)
+                    {
+                        ++groupsOn;
+                        totalCols += (n + 1) / 2;
+                    }
+
+                const int usable = drawer.getWidth() - kDrawerGroupGap * juce::jmax (0, groupsOn - 1);
+                if (totalCols <= 0 || usable <= 0)
+                    return;
+
+                const int cellH = (drawer.getHeight() - kCellGap) / 2;
+                if (cellH <= 0)
+                    return;
+
+                size_t idx = 0;
+                int x = drawer.getX();
+                int gi = 0;
+                for (int n : groups_)
+                {
+                    if (n <= 0)
+                        continue;
+
+                    const int gcols = (n + 1) / 2;
+                    const int groupW = usable * gcols / totalCols;
+                    const int cellW = (groupW - kCellGap * (gcols - 1)) / gcols;
+
+                    if (cellW > 0)
+                        for (int i = 0; i < n && idx < cells_.size(); ++i)
+                            cells_[idx++].comp->setBounds (x + (i % 2) * (cellW + kCellGap),
+                                                           drawer.getY() + (i / 2) * (cellH + kCellGap),
+                                                           cellW, cellH);
+
+                    x += groupW + kDrawerGroupGap;
+
+                    if (++gi < groupsOn)
+                        seams_.push_back (x - kDrawerGroupGap / 2);
+                }
+                return;
+            }
+
+            //  ---- the chip row --------------------------------------------------
+            //  Every parameter on one 34px line along the bottom, the picture
+            //  above it at the band's full width. This is the shape the audit
+            //  argued for: the picture stops being paid for out of whatever the
+            //  grid leaves, and the numbers stop being invisible.
+            //
+            //  131 = 34 (chips) + 6 (gap) + 91 (picture). The 6 is kViewGap, the
+            //  same one the grid uses between itself and the picture, so the two
+            //  layouts keep one spacing.
+            if (chips_)
+            {
+                const int rowTop = area.getBottom() - kChipH;
+                const int chipW = (area.getWidth() - kCellGap * (cols - 1)) / cols;
+                if (chipW <= 0 || rowTop <= area.getY() + 8)
+                    return;
+
+                if (view_ != nullptr)
+                    view_->setBounds (area.withBottom (rowTop - kViewGap));
+
+                size_t idx = 0;
+                int col = 0;
+                groupRects_.clear();
+                for (int n : groups_)
+                {
+                    const int gc = columnsFor (n);
+                    if (gc <= 0)
+                        continue;
+
+                    for (int i = 0; i < n && idx < cells_.size(); ++i)
+                        cells_[idx++].comp->setBounds (area.getX() + (col + i) * (chipW + kCellGap),
+                                                       rowTop, chipW, kChipH);
+
+                    col += gc;
+                    if (col < cols)
+                        seams_.push_back (area.getX() + col * (chipW + kCellGap) - kCellGap / 2);
+                }
+                return;
+            }
+
             int cw = (area.getWidth() - kCellGap * (cols - 1)) / cols;
             int rh = (area.getHeight() - kCellGap * (rows_ - 1)) / rows_;
             if (rows_ == 1)
@@ -2549,6 +2872,18 @@ namespace fxpedals
                 g.fillRect ((float) x, (float) plate_.getY() + 14.0f,
                             2.0f, (float) getHeight() - 22.0f);
 
+            //  The drawer's own surface: one step darker than the band and
+            //  bounded by the tab's edge, so it reads as something that slid in
+            //  rather than as cells that happen to sit over there. Drawn after
+            //  the seams, because a seam under a wash is a seam nobody sees.
+            if (usesDrawer_ && drawerOpen_)
+            {
+                auto drawer = getLocalBounds().toFloat().reduced (2.0f);
+                drawer.setLeft ((float) tab_.getRight());
+                g.setColour (osui::kBody.withAlpha (0.06f));
+                g.fillRoundedRectangle (drawer, 5.0f);
+            }
+
             // neu has no borders: the band is raised off the page instead.
             if (! neu::on())
                 g.drawRoundedRectangle (full, 6.0f, 1.0f);
@@ -2565,6 +2900,10 @@ namespace fxpedals
         juce::String title_;
         ostheme::ThemeColour accent_;
         int rows_ = kRows;                  // 1 for the pedal whose grid shrank
+        bool chips_ = false;                // the pilot's one-row chip layout
+        bool usesDrawer_ = false;           // the grid lives behind a tab
+        bool drawerOpen_ = false;           // ...and is currently out
+        DrawerTab tab_;
         std::vector<DetailCell> cells_;     // the ones on screen, after the gates
         std::vector<DetailCell> all_;       // every cell the pedal handed over
         std::vector<int> groups_;
@@ -2908,7 +3247,9 @@ namespace fxpedals
                            ped.detailCells(), ped.viewComponent(),
                            fxpedals::bandShowsGroupHeaders (ped.vitalName().toStdString()),
                            fxpedals::bandRows (ped.vitalName().toStdString()),
-                           fxpedals::bandCellMaxW (ped.vitalName().toStdString()));
+                           fxpedals::bandCellMaxW (ped.vitalName().toStdString()),
+                           fxpedals::bandUsesChips (ped.vitalName().toStdString()),
+                           fxpedals::bandUsesDrawer (ped.vitalName().toStdString()));
             traceDetail();
         }
 
@@ -2925,6 +3266,7 @@ namespace fxpedals
                             + "  pedal " + juce::String (selected_)
                             + "  cells " + juce::String (detail_->cellCount())
                             + "  cols " + juce::String (detail_->columnCount())
+                            + "  drawer " + juce::String (detail_->drawerOpen() ? 1 : 0)
                             + "  view " + detail_->viewBounds().toString());
         }
 

@@ -661,6 +661,18 @@ namespace osui
 
         bool isReadoutBar() const { return compact_; }
 
+        //  The chip's second line: the name above the number instead of beside
+        //  it. Independent of the bar itself, because the pair is a width
+        //  question - the side-by-side layout needs about 96px of cell and the
+        //  FX pilot's chip row gives its cells 57 on a 75% page.
+        void setStackedReadout (bool on)
+        {
+            if (on == stacked_)
+                return;
+            stacked_ = on;
+            repaint();
+        }
+
         //  How many decimals the value prints with in bar mode; -1 keeps the
         //  engine's own text. 0 rounds to a whole number (phase prints 180 for
         //  0.5, not 180.0) without touching the parameter's range - which it
@@ -965,38 +977,78 @@ namespace osui
             }
 
             auto inner = getLocalBounds().reduced (5, 0);
-            //  Five twelfths for the label, seven for the number. Measured, not
-            //  guessed: "CEN" is 18px at 7pt and "-100" is 26px at 8.5pt bold,
-            //  while `inner` is 50px - so 5/12 (20.8) and 7/12 (29.2) are the
-            //  smallest pair that holds both. At 4/12 the label had 16.7px and
-            //  was cut to "CE".
-            auto labelPart = inner.removeFromLeft (inner.getWidth() * 5 / 12);
 
-            g.setColour (osui::kBodyText.withAlpha (0.80f));
-            g.setFont (osui::labelFont (7.0f));
-            g.drawText (compactLabel_.isNotEmpty() ? compactLabel_ : caption_.getText(),
-                        labelPart, juce::Justification::centredLeft, false);
-
-            const auto value = formattedReadout();
-
-            //  The unit rides at a smaller size and in body ink, so it reads as
-            //  a suffix rather than part of the number.
-            const int unitW = unit_.isNotEmpty()
-                            ? (int) std::ceil (osui::labelFont (6.0f).getStringWidthFloat (unit_)) + 1
-                            : 0;
-            auto valuePart = inner;
-            auto unitPart  = valuePart.removeFromRight (unitW);
-
-            g.setColour (osui::kHeadingText);
-            g.setFont (osui::labelFont (8.0f));
-            g.drawText (value, valuePart, juce::Justification::centredRight, false);
-
-            if (unitW > 0)
+            //  The stacked form: the name above the number, both centred. It
+            //  exists because a chip in a twelve-parameter row is 57px wide on a
+            //  75% page and the five-twelfths the bar gives its label came out at
+            //  19 - "LOW CUTOFF" was drawn as "L...". Two lines fit where the
+            //  side-by-side pair cannot, and the number gets the full width to
+            //  itself, which is the half that has to stay legible.
+            if (stacked_)
             {
-                g.setColour (osui::kBodyText.withAlpha (0.75f));
-                g.setFont (osui::labelFont (6.0f));
-                g.drawText (unit_, unitPart, juce::Justification::centredRight, false);
+                auto box = getLocalBounds().reduced (4, 2);
+                auto nameRow = box.removeFromTop (10);
+
+                g.setColour (osui::kBodyText.withAlpha (0.85f));
+                g.setFont (osui::labelFont (6.5f));
+                g.drawText (compactLabel_.isNotEmpty() ? compactLabel_ : caption_.getText(),
+                            nameRow, juce::Justification::centred, false);
+
+                g.setColour (osui::kHeadingText);
+                g.setFont (osui::valueFont (9.5f));
+                g.drawText (formattedReadout(), box.withTrimmedBottom (4),
+                            juce::Justification::centred, false);
+
+                //  Where the value sits, as a bar along the chip's foot. A dial
+                //  answers "how far" with its angle and a chip would answer only
+                //  with a number - scanning twelve of them for "which one is
+                //  nearly open" needs the position back. It is drawn on the same
+                //  axis the modulation band uses, so a connection lands on it
+                //  rather than beside it.
+                const auto track = juce::Rectangle<float> (
+                    5.0f, (float) getHeight() - 5.0f,
+                    (float) getWidth() - 10.0f, 3.0f);
+                g.setColour (osui::kArcUnselect);
+                g.fillRoundedRectangle (track, 1.5f);
+                g.setColour (knob_.accent().withAlpha (0.55f));
+                g.fillRoundedRectangle (track.withWidth (track.getWidth() * (float) basePosition()),
+                                        1.5f);
             }
+            else
+            {
+                //  Five twelfths for the label, seven for the number. Measured, not
+                //  guessed: "CEN" is 18px at 7pt and "-100" is 26px at 8.5pt bold,
+                //  while `inner` is 50px - so 5/12 (20.8) and 7/12 (29.2) are the
+                //  smallest pair that holds both. At 4/12 the label had 16.7px and
+                //  was cut to "CE".
+                auto labelPart = inner.removeFromLeft (inner.getWidth() * 5 / 12);
+
+                g.setColour (osui::kBodyText.withAlpha (0.80f));
+                g.setFont (osui::labelFont (7.0f));
+                g.drawText (compactLabel_.isNotEmpty() ? compactLabel_ : caption_.getText(),
+                            labelPart, juce::Justification::centredLeft, false);
+
+                const auto value = formattedReadout();
+
+                //  The unit rides at a smaller size and in body ink, so it reads as
+                //  a suffix rather than part of the number.
+                const int unitW = unit_.isNotEmpty()
+                                ? (int) std::ceil (osui::labelFont (6.0f).getStringWidthFloat (unit_)) + 1
+                                : 0;
+                auto valuePart = inner;
+                auto unitPart  = valuePart.removeFromRight (unitW);
+
+                g.setColour (osui::kHeadingText);
+                g.setFont (osui::labelFont (8.0f));
+                g.drawText (value, valuePart, juce::Justification::centredRight, false);
+
+                if (unitW > 0)
+                {
+                    g.setColour (osui::kBodyText.withAlpha (0.75f));
+                    g.setFont (osui::labelFont (6.0f));
+                    g.drawText (unit_, unitPart, juce::Justification::centredRight, false);
+                }
+            }   // ! stacked_
 
             //  The modulation band is an interval on the bar's own axis: it runs
             //  from the lowest place the connection can put the value to the
@@ -1749,6 +1801,9 @@ namespace osui
         bool compact_ = false;
         int dragY_ = 0;
         double dragV_ = 0.0;
+        //  The bar's stacked form: name above, number below (see
+        //  setStackedReadout). Only the FX pilot's chip row asks for it.
+        bool stacked_ = false;
         //  What the bar calls this parameter. Serum's oscillator says OCT and
         //  SEM where the engine says transpose and tune, and a 60px bar has room
         //  for the shorter word only.
@@ -1882,6 +1937,14 @@ namespace osui
         {
             auto r = getLocalBounds();
 
+            //  The chip: no caption line, the invisible combo takes the whole
+            //  cell so a click anywhere on it opens the menu.
+            if (chip_)
+            {
+                choice_.setBounds (r);
+                return;
+            }
+
             //  Captionless: the cell is the box. On SHAPE a dropdown sits
             //  directly under the dial it modifies, so the dial's own caption
             //  already names the pair - "SPEC MORPH TYPE" over a box that reads
@@ -1972,6 +2035,25 @@ namespace osui
             repaint();
         }
 
+        //  The chip form, for the FX band's single-row layout. A 34px row gives
+        //  a caption 11 and the box 23, and the box at that height is a slit: it
+        //  came out as a small square with the caption hanging under it, on the
+        //  cell's own edge. So the cell draws the chip itself - the name above
+        //  the value, like the knob cells beside it - and the combo keeps only
+        //  its hit area: alpha 0, still visible to JUCE, so the click that opens
+        //  the menu is still the combo's own and nothing has to forward it.
+        void setChipMode (bool on)
+        {
+            if (on == chip_)
+                return;
+
+            chip_ = on;
+            caption_.setVisible (! on);
+            choice_.setAlpha (on ? 0.0f : 1.0f);
+            resized();
+            repaint();
+        }
+
         //  See KnobCell::setCaptionText - same reason, same caller.
         void setCaptionText (const juce::String& text)
         {
@@ -1981,7 +2063,38 @@ namespace osui
             moddrag::traceFit (caption_, juce::String (destination()));
         }
 
-        void syncFromEngine() { choice_.syncFromEngine(); }
+        void syncFromEngine()
+        {
+            //  A chip has no combo box to redraw itself, so the cell has to when
+            //  the chosen word moves - the same reason a readout bar repaints.
+            const auto before = choice_.getText();
+            choice_.syncFromEngine();
+            if (chip_ && choice_.getText() != before)
+                repaint();
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            if (! chip_)
+                return;
+
+            auto r = getLocalBounds().toFloat().reduced (0.5f);
+            g.setColour (osui::kWidgetBg);
+            g.fillRoundedRectangle (r, 3.0f);
+            g.setColour (dropAccent().withAlpha (dropHot() ? 0.60f : 0.34f));
+            g.drawRoundedRectangle (r, 3.0f, 1.0f);
+
+            auto box = getLocalBounds().reduced (4, 2);
+            auto nameRow = box.removeFromTop (11);
+
+            g.setColour (osui::kBodyText.withAlpha (0.85f));
+            g.setFont (osui::labelFont (6.5f));
+            g.drawText (caption_.getText(), nameRow, juce::Justification::centred, false);
+
+            g.setColour (osui::kHeadingText);
+            g.setFont (osui::valueFont (9.5f));
+            g.drawText (choice_.getText(), box, juce::Justification::centred, false);
+        }
 
         void mouseDown (const juce::MouseEvent& e) override
         {
@@ -1999,6 +2112,7 @@ namespace osui
         juce::Label caption_;
         bool compact_ = false;
         bool captionless_ = false;
+        bool chip_ = false;     // see setChipMode
     };
 
     // ---- the transpose snap keyboard ---------------------------------------
@@ -2676,6 +2790,16 @@ namespace osui
         void resized() override
         {
             auto r = getLocalBounds();
+
+            //  The chip form: the cell draws the name and the state word, and
+            //  the pill/square the dial-less form would draw is not there at all.
+            if (chip_)
+            {
+                caption_.setBounds ({});
+                sw_.setBounds ({});
+                return;
+            }
+
             caption_.setBounds (r.removeFromBottom (osui::metrics::kKnobLabel));
             // Match the knob's footprint so a row of knobs and switches shares
             // one baseline and one height. Vital's pill is a strip rather than a
@@ -2721,8 +2845,53 @@ namespace osui
             repaint();
         }
 
+        //  The chip form, for the FX band's single-row layout. A switch is a
+        //  square and a word under it; in a 34px row that square is 14px of
+        //  nothing beside three chips that each say a name and a number. So the
+        //  chip says the state in the parameter's own word instead - the same
+        //  table stateWord() reads for the pill.
+        void setChipMode (bool on)
+        {
+            if (on == chip_)
+                return;
+
+            chip_ = on;
+            caption_.setVisible (! on);
+            resized();
+            repaint();
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            if (! chip_)
+                return;
+
+            auto r = getLocalBounds().toFloat().reduced (0.5f);
+            g.setColour (osui::kWidgetBg);
+            g.fillRoundedRectangle (r, 3.0f);
+            g.setColour (accent_.withAlpha (dropHot() ? 0.60f : 0.34f));
+            g.drawRoundedRectangle (r, 3.0f, 1.0f);
+
+            auto box = getLocalBounds().reduced (4, 2);
+            auto nameRow = box.removeFromTop (11);
+
+            g.setColour (osui::kBodyText.withAlpha (0.85f));
+            g.setFont (osui::labelFont (6.5f));
+            g.drawText (caption_.getText(), nameRow, juce::Justification::centred, false);
+
+            const bool on = sw_.getToggleState();
+            g.setColour (on ? accent_.brighter (0.10f) : osui::kBodyText.withAlpha (0.55f));
+            g.setFont (osui::valueFont (9.5f));
+            g.drawText (stateWord (on), box, juce::Justification::centred, false);
+        }
+
         void paintOverChildren (juce::Graphics& g) override
         {
+            //  A chip says the state in words; the pill and the tick are the
+            //  dial-less form's marks and have no room here.
+            if (chip_)
+                return;
+
             const bool on = sw_.getToggleState();
             auto r = getLocalBounds();
             r.removeFromBottom (osui::metrics::kKnobLabel);
@@ -2845,5 +3014,6 @@ namespace osui
         ControlSwitch sw_;
         juce::Label caption_;
         const vital::ValueDetails* details_ = nullptr;
+        bool chip_ = false;     // see setChipMode
     };
 }
