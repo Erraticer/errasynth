@@ -224,14 +224,38 @@ namespace fxpedals
         return enabled && vitalName == "eq";
     }
 
-    //  Which pedal hides its grid behind a drawer until asked. One, so far: the
-    //  EQ's picture is the thing being edited, and its twelve parameters fit a
-    //  336px column that costs the curve a third of its width but none of its
-    //  height. The other nine keep their grid on screen - a picture that only
-    //  reaches three of a delay's eleven parameters is not an interface yet.
+    //  Which pedal hides its grid behind a drawer until asked. All ten, since
+    //  2026-11-15.
+    //
+    //  The pilot was the EQ - twelve parameters, the most of any pedal, and the
+    //  picture that lost the most to them (386 of 729) - and it stayed the only
+    //  one until the shape had been lived in long enough to answer the two
+    //  questions the other nine were waiting on: does a picture at full width
+    //  read as an interface rather than as decoration, and does anything get
+    //  *lost* by taking the dials off the band. The answers were yes and no.
+    //  A picture nobody can reach is the decoration; a picture at 968 with its
+    //  handles on it is the thing you came to edit. And no parameter is lost:
+    //  the drawer holds every one of them, wider than the two-row grid did,
+    //  because it no longer shares its width with the picture.
+    //
+    //  Two consequences worth stating, because both are what the old layout
+    //  was buying:
+    //
+    //  - The pictures get *wider* shut, not narrower. A delay's timeline went
+    //    from 286px to 968, which is 2ms-to-4s across three times the pixels.
+    //    The handles stay where the maths puts them, so nothing needs
+    //    re-calibrating per pedal - see EngineView::rebuildGrabs.
+    //  - The band no longer says which parameters exist. That is the trade the
+    //    drawer makes: the picture says what the effect *does*, the tab says
+    //    there is more, and opening it costs one click rather than a page.
+    //
+    //  ERRA_FX_NO_DRAWER=1 puts the grid back on the band for all ten, which is
+    //  how the before/after screenshots come from one build.
     inline bool bandUsesDrawer (const std::string& vitalName)
     {
-        return vitalName == "eq" && ! bandUsesChips (vitalName);
+        static const bool off =
+            juce::SystemStats::getEnvironmentVariable ("ERRA_FX_NO_DRAWER", "0") == "1";
+        return ! off && ! bandUsesChips (vitalName);
     }
 
     inline const std::vector<PedalSpec>& pedalSpecs()
@@ -2187,9 +2211,17 @@ namespace fxpedals
     //  dial, and the seam alone was never enough to say where LOW ends.
     //  The drawer's handle. It rides on the drawer's own edge rather than the
     //  band's, so it is always the thing that just moved; and it is 20px of a
-    //  988px band, which is cheap enough to keep on screen when the drawer is
+    //  1036px band, which is cheap enough to keep on screen when the drawer is
     //  shut - the only way a closed drawer can say that it exists.
-    class DrawerTab : public juce::Component
+    //
+    //  Twenty pixels is thin enough to be missed, and since every pedal now
+    //  keeps its dials behind one, "missed" means the parameters are invisible.
+    //  So it lights up under the pointer, in the selected pedal's own accent,
+    //  and it carries a tooltip that counts what is behind it - the tab is the
+    //  whole of what a shut drawer says, and one caret alone was not saying
+    //  enough.
+    class DrawerTab : public juce::Component,
+                      public juce::SettableTooltipClient
     {
     public:
         std::function<void()> onClick;
@@ -2199,7 +2231,18 @@ namespace fxpedals
             if (open == open_)
                 return;
             open_ = open;
-            setMouseCursor (juce::MouseCursor::PointingHandCursor);
+            repaint();
+        }
+
+        //  The slot, not the colour it resolves to: the tab has to follow a
+        //  skin change like every other widget, and a juce::Colour copied in
+        //  here would be a copy of the table as it was when the pedal was
+        //  selected. See ostheme::ThemeColour.
+        void setAccent (ostheme::ThemeColour c)
+        {
+            if (c.id == accent_.id)
+                return;
+            accent_ = c;
             repaint();
         }
 
@@ -2209,11 +2252,21 @@ namespace fxpedals
             if (r.getWidth() < 4.0f || r.getHeight() < 12.0f)
                 return;
 
-            g.setColour (osui::kBody.withAlpha (open_ ? 0.55f : 0.30f));
-            g.fillRoundedRectangle (r.reduced (2.0f, 3.0f), 4.0f);
+            const auto body = r.reduced (2.0f, 3.0f);
+            g.setColour (osui::kBody.withAlpha (hover_ ? 0.80f : (open_ ? 0.55f : 0.30f)));
+            g.fillRoundedRectangle (body, 4.0f);
+
+            //  The accent is what separates "a tab I have not noticed" from "a
+            //  tab under my pointer" - at 20px there is no room to enlarge a
+            //  hit target, so the colour is the affordance.
+            if (hover_)
+            {
+                g.setColour (accent_.withAlpha (0.30f));
+                g.fillRoundedRectangle (body, 4.0f);
+            }
 
             //  One caret, not a chevron pair: closed it points at the drawer,
-            //  open it points back at the curve.
+            //  open it points back at the picture.
             const float cx = r.getCentreX();
             const float cy = r.getCentreY();
             const float d  = 4.0f;
@@ -2232,28 +2285,66 @@ namespace fxpedals
                 p.lineTo (cx - 1.5f, cy + d);
             }
 
-            g.setColour (osui::kBodyText.withAlpha (0.8f));
+            g.setColour (osui::kBodyText.withAlpha (hover_ ? 1.0f : 0.8f));
             g.strokePath (p, juce::PathStrokeType (1.5f, juce::PathStrokeType::curved,
                                                          juce::PathStrokeType::rounded));
         }
 
+        //  Deliberately *not* `mouseWasDraggedSinceMouseDown`, which the pedal
+        //  faces use to tell a click from a drag onto another slot. There is no
+        //  drag to tell apart here - the tab opens or shuts and does nothing
+        //  else - and the test is measured against a 5px threshold on a 20px
+        //  target, so a hand that moves a few pixels while pressing a tab it
+        //  can barely see gets nothing at all. The press is taken on mouseDown
+        //  and only honoured if the pointer is still on the tab, which is the
+        //  gesture a person means.
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            pressed_ = ! e.mods.isPopupMenu();
+        }
+
         void mouseUp (const juce::MouseEvent& e) override
         {
-            if (e.mods.isPopupMenu() || e.mouseWasDraggedSinceMouseDown()
-                || ! getLocalBounds().contains (e.getPosition()))
-                return;
+            const bool open = pressed_ && ! e.mods.isPopupMenu()
+                              && getLocalBounds().contains (e.getPosition());
+            pressed_ = false;
 
-            if (onClick != nullptr)
+            if (open && onClick != nullptr)
                 onClick();
+        }
+
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            //  Off the tab with the button down is a gesture that has chosen
+            //  not to be this one.
+            if (! getLocalBounds().contains (e.getPosition()))
+                pressed_ = false;
         }
 
         void mouseEnter (const juce::MouseEvent&) override
         {
             setMouseCursor (juce::MouseCursor::PointingHandCursor);
+            if (! hover_)
+            {
+                hover_ = true;
+                repaint();
+            }
+        }
+
+        void mouseExit (const juce::MouseEvent&) override
+        {
+            if (hover_)
+            {
+                hover_ = false;
+                repaint();
+            }
         }
 
     private:
         bool open_ = false;
+        bool hover_ = false;
+        bool pressed_ = false;
+        ostheme::ThemeColour accent_;   // the selected pedal's, per show()
     };
 
     class FxDetail : public juce::Component
@@ -2307,19 +2398,36 @@ namespace fxpedals
         static constexpr int kChipH = 34;
 
         //  ---- the drawer -----------------------------------------------------
-        //  A pedal whose picture is the interface - the EQ is the first - keeps
-        //  its parameter grid off the band until asked. Closed, the picture has
-        //  all 988px; open, a 336px drawer slides in on the right and the
-        //  picture gives up that width, but *not* its height: the drawer is a
-        //  column of cells beside the curve, never a strip under it, so the
-        //  vertical scale is the same number of pixels per dB either way and the
-        //  curve does not jump when the drawer moves.
+        //  Every pedal keeps its parameter grid off the band until asked. Shut,
+        //  the picture has all 968px; open, a column of cells slides in on the
+        //  right and the picture gives up that width, but *not* its height: the
+        //  drawer is a column beside the picture, never a strip under it, so
+        //  the vertical scale is the same number of pixels per dB either way
+        //  and the picture does not jump when the drawer moves.
         //
-        //  336 is six cells of 50 across two rows (three groups of two columns,
-        //  10px between groups, 4px inside one), which is what the twelve EQ
-        //  parameters need and the narrowest that still draws a 40px dial.
-        static constexpr int kDrawerW    = 336;
-        static constexpr int kDrawerTabW = 20;
+        //  The width is measured from the grid the pedal actually has rather
+        //  than fixed at what the widest one needs. kDrawerCellW is the one
+        //  number taken from the EQ, where it was derived: 50px a cell is what
+        //  puts a 40px dial in a 63px row - the largest that row affords - and
+        //  the EQ's twelve parameters are six columns of it, three groups of
+        //  two. Held still, that came to 332 of the band's 968.
+        //
+        //  Six columns is not what the other nine have. The delay's 4/3/3/1
+        //  wants seven and the distortion's 2/4 wants three, and a fixed width
+        //  would make the narrow pedals pay 200px of picture for air the cells
+        //  do not use. So the width follows the grid: 164 for DIST, 392 for
+        //  DELAY, 332 for the EQ. See measureDrawer() for the arithmetic and
+        //  its floor, which is the picture's own minimum.
+        //  The drawer's cell width, and it is set by the *caption* rather than by
+        //  the dial. A 40px dial needs 50px of cell; "HIGH SHELF G" at the
+        //  caption's 10px needs 66. At 50 the captions of adjacent cells overlap
+        //  into one unreadable line - measured 2026-11-15, "DELAY 2" and
+        //  "FEEDBACK" printed on top of each other as "DEEBACK", and the reverb's
+        //  five groups ran together across the whole drawer. 72 is the widest
+        //  caption in the ten layouts plus its margins, so no cell has to
+        //  squeeze and none has to clip.
+        static constexpr int kDrawerCellW  = 72;
+        static constexpr int kDrawerTabW   = 20;
         static constexpr int kDrawerGroupGap = 10;
 
         // A cell wider than this is not a bigger knob, just a roomier cell: the
@@ -2346,20 +2454,10 @@ namespace fxpedals
         static constexpr int kViewGap  = 6;
         static constexpr int kViewMinW = 80;
 
-        //  Whether this band has a drawer at all. Only a pedal whose picture is
-        //  the interface asks for one; the other nine keep their grid on screen,
-        //  because a grid that can only be reached by opening something is worse
-        //  than a picture that shares the band with it.
-        void setUsesDrawer (bool on)
-        {
-            if (on == usesDrawer_)
-                return;
-
-            usesDrawer_ = on;
-            tab_.setVisible (on);
-            resized();
-        }
-
+        //  Whether this band has a drawer at all - decided by show(), from the
+        //  pedal. Every pedal asks for one now (fxpedals::bandUsesDrawer); the
+        //  flag stays because the tab, the layout and paint all branch on it,
+        //  and ERRA_FX_NO_DRAWER=1 is a real state they have to render.
         bool drawerOpen() const { return drawerOpen_; }
 
         //  Refused while a picture is being dragged: the drawer changes the
@@ -2375,7 +2473,23 @@ namespace fxpedals
 
             drawerOpen_ = open;
             tab_.setOpen (open);
+            updateTabHint();
             resized();
+
+            //  The drawer is a state the band's own line (`detail screen ...`)
+            //  does not report, because that line is published by the strip's
+            //  layout and opening a drawer is not a relayout of the strip. A
+            //  probe that presses the tab and then reads the old line concludes
+            //  the press did nothing - measured 2026-11-15, twice, on a drawer
+            //  that had in fact opened. So the state says itself here, and it
+            //  says where the handle now is: the handle moves with every press,
+            //  and it is the thing a reader has to aim at to press it again.
+            //  Screen coordinates, so it is the same frame as `detail screen`.
+            if (moddrag::traceEnabled() && isShowing())
+                moddrag::trace ("detail      drawer " + juce::String (open ? 1 : 0)
+                                + "  pedal " + title_
+                                + "  cells " + juce::String ((int) cells_.size())
+                                + "  tab " + tab_.getScreenBounds().toString());
         }
 
         // Published for the layout trace. Page-level assertions ("this pedal
@@ -2415,6 +2529,7 @@ namespace fxpedals
             usesDrawer_ = drawer;
             tab_.setVisible (drawer);
             tab_.setOpen (drawerOpen_);
+            tab_.setAccent (accent);
             //  A chip row is one row by definition: the chips are 34 tall and the
             //  picture takes everything above them, so a two-row grid would have
             //  nowhere to go.
@@ -2518,8 +2633,23 @@ namespace fxpedals
             if (headers_)
                 shortenCaptions();
 
+            updateTabHint();
             resized();
             repaint();
+        }
+
+        //  What the tab says about itself. Counted from `cells_` rather than
+        //  from the Layout, because the number a player wants is how many knobs
+        //  the pedal is actually offering - the compressor's gated FORMANT group
+        //  is not behind the tab unless the model has formants, and a tooltip
+        //  claiming thirteen when there are eight is worse than no tooltip.
+        void updateTabHint()
+        {
+            if (! usesDrawer_)
+                return;
+
+            tab_.setTooltip ((drawerOpen_ ? "Hide the " : "Show the ")
+                             + juce::String ((int) cells_.size()) + " parameters");
         }
 
         //  Called from the page's tick. The engine can change the model behind
@@ -2613,13 +2743,13 @@ namespace fxpedals
             header_ = headers_ ? area.removeFromTop (kHeaderH) : juce::Rectangle<int>();
 
             //  ---- the drawer ----------------------------------------------------
-            //  On the pedals whose picture *is* the interface, the grid is what
-            //  moves. Shut, the band is one picture at its full 988. Open, the
-            //  picture keeps every pixel of its height and gives up 336 + 20 on
-            //  the right to a column of cells - so the vertical scale never
-            //  changes, 131px is the same pixels-per-dB either way, and the
-            //  curve does not jump when the drawer moves. That is the whole
-            //  reason this is a drawer and not a strip under the picture.
+            //  On every pedal, the grid is what moves. Shut, the band is one
+            //  picture at its full 968. Open, the picture keeps every pixel of
+            //  its height and gives up the drawer plus the tab on the right to a
+            //  column of cells - so the vertical scale never changes, 131px is
+            //  the same pixels-per-dB either way, and the picture does not jump
+            //  when the drawer moves. That is the whole reason this is a drawer
+            //  and not a strip under the picture.
             if (usesDrawer_)
             {
                 if (! drawerOpen_)
@@ -2633,10 +2763,11 @@ namespace fxpedals
 
                     if (view_ != nullptr)
                         view_->setBounds (area);
+
                     return;
                 }
 
-                auto drawer = area.removeFromRight (kDrawerW);
+                auto drawer = area.removeFromRight (measureDrawer (area.getWidth()));
                 tab_.setBounds (area.removeFromRight (kDrawerTabW));
 
                 if (view_ != nullptr)
@@ -2651,27 +2782,26 @@ namespace fxpedals
                 for (auto& c : cells_)
                     c.comp->setVisible (true);
 
-                //  Two rows, and each group gets columns in proportion to what
-                //  it holds: `ceil(n / 2)` of them. The EQ's three groups of
-                //  four come out at two each, which is 3 * 105 + 2 * 10 = 335 of
-                //  the 336 - and 105 = 2 * 50 + 4 puts every dial at 40, the
-                //  most the 63px row affords.
-                int groupsOn = 0, totalCols = 0;
-                for (int n : groups_)
-                    if (n > 0)
-                    {
-                        ++groupsOn;
-                        totalCols += (n + 1) / 2;
-                    }
-
-                const int usable = drawer.getWidth() - kDrawerGroupGap * juce::jmax (0, groupsOn - 1);
-                if (totalCols <= 0 || usable <= 0)
+                const int groupsOn = countGroupsOn();
+                const int totalCols = drawerColumns();
+                if (totalCols <= 0 || groupsOn <= 0)
                     return;
 
+                //  Every cell is kDrawerCellW unless the drawer had to be
+                //  narrowed to keep the picture's floor, in which case they
+                //  share what there is rather than overrun it.
+                const int slack = drawer.getWidth()
+                                  - kCellGap * (totalCols - groupsOn)
+                                  - kDrawerGroupGap * (groupsOn - 1);
+                const int cellW = juce::jmin (kDrawerCellW, slack / totalCols);
                 const int cellH = (drawer.getHeight() - kCellGap) / 2;
-                if (cellH <= 0)
+                if (cellW <= 0 || cellH <= 0)
                     return;
 
+                //  Two rows. A group of n needs ceil(n / 2) columns and keeps
+                //  them together, so a group of three comes out as two columns
+                //  with the third cell under the first - the same rule the band
+                //  used before the drawer, scaled to a 50px cell.
                 size_t idx = 0;
                 int x = drawer.getX();
                 int gi = 0;
@@ -2681,16 +2811,12 @@ namespace fxpedals
                         continue;
 
                     const int gcols = (n + 1) / 2;
-                    const int groupW = usable * gcols / totalCols;
-                    const int cellW = (groupW - kCellGap * (gcols - 1)) / gcols;
+                    for (int i = 0; i < n && idx < cells_.size(); ++i)
+                        cells_[idx++].comp->setBounds (x + (i % 2) * (cellW + kCellGap),
+                                                       drawer.getY() + (i / 2) * (cellH + kCellGap),
+                                                       cellW, cellH);
 
-                    if (cellW > 0)
-                        for (int i = 0; i < n && idx < cells_.size(); ++i)
-                            cells_[idx++].comp->setBounds (x + (i % 2) * (cellW + kCellGap),
-                                                           drawer.getY() + (i / 2) * (cellH + kCellGap),
-                                                           cellW, cellH);
-
-                    x += groupW + kDrawerGroupGap;
+                    x += gcols * cellW + (gcols - 1) * kCellGap + kDrawerGroupGap;
 
                     if (++gi < groupsOn)
                         seams_.push_back (x - kDrawerGroupGap / 2);
@@ -2917,6 +3043,54 @@ namespace fxpedals
         // has nothing to say about a band this wide.
         int columnsFor (int n) const { return n <= 0 ? 0 : (n + rows_ - 1) / rows_; }
 
+        //  ---- the drawer's arithmetic ----------------------------------------
+        //  Every one of the three is asked of the *same* two numbers (how many
+        //  columns the grid needs, how many groups own them), because the width,
+        //  the cell width and the seams have to agree to the pixel or the last
+        //  group hangs over the band's edge. They are functions rather than
+        //  locals in resized() so paint and any test can ask the same question
+        //  the layout answered.
+        int countGroupsOn() const
+        {
+            int n = 0;
+            for (int g : groups_)
+                n += g > 0 ? 1 : 0;
+            return n;
+        }
+
+        //  Two rows, always: 131px is two 63px rows and a 4px gutter, which is
+        //  the same budget the band's grid had. The drawer does not get to be
+        //  one row deep - that would halve the cells and double the width.
+        int drawerColumns() const
+        {
+            int n = 0;
+            for (int g : groups_)
+                n += g > 0 ? (g + 1) / 2 : 0;
+            return n;
+        }
+
+        //  How wide the drawer wants to be in a band this wide. Measured, not
+        //  chosen: every cell is kDrawerCellW and every group keeps
+        //  kDrawerGroupGap, so the sum is whatever the pedal's own grid asks
+        //  for - 164 for the distortion's three columns, 392 for the delay's
+        //  seven. The cap is the picture's floor: opening a drawer must not be a
+        //  way to lose the thing the drawer was opened to edit.
+        int measureDrawer (int bandWidth) const
+        {
+            int want = 0;
+            for (int n : groups_)
+            {
+                if (n <= 0)
+                    continue;
+                const int gcols = (n + 1) / 2;
+                want += gcols * kDrawerCellW + (gcols - 1) * kCellGap;
+            }
+            if (const int groupsOn = countGroupsOn(); groupsOn > 1)
+                want += kDrawerGroupGap * (groupsOn - 1);
+
+            return juce::jmin (want, juce::jmax (0, bandWidth - kDrawerTabW - kViewMinW));
+        }
+
         juce::Rectangle<int> plate_;
         juce::String title_;
         ostheme::ThemeColour accent_;
@@ -3134,7 +3308,16 @@ namespace fxpedals
                 ped->togglePower();
         }
 
-        void resized() override { layoutPedals(); }
+        void resized() override
+        {
+            //  Published because a probe cannot otherwise tell "the strip never
+            //  re-laid out" from "it did and the trace is stale", and the two
+            //  send you to opposite ends of the code (2026-11-15).
+            if (moddrag::traceEnabled())
+                moddrag::trace ("strip resize  local " + getLocalBounds().toString()
+                                + "  screen " + getScreenBounds().toString());
+            layoutPedals();
+        }
 
     private:
         FxPedal& pedalAt (int effectIndex)
@@ -3187,6 +3370,16 @@ namespace fxpedals
             if (detail_ != nullptr && detailH > 0)
                 detail_->setBounds (pad, pedalH + kDetailGapH,
                                     getWidth() - pad * 2, detailH);
+
+            //  Publish here, not only on the next syncFromEngine. The tick does
+            //  publish after a relayout (it clears dumpedSlots_), but its timing
+            //  is the editor's, not the layout's - and a probe that reads the
+            //  trace between the resize and the tick aims at slots from the old
+            //  window. Measured 2026-11-15: a window resized to 1062 logical
+            //  still published 783-wide slots eight seconds later, and a press
+            //  aimed at DIST's centre landed on DELAY. Idempotent per layout
+            //  (dumpedSlots_), so every other resize costs one flag check.
+            publishSlots();
         }
 
         // Publishes the slot rectangles for the drag tests: a reader aims at
