@@ -112,6 +112,9 @@ namespace osui
         // bounds both ranges as well, because "nobody has a hundred characters"
         // is the kind of assumption that turns into a resize when somebody does.
         constexpr int kSizeItemBase      = 10000;
+        //  The analyse-view tick. Below 100 so it cannot collide with either
+        //  list, and clear of 1 ("Put it back") and 2 ("Hide the mascot").
+        constexpr int kAnalysisItem      = 3;
 
         //  The window's geometry, in the terms the format is defined in
         //  (docs/MASCOT_FORMAT.md 6.1):
@@ -145,7 +148,7 @@ namespace osui
                 width, height;
         };
 
-        MascotMetrics mascotMetrics (float scale)
+        MascotMetrics mascotMetrics (float scale, bool withAnalysis)
         {
             MascotMetrics m { };
             m.pad     = juce::roundToInt ((float) kMascotPad      * scale);
@@ -154,7 +157,13 @@ namespace osui
             m.canvasH = juce::roundToInt ((float) kMascotCanvasH  * scale);
             m.slot    = juce::roundToInt ((float) kMascotScopeH   * scale);
             m.gap     = juce::roundToInt ((float) kMascotScopeGap * scale);
-            m.analysis = m.slot * 2 + m.gap;
+
+            //  Nothing, or both pictures and the gap between them. The views are
+            //  off by default (UiSettings::mascotAnalysis), so the ordinary
+            //  window is exactly the character plus the BPM strip - which is the
+            //  whole point of a desktop character, and was not what it looked
+            //  like with a pair of graphs permanently under it.
+            m.analysis = withAnalysis ? (m.slot * 2 + m.gap) : 0;
 
             //  Width is the authority for the window size; the canvas height is
             //  then whatever is left above the two pictures and the strip. At
@@ -200,12 +209,20 @@ namespace osui
         //  setMemory on either class for why. The captions are switched off: an
         //  EngineView spends 11px on a title, which at this size is a third of
         //  the picture, and these two are named by their position.
+        //  Off unless asked for (UiSettings::mascotAnalysis). The engine history
+        //  is wired either way - a view that is switched on later has to have its
+        //  buffer already - but nothing is laid out or repainted for them while
+        //  they are hidden, and the window is that much shorter.
+        const bool withAnalysis = osui::UiSettings::get().mascotAnalysis();
+
         scope_.setCaptionVisible (false);
         spectrum_.setCaptionVisible (false);
         scope_.setMemory (proc.engine().getOscilloscopeMemory());
         spectrum_.setMemory (proc.engine().getAudioMemory());
         addAndMakeVisible (scope_);
         addAndMakeVisible (spectrum_);
+        scope_.setVisible (withAnalysis);
+        spectrum_.setVisible (withAnalysis);
 
         // The character the user last chose.  A name that is no longer on disk
         // is not an error here either: loadCharacter leaves the pack empty and
@@ -264,11 +281,19 @@ namespace osui
     //  the character is being drawn.
     void MascotBody::resized()
     {
-        const auto m = mascotMetrics (scale_);
+        const auto m = mascotMetrics (scale_, UiSettings::get().mascotAnalysis());
 
         auto stage = getLocalBounds().reduced (m.pad, m.pad);
         stage.removeFromBottom (m.strip);                     // the BPM readout
         auto analysis = stage.removeFromBottom (m.analysis);
+
+        //  Switched off rather than merely zero-sized: an EngineView still runs
+        //  its own paint and (for the spectrum) its own FFT if it believes it is
+        //  on screen, and at this size the FFT is the expensive half of the
+        //  window's 30 Hz.
+        const bool show = ! analysis.isEmpty();
+        scope_.setVisible (show);
+        spectrum_.setVisible (show);
 
         scope_.setBounds (analysis.removeFromTop (m.slot));
         spectrum_.setBounds (analysis.withTrimmedTop (m.gap));
@@ -374,19 +399,21 @@ namespace osui
 
         lastMoving_ = moving_;
 
-        //  The pictures. The scope reads the engine's buffer at paint time, so
-        //  all it needs is the ask; the spectrogram has an FFT behind it and
-        //  refuses to run while nothing is looking at it, which is correct here
-        //  too - this timer only ticks while the window is up.
-        scope_.syncFromEngine();
-        spectrum_.update();
+        //  The pictures, when there are pictures. The scope reads the engine's
+        //  buffer at paint time, so all it needs is the ask; the spectrogram has
+        //  an FFT behind it. Neither runs while it is hidden - a repaint on an
+        //  invisible component is dropped by JUCE anyway, but the FFT is not a
+        //  repaint and would have gone on costing 30 times a second for a window
+        //  that does not show it.
+        if (scope_.isVisible())    scope_.syncFromEngine();
+        if (spectrum_.isVisible()) spectrum_.update();
 
         repaint();
     }
 
     void MascotBody::paint (juce::Graphics& g)
     {
-        const auto m = mascotMetrics (scale_);
+        const auto m = mascotMetrics (scale_, UiSettings::get().mascotAnalysis());
         const auto card = getLocalBounds().toFloat().reduced (0.5f);
 
         // An opaque rounded panel rather than a transparent window. A see-through
@@ -601,6 +628,14 @@ namespace osui
             }
 
             menu.addSubMenu ("Size", sizes);
+
+            //  A tick box, not a submenu: this is one thing that is either on or
+            //  off, and the menu is where the window's own properties live.
+            //  Found here rather than in SETTINGS because it changes the window's
+            //  height, which is the kind of thing you adjust while looking at it.
+            menu.addItem (kAnalysisItem, "Analysis panel", true,
+                          osui::UiSettings::get().mascotAnalysis());
+
             menu.addItem (2, "Hide the mascot");
 
             juce::Component::SafePointer<MascotBody> safe (this);
@@ -619,6 +654,12 @@ namespace osui
                                     {
                                         if (safe->onCloseRequest != nullptr)
                                             safe->onCloseRequest();
+                                    }
+                                    else if (result == kAnalysisItem)
+                                    {
+                                        if (safe->onAnalysisRequest != nullptr)
+                                            safe->onAnalysisRequest (
+                                                ! osui::UiSettings::get().mascotAnalysis());
                                     }
                                     else if (result >= kSizeItemBase
                                              && result < kSizeItemBase + (int) osui::kMascotScales.size())
@@ -741,7 +782,7 @@ namespace osui
         //  size has to be told to both: the window takes it as bounds, the body
         //  as the numbers it insets by. One setting, read once here.
         const float startScale = osui::UiSettings::get().mascotScale();
-        const auto  startMetrics = mascotMetrics (startScale);
+        const auto  startMetrics = mascotMetrics (startScale, osui::UiSettings::get().mascotAnalysis());
         body_->setMascotScale (startScale);
         body_->onCloseRequest  = [this] { if (onCloseRequest != nullptr) onCloseRequest(); };
         body_->onResetPosition = [this]
@@ -749,11 +790,17 @@ namespace osui
             //  Reset uses the size in force now, not the one the window opened
             //  at: putting a 2.0 window back into a 1.0-sized corner would leave
             //  it hanging off the edge it was meant to be clear of.
-            const auto current = mascotMetrics (osui::UiSettings::get().mascotScale());
+            const auto current = mascotMetrics (osui::UiSettings::get().mascotScale(),
+                                                osui::UiSettings::get().mascotAnalysis());
             setBounds (defaultMascotBounds (current.width, current.height));
             savePosition();
         };
         body_->onScaleRequest = [this] (float s) { applyMascotScale (s); };
+        body_->onAnalysisRequest = [this] (bool on)
+        {
+            osui::UiSettings::get().setMascotAnalysis (on);
+            applyLayout();
+        };
         setContentOwned (body_, false);
 
         setBounds (restoredBounds (startMetrics.width, startMetrics.height));
@@ -797,12 +844,32 @@ namespace osui
     {
         s = osui::snapMascotScale (s);
         osui::UiSettings::get().setMascotScale (s);     // persisted even if the size is unchanged
+        applyLayout();
+    }
 
-        const auto m = mascotMetrics (s);
-        body_->setMascotScale (s);
+    //  Sizes the window from the two settings that decide its height - the scale
+    //  step and whether the analyse views are on. Split out of applyMascotScale
+    //  because switching the views changes the height just as switching the step
+    //  does, and the clamping, the off-screen fallback and the position write are
+    //  the same work in both cases. Duplicating them would be duplicating the four
+    //  ways a window can end up somewhere unusable.
+    void MascotWindow::applyLayout()
+    {
+        const auto m = mascotMetrics (osui::UiSettings::get().mascotScale(),
+                                      osui::UiSettings::get().mascotAnalysis());
+
+        body_->setMascotScale (osui::UiSettings::get().mascotScale());
 
         if (getWidth() == m.width && getHeight() == m.height)
+        {
+            //  Same size, different contents: switching the views off at a step
+            //  whose arithmetic happens to land on the same height would
+            //  otherwise leave the body still laying them out. resized() is the
+            //  one place that decides their bounds and their visibility.
+            body_->resized();
+            body_->repaint();
             return;
+        }
 
         juce::Rectangle<int> next (getX(), getY(), m.width, m.height);
 
