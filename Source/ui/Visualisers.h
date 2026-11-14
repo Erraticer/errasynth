@@ -15078,75 +15078,118 @@ namespace osui
     protected:
         void drawPlot (juce::Graphics& g, juce::Rectangle<float> area) override
         {
-            // The engine stores its history as interleaved poly_floats, two of
-            // which make up the window - the second half is the older half and
-            // is what the scope shows, matching Vital's own read.
-            constexpr int kHalf = vital::kOscilloscopeMemoryResolution;
+            //  The engine already triggers this for us. updateMemoryOutput resets
+            //  its write head once it has held a whole number of note periods, so
+            //  [0, 512) is one steady, period-aligned window of the output that
+            //  does not move between polls. Which is why the trigger search this
+            //  used to do is gone: hunting a second time for the first upward
+            //  zero crossing started the window wherever that crossing happened
+            //  to be that frame, cutting the window down by a different amount
+            //  every 33ms. On a steady note that read as the waveform breathing
+            //  sideways, and it was most of what made this look wrong.
+            constexpr int kPoints = vital::kOscilloscopeMemoryResolution;
 
-            //  Silence, asked before the grid rather than after it: the word has
-            //  to have something clean to sit on. A flat accent line across an
-            //  empty boxed rectangle reads as a rendering fault, and so does a
-            //  word struck through by three grid lines (docs/UI_DE_AI_PLAN.md 5)
-            //  - which is what the first cut of this did, measured at 1.5 scale
-            //  in the mascot window.
             bool silent = memory_ == nullptr;
-            for (int i = 1; ! silent && i < kHalf; ++i)
+            for (int i = 0; ! silent && i < kPoints; ++i)
                 silent = std::abs (memory_[i][0]) < 1.0e-5f
                       && std::abs (memory_[i][1]) < 1.0e-5f;
 
             if (silent)
+            {
                 drawNoSignal (g, area);
+                return;
+            }
 
-            if (silent || area.getWidth() < 4.0f)
+            if (area.getWidth() < 4.0f)
                 return;
 
-            g.setColour (osui::kBorder.withAlpha (0.5f));
-            for (int i = 1; i < 4; ++i)
+            const float midY  = area.getCentreY();
+            const float halfH = area.getHeight() * 0.46f;
+
+            //  One rule, at zero. Three rules across a 30px plot spent more ink on
+            //  the grid than on the waveform and left the waveform to be picked
+            //  out from between them (docs/UI_DE_AI_PLAN.md 5).
+            g.setColour (osui::kBorder.withAlpha (0.16f));
+            g.drawHorizontalLine (juce::roundToInt (midY), area.getX(), area.getRight());
+
+            const int   width = juce::jmax (1, juce::roundToInt (area.getWidth()));
+            const float step  = (float) kPoints / (float) width;
+
+            //  Every pixel owns the slice of samples underneath it and draws the
+            //  whole slice, not one survivor of it. One sample per pixel threw
+            //  ~3/4 of the buffer away, and where the trace moved faster than the
+            //  pixel grid the survivor landed on a different part of the slope
+            //  each frame - the stair steps in the old picture. Slices also turn
+            //  a waveform too fast to resolve into a band instead of an alias,
+            //  which is the honest thing for it to do.
+            //
+            //  One channel, not two: at this size the right channel lands within
+            //  a pixel or two of the left, so the pair reads as a doubled, dirty
+            //  line rather than as stereo. Left is the one never cancelled by
+            //  anything downstream of it.
+            auto sliceFirst = [step] (int x) { return (int) ((float) x * step); };
+            auto sliceLast  = [step] (int x)
             {
-                const float y = area.getY() + area.getHeight() * (float) i / 4.0f;
-                g.drawHorizontalLine ((int) y, area.getX(), area.getRight());
+                const int first = (int) ((float) x * step);
+                return juce::jmin (vital::kOscilloscopeMemoryResolution,
+                                   juce::jmax (first + 1, (int) ((float) (x + 1) * step)));
+            };
+
+            auto sampleAt = [this] (int i)
+            {
+                //  A gentle display gain, not a level meter. Measured on this
+                //  window, a note at velocity 0.8 peaks around 0.47 of full
+                //  scale and the trace then used 45% of a 30px box - a thin wire
+                //  in a lot of empty panel. tanh rather than a straight
+                //  multiply because it never flattens a peak: 0.47 draws at
+                //  0.74, 0.7 at 0.89, and full scale at 0.96, all with the shape
+                //  still its own.
+                return std::tanh (juce::jlimit (-1.0f, 1.0f, memory_[i][0]) * 2.0f);
+            };
+
+            juce::Path trace;
+
+            for (int x = 0; x < width; ++x)
+            {
+                float hi = -2.0f;
+                for (int i = sliceFirst (x); i < sliceLast (x); ++i)
+                    hi = juce::jmax (hi, sampleAt (i));
+
+                const float px = area.getX() + (float) x + 0.5f;
+                const float py = midY - hi * halfH;
+
+                if (x == 0) trace.startNewSubPath (px, py);
+                else        trace.lineTo (px, py);
             }
 
-            // Trigger on the first upward zero crossing, the way a hardware
-            // scope does - without it a steady tone would slide sideways every
-            // poll instead of standing still.
-            int start = 0;
-            for (int i = 1; i < kHalf; ++i)
+            for (int x = width - 1; x >= 0; --x)
             {
-                if (memory_[i][0] >= 0.0f && memory_[i - 1][0] < 0.0f)
-                {
-                    start = i;
-                    break;
-                }
+                float lo = 2.0f;
+                for (int i = sliceFirst (x); i < sliceLast (x); ++i)
+                    lo = juce::jmin (lo, sampleAt (i));
+
+                trace.lineTo (area.getX() + (float) x + 0.5f, midY - lo * halfH);
             }
 
-            const float midY = area.getCentreY();
-            const float halfH = area.getHeight() * 0.5f;
+            trace.closeSubPath();
 
-            // Each lane of the poly_float is one channel; lane 0 is left, lane 1
-            // is right. Drawing both is what makes this a stereo scope.
-            for (int channel = 0; channel < 2; ++channel)
-            {
-                juce::Path path;
-                bool started = false;
-                for (int x = 0; x < (int) area.getWidth(); ++x)
-                {
-                    const float t = (float) x / juce::jmax (1.0f, area.getWidth() - 1.0f);
-                    const int index = start + (int) (t * (float) (kHalf - start - 1));
-                    if (index < 1 || index >= kHalf)
-                        continue;
+            //  Fill plus outline, because the two carry different halves of the
+            //  drawing. A slow waveform has slices a fraction of a pixel tall, so
+            //  the fill alone is invisible - the outline is what draws its curve.
+            //  A fast one has slices the full height, so the outline alone would
+            //  be a hairline box - the fill is what gives it body.
+            //
+            //  The weight follows the panel rather than being a constant. This
+            //  plot is 18px tall at the smallest mascot size and 72px at the
+            //  largest, and a fixed 1.4 is chunky on the first and a hair on the
+            //  second - measured at both ends, which is the only way this number
+            //  was ever going to be right for the size the user actually runs.
+            const float weight = juce::jlimit (1.0f, 2.2f, area.getHeight() / 22.0f);
 
-                    const float v = juce::jlimit (-1.0f, 1.0f, memory_[index][channel]);
-                    const float px = area.getX() + (float) x;
-                    const float py = midY - v * halfH * 0.92f;
-
-                    if (! started) { path.startNewSubPath (px, py); started = true; }
-                    else            path.lineTo (px, py);
-                }
-
-                g.setColour (channel == 0 ? accent_.base : accent_.base.withAlpha (0.55f));
-                g.strokePath (path, juce::PathStrokeType (1.2f));
-            }
+            g.setColour (accent_.base.withAlpha (0.30f));
+            g.fillPath (trace);
+            g.setColour (accent_.base.withAlpha (0.95f));
+            g.strokePath (trace, juce::PathStrokeType (weight));
         }
 
     private:
