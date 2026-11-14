@@ -15,9 +15,9 @@ recognisably, more than once.
 
 ## Before the first note
 
-Ask for the key and the mood unless they said. `pattern_set` has no key
-parameter: every pitch is a decision, and the only thing keeping the line in D
-minor is you. One sentence now beats sixty-four steps in the wrong scale.
+Ask for the key and the mood unless they said - one question, because a guess
+wastes sixty-four steps. `pattern_set` has no key parameter: every pitch is a
+decision, and the only thing keeping the line in D minor is you.
 
 One bar is sixteen steps, so four bars is 64 - the default length. Write in
 fours, and keep the last note starting before `length`, because a note at or

@@ -30,15 +30,14 @@ the chord open (below).
   the progression sound finished rather than merely stopped.
 - vi / VI - the relative minor: the same notes as I, the opposite mood, and the
   one chord that makes major poignant.
-- vii / VII - an unfinished V in major; VII in minor is the flat seven, no pull,
-  and what makes a minor loop heroic.
+- vii / VII - an unfinished V in major; in minor, VII is the flat seven, no pull.
 
 ## Progressions by feeling
 
 Four bars, one chord per bar unless said otherwise.
 
-- **I - V - vi - IV** - bright, forward, the most-used four there are; safe to
-  the point of generic, so a chorus rather than a verse.
+- **I - V - vi - IV** - bright, forward, the most-used four there are; generic
+  enough to be a chorus, not a verse.
 - **vi - IV - I - V** - the same four entered from the sad one: wistful, then
   hopeful, and the mood is which chord comes first.
 - **I - vi - IV - V** - fifties, doo-wop, nostalgic and a little naive.
@@ -54,8 +53,8 @@ Four bars, one chord per bar unless said otherwise.
 
 ## Voicing, in a synth
 
-- Root lowest, third above it, fifth optional: the third decides major or minor,
-  the fifth only decides size.
+- Root, third, fifth - the third decides major or minor, the fifth only size.
+  Which sits lowest is yours: holding the bass still beats leaping to the root.
 - Keep a chord inside an octave - C3 to C4 is the body. Below C2 a third is mud,
   above C5 a fifth is thin; the low end is where chords go wrong.
 - Voice from the common tone: hold the note two chords share, move the rest by
@@ -90,5 +89,5 @@ That makes harmony readable on a sound that cannot hold four notes.
    which reads as a mistake rather than as ambiguity.
 3. Do any notes stay put between two chords? If none do, the voicing is jumping
    rather than moving.
-4. Twelve notes in four bars is a lot through a wide sound; if it sounds like too
-   much reverb, count the notes first.
+4. Twelve notes in four bars is a lot through a wide sound: if it sounds like
+   reverb, count the notes first.
