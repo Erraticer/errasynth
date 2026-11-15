@@ -235,23 +235,35 @@ namespace osui
                      width, height };
         }
 
-        //  What the Character menu offers.
+        //  What the Character menu offers: Default first, then every pack on
+        //  disk, alphabetically.
         //
-        //  One character, shipped.  The folder format stays exactly as it is and
-        //  any pack dropped into Mascots still loads - the list just stops
-        //  advertising itself, because a menu of four names is a promise that
-        //  four characters are a feature of this plugin, and what is actually
-        //  shipped is one. Set ERRA_SYNTH_MASCOT_ALL=1 to see everything on disk,
-        //  which is how a pack gets tried before it is finished; without it the
-        //  list is the default and nothing else, and a preference left over from
-        //  a name that has gone is read back as the default rather than as an
-        //  empty window.
+        //  The menu is a view of Mascots\, not a curated list.  A folder with a
+        //  manifest in it is a character, and one dropped in while the plugin is
+        //  running shows up the next time the menu opens - which is the whole
+        //  point of the format (docs/MASCOT_FORMAT.md).  Nothing here is
+        //  allow-listed, so a pack the user drew is offered beside the ones this
+        //  install seeded, and nothing has to be rebuilt to add one.
+        //
+        //  Default is listed even with no folder of its own, because it always
+        //  applies - as the built-in vector drawing.  Same rule as "Default" in
+        //  the skin list, and it is also what an unreadable preference lands on:
+        //  a name that has gone from the list is read back as the default, never
+        //  as an empty window (see the clamp in the constructor).
         juce::StringArray mascotCharacterNames()
         {
             auto names = osui::mascot::packNames (ErraSynthAudioProcessor::erraSynthMascotsDir());
 
-            if (std::getenv ("ERRA_SYNTH_MASCOT_ALL") == nullptr)
-                return juce::StringArray (osui::mascot::kDefaultPackName);
+            //  A folder with no mascot.json is not a character, it is a
+            //  directory someone made in the wrong place.  Unknown to the format,
+            //  so it stays out of the menu instead of becoming an entry that
+            //  draws the built-in picture under a name that promises something.
+            const auto dir = ErraSynthAudioProcessor::erraSynthMascotsDir();
+
+            for (int i = names.size(); --i >= 0;)
+                if (! names[i].equalsIgnoreCase (osui::mascot::kDefaultPackName)
+                    && ! dir.getChildFile (names[i]).getChildFile ("mascot.json").existsAsFile())
+                    names.remove (i);
 
             return names;
         }
