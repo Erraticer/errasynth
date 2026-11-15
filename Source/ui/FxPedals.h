@@ -120,7 +120,12 @@ namespace fxpedals
         // FxShiftView: the two channels' shift offsets. Not a stereo *spread*:
         // see the comment on the view itself - `width` pulls one channel from
         // +shift through zero to -shift, so at width 0.5 the two channels agree.
-        shift
+        shift,
+        // FxChorusView: the delay lines, one lane per voice pair. It used to
+        // borrow `band`, which drew the one-pole filter inside the chorus's
+        // feedback path - and `chorus_spread` is that filter's stereo spread,
+        // not the width of the chorus. See the view's own comment.
+        chorus
     };
 
     struct PedalSpec
@@ -266,7 +271,7 @@ namespace fxpedals
               PedalView::shape },
             { "CHOR",  "chorus",            "chorus_",            kAccentChorus,  chorusLayout,
               "chorus_dry_wet",
-              PedalView::band, "chorus_", "spread" },
+              PedalView::chorus },
             { "FLAN",  "flanger",           "flanger_",           kAccentFx,      flangerLayout,
               "flanger_dry_wet",
               PedalView::comb },
@@ -2091,6 +2096,13 @@ namespace fxpedals
                 case fxpedals::PedalView::band:
                     v = std::make_unique<FxBandResponseView> (proc_, spec_.accent, prefix,
                                                               gate, second);
+                    break;
+                case fxpedals::PedalView::chorus:
+                    //  Takes the gate, not a view prefix: the chorus view names
+                    //  its own parameters (`delay_1`, `voices`, `delays1..4`) and
+                    //  only needs to know which effect has to be running for
+                    //  `on` to mean anything.
+                    v = std::make_unique<FxChorusView> (proc_, spec_.accent, gate);
                     break;
                 case fxpedals::PedalView::sections:
                     // The gate is the pedal's own prefix here, not a view

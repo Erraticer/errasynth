@@ -12141,6 +12141,281 @@ namespace osui
         Settings shown_;
     };
 
+    // ---- the chorus, drawn as the thing it is -------------------------------
+    //
+    //  What this pedal drew until now: FxBandResponseView on `chorus_cutoff` and
+    //  `chorus_spread`. That is the one-pole filter Vital hangs inside the
+    //  chorus's feedback path (chorus_module.cpp builds it through MultiDelay's
+    //  kFilterSpread), and it was wrong twice over: it is a picture of the tone
+    //  entering the delay rather than of the delay, and `chorus_spread` is that
+    //  filter's *stereo* spread, not the width of the chorus. Nine of the ten
+    //  parameters were invisible, and the two the dot could reach were the two
+    //  that say least about what a chorus does.
+    //
+    //  What it draws now is the delay lines themselves. A chorus is 1-4 pairs of
+    //  delay lines, each swinging around its own base delay at a phase offset of
+    //  0.25/voices per pair (chorus_module.cpp:113-118):
+    //
+    //      delay_i = (sin(phase_i) * 0.5 + 1) * mod_depth
+    //                + interpolate(delay_1, (delay_1 + delay_2) / 2, i / (n - 1))
+    //
+    //  so the picture is one lane per pair, across is that pair's delay in ms,
+    //  the pale bar is the stretch of the axis it swings through (mod_depth
+    //  doubled, because the sine runs 0.5..1.5), the thin upright is where it
+    //  would sit with the modulation off, and the dot is where it is right now -
+    //  read from `chorus_delays1..4`, which the engine publishes as 1/delay
+    //  (sound_engine.cpp:99-101). That dot moves. A chorus that is running is
+    //  four lines sweeping past each other, and that is the thing worth drawing.
+    //
+    //  Log axis, like the delay's timeline and for the same reason: the two
+    //  delay parameters are log2 seconds (-10..-5.64, synth_parameters.cpp:314),
+    //  i.e. 1 ms to 20 ms, and a linear axis would put both taps in the leftmost
+    //  20 pixels of a 968px band.
+    class FxChorusView : public EngineView
+    {
+    public:
+        FxChorusView (ErraSynthAudioProcessor& proc, Accent accent, const std::string& gatePrefix)
+            : EngineView (proc, accent), gatePrefix_ (gatePrefix)
+        {
+            setCaptionVisible (false);
+            setIdleTip ("The delay lines this chorus is made of: one lane per voice,"
+                        " the bar the range it sweeps, the dot where it is now");
+            syncFromEngine();
+        }
+
+        void syncFromEngine() override
+        {
+            const Settings s = read();
+
+            if (moddrag::traceEnabled() && isShowing())
+                moddrag::trace ("fxchorus  voices " + juce::String (s.voices)
+                                + "  d1 " + juce::String (std::pow (2.0f, s.delay1) * 1000.0f, 2)
+                                + " ms  d2 " + juce::String (std::pow (2.0f, s.delay2) * 1000.0f, 2)
+                                + " ms  depth " + juce::String (s.depth, 3)
+                                + "  live " + juce::String (s.live[0] * 1000.0f, 2)
+                                + " " + juce::String (s.live[1] * 1000.0f, 2)
+                                + " " + juce::String (s.live[2] * 1000.0f, 2)
+                                + " " + juce::String (s.live[3] * 1000.0f, 2)
+                                + "  on " + juce::String (s.on ? 1 : 0));
+
+            if (s.sameAs (shown_))
+                return;
+            shown_ = s;
+            repaint();
+        }
+
+    protected:
+        //  The axis window, 1..64 ms. The short end is the shortest base delay
+        //  the parameter allows (2^-10 s = 0.98 ms), so the bottom of every
+        //  lane's travel is just inside the frame. The long end is the worst
+        //  case the parameters can reach - a 20 ms base with depth 1 puts a line
+        //  at 65 ms - because a chorus sweeps by an absolute 0-30 ms rather than
+        //  by a proportion, so the picture has to survive the depth being turned
+        //  all the way up: at 32 ms every dot in that setting sat against the
+        //  right edge and four lines became one.
+        static constexpr float kMinMs = 1.0f;
+        static constexpr float kMaxMs = 64.0f;
+
+        //  chorus_module.h:25 - `mod_depth * kMaxChorusModulation`, in seconds.
+        static constexpr float kMaxDepthSec = 0.03f;
+
+        static float xForMs (juce::Rectangle<float> r, float ms)
+        {
+            const double t = std::log2 ((double) juce::jlimit (kMinMs, kMaxMs, ms) / kMinMs)
+                           / std::log2 (kMaxMs / kMinMs);
+            return r.getX() + r.getWidth() * (float) t;
+        }
+
+        void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
+        {
+            if (r.getWidth() < 60.0f || r.getHeight() < 30.0f)
+                return;
+
+            const float alpha = shown_.on ? 1.0f : 0.5f;
+
+            auto axis = r;
+            axis.removeFromBottom (13.0f);
+
+            const int lanes = juce::jlimit (1, kMaxVoices, shown_.voices);
+            const float laneH = axis.getHeight() / (float) lanes;
+
+            // ---- the axis ---------------------------------------------------
+            //  One line per octave of milliseconds, labelled only where a label
+            //  fits: the same picture is 968px in this band and 89px on a card,
+            //  and six numbers in 89 pixels is a smear.
+            //
+            //  The numbers sit along the bottom of the frame, in the 11px taken
+            //  off the lanes for them. Not in `axis` - that rectangle's own top
+            //  edge is the picture's top edge, and the first draft put "1 4 16
+            //  64 ms" along the ceiling, where it read as a header rather than
+            //  as a scale.
+            const bool labels = r.getWidth() > 200.0f;
+            for (float ms = 1.0f; ms <= kMaxMs; ms *= 2.0f)
+            {
+                const float x = xForMs (r, ms);
+                g.setColour (osui::kBody.withAlpha (0.14f));
+                g.drawVerticalLine ((int) x, r.getY(), axis.getBottom());
+
+                //  Not 1: that line is the frame's left edge, and a label
+                //  centred on it is half outside the picture.
+                if (! labels || (ms != 2.0f && ms != 4.0f && ms != 8.0f
+                                 && ms != 16.0f && ms != 32.0f))
+                    continue;
+
+                g.setColour (osui::kBody.withAlpha (0.62f));
+                g.setFont (osui::labelFont (9.5f));
+                g.drawText (juce::String ((int) ms),
+                            juce::Rectangle<float> (x - 12.0f, axis.getBottom() + 1.0f,
+                                                    24.0f, 12.0f),
+                            juce::Justification::centred, false);
+            }
+
+            //  The lane dividers, so four lines read as four rows rather than as
+            //  four unrelated marks. Almost invisible on purpose: they are a
+            //  property of the layout, not of the chorus.
+            g.setColour (osui::kBody.withAlpha (0.06f));
+            for (int i = 1; i < lanes; ++i)
+                g.drawHorizontalLine ((int) (axis.getBottom() - (float) i * laneH),
+                                      r.getX(), r.getRight());
+
+            // ---- one lane per voice pair -------------------------------------
+            for (int i = 0; i < lanes; ++i)
+            {
+                const float cy = axis.getBottom() - ((float) i + 0.5f) * laneH;
+
+                const float base  = baselineSeconds (i, lanes);
+                const float swing = shown_.depth * kMaxDepthSec;   // seconds
+                const float lowMs  = (base + 0.5f * swing) * 1000.0f;
+                const float highMs = (base + 1.5f * swing) * 1000.0f;
+
+                //  The stretch of the axis this pair sweeps. Wide enough to
+                //  read, so a lane at zero depth keeps a stub instead of
+                //  vanishing - "no sweep" is a fact about the line, not an
+                //  absence of one.
+                const float x0 = xForMs (r, lowMs);
+                const float x1 = xForMs (r, highMs);
+                g.setColour (accent_.base.withAlpha (0.22f * alpha));
+                g.fillRect (juce::Rectangle<float> (x0, cy - 2.0f, juce::jmax (2.0f, x1 - x0), 4.0f));
+
+                //  With the modulation off, this is where the line would sit -
+                //  the number `chorus_delay_1` / `_2` actually holds. At the
+                //  default depth the sweep is several times the base delay, so
+                //  the upright and the dot can be half a picture apart; the
+                //  faint line between them is what makes them one lane rather
+                //  than two unrelated marks.
+                const float xb = xForMs (r, base * 1000.0f);
+                const float live = shown_.live[i] > 0.0f ? shown_.live[i]
+                                                         : base + swing;
+                const float xl = xForMs (r, live * 1000.0f);
+
+                if (std::abs (xl - xb) > 2.0f)
+                {
+                    g.setColour (accent_.base.withAlpha (0.13f * alpha));
+                    g.fillRect (juce::Rectangle<float> (juce::jmin (xb, xl), cy - 0.5f,
+                                                        std::abs (xl - xb), 1.0f));
+                }
+
+                g.setColour (accent_.base.withAlpha (0.55f * alpha));
+                g.fillRect (juce::Rectangle<float> (xb - 0.75f, cy - 7.0f, 1.5f, 14.0f));
+
+                //  ...and this is where it is. Falls back to the middle of the
+                //  swing when the engine has not published yet (effect never
+                //  switched on since load), so a lane is never dotless.
+                g.setColour (accent_.base.withAlpha (alpha));
+                g.fillEllipse (xl - 3.4f, cy - 3.4f, 6.8f, 6.8f);
+            }
+
+            // ---- what the lanes are ------------------------------------------
+            //  Top-left: the count. That corner is empty at every setting the
+            //  depth range allows - even at zero depth the longest base delay is
+            //  a third of the way across - and a reader who has never opened the
+            //  drawer has no other way to know whether four lines are four
+            //  voices or one line drawn four times.
+            g.setColour (osui::kBody.withAlpha (0.75f * alpha));
+            g.setFont (osui::labelFont (9.0f));
+            g.drawText (juce::String (lanes) + (lanes == 1 ? " VOICE" : " VOICES"),
+                        juce::Rectangle<float> (r.getX() + 3.0f, r.getY() + 2.0f, 70.0f, 11.0f),
+                        juce::Justification::left, false);
+
+            g.drawText ("ms", juce::Rectangle<float> (r.getRight() - 22.0f, axis.getBottom() + 1.0f,
+                                                      20.0f, 12.0f),
+                        juce::Justification::right, false);
+
+            if (! shown_.on)
+                fxview::drawBypassed (g, r);
+        }
+
+    private:
+        static constexpr int kMaxVoices = 4;   // chorus_voices is 1..4
+
+        struct Settings
+        {
+            //  The two base delays as the engine stores them: log2 seconds.
+            float delay1 = -9.0f;
+            float delay2 = -7.0f;
+            float depth  = 0.5f;
+            int   voices = 4;
+            bool  on = true;
+
+            //  Each pair's instantaneous delay, in seconds, from the engine's
+            //  own status outputs. 0 where nothing has been published.
+            float live[kMaxVoices] { 0.0f, 0.0f, 0.0f, 0.0f };
+
+            bool sameAs (const Settings& o) const
+            {
+                auto near = [] (float a, float b) { return std::abs (a - b) < 1.0e-3f; };
+                if (! near (delay1, o.delay1) || ! near (delay2, o.delay2)
+                    || ! near (depth, o.depth) || voices != o.voices || on != o.on)
+                    return false;
+
+                //  Tighter, because these are the animation: a 30 ms sweep
+                //  moves a lane about 0.4 ms per frame, and a 1e-3 tolerance
+                //  would drop most of those steps and stutter.
+                for (int i = 0; i < kMaxVoices; ++i)
+                    if (std::abs (live[i] - o.live[i]) > 2.0e-5f)
+                        return false;
+                return true;
+            }
+        };
+
+        Settings read() const
+        {
+            Settings s;
+            s.delay1 = engineRawValue (proc_, gatePrefix_ + "delay_1");
+            s.delay2 = engineRawValue (proc_, gatePrefix_ + "delay_2");
+            s.depth  = engineRawValue (proc_, gatePrefix_ + "mod_depth");
+            s.voices = juce::jlimit (1, kMaxVoices,
+                                     juce::roundToInt (engineRawValue (proc_, gatePrefix_ + "voices")));
+            s.on     = fxview::running (proc_, gatePrefix_);
+
+            for (int i = 0; i < kMaxVoices; ++i)
+            {
+                const float hz = fxview::statusValue (
+                    proc_, gatePrefix_ + "delays" + std::to_string (i + 1));
+                s.live[i] = hz > 1.0e-3f ? 1.0f / hz : 0.0f;
+            }
+            return s;
+        }
+
+        //  The engine's own baseline, transcribed (chorus_module.cpp:117-118):
+        //  pair 0 sits on `delay_1`, the last pair on the average of the two,
+        //  and the ones between are interpolated across that. In seconds.
+        float baselineSeconds (int i, int lanes) const
+        {
+            const float d1 = std::pow (2.0f, shown_.delay1);
+            const float d2 = std::pow (2.0f, shown_.delay2);
+            if (lanes <= 1)
+                return d1;
+
+            const float average = (d1 + d2) * 0.5f;
+            const float t = (float) i / (float) (lanes - 1);
+            return d1 + (average - d1) * t;
+        }
+
+        std::string gatePrefix_;
+        Settings shown_;
+    };
+
     // ---- an equaliser's worth of corners ------------------------------------
     //
     //  Vital draws its EQ as one curve with three whole bands behind it
