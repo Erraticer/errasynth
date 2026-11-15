@@ -593,17 +593,69 @@ public:
                                bool shouldDrawButtonAsDown) override
     {
         ostheme::SectionScope sectionScope (button);   // this paint's region (Theme.h)
+        // ---- how this button carries its face ---------------------------------
+        //  A property rather than a subclass, because the buttons that want one
+        //  are plain juce::TextButtons declared in a header this file does not
+        //  own. Two values, and both say the same thing: not every pixel on the
+        //  bar is a control of the same weight.
+        //
+        //   segment  a lit patch only while hovered or pressed, flat even under
+        //            neu. The preset group's two arrows sit inside one recessed
+        //            body drawn by PresetBar::paint; a raised arrow would be a
+        //            second object inside that body. What lifts is the segment.
+        //   quiet    the bar's own face, but only while hovered or pressed.
+        //            SKIN and SIZE are the third tier here: they are present,
+        //            they answer to the mouse, and at rest they are words.
+        const auto barFace = button.getProperties().getWithDefault ("barFace", "").toString();
+
+        if (barFace == "segment")
+        {
+            if (! shouldDrawButtonAsHighlighted && ! shouldDrawButtonAsDown)
+                return;
+
+            //  reduced (2, 3) rather than (1, 1): the segment sits inside the
+            //  body with air around it, so the lit patch never touches the
+            //  body's own edges and never reads as a second groove.
+            g.setColour (backgroundColour.withMultipliedAlpha (shouldDrawButtonAsDown ? 1.0f : 0.8f));
+            g.fillRoundedRectangle (button.getLocalBounds().toFloat().reduced (2.0f, 3.0f), 4.0f);
+            return;
+        }
+
+        if (barFace == "quiet" && ! shouldDrawButtonAsHighlighted && ! shouldDrawButtonAsDown)
+            return;
+
+        // ---- pressed without a mouse ------------------------------------------
+        //  MASCOT is pressed for as long as its window is up, so "on" and "held
+        //  down" are the same drawing rather than a second colour. That is what
+        //  lets the one window-level toggle on the bar stop borrowing the accent
+        //  the one patch-level switch already means (PresetBar::updateMascotButton).
+        const bool pressedWithoutMouse = ! shouldDrawButtonAsDown
+                                      && (bool) button.getProperties().getWithDefault ("barPressed", false);
+        const bool pressedIn = shouldDrawButtonAsDown || pressedWithoutMouse;
+
         // ---- neumorphic path: pressed is the same object, lit from the other
         //      side. That is the only "state" the style can express, so it is
         //      what carries a press.
         if (osui::neu::on())
         {
             auto base = backgroundColour;
+            //  A body that is pressed *without* the mouse has to sit a shade
+            //  below the bar, or it is not a body at all: under neu the bar's
+            //  own face is the same value as the bar itself (barButtonFace), so
+            //  flipping the two 1px edges would be the entire difference and the
+            //  state would be invisible - measured, not assumed: the fill came
+            //  out at exactly #E8ECF4, the bar's own colour.
+            //
+            //  A mouse press keeps the exact face it was drawn with: it is
+            //  momentary and the pointer is there to say so.
+            if (pressedWithoutMouse)
+                base = base.darker (0.10f);
+
             if (! button.isEnabled())
                 base = base.withMultipliedAlpha (0.5f);
 
             const auto r = button.getLocalBounds().toFloat().reduced (1.0f);
-            if (shouldDrawButtonAsDown)
+            if (pressedIn)
                 osui::neu::inset (g, r, 5.0f, base, 0.6f);
             else
                 osui::neu::raised (g, r, 5.0f, base, 0.6f);
@@ -613,7 +665,12 @@ public:
         auto base = backgroundColour;
         if (button.isEnabled())
         {
+            //  Flat has no shadow, so a press cannot be "pushed in" - it is the
+            //  face going darker, and the border below is what keeps that apart
+            //  from "disabled". The down state keeps its old brighter face: only
+            //  the new pressed-without-a-mouse case is added here.
             if (shouldDrawButtonAsDown)             base = base.brighter (0.22f);
+            else if (pressedIn)                     base = base.darker (0.10f);
             else if (shouldDrawButtonAsHighlighted) base = base.brighter (0.11f);
         }
         else

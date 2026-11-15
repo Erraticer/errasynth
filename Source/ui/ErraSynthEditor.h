@@ -252,6 +252,11 @@ namespace osui
         // Where the field behind preset_ is. resized() works it out and paint()
         // reads it, so the two can never disagree about where the box is.
         juce::Rectangle<int> presetField_;
+        // The body around the field *and* both step arrows: one recessed strip
+        // with two hairlines in it, so the three read as one control. Same
+        // contract as presetField_ - resized() unions the three sets of bounds
+        // it has just laid out, and paint() draws whatever came out.
+        juce::Rectangle<int> presetGroup_;
         // Whether the pointer is over that field, which is the only difference
         // between the field at rest and the field under the mouse.
         bool presetHover_ = false;
