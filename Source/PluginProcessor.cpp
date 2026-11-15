@@ -154,10 +154,11 @@ SynthGuiInterface* VitalEngine::getGuiInterface()
 //  Default.errasynth carried six live ones (slot 1, params 2..5/7/8), so this
 //  was not theoretical.
 //
-//  So the writer drops them and the reader (keepUserModuleState) fills the gap
-//  with whatever the rack holds at that moment: loading a preset leaves the
-//  modules alone.  Project save/load never comes through here - it uses
-//  stateToString() - so a project still keeps its module values.
+//  So the writer drops them and the reader (keepUserModuleState) drops whatever
+//  the incoming document says and writes the rack's live values back in:
+//  loading a preset leaves the modules alone, whichever preset it is.  Project
+//  save/load never comes through here - it uses stateToString() - so a project
+//  still keeps its module values.
 static bool isUserModuleKey (const std::string& key)
 {
     return key.rfind ("user_mod_", 0) == 0;
@@ -201,15 +202,28 @@ static void stripUserModuleState (json& data)
     }
 }
 
-//  The reading half.  Files written before the rule above still name all 64
-//  controls, and LoadSave::loadControls() resets any control the document does
-//  not name - so a preset saved without them would zero every module parameter
-//  on load.  Fill in only the ones the document is missing, from the live
-//  controls: a new preset (no such keys) then leaves the rack untouched, and an
-//  old one keeps the values it wrote, which is what "do not sanitise the old
-//  files" means here.  Existing keys are never overwritten.
+//  The reading half.  LoadSave::loadControls() touches every control it knows:
+//  named in the document -> set to that value, absent -> set to the factory
+//  default.  Silence is never "leave it alone", which makes both vintages of
+//  file wrong in opposite directions - a preset written before the rule above
+//  names all 64 and zeroes the rack, a preset written after it names none and
+//  zeroes the rack anyway.  So: drop whatever the document says about modules,
+//  then write the live values back in.  loadControls() then sets each control
+//  to the number it already holds, and no preset from any source or vintage can
+//  move a module parameter.
+//
+//  That reverses the earlier "fill in only what is missing, do not sanitise the
+//  old files" rule, which was wrong: 18 presets carried all 64 keys at value 0,
+//  and a key holding 0 is not an absent key - loadControls() writes the zero.
+//  The behaviour it costs is Default.errasynth's six values (slot 1, params
+//  2..5/7/8); they described the module that answered to slot 1 on the day it
+//  was saved, not the one that answers now, so honouring them was never right.
 static void keepUserModuleState (json& data, vital::control_map& controls)
 {
+    //  Also removes modulation routes into module parameters, for the reason
+    //  stripUserModuleState() gives: they name slot k, not a module.
+    stripUserModuleState (data);
+
     auto settings_it = data.find ("settings");
     if (settings_it == data.end() || ! settings_it->is_object())
         return;
@@ -217,14 +231,8 @@ static void keepUserModuleState (json& data, vital::control_map& controls)
     json& settings = *settings_it;
 
     for (auto& control : controls)
-    {
-        if (! isUserModuleKey (control.first))
-            continue;
-        if (settings.count (control.first))
-            continue;
-
-        settings[control.first] = control.second->value();
-    }
+        if (isUserModuleKey (control.first))
+            settings[control.first] = control.second->value();
 }
 
 //  .vital does not come through stateToStringForFile: saveToFile() is the
@@ -3501,6 +3509,12 @@ bool ErraSynthAudioProcessor::importFxp (const juce::File& f)
     // Sample::loadSample and Wavetable::setNumFrames keep the old table alive and
     // spin until the audio thread has let go of it - taking the host's callback
     // lock would block that thread and deadlock the very wait that makes this safe.
+    //  Serum has no concept of wasm modules, so the converter emits nothing for
+    //  them - and loadControls() reads that silence as "reset to default", which
+    //  zeroes every module parameter.  Same fill-in as loadPresetFile(): the rack
+    //  keeps whatever it holds.  This path never went through the preset reader.
+    keepUserModuleState (state, vital->getControls());
+
     bool ok = false;
     juce::String why;
     traceImport ("  engine load begin");
@@ -3617,6 +3631,12 @@ bool ErraSynthAudioProcessor::importSerum2 (const juce::File& f)
     // Sample::loadSample and Wavetable::setNumFrames keep the old table alive and
     // spin until the audio thread has let go of it - taking the host's callback
     // lock would block that thread and deadlock the very wait that makes this safe.
+    //  Serum has no concept of wasm modules, so the converter emits nothing for
+    //  them - and loadControls() reads that silence as "reset to default", which
+    //  zeroes every module parameter.  Same fill-in as loadPresetFile(): the rack
+    //  keeps whatever it holds.  This path never went through the preset reader.
+    keepUserModuleState (state, vital->getControls());
+
     bool ok = false;
     juce::String why;
     traceImport ("  engine load begin");
