@@ -27,7 +27,7 @@
 | 项 | 事实 | 证据 |
 |---|---|---|
 | 绘制方式 | **贴图是主路径**（§9）；矢量绘制保留为「一个包都读不到」的兜底（§4.5） | `Source/ui/ErraSynthEditor.cpp:111` `MascotBody::paint` |
-| 窗口 | 无边框、always-on-top、不可缩放；**默认 120×120**（角色 + 倒影），**开电平表 142×120**（右边多一列），四档见 §6.1.1 | `ErraSynthEditor.cpp` `mascotMetrics`；实测见 §6.1.1 |
+| 窗口 | 无边框、**无投影**、always-on-top、不可缩放；**默认 120×120**（角色 + 倒影），**开电平表 142×120**（右边多一列），四档见 §6.1.1 | `ErraSynthEditor.cpp` `mascotMetrics`；投影见 §6.1.2，实测见 §6.1.1 |
 | 舞台 | `reduced(pad,pad)`，再 `removeFromBottom(strip)`（BPM 条）、`removeFromRight(meter+gap)`（电平表列）、`removeFromBottom(reflect)`（倒影带）⇒ **角色可用区 = 画布 `108×88 × 档位`** | `ErraSynthEditor.cpp` `MascotBody::paintContent` |
 | 驱动 | 30 Hz `timerCallback`；`moving_` = 本 tick 的 ppq 变了吗；`beatPhase_ = ppq - floor(ppq)` | `ErraSynthEditor.cpp:65,75` |
 | 停播 | `idlePhase_` 自由跑，周期 **2.6 s**（`+1/30/2.6` 每 tick），刻意不挂 BPM | `ErraSynthEditor.cpp:83` |
@@ -365,6 +365,53 @@ BPM 条高；画面比"画布×系数"小 2.7~3.3 逻辑像素，是拍照下限
 上下各让出约 0.75 px —— 肉眼看不见，但它确实是"画布≠舞台"的唯一一档。
 带电平表时 100% 档实测 **213×192 物理 = 142×128 逻辑**，同样被这条 128 的地板
 顶住了高度（宽 142 是准的）。
+
+### 6.1.2 窗口没有投影 —— 别把它加回来
+
+`MascotWindow` 构造里有一行 `setDropShadowEnabled (false)`，位置在第一次 blit
+之前。**这不是外观偏好，加回去会坏两件事。**
+
+`DocumentWindow` 是 `TopLevelWindow`，`useDropShadow` 从构造起就是 `true`。而窗口因为
+`setOpaque(false)` 带上了 `windowIsSemiTransparent`，`HWNDComponentPeer::windowUsesNativeShadow`
+拒绝这个标志 —— 于是 peer 构造时 `updateShadower()` 落到 `DropShadower`，
+在 Windows 上就是**围着窗口另开四个 `TOOLWINDOW` 窗口**。实测（150% 档、窗口
+319×270 在 (300,700)）：
+
+| 窗口 | rect | 扩展样式 |
+|---|---|---|
+| 本体 | (300,700) 319×270 | `TOPMOST\|LAYERED` |
+| 左 | (282,682) 18×306 | `TOPMOST\|TOOLWINDOW\|LAYERED` |
+| 右 | (619,682) 18×306 | 同上 |
+| 上 | (300,682) 320×18 | 同上 |
+| 下 | (300,970) 320×18 | 同上 |
+
+两件坏事：
+
+1. **它把"没人该看见的那个矩形"画了出来**。角色下面已经有自己的倒影，电平表有自己
+   那块玻璃（`drawGlassPane`），一圈柔和的暗框只是把窗口的空边界描了出来。亮色墙纸
+   实测：窗外贴近边界处亮度 247→**211**（左）、**202**←252（右）、**187**←247（下）。
+2. **它吃点击**。四个阴影窗口是普通窗口，`WindowFromPoint` 在每条边外 2 / 6 / 10 px
+   全部命中它们，下方到 16 px 还是，24 px 才回到桌面 —— 吉祥物周围一圈 10~16 px 的
+   桌面是死的，那一片的图标点不到。窗口本体不受影响（点窗口内的透明像素，命中的是
+   桌面，逐像素透明本身是通的）。
+
+关掉之后同一处再量：四个窗口消失，进程里只剩本体；四条边的亮度剖面**是平的**
+（左 247→247、右/上/下 252→252，没有任何坡）。
+
+⚠️ 两个容易踩的点：
+- `setDropShadowEnabled` 会**重建一次 peer**（`addToDesktop` 带去掉了 `windowHasDropShadow`
+  的标志）。`Component::addToDesktop` 里有 `if (isAlwaysOnTop()) peer->setAlwaysOnTop (true)`，
+  置顶不会丢；`blitToWindow` 每帧从 `getPeer()->getNativeHandle()` 现取 HWND、不缓存，
+  所以也吃得住换句柄。放在构造里、`setVisible(true)` 之前，用户看不到闪。
+- 想"只去阴影不重建 peer"也可以：挂一个只覆写 `createDropShadowerForComponent` 返回
+  `nullptr` 的 LookAndFeel。没采用——那要在 `body_` 的 LnF 之外再造一层，而重建这一次
+  在窗口还没显示时发生，代价是零。
+
+⚠️ **验证这条时别用「合成鼠标输入」**。这台机器上 `SetCursorPos` + `mouse_event`
+送不到吉祥物窗口（改动前后的构建表现一模一样，所以不是回归）；能用的两条路是投递
+`WM_LBUTTON*`（拖拽会应验，但右键菜单不会——那段代码在 `mouseUp` 里用
+`e.mods.isPopupMenu()`，投递消息伪造得了消息、伪造不了物理按键状态），以及直接在
+抓图上量像素。
 
 ### 6.2 角色画多大：从今天的矢量角色量出来
 

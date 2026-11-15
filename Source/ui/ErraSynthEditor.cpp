@@ -1409,6 +1409,38 @@ namespace osui
 
         setBounds (restoredBounds (startMetrics.width, startMetrics.height));
 
+        //  No drop shadow, and this is not a style preference.
+        //
+        //  DocumentWindow is a TopLevelWindow, so useDropShadow is true from
+        //  construction. Because the window is not opaque it also carries
+        //  windowIsSemiTransparent, and HWNDComponentPeer::windowUsesNativeShadow
+        //  refuses that flag - so the peer falls through to updateShadower() and
+        //  builds a DropShadower instead. On Windows that is four separate
+        //  TOOLWINDOW windows laid around this one (measured: 18 px wide each, no
+        //  title, no content) which between them draw a soft dark rectangle
+        //  around the character.
+        //
+        //  Two things are wrong with that rectangle here. It draws the empty part
+        //  of the window: the character already sits on its own reflection and the
+        //  meter on its own pane of glass, so the only thing a shadow adds is the
+        //  outline of a box nobody is meant to see. And the four windows are
+        //  ordinary windows for hit-testing - measured with WindowFromPoint, every
+        //  point 2, 6 and 10 px outside each edge lands on a shadow window, 16 px
+        //  below as well, and only 24 px out does the desktop come back. That is a
+        //  ring of dead desktop around the mascot: icons and files under it cannot
+        //  be clicked. Confirmed the window body itself is not part of it - a click
+        //  on a transparent pixel inside the window reaches the desktop normally,
+        //  so per-pixel transparency is otherwise fine.
+        //
+        //  Safe to call here, before the first blit reaches the window:
+        //  setDropShadowEnabled rebuilds the peer once with the flag taken out, and
+        //  Component::addToDesktop re-applies always-on-top to the new peer, so the
+        //  only thing that changes is that the shadow is gone. blitToWindow fetches
+        //  the HWND from the peer every frame rather than caching it, so the blit
+        //  does not care that the handle changed - and since the window is not
+        //  visible yet, the rebuild cannot be seen.
+        setDropShadowEnabled (false);
+
         // Over everything, the host's own window included. That is the whole
         // difference between this and an overlay: an overlay is inside the
         // editor and goes behind the moment the editor does.
