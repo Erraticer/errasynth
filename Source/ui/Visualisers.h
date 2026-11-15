@@ -14305,10 +14305,17 @@ namespace osui
         //  `flanger_center`: flanger_module.cpp turns it into a delay with
         //  `1/midiNoteToFrequency(center)` and then publishes `1/delay`, which
         //  is the frequency this picture is drawn against - so one unit of the
-        //  knob is one unit of tooth movement. Down is `flanger_feedback`, the
-        //  one that sets how deep the notches cut.
+        //  knob is one unit of tooth movement.
         //
-        //  Neither is the rate. `flanger_frequency` is the LFO's speed in
+        //  Down is `flanger_mod_depth`, and it used to be `flanger_feedback`.
+        //  That was the wrong second axis for what this picture is *for*: the
+        //  comb moves, and how far it moves is the one thing a person watching
+        //  it wants to change. Feedback only makes the notches deeper - a
+        //  reading you take once and then leave alone - while depth is the
+        //  gesture you actually reach for while the thing is sweeping. Feedback
+        //  moved to the wheel, where the Q of the EQ's bands already lives.
+        //
+        //  Neither axis is the rate. `flanger_frequency` is the LFO's speed in
         //  seconds (flanger_module.cpp:41-42 folds it into the tempo sync), it
         //  does not appear in the comb at all, and the sync switch therefore
         //  cannot take this gesture away - which is why the shift view needs a
@@ -14316,13 +14323,14 @@ namespace osui
         void setEditable (bool on) override
         {
             EngineView::setEditable (on);
-            setIdleTip (on ? "Drag the dot for the centre frequency and the feedback"
+            setIdleTip (on ? "Drag the dot for the centre frequency and how far the comb"
+                             " sweeps; wheel for feedback"
                            : "The comb the flanger makes, from its own feedback and delay frequency");
         }
 
         //  One dot, because the comb is solved out of one delay: its teeth all
         //  move together. Across is where `flanger_center` sits in its range and
-        //  up is `flanger_feedback`, so the dot's two coordinates are the two
+        //  up is `flanger_mod_depth`, so the dot's two coordinates are the two
         //  numbers the gesture writes - not a landmark on the curve, which would
         //  be a third thing to keep in step with the drawing.
         void rebuildGrabs() override
@@ -14337,10 +14345,16 @@ namespace osui
             const float x = plot_.getX() + plot_.getWidth() * t;
 
             //  On the curve, not at the height of the number. The comb is solved
-            //  out of the two parameters, so a dot floating beside the teeth
-            //  reads as an unrelated mark; sitting on the curve, it says "this is
-            //  the reading you are about to move". The same formula the drawing
+            //  out of the parameters, so a dot floating beside the teeth reads as
+            //  an unrelated mark; sitting on the curve, it says "this is the
+            //  reading you are about to move". The same formula the drawing
             //  uses, so the two cannot come apart.
+            //
+            //  Depth does not appear in that formula - it is how far the whole
+            //  shape travels, not the shape - so the dot stays on the curve while
+            //  it moves, and the *sweep line* drawn beside it is what changes
+            //  length. That is the honest reading: the curve is where the comb
+            //  is right now, the line is the road it is walking.
             const double midi = shown_.delayMidi;
             const double px = (double) x - (double) plot_.getX();
             const double shaderX = 2.0 * px / (double) juce::jmax (1.0f, plot_.getWidth())
@@ -14349,7 +14363,7 @@ namespace osui
                 shaderX, 0.5, 0.0, shown_.resonance, 1.0, shown_.mix, 1.0, 1.0, 0.0, -48.0);
             const float y = fxview::yForShaderDb (plot_, db);
 
-            setGrabs ({ { { x, y }, { "flanger_center", "flanger_feedback" },
+            setGrabs ({ { { x, y }, { "flanger_center", "flanger_mod_depth" },
                           "flanger_center", "centre frequency" } });
         }
 
@@ -14357,7 +14371,43 @@ namespace osui
         {
             if (h < 0 || h >= (int) grabs().size())
                 return false;
-            return fxdrag::apply (grabs()[(size_t) h].axes, delta, plot_, proc_);
+
+            if (! fxdrag::apply (grabs()[(size_t) h].axes, delta, plot_, proc_))
+                return false;
+
+            if (moddrag::traceEnabled())
+            {
+                const float w = juce::jmax (1.0f, plot_.getWidth());
+                const float hh = juce::jmax (1.0f, plot_.getHeight());
+                moddrag::trace ("combdrag  dx " + juce::String (delta.x)
+                                + "  dy " + juce::String (delta.y)
+                                + "  w " + juce::String ((int) w)
+                                + "  h " + juce::String ((int) hh)
+                                + "  center " + juce::String (engineRawValue (proc_, "flanger_center"), 2)
+                                + "  depth " + juce::String (engineRawValue (proc_, "flanger_mod_depth"), 4));
+            }
+
+            return true;
+        }
+
+        //  The feedback on the wheel, the same place the EQ put its Q. It is the
+        //  notch depth: a reading you set once, and one that has no second
+        //  direction to be dragged in.
+        bool wheelGrab (int h, int steps) override
+        {
+            if (h < 0 || h >= (int) grabs().size())
+                return false;
+
+            if (! fxview::nudge (proc_, "flanger_feedback", (float) steps * 0.05f))
+                return false;
+
+            syncFromEngine();
+            return true;
+        }
+
+        juce::String handleTip (int h) override
+        {
+            return h == 0 ? juce::String ("wheel for feedback") : juce::String();
         }
 
         void syncFromEngine() override
@@ -14367,6 +14417,7 @@ namespace osui
             if (moddrag::traceEnabled() && isShowing())
                 moddrag::trace ("fxcomb  feedback " + juce::String (s.feedback, 4)
                                 + "  resonance " + juce::String (s.resonance, 4)
+                                + "  depth " + juce::String (s.modDepth, 4)
                                 + "  mix " + juce::String (s.mix, 3)
                                 + "  delay_hz " + juce::String (s.delayHz, 2)
                                 + "  midi " + juce::String (s.delayMidi, 3)
@@ -14416,7 +14467,41 @@ namespace osui
             fxview::drawShaderGrid (g, r);
 
             if (! grabs().empty())
-                fxview::drawHandle (g, grabs()[0].at, accent_.base, hovered() == 0);
+            {
+                //  The road the comb walks. `mod_depth` scales the delay by
+                //  1 ± depth (flanger_module.cpp:70-73), and a delay shorter by
+                //  that factor moves every tooth to a higher frequency - which
+                //  is leftward here, because the curve is drawn against
+                //  1/delay. So the two ends sit at ±12·log2(mod) midi, and one
+                //  midi is 128/W of this picture's width (shaderX carries
+                //  midi/64, and a half-width is one shader unit).
+                //
+                //  A line rather than two more curves: three combs overlaid at
+                //  two-hundred-odd teeth are one grey smear, and the teeth of a
+                //  flanger are exactly what the line stands in for.
+                const float depth = juce::jlimit (0.0f, 0.9f, shown_.modDepth);
+                const float w = juce::jmax (1.0f, r.getWidth());
+                const float outL = (float) (12.0 * std::log2 (1.0 / (1.0 - depth))) * w / 128.0f;
+                const float outR = (float) (12.0 * std::log2 (1.0 + depth)) * w / 128.0f;
+                const auto at = grabs()[0].at;
+                const float l = juce::jmax (r.getX() + 2.0f, at.x - outL);
+                const float rr = juce::jmin (r.getRight() - 2.0f, at.x + outR);
+
+                if (depth > 0.002f && rr - l > 6.0f)
+                {
+                    //  Readable without hover, because it is information rather
+                    //  than an affordance: the dot says "here", this says "and
+                    //  it does not stay here". The end caps are 10px so the two
+                    //  extremes read as a span instead of as a line that happens
+                    //  to stop.
+                    g.setColour (accent_.base.withAlpha (hovered() == 0 ? 0.70f : 0.45f));
+                    g.drawHorizontalLine ((int) at.y, l, rr);
+                    g.fillRect (juce::Rectangle<float> (l, at.y - 5.0f, 1.5f, 10.0f));
+                    g.fillRect (juce::Rectangle<float> (rr - 1.5f, at.y - 5.0f, 1.5f, 10.0f));
+                }
+
+                fxview::drawHandle (g, at, accent_.base, hovered() == 0);
+            }
 
             // Last, so it sits over the grid. These two views used to say the
             // bypass in dimming alone - the curve drops to 45% and the grid
@@ -14431,6 +14516,11 @@ namespace osui
         struct Settings
         {
             float feedback = 0.0f, resonance = 0.0f, mix = 1.0f, delayHz = 0.0f, delayMidi = 0.0f;
+            //  How far the delay travels either side of the centre: the second
+            //  axis now, and the reason the sweep line exists - it is the only
+            //  thing on this picture that says the comb is moving rather than
+            //  just where it stopped.
+            float modDepth = 0.0f;
             bool running = true;
 
             bool sameAs (const Settings& o) const
@@ -14438,6 +14528,7 @@ namespace osui
                 auto near = [] (float a, float b) { return std::abs (a - b) < 1.0e-3f; };
                 return near (feedback, o.feedback) && near (resonance, o.resonance)
                     && near (mix, o.mix) && near (delayMidi, o.delayMidi)
+                    && near (modDepth, o.modDepth)
                     && running == o.running;
             }
         };
@@ -14457,6 +14548,8 @@ namespace osui
             s.mix = juce::jlimit (0.0f, 1.0f,
                                   fxview::liveValue (proc_, "flanger_", "flanger_dry_wet"));
             s.delayHz = fxview::statusValue (proc_, "flanger_delay_frequency");
+            s.modDepth = juce::jlimit (0.0f, 1.0f,
+                                       fxview::liveValue (proc_, "flanger_", "flanger_mod_depth"));
 
             // comb_filter.cpp:144-148 with kMaxFeedback 1. The sqrt is the
             // engine's own normalisation, not a fudge: it is what makes the
