@@ -142,7 +142,7 @@
   "control_port": {
     "protocol": "127.0.0.1 上的 TCP，换行分隔的 JSON，一问一答",
     "default_port": 9765,
-    "port_selection": "从 9765 起找第一个空闲端口；多实例会依次 9766、9767…；界面右上角显示当前端口",
+    "port_selection": "从 9765 起找第一个空闲端口；多实例会依次 9766、9767…；当前端口显示在 SETTINGS ▸ DIAGNOSTICS 的只读框里（可复制）",
     "port_override_env": "ERRA_SYNTH_PORT",
     "instance_cards": "%APPDATA%\\ErraSynth\\instances\\<pid>.json",
     "clients": {

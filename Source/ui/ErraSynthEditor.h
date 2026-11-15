@@ -248,7 +248,12 @@ namespace osui
         juce::TextButton mpe_ { "MPE" };
         // The name is a label rather than a button so it keeps the text style,
         // but it is drawn inside a field of its own - see presetField_.
-        juce::Label preset_, status_, port_;
+        //  There is no port_ any more: the control address moved to SETTINGS ▸
+        //  DIAGNOSTICS on 2026-11-15 (see SettingsOverlay::controlPort_). It was
+        //  a 13-character monospace readout at the end of the busiest row in the
+        //  window, and it is the one number here that nobody reads while making
+        //  music.
+        juce::Label preset_, status_;
         // Where the field behind preset_ is. resized() works it out and paint()
         // reads it, so the two can never disagree about where the box is.
         juce::Rectangle<int> presetField_;
@@ -634,6 +639,12 @@ namespace osui
         // window's size in the host's pixels is the number that line is for.
         void refreshDiagnosticsLine();
 
+        // Re-reads the control address. Same reason as the line above and one
+        // more: the server starts lazily (see ensureControlServer), so the
+        // value at construction is whatever was listening at that moment, not
+        // necessarily what is listening now.
+        void refreshControlPort();
+
         std::function<void()> onClose;
 
         void paint (juce::Graphics&) override;
@@ -768,6 +779,15 @@ namespace osui
         juce::Label diagTitle_ { "diagtitle", "DIAGNOSTICS" };
         juce::TextEditor logDir_;
         juce::Label diagState_;
+
+        //  The control port, on its own row under the folder. It was on the
+        //  toolbar until 2026-11-15, where it read as a debug readout on the one
+        //  row the whole window is judged by - but it is not debugging: it is
+        //  the address a script dials, which is exactly what this block is for.
+        //  A read-only editor rather than a label for the same reason the folder
+        //  is one: it has to be selectable and copyable.
+        juce::TextEditor controlPort_;
+        juce::Label controlPortNote_;
         juce::TextButton openLogs_ { "OPEN FOLDER" };
         juce::TextButton saveDiag_ { "SAVE BUNDLE..." };
         std::unique_ptr<juce::FileChooser> diagChooser_;

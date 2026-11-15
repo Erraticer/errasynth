@@ -1746,11 +1746,6 @@ namespace osui
         status_.setMinimumHorizontalScale (0.8f);
         addAndMakeVisible (status_);
 
-        port_.setFont (osui::labelFont (11.0f));
-        port_.setJustificationType (juce::Justification::centredRight);
-        ostheme::skinColour (port_, juce::Label::textColourId, osui::kAccentVoice.base, 0.9f);
-        addAndMakeVisible (port_);
-
         refresh();
     }
 
@@ -2122,11 +2117,6 @@ namespace osui
                                 + status_.getScreenBounds().toString());
         }
 
-        const int port = proc_.getControlPort();
-        const juce::String portText = port > 0 ? ("control :" + juce::String (port)) : juce::String();
-        if (port_.getText() != portText)
-            port_.setText (portText, juce::dontSendNotification);
-
         updateReportButton();
 
         // The MPE gate can be moved by things that never touch this bar: the
@@ -2243,16 +2233,11 @@ namespace osui
         //  same argument that keeps SKIN and MPE at one face). 84 is 61 + 14 + 9.
         setup_.setBounds (r.removeFromLeft (84));
         r.removeFromLeft (osui::metrics::kGapSection);
-        // From the right end: the control port, then the report. Neither has
-        // moved - the preset arrows used to come out of this end too and now
-        // belong with the name, which is the only layout change here.
-        //
-        // 96 rather than 112: the port label is right-justified and reads
-        // "control :9765", 13 characters of an 11pt monospace-ish face - about
-        // 79px at the widest port number a four-digit socket can give. The 16px
-        // above that were slack, and MPE is what they pay for.
-        port_.setBounds (r.removeFromRight (96));
-        r.removeFromRight (osui::metrics::kGapField);
+        // From the right end: the report button. The control port used to come
+        // out of this end first and took 96 of it; that 96 is now the status
+        // line's, which is the only thing on this row that can grow into it -
+        // the preset field is already clamped at its own 220 (see below), so
+        // the width lands where a long import message actually needs it.
         report_.setBounds (r.removeFromRight (74));
         r.removeFromRight (osui::metrics::kGapField);
         // The mascot switch takes the right end of what is left, and the status
@@ -2996,6 +2981,46 @@ namespace osui
                             juce::dontSendNotification);
         addAndMakeVisible (diagState_);
 
+        //  ---- the control address ------------------------------------------
+        //  Moved here from the toolbar on 2026-11-15. It answers the question
+        //  this block already answers ("where do I look when something is
+        //  wrong") but for a different reader: not the user reporting a bug, the
+        //  script or the agent driving this instance. Loopback and a bare port,
+        //  so it is written the way a client would dial it rather than the way it
+        //  was labelled on the bar.
+        controlPort_.setMultiLine (false, false);
+        controlPort_.setReadOnly (true);
+        controlPort_.setFont (osui::labelFont (12.0f));
+        controlPort_.setColour (juce::TextEditor::backgroundColourId, osui::kFieldBg);
+        controlPort_.setColour (juce::TextEditor::textColourId, osui::kBodyText);
+        controlPort_.setColour (juce::TextEditor::outlineColourId, osui::kBorder);
+        //  Read-only and selected/copyable, like the folder above: the whole
+        //  point of printing it is that someone is about to paste it.
+        controlPort_.setTooltip ("the address the control port answers on: one JSON object per line - select it to copy");
+        addAndMakeVisible (controlPort_);
+
+        //  The one thing a reader of that number needs to know and cannot see:
+        //  it is not fixed. A second instance takes the next free port, so a
+        //  script that hard-codes 9765 talks to whichever instance got there
+        //  first - which is the bug this sentence exists to prevent.
+        controlPortNote_.setFont (osui::labelFont (10.5f));
+        ostheme::skinColour (controlPortNote_, juce::Label::textColourId, osui::kBodyText, 0.5f);
+        controlPortNote_.setJustificationType (juce::Justification::centredLeft);
+        controlPortNote_.setInterceptsMouseClicks (false, false);
+        //  Built as a concatenation rather than one literal, and that is not
+        //  style: a bare "...  ·  ..." handed to setText prints as "Â·" on
+        //  screen - the UTF-8 bytes decoded as Latin-1 - while the same bytes
+        //  passed through `String + const char*` come out as the middle dot.
+        //  Both forms were photographed on 2026-11-15. It also explains why the
+        //  footer line (`buildLine() + "   ·   "`) was always right: it is
+        //  written this way.
+        controlPortNote_.setText (juce::String ("loopback only") + "  ·  "
+                                      + "a second instance takes the next port",
+                                  juce::dontSendNotification);
+        addAndMakeVisible (controlPortNote_);
+
+        refreshControlPort();
+
         for (auto* b : { &openLogs_, &saveDiag_ })
         {
             ostheme::skinColour (*b, juce::TextButton::textColourOffId, osui::kHeadingText);
@@ -3342,6 +3367,27 @@ namespace osui
                             juce::dontSendNotification);
     }
 
+    void SettingsOverlay::refreshControlPort()
+    {
+        //  Written the way a client dials it rather than the way the bar used to
+        //  label it ("control :9765"): this row is read by someone about to type
+        //  the address into a script, and 127.0.0.1 is the half that keeps the
+        //  socket off the network.
+        const int port = proc_.getControlPort();
+        const bool live = port > 0;
+
+        controlPort_.setText (live ? ("127.0.0.1:" + juce::String (port))
+                                   : juce::String ("not listening"),
+                              juce::dontSendNotification);
+
+        //  Red for "no socket", because a script's first symptom is a refused
+        //  connection and this row is where the reason sits. Not a skin slot:
+        //  the colour is state-dependent, so it is recomputed here instead of
+        //  being written down as one (see skinColour's own comment).
+        controlPort_.setColour (juce::TextEditor::textColourId,
+                                live ? osui::kBodyText : osui::kDanger);
+    }
+
     void SettingsOverlay::updateLibraryState()
     {
         const auto roots = ErraSynthAudioProcessor::presetRoots();
@@ -3639,6 +3685,18 @@ namespace osui
         //  whether the page above it ended at y=300 or at y=600.
         diagState_.setBounds (body.removeFromBottom (Layout::footer));
         body.removeFromBottom (Layout::blockGap);
+        //  The control address, one row under the folder - two rows now, taken
+        //  from the bottom in the order they read on screen (the lower one
+        //  first), so the pair stays inside the band and the table above keeps
+        //  its own flow.
+        //
+        //  What it costs: the card is a fixed 652, so these 22 + 7 come off the
+        //  table's ceiling (pageMax) on all four pages - 351 -> 322 by this
+        //  file's own numbers, about one parameter row on the page that was
+        //  already at the ceiling. Paid on purpose: the number is copyable here
+        //  and unreadable where it was.
+        auto portRow = body.removeFromBottom (Layout::diagRow);
+        body.removeFromBottom (Layout::blockGap);
         auto diag = body.removeFromBottom (Layout::diagRow);
         body.removeFromBottom (Layout::sectionGap);
 
@@ -3685,6 +3743,23 @@ namespace osui
             openLogs_.setBounds (diag.removeFromRight (110));
             diag.removeFromRight (Layout::blockGap);
             logDir_.setBounds (diag);
+
+            //  The port row starts where the path box above it starts, not at
+            //  the card edge: the gutter above carries "DIAGNOSTICS" and this row
+            //  has no tag of its own, so leaving the gutter out is what makes the
+            //  two boxes share a left edge - which is the only thing that says
+            //  they are the same kind of fact.
+            //
+            //  120, measured rather than guessed: "127.0.0.1:9765" is 88px at
+            //  this face, the editor's own padding is another 8, and the rest
+            //  holds a five-digit port (65535) without scrolling. It is much
+            //  narrower than the folder above it on purpose - this one is a
+            //  fixed-length string, and a box sized for a path holding it would
+            //  read as an empty field that happens to have text in it.
+            portRow.removeFromLeft (Layout::gutter + Layout::blockGap);
+            controlPort_.setBounds (portRow.removeFromLeft (120));
+            portRow.removeFromLeft (Layout::blockGap);
+            controlPortNote_.setBounds (portRow);
         }
 
         libTitle_.setBounds (lib.removeFromTop (Layout::title).removeFromLeft (Layout::gutter));
@@ -3833,6 +3908,7 @@ namespace osui
                          (juce::Component*) &aiDeepThink_, (juce::Component*) &aiDeepThinkNote_,
                          (juce::Component*) &diagTitle_,
                          (juce::Component*) &logDir_,      (juce::Component*) &diagState_,
+                         (juce::Component*) &controlPort_, (juce::Component*) &controlPortNote_,
                          (juce::Component*) &openLogs_,    (juce::Component*) &saveDiag_,
                          (juce::Component*) &setupTabs_ })
             c->setVisible (! on);
@@ -7737,6 +7813,7 @@ void ErraSynthEditor::openSettings()
     //  asked for before this editor has a peer, which is after construction.
     noteWindowScaling();
     settingsPanel_->refreshDiagnosticsLine();
+    settingsPanel_->refreshControlPort();
 
     // ERRA_SYNTH_SETUP_TAB=<0..3> lands on that partition of the parameter
     // table. Same reason as ERRA_SYNTH_SETUP above: the overlay has no tab to

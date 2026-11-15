@@ -16,7 +16,9 @@ the constructor, where host scanners would trip over it.
 ## Something to talk to
 
 Start ErraSynth. The Standalone works, and so does a plugin instance inside a DAW.
-The port is shown in the toolbar next to the preset name (`control :9765`).
+The port is shown in **SETTINGS ▸ DIAGNOSTICS** (a read-only box you can select and
+copy). It used to be printed on the toolbar, which read as a debug label on the row
+the window is judged by - moved 2026-11-15.
 
 Several instances can run at once. The first takes port 9765, the next 9766, and so
 on; each writes a card to
