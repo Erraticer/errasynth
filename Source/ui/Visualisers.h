@@ -370,12 +370,6 @@ namespace osui
             ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
             auto full = getLocalBounds().toFloat().reduced (0.5f);
 
-            //  A view that hands the bottom of its plate to something which is
-            //  not data says how much here, and the plate stops there instead of
-            //  running on under it. See plateBottomCut().
-            if (const float cut = plateBottomCut(); cut > 0.0f)
-                full.removeFromBottom (cut);
-
             if (! plateVisible_)
             {
                 //  The caller owns the surface (see setPlateVisible). Nothing is
@@ -595,21 +589,20 @@ namespace osui
     protected:
         virtual void drawPlot (juce::Graphics&, juce::Rectangle<float> area) = 0;
 
-        //  How much of the plate's bottom the view does not use for data.
+        //  A note on the floor, because two attempts at this envelope got it
+        //  wrong in opposite directions and both looked the same on screen.
         //
-        //  Only the envelope answers with anything, and only for the strip its
-        //  time scale sits in. The plate is the data area, and a scale is a
-        //  footer: a footer belongs outside the panel it is a scale for. It used
-        //  to sit *inside* it instead - the strip was taken off the plot and the
-        //  plate carried on below - so a release that had already reached zero
-        //  stopped eleven pixels short of a bottom edge that was still drawn.
-        //  Next to an LFO, whose curve visibly touches its own floor, that read
-        //  as the envelope not coming down, and no amount of pixel-level
-        //  fiddling at the curve's end could fix a gap measured in the plate's
-        //  geometry. What is left is the plot's ordinary margin: 2.5px to the
-        //  plate's edge on all four sides, the same 2.5px every other picture
-        //  here has, which reads as padding rather than as a gap.
-        virtual float plateBottomCut() const { return 0.0f; }
+        //  The plate is the data area: it ends where the plot ends, with the
+        //  plot's ordinary margin of 2.5px on all four sides - the same 2.5px
+        //  every other picture here has. A scale drawn for a plot goes *inside*
+        //  that rectangle (see EnvCurveView::drawGrid), never under it.
+        //
+        //  There used to be a hook here - plateBottomCut() - that let a view
+        //  stop its plate short so a footer could hang below. It closed the gap
+        //  inside the plate and opened a worse one outside it: the plate itself
+        //  then ended eleven pixels above the LFO's next to it, so the dock's
+        //  cards no longer stood on the same floor. In a row of cards, a shared
+        //  floor is the thing the eye reads first.
 
         // Called once the plot rectangle has been settled, so a view can put its
         // handles where the drawing put its landmarks. Before this the plot is
@@ -4880,14 +4873,14 @@ namespace osui
             if (total <= 1.0e-5f || r.getWidth() < 8.0f || r.getHeight() < 6.0f)
                 return;
 
-            // The ruler takes its strip off the bottom of the plot rather than
-            // off the view, so every other number here - the handles, the hit
-            // test, the published census - measures against the same rectangle
-            // the curve is actually drawn in. The plate gives up the same strip
-            // (plateBottomCut), so the floor the curve lands on is an edge that
-            // is drawn rather than one eleven pixels further down.
+            // The curve is drawn over the whole plot. The time scale is painted
+            // inside it, along the floor (drawGrid): a scale that borrows a
+            // strip from the plot takes that strip off the plate too, and then
+            // this envelope's floor sits eleven pixels above the LFO's next to
+            // it. Standing on the same floor matters more than keeping the
+            // digits clear of the shading.
             const bool gridded = griddedPlot();
-            const auto plot = r.withTrimmedBottom (plateBottomCut());
+            const auto plot = r;
 
             if (gridded)
                 drawGrid (g, r, plot);
@@ -5715,20 +5708,13 @@ namespace osui
             return editable_ && plot_.getWidth() >= 120.0f && plot_.getHeight() >= 36.0f;
         }
 
-        //  The same strip, declared to the plate as well as to the plot. This is
-        //  the only view that answers with anything: the ruler is the only scale
-        //  in the editor that is not drawn over its own data. One number, two
-        //  readers - drawPlot() trims the plot by it, the base class trims the
-        //  plate by it - so the floor the curve stops on and the edge the plate
-        //  ends on cannot drift apart.
-        float plateBottomCut() const override
-        {
-            return griddedPlot() ? kRulerHeight : 0.0f;
-        }
-
+        //  The plot the curve, the handles and the hit test all measure in. It is
+        //  the view's own plot rectangle with nothing taken off it: the time
+        //  scale lives inside that rectangle (drawGrid), so there is no second
+        //  number to keep in step.
         juce::Rectangle<float> plotArea() const
         {
-            return plot_.withTrimmedBottom (plateBottomCut());
+            return plot_;
         }
 
         juce::Rectangle<float> zoomButton (juce::Rectangle<float> plot) const
@@ -5826,14 +5812,20 @@ namespace osui
                 //  if you already knew it read 500ms, which is not a scale.
                 //  The grid lines stay on kBody - they are meant to recede.
                 //
-                //  The scale hangs under the plate's floor rather than inside
-                //  it (plateBottomCut), so the box starts below that edge
-                //  instead of at the plot's - 2.5px of plate margin plus half a
-                //  line of leading. Still inside the view: the block's own
-                //  padding keeps the digits off the card's border.
+                //  Painted in the last kRulerHeight of the plot, not under it.
+                //  Taking the strip out of the plot and hanging the digits below
+                //  the plate was the wrong trade: the plot's floor is then
+                //  eleven pixels above every other picture's in the dock, so the
+                //  envelope stops short of the LFO beside it - the same "not
+                //  coming down" the corner used to have, moved from inside the
+                //  plate to under it. A scale is part of the data area; the
+                //  glyphs sit just clear of the floor, which is where the
+                //  envelope's own tail lands, so the two only ever meet at the
+                //  very bottom row of pixels.
                 g.setColour (osui::kBodyText.withAlpha (0.88f));
-                g.drawText (label, juce::Rectangle<float> (x + 2.0f, plot.getBottom() + 3.0f,
-                                                           width, kRulerHeight - 1.5f),
+                g.drawText (label, juce::Rectangle<float> (x + 2.0f,
+                                                           plot.getBottom() - kRulerHeight,
+                                                           width, kRulerHeight),
                             juce::Justification::centredLeft, false);
             }
         }
