@@ -532,6 +532,24 @@ namespace osui
             mascotAnalysis_ = on; save();
         }
 
+        //  Whether the tempo readout exists at all.
+        //
+        //  It is a fourth thing the window can say about itself and the only one
+        //  that is not the character: a chip that appears under it on hover. That
+        //  made the window taller by a strip of its own even when the pointer was
+        //  somewhere else on the desktop, which is a permanent cost for an
+        //  occasional reading - and the reading is already in the host's transport
+        //  and in the SETTINGS card. So it is off unless asked for, and the strip
+        //  is only laid out when it is on: a window that never shows the number
+        //  should not reserve a band for it.
+        bool mascotTempo() const { return mascotTempo_; }
+
+        void setMascotTempo (bool on)
+        {
+            if (on == mascotTempo_) return;
+            mascotTempo_ = on; save();
+        }
+
         // ---- the ROLL page's display switches --------------------------------
         //  Small choices about how the step grid is drawn and how its edits
         //  snap. They are preferences rather than preset state for the reason
@@ -804,6 +822,8 @@ namespace osui
             //  views existed should mean: that install has never had them on.
             if (obj->hasProperty ("mascotAnalysis"))
                 mascotAnalysis_ = (bool) obj->getProperty ("mascotAnalysis");
+            if (obj->hasProperty ("mascotTempo"))
+                mascotTempo_ = (bool) obj->getProperty ("mascotTempo");
 
             // hasProperty for all three, and it matters most for rollFlags: its
             // default has six bits set, so reading an absent key blind would
@@ -881,6 +901,7 @@ namespace osui
             obj->setProperty ("mascotName", mascotName_);
             obj->setProperty ("mascotScale", mascotScale_);
             obj->setProperty ("mascotAnalysis", mascotAnalysis_);
+            obj->setProperty ("mascotTempo", mascotTempo_);
             obj->setProperty ("rollFlags", rollFlags_);
             obj->setProperty ("rollContrast", rollContrast_);
             obj->setProperty ("rollKeyLabels", rollKeyLabels_);
@@ -935,6 +956,7 @@ namespace osui
         juce::String mascotName_ { "Default" };   // the shipped character's folder
         float mascotScale_ = 1.0f;                // one of kMascotScales; 1.0 is the designed size
         bool  mascotAnalysis_ = false;            // the two views under the character
+        bool  mascotTempo_ = false;               // the BPM chip on hover, and its strip
 
         // The piano roll's edit settings. Snap 0 = one step: the grid the page
         // has always drawn, so the model's new precision costs nothing until

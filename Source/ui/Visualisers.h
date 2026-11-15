@@ -15233,18 +15233,20 @@ namespace osui
     //  Neither writes to the engine. They are read-only pictures of the output,
     //  which is also why they are the one pair of views that takes no parameter.
     //
-    //  Silence said out loud, once for both: an idle scope used to be a grid
-    //  with a flat accent line across the middle, and a flat accent line across
-    //  an empty boxed rectangle reads as a rendering fault rather than as "the
-    //  patch is not playing" - docs/UI_DE_AI_PLAN.md 5 names this exact state.
-    //  Now that the pair sits on the desktop in the mascot window, silence is
-    //  the state they are in most of the time, so it has to be a word.
-    inline void drawNoSignal (juce::Graphics& g, juce::Rectangle<float> area)
-    {
-        g.setColour (osui::kBodyText.withAlpha (0.38f));
-        g.setFont (osui::uifont::font (9.0f, false));
-        g.drawText ("NO SIGNAL", area, juce::Justification::centred, false);
-    }
+    //  Silence is drawn as nothing.
+    //
+    //  Three attempts, in order: a grid with a flat accent line (reads as a
+    //  rendering fault - docs/UI_DE_AI_PLAN.md 5), then the words "NO SIGNAL"
+    //  (reads as a dialog about the pane rather than a pane), and now an empty
+    //  glass rectangle. A meter with no level is a meter with no level: the lit
+    //  part is the message, and its absence is the whole message. Anything drawn
+    //  in the middle of an empty pane on a desktop competes with the wallpaper
+    //  behind it and with the character above it, and a caption loses that
+    //  contest.
+    //
+    //  So the branch below is `return;` and there is no helper to call. If a
+    //  future view needs its idle state spelled out, it needs a *reason* - the
+    //  two here sit on a desktop that is already the answer.
 
     class AnalysisScopeView : public EngineView
     {
@@ -15282,11 +15284,11 @@ namespace osui
                 silent = std::abs (memory_[i][0]) < 1.0e-5f
                       && std::abs (memory_[i][1]) < 1.0e-5f;
 
+            //  Nothing at all: no wave, no zero line, no word. See the note above
+            //  drawNoSignal's old place - a pane with nothing playing is a pane
+            //  with nothing in it.
             if (silent)
-            {
-                drawNoSignal (g, area);
                 return;
-            }
 
             if (area.getWidth() < 4.0f)
                 return;
@@ -15402,13 +15404,6 @@ namespace osui
 
         void setMemory (const vital::StereoMemory* memory) { memory_ = memory; }
 
-        //  Whether silence is a word or just an empty pane. Two of these stacked
-        //  on the desktop both said "NO SIGNAL", in the same type, in the same
-        //  place - which is what made the pair look like one picture drawn twice
-        //  rather than two readouts. The scope keeps the words, being the one
-        //  that has a zero line to be silent about.
-        void setNoSignalText (bool on) { noSignalText_ = on; }
-
         // Driven from the editor's timer rather than from syncFromEngine: the
         // FFT is the expensive half and it must not run while the overlay is
         // closed. A plain poll has no samples to copy, so it is a no-op.
@@ -15476,16 +15471,11 @@ namespace osui
                 for (int i = 0; i < kPoints; ++i)
                     loudest = juce::jmax (loudest, bands_[(size_t) i], smoothed_[(size_t) i]);
 
+                //  Asked before the bars are drawn, and of both the target and
+                //  the release: a bar that is still falling from a note that
+                //  ended must finish falling before the pane goes empty.
                 if (loudest < 1.0e-4f)
-                {
-                    //  A silent spectrum is an empty pane, and on the desktop the
-                    //  scope above it has already said so in words - two panes
-                    //  with the same word in them read as one picture drawn twice
-                    //  by mistake (see setNoSignalText).
-                    if (noSignalText_)
-                        drawNoSignal (g, area);
                     return;
-                }
             }
 
             for (int i = 0; i < kPoints; ++i)
@@ -15510,6 +15500,5 @@ namespace osui
         static constexpr int kPoints = 56;
         const vital::StereoMemory* memory_ = nullptr;
         std::vector<float> bands_, smoothed_, fft_;
-        bool noSignalText_ = true;
     };
 }

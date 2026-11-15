@@ -134,25 +134,30 @@ namespace osui
         //  The analyse-view tick. Below 100 so it cannot collide with either
         //  list, and clear of 1 ("Put it back") and 2 ("Hide the mascot").
         constexpr int kAnalysisItem      = 3;
+        //  The tempo tick, for the same reason and by the same rule.
+        constexpr int kTempoItem         = 4;
 
         //  The window's geometry, in the terms the format is defined in
         //  (docs/MASCOT_FORMAT.md 6.1):
         //
         //      120 = 6 x 2 + 108              (width)
-        //      212 = 6 x 2 + 88 + 20 + 36 + 4 + 36 + 16
-        //                                     (height; 88 of canvas, 20 of
-        //                                      reflection, two analysis slots of
-        //                                      36 with a 4 gap, 16 strip)
+        //      120 = 6 x 2 + 88 + 20          (height with nothing switched on:
+        //                                      padding, canvas, reflection -
+        //                                      square, the shape it had before
+        //                                      anything was hung under it)
+        //      212 = ... + 36 + 4 + 36 + 16   (both analysis slots and the tempo
+        //                                      strip added)
         //
         //  Which is why scaling the window is *not* 120 * factor: the padding
-        //  and the strip scale with it. Only multiplying 120 leaves the canvas
+        //  and the bands scale with it. Only multiplying 120 leaves the canvas
         //  short of the edges at 2.0 and cropped at 1.25 - the two failure modes
         //  the whole setting is judged by.
         //
         //  The window stopped being square when the two pictures moved here from
         //  the SETTINGS card, so `width` and `height` are now two numbers and
-        //  every place that used to pass one size passes both. A single number
-        //  was the whole reason this could be a square in the first place.
+        //  every place that used to pass one size passes both. It is square again
+        //  by default, because both of the things hung under it are off until
+        //  asked for.
         constexpr int kMascotPad     = 6;
         constexpr int kMascotCanvasW = 108;
         constexpr int kMascotCanvasH = 88;
@@ -185,11 +190,11 @@ namespace osui
                 width, height;
         };
 
-        MascotMetrics mascotMetrics (float scale, bool withAnalysis)
+        MascotMetrics mascotMetrics (float scale, bool withAnalysis, bool withTempo)
         {
             MascotMetrics m { };
             m.pad     = juce::roundToInt ((float) kMascotPad      * scale);
-            m.strip   = juce::roundToInt ((float) kBpmStrip       * scale);
+            m.strip   = withTempo ? juce::roundToInt ((float) kBpmStrip * scale) : 0;
             m.canvasW = juce::roundToInt ((float) kMascotCanvasW  * scale);
             m.canvasH = juce::roundToInt ((float) kMascotCanvasH  * scale);
             m.slot    = juce::roundToInt ((float) kMascotScopeH   * scale);
@@ -197,10 +202,12 @@ namespace osui
             m.reflect = juce::roundToInt ((float) kMascotReflectH * scale);
 
             //  Nothing, or both pictures and the gap between them. The views are
-            //  off by default (UiSettings::mascotAnalysis), so the ordinary
-            //  window is exactly the character plus the BPM strip - which is the
-            //  whole point of a desktop character, and was not what it looked
-            //  like with a pair of graphs permanently under it.
+            //  off by default (UiSettings::mascotAnalysis), and the tempo strip
+            //  above is off for the same reason, so the ordinary window is
+            //  exactly the character and its reflection - which is the whole
+            //  point of a desktop character, and was not what it looked like
+            //  with a pair of graphs under it and a band reserved for a number
+            //  that only appears on hover.
             m.analysis = withAnalysis ? (m.slot * 2 + m.gap) : 0;
 
             //  Width is the authority for the window size; the canvas height is
@@ -278,9 +285,6 @@ namespace osui
         spectrum_.setCaptionVisible (false);
         scope_.setPlateVisible (false);
         spectrum_.setPlateVisible (false);
-        //  One of the two says "NO SIGNAL" for both of them; the other stays an
-        //  empty pane (see AnalysisSpectrumView::setNoSignalText).
-        spectrum_.setNoSignalText (false);
         scope_.setMemory (proc.engine().getOscilloscopeMemory());
         spectrum_.setMemory (proc.engine().getAudioMemory());
         addAndMakeVisible (scope_);
@@ -364,7 +368,8 @@ namespace osui
     //  the character is being drawn.
     void MascotBody::resized()
     {
-        const auto m = mascotMetrics (scale_, UiSettings::get().mascotAnalysis());
+        const auto m = mascotMetrics (scale_, UiSettings::get().mascotAnalysis(),
+                                      UiSettings::get().mascotTempo());
 
         auto stage = getLocalBounds().reduced (m.pad, m.pad);
         stage.removeFromBottom (m.strip);                     // the BPM readout
@@ -723,7 +728,8 @@ namespace osui
 
     void MascotBody::paintContent (juce::Graphics& g)
     {
-        const auto m = mascotMetrics (scale_, UiSettings::get().mascotAnalysis());
+        const auto m = mascotMetrics (scale_, UiSettings::get().mascotAnalysis(),
+                                      UiSettings::get().mascotTempo());
 
         auto stage = getLocalBounds().reduced (m.pad, m.pad);
         auto readout = stage.removeFromBottom (m.strip);
@@ -757,9 +763,10 @@ namespace osui
             if (view->isVisible())
                 drawGlassPane (g, view->getBounds().toFloat());
 
-        // The readout. It is here because "the synth can read the host's tempo"
-        // is otherwise a claim rather than an observation - this makes it a
-        // number you can watch move when you drag the tempo in the host.
+        // The readout, when it is switched on. It is here because "the synth can
+        // read the host's tempo" is otherwise a claim rather than an observation
+        // - this makes it a number you can watch move when you drag the tempo in
+        // the host.
         //
         //  On hover, like the x. There is no colour that survives both a light
         //  and a dark wallpaper, so a permanent readout would either need a chip
@@ -767,7 +774,15 @@ namespace osui
         //  what this window just stopped being - or be unreadable half the time.
         //  Both are hover-only for the same reason: a bare character with a
         //  caption under it is a card again, and the card is what was removed.
-        if (hover_)
+        //
+        //  And off by default (UiSettings::mascotTempo). Everything this window
+        //  says should be the character; a number that appears when the pointer
+        //  happens to be over it, in a band that is reserved for it whether it is
+        //  there or not, is a piece of UI that moved onto a desktop and brought
+        //  its margins with it. Those who want the number can have it - the
+        //  window then grows a strip for it - and everyone else gets a character
+        //  with nothing under it.
+        if (hover_ && osui::UiSettings::get().mascotTempo())
         {
             const double bpm = proc_.uiBpm();
             const auto   text = bpm > 0.0 ? juce::String (bpm, 1) + " BPM" : juce::String ("no host");
@@ -1220,6 +1235,8 @@ namespace osui
             //  height, which is the kind of thing you adjust while looking at it.
             menu.addItem (kAnalysisItem, "Analysis panel", true,
                           osui::UiSettings::get().mascotAnalysis());
+            menu.addItem (kTempoItem, "Tempo readout", true,
+                          osui::UiSettings::get().mascotTempo());
 
             menu.addItem (2, "Hide the mascot");
 
@@ -1245,6 +1262,12 @@ namespace osui
                                         if (safe->onAnalysisRequest != nullptr)
                                             safe->onAnalysisRequest (
                                                 ! osui::UiSettings::get().mascotAnalysis());
+                                    }
+                                    else if (result == kTempoItem)
+                                    {
+                                        if (safe->onTempoRequest != nullptr)
+                                            safe->onTempoRequest (
+                                                ! osui::UiSettings::get().mascotTempo());
                                     }
                                     else if (result >= kSizeItemBase
                                              && result < kSizeItemBase + (int) osui::kMascotScales.size())
@@ -1364,7 +1387,9 @@ namespace osui
         //  size has to be told to both: the window takes it as bounds, the body
         //  as the numbers it insets by. One setting, read once here.
         const float startScale = osui::UiSettings::get().mascotScale();
-        const auto  startMetrics = mascotMetrics (startScale, osui::UiSettings::get().mascotAnalysis());
+        const auto  startMetrics = mascotMetrics (startScale,
+                                                   osui::UiSettings::get().mascotAnalysis(),
+                                                   osui::UiSettings::get().mascotTempo());
         body_->setMascotScale (startScale);
         body_->onCloseRequest  = [this] { if (onCloseRequest != nullptr) onCloseRequest(); };
         body_->onResetPosition = [this]
@@ -1373,7 +1398,8 @@ namespace osui
             //  at: putting a 2.0 window back into a 1.0-sized corner would leave
             //  it hanging off the edge it was meant to be clear of.
             const auto current = mascotMetrics (osui::UiSettings::get().mascotScale(),
-                                                osui::UiSettings::get().mascotAnalysis());
+                                                osui::UiSettings::get().mascotAnalysis(),
+                                                osui::UiSettings::get().mascotTempo());
             setBounds (defaultMascotBounds (current.width, current.height));
             savePosition();
         };
@@ -1381,6 +1407,11 @@ namespace osui
         body_->onAnalysisRequest = [this] (bool on)
         {
             osui::UiSettings::get().setMascotAnalysis (on);
+            applyLayout();
+        };
+        body_->onTempoRequest = [this] (bool on)
+        {
+            osui::UiSettings::get().setMascotTempo (on);
             applyLayout();
         };
         setContentOwned (body_, false);
@@ -1429,16 +1460,18 @@ namespace osui
         applyLayout();
     }
 
-    //  Sizes the window from the two settings that decide its height - the scale
-    //  step and whether the analyse views are on. Split out of applyMascotScale
-    //  because switching the views changes the height just as switching the step
-    //  does, and the clamping, the off-screen fallback and the position write are
-    //  the same work in both cases. Duplicating them would be duplicating the four
+    //  Sizes the window from the three settings that decide its height - the
+    //  scale step, whether the analyse views are on, and whether the tempo
+    //  strip is. Split out of applyMascotScale because switching either of the
+    //  last two changes the height just as switching the step does, and the
+    //  clamping, the off-screen fallback and the position write are the same
+    //  work in all three cases. Duplicating them would be duplicating the four
     //  ways a window can end up somewhere unusable.
     void MascotWindow::applyLayout()
     {
         const auto m = mascotMetrics (osui::UiSettings::get().mascotScale(),
-                                      osui::UiSettings::get().mascotAnalysis());
+                                      osui::UiSettings::get().mascotAnalysis(),
+                                      osui::UiSettings::get().mascotTempo());
 
         body_->setMascotScale (osui::UiSettings::get().mascotScale());
 

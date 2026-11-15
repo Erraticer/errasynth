@@ -309,6 +309,10 @@ namespace osui
         // menu item. Same reason it goes through the window as the size does:
         // the views change the height, and the height is the window's business.
         std::function<void(bool)> onAnalysisRequest;
+        //  The tempo readout, asked for by its own tick. It goes through the
+        //  window for the same reason: the readout owns a strip of the window's
+        //  height, so switching it on is a resize.
+        std::function<void(bool)> onTempoRequest;
 
         //  The step this body is drawing at. It is the window's size, so the
         //  body cannot derive it and is told instead - one number, one place it
