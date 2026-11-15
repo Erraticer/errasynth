@@ -337,6 +337,14 @@ namespace osui
         //  function that both call is the only way those two cannot drift.
         void paintContent (juce::Graphics&);
 
+        //  The surface the two analysis pictures sit on when the character is on
+        //  the desktop. Not a plate: there is no card here to separate them from,
+        //  and a plate of a synth colour over a wallpaper reads as a sticker (see
+        //  EngineView::setPlateVisible). A pane of glass instead - a film, a lit
+        //  top edge, a hairline - so what is behind the window still shows
+        //  through, which is the same rule the character itself now follows.
+        void drawGlassPane (juce::Graphics&, juce::Rectangle<float>) const;
+
         //  Puts paintContent's output on the screen.
         //
         //  Not through the peer: this window is per-pixel transparent, and a

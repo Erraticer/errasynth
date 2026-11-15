@@ -118,7 +118,7 @@ namespace osui
     namespace
     {
         constexpr int kCloseBox   = 16;     // the x, top-right, hover only
-        constexpr int kBpmStrip   = 20;     // the readout along the bottom
+        constexpr int kBpmStrip   = 16;     // the readout along the bottom
         // Item ids in the mascot's right-click menu. 1 and 2 are the two commands
         // this menu shipped with; the character list starts well clear of them
         // because its ids are an index plus this base.
@@ -139,10 +139,10 @@ namespace osui
         //  (docs/MASCOT_FORMAT.md 6.1):
         //
         //      120 = 6 x 2 + 108              (width)
-        //      226 = 6 x 2 + 88 + 30 + 36 + 4 + 36 + 20
-        //                                     (height; 88 of canvas, 30 of
+        //      212 = 6 x 2 + 88 + 20 + 36 + 4 + 36 + 16
+        //                                     (height; 88 of canvas, 20 of
         //                                      reflection, two analysis slots of
-        //                                      36 with a 4 gap, 20 strip)
+        //                                      36 with a 4 gap, 16 strip)
         //
         //  Which is why scaling the window is *not* 120 * factor: the padding
         //  and the strip scale with it. Only multiplying 120 leaves the canvas
@@ -158,13 +158,22 @@ namespace osui
         constexpr int kMascotCanvasH = 88;
         constexpr int kMascotScopeH  = 36;   // one picture, under the character
         constexpr int kMascotScopeGap = 4;
-        //  The band under the character that holds its reflection.  A third of
-        //  the canvas: enough for the mirror to read as one, short enough that
-        //  the character is still the thing the window is about.  It is a band of
-        //  its own rather than part of the canvas because the stage centres the
-        //  frame inside itself - a reflection drawn at the stage's edge would
-        //  hang below the feet by however much that centring left spare.
-        constexpr int kMascotReflectH = 30;
+        //  The band under the character that holds its reflection.
+        //
+        //  It was 30, a third of the canvas, and the window looked a third too
+        //  tall: the fade is alpha 0.34*(1-t)^2.2, which is under one part in
+        //  twenty - below what the eye resolves - from t = 0.58 on. Measured on
+        //  the screen at 1.5x, the mirror stopped 57 px above the bottom of a
+        //  45 px band, and that 57 px of nothing was what made the character look
+        //  like it was floating in a tall window rather than sitting on a
+        //  desktop. So the band is now the part of the fade that is visible: 20,
+        //  the same 30 px at 1.5x that the mirror actually occupied.
+        //
+        //  It is a band of its own rather than part of the canvas because the
+        //  stage centres the frame inside itself - a reflection drawn at the
+        //  stage's edge would hang below the feet by however much that centring
+        //  left spare.
+        constexpr int kMascotReflectH = 20;
 
         struct MascotMetrics
         {
@@ -216,6 +225,27 @@ namespace osui
             return { area.getRight() - width - 32, area.getBottom() - height - 48,
                      width, height };
         }
+
+        //  What the Character menu offers.
+        //
+        //  One character, shipped.  The folder format stays exactly as it is and
+        //  any pack dropped into Mascots still loads - the list just stops
+        //  advertising itself, because a menu of four names is a promise that
+        //  four characters are a feature of this plugin, and what is actually
+        //  shipped is one. Set ERRA_SYNTH_MASCOT_ALL=1 to see everything on disk,
+        //  which is how a pack gets tried before it is finished; without it the
+        //  list is the default and nothing else, and a preference left over from
+        //  a name that has gone is read back as the default rather than as an
+        //  empty window.
+        juce::StringArray mascotCharacterNames()
+        {
+            auto names = osui::mascot::packNames (ErraSynthAudioProcessor::erraSynthMascotsDir());
+
+            if (std::getenv ("ERRA_SYNTH_MASCOT_ALL") == nullptr)
+                return juce::StringArray (osui::mascot::kDefaultPackName);
+
+            return names;
+        }
     }
 
     MascotBody::MascotBody (ErraSynthAudioProcessor& proc)
@@ -246,6 +276,11 @@ namespace osui
 
         scope_.setCaptionVisible (false);
         spectrum_.setCaptionVisible (false);
+        scope_.setPlateVisible (false);
+        spectrum_.setPlateVisible (false);
+        //  One of the two says "NO SIGNAL" for both of them; the other stays an
+        //  empty pane (see AnalysisSpectrumView::setNoSignalText).
+        spectrum_.setNoSignalText (false);
         scope_.setMemory (proc.engine().getOscilloscopeMemory());
         spectrum_.setMemory (proc.engine().getAudioMemory());
         addAndMakeVisible (scope_);
@@ -257,6 +292,15 @@ namespace osui
         // is not an error here either: loadCharacter leaves the pack empty and
         // the built-in drawing covers for it, which is the right answer for a
         // folder someone deleted between two sessions.
+        //
+        //  A name that has gone from the *list* is a different thing, and it is
+        //  read back as the default: the setting outlives the folders, and a
+        //  window showing the current folder's painting while the menu says the
+        //  name is not on offer would be one window claiming two characters.
+        if (const auto names = mascotCharacterNames(); ! names.contains (UiSettings::get().mascotName()))
+            UiSettings::get().setMascotName (names.isEmpty() ? juce::String (osui::mascot::kDefaultPackName)
+                                                             : names[0]);
+
         loadCharacter (osui::UiSettings::get().mascotName());
 
         startTimerHz (30);
@@ -642,15 +686,10 @@ namespace osui
                 g.setOrigin (child->getPosition());
                 g.reduceClipRegion (child->getLocalBounds());
 
-                //  A backdrop, because there is no card behind them any more.
-                //  The two views draw a border and their contents and leave the
-                //  middle to whatever they are sitting on - which used to be the
-                //  SETTINGS card. On a desktop that middle is the wallpaper, and
-                //  an outline with the wallpaper showing through reads as a
-                //  broken panel rather than a transparent one.
-                g.setColour (osui::kPageBg.withAlpha (0.55f));
-                g.fillRoundedRectangle (child->getLocalBounds().toFloat(), 5.0f * scale_);
-
+                //  No backdrop here: the pane they sit on is part of paintContent
+                //  (MascotBody::drawGlassPane), so the blit, the peer and the
+                //  snapshot all get the same surface instead of three surfaces
+                //  that are only nearly alike.
                 child->paint (g);
                 g.restoreState();
             }
@@ -708,6 +747,16 @@ namespace osui
         else
             paintVector (g, stage, reflect);
 
+        //  The glass the two pictures sit on, drawn here rather than in the child
+        //  loop because this is the one path every renderer goes through: the
+        //  blit, the non-Windows peer, and the PNG snapshot. Drawn *before* the
+        //  children paint, which is automatic on the peer path and is what the
+        //  blit's own child loop does by hand.
+        for (osui::EngineView* view : { static_cast<osui::EngineView*> (&scope_),
+                                        static_cast<osui::EngineView*> (&spectrum_) })
+            if (view->isVisible())
+                drawGlassPane (g, view->getBounds().toFloat());
+
         // The readout. It is here because "the synth can read the host's tempo"
         // is otherwise a claim rather than an observation - this makes it a
         // number you can watch move when you drag the tempo in the host.
@@ -722,20 +771,43 @@ namespace osui
         {
             const double bpm = proc_.uiBpm();
             const auto   text = bpm > 0.0 ? juce::String (bpm, 1) + " BPM" : juce::String ("no host");
-            g.setFont (osui::labelFont (10.5f * scale_));
-            //  Shorter than the band it sits in. A chip that fills the strip edge
-            //  to edge reads as a bar bolted to the bottom of the window; a pill
-            //  with air around it reads as a bubble that appeared.
-            const auto chip = juce::Rectangle<float> (
-                                  juce::jmin ((float) readout.getWidth(),
-                                              g.getCurrentFont().getStringWidthFloat (text)
-                                                  + 9.0f * scale_),
-                                  (float) readout.getHeight() * 0.78f)
-                                  .withCentre (readout.toFloat().getCentre());
-            g.setColour (osui::kPageBg.withAlpha (0.70f));
+            g.setFont (osui::labelFont (9.5f * scale_));
+
+            //  Measured off the screenshot this replaces: at 1.5x the pill was
+            //  84x24 for a 68 px word - 8 px of air on each side of a capsule
+            //  nearly three times the height of its text, and the widest thing in
+            //  the window after the character. Smaller type, half the air.
+            const auto  font  = g.getCurrentFont();
+            const float padX  = 4.5f * scale_;
+            const float chipH = juce::jmax (12.0f * scale_, font.getHeight() * 1.05f);
+            const float chipW = font.getStringWidthFloat (text) + padX * 2.0f;
+            const auto  chip  = juce::Rectangle<float> (chipW, chipH)
+                                    .withCentre (readout.toFloat().getCentre());
+
+            //  Smoked glass rather than a light pill, and the smoke is the point:
+            //  a light pill has to pick one text colour that reads on both a white
+            //  and a black wallpaper, and there is none - the grey-on-grey it had
+            //  was the compromise. A dark pane makes its own background, so the
+            //  text can be white and the number readable on anything, and the
+            //  depth comes from what a pane has: an edge, a shadow under it, and
+            //  the light caught just inside that edge.
+            juce::DropShadow (juce::Colours::black.withAlpha (0.38f),
+                              juce::roundToInt (5.0f * scale_),
+                              { 0, juce::roundToInt (1.5f * scale_) })
+                .drawForRectangle (g, chip.toNearestInt());
+
+            g.setGradientFill (juce::ColourGradient (juce::Colours::black.withAlpha (0.38f),
+                                                     chip.getCentreX(), chip.getY(),
+                                                     juce::Colours::black.withAlpha (0.20f),
+                                                     chip.getCentreX(), chip.getBottom(), false));
             g.fillRoundedRectangle (chip, chip.getHeight() * 0.5f);
-            g.setColour (osui::kBody.withAlpha (0.85f));
-            g.drawText (text, readout, juce::Justification::centred);
+
+            g.setColour (juce::Colours::white.withAlpha (0.24f));
+            g.drawRoundedRectangle (chip.reduced (0.5f), chip.getHeight() * 0.5f,
+                                    juce::jmax (1.0f, scale_));
+
+            g.setColour (juce::Colours::white.withAlpha (0.94f));
+            g.drawText (text, chip, juce::Justification::centred, false);
         }
 
         // The close affordance, and only while the pointer is in the window: a
@@ -759,6 +831,39 @@ namespace osui
                         box.getX() + 5.0f * scale_, box.getBottom() - 5.0f * scale_,
                         juce::jmax (1.0f, 1.0f * scale_));
         }
+    }
+
+    void MascotBody::drawGlassPane (juce::Graphics& g, juce::Rectangle<float> r) const
+    {
+        const float corner = 5.0f * scale_;
+        const float edge   = juce::jmax (1.0f, scale_);
+        r = r.reduced (edge * 0.5f);
+
+        //  The shadow is not decoration: the film is nearly clear, so on a light
+        //  desktop the pane would otherwise have no edge at all and the plot
+        //  would float over the wallpaper like a sticker half peeled off.
+        juce::DropShadow (juce::Colours::black.withAlpha (0.24f),
+                          juce::roundToInt (6.0f * scale_),
+                          { 0, juce::roundToInt (2.0f * scale_) })
+            .drawForRectangle (g, r.toNearestInt());
+
+        //  A film, brighter at the top - a pane tilted into a room catches the
+        //  light at the top edge and loses it at the bottom. Two stops rather
+        //  than a flat fill is the whole difference between glass and a tint.
+        g.setGradientFill (juce::ColourGradient (juce::Colours::white.withAlpha (0.17f),
+                                                 r.getCentreX(), r.getY(),
+                                                 juce::Colours::white.withAlpha (0.03f),
+                                                 r.getCentreX(), r.getBottom(), false));
+        g.fillRoundedRectangle (r, corner);
+
+        //  A dark hairline first, then a lit one just inside it. That pair is how
+        //  a glass edge is drawn: one line so the pane has an outline on a light
+        //  background, one so it has a highlight on a dark one. Either alone
+        //  disappears on half the desktops this window can be dropped on.
+        g.setColour (juce::Colours::black.withAlpha (0.14f));
+        g.drawRoundedRectangle (r, corner, edge);
+        g.setColour (juce::Colours::white.withAlpha (0.26f));
+        g.drawRoundedRectangle (r.reduced (edge), corner - edge, edge);
     }
 
     //  The user's frames.  Nothing here moves, scales or deforms the picture: it
@@ -1080,8 +1185,7 @@ namespace osui
             // folder can change between opening the menu and clicking an item,
             // and an index into a list that moved is a click on the wrong
             // character.
-            const auto names = osui::mascot::packNames (
-                                   ErraSynthAudioProcessor::erraSynthMascotsDir());
+            const auto names = mascotCharacterNames();
             const auto current = osui::UiSettings::get().mascotName();
 
             juce::PopupMenu characters;

@@ -376,7 +376,13 @@ namespace osui
             if (const float cut = plateBottomCut(); cut > 0.0f)
                 full.removeFromBottom (cut);
 
-            if (neu::on())
+            if (! plateVisible_)
+            {
+                //  The caller owns the surface (see setPlateVisible). Nothing is
+                //  drawn here at all - not even a border, because the pane the
+                //  caller draws is the border.
+            }
+            else if (neu::on())
             {
                 // Every plot in the editor goes through this one function - the
                 // four oscillator pictures, both envelope curves, the LFO editor,
@@ -564,6 +570,25 @@ namespace osui
             if (on == captionMuted_)
                 return;
             captionMuted_ = on;
+            repaint();
+        }
+
+        //  Whether the picture draws a plate of its own.
+        //
+        //  Every picture in the editor sits on a card, and a plate is what
+        //  separates it from the card. The two analysis views in the mascot
+        //  window do not: they sit on the wallpaper, and a plate there is a slab
+        //  of a colour that belongs to the synth, with the desktop showing
+        //  around it - measured on the reference wallpaper, kPageBg at 0.55 over
+        //  a dark red desktop came out a muddy brown, and the groove's two sets
+        //  of offset strokes read as a 2px light frame around it. The window
+        //  draws them a pane of glass instead (MascotBody::drawGlassPane) and
+        //  turns their own plate off, which is the whole of this switch.
+        void setPlateVisible (bool on)
+        {
+            if (on == plateVisible_)
+                return;
+            plateVisible_ = on;
             repaint();
         }
 
@@ -823,6 +848,7 @@ namespace osui
         juce::String caption_;
         bool captionVisible_ = true;
         bool captionMuted_ = false;
+        bool plateVisible_ = true;   // false: the caller supplies the surface
         bool editable_ = false;
         int topInset_ = 0;
 
@@ -15376,6 +15402,13 @@ namespace osui
 
         void setMemory (const vital::StereoMemory* memory) { memory_ = memory; }
 
+        //  Whether silence is a word or just an empty pane. Two of these stacked
+        //  on the desktop both said "NO SIGNAL", in the same type, in the same
+        //  place - which is what made the pair look like one picture drawn twice
+        //  rather than two readouts. The scope keeps the words, being the one
+        //  that has a zero line to be silent about.
+        void setNoSignalText (bool on) { noSignalText_ = on; }
+
         // Driven from the editor's timer rather than from syncFromEngine: the
         // FFT is the expensive half and it must not run while the overlay is
         // closed. A plain poll has no samples to copy, so it is a no-op.
@@ -15445,7 +15478,12 @@ namespace osui
 
                 if (loudest < 1.0e-4f)
                 {
-                    drawNoSignal (g, area);
+                    //  A silent spectrum is an empty pane, and on the desktop the
+                    //  scope above it has already said so in words - two panes
+                    //  with the same word in them read as one picture drawn twice
+                    //  by mistake (see setNoSignalText).
+                    if (noSignalText_)
+                        drawNoSignal (g, area);
                     return;
                 }
             }
@@ -15472,5 +15510,6 @@ namespace osui
         static constexpr int kPoints = 56;
         const vital::StereoMemory* memory_ = nullptr;
         std::vector<float> bands_, smoothed_, fft_;
+        bool noSignalText_ = true;
     };
 }
