@@ -131,38 +131,42 @@ namespace osui
         // bounds both ranges as well, because "nobody has a hundred characters"
         // is the kind of assumption that turns into a resize when somebody does.
         constexpr int kSizeItemBase      = 10000;
-        //  The analyse-view tick. Below 100 so it cannot collide with either
-        //  list, and clear of 1 ("Put it back") and 2 ("Hide the mascot").
-        constexpr int kAnalysisItem      = 3;
+        //  The meter tick. Below 100 so it cannot collide with either list, and
+        //  clear of 1 ("Put it back") and 2 ("Hide the mascot").
+        constexpr int kMeterItem         = 3;
         //  The tempo tick, for the same reason and by the same rule.
         constexpr int kTempoItem         = 4;
 
         //  The window's geometry, in the terms the format is defined in
         //  (docs/MASCOT_FORMAT.md 6.1):
         //
-        //      120 = 6 x 2 + 108              (width)
-        //      120 = 6 x 2 + 88 + 20          (height with nothing switched on:
+        //      120 = 6 x 2 + 108              (width, nothing switched on)
+        //      120 = 6 x 2 + 88 + 20          (height, nothing switched on:
         //                                      padding, canvas, reflection -
         //                                      square, the shape it had before
-        //                                      anything was hung under it)
-        //      212 = ... + 36 + 4 + 36 + 16   (both analysis slots and the tempo
-        //                                      strip added)
+        //                                      anything was hung beside it)
+        //      142 = 120 + 4 + 18             (the level meter)
+        //      136 = 120 + 16                 (the tempo strip)
         //
         //  Which is why scaling the window is *not* 120 * factor: the padding
         //  and the bands scale with it. Only multiplying 120 leaves the canvas
         //  short of the edges at 2.0 and cropped at 1.25 - the two failure modes
         //  the whole setting is judged by.
         //
-        //  The window stopped being square when the two pictures moved here from
-        //  the SETTINGS card, so `width` and `height` are now two numbers and
-        //  every place that used to pass one size passes both. It is square again
-        //  by default, because both of the things hung under it are off until
-        //  asked for.
-        constexpr int kMascotPad     = 6;
-        constexpr int kMascotCanvasW = 108;
-        constexpr int kMascotCanvasH = 88;
-        constexpr int kMascotScopeH  = 36;   // one picture, under the character
-        constexpr int kMascotScopeGap = 4;
+        //  The window grew to the right when the level meter arrived, and that
+        //  is the whole reason it is a column rather than the pair of graphs it
+        //  replaced: those were bands under the character, so showing them added
+        //  76px of height at 1.0 and 171 at 1.5, and this adds 22 of width and
+        //  nothing else. `width` and `height` are two numbers for that reason and
+        //  every place that used to pass one size passes both.
+        constexpr int kMascotPad      = 6;
+        constexpr int kMascotCanvasW  = 108;
+        constexpr int kMascotCanvasH  = 88;
+        //  The meter column and the air between it and the character. 18 wide is
+        //  one ladder: at 14 the segments are hairlines that alias, and at 22 the
+        //  column starts competing with the character for the eye.
+        constexpr int kMascotMeterW   = 18;
+        constexpr int kMascotMeterGap = 4;
         //  The band under the character that holds its reflection.
         //
         //  It was 30, a third of the canvas, and the window looked a third too
@@ -184,40 +188,35 @@ namespace osui
         {
             int pad, strip, canvasW, canvasH;
             int reflect,  // the band under the character that holds its mirror
-                slot,     // one picture
-                gap,      // between the two
-                analysis, // both pictures and the gap
+                meter,    // the level column, to the right of the character
+                gap,      // the air between the two
                 width, height;
         };
 
-        MascotMetrics mascotMetrics (float scale, bool withAnalysis, bool withTempo)
+        MascotMetrics mascotMetrics (float scale, bool withMeter, bool withTempo)
         {
             MascotMetrics m { };
             m.pad     = juce::roundToInt ((float) kMascotPad      * scale);
-            m.strip   = withTempo ? juce::roundToInt ((float) kBpmStrip * scale) : 0;
+            m.strip   = withTempo ? juce::roundToInt ((float) kBpmStrip   * scale) : 0;
             m.canvasW = juce::roundToInt ((float) kMascotCanvasW  * scale);
             m.canvasH = juce::roundToInt ((float) kMascotCanvasH  * scale);
-            m.slot    = juce::roundToInt ((float) kMascotScopeH   * scale);
-            m.gap     = juce::roundToInt ((float) kMascotScopeGap * scale);
+            m.meter   = withMeter ? juce::roundToInt ((float) kMascotMeterW  * scale) : 0;
+            m.gap     = withMeter ? juce::roundToInt ((float) kMascotMeterGap * scale) : 0;
             m.reflect = juce::roundToInt ((float) kMascotReflectH * scale);
 
-            //  Nothing, or both pictures and the gap between them. The views are
-            //  off by default (UiSettings::mascotAnalysis), and the tempo strip
-            //  above is off for the same reason, so the ordinary window is
-            //  exactly the character and its reflection - which is the whole
-            //  point of a desktop character, and was not what it looked like
-            //  with a pair of graphs under it and a band reserved for a number
-            //  that only appears on hover.
-            m.analysis = withAnalysis ? (m.slot * 2 + m.gap) : 0;
-
-            //  Width is the authority for the window size; the canvas height is
-            //  then whatever is left above the two pictures and the strip. At
-            //  every step in kMascotScales the two agree exactly (1.25: 151 =
-            //  8x2+135, and 8x2+110+25 = 151), so nothing is letterboxed. Taking
-            //  the height as the authority instead would round the other way and
-            //  leave a one-pixel band of background down one side.
-            m.width  = m.pad * 2 + m.canvasW;
-            m.height = m.pad * 2 + m.canvasH + m.reflect + m.analysis + m.strip;
+            //  Width is the authority for the window size when the meter is on,
+            //  and height always: the meter is a column, so it is the one thing
+            //  here that moves the horizontal number. At every step in
+            //  kMascotScales the canvas still lands exactly on the padding, so
+            //  nothing is letterboxed whichever way the window is measured.
+            //
+            //  Nothing here grows the window downwards on its own any more. The
+            //  two bands that used to are gone, and what is left under the
+            //  character is the reflection - which is the picture of the character
+            //  and not a panel about it. The ordinary window is therefore the
+            //  character, its mirror, and one meter beside it.
+            m.width  = m.pad * 2 + m.canvasW + m.gap + m.meter;
+            m.height = m.pad * 2 + m.canvasH + m.reflect + m.strip;
             return m;
         }
 
@@ -257,40 +256,27 @@ namespace osui
 
     MascotBody::MascotBody (ErraSynthAudioProcessor& proc)
         : proc_ (proc),
-          scope_ (proc, osui::kAccentVoice),
-          spectrum_ (proc, osui::kAccentVoice)
+          meter_ (osui::kAccentVoice)
     {
         // Nothing in this window ever wants the keyboard: a plugin window that
         // takes focus while someone is playing a MIDI keyboard swallows the
         // notes they are playing, and this one is up the entire time.
         setWantsKeyboardFocus (false);
 
-        //  The two pictures that used to sit in the SETTINGS card's right column,
-        //  under the character instead. They are here rather than in that card
-        //  for one reason: a scope is worth looking at while playing, and the
-        //  card is closed most of the time. This window is up the whole session,
-        //  sits over the host, and has a 30 Hz timer of its own to drive them.
+        //  The level meter, in the column to the right of the character.
+        //
+        //  It replaces the scope and the spectrogram that used to sit under it,
+        //  and the reason is the shape of the window rather than the quality of
+        //  the pictures: those were two 36px bands, so having them cost 76px of
+        //  height at 1.0 and 171 at 1.5, and this costs 22px of width. On a
+        //  desktop the height is what turns a character into a widget.
         //
         //  Pointers into the engine's own history, not copies of it - see
-        //  setMemory on either class for why. The captions are switched off: an
-        //  EngineView spends 11px on a title, which at this size is a third of
-        //  the picture, and these two are named by their position.
-        //  Off unless asked for (UiSettings::mascotAnalysis). The engine history
-        //  is wired either way - a view that is switched on later has to have its
-        //  buffer already - but nothing is laid out or repainted for them while
-        //  they are hidden, and the window is that much shorter.
-        const bool withAnalysis = osui::UiSettings::get().mascotAnalysis();
-
-        scope_.setCaptionVisible (false);
-        spectrum_.setCaptionVisible (false);
-        scope_.setPlateVisible (false);
-        spectrum_.setPlateVisible (false);
-        scope_.setMemory (proc.engine().getOscilloscopeMemory());
-        spectrum_.setMemory (proc.engine().getAudioMemory());
-        addAndMakeVisible (scope_);
-        addAndMakeVisible (spectrum_);
-        scope_.setVisible (withAnalysis);
-        spectrum_.setVisible (withAnalysis);
+        //  setMemory. The engine fills it on every block whether or not anything
+        //  is looking (SynthBase::updateMemoryOutput), so this only has to ask.
+        meter_.setMemory (proc.engine().getAudioMemory());
+        addAndMakeVisible (meter_);
+        meter_.setVisible (osui::UiSettings::get().mascotMeter());
 
         // The character the user last chose.  A name that is no longer on disk
         // is not an error here either: loadCharacter leaves the pack empty and
@@ -362,30 +348,39 @@ namespace osui
        #endif
     }
 
-    //  The two pictures, under the character and above the readout. Their
-    //  arithmetic is the same as paint()'s, which is the point: paint carves the
-    //  same three bands off the stage, so a picture can never be laid out where
-    //  the character is being drawn.
+    //  The meter, in the column to the right of the character and above the
+    //  readout. Its arithmetic is the same as paint()'s, which is the point: paint
+    //  carves the same bands off the stage, so the meter can never be laid out
+    //  where the character is being drawn.
     void MascotBody::resized()
     {
-        const auto m = mascotMetrics (scale_, UiSettings::get().mascotAnalysis(),
+        const auto m = mascotMetrics (scale_, UiSettings::get().mascotMeter(),
                                       UiSettings::get().mascotTempo());
 
         auto stage = getLocalBounds().reduced (m.pad, m.pad);
         stage.removeFromBottom (m.strip);                     // the BPM readout
-        auto analysis = stage.removeFromBottom (m.analysis);
+
+        //  The meter column first, from the right, so what is left of the stage is
+        //  exactly the character's canvas - 108 wide, the width every frame in
+        //  every pack was drawn against and the box paintPack centres them in.
+        auto meter = stage.removeFromRight (m.meter);
+
+        if (m.meter > 0)
+            stage.removeFromRight (m.gap);
+
         stage.removeFromBottom (m.reflect);                   // the mirror
 
-        //  Switched off rather than merely zero-sized: an EngineView still runs
-        //  its own paint and (for the spectrum) its own FFT if it believes it is
-        //  on screen, and at this size the FFT is the expensive half of the
-        //  window's 30 Hz.
-        const bool show = ! analysis.isEmpty();
-        scope_.setVisible (show);
-        spectrum_.setVisible (show);
+        //  Switched off rather than merely zero-sized: a component that believes
+        //  it is on screen still runs its own paint.
+        const bool show = ! meter.isEmpty();
+        meter_.setVisible (show);
 
-        scope_.setBounds (analysis.removeFromTop (m.slot));
-        spectrum_.setBounds (analysis.withTrimmedTop (m.gap));
+        //  Inset vertically, not horizontally: the column should stand next to the
+        //  character rather than run from the top of the window to the bottom of
+        //  it, and the air above and below is what makes it a capsule instead of a
+        //  pillar.
+        const int air = juce::roundToInt (4.0f * scale_);
+        meter_.setBounds (meter.reduced (0, air));
     }
 
     juce::Rectangle<int> MascotBody::closeButtonArea() const
@@ -488,14 +483,10 @@ namespace osui
 
         lastMoving_ = moving_;
 
-        //  The pictures, when there are pictures. The scope reads the engine's
-        //  buffer at paint time, so all it needs is the ask; the spectrogram has
-        //  an FFT behind it. Neither runs while it is hidden - a repaint on an
-        //  invisible component is dropped by JUCE anyway, but the FFT is not a
-        //  repaint and would have gone on costing 30 times a second for a window
-        //  that does not show it.
-        if (scope_.isVisible())    scope_.syncFromEngine();
-        if (spectrum_.isVisible()) spectrum_.update();
+        //  The meter. It reads the engine's own history, so all it needs is the
+        //  ask - and it advances its own write-head even while hidden, so a window
+        //  that comes back does not jump to a level from a minute ago.
+        meter_.update();
 
         //  The tick is what moves the character and the upload is what makes it
         //  visible - not a repaint, which would only ask the peer to draw into a
@@ -728,17 +719,19 @@ namespace osui
 
     void MascotBody::paintContent (juce::Graphics& g)
     {
-        const auto m = mascotMetrics (scale_, UiSettings::get().mascotAnalysis(),
+        const auto m = mascotMetrics (scale_, UiSettings::get().mascotMeter(),
                                       UiSettings::get().mascotTempo());
 
         auto stage = getLocalBounds().reduced (m.pad, m.pad);
         auto readout = stage.removeFromBottom (m.strip);
-        //  The two pictures own the band above the readout and paint themselves,
-        //  so the character is confined to what is left. Without this the
-        //  character would be drawn at the size of a stage that still included
-        //  their band - and a frame that is centred in a taller box than the one
-        //  it is looked at in sits low, over the scope.
-        stage.removeFromBottom (m.analysis);
+        //  The meter owns the right of the band and paints itself, so the
+        //  character is confined to what is left. Without this the character would
+        //  be centred in a stage that still included the meter's column - and a
+        //  frame centred in a wider box than the one it is looked at in sits right
+        //  of where it should be, into the meter.
+        if (m.meter > 0)
+            stage.removeFromRight (m.meter + m.gap);
+
         auto reflect = stage.removeFromBottom (m.reflect);
 
         // The character: the user's frames when there is a pack, and the
@@ -753,15 +746,13 @@ namespace osui
         else
             paintVector (g, stage, reflect);
 
-        //  The glass the two pictures sit on, drawn here rather than in the child
-        //  loop because this is the one path every renderer goes through: the
-        //  blit, the non-Windows peer, and the PNG snapshot. Drawn *before* the
-        //  children paint, which is automatic on the peer path and is what the
-        //  blit's own child loop does by hand.
-        for (osui::EngineView* view : { static_cast<osui::EngineView*> (&scope_),
-                                        static_cast<osui::EngineView*> (&spectrum_) })
-            if (view->isVisible())
-                drawGlassPane (g, view->getBounds().toFloat());
+        //  The glass the meter sits on, drawn here rather than in the child loop
+        //  because this is the one path every renderer goes through: the blit, the
+        //  non-Windows peer, and the PNG snapshot. Drawn *before* the child paints,
+        //  which is automatic on the peer path and is what the blit's own child
+        //  loop does by hand.
+        if (meter_.isVisible())
+            drawGlassPane (g, meter_.getBounds().toFloat());
 
         // The readout, when it is switched on. It is here because "the synth can
         // read the host's tempo" is otherwise a claim rather than an observation
@@ -1232,9 +1223,9 @@ namespace osui
             //  A tick box, not a submenu: this is one thing that is either on or
             //  off, and the menu is where the window's own properties live.
             //  Found here rather than in SETTINGS because it changes the window's
-            //  height, which is the kind of thing you adjust while looking at it.
-            menu.addItem (kAnalysisItem, "Analysis panel", true,
-                          osui::UiSettings::get().mascotAnalysis());
+            //  width, which is the kind of thing you adjust while looking at it.
+            menu.addItem (kMeterItem, "Level meter", true,
+                          osui::UiSettings::get().mascotMeter());
             menu.addItem (kTempoItem, "Tempo readout", true,
                           osui::UiSettings::get().mascotTempo());
 
@@ -1257,11 +1248,11 @@ namespace osui
                                         if (safe->onCloseRequest != nullptr)
                                             safe->onCloseRequest();
                                     }
-                                    else if (result == kAnalysisItem)
+                                    else if (result == kMeterItem)
                                     {
-                                        if (safe->onAnalysisRequest != nullptr)
-                                            safe->onAnalysisRequest (
-                                                ! osui::UiSettings::get().mascotAnalysis());
+                                        if (safe->onMeterRequest != nullptr)
+                                            safe->onMeterRequest (
+                                                ! osui::UiSettings::get().mascotMeter());
                                     }
                                     else if (result == kTempoItem)
                                     {
@@ -1388,7 +1379,7 @@ namespace osui
         //  as the numbers it insets by. One setting, read once here.
         const float startScale = osui::UiSettings::get().mascotScale();
         const auto  startMetrics = mascotMetrics (startScale,
-                                                   osui::UiSettings::get().mascotAnalysis(),
+                                                   osui::UiSettings::get().mascotMeter(),
                                                    osui::UiSettings::get().mascotTempo());
         body_->setMascotScale (startScale);
         body_->onCloseRequest  = [this] { if (onCloseRequest != nullptr) onCloseRequest(); };
@@ -1398,15 +1389,15 @@ namespace osui
             //  at: putting a 2.0 window back into a 1.0-sized corner would leave
             //  it hanging off the edge it was meant to be clear of.
             const auto current = mascotMetrics (osui::UiSettings::get().mascotScale(),
-                                                osui::UiSettings::get().mascotAnalysis(),
+                                                osui::UiSettings::get().mascotMeter(),
                                                 osui::UiSettings::get().mascotTempo());
             setBounds (defaultMascotBounds (current.width, current.height));
             savePosition();
         };
         body_->onScaleRequest = [this] (float s) { applyMascotScale (s); };
-        body_->onAnalysisRequest = [this] (bool on)
+        body_->onMeterRequest = [this] (bool on)
         {
-            osui::UiSettings::get().setMascotAnalysis (on);
+            osui::UiSettings::get().setMascotMeter (on);
             applyLayout();
         };
         body_->onTempoRequest = [this] (bool on)
@@ -1460,17 +1451,17 @@ namespace osui
         applyLayout();
     }
 
-    //  Sizes the window from the three settings that decide its height - the
-    //  scale step, whether the analyse views are on, and whether the tempo
-    //  strip is. Split out of applyMascotScale because switching either of the
-    //  last two changes the height just as switching the step does, and the
-    //  clamping, the off-screen fallback and the position write are the same
-    //  work in all three cases. Duplicating them would be duplicating the four
-    //  ways a window can end up somewhere unusable.
+    //  Sizes the window from the three settings that decide its shape - the scale
+    //  step, whether the level meter is on (a width), and whether the tempo strip
+    //  is (a height). Split out of applyMascotScale because switching either of
+    //  the last two changes the size just as switching the step does, and the
+    //  clamping, the off-screen fallback and the position write are the same work
+    //  in all three cases. Duplicating them would be duplicating the four ways a
+    //  window can end up somewhere unusable.
     void MascotWindow::applyLayout()
     {
         const auto m = mascotMetrics (osui::UiSettings::get().mascotScale(),
-                                      osui::UiSettings::get().mascotAnalysis(),
+                                      osui::UiSettings::get().mascotMeter(),
                                       osui::UiSettings::get().mascotTempo());
 
         body_->setMascotScale (osui::UiSettings::get().mascotScale());
