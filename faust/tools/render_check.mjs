@@ -212,7 +212,9 @@ async function inspect(name) {
     setAll(p, opts.params);
     y = render(p, input, N);
     const tail = y.subarray(N >> 1);                 // 后半段避开起始瞬态
-    console.log(`   出声(${src_desc})  in rms ${rms(tail).toFixed(4)} / peak ${peak(input).toFixed(4)}` +
+    const tailIn = input.subarray(N >> 1);            // ★ 2026-11-15 修：这一行原来也写 rms(tail)，
+    //   于是 "in rms" 和 "out rms" 永远打印同一个数，电平增益无从判断（lofi_tape 就是这样发现的）。
+    console.log(`   出声(${src_desc})  in rms ${rms(tailIn).toFixed(4)} / peak ${peak(input).toFixed(4)}` +
       `  →  out rms ${rms(tail).toFixed(4)} / peak ${peak(y).toFixed(4)}`);
     judge(peak(y) > 1e-4, `出声：peak ${peak(y).toExponential(2)} > 1e-4`);
     judge(peak(y) <= 1.0001, `不削顶：peak ${peak(y).toFixed(4)} ≤ 1.0`);
