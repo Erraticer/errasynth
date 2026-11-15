@@ -305,10 +305,11 @@ namespace osui
         // A step from osui::kMascotScales, asked for by the Size menu. The
         // window owns the size, so it is the one that resizes and persists.
         std::function<void(float)> onScaleRequest;
-        // Switches the two analyse views on or off, asked for by the Analysis
-        // menu item. Same reason it goes through the window as the size does:
-        // the views change the height, and the height is the window's business.
-        std::function<void(bool)> onAnalysisRequest;
+        // Switches the level meter beside the character on or off, asked for by
+        // its menu item. Same reason it goes through the window as the size does:
+        // the meter changes the window's width, and the width is the window's
+        // business.
+        std::function<void(bool)> onMeterRequest;
         //  The tempo readout, asked for by its own tick. It goes through the
         //  window for the same reason: the readout owns a strip of the window's
         //  height, so switching it on is a resize.
@@ -341,9 +342,9 @@ namespace osui
         //  function that both call is the only way those two cannot drift.
         void paintContent (juce::Graphics&);
 
-        //  The surface the two analysis pictures sit on when the character is on
-        //  the desktop. Not a plate: there is no card here to separate them from,
-        //  and a plate of a synth colour over a wallpaper reads as a sticker (see
+        //  The surface the level meter sits on when the character is on the
+        //  desktop. Not a plate: there is no card here to separate it from, and a
+        //  plate of a synth colour over a wallpaper reads as a sticker (see
         //  EngineView::setPlateVisible). A pane of glass instead - a film, a lit
         //  top edge, a hairline - so what is behind the window still shows
         //  through, which is the same rule the character itself now follows.
@@ -404,13 +405,12 @@ namespace osui
 
         ErraSynthAudioProcessor& proc_;
 
-        //  The engine's output, under the character. Both read the engine's own
-        //  history through a pointer and both are driven from this body's timer
-        //  - they were in the SETTINGS card's right column until the card was
-        //  restructured, and a scope is worth having on screen while playing
-        //  rather than only while a dialog is open.
-        osui::AnalysisScopeView    scope_;
-        osui::AnalysisSpectrumView spectrum_;
+        //  The engine's output, beside the character. It reads the engine's own
+        //  history through a pointer and is driven from this body's timer - it
+        //  was a scope and a spectrogram under the character until those were
+        //  replaced by this (see LevelMeterView for the arithmetic that decided
+        //  it: the pair cost the window 76px of height, this costs 18 of width).
+        osui::LevelMeterView meter_;
         // An impossible position, so the first tick already reads as movement
         // and a freshly opened window does not start out looking stopped.
         double lastPpq_ = 1.0e18;

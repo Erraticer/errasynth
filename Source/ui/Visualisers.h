@@ -15340,6 +15340,13 @@ namespace osui
     //  So the branch below is `return;` and there is no helper to call. If a
     //  future view needs its idle state spelled out, it needs a *reason* - the
     //  two here sit on a desktop that is already the answer.
+    //
+    //  Both of these stopped being shown by anything when the mascot window
+    //  swapped them for the level meter at the bottom of this block. They are
+    //  kept rather than deleted: they are the only pictures of the output this
+    //  UI has, they cost nothing when nobody instantiates them, and the reason
+    //  they went off the desktop is geometry (see LevelMeterView), not that the
+    //  scope stopped being true.
 
     class AnalysisScopeView : public EngineView
     {
@@ -15593,5 +15600,254 @@ namespace osui
         static constexpr int kPoints = 56;
         const vital::StereoMemory* memory_ = nullptr;
         std::vector<float> bands_, smoothed_, fft_;
+    };
+
+    // ---- the level meter: the output, as one column -------------------------
+    //
+    //  This replaces the pair of pictures above on the desktop character, and the
+    //  argument is geometry before it is taste. Those two are 36px bands: showing
+    //  them made the window 76px taller at 1.0 and 171px taller at 1.5, and a
+    //  character with a column of graphs under it stops reading as a character
+    //  and starts reading as a very small mixer. A meter is 18px wide instead,
+    //  which costs the window 18px of width and no height at all - it stands
+    //  beside the character rather than under it.
+    //
+    //  It is also the one reading worth a permanent share of somebody's desktop:
+    //  the waveform is a curiosity, the spectrum is a picture, but "how loud is
+    //  this" is something you look at between notes.
+    //
+    //  One bar, not two. At this width a stereo pair is two 7px strips of 19
+    //  segments each, and a ladder that thin reads as a seam down the middle of
+    //  the meter rather than as two channels. Left and right are both measured
+    //  and the louder of the two is drawn, which is what a peak meter is for.
+    //
+    //  Not an EngineView, deliberately: that base carries a caption, a plate, a
+    //  modulation drop target and a set of draggable handles, and this has no
+    //  parameter, nothing to drop on it, and no title. What it does share with
+    //  every other view in this window is the pane it sits on, and that is drawn
+    //  by the caller (MascotBody::drawGlassPane) so there is one glass surface in
+    //  the window and not two that are nearly alike.
+    class LevelMeterView : public juce::Component
+    {
+    public:
+        explicit LevelMeterView (Accent accent) : accent_ (accent) { }
+
+        // Pointer, not a copy: the engine rewrites this buffer on every block and
+        // keeps 32768 samples of it - see vital::kAudioMemorySamples.
+        void setMemory (const vital::StereoMemory* memory) { memory_ = memory; }
+
+        //  Reads what the audio thread pushed since the last call, and moves the
+        //  bar. Called from the window's 30 Hz timer: a meter is a reading, and a
+        //  reading that updates faster than the eye can follow is noise.
+        void update()
+        {
+            const double nowMs = juce::Time::getMillisecondCounterHiRes();
+
+            //  Time, not ticks. The fall rate is the part the eye reads, and this
+            //  timer is nominal 30 Hz: a host that stalls the message thread for
+            //  200 ms must not make the bar fall at the old per-tick rate for the
+            //  next four ticks and then jump.
+            const float dt = juce::jlimit (0.0f, 0.2f,
+                                           lastMs_ > 0.0 ? (float) ((nowMs - lastMs_) * 0.001)
+                                                         : 1.0f / 30.0f);
+            lastMs_ = nowMs;
+
+            if (memory_ == nullptr)
+            {
+                shown_ = peakHold_ = 0.0f;
+                clipMs_ = 0.0f;
+                return;
+            }
+
+            //  Everything pushed since the last poll, taken from the memory's own
+            //  write head. A fixed window is wrong in both directions: shorter
+            //  than the gap between two polls steps over transients, and longer
+            //  reads the same samples twice - which on a fast release is a bar
+            //  that will not fall.
+            const unsigned mask = (unsigned) memory_->getSize() - 1u;
+            const unsigned head = memory_->getOffset();
+            const unsigned delta = (head - lastHead_) & mask;
+            lastHead_ = head;
+
+            const int count = (int) juce::jmin (delta, (unsigned) memory_->getMaxPeriod());
+            float peak = 0.0f;
+
+            if (count >= 2)
+            {
+                if ((int) scratch_.size() < count)
+                    scratch_.resize ((size_t) count);
+
+                for (int channel = 0; channel < 2; ++channel)
+                {
+                    memory_->readSamples (scratch_.data(), count, 0, channel);
+
+                    for (int i = 0; i < count; ++i)
+                        peak = juce::jmax (peak, std::abs (scratch_[(size_t) i]));
+                }
+            }
+
+            const float target = levelForPeak (peak);
+
+            //  Instant attack, constant-rate release. A peak meter that eased in
+            //  would hide the one thing it exists to show, and one that fell
+            //  exponentially would crawl through the bottom segments for a second
+            //  and read as stuck rather than as releasing.
+            shown_ = target >= shown_ ? target
+                                      : juce::jmax (target, shown_ - kFallPerSecond * dt);
+
+            //  Peak hold. A transient that lasts two samples is one frame of a
+            //  30 Hz meter - which is exactly the reading this is for, so the
+            //  marker stays where it got to for a moment before coming down.
+            if (target >= peakHold_)
+            {
+                peakHold_ = target;
+                peakHoldMs_ = kHoldMs;
+            }
+            else if ((peakHoldMs_ -= dt * 1000.0f) <= 0.0f)
+            {
+                peakHold_ = juce::jmax (target, peakHold_ - kHoldFallPerSecond * dt);
+            }
+
+            //  Over. Latched for a moment, because a clip that clears as fast as
+            //  the sample that caused it is a clip nobody ever sees.
+            if (peak >= 1.0f)
+                clipMs_ = kClipMs;
+            else
+                clipMs_ = juce::jmax (0.0f, clipMs_ - dt * 1000.0f);
+
+            if (isVisible())
+                repaint();
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            auto area = getLocalBounds().toFloat();
+
+            if (area.getWidth() < 6.0f || area.getHeight() < 16.0f)
+                return;
+
+            //  Inset proportionally, not by a constant: this component is sized by
+            //  whatever step the window is at, so its own bounds are the only
+            //  thing that knows how big it is - a constant inset is a hair at 2.0
+            //  and a porthole at 1.0.
+            const auto track = area.reduced (area.getWidth() * 0.19f, area.getHeight() * 0.02f);
+            const float corner = track.getWidth() * 0.5f;
+
+            //  The slot the segments sit in. Not decoration: a lit segment on a
+            //  white desktop and the same segment on a black one read two
+            //  different ways, and it is the dark ground - not the colour - that
+            //  makes both of them read as being in front of something.
+            g.setColour (juce::Colours::black.withAlpha (0.34f));
+            g.fillRoundedRectangle (track, corner);
+
+            //  The ladder. Segment height comes from the width and the count from
+            //  the height, so the same drawing is 19 segments at 1.0 and 19 at
+            //  2.0 - a fixed pitch would give 44 hairlines at the largest step.
+            const float segH  = juce::jlimit (2.0f, 7.0f, track.getWidth() * 0.24f);
+            const float gapH  = juce::jmax (1.0f, segH * 0.42f);
+            const int   segs  = juce::jmax (4, (int) std::floor ((track.getHeight() + gapH)
+                                                                 / (segH + gapH)));
+            const float pitch = track.getHeight() / (float) segs;
+            const float h     = juce::jmax (1.0f, pitch - gapH);
+            const float inset = juce::jmax (1.0f, track.getWidth() * 0.16f);
+            const float rad   = juce::jmin (h * 0.5f, track.getWidth() * 0.5f - inset);
+
+            for (int i = 0; i < segs; ++i)
+            {
+                //  How much of this segment the bar has reached, as a fraction of
+                //  the segment and not of the ladder. The ladder then has a
+                //  moving edge instead of 19 cliffs, while the segments themselves
+                //  stay where they are - which is what keeps it reading as LEDs
+                //  rather than as a progress bar.
+                const float lo   = (float) i / (float) segs;
+                const float fill = juce::jlimit (0.0f, 1.0f, (shown_ - lo) * (float) segs);
+                const float top  = (float) (i + 1) / (float) segs;
+                const auto  box  = juce::Rectangle<float> (track.getX() + inset,
+                                                           track.getBottom() - (float) (i + 1) * pitch
+                                                               + gapH * 0.5f,
+                                                           track.getWidth() - inset * 2.0f, h);
+
+                //  Unlit is a single neutral, not the track colour plus a
+                //  highlight: mid-grey is the one value that contrasts with both
+                //  a white and a black wallpaper, and the pair of hairlines the
+                //  glass pane uses to survive both ends of that range would be
+                //  two lines per segment here.
+                g.setColour (fill > 0.0f ? zoneColour (top).withAlpha (0.34f + 0.66f * fill)
+                                         : juce::Colours::white.withAlpha (0.12f));
+                g.fillRoundedRectangle (box, rad);
+            }
+
+            //  The peak. One hairline across the slot, drawn over the ladder
+            //  rather than beside it - there is no room for a second column, and
+            //  a marker you have to look for is not a marker.
+            if (peakHold_ > 0.012f)
+            {
+                const float y = track.getBottom() - peakHold_ * track.getHeight();
+
+                g.setColour (juce::Colours::white.withAlpha (0.88f));
+                g.fillRoundedRectangle (juce::Rectangle<float> (track.getX() + inset * 0.5f,
+                                                               y - h * 0.28f,
+                                                               track.getWidth() - inset,
+                                                               juce::jmax (1.0f, h * 0.55f)),
+                                        juce::jmax (0.5f, h * 0.28f));
+            }
+
+            //  And the overload, around the slot rather than at the top of it: a
+            //  red cap over a ladder reading -30 dB would be a picture of the
+            //  level, and the level is not what the latch is saying.
+            if (clipMs_ > 0.0f)
+            {
+                g.setColour (osui::kRemove.withAlpha (0.9f));
+                g.drawRoundedRectangle (track.reduced (0.5f), corner,
+                                        juce::jmax (1.0f, track.getWidth() * 0.10f));
+            }
+        }
+
+    private:
+        //  -60 dB at the bottom, 0 at the top. Linear would put nine tenths of the
+        //  ladder's travel inside the top 10 dB, so a patch at a healthy level and
+        //  a patch at a quiet one would look nearly the same.
+        static float levelForPeak (float peak)
+        {
+            if (peak <= 1.0e-6f)
+                return 0.0f;
+
+            const float db = 20.0f * std::log10 (peak);
+            return juce::jlimit (0.0f, 1.0f, (db + 60.0f) / 60.0f);
+        }
+
+        //  Three zones with hard edges, because that is what a ladder is made of:
+        //  hardware meters are three kinds of LED, not a gradient, and blending
+        //  violet into amber in RGB goes through a dusty pink that reads as a
+        //  colour fault on two adjacent segments.
+        //
+        //  The safe zone is the skin's own voice accent rather than a green, so
+        //  the meter belongs to the plugin it meters and a skin that recolours
+        //  the accent recolours this. The two hot zones are the palette's own
+        //  amber and red - the same ones every warning in this UI uses, so "too
+        //  loud" is the colour this UI already uses for "wrong".
+        juce::Colour zoneColour (float at) const
+        {
+            if (at > 0.90f) return osui::kRemove;
+            if (at > 0.78f) return osui::kWarning;
+            return accent_.base;
+        }
+
+        //  In normalised units per second. The ladder spans 60 dB, so 0.82 is
+        //  about 50 dB/s - the release of a peak meter rather than of a VU.
+        static constexpr float kFallPerSecond     = 0.82f;
+        static constexpr float kHoldFallPerSecond = 1.75f;
+        static constexpr float kHoldMs            = 1000.0f;
+        static constexpr float kClipMs            = 1200.0f;
+
+        Accent accent_;
+        const vital::StereoMemory* memory_ = nullptr;
+        std::vector<float> scratch_;
+        unsigned lastHead_ = 0;
+        double   lastMs_   = 0.0;
+        float    shown_    = 0.0f;
+        float    peakHold_ = 0.0f;
+        float    peakHoldMs_ = 0.0f;
+        float    clipMs_     = 0.0f;
     };
 }
