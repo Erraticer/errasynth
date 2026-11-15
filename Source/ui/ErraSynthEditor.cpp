@@ -1608,7 +1608,18 @@ namespace osui
         // they cannot read, and its text carries the current step so the answer
         // is visible without opening the menu. The steps themselves - and why
         // they are steps - are in UiSettings.h.
-        ostheme::skinColour (size_, juce::TextButton::textColourOffId, osui::kHeadingText);
+        //
+        //  Its face is withheld (barFace = "quiet") and its text dropped one step
+        //  off the heading weight, because SKIN and SIZE are the third tier of
+        //  this bar: they are about the window, not about the patch, and they are
+        //  used once a session against IMPORT's once a minute. Before this every
+        //  button on the bar was drawn at one weight, so the only hierarchy left
+        //  was "filled or not" - which is why two of them had to be filled purple
+        //  to say something the type could have said. Nothing moves and nothing
+        //  shrinks: the words are where they were, at the size they were, and
+        //  they light a face the moment the pointer arrives.
+        ostheme::skinColour (size_, juce::TextButton::textColourOffId, osui::kHeadingText, 0.90f);
+        size_.getProperties().set ("barFace", "quiet");
         size_.onClick = [this] { showSizeMenu(); };
         addAndMakeVisible (size_);
         updateSizeButton();
@@ -1627,7 +1638,8 @@ namespace osui
         // their colours once, at construction - so the honest answer is to say
         // "reopen", rather than to repaint half the window in the new skin and
         // call that live. That sentence is in the tooltip and in the dialog.
-        ostheme::skinColour (skin_, juce::TextButton::textColourOffId, osui::kHeadingText);
+        ostheme::skinColour (skin_, juce::TextButton::textColourOffId, osui::kHeadingText, 0.90f);
+        skin_.getProperties().set ("barFace", "quiet");     // see the note on size_
         skin_.onClick = [this] { showSkinMenu(); };
         addAndMakeVisible (skin_);
         updateSkinButton();
@@ -1673,6 +1685,12 @@ namespace osui
             //  wants #c7c8c8.
             ostheme::skinColour (*b, juce::TextButton::textColourOffId,
                                  osui::kHeadingText, 0.85f);
+            //  A segment of the preset body, not a button beside it: paint()
+            //  draws the one body the group sits in (see presetGroup_), and this
+            //  is what tells the LookAndFeel to stop drawing a second object
+            //  inside it. The arrow still lights under the pointer - it just
+            //  lights a patch of the body instead of a face of its own.
+            b->getProperties().set ("barFace", "segment");
             addAndMakeVisible (*b);
         }
         prev_.onClick = [this] { stepPreset (-1); };
@@ -2127,6 +2145,14 @@ namespace osui
         for (auto* b : { &import_, &save_, &setup_, &mascot_, &size_, &skin_, &mpe_, &report_,
                          &prev_, &next_ })
             b->setColour (juce::TextButton::buttonColourId, face);
+
+        //  The two arrows light *inside* the preset body, so their lit patch has
+        //  to come from that body's colour rather than from the bar's - under neu
+        //  the bar's own face is the same value as the bar itself, which inside a
+        //  kHeadingBg groove would be a lit patch with no contrast at all.
+        for (auto* b : { &prev_, &next_ })
+            b->setColour (juce::TextButton::buttonColourId,
+                          osui::kHeadingBg.brighter (0.20f));
     }
 
     // Unconditional on purpose. refresh() only re-runs this when the status text
@@ -2294,6 +2320,13 @@ namespace osui
         preset_.setBounds (presetField_);
         r.removeFromLeft (gap);
         next_.setBounds (r.removeFromLeft (arrowW));
+
+        // One body around all three, worked out next to the setBounds it unions
+        // so the strip and the hit targets cannot disagree about where they are.
+        // paint() draws it; the two arrows are told (barFace = "segment") not to
+        // draw faces of their own inside it.
+        presetGroup_ = prev_.getBounds().getUnion (next_.getBounds());
+
         r.removeFromLeft (osui::metrics::kGapSection);
         status_.setBounds (r);
     }
@@ -2457,10 +2490,27 @@ namespace osui
     {
         const bool up = osui::UiSettings::get().mascotOn();
 
-        mascot_.setColour (juce::TextButton::buttonColourId,
-                           up ? osui::kAccentVoice.base.withAlpha (0.45f) : osui::kHeadingBg);
+        //  Lit is a *pressed* body here, not a lit one - no colour at all. MASCOT
+        //  controls a window on the desktop, and the accent on this bar means
+        //  "this belongs to the patch you are editing", which is a sentence only
+        //  MPE can say. Until now both were filled with the same accent, so the
+        //  bar had two lights with two different meanings and no way to tell them
+        //  apart (see barPressed in the LookAndFeel for the drawing).
+        //
+        //  The face itself is left alone: applyButtonFaces() owns it, and this
+        //  used to overwrite it - which is why a skin change had to force a
+        //  second pass over this one button.
+        //
+        //  The unlit word went to kHeadingText at 0.72 rather than the kBody it
+        //  was on. kBody is the "unfilled slider" slot, which under the shipped
+        //  skin is a near-white - composited over this bar it came out at
+        //  #C4CDDC, so "the mascot is off" was spelled in a grey you can barely
+        //  see, and a control you cannot see is not a control you can switch on.
+        //  0.72 of the heading text lands on the grey REPORT already uses.
+        mascot_.getProperties().set ("barPressed", up);
         mascot_.setColour (juce::TextButton::textColourOffId,
-                           up ? osui::kHeadingText : osui::kBody.withAlpha (0.65f));
+                           up ? osui::kHeadingText
+                              : osui::kHeadingText.withAlpha (0.72f));
         mascot_.repaint();
     }
 
@@ -2499,11 +2549,11 @@ namespace osui
 
         mpeLit_ = on;
 
-        // The same two colours MASCOT uses, and for the same reason: lit is the
-        // section accent under the heading's text weight, dark is the heading
-        // background with the body text dimmed. A user should be able to read
-        // "which of these two is on" without knowing which one is a window and
-        // which one is a switch.
+        // The accent, and on this bar now the accent alone: MASCOT stopped using
+        // it when it became a pressed body (updateMascotButton), which leaves one
+        // colour saying one thing - "this belongs to the patch you are editing".
+        // The dark state is the heading background with the body text dimmed, the
+        // same as every other unlit face here.
         mpe_.setColour (juce::TextButton::buttonColourId,
                         on ? osui::kAccentVoice.base.withAlpha (0.45f) : osui::kHeadingBg);
         mpe_.setColour (juce::TextButton::textColourOffId,
@@ -2525,20 +2575,46 @@ namespace osui
             g.drawHorizontalLine (getHeight() - 1, 0.0f, (float) getWidth());
         }
 
-        // The preset field. Drawn here rather than by the label that sits in it,
-        // because that label has to stay a label - that is what keeps the name's
-        // text style - and a label painting its own background would read as a
-        // text box rather than as the browser's handle.
-        if (! presetField_.isEmpty())
+        // ---- the preset group: one body, three hit targets --------------------
+        //  What this replaces was three buttons each drawing its own face - a
+        //  field around the name, a body under each arrow - so nothing on screen
+        //  said the arrows act on the name. They are 4px apart and always have
+        //  been; what was missing was something for the 4px to be *inside*.
+        if (! presetGroup_.isEmpty())
         {
+            const auto body = presetGroup_.toFloat();
+
             if (neu::on())
-                neu::inset (g, presetField_.toFloat(), 3.0f, osui::kHeadingBg, 0.45f);
+                neu::inset (g, body, 6.0f, osui::kHeadingBg, 0.45f);
             else
             {
-                g.setColour (presetHover_ ? osui::kHeadingBg.brighter (0.22f) : osui::kHeadingBg);
+                g.setColour (osui::kHeadingBg);
+                g.fillRoundedRectangle (body, 6.0f);
+            }
+
+            //  Under the flat skin there is no groove for a hover to deepen, so
+            //  the segment under the pointer is filled instead - the same
+            //  treatment the field had on its own, now confined to its segment
+            //  so it cannot swallow the arrows' halves of the body.
+            if (! neu::on() && presetHover_)
+            {
+                g.setColour (osui::kHeadingBg.brighter (0.22f));
                 g.fillRoundedRectangle (presetField_.toFloat(), 3.0f);
             }
 
+            //  Two hairlines, sitting in the two 4px gaps resized() leaves, and
+            //  inset from the body's top and bottom so they read as divisions
+            //  rather than as three separate boxes. Without them the body would
+            //  be one long empty field with three words in it.
+            g.setColour (osui::kBorder.withAlpha (neu::on() ? 0.50f : 0.75f));
+            g.fillRect (prev_.getRight() + 1, presetGroup_.getY() + 4,
+                        1, presetGroup_.getHeight() - 8);
+            g.fillRect (next_.getX() - 3, presetGroup_.getY() + 4,
+                        1, presetGroup_.getHeight() - 8);
+        }
+
+        if (! presetField_.isEmpty())
+        {
             // A chevron rather than the word "menu": it is the mark every
             // dropdown uses, and at 24px tall a word would not fit beside the
             // name anyway. It lights with the field, because the click that
