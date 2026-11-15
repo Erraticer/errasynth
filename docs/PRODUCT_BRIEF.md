@@ -147,7 +147,8 @@ reverb 立体声宽度、EQ 的 dry/wet 等）。
 
 - 协议：本机 `127.0.0.1` 上的 TCP，**换行分隔的 JSON**，一问一答。
 - 端口：从 `9765` 起找第一个空闲口；多个实例（独立版 + DAW 里的插件）各占一个。
-  当前端口显示在界面右上角。可用环境变量 `ERRA_SYNTH_PORT` 指定起始端口。
+  当前端口显示在 **SETTINGS ▸ DIAGNOSTICS** 的只读框里（可选中复制）。可用环境变量
+  `ERRA_SYNTH_PORT` 指定起始端口。
 - 实例发现：每个运行中的实例在 `%APPDATA%\ErraSynth\instances\<pid>.json` 留一张卡。
 - 客户端（仓库自带，零依赖）：
   - `tools/errasynth.py` —— 命令行。`instances` / `info` / `list` / `get` / `set` /
@@ -312,7 +313,7 @@ Documents\ErraSynth\
 | Serum 2 导入有损 | macro / S2 LFO / FX bus 等引擎里没有对应物，会替代并记说明 |
 | 缺波表会缺料 | 预设只是"指向表"的清单；没装 Serum 的 Tables 就读不到 |
 | `.errawt` 不是通用的 | Vital 打不开我们的波表 |
-| 多开改端口 | 第二个实例是 9766，写脚本要按实例卡/右上角端口来，别写死 9765 |
+| 多开改端口 | 第二个实例是 9766，写脚本要按实例卡或 SETTINGS ▸ DIAGNOSTICS 里的端口来，别写死 9765 |
 | 内测阶段 | 公开发布尚未开始；包在 QQ 群里发 |
 | 小人尺寸菜单 | ✅ 已进 `13f3549`（10-24 构建），右键 `Size ▸` 四档 |
 | **MATCH 已下架** | 采样→预设那个方向放弃并归档（`match-final-20261024`）；09 页换成了 **TRANSCRIBE（采样→MIDI 音符）**，10-24 晚修好可用 |

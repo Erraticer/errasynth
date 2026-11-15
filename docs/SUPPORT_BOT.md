@@ -38,7 +38,8 @@ ErraSynth 是一个 Windows / macOS 软件合成器，引擎 fork 自开源项�
   frequency shifter / filter FX）。
 - 用户内容在 文档\ErraSynth\ 下（Presets / Wavetables / Samples / Skins / Modules /
   Mascots）；设置和日志在 %APPDATA%\ErraSynth\。
-- 控制口默认从 9765 起找第一个空闲端口，多开就是 9766、9767；端口显示在界面右上角。
+- 控制口默认从 9765 起找第一个空闲端口，多开就是 9766、9767；当前端口显示在
+  SETTINGS ▸ DIAGNOSTICS 的只读框里（可选中复制）。
 - AI 页要你自己填 OpenAI 兼容端点和自己的 API key，没有内置账号、我们不代付额度。
 
 【回答规则】
@@ -78,7 +79,7 @@ ErraSynth 是一个 Windows / macOS 软件合成器，引擎 fork 自开源项�
 | 预设能读 | Serum 1 `.fxp`、Serum 2 `.SerumPreset`、vital `.vital` |
 | 波表格式 | 自己的 `.errawt`；也能读旧的 `.vitaltable` 和 `.wav` |
 | 预设存哪 | 默认 `文档\ErraSynth\Presets`，原生格式 `.errasynth` |
-| 控制口端口 | 127.0.0.1，从 9765 起找空闲口，界面右上角显示 |
+| 控制口端口 | 127.0.0.1，从 9765 起找空闲口，SETTINGS ▸ DIAGNOSTICS 显示 |
 | 签名 | 没签，SmartScreen 会警告，属已知 |
 
 ---
@@ -162,8 +163,9 @@ A：能。本机 127.0.0.1 上一个 TCP，讲换行分隔的 JSON。仓库自�
 不用记索引。
 
 **Q：端口是多少？**
-A：从 9765 起找第一个空闲口，多开就往上加（9766、9767……），界面右上角显示当前值。
-写脚本时不要写死 9765，按实例卡 `%APPDATA%\ErraSynth\instances\` 或界面显示的端口来。
+A：从 9765 起找第一个空闲口，多开就往上加（9766、9767……），当前值写在
+SETTINGS ▸ DIAGNOSTICS 的只读框里（可以选中复制）。
+写脚本时不要写死 9765，按实例卡 `%APPDATA%\ErraSynth\instances\` 或那个框里的端口来。
 
 ### D. 功能细节
 
