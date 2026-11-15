@@ -8,6 +8,7 @@
 #include "ControlCells.h"
 #include "ErraSynthTheme.h"
 #include "NeuStyle.h"
+#include "Shapes.h"
 #include "PanelLayouts.h"
 #include "Visualisers.h"
 
@@ -491,12 +492,18 @@ namespace osui
             ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
             // ---- neumorphic path --------------------------------------------
             //  The plate is the page's own colour and is read by its shading, not
-            //  by a border or a darker header band. Somebody looking for the
-            //  "5.0f" that used to be here will find it below, one branch down.
+            //  by a border or a darker header band. The corner is the card role
+            //  in both branches now - the flat one has no "5.0f" to find, because
+            //  the number lives in NeuStyle's role shares.
             if (neu::on())
             {
+                //  Named as a card rather than handed a 5. Under a skin the role
+                //  resolves against the skin's radius (0.6 / 1.2 shares), so a
+                //  build that says 8 gets 9.6 here instead of staying at 5 while
+                //  everything else around it grows.
                 const auto panel = getLocalBounds().toFloat().reduced (1.5f);
-                neu::raised (g, panel, 5.0f, osui::kWidgetBg);
+                neu::raised (g, panel, osui::shapes::r_card, osui::kWidgetBg,
+                             1.0f, neu::Corner::Card);
 
                 if (showHeader_)
                 {
@@ -538,10 +545,16 @@ namespace osui
             }
 
             // ---- flat path: the stock look, unchanged -----------------------
+            //  One radius for the plate, its header and its outline. They are
+            //  the same contour drawn three times: a header that picked its own
+            //  number would put its top corners a pixel inside the plate's, and
+            //  an outline that picked its own would cut a sliver off the fill.
             auto full = getLocalBounds().toFloat().reduced (0.5f);
+            const float rCard = osui::shapes::radius (neu::Corner::Card, full,
+                                                      osui::shapes::r_card);
 
             g.setColour (osui::kWidgetBg);
-            g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 5.0f);
+            g.fillRoundedRectangle (full, rCard);
 
             // No header: the caller is a tab strip or a dock row that already
             // names this module, and 22px of title bar on top of a 96px row of
@@ -551,16 +564,21 @@ namespace osui
                 auto header = full.removeFromTop ((float) osui::metrics::kPanelHeader);
 
                 g.setColour (osui::kHeadingBg.withAlpha (moduleOn_ ? 1.0f : 0.6f));
-                g.fillRoundedRectangle (header, 5.0f);
+                g.fillRoundedRectangle (header, rCard);
+
+                //  Square off the header's bottom corners. The cover has to be
+                //  exactly as tall as the corner: stop one pixel short and the
+                //  last pixel of the arc is left behind as two small ears.
                 g.setColour (osui::kWidgetBg);
-                g.fillRect (header.withTop (header.getBottom() - 5.0f));
+                g.fillRect (header.withTop (header.getBottom() - rCard));
 
                 //  The 3px accent rule is the flat skin's lamp: same signal, same
                 //  position. It disappears when a real switch stands there.
                 if (onSwitch_ == nullptr)
                 {
+                    const auto rule = header.withWidth (3.0f);
                     g.setColour (accent_.base.withAlpha (moduleOn_ ? 1.0f : 0.4f));
-                    g.fillRoundedRectangle (header.withWidth (3.0f), 1.5f);
+                    g.fillRoundedRectangle (rule, osui::shapes::r_pill (rule));
                 }
 
                 g.setColour (moduleOn_ ? osui::kHeadingText : osui::kOffText);
@@ -570,8 +588,10 @@ namespace osui
                             juce::Justification::centredLeft, false);
             }
 
+            //  Re-derived, not `full`: removeFromTop above left `full` holding
+            //  only the body, and an outline drawn on that stops halfway down.
             g.setColour (accent_.base.withAlpha (moduleOn_ ? 0.35f : 0.12f));
-            g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 5.0f, 1.0f);
+            g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), rCard, 1.0f);
 
             // A hairline under each group reads faster than the captions alone
             // once a panel holds five of them. Positions come from resized().
