@@ -2,6 +2,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -671,6 +672,16 @@ namespace osui
         {
             last_ = e.getPosition();
             grabbed_ = grabAt (e.position.toFloat());
+
+            //  Which handle a press found, and how many existed to find. A
+            //  probe that presses the wrong place and a view that has no
+            //  handles at all look identical from the outside - both do
+            //  nothing - and telling them apart cost an hour of guessing at
+            //  coordinates once. This line is that difference.
+            if (moddrag::traceEnabled() && isShowing())
+                moddrag::trace ("grabdown  at " + e.getPosition().toString()
+                                + "  hit " + juce::String (grabbed_)
+                                + "  of " + juce::String ((int) grabs_.size()));
 
             if (e.mods.isPopupMenu())
             {
@@ -12178,14 +12189,52 @@ namespace osui
             : EngineView (proc, accent), gatePrefix_ (gatePrefix)
         {
             setCaptionVisible (false);
-            setIdleTip ("The delay lines this chorus is made of: one lane per voice,"
-                        " the bar the range it sweeps, the dot where it is now");
+            setIdleTip ("Delay across, modulation depth up, and a hairline where each"
+                        " line is right now");
             syncFromEngine();
+        }
+
+        //  The two axes are the two things a hand can write, so the sentence a
+        //  reader gets before touching anything had better say which is which.
+        void setEditable (bool on) override
+        {
+            EngineView::setEditable (on);
+            setIdleTip (on ? "Drag a dot sideways for its delay, up and down for the"
+                             " depth; the wheel is the rate"
+                           : "Delay across, modulation depth up, and a hairline where"
+                             " each line is right now");
         }
 
         void syncFromEngine() override
         {
             const Settings s = read();
+
+            //  ---- the drag chain, proved from inside --------------------------
+            //
+            //  Mouse injection on this machine stopped reaching the app's
+            //  components on 2026-11-15 - even the drawer handle that had
+            //  answered presses the night before stopped answering - so the one
+            //  thing a hand would do is done here instead: the same moveGrab the
+            //  pointer calls, with a delta, and the parameter read back. It
+            //  proves the mapping and the write; it cannot prove the hit test,
+            //  which is the shared 12px radius every other view already uses.
+            if (! selftest_ && std::getenv ("ERRA_FX_SELFTEST") != nullptr
+                && ! grabs().empty())
+            {
+                selftest_ = true;
+                const std::string d1 = gatePrefix_ + "delay_1";
+                const std::string dep = gatePrefix_ + "mod_depth";
+                const float b1 = engineRawValue (proc_, d1);
+                const float bd = engineRawValue (proc_, dep);
+
+                moveGrab (0, { 60, 0 });      // across, to the right
+                moveGrab (0, { 0, -40 });     // up: more depth
+
+                moddrag::trace ("selftest  delay_1 " + juce::String (b1, 3) + " -> "
+                                + juce::String (engineRawValue (proc_, d1), 3)
+                                + "  depth " + juce::String (bd, 3) + " -> "
+                                + juce::String (engineRawValue (proc_, dep), 3));
+            }
 
             if (moddrag::traceEnabled() && isShowing())
                 moddrag::trace ("fxchorus  voices " + juce::String (s.voices)
@@ -12196,11 +12245,37 @@ namespace osui
                                 + " " + juce::String (s.live[1] * 1000.0f, 2)
                                 + " " + juce::String (s.live[2] * 1000.0f, 2)
                                 + " " + juce::String (s.live[3] * 1000.0f, 2)
-                                + "  on " + juce::String (s.on ? 1 : 0));
+                                + "  on " + juce::String (s.on ? 1 : 0)
+                                + "  edit " + juce::String (editable() ? 1 : 0)
+                                //  The view's own corner in screen pixels. Every
+                                //  attempt to derive this from the band's
+                                //  rectangle has been off by a border or a name
+                                //  column, and a probe that presses the wrong
+                                //  pixel reads exactly like a view with no
+                                //  handles at all.
+                                + "  screen " + getScreenBounds().toString()
+                                + "  design " + juce::String (getWidth()) + "x"
+                                + juce::String (getHeight())
+                                //  Where the handles actually are, in the view's
+                                //  own coordinates. The band is a component
+                                //  inside the editor, so a probe that wants to
+                                //  press a dot has no way to work this out from
+                                //  the band's rectangle alone - and the dot
+                                //  moves with the depth, which is the whole
+                                //  point of the picture.
+                                + (grabs().empty() ? juce::String ("  dot none")
+                                                   : "  dot " + grabs()[0].at.toString()
+                                                     + (grabs().size() > 1
+                                                            ? " " + grabs()[1].at.toString()
+                                                            : juce::String())));
 
             if (s.sameAs (shown_))
                 return;
             shown_ = s;
+            //  The dots are placed from the numbers, so a new delay or a new
+            //  depth moves them: without this the handles stay where the last
+            //  layout put them and the picture and the pointer disagree.
+            rebuildGrabs();
             repaint();
         }
 
@@ -12226,6 +12301,108 @@ namespace osui
             return r.getX() + r.getWidth() * (float) t;
         }
 
+        //  ---- the plane ------------------------------------------------------
+        //
+        //  Across is delay, up is modulation depth. That is the half of this
+        //  redesign that matters: the first draft stacked four lanes down the
+        //  height and kept the delay alone on the axes, so three quarters of the
+        //  picture was a list of rows rather than a quantity. Depth is the number
+        //  that makes a chorus a chorus, and now it has an axis: pulling a dot up
+        //  lengthens every sweep at once, which is exactly what the sound does.
+        static juce::Rectangle<float> depthArea (juce::Rectangle<float> r)
+        {
+            auto a = r;
+            a.removeFromBottom (13.0f);        // the ms scale lives down there
+            return a.reduced (0.0f, 9.0f);     // room for a dot on either edge
+        }
+
+        static float yForDepth (juce::Rectangle<float> r, float depth01)
+        {
+            return r.getBottom() - juce::jlimit (0.0f, 1.0f, depth01) * r.getHeight();
+        }
+
+        //  ---- the two handles ------------------------------------------------
+        //
+        //  Two, not four. `delay_1` and `delay_2` are the only delays a hand can
+        //  write - the engine interpolates the pairs between them
+        //  (chorus_module.cpp:117-118) - so the ends of the stack are the two
+        //  handles and the middle pairs stay hollow: "these exist, they are not
+        //  yours to move". The first draft drew four identical lanes with no way
+        //  to tell which two of them a hand could take, which is most of why it
+        //  did not read as something to operate.
+        //
+        //  Both axes on each: across is that end's delay, up and down is the
+        //  depth. Depth is shared rather than per handle, because it is one
+        //  number for the whole effect.
+        void rebuildGrabs() override
+        {
+            if (! editable() || plot_.getWidth() < 60.0f)
+            {
+                setGrabs ({});
+                return;
+            }
+
+            const auto area = depthArea (plot_);
+            const int lanes = juce::jlimit (1, kMaxVoices, shown_.voices);
+            const float cy = yForDepth (area, shown_.depth);
+            const std::string depth = gatePrefix_ + "mod_depth";
+
+            //  The dot rides the *middle* of the sweep, not the base delay.
+            //  Those are a depth apart - at the default 0.5 that is 15 ms, four
+            //  octaves to the right of a 2 ms base - and a dot parked on the base
+            //  reads as an unrelated mark sitting half a picture away from the
+            //  line it belongs to. Centred, the dot and its bar are one object,
+            //  which is also what the hand expects to grab: pull it right and the
+            //  whole bar travels.
+            const auto centreMs = [this] (int lane, int count)
+            {
+                return (baselineSeconds (lane, count) + shown_.depth * kMaxDepthSec) * 1000.0f;
+            };
+
+            std::vector<Grab> out;
+
+            const std::string d1 = gatePrefix_ + "delay_1";
+            out.push_back (Grab { { xForMs (area, centreMs (0, lanes)), cy },
+                                  fxdrag::Axes { d1, depth }, d1, "first delay" });
+
+            if (lanes > 1)
+            {
+                //  The last pair sits on the *average* of the two delays, so
+                //  pulling this dot writes delay 2 at half the distance the hand
+                //  travels - the same relationship an EQ shelf's dot has to its
+                //  gain, and the reason the dot rides the line instead of being
+                //  parked where the number happens to be.
+                const std::string d2 = gatePrefix_ + "delay_2";
+                out.push_back (Grab { { xForMs (area, centreMs (lanes - 1, lanes)), cy },
+                                      fxdrag::Axes { d2, depth }, d2, "second delay" });
+            }
+
+            setGrabs (std::move (out));
+        }
+
+        bool moveGrab (int h, juce::Point<int> delta) override
+        {
+            if (h < 0 || h >= (int) grabs().size())
+                return false;
+            return fxdrag::apply (grabs()[(size_t) h].axes, delta, depthArea (plot_), proc_);
+        }
+
+        //  The wheel on either dot is the LFO's speed. It is the one number on
+        //  this pedal with no place on the plane: delay and depth are positions,
+        //  rate is how fast a dot travels, and a picture of a position cannot
+        //  carry a velocity. 0.08 per step is roughly 6% of the parameter's
+        //  9-octave range - fine enough to tune a chorus, coarse enough to cross
+        //  it in a single flick.
+        bool wheelGrab (int h, int steps) override
+        {
+            if (h < 0 || h >= (int) grabs().size())
+                return false;
+            if (! fxview::nudge (proc_, gatePrefix_ + "frequency", (float) steps * 0.08f))
+                return false;
+            syncFromEngine();
+            return true;
+        }
+
         void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
         {
             if (r.getWidth() < 60.0f || r.getHeight() < 30.0f)
@@ -12233,30 +12410,21 @@ namespace osui
 
             const float alpha = shown_.on ? 1.0f : 0.5f;
 
-            auto axis = r;
-            axis.removeFromBottom (13.0f);
+            auto foot = r;
+            foot.removeFromBottom (13.0f);
+            const auto area = depthArea (r);
 
-            const int lanes = juce::jlimit (1, kMaxVoices, shown_.voices);
-            const float laneH = axis.getHeight() / (float) lanes;
-
-            // ---- the axis ---------------------------------------------------
-            //  One line per octave of milliseconds, labelled only where a label
-            //  fits: the same picture is 968px in this band and 89px on a card,
-            //  and six numbers in 89 pixels is a smear.
-            //
-            //  The numbers sit along the bottom of the frame, in the 11px taken
-            //  off the lanes for them. Not in `axis` - that rectangle's own top
-            //  edge is the picture's top edge, and the first draft put "1 4 16
-            //  64 ms" along the ceiling, where it read as a header rather than
-            //  as a scale.
+            // ---- the delay grid ----------------------------------------------
+            //  One line per octave, labelled only where a label fits: the same
+            //  picture is 962px in this band and 89px on a card.
             const bool labels = r.getWidth() > 200.0f;
             for (float ms = 1.0f; ms <= kMaxMs; ms *= 2.0f)
             {
-                const float x = xForMs (r, ms);
+                const float x = xForMs (area, ms);
                 g.setColour (osui::kBody.withAlpha (0.14f));
-                g.drawVerticalLine ((int) x, r.getY(), axis.getBottom());
+                g.drawVerticalLine ((int) x, area.getY(), area.getBottom());
 
-                //  Not 1: that line is the frame's left edge, and a label
+                //  Not 1: that line is the frame's own left edge, and a label
                 //  centred on it is half outside the picture.
                 if (! labels || (ms != 2.0f && ms != 4.0f && ms != 8.0f
                                  && ms != 16.0f && ms != 32.0f))
@@ -12265,79 +12433,75 @@ namespace osui
                 g.setColour (osui::kBody.withAlpha (0.62f));
                 g.setFont (osui::labelFont (9.5f));
                 g.drawText (juce::String ((int) ms),
-                            juce::Rectangle<float> (x - 12.0f, axis.getBottom() + 1.0f,
-                                                    24.0f, 12.0f),
+                            juce::Rectangle<float> (x - 12.0f, foot.getY() + 1.0f, 24.0f, 12.0f),
                             juce::Justification::centred, false);
             }
 
-            //  The lane dividers, so four lines read as four rows rather than as
-            //  four unrelated marks. Almost invisible on purpose: they are a
-            //  property of the layout, not of the chorus.
-            g.setColour (osui::kBody.withAlpha (0.06f));
-            for (int i = 1; i < lanes; ++i)
-                g.drawHorizontalLine ((int) (axis.getBottom() - (float) i * laneH),
-                                      r.getX(), r.getRight());
-
-            // ---- one lane per voice pair -------------------------------------
-            for (int i = 0; i < lanes; ++i)
+            // ---- the depth grid ----------------------------------------------
+            //  Three lines, no numbers: the axis is read off the foot, and a
+            //  column of "0 / 15 / 30" down the left would be a third row of type
+            //  in a band that is already carrying two.
+            for (int i = 0; i <= 2; ++i)
             {
-                const float cy = axis.getBottom() - ((float) i + 0.5f) * laneH;
-
-                const float base  = baselineSeconds (i, lanes);
-                const float swing = shown_.depth * kMaxDepthSec;   // seconds
-                const float lowMs  = (base + 0.5f * swing) * 1000.0f;
-                const float highMs = (base + 1.5f * swing) * 1000.0f;
-
-                //  The stretch of the axis this pair sweeps. Wide enough to
-                //  read, so a lane at zero depth keeps a stub instead of
-                //  vanishing - "no sweep" is a fact about the line, not an
-                //  absence of one.
-                const float x0 = xForMs (r, lowMs);
-                const float x1 = xForMs (r, highMs);
-                g.setColour (accent_.base.withAlpha (0.22f * alpha));
-                g.fillRect (juce::Rectangle<float> (x0, cy - 2.0f, juce::jmax (2.0f, x1 - x0), 4.0f));
-
-                //  With the modulation off, this is where the line would sit -
-                //  the number `chorus_delay_1` / `_2` actually holds. At the
-                //  default depth the sweep is several times the base delay, so
-                //  the upright and the dot can be half a picture apart; the
-                //  faint line between them is what makes them one lane rather
-                //  than two unrelated marks.
-                const float xb = xForMs (r, base * 1000.0f);
-                const float live = shown_.live[i] > 0.0f ? shown_.live[i]
-                                                         : base + swing;
-                const float xl = xForMs (r, live * 1000.0f);
-
-                if (std::abs (xl - xb) > 2.0f)
-                {
-                    g.setColour (accent_.base.withAlpha (0.13f * alpha));
-                    g.fillRect (juce::Rectangle<float> (juce::jmin (xb, xl), cy - 0.5f,
-                                                        std::abs (xl - xb), 1.0f));
-                }
-
-                g.setColour (accent_.base.withAlpha (0.55f * alpha));
-                g.fillRect (juce::Rectangle<float> (xb - 0.75f, cy - 7.0f, 1.5f, 14.0f));
-
-                //  ...and this is where it is. Falls back to the middle of the
-                //  swing when the engine has not published yet (effect never
-                //  switched on since load), so a lane is never dotless.
-                g.setColour (accent_.base.withAlpha (alpha));
-                g.fillEllipse (xl - 3.4f, cy - 3.4f, 6.8f, 6.8f);
+                g.setColour (osui::kBody.withAlpha (i == 0 ? 0.28f : 0.10f));
+                g.drawHorizontalLine ((int) yForDepth (area, 0.5f * (float) i),
+                                      area.getX(), area.getRight());
             }
 
-            // ---- what the lanes are ------------------------------------------
-            //  Top-left: the count. That corner is empty at every setting the
-            //  depth range allows - even at zero depth the longest base delay is
-            //  a third of the way across - and a reader who has never opened the
-            //  drawer has no other way to know whether four lines are four
-            //  voices or one line drawn four times.
-            g.setColour (osui::kBody.withAlpha (0.75f * alpha));
+            // ---- the lines ---------------------------------------------------
+            const int lanes = juce::jlimit (1, kMaxVoices, shown_.voices);
+            const float cy = yForDepth (area, shown_.depth);
+            const float swing = shown_.depth * kMaxDepthSec;
+
+            for (int i = 0; i < lanes; ++i)
+            {
+                const bool end = (i == 0 || i == lanes - 1);
+                const float base = baselineSeconds (i, lanes);
+
+                //  The stretch of the axis this pair sweeps. Faint for the pairs
+                //  the engine interpolates, so the two a hand can take are the
+                //  two that read first.
+                const float x0 = xForMs (area, (base + 0.5f * swing) * 1000.0f);
+                const float x1 = xForMs (area, (base + 1.5f * swing) * 1000.0f);
+                g.setColour (accent_.base.withAlpha ((end ? 0.26f : 0.11f) * alpha));
+                g.fillRect (juce::Rectangle<float> (x0, cy - 1.0f,
+                                                    juce::jmax (1.5f, x1 - x0), 2.0f));
+
+                //  Where it is right now: a hairline rather than a second dot,
+                //  because a dot sitting under the hand would be dragged and
+                //  this one cannot be. It is the live value, so it moves.
+                const float live = shown_.live[i] > 0.0f ? shown_.live[i] : base + swing;
+                const float xl = xForMs (area, live * 1000.0f);
+                g.setColour (accent_.tip.withAlpha (0.85f * alpha));
+                g.fillRect (juce::Rectangle<float> (xl - 0.75f, cy - 8.0f, 1.5f, 16.0f));
+
+                //  ...and the mark the hand takes: the middle of that stretch,
+                //  which is where the line spends its time (the sine runs
+                //  0.5..1.5 around a mean of 1.0). Sitting in the bar rather
+                //  than on the base delay is what makes the two read as one
+                //  object - the base is four octaves to the left at the default
+                //  depth, and a dot parked out there looks like a stray mark.
+                const float xb = xForMs (area, (base + swing) * 1000.0f);
+                if (end)
+                {
+                    g.setColour (accent_.base.withAlpha (alpha));
+                    g.fillEllipse (xb - 4.5f, cy - 4.5f, 9.0f, 9.0f);
+                }
+                else
+                {
+                    g.setColour (accent_.base.withAlpha (0.5f * alpha));
+                    g.drawEllipse (xb - 2.5f, cy - 2.5f, 5.0f, 5.0f, 1.2f);
+                }
+            }
+
+            // ---- the foot ----------------------------------------------------
+            g.setColour (osui::kBody.withAlpha (0.55f * alpha));
             g.setFont (osui::labelFont (9.0f));
-            g.drawText (juce::String (lanes) + (lanes == 1 ? " VOICE" : " VOICES"),
-                        juce::Rectangle<float> (r.getX() + 3.0f, r.getY() + 2.0f, 70.0f, 11.0f),
+            g.drawText ("depth 0-30 ms",
+                        juce::Rectangle<float> (foot.getX() + 2.0f, foot.getY() + 1.0f, 90.0f, 12.0f),
                         juce::Justification::left, false);
 
-            g.drawText ("ms", juce::Rectangle<float> (r.getRight() - 22.0f, axis.getBottom() + 1.0f,
+            g.drawText ("ms", juce::Rectangle<float> (foot.getRight() - 22.0f, foot.getY() + 1.0f,
                                                       20.0f, 12.0f),
                         juce::Justification::right, false);
 
@@ -12414,6 +12578,7 @@ namespace osui
 
         std::string gatePrefix_;
         Settings shown_;
+        bool selftest_ = false;
     };
 
     // ---- an equaliser's worth of corners ------------------------------------
