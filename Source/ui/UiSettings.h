@@ -515,17 +515,20 @@ namespace osui
         }
 
         // ---- whether the desktop window carries the level meter --------------
-        //  On by default, and this is the one thing this window says that is not
-        //  the character. It used to be off by default and it used to be a pair
-        //  of graphs *under* the character - 76px of window height at 1.0, 171 at
-        //  1.5, for two pictures that are a curiosity while a note is ringing and
-        //  nothing at all between notes. The meter is a column beside the
-        //  character instead: it costs width rather than height, and a level is
-        //  the reading you glance at between notes.
+        //  Off by default, like the tempo strip, and for the same reason: what
+        //  the window says when nobody has asked for anything is the character,
+        //  its reflection, and nothing else. Anything hung beside it is a reading
+        //  you opt into, not a piece of the desktop someone has to switch off.
         //
-        //  A settings file that predates this key reads as true. That is the
-        //  deliberate direction: a fresh install has no opinion, and the default
-        //  is what a fresh install shows.
+        //  It is a column rather than a band for a reason worth keeping: it used
+        //  to be a pair of graphs *under* the character - 76px of window height
+        //  at 1.0 and 171 at 1.5, spent on two pictures that are a curiosity
+        //  while a note rings and nothing between notes. A column costs width
+        //  instead, so switching it on never makes the window taller.
+        //
+        //  A settings file that predates this key reads as false, which is also
+        //  the deliberate direction: an install that has never seen the key is
+        //  one that has never switched the meter on either.
         bool mascotMeter() const { return mascotMeter_; }
 
         void setMascotMeter (bool on)
@@ -957,7 +960,7 @@ namespace osui
         int mascotY_ = -1;
         juce::String mascotName_ { "Default" };   // the shipped character's folder
         float mascotScale_ = 1.0f;                // one of kMascotScales; 1.0 is the designed size
-        bool  mascotMeter_ = true;                // the level column beside the character
+        bool  mascotMeter_ = false;               // the level column beside the character
         bool  mascotTempo_ = false;               // the BPM chip on hover, and its strip
 
         // The piano roll's edit settings. Snap 0 = one step: the grid the page

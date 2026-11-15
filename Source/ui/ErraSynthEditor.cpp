@@ -213,8 +213,11 @@ namespace osui
             //  Nothing here grows the window downwards on its own any more. The
             //  two bands that used to are gone, and what is left under the
             //  character is the reflection - which is the picture of the character
-            //  and not a panel about it. The ordinary window is therefore the
-            //  character, its mirror, and one meter beside it.
+            //  and not a panel about it. The ordinary window - both switches off,
+            //  which is how it ships - is the character and its mirror: 120 wide,
+            //  the square shape the window had before anything was hung on it.
+            //  The meter adds a column, the tempo strip adds a band, and neither
+            //  is there until asked for.
             m.width  = m.pad * 2 + m.canvasW + m.gap + m.meter;
             m.height = m.pad * 2 + m.canvasH + m.reflect + m.strip;
             return m;
