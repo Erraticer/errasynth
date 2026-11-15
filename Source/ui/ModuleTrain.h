@@ -8,6 +8,7 @@
 #include "ModDrag.h"
 #include "ErraSynthTheme.h"
 #include "NeuStyle.h"
+#include "Shapes.h"
 #include "PanelLayouts.h"
 #include "Visualisers.h"
 
@@ -1982,19 +1983,30 @@ namespace osui
                 // ("how this module is doing") said twice, by a border *and* by
                 // the column's own lamp. The style has no borders at all, so the
                 // one that was carrying state has to become a shape instead.
+                //  One Card role for both lighting states: "lifted off the
+                //  surface" and "pressed into it" are the same shape, and two
+                //  literals here were two chances for them to disagree.
                 if (moduleOn_)
-                    neu::raised (g, full, 5.0f, osui::kWidgetBg, 0.85f);
+                    neu::raised (g, full, osui::shapes::r_card, osui::kWidgetBg, 0.85f,
+                                 neu::Corner::Card);
                 else
-                    neu::inset (g, full, 5.0f, osui::kWidgetBg, 0.55f);
+                    neu::inset (g, full, osui::shapes::r_card, osui::kWidgetBg, 0.55f,
+                                neu::Corner::Card);
 
                 paintPitchBracket (g);
                 return;
             }
 
+            //  The fill and the stroke are the same outline drawn twice, so they
+            //  read the role once. Two literals here means the stroke drifts off
+            //  the fill's corner as soon as the skin or the role changes.
+            const float rCard = osui::shapes::radius (neu::Corner::Card, full,
+                                                      osui::shapes::r_card);
+
             g.setColour (osui::kWidgetBg);
-            g.fillRoundedRectangle (full, 5.0f);
+            g.fillRoundedRectangle (full, rCard);
             g.setColour (accent_.base.withAlpha (moduleOn_ ? 0.35f : 0.12f));
-            g.drawRoundedRectangle (full, 5.0f, 1.0f);
+            g.drawRoundedRectangle (full, rCard, 1.0f);
 
             paintPitchBracket (g);
         }
