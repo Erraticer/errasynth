@@ -1684,7 +1684,13 @@ namespace osui
                 // though it is the "value" part: an amount is read as how far a
                 // band has travelled along a slot, and a band floating above the
                 // slot would read as two separate objects.
-                neu::inset (g, track, h * 0.5f, osui::kArcUnselect, 0.35f);
+                //
+                // Corner::Pill, not the usual `h * 0.5f` literal: the skin's
+                // resolveCorner caps a corner at 0.3 of the short side, so the
+                // literal used to come back as 2.4-4.2 on an 8-14px rail - a
+                // squarer groove than the capsule fill drawn on top of it. Naming
+                // the role is what makes the two agree.
+                neu::inset (g, track, h * 0.5f, osui::kArcUnselect, 0.35f, neu::Corner::Pill);
             }
             else
             {

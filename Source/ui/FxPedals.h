@@ -789,7 +789,11 @@ namespace fxpedals
                 // A groove with the accent lying in it. The recess is what makes
                 // "how much" readable here without putting a border round the
                 // bar, which is the one thing this style cannot use.
-                neu::inset (g, track, h * 0.5f, osui::kArcUnselect, 0.4f);
+                //
+                // Corner::Pill: same reason as the amount bar in ControlWidgets.h
+                // - the 0.3 cap would otherwise square the recess off while the
+                // accent band inside it stayed a capsule.
+                neu::inset (g, track, h * 0.5f, osui::kArcUnselect, 0.4f, neu::Corner::Pill);
                 if (at > track.getX() + 0.5f)
                 {
                     g.setColour (accent_.withAlpha (0.85f));

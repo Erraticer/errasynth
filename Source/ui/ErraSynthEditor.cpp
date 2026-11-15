@@ -12,6 +12,7 @@
 #include "Menu.h"                   // osui::menu: one way to open a popup
 #include "RecordingPage.h"          // the REC tab: the synth's own output, captured and edited
 #include "PianoRollPage.h"          // the ROLL tab: the step grid that plays the pattern
+#include "Shapes.h"                 // osui::shapes: a corner is a job, not a number
 #include "PresetBrowserPage.h"      // the PRESETS tab: the library every other tab loads from
 #include "TranscribePage.h"          // the TRANSCRIBE tab: a recording in, notes out
 #include "UserModulesPage.h"
@@ -996,8 +997,18 @@ namespace osui
         {
             const float footW = bodyW * 0.26f;
             const float footY = ground - lift - 2.5f;
-            g.fillRoundedRectangle (cx - bodyW * 0.30f - footW * 0.5f, footY, footW, 3.5f, 1.75f);
-            g.fillRoundedRectangle (cx + bodyW * 0.30f - footW * 0.5f, footY, footW, 3.5f, 1.75f);
+            const float footH = 3.5f;      // a foot is a rounded stub, so this is also its diameter
+
+            //  The two numbers were 3.5 and 1.75 - half a pixel off the grid and
+            //  a capsule written out by hand. `r_pill` follows footH, so the
+            //  shape cannot drift away from being round if the foot is resized.
+            const juce::Rectangle<float> leftFoot  (cx - bodyW * 0.30f - footW * 0.5f,
+                                                    footY, footW, footH);
+            const juce::Rectangle<float> rightFoot (cx + bodyW * 0.30f - footW * 0.5f,
+                                                    footY, footW, footH);
+
+            g.fillRoundedRectangle (leftFoot,  osui::shapes::r_pill (leftFoot));
+            g.fillRoundedRectangle (rightFoot, osui::shapes::r_pill (rightFoot));
         }
 
         const juce::Rectangle<float> body (cx - bodyW * 0.5f,

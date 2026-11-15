@@ -64,24 +64,80 @@ namespace osui
         // holds a *ratio*: about a third of the shorter side on a control, a
         // tenth on a card. So the skin's radius is treated as a ceiling and the
         // ratio as the rule, which is what makes one number work at both ends.
-        inline float resolveCorner (float fallback, juce::Rectangle<float> r)
+        // What the shape *is*, as opposed to how round it happens to be.
+        //
+        // A radius only means something next to the job the shape does, which is
+        // why thirteen numbers were in use and the ones that read as "not quite
+        // the same" were the neighbouring pairs - 3 against 4 against 5 - rather
+        // than the extremes. Those three are not three decisions; they are one
+        // decision made three times by people who could not see the other two.
+        //
+        // `Auto` is the rule that existed before this enum, so every call site
+        // that does not name a role keeps its pixels exactly. The other four are
+        // asked for, not guessed: a call site that names one is stating which
+        // role the shape has instead of picking a number.
+        //
+        //   Chip    a row, a tab, a small button - sits on a surface, barely round
+        //   Card    a panel, a popup, a tooltip - a thing that could be picked up
+        //   Pill    a track, a switch rail - *is* half its own height
+        //   Square  a separator, a plot frame, a progress bar - explicitly 0
+        enum class Corner
         {
+            Auto,
+            Chip,
+            Card,
+            Pill,
+            Square
+        };
+
+        // The roles are shares of the skin's one radius rather than numbers of
+        // their own, so a skin still gets to say how soft this build is: 0.6 and
+        // 1.2 around the default 5 give the intended 3 and 6, and a skin that
+        // says 8 gets 4.8 and 9.6 instead of a build that ignores it.
+        inline constexpr float kChipShare = 0.6f;
+        inline constexpr float kCardShare = 1.2f;
+
+        inline float resolveCorner (float fallback, juce::Rectangle<float> r,
+                                    Corner role = Corner::Auto)
+        {
+            const float shortSide = juce::jmin (r.getWidth(), r.getHeight());
+            const float skin = ostheme::style().radius;
+
+            // A named role resolves the same way on both skins: naming one is
+            // saying the shape's job, and the job does not change because the
+            // lighting model did. Only `Auto` keeps the flat call site's literal
+            // - which is every call site today, so the flat look is untouched.
+            switch (role)
+            {
+                case Corner::Square: return 0.0f;
+
+                // Not `jmin (skin, shortSide * 0.5)` - the whole point of a rail
+                // is that it is a capsule, and the 0.3 ratio below is what used
+                // to square it off. A caller that means "half my height" gets
+                // half its height.
+                case Corner::Pill:   return shortSide * 0.5f;
+
+                // The ratio is still the rule: it is what stops a 3px chip from
+                // asking for more corner than it has height.
+                case Corner::Chip:   return juce::jmin (skin * kChipShare, shortSide * 0.30f);
+                case Corner::Card:   return juce::jmin (skin * kCardShare, shortSide * 0.30f);
+
+                case Corner::Auto:   break;
+            }
+
             if (! on())
                 return fallback;
 
-            const float shortSide = juce::jmin (r.getWidth(), r.getHeight());
-            return juce::jmin (ostheme::style().radius, shortSide * 0.30f);
+            return juce::jmin (skin, shortSide * 0.30f);
         }
 
         // For the call sites that resolve a corner themselves (a caller drawing a
         // background the primitive cannot, or one whose rectangle is not the
         // shape). Same rule, spelled out so both paths cannot drift.
-        inline float corner (float fallback, float shortSide)
+        inline float corner (float fallback, float shortSide, Corner role = Corner::Auto)
         {
-            if (! on())
-                return fallback;
-
-            return juce::jmin (ostheme::style().radius, shortSide * 0.30f);
+            return resolveCorner (fallback, juce::Rectangle<float> (0.0f, 0.0f, shortSide, shortSide),
+                                  role);
         }
 
         // Layers for this call. `depthScale` lets a small control (a switch, a
@@ -118,14 +174,15 @@ namespace osui
 
         // ---- raised: a box that looks like it comes out of the surface ------
         inline void raised (juce::Graphics& g, juce::Rectangle<float> r, float fallbackCorner,
-                            juce::Colour fill, float depthScale = 1.0f)
+                            juce::Colour fill, float depthScale = 1.0f,
+                            Corner role = Corner::Auto)
         {
-            const float c = resolveCorner (fallbackCorner, r);
+            const float c = resolveCorner (fallbackCorner, r, role);
 
             if (! on())
             {
                 g.setColour (fill);
-                g.fillRoundedRectangle (r, fallbackCorner);
+                g.fillRoundedRectangle (r, c);
                 return;
             }
 
@@ -163,14 +220,15 @@ namespace osui
 
         // ---- inset: a groove cut into the surface ---------------------------
         inline void inset (juce::Graphics& g, juce::Rectangle<float> r, float fallbackCorner,
-                           juce::Colour fill, float depthScale = 1.0f)
+                           juce::Colour fill, float depthScale = 1.0f,
+                           Corner role = Corner::Auto)
         {
-            const float c = resolveCorner (fallbackCorner, r);
+            const float c = resolveCorner (fallbackCorner, r, role);
 
             if (! on())
             {
                 g.setColour (fill);
-                g.fillRoundedRectangle (r, fallbackCorner);
+                g.fillRoundedRectangle (r, c);
                 return;
             }
 

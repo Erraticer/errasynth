@@ -153,6 +153,27 @@ def count_motion(tree):
     return hits
 
 
+def count_roles(tree):
+    """角色标注：圆角收敛的进度指标，代替"把 4 全改成 3"式假收敛。
+
+    Corner::X  说的是"这个形状是什么角色"，Shapes.h 里的常量说的是几何。
+    两者都在时，一个圆角值才不是手感而是决定；两个都为零而圆角种数在降，
+    基本可以断定是 sed 式替换。
+
+    只数**调用点**：注释掉的行先剔掉，NeuStyle.h / Shapes.h 自己的实现也剔掉，
+    否则写一句解释就涨一个数，指标立刻变成自欺。
+    """
+    explicit = 0
+    shapes = 0
+    for name, text in tree:
+        if name in ("NeuStyle.h", "Shapes.h"):
+            continue
+        code = "\n".join(line.split("//", 1)[0] for line in text.splitlines())
+        explicit += len(re.findall(r"Corner::(?:Chip|Card|Pill|Square)", code))
+        shapes += len(re.findall(r"osui::shapes::", code))
+    return explicit, shapes
+
+
 def per_file_rr(tree):
     rows = []
     for name, text in tree:
@@ -173,6 +194,7 @@ def main():
     tok, hard = count_theme_tokens(tree)
     bounds_total, bounds_lit = count_layout(tree)
     motion = count_motion(tree)
+    role_explicit, role_shapes = count_roles(tree)
 
     hist = {}
     for v, _ in literals:
@@ -197,6 +219,8 @@ def main():
         "setbounds_total": bounds_total,
         "setbounds_literal": bounds_lit,
         "motion_implementations": motion,
+        "role_explicit": role_explicit,
+        "role_shapes_refs": role_shapes,
         "style_target_met": style_ok,
         "stroke_target_met": stroke_ok,
     }
@@ -246,6 +270,10 @@ def main():
     print("\n[6] 动效")
     print("   补间动画实现 %d 处 %s"
           % (motion, "" if motion else "  <- 0 表示全靠瞬时跳变，见文档 §4"))
+
+    print("\n[7] 圆角角色标注（收敛的真进度，代替 sed 式假收敛）")
+    print("   Corner:: 显式角色 %d 处   osui::shapes:: 引用 %d 处" % (role_explicit, role_shapes))
+    print("   种数在降而这两项不涨 ⇒ 大概率是把数字改小了，不是把角色定下来了")
 
     print("\n" + "=" * 58)
     if style_ok and stroke_ok:

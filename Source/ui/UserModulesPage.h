@@ -12,6 +12,7 @@
 #include "ErraSynthTheme.h"
 #include "ModDrag.h"
 #include "NeuStyle.h"
+#include "Shapes.h"
 #include "PluginProcessor.h"
 #include "wasm_module_chain.h"
 
@@ -3043,8 +3044,10 @@ namespace osui
                     //  键床：整排裁成一块圆角的琴面。7 个白键各自画圆角会是
                     //  一排"胶囊"，而且角上一缺就露出卡片底色；裁一次边，
                     //  外角是圆的、内角是方的、缝还是缝 —— 才像一台琴。
+                    //  ★ 下面那圈外框描边必须用同一个圆角，否则填充与描边错开
+                    //    半像素，边缘会浮出一条灰线。两处一起读 r_chip。
                     juce::Path bed;
-                    bed.addRoundedRectangle (r, 3.5f);
+                    bed.addRoundedRectangle (r, osui::shapes::r_chip);
 
                     {
                         juce::Graphics::ScopedSaveState clip (g);
@@ -3078,7 +3081,7 @@ namespace osui
                     //  外框：一圈极淡的暗线，把键盘和卡片分开。用 drawRounded 而
                     //  不是描每一块键，所以只有最外面一圈，缝里没有双线。
                     g.setColour (juce::Colours::black.withAlpha (0.10f));
-                    g.drawRoundedRectangle (r.reduced (0.5f), 3.5f, 1.0f);
+                    g.drawRoundedRectangle (r.reduced (0.5f), osui::shapes::r_chip, 1.0f);
                 }
 
                 void mouseDown (const juce::MouseEvent& e) override
