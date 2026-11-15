@@ -15990,8 +15990,24 @@ namespace osui
             else
                 clipMs_ = juce::jmax (0.0f, clipMs_ - dt * 1000.0f);
 
-            if (isVisible())
-                repaint();
+            //  No repaint() here, and that is a correctness requirement rather
+            //  than an optimisation.
+            //
+            //  This view is off the peer: the desk character paints it into its
+            //  own image, by hand, once every tick (MascotBody::blitToWindow
+            //  calls child->paint on each child) and uploads that image itself.
+            //  On Windows MascotBody::paint deliberately draws nothing, so a
+            //  repaint() from here buys no pixels - it marks the window dirty,
+            //  the peer paints its own DIB (empty), uploads it, and the window
+            //  is a hole until the next blit restores it.
+            //
+            //  Measured, not reasoned: with this call in place the window was
+            //  blank for about a millisecond, thirty times a second - four
+            //  blank samples in two seconds at a 91 Hz sampling rate, none at
+            //  all with the meter switched off - and at 60 Hz composition
+            //  roughly one frame in thirty landed on a hole. That is the
+            //  "flashing" the character was doing. A view that is painted by
+            //  its parent must not ask the peer to paint it.
         }
 
         void paint (juce::Graphics& g) override

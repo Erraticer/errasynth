@@ -514,7 +514,22 @@ namespace osui
     void MascotBody::paint (juce::Graphics& g)
     {
        #if JUCE_WINDOWS
-        juce::ignoreUnused (g);
+        //  Not empty after all, when there is something to repeat: the last
+        //  frame we uploaded is drawn into the peer's own image, so a repaint
+        //  that comes from outside this window - the OS invalidating it on an
+        //  occlusion or activation change, a popup closing over it - uploads
+        //  the character instead of a hole. The window is only ever blank for
+        //  as long as the peer's upload and our next blit are apart, and this
+        //  takes that gap to zero for every repaint we did not ask for.
+        //
+        //  Whether the bitmap survives this particular upload is the one thing
+        //  this file measured and could not make work (see the note above), so
+        //  this is a stand-in, not the mechanism: the pixels still travel by
+        //  blitToWindow, and what is drawn here is a frame that is already one
+        //  tick old at worst.
+        if (blitImage_.isValid() && blitW_ > 0 && blitH_ > 0)
+            g.drawImage (blitImage_, getLocalBounds().toFloat());
+
         requestBlit();
        #else
         //  Everywhere else the peer's own painting is the whole story, so draw.
