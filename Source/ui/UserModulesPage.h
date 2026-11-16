@@ -2085,6 +2085,10 @@ namespace osui
                 if (steps_ <= 0 || r.getHeight() < 8.0f)
                     return;
 
+                //  ★ 主题要在**这一段**的 section 里取：皮肤可以只给某个区域
+                //    换一套色，没进 scope 就会读到全局表（别处都对、这里不对）。
+                ostheme::SectionScope sectionScope (*this);
+
                 //  ★★ 2026-11-16 第四版（用户："下方的线在白色皮肤下显示不出来"）：
                 //    这一排原来把**卡片底色**当底、墨色写死成 #f7f5fa。深色皮肤上
                 //    刚好，浅色皮肤上就是白底白线 —— 一排格子和它们的缩略曲线
