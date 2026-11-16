@@ -2814,10 +2814,25 @@ namespace fxpedals
                 if (cellW <= 0 || cellH <= 0)
                     return;
 
-                //  Two rows. A group of n needs ceil(n / 2) columns and keeps
-                //  them together, so a group of three comes out as two columns
-                //  with the third cell under the first - the same rule the band
-                //  used before the drawer, scaled to a 50px cell.
+                //  Two rows, filled **down each column first**. A group of n
+                //  needs ceil(n / 2) columns and keeps them together, so a group
+                //  of three comes out as two columns with the third cell under
+                //  the first - the same rule the band used before the drawer,
+                //  scaled to a 50px cell.
+                //
+                //  ★ The two axes are not interchangeable, which is the whole
+                //  bug this loop had: `gcols` is ceil(n/2) *because* each column
+                //  holds two cells, so the column index has to be i/2 and the
+                //  row i%2. Written the other way round the positions only
+                //  coincide for odd n (three cells: column 0 gets i=0 and i=2
+                //  under it, both ways). For an even group of 2 - DIST's TYPE /
+                //  TONE, REV's CHORUS pair, six pedals in all - it put both
+                //  cells in *one row*, two columns wide, while still advancing
+                //  the next group by one column: so the second cell landed
+                //  exactly on top of the next group's first one. On screen that
+                //  is a dial with two arcs and two captions printed over each
+                //  other, plus an empty cell one column to the left, which is
+                //  how it was found.
                 size_t idx = 0;
                 int x = drawer.getX();
                 int gi = 0;
@@ -2828,14 +2843,32 @@ namespace fxpedals
 
                     const int gcols = (n + 1) / 2;
                     for (int i = 0; i < n && idx < cells_.size(); ++i)
-                        cells_[idx++].comp->setBounds (x + (i % 2) * (cellW + kCellGap),
-                                                       drawer.getY() + (i / 2) * (cellH + kCellGap),
+                        cells_[idx++].comp->setBounds (x + (i / 2) * (cellW + kCellGap),
+                                                       drawer.getY() + (i % 2) * (cellH + kCellGap),
                                                        cellW, cellH);
 
                     x += gcols * cellW + (gcols - 1) * kCellGap + kDrawerGroupGap;
 
                     if (++gi < groupsOn)
                         seams_.push_back (x - kDrawerGroupGap / 2);
+                }
+
+                //  Every cell's rect, one line, so a test can ask the question
+                //  the screen asked: do any two of them land on the same pixels?
+                //  Two cells in one place is invisible from the source - both
+                //  setBounds calls look right on their own - and from a
+                //  screenshot it reads as "a dial with two arcs", which looks
+                //  like a drawing bug rather than a layout one. See the column /
+                //  row note above for the instance that produced it.
+                if (moddrag::traceEnabled())
+                {
+                    juce::String line ("drawercells placed " + juce::String ((int) idx)
+                                       + " of " + juce::String ((int) cells_.size())
+                                       + " drawer " + drawer.toString());
+                    for (size_t i = 0; i < idx; ++i)
+                        line += "  [" + juce::String ((int) i) + "]"
+                                + cells_[i].comp->getBounds().toString();
+                    moddrag::trace (line);
                 }
                 return;
             }
