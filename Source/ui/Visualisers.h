@@ -10874,6 +10874,21 @@ namespace osui
             return r.getX() + r.getWidth() * (float) t;
         }
 
+        //  The inverse of xForHz, and the note that a frequency is worth: what a
+        //  drag across a logarithmic axis needs. A gesture that moves a
+        //  parameter by a fraction of its *range* per pixel is only "跟手" when
+        //  the axis is drawn linearly in that parameter - here it is drawn in
+        //  log frequency, so the fraction version gains 7% (measured: 64.2px of
+        //  handle travel for a 60px drag) and the difference is visible in a
+        //  long drag. Going out through the same map and back keeps the two
+        //  ends of the gesture on top of each other whatever the axis is.
+        inline double hzForX (juce::Rectangle<float> r, float x)
+        {
+            const double t = juce::jlimit (0.0, 1.0,
+                                           (double) (x - r.getX()) / (double) juce::jmax (1.0f, r.getWidth()));
+            return kFMin * std::pow (kFMax / kFMin, t);
+        }
+
         inline float yForDb (juce::Rectangle<float> r, double db, DbWindow window)
         {
             const double t = (window.top - juce::jlimit (window.bottom, window.top, db))
@@ -10959,11 +10974,27 @@ namespace osui
         // it to the filters - vital's utils::midiNoteToFrequency, kMidi0Frequency
         // * 2 ^ (note / 12), written out here rather than included so a view
         // depends on the parameter and not on the framework header.
+        //  A midi note as the frequency the picture is drawn against. Split out
+        //  of hzForNote below because a handle has to be placed from the note
+        //  the *parameter* holds, while the curve is drawn from the driven one.
+        inline float hzForNoteValue (float note)
+        {
+            return 8.175798915643707f * std::pow (2.0f, juce::jlimit (0.0f, 136.0f, note) / 12.0f);
+        }
+
+        //  ...and the way back, so a drag can be described in the parameter's
+        //  own units after being read off the picture's.
+        inline float noteForHz (double hz)
+        {
+            return (float) juce::jlimit (0.0, 136.0,
+                                         12.0 * std::log2 (juce::jlimit (8.175798915643707, 20530.0, hz)
+                                                           / 8.175798915643707));
+        }
+
         inline float hzForNote (ErraSynthAudioProcessor& proc, const std::string& gatePrefix,
                                 const std::string& name)
         {
-            const float note = liveValue (proc, gatePrefix, name);
-            return 8.175798915643707f * std::pow (2.0f, juce::jlimit (0.0f, 136.0f, note) / 12.0f);
+            return hzForNoteValue (liveValue (proc, gatePrefix, name));
         }
 
         inline juce::String hzText (float hz)
@@ -11304,8 +11335,21 @@ namespace osui
             //  and a dot at the linear fraction would sit off the corner it
             //  names. Up is the vertical parameter's fraction, because that axis
             //  is not drawn from anything the curve has a landmark for.
+            //  ★ The handle sits on the *parameter*, not on the driven value the
+            //  curve is drawn from. Both halves of this used to disagree: the
+            //  vertical one read normOf (the raw control) while the horizontal
+            //  read shown_.hz (the audio-rate readout, one engine block behind
+            //  and smoothed besides), so a drag moved the dot down and up
+            //  perfectly and sideways not at all. Measured 2026-11-16 with the
+            //  in-app check: dx 60 gave a 7.98-note change and a handle that
+            //  moved 0.0px, while dy -40 moved the handle -40.0px. A handle is
+            //  "the number you are dragging", so it is the number the drag
+            //  wrote; an LFO on the cutoff therefore swings the *curve* past a
+            //  dot that stays where the knob is, which is what the Eq's handles
+            //  already do.
+            const float rawNote = engineRawValue (proc_, across);
             const float x = juce::jlimit (plot_.getX(), plot_.getRight(),
-                                          fxview::xForHz (plot_, (double) shown_.hz));
+                                          fxview::xForHz (plot_, (double) fxview::hzForNoteValue (rawNote)));
             const float y = plot_.getY()
                           + plot_.getHeight() * (1.0f - fxview::normOf (proc_, down));
 
@@ -11317,7 +11361,29 @@ namespace osui
             if (h < 0 || h >= (int) grabs().size())
                 return false;
 
-            if (! fxdrag::apply (grabs()[(size_t) h].axes, delta, plot_, proc_))
+            //  Across is inverted through the picture's own map rather than
+            //  scaled by the parameter's range: the axis is logarithmic in
+            //  frequency and the parameter is a note, so a range fraction per
+            //  pixel drifts (measured 64.2px of travel for a 60px drag). Down
+            //  keeps fxdrag::apply's arithmetic, which is exact here because
+            //  that axis *is* linear in resonance.
+            const auto& axes = grabs()[(size_t) h].axes;
+            bool moved = false;
+
+            if (delta.x != 0 && ! axes.across.empty())
+            {
+                const float hz0 = fxview::hzForNoteValue (engineRawValue (proc_, axes.across));
+                const double hz1 = fxview::hzForX (plot_, fxview::xForHz (plot_, hz0) + (float) delta.x);
+                moved = fxview::nudge (proc_, axes.across,
+                                       fxview::noteForHz (hz1) - fxview::noteForHz (hz0)) || moved;
+            }
+
+            if (delta.y != 0 && ! axes.down.empty())
+                moved = fxview::nudge (proc_, axes.down,
+                                       -(float) delta.y * fxview::rangeOf (axes.down)
+                                           / juce::jmax (1.0f, plot_.getHeight())) || moved;
+
+            if (! moved)
                 return false;
 
             // The gesture, not only its result: a drag that changed nothing and
@@ -11425,6 +11491,48 @@ namespace osui
 
         void syncFromEngine() override
         {
+            //  ---- the drag chain, proved from inside -----------------------
+            //
+            //  Mouse injection on this machine stopped reaching the app's
+            //  components on 2026-11-15, so what a hand would do is done here
+            //  instead: the same moveGrab the pointer calls, with a known
+            //  travel, and both the parameter and the handle's position read
+            //  back. A handle that moves 60px for a 60px drag is "跟手"; one
+            //  that moves 30 is not, and the two failures - the parameter not
+            //  being written at all, and the handle being placed on a different
+            //  number than the one the drag writes - look identical on screen.
+            if (! selftest_ && std::getenv ("ERRA_FX_SELFTEST") != nullptr
+                && editable() && ! grabs().empty())
+            {
+                selftest_ = true;
+
+                const std::string across = prefix_ + "cutoff";
+                const std::string down   = prefix_ + secondParam_;
+
+                const float c0 = engineRawValue (proc_, across);
+                const float r0 = engineRawValue (proc_, down);
+                const auto  p0 = grabs()[0].at;
+
+                moveGrab (0, { 60, 0 });
+                rebuildGrabs();
+                const auto  p1 = grabs()[0].at;
+                const float c1 = engineRawValue (proc_, across);
+
+                moveGrab (0, { 0, -40 });
+                rebuildGrabs();
+                const auto  p2 = grabs()[0].at;
+                const float r1 = engineRawValue (proc_, down);
+
+                moddrag::trace ("selftest  cut " + juce::String (c0, 2) + " -> " + juce::String (c1, 2)
+                                + "  reso " + juce::String (r0, 4) + " -> " + juce::String (r1, 4)
+                                + "  x " + juce::String (p0.x, 1) + " -> " + juce::String (p1.x, 1)
+                                + "  (moved " + juce::String (p1.x - p0.x, 1) + " for dx 60)"
+                                + "  y " + juce::String (p0.y, 1) + " -> " + juce::String (p2.y, 1)
+                                + "  (moved " + juce::String (p2.y - p0.y, 1) + " for dy -40)"
+                                + "  plot " + juce::String (plot_.getWidth(), 0)
+                                + "x" + juce::String (plot_.getHeight(), 0));
+            }
+
             Settings s = readSettings (prefix_);
             Settings o = readSettings (otherPrefix_);
             const bool otherChanged = ! o.sameAs (other_);
@@ -11876,6 +11984,9 @@ namespace osui
         std::string gatePrefix_;
         Settings shown_;
         Settings other_;
+        //  Set once by the in-app drag check above; a member so the check runs
+        //  on the first tick that has both a layout and a gesture, not every one.
+        bool selftest_ = false;
         // The merged column draws both filters; the dock tile and any other
         // single-filter home keep the picture to themselves.
         bool otherOnScreen_ = true;
