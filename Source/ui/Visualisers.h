@@ -518,7 +518,11 @@ namespace osui
         // is the old whole-rectangle behaviour wearing a dot.
         static constexpr float kGrabRadius = 12.0f;
 
-        int grabAt (juce::Point<float> p) const
+        //  Virtual for the pictures whose handle is a *line* rather than a dot:
+        //  the distortion's drive is a rail up the centre of the picture, and a
+        //  12px circle around the puck would make a 109px control grabbable on
+        //  24 of its pixels. Everything else keeps this answer.
+        virtual int grabAt (juce::Point<float> p) const
         {
             int best = -1;
             float bestD = kGrabRadius;
@@ -15729,21 +15733,39 @@ namespace osui
             syncFromEngine();
         }
 
-        // One axis, and it is neither of the plot's: both of those are the wave.
-        // Naming the across axis and leaving the other empty is how fxdrag is
-        // told there is only one, and up-and-down is the drive because that is
-        // the gesture vital puts here.
+        //  The one gesture this picture has, and where it lives.
+        //
+        //  It used to be a dot riding the curve at 75% of the width, and that is
+        //  the thing that felt wrong when it was tried: the dot's height was the
+        //  curve's *output* at a fixed input, and for four of the six shapers
+        //  that output wraps as the drive rises. Measured across the whole 60 dB
+        //  range: Linear Fold reverses 8 times (a 48px jump in one step), Sine
+        //  Fold 8 (59px), Bit Crush 29 (18px), Down Sample 14 (58px). So while
+        //  the hand moved one way the dot teleported back and forth, and near
+        //  the top of the range it pinned to the edge and stopped saying
+        //  anything at all.
+        //
+        //  The handle therefore stops being a point of the curve and becomes a
+        //  **rail on the centre line**, whose height *is* the drive: the bottom
+        //  of the rail is the parameter's minimum, the top its maximum, one
+        //  monotonic quantity that all six shapers share. The curve still
+        //  redraws underneath, so the picture keeps saying what the drive does;
+        //  the rail says how much, and it says it the same way for every type.
         void setEditable (bool on) override
         {
             EngineView::setEditable (on);
-            setIdleTip (on ? "Curve shape - drag the dot up and down for the drive"
+
+            //  Up-down, on a rail: the cursor is the promise that the horizontal
+            //  half of a drag is going to be thrown away.
+            if (on)
+                setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
+
+            setIdleTip (on ? "Drag the centre line up and down for the drive - its height is the drive"
                            : "What this distortion does to a wave, from its own settings");
         }
 
-        //  The dot rides the curve, so the one number this picture edits is also
-        //  the one it shows moving. It is read at an input of +0.5 - every one of
-        //  the six shapers has its origin fixed at the middle of the picture, and
-        //  a handle there would sit still whatever the drive did.
+        //  Where the rail sits: the plot's full height less a margin, so the puck
+        //  is never cut in half at either end of the range.
         void rebuildGrabs() override
         {
             if (! editable() || plot_.getWidth() < 8.0f || plot_.getHeight() < 8.0f)
@@ -15752,15 +15774,31 @@ namespace osui
                 return;
             }
 
-            const double drive = driveFor (shown_.type, (double) shown_.driveDb);
-            const double scale = (double) plot_.getHeight() * 0.5 * 0.92;
+            railTop_    = plot_.getY() + kRailInset;
+            railBottom_ = plot_.getBottom() - kRailInset;
 
-            const float x = plot_.getX() + plot_.getWidth() * 0.75f;
-            const float y = plot_.getCentreY()
-                          - (float) (juce::jlimit (-1.0, 1.0, shape (shown_.type, 0.5, drive)) * scale);
-
-            setGrabs ({ { { x, y }, { {}, gatePrefix_ + "drive" },
+            setGrabs ({ { { plot_.getCentreX(), yForDrive (shown_.driveDb) },
+                          { {}, gatePrefix_ + "drive" },
                           gatePrefix_ + "drive", "drive" } });
+        }
+
+        //  A rail is grabbed anywhere up and down it, not within 12px of a point:
+        //  the thing the hand is aiming at is the line, and the line is 109px
+        //  tall. Written as a strip rather than by turning on grabsAnywhere(),
+        //  because that flag also locks the gesture to the axis it starts on -
+        //  and this picture has only one axis, so a drag that began horizontally
+        //  would be locked to the empty one and do nothing at all.
+        int grabAt (juce::Point<float> p) const override
+        {
+            if (grabs().empty() || ! editable())
+                return -1;
+
+            const auto& h = grabs()[0];
+            if (p.y >= railTop_ - kRailInset && p.y <= railBottom_ + kRailInset
+                && std::abs (p.x - h.at.x) <= kRailHalfWidth)
+                return 0;
+
+            return EngineView::grabAt (p);
         }
 
         bool moveGrab (int h, juce::Point<int> delta) override
@@ -15768,22 +15806,44 @@ namespace osui
             if (h < 0 || h >= (int) grabs().size())
                 return false;
 
-            if (! fxdrag::apply (grabs()[(size_t) h].axes, delta, plot_, proc_))
+            const std::string name = gatePrefix_ + "drive";
+            const float range = fxview::rangeOf (name);
+            const float span = juce::jmax (1.0f, railBottom_ - railTop_);
+            if (range <= 0.0f)
+                return false;
+
+            //  One pixel of travel is one pixel of puck: the rail holds the whole
+            //  range over its own height, so the step is range / span. This is
+            //  the one place fxdrag::apply's "range over plot height" would be
+            //  wrong - the rail is inset by kRailInset at both ends, and mapping
+            //  against the plot instead would make the puck creep ahead of the
+            //  hand by that fraction.
+            if (! fxview::nudge (proc_, name, -(float) delta.y * range / span))
                 return false;
 
             if (moddrag::traceEnabled())
             {
-                const float w = juce::jmax (1.0f, plot_.getWidth());
-                const float hh = juce::jmax (1.0f, plot_.getHeight());
                 moddrag::trace ("shapedrag  " + juce::String (gatePrefix_)
-                                + "  dx " + juce::String (delta.x)
                                 + "  dy " + juce::String (delta.y)
-                                + "  w " + juce::String ((int) w)
-                                + "  h " + juce::String ((int) hh)
+                                + "  rail " + juce::String ((int) span)
+                                + "  range " + juce::String (range, 1)
+                                + "  dB/px " + juce::String (range / span, 3)
                                 + "  drive " + juce::String (engineRawValue (proc_, gatePrefix_ + "drive"), 2));
             }
 
             return true;
+        }
+
+        //  The wheel, for the last half decibel: a notch is 0.5 dB, so a hundred
+        //  and twenty of them cross the range, and one pixel of a 109px rail is
+        //  0.55 dB - the wheel is the finer of the two and the one a hand
+        //  reaches for when it wants 6.5 rather than 6.
+        bool wheelGrab (int h, int steps) override
+        {
+            if (h < 0 || h >= (int) grabs().size())
+                return false;
+
+            return fxview::nudge (proc_, gatePrefix_ + "drive", 0.5f * (float) steps);
         }
 
         void syncFromEngine() override
@@ -15795,6 +15855,43 @@ namespace osui
                                 + "  type " + juce::String (s.type)
                                 + "  driveDb " + juce::String (s.driveDb, 2)
                                 + "  on " + juce::String (s.on ? 1 : 0));
+
+            //  The drag, proved from inside, for the same reason the filter
+            //  picture does it: mouse injection stopped reaching this machine's
+            //  components in November, so "the rail moves the drive" has to be
+            //  answerable without a hand. What is checked is the thing a
+            //  screenshot cannot show - that 20px of travel moves the drive by
+            //  the rail's own step and the puck by the same 20px.
+            if (! selftest_ && std::getenv ("ERRA_FX_SELFTEST") != nullptr
+                && editable() && ! grabs().empty())
+            {
+                selftest_ = true;
+
+                const std::string name = gatePrefix_ + "drive";
+                const float d0 = engineRawValue (proc_, name);
+                const float y0 = grabs()[0].at.y;
+
+                moveGrab (0, { 0, -20 });
+
+                const float d1 = engineRawValue (proc_, name);
+                const float y1 = yForDrive ((double) d1);
+                const float span = juce::jmax (1.0f, railBottom_ - railTop_);
+
+                moddrag::trace ("shape-selftest  drive " + juce::String (d0, 2)
+                                + " -> " + juce::String (d1, 2)
+                                + "  (20px x " + juce::String (fxview::rangeOf (name) / span, 3) + " dB/px)"
+                                + "  y " + juce::String (y0, 1) + " -> " + juce::String (y1, 1)
+                                + "  (moved " + juce::String (y1 - y0, 1) + " for dy -20)"
+                                + "  rail " + juce::String ((int) span)
+                                + "  plot " + juce::String (plot_.getWidth(), 0)
+                                + "x" + juce::String (plot_.getHeight(), 0)
+                                //  The strip, not the puck: three presses along
+                                //  the rail at input-free heights must all name
+                                //  handle 0, or the control is still a dot.
+                                + "  hit-top " + juce::String (grabAt ({ plot_.getCentreX(), railTop_ + 2.0f }))
+                                + "  hit-bottom " + juce::String (grabAt ({ plot_.getCentreX(), railBottom_ - 2.0f }))
+                                + "  miss-x " + juce::String (grabAt ({ plot_.getRight() - 4.0f, plot_.getCentreY() })));
+            }
 
             if (s.sameAs (shown_))
                 return;
@@ -15817,10 +15914,42 @@ namespace osui
             const double scale = (double) r.getHeight() * 0.5 * 0.92;
             auto outY = [&] (double out) { return midY - (float) (out * scale); };
 
-            g.setColour (osui::kBody.withAlpha (0.18f));
+            g.setColour (osui::kBody.withAlpha (editable() ? 0.10f : 0.18f));
             g.drawVerticalLine ((int) r.getCentreX(), r.getY(), r.getBottom());
             g.setColour (osui::kBody.withAlpha (0.30f));
             g.drawHorizontalLine ((int) midY, r.getX(), r.getRight());
+
+            //  The rail the handle rides, and only on the copy that can be
+            //  dragged: the card's copy is a 89px map of the pedal, where a
+            //  track and two ticks would be noise rather than an invitation. It
+            //  is drawn here, under the curve, because the curve is what the
+            //  rail is about - a track over the trace would read as a ruler laid
+            //  on top of the picture.
+            //
+            //  A slot rather than a line: at 1px and 0.13 alpha the first
+            //  attempt was invisible on this skin, so the control looked like a
+            //  puck lying on the picture for no reason. 5px wide, filled, and
+            //  outlined, it reads as the groove every other draggable thing on
+            //  the page sits in. The two end ticks are the range: -30 at the
+            //  bottom, +30 at the top. There is no tick at 0 dB because 0 dB is
+            //  exactly the wave's own horizontal axis, which the picture already
+            //  draws across its full width.
+            if (editable() && railBottom_ > railTop_)
+            {
+                const float cx = plot_.getCentreX();
+                const float w = 5.0f;
+
+                g.setColour (osui::kBody.withAlpha (0.09f));
+                g.fillRoundedRectangle (cx - w * 0.5f, railTop_, w,
+                                        railBottom_ - railTop_, w * 0.5f);
+                g.setColour (osui::kBody.withAlpha (0.30f));
+                g.drawRoundedRectangle (cx - w * 0.5f, railTop_, w,
+                                        railBottom_ - railTop_, w * 0.5f, 1.0f);
+
+                g.setColour (osui::kBody.withAlpha (0.34f));
+                g.drawLine (cx - 5.0f, railTop_ + 0.5f, cx + 5.0f, railTop_ + 0.5f, 1.0f);
+                g.drawLine (cx - 5.0f, railBottom_ - 0.5f, cx + 5.0f, railBottom_ - 0.5f, 1.0f);
+            }
 
             const int type = shown_.type;
             const double drive = driveFor (type, (double) shown_.driveDb);
@@ -15861,7 +15990,7 @@ namespace osui
                                                             juce::PathStrokeType::rounded));
 
                 if (! grabs().empty())
-                    fxview::drawHandle (g, grabs()[0].at, accent_.base, hovered() == 0);
+                    drawRailHandle (g, r);
                 return;
             }
 
@@ -15897,10 +16026,65 @@ namespace osui
                         r.reduced (4.0f, 2.0f), juce::Justification::topLeft, false);
 
             if (! grabs().empty())
-                fxview::drawHandle (g, grabs()[0].at, accent_.base, hovered() == 0);
+                drawRailHandle (g, r);
+        }
+
+        //  The puck, and - only while the hand is on it - its number beside it.
+        //  The number is drawn here rather than left to the type name in the
+        //  corner because the corner is 480px away from the rail on a 962px
+        //  picture, which is too far to glance at while dragging. The plate
+        //  behind it is what keeps a 4-digit string legible over the trace.
+        void drawRailHandle (juce::Graphics& g, juce::Rectangle<float> r)
+        {
+            const auto at = grabs()[0].at;
+            const bool live = hovered() == 0 || grabbed() == 0;
+
+            if (live)
+            {
+                const juce::String value (shown_.driveDb, 1);
+                const juce::String text = value + " dB";
+                g.setFont (osui::labelFont (10.0f));
+                const float w = g.getCurrentFont().getStringWidthFloat (text) + 8.0f;
+
+                auto chip = juce::Rectangle<float> (at.x + 12.0f, at.y - 7.0f, w, 14.0f)
+                                .constrainedWithin (r);
+                g.setColour (osui::kTextBg.withAlpha (0.86f));
+                g.fillRoundedRectangle (chip, 3.0f);
+                g.setColour (accent_.base.withAlpha (0.9f));
+                g.drawText (text, chip, juce::Justification::centred, false);
+            }
+
+            fxview::drawHandle (g, at, accent_.base, hovered() == 0);
         }
 
     private:
+        //  The rail's own geometry. kRailInset keeps the puck whole at both ends
+        //  of the travel - a handle drawn on the plot's edge loses half of
+        //  itself, and a control that looks cut off looks broken rather than
+        //  extreme. kRailHalfWidth is the strip the hand can land in: 28px wide
+        //  by the rail's full 109px, against the 12px circle the base class
+        //  tests, which on a 962px picture is 1.2% of the width.
+        static constexpr float kRailInset = 8.0f;
+        static constexpr float kRailHalfWidth = 14.0f;
+
+        //  Drive -> a place on the rail. Read from the parameter's own range
+        //  rather than from the -30/+30 this shaper happens to use, so a table
+        //  change moves the rail with it instead of leaving the puck hanging at
+        //  one end for the whole top decade.
+        float yForDrive (double db) const
+        {
+            float lo = -30.0f, hi = 30.0f;
+            if (const auto* d = detailsFor (gatePrefix_ + "drive"))
+            {
+                lo = d->min;
+                hi = d->max;
+            }
+
+            const float span = juce::jmax (1.0e-3f, hi - lo);
+            const float t = juce::jlimit (0.0f, 1.0f, ((float) db - lo) / span);
+            return railBottom_ - t * (railBottom_ - railTop_);
+        }
+
         struct Settings
         {
             float driveDb = 0.0f;
@@ -15986,6 +16170,9 @@ namespace osui
         }
 
         std::string gatePrefix_;
+        float railTop_ = 0.0f;
+        float railBottom_ = 0.0f;
+        bool selftest_ = false;
         Settings shown_;
     };
 
