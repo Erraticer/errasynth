@@ -1773,12 +1773,22 @@ namespace osui
                 g.setColour (screenBg());
                 g.fillRect (r);
 
-                //  顺序由解析处定死：0=shape 1=depth 2=shift。
+                //  顺序由解析处定死：0=shape 1=depth 2=shift 3=mix。
                 const int   shapeIdx = juce::jlimit (0, 5,
                                                      (int) std::round (rawAt (0)));
                 const float depth    = juce::jlimit (0.0f, 1.0f, rawAt (1));
                 const float shiftRaw = rawAt (2);
                 const float shift    = shiftRaw - std::floor (shiftRaw);
+
+                //  ★ mix 是第 4 条（2026-11-16 才回到卡片上）。缺它就当 1.0 ——
+                //    一张老 sidecar 配新 .dsp 时窗口画"全部湿"，而不是画成平线。
+                const float mix = watch_.size() > 3
+                                      ? juce::jlimit (0.0f, 1.0f, rawAt (3))
+                                      : 1.0f;
+
+                //  听到的那条：dsp 里 g = 1 − (depth·mix)·shapeOf(u)。
+                //  mix 与 depth 只以乘积出现，所以这里是"同一个数"的两种操作方式。
+                const float heard = depth * mix;
 
                 float top = r.getY() + 6.0f;
                 float bot = r.getBottom() - 6.0f;
@@ -1813,36 +1823,58 @@ namespace osui
                 //  500 px 的窗口里会把它画成一条斜线，看着像"慢慢压下去"。
                 const int steps = juce::jlimit (48, 480, (int) std::round (span));
 
-                juce::Path curve;
-                for (int i = 0; i <= steps; ++i)
+                //  一条包络。抽成 lambda 是因为下面要画**两遍**：一遍是听到的
+                //  那条（depth·mix），一遍是正在拖的那个 depth（mix<1 时的虚影）。
+                auto envelope = [&] (float d)
                 {
-                    const float f  = (float) i / (float) steps;
-                    const float ph = f + shift;
-                    const float gain = DuckCurve::gain (shapeIdx, depth, ph - std::floor (ph));
+                    juce::Path p;
+                    for (int i = 0; i <= steps; ++i)
+                    {
+                        const float f  = (float) i / (float) steps;
+                        const float ph = f + shift;
+                        const float gain = DuckCurve::gain (shapeIdx, d, ph - std::floor (ph));
 
-                    const float x = x0 + span * f;
-                    const float y = bot - (bot - top) * gain;
+                        const float x = x0 + span * f;
+                        const float y = bot - (bot - top) * gain;
 
-                    if (i == 0)
-                        curve.startNewSubPath (x, y);
-                    else
-                        curve.lineTo (x, y);
+                        if (i == 0)
+                            p.startNewSubPath (x, y);
+                        else
+                            p.lineTo (x, y);
+                    }
+                    return p;
+                };
+
+                const juce::Path heardCurve = envelope (heard);
+
+                //  ★ 虚影：mix < 1 时另画一条 depth 本身的包络。
+                //
+                //    depth 在这块窗里是**上下拖**的那条数；mix 拉小之后实心曲线
+                //    被压平，这时候再拖 depth 就没有可见反馈（"我拖了它不动"）。
+                //    所以让另一条线一直标着"你正在拖的目标"，实心那条是"你听到的"。
+                //    mix=1 时两者重合，虚影不画 —— 否则窗口里永远多一层线，
+                //    读成"这里有两件事"，而实际只有一件。
+                if (mix < 0.985f)
+                {
+                    g.setColour (inkHi().withAlpha (0.22f));
+                    g.strokePath (envelope (depth), juce::PathStrokeType (1.0f));
                 }
-                //  填充 = 被压掉的面积。透明度跟 depth 走，所以"深度"在
+
+                //  填充 = 被压掉的面积。透明度跟 heard 走，所以"压了多少"在
                 //  看清曲线形状之前就能估出来。
                 juce::Path area;
-                area.addPath (curve);
+                area.addPath (heardCurve);
                 area.lineTo (x0 + span, bot);
                 area.lineTo (x0, bot);
                 area.closeSubPath();
 
-                g.setColour (juce::Colour (0xffc686e6).withAlpha (0.07f + 0.16f * depth));
+                g.setColour (juce::Colour (0xffc686e6).withAlpha (0.07f + 0.16f * heard));
                 g.fillPath (area);
 
                 g.setColour (inkHi().withAlpha (0.92f));
-                g.strokePath (curve, juce::PathStrokeType (1.6f,
-                                                           juce::PathStrokeType::curved,
-                                                           juce::PathStrokeType::rounded));
+                g.strokePath (heardCurve, juce::PathStrokeType (1.6f,
+                                                                juce::PathStrokeType::curved,
+                                                                juce::PathStrokeType::rounded));
 
                 //  ★ 可发现性：一块能拖的窗如果看不出能拖，就等于不能拖。
                 //    常驻一行极淡的说明（alpha 0.20），悬停/拖动时提到 0.55 ——
@@ -5000,6 +5032,26 @@ namespace osui
                         knobParams.push_back (idx);
                 }
 
+                //  `hidden`：**宿主每块重写**的参数（duck 的 `tempo`）。
+                //
+                //  ★ 2026-11-16（用户："我在 daw 里应该是可以取到宿主的 tempo 的…
+                //    这样其实那个 rate 就没必要了"）：速度由宿主喂进来以后，`tempo`
+                //    就是一个"自己会动的数"—— 它每块被写一次，界面上一颗
+                //    tempo 旋钮会立刻被覆盖回去。摆一颗拧不动的旋钮就是骗人，
+                //    所以它连格位都不该有。
+                //
+                //  ★ 这一条**不被** `param` 声明顶替（与 range / eq / chips 相反）：
+                //    其余几条是"换个地方操作同一个值"，而这里根本没有可操作的
+                //    东西 —— 值是宿主写的，人能做的只有别去动它。
+                if (const auto arr = root.getProperty ("canvas", juce::var())
+                                         .getProperty ("hidden", juce::var());
+                    arr.isArray())
+                {
+                    for (const auto& nameVar : *arr.getArray())
+                        if (const int idx = paramIndexByName (nameVar.toString()); idx >= 0)
+                            widgetParams_.push_back (idx);
+                }
+
                 for (const auto& itemVar : *itemsVar.getArray())
                 {
                     //  `keys`：12 个音级永远不建旋钮，它们只有琴键一种样子。
@@ -5379,7 +5431,11 @@ namespace osui
 
                         if (wantDuck)
                         {
-                            for (const char* name : { "shape", "depth", "shift" })
+                            //  ★ 顺序定死：0=shape 1=depth 2=shift 3=mix。
+                            //    前三条是"能拖的东西"（drag 用 1 / 2），第四条
+                            //    只是画曲线时要乘上去（2026-11-16 起 mix 回到
+                            //    卡片上，见 paintDuck 里的"听到的 vs 在拖的"）。
+                            for (const char* name : { "shape", "depth", "shift", "mix" })
                             {
                                 const int pi = host_.findParameter (name);
                                 if (pi < 0)
@@ -5393,7 +5449,7 @@ namespace osui
                                 inputs.emplace_back (pi, userModSlotName (host_.slot(), pi));
                             }
 
-                            if (inputs.size() != 3)
+                            if (inputs.size() != 4)
                                 continue;
                         }
                         else

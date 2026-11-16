@@ -147,8 +147,7 @@ class UserModuleHost {
   int findParameter(const std::string& address_or_label) const;
 
   // 写：只存原子值，process 的块边界才下发到 DSP（RT 安全，任意线程可调）
-  void  setParameter(int i, float value);
-  bool  setParameterByName(const std::string& name, float value);
+  void  setParameter(int i, float value);  bool  setParameterByName(const std::string& name, float value);
   void  setParameterNormalized(int i, float t) {
     if (i >= 0 && i < numParameters()) setParameter(i, params_[i].fromNormalized(t));
   }
@@ -165,6 +164,26 @@ class UserModuleHost {
   float pendingValueByName(const std::string& name) const {
     const int i = findParameter(name); return (i >= 0) ? pendingValue(i) : 0.f;
   }
+
+  // ★ 宿主注入的"传送带"值：DAW 的速度（BPM）。
+  //
+  //   为什么是**参数**而不是一个新接口：Faust 的 wasm 模块只有三个口子 ——
+  //   音频输入、参数、表头。宿主要往 DSP 里塞任何运行时数值，唯一通路就是
+  //   setParamValue()，也就是"某个参数"（01_duck_design.md §3.1）。
+  //   Vital 自己也是这么做的：宿主把 BPM 写进全局控制量 `beats_per_minute`，
+  //   所有 tempo 同步的 LFO / delay 都读它（synth_parameters.cpp:61）。
+  //   模块这边没有"全局控制量"这种共享命名空间，所以每个模块自带一个同名参数。
+  //
+  //   模块没有 tempo 参数时（tempo_param_ < 0）什么也不做 —— 这条通路对所有
+  //   模块可选，不是 duck_shape 专属。
+  //
+  //   ★ 别给这个参数挂调制：它每块被重写，调制和手拖都会被覆盖。
+  //   ★ 只写原子，真正下发在模块自己的块边界（与 setParameter 同一条路）。
+  void setHostTempo(float bpm) {
+    if (tempo_param_ >= 0) setParameter(tempo_param_, bpm);
+  }
+  // 该模块是否有 tempo 参数（-1 = 没有）。UI 用它决定要不要把这条参数藏起来。
+  int hostTempoParameter() const { return tempo_param_; }
 
   // ======================= 音频线程 =======================
 
@@ -272,6 +291,9 @@ class UserModuleHost {
   UserModuleInfo             info_;
   std::vector<UserParamInfo> params_;
   std::vector<UserMeterInfo> meters_;
+
+  // 宿主每块写入的那条参数（"tempo"），load 时解析一次；-1 = 本模块没有。
+  int tempo_param_ = -1;
 
   // ---- wasm ----
   std::vector<uint8_t>         wasm_bytes_;

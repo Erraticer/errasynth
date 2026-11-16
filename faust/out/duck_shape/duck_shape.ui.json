@@ -1,6 +1,7 @@
 {
   "canvas": {
     "rows": 2,
+    "hidden": ["tempo"],
     "items": [
       {
         "viz": "shape",
@@ -14,8 +15,8 @@
         "rect": [0.008, 0.650, 0.800, 0.330]
       },
       {
-        "knobs": ["rate"],
-        "labels": { "rate": "RATE" },
+        "knobs": ["mix"],
+        "labels": { "mix": "MIX" },
         "rect": [0.822, 0.090, 0.098, 0.640]
       }
     ]

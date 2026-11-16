@@ -5794,6 +5794,21 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
 
         const double hostBpm = uiBpm_.load (std::memory_order_relaxed);
         const double bpm     = hostBpm > 0.0 ? hostBpm : internalBpm_;
+
+        // ★ 2026-11-16：把速度送给用户模块（duck_shape 的 `tempo` 参数）。
+        //   同一个 bpm 上面已经喂给引擎了（setBpm → beats_per_minute 控制量，
+        //   tempo 同步的 LFO / delay 读的就是它）；这里是同一条路上的第二个
+        //   消费者，所以模块和 LFO 的"一拍"完全一致。
+        //
+        //   放在这里而不是块尾：chain->process() 在这次 processBlock 更深处
+        //   （engine → UserModuleRack::processWithInput → chain->process），
+        //   chain 里的 process 只读这一个原子，所以只要在渲染之前写进去就行。
+        //
+        //   读 userChain.get() 与 attachUserModuleChain() 用的是同一个前提：
+        //   那个 unique_ptr 只在音频停着的时候被 reset（见 ~/prepareToPlay）。
+        if (auto* chain = getUserModuleChain())
+            chain->setHostTempo ((float) bpm);
+
         const double rate    = juce::jmax (1.0, AudioProcessor::getSampleRate());
         const double blockPpq = (double) totalSamples * bpm / 60.0 / rate;
         const bool   playing = hostBpm > 0.0

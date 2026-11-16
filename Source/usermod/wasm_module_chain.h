@@ -137,6 +137,26 @@ class WasmModuleChain : public vital::UserModuleChain {
   std::vector<int> activeModuleIds() const;
   std::string describe() const;
 
+  // ======================= 宿主速度（BPM）=======================
+  //
+  //  ★ 2026-11-16（用户："我在 daw 里应该是可以取到宿主的 tempo 的"）：
+  //    PluginProcessor::processBlock 每块把 DAW 的速度（没有宿主时钟时用
+  //    内部 BPM）打到这个原子上，音频线程在 process() 里推给每个活动模块的
+  //    `tempo` 参数（见 UserModuleHost::setHostTempo）。
+  //
+  //    为什么绕这么一圈而不是让模块去问宿主：Faust wasm 模块只有"音频/参数/
+  //    表头"三个口子，没有任何回调可调（01_duck_design.md §3.1）。
+  //
+  //    为什么写**原子**而不是直接遍历模块：这个函数在音频线程之外被调用，
+  //    遍历 active_ 只能在音频线程做（所有权规则与 setParameter 相同）。
+  //    读一次原子、推一次参数，都是每块常数开销。
+  //
+  //    ★ 顺序上必须落在 UserModuleRack::pushSlotValues() **之后**：
+  //      rack 先按槽位推值、再调 chain->process()，所以在这里写 tempo 是
+  //      后写的那个，不会被同块里的槽位推值盖掉。
+  void setHostTempo(float bpm) { host_tempo_.store(bpm, std::memory_order_relaxed); }
+  float hostTempo() const { return host_tempo_.load(std::memory_order_relaxed); }
+
  private:
   enum CmdKind { kCmdAdd, kCmdMove };
 
@@ -169,6 +189,10 @@ class WasmModuleChain : public vital::UserModuleChain {
   int                          active_ids_[kMaxModules] = {0};
   std::atomic<int>             active_count_{0};
   std::atomic<uint64_t>        block_count_{0};
+
+  // 宿主速度，见 setHostTempo()。0 = 还没有人写过（此时不推，模块用自己的
+  // 默认 tempo），所以"未初始化"和"真的 0 BPM"不会混在一起。
+  std::atomic<float>           host_tempo_{0.f};
 
   // Slot -> module, for setParameter().  Audio-thread only, exactly like
   // active_, and for the same reason: both are written in applyCommands() and

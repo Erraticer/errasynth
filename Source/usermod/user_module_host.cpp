@@ -243,6 +243,13 @@ bool UserModuleHost::loadFromBytes(const uint8_t* wasm, size_t size, const std::
 
   if (!parseMetadata(json_meta)) return false;
 
+  // ★ 宿主每块要写的那条参数，在这里解析**一次**。
+  //   不能在 process 里 findParameter：那是对 params_ 的一次字符串比较遍历，
+  //   放在块率上就是每块 6~20 次 strcmp × 每个模块。
+  //   找不到（模块没有 tempo 参数）时留 -1，setHostTempo 就是个空操作 ——
+  //   这条通路对所有模块可选，glitch_crush / lofi_tape 什么都不会变。
+  tempo_param_ = findParameter("tempo");
+
   wasm_bytes_.assign(wasm, wasm + size);
 
   wasmtime_error_t* err =

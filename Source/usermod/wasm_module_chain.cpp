@@ -351,6 +351,19 @@ void WasmModuleChain::process(const float* const* audio_in, float* const* audio_
   //         active_ is modified) ----
   applyCommands();
 
+  // ---- 1b) 宿主速度：每块推一次，紧跟在结构变更之后、跑音频之前 ----
+  //
+  //  位置是**故意的**：UserModuleRack::processWithInput 的顺序是
+  //  pushSlotValues(chain) → chain->process()。所以这里写 tempo 一定晚于
+  //  同一块的槽位推值，不会被 `user_mod_N_param_k` 的旧值盖掉。
+  //
+  //  只在 host_tempo_ > 0 时推：0 表示"宿主还没报过速度"，那时候模块自己的
+  //  默认 tempo（120）才是对的，把它写成 0 会被夹到参数的 min（20 BPM）。
+  if (const float bpm = host_tempo_.load(std::memory_order_relaxed); bpm > 0.f) {
+    for (UserModuleHost* host : active_)
+      if (host != nullptr) host->setHostTempo(bpm);
+  }
+
   // ---- 2) run the chain through ping-pong buffers ----
   if (active_.empty()) {
     for (int c = 0; c < channels; ++c)
