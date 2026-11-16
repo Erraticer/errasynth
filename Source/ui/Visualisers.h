@@ -664,6 +664,7 @@ namespace osui
         bool noteDown (const juce::MouseEvent& e)
         {
             last_ = e.getPosition();
+            pressPos_ = last_;
             grabbed_ = grabAt (e.position.toFloat());
 
             //  Which handle a press found, and how many existed to find. A
@@ -684,10 +685,54 @@ namespace osui
                 return false;
             }
 
+            //  A picture that says "press anywhere" takes the nearest handle
+            //  when the hand missed: 12px of a 962px picture is a target a hand
+            //  misses more often than it hits, and a press that does nothing is
+            //  indistinguishable from a picture that cannot be dragged. The
+            //  right button is excluded - that one opens a menu on the handle
+            //  the hand actually named, not on the nearest one.
+            if (grabbed_ < 0 && grabsAnywhere() && ! grabs_.empty())
+                grabbed_ = nearestGrab (e.position.toFloat());
+
             return grabbed_ >= 0;
         }
 
-        void noteUp() { grabbed_ = -1; }
+        void noteUp()
+        {
+            grabbed_ = -1;
+            lockAxis_ = 0;
+        }
+
+        //  Whether a press anywhere counts as taking hold of the picture, rather
+        //  than only a press on a handle. False by default: a picture whose
+        //  handles are a set of separate landmarks (an equaliser's three bands)
+        //  must not treat a press between them as a grab of the nearest one, and
+        //  the eight unchanged views keep the behaviour they were tuned with.
+        //
+        //  The filter response turns it on because it has exactly one handle and
+        //  no way to be sure you found it. See noteDown and mouseDrag for what
+        //  else this switches on - the nearest handle, and the axis lock.
+        virtual bool grabsAnywhere() const { return false; }
+
+        //  The handle the hand is closest to, ignoring the hit radius. Only
+        //  meaningful when grabsAnywhere() is true, and only correct with at
+        //  least one handle.
+        int nearestGrab (juce::Point<float> p) const
+        {
+            int best = -1;
+            float bestDistance = std::numeric_limits<float>::max();
+
+            for (int i = 0; i < (int) grabs_.size(); ++i)
+            {
+                const float d = grabs_[(size_t) i].at.getDistanceFrom (p);
+                if (d < bestDistance)
+                {
+                    bestDistance = d;
+                    best = i;
+                }
+            }
+            return best;
+        }
 
         bool resetGrabAt (juce::Point<float> p)
         {
@@ -772,8 +817,44 @@ namespace osui
                 return;
 
             const auto pos = e.getPosition();
-            const juce::Point<int> delta = pos - last_;
+            const juce::Point<int> raw = pos - last_;
             last_ = pos;
+
+            if (raw.isOrigin())
+                return;
+
+            //  One axis at a time, decided by the first movement and held until
+            //  the button comes up. Two reasons, both measured rather than
+            //  argued: a hand pulling a cutoff sideways always drifts a few
+            //  pixels vertically, and with both axes live that drift quietly
+            //  rewrote the resonance on every drag; and a diagonal is never what
+            //  someone means when the picture is a filter sweep. The lock only
+            //  applies to the pictures that accept a press anywhere - the ones
+            //  whose handle still has to be hit are precise by design and keep
+            //  the two-axis feel they were built for.
+            juce::Point<int> delta = raw;
+            if (grabsAnywhere())
+            {
+                //  The direction is decided from the *total* travel since the
+                //  press, not from this event: the first event of a drag is one
+                //  or two pixels long and its slope is noise, so a lock taken
+                //  there picks the axis by coin flip. Below the threshold
+                //  nothing moves, which costs the drag three pixels of its
+                //  length and saves it from becoming a vertical drag because the
+                //  hand was a pixel off.
+                if (lockAxis_ == 0)
+                {
+                    const juce::Point<int> total = pos - pressPos_;
+                    if (std::abs (total.x) + std::abs (total.y) < 3)
+                        return;
+                    lockAxis_ = std::abs (total.x) >= std::abs (total.y) ? 1 : 2;
+                }
+
+                if (lockAxis_ == 1)
+                    delta.y = 0;
+                else
+                    delta.x = 0;
+            }
 
             if (delta.isOrigin() || ! moveGrab (grabbed_, delta))
                 return;
@@ -860,7 +941,9 @@ namespace osui
         std::vector<Grab> grabs_;
         int grabbed_ = -1;      // the handle a drag is holding, or -1
         int hover_ = -1;        // the handle under the pointer, or -1
+        int lockAxis_ = 0;      // 0 undecided, 1 across only, 2 up/down only
         juce::Point<int> last_; // where the pointer was on the previous event
+        juce::Point<int> pressPos_;  // ...and where it went down, for the axis lock
         juce::String idleTip_;  // the picture's own tooltip, put back on exit
     };
 
@@ -11310,9 +11393,36 @@ namespace osui
         void setEditable (bool on) override
         {
             EngineView::setEditable (on);
-            setIdleTip (on ? "Filter shape - drag the dot sideways for the cutoff,"
-                             " up and down for " + secondParam_
+            setIdleTip (on ? "Filter shape - drag anywhere sideways for the cutoff,"
+                             " up and down for " + secondParam_ + ", wheel for fine " + secondParam_
                            : "The shape this filter makes, from its own settings");
+        }
+
+        //  One handle and no second landmark, so a press that misses it should
+        //  still start the gesture: the alternative is a picture that looks
+        //  editable over its whole width and answers a press on 1.2% of it.
+        //  This also switches on the axis lock in mouseDrag, which is what keeps
+        //  a sideways sweep from rewriting the resonance on the way past.
+        bool grabsAnywhere() const override { return true; }
+
+        //  The wheel, for the axis the picture cannot give a pixel per pixel.
+        //  Resonance moves the peak's height, and the peak has about 22px of a
+        //  125px plot to move in, so a vertical drag is coarse by construction -
+        //  measured: a 40px drag asked for more than the axis could give and
+        //  pinned the parameter at 1.0 after 10px of visible movement. A notch
+        //  is 2% of the range, so twenty notches cover it: fine enough to place
+        //  a peak, coarse enough to cross the range without a sore wrist.
+        bool wheelGrab (int h, int steps) override
+        {
+            if (h < 0 || h >= (int) grabs().size() || secondParam_.empty())
+                return false;
+
+            return fxview::nudge (proc_, prefix_ + secondParam_, 0.02f * (float) steps);
+        }
+
+        juce::String handleTip (int) override
+        {
+            return secondParam_ == "resonance" ? "wheel: resonance" : juce::String();
         }
 
         //  One dot, at the corner: `prefix_ + "cutoff"` across and
@@ -11350,8 +11460,29 @@ namespace osui
             const float rawNote = engineRawValue (proc_, across);
             const float x = juce::jlimit (plot_.getX(), plot_.getRight(),
                                           fxview::xForHz (plot_, (double) fxview::hzForNoteValue (rawNote)));
-            const float y = plot_.getY()
-                          + plot_.getHeight() * (1.0f - fxview::normOf (proc_, down));
+
+            //  ★ On the curve, not at the resonance's fraction of its range.
+            //  The fraction version put the ring in the middle of the picture
+            //  while the corner it named sat up at the pass band - a dot with no
+            //  visible relationship to the line, which is why the picture read
+            //  as something you look at rather than something you pull.
+            //
+            //  Both coordinates are computed from the *parameters*, for the same
+            //  reason the horizontal one is: a handle is the number the drag
+            //  writes, and a handle placed from a smoothed audio readout lags the
+            //  hand. Without modulation the two are equal, so the dot sits
+            //  exactly on the line; with an LFO the curve swings past a dot that
+            //  stays where the knobs are, and it stays on the drawn line at its
+            //  own frequency rather than leaving the picture.
+            const float hzAt = fxview::hzForNoteValue (rawNote);
+            Settings base = shown_;
+            base.hz   = hzAt;
+            base.reso = engineRawValue (proc_, down);
+
+            const float y = secondParam_ == "resonance"
+                              ? fxview::yForDb (plot_, responseDbAt (base, (double) hzAt),
+                                                fxview::DbWindow::filterMagnitude())
+                              : plot_.getY() + plot_.getHeight() * (1.0f - fxview::normOf (proc_, down));
 
             setGrabs ({ { { x, y }, { across, down }, across, "cutoff" } });
         }
@@ -11379,9 +11510,24 @@ namespace osui
             }
 
             if (delta.y != 0 && ! axes.down.empty())
+            {
+                //  ★ The vertical axis stays a fraction of the *parameter*
+                //  rather than of the picture, and that is a deliberate
+                //  exception to everything above. Bisecting the curve for a
+                //  1:1 vertical drag was tried and measured: the resonance's
+                //  whole travel is about 22px of a 125px plot (the level window
+                //  spans 66dB, a peak reaches 12 of them), so a 40px drag asked
+                //  for more than the axis could give and slammed the parameter
+                //  to 1.0 after 10px of visible movement. A handle that is on
+                //  the line and a vertical drag that is one pixel per pixel
+                //  cannot both be true on this picture; the line wins, because
+                //  being able to see the handle is what makes the picture worth
+                //  dragging at all. Precision went to the wheel instead - see
+                //  wheelGrab, one notch for 2%.
                 moved = fxview::nudge (proc_, axes.down,
                                        -(float) delta.y * fxview::rangeOf (axes.down)
                                            / juce::jmax (1.0f, plot_.getHeight())) || moved;
+            }
 
             if (! moved)
                 return false;
@@ -11530,7 +11676,16 @@ namespace osui
                                 + "  y " + juce::String (p0.y, 1) + " -> " + juce::String (p2.y, 1)
                                 + "  (moved " + juce::String (p2.y - p0.y, 1) + " for dy -40)"
                                 + "  plot " + juce::String (plot_.getWidth(), 0)
-                                + "x" + juce::String (plot_.getHeight(), 0));
+                                + "x" + juce::String (plot_.getHeight(), 0)
+                                //  The press-anywhere path, which a dead mouse
+                                //  cannot exercise: a press at the far left and
+                                //  the far right of the picture must still name
+                                //  the one handle, or the gesture silently does
+                                //  nothing over 98% of the width it covers.
+                                + "  anywhere " + juce::String (grabsAnywhere() ? 1 : 0)
+                                + "  near-left " + juce::String (nearestGrab ({ plot_.getX() + 2.0f, plot_.getCentreY() }))
+                                + "  near-right " + juce::String (nearestGrab ({ plot_.getRight() - 2.0f, plot_.getCentreY() }))
+                                + "  near-far-top " + juce::String (nearestGrab ({ plot_.getX() + 2.0f, plot_.getY() + 2.0f })));
             }
 
             Settings s = readSettings (prefix_);
@@ -11797,95 +11952,22 @@ namespace osui
             // the dimmed one behind it.
             auto buildCurve = [&] (const Settings& s)
             {
-                const auto kind = filterdraw::kindFor (s.model, s.style, s.blend);
-                const int order = (s.style == 1 || s.model == 2) ? 2 : 1;
-                const double q = 0.5 + (double) s.reso * 9.5;
-
                 juce::Path p;
                 const int steps = juce::jmax (32, (int) r.getWidth());
 
-                // Combo and Phase are the two models whose shape cannot be
-                // written down as a magnitude: vital draws both with a vertex
-                // shader and, as far as the code is concerned, the GLSL *is* the
-                // filter response. So they are evaluated with the transcription
-                // beside the complex arithmetic (filterdraw::combResponseDb /
-                // phaserResponseDb) and the uniforms that
-                // FilterResponse::loadShader hands them for a *filter model*.
-                //
-                // Neither set of uniforms moves across the sweep, so both are
-                // built once here rather than inside the loop.
-                const filterdraw::CombFilterUniforms combUniforms =
-                    filterdraw::combFilterUniforms ((double) s.cutoffNote, (double) s.reso,
-                                                    (double) s.blend, s.style,
-                                                    (double) s.transpose, (double) s.mix);
-                const filterdraw::PhaserFilterUniforms phaseUniforms =
-                    filterdraw::phaserFilterUniforms ((double) s.cutoffNote, (double) s.reso,
-                                                      (double) s.blend, s.style, (double) s.mix);
-
+                //  The shape lives in responseDbAt, next to the handle that has
+                //  to sit on it - one function, so the line and the dot cannot
+                //  disagree about where the line is. That means the two shader
+                //  models rebuild their uniforms per point instead of once per
+                //  curve; the cost is a fraction of a millisecond for both
+                //  curves at 968 steps, and it buys the guarantee.
                 for (int i = 0; i <= steps; ++i)
                 {
                     const double t = (double) i / (double) steps;
                     const double hz = fxview::kFMin * std::pow (fxview::kFMax / fxview::kFMin, t);
-                    const double w = hz / juce::jmax (1.0, (double) s.hz);
-
-                    double db = 0.0;
-                    switch (kind)
-                    {
-                        case filterdraw::Kind::formant:
-                        {
-                            // Three resonant bumps, spread by the formant control.
-                            const double spacing = 1.0 + std::abs ((double) s.spread) * 1.6;
-                            db = -30.0;
-                            for (int band = 0; band < 3; ++band)
-                            {
-                                const double centre = std::pow (spacing, band - 1);
-                                const double x = std::log (w / centre) * 3.0;
-                                db = juce::jmax (db, 18.0 * (double) s.reso - 6.0 - x * x * 12.0);
-                            }
-                            break;
-                        }
-                        // The comb's second axis is the rounding selector: vital
-                        // alternates it 0/1 in runs of kCombAlternatePeriod and
-                        // draws a line strip, so what is on screen is really two
-                        // interleaved curves. y = 0.5 is the mean of those two,
-                        // which is the curve a single continuous line through the
-                        // points has to be. The period differs per host - 3 for
-                        // the filter (filter_response.h:38), 2 for the flanger
-                        // (flanger_section.h:34) - and the mean does not care.
-                        case filterdraw::Kind::comb:
-                            db = filterdraw::combResponseDb (filterdraw::shaderXForHz (hz), 0.5,
-                                                             combUniforms.midiCutoff,
-                                                             combUniforms.resonance,
-                                                             combUniforms.drive, combUniforms.mix,
-                                                             combUniforms.lowAmount,
-                                                             combUniforms.highAmount,
-                                                             combUniforms.cutoff1,
-                                                             combUniforms.cutoff2);
-                            break;
-                        case filterdraw::Kind::phaser:
-                            // The phaser's x axis is the plain 2t-1 vital lays its
-                            // own vertices out on (filter_response.cpp:135), which
-                            // is the same mapping shaderXForHz produces.
-                            db = filterdraw::phaserResponseDb (filterdraw::shaderXForHz (hz),
-                                                              phaseUniforms.midiCutoff,
-                                                              phaseUniforms.resonance,
-                                                              phaseUniforms.db24,
-                                                              phaseUniforms.peak1,
-                                                              phaseUniforms.peak3,
-                                                              phaseUniforms.peak5,
-                                                              phaseUniforms.mix);
-                            break;
-                        case filterdraw::Kind::peak:
-                            db = juce::jlimit (-12.0, 18.0, 18.0 * (double) s.reso - 6.0)
-                               * std::exp (-std::pow (std::log (w) * 2.2, 2.0));
-                            break;
-                        default:
-                            db = filterdraw::magnitudeDb (kind, w, q, order);
-                            break;
-                    }
 
                     const float x = xFor (hz);
-                    const float y = yFor (db);
+                    const float y = yFor (responseDbAt (s, hz));
                     if (i == 0)
                         p.startNewSubPath (x, y);
                     else
@@ -11956,6 +12038,63 @@ namespace osui
         }
 
     private:
+        //  The magnitude, in dB, at one frequency: the same arithmetic the
+        //  drawing uses, in a form that can be asked about a single point.
+        //
+        //  It exists because the handle has to sit *on* the curve. The handle's
+        //  height used to be the resonance's fraction of its range, which is a
+        //  number with no relationship to where the line is drawn: at the
+        //  default settings the ring floated in the middle of the picture while
+        //  the corner it named was up at the pass band, and nothing on the
+        //  picture said "this is the thing you can pull". See rebuildGrabs.
+        double responseDbAt (const Settings& s, double hz) const
+        {
+            const auto kind = filterdraw::kindFor (s.model, s.style, s.blend);
+            const int order = (s.style == 1 || s.model == 2) ? 2 : 1;
+            const double q = 0.5 + (double) s.reso * 9.5;
+            const double w = hz / juce::jmax (1.0, (double) s.hz);
+
+            switch (kind)
+            {
+                case filterdraw::Kind::formant:
+                {
+                    const double spacing = 1.0 + std::abs ((double) s.spread) * 1.6;
+                    double db = -30.0;
+                    for (int band = 0; band < 3; ++band)
+                    {
+                        const double centre = std::pow (spacing, band - 1);
+                        const double x = std::log (w / centre) * 3.0;
+                        db = juce::jmax (db, 18.0 * (double) s.reso - 6.0 - x * x * 12.0);
+                    }
+                    return db;
+                }
+                case filterdraw::Kind::comb:
+                {
+                    const auto u = filterdraw::combFilterUniforms (
+                        (double) s.cutoffNote, (double) s.reso, (double) s.blend, s.style,
+                        (double) s.transpose, (double) s.mix);
+                    return filterdraw::combResponseDb (filterdraw::shaderXForHz (hz), 0.5,
+                                                       u.midiCutoff, u.resonance, u.drive, u.mix,
+                                                       u.lowAmount, u.highAmount,
+                                                       u.cutoff1, u.cutoff2);
+                }
+                case filterdraw::Kind::phaser:
+                {
+                    const auto u = filterdraw::phaserFilterUniforms (
+                        (double) s.cutoffNote, (double) s.reso, (double) s.blend, s.style,
+                        (double) s.mix);
+                    return filterdraw::phaserResponseDb (filterdraw::shaderXForHz (hz),
+                                                         u.midiCutoff, u.resonance, u.db24,
+                                                         u.peak1, u.peak3, u.peak5, u.mix);
+                }
+                case filterdraw::Kind::peak:
+                    return juce::jlimit (-12.0, 18.0, 18.0 * (double) s.reso - 6.0)
+                         * std::exp (-std::pow (std::log (w) * 2.2, 2.0));
+                default:
+                    return filterdraw::magnitudeDb (kind, w, q, order);
+            }
+        }
+
         // Cutoff is a MIDI note number (8..136), which is how the engine hands
         // it to the filters - vital's utils::midiNoteToFrequency, kMidi0Frequency
         // * 2 ^ (note / 12), written out here rather than included so this view
