@@ -3,11 +3,11 @@
     "rows": 2,
     "items": [
       { "param": "depth", "rect": [0.008, 0.000, 0.150, 1.000] },
-      { "viz": "shape", "style": "duck", "rect": [0.170, 0.060, 0.790, 0.420] },
+      { "viz": "shape", "style": "duck", "rect": [0.170, 0.045, 0.790, 0.470] },
       {
         "knobs": ["shape", "rate", "shift"],
         "labels": { "shape": "SHAPE", "rate": "RATE", "shift": "SHIFT" },
-        "rect": [0.170, 0.530, 0.790, 0.430]
+        "rect": [0.170, 0.545, 0.790, 0.420]
       }
     ]
   }
