@@ -538,7 +538,15 @@ namespace ostheme
             put (ColorId::accentMatrix,  0xffba68c8);  put (ColorId::accentMatrix2,  0xff8e24aa);
             put (ColorId::accentDistort, 0xffef5350);  put (ColorId::accentDistort2, 0xffc62828);
             put (ColorId::accentEq,      0xff80cbc4);  put (ColorId::accentEq2,      0xff00897b);
-            put (ColorId::accentComp,    0xffa1887f);  put (ColorId::accentComp2,    0xff6d4c41);
+            //  Slate grey, not vital's Material brown (a1887f / 6d4c41). The
+            //  brown is a low-saturation orange sitting next to an off-white
+            //  body, so it reads as dirty rather than as a colour; slate is
+            //  cooler and darker at the same lightness and stays clear of every
+            //  other pedal - red (distortion), green (chorus), amber (flanger),
+            //  orange (filter FX), purple (phaser), teal (EQ), pink (delay),
+            //  indigo (reverb), light blue (shift). A compressor changes level,
+            //  not timbre, so a neutral identity suits it anyway.
+            put (ColorId::accentComp,    0xff78909c);  put (ColorId::accentComp2,    0xff37474f);
             put (ColorId::accentChorus,  0xff66bb6a);  put (ColorId::accentChorus2,  0xff2e7d32);
             put (ColorId::accentPhaser,  0xffba68c8);  put (ColorId::accentPhaser2,  0xff7b1fa2);
             put (ColorId::accentShift,   0xff29b6f6);  put (ColorId::accentShift2,   0xff0277bd);
