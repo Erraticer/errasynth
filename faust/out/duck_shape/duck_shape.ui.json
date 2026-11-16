@@ -2,12 +2,21 @@
   "canvas": {
     "rows": 2,
     "items": [
-      { "param": "depth", "rect": [0.008, 0.000, 0.150, 1.000] },
-      { "viz": "shape", "style": "duck", "rect": [0.170, 0.045, 0.790, 0.470] },
       {
-        "knobs": ["shape", "rate", "shift"],
-        "labels": { "shape": "SHAPE", "rate": "RATE", "shift": "SHIFT" },
-        "rect": [0.170, 0.545, 0.790, 0.420]
+        "viz": "shape",
+        "style": "duck",
+        "owns": ["depth", "shift"],
+        "rect": [0.008, 0.015, 0.800, 0.600]
+      },
+      {
+        "chips": "shape",
+        "icons": "duck",
+        "rect": [0.008, 0.650, 0.800, 0.330]
+      },
+      {
+        "knobs": ["rate"],
+        "labels": { "rate": "RATE" },
+        "rect": [0.822, 0.090, 0.098, 0.640]
       }
     ]
   }

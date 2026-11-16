@@ -79,6 +79,31 @@ namespace osui
              + "_param_" + std::to_string (paramIndex + 1);
     }
 
+    //  ★ 2026-11-16：把一颗控件拖出来的值写进模块。
+    //
+    //  必须写**两处**，跟 ModuleCard::configureSlotKnob 的 onValueChange 是
+    //  同一条理由：模块拿到的是 base + 调制和（UserModuleRack 每块推一次），
+    //  槽里存的才是基值。只写模块的话，挂上 LFO 之后下一次推值就把拖出来的
+    //  值拽回旧位置 —— 表现是"拖动只管一拍"。
+    //
+    //  抽成文件级函数而不是在每个控件里写一遍：这里已经有三个入口了
+    //  （格位旋钮、谱窗那行旋钮、现在窗口拖动与 chips），四处各写一份的话
+    //  "漏掉 setControlValue"这种错只会出现在其中一处，而且只在挂调制时才看得见。
+    inline void writeModuleParam (ErraSynthAudioProcessor& proc,
+                                  errasynth::UserModuleHost& host,
+                                  int param, float raw)
+    {
+        if (param < 0 || param >= host.numParameters())
+            return;
+
+        const auto& info = host.parameterInfo (param);
+        const float v = juce::jlimit (info.min, info.max, raw);
+
+        host.setParameter (param, v);
+        proc.setControlValue (userModSlotName (host.slot(), param),
+                              (vital::mono_float) info.toNormalized (v));
+    }
+
     //  How many slots the engine registers per module.  It is not a property of
     //  the module: a module with five parameters still gets eight slots
     //  (user_mod_<k>_param_1..8), because the table registers them
@@ -1185,15 +1210,62 @@ namespace osui
         //               left-to-right ramp reads as a colour swatch, a diagonal
         //               reads as something being pushed down.
         //
-        //  ★ Read-only, and it has to stay that way.  setInterceptsMouseClicks
-        //    (false, false) for exactly the reason CanvasImage has it: a drag
+        //  ★ Read-only by default, for the reason CanvasImage has it: a drag
         //    meant for a modulator must reach the dial, and this block sits
         //    behind the dials anyway.
+        //
+        //  ★★ 2026-11-16（用户："能不能让那个曲线可拖动，而不是用旋钮搞"）：
+        //     `duck` 是唯一的例外，而且它必须例外 —— 它的 depth / shift 在
+        //     sidecar 里被 `owns` 声明过了，那两条参数**没有旋钮**。窗口如果
+        //     还是只读的，这两条就没有任何操作入口了。所以 duck 接手自己的
+        //     点击，bits / fold 一个像素都没变。
         //
         //  ★ It costs no modulation slot and no meter slot - it reads the slot's
         //    driven value (the dial's own number, modulation included), so a
         //    card can carry both.  See value01() for why that is not
         //    pendingValue().
+        //
+        //  ★★ duck 曲线的公式抽到 DuckCurve 里，因为下面的 ShapeChips 也要
+        //     用同一条曲线画缩略图 —— 两处各抄一份的话，chip 上画的和窗口里
+        //     画的迟早会分家，而那正是"预设图标与实际不符"的来源。
+        struct DuckCurve
+        {
+            //  duck_shape.dsp 的 shapeOf()：六档都连续（端点 0/1 正确），
+            //  所以切档只是形状变，不会有台阶。
+            static float shapeOf (int c, float u)
+            {
+                const float u2 = u * u;
+                const float u4 = u2 * u2;
+
+                if (c <= 0) return u;          // linear
+                if (c == 1) return u2;         // quad
+                if (c == 2) return u2 * u;     // cubic
+                return u4 * u4;                // gate 系列：u⁸
+            }
+
+            //  duck_shape.dsp 的 holdOf()：谷底平顶占一个周期的比例。
+            static float holdFor (int c)
+            {
+                if (c <= 3) return 0.0f;
+                return c == 4 ? 0.50f : 0.75f;
+            }
+
+            //  相位 → 增益。三行照抄 dsp 的 t / u / g。
+            static float gain (int shapeIdx, float depth, float ph)
+            {
+                const float h = holdFor (shapeIdx);
+                const float t = juce::jmax (0.0f,
+                                            (ph - h) / juce::jmax (1e-4f, 1.0f - h));
+
+                //  起音斜坡 (ph*50)：dsp 里它让"绕回 0 的那一个样本"不至于
+                //  从 1 直接跳到 1-depth。窗口里必须一起画，否则最左端会
+                //  出现一条到不了的竖线 —— 而那正是真实曲线。
+                const float u = juce::jmin (juce::jmax (0.0f, 1.0f - t), ph * 50.0f);
+
+                return juce::jlimit (0.0f, 1.0f, 1.0f - depth * shapeOf (shapeIdx, u));
+            }
+        };
+
         class VizBlock : public juce::Component
         {
         public:
@@ -1216,12 +1288,24 @@ namespace osui
             //  `inputs` 是 (参数序号, 调制槽名) 的列表；下标 0 是主参数
             //  （bits/fold 只用它，duck 用它当 shape）。
             VizBlock (ErraSynthAudioProcessor& proc, errasynth::UserModuleHost& host,
-                      std::vector<std::pair<int, std::string>> inputs, Style style)
+                      std::vector<std::pair<int, std::string>> inputs, Style style,
+                      bool draggable)
                 : proc_ (proc), host_ (host), watch_ (std::move (inputs)),
                   style_ (style)
             {
                 shown_.assign (watch_.size(), -1.0f);
-                setInterceptsMouseClicks (false, false);
+
+                //  ★ `draggable` 由 sidecar 的 `owns` 决定，不是由 style 决定：
+                //    只有 depth / shift 真的**没有旋钮**时，窗口才是它们唯一的
+                //    入口。若旁边还摆着同一颗旋钮，拖完窗口下一拍旋钮把值读回去，
+                //    看着像拖动没生效 —— 所以这件事必须由"谁接管了参数"来定，
+                //    不能靠样式猜。
+                interactive_ = draggable && style == Style::duck && watch_.size() >= 3;
+
+                setInterceptsMouseClicks (interactive_, false);
+
+                if (interactive_)
+                    setMouseCursor (juce::MouseCursor::UpDownLeftRightResizeCursor);
             }
 
             //  Page tick.  Threshold rather than "repaint every 83 ms": a block
@@ -1734,7 +1818,7 @@ namespace osui
                 {
                     const float f  = (float) i / (float) steps;
                     const float ph = f + shift;
-                    const float gain = duckGain (shapeIdx, depth, ph - std::floor (ph));
+                    const float gain = DuckCurve::gain (shapeIdx, depth, ph - std::floor (ph));
 
                     const float x = x0 + span * f;
                     const float y = bot - (bot - top) * gain;
@@ -1744,7 +1828,6 @@ namespace osui
                     else
                         curve.lineTo (x, y);
                 }
-
                 //  填充 = 被压掉的面积。透明度跟 depth 走，所以"深度"在
                 //  看清曲线形状之前就能估出来。
                 juce::Path area;
@@ -1760,43 +1843,99 @@ namespace osui
                 g.strokePath (curve, juce::PathStrokeType (1.6f,
                                                            juce::PathStrokeType::curved,
                                                            juce::PathStrokeType::rounded));
+
+                //  ★ 可发现性：一块能拖的窗如果看不出能拖，就等于不能拖。
+                //    常驻一行极淡的说明（alpha 0.20），悬停/拖动时提到 0.55 ——
+                //    "有东西在这里"和"我正在操作它"是两个不同的状态。
+                //    字用 8.5 px：它只是路牌，不能跟曲线抢读数。
+                if (interactive_)
+                {
+                    g.setColour (inkHi().withAlpha (hover_ || dragging_ ? 0.55f : 0.20f));
+                    g.setFont (juce::Font (juce::FontOptions (8.5f)));
+                    g.drawText ("DRAG  \xe2\x86\x95 DEPTH   \xe2\x86\x94 SHIFT",
+                                r.reduced (7.0f, 4.0f).removeFromBottom (10.0f),
+                                juce::Justification::centredRight, false);
+                }
             }
 
-            //  duck_shape.dsp 的 shapeOf()：六档都连续（端点 0/1 正确），
-            //  所以切档只是形状变，不会有台阶。
-            static float duckShapeOf (int c, float u)
+        public:
+            //  ---- 拖动：窗口就是 depth / shift 的旋钮 -----------------------
+            //
+            //  ★ 竖直 = depth，水平 = shift，**同时**读两个轴而不是二选一：
+            //    Kickstart 那种界面上人不会先问"我该往哪个方向拖"，手是斜着
+            //    动的。只认一个轴的话，另一半动作被静默丢掉，读起来像"拖不动"。
+            //
+            //  ★ 走**差量**而不是绝对位置（跟 RangeAxis 的 dragOrigin_ 同一条
+            //    理由）：窗口里曲线的最低点在谷底，按下时手指几乎不可能正好
+            //    落在它上面，绝对映射会让曲线在按下那一瞬跳一大截。
+            //
+            //  ★ 灵敏度按"全行程像素数"定，不按窗口尺寸：窗口宽度会随卡片
+            //    宽度变（1058 宽的页面比 900 宽的多出 150 px），按比例算的话
+            //    同一个动作在大屏上改得多、小屏上改得少。250 px 走完全程，
+            //    和 JUCE 旋钮的手感一致。
+            void mouseDown (const juce::MouseEvent& e) override
             {
-                const float u2 = u * u;
-                const float u4 = u2 * u2;
+                if (! interactive_ || e.mods.isPopupMenu())
+                    return;
 
-                if (c <= 0) return u;          // linear
-                if (c == 1) return u2;         // quad
-                if (c == 2) return u2 * u;     // cubic
-                return u4 * u4;                // gate 系列：u⁸
+                dragging_  = true;
+                dragFrom_  = e.position;
+                dragDepth0_ = juce::jlimit (0.0f, 1.0f, rawAt (1));
+                shift0_     = rawAt (2);
+
+                repaint();
             }
 
-            //  duck_shape.dsp 的 holdOf()：谷底平顶占一个周期的比例。
-            static float duckHoldFor (int c)
+            void mouseDrag (const juce::MouseEvent& e) override
             {
-                if (c <= 3) return 0.0f;
-                return c == 4 ? 0.50f : 0.75f;
+                if (! dragging_)
+                    return;
+
+                const float dx = e.position.x - dragFrom_.x;
+                const float dy = e.position.y - dragFrom_.y;
+
+                //  向上拖 = 曲线抬起来 = 压得浅 ⇒ depth 减小；dy 向上为负。
+                writeParam (1, dragDepth0_ - dy / 250.0f);
+
+                //  向右拖 = 曲线右移。曲线按 frac(x + shift) 取值，所以 shift
+                //  增大是**左**移 ⇒ 这里取反，否则方向跟手的动作相反。
+                writeParam (2, shift0_ - dx / 250.0f);
             }
 
-            //  相位 → 增益。三行照抄 dsp 的 t / u / g。
-            static float duckGain (int shapeIdx, float depth, float ph)
+            void mouseUp (const juce::MouseEvent&) override
             {
-                const float h = duckHoldFor (shapeIdx);
-                const float t = juce::jmax (0.0f,
-                                            (ph - h) / juce::jmax (1e-4f, 1.0f - h));
+                if (! dragging_)
+                    return;
 
-                //  起音斜坡 (ph*50)：dsp 里它让"绕回 0 的那一个样本"不至于
-                //  从 1 直接跳到 1-depth。窗口里必须一起画，否则最左端会
-                //  出现一条到不了的竖线 —— 而那正是真实曲线。
-                const float u = juce::jmin (juce::jmax (0.0f, 1.0f - t), ph * 50.0f);
-
-                return juce::jlimit (0.0f, 1.0f, 1.0f - depth * duckShapeOf (shapeIdx, u));
+                dragging_ = false;
+                repaint();
             }
 
+            void mouseMove (const juce::MouseEvent&) override { setHover (true); }
+            void mouseExit (const juce::MouseEvent&) override { setHover (false); }
+
+        private:
+            void setHover (bool on)
+            {
+                if (hover_ == on)
+                    return;
+
+                hover_ = on;
+                repaint();
+            }
+
+            //  ★ 写参数走共享的 writeModuleParam（文件顶部）：这里曾经自己写一遍，
+            //    漏了 setControlValue 的版本只在挂上调制后才露馅，而那是最难
+            //    复现的场合。
+            void writeParam (size_t k, float raw)
+            {
+                if (k >= watch_.size())
+                    return;
+
+                writeModuleParam (proc_, host_, watch_[k].first, raw);
+            }
+
+        private:
             ErraSynthAudioProcessor& proc_;
             errasynth::UserModuleHost& host_;
 
@@ -1804,6 +1943,233 @@ namespace osui
             std::vector<std::pair<int, std::string>> watch_;
             Style  style_ = Style::fold;
             std::vector<float> shown_;  // 每条的归一化值；-1 forces the first tick to paint
+
+            //  ---- 拖动状态（只有 duck 且 sidecar 声明了 owns 时才会用到）----
+            bool  interactive_ = false;   // 接不接鼠标：见构造函数
+            bool  hover_       = false;   // 只为了让那行提示亮起来
+            bool  dragging_    = false;
+            juce::Point<float> dragFrom_  { 0.0f, 0.0f };
+            float dragDepth0_ = 0.0f;     // 按下时的 depth，拖动只消费差量
+            float shift0_     = 0.0f;     // 按下时的 shift
+        };
+
+        // ---- a row of selectable steps (sidecar 的 `chips`) --------------------
+        //
+        //  ★ 2026-11-16（用户："底下能不能像 kickstart 一样有个可选的预设那种"）：
+        //    Kickstart 底下那排小格子就是"形状"这件事本身 —— 点一下换一条曲线，
+        //    没有旋钮、没有档位数字。这里做的是同一件事，只是把每一格画成
+        //    **那条曲线的缩略图**，而不是写 "QUAD"。
+        //
+        //    画图而不是写字，理由是这块卡上"选的是哪条波形"必须一眼看出：
+        //    linear / quad / cubic 三个词在 9 px 下几乎分不开，三条曲线分得开。
+        //    `icons` 缺省时退化成文字标签 —— 这个控件本身是通用的，
+        //    "画成曲线"是 duck 模块的声明，不是 chips 的默认行为。
+        //
+        //  ★ 档位数从参数的 min/step/max 推出来，不在 sidecar 里另外写一遍：
+        //    sidecar 与 .dsp 各存一份档数的时候，改了 .dsp 忘了改 json 就是
+        //    一排点不到的格（或者是点了写不进去的格）。
+        class ShapeChips : public juce::Component
+        {
+        public:
+            ShapeChips (ErraSynthAudioProcessor& proc, errasynth::UserModuleHost& host,
+                        int paramIndex, bool curveIcons, juce::StringArray labels)
+                : proc_ (proc), host_ (host), param_ (paramIndex),
+                  icons_ (curveIcons), labels_ (std::move (labels))
+            {
+                if (param_ >= 0 && param_ < host_.numParameters())
+                {
+                    const auto& info = host_.parameterInfo (param_);
+                    const float step = juce::jmax (1.0e-6f, info.step);
+                    steps_ = juce::jlimit (1, 16,
+                                           (int) std::round ((info.max - info.min) / step) + 1);
+                }
+
+                setMouseCursor (juce::MouseCursor::PointingHandCursor);
+            }
+
+            void sync()
+            {
+                const int i = selectedIndex();
+                if (i != shown_)
+                {
+                    shown_ = i;
+                    repaint();
+                }
+            }
+
+            void paint (juce::Graphics& g) override
+            {
+                const auto r = getLocalBounds().toFloat();
+                if (steps_ <= 0 || r.getHeight() < 8.0f)
+                    return;
+
+                const int sel = selectedIndex ();
+
+                //  ★ 间隙 3 px 而不是 0：这几格是**可点的独立目标**，挨在一起
+                //    会读成一整条连续的图形，点哪一格变成猜的。
+                const float gap  = 3.0f;
+                const float cellW = (r.getWidth() - gap * (float) (steps_ - 1))
+                                        / (float) steps_;
+
+                for (int i = 0; i < steps_; ++i)
+                {
+                    auto cell = juce::Rectangle<float> (r.getX() + (cellW + gap) * (float) i,
+                                                        r.getY(), cellW, r.getHeight());
+                    paintChip (g, cell, i, i == sel);
+                }
+            }
+
+            void mouseDown (const juce::MouseEvent& e) override
+            {
+                const int i = indexAt (e.position.x);
+                if (i < 0 || i >= steps_ || param_ < 0 || param_ >= host_.numParameters())
+                    return;
+
+                const auto& info = host_.parameterInfo (param_);
+                writeModuleParam (proc_, host_, param_, info.min + info.step * (float) i);
+                sync();
+            }
+
+            void mouseMove (const juce::MouseEvent& e) override
+            {
+                const int i = indexAt (e.position.x);
+                if (i == hover_)
+                    return;
+
+                hover_ = i;
+                repaint();
+            }
+
+            void mouseExit (const juce::MouseEvent&) override
+            {
+                if (hover_ < 0)
+                    return;
+
+                hover_ = -1;
+                repaint();
+            }
+
+        private:
+            int selectedIndex() const
+            {
+                if (param_ < 0 || param_ >= host_.numParameters() || steps_ <= 0)
+                    return 0;
+
+                const auto& info = host_.parameterInfo (param_);
+                const float step = juce::jmax (1.0e-6f, info.step);
+                const float v    = host_.pendingValue (param_);
+
+                return juce::jlimit (0, steps_ - 1,
+                                     (int) std::round ((v - info.min) / step));
+            }
+
+            //  ★ 按 x 反算而不是给每一格存矩形：paint 和命中用同一套算术，
+            //    所以"看着是 third 格、点下去是 fourth 格"这种错不会出现。
+            int indexAt (float x) const
+            {
+                const auto r = getLocalBounds().toFloat();
+                if (steps_ <= 0 || r.getWidth() <= 0.0f)
+                    return -1;
+
+                const float gap   = 3.0f;
+                const float cellW = (r.getWidth() - gap * (float) (steps_ - 1))
+                                        / (float) steps_;
+
+                if (cellW <= 0.0f)
+                    return -1;
+
+                const float local = x - r.getX();
+                const int   i     = (int) std::floor (local / (cellW + gap));
+
+                if (i < 0 || i >= steps_)
+                    return -1;
+
+                //  落在间隙里不算命中：那 3 px 不属于任何一格，点它应该什么
+                //  都不发生，而不是选中"离得近的那个"。
+                const float inCell = local - (cellW + gap) * (float) i;
+                return inCell <= cellW ? i : -1;
+            }
+
+            void paintChip (juce::Graphics& g, juce::Rectangle<float> cell,
+                            int index, bool selected)
+            {
+                const bool hot = (index == hover_);
+
+                //  ★ 配色沿用 2026-11-11 那条：紫色只给"可操作"的东西。
+                //    这里每一格都可点，所以紫边是选中态的正确用法；未选中只是
+                //    深底 + 一条几乎看不见的描边，让曲线自己说话。
+                g.setColour (inkHi ().withAlpha (selected ? 0.10f : (hot ? 0.05f : 0.0f)));
+                g.fillRoundedRectangle (cell, 4.0f);
+
+                if (selected)
+                    g.setColour (juce::Colour (0xffc686e6).withAlpha (0.80f));
+                else
+                    g.setColour (inkHi ().withAlpha (hot ? 0.20f : 0.09f));
+
+                g.drawRoundedRectangle (cell.reduced (0.5f), 4.0f, selected ? 1.2f : 0.8f);
+
+                auto inner = cell.reduced (5.0f, 3.0f);
+                if (inner.getWidth () < 6.0f || inner.getHeight () < 6.0f)
+                    return;
+
+                if (icons_)
+                    paintCurveIcon (g, inner, index, selected);
+                else
+                    paintLabel (g, inner, index, selected);
+            }
+
+            //  一个周期的缩略曲线。depth 固定 0.75：这里要回答的是"形状",
+            //  不是"当前压多深"（那是上面那块窗的事）。用 1.0 的话 gate 系列
+            //  会掉到 0、在 9 px 高的格子里糊成一条贴底的线。
+            void paintCurveIcon (juce::Graphics& g, juce::Rectangle<float> r,
+                                 int shapeIdx, bool selected)
+            {
+                const float padY = 2.0f;
+                const float top  = r.getY() + padY;
+                const float bot  = r.getBottom () - padY;
+                const int   n    = juce::jlimit (24, 96, (int) std::round (r.getWidth ()));
+
+                juce::Path p;
+                for (int i = 0; i <= n; ++i)
+                {
+                    const float f    = (float) i / (float) n;
+                    const float gain = DuckCurve::gain (shapeIdx, 0.75f, f);
+                    const float x    = r.getX() + r.getWidth () * f;
+                    const float y    = bot - (bot - top) * gain;
+
+                    if (i == 0) p.startNewSubPath (x, y);
+                    else        p.lineTo (x, y);
+                }
+
+                g.setColour (inkHi ().withAlpha (selected ? 0.95f : 0.50f));
+                g.strokePath (p, juce::PathStrokeType (selected ? 1.5f : 1.2f,
+                                                       juce::PathStrokeType::curved,
+                                                       juce::PathStrokeType::rounded));
+            }
+
+            void paintLabel (juce::Graphics& g, juce::Rectangle<float> r,
+                             int index, bool selected)
+            {
+                const juce::String text = index < labels_.size ()
+                                              ? labels_[index]
+                                              : juce::String (index);
+
+                g.setColour (inkHi ().withAlpha (selected ? 0.95f : 0.55f));
+                g.setFont (juce::Font (juce::FontOptions (9.0f)));
+                g.drawText (text, r, juce::Justification::centred, false);
+            }
+
+            ErraSynthAudioProcessor& proc_;
+            errasynth::UserModuleHost& host_;
+            int param_ = -1;
+            int steps_ = 0;
+            bool icons_ = false;
+            juce::StringArray labels_;
+
+            int shown_ = -2;   // 强制首拍重绘
+            int hover_ = -1;
+
+            static juce::Colour inkHi() { return juce::Colour (0xfff7f5fa); }
         };
 
         // ---- a bargraph the module itself drives -------------------------------
@@ -2455,6 +2821,13 @@ namespace osui
                     for (size_t i = 0; i < vizCount; ++i)
                         canvasViz_[i]->setBounds (canvasRectOf (area, canvasVizRects_[i]));
 
+                    //  档位按钮行走同一套换算，所以点选行和它上面那块窗在
+                    //  任何卡宽下都左右对齐。
+                    const auto chipCount = juce::jmin (canvasChips_.size(),
+                                                       canvasChipRects_.size());
+                    for (size_t i = 0; i < chipCount; ++i)
+                        canvasChips_[i]->setBounds (canvasRectOf (area, canvasChipRects_[i]));
+
                     //  钢琴键和图片同一套分数 → 像素转换，所以两者在任何窗口宽度下
                     //  都对齐。它不在 canvasCells_ 里：那不是旋钮格位。
                     if (keys_ != nullptr)
@@ -2878,6 +3251,13 @@ namespace osui
                 for (auto& v : canvasViz_)
                     if (v->isVisible())
                         v->sync();
+
+                //  档位行同理：它在别处被写（DAW 自动化、另一张卡的同一个
+                //  参数、chips 自己的点击），所以高亮必须从参数读，不能靠
+                //  "点了才亮"。
+                for (auto& c : canvasChips_)
+                    if (c->isVisible())
+                        c->sync();
             }
 
             //  ★★ 一颗槽旋钮这一拍显示什么、要不要把 base 推回模块。
@@ -4675,6 +5055,35 @@ namespace osui
                                 widgetParams_.push_back (idx);
                         }
                     }
+                    //  `chips`：一个档位参数画成一排可点的格，点一下写值 ——
+                    //  它当然不再需要旋钮。同一条规则：显式 `param` 声明赢过这里。
+                    if (itemVar.hasProperty ("chips"))
+                    {
+                        const int idx = paramIndexByName (
+                            itemVar.getProperty ("chips", juce::var()).toString());
+                        if (idx >= 0
+                            && std::find (knobParams.begin(), knobParams.end(), idx)
+                                   == knobParams.end())
+                            widgetParams_.push_back (idx);
+                    }
+
+                    //  `owns`：`viz` 窗口自己接管的参数（duck 的 depth / shift
+                    //  靠拖动）。★ 这一项是**显式**的，不从 style 推：glitch_crush
+                    //  的 bits / fold 窗是纯装饰，旁边的旋钮必须留着；而 duck 窗
+                    //  拖的就是那两个数，再摆一颗旋钮等于两个控件抢同一个值 ——
+                    //  拖完窗口，下一拍旋钮把值读回去。
+                    if (const auto arr = itemVar.getProperty ("owns", juce::var());
+                        arr.isArray())
+                    {
+                        for (const auto& nameVar : *arr.getArray())
+                        {
+                            const int idx = paramIndexByName (nameVar.toString());
+                            if (idx >= 0
+                                && std::find (knobParams.begin(), knobParams.end(), idx)
+                                       == knobParams.end())
+                                widgetParams_.push_back (idx);
+                        }
+                    }
                 }
             }
 
@@ -5008,13 +5417,65 @@ namespace osui
                                                       ? VizBlock::Style::fold
                                                       : VizBlock::Style::bits);
 
+                        //  ★ 可拖与否只看 `owns` 声明过没有，不看 style：
+                        //    声明了 owns 就意味着那几条参数**没有旋钮**，
+                        //    窗口是它们唯一的入口（见 preScanWidgets）。
+                        const auto ownsVar = itemVar.getProperty ("owns", juce::var());
+                        const bool draggable = ownsVar.isArray()
+                                                   && ! ownsVar.getArray()->isEmpty();
+
                         auto* viz = canvasViz_.emplace_back (
                                         std::make_unique<VizBlock> (
-                                            proc_, host_, std::move (inputs), style)).get();
+                                            proc_, host_, std::move (inputs),
+                                            style, draggable)).get();
                         addChildComponent (*viz);
                         viz->setVisible (true);
 
                         canvasVizRects_.push_back (frac);
+                        continue;
+                    }
+
+                    //  ---- a row of selectable steps ----
+                    //  `chips` 是一个参数名：它被画成 N 格（N 由 min/step/max 推
+                    //  出来），点哪一格就写哪个档。★ 名字解析必须和
+                    //  preScanWidgets 用同一套（paramIndexByName）：两处不一致的
+                    //  话，摘掉旋钮的那个参数和建 chips 的那个参数会是两个不同的
+                    //  下标，表现是一条参数凭空消失。
+                    if (itemVar.hasProperty ("chips"))
+                    {
+                        const juce::String want =
+                            itemVar.getProperty ("chips", juce::var()).toString().trim();
+                        const int ci = paramIndexByName (want);
+
+                        if (ci < 0)
+                        {
+                            moddrag::trace ("canvas      " + file.getFileName()
+                                                + " no such param for chips: " + want);
+                            continue;
+                        }
+
+                        //  `icons` 只在 "duck" 时画曲线缩略图；其余（或缺失）画
+                        //  文字标签。标签优先取 sidecar 给的 `labels` 数组，
+                        //  没有就是格的序号 —— 前者是给作者的，后者是兜底。
+                        const bool curveIcons =
+                            itemVar.getProperty ("icons", juce::var()).toString()
+                                .trim().equalsIgnoreCase ("duck");
+
+                        juce::StringArray labels;
+                        if (const auto arr = itemVar.getProperty ("labels", juce::var());
+                            arr.isArray())
+                            for (const auto& l : *arr.getArray())
+                                labels.add (l.toString());
+
+                        auto* chips = canvasChips_.emplace_back (
+                                          std::make_unique<ShapeChips> (
+                                              proc_, host_, ci, curveIcons,
+                                              std::move (labels))).get();
+                        addChildComponent (*chips);
+                        chips->setVisible (true);
+                        chips->sync();
+
+                        canvasChipRects_.push_back (frac);
                         continue;
                     }
 
@@ -5090,7 +5551,8 @@ namespace osui
                                                          { return ! r.isEmpty(); });
 
                 if (canvasItems_.empty() && canvasImageRects_.empty()
-                    && canvasVizRects_.empty() && ! placedAnyMeter
+                    && canvasVizRects_.empty() && canvasChipRects_.empty()
+                    && ! placedAnyMeter
                     && keys_ == nullptr && range_ == nullptr
                     && canvasSlotKnobs_.empty())
                     return;
@@ -5347,6 +5809,10 @@ namespace osui
             //  dial or eat its drag).
             std::vector<std::unique_ptr<VizBlock>>    canvasViz_;
             std::vector<juce::Rectangle<float>>       canvasVizRects_;
+
+            //  档位按钮行（sidecar 的 `chips`）。和 viz 同一套分数 → 像素换算。
+            std::vector<std::unique_ptr<ShapeChips>>  canvasChips_;
+            std::vector<juce::Rectangle<float>>       canvasChipRects_;
 
             //  12 个音级开关（sidecar 的 `keys` 项），一个八度画成一行琴键。
             std::unique_ptr<PianoKeys>        keys_;
