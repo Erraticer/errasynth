@@ -191,6 +191,39 @@ if ls -d "$MODULES_SRC"/*/ >/dev/null 2>&1; then
   done
 fi
 
+# --- shadow check: a stale copy in the user folder wins over everything above -
+# The plugin resolves a module name **user folder first**
+# (erraSynthModulesDir() is tried before erraSynthFactoryModulesDir()), so a copy
+# of a factory module sitting in Documents/ErraSynth/Modules silently shadows the
+# one just installed.  That is not hypothetical: on 2026-11-17 the DuckShape card
+# kept drawing the previous generation through a full rebuild + install, because
+# the user folder still held a two-hour-old duck_shape.  The install said OK and
+# was telling the truth about the files it wrote - the problem was a file it did
+# not write.
+#
+# Overwriting somebody's user folder by default is not this script's call, so the
+# default is a loud warning; ERRA_SYNC_USER_MODULES=1 makes it do the copy (the
+# old files go into the same per-install backup folder).
+USER_MODULES="${ERRA_SYNTH_CONTENT_DIR:-${USERPROFILE:-$HOME}/Documents/ErraSynth}/Modules"
+if [ -d "$USER_MODULES" ]; then
+  for m in "$MODULES_SRC"/*/; do
+    name="$(basename "$m")"
+    [ -f "$USER_MODULES/$name/$name.wasm" ] || continue
+    cmp -s "$m$name.wasm" "$USER_MODULES/$name/$name.wasm" && continue
+    if [ "${ERRA_SYNC_USER_MODULES:-0}" = "1" ] && [ -d "$BACKUP" ]; then
+      mkdir -p "$BACKUP/shadow-$name"
+      cp -f "$USER_MODULES/$name/"* "$BACKUP/shadow-$name/" 2>/dev/null
+      cp -f "$m"* "$USER_MODULES/$name/"
+      echo "  user copy of $name was stale -> replaced (backup: $BACKUP/shadow-$name)"
+    else
+      echo "  WARNING: $name is shadowed by a stale copy in the user folder"
+      echo "           $USER_MODULES/$name"
+      echo "           the plugin resolves user-first, so the OLD one loads. Either delete"
+      echo "           that folder or re-run with ERRA_SYNC_USER_MODULES=1."
+    fi
+  done
+fi
+
 [ "$fail" -ne 0 ] && { echo; echo "Incomplete: a host has the plugin loaded. Close it and re-run." >&2; exit 4; }
 
 # --- record the occupant ----------------------------------------------------
