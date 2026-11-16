@@ -1197,32 +1197,56 @@ namespace osui
         class VizBlock : public juce::Component
         {
         public:
-            //  ★ 两种样式各对应一件**看得见的物理量**，不是为了好看：
+            //  ★ 三种样式各对应一件**看得见的物理量**，不是为了好看：
             //    - `bits` 画"幅度分辨率"：格子越粗 = bit 越少。
             //    - `fold` 画"折返次数"：波形折得越密 = 谐波越多。
-            //    两者的公式都从 glitch_crush.dsp 逐字抄来（见各自注释），
+            //    - `duck` 画"周期包络"：曲线掉多深 = 那一刻音量被压掉多少。
+            //    三者的公式都从各自的 .dsp 逐字抄来（见各自注释），
             //    所以色块和耳朵听到的是同一件事，不是两套互不相干的参数。
-            enum class Style { bits, fold };
+            //
+            //  ★★ 2026-11-16（用户："其实只需要一个大旋钮，然后用户选一个波形"）：
+            //     前两种跟着**一条**参数走，`duck` 不行 —— 它的曲线是
+            //     shape（选哪条曲线）+ depth（掉多深）+ shift（整体横移）
+            //     合起来的结果。所以 `watch_` 从"一个参数"扩成"一串参数"，
+            //     下标顺序由各自的 .dsp 决定（duck 是 shape, depth, shift）。
+            //     只跟一条参数的话，窗口里选档不动、拧 depth 也不动，
+            //     那就不是"看得见"，只是"有块东西"。
+            enum class Style { bits, fold, duck };
 
+            //  `inputs` 是 (参数序号, 调制槽名) 的列表；下标 0 是主参数
+            //  （bits/fold 只用它，duck 用它当 shape）。
             VizBlock (ErraSynthAudioProcessor& proc, errasynth::UserModuleHost& host,
-                      int paramIndex, std::string slotName, Style style)
-                : proc_ (proc), host_ (host), param_ (paramIndex),
-                  slotName_ (std::move (slotName)), style_ (style)
+                      std::vector<std::pair<int, std::string>> inputs, Style style)
+                : proc_ (proc), host_ (host), watch_ (std::move (inputs)),
+                  style_ (style)
             {
+                shown_.assign (watch_.size(), -1.0f);
                 setInterceptsMouseClicks (false, false);
             }
 
             //  Page tick.  Threshold rather than "repaint every 83 ms": a block
             //  that repaints on an unchanged value is a repaint the card pays for
             //  on every card, and 0.002 is below one pixel of bar width here.
+            //
+            //  ★ 逐个参数比，不要加起来比：duck 的三条参数归一化后是
+            //    0..1 的同一个量级，相加会让"shape 涨 0.2、depth 跌 0.2"
+            //    正好抵消 —— 切档时窗口纹丝不动，正好是最该动的那一下。
             void sync()
             {
-                const float v = value01();
-                if (std::abs (v - shown_) > 0.002f)
+                bool changed = false;
+
+                for (size_t k = 0; k < watch_.size(); ++k)
                 {
-                    shown_ = v;
-                    repaint();
+                    const float v = value01At (k);
+                    if (std::abs (v - shown_[k]) > 0.002f)
+                    {
+                        shown_[k] = v;
+                        changed = true;
+                    }
                 }
+
+                if (changed)
+                    repaint();
             }
 
             void paint (juce::Graphics& g) override
@@ -1231,7 +1255,11 @@ namespace osui
                 if (r.getWidth() < 8.0f || r.getHeight() < 8.0f)
                     return;
 
-                const float t = juce::jlimit (0.0f, 1.0f, shown_);
+                //  ★ shown_[0] 是主参数（bits/fold 唯一那条，duck 的 shape）；
+                //    duck 另外两条在 paintDuck 里按需读，因为它的纵轴是
+                //    depth、横轴是 shift，两者都不能压成一个 t。
+                const float t = juce::jlimit (0.0f, 1.0f,
+                                              shown_.empty() ? 0.0f : shown_[0]);
 
                 juce::Path clip;
                 clip.addRoundedRectangle (r, juce::jmin (9.0f, r.getHeight() * 0.12f));
@@ -1241,8 +1269,10 @@ namespace osui
 
                 if (style_ == Style::bits)
                     paintBits (g, r, t);
-                else
+                else if (style_ == Style::fold)
                     paintFold (g, r, t);
+                else
+                    paintDuck (g, r);
             }
 
         private:
@@ -1258,22 +1288,49 @@ namespace osui
             //  有调制器连着就是调制后的值，没连着就回落到我们给的 fallback，
             //  也就是旋钮的基值 —— 正好是"停掉调制回初始值"想要的语义，
             //  而且是 Vital 自己的门槛（owner->enabled()），不是这里另造一套。
-            float value01() const
+            float value01At (size_t k) const
             {
-                if (param_ < 0 || param_ >= host_.numParameters())
+                if (k >= watch_.size())
                     return 0.0f;
 
-                //  fallback 取引擎里的原始值而不是 pendingValue：后者要等音频
-                //  块，前者就是控制口当下的数。（engineRawValue 对不存在的
-                //  名字返回 0，所以先确认名字在表里，不然色块会静默归零。）
-                float base = host_.pendingValue (param_);
-                if (proc_.engine().getControls().count (slotName_) > 0)
-                    base = osui::engineRawValue (proc_, slotName_);
+                const int pi = watch_[k].first;
+                if (pi < 0 || pi >= host_.numParameters())
+                    return 0.0f;
 
-                const float driven = osui::engineDrivenValue (proc_, slotName_, base);
+                const auto& info = host_.parameterInfo (pi);
 
-                const auto& info = host_.parameterInfo (param_);
-                return juce::jlimit (0.0f, 1.0f, info.toNormalized (driven));
+                //  ★★ 基准值必须**先归一化**再拿去做 fallback（2026-11-16）。
+                //
+                //  引擎里那 64 个 `user_mod_*_param_*` 的 ValueDetails 范围
+                //  全部是 0..1（synth_parameters.cpp），而模块参数的 Faust 范围
+                //  是各自的 min..max（shape 0..5、rate 1..16）。两者只在
+                //  "0..1 的参数"上恰好相等 —— glitch_crush 的两个参数正是
+                //  0..1，所以这条一直没暴露。
+                //
+                //  `duck` 的 shape 是 0..5：把 Faust 原值 4.0 当 fallback 递进
+                //  0..1 的空间，档位会一律夹成 1，窗口永远停在 quad 档。
+                const float base01 = juce::jlimit (0.0f, 1.0f,
+                                                   info.toNormalized (host_.pendingValue (watch_[k].first)));
+
+                const std::string& slot = watch_[k].second;
+                if (proc_.engine().getControls().count (slot) == 0)
+                    return base01;
+
+                //  有调制器连着就是调制后的值（音频听到的也是它，rack 只在
+                //  modulated 分支走引擎值），否则回落到旋钮的数。
+                return juce::jlimit (0.0f, 1.0f,
+                                     osui::engineDrivenValue (proc_, slot, base01));
+            }
+
+            //  ★ 原始值（Faust 单位）：`duck` 的 shape 是 0..5 的档位、
+            //    shift 是一个整周期，两者都要真实单位才能画。归一化的空间
+            //    里没有"第几档"这个概念。
+            float rawAt (size_t k) const
+            {
+                if (k >= watch_.size())
+                    return 0.0f;
+
+                return host_.parameterInfo (watch_[k].first).fromNormalized (value01At (k));
             }
 
             //  ---- 两块图形共用的调色板 -------------------------------
@@ -1609,12 +1666,144 @@ namespace osui
                                                          juce::PathStrokeType::rounded));
             }
 
+            //  ★ 2026-11-16：`duck` 样式的曲线。
+            //
+            //  公式逐字抄自 duck_shape.dsp（shapeOf / holdOf / 起音斜坡），
+            //  所以窗口里画出来的下陷就是耳朵听到的那条增益曲线，不是另画
+            //  一条"示意图"。
+            //
+            //  ★ 横轴是**小节时间**，不是相位：x = 0 是周期起点，曲线按
+            //    `frac(x + shift)` 取值。这样 shift 的效果是整条曲线横向
+            //    滑动 —— 正好就是它的用途（把下陷对齐到拍子上）。若按相位画，
+            //    shift 会把曲线画得一模一样，那个旋钮在窗口里就消失了。
+            //
+            //  ★ 只画**一个**周期，不画 rate 那么多个：窗口宽 300~500 px 时
+            //    rate 16 分下来每个下陷只有 20 px，形状全糊成竖条，而
+            //    "选的是哪条波形"恰恰是这块窗要回答的唯一问题。
+            //
+            //  ★ 配色沿用 2026-11-11 那条规矩：紫色是"可操作"的色，装饰块
+            //    不能抢。所以曲线本身是中性近白，只有**填充**带一点紫，且
+            //    透明度跟着 depth 走 —— "压得多深"在读出曲线之前就能看到。
+            void paintDuck (juce::Graphics& g, juce::Rectangle<float> r)
+            {
+                g.setColour (screenBg());
+                g.fillRect (r);
+
+                //  顺序由解析处定死：0=shape 1=depth 2=shift。
+                const int   shapeIdx = juce::jlimit (0, 5,
+                                                     (int) std::round (rawAt (0)));
+                const float depth    = juce::jlimit (0.0f, 1.0f, rawAt (1));
+                const float shiftRaw = rawAt (2);
+                const float shift    = shiftRaw - std::floor (shiftRaw);
+
+                float top = r.getY() + 6.0f;
+                float bot = r.getBottom() - 6.0f;
+
+                //  块被压到 12 px 以下时上下边会翻过来（bot < top），
+                //  那就退回 1 px 的内边距；再不够就只填底色。
+                if (bot - top < 8.0f)
+                {
+                    top = r.getY() + 1.0f;
+                    bot = r.getBottom() - 1.0f;
+                    if (bot - top < 4.0f)
+                        return;
+                }
+
+                const float x0   = r.getX() + 5.0f;
+                const float span = juce::jmax (2.0f, r.getWidth() - 10.0f);
+
+                //  拍点竖线（0/25/50/75%）：shift 一滑，下陷相对这些线的位置
+                //  就变了，这是"对齐小节"唯一看得见的证据。极淡，不参与读数。
+                g.setColour (inkHi().withAlpha (0.055f));
+                for (int q = 0; q < 4; ++q)
+                {
+                    const float x = x0 + span * (float) q * 0.25f;
+                    g.fillRect (juce::Rectangle<float> (x, top, 1.0f, bot - top));
+                }
+
+                //  unity 线：没有 duck 时音量在哪。曲线到它的距离就是被压掉的量。
+                g.setColour (inkHi().withAlpha (0.13f));
+                g.fillRect (juce::Rectangle<float> (x0, top, span, 1.0f));
+
+                //  采样数跟宽度走：起音斜坡只有周期的 2%，固定 64 个点在
+                //  500 px 的窗口里会把它画成一条斜线，看着像"慢慢压下去"。
+                const int steps = juce::jlimit (48, 480, (int) std::round (span));
+
+                juce::Path curve;
+                for (int i = 0; i <= steps; ++i)
+                {
+                    const float f  = (float) i / (float) steps;
+                    const float ph = f + shift;
+                    const float gain = duckGain (shapeIdx, depth, ph - std::floor (ph));
+
+                    const float x = x0 + span * f;
+                    const float y = bot - (bot - top) * gain;
+
+                    if (i == 0)
+                        curve.startNewSubPath (x, y);
+                    else
+                        curve.lineTo (x, y);
+                }
+
+                //  填充 = 被压掉的面积。透明度跟 depth 走，所以"深度"在
+                //  看清曲线形状之前就能估出来。
+                juce::Path area;
+                area.addPath (curve);
+                area.lineTo (x0 + span, bot);
+                area.lineTo (x0, bot);
+                area.closeSubPath();
+
+                g.setColour (juce::Colour (0xffc686e6).withAlpha (0.07f + 0.16f * depth));
+                g.fillPath (area);
+
+                g.setColour (inkHi().withAlpha (0.92f));
+                g.strokePath (curve, juce::PathStrokeType (1.6f,
+                                                           juce::PathStrokeType::curved,
+                                                           juce::PathStrokeType::rounded));
+            }
+
+            //  duck_shape.dsp 的 shapeOf()：六档都连续（端点 0/1 正确），
+            //  所以切档只是形状变，不会有台阶。
+            static float duckShapeOf (int c, float u)
+            {
+                const float u2 = u * u;
+                const float u4 = u2 * u2;
+
+                if (c <= 0) return u;          // linear
+                if (c == 1) return u2;         // quad
+                if (c == 2) return u2 * u;     // cubic
+                return u4 * u4;                // gate 系列：u⁸
+            }
+
+            //  duck_shape.dsp 的 holdOf()：谷底平顶占一个周期的比例。
+            static float duckHoldFor (int c)
+            {
+                if (c <= 3) return 0.0f;
+                return c == 4 ? 0.50f : 0.75f;
+            }
+
+            //  相位 → 增益。三行照抄 dsp 的 t / u / g。
+            static float duckGain (int shapeIdx, float depth, float ph)
+            {
+                const float h = duckHoldFor (shapeIdx);
+                const float t = juce::jmax (0.0f,
+                                            (ph - h) / juce::jmax (1e-4f, 1.0f - h));
+
+                //  起音斜坡 (ph*50)：dsp 里它让"绕回 0 的那一个样本"不至于
+                //  从 1 直接跳到 1-depth。窗口里必须一起画，否则最左端会
+                //  出现一条到不了的竖线 —— 而那正是真实曲线。
+                const float u = juce::jmin (juce::jmax (0.0f, 1.0f - t), ph * 50.0f);
+
+                return juce::jlimit (0.0f, 1.0f, 1.0f - depth * duckShapeOf (shapeIdx, u));
+            }
+
             ErraSynthAudioProcessor& proc_;
             errasynth::UserModuleHost& host_;
-            int    param_ = -1;
-            std::string slotName_;      // "user_mod_<k>_param_<n>" - the driven lookup key
+
+            //  (参数序号, 调制槽名)。下标 0 是主参数；duck 用 0/1/2 = shape/depth/shift。
+            std::vector<std::pair<int, std::string>> watch_;
             Style  style_ = Style::fold;
-            float  shown_ = -1.0f;      // -1 forces the first tick to paint
+            std::vector<float> shown_;  // 每条的归一化值；-1 forces the first tick to paint
         };
 
         // ---- a bargraph the module itself drives -------------------------------
@@ -4755,37 +4944,73 @@ namespace osui
                     //  not ask for.
                     //
                     //  `viz` is the parameter name; `style` is "bits" (quantisation
-                    //  grid) or "fold" (wavefolding curve) and defaults to fold.
+                    //  grid), "fold" (wavefolding curve) or "duck" (periodic gain
+                    //  envelope) and defaults to bits.
                     //  The two retired names are still accepted so a sidecar
                     //  written before the rename keeps drawing instead of
                     //  silently falling back: "stripes" → bits, "gradient" → fold.
                     //  An unknown parameter is a typo, so it is traced and dropped
                     //  - the same rule the dial branch uses.
+                    //
+                    //  ★★ 2026-11-16：`duck` 是唯一一条画**多条参数**的样式，
+                    //    所以它不看 `viz` 的那个名字，而是按名字去取
+                    //    shape / depth / shift 三条（顺序在这里定死，索引 0/1/2
+                    //    一路传到 paintDuck）。缺一条就整块丢掉并 trace，
+                    //    不画半条曲线 —— 那样看着像"模块坏了"。
                     if (itemVar.hasProperty ("viz"))
                     {
-                        const juce::String want =
-                            itemVar.getProperty ("viz", juce::var()).toString().trim();
-                        const int vi = host_.findParameter (want.toStdString());
-
-                        if (vi < 0)
-                        {
-                            moddrag::trace ("canvas      " + file.getFileName()
-                                                + " no such param for viz: " + want);
-                            continue;
-                        }
-
                         const juce::String styleName =
                             itemVar.getProperty ("style", juce::var()).toString().trim();
+                        const juce::String want =
+                            itemVar.getProperty ("viz", juce::var()).toString().trim();
 
-                        const auto style = (styleName.equalsIgnoreCase ("fold")
-                                            || styleName.equalsIgnoreCase ("gradient"))
-                                               ? VizBlock::Style::fold
-                                               : VizBlock::Style::bits;
+                        const bool wantDuck = styleName.equalsIgnoreCase ("duck");
+
+                        std::vector<std::pair<int, std::string>> inputs;
+
+                        if (wantDuck)
+                        {
+                            for (const char* name : { "shape", "depth", "shift" })
+                            {
+                                const int pi = host_.findParameter (name);
+                                if (pi < 0)
+                                {
+                                    moddrag::trace ("canvas      " + file.getFileName()
+                                                    + " duck viz needs a param named: " + name);
+                                    inputs.clear();
+                                    break;
+                                }
+
+                                inputs.emplace_back (pi, userModSlotName (host_.slot(), pi));
+                            }
+
+                            if (inputs.size() != 3)
+                                continue;
+                        }
+                        else
+                        {
+                            const int vi = host_.findParameter (want.toStdString());
+
+                            if (vi < 0)
+                            {
+                                moddrag::trace ("canvas      " + file.getFileName()
+                                                    + " no such param for viz: " + want);
+                                continue;
+                            }
+
+                            inputs.emplace_back (vi, userModSlotName (host_.slot(), vi));
+                        }
+
+                        const auto style = wantDuck
+                                               ? VizBlock::Style::duck
+                                               : ((styleName.equalsIgnoreCase ("fold")
+                                                   || styleName.equalsIgnoreCase ("gradient"))
+                                                      ? VizBlock::Style::fold
+                                                      : VizBlock::Style::bits);
 
                         auto* viz = canvasViz_.emplace_back (
                                         std::make_unique<VizBlock> (
-                                            proc_, host_, vi,
-                                            userModSlotName (host_.slot(), vi), style)).get();
+                                            proc_, host_, std::move (inputs), style)).get();
                         addChildComponent (*viz);
                         viz->setVisible (true);
 

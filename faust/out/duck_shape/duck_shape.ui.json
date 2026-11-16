@@ -1,12 +1,13 @@
 {
   "canvas": {
-    "rows": 1,
+    "rows": 2,
     "items": [
-      { "param": "depth", "rect": [0.012, 0.00, 0.110, 1.00] },
+      { "param": "depth", "rect": [0.008, 0.000, 0.150, 1.000] },
+      { "viz": "shape", "style": "duck", "rect": [0.170, 0.060, 0.790, 0.420] },
       {
         "knobs": ["shape", "rate", "shift"],
         "labels": { "shape": "SHAPE", "rate": "RATE", "shift": "SHIFT" },
-        "rect": [0.150, 0.190, 0.800, 0.620]
+        "rect": [0.170, 0.530, 0.790, 0.430]
       }
     ]
   }
