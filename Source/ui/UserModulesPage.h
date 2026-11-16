@@ -1761,9 +1761,11 @@ namespace osui
             //    滑动 —— 正好就是它的用途（把下陷对齐到拍子上）。若按相位画，
             //    shift 会把曲线画得一模一样，那个旋钮在窗口里就消失了。
             //
-            //  ★ 只画**一个**周期，不画 rate 那么多个：窗口宽 300~500 px 时
-            //    rate 16 分下来每个下陷只有 20 px，形状全糊成竖条，而
+            //  ★ 只画**一个**周期，不画 `unit` 那么多拍进去：窗口宽 300~500 px
+            //    时 1/16 分下来每个下陷只有 20 px，形状全糊成竖条，而
             //    "选的是哪条波形"恰恰是这块窗要回答的唯一问题。
+            //    （`unit` 改的是这一条曲线在时间上的长度，不是窗里画几条 ——
+            //     窗永远画"一个周期"，所以改拍长时这张图纹丝不动，这是对的。）
             //
             //  ★ 配色沿用 2026-11-11 那条规矩：紫色是"可操作"的色，装饰块
             //    不能抢。所以曲线本身是中性近白，只有**填充**带一点紫，且
@@ -1876,17 +1878,65 @@ namespace osui
                                                                 juce::PathStrokeType::curved,
                                                                 juce::PathStrokeType::rounded));
 
-                //  ★ 可发现性：一块能拖的窗如果看不出能拖，就等于不能拖。
-                //    常驻一行极淡的说明（alpha 0.20），悬停/拖动时提到 0.55 ——
-                //    "有东西在这里"和"我正在操作它"是两个不同的状态。
-                //    字用 8.5 px：它只是路牌，不能跟曲线抢读数。
+                //  ★★ 2026-11-16 第四版（用户："我们的图上的调节反直觉，能不能
+                //  显示那种点可以凸显是可以调节的"）：一颗圆点钉在**谷底**上。
+                //
+                //  竖直跟着 depth（往上拖 = 抬起来 = 压得浅），水平跟着 shift
+                //  （点是下陷最低处，它跟着下陷走）。所以这一点同时回答两件事：
+                //  "这块能拖"和"我拖的是哪两个数"。
+                //
+                //  ★ 它替掉了原来那行 "DRAG ↕ DEPTH  ↔ SHIFT"（用户："这个字不用
+                //    显示"）：一行 8.5 px 的说明要读、要压住曲线底部、还得悬停才
+                //    亮起来；一个点不需要读。★ 位置用"谷底"而不是"曲线中点"，
+                //    因为它就是那个会随这两个参数移动的点 —— 中点会随形状乱跑。
                 if (interactive_)
                 {
-                    g.setColour (inkHi().withAlpha (hover_ || dragging_ ? 0.55f : 0.20f));
-                    g.setFont (juce::Font (juce::FontOptions (8.5f)));
-                    g.drawText ("DRAG  \xe2\x86\x95 DEPTH   \xe2\x86\x94 SHIFT",
-                                r.reduced (7.0f, 4.0f).removeFromBottom (10.0f),
-                                juce::Justification::centredRight, false);
+                    //  谷底所在的相位：u 最大的那一处。没有平顶的档位是 1/51
+                    //  （起音斜坡 50·phS 与 1−t 的交点），有平顶的档位整段
+                    //  [0.02, hold] 都是谷底，取中点 —— 否则点在平顶状态下会
+                    //  贴着左边沿，和 shift=0 时的边界情况混在一起。
+                    const float holdPh = DuckCurve::holdFor (shapeIdx);
+                    const float phDip  = holdPh > 0.0f ? (0.02f + holdPh) * 0.5f
+                                                       : (1.0f / 51.0f);
+
+                    const float fd = phDip - shift;
+                    const float xd = fd - std::floor (fd);
+
+                    const bool  hot = hover_ || dragging_;
+                    const float rad = hot ? 4.6f : 3.6f;
+                    const float pad = rad + 2.0f;
+
+                    //  ★ 夹进窗内：depth=1 时谷底正落在底边、shift≈0 时贴着左边，
+                    //    不夹就会被圆角裁掉一半，读成"点没画出来"。
+                    const juce::Point<float> dot {
+                        juce::jlimit (x0 + pad, x0 + span - pad, x0 + span * xd),
+                        juce::jlimit (top + pad, bot - pad,
+                                      bot - (bot - top) * (1.0f - depth))
+                    };
+
+                    //  十字刻度只在悬停/拖动时出现：它是在说"两个方向都能动"，
+                    //  而常驻的话窗里就有三样线（拍点、unity、刻度）抢曲线。
+                    if (hot)
+                    {
+                        const float tick = 8.0f;
+                        g.setColour (inkHi().withAlpha (0.20f));
+                        g.fillRect (juce::Rectangle<float> (dot.x - tick, dot.y - 0.5f,
+                                                            tick * 2.0f, 1.0f));
+                        g.fillRect (juce::Rectangle<float> (dot.x - 0.5f, dot.y - tick,
+                                                            1.0f, tick * 2.0f));
+                    }
+
+                    //  紫色光环 = "能动"（这套界面里紫色只给可操作的东西）。
+                    g.setColour (juce::Colour (0xffc686e6).withAlpha (hot ? 0.62f : 0.34f));
+                    g.drawEllipse (dot.x - rad - 1.6f, dot.y - rad - 1.6f,
+                                   (rad + 1.6f) * 2.0f, (rad + 1.6f) * 2.0f, 1.1f);
+
+                    //  点本身：近白填充 + **屏幕色描边**。曲线从这里穿过去，
+                    //  描边把它切断，这一点才读成"把手"而不是"曲线上的一个结"。
+                    g.setColour (inkHi());
+                    g.fillEllipse (dot.x - rad, dot.y - rad, rad * 2.0f, rad * 2.0f);
+                    g.setColour (screenBg());
+                    g.drawEllipse (dot.x - rad, dot.y - rad, rad * 2.0f, rad * 2.0f, 1.5f);
                 }
             }
 
@@ -2035,10 +2085,32 @@ namespace osui
                 if (steps_ <= 0 || r.getHeight() < 8.0f)
                     return;
 
+                //  ★★ 2026-11-16 第四版（用户："下方的线在白色皮肤下显示不出来"）：
+                //    这一排原来把**卡片底色**当底、墨色写死成 #f7f5fa。深色皮肤上
+                //    刚好，浅色皮肤上就是白底白线 —— 一排格子和它们的缩略曲线
+                //    整个消失，只剩选中那格的一圈紫边。
+                //
+                //    现在底板自己填：主题的 plotBg 再压 12%，和谱窗 / EQ 窗 /
+                //    消息底板是同一条"凹槽"配方（见 ModuleCard::paintCanvasPanel），
+                //    所以在任何皮肤上它都是"一块比卡片深/浅一档的面"。
+                //
+                //    墨色**由底板亮度反推**（浅底给深墨、深底给浅墨），不另找主题槽：
+                //    皮肤只要把 plotBg 写对，控件自己就知道该用哪一侧的墨。
+                const auto plate = juce::Colour (osui::kPlotBg).darker (0.12f);
+                const auto ink   = inkOn (plate);
+
+                juce::Path platePath;
+                platePath.addRoundedRectangle (r, 5.0f);
+                g.setColour (plate);
+                g.fillPath (platePath);
+                g.setColour (ink.withAlpha (0.14f));
+                g.strokePath (platePath, juce::PathStrokeType (1.0f));
+
                 const int sel = selectedIndex ();
 
                 //  ★ 间隙 3 px 而不是 0：这几格是**可点的独立目标**，挨在一起
                 //    会读成一整条连续的图形，点哪一格变成猜的。
+                //    纵向各让 2 px：底板自己有一圈描边，格子不能压到它上面。
                 const float gap  = 3.0f;
                 const float cellW = (r.getWidth() - gap * (float) (steps_ - 1))
                                         / (float) steps_;
@@ -2046,8 +2118,9 @@ namespace osui
                 for (int i = 0; i < steps_; ++i)
                 {
                     auto cell = juce::Rectangle<float> (r.getX() + (cellW + gap) * (float) i,
-                                                        r.getY(), cellW, r.getHeight());
-                    paintChip (g, cell, i, i == sel);
+                                                        r.getY() + 2.0f, cellW,
+                                                        r.getHeight() - 4.0f);
+                    paintChip (g, cell, i, i == sel, ink);
                 }
             }
 
@@ -2123,38 +2196,55 @@ namespace osui
             }
 
             void paintChip (juce::Graphics& g, juce::Rectangle<float> cell,
-                            int index, bool selected)
+                            int index, bool selected, juce::Colour ink)
             {
                 const bool hot = (index == hover_);
+                const auto accent = juce::Colour (0xffc686e6);
 
                 //  ★ 配色沿用 2026-11-11 那条：紫色只给"可操作"的东西。
-                //    这里每一格都可点，所以紫边是选中态的正确用法；未选中只是
-                //    深底 + 一条几乎看不见的描边，让曲线自己说话。
-                g.setColour (inkHi ().withAlpha (selected ? 0.10f : (hot ? 0.05f : 0.0f)));
-                g.fillRoundedRectangle (cell, 4.0f);
+                //    这里每一格都可点，所以紫是选中态的正确用法；未选中只是
+                //    几乎看不见的一层底 + 一圈描边，让曲线自己说话。
+                //    ★ 文字档位（1/16 … 1/1）反过来：选中是**实心紫 + 深字**，
+                //      因为一排短标签读的是"哪个被选中"，而曲线的选中读的是
+                //      "哪条线被画亮" —— 两者要的强调方式不一样。
+                if (icons_)
+                {
+                    g.setColour (selected ? accent.withAlpha (0.16f)
+                                          : ink.withAlpha (hot ? 0.10f : 0.04f));
+                    g.fillRoundedRectangle (cell, 4.0f);
 
-                if (selected)
-                    g.setColour (juce::Colour (0xffc686e6).withAlpha (0.80f));
+                    g.setColour (selected ? accent.withAlpha (0.85f)
+                                          : ink.withAlpha (hot ? 0.34f : 0.16f));
+                    g.drawRoundedRectangle (cell.reduced (0.5f), 4.0f,
+                                            selected ? 1.2f : 0.9f);
+                }
                 else
-                    g.setColour (inkHi ().withAlpha (hot ? 0.20f : 0.09f));
+                {
+                    g.setColour (selected ? accent.withAlpha (0.88f)
+                                          : ink.withAlpha (hot ? 0.12f : 0.05f));
+                    g.fillRoundedRectangle (cell, 4.0f);
 
-                g.drawRoundedRectangle (cell.reduced (0.5f), 4.0f, selected ? 1.2f : 0.8f);
+                    g.setColour (selected ? accent.brighter (0.20f)
+                                          : ink.withAlpha (hot ? 0.34f : 0.16f));
+                    g.drawRoundedRectangle (cell.reduced (0.5f), 4.0f,
+                                            selected ? 1.2f : 0.9f);
+                }
 
                 auto inner = cell.reduced (5.0f, 3.0f);
                 if (inner.getWidth () < 6.0f || inner.getHeight () < 6.0f)
                     return;
 
                 if (icons_)
-                    paintCurveIcon (g, inner, index, selected);
+                    paintCurveIcon (g, inner, index, selected, ink);
                 else
-                    paintLabel (g, inner, index, selected);
+                    paintLabel (g, inner, index, selected, ink);
             }
 
             //  一个周期的缩略曲线。depth 固定 0.75：这里要回答的是"形状",
             //  不是"当前压多深"（那是上面那块窗的事）。用 1.0 的话 gate 系列
             //  会掉到 0、在 9 px 高的格子里糊成一条贴底的线。
             void paintCurveIcon (juce::Graphics& g, juce::Rectangle<float> r,
-                                 int shapeIdx, bool selected)
+                                 int shapeIdx, bool selected, juce::Colour ink)
             {
                 const float padY = 2.0f;
                 const float top  = r.getY() + padY;
@@ -2173,21 +2263,23 @@ namespace osui
                     else        p.lineTo (x, y);
                 }
 
-                g.setColour (inkHi ().withAlpha (selected ? 0.95f : 0.50f));
+                g.setColour (ink.withAlpha (selected ? 0.97f : 0.62f));
                 g.strokePath (p, juce::PathStrokeType (selected ? 1.5f : 1.2f,
                                                        juce::PathStrokeType::curved,
                                                        juce::PathStrokeType::rounded));
             }
 
             void paintLabel (juce::Graphics& g, juce::Rectangle<float> r,
-                             int index, bool selected)
+                             int index, bool selected, juce::Colour ink)
             {
                 const juce::String text = index < labels_.size ()
                                               ? labels_[index]
                                               : juce::String (index);
 
-                g.setColour (inkHi ().withAlpha (selected ? 0.95f : 0.55f));
-                g.setFont (juce::Font (juce::FontOptions (9.0f)));
+                //  选中格是实心紫，字就得用**深**色：紫底浅字在 9.5 px 上读不清。
+                g.setColour (selected ? juce::Colour (0xff1a1220)
+                                      : ink.withAlpha (0.74f));
+                g.setFont (juce::Font (juce::FontOptions (9.5f)));
                 g.drawText (text, r, juce::Justification::centred, false);
             }
 
@@ -2201,7 +2293,16 @@ namespace osui
             int shown_ = -2;   // 强制首拍重绘
             int hover_ = -1;
 
-            static juce::Colour inkHi() { return juce::Colour (0xfff7f5fa); }
+            //  ★ 浅底给深墨、深底给浅墨。判据是底色的**感知亮度**，不是
+            //    "皮肤是不是浅色的" —— 控件看不到皮肤，只看得到自己站的那块底。
+            //    阈值 0.5 正好是白底/黑底的分界；中间灰落进深墨那一侧，因为
+            //    8~10 px 的字在中间灰上深墨比浅墨清楚。
+            static juce::Colour inkOn (juce::Colour plate)
+            {
+                return plate.getPerceivedBrightness () > 0.5f
+                           ? juce::Colour (0xff14171a)
+                           : juce::Colour (0xfff7f5fa);
+            }
         };
 
         // ---- a bargraph the module itself drives -------------------------------
