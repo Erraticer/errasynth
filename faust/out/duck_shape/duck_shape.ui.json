@@ -1,0 +1,13 @@
+{
+  "canvas": {
+    "rows": 1,
+    "items": [
+      { "param": "depth", "rect": [0.012, 0.00, 0.110, 1.00] },
+      {
+        "knobs": ["shape", "rate", "shift"],
+        "labels": { "shape": "SHAPE", "rate": "RATE", "shift": "SHIFT" },
+        "rect": [0.150, 0.190, 0.800, 0.620]
+      }
+    ]
+  }
+}
