@@ -12905,8 +12905,16 @@ namespace osui
 
             const float alpha = shown_.on ? 1.0f : 0.5f;
 
-            auto foot = r;
-            foot.removeFromBottom (13.0f);
+            //  The ms scale's own strip: the *bottom* 13, which is exactly what
+            //  depthArea() takes off, so the numbers land in the band the plot
+            //  was already not using. This used to be `auto foot = r;
+            //  foot.removeFromBottom (13.0f);` with the returned strip thrown
+            //  away - so `foot` meant "everything above the scale", the numbers
+            //  printed along the top edge, the reserved 13 stayed empty, and the
+            //  first of them ("2") landed on the "depth 0-30 ms" label that
+            //  shares that corner. One discarded return, three symptoms.
+            auto strip = r;
+            const auto foot = strip.removeFromBottom (13.0f);
             const auto area = depthArea (r);
 
             // ---- the delay grid ----------------------------------------------
@@ -12989,11 +12997,17 @@ namespace osui
                 }
             }
 
-            // ---- the foot ----------------------------------------------------
+            // ---- the depth hint ----------------------------------------------
+            //  Beside the three horizontal lines, not in the ms strip: those
+            //  lines are depth and the numbers at the foot are delay, and a
+            //  reader who finds "depth" among the delay numbers is being told
+            //  both at once. It sits in the 9px depthArea() inset at the top,
+            //  above the faintest line, where nothing else is drawn.
             g.setColour (osui::kBody.withAlpha (0.55f * alpha));
             g.setFont (osui::labelFont (9.0f));
             g.drawText ("depth 0-30 ms",
-                        juce::Rectangle<float> (foot.getX() + 2.0f, foot.getY() + 1.0f, 90.0f, 12.0f),
+                        juce::Rectangle<float> (r.getX() + 2.0f, r.getY(),
+                                                96.0f, 11.0f),
                         juce::Justification::left, false);
 
             g.drawText ("ms", juce::Rectangle<float> (foot.getRight() - 22.0f, foot.getY() + 1.0f,
