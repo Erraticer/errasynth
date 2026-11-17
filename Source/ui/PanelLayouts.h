@@ -865,10 +865,26 @@ namespace osui
     inline Layout distortionLayout()
     {
         const std::string p = "distortion_";
+        //  Six cells became two, and the six that left are on the picture:
+        //  type and filter_order in the head row, drive on the rail, and the
+        //  filter's cutoff / resonance / blend in the magnitude strip below the
+        //  curve. Same split the compressor makes above, for the same reason -
+        //  a parameter with a place on a picture belongs on the picture, and a
+        //  dial next to a drawing of itself is a second entry point that only
+        //  teaches the reader to stop looking at the drawing.
+        //
+        //  What is left is the two that have nowhere to be drawn: blend is a
+        //  shape (the strip already shows its effect, but the number is a
+        //  continuous 0..2 and a three-way chip would throw away the positions
+        //  between the three), and mix is a dry/wet that belongs to no
+        //  coordinate at all.
+        //
+        //  mix was never in this table before - the grid has been showing six of
+        //  the pedal's seven knobs since it was built, and the seventh was
+        //  reachable only through the host's parameter list.
         return {
-            { "DRIVE",  withPrefix (p, { "type", "drive" }), 2 },
-            { "FILTER", withPrefix (p, { "filter_cutoff", "filter_resonance",
-                                         "filter_blend", "filter_order" }), 4 },
+            { "FILTER", withPrefix (p, { "filter_blend" }), 1 },
+            { "MIX",    withPrefix (p, { "mix" }), 1 },
         };
     }
 
