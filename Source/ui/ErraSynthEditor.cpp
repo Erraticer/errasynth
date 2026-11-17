@@ -2759,6 +2759,14 @@ namespace osui
         page_.addPanel ("ROUTING",    osui::mixLayout(),        osui::kAccentVoice);
         page_.setGridColumns (3);
 
+        //  Dials on this overlay are kOverlayCellH tall rather than kGoodCellH:
+        //  the plate under the tabs is a fixed 322px and the OSC ADV page asked
+        //  346, so its last row's captions were cut and the page grew a
+        //  scrollbar for the sake of 24px. Eight off each dial row pays for it
+        //  on every page here, and the dial is the only thing on a page that has
+        //  pixels to spare - see metrics::kOverlayCellH.
+        page_.setKnobCellHeight (osui::metrics::kOverlayCellH);
+
         //  Ten panels three across is four rows, and the numbers measured at the
         //  width this card actually gives the page (cw 210) are: voice 263,
         //  portamento 105, wheels 105, global 184, display 158, routing 114,
@@ -4040,6 +4048,7 @@ namespace osui
                                      const std::string& onParam)
     {
         auto* panel = new ParamPanel (proc_, title, layout, accent, onParam);
+        panel->setKnobCellHeight (knobCellH_);
         panels_.add (panel);
         content_.addAndMakeVisible (*panel);
         entries_.push_back (panel);

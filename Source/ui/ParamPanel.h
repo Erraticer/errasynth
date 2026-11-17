@@ -120,7 +120,7 @@ namespace osui
                         comp = c;
                         sync = c;
                         ideal = compact_ ? osui::metrics::kCompactCellH
-                                         : osui::metrics::kGoodCellH;
+                                         : knobCellH_;
                     }
 
                     addAndMakeVisible (*comp);
@@ -286,6 +286,37 @@ namespace osui
             for (auto* c : cells_)
                 if (auto* knob = dynamic_cast<KnobCell*> (c))
                     knob->setFloatingReadout (on);
+        }
+
+        //  How tall a dial cell is, in this panel.
+        //
+        //  A page asks this before it places anything (naturalHeight), so the
+        //  number has to live on the panel rather than be derived at layout
+        //  time. The SETTINGS overlay is the one caller: it has a fixed plate to
+        //  fit and three panels across it at once, which is eight pixels less per
+        //  dial row than a page that may scroll (see metrics::kOverlayCellH).
+        //
+        //  Applied to the rows already built, so it works whichever order the
+        //  caller does it in - the overlay sets it once and adds panels before
+        //  and after that line.
+        void setKnobCellHeight (int h)
+        {
+            const int want = juce::jmax (osui::metrics::kMinCellH, h);
+
+            if (want == knobCellH_)
+                return;
+
+            knobCellH_ = want;
+
+            //  "Costs more than a switch" is the test for "is a dial": a
+            //  dropdown and a switch are kShortCellH and must keep it - they have
+            //  no dial to lose and would read as a label squeezed into a box.
+            for (auto& row : rows_)
+                for (auto& cell : row.ideal)
+                    if (cell > osui::metrics::kShortCellH)
+                        cell = knobCellH_;
+
+            resized();
         }
 
         // Where a cell's "Show in matrix" goes. Applied to the cells that exist
@@ -831,5 +862,9 @@ namespace osui
         // A knob's number goes in the floating readout instead of under the
         // dial. On by default - see setFloatingReadouts.
         bool floatingReadouts_ = true;
+        //  What a dial cell costs vertically here. The standing value is what a
+        //  page that may scroll asks for; the overlay lowers it once, before the
+        //  grid is measured. See setKnobCellHeight.
+        int knobCellH_ = osui::metrics::kGoodCellH;
     };
 }
