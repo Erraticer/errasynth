@@ -538,10 +538,33 @@ namespace osui
             return best;
         }
 
-        int grabbed() const noexcept { return grabbed_; }
-        int hovered() const noexcept { return hover_; }
+        //  A drag out of the LFO panel lands on a *name*, and ModDropTarget
+        //  carries exactly one - EngineView passes an empty string, because a
+        //  picture with several handles has no single answer. Nothing overrode
+        //  this, so every picture on the page refused every drag: an effect
+        //  whose parameters the engine happily accepts modulation on read as one
+        //  that takes none, and a screenshot cannot tell the two apart.
+        //
+        //  Answered from grabAt rather than from a table, because grabAt is
+        //  already each view's own geometry. A picture that overrides it (the
+        //  distortion's rail and strip, anything that turns on grabsAnywhere)
+        //  then gets the right answer without a line of its own here.
+        std::string destinationAt (juce::Point<int> pos) const override
+        {
+            //  The card's copy of a picture is a map of the pedal, not a
+            //  control: nothing on it should light up as a drop target.
+            if (! editable_)
+                return {};
 
-        // A view dropped into a dock tile brings its title with it, and a tile is
+            const int h = grabAt (pos.toFloat());
+            if (h < 0 || h >= (int) grabs_.size())
+                return {};
+
+            return grabs()[(size_t) h].reset;
+        }
+
+        int grabbed() const noexcept { return grabbed_; }
+        int hovered() const noexcept { return hover_; }        // A view dropped into a dock tile brings its title with it, and a tile is
         // about 120px wide - the caption would be an ellipsis over the curve. The
         // tile draws its own name instead, so the view's is turned off. Default
         // on: every other home for a view has the room for it.
@@ -15831,36 +15854,6 @@ namespace osui
                 return 0;
 
             return EngineView::grabAt (p);
-        }
-
-        //  A drag from the LFO panel has to land on a *name*, and the base class
-        //  carries exactly one - EngineView passes an empty one, because a
-        //  picture with several handles has no single answer. So without this
-        //  override the whole view refuses every drag, and a pedal whose
-        //  parameters the engine happily accepts modulation on reads as one that
-        //  cannot take any.
-        //
-        //  The right button already worked (openModulationMenu names the handle
-        //  the hand picked, then builds the menu from that name); this is the
-        //  other half - the one a hand uses when it drags an LFO across the
-        //  screen and drops it on the thing it wants to move.
-        //
-        //  Empty where there is no handle: the strip only answers while the
-        //  filter is in the chain, and that is the same condition rebuildGrabs
-        //  uses to decide whether the corner exists at all. A spot the picture
-        //  does not draw a control on must not light up as a drop target.
-        std::string destinationAt (juce::Point<int> pos) const override
-        {
-            const auto p = pos.toFloat();
-
-            if (freq_.contains (p) && filterInChain())
-                return gatePrefix_ + "filter_cutoff";
-
-            if (p.y >= railTop_ - kRailInset && p.y <= railBottom_ + kRailInset
-                && std::abs (p.x - plot_.getCentreX()) <= kRailHalfWidth)
-                return gatePrefix_ + "drive";
-
-            return {};
         }
 
         //  Whether the engine is driving this parameter, and with what. Read
