@@ -865,26 +865,44 @@ namespace osui
     inline Layout distortionLayout()
     {
         const std::string p = "distortion_";
-        //  Six cells became two, and the six that left are on the picture:
-        //  type and filter_order in the head row, drive on the rail, and the
-        //  filter's cutoff / resonance / blend in the magnitude strip below the
-        //  curve. Same split the compressor makes above, for the same reason -
-        //  a parameter with a place on a picture belongs on the picture, and a
-        //  dial next to a drawing of itself is a second entry point that only
-        //  teaches the reader to stop looking at the drawing.
+        //  Six of this pedal's seven knobs are on the picture: type and
+        //  filter_order in the head row, drive on the rail, cutoff / resonance /
+        //  blend in the magnitude strip below it. Four of them get a dial here as
+        //  well.
         //
-        //  What is left is the two that have nowhere to be drawn: blend is a
-        //  shape (the strip already shows its effect, but the number is a
-        //  continuous 0..2 and a three-way chip would throw away the positions
-        //  between the three), and mix is a dry/wet that belongs to no
-        //  coordinate at all.
+        //  Not because the picture needs help, but because a dial is a *thing*
+        //  and the strip is a surface: a hand can grab the corner and drag it,
+        //  but it cannot read "cutoff is at 78" off a curve, cannot see the
+        //  number while it types one in, and cannot treat the corner as one of
+        //  the eleven knobs it is already scanning when it sets up a sweep. The
+        //  picture answers "what is happening"; the dial answers "what is it set
+        //  to". Different questions, and the band is wide enough for both.
         //
-        //  mix was never in this table before - the grid has been showing six of
-        //  the pedal's seven knobs since it was built, and the seventh was
-        //  reachable only through the host's parameter list.
+        //  So cutoff and resonance come back, in the group they belong to, and
+        //  mix - the seventh knob, which has no coordinate to live on and has
+        //  never had a cell since this table was written - finally gets one.
+        //
+        //  Two groups of two, not one of three plus one of one: the drawer lays
+        //  cells out two rows deep and each group takes ceil(n/2) columns, so an
+        //  odd group spends a whole column to hold one knob and leaves the slot
+        //  under it empty - measured, a 3+1 split put two blanks in the bottom
+        //  right corner and read as a missing knob. Sizes that are all even fill
+        //  the grid exactly.
+        //
+        //  What the seam divides is the one thing these four disagree about:
+        //  cutoff and resonance are the two the strip's corner moves, blend and
+        //  mix are the two it cannot. (Group titles are not drawn in this band -
+        //  131px is two rows and nothing left over - so the seam is the whole of
+        //  the structure, which is why it has to fall somewhere true.)
+        //
+        //  The cost is stated: two columns of drawer instead of one, so the
+        //  drawing loses 76px of its 808. That is a tenth of the strip's
+        //  frequency axis, and worth it on balance - the curve at 732px still
+        //  resolves a semitone, and a knob you cannot find is worth less than a
+        //  curve with 10% less detail.
         return {
-            { "FILTER", withPrefix (p, { "filter_blend" }), 1 },
-            { "MIX",    withPrefix (p, { "mix" }), 1 },
+            { "FILTER", withPrefix (p, { "filter_cutoff", "filter_resonance" }), 2 },
+            { "SHAPE",  withPrefix (p, { "filter_blend", "mix" }), 2 },
         };
     }
 
