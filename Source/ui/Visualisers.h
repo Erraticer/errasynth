@@ -15833,6 +15833,70 @@ namespace osui
             return EngineView::grabAt (p);
         }
 
+        //  A drag from the LFO panel has to land on a *name*, and the base class
+        //  carries exactly one - EngineView passes an empty one, because a
+        //  picture with several handles has no single answer. So without this
+        //  override the whole view refuses every drag, and a pedal whose
+        //  parameters the engine happily accepts modulation on reads as one that
+        //  cannot take any.
+        //
+        //  The right button already worked (openModulationMenu names the handle
+        //  the hand picked, then builds the menu from that name); this is the
+        //  other half - the one a hand uses when it drags an LFO across the
+        //  screen and drops it on the thing it wants to move.
+        //
+        //  Empty where there is no handle: the strip only answers while the
+        //  filter is in the chain, and that is the same condition rebuildGrabs
+        //  uses to decide whether the corner exists at all. A spot the picture
+        //  does not draw a control on must not light up as a drop target.
+        std::string destinationAt (juce::Point<int> pos) const override
+        {
+            const auto p = pos.toFloat();
+
+            if (freq_.contains (p) && filterInChain())
+                return gatePrefix_ + "filter_cutoff";
+
+            if (p.y >= railTop_ - kRailInset && p.y <= railBottom_ + kRailInset
+                && std::abs (p.x - plot_.getCentreX()) <= kRailHalfWidth)
+                return gatePrefix_ + "drive";
+
+            return {};
+        }
+
+        //  Whether the engine is driving this parameter, and with what. Read
+        //  straight off the engine rather than cached on a timer: the list is a
+        //  handful of entries and a picture repaints far less often than the
+        //  audio callback runs.
+        //
+        //  This exists because a handle with a modulation on it looked exactly
+        //  like one without: the drawer used to answer that question with its
+        //  collar, and once the drawer went away the answer had nowhere to be
+        //  drawn. A parameter that is being moved by something the hand is not
+        //  holding is a different control, and the picture has to say so.
+        juce::Colour modulationColour (const std::string& name) const
+        {
+            for (const auto& link : proc_.modulationLinks())
+                if (link.destination == name && ! link.bypassed)
+                    return moddrag::colourForSource (link.source);
+
+            return {};
+        }
+
+        //  A ring around the puck in the driving source's own colour, wide
+        //  enough to clear drawHandle's own halo. Two connections to one
+        //  destination share the ring - the engine allows it, and a second ring
+        //  1px outside the first is a smudge rather than a second reading.
+        void drawModRing (juce::Graphics& g, juce::Point<float> at, juce::Colour colour,
+                          bool hot) const
+        {
+            if (colour.isTransparent())
+                return;
+
+            const float r = (hot ? 5.5f : 4.0f) + 4.5f;
+            g.setColour (colour.withAlpha (hot ? 0.95f : 0.70f));
+            g.drawEllipse (at.x - r, at.y - r, r * 2.0f, r * 2.0f, 1.5f);
+        }
+
         bool moveGrab (int h, juce::Point<int> delta) override
         {
             if (h < 0 || h >= (int) grabs().size())
@@ -16097,6 +16161,26 @@ namespace osui
         {
             const Settings s = read();
 
+            //  The rings are the picture's only statement about what is driving
+            //  it, and a connection can be made or broken somewhere else - the
+            //  matrix, another view, the host. This used to repaint only when a
+            //  *parameter* moved, so a connection dropped on this pedal from the
+            //  matrix left its ring on screen until something else happened to
+            //  change. A signature is cheap here: the bank has at most a few
+            //  dozen rows and this runs on the UI tick.
+            {
+                juce::String sig;
+                for (const auto& link : proc_.modulationLinks())
+                    sig << juce::String (link.destination) << '|' << juce::String (link.source)
+                        << '|' << (link.bypassed ? 'b' : 'a') << ';';
+
+                if (sig != modSig_)
+                {
+                    modSig_ = sig;
+                    repaint();
+                }
+            }
+
             if (moddrag::traceEnabled() && isShowing())
                 moddrag::trace ("fxshape  " + juce::String (gatePrefix_)
                                 + "  type " + juce::String (s.type)
@@ -16105,7 +16189,8 @@ namespace osui
                                 + "  cut " + juce::String (s.cutoffNote, 2)
                                 + "  reso " + juce::String (s.reso, 3)
                                 + "  blend " + juce::String (s.blend, 2)
-                                + "  order " + juce::String (s.order));
+                                + "  order " + juce::String (s.order)
+                                + "  mods " + juce::String ((int) proc_.modulationLinks().size()));
 
             //  The drag, proved from inside, for the same reason the filter
             //  picture does it: mouse injection stopped reaching this machine's
@@ -16194,7 +16279,16 @@ namespace osui
                                 + "  peak " + juce::String (respDb (fxview::hzForNoteValue (c1)), 2)
                                 + " dB  q " + juce::String (qForReso ((double) r1), 2)
                                 + "  hit " + juce::String (grabAt (freq_.getCentre()))
-                                + "  miss " + juce::String (grabAt ({ freq_.getCentreX(), freq_.getBottom() + 20.0f })));
+                                + "  miss " + juce::String (grabAt ({ freq_.getCentreX(), freq_.getBottom() + 20.0f }))
+                                //  Where a drag from the LFO panel would land.
+                                //  Without destinationAt these three were all
+                                //  empty and the pedal silently refused every
+                                //  drop, which is invisible in a screenshot and
+                                //  indistinguishable from "the engine does not
+                                //  take modulation here".
+                                + "  drop-rail " + juce::String (destinationAt (plot_.getCentre().toInt()))
+                                + "  drop-strip " + juce::String (destinationAt (freq_.getCentre().toInt()))
+                                + "  drop-out " + juce::String (destinationAt ({ 4, 4 })));
             }
 
             if (s.sameAs (shown_))
@@ -16381,6 +16475,7 @@ namespace osui
             }
 
             fxview::drawHandle (g, at, accent_.base, hovered() == 0);
+            drawModRing (g, at, modulationColour (gatePrefix_ + "drive"), hovered() == 0);
         }
 
     private:
@@ -16493,11 +16588,20 @@ namespace osui
         //  corner rather than a fraction of the resonance range, which is the
         //  same rule the F.FX ring follows - the dot has to sit on the line it
         //  names or the picture reads as something you look at.
+        //
+        //  Held 6px clear of both edges. A full resonance puts the peak at
+        //  +24.08dB in a window that tops out at 26, which is 0.96px from the
+        //  strip's ceiling - so the puck was drawn half outside the frame at
+        //  exactly the setting a hand reaches when it wants to hear the
+        //  resonance. The curve still runs to the edge (that is what "the peak
+        //  is off this window's top" looks like); only the thing the hand holds
+        //  is kept whole.
         juce::Point<float> cornerPoint() const
         {
-            const float x = xForCutoff();
             const double hz = fxview::hzForNoteValue (shown_.cutoffNote);
-            return { x, yForRespDb (respDb (hz)) };
+            const float y = juce::jlimit (freq_.getY() + 6.0f, freq_.getBottom() - 6.0f,
+                                          yForRespDb (respDb (hz)));
+            return { xForCutoff(), y };
         }
 
         void layoutHeader()
@@ -16840,6 +16944,17 @@ namespace osui
                 }
 
                 fxview::drawHandle (g, at, accent_.base, hovered() == 1);
+
+                //  One ring for the two parameters this puck stands for. The
+                //  corner is the one it is named after, so a connection there
+                //  wins the colour; a resonance-only connection borrows the
+                //  ring rather than going unmarked, because "something else is
+                //  moving this" is the fact worth seeing at a glance.
+                juce::Colour mod = modulationColour (gatePrefix_ + "filter_cutoff");
+                if (mod.isTransparent())
+                    mod = modulationColour (gatePrefix_ + "filter_resonance");
+
+                drawModRing (g, at, mod, hovered() == 1);
             }
         }
 
@@ -16969,6 +17084,7 @@ namespace osui
         float railBottom_ = 0.0f;
         bool selftest_ = false;
         bool selftestCorner_ = false;
+        juce::String modSig_;
         Settings shown_;
     };
 
