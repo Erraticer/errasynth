@@ -903,13 +903,21 @@ namespace osui
         //  own bar, which is the same parameter with a shape a hand can drop a
         //  modulator on. See the note above the table.
         //
-        //  Layout: a pair and two singles - three columns, measured on the
-        //  installed build 2026-11-17 at `drawercells placed 4 of 4 drawer
-        //  798 0 236 131`: FILTER's two stacked in the first column, blend in
-        //  the second, drive in the third. The second column's lower half is
-        //  empty; putting blend under resonance would need blend and drive in
-        //  one group, and a group name is a claim about what the knobs have in
-        //  common - which those two do not have.
+        //  Layout: one group of four, which is two columns of two - a full 2x2
+        //  block with nothing empty in it (erra, 2026-11-17).
+        //
+        //  It was three groups (FILTER 2, SHAPE 1, DRIVE 1) until MIX left: a
+        //  group keeps its own columns, so 1 + 1 spent two columns on one cell
+        //  each and the second column's lower half stood empty. Measured:
+        //  `drawercells placed 4 of 4 drawer 798 0 236 131` with x 798 / 880 /
+        //  962 and the hole at 880,67.
+        //
+        //  ★ A group boundary is a *seam* - it draws a rule and starts a new
+        //  column - so grouping is a statement about which knobs belong
+        //  together, and there is no seam here that is not a lie: cutoff and
+        //  resonance are one pair, blend and drive are two singles that have
+        //  nothing in common beyond "the rest". One group says exactly that,
+        //  and the 2x2 it produces is the tightest this band can be.
         //
         //  What the seams divide: the strip's corner moves cutoff and resonance,
         //  blend is the one quantity it cannot draw, and drive is the number the
@@ -932,9 +940,8 @@ namespace osui
         //  It also buys the picture width: the drawer drops from three columns
         //  to two, and the frequency axis gets those pixels back.
         return {
-            { "FILTER", withPrefix (p, { "filter_cutoff", "filter_resonance" }), 2 },
-            { "SHAPE",  withPrefix (p, { "filter_blend" }), 1 },
-            { "DRIVE",  withPrefix (p, { "drive" }), 1 },
+            { "", withPrefix (p, { "filter_cutoff", "filter_resonance",
+                                   "filter_blend", "drive" }), 4 },
         };
     }
 
