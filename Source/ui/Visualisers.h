@@ -16025,23 +16025,25 @@ namespace osui
             return any;
         }
 
-        //  ---- the head row: two cells that were never dials ------------------
+        //  ---- the head row: the two of the eight that were never dials -------
         //
         //  This pedal's drawer used to hold six cells and no picture explained
         //  any of them. The split is by what a parameter *is*:
         //
-        //  drive      a number a curve can show            -> the rail
-        //  type       a list of six                        -> the head row
-        //  filter_order  where the filter sits in the chain -> the head row
-        //  filter_cutoff a frequency                       -> the strip
-        //  filter_resonance a peak height                  -> the strip
-        //  filter_blend which side of the corner survives  -> the strip
+        //  drive           a number a curve can show            -> the rail
+        //  type            a list of six                        -> the head row
+        //  filter_order    where the filter sits in the chain   -> the head row
+        //  filter_cutoff   a frequency                          -> the strip
+        //  filter_resonance a peak height                       -> the strip
+        //  filter_blend    which side of the corner survives    -> the strip
         //
-        //  and the two that stay in the drawer are the two the pictures cannot
-        //  say anything about: blend is *shape*, which the strip already draws
-        //  but only one point of, and mix is a dry/wet that belongs to no
-        //  coordinate at all (it never had a cell before this - the grid has
-        //  been showing six of eight parameters since the pedal was built).
+        //  The strip's three also come back as dials (see distortionLayout): the
+        //  picture answers "what is happening", the dial answers "what is it set
+        //  to", and the second question is the one a hand asks while it is
+        //  wiring a sweep. Type and order do not get that second entry, because
+        //  neither is a number - a dial cannot hold "which of six" or "before or
+        //  after", and a knob captioned with a word is just a button that takes
+        //  two clicks to do what a click would.
         //
         //  TYPE is a list. Drawing it as a knob means the picture has to say
         //  "Soft Clip" in words anyway, so the words may as well be the control:
