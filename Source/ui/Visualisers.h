@@ -15873,7 +15873,7 @@ namespace osui
         //  is a lie the grid has been telling. Drawn as the chain it actually
         //  is, IN -> [SVF] -> SHAPE, the three states read without a word: the
         //  box is simply absent, before, or after. A click cycles them.
-        enum class Hot { none, typePrev, typeNext, typeName, chain };
+        enum class Hot { none, typePrev, typeNext, typeMid, order0, order1, order2 };
 
         void resized() override
         {
@@ -15900,16 +15900,24 @@ namespace osui
         //  Presses in the head row are the row's, and nothing else's: without
         //  this a click on an arrow would fall through to the rail's own hit
         //  test and start a drive drag under the pointer.
+        //
+        //  The row is hit-tested over a box 3px taller than the one it draws.
+        //  The first version used the drawn box exactly, and a press two pixels
+        //  low - which is where a hand lands when the plate's edge is a hairline
+        //  on a light skin - fell through to the plot, hit nothing, and read as
+        //  "the row's targets are off". The extra 3px is taken out of the rail's
+        //  own strip, which starts 8px inside the plot, so nothing else loses.
         void mouseDown (const juce::MouseEvent& e) override
         {
             const auto p = e.position.toFloat();
 
-            if (! e.mods.isPopupMenu() && header_.contains (p))
+            if (! e.mods.isPopupMenu() && headerHitBox().contains (p))
             {
                 if (typePrev_.contains (p))      { stepType (-1); return; }
                 if (typeNext_.contains (p))      { stepType (1);  return; }
-                if (typeName_.contains (p))      { chooseType();  return; }
-                if (chainBox_.contains (p))      { cycleOrder();  return; }
+                if (typeMid_.contains (p))       { chooseType();  return; }
+                for (int i = 0; i < 3; ++i)
+                    if (orderSegment (i).contains (p)) { setOrder (i); return; }
                 return;                          // the row's own gap: swallow it
             }
 
@@ -15924,7 +15932,7 @@ namespace osui
             if (hot != hot_)
             {
                 hot_ = hot;
-                repaint (header_.toNearestInt());
+                repaint (headerHitBox().toNearestInt());
             }
 
             //  Two cursors, because the picture does two things: the head row is
@@ -16194,7 +16202,7 @@ namespace osui
         {
             auto row = header_;
 
-            const float chipW = juce::jmin (136.0f, row.getWidth() * 0.46f);
+            const float chipW = juce::jmin (142.0f, row.getWidth() * 0.46f);
 
             //  A copy for the plate: removeFromLeft / removeFromRight shrink the
             //  rect they are called on, so carving the three zones out of the
@@ -16202,38 +16210,65 @@ namespace osui
             //  two arrows would sit outside their own box.
             typeBox_  = row.removeFromLeft (chipW);
             auto inner = typeBox_;
-            typePrev_ = inner.removeFromLeft (14.0f);
-            typeNext_ = inner.removeFromRight (14.0f);
-            typeName_ = inner.reduced (3.0f, 0.0f);
-            typeName_.removeFromRight (9.0f);       // the caret's corner
 
-            //  4px off the right: in the "post" state the SVF box is the last
-            //  thing on the row, and flush against the picture's border it
-            //  reads as clipped rather than as the end of a chain.
-            chainBox_ = row.removeFromRight (juce::jmin (128.0f, row.getWidth()))
+            //  18px arrows, not 14. The glyph is six pixels of a fourteen-pixel
+            //  zone, and the whole interface is drawn at 0.75 - so the target a
+            //  hand aims at was ten screen pixels wide. The middle zone is the
+            //  whole rest of the chip rather than the name's own text width:
+            //  "click the name to see all six" is a promise the plate makes, and
+            //  honouring it only where the letters are is how a control gets a
+            //  reputation for being off.
+            typePrev_ = inner.removeFromLeft (18.0f);
+            typeNext_ = inner.removeFromRight (18.0f);
+            typeMid_  = inner;
+            typeName_ = inner;
+
+            //  4px off the right: the last state of the order switch is flush
+            //  against the picture's border otherwise, which reads as clipped.
+            orderBox_ = row.removeFromRight (juce::jmin (120.0f, row.getWidth()))
                            .withTrimmedRight (4.0f);
 
-            //  The four zones, so "is the arrow where the click has to land"
-            //  can be answered without a screenshot: this machine's mouse
-            //  injection has been dead since November, and a head row whose
-            //  rects are only visible in paint is a control nobody can test.
+            //  The zones, so "is the arrow where the click has to land" can be
+            //  answered without a screenshot: this machine's mouse injection has
+            //  been dead since November, and a head row whose rects are only
+            //  visible in paint is a control nobody can test.
             if (moddrag::traceEnabled())
                 moddrag::trace ("fxhead  row " + header_.toString()
+                                + "  hit " + headerHitBox().toString()
                                 + "  type " + typeBox_.toString()
                                 + "  prev " + typePrev_.toString()
                                 + "  next " + typeNext_.toString()
-                                + "  name " + typeName_.toString()
-                                + "  chain " + chainBox_.toString());
+                                + "  mid " + typeMid_.toString()
+                                + "  order " + orderBox_.toString());
+        }
+
+        //  What the row answers to, which is the row plus 3px of the plot's top
+        //  edge. The rail's own strip starts 8px into the plot, so the two do
+        //  not overlap; the 3px is a hand landing slightly low, not a second
+        //  control.
+        juce::Rectangle<float> headerHitBox() const
+        {
+            return header_.expanded (1.0f, 3.0f);
+        }
+
+        juce::Rectangle<float> orderSegment (int i) const
+        {
+            const float w = orderBox_.getWidth() / 3.0f;
+            return { orderBox_.getX() + w * (float) i, orderBox_.getY(), w, orderBox_.getHeight() };
         }
 
         Hot hotAt (juce::Point<float> p) const
         {
-            if (! header_.contains (p))
+            if (! headerHitBox().contains (p))
                 return Hot::none;
             if (typePrev_.contains (p))  return Hot::typePrev;
             if (typeNext_.contains (p))  return Hot::typeNext;
-            if (typeName_.contains (p))  return Hot::typeName;
-            if (chainBox_.contains (p))  return Hot::chain;
+            if (typeMid_.contains (p))   return Hot::typeMid;
+
+            for (int i = 0; i < 3; ++i)
+                if (orderSegment (i).contains (p))
+                    return i == 0 ? Hot::order0 : (i == 1 ? Hot::order1 : Hot::order2);
+
             return Hot::none;
         }
 
@@ -16269,21 +16304,37 @@ namespace osui
             for (int i = 0; i < kTypeCount; ++i)
                 menu.addItem (i + 1, typeName (i), true, i == typeIndex());
 
-            osui::menu::show (menu, *this,
-                              [safe = juce::Component::SafePointer<FxDistortionView> (this)] (int result)
-                              {
-                                  if (safe != nullptr && result > 0)
-                                      safe->setType (result - 1);
-                              });
+            //  Anchored at the chip's own bottom-left, not at the view. A menu
+            //  set on the component as its target is positioned against the
+            //  component's *whole* rectangle, so on this picture it opened under
+            //  the waveform - 115px below the thing that was clicked, which
+            //  reads as "the menu came out of the wrong place" and is exactly
+            //  what ui/Menu.h's showBarMenu note warns about.
+            osui::menu::showAt (menu, *this,
+                                localPointToGlobal (typeBox_.getBottomLeft().toInt()),
+                                [safe = juce::Component::SafePointer<FxDistortionView> (this)] (int result)
+                                {
+                                    if (safe != nullptr && result > 0)
+                                        safe->setType (result - 1);
+                                });
         }
 
-        void cycleOrder()
+        //  Three states, each one click away. A cycle is shorter to write and
+        //  worse to use: to get from POST back to OFF is two clicks on a control
+        //  that shows no hint of being a cycle - and the first version had a
+        //  box that slid along a chain, which showed the routing beautifully and
+        //  never said what it was for. Words, in a shape that is obviously a
+        //  switch.
+        void setOrder (int index)
         {
-            const int next = (orderIndex() + 1) % 3;
-            proc_.setControlValue (gatePrefix_ + "filter_order", (vital::mono_float) next);
+            index = juce::jlimit (0, 2, index);
+            if (index == orderIndex())
+                return;
+
+            proc_.setControlValue (gatePrefix_ + "filter_order", (vital::mono_float) index);
 
             if (moddrag::traceEnabled())
-                moddrag::trace ("fxhead  order -> " + juce::String (next));
+                moddrag::trace ("fxhead  order -> " + juce::String (index));
 
             syncFromEngine();
             repaint();
@@ -16294,18 +16345,17 @@ namespace osui
             if (header_.getWidth() < 60.0f)
                 return;
 
-            const bool hotPrev  = hot_ == Hot::typePrev;
-            const bool hotNext  = hot_ == Hot::typeNext;
-            const bool hotName  = hot_ == Hot::typeName;
-            const bool hotChain = hot_ == Hot::chain;
+            const bool hotPrev = hot_ == Hot::typePrev;
+            const bool hotNext = hot_ == Hot::typeNext;
+            const bool hotMid  = hot_ == Hot::typeMid;
 
             //  The type chip: a plate, two steppers, the name, and a caret. The
             //  caret is the only thing that says the name opens a list of six -
             //  the arrows alone would promise four more presses, which is also
             //  how you get there, but not how you see the sixth.
-            g.setColour (osui::kBody.withAlpha (hotName ? 0.13f : 0.07f));
+            g.setColour (osui::kBody.withAlpha (hotMid ? 0.13f : 0.07f));
             g.fillRoundedRectangle (typeBox_, 3.0f);
-            g.setColour (osui::kBody.withAlpha (hotName ? 0.40f : 0.24f));
+            g.setColour (osui::kBody.withAlpha (hotMid ? 0.40f : 0.24f));
             g.drawRoundedRectangle (typeBox_, 3.0f, 1.0f);
 
             g.setFont (osui::labelFont (11.0f));
@@ -16316,74 +16366,71 @@ namespace osui
 
             g.setFont (osui::labelFont (10.0f));
             g.setColour (osui::kOffText.withAlpha (0.95f));
-            g.drawText (typeName (typeIndex()), typeName_, juce::Justification::centred, false);
+            const juce::String name = typeName (typeIndex());
+            g.drawText (name, typeName_.reduced (3.0f, 0.0f), juce::Justification::centred, false);
 
-            const float caretX = typeName_.getRight() + 2.0f;
-            const float caretY = typeName_.getCentreY() + 1.5f;
+            //  The caret follows the name rather than sitting at the zone's
+            //  right edge: at the edge it lands beside the ">" stepper, and two
+            //  right-pointing glyphs in a row read as one malformed button.
+            //  After the text it belongs to the word, which is the thing that
+            //  opens the list.
+            const float textW = g.getCurrentFont().getStringWidthFloat (name);
+            const float caretX = typeName_.getCentreX() + textW * 0.5f + 4.0f;
+            const float caretY = typeMid_.getCentreY() + 1.5f;
             juce::Path caret;
             caret.addTriangle (caretX, caretY - 2.0f, caretX + 5.0f, caretY - 2.0f,
                                caretX + 2.5f, caretY + 2.0f);
-            g.setColour (osui::kBody.withAlpha (hotName ? 0.9f : 0.55f));
+            g.setColour (osui::kBody.withAlpha (hotMid ? 0.9f : 0.55f));
             g.fillPath (caret);
 
-            drawChain (g, hotChain);
+            drawOrderSwitch (g);
 
-            //  A hairline under the row: without it the chip and the chain float
-            //  in the picture's own space and read as annotations on the curve.
+            //  A hairline under the row: without it the controls float in the
+            //  picture's own space and read as annotations on the curve.
             g.setColour (osui::kBody.withAlpha (0.10f));
             g.drawHorizontalLine ((int) header_.getBottom(), header_.getX(), header_.getRight());
         }
 
-        //  The chain, drawn as the chain. Three states, and the state is the
-        //  position of one box: absent (the filter is not in the way), between
-        //  IN and SHAPE (it runs first), after SHAPE (it runs last). No words
-        //  for off/pre/post, because the picture already says them.
-        void drawChain (juce::Graphics& g, bool hot)
+        //  OFF | PRE | POST, with the live one lit. The chain drawing this
+        //  replaced said where the filter sits and nothing else: no word for the
+        //  state, no sign it could be pressed, and a cycle that took two clicks
+        //  to come back. A switch says what it is, and every state is one click.
+        void drawOrderSwitch (juce::Graphics& g)
         {
-            if (chainBox_.getWidth() < 70.0f)
+            if (orderBox_.getWidth() < 60.0f)
                 return;
 
-            const int order = orderIndex();
-            const float y = chainBox_.getCentreY();
-            const float textH = 12.0f;
+            g.setColour (osui::kBody.withAlpha (0.06f));
+            g.fillRoundedRectangle (orderBox_, 3.0f);
+            g.setColour (osui::kBody.withAlpha (0.24f));
+            g.drawRoundedRectangle (orderBox_, 3.0f, 1.0f);
 
+            static const char* const kNames[] = { "OFF", "PRE", "POST" };
+            const int order = orderIndex();
             g.setFont (osui::labelFont (9.5f));
 
-            auto word = [&] (float x, const juce::String& t, float w)
+            for (int i = 0; i < 3; ++i)
             {
-                g.setColour (osui::kBody.withAlpha (hot ? 0.85f : 0.62f));
-                g.drawText (t, juce::Rectangle<float> (x, y - textH * 0.5f, w, textH),
-                            juce::Justification::centred, false);
-                return w;
-            };
+                const auto seg = orderSegment (i);
+                const bool on = i == order;
+                const bool hot = hot_ == (i == 0 ? Hot::order0 : (i == 1 ? Hot::order1 : Hot::order2));
 
-            auto arrow = [&] (float x)
-            {
-                g.setColour (osui::kBody.withAlpha (hot ? 0.70f : 0.45f));
-                g.drawLine (x + 1.0f, y, x + 7.0f, y, 1.0f);
-                g.drawLine (x + 4.5f, y - 2.2f, x + 7.0f, y, 1.0f);
-                g.drawLine (x + 4.5f, y + 2.2f, x + 7.0f, y, 1.0f);
-                return 9.0f;
-            };
+                if (i > 0)
+                {
+                    g.setColour (osui::kBody.withAlpha (0.16f));
+                    g.drawVerticalLine ((int) seg.getX(), seg.getY() + 2.0f, seg.getBottom() - 2.0f);
+                }
 
-            auto svf = [&] (float x)
-            {
-                auto box = juce::Rectangle<float> (x, y - 7.0f, 26.0f, 14.0f);
-                g.setColour (accent_.base.withAlpha (hot ? 0.24f : 0.16f));
-                g.fillRoundedRectangle (box, 3.0f);
-                g.setColour (accent_.base.withAlpha (hot ? 0.85f : 0.55f));
-                g.drawRoundedRectangle (box, 3.0f, 1.0f);
-                g.setColour (accent_.base.withAlpha (hot ? 1.0f : 0.85f));
-                g.drawText ("SVF", box, juce::Justification::centred, false);
-                return 28.0f;
-            };
+                if (on || hot)
+                {
+                    g.setColour (accent_.base.withAlpha (on ? 0.20f : 0.09f));
+                    g.fillRoundedRectangle (seg.reduced (1.0f, 1.0f), 2.5f);
+                }
 
-            float x = chainBox_.getX();
-            x += word (x, "IN", 13.0f);
-            x += arrow (x);
-            if (order == 1) { x += svf (x); x += arrow (x); }
-            x += word (x, "SHAPE", 30.0f);
-            if (order == 2) { x += arrow (x); x += svf (x); }
+                g.setColour (on ? accent_.base.withAlpha (0.95f)
+                                : osui::kBody.withAlpha (hot ? 0.85f : 0.48f));
+                g.drawText (kNames[i], seg, juce::Justification::centred, false);
+            }
         }
 
         //  Drive -> a place on the rail. Read from the parameter's own range
@@ -16489,7 +16536,7 @@ namespace osui
         }
 
         std::string gatePrefix_;
-        juce::Rectangle<float> header_, typeBox_, typePrev_, typeNext_, typeName_, chainBox_;
+        juce::Rectangle<float> header_, typeBox_, typePrev_, typeNext_, typeMid_, typeName_, orderBox_;
         Hot hot_ = Hot::none;
         float railTop_ = 0.0f;
         float railBottom_ = 0.0f;
