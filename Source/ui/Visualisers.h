@@ -13849,10 +13849,56 @@ namespace osui
                                 + "  running " + juce::String (s.running ? 1 : 0));
 
             if (s.sameAs (shown_))
+            {
+                //  A patch load can change the row's shape without changing
+                //  anything this view draws on the plot, so the early return is
+                //  not allowed to skip the check. See RowKey.
+                if (! header_.isEmpty() && shapeKey() != rowKey_)
+                    layoutChips();
                 return;
+            }
             shown_ = s;
+
+            //  The row exists in two other events besides `resized()` - a chip's
+            //  own choice and a patch (or control-port) write - and neither of
+            //  them resizes anything, so the shape key is what rebuilds it.
+            //  Measured 2026-11-17 before this: writing `delay_style = 1` left
+            //  the row saying MONO with three hit boxes for a six-chip row, and
+            //  `chipAt` answers by box, so a click landed on the neighbour.
+            if (! header_.isEmpty() && shapeKey() != rowKey_)
+                layoutChips();
+
             rebuildGrabs();
             repaint();
+        }
+
+        //  What the row's geometry is a function of, and nothing else: each tap's
+        //  sync mode (a free tap shows a time reading where a synced one shows a
+        //  division), the two division *names* (a chip's width is its word), and
+        //  the style (which decides whether the AUX pair exists at all). The
+        //  times themselves, the feedback and the filter are drawn on the plot,
+        //  so a modulated delay time must not trigger a re-layout at 30Hz.
+        struct RowKey
+        {
+            int sync = -1, auxSync = -1, tempo = -1, auxTempo = -1, style = -1, aux = -1;
+
+            bool operator!= (const RowKey& o) const
+            {
+                return sync != o.sync || auxSync != o.auxSync || tempo != o.tempo
+                    || auxTempo != o.auxTempo || style != o.style || aux != o.aux;
+            }
+        };
+
+        RowKey shapeKey() const
+        {
+            RowKey k;
+            k.sync     = juce::jlimit (0, 3, juce::roundToInt (engineRawValue (proc_, gatePrefix_ + "sync")));
+            k.auxSync  = juce::jlimit (0, 3, juce::roundToInt (engineRawValue (proc_, gatePrefix_ + "aux_sync")));
+            k.tempo    = juce::roundToInt (engineRawValue (proc_, gatePrefix_ + "tempo"));
+            k.auxTempo = juce::roundToInt (engineRawValue (proc_, gatePrefix_ + "aux_tempo"));
+            k.style    = juce::jlimit (0, 3, juce::roundToInt (engineRawValue (proc_, gatePrefix_ + "style")));
+            k.aux      = shown_.usesAux() ? 1 : 0;
+            return k;
         }
 
     protected:
@@ -14067,6 +14113,10 @@ namespace osui
             chips_.clear();
             hot_ = -1;
 
+            //  Recorded even on the early return, so a band too narrow for a row
+            //  does not ask for one on every tick.
+            rowKey_ = shapeKey();
+
             if (header_.getWidth() < 240.0f)
                 return;
 
@@ -14203,19 +14253,10 @@ namespace osui
 
             syncFromEngine();
 
-            //  ★ The row is laid out from the values it was built with, and two
-            //  of them change its *shape*: `style` decides whether the AUX pair
-            //  exists at all, and `sync` decides whether the second chip is a
-            //  division or a time reading. `layoutChips()` otherwise runs only
-            //  from `resized()` - so without this line a choice leaves the row
-            //  showing its old words in its old boxes until the window is
-            //  resized (measured 2026-11-17: the chip read MONO while
-            //  `delay_style` read 1, with three hit boxes for a six-chip row).
-            //  A stale box is not only a wrong label: `chipAt` answers for where
-            //  the plate *is*, so the click lands on the neighbour.
-            if (! header_.isEmpty())
-                layoutChips();
-
+            //  ★ The row is laid out from the values it was built with, and the
+            //  shape key in `syncFromEngine` is what notices a change - so a
+            //  choice is covered by the same rule a patch load is, and there is
+            //  only one place that decides when the row is rebuilt.
             repaint();
         }
 
@@ -14373,6 +14414,7 @@ namespace osui
         std::vector<Chip> chips_;
         int hot_ = -1;
         bool selftest_ = false;
+        RowKey rowKey_;                 // the values `chips_` was built from
         Settings shown_;
     };
 
