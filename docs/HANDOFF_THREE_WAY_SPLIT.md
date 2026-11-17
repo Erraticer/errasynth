@@ -6,6 +6,25 @@
 
 ---
 
+## 零、三份任务单
+
+每个会话读**本文 + 自己那份**，不读另外两份（省上下文，也避免误改别人的地盘）：
+
+| 块 | 任务单 |
+|---|---|
+| A · FX 页 | `docs/TASK_A_FX_PAGE.md` |
+| B · OSC + SAMPLE | `docs/TASK_B_OSC_SAMPLE.md` |
+| C · 共享壳 | `docs/TASK_C_SHELL.md` |
+
+开场白（贴给每个会话的第一条消息）：
+
+> 读 `docs/HANDOFF_THREE_WAY_SPLIT.md` 和 `docs/TASK_A_FX_PAGE.md`，你是 A 块。
+> 只改任务单里列出的那两处；共享层有问题提给 C 块，不要自己动。开工前按第四节对齐 main。
+
+（B / C 换文件名和块名即可。）
+
+---
+
 ## 一、为什么按"界面区域"切，而不是按"工作类型"切
 
 三条硬约束决定了切法：
@@ -114,30 +133,54 @@ Menu.h 的 osui::menu::show / showAt
 
 ```
 1. 拿令牌：确认没有别人正在编（看 C:/osb 下 ninja 有没有在跑）
-2. 对齐：git rev-list --count HEAD..main
+2. 对齐 main（在自己的 worktree 里）：
+        git rev-list --count HEAD..main
         独有 = 0 → git merge --ff-only main
         独有 > 0 → git rebase main        （绝不 git merge main）
-3. 改 → 自己树里只编 standalone，快速看效果：
-        powershell -File scripts/build-line.ps1 -Target ErraSynth_Standalone
-4. 提交 → 合 main：
+3. 改 → 提交到自己的分支（ws/fx-a / -b / -c）
+4. 合 main：
         git -C <main 树> merge --no-ff ws/<分支> -m "Merge branch '<分支>': <一句话>"
-5. 从 main 全量编三目标（这一轮只有这一次）：
+5. 从 main 全量编三目标（一轮只编一次，8 分钟）：
         powershell -File _ws\_build3.ps1 -BuildTree C:\osb
 6. 装 + 验：
         vst3 → D:/errasynth、%LOCALAPPDATA%\Programs\Common\VST3\ErraSynth.vst3、独立槽
         exe  → D:/errasynth、独立槽
-        dll  → D:/errasynth（**宿主开着就装不上**，见下）
+        dll  → D:/errasynth（**宿主开着怎么装**，见下）
         装完 md5 逐项比对，再抓图复验
 7. 交令牌
 ```
 
-**第 3 步存在的意义**：不合 main 也能看到自己的改动，代价只有 165 秒而不是 8 分钟。
+**这意味着：不合 main 就没有编译产物。** 这是「共用 main 树」的代价，也是它的好处——任何
+时刻屏上跑的二进制都等于 main 的源码，不会出现「我的树编过、main 没编」这种账。
 
-### VST2 dll 的坑（今天踩了三次）
+想让一轮更快只有一个办法：**一次只合一个有意义的改动块**。三处改动一起合，坏了一轮 8 分钟
+还定位不到；一次一处，每轮都能收敛。
 
-`D:/errasynth/ErraSynth.dll` 只要 FL 里还有一个实例在跑，`cp` 就是
-`Device or resource busy`。**不要重试、不要杀 FL**（可能带着未保存的工程）：
-把新 md5 写进 `INSTALLED.json` 的 `dll_pending_md5`，等 erra 关掉宿主再补。
+### 准备：三个 worktree，一棵构建树
+
+```bash
+cd "C:/Users/weixi/WorkBuddy/2026-09-23-20-46-20/serum-synth/opensynth"   # main 的树
+git worktree add D:/errasynth-ws/fx-a -b ws/fx-a
+git worktree add D:/errasynth-ws/fx-b -b ws/fx-b
+git worktree add D:/errasynth-ws/fx-c -b ws/fx-c
+```
+
+三块共用 `C:/osb` 这一棵构建树。**谁也不许自建**——自建就是第四棵树，磁盘 + 首次 configure
+十几分钟，而装机仍然只有一个主槽。改代码并行，编译装机串行。
+
+### VST2 dll 被宿主锁住时怎么装（2026-11-17 实测可用）
+
+`D:/errasynth/ErraSynth.dll` 只要 FL 里还有实例在跑，直接 `cp` 就是 `Device or resource busy`。
+**不要重试、不要杀 FL**（可能带着未保存的工程）。Windows 允许**重命名一个已映射的文件**：
+
+```bash
+mv D:/errasynth/ErraSynth.dll D:/errasynth/ErraSynth.dll.busy-<HHMM>
+cp  C:/osb/ErraSynth_artefacts/Release/VST/ErraSynth.dll D:/errasynth/ErraSynth.dll
+md5sum D:/errasynth/ErraSynth.dll        # 必须等于新产物
+```
+
+跑着的实例继续用它自己那份映射（文件名已经不在目录里了），**重启宿主才加载新的**——所以装完
+要告诉 erra「重启一次」。旧的 `.busy-*` 在宿主退出后可以删掉。
 
 ---
 
