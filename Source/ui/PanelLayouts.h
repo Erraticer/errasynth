@@ -428,9 +428,18 @@ namespace osui
     // 286 - because the four knobs that left were the ones crowding it.
     inline Layout filterFxLayout()
     {
+        //  Eight models and ten styles used to be two dropdowns in the grid,
+        //  under a picture whose entire shape is decided by them. They are now
+        //  the `< Analog : 24dB >` strip on the curve's own title line - the
+        //  same strip the FILTER column has, on the one pedal where the curve
+        //  *is* the thing being chosen. See FilterResponseView's solo
+        //  constructor.
+        //
+        //  What is left in this group is the pair that has no place on a
+        //  frequency response: blend is where the corner's energy goes, and
+        //  blend_transpose moves that along with the note.
         return {
-            { "TYPE", { "filter_fx_model", "filter_fx_style",
-                        "filter_fx_blend", "filter_fx_blend_transpose" }, 2 },
+            { "TYPE", { "filter_fx_blend", "filter_fx_blend_transpose" }, 2 },
             { "FORMANT", { "filter_fx_formant_x", "filter_fx_formant_y",
                            "filter_fx_formant_transpose",
                            "filter_fx_formant_resonance",
@@ -821,11 +830,20 @@ namespace osui
     inline Layout delayLayout()
     {
         const std::string p = "delay_";
+        //  Eleven cells became six. The five that left are the lists - both
+        //  taps' sync and tempo, and the style - and they are the `< chip >`
+        //  row on the picture now (FxDelayView, 16px off the top of the plot).
+        //  This pedal was the widest drawer on the page: 552px of a 988px band,
+        //  which left the picture 416. Removing five lists that a picture can
+        //  show better than a grid can gave back 238 of them.
+        //
+        //  What stays has no place on an amplitude-over-time axis: the two free
+        //  times (a number the taps already carry horizontally), the feedback,
+        //  the filter's own cutoff/spread/damping, and the aux tap's free time.
         return {
-            { "TIME",     withPrefix (p, { "sync", "tempo", "frequency", "feedback" }), 4 },
-            { "AUX",      withPrefix (p, { "aux_sync", "aux_tempo", "aux_frequency" }), 3 },
-            { "FILTER",   withPrefix (p, { "filter_cutoff", "filter_spread", "damping" }), 3 },
-            { "STYLE",    withPrefix (p, { "style" }), 1 },
+            { "TIME",   withPrefix (p, { "frequency", "feedback" }), 2 },
+            { "AUX",    withPrefix (p, { "aux_frequency" }), 1 },
+            { "FILTER", withPrefix (p, { "filter_cutoff", "filter_spread", "damping" }), 3 },
         };
     }
 
