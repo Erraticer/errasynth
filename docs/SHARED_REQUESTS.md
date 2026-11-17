@@ -44,3 +44,21 @@ _（空）_
       按现有逻辑原样不动。宽度一个像素都不用变，代价是 `kHeaderH` 11px（行 60 → 55，
       旋钮 41 → 36），这正是 COMP 已经在付的那笔。
       状态：待处理
+
+- [ ] EQ 的三个模式格要能说出自己是哪个模式：`SwitchCell` 的抽屉形态把话丢了
+      为什么：`LOW MODE` / `BAND MODE` / `HIGH MODE` 三格在抽屉里画成一个**空心的圆角方块**
+      —— 没有勾、没有字。18 倍放大确认：只有一层浮雕边（浅上/暗下），里面什么都没有。
+      而这三格的取值是词不是数，参数表里都写着（`d/vital/src/common/synth_parameters.cpp:373`
+      起，`kIndexed` + `string_lookup`）：`kEqLowModeNames = { "Shelf", "High Pass" }`、
+      `kEqBandModeNames = { "Shelf", "Notch" }`。用户没法知道「亮 = High Pass、暗 = Shelf」。
+      成因在 `ControlCells.h`：`SwitchCell::paint()` 第一行就是 `if (! chip_) return;` —— 抽屉
+      走的是不带字那条路，全部绘制交给 `paintOverChildren()`，那里只画药丸+勾；`stateWord()`
+      只在 `paint()` 的 chip 分支里被调用。也就是说「说话」这个能力只有 chip 形态才有。
+      对照：同一排的 CHOR `SOURCE`、F.FX 的 `MODEL` 都是 `ChoiceCell`（下拉，带三角），照常出字；
+      EQ 这三格是两值 `kIndexed`，被判定成 switch 而不是 choice，于是走到没字那条路。
+      影响：只影响 EQ 的三格（十只踏板里唯一有三态模式开关的）。改完重抓 `detail … pedal 4`。
+      建议：二选一 —— (a) `SwitchCell::paintOverChildren()` 在非 chip 形态也画 `stateWord()`
+      （药丸旁边或里面一行 9.5px 的字，像 chip 形态那样）；(b) 抽屉里让两值 `kIndexed` 走
+      `ChoiceCell`，下拉会显示 `Shelf ▾`，代价是多占高度。
+      (a) 改动小、不动判定逻辑，而且顺带修好所有「抽屉里的两值开关」。
+      状态：待处理
