@@ -11398,6 +11398,31 @@ namespace osui
             setIdleTip ("The shape this filter makes, from its own settings");
             otherOnScreen_ = false;       // no pair behind it
             setCaptionVisible (false);    // the band's own plate names the pedal
+
+            //  The `< Analog : 24dB >` strip, on the FX pedal as well.
+            //
+            //  The merged column hands this strip up to the section that owns
+            //  it (handOffNameBar) because the column has an empty row to put
+            //  it on. The pedal has no such row - the band is 131px and every
+            //  pixel of it is the picture - so the strip is a row *of* the
+            //  picture, taken off its top the way the distortion's head row is.
+            //
+            //  It is worth those 19px because model and style are the two
+            //  parameters that decide what the curve *is*: eight models, ten
+            //  styles, and the shape changes when either moves. Two dropdowns
+            //  in the grid beside the picture could say "Formant" while the
+            //  picture showed something else and nobody would notice. On the
+            //  strip the name is on the curve's own title line, the way vital
+            //  draws it.
+            bar_.onPrev = [this] { step (-1); };
+            bar_.onNext = [this] { step (1); };
+            bar_.onBrowse = [this] { chooseModel(); };
+            bar_.setZoneTooltips ("Previous filter model", "Filter model list",
+                                  "Next filter model");
+            addAndMakeVisible (bar_);
+            topInset_ = kBarH + 2;
+            barMaxW_ = 380;              // arrows beside the name, not at the edges
+
             syncFromEngine();
         }
 
@@ -11649,7 +11674,10 @@ namespace osui
             auto r = getLocalBounds().reduced (3);
             if (topInset_ > 0)
             {
-                bar_.setBounds (r.removeFromTop (kBarH));
+                auto barRow = r.removeFromTop (kBarH);
+                if (barMaxW_ > 0)
+                    barRow.setWidth (juce::jmin (barRow.getWidth(), barMaxW_));
+                bar_.setBounds (barRow);
                 r.removeFromTop (osui::metrics::kGapHair);
             }
             if (captionVisible_)
@@ -11660,6 +11688,15 @@ namespace osui
             // line are stepped off it), so the base class's resized never runs
             // and its rebuildGrabs never fires. Once per layout is enough.
             rebuildGrabs();
+
+            //  The strip's own geometry, for the same reason the distortion's
+            //  head row has one: on this machine a hand cannot be simulated, so
+            //  "is the bar where the picture starts, and is the picture still
+            //  tall enough to hold a peak" has to be answerable from a log.
+            if (moddrag::traceEnabled() && topInset_ > 0)
+                moddrag::trace ("ffxbar  bar " + bar_.getBounds().toString()
+                                + "  plot " + plot_.toString()
+                                + "  model " + juce::String ((int) engineRawValue (proc_, prefix_ + "model")));
         }
 
         void syncFromEngine() override
@@ -12174,6 +12211,13 @@ namespace osui
         //  True once the model strip has been handed to a column (see
         //  handOffNameBar): the picture must not reserve a strip line after it.
         bool barHandedOff_ = false;
+
+        //  How wide the strip is allowed to be, 0 for "as wide as the row".
+        //  The merged column gives it ~300px, which is what it was drawn for.
+        //  The FX pedal gives it the picture's whole width - 800+ - and arrows
+        //  400px away from the name they step are two buttons and a label that
+        //  happen to share a row. Set by the solo constructor; see resized().
+        int barMaxW_ = 0;
         static constexpr int kBarH = 17;
     };
 
@@ -13394,6 +13438,132 @@ namespace osui
                            : "The repeats this delay makes, from its own times and feedback");
         }
 
+        //  ---- the head row: five lists, on the picture ------------------------
+        //
+        //  This pedal's drawer had eleven cells, five of them lists: `sync`
+        //  (free / tempo / dotted / triplets), `tempo` (a division), the same
+        //  pair again for the second tap, and `style`. A list is the one thing a
+        //  picture cannot show, which is why they lived in the grid - and the
+        //  grid charged the picture 238px of width for the privilege (measured:
+        //  drawer 552 with them, 314 without).
+        //
+        //  They are on the picture now, in 16px taken off the top of the plot.
+        //  The row costs 16 of the picture's 131 vertical pixels; the strip it
+        //  sits in used to hold the readout ("250 ms  PING PONG") as
+        //  unclickable text, so no information moved out of the drawing.
+        //
+        //  Two rules, both from the engine rather than from taste:
+        //
+        //  - A division chip exists only while its tap is synced. In free mode
+        //    the time is a continuous frequency, which the picture already edits
+        //    by dragging the tap; offering a list of divisions there would be
+        //    offering something the mode does not read.
+        //  - Picking a division while the tap is free switches that tap to
+        //    Tempo. Choosing "1/8" and hearing nothing change is the kind of
+        //    control that teaches a hand to stop using it.
+        //
+        //  ★ The labels for `tempo` come from the table indexed by the *value*
+        //  (min is 4, not 0 - the delay's range starts at "4/1"). The drawer's
+        //  generic dropdown indexes it from zero and has been showing
+        //  Freeze/32-1/.../1-4 for values 4..12; the chips read it the way the
+        //  engine does, so a delay that says 1/8 now says 1/8.
+        void resized() override
+        {
+            EngineView::resized();          // lays out plot_, calls rebuildGrabs
+
+            //  Only the band's copy gets a head row: the card's copy is 89px
+            //  wide, where a chip would be most of the picture. Same rule as the
+            //  distortion's.
+            header_ = {};
+            if (editable())
+            {
+                header_ = plot_.removeFromTop (kHeaderH);
+                layoutChips();
+                rebuildGrabs();             // the taps stand on a shorter plot now
+
+                //  Proved from inside, because this machine's mouse injection
+                //  has not reached the app's components since 2026-11-15: that
+                //  each chip answers for its own centre, and that picking a
+                //  division while the tap is free really does switch it to
+                //  Tempo. The second one is a side effect - exactly the kind
+                //  that goes quietly missing.
+                if (! selftest_ && std::getenv ("ERRA_FX_SELFTEST") != nullptr
+                    && ! chips_.empty())
+                {
+                    selftest_ = true;
+
+                    int hits = 0, live = 0;
+                    for (int i = 0; i < (int) chips_.size(); ++i)
+                    {
+                        if (! chips_[(size_t) i].param.empty())
+                            ++live;
+                        if (chipAt (chips_[(size_t) i].box.getCentre()) == i)
+                            ++hits;
+                    }
+
+                    proc_.setControlValue (gatePrefix_ + "sync", (vital::mono_float) 0);
+                    syncFromEngine();
+                    applyChoice (gatePrefix_ + "tempo", 9);     // 1/8
+                    const int syncNow  = juce::roundToInt (engineRawValue (proc_, gatePrefix_ + "sync"));
+                    const int tempoNow = juce::roundToInt (engineRawValue (proc_, gatePrefix_ + "tempo"));
+                    syncFromEngine();
+
+                    moddrag::trace ("delychips  chips " + juce::String ((int) chips_.size())
+                                    + "  live " + juce::String (live)
+                                    + "  hits " + juce::String (hits)
+                                    + "  free+1/8 -> sync " + juce::String (syncNow)
+                                    + " tempo " + juce::String (tempoNow));
+                }
+            }
+        }
+
+        //  A press on a chip is the chip's; anything else is the picture's.
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            const int i = chipAt (e.position.toFloat());
+            if (i >= 0)
+            {
+                openList (chips_[(size_t) i].param, chips_[(size_t) i].box);
+                return;
+            }
+
+            EngineView::mouseDown (e);
+        }
+
+        void mouseMove (const juce::MouseEvent& e) override
+        {
+            EngineView::mouseMove (e);
+
+            const int i = chipAt (e.position.toFloat());
+            if (i != hot_)
+            {
+                hot_ = i;
+                repaint (header_.toNearestInt());
+            }
+
+            if (i >= 0)
+                setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        }
+
+        void mouseExit (const juce::MouseEvent& e) override
+        {
+            EngineView::mouseExit (e);
+
+            if (hot_ >= 0)
+            {
+                hot_ = -1;
+                repaint (header_.toNearestInt());
+            }
+        }
+
+        //  A chip is a control, so a modulator dragged onto it lands on the
+        //  parameter it names - the same contract the cells it replaces had.
+        std::string destinationAt (juce::Point<int> pos) const override
+        {
+            const int i = chipAt (pos.toFloat());
+            return i >= 0 ? chips_[(size_t) i].param : EngineView::destinationAt (pos);
+        }
+
         // ---- the three handles ----------------------------------------------
         //
         //  The two taps, at the foot of the plot where their uprights meet the
@@ -13635,9 +13805,15 @@ namespace osui
             }
 
             // ---- what the numbers are ---------------------------------------
-            //  In the detail band only: on the card (89 px) the two words would
-            //  be the whole picture.
-            if (r.getWidth() > 200.0f)
+            //  On the band they are the chips in the head row, where the time
+            //  can be clicked into a division; the card's copy has no row to put
+            //  them on (89px), so it keeps the plain reading - the same split
+            //  the distortion's head row makes.
+            if (! header_.isEmpty())
+            {
+                drawHeader (g);
+            }
+            else if (r.getWidth() > 200.0f)
             {
                 g.setFont (osui::labelFont (9.5f));
                 g.setColour (osui::kOffText.withAlpha (0.85f * alpha));
@@ -13661,6 +13837,217 @@ namespace osui
         }
 
     private:
+        //  Sixteen of the band's 131 pixels, the same row the distortion takes.
+        static constexpr float kHeaderH = 16.0f;
+
+        //  One chip: a rectangle, the control it opens, and the words on it. An
+        //  empty `param` is a *reading*, not a control - the free time, the word
+        //  "aux" - so it is drawn as plain text, has no box, and is skipped by
+        //  hit-testing.
+        struct Chip
+        {
+            juce::Rectangle<float> box;
+            std::string param;
+            juce::String text;
+        };
+
+        void layoutChips()
+        {
+            chips_.clear();
+            hot_ = -1;
+
+            if (header_.getWidth() < 240.0f)
+                return;
+
+            const juce::Font font = osui::labelFont (9.5f);
+            const auto widthOf = [&font] (const juce::String& t)
+            {
+                return juce::GlyphArrangement::getStringWidth (font, t) + 13.0f;
+            };
+
+            const auto row = header_.reduced (3.0f, 1.0f);
+
+            const int sync     = juce::jlimit (0, 3, juce::roundToInt (engineRawValue (proc_, gatePrefix_ + "sync")));
+            const int auxSync  = juce::jlimit (0, 3, juce::roundToInt (engineRawValue (proc_, gatePrefix_ + "aux_sync")));
+            const int tempo    = juce::roundToInt (engineRawValue (proc_, gatePrefix_ + "tempo"));
+            const int auxTempo = juce::roundToInt (engineRawValue (proc_, gatePrefix_ + "aux_tempo"));
+            const int style    = juce::jlimit (0, 3, juce::roundToInt (engineRawValue (proc_, gatePrefix_ + "style")));
+
+            std::vector<Chip> left, right;
+
+            left.push_back ({ {}, gatePrefix_ + "sync", syncWord (sync) });
+            if (sync == 0)
+                left.push_back ({ {}, {}, timeText (shown_.period) });
+            else
+                left.push_back ({ {}, gatePrefix_ + "tempo",
+                                  divisionWord (gatePrefix_ + "tempo", tempo) });
+
+            left.push_back ({ {}, gatePrefix_ + "style", styleName (style) });
+
+            //  The second tap's pair, right-aligned where its readout used to
+            //  be. Only when the style has a second tap at all.
+            if (shown_.usesAux())
+            {
+                right.push_back ({ {}, {}, "AUX" });
+                right.push_back ({ {}, gatePrefix_ + "aux_sync", syncWord (auxSync) });
+                if (auxSync == 0)
+                    right.push_back ({ {}, {}, timeText (shown_.periodAux) });
+                else
+                    right.push_back ({ {}, gatePrefix_ + "aux_tempo",
+                                       divisionWord (gatePrefix_ + "aux_tempo", auxTempo) });
+            }
+
+            float x = row.getX();
+            const auto lay = [&] (std::vector<Chip>& list)
+            {
+                for (auto& c : list)
+                {
+                    const float w = widthOf (c.text);
+                    c.box = { x, row.getY(), w, row.getHeight() };
+                    x += w + 4.0f;
+                }
+            };
+
+            lay (left);
+
+            if (! right.empty())
+            {
+                float total = 0.0f;
+                for (auto& c : right)
+                    total += widthOf (c.text) + 4.0f;
+
+                x = row.getRight() - (total - 4.0f);
+                lay (right);
+            }
+
+            chips_ = left;
+            chips_.insert (chips_.end(), right.begin(), right.end());
+
+            if (moddrag::traceEnabled())
+            {
+                juce::String line ("fxdelyhead row " + header_.toString());
+                for (auto& c : chips_)
+                    line += "  [" + juce::String (c.param) + " '" + c.text + "'] "
+                            + c.box.toString();
+                moddrag::trace (line);
+            }
+        }
+
+        //  -1 when the point is not on a *control* (a reading does not count).
+        int chipAt (juce::Point<float> p) const
+        {
+            for (int i = 0; i < (int) chips_.size(); ++i)
+                if (! chips_[(size_t) i].param.empty()
+                    && chips_[(size_t) i].box.expanded (1.0f, 2.0f).contains (p))
+                    return i;
+
+            return -1;
+        }
+
+        void openList (const std::string& name, juce::Rectangle<float> box)
+        {
+            const auto* d = detailsFor (name);
+            if (d == nullptr || d->string_lookup == nullptr)
+                return;
+
+            const int lo = juce::roundToInt (d->min);
+            const int hi = juce::roundToInt (d->max);
+            const int cur = juce::jlimit (lo, hi, juce::roundToInt (engineRawValue (proc_, name)));
+
+            juce::PopupMenu menu;
+            for (int v = lo; v <= hi; ++v)
+                menu.addItem (v - lo + 1, juce::String (d->string_lookup[v]), true, v == cur);
+
+            //  Anchored to the chip's own corner, not to the component: a menu
+            //  aligned to the whole view opens at the bottom of the picture.
+            osui::menu::showAt (menu, *this,
+                                localPointToGlobal (box.getBottomLeft().toInt()),
+                                [safe = juce::Component::SafePointer<FxDelayView> (this),
+                                 name, lo] (int result)
+                                {
+                                    if (safe == nullptr || result <= 0)
+                                        return;
+                                    safe->applyChoice (name, lo + result - 1);
+                                });
+        }
+
+        //  The write path, separate from the menu so the rule below can be
+        //  exercised without a pointer (see the self-check in resized()).
+        void applyChoice (const std::string& name, int value)
+        {
+            proc_.setControlValue (name, (vital::mono_float) value);
+
+            //  A division picked while the tap is free switches that tap to
+            //  Tempo, so the choice is audible on the click that made it.
+            if (juce::String (name).endsWith ("tempo"))
+            {
+                const std::string syncName = name.substr (0, name.size() - 5) + "sync";
+
+                if (juce::roundToInt (engineRawValue (proc_, syncName)) == 0)
+                    proc_.setControlValue (syncName, (vital::mono_float) 1);
+            }
+
+            syncFromEngine();
+            repaint();
+        }
+
+        static juce::String syncWord (int sync)
+        {
+            switch (sync)
+            {
+                case 0:  return "FREE";
+                case 1:  return "TEMPO";
+                case 2:  return "DOTTED";
+                case 3:  return "TRIPLET";
+                default: return "FREE";
+            }
+        }
+
+        //  The table is indexed by the parameter's *value*, not by its offset
+        //  from min - `delay_tempo` runs 4..12 and its value 9 is "1/8".
+        static juce::String divisionWord (const std::string& name, int value)
+        {
+            const auto* d = detailsFor (name);
+            if (d == nullptr || d->string_lookup == nullptr)
+                return {};
+
+            const int lo = juce::roundToInt (d->min);
+            const int hi = juce::roundToInt (d->max);
+            return juce::String (d->string_lookup[juce::jlimit (lo, hi, value)]);
+        }
+
+        void drawHeader (juce::Graphics& g)
+        {
+            if (header_.getWidth() < 60.0f)
+                return;
+
+            g.setFont (osui::labelFont (9.5f));
+
+            for (int i = 0; i < (int) chips_.size(); ++i)
+            {
+                const auto& c = chips_[(size_t) i];
+                const bool live = ! c.param.empty();
+                const bool hot = live && i == hot_;
+
+                if (live)
+                {
+                    g.setColour (osui::kBody.withAlpha (hot ? 0.14f : 0.06f));
+                    g.fillRoundedRectangle (c.box, 3.0f);
+                    g.setColour (osui::kBody.withAlpha (hot ? 0.42f : 0.20f));
+                    g.drawRoundedRectangle (c.box, 3.0f, 1.0f);
+                }
+
+                g.setColour (osui::kOffText.withAlpha (live ? (hot ? 0.98f : 0.82f) : 0.55f));
+                g.drawText (c.text, c.box.reduced (4.0f, 0.0f),
+                            juce::Justification::centredLeft, false);
+            }
+
+            //  A hairline under the row: without it the chips float in the
+            //  picture's space and read as annotations on the tail.
+            g.setColour (osui::kBody.withAlpha (0.10f));
+            g.drawHorizontalLine ((int) header_.getBottom(), header_.getX(), header_.getRight());
+        }
+
         struct Settings
         {
             float period = 0.25f;      // seconds, the main line
@@ -13754,6 +14141,10 @@ namespace osui
         }
 
         std::string gatePrefix_;
+        juce::Rectangle<float> header_;
+        std::vector<Chip> chips_;
+        int hot_ = -1;
+        bool selftest_ = false;
         Settings shown_;
     };
 
