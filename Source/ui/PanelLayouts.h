@@ -428,17 +428,21 @@ namespace osui
     // 286 - because the four knobs that left were the ones crowding it.
     inline Layout filterFxLayout()
     {
-        //  Eight models and ten styles used to be two dropdowns in the grid,
-        //  under a picture whose entire shape is decided by them. They are now
-        //  the `< Analog : 24dB >` strip on the curve's own title line - the
-        //  same strip the FILTER column has, on the one pedal where the curve
-        //  *is* the thing being chosen. See FilterResponseView's solo
-        //  constructor.
+        //  The two lists are back in the drawer (erra, 2026-11-17).
         //
-        //  What is left in this group is the pair that has no place on a
-        //  frequency response: blend is where the corner's energy goes, and
-        //  blend_transpose moves that along with the note.
+        //  They spent one afternoon on the curve's own title line, as the
+        //  `< Analog : 24dB >` strip - which was itself the fix for them being
+        //  in the grid while the picture's shape changed with them. erra's call
+        //  is that the pedal should have no title line at all: the face of F.FX
+        //  is a frequency response, and a row above it naming the model is a row
+        //  the curve could be using. So the strip is gone (setVisible(false) in
+        //  the solo constructor) and the two lists come back here.
+        //
+        //  A drawer is the better home regardless: it is closed until asked for,
+        //  where the strip was always on screen - and the drawer's width is only
+        //  paid while it is open.
         return {
+            { "MODEL", { "filter_fx_model", "filter_fx_style" }, 2 },
             { "TYPE", { "filter_fx_blend", "filter_fx_blend_transpose" }, 2 },
             { "FORMANT", { "filter_fx_formant_x", "filter_fx_formant_y",
                            "filter_fx_formant_transpose",
@@ -883,10 +887,9 @@ namespace osui
     inline Layout distortionLayout()
     {
         const std::string p = "distortion_";
-        //  Every one of this pedal's seven knobs is here as a dial, and six of
-        //  them are also on the picture: type and filter_order in the head row,
-        //  drive on the rail, cutoff / resonance / blend in the magnitude strip
-        //  below it.
+        //  Six of this pedal's seven knobs are here as dials. All six are also
+        //  on the picture: type and filter_order in the head row, drive on the
+        //  rail, cutoff / resonance / blend in the magnitude strip below it.
         //
         //  Not because the picture needs help, but because a dial is a *thing*
         //  and the strip is a surface: a hand can grab the corner and drag it,
@@ -896,33 +899,41 @@ namespace osui
         //  picture answers "what is happening"; the dial answers "what is it set
         //  to". Different questions, and the band is wide enough for both.
         //
-        //  mix is the seventh - no coordinate to live on, and since this table
-        //  was written it never had a cell at all, so it was reachable only
-        //  through the host's parameter list.
+        //  mix is the seventh and it is *not* here: it lives on the pedal card's
+        //  own bar, which is the same parameter with a shape a hand can drop a
+        //  modulator on. See the note above the table.
         //
-        //  Layout: two pairs and a single. Each group takes ceil(n/2) columns,
-        //  so a single spends a whole column and leaves the slot under it empty -
-        //  with five cells one hole is unavoidable. It goes at the end (under
-        //  DRIVE, in the bottom right corner) rather than in the middle of the
-        //  grid, where it read as a missing knob instead of as the end of a list.
-        //  Measured 2026-11-17: a 3+1+1 split put the hole at the foot of the
-        //  middle column, between two full ones.
+        //  Layout: a pair and two singles - three columns, measured on the
+        //  installed build 2026-11-17 at `drawercells placed 4 of 4 drawer
+        //  798 0 236 131`: FILTER's two stacked in the first column, blend in
+        //  the second, drive in the third. The second column's lower half is
+        //  empty; putting blend under resonance would need blend and drive in
+        //  one group, and a group name is a claim about what the knobs have in
+        //  common - which those two do not have.
         //
         //  What the seams divide: the strip's corner moves cutoff and resonance,
-        //  blend and mix are the two it cannot, and drive is the one number the
+        //  blend is the one quantity it cannot draw, and drive is the number the
         //  curve above is *drawn from* rather than set by. (Group titles are not
         //  drawn in this band - 131px is two rows and nothing left over - so the
         //  seams are the whole of the structure, which is why each has to fall
         //  somewhere true.)
         //
-        //  The cost is stated: three columns of drawer instead of two, so the
-        //  drawing loses 94px of its 808 - a seventh of the strip's frequency
-        //  axis. Taken deliberately: a knob you cannot find is worth less than
-        //  a curve with 12% less detail, and at 714px the curve still resolves a
-        //  semitone.
+        //  The old note here costed three columns of drawer against the strip's
+        //  frequency axis. Dropping MIX pays that back: three columns to two,
+        //  94px of the picture returned, and the curve resolves a semitone with
+        //  room to spare.
+        //  ★ No MIX cell (erra, 2026-11-17). Every pedal on the FX page has a
+        //  mix bar along the top of its card - `distortion_mix`, the same
+        //  parameter, drawn as a bar because that is the shape a mix has - and
+        //  that bar is where a modulator is dropped and where the value is read.
+        //  A second dial for the same number in the drawer is a control whose
+        //  only effect is to make a hand wonder which of the two it is moving.
+        //
+        //  It also buys the picture width: the drawer drops from three columns
+        //  to two, and the frequency axis gets those pixels back.
         return {
             { "FILTER", withPrefix (p, { "filter_cutoff", "filter_resonance" }), 2 },
-            { "SHAPE",  withPrefix (p, { "filter_blend", "mix" }), 2 },
+            { "SHAPE",  withPrefix (p, { "filter_blend" }), 1 },
             { "DRIVE",  withPrefix (p, { "drive" }), 1 },
         };
     }
