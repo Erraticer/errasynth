@@ -16025,7 +16025,7 @@ namespace osui
             return any;
         }
 
-        //  ---- the head row: the two of the eight that were never dials -------
+        //  ---- the head row: the two of the seven that were never dials -------
         //
         //  This pedal's drawer used to hold six cells and no picture explained
         //  any of them. The split is by what a parameter *is*:
@@ -16037,10 +16037,10 @@ namespace osui
         //  filter_resonance a peak height                       -> the strip
         //  filter_blend    which side of the corner survives    -> the strip
         //
-        //  The strip's three also come back as dials (see distortionLayout): the
-        //  picture answers "what is happening", the dial answers "what is it set
-        //  to", and the second question is the one a hand asks while it is
-        //  wiring a sweep. Type and order do not get that second entry, because
+        //  All five continuous ones also exist as dials (see distortionLayout) but
+        //  the two above do not: the picture answers "what is happening", the dial
+        //  answers "what is it set to", and the second question is the one a hand
+        //  asks while it is wiring a sweep. Type and order get no dial because
         //  neither is a number - a dial cannot hold "which of six" or "before or
         //  after", and a knob captioned with a word is just a button that takes
         //  two clicks to do what a click would.

@@ -865,10 +865,10 @@ namespace osui
     inline Layout distortionLayout()
     {
         const std::string p = "distortion_";
-        //  Six of this pedal's seven knobs are on the picture: type and
-        //  filter_order in the head row, drive on the rail, cutoff / resonance /
-        //  blend in the magnitude strip below it. Four of them get a dial here as
-        //  well.
+        //  Every one of this pedal's seven knobs is here as a dial, and six of
+        //  them are also on the picture: type and filter_order in the head row,
+        //  drive on the rail, cutoff / resonance / blend in the magnitude strip
+        //  below it.
         //
         //  Not because the picture needs help, but because a dial is a *thing*
         //  and the strip is a surface: a hand can grab the corner and drag it,
@@ -878,31 +878,34 @@ namespace osui
         //  picture answers "what is happening"; the dial answers "what is it set
         //  to". Different questions, and the band is wide enough for both.
         //
-        //  So cutoff and resonance come back, in the group they belong to, and
-        //  mix - the seventh knob, which has no coordinate to live on and has
-        //  never had a cell since this table was written - finally gets one.
+        //  mix is the seventh - no coordinate to live on, and since this table
+        //  was written it never had a cell at all, so it was reachable only
+        //  through the host's parameter list.
         //
-        //  Two groups of two, not one of three plus one of one: the drawer lays
-        //  cells out two rows deep and each group takes ceil(n/2) columns, so an
-        //  odd group spends a whole column to hold one knob and leaves the slot
-        //  under it empty - measured, a 3+1 split put two blanks in the bottom
-        //  right corner and read as a missing knob. Sizes that are all even fill
-        //  the grid exactly.
+        //  Layout: two pairs and a single. Each group takes ceil(n/2) columns,
+        //  so a single spends a whole column and leaves the slot under it empty -
+        //  with five cells one hole is unavoidable. It goes at the end (under
+        //  DRIVE, in the bottom right corner) rather than in the middle of the
+        //  grid, where it read as a missing knob instead of as the end of a list.
+        //  Measured 2026-11-17: a 3+1+1 split put the hole at the foot of the
+        //  middle column, between two full ones.
         //
-        //  What the seam divides is the one thing these four disagree about:
-        //  cutoff and resonance are the two the strip's corner moves, blend and
-        //  mix are the two it cannot. (Group titles are not drawn in this band -
-        //  131px is two rows and nothing left over - so the seam is the whole of
-        //  the structure, which is why it has to fall somewhere true.)
+        //  What the seams divide: the strip's corner moves cutoff and resonance,
+        //  blend and mix are the two it cannot, and drive is the one number the
+        //  curve above is *drawn from* rather than set by. (Group titles are not
+        //  drawn in this band - 131px is two rows and nothing left over - so the
+        //  seams are the whole of the structure, which is why each has to fall
+        //  somewhere true.)
         //
-        //  The cost is stated: two columns of drawer instead of one, so the
-        //  drawing loses 76px of its 808. That is a tenth of the strip's
-        //  frequency axis, and worth it on balance - the curve at 732px still
-        //  resolves a semitone, and a knob you cannot find is worth less than a
-        //  curve with 10% less detail.
+        //  The cost is stated: three columns of drawer instead of two, so the
+        //  drawing loses 94px of its 808 - a seventh of the strip's frequency
+        //  axis. Taken deliberately: a knob you cannot find is worth less than
+        //  a curve with 12% less detail, and at 714px the curve still resolves a
+        //  semitone.
         return {
             { "FILTER", withPrefix (p, { "filter_cutoff", "filter_resonance" }), 2 },
             { "SHAPE",  withPrefix (p, { "filter_blend", "mix" }), 2 },
+            { "DRIVE",  withPrefix (p, { "drive" }), 1 },
         };
     }
 
