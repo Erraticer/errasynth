@@ -1242,6 +1242,35 @@ namespace osui
 
         void setName (juce::String text) { setWavetableName (std::move (text)); }
 
+        // ---- frameless: the strip as a line of text, not as a box -----------
+        //
+        //  On the oscillator and sample pages the strip is a row of *controls*
+        //  and every zone is drawn as one: a filled rounded plate with an edge,
+        //  because a bare glyph there read as punctuation between two controls
+        //  rather than as a control of its own.
+        //
+        //  On a filter's curve that rule inverts, and erra's call on 2026-11-17
+        //  is the reason this exists: the name zone takes the whole rest of the
+        //  380px strip, so the pill became a 380px empty box with an 8px word
+        //  centred in it - the picture's own title bar drawn as a text input.
+        //  The picture already says "this is a filter" by being a filter curve;
+        //  the title line only has to *name* it. So in this mode the plate, the
+        //  edge and the arrow slots are not drawn at all, the strip is only as
+        //  wide as its own words, and the arrows stay as dim chevrons either
+        //  side - a thing to click once you are looking at it, not a third box
+        //  competing with the drawing under it.
+        void setBare (bool on)
+        {
+            if (bare_ == on)
+                return;
+
+            bare_ = on;
+            resized();
+            repaint();
+        }
+
+        bool isBare() const { return bare_; }
+
         // Turns the ZONES chip on for the one page that has zones. Off is the
         // default because the bar is also the filter's model strip and the
         // wavetable's list strip, and neither has a key map behind it.
@@ -1470,6 +1499,19 @@ namespace osui
         {
             auto r = getLocalBounds();
             const int arrow = 15;
+
+            //  Bare: the strip is as wide as `< name >` and no wider, anchored
+            //  left in whatever the caller gave it. Without this the name zone
+            //  takes the whole 380px the filter hands it, and a 380px plate with
+            //  an 8px word in the middle is the "empty box" setBare is about. The
+            //  name's own width is read from the same font it is drawn in, so the
+            //  strip cannot clip the word it is sized to hold.
+            if (bare_ && name_ != nullptr)
+            {
+                const int nameW = (int) std::ceil (osui::labelFont (11.0f)
+                                                       .getStringWidthFloat (name_->text)) + 12;
+                r.setWidth (juce::jmin (r.getWidth(), arrow * 2 + nameW));
+            }
 
             //  Left to right, which is the order the user asked for:
             //
@@ -1723,6 +1765,20 @@ namespace osui
                 auto r = getLocalBounds().toFloat();
                 if (isName)
                 {
+                    //  Bare (a filter's title line): the name is a title, not a
+                    //  pill. No plate, no edge, and ink at full strength - the
+                    //  strip's job here is to say which model the curve below is,
+                    //  and a box around a word says "editable field" instead.
+                    if (owner.bare_)
+                    {
+                        g.setColour (hover_ ? osui::kHeadingText
+                                            : osui::kBodyText.withAlpha (0.92f));
+                        g.setFont (osui::labelFont (11.0f));
+                        g.drawText (text, r.reduced (2.0f, 0.0f),
+                                    juce::Justification::centred, true);
+                        return;
+                    }
+
                     //  In whole-bar mode the plate is the owner's: a second
                     //  rounded rectangle here would put the pill back inside
                     //  the strip and we would be where we started.
@@ -1748,6 +1804,19 @@ namespace osui
                 if (glyph != noGlyph)
                 {
                     paintGlyph (g, r);
+                    return;
+                }
+
+                //  Bare: the arrows are the strip's only punctuation, and they
+                //  are drawn as chevrons rather than as 15px boxes - two boxes
+                //  either side of a title is the row erra called ugly, rebuilt at
+                //  a smaller size.
+                if (owner.bare_)
+                {
+                    g.setColour (hover_ ? osui::kHeadingText
+                                        : osui::kBodyText.withAlpha (0.38f));
+                    g.setFont (osui::labelFont (12.0f));
+                    g.drawText (text, r, juce::Justification::centred, true);
                     return;
                 }
 
@@ -1959,6 +2028,7 @@ namespace osui
         //  module's state. Off by default, so the sample page's bar - which has
         //  a counter, a zone slot and two edit glyphs - is untouched.
         bool wholeBar_ = false;
+        bool bare_ = false;                   // no plate, no edge - see setBare
         bool moduleOn_ = true;
         bool moduleDot_ = false;              // column mode: dot instead of plate
         juce::Rectangle<int> dotArea_;        // where that dot is, for the hit test
@@ -11168,6 +11238,54 @@ namespace osui
                                   r.getX(), r.getRight());
         }
 
+        // ---- the plate under a list that lives on a picture ------------------
+        //
+        //  The first version of these chips (2026-11-17) was drawn in the
+        //  interface's *neutral* ink: `kBody` at 6% for the fill, 20% for the
+        //  edge, `kOffText` at 82% for the word. Three greys, none of them above
+        //  a fifth of an alpha, on a plate that is already pale - measured on
+        //  the installed build the chip's whole rectangle was 3 to 5 levels away
+        //  from the background it sat on, which is a control nobody sees.
+        //
+        //  The fix is not "more ink", it is *the right ink*. Every other control
+        //  that belongs to a pedal is drawn in that pedal's accent (the order
+        //  switch's lit segment, the handles, the curves), so a chip in grey
+        //  reads as an annotation on the drawing rather than as a control in it.
+        //  Accent fill + accent edge puts it in the same family, and the word at
+        //  full strength (kBodyText, not kOffText - which is the *disabled*
+        //  label colour) makes it readable at 8 screen pixels.
+        //
+        //  Size: `labelFont` snaps 9.5 down to the 9.0 tier, so the old chips
+        //  were drawing 7px tall on a 0.75 scaled window. 11.0 snaps *up* to
+        //  11.5 - the title tier - which is the smallest size that stops being
+        //  texture. A chip is a title for its parameter, not small print.
+        inline constexpr float kChipFont = 11.0f;
+
+        inline void drawChipPlate (juce::Graphics& g, juce::Rectangle<float> box,
+                                   juce::Colour accent, bool live, bool hot)
+        {
+            if (! live)
+                return;                     // a reading is not a control
+
+            g.setColour (accent.withAlpha (hot ? 0.22f : 0.11f));
+            g.fillRoundedRectangle (box, 3.0f);
+            g.setColour (accent.withAlpha (hot ? 0.90f : 0.46f));
+            g.drawRoundedRectangle (box.reduced (0.5f), 2.5f, 1.0f);
+        }
+
+        // The caret is the only thing that says "this word opens a list". The
+        // arrows beside it promise a step, which is also a way to the sixth
+        // model but not a way to *see* it.
+        inline void drawChipCaret (juce::Graphics& g, float x, float centreY,
+                                   juce::Colour accent, bool hot)
+        {
+            juce::Path caret;
+            caret.addTriangle (x, centreY - 2.0f, x + 5.0f, centreY - 2.0f,
+                               x + 2.5f, centreY + 2.5f);
+            g.setColour (accent.withAlpha (hot ? 0.95f : 0.62f));
+            g.fillPath (caret);
+        }
+
         // ---- the dot a picture puts on its own values ------------------------
         //
         //  A picture that can be pulled has to say so before the hand arrives.
@@ -11354,6 +11472,11 @@ namespace osui
             // "wavetable", which is wrong on a filter's.
             bar_.setZoneTooltips ("Previous filter model", "Filter model list",
                                   "Next filter model");
+
+            //  Frameless on a filter: the curve below is already the picture,
+            //  and a 380px plate above it with the model's name centred in it
+            //  reads as a text field bolted onto the graph. See setBare.
+            bar_.setBare (true);
             addAndMakeVisible (bar_);
             setInterceptsMouseClicks (false, true);
             topInset_ = kBarH + 2;
@@ -11419,6 +11542,11 @@ namespace osui
             bar_.onBrowse = [this] { chooseModel(); };
             bar_.setZoneTooltips ("Previous filter model", "Filter model list",
                                   "Next filter model");
+
+            //  Frameless on a filter: the curve below is already the picture,
+            //  and a 380px plate above it with the model's name centred in it
+            //  reads as a text field bolted onto the graph. See setBare.
+            bar_.setBare (true);
             addAndMakeVisible (bar_);
             topInset_ = kBarH + 2;
             barMaxW_ = 380;              // arrows beside the name, not at the edges
@@ -13837,8 +13965,11 @@ namespace osui
         }
 
     private:
-        //  Sixteen of the band's 131 pixels, the same row the distortion takes.
-        static constexpr float kHeaderH = 16.0f;
+        //  Eighteen of the band's 131 pixels, the same row the distortion takes.
+        //  It was 16 when the chips were drawn at 9px; the word is a title now
+        //  (fxview::kChipFont) and a 14px chip was cropping it. The two pixels
+        //  come out of the timeline, which has repeats to spare.
+        static constexpr float kHeaderH = 18.0f;
 
         //  One chip: a rectangle, the control it opens, and the words on it. An
         //  empty `param` is a *reading*, not a control - the free time, the word
@@ -13859,10 +13990,13 @@ namespace osui
             if (header_.getWidth() < 240.0f)
                 return;
 
-            const juce::Font font = osui::labelFont (9.5f);
+            const juce::Font font = osui::labelFont (fxview::kChipFont);
             const auto widthOf = [&font] (const juce::String& t)
             {
-                return juce::GlyphArrangement::getStringWidth (font, t) + 13.0f;
+                //  16, not 13: the word is drawn at the title size now and needs
+                //  its own margin on both sides, and a chip whose text touches
+                //  its plate reads as clipped rather than as tight.
+                return juce::GlyphArrangement::getStringWidth (font, t) + 16.0f;
             };
 
             const auto row = header_.reduced (3.0f, 1.0f);
@@ -13904,7 +14038,7 @@ namespace osui
                 {
                     const float w = widthOf (c.text);
                     c.box = { x, row.getY(), w, row.getHeight() };
-                    x += w + 4.0f;
+                    x += w + 5.0f;
                 }
             };
 
@@ -13914,9 +14048,9 @@ namespace osui
             {
                 float total = 0.0f;
                 for (auto& c : right)
-                    total += widthOf (c.text) + 4.0f;
+                    total += widthOf (c.text) + 5.0f;
 
-                x = row.getRight() - (total - 4.0f);
+                x = row.getRight() - (total - 5.0f);
                 lay (right);
             }
 
@@ -14021,7 +14155,7 @@ namespace osui
             if (header_.getWidth() < 60.0f)
                 return;
 
-            g.setFont (osui::labelFont (9.5f));
+            g.setFont (osui::labelFont (fxview::kChipFont));
 
             for (int i = 0; i < (int) chips_.size(); ++i)
             {
@@ -14029,16 +14163,16 @@ namespace osui
                 const bool live = ! c.param.empty();
                 const bool hot = live && i == hot_;
 
-                if (live)
-                {
-                    g.setColour (osui::kBody.withAlpha (hot ? 0.14f : 0.06f));
-                    g.fillRoundedRectangle (c.box, 3.0f);
-                    g.setColour (osui::kBody.withAlpha (hot ? 0.42f : 0.20f));
-                    g.drawRoundedRectangle (c.box, 3.0f, 1.0f);
-                }
+                //  A chip is a control of this pedal, so it wears this pedal's
+                //  accent - the same argument as the distortion's head row
+                //  (fxview::drawChipPlate). Its readings - the free time, the
+                //  word AUX - stay plain text with no plate, because they cannot
+                //  be pressed and must not look as if they can.
+                fxview::drawChipPlate (g, c.box, accent_.base, live, hot);
 
-                g.setColour (osui::kOffText.withAlpha (live ? (hot ? 0.98f : 0.82f) : 0.55f));
-                g.drawText (c.text, c.box.reduced (4.0f, 0.0f),
+                g.setColour (live ? osui::kBodyText
+                                  : osui::kBodyText.withAlpha (0.55f));
+                g.drawText (c.text, c.box.reduced (5.0f, 0.0f),
                             juce::Justification::centredLeft, false);
             }
 
@@ -16874,11 +17008,12 @@ namespace osui
         static constexpr float kRailInset = 8.0f;
         static constexpr float kRailHalfWidth = 14.0f;
 
-        //  The head row, off the top of the plot: 16 of the band's 131. The
-        //  curve keeps the other 115, which is more than the F.FX picture has
+        //  The head row, off the top of the plot: 18 of the band's 131. The
+        //  curve keeps the other 113, which is more than the F.FX picture has
         //  for its own curve - so nothing here is paid for by the thing the
-        //  picture is about.
-        static constexpr float kHeaderH = 16.0f;
+        //  picture is about. 16 was the row's height while its chip was drawn at
+        //  9px; at the title size the word was being cropped by its own plate.
+        static constexpr float kHeaderH = 18.0f;
         static constexpr int kTypeCount = 6;
 
         //  The magnitude strip, off the bottom: 30px, and the 3px above it is
@@ -17145,19 +17280,21 @@ namespace osui
             //  caret is the only thing that says the name opens a list of six -
             //  the arrows alone would promise four more presses, which is also
             //  how you get there, but not how you see the sixth.
-            g.setColour (osui::kBody.withAlpha (hotMid ? 0.13f : 0.07f));
-            g.fillRoundedRectangle (typeBox_, 3.0f);
-            g.setColour (osui::kBody.withAlpha (hotMid ? 0.40f : 0.24f));
-            g.drawRoundedRectangle (typeBox_, 3.0f, 1.0f);
+            //
+            //  ★ Drawn in the pedal's accent rather than in neutral ink: see
+            //  fxview::drawChipPlate. In `kBody` at 7%/24% this chip measured
+            //  3-5 levels off its own background on the light skin, and the word
+            //  was `kOffText` - the disabled label's colour - at 10px, which
+            //  labelFont rounds *down* to 9. It read as a caption on the curve.
+            fxview::drawChipPlate (g, typeBox_, accent_.base, true, hotMid);
 
-            g.setFont (osui::labelFont (11.0f));
-            g.setColour (osui::kBody.withAlpha (hotPrev ? 0.95f : 0.55f));
+            g.setFont (osui::labelFont (fxview::kChipFont));
+            g.setColour (accent_.base.withAlpha (hotPrev ? 1.0f : 0.66f));
             g.drawText ("<", typePrev_, juce::Justification::centred, false);
-            g.setColour (osui::kBody.withAlpha (hotNext ? 0.95f : 0.55f));
+            g.setColour (accent_.base.withAlpha (hotNext ? 1.0f : 0.66f));
             g.drawText (">", typeNext_, juce::Justification::centred, false);
 
-            g.setFont (osui::labelFont (10.0f));
-            g.setColour (osui::kOffText.withAlpha (0.95f));
+            g.setColour (osui::kBodyText);
             const juce::String name = typeName (typeIndex());
             g.drawText (name, typeName_.reduced (3.0f, 0.0f), juce::Justification::centred, false);
 
@@ -17167,13 +17304,8 @@ namespace osui
             //  After the text it belongs to the word, which is the thing that
             //  opens the list.
             const float textW = g.getCurrentFont().getStringWidthFloat (name);
-            const float caretX = typeName_.getCentreX() + textW * 0.5f + 4.0f;
-            const float caretY = typeMid_.getCentreY() + 1.5f;
-            juce::Path caret;
-            caret.addTriangle (caretX, caretY - 2.0f, caretX + 5.0f, caretY - 2.0f,
-                               caretX + 2.5f, caretY + 2.0f);
-            g.setColour (osui::kBody.withAlpha (hotMid ? 0.9f : 0.55f));
-            g.fillPath (caret);
+            fxview::drawChipCaret (g, typeName_.getCentreX() + textW * 0.5f + 4.0f,
+                                   typeMid_.getCentreY() + 1.0f, accent_.base, hotMid);
 
             drawOrderSwitch (g);
 
@@ -17192,14 +17324,14 @@ namespace osui
             if (orderBox_.getWidth() < 60.0f)
                 return;
 
-            g.setColour (osui::kBody.withAlpha (0.06f));
+            g.setColour (accent_.base.withAlpha (0.08f));
             g.fillRoundedRectangle (orderBox_, 3.0f);
-            g.setColour (osui::kBody.withAlpha (0.24f));
-            g.drawRoundedRectangle (orderBox_, 3.0f, 1.0f);
+            g.setColour (accent_.base.withAlpha (0.34f));
+            g.drawRoundedRectangle (orderBox_.reduced (0.5f), 2.5f, 1.0f);
 
             static const char* const kNames[] = { "OFF", "PRE", "POST" };
             const int order = orderIndex();
-            g.setFont (osui::labelFont (9.5f));
+            g.setFont (osui::labelFont (10.0f));
 
             for (int i = 0; i < 3; ++i)
             {
@@ -17209,18 +17341,18 @@ namespace osui
 
                 if (i > 0)
                 {
-                    g.setColour (osui::kBody.withAlpha (0.16f));
+                    g.setColour (accent_.base.withAlpha (0.20f));
                     g.drawVerticalLine ((int) seg.getX(), seg.getY() + 2.0f, seg.getBottom() - 2.0f);
                 }
 
                 if (on || hot)
                 {
-                    g.setColour (accent_.base.withAlpha (on ? 0.20f : 0.09f));
+                    g.setColour (accent_.base.withAlpha (on ? 0.26f : 0.12f));
                     g.fillRoundedRectangle (seg.reduced (1.0f, 1.0f), 2.5f);
                 }
 
-                g.setColour (on ? accent_.base.withAlpha (0.95f)
-                                : osui::kBody.withAlpha (hot ? 0.85f : 0.48f));
+                g.setColour (on ? accent_.base
+                                : osui::kBodyText.withAlpha (hot ? 1.0f : 0.62f));
                 g.drawText (kNames[i], seg, juce::Justification::centred, false);
             }
         }
