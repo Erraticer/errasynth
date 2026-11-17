@@ -1257,10 +1257,11 @@ namespace osui
         //  colour: the line no longer matched the chips on DIST or DELAY.
         //
         //  What erra asked for, in his words, is that it be *coloured like the
-        //  distortion's* - so this mode keeps the plate and drops the stretch:
-        //  accent fill, accent edge, and a width measured from the word itself
-        //  (resized). The chevrons ride beside it while there is room; on the
-        //  card's 89px copy they are dropped so the name still reads in full.
+        //  distortion's* - and what turned out to mean the colour, not a chip:
+        //  the name is drawn in the pedal's accent with no plate behind it, at a
+        //  width measured from the word (resized). The chevrons ride beside it
+        //  while there is room; on the card's 89px copy they are dropped so the
+        //  name still reads in full rather than "Analog : 12...".
         void setNameChip (bool on)
         {
             if (nameChip_ == on)
@@ -1518,13 +1519,12 @@ namespace osui
             narrow_ = false;
             if (nameChip_ && name_ != nullptr)
             {
-                //  +14 rather than +12: the word is drawn inside the plate, so
-                //  the plate's own 5px padding either side has to be part of the
-                //  measurement - without it the text area came out 10px narrower
-                //  than the word and a plate that was sized for the word clipped
-                //  it to "Analog : 12...".
+                //  +10, the 5px the word keeps off the arrows either side. It
+                //  was +14 while there was a plate whose padding had to be part
+                //  of the measurement; with the plate gone the extra 4px would
+                //  only push the arrows away from the word.
                 const int textW = (int) std::ceil (osui::labelFont (11.0f)
-                                                       .getStringWidthFloat (name_->text)) + 14;
+                                                       .getStringWidthFloat (name_->text)) + 10;
                 const int withArrows = textW + arrow * 2;
 
                 if (withArrows <= r.getWidth())
@@ -1793,33 +1793,36 @@ namespace osui
                 auto r = getLocalBounds().toFloat();
                 if (isName)
                 {
-                    //  Chip mode (a filter's title line): the name is the one
-                    //  control on the strip, so it is drawn the way every other
-                    //  control on a pedal is drawn - the pedal's accent, a plate
-                    //  at 11% and an edge at 46%, the word at full strength.
+                    //  The filter's title line: accent ink, no plate.
                     //
-                    //  This went through two wrong answers before erra settled
-                    //  it on 2026-11-17. The first was the stock pill: strip-wide
-                    //  (380px of plate around an 8px word) which read as an empty
-                    //  text field above the curve. The second was no plate at all
-                    //  - clean, but then the line had no colour and no longer
-                    //  matched the chips on the other pedals. What he wants is
-                    //  the DIST chip: a plate that fits the word.
+                    //  Three answers, and erra shot down the first two - which
+                    //  is worth writing down, because both looked reasonable:
+                    //
+                    //  1. the stock pill - a strip-wide plate (380px around an
+                    //     8px word) that read as an empty text field above the
+                    //     curve;
+                    //  2. a plate that hugged the word, in the accent - which is
+                    //     what "coloured like DIST" sounded like, and which he
+                    //     then circled in a screenshot: *the box itself* is what
+                    //     he did not want;
+                    //  3. this. The word, in the pedal's accent, at full colour.
+                    //     What he meant by "colour like DIST" was the colour, not
+                    //     the chip - a box drawn around a label is one more
+                    //     rectangle between the eye and the curve, and F.FX
+                    //     already has four.
+                    //
+                    //  So: no fill, no edge, and the width is still measured
+                    //  from the word (resized) so the arrows sit next to it
+                    //  rather than at the ends of a 380px strip.
                     if (owner.nameChip_)
                     {
-                        const auto pill = r.reduced (0.5f, 1.5f);
-                        g.setColour (owner.accent_.withAlpha (hover_ ? 0.22f : 0.11f));
-                        g.fillRoundedRectangle (pill, 3.0f);
-                        g.setColour (owner.accent_.withAlpha (hover_ ? 0.90f : 0.46f));
-                        g.drawRoundedRectangle (pill.reduced (0.5f), 2.5f, 1.0f);
-
                         //  The card's 89px copy drops a step: at 11.5 the full
-                        //  "Digital : Notch" is ~88px and the plate would clip
-                        //  it back to "Digital : ...", which is exactly what
-                        //  erra photographed and asked to have shown in full.
-                        g.setColour (osui::kBodyText);
+                        //  "Analog : 12dB" is ~88px and would clip back to
+                        //  "Analog : 12...", which is what erra asked to have
+                        //  shown in full.
+                        g.setColour (owner.accent_.withAlpha (hover_ ? 1.0f : 0.88f));
                         g.setFont (osui::labelFont (owner.narrow_ ? 9.0f : 11.0f));
-                        g.drawText (text, pill, juce::Justification::centred, true);
+                        g.drawText (text, r, juce::Justification::centred, true);
                         return;
                     }
 
@@ -1852,10 +1855,9 @@ namespace osui
                 }
 
                 //  Chip mode: the arrows are the pedal's accent too, and they sit
-                //  outside the plate that holds the word - which is how the
-                //  distortion's type chip reads (a plate with a caret, arrows
-                //  beside it). On the card's 89px copy there is no room for them
-                //  and resized() gives them nothing; see narrow_.
+                //  either side of the word at its own size. On the card's 89px
+                //  copy there is no room for them and resized() gives them
+                //  nothing; see narrow_.
                 if (owner.nameChip_)
                 {
                     g.setColour (owner.accent_.withAlpha (hover_ ? 1.0f : 0.55f));
@@ -11518,10 +11520,11 @@ namespace osui
             bar_.setZoneTooltips ("Previous filter model", "Filter model list",
                                   "Next filter model");
 
-            //  The name as a chip that fits the word, in the pedal's accent -
-            //  the colour DIST's type chip uses. See WavetableBar::setNameChip.
-            //  Without it the stock pill stretches to the 380px the caller
-            //  offers and the title line reads as a text field on the graph.
+            //  The name in the pedal's accent, sized to the word, with no plate
+            //  behind it - what erra settled on after two attempts. See
+            //  WavetableBar::setNameChip. Without it the stock pill stretches to
+            //  the 380px the caller offers and the title line reads as a text
+            //  field on the graph.
             bar_.setNameChip (true);
             addAndMakeVisible (bar_);
             setInterceptsMouseClicks (false, true);
@@ -11583,20 +11586,24 @@ namespace osui
             //  picture showed something else and nobody would notice. On the
             //  strip the name is on the curve's own title line, the way vital
             //  draws it.
-            bar_.onPrev = [this] { step (-1); };
-            bar_.onNext = [this] { step (1); };
-            bar_.onBrowse = [this] { chooseModel(); };
-            bar_.setZoneTooltips ("Previous filter model", "Filter model list",
-                                  "Next filter model");
-
-            //  The name as a chip that fits the word, in the pedal's accent -
-            //  the colour DIST's type chip uses. See WavetableBar::setNameChip.
-            //  Without it the stock pill stretches to the 380px the caller
-            //  offers and the title line reads as a text field on the graph.
-            bar_.setNameChip (true);
-            addAndMakeVisible (bar_);
-            topInset_ = kBarH + 2;
-            barMaxW_ = 380;              // arrows beside the name, not at the edges
+            //  ★ No strip on this pedal at all (erra, 2026-11-17).
+            //
+            //  The model line went through four shapes in one afternoon - the
+            //  stock 380px pill, a pill that hugged the word, bare text, then
+            //  accent text - and the answer was none of them: on a pedal whose
+            //  *whole face* is a frequency response, a title line above it is
+            //  one more row spent saying what the curve already says. It goes,
+            //  and the curve gets its 19px back (topInset_ = 0, so resized()
+            //  lays no bar at all).
+            //
+            //  Model and style are not lost: they return to the drawer, where
+            //  they were before the strip existed, as two list cells
+            //  (PanelLayouts::filterFxLayout). That is the better home for them
+            //  anyway - a drawer is closed until asked for, while the strip was
+            //  always on screen taking a row from the picture.
+            bar_.setVisible (false);
+            topInset_ = 0;
+            barMaxW_ = 0;
 
             syncFromEngine();
         }
