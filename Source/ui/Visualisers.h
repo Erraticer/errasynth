@@ -13690,11 +13690,37 @@ namespace osui
                     const int tempoNow = juce::roundToInt (engineRawValue (proc_, gatePrefix_ + "tempo"));
                     syncFromEngine();
 
+                    //  The row's *shape* is a function of two of these chips:
+                    //  `style` decides whether the AUX pair exists at all, and
+                    //  `sync` decides whether the second chip is a division or a
+                    //  time. So a choice is not done when the value is written -
+                    //  it is done when the row has been laid out again, and that
+                    //  is what this second half proves. Measured before the fix:
+                    //  the parameter read STEREO while the row still said MONO
+                    //  and still had three boxes, until the window was resized.
+                    const int styleBefore = juce::roundToInt (engineRawValue (proc_, gatePrefix_ + "style"));
+                    const int chipsBefore = (int) chips_.size();
+                    applyChoice (gatePrefix_ + "style", 1);           // MONO -> STEREO
+                    const int chipsStereo = (int) chips_.size();
+                    int live2 = 0, hits2 = 0;
+                    for (int i = 0; i < (int) chips_.size(); ++i)
+                    {
+                        if (! chips_[(size_t) i].param.empty())
+                            ++live2;
+                        if (chipAt (chips_[(size_t) i].box.getCentre()) == i)
+                            ++hits2;
+                    }
+                    applyChoice (gatePrefix_ + "style", styleBefore);  // put it back
+
                     moddrag::trace ("delychips  chips " + juce::String ((int) chips_.size())
                                     + "  live " + juce::String (live)
                                     + "  hits " + juce::String (hits)
                                     + "  free+1/8 -> sync " + juce::String (syncNow)
-                                    + " tempo " + juce::String (tempoNow));
+                                    + " tempo " + juce::String (tempoNow)
+                                    + "  stereo " + juce::String (chipsBefore)
+                                    + "->" + juce::String (chipsStereo)
+                                    + " live " + juce::String (live2)
+                                    + " hits " + juce::String (hits2));
                 }
             }
         }
@@ -14176,6 +14202,20 @@ namespace osui
             }
 
             syncFromEngine();
+
+            //  ★ The row is laid out from the values it was built with, and two
+            //  of them change its *shape*: `style` decides whether the AUX pair
+            //  exists at all, and `sync` decides whether the second chip is a
+            //  division or a time reading. `layoutChips()` otherwise runs only
+            //  from `resized()` - so without this line a choice leaves the row
+            //  showing its old words in its old boxes until the window is
+            //  resized (measured 2026-11-17: the chip read MONO while
+            //  `delay_style` read 1, with three hit boxes for a six-chip row).
+            //  A stale box is not only a wrong label: `chipAt` answers for where
+            //  the plate *is*, so the click lands on the neighbour.
+            if (! header_.isEmpty())
+                layoutChips();
+
             repaint();
         }
 
@@ -15343,7 +15383,20 @@ namespace osui
                         c.getWidth() - 4.0f, kNameH, juce::Justification::centredLeft, false);
 
             if (! b.on)
+            {
+                //  A band that is switched out has to *say* so, not just stop
+                //  drawing. Measured on this build (2026-11-17, modes 0..3):
+                //  the plate a silent band keeps differs from a live one by
+                //  1.02:1 - (229,234,242) against (227,232,241) - so the only
+                //  cue was the ink dropping from 17.8% of the column to 4.9%.
+                //  An empty column reads as "nothing to show"; this word is the
+                //  difference between that and "switched off", and it is the
+                //  one place `enabled_bands` is written down on the picture.
+                g.setColour (osui::kOffText.withAlpha (0.80f));
+                g.setFont (osui::uifont::font (osui::metrics::kFontTiny, true));
+                g.drawText ("OFF", c.reduced (0.0f, kNameH), juce::Justification::centred, false);
                 return;
+            }
 
             // Ratios first, under the lines: a fan is the slope a threshold's
             // ratio buys, so the line has to read on top of it.
