@@ -15755,12 +15755,20 @@ namespace osui
         {
             EngineView::setEditable (on);
 
+            //  The head row exists only on the copy that can be used, so the
+            //  layout has to be redone when that changes: a band that took this
+            //  view over after it was sized would otherwise keep a full-height
+            //  plot and no row.
+            resized();
+
             //  Up-down, on a rail: the cursor is the promise that the horizontal
             //  half of a drag is going to be thrown away.
             if (on)
                 setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
 
-            setIdleTip (on ? "Drag the centre line up and down for the drive - its height is the drive"
+            setIdleTip (on ? "Drag the centre line up and down for the drive - its height is the drive."
+                             " The top row picks the shaper and clicks the chain to move the filter"
+                             " before or after it"
                            : "What this distortion does to a wave, from its own settings");
         }
 
@@ -15846,6 +15854,96 @@ namespace osui
             return fxview::nudge (proc_, gatePrefix_ + "drive", 0.5f * (float) steps);
         }
 
+        //  ---- the head row: the two cells that are not dials ----------------
+        //
+        //  Six parameters sit in this pedal's drawer, and only one of them is a
+        //  number that belongs on a curve. The other five are: a six-way shape
+        //  (TYPE), and a filter whose four knobs are a *frequency* story that
+        //  this picture - an amplitude transfer curve - cannot tell. Those four
+        //  get a strip of their own later; these two get the head row, because
+        //  neither is a dial at all:
+        //
+        //  TYPE is a list. Drawing it as a knob means the picture has to say
+        //  "Soft Clip" in words anyway, so the words may as well be the control:
+        //  `< Soft Clip >` steps with the arrows, and the name opens the six.
+        //
+        //  FILTER ORDER is not an order. In the engine it is Serum's
+        //  Dist_PrePost - 0 the filter is not in the chain at all, 1 it runs
+        //  before the shaper, 2 after it - and calling it "order" in the drawer
+        //  is a lie the grid has been telling. Drawn as the chain it actually
+        //  is, IN -> [SVF] -> SHAPE, the three states read without a word: the
+        //  box is simply absent, before, or after. A click cycles them.
+        enum class Hot { none, typePrev, typeNext, typeName, chain };
+
+        void resized() override
+        {
+            EngineView::resized();          // lays out plot_, calls rebuildGrabs
+
+            //  The head row is taken *before* the curve is placed, by shrinking
+            //  the plot the curve is drawn in - not by painting over its top.
+            //  The second rebuildGrabs is what puts the rail's ends back where
+            //  the curve actually is now; the one inside resized() ran on the
+            //  full height.
+            //
+            //  Only the band's copy gets one: the card's copy is the 89px map on
+            //  the pedal, where a 16px chip would be a third of the picture and
+            //  none of it would be pressable. Same rule as the rail.
+            header_ = {};
+            if (editable())
+            {
+                header_ = plot_.removeFromTop (kHeaderH);
+                layoutHeader();
+                rebuildGrabs();
+            }
+        }
+
+        //  Presses in the head row are the row's, and nothing else's: without
+        //  this a click on an arrow would fall through to the rail's own hit
+        //  test and start a drive drag under the pointer.
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            const auto p = e.position.toFloat();
+
+            if (! e.mods.isPopupMenu() && header_.contains (p))
+            {
+                if (typePrev_.contains (p))      { stepType (-1); return; }
+                if (typeNext_.contains (p))      { stepType (1);  return; }
+                if (typeName_.contains (p))      { chooseType();  return; }
+                if (chainBox_.contains (p))      { cycleOrder();  return; }
+                return;                          // the row's own gap: swallow it
+            }
+
+            EngineView::mouseDown (e);
+        }
+
+        void mouseMove (const juce::MouseEvent& e) override
+        {
+            EngineView::mouseMove (e);
+
+            const auto hot = hotAt (e.position.toFloat());
+            if (hot != hot_)
+            {
+                hot_ = hot;
+                repaint (header_.toNearestInt());
+            }
+
+            //  Two cursors, because the picture does two things: the head row is
+            //  buttons, the plot is a rail.
+            setMouseCursor (hot_ == Hot::none ? juce::MouseCursor::UpDownResizeCursor
+                                              : juce::MouseCursor::PointingHandCursor);
+        }
+
+        void mouseExit (const juce::MouseEvent& e) override
+        {
+            EngineView::mouseExit (e);
+            if (hot_ != Hot::none)
+            {
+                hot_ = Hot::none;
+                repaint (header_.toNearestInt());
+            }
+            setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
+        }
+
         void syncFromEngine() override
         {
             const Settings s = read();
@@ -15905,6 +16003,11 @@ namespace osui
         {
             if (r.getWidth() < 8.0f || r.getHeight() < 8.0f)
                 return;
+
+            //  The head row is drawn first and lives above `r`: resized() took it
+            //  out of plot_ before the curve was placed, so these two never
+            //  share a pixel.
+            drawHeader (g);
 
             // These axes are the wave, not the spectrum, so this picture does not
             // use fxview's frequency window: the input runs the full width from
@@ -16015,15 +16118,28 @@ namespace osui
             g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved,
                                                         juce::PathStrokeType::rounded));
 
-            // The shaper's name and the drive, so the shape on screen can be
-            // checked against the two numbers it came from without a second trip
-            // to the grid. The names are vital's own (distortion.h:46-53); the
-            // parameter table carries no list for this enum, so the grid beside
-            // this picture shows the index.
-            g.setColour (osui::kOffText.withAlpha (0.9f));
-            g.setFont (osui::labelFont (10.0f));
-            g.drawText (typeName (type) + "   " + juce::String (shown_.driveDb, 1) + " dB",
-                        r.reduced (4.0f, 2.0f), juce::Justification::topLeft, false);
+            // The drive, so the number the curve was drawn from is on the
+            // picture. The shaper's own name used to be on this line too; it
+            // moved to the head row when TYPE became a selector there, and
+            // printing it twice would make the row look like a label for it.
+            //
+            // On a plate, because the curve starts at the picture's top-left
+            // corner for half the shapers and a bare number underneath a 3px
+            // trace is a number nobody can read. Same treatment as the value
+            // that follows the puck - one picture, one way of putting a number
+            // over the drawing.
+            {
+                const juce::String text (shown_.driveDb, 1);
+                const juce::String unit (" dB");
+                g.setFont (osui::labelFont (10.0f));
+                const float w = g.getCurrentFont().getStringWidthFloat (text + unit) + 8.0f;
+                auto plate = juce::Rectangle<float> (r.getX() + 4.0f, r.getY() + 2.0f, w, 14.0f);
+
+                g.setColour (osui::kTextBg.withAlpha (0.80f));
+                g.fillRoundedRectangle (plate, 3.0f);
+                g.setColour (osui::kOffText.withAlpha (0.90f));
+                g.drawText (text + unit, plate, juce::Justification::centred, false);
+            }
 
             if (! grabs().empty())
                 drawRailHandle (g, r);
@@ -16066,6 +16182,209 @@ namespace osui
         //  tests, which on a 962px picture is 1.2% of the width.
         static constexpr float kRailInset = 8.0f;
         static constexpr float kRailHalfWidth = 14.0f;
+
+        //  The head row, off the top of the plot: 16 of the band's 131. The
+        //  curve keeps the other 115, which is more than the F.FX picture has
+        //  for its own curve - so nothing here is paid for by the thing the
+        //  picture is about.
+        static constexpr float kHeaderH = 16.0f;
+        static constexpr int kTypeCount = 6;
+
+        void layoutHeader()
+        {
+            auto row = header_;
+
+            const float chipW = juce::jmin (136.0f, row.getWidth() * 0.46f);
+
+            //  A copy for the plate: removeFromLeft / removeFromRight shrink the
+            //  rect they are called on, so carving the three zones out of the
+            //  chip itself would leave the plate drawn only over the name - the
+            //  two arrows would sit outside their own box.
+            typeBox_  = row.removeFromLeft (chipW);
+            auto inner = typeBox_;
+            typePrev_ = inner.removeFromLeft (14.0f);
+            typeNext_ = inner.removeFromRight (14.0f);
+            typeName_ = inner.reduced (3.0f, 0.0f);
+            typeName_.removeFromRight (9.0f);       // the caret's corner
+
+            //  4px off the right: in the "post" state the SVF box is the last
+            //  thing on the row, and flush against the picture's border it
+            //  reads as clipped rather than as the end of a chain.
+            chainBox_ = row.removeFromRight (juce::jmin (128.0f, row.getWidth()))
+                           .withTrimmedRight (4.0f);
+
+            //  The four zones, so "is the arrow where the click has to land"
+            //  can be answered without a screenshot: this machine's mouse
+            //  injection has been dead since November, and a head row whose
+            //  rects are only visible in paint is a control nobody can test.
+            if (moddrag::traceEnabled())
+                moddrag::trace ("fxhead  row " + header_.toString()
+                                + "  type " + typeBox_.toString()
+                                + "  prev " + typePrev_.toString()
+                                + "  next " + typeNext_.toString()
+                                + "  name " + typeName_.toString()
+                                + "  chain " + chainBox_.toString());
+        }
+
+        Hot hotAt (juce::Point<float> p) const
+        {
+            if (! header_.contains (p))
+                return Hot::none;
+            if (typePrev_.contains (p))  return Hot::typePrev;
+            if (typeNext_.contains (p))  return Hot::typeNext;
+            if (typeName_.contains (p))  return Hot::typeName;
+            if (chainBox_.contains (p))  return Hot::chain;
+            return Hot::none;
+        }
+
+        int typeIndex() const
+        {
+            return juce::jlimit (0, kTypeCount - 1,
+                                 juce::roundToInt (engineRawValue (proc_, gatePrefix_ + "type")));
+        }
+
+        int orderIndex() const
+        {
+            return juce::jlimit (0, 2,
+                                 juce::roundToInt (engineRawValue (proc_, gatePrefix_ + "filter_order")));
+        }
+
+        void setType (int next)
+        {
+            next = ((next % kTypeCount) + kTypeCount) % kTypeCount;
+            proc_.setControlValue (gatePrefix_ + "type", (vital::mono_float) next);
+
+            if (moddrag::traceEnabled())
+                moddrag::trace ("fxhead  type -> " + juce::String (next));
+
+            syncFromEngine();
+            repaint();
+        }
+
+        void stepType (int direction) { setType (typeIndex() + direction); }
+
+        void chooseType()
+        {
+            juce::PopupMenu menu;
+            for (int i = 0; i < kTypeCount; ++i)
+                menu.addItem (i + 1, typeName (i), true, i == typeIndex());
+
+            osui::menu::show (menu, *this,
+                              [safe = juce::Component::SafePointer<FxDistortionView> (this)] (int result)
+                              {
+                                  if (safe != nullptr && result > 0)
+                                      safe->setType (result - 1);
+                              });
+        }
+
+        void cycleOrder()
+        {
+            const int next = (orderIndex() + 1) % 3;
+            proc_.setControlValue (gatePrefix_ + "filter_order", (vital::mono_float) next);
+
+            if (moddrag::traceEnabled())
+                moddrag::trace ("fxhead  order -> " + juce::String (next));
+
+            syncFromEngine();
+            repaint();
+        }
+
+        void drawHeader (juce::Graphics& g)
+        {
+            if (header_.getWidth() < 60.0f)
+                return;
+
+            const bool hotPrev  = hot_ == Hot::typePrev;
+            const bool hotNext  = hot_ == Hot::typeNext;
+            const bool hotName  = hot_ == Hot::typeName;
+            const bool hotChain = hot_ == Hot::chain;
+
+            //  The type chip: a plate, two steppers, the name, and a caret. The
+            //  caret is the only thing that says the name opens a list of six -
+            //  the arrows alone would promise four more presses, which is also
+            //  how you get there, but not how you see the sixth.
+            g.setColour (osui::kBody.withAlpha (hotName ? 0.13f : 0.07f));
+            g.fillRoundedRectangle (typeBox_, 3.0f);
+            g.setColour (osui::kBody.withAlpha (hotName ? 0.40f : 0.24f));
+            g.drawRoundedRectangle (typeBox_, 3.0f, 1.0f);
+
+            g.setFont (osui::labelFont (11.0f));
+            g.setColour (osui::kBody.withAlpha (hotPrev ? 0.95f : 0.55f));
+            g.drawText ("<", typePrev_, juce::Justification::centred, false);
+            g.setColour (osui::kBody.withAlpha (hotNext ? 0.95f : 0.55f));
+            g.drawText (">", typeNext_, juce::Justification::centred, false);
+
+            g.setFont (osui::labelFont (10.0f));
+            g.setColour (osui::kOffText.withAlpha (0.95f));
+            g.drawText (typeName (typeIndex()), typeName_, juce::Justification::centred, false);
+
+            const float caretX = typeName_.getRight() + 2.0f;
+            const float caretY = typeName_.getCentreY() + 1.5f;
+            juce::Path caret;
+            caret.addTriangle (caretX, caretY - 2.0f, caretX + 5.0f, caretY - 2.0f,
+                               caretX + 2.5f, caretY + 2.0f);
+            g.setColour (osui::kBody.withAlpha (hotName ? 0.9f : 0.55f));
+            g.fillPath (caret);
+
+            drawChain (g, hotChain);
+
+            //  A hairline under the row: without it the chip and the chain float
+            //  in the picture's own space and read as annotations on the curve.
+            g.setColour (osui::kBody.withAlpha (0.10f));
+            g.drawHorizontalLine ((int) header_.getBottom(), header_.getX(), header_.getRight());
+        }
+
+        //  The chain, drawn as the chain. Three states, and the state is the
+        //  position of one box: absent (the filter is not in the way), between
+        //  IN and SHAPE (it runs first), after SHAPE (it runs last). No words
+        //  for off/pre/post, because the picture already says them.
+        void drawChain (juce::Graphics& g, bool hot)
+        {
+            if (chainBox_.getWidth() < 70.0f)
+                return;
+
+            const int order = orderIndex();
+            const float y = chainBox_.getCentreY();
+            const float textH = 12.0f;
+
+            g.setFont (osui::labelFont (9.5f));
+
+            auto word = [&] (float x, const juce::String& t, float w)
+            {
+                g.setColour (osui::kBody.withAlpha (hot ? 0.85f : 0.62f));
+                g.drawText (t, juce::Rectangle<float> (x, y - textH * 0.5f, w, textH),
+                            juce::Justification::centred, false);
+                return w;
+            };
+
+            auto arrow = [&] (float x)
+            {
+                g.setColour (osui::kBody.withAlpha (hot ? 0.70f : 0.45f));
+                g.drawLine (x + 1.0f, y, x + 7.0f, y, 1.0f);
+                g.drawLine (x + 4.5f, y - 2.2f, x + 7.0f, y, 1.0f);
+                g.drawLine (x + 4.5f, y + 2.2f, x + 7.0f, y, 1.0f);
+                return 9.0f;
+            };
+
+            auto svf = [&] (float x)
+            {
+                auto box = juce::Rectangle<float> (x, y - 7.0f, 26.0f, 14.0f);
+                g.setColour (accent_.base.withAlpha (hot ? 0.24f : 0.16f));
+                g.fillRoundedRectangle (box, 3.0f);
+                g.setColour (accent_.base.withAlpha (hot ? 0.85f : 0.55f));
+                g.drawRoundedRectangle (box, 3.0f, 1.0f);
+                g.setColour (accent_.base.withAlpha (hot ? 1.0f : 0.85f));
+                g.drawText ("SVF", box, juce::Justification::centred, false);
+                return 28.0f;
+            };
+
+            float x = chainBox_.getX();
+            x += word (x, "IN", 13.0f);
+            x += arrow (x);
+            if (order == 1) { x += svf (x); x += arrow (x); }
+            x += word (x, "SHAPE", 30.0f);
+            if (order == 2) { x += arrow (x); x += svf (x); }
+        }
 
         //  Drive -> a place on the rail. Read from the parameter's own range
         //  rather than from the -30/+30 this shaper happens to use, so a table
@@ -16170,6 +16489,8 @@ namespace osui
         }
 
         std::string gatePrefix_;
+        juce::Rectangle<float> header_, typeBox_, typePrev_, typeNext_, typeName_, chainBox_;
+        Hot hot_ = Hot::none;
         float railTop_ = 0.0f;
         float railBottom_ = 0.0f;
         bool selftest_ = false;
