@@ -16156,7 +16156,17 @@ namespace osui
                 //  anything this view draws on the plot, so the early return is
                 //  not allowed to skip the check. See RowKey.
                 if (! header_.isEmpty() && shapeKey() != rowKey_)
+                {
                     layoutChips();
+                    //  Nor the repaint: the row is painted from `chips_`, and
+                    //  this branch returns before the repaint at the bottom of
+                    //  the function. Measured 2026-11-17 with a control-port
+                    //  write of `phaser_sync` - the trace said FREE while the
+                    //  picture still drew TEMPO, i.e. the labels lagged exactly
+                    //  one state change and only caught up when something else
+                    //  forced a full repaint.
+                    repaint();
+                }
                 return;
             }
             shown_ = s;
