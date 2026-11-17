@@ -314,6 +314,19 @@ namespace osui
         constexpr int kGroupCaption  = 12;   // a group's own title line
         constexpr int kGoodCellH     = kKnobLabel + kKnobValue + kKnobSize;
         constexpr int kShortCellH    = 32;   // a caption plus a dropdown or a switch
+        //  What a dial cell is worth on the SETTINGS overlay, where the page is
+        //  a fixed-height plate rather than a strip that may grow.
+        //
+        //  kGoodCellH is what a cell *asks* for; this is what the overlay can
+        //  pay and still fit its three-across grid without a scrollbar. The
+        //  arithmetic that named the number: the overlay's page ceiling is 322,
+        //  the OSC ADV grid asked 346 (4 dial rows at 67 plus three group
+        //  captions), so the page clipped its last row's captions and grew a
+        //  scrollbar over the ~24px it was short. Eight off a dial row is 32 for
+        //  four of them, which fits with room, and it is the only dimension here
+        //  that is allowed to give: the captions are already at their 11px face
+        //  and a cell under kShortCellH is a label with a number under it.
+        constexpr int kOverlayCellH  = kGoodCellH - 8;   // 59
         //  The dock's dim band, which is the same idea applied to a knob: a dial
         //  with no caption and no readout. It is a real, draggable, modulatable
         //  control and not a picture of one, so it is not free either - 30 is

@@ -513,6 +513,20 @@ namespace osui
         // only makes sense for a page holding a single panel.
         void setGridColumns (int n) { gridCols_ = juce::jmax (1, n); }
 
+        //  How tall a dial cell is on this page. Left alone, every panel asks
+        //  metrics::kGoodCellH, which is right for a page that may scroll; the
+        //  SETTINGS overlay is a fixed plate and hands its panels
+        //  metrics::kOverlayCellH instead. Stored here as well as pushed down so
+        //  a panel added after this call - the overlay's OSC ADV panels are added
+        //  from a different function than its first six - gets the same number.
+        void setKnobCellHeight (int h)
+        {
+            knobCellH_ = h;
+
+            for (auto* p : panels_)
+                p->setKnobCellHeight (h);
+        }
+
         // Grow the last row to reach the bottom of the page. Off by default:
         // most pages are a scroll of panels that should keep their natural
         // height, and stretching them would pull the groups apart for no
@@ -578,6 +592,7 @@ namespace osui
         juce::OwnedArray<ParamPanel> panels_;
         std::vector<ParamPanel*> entries_;
         int gridCols_ = 1;
+        int knobCellH_ = osui::metrics::kGoodCellH;
         bool pageFill_ = true;
         bool fillHeight_ = false;
 
