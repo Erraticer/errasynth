@@ -1242,34 +1242,36 @@ namespace osui
 
         void setName (juce::String text) { setWavetableName (std::move (text)); }
 
-        // ---- frameless: the strip as a line of text, not as a box -----------
+        // ---- the name as a chip that fits it --------------------------------
         //
         //  On the oscillator and sample pages the strip is a row of *controls*
         //  and every zone is drawn as one: a filled rounded plate with an edge,
         //  because a bare glyph there read as punctuation between two controls
         //  rather than as a control of its own.
         //
-        //  On a filter's curve that rule inverts, and erra's call on 2026-11-17
-        //  is the reason this exists: the name zone takes the whole rest of the
-        //  380px strip, so the pill became a 380px empty box with an 8px word
-        //  centred in it - the picture's own title bar drawn as a text input.
-        //  The picture already says "this is a filter" by being a filter curve;
-        //  the title line only has to *name* it. So in this mode the plate, the
-        //  edge and the arrow slots are not drawn at all, the strip is only as
-        //  wide as its own words, and the arrows stay as dim chevrons either
-        //  side - a thing to click once you are looking at it, not a third box
-        //  competing with the drawing under it.
-        void setBare (bool on)
+        //  The filter's title line wanted the same family but not the same
+        //  width, and that distinction cost two iterations on 2026-11-17. The
+        //  stock pill stretched the name zone across the whole 380px strip, so
+        //  a 70px word sat in a 380px empty box - a text field bolted onto the
+        //  curve. Stripping the plate off entirely fixed the box and lost the
+        //  colour: the line no longer matched the chips on DIST or DELAY.
+        //
+        //  What erra asked for, in his words, is that it be *coloured like the
+        //  distortion's* - so this mode keeps the plate and drops the stretch:
+        //  accent fill, accent edge, and a width measured from the word itself
+        //  (resized). The chevrons ride beside it while there is room; on the
+        //  card's 89px copy they are dropped so the name still reads in full.
+        void setNameChip (bool on)
         {
-            if (bare_ == on)
+            if (nameChip_ == on)
                 return;
 
-            bare_ = on;
+            nameChip_ = on;
             resized();
             repaint();
         }
 
-        bool isBare() const { return bare_; }
+        bool isNameChip() const { return nameChip_; }
 
         // Turns the ZONES chip on for the one page that has zones. Off is the
         // default because the bar is also the filter's model strip and the
@@ -1503,14 +1505,35 @@ namespace osui
             //  Bare: the strip is as wide as `< name >` and no wider, anchored
             //  left in whatever the caller gave it. Without this the name zone
             //  takes the whole 380px the filter hands it, and a 380px plate with
-            //  an 8px word in the middle is the "empty box" setBare is about. The
+            //  an 8px word in the middle is the "empty box" setNameChip is about. The
             //  name's own width is read from the same font it is drawn in, so the
             //  strip cannot clip the word it is sized to hold.
-            if (bare_ && name_ != nullptr)
+            //  Two widths, both measured from the word itself:
+            //    wide   - word + 12, with the two 15px chevrons beside it
+            //    narrow - word + 12 and no chevrons, because the card's copy is
+            //             89px and two arrows would leave the name 59px, which
+            //             is the "Digital : ..." erra photographed on
+            //             2026-11-17. He wants it in full, and a card cannot
+            //             step anyway - the name still opens the list.
+            narrow_ = false;
+            if (nameChip_ && name_ != nullptr)
             {
-                const int nameW = (int) std::ceil (osui::labelFont (11.0f)
-                                                       .getStringWidthFloat (name_->text)) + 12;
-                r.setWidth (juce::jmin (r.getWidth(), arrow * 2 + nameW));
+                //  +14 rather than +12: the word is drawn inside the plate, so
+                //  the plate's own 5px padding either side has to be part of the
+                //  measurement - without it the text area came out 10px narrower
+                //  than the word and a plate that was sized for the word clipped
+                //  it to "Analog : 12...".
+                const int textW = (int) std::ceil (osui::labelFont (11.0f)
+                                                       .getStringWidthFloat (name_->text)) + 14;
+                const int withArrows = textW + arrow * 2;
+
+                if (withArrows <= r.getWidth())
+                    r.setWidth (withArrows);
+                else
+                {
+                    r.setWidth (juce::jmin (r.getWidth(), textW));
+                    narrow_ = true;
+                }
             }
 
             //  Left to right, which is the order the user asked for:
@@ -1547,8 +1570,12 @@ namespace osui
                 reset_->setBounds (reset_->isVisible() ? r.removeFromLeft (kActionW)
                                                        : juce::Rectangle<int>());
 
+            //  Narrow chip: the chevrons get nothing rather than a slice of the
+            //  name. An empty rectangle is also what "not on screen" means to
+            //  JUCE, so they stop painting and stop taking clicks in one move.
             if (prev_ != nullptr)
-                prev_->setBounds (r.removeFromLeft (arrow));
+                prev_->setBounds (narrow_ ? juce::Rectangle<int>()
+                                          : r.removeFromLeft (arrow));
 
             if (export_ != nullptr)
                 export_->setBounds (export_->isVisible() ? r.removeFromRight (kActionW)
@@ -1559,7 +1586,8 @@ namespace osui
                                                        : juce::Rectangle<int>());
 
             if (next_ != nullptr)
-                next_->setBounds (r.removeFromRight (arrow));
+                next_->setBounds (narrow_ ? juce::Rectangle<int>()
+                                          : r.removeFromRight (arrow));
 
             //  The dot takes its slice before either layout rule runs: it has to
             //  be placed in BOTH modes, and the plate branch below is the one a
@@ -1765,17 +1793,33 @@ namespace osui
                 auto r = getLocalBounds().toFloat();
                 if (isName)
                 {
-                    //  Bare (a filter's title line): the name is a title, not a
-                    //  pill. No plate, no edge, and ink at full strength - the
-                    //  strip's job here is to say which model the curve below is,
-                    //  and a box around a word says "editable field" instead.
-                    if (owner.bare_)
+                    //  Chip mode (a filter's title line): the name is the one
+                    //  control on the strip, so it is drawn the way every other
+                    //  control on a pedal is drawn - the pedal's accent, a plate
+                    //  at 11% and an edge at 46%, the word at full strength.
+                    //
+                    //  This went through two wrong answers before erra settled
+                    //  it on 2026-11-17. The first was the stock pill: strip-wide
+                    //  (380px of plate around an 8px word) which read as an empty
+                    //  text field above the curve. The second was no plate at all
+                    //  - clean, but then the line had no colour and no longer
+                    //  matched the chips on the other pedals. What he wants is
+                    //  the DIST chip: a plate that fits the word.
+                    if (owner.nameChip_)
                     {
-                        g.setColour (hover_ ? osui::kHeadingText
-                                            : osui::kBodyText.withAlpha (0.92f));
-                        g.setFont (osui::labelFont (11.0f));
-                        g.drawText (text, r.reduced (2.0f, 0.0f),
-                                    juce::Justification::centred, true);
+                        const auto pill = r.reduced (0.5f, 1.5f);
+                        g.setColour (owner.accent_.withAlpha (hover_ ? 0.22f : 0.11f));
+                        g.fillRoundedRectangle (pill, 3.0f);
+                        g.setColour (owner.accent_.withAlpha (hover_ ? 0.90f : 0.46f));
+                        g.drawRoundedRectangle (pill.reduced (0.5f), 2.5f, 1.0f);
+
+                        //  The card's 89px copy drops a step: at 11.5 the full
+                        //  "Digital : Notch" is ~88px and the plate would clip
+                        //  it back to "Digital : ...", which is exactly what
+                        //  erra photographed and asked to have shown in full.
+                        g.setColour (osui::kBodyText);
+                        g.setFont (osui::labelFont (owner.narrow_ ? 9.0f : 11.0f));
+                        g.drawText (text, pill, juce::Justification::centred, true);
                         return;
                     }
 
@@ -1807,14 +1851,14 @@ namespace osui
                     return;
                 }
 
-                //  Bare: the arrows are the strip's only punctuation, and they
-                //  are drawn as chevrons rather than as 15px boxes - two boxes
-                //  either side of a title is the row erra called ugly, rebuilt at
-                //  a smaller size.
-                if (owner.bare_)
+                //  Chip mode: the arrows are the pedal's accent too, and they sit
+                //  outside the plate that holds the word - which is how the
+                //  distortion's type chip reads (a plate with a caret, arrows
+                //  beside it). On the card's 89px copy there is no room for them
+                //  and resized() gives them nothing; see narrow_.
+                if (owner.nameChip_)
                 {
-                    g.setColour (hover_ ? osui::kHeadingText
-                                        : osui::kBodyText.withAlpha (0.38f));
+                    g.setColour (owner.accent_.withAlpha (hover_ ? 1.0f : 0.55f));
                     g.setFont (osui::labelFont (12.0f));
                     g.drawText (text, r, juce::Justification::centred, true);
                     return;
@@ -2028,7 +2072,8 @@ namespace osui
         //  module's state. Off by default, so the sample page's bar - which has
         //  a counter, a zone slot and two edit glyphs - is untouched.
         bool wholeBar_ = false;
-        bool bare_ = false;                   // no plate, no edge - see setBare
+        bool nameChip_ = false;                   // chip mode - see setNameChip
+        bool narrow_ = false;                 // no room for the chevrons
         bool moduleOn_ = true;
         bool moduleDot_ = false;              // column mode: dot instead of plate
         juce::Rectangle<int> dotArea_;        // where that dot is, for the hit test
@@ -11473,10 +11518,11 @@ namespace osui
             bar_.setZoneTooltips ("Previous filter model", "Filter model list",
                                   "Next filter model");
 
-            //  Frameless on a filter: the curve below is already the picture,
-            //  and a 380px plate above it with the model's name centred in it
-            //  reads as a text field bolted onto the graph. See setBare.
-            bar_.setBare (true);
+            //  The name as a chip that fits the word, in the pedal's accent -
+            //  the colour DIST's type chip uses. See WavetableBar::setNameChip.
+            //  Without it the stock pill stretches to the 380px the caller
+            //  offers and the title line reads as a text field on the graph.
+            bar_.setNameChip (true);
             addAndMakeVisible (bar_);
             setInterceptsMouseClicks (false, true);
             topInset_ = kBarH + 2;
@@ -11543,10 +11589,11 @@ namespace osui
             bar_.setZoneTooltips ("Previous filter model", "Filter model list",
                                   "Next filter model");
 
-            //  Frameless on a filter: the curve below is already the picture,
-            //  and a 380px plate above it with the model's name centred in it
-            //  reads as a text field bolted onto the graph. See setBare.
-            bar_.setBare (true);
+            //  The name as a chip that fits the word, in the pedal's accent -
+            //  the colour DIST's type chip uses. See WavetableBar::setNameChip.
+            //  Without it the stock pill stretches to the 380px the caller
+            //  offers and the title line reads as a text field on the graph.
+            bar_.setNameChip (true);
             addAndMakeVisible (bar_);
             topInset_ = kBarH + 2;
             barMaxW_ = 380;              // arrows beside the name, not at the edges
