@@ -163,3 +163,50 @@ SHIFT 的 `DELAY BALANCE` 是全场最紧的，但仍有 5.1px。对照 G3 的�
 `claimedParams()` 要收下搬到图上的列表参数。搬上图之后它们不在 layout 里了，
 `ErraSynthEditor.cpp:6953` 的 catch-all 会把它们塞进 SETTINGS 的 MORE 面板 ——
 DELAY 五个、PHAS 两个，一共七个参数会多出第二份控件。
+
+---
+
+## 9. 装机后验收（`head=f83abdd`，三目标 23:47:01 / 23:51:32 / 23:54:04）
+
+命令：`python _ws/_g1_phas_accept.py`（`ERRA_FX_SELFTEST=1 ERRA_FX_DRAWER=2 ERRA_SYNTH_FX_PEDAL=phaser`），
+窗口先拉到 1062×729 逻辑（缩放 1.5044），否则 `detailH = jlimit(0,131,h-168-6)` 把带子压到 99px。
+
+    strip resize  local 0 0 1044 305  screen 6 48 783 229
+    fxphashead chips 2  live 2  hits 2  free+1/4 -> sync 1 tempo 8
+    fxphashead row 3 3 962 18  [phaser_sync 'FREE'] 6 4 40.3753 16  [ '125 ms'] 51.3753 4 49.094 16
+    fxphashead row 3 3 962 18  [phaser_sync 'TEMPO'] 6 4 51.7292 16  [phaser_tempo '8/1'] 62.7292 4 30.7405 16
+    drawercells placed 6 of 6 drawer 810 0 224 131
+        [0]810 0 72 63  [1]810 67 72 63
+        [2]886 0 72 63  [3]886 67 72 63
+        [4]962 0 72 63  [5]962 67 72 63
+
+四点结论：
+
+1. **六格 3×2 是满的**。抽屉宽 224（原 382），画面因此从 500 涨到 744 宽。
+   原来 8 格时 (728,67) 与 (962,67) 两处永久空洞因为分组消失而消失。
+2. **两个卡片都可点**：`live 2` 表示两个都有 `param`，`hits 2` 表示各自中心都能被
+   `chipAt` 命中。Free 态第二个是**无 param 的纯读数**，`chipAt` 会跳过它 —— 这是
+   `chipAt` 只认 `param` 非空的设计，不是漏点。
+3. **`applyChoice` 真写进引擎**：`free+1/4 -> sync 1 tempo 8`。把 tempo 从 Free 拨到
+   1/4 会顺带把 sync 打开（`phaser_frequency` 是周期，不打开 sync 那个值没意义）。
+4. **形状键有效**：控制口写 `phaser_sync` 0↔1，**不碰窗口**，行就重新发布成
+   「FREE + 125 ms」/「TEMPO + 8/1」，两次都换了宽度（40.38 / 51.73）。
+
+### 验收抓图抓出的真 bug（已在 `c985d25` 修掉）
+
+第一轮抓图和 trace 打架：trace 说 FREE，画面还画着 TEMPO；再写回 1，画面才变 FREE
+—— 正好差一次状态变化。原因在 `FxPhaserView::syncFromEngine` 的提前返回分支：
+
+    if (s.sameAs (shown_)) { if (shapeKey() != rowKey_) layoutChips(); return; }
+
+`layoutChips()` **不重绘**，标签是 `paint` 从 `chips_` 画的，而这个分支在函数底部的
+`repaint()` 之前就 return 了。所以只有在别的东西逼一次全量重绘时字才跳过来 ——
+用控制口写、读 patch、点卡片三条路全中。
+
+判据：`md5` 四张截图，三张与上一状态逐字节相同；改用「按像素量第一张卡片右边界」
+（FREE 56.38 / TEMPO 67.73 design，差 11.4px）复判，才确认是画面滞后而不是命名错。
+
+**DELAY 同一处有一模一样的滞后**（`FxDelayView::syncFromEngine`，`Visualisers.h:13865`），
+属 G2 的文件，本单没动，只在这里留证：一行 `repaint()` 即可，与 PHAS 的 `c985d25` 同形。
+
+证据图：`_ws/shots_g1/phas_evidence.png`（三行：Free / Tempo / 抽屉开六格）。
