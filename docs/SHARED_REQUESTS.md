@@ -20,7 +20,17 @@
 
 ## G1（DIST · PHAS · SHIFT）
 
-_（空）_
+- [ ] `claimedParams()` 要收下搬到图上的列表参数（DELAY 五个 + PHAS 两个）
+      为什么：`FxPedals.h:315` 的 `claimedParams()` 只遍历 layout 里的参数 + 每个踏板的
+      `mix` + `<prefix>on`。一个列表搬上图之后就不再在 layout 里，于是从「已在屏上」的
+      账本里掉出去，`ErraSynthEditor.cpp:6953` 的 catch-all 会把它们当成没人管的参数，
+      塞进 SETTINGS 浮层的 MORE 面板 —— 也就是同一只踏板多出一个第二份 SYNC 下拉。
+      影响：DELAY（`delay_sync` / `delay_tempo` / `delay_style` / `delay_aux_sync` /
+      `delay_aux_tempo`，2026-11-17 搬的）与 PHAS（`phaser_sync` / `phaser_tempo`，
+      本次搬的）。F.FX 与 EQ 目前没有列表上图，不受影响。
+      建议：在 `claimedParams()` 里给「图上带 chip 行」的踏板补上这几个名字，或者反过来
+      让 chip 行自己报一遍（`FxDetail` 已经知道它挂了哪些视图）。前一种改动小。
+      状态：待处理
 
 ## G2（DELAY · COMP · FLAN）
 

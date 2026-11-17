@@ -1,0 +1,165 @@
+# G1 实测（DIST · PHAS · SHIFT）
+
+`ws/fx-g1`，2026-11-17。数字全部来自装好的**独立版**（`D:/errasynth/ErraSynth.exe`），
+用 `ERRA_SYNTH_TAB=FX` / `ERRA_SYNTH_FX_PEDAL=<vital 名>` / `ERRA_FX_DRAWER` 在窗口出现
+之前选定踏板与抽屉状态，再读应用自己发布的 trace 与像素。
+
+---
+
+## 0. 先纠正两个会算出相反结论的坑
+
+**① 窗口不满宽时，页面按 0.75 画。** FX 页的设计尺寸是固定的 1062×311，整页被一个变换
+缩放，所以 `detail screen … 777x99` 并不是"带子被压成 99"，而是 1036×131 的带子在
+0.75 下的投影。把窗口拉到 1062 宽，`drawercells placed 4 of 4 drawer 886 0 148 131`
+与 0.75 那次的 886/148 一模一样 —— 说明**布局从来没变，变的只有画多大**。
+
+**② trace 里的 screen 矩形会冻在发布时的那次变换上。** `strip resize` 只在 strip 的
+**local** bounds 变化时发，而缩放不改 local bounds；`detail screen …` 更是由
+`traceDetail()` 发一次就锁（`dumpedSlots_`）。所以裁图不能按 trace 的 screen 矩形算，
+要按像素找：带子上下各有一条铺满整行的 gutter（`(224,230,239)`），带子就在两条之间。
+
+测量脚本在 `_ws/`：`_g1_band.py`（定位 + 裁图 + 抓 trace）、`_g1_size.py`（窗口尺寸）、
+`_chip_measure2.py`（chip 文字）、`_cap_measure.py`（抽屉题注）。
+
+---
+
+## 1. DIST：33px 的取舍（需 erra 拍板）
+
+带子 131px 的分配，实测与源码一致：
+
+```
+头行 kHeaderH 18  +  曲线 80  +  缝 kFreqGap 3  +  频响条 kFreqH 30  =  131
+```
+
+- 滤波器在 **OFF**（默认）时，那 33px 是一条几乎空的格线 —— 响应曲线是平的，
+  只有两条极淡的虚线。33px 换来的是"没有东西"。
+- 滤波器在 **PRE/POST** 时才有内容（`band_dist_pre_d1.png`）。
+- 抽屉开着时曲线宽 814（`fxhead row 3 3 814 18  … order 697 3 116 18`），
+  关着时 962。
+
+**两个方案**（对比图 `_ws/shots_g1/dist_33px_options.png`，真像素合成）：
+
+| | 曲线 | 频响条 | 代价 |
+|---|---|---|---|
+| **A 都留**（现状） | 80px | 独立 30px 条 + 3px 缝 | 曲线只有 80px；OFF 时 33px 空着 |
+| **B 并进曲线底部** | **113px**（+41%） | 同一矩形内，底部 30px 压成半透明 | 两条曲线共用一个矩形，靠深浅区分 |
+
+任务单里还列了第三种「只留频响条」。按字面理解是去掉转移曲线 —— 那是 DIST 的身份所在，
+所以没有画进对比图；如果 erra 的意思是「只在滤波器开着时才占这 33px」（即 OFF 时曲线
+自动拿回 113px），那它是 B 的一个变体，比 B 更省事、也不会有两条曲线重叠的读图问题。
+
+---
+
+## 2. DIST：type chip 的六个名字
+
+chip 设计尺寸 **142×18**（`type 3 3 142 18`），两端各 18px 步进箭头，中段
+**106×18**（`mid 21 3 106 18`），名字画在中段再内缩 3px 的 100px 框里居中。
+
+六个名字逐个上屏（`distortion_type` 0..5）按墨迹量宽：
+
+| type | 名字 | 实测宽 |
+|---|---|---|
+| 0 | Soft Clip | 39.9 |
+| 1 | Hard Clip | 42.5 |
+| 2 | Linear Fold | 50.5 |
+| 3 | Sine Fold | 41.9 |
+| 4 | Bit Crush | 41.9 |
+| 5 | **Down Sample** | **63.8** |
+
+最长 63.8 落在 106 中段里，**两侧各余 21.4px**（对 100px 文字框是 18.1px），不会截断。
+`chipW = jmin(142, row 宽 × 0.46)`，要开始截断得 row 窄到 230 以下；带子这一份最窄也
+是 814，够不着。**这一项没有问题，不需要改。**
+
+---
+
+## 3. DIST：BYPASS 态
+
+**不压 30px 条。** `fxview::drawBypassed(g, r)` 收到的 `r` 是 `plot_` 已经扣掉头行与
+频响条之后的曲线矩形（`Visualisers.h` 的 `resized()` 先 `removeFromTop`、再
+`removeFromBottom`），词是居中画在这 80px 里的，垂直中心离条还有 15px。
+
+**但会压在 drive 竖轨的把手正中**，而且不是偶发：词心 = `r` 的水平中心，竖轨 =
+`plot_.getCentreX()`，两者同一个 x。实测放大图 `_ws/shots_g1/_dist_bypass_zoom4.png`
+读出来是 `BY⊙ASS` —— 把手把 "P" 盖掉了，竖轨槽从字里穿过去（槽画在词之前，把手画在
+之后）。
+
+候选改法（都需要 erra 定，因为这是视觉取舍）：
+(a) 关掉时**不画**竖轨和把手（旁通的踏板本来也不该给一个可拖的把手）；
+(b) 词往上/下挪半个把手位（本视图局部改，不动公共层）；
+(c) 让 `fxview::drawBypassed` 自己避开竖直中线 —— 那要提公共层，且会影响另外九张图。
+
+---
+
+## 4. PHAS：抽屉里的两个列表（**已改**）
+
+`drawercells placed 8 of 8 drawer 652 0 382 131`，八格分两组：
+`652`（SOURCE、TEMPO 竖排）、`728`（FREQ）、`810`/`886`/`962`（CENTER、DEPTH /
+FEEDBACK、OFFSET / BLEND）。
+
+- **有两处空洞**：`728,67` 和 `962,67`。三格一组排两行必留一个空格，五格一组同理，
+  读起来像缺件而不是留白。
+- **`SOURCE` 和 `TEMPO` 是列表**（`Tempo ▾` / `8/1 ▾`），正是 DELAY 已经搬上图的那一对。
+
+已按 DELAY 的模板（`delayLayout()` + `FxDelayView` 的 `Chip/layoutChips/drawHeader/
+chipAt/openList/applyChoice`）改：
+
+- `phaser_sync` / `phaser_tempo` 变成图上 18px 行里的两个 chip；`phaser_frequency`
+  仍是旋钮（连续量），腾空时第二个位置改成读数（`125 ms` / `1.50 s` —— 它是指数型秒数，
+  vital 的单位串就是 `" secs"`，不是赫兹）。
+- `divisionWord()` 按**值**索引（`delay_tempo` 那次八标签全错的教训）；`applyChoice()`
+  写完重跑 `layoutChips()`（`sync` 决定第二个 chip 是分频还是读数，形状会变）。
+- `phaserLayout()` 八格变六格，并成一组：`columnsFor(6) = 3` 列 × 2 行，满格，
+  两处空洞消失。组名在这个带上本来就不画（`bandShowsGroupHeaders` 只有压缩器），
+  所以并组不可见。抽屉 382 → 224 宽，**图从 500 宽涨到 744**。
+- 自检（`ERRA_FX_SELFTEST=1`）：`fxphashead chips N live M hits M`（hits 必须等于 live），
+  以及 `fxphashead … free+1/4 -> sync 1 tempo 8`（腾空时选分频要真的切到 Tempo）。
+
+---
+
+## 5. SHIFT：没有可搬的列表
+
+`drawercells placed 10 of 10 drawer 564 0 470 131`，四组 `SHIFT(2) / STEREO(3) /
+DELAY(4) / OUTPUT(1)`，六列：`564`(2) `646`(2) `722`(1) | `804`(2) `880`(2) `962`(1)。
+
+- 抽屉里**一个列表都没有**，全是旋钮和两个两值方块（`DIRECTION`、`MONO INPUT`）。
+  按"列表上图、连续量留抽屉"的规则，这一只没有东西要搬。
+- 两处空洞：`722,67`、`962,67`。并成一组十格是 5 列 × 2 行满格，但会去掉三条组缝；
+  没动 —— 组缝在这一只上是有意义的（SHIFT / STEREO / DELAY / OUTPUT 是四件不同的事），
+  要不要合并请 erra 定。
+- 图很空：垂直中线加两个小 puck，右上一对 `L 0.00 Hz` / `R 0.00 Hz` 读数。
+
+---
+
+## 6. 三只都适用的检查
+
+**(a) 该搬上图的下拉** —— 只有 PHAS 有（见第 4 节，已改）。DIST 的两个列表
+（`type` / `filter_order`）早就在头行上；SHIFT 没有列表。
+
+**(b) 抽屉题注在 72px 格里** —— 三只**全部放得下，无重叠**。按墨迹量：
+
+| 踏板 | 格数 | 最宽题注 | 两侧余量 |
+|---|---|---|---|
+| DIST | 4 | `RESONANCE` 53.2 | +9.4 |
+| PHAS | 8 | `FEEDBACK` 45.2 | +13.4 |
+| SHIFT | 10 | `DELAY BALANCE` **61.8** | **+5.1** |
+
+SHIFT 的 `DELAY BALANCE` 是全场最紧的，但仍有 5.1px。对照 G3 的发现：REV 的
+`HIGH SHELF CUTOFF` ≈ 93px 压在 72px 格里溢出 21px —— 那才是真溢出，我这三只没有。
+
+**(c) 把手是否都走 `fxview::drawHandle`** —— 三只都走。
+`FxPhaserView` / `FxShiftView` 直接调；`FxDistortionView` 的 `drawRailHandle()` 内部也是
+调它。DIST 里另有一个 `drawEllipse`（`drawModRing`），那是调制来源的圆环，不是把手。
+
+---
+
+## 7. 还等 erra 拍板的
+
+1. **DIST 的 33px**：A 都留 / B 并进曲线底部 / 或"只在滤波器开着时才占"。
+2. **DIST 的 BYPASS 压把手**：三选一（见第 3 节）。
+3. **SHIFT 的四条组缝**要不要合并（能消掉两处空洞，但四组是有意义的）。
+
+## 8. 已提公共层（`docs/SHARED_REQUESTS.md` §G1）
+
+`claimedParams()` 要收下搬到图上的列表参数。搬上图之后它们不在 layout 里了，
+`ErraSynthEditor.cpp:6953` 的 catch-all 会把它们塞进 SETTINGS 的 MORE 面板 ——
+DELAY 五个、PHAS 两个，一共七个参数会多出第二份控件。

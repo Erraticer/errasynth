@@ -15992,6 +15992,66 @@ namespace osui
                            : "The all-pass notches the phaser makes, from its own frequency and feedback");
         }
 
+        //  ---- the head row ---------------------------------------------------
+        //  The two *lists* the drawer used to hold - `phaser_sync` and
+        //  `phaser_tempo` - live here now, for the reason the delay's five did
+        //  (delayLayout(), PanelLayouts.h): a list is a thing a picture can say
+        //  and a grid can only spell out, and the two cells they free are two
+        //  columns of drawer the picture gets back. `phaser_frequency` stays a
+        //  dial: it is a continuous rate, and the head row shows what that rate
+        //  *is* while the tap is free rather than a second handle for it.
+        //
+        //  The band's copy only. The card's copy is 89px wide, where a chip
+        //  would be most of the picture - the same rule the delay and the
+        //  distortion follow.
+        static constexpr float kHeaderH = 18.0f;
+
+        void resized() override
+        {
+            EngineView::resized();          // lays out plot_, calls rebuildGrabs
+
+            header_ = {};
+            if (editable())
+            {
+                header_ = plot_.removeFromTop (kHeaderH);
+                layoutChips();
+                rebuildGrabs();             // the dot stands on a shorter plot now
+
+                //  Proved from inside, because this machine's pointer has not
+                //  reached the app's components since 2026-11-15: that each chip
+                //  answers for its own centre, and that picking a division while
+                //  the tap is free switches it to Tempo - the side effect that
+                //  is exactly the kind to go quietly missing.
+                if (! selftest_ && std::getenv ("ERRA_FX_SELFTEST") != nullptr
+                    && ! chips_.empty())
+                {
+                    selftest_ = true;
+
+                    int hits = 0, live = 0;
+                    for (int i = 0; i < (int) chips_.size(); ++i)
+                    {
+                        if (! chips_[(size_t) i].param.empty())
+                            ++live;
+                        if (chipAt (chips_[(size_t) i].box.getCentre()) == i)
+                            ++hits;
+                    }
+
+                    proc_.setControlValue ("phaser_sync", (vital::mono_float) 0);
+                    syncFromEngine();
+                    applyChoice ("phaser_tempo", 8);            // 1/4
+                    const int syncNow  = juce::roundToInt (engineRawValue (proc_, "phaser_sync"));
+                    const int tempoNow = juce::roundToInt (engineRawValue (proc_, "phaser_tempo"));
+                    syncFromEngine();
+
+                    moddrag::trace ("fxphashead chips " + juce::String ((int) chips_.size())
+                                    + "  live " + juce::String (live)
+                                    + "  hits " + juce::String (hits)
+                                    + "  free+1/4 -> sync " + juce::String (syncNow)
+                                    + " tempo " + juce::String (tempoNow));
+                }
+            }
+        }
+
         //  Same dot, same two numbers: `phaser_center` across (the engine
         //  publishes the notches' position as a midi note, and centre is the
         //  parameter that writes it) and `phaser_feedback` up, which is how deep
@@ -16027,6 +16087,56 @@ namespace osui
             return fxdrag::apply (grabs()[(size_t) h].axes, delta, plot_, proc_);
         }
 
+        //  A press on the head row is the row's. Without this it falls through to
+        //  the plot's own grab test and starts a drag on the dot - which is the
+        //  one thing a chip must not do, the same note the distortion's head row
+        //  carries.
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            const int i = chipAt (e.position.toFloat());
+            if (i >= 0)
+            {
+                openList (chips_[(size_t) i].param, chips_[(size_t) i].box);
+                return;
+            }
+
+            EngineView::mouseDown (e);
+        }
+
+        void mouseMove (const juce::MouseEvent& e) override
+        {
+            EngineView::mouseMove (e);
+
+            const int i = chipAt (e.position.toFloat());
+            if (i != hot_)
+            {
+                hot_ = i;
+                repaint (header_.toNearestInt());
+            }
+
+            if (i >= 0)
+                setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        }
+
+        void mouseExit (const juce::MouseEvent& e) override
+        {
+            EngineView::mouseExit (e);
+
+            if (hot_ >= 0)
+            {
+                hot_ = -1;
+                repaint (header_.toNearestInt());
+            }
+        }
+
+        //  A chip is a control, so a modulator dragged onto it lands on the
+        //  parameter it names - the contract the cell it replaces had.
+        std::string destinationAt (juce::Point<int> pos) const override
+        {
+            const int i = chipAt (pos.toFloat());
+            return i >= 0 ? chips_[(size_t) i].param : EngineView::destinationAt (pos);
+        }
+
         void syncFromEngine() override
         {
             const Settings s = read();
@@ -16041,10 +16151,51 @@ namespace osui
                                 + "  running " + juce::String (s.running ? 1 : 0));
 
             if (s.sameAs (shown_))
+            {
+                //  A patch load can change the row's shape without changing
+                //  anything this view draws on the plot, so the early return is
+                //  not allowed to skip the check. See RowKey.
+                if (! header_.isEmpty() && shapeKey() != rowKey_)
+                    layoutChips();
                 return;
+            }
             shown_ = s;
+
+            //  The row exists in two other events besides `resized()` - a chip's
+            //  own choice and a patch (or control-port) write - and neither
+            //  resizes anything, so the shape key is what rebuilds it. Same
+            //  mechanism and same reason as FxDelayView's (measured there
+            //  2026-11-17: `delay_style = 1` left the row saying MONO with three
+            //  hit boxes for a six-chip row, and `chipAt` answers by box, so the
+            //  next press landed on the neighbour).
+            if (! header_.isEmpty() && shapeKey() != rowKey_)
+                layoutChips();
+
             rebuildGrabs();
             repaint();
+        }
+
+        //  What the row's geometry is a function of, and nothing else: `sync`
+        //  (a free tap shows a rate reading where a synced one shows a division)
+        //  and the division's *name*, because a chip's width is its word. The
+        //  centre, the feedback and the blend are drawn on the plot, so a
+        //  modulated centre must not re-lay the row out at 30Hz.
+        struct RowKey
+        {
+            int sync = -1, tempo = -1;
+
+            bool operator!= (const RowKey& o) const
+            {
+                return sync != o.sync || tempo != o.tempo;
+            }
+        };
+
+        RowKey shapeKey() const
+        {
+            RowKey k;
+            k.sync  = juce::jlimit (0, 3, juce::roundToInt (engineRawValue (proc_, "phaser_sync")));
+            k.tempo = juce::roundToInt (engineRawValue (proc_, "phaser_tempo"));
+            return k;
         }
 
     protected:
@@ -16052,6 +16203,10 @@ namespace osui
         {
             if (r.getWidth() < 8.0f || r.getHeight() < 8.0f)
                 return;
+
+            //  Above `r`, never over it: resized() took the head row out of
+            //  plot_ before the curve was placed, so the two share no pixel.
+            drawHeader (g);
 
             // This one needs no solving: vital's line_data_ x is 2t-1 over the
             // whole width (phaser_section.cpp:50), so the shader's x is just the
@@ -16091,6 +16246,210 @@ namespace osui
         }
 
     private:
+        //  ---- the head row's chips -------------------------------------------
+        //  Same shape as FxDelayView's, deliberately: a chip is a control when
+        //  `param` names one and a reading when it does not (an empty `param`
+        //  gets no plate and `chipAt` skips it, so a reading can never be
+        //  pressed or dragged onto).
+        struct Chip
+        {
+            juce::Rectangle<float> box;
+            std::string param;
+            juce::String text;
+        };
+
+        void layoutChips()
+        {
+            chips_.clear();
+            hot_ = -1;
+
+            if (header_.getWidth() < 240.0f)
+                return;
+
+            const juce::Font font = osui::labelFont (fxview::kChipFont);
+            const auto widthOf = [&font] (const juce::String& t)
+            {
+                return juce::GlyphArrangement::getStringWidth (font, t) + 16.0f;
+            };
+
+            const auto row = header_.reduced (3.0f, 1.0f);
+
+            const int sync  = juce::jlimit (0, 3, juce::roundToInt (engineRawValue (proc_, "phaser_sync")));
+            const int tempo = juce::roundToInt (engineRawValue (proc_, "phaser_tempo"));
+
+            std::vector<Chip> left;
+            left.push_back ({ {}, "phaser_sync", syncWord (sync) });
+
+            //  Free: the rate itself, as a reading. It is a word on the picture
+            //  rather than a handle because the dial beside the picture still
+            //  owns the gesture - the division of labour delayLayout() describes
+            //  for its two free times.
+            if (sync == 0)
+                left.push_back ({ {}, {}, rateText() });
+            else
+                left.push_back ({ {}, "phaser_tempo", divisionWord ("phaser_tempo", tempo) });
+
+            float x = row.getX();
+            for (auto& c : left)
+            {
+                const float w = widthOf (c.text);
+                c.box = { x, row.getY(), w, row.getHeight() };
+                x += w + 5.0f;
+            }
+
+            chips_ = left;
+
+            //  The values these boxes were built from, so the next tick can tell
+            //  whether the row still describes the engine (see syncFromEngine).
+            rowKey_ = shapeKey();
+
+            if (moddrag::traceEnabled())
+            {
+                juce::String line ("fxphashead row " + header_.toString());
+                for (auto& c : chips_)
+                    line += "  [" + juce::String (c.param) + " '" + c.text + "'] "
+                            + c.box.toString();
+                moddrag::trace (line);
+            }
+        }
+
+        //  -1 when the point is not on a *control* (a reading does not count).
+        int chipAt (juce::Point<float> p) const
+        {
+            for (int i = 0; i < (int) chips_.size(); ++i)
+                if (! chips_[(size_t) i].param.empty()
+                    && chips_[(size_t) i].box.expanded (1.0f, 2.0f).contains (p))
+                    return i;
+
+            return -1;
+        }
+
+        void openList (const std::string& name, juce::Rectangle<float> box)
+        {
+            const auto* d = detailsFor (name);
+            if (d == nullptr || d->string_lookup == nullptr)
+                return;
+
+            const int lo = juce::roundToInt (d->min);
+            const int hi = juce::roundToInt (d->max);
+            const int cur = juce::jlimit (lo, hi, juce::roundToInt (engineRawValue (proc_, name)));
+
+            juce::PopupMenu menu;
+            for (int v = lo; v <= hi; ++v)
+                menu.addItem (v - lo + 1, juce::String (d->string_lookup[v]), true, v == cur);
+
+            //  Anchored to the chip's own corner: a menu aligned to the whole
+            //  view opens at the bottom of the picture, 115px below the thing
+            //  that was pressed (ui/Menu.h's showBarMenu note).
+            osui::menu::showAt (menu, *this,
+                                localPointToGlobal (box.getBottomLeft().toInt()),
+                                [safe = juce::Component::SafePointer<FxPhaserView> (this),
+                                 name, lo] (int result)
+                                {
+                                    if (safe == nullptr || result <= 0)
+                                        return;
+                                    safe->applyChoice (name, lo + result - 1);
+                                });
+        }
+
+        //  The write path, separate from the menu so the rule below can be
+        //  exercised without a pointer (see the self-check in resized()).
+        void applyChoice (const std::string& name, int value)
+        {
+            proc_.setControlValue (name, (vital::mono_float) value);
+
+            //  A division picked while the tap is free switches it to Tempo, so
+            //  the choice is audible on the click that made it.
+            if (juce::String (name).endsWith ("tempo"))
+            {
+                const std::string syncName = name.substr (0, name.size() - 5) + "sync";
+
+                if (juce::roundToInt (engineRawValue (proc_, syncName)) == 0)
+                    proc_.setControlValue (syncName, (vital::mono_float) 1);
+            }
+
+            syncFromEngine();
+
+            //  The row's shape is a function of `sync` - a free tap shows a rate
+            //  reading where a synced one shows a division - so a choice is not
+            //  done when the value is written. layoutChips() is not called here:
+            //  syncFromEngine() compares the shape key on every tick and
+            //  re-lays the row out when it moved, which also covers the two
+            //  paths that never pass through this function (a patch load and a
+            //  control-port write). One owner for the question, not three.
+            repaint();
+        }
+
+        static juce::String syncWord (int sync)
+        {
+            switch (sync)
+            {
+                case 0:  return "FREE";
+                case 1:  return "TEMPO";
+                case 2:  return "DOTTED";
+                case 3:  return "TRIPLET";
+                default: return "FREE";
+            }
+        }
+
+        //  Indexed by the parameter's *value*, not by its offset from min -
+        //  `delay_tempo` runs 4..12 and that mistake cost all eight of its
+        //  labels (2026-11-17). `phaser_tempo` runs 0..10, so the two agree
+        //  here; the rule is kept because the table belongs to the parameter.
+        static juce::String divisionWord (const std::string& name, int value)
+        {
+            const auto* d = detailsFor (name);
+            if (d == nullptr || d->string_lookup == nullptr)
+                return {};
+
+            const int lo = juce::roundToInt (d->min);
+            const int hi = juce::roundToInt (d->max);
+            return juce::String (d->string_lookup[juce::jlimit (lo, hi, value)]);
+        }
+
+        //  `phaser_frequency` is an exponential *period* in seconds - vital's
+        //  own unit string is " secs" - so the reading is a time, not a rate.
+        //  The boundary at one second is the one FxReverbView uses: "3000 ms" is
+        //  a number the reader has to divide.
+        juce::String rateText() const
+        {
+            const float secs = std::pow (2.0f, engineRawValue (proc_, "phaser_frequency"));
+            if (secs >= 1.0f)
+                return juce::String (secs, 2) + " s";
+            return juce::String (juce::roundToInt (secs * 1000.0f)) + " ms";
+        }
+
+        void drawHeader (juce::Graphics& g)
+        {
+            if (header_.getWidth() < 60.0f)
+                return;
+
+            g.setFont (osui::labelFont (fxview::kChipFont));
+
+            for (int i = 0; i < (int) chips_.size(); ++i)
+            {
+                const auto& c = chips_[(size_t) i];
+                const bool live = ! c.param.empty();
+                const bool hot = live && i == hot_;
+
+                //  A chip is a control of this pedal, so it wears this pedal's
+                //  accent (fxview::drawChipPlate). The rate reading stays plain
+                //  text with no plate: it cannot be pressed and must not look as
+                //  if it can.
+                fxview::drawChipPlate (g, c.box, accent_.base, live, hot);
+
+                g.setColour (live ? osui::kBodyText
+                                  : osui::kBodyText.withAlpha (0.55f));
+                g.drawText (c.text, c.box.reduced (5.0f, 0.0f),
+                            juce::Justification::centredLeft, false);
+            }
+
+            //  A hairline under the row: without it the chips float in the
+            //  picture's own space and read as annotations on the notches.
+            g.setColour (osui::kBody.withAlpha (0.10f));
+            g.drawHorizontalLine ((int) header_.getBottom(), header_.getX(), header_.getRight());
+        }
+
         struct Settings
         {
             float cutoffNote = 0.0f, resonance = 0.0f, mix = 1.0f;
@@ -16127,6 +16486,15 @@ namespace osui
         }
 
         Settings shown_;
+
+        //  The head row and its chips. `header_` is empty on the card's copy,
+        //  which is what keeps every consumer of `chips_` honest: no header, no
+        //  chips, no hit boxes.
+        juce::Rectangle<float> header_;
+        std::vector<Chip> chips_;
+        int hot_ = -1;
+        bool selftest_ = false;
+        RowKey rowKey_;                 // the values `chips_` was built from
     };
 
     // ---- SHIFT: the two channels' offsets -----------------------------------    //
