@@ -948,10 +948,23 @@ namespace osui
     inline Layout phaserLayout()
     {
         const std::string p = "phaser_";
+        //  Eight cells became six. The two that left are the *lists* - `sync`
+        //  and `tempo` - and they are the `< chip >` row on the picture now
+        //  (FxPhaserView, 18px off the top of the plot). The rate itself stays a
+        //  dial: it is continuous, and the head row reads it out while the tap
+        //  is free. Same rule delayLayout() applies to its five (see there).
+        //
+        //  One group rather than two, because six cells on two rows is three
+        //  columns and three columns is a full grid. As RATE + SHAPE it laid out
+        //  as 2 + 3 columns with an empty slot at the foot of RATE's second
+        //  column and another at the foot of SHAPE's third (measured: cells at
+        //  652, 728, 810, 886, 962 with holes at 728,67 and 962,67) - a drawer
+        //  that reads as something missing rather than as spacing. The group
+        //  names were never drawn on this band anyway: bandShowsGroupHeaders is
+        //  the compressor's alone.
         return {
-            { "RATE",  withPrefix (p, { "sync", "tempo", "frequency" }), 3 },
-            { "SHAPE", withPrefix (p, { "center", "mod_depth", "feedback",
-                                        "phase_offset", "blend" }), 5 },
+            { "SHAPE", withPrefix (p, { "frequency", "center", "feedback", "mod_depth",
+                                        "phase_offset", "blend" }), 6 },
         };
     }
 
