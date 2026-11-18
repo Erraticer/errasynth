@@ -13390,19 +13390,19 @@ namespace osui
         //    gain window (+/-15dB, fxview::DbWindow::gain) because a gain
         //    control has to put unity in the middle; a signal level spans the
         //    whole 78dB under full scale. Mapping the spectrum into the gain
-        //    window would clip every bar at the top of the box. So the bars get
+        //    window would clip it at the top of the box. So the spectrum gets
         //    -78..+6 dBFS over the full height, the way an analyser is read, and
-        //    they are drawn first and faintly: a backdrop, not a second curve
+        //    it is drawn first and faintly: a backdrop, not a second curve
         //    competing with the one being edited.
         //
-        //   * 8192-point, not the 512 the analysis scope uses. The bars are
+        //   * 8192-point, not the 512 the analysis scope uses. The columns are
         //    placed by the *same* log axis as the curve (fxview::kFMin..kFMax),
-        //    so a bar sits over the frequency it is: at 8192 points and the bus's
-        //    48k the bin is 5.9Hz, which is what the bottom of that axis needs -
-        //    one bar at 20Hz is 1.37 octaves wide, and at 4096 (11.7Hz bins) the
-        //    lowest bars stepped by whole bins instead of gliding. 512 would
-        //    spread the lowest two decades over four bins, and the backdrop would
-        //    lie about where the bass is.
+        //    so a column sits over the frequency it is: at 8192 points and the
+        //    bus's 48k the bin is 5.9Hz. Below ~100Hz two neighbouring columns
+        //    still share one bin - that step is the window's, not the drawing's,
+        //    and at 4096 (11.7Hz bins) it reached an octave higher up the axis.
+        //    512 would spread the lowest two decades over four bins, and the
+        //    backdrop would lie about where the bass is.
         //
         //    ⚠ 13 and not 11. vital::FFT<bits> hands out one static transform
         //    per order, and WaveFrame is FFT<11> (wave_frame.h:27) on the
@@ -13504,13 +13504,15 @@ namespace osui
 
             bool changed = false;
 
-            for (int b = 0; b < kBars; ++b)
+            for (int b = 0; b < kCols; ++b)
             {
-                //  Each bar owns a slice of the log axis and takes the loudest
-                //  bin in it: a peak that fell between two bars is the thing a
-                //  spectrum is being read for, so averaging would hide it.
-                const double t0 = (double) b / (double) kBars;
-                const double t1 = (double) (b + 1) / (double) kBars;
+                //  Each column owns a slice of the log axis and takes the
+                //  loudest bin in it: a peak that fell between two columns is
+                //  the thing a spectrum is being read for, so averaging would
+                //  hide it. (At 256 columns a column is narrower than a harmonic
+                //  at 1kHz, which is the whole reason for the count - see kCols.)
+                const double t0 = (double) b / (double) kCols;
+                const double t1 = (double) (b + 1) / (double) kCols;
 
                 const double hz0 = fxview::kFMin * std::pow (fxview::kFMax / fxview::kFMin, t0);
                 const double hz1 = fxview::kFMin * std::pow (fxview::kFMax / fxview::kFMin, t1);
@@ -13530,13 +13532,13 @@ namespace osui
                                                    (db - kScopeFloorDb) / (kScopeTopDb - kScopeFloorDb));
 
                 //  Up fast, down slow - the same ballistics the module rack's
-                //  spectrum uses. A bar that fell as fast as the transform
+                //  spectrum uses. A column that fell as fast as the transform
                 //  changed would flicker instead of read.
                 float& was = shownBins_[(size_t) b];
                 const float now = target > was ? target : was * 0.72f;
 
-                //  Snap at a thousandth rather than trailing it forever: a bar
-                //  that is not visible must not keep the repaint timer alive.
+                //  Snap at a thousandth rather than trailing it forever: a
+                //  column that is not visible must not keep the repaint alive.
                 const float next = now < kScopeDeadBand ? 0.0f : now;
 
                 changed = changed || std::abs (next - was) > 1.0e-4f;
@@ -13548,19 +13550,19 @@ namespace osui
 
             //  One line per tick, like `fxstack`, and on purpose: the only
             //  question this picture can get wrong silently is *which
-            //  frequency* a bar is, and a number in the trace is the one thing
-            //  that can be checked against a parameter that was set to 1kHz by
-            //  hand. `fs` is printed because that is the term that moves.
+            //  frequency* a column is, and a number in the trace is the one
+            //  thing that can be checked against a parameter that was set to
+            //  1kHz by hand. `fs` is printed because that is the term that moves.
             if (moddrag::traceEnabled())
             {
                 int best = 0;
-                for (int b = 1; b < kBars; ++b)
+                for (int b = 1; b < kCols; ++b)
                     if (shownBins_[(size_t) b] > shownBins_[(size_t) best])
                         best = b;
 
                 const double peakHz = fxview::kFMin
                                     * std::pow (fxview::kFMax / fxview::kFMin,
-                                                ((double) best + 0.5) / (double) kBars);
+                                                ((double) best + 0.5) / (double) kCols);
 
                 moddrag::trace ("eqspec  fs " + juce::String (fs)
                                 + "  host " + juce::String (proc_.engine().getSampleRate())
@@ -13681,20 +13683,20 @@ namespace osui
         //  loud passage into a second fill under the curve being edited.
         void drawSpectrum (juce::Graphics& g, juce::Rectangle<float> r, float base)
         {
-            //  Not `shown_.on`: the bars are the master bus, which keeps
-            //  running with the pedal switched out. updateSpectrum is where that
+            //  Not `shown_.on`: this is the master bus, which keeps running
+            //  with the pedal switched out. updateSpectrum is where that
             //  decision lives; this is just "is there anything to draw".
             if (! lit_)
                 return;
 
-            const float pitch = r.getWidth() / (float) kBars;
+            const float pitch = r.getWidth() / (float) kCols;
             const float tall  = base - r.getY();
             const float x0    = r.getX() + 0.5f * pitch;
-            const float x1    = r.getX() + ((float) (kBars - 1) + 0.5f) * pitch;
+            const float x1    = r.getX() + ((float) (kCols - 1) + 0.5f) * pitch;
 
             juce::Path edge;
 
-            for (int b = 0; b < kBars; ++b)
+            for (int b = 0; b < kCols; ++b)
             {
                 const float x = r.getX() + ((float) b + 0.5f) * pitch;
                 const float y = base - shownBins_[(size_t) b] * tall;
@@ -14015,9 +14017,17 @@ namespace osui
         static constexpr int kFftBits = 13;
         static constexpr int kFftSize = 1 << kFftBits;
 
-        //  The same count as the analysis spectrum (56), so two spectrums
-        //  anywhere in this UI read at one density.
-        static constexpr int kBars = 56;
+        //  One column per two pixels of the detail band, not the 56 the analysis
+        //  spectrum uses. That count is right for a bar graph of levels and
+        //  wrong here: on this axis a 56-column grid gives a column 130Hz wide
+        //  at 1kHz, which spans six harmonics of a 220Hz saw, so "take the
+        //  loudest bin in the column" returns the same number for every column
+        //  and the harmonic series is drawn as one smooth slope. At 256 the
+        //  column is 14Hz there - under one harmonic - and the peaks separate
+        //  again. The number is a drawing density, not a resolution claim: below
+        //  ~100Hz two neighbouring columns still share one FFT bin, and no
+        //  drawing choice can put back what the 8192-point window does not have.
+        static constexpr int kCols = 256;
 
         //  A signal level's own window. 78dB under full scale is where the
         //  module rack's spectrum puts its floor and where a master meter stops
@@ -14040,7 +14050,7 @@ namespace osui
         static constexpr float kScopeDeadBand = 1.0f / 512.0f;
 
         std::vector<float> fft_;                              // scratch, 2*kFftSize
-        std::vector<float> shownBins_ = std::vector<float> ((size_t) kBars, 0.0f);
+        std::vector<float> shownBins_ = std::vector<float> ((size_t) kCols, 0.0f);
         bool lit_ = false;                                    // any bar above zero
     };
 
