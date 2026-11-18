@@ -13141,16 +13141,35 @@ namespace osui
                            : "The bands, from their own settings");
         }
 
-        //  One handle per band, on the curve the band is making rather than at
-        //  its gain parameter's own height. The two are the same for a bell and
-        //  half a boost apart for a shelf - a corner is by definition the point
-        //  where a shelf has reached half its gain, so a dot drawn at
-        //  (cutoff, gain) floats above the line by half the lift: 9dB of boost
-        //  put its handle 4.5dB clear of the curve it was producing, and a hand
-        //  that grabs a dot and watches it leave the line reads that as "not
-        //  following". Sorted by band and not by position: the three are the
-        //  EQ's LOW / MID / HIGH in the grid's own order, and a hand that grabs
-        //  the middle dot means the middle band.
+        //  One handle per band, at its gain parameter's own height.
+        //
+        //  This used to put the handle on the drawn curve (`curveDbAt`), which
+        //  reads well until a band's switch is thrown: with HIGH MODE on the
+        //  band stops being a shelf and becomes a high-pass, and `bandDb` then
+        //  returns a curve that does not contain gain at all - a 12dB high-pass
+        //  has nothing for a gain to lift. So the vertical drag moved `gain`,
+        //  the curve did not move, and a handle pinned to the curve could not
+        //  move either: the hand dragged and the dot sat there. The gesture and
+        //  the picture disagreed about whether anything was happening.
+        //
+        //  At the gain's own height the three agree: the vertical axis of this
+        //  picture *is* the gain (the window comes from the gain parameters, see
+        //  DbWindow::gain), the drag edits that same gain, and the dot travels
+        //  with the hand in every state - including the switched ones, where it
+        //  moves and the curve deliberately does not, which is the honest
+        //  picture of "this number no longer shapes the line". vital draws its
+        //  own handles this way (equalizer_response.cpp:414-417).
+        //
+        //  The cost, and it is deliberate: for a shelf the handle now floats
+        //  half the lift above the curve it produces, because a shelf's corner
+        //  is by definition the point where it has reached half its gain - 9dB
+        //  of lift puts the dot 4.5dB clear. A handle that names a parameter is
+        //  drawn at the parameter, not at one of the arbitrarily many points on
+        //  a curve that parameter happens to make.
+        //
+        //  Sorted by band and not by position: the three are the EQ's LOW / MID
+        //  / HIGH in the grid's own order, and a hand that grabs the middle dot
+        //  means the middle band.
         void rebuildGrabs() override
         {
             if (! editable() || plot_.getWidth() < 8.0f)
@@ -13169,7 +13188,7 @@ namespace osui
 
                 Grab gr;
                 gr.at = { fxview::xForHz (plot_, (double) bs.hz()),
-                          fxview::yForDb (plot_, curveDbAt (shown_, bs.hz()), window_) };
+                          fxview::yForDb (plot_, (double) bs.gain, window_) };
                 gr.axes = { b.prefix + "cutoff", b.prefix + "gain" };
                 gr.reset = b.prefix + "cutoff";
                 // The band's own word, so a hover names the one under the hand
@@ -13519,7 +13538,33 @@ namespace osui
         static double bandDb (const BandSettings& bs, double hz)
         {
             const double w = hz / juce::jmax (1.0, (double) bs.hz());
-            const double q = 0.5 + (double) bs.reso * 9.5;
+
+            //  The band's Q, off the engine's own map rather than a straight
+            //  line: all three bands plug `eq_*_resonance` into
+            //  DigitalSvf::kResonance - six times, once per shelf and once per
+            //  switched filter (equalizer_module.cpp:87, 92, 98, 104, 109, 114) -
+            //  and DigitalSvf interpolates its bounds by the *cube* of the
+            //  percent (digital_svf.cpp:234-235) between its own defaults, 0.5
+            //  and 16 (digital_svf.h:26-27). Nothing calls setResonanceBounds,
+            //  so the map is
+            //
+            //      Q = 0.5 + 15.5 r^3
+            //
+            //  This was `0.5 + 9.5 r`, linear and topping out at 10. At the
+            //  default reso (0.3163) that drew Q 3.51 where the engine runs
+            //  0.99 - three and a half times too resonant - so the +11dB bump
+            //  the picture showed at a high-pass corner is +1.2dB in the sound.
+            //  The MID band was off too, by a smaller factor: its default
+            //  (0.4473) drew Q 4.75 against the engine's 1.89, two and a half
+            //  times. The two lines cross at r = 0.78, which is why it looked
+            //  plausible at the top of the dial and was wrong everywhere a user
+            //  actually leaves it.
+            //
+            //  Only two paths read it: the MID bell (peakDb) and the switched
+            //  filters below. A shelf has no Q - shelfDb takes none - so nothing
+            //  about a plain LOW/HIGH shelf moves when this changes.
+            const double q = 0.5 + (double) bs.reso * (double) bs.reso
+                                 * (double) bs.reso * 15.5;
 
             // The switch is on: the band stops being a shelf and becomes the
             // filter vital hangs that switch on. The gain is not folded in - a
@@ -13543,9 +13588,10 @@ namespace osui
         }
 
         //  What the whole stack sums to at one frequency: where the drawn curve
-        //  actually is. The handles are put on it rather than on their own
-        //  parameters (see rebuildGrabs), and buildCurve walks it, so the
-        //  picture and the dots cannot disagree about where the line runs.
+        //  actually is. buildCurve walks it, and it is the only reader - the
+        //  handles sit at their gain parameters instead, deliberately, so that
+        //  the dot still travels when a band's switch takes gain out of the
+        //  curve (see rebuildGrabs).
         static double curveDbAt (const Settings& s, double hz)
         {
             double db = 0.0;
