@@ -544,3 +544,31 @@ md5 源=落点：exe `6aabc0…`、vst3 `7adbd5…`（D 盘 = 公共槽）、dll
 > 跑这类探针时显式带上 `ERRA_SYNTH_SKIN=Classic`。
 
 图：`ffx_inst1856_four.png`（四用例）、`ffx_inst1856_shift.png`、`ffx_inst1856_vert.png`。
+
+#### 6.1 19:06 被 G2 线覆盖重装，20:05 复核
+
+18:57 装完不到十分钟，G2 线在 18:59 那次全量重建（main @ `632a4f4`）之后
+19:06 又装了一遍，四个落点全部被覆盖，`INSTALLED.json` 也换成了另一套 schema
+（`line` / `slot` / `factory_modules`，没有 `exe_md5` / `dll_md5`）。
+
+**代码没问题**：`git merge-base --is-ancestor 02529dc 632a4f4` 成立，`632a4f4`
+正是 G3 的合并提交，F.FX 的双轴 / Shift 锁轴 / 12px 死区全在里面。
+
+但**哈希全变了**（exe `6aabc0` → `e86f50`、vst3 `7adbd5` → `d1f9a4`、
+dll `acde75` → `e154a5`）—— 重新链接出来的二进制不逐字节相同，
+所以共用装机槽里**不能拿上一次的 md5 当验收判据**，只能跑行为探针。
+
+20:05 用当前装机版重跑四用例（`ERRA_SYNTH_SKIN=Classic`，跑两次补齐被激活吞掉的那个手势）：
+
+| 用例 | 结果 | 哪次 |
+|---|---|---|
+| A 对角 44 右 + 44 上 | **10/10 行双轴**，cutoff 60.0 → 70.7、reso 0.35 → 0.73 | 第二次 |
+| B 横扫 120 + 下沉 7 | reso **0.350 不动**，cutoff 60 → 89.4 | 两次 |
+| C Shift + 对角 | 8/8 行只有 `dy`，reso → 0.83、cutoff **60.0 不变** | 两次 |
+| D 纯纵向 70 上 | reso 0.35 → **1.00** | 第一次 |
+
+> 每次运行总有一个用例 0 条 trace（0 `grabdown`），换个顺序就有。这是窗口激活吞第一个手势，
+> 与功能无关；**判据是\"送达了但是行为不对\"，不是\"这次没送达\"**。
+
+已在 `INSTALLED.json` 补回三个 md5 与 `verified_by`（原文件备份 `.bak-2006`），
+保留 G2 写的 `line` / `slot` / `factory_modules` 等键。
