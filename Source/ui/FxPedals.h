@@ -2114,7 +2114,16 @@ namespace fxpedals
             switch (spec_.view)
             {
                 case fxpedals::PedalView::response:
-                    v = std::make_unique<FilterResponseView> (proc_, prefix, second);
+                    //  F.FX is the only pedal with this picture (pedalSpecs,
+                    //  the single PedalView::response), and the only one that
+                    //  gets the master bus drawn behind it - a resonance peak
+                    //  can be landed on a harmonic instead of guessed at, which
+                    //  is the one thing this curve alone cannot show. Keyed on
+                    //  the prefix rather than on the view type so a second
+                    //  filter picture added later does not silently inherit it.
+                    v = std::make_unique<FilterResponseView> (
+                            proc_, prefix, second,
+                            std::string (spec_.prefix != nullptr ? spec_.prefix : "") == "filter_fx_");
                     break;
                 case fxpedals::PedalView::band:
                     v = std::make_unique<FxBandResponseView> (proc_, spec_.accent, prefix,

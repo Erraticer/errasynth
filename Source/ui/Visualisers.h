@@ -11249,6 +11249,231 @@ namespace osui
             return r.getY() + r.getHeight() * (float) t;
         }
 
+        //  ---- the signal behind a frequency picture --------------------------
+        //
+        //  A faint FFT of what is actually playing, drawn behind a response
+        //  curve so the shape and the sound are read together. Born on the EQ
+        //  (2026-11-18, erra: "背图有个 fft 这样可以同时看信号"), moved here when
+        //  the F.FX pedal asked for the same picture - one implementation and
+        //  not two, because the last time a spectrum formula was written twice
+        //  it cost a whole octave (see the 48k note in update()).
+        //
+        //  Callers own the questions this class cannot answer: which buffer to
+        //  read (there is one, the master bus, and it is at the *end* of the
+        //  chain), how big the picture has to be to be worth a transform, and
+        //  what colour the pedal's accent is.
+        class SpectrumScope
+        {
+        public:
+            static constexpr int   kFftBits  = 13;          // 8192 points
+            static constexpr int   kFftSize  = 1 << kFftBits;
+            static constexpr int   kCols     = 256;
+            static constexpr float kFloorDb  = -78.0f;
+            static constexpr float kTopDb    =   6.0f;
+            static constexpr float kDeadBand = 1.0f / 512.0f;
+
+            //  Below this the picture is a pedal card's 83px copy: an FFT would
+            //  be spent on a placemat. It is also the width below which the EQ
+            //  stops naming its decades - one number for "this is the small
+            //  copy", used by whoever is drawing.
+            static constexpr float kMinWidth = 200.0f;
+
+            //  Returns true when the picture changed and the caller owes a
+            //  repaint. `live` is the caller's "on screen and big enough".
+            bool update (ErraSynthAudioProcessor& proc, bool live, const char* traceTag)
+            {
+                if (! live)
+                    return reset();
+
+                //  ⚠ 48k here, 96k for the equaliser module's own buffer, and
+                //  the difference is a whole octave. The oversampling factor
+                //  multiplies every *module's* rate (framework/processor.h:160-168),
+                //  and the master bus is not one of those: output_total_ brings
+                //  the domain back down before writeAudio copies straight out of
+                //  engine_->output(0). Measured, not assumed - labelling this
+                //  buffer with the module rate doubled every bin's frequency and
+                //  drew a saw's 220Hz fundamental at 440Hz.
+                const auto* memory = proc.engine().getAudioMemory();
+                const int   fs     = proc.engine().getSampleRate();
+
+                if (memory == nullptr || fs < 1000)
+                    return false;
+
+                if ((int) fft_.size() < 2 * kFftSize)
+                    fft_.assign ((size_t) (2 * kFftSize), 0.0f);
+                std::fill (fft_.begin(), fft_.end(), 0.0f);
+
+                //  The newest window, left channel. Stereo would double the cost
+                //  to draw one bar graph: the two land within a pixel of each
+                //  other on a mono-ish patch, and on a wide one the left is the
+                //  channel nothing downstream cancels.
+                memory->readSamples (fft_.data(), kFftSize, 0, 0);
+
+                for (int i = 0; i < kFftSize; ++i)
+                    fft_[(size_t) i] *= 0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi
+                                                               * (float) i / (float) (kFftSize - 1));
+
+                //  ⚠ 13 and not 11. vital::FFT<bits> hands out one static
+                //  transform per order, and WaveFrame is FFT<11> on the engine's
+                //  side; sharing that instance with this 30Hz poll is a data
+                //  race inside juce::dsp::FFT. Nothing else in this tree
+                //  instantiates 13. Two SpectrumScopes can use it, because their
+                //  callers' `live` flags are never true at the same time - the
+                //  FX page opens one pedal drawer at a time.
+                vital::FFT<kFftBits>::transform()->transformRealForward (fft_.data());
+
+                const auto* bins  = reinterpret_cast<const std::complex<float>*> (fft_.data());
+                const int   last  = kFftSize / 2 - 1;
+
+                //  4/N, not 2/N: the real transform gives N/2 bins for a single
+                //  sided spectrum, and Hann throws away half the energy again.
+                //  With both folded in a full-scale sine reads 0dBFS.
+                const float scale = 4.0f / (float) kFftSize;
+
+                bool changed = false;
+
+                for (int b = 0; b < kCols; ++b)
+                {
+                    //  Each column owns a slice of the log axis and takes the
+                    //  loudest bin in it: a peak that fell between two columns is
+                    //  the thing a spectrum is read for, so averaging would hide
+                    //  it. At 256 columns a column is narrower than a harmonic at
+                    //  1kHz, which is the reason for the count.
+                    const double t0  = (double) b / (double) kCols;
+                    const double t1  = (double) (b + 1) / (double) kCols;
+                    const double hz0 = kFMin * std::pow (kFMax / kFMin, t0);
+                    const double hz1 = kFMin * std::pow (kFMax / kFMin, t1);
+
+                    int i0 = (int) std::floor (hz0 * (double) kFftSize / (double) fs);
+                    int i1 = (int) std::ceil  (hz1 * (double) kFftSize / (double) fs);
+
+                    i0 = juce::jlimit (1, last, i0);      // bin 0 is DC, not a frequency
+                    i1 = juce::jlimit (i0, last, i1);
+
+                    float peak = 0.0f;
+                    for (int i = i0; i <= i1; ++i)
+                        peak = juce::jmax (peak, std::abs (bins[i]));
+
+                    const float db = 20.0f * std::log10 (peak * scale + 1.0e-9f);
+                    const float target = juce::jlimit (0.0f, 1.0f,
+                                                       (db - kFloorDb) / (kTopDb - kFloorDb));
+
+                    //  Both ends eased towards the reading. The first version was
+                    //  `target > was ? target : was * 0.72f`: rise instantly,
+                    //  then on the way down ignore the target and multiply by a
+                    //  constant. At 30Hz that constant is -2.8dB a frame, so a
+                    //  column only had to wobble a couple of dB in the transform
+                    //  to be shoved to the top on one frame and dropped most of
+                    //  the way back on the next - the 30Hz flicker erra saw on a
+                    //  note that was not changing at all. Falling *towards* the
+                    //  new reading is the difference between a meter and a
+                    //  flickering bar; 0.15 a frame is a ~190ms release, the same
+                    //  shape AnalysisSpectrumView uses. Rising keeps most of its
+                    //  speed (0.55 a frame reaches a transient in ~60ms) because
+                    //  a peak that arrives is a fact, not noise.
+                    float& was = shown_[(size_t) b];
+                    const float now = was + (target - was) * (target > was ? 0.55f : 0.15f);
+
+                    //  Snap at a thousandth rather than trailing it forever: a
+                    //  column that is not visible must not keep the repaint alive.
+                    const float next = now < kDeadBand ? 0.0f : now;
+
+                    changed = changed || std::abs (next - was) > 1.0e-4f;
+                    was = next;
+                }
+
+                lit_ = ! std::all_of (shown_.begin(), shown_.end(),
+                                      [] (float v) { return v <= 0.0f; });
+
+                if (traceTag != nullptr && moddrag::traceEnabled())
+                {
+                    int best = 0;
+                    for (int b = 1; b < kCols; ++b)
+                        if (shown_[(size_t) b] > shown_[(size_t) best])
+                            best = b;
+
+                    const double peakHz = kFMin * std::pow (kFMax / kFMin,
+                                                            ((double) best + 0.5) / (double) kCols);
+
+                    moddrag::trace (juce::String (traceTag)
+                                    + "  fs " + juce::String (fs)
+                                    + "  peakbar " + juce::String (best)
+                                    + "  hz " + juce::String (peakHz, 0)
+                                    + "  v " + juce::String (shown_[(size_t) best], 3));
+                }
+
+                return changed || lit_;
+            }
+
+            void draw (juce::Graphics& g, juce::Rectangle<float> r, float base,
+                       juce::Colour accent) const
+            {
+                if (! lit_)
+                    return;
+
+                const float pitch = r.getWidth() / (float) kCols;
+                const float tall  = base - r.getY();
+                const float x0    = r.getX() + 0.5f * pitch;
+                const float x1    = r.getX() + ((float) (kCols - 1) + 0.5f) * pitch;
+
+                juce::Path edge;
+                for (int b = 0; b < kCols; ++b)
+                {
+                    const float x = r.getX() + ((float) b + 0.5f) * pitch;
+                    const float y = base - shown_[(size_t) b] * tall;
+
+                    if (b == 0)
+                        edge.startNewSubPath (x, y);
+                    else
+                        edge.lineTo (x, y);
+                }
+
+                //  The outline, then the same line closed along the floor: the
+                //  fill is an area under the spectrum, not a stroke over it.
+                auto shape = edge;
+                shape.lineTo (x1, base);
+                shape.lineTo (x0, base);
+                shape.closeSubPath();
+
+                g.saveState();
+                g.reduceClipRegion (r.toNearestInt());
+
+                g.setGradientFill (juce::ColourGradient (accent.withAlpha (0.26f),
+                                                         r.getCentreX(), r.getY(),
+                                                         accent.withAlpha (0.02f),
+                                                         r.getCentreX(), base,
+                                                         false));
+                g.fillPath (shape);
+
+                //  The top edge on its own, because a level read off a fade is a
+                //  guess: the gradient says "energy is somewhere here", the line
+                //  says where.
+                g.setColour (accent.withAlpha (0.42f));
+                g.strokePath (edge, juce::PathStrokeType (1.0f));
+
+                g.restoreState();
+            }
+
+            bool lit() const { return lit_; }
+
+        private:
+            //  Puts the bars out rather than freezing a spectrum from a moment
+            //  ago - a closed drawer, or the card's small copy.
+            bool reset()
+            {
+                if (! lit_)
+                    return false;
+
+                std::fill (shown_.begin(), shown_.end(), 0.0f);
+                lit_ = false;
+                return true;
+            }
+
+            std::vector<float> fft_;                                    // scratch, 2*kFftSize
+            std::vector<float> shown_ = std::vector<float> ((size_t) kCols, 0.0f);
+            bool lit_ = false;                                          // any column above zero
+        };
+
         inline bool running (ErraSynthAudioProcessor& proc, const std::string& gatePrefix)
         {
             return gatePrefix.empty()
@@ -11685,13 +11910,15 @@ namespace osui
         // here composes one the engine has never heard of, which reads back as a
         // constant and takes no writes.
         FilterResponseView (ErraSynthAudioProcessor& p, const std::string& soloPrefix,
-                            const std::string& secondParam = "resonance")
+                            const std::string& secondParam = "resonance",
+                            bool withSpectrum = false)
             : EngineView (p, kAccentFilter),
               prefix_ (soloPrefix),
               otherPrefix_ (soloPrefix),
               gatePrefix_ (soloPrefix),
               secondParam_ (secondParam),
-              bar_ (kAccentFilter.base)
+              bar_ (kAccentFilter.base),
+              spectrumOn_ (withSpectrum)
         {
             setIdleTip ("The shape this filter makes, from its own settings");
             otherOnScreen_ = false;       // no pair behind it
@@ -12156,6 +12383,28 @@ namespace osui
                 moddrag::trace (line);
             }
 
+            //  The signal first, and before the early return below: the curve
+            //  only changes when a setting moved, while the sound behind it
+            //  changes every tick. On this pedal the backdrop earns its place
+            //  more than on the EQ, because a resonance peak can be *landed* on
+            //  a harmonic instead of guessed at - which is the one thing a
+            //  response curve alone cannot show.
+            //
+            //  ⚠ What it shows is the master bus: the whole chain's output, not
+            //  the signal at F.FX's own output. vital's order puts flanger,
+            //  phaser, reverb and the frequency shifter *after* this pedal
+            //  (constants::Effect), so with a big reverb the backdrop is washed
+            //  out and is what the patch sounds like rather than what the filter
+            //  did. A buffer at the filter's own output would need StereoMemory
+            //  in vital's FilterModule - an engine change, deliberately not
+            //  taken.
+            if (spectrumOn_
+                && spectrum_.update (proc_,
+                                     isShowing()
+                                       && plot_.getWidth() >= fxview::SpectrumScope::kMinWidth,
+                                     "ffxspec"))
+                repaint();
+
             if (s.sameAs (shown_) && ! otherChanged)
                 return;
             shown_ = s;
@@ -12344,6 +12593,14 @@ namespace osui
             const auto window = fxview::DbWindow::filterMagnitude();
             auto xFor = [&] (double hz) { return fxview::xForHz (r, hz); };
             auto yFor = [&] (double db) { return fxview::yForDb (r, db, window); };
+
+            //  The signal, first, so the grid and the curve are read on top of
+            //  it: the master bus is context for the shape, not a second shape.
+            //  Drawn to the bottom edge rather than 11px above it - unlike the
+            //  EQ this picture has no row of decade words to leave clear, its
+            //  grid runs the whole height.
+            if (spectrumOn_)
+                spectrum_.draw (g, r, r.getBottom(), accent_.base);
 
             // Decade grid, and the 0dB line it is read against.
             g.setColour (osui::kBody.withAlpha (0.18f));
@@ -12563,6 +12820,15 @@ namespace osui
         //  happen to share a row. Set by the solo constructor; see resized().
         int barMaxW_ = 0;
         static constexpr int kBarH = 17;
+
+        //  The signal behind the curve, off unless the caller asked for it.
+        //  Only the FX pedal does (FxPedals.h, PedalView::response): the merged
+        //  FILTER column keeps a clean picture because its own audio-rate
+        //  readouts are the point there, and a backdrop behind two overlapping
+        //  curves at 300px is noise. See fxview::SpectrumScope for the transform
+        //  and for why its numbers are not local to this class.
+        fxview::SpectrumScope spectrum_;
+        bool spectrumOn_ = false;
     };
 
     // ---- the filter inside a delay or a chorus ------------------------------
@@ -13476,237 +13742,30 @@ namespace osui
                 repaint();
             }
 
-            updateSpectrum();
+            //  The pedal's own on/off is deliberately *not* in this condition:
+            //  bypassed is exactly when a player looks at the spectrum to decide
+            //  whether the pedal is worth switching in, and the master bus keeps
+            //  running either way. See the note on this picture's backdrop.
+            if (spectrum_.update (proc_, isShowing() && plot_.getWidth() >= kDetailMinWidth,
+                                  "eqspec"))
+                repaint();
         }
 
         //  ---- the signal behind the curve -----------------------------------
         //
         //  An EQ is the one picture on this page where the shape on screen and
-        //  the sound in the room are the same quantity, and until now only the
-        //  shape was on screen: three bands drawn perfectly, and no way to see
-        //  whether the note being played is under them. This puts the engine's
-        //  own spectrum of the EQ's output behind the curve, so a band can be
-        //  pulled onto the bump it is meant to sit on instead of onto where its
-        //  own numbers say.
+        //  the sound in the room are the same quantity, so the master bus is
+        //  drawn faintly behind it and a band can be pulled onto the bump it is
+        //  meant to sit on instead of onto where its own numbers say.
         //
-        //  Three choices worth naming, because each one is a different picture:
+        //  The transform is fxview::SpectrumScope - one implementation, shared
+        //  with the F.FX pedal - and every number behind it (8192/13, 256
+        //  columns, the 48k-not-96k sample rate, the two-ended ballistics) is
+        //  commented there. What is decided here is only when to ask.
         //
-        //   * Whose signal. The synth's master bus, not the EQ module's own
-        //    output (erra's call, and the bus is the better answer here): the
-        //    EQ sits late enough in the chain that its output *is* what leaves
-        //    the instrument, so a bump in the spectrum is a bump the listener
-        //    gets. The module-level buffer would answer "what did the three
-        //    bands just do" - a narrower question, and the one whose answer
-        //    stops moving the moment the pedal is switched out.
-        //
-        //    vital keeps this buffer itself: SynthBase::audio_memory_, filled
-        //    in writeAudio from engine_->output(0) (synth_base.cpp:603-614), the
-        //    same one vital's own GUI hands to its spectrogram
-        //    (synth_editor.cpp:33). 32768 samples (synth_constants.h:41), so an
-        //    8192-point transform has four windows of history to slide over.
-        //
-        //   * Its own window, not the curve's. The curve is drawn in the bands'
-        //    gain window (+/-15dB, fxview::DbWindow::gain) because a gain
-        //    control has to put unity in the middle; a signal level spans the
-        //    whole 78dB under full scale. Mapping the spectrum into the gain
-        //    window would clip it at the top of the box. So the spectrum gets
-        //    -78..+6 dBFS over the full height, the way an analyser is read, and
-        //    it is drawn first and faintly: a backdrop, not a second curve
-        //    competing with the one being edited.
-        //
-        //   * 8192-point, not the 512 the analysis scope uses. The columns are
-        //    placed by the *same* log axis as the curve (fxview::kFMin..kFMax),
-        //    so a column sits over the frequency it is: at 8192 points and the
-        //    bus's 48k the bin is 5.9Hz. Below ~100Hz two neighbouring columns
-        //    still share one bin - that step is the window's, not the drawing's,
-        //    and at 4096 (11.7Hz bins) it reached an octave higher up the axis.
-        //    512 would spread the lowest two decades over four bins, and the
-        //    backdrop would lie about where the bass is.
-        //
-        //    ⚠ 13 and not 11. vital::FFT<bits> hands out one static transform
-        //    per order, and WaveFrame is FFT<11> (wave_frame.h:27) on the
-        //    engine's side. Sharing that instance between the audio thread and
-        //    this 30Hz poll is a data race inside juce::dsp::FFT - the kind
-        //    that works until it does not. 13 is an order nothing else uses
-        //    (checked: only 11 and 9 are instantiated anywhere in this tree).
-        //    Doubling from 12 costs ~3 MFLOP/s at 30Hz, which is not measurable
-        //    next to a 30Hz full-width repaint.
-        //
-        //  Silence draws nothing, as everywhere else in this UI: the bars decay
-        //  to zero and the loop stops repainting when the last one goes out.
-        void updateSpectrum()
-        {
-            const bool live = isShowing() && plot_.getWidth() >= kDetailMinWidth;
-
-            if (! live)
-            {
-                //  A closed drawer or the card's tiny copy: put the bars out
-                //  rather than freeze a spectrum from a moment ago.
-                //
-                //  ⚠ The pedal's own on/off is deliberately *not* in this
-                //  condition, though it was while this read the EQ module's
-                //  buffer - a switched-out module stops processing, so frozen
-                //  bars would have been the one picture on this page lying about
-                //  the state of the pedal. The master bus never stops, so that
-                //  reason is gone, and with it the reason to blank the backdrop:
-                //  bypassed is exactly when a player looks at the spectrum to
-                //  decide whether the pedal is worth switching in. The curve
-                //  still goes thin and says BYPASS; the bars are the signal,
-                //  which really is there.
-                if (lit_)
-                {
-                    std::fill (shownBins_.begin(), shownBins_.end(), 0.0f);
-                    lit_ = false;
-                    repaint();
-                }
-                return;
-            }
-
-            const auto* memory = proc_.engine().getAudioMemory();
-
-            //  ⚠ 48k here, 96k for the equaliser module's own buffer - and the
-            //  difference is not a detail, it is a whole octave.
-            //
-            //  The oversampling factor multiplies every *module's* rate
-            //  (Processor::setSampleRate in framework/processor.h:160-168), so a
-            //  module's StereoMemory is filled at 96k when the pedal is at 2x.
-            //  The master bus is not one of those: SoundEngine's output is
-            //  produced by output_total_, which brings the oversampled domain
-            //  back down before it is written (ProcessorRouter::process divides
-            //  by the router's own factor, processor_router.cpp:76-84), and
-            //  writeAudio copies straight out of engine_->output(0). So the
-            //  samples in this buffer are at the host rate, and
-            //  proc_.engine().getSampleRate() - SynthBase::getSampleRate(),
-            //  which is SoundEngine's own state and never multiplied - is the
-            //  number to use.
-            //
-            //  Measured, not assumed: labelling the master bus with the
-            //  oversampling factor doubled every bin's frequency, put a saw's
-            //  220Hz fundamental at 440Hz and turned the harmonic series into a
-            //  flat wall of equal bars. The first version of this picture read
-            //  the EQ module's buffer instead and *did* need the 96k figure
-            //  (a 1kHz resonance landed at 500Hz when it was given 48k) - which
-            //  is exactly why the two must not share one conversion.
-            const int fs = proc_.engine().getSampleRate();
-
-            if (memory == nullptr || fs < 1000)
-                return;
-
-            if ((int) fft_.size() < 2 * kFftSize)
-                fft_.assign ((size_t) (2 * kFftSize), 0.0f);
-            std::fill (fft_.begin(), fft_.end(), 0.0f);
-
-            //  The newest window, left channel. Stereo would double the cost to
-            //  draw one bar graph: the two channels land within a pixel of each
-            //  other on a mono-ish patch, and on a wide stereo one the left is
-            //  the channel nothing downstream cancels (same rule as the
-            //  analysis scope).
-            memory->readSamples (fft_.data(), kFftSize, 0, 0);
-
-            for (int i = 0; i < kFftSize; ++i)
-            {
-                const float w = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi
-                                                        * (float) i / (float) (kFftSize - 1));
-                fft_[(size_t) i] *= w;
-            }
-
-            vital::FFT<kFftBits>::transform()->transformRealForward (fft_.data());
-
-            const auto* bins = reinterpret_cast<const std::complex<float>*> (fft_.data());
-            const int   last = kFftSize / 2 - 1;
-
-            //  4/N, not 2/N: the real transform gives N/2 bins for a single
-            //  sided spectrum, and Hann throws away half the energy again. With
-            //  both folded in a full-scale sine reads 0dBFS and the floor is
-            //  where the meter says it is.
-            const float scale = 4.0f / (float) kFftSize;
-
-            bool changed = false;
-
-            for (int b = 0; b < kCols; ++b)
-            {
-                //  Each column owns a slice of the log axis and takes the
-                //  loudest bin in it: a peak that fell between two columns is
-                //  the thing a spectrum is being read for, so averaging would
-                //  hide it. (At 256 columns a column is narrower than a harmonic
-                //  at 1kHz, which is the whole reason for the count - see kCols.)
-                const double t0 = (double) b / (double) kCols;
-                const double t1 = (double) (b + 1) / (double) kCols;
-
-                const double hz0 = fxview::kFMin * std::pow (fxview::kFMax / fxview::kFMin, t0);
-                const double hz1 = fxview::kFMin * std::pow (fxview::kFMax / fxview::kFMin, t1);
-
-                int i0 = (int) std::floor (hz0 * (double) kFftSize / (double) fs);
-                int i1 = (int) std::ceil  (hz1 * (double) kFftSize / (double) fs);
-
-                i0 = juce::jlimit (1, last, i0);      // bin 0 is DC, not a frequency
-                i1 = juce::jlimit (i0, last, i1);
-
-                float peak = 0.0f;
-                for (int i = i0; i <= i1; ++i)
-                    peak = juce::jmax (peak, std::abs (bins[i]));
-
-                const float db = 20.0f * std::log10 (peak * scale + 1.0e-9f);
-                const float target = juce::jlimit (0.0f, 1.0f,
-                                                   (db - kScopeFloorDb) / (kScopeTopDb - kScopeFloorDb));
-
-                //  Up fast, down slow, and *both* ends eased. The first version
-                //  was `target > was ? target : was * 0.72f`: rise instantly,
-                //  then on the way down ignore the target and multiply by a
-                //  constant. At the editor's 30Hz that constant is -2.8dB a
-                //  frame, so a column only had to wobble a couple of dB in the
-                //  transform to be shoved to the top on one frame and dropped
-                //  most of the way back on the next - which is exactly the
-                //  30Hz flicker erra saw, on a note that was not changing at
-                //  all. A steady peak should sit still.
-                //
-                //  Falling *towards* the new reading instead of multiplying the
-                //  old one is the difference between a meter and a flickering
-                //  bar: 0.15 of the way per frame is a ~190ms release, the same
-                //  shape the analysis scope uses (AnalysisSpectrumView::drawPlot:
-                //  `shown * 0.82f + target * 0.18f`). Rising keeps most of its
-                //  speed - 0.55 per frame reaches a transient in about 60ms -
-                //  because a peak that arrives is a fact, not noise.
-                float& was = shownBins_[(size_t) b];
-                const float now = was + (target - was) * (target > was ? 0.55f : 0.15f);
-
-                //  Snap at a thousandth rather than trailing it forever: a
-                //  column that is not visible must not keep the repaint alive.
-                const float next = now < kScopeDeadBand ? 0.0f : now;
-
-                changed = changed || std::abs (next - was) > 1.0e-4f;
-                was = next;
-            }
-
-            lit_ = ! std::all_of (shownBins_.begin(), shownBins_.end(),
-                                  [] (float v) { return v <= 0.0f; });
-
-            //  One line per tick, like `fxstack`, and on purpose: the only
-            //  question this picture can get wrong silently is *which
-            //  frequency* a column is, and a number in the trace is the one
-            //  thing that can be checked against a parameter that was set to
-            //  1kHz by hand. `fs` is printed because that is the term that moves.
-            if (moddrag::traceEnabled())
-            {
-                int best = 0;
-                for (int b = 1; b < kCols; ++b)
-                    if (shownBins_[(size_t) b] > shownBins_[(size_t) best])
-                        best = b;
-
-                const double peakHz = fxview::kFMin
-                                    * std::pow (fxview::kFMax / fxview::kFMin,
-                                                ((double) best + 0.5) / (double) kCols);
-
-                moddrag::trace ("eqspec  fs " + juce::String (fs)
-                                + "  host " + juce::String (proc_.engine().getSampleRate())
-                                + "  peakbar " + juce::String (best)
-                                + "  hz " + juce::String (peakHz, 0)
-                                + "  v " + juce::String (shownBins_[(size_t) best], 3));
-            }
-
-            if (changed || lit_)
-                repaint();
-        }
+        //  Silence draws nothing, as everywhere else in this UI: the columns
+        //  decay to zero and the loop stops repainting when the last one goes
+        //  out.
 
     protected:
         void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
@@ -13737,7 +13796,7 @@ namespace osui
 
             //  First, so the grid and the curve are read on top of it: the
             //  signal is context for the shape, not another shape.
-            drawSpectrum (g, r, axisY);
+            spectrum_.draw (g, r, axisY, accent_.base);
 
             //  Unity survives into the card: it is the line the curve's shape is
             //  read against, and a copy without it says nothing at all.
@@ -13817,73 +13876,11 @@ namespace osui
         //  tick (updateSpectrum), so a repaint for any other reason draws the
         //  same frame rather than a new transform.
         //
-        //  A filled shape, not 56 bars. Bars were tried first and they lie about
-        //  harmonics: on a log axis the 20Hz bar is 1.37 octaves wide and the
-        //  440Hz one is 0.13, so a low bar often contains no bin at all between
-        //  two harmonics - it goes out, its neighbour comes in, and a saw reads
-        //  as a comb with holes in it. Measured on a 220Hz saw with the 1kHz
-        //  high pass in: bars 21, 22, 23, 26, 27, 29 and 31 were empty while 18
-        //  and 24 were full height. That is the data being honest about the
-        //  space between harmonics, but a bar graph renders it as a broken row
-        //  rather than as a shape. Joining the tops turns the same numbers into
-        //  the peaks and troughs they are - which is also what the reference
-        //  pictures for this do.
-        //
-        //  Faint by construction: a vertical gradient from 0.26 at the top of
-        //  the shape down to 0.02 at the floor, plus a one-pixel top edge at
-        //  0.42. The height already says the level; the colour must not turn a
-        //  loud passage into a second fill under the curve being edited.
-        void drawSpectrum (juce::Graphics& g, juce::Rectangle<float> r, float base)
-        {
-            //  Not `shown_.on`: this is the master bus, which keeps running
-            //  with the pedal switched out. updateSpectrum is where that
-            //  decision lives; this is just "is there anything to draw".
-            if (! lit_)
-                return;
-
-            const float pitch = r.getWidth() / (float) kCols;
-            const float tall  = base - r.getY();
-            const float x0    = r.getX() + 0.5f * pitch;
-            const float x1    = r.getX() + ((float) (kCols - 1) + 0.5f) * pitch;
-
-            juce::Path edge;
-
-            for (int b = 0; b < kCols; ++b)
-            {
-                const float x = r.getX() + ((float) b + 0.5f) * pitch;
-                const float y = base - shownBins_[(size_t) b] * tall;
-
-                if (b == 0)
-                    edge.startNewSubPath (x, y);
-                else
-                    edge.lineTo (x, y);
-            }
-
-            //  The outline, then the same line closed along the floor: the fill
-            //  is an area under the spectrum, not a stroke over it.
-            auto shape = edge;
-            shape.lineTo (x1, base);
-            shape.lineTo (x0, base);
-            shape.closeSubPath();
-
-            g.saveState();
-            g.reduceClipRegion (r.toNearestInt());
-
-            g.setGradientFill (juce::ColourGradient (accent_.base.withAlpha (0.26f),
-                                                     r.getCentreX(), r.getY(),
-                                                     accent_.base.withAlpha (0.02f),
-                                                     r.getCentreX(), base,
-                                                     false));
-            g.fillPath (shape);
-
-            //  The top edge on its own, because a level read off a fade is a
-            //  guess: the gradient says "energy is somewhere here", the line
-            //  says where.
-            g.setColour (accent_.base.withAlpha (0.42f));
-            g.strokePath (edge, juce::PathStrokeType (1.0f));
-
-            g.restoreState();
-        }
+        //  The shape - area fill, gradient, one-pixel top edge - lives in
+        //  fxview::SpectrumScope::draw, with the note about why it is a filled
+        //  shape and not 56 bars (a bar on a log axis is 1.37 octaves wide at
+        //  20Hz, so it often contains no bin at all and a saw reads as a comb
+        //  with holes).
 
         //  What each dot is. Three identical rings say "there are three bands"
         //  and nothing else - not which one is under the hand, not what it is
@@ -14170,37 +14167,9 @@ namespace osui
         fxview::DbWindow window_;
 
         // ---- the spectrum behind the curve ----------------------------------
-        //  8192 for the reason in updateSpectrum: these bars are placed on the
-        //  curve's own axis, so the transform has to be fine enough at the
-        //  bottom of it that a bar is where the grid says it is. At the bus's
-        //  48k that is a 5.9Hz bin, so the 20Hz bar - 1.37 octaves wide on its
-        //  own - has enough bins under it to move smoothly instead of stepping
-        //  by whole bins as a note bends.
-        static constexpr int kFftBits = 13;
-        static constexpr int kFftSize = 1 << kFftBits;
-
-        //  One column per two pixels of the detail band, not the 56 the analysis
-        //  spectrum uses. That count is right for a bar graph of levels and
-        //  wrong here: on this axis a 56-column grid gives a column 130Hz wide
-        //  at 1kHz, which spans six harmonics of a 220Hz saw, so "take the
-        //  loudest bin in the column" returns the same number for every column
-        //  and the harmonic series is drawn as one smooth slope. At 256 the
-        //  column is 14Hz there - under one harmonic - and the peaks separate
-        //  again. The number is a drawing density, not a resolution claim: below
-        //  ~100Hz two neighbouring columns still share one FFT bin, and no
-        //  drawing choice can put back what the 8192-point window does not have.
-        static constexpr int kCols = 256;
-
-        //  A signal level's own window. 78dB under full scale is where the
-        //  module rack's spectrum puts its floor and where a master meter stops
-        //  being about level; below this a bar is sub-pixel anyway. The top is
-        //  *above* full scale on purpose: a patch that peaks at -3dBFS would
-        //  otherwise put its loudest bar against the frame, and a graph whose
-        //  loudest reading touches its own border looks clipped whether it is
-        //  or not. 6dB of headroom is what a hardware analyser's faceplate has
-        //  above its 0 mark, for the same reason.
-        static constexpr float kScopeFloorDb = -78.0f;
-        static constexpr float kScopeTopDb   = 6.0f;
+        //  The transform and its numbers are fxview::SpectrumScope's; this
+        //  picture only owns one of them, and asks it once a tick.
+        fxview::SpectrumScope spectrum_;
 
         //  Where the detail band stops and the card's copy begins. The card is
         //  89x84 and its plot comes out 83 across; the detail band is 956 (721
@@ -14209,21 +14178,13 @@ namespace osui
         //
         //  Everything this picture does that needs room is decided by this one
         //  number: a 256-column spectrum at 83 would be 0.3px a column (only
-        //  the transform would be spent), the decade names would be three
+        //  the transform would be spent, see SpectrumScope::kMinWidth for the
+        //  same line drawn from that side), the decade names would be three
         //  8.5pt words in an 83px row, and the three band labels stacked into a
         //  78px height read as a smear rather than as three readings. So the
         //  card draws the curve, its fill and unity; the detail band draws the
         //  axis, the labels and the spectrum.
-        static constexpr float kDetailMinWidth = 200.0f;
-
-        //  A bar this short is a fifth of a pixel tall in the detail band, so
-        //  snapping here ends the decay instead of letting it approach zero
-        //  forever and keep the 30Hz repaint alive after the note has gone.
-        static constexpr float kScopeDeadBand = 1.0f / 512.0f;
-
-        std::vector<float> fft_;                              // scratch, 2*kFftSize
-        std::vector<float> shownBins_ = std::vector<float> ((size_t) kCols, 0.0f);
-        bool lit_ = false;                                    // any bar above zero
+        static constexpr float kDetailMinWidth = fxview::SpectrumScope::kMinWidth;
     };
 
     // ---- the delay, drawn as the thing it is --------------------------------
