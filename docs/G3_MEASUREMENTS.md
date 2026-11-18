@@ -302,3 +302,47 @@ bar 21/22/23/26/27/29/31 高度为 0，18 和 24 满高。谐波间距 220Hz ≈
 
 main `31f6d29`，15:16:07 装入 `D:/errasynth` + 公共 VST3，三处备份 `.bak-1516`。
 md5 三处全对：exe `0079e3…`、dll `43b877…`、vst3 `e160dc…`（D 盘与公共槽一致）。
+
+## 九、2026-11-18：EQ 卡片副本去掉频段文字和频率坐标
+
+### 1. 现象与判据
+
+踏板卡片 89×84，里面装的**就是** `FxSectionStackView` 的第二个实例
+（`FxPedals.h:1506` 的 `buildView(false)`，`Visualisers.h:13174` 同一个类），
+只是 plot 减 3px 内边距后 **83 宽**。所以卡片上的 `LOW +6dB / MID -6dB /
+HIGH +4dB`（`drawBandLabels`）和 `100 1k 10k`（`drawPlot` 里的年代字）不是另一套
+缩略图代码，是同一份代码缩到 83px 的结果 —— 三行 8.5pt 字压在 78px 高里，
+实测就是糊成一片。
+
+### 2. 一个常量管两件事
+
+`kScopeMinWidth` → **`kDetailMinWidth` = 200**（同一数值，语义扩写）：
+低于它 = 卡片副本，既不做 256 列 FFT，也不写字。实测两个尺寸：
+
+| 位置 | plot 宽 | ≥200 |
+|---|---|---|
+| 卡片副本 | 83 | 否 |
+| 细节带 SIZE 75% | 777 | 是 |
+| 细节带 SIZE 100% | 956 | 是 |
+
+**卡片保留**：曲线、面积填充、0dB 单位线（曲线的读数基准，去掉就没意义了）、
+关踏板时的细线 + `BYPASS`。**去掉**：三条年代竖线、`100/1k/10k` 文字、
+三个频段标签。
+
+> 圆点本来就不在卡片上：`buildView(false)` 从不 `setEditable(true)`，
+> `rebuildGrabs` 的 `! editable()` 分支早就清空了 grabs。
+
+### 3. 细节带没动
+
+`eq_card_after_held_band3x.png`：三圆点、`LOW +6dB / MID -6dB / HIGH +4dB`、
+`100 / 1k / 10k`、频谱全在。
+
+### 4. 坑：`C:/osb` 的源码是 main 的树，不是当前工作树
+
+`C:/osb/CMakeCache.txt` 的 `CMAKE_HOME_DIRECTORY` 写死
+`.../serum-synth/opensynth`（main）。**未提交、未合并的改动，用
+`_build3.ps1 -BuildTree C:/osb` 构建不出来** —— 这次实测：改完直接建（7 分 28 秒，
+三目标 exit=0），截图里卡片文字一个不少，因为编的是旧源码。
+提交并 merge 进 main 之后重建（7 分 23 秒，exe 15:40:13）才生效。
+
+判据：exe 字节数变了（26301440 → 26300928）才算进了代码；只看"exit=0 + 时间戳变了"不算。
