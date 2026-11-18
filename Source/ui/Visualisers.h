@@ -741,6 +741,19 @@ namespace osui
         //  else this switches on - the nearest handle, and the axis lock.
         virtual bool grabsAnywhere() const { return false; }
 
+        //  Whether the gesture is held to one axis. True wherever a picture
+        //  takes a press anywhere, which is where the lock was born; the F.FX
+        //  pedal overrides it because its two axes are two things a hand means
+        //  to move together (erra, 2026-11-18: "一次拉只能拉 x 或者 y 轴").
+        //
+        //  The price of turning it off is the drift the lock was there for: a
+        //  sideways sweep on F.FX now moves the resonance by however far the
+        //  hand sagged, and on that picture the vertical axis is coarse (the
+        //  peak has 22px to travel in), so a sagging sweep is visible at reso.
+        //  Precision there is the wheel - one notch is 2% - which is why this
+        //  is an acceptable trade rather than a regression.
+        virtual bool locksAxis() const { return grabsAnywhere(); }
+
         //  The handle the hand is closest to, ignoring the hit radius. Only
         //  meaningful when grabsAnywhere() is true, and only correct with at
         //  least one handle.
@@ -850,17 +863,20 @@ namespace osui
             if (raw.isOrigin())
                 return;
 
-            //  One axis at a time, decided by the first movement and held until
-            //  the button comes up. Two reasons, both measured rather than
-            //  argued: a hand pulling a cutoff sideways always drifts a few
-            //  pixels vertically, and with both axes live that drift quietly
-            //  rewrote the resonance on every drag; and a diagonal is never what
-            //  someone means when the picture is a filter sweep. The lock only
-            //  applies to the pictures that accept a press anywhere - the ones
-            //  whose handle still has to be hit are precise by design and keep
-            //  the two-axis feel they were built for.
+            //  The lock, when the picture asks for it: one axis at a time,
+            //  decided by the first movement and held until the button comes
+            //  up. The reason is measured rather than argued - a hand pulling a
+            //  cutoff sideways always drifts a few pixels vertically, and with
+            //  both axes live that drift quietly rewrote the second parameter on
+            //  every sweep.
+            //
+            //  It is now a separate question from "does a press anywhere count"
+            //  (see locksAxis): the F.FX pedal takes the press-anywhere half and
+            //  refuses the lock, because a filter's corner and its resonance are
+            //  two things a hand wants to move in one gesture. The pictures that
+            //  still lock keep the behaviour they were tuned with.
             juce::Point<int> delta = raw;
-            if (grabsAnywhere())
+            if (locksAxis())
             {
                 //  The direction is decided from the *total* travel since the
                 //  press, not from this event: the first event of a drag is one
@@ -11695,9 +11711,20 @@ namespace osui
         //  One handle and no second landmark, so a press that misses it should
         //  still start the gesture: the alternative is a picture that looks
         //  editable over its whole width and answers a press on 1.2% of it.
-        //  This also switches on the axis lock in mouseDrag, which is what keeps
-        //  a sideways sweep from rewriting the resonance on the way past.
         bool grabsAnywhere() const override { return true; }
+
+        //  ★ Both axes, always (erra, 2026-11-18). The base class locks a
+        //  press-anywhere picture to whichever axis the hand moved first, and on
+        //  this pedal that read as a broken gesture: a 44px diagonal came back
+        //  as eight `dx 0` lines with the cutoff untouched at 60.00 while the
+        //  resonance ran 0.35 to 0.83. The corner and the resonance are two
+        //  numbers, and the hand that wants both should not have to let go and
+        //  press again to get the second one.
+        //
+        //  This is also what the EQ's three bands already do - they are free on
+        //  both axes - so the FX page now reads the same way whichever picture
+        //  the hand is on.
+        bool locksAxis() const override { return false; }
 
         //  The wheel, for the axis the picture cannot give a pixel per pixel.
         //  Resonance moves the peak's height, and the peak has about 22px of a
