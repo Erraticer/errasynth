@@ -171,21 +171,28 @@ namespace fxpedals
 
     //  Which pedals put their group names on the detail band.
     //
-    //  Reviewed one module at a time, so this is a list and not a rule. The
-    //  case it was built for is the compressor: four groups of 3/5/5/5 come out
-    //  as eleven columns, 78px a cell, and nineteen-character captions that all
-    //  begin with their own group's word (LOW ... LOW ... LOW). Naming the group
-    //  once lets the five captions under it lose that word and come back to
-    //  10px instead of 7.4.
+    //  Nobody, since 2026-11-18. The compressor was the only name on this list,
+    //  and it had been paying for the header without ever getting one drawn:
+    //  the header is filled in by the grid branch of FxDetail::resized, and the
+    //  compressor's grid lives behind the drawer tab, whose branch returns
+    //  before that walk. So `header_` was an 11px strip of nothing at the top of
+    //  the band, and every drawer cell paid for it - (131 - 11 - 4) / 2 = 58
+    //  instead of 63.
     //
-    //  It is not free: the header takes 11 of the band's 125, so the two rows go
-    //  from 60 to 55 and the dial from 41 to 36. A pedal whose captions already
-    //  fit - the chorus, whose cells are 96 wide and whose longest caption is
-    //  "MOD DEPTH" - would pay those five pixels for nothing, which is why it is
-    //  not on the list yet.
+    //  Measured on the band, drawer open: cells 58 tall with the header on, 63
+    //  with it off, and the compressor's captions are unchanged either way
+    //  because shortenCaptions only ever fires on a group whose cells share
+    //  their first word - and this pedal's two groups are ENABLED / ATTACK /
+    //  RELEASE and LOW GAIN / BAND GAIN / HIGH GAIN, which share none.
+    //
+    //  The mechanism is left in place (headers_, shortenCaptions, the paint
+    //  walk) because it is the answer for a pedal whose captions really do
+    //  repeat a group word - the four-band compressor this was written for is
+    //  gone, not forgotten. Turning it on again is this one line.
     inline bool bandShowsGroupHeaders (const std::string& vitalName)
     {
-        return vitalName == "compressor";
+        (void) vitalName;
+        return false;
     }
 
     //  How many rows the band's grid uses. Two is the page's default; the
@@ -362,6 +369,14 @@ namespace fxpedals
         //  at the moment of asking: a preset load, an import or the control
         //  port can change the model with no click on the chip at all.
         std::function<bool()> visible;
+        //  One cell per column, both rows tall, instead of the drawer's usual
+        //  two-deep packing. Only the compressor's mode list asks for it (see
+        //  ModeCell): four 24px rows need 96 of the 130 a full-height cell has,
+        //  where half a drawer gives it 63 and squeezes the rows to 15 - which
+        //  is the height at which the fourth label fell 2px out of its cell.
+        //  Making the list full-height is also what lets its neighbours pair up:
+        //  ATTACK over RELEASE in one column instead of one knob over a hole.
+        bool fullRows = false;
     };
 
     // ---- the LED ------------------------------------------------------------
@@ -1271,15 +1286,18 @@ namespace fxpedals
     // ---- the compressor's mode, as four rows --------------------------------
     //
     //  A ChoiceCell caps its box at 22px (ControlCells.h:951). That is the right
-    //  cap on a 60px row and the wrong thing in the one cell on this page that
-    //  is 114 tall: the box would sit at the top with a hundred empty pixels
-    //  under it. The whole reason the cell is tall is that this pedal's grid has
-    //  one row, so the cell should use the height.
+    //  cap on a 60px row and the wrong thing in a full-height cell: the box
+    //  would sit at the top with a hundred empty pixels under it. The whole
+    //  reason the cell is tall is that the four modes are worth four rows.
     //
     //  Four rows also say something a dropdown cannot: the four modes are
     //  exactly the two bits LOW and HIGH, so a list reads off which bands are
     //  live at a glance - and the picture beside it is already columned by band,
     //  which makes the list and the three columns agree.
+    //
+    //  The cell is DetailCell::fullRows - one drawer column, both rows - so it
+    //  is 130 tall rather than 63, and that is exactly what the list needs:
+    //  four rows of 24 come to 96 with 17 above and below.
     class ModeCell : public juce::Component,
                      public SyncCell,
                      public moddrag::ModDropTarget
@@ -1379,8 +1397,10 @@ namespace fxpedals
         }
 
     private:
-        // Rows shrink to fit rather than overflow: the cell is 80 tall (the
-        // band's row cap) and four rows of 24 would put the last one outside it.
+        // Rows shrink to fit rather than overflow. A full-height cell is 130
+        // tall, so four rows of 24 come to 96 and fit with 17 to spare; the
+        // floor is only reached if the band itself gets shorter than the page
+        // hands it, which is why the clamp stays rather than being dropped.
         int rowH() const { return juce::jlimit (15, 24, getHeight() / 4); }
 
         int rowsTop() const
@@ -1566,7 +1586,8 @@ namespace fxpedals
             std::vector<DetailCell> out;
             out.reserve (fullCells_.size());
             for (const auto& c : fullCells_)
-                out.push_back ({ c.comp, c.group, c.param, c.setCaption, c.chipMode, c.visible });
+                out.push_back ({ c.comp, c.group, c.param, c.setCaption, c.chipMode,
+                                 c.visible, c.fullRows });
             return out;
         }
 
@@ -1858,6 +1879,8 @@ namespace fxpedals
             std::function<bool()> visible;
             // See DetailCell::chipMode.
             std::function<void (bool)> chipMode;
+            // See DetailCell::fullRows.
+            bool fullRows = false;
         };
 
         // ---- the pedal's own vertical budget ---------------------------------
@@ -1945,15 +1968,15 @@ namespace fxpedals
                 };
             }
 
-            //  The one enum that gets a list instead of a dropdown: its cell is
-            //  114 tall because this pedal's grid is one row, and a 22px box in
-            //  a 114px cell was the tell that the height had gone unused. See
-            //  ModeCell.
+            //  The one enum that gets a list instead of a dropdown. Four rows
+            //  need room, so the cell also takes the drawer's full height - see
+            //  DetailCell::fullRows, which is what buys the rows their 24px.
             if (name == "compressor_enabled_bands")
             {
                 auto* c = new ModeCell (proc_, name, spec_.accent.base);
                 cell.comp = c;
                 cell.sync = c;
+                cell.fullRows = true;
                 cells_.add (c);
             }
             else if (isSwitch (*d))
@@ -2515,9 +2538,12 @@ namespace fxpedals
 
         int columnCount() const
         {
+            //  The drawer's packing, not the grid's: it is the drawer's columns
+            //  the trace is asked about, and the two disagree as soon as a cell
+            //  spans both rows.
             int cols = 0;
-            for (int n : groups_)
-                cols += columnsFor (n);
+            for (int g = 0; g < (int) groups_.size(); ++g)
+                cols += columnsInGroup (g);
             return cols;
         }
 
@@ -2836,16 +2862,39 @@ namespace fxpedals
                 size_t idx = 0;
                 int x = drawer.getX();
                 int gi = 0;
-                for (int n : groups_)
+                for (int g = 0; g < (int) groups_.size(); ++g)
                 {
+                    const int n = groups_[(size_t) g];
                     if (n <= 0)
                         continue;
 
-                    const int gcols = (n + 1) / 2;
+                    //  The column is the quotient and the row the remainder -
+                    //  and a cell that spans both rows takes a column on its own
+                    //  without using either counter. See columnsInGroup, which
+                    //  counts the same way so the width and the placement cannot
+                    //  disagree.
+                    const int gcols = columnsInGroup (g);
+                    int col = 0, row = 0;
                     for (int i = 0; i < n && idx < cells_.size(); ++i)
-                        cells_[idx++].comp->setBounds (x + (i / 2) * (cellW + kCellGap),
-                                                       drawer.getY() + (i % 2) * (cellH + kCellGap),
-                                                       cellW, cellH);
+                    {
+                        auto& c = cells_[idx++];
+
+                        if (c.fullRows)
+                        {
+                            if (row != 0) { ++col; row = 0; }
+                            c.comp->setBounds (x + col * (cellW + kCellGap),
+                                               drawer.getY(),
+                                               cellW, cellH * 2 + kCellGap);
+                            ++col;
+                            continue;
+                        }
+
+                        if (row == 2) { ++col; row = 0; }
+                        c.comp->setBounds (x + col * (cellW + kCellGap),
+                                           drawer.getY() + row * (cellH + kCellGap),
+                                           cellW, cellH);
+                        ++row;
+                    }
 
                     x += gcols * cellW + (gcols - 1) * kCellGap + kDrawerGroupGap;
 
@@ -3092,6 +3141,38 @@ namespace fxpedals
         // has nothing to say about a band this wide.
         int columnsFor (int n) const { return n <= 0 ? 0 : (n + rows_ - 1) / rows_; }
 
+        //  The same question, answered from the cells rather than from the
+        //  count, because one cell may take a column to itself on both rows
+        //  (DetailCell::fullRows). Packing is the drawer's, not the grid's:
+        //  two rows, filled down each column.
+        //
+        //  The two are not interchangeable once a full-height cell exists -
+        //  a group of 1 normal + 1 full is two columns, where ceil (2/2) says
+        //  one - so every caller that sizes or places the drawer asks this one,
+        //  and only the paths that need a plain count keep columnsFor.
+        int columnsInGroup (int gi) const
+        {
+            int cols = 0, row = 0;
+            for (const auto& c : cells_)
+            {
+                if (c.group != gi)
+                    continue;
+                if (c.fullRows)
+                {
+                    if (row != 0) { ++cols; row = 0; }
+                    ++cols;
+                }
+                else
+                {
+                    if (row == 2) { ++cols; row = 0; }
+                    ++row;
+                }
+            }
+            if (row != 0)
+                ++cols;
+            return cols;
+        }
+
         //  ---- the drawer's arithmetic ----------------------------------------
         //  Every one of the three is asked of the *same* two numbers (how many
         //  columns the grid needs, how many groups own them), because the width,
@@ -3113,8 +3194,8 @@ namespace fxpedals
         int drawerColumns() const
         {
             int n = 0;
-            for (int g : groups_)
-                n += g > 0 ? (g + 1) / 2 : 0;
+            for (int g = 0; g < (int) groups_.size(); ++g)
+                n += groups_[(size_t) g] > 0 ? columnsInGroup (g) : 0;
             return n;
         }
 
@@ -3127,11 +3208,11 @@ namespace fxpedals
         int measureDrawer (int bandWidth) const
         {
             int want = 0;
-            for (int n : groups_)
+            for (int g = 0; g < (int) groups_.size(); ++g)
             {
-                if (n <= 0)
+                if (groups_[(size_t) g] <= 0)
                     continue;
-                const int gcols = (n + 1) / 2;
+                const int gcols = columnsInGroup (g);
                 want += gcols * kDrawerCellW + (gcols - 1) * kCellGap;
             }
             if (const int groupsOn = countGroupsOn(); groupsOn > 1)
