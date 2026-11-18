@@ -15280,23 +15280,28 @@ namespace osui
             //  and the picture is a thumbnail.
             if (r.getWidth() > 150.0f)
             {
-                g.setColour (osui::kBody.withAlpha (lit ? 0.10f : 0.06f));
+                g.setColour (osui::kBody.withAlpha (lit ? 0.12f : 0.07f));
                 for (float mark : { 0.1f, 1.0f, 10.0f })
                 {
                     const float x = geo.xFor (mark);
                     g.drawLine (x, r.getY(), x, r.getBottom(), 1.0f);
                 }
 
-                g.setFont (osui::uifont::font (8.0f));
-                g.setColour (osui::kOffText.withAlpha (lit ? 0.46f : 0.32f));
+                //  Each label gets a patch of panel behind it for the same
+                //  reason the two readouts do: the stems rise from the baseline,
+                //  so the only row a label can sit on is the densest one in the
+                //  picture, and unbaked text there reads as four grey smudges.
+                g.setFont (osui::uifont::font (9.0f));
                 for (auto pair : { std::pair<float, const char*> { 0.1f, "100ms" },
                                    std::pair<float, const char*> { 1.0f, "1s" },
                                    std::pair<float, const char*> { 10.0f, "10s" } })
                 {
-                    g.drawText (pair.second,
-                                juce::Rectangle<float> (geo.xFor (pair.first) + 3.0f,
-                                                        r.getBottom() - 12.0f, 44.0f, 11.0f),
-                                juce::Justification::centredLeft, false);
+                    const juce::Rectangle<float> box (geo.xFor (pair.first) + 2.0f,
+                                                      r.getBottom() - 13.0f, 40.0f, 12.0f);
+                    g.setColour (osui::kTextBg.withAlpha (lit ? 0.86f : 0.70f));
+                    g.fillRoundedRectangle (box, 2.0f);
+                    g.setColour (osui::kOffText.withAlpha (lit ? 0.80f : 0.55f));
+                    g.drawText (pair.second, box, juce::Justification::centredLeft, false);
                 }
             }
 
