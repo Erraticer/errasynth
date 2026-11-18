@@ -12911,8 +12911,8 @@ namespace osui
             //  foot.removeFromBottom (13.0f);` with the returned strip thrown
             //  away - so `foot` meant "everything above the scale", the numbers
             //  printed along the top edge, the reserved 13 stayed empty, and the
-            //  first of them ("2") landed on the "depth 0-30 ms" label that
-            //  shares that corner. One discarded return, three symptoms.
+            //  first of them ("2") landed on the depth note that used to share
+            //  that corner. One discarded return, three symptoms.
             auto strip = r;
             const auto foot = strip.removeFromBottom (13.0f);
             const auto area = depthArea (r);
@@ -12997,22 +12997,21 @@ namespace osui
                 }
             }
 
-            // ---- the depth hint ----------------------------------------------
-            //  Beside the three horizontal lines, not in the ms strip: those
-            //  lines are depth and the numbers at the foot are delay, and a
-            //  reader who finds "depth" among the delay numbers is being told
-            //  both at once. It sits in the 9px depthArea() inset at the top,
-            //  above the faintest line, where nothing else is drawn.
-            g.setColour (osui::kBody.withAlpha (0.55f * alpha));
-            g.setFont (osui::labelFont (9.0f));
-            g.drawText ("depth 0-30 ms",
-                        juce::Rectangle<float> (r.getX() + 2.0f, r.getY(),
-                                                96.0f, 11.0f),
-                        juce::Justification::left, false);
-
-            g.drawText ("ms", juce::Rectangle<float> (foot.getRight() - 22.0f, foot.getY() + 1.0f,
-                                                      20.0f, 12.0f),
-                        juce::Justification::right, false);
+            // ---- the unit ----------------------------------------------------
+            //  Only where the numbers are. The note that used to sit on the top
+            //  edge ("depth 0-30 ms") is gone: it was pinned to r.getY(), so on
+            //  a card it was cut in half by the rounded frame and read as a
+            //  smudge, and on the big plot it just repeated what the three
+            //  horizontal rules already say. The same rule the numbers follow
+            //  applies to their unit - a label only where one fits.
+            if (labels)
+            {
+                g.setColour (osui::kBody.withAlpha (0.62f * alpha));
+                g.setFont (osui::labelFont (9.5f));
+                g.drawText ("ms", juce::Rectangle<float> (foot.getRight() - 22.0f,
+                                                          foot.getY() + 1.0f, 20.0f, 12.0f),
+                            juce::Justification::right, false);
+            }
 
             if (! shown_.on)
                 fxview::drawBypassed (g, r);
