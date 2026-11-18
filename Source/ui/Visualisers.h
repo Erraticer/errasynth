@@ -13659,22 +13659,26 @@ namespace osui
             drawBandLabels (g, r);
         }
 
-        //  The bars themselves. Geometry only - the numbers were computed on
-        //  the tick (updateSpectrum), so a repaint for any other reason draws
-        //  the same frame rather than a new transform.
+        //  The spectrum itself. Geometry only - the numbers were computed on the
+        //  tick (updateSpectrum), so a repaint for any other reason draws the
+        //  same frame rather than a new transform.
         //
-        //  Bars rather than a filled curve, because the two are read
-        //  differently: a filled outline says "the spectrum is this shape" and
-        //  invites measuring it against the curve, while a bar graph reads as a
-        //  level per band and stays behind the line it is context for. A third
-        //  of the pitch is left as gap so the bars read as bars at 56 of them
-        //  across 500px.
+        //  A filled shape, not 56 bars. Bars were tried first and they lie about
+        //  harmonics: on a log axis the 20Hz bar is 1.37 octaves wide and the
+        //  440Hz one is 0.13, so a low bar often contains no bin at all between
+        //  two harmonics - it goes out, its neighbour comes in, and a saw reads
+        //  as a comb with holes in it. Measured on a 220Hz saw with the 1kHz
+        //  high pass in: bars 21, 22, 23, 26, 27, 29 and 31 were empty while 18
+        //  and 24 were full height. That is the data being honest about the
+        //  space between harmonics, but a bar graph renders it as a broken row
+        //  rather than as a shape. Joining the tops turns the same numbers into
+        //  the peaks and troughs they are - which is also what the reference
+        //  pictures for this do.
         //
-        //  Each bar fades downwards and is capped by one solid pixel. The
-        //  gradient is what keeps a loud passage from turning the backdrop into
-        //  a second fill under the curve (a flat block of 56 columns does read
-        //  as one shape), and the cap is what makes the level an edge rather
-        //  than "where the colour happened to run out".
+        //  Faint by construction: a vertical gradient from 0.26 at the top of
+        //  the shape down to 0.02 at the floor, plus a one-pixel top edge at
+        //  0.42. The height already says the level; the colour must not turn a
+        //  loud passage into a second fill under the curve being edited.
         void drawSpectrum (juce::Graphics& g, juce::Rectangle<float> r, float base)
         {
             //  Not `shown_.on`: the bars are the master bus, which keeps
@@ -13684,33 +13688,47 @@ namespace osui
                 return;
 
             const float pitch = r.getWidth() / (float) kBars;
-            const float barW  = juce::jmax (1.0f, pitch * 0.68f);
             const float tall  = base - r.getY();
+            const float x0    = r.getX() + 0.5f * pitch;
+            const float x1    = r.getX() + ((float) (kBars - 1) + 0.5f) * pitch;
+
+            juce::Path edge;
 
             for (int b = 0; b < kBars; ++b)
             {
-                const float v = shownBins_[(size_t) b];
-                const float h = v * tall;
+                const float x = r.getX() + ((float) b + 0.5f) * pitch;
+                const float y = base - shownBins_[(size_t) b] * tall;
 
-                //  Under a pixel there is nothing to draw: the bar graph has a
-                //  84dB range in ~120px, so the last pixel of it is -83dB and
-                //  below - quieter than the plate itself.
-                if (h < 1.0f)
-                    continue;
-
-                const juce::Rectangle<float> bar (r.getX() + (float) b * pitch,
-                                                  base - h, barW, h);
-
-                g.setGradientFill (juce::ColourGradient (accent_.base.withAlpha (0.42f),
-                                                         bar.getCentreX(), bar.getY(),
-                                                         accent_.base.withAlpha (0.05f),
-                                                         bar.getCentreX(), bar.getBottom(),
-                                                         false));
-                g.fillRect (bar);
-
-                g.setColour (accent_.base.withAlpha (0.55f));
-                g.fillRect (juce::Rectangle<float> (bar.getX(), bar.getY(), barW, 1.0f));
+                if (b == 0)
+                    edge.startNewSubPath (x, y);
+                else
+                    edge.lineTo (x, y);
             }
+
+            //  The outline, then the same line closed along the floor: the fill
+            //  is an area under the spectrum, not a stroke over it.
+            auto shape = edge;
+            shape.lineTo (x1, base);
+            shape.lineTo (x0, base);
+            shape.closeSubPath();
+
+            g.saveState();
+            g.reduceClipRegion (r.toNearestInt());
+
+            g.setGradientFill (juce::ColourGradient (accent_.base.withAlpha (0.26f),
+                                                     r.getCentreX(), r.getY(),
+                                                     accent_.base.withAlpha (0.02f),
+                                                     r.getCentreX(), base,
+                                                     false));
+            g.fillPath (shape);
+
+            //  The top edge on its own, because a level read off a fade is a
+            //  guess: the gradient says "energy is somewhere here", the line
+            //  says where.
+            g.setColour (accent_.base.withAlpha (0.42f));
+            g.strokePath (edge, juce::PathStrokeType (1.0f));
+
+            g.restoreState();
         }
 
         //  What each dot is. Three identical rings say "there are three bands"
