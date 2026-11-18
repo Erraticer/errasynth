@@ -114,20 +114,25 @@ GAIN 组三格，按两行填：`low_gain`+`band_gain` 一列、`high_gain` 一�
 
 ## 六、构建与装机
 
+第一次 `_build3.ps1`（18:42 起）时 main 在 G3 的 F.FX 拖动提交前后移动，三个产物的时间戳落在两个源码状态上（Standalone 18:49、VST3 18:52、VST 18:56），所以整个重来一遍：
+
 ```
-ErraSynth_Standalone exit=0   errorC=0  errorLNK=0
-ErraSynth_VST3     exit=0   errorC=0  errorLNK=0
-ErraSynth_VST      exit=0   errorC=0  errorLNK=0      （第一次 LNK1104，重跑通过）
+start 18:59:16  →  done 19:05:55
+ErraSynth_Standalone exit=0 elapsed=132.3s   errorC=0  errorLNK=0
+ErraSynth_VST3       exit=0 elapsed=133.0s   errorC=0  errorLNK=0
+ErraSynth_VST        exit=0 elapsed=133.7s   errorC=0  errorLNK=0
 ```
 
-（`_build.txt` 里 46 条 `LNK4006` 是既有的多重定义 warning，三个目标一样，与本次无关。）
+（`_build.txt` 里 46 条 `LNK4006` 是既有的多重定义 warning，三个目标一样，与本次无关。中途一次 `LNK1104` 来自上一轮残留的 ninja 仍持有 `.ninja_log`，等它退出后重跑即过。）
 
 装到四个落点，`install-vst.sh` 的 verify 三份 md5 与构建输出一致：
 
 ```
-7adbd51f7794  %LOCALAPPDATA%\Programs\Common\VST3\ErraSynth.vst3\...\ErraSynth.vst3
-7adbd51f7794  D:\errasynth\ErraSynth.vst3
-a1a1a088db70  D:\errasynth\ErraSynth.dll
+d1f9a44ff9a9  %LOCALAPPDATA%\Programs\Common\VST3\ErraSynth.vst3\...\ErraSynth.vst3
+d1f9a44ff9a9  D:\errasynth\ErraSynth.vst3
+e154a5348bb0  D:\errasynth\ErraSynth.dll
 ```
+
+装机基线是 main @ `632a4f4`（含本页的 `8b2fea4`、以及 G3 在同一小时的 F.FX 拖动两笔）。装完重跑了一次轨迹，`drawercells` 行与第三节逐字相同，说明装的是新代码。
 
 单 TU 校验（`ErraSynthEditor.cpp`，含 `FxPedals.h`）：exit 0 / errorC 0。
