@@ -15150,8 +15150,22 @@ namespace osui
 
             drag_ = hitTest (e.position);
             if (moddrag::traceEnabled() && isShowing())
+            {
+                //  The zone geometry goes into the trace as well as the answer.
+                //  Two presses at the same physical point reported different
+                //  parts a minute apart, and without these four numbers there was
+                //  no way to tell a hit-test bug from the band re-splitting
+                //  underneath the probe (it was the band).
+                const Zones zt = zonesOf (plot_);
+                const Geo gt = geometry (zt.curve);
                 moddrag::trace ("fxreverb  down  part " + juce::String ((int) drag_)
-                                + "  at " + e.getPosition().toString());
+                                + "  at " + e.getPosition().toString()
+                                + "  curve " + juce::String (zt.curve.getX(), 1)
+                                + ".." + juce::String (zt.curve.getRight(), 1)
+                                + "  preX " + juce::String (gt.preX, 1)
+                                + "  endX " + juce::String (gt.endX, 1)
+                                + "  t60 " + juce::String (shown_.t60, 3));
+            }
             pull_.begin (e);
         }
 
@@ -15795,6 +15809,28 @@ namespace osui
                 return Part::none;
 
             const Zones z = zonesOf (plot_);
+            const Geo g = geometry (z.curve);
+
+            //  Point handles first, areas second - and the order is load-bearing
+            //  at both ends of the parameter range, not just for odd clicks.
+            //
+            //  Zero pre-delay puts the left upright on the boundary between the
+            //  barrel and the curve; the barrel's rectangle contains that pixel,
+            //  so testing the barrel first made the upright unreachable and the
+            //  pre-delay a parameter you could drag down and never back up from
+            //  the picture. The shortest decay does the same thing one zone over:
+            //  a 16 ms tail is ten pixels on this four-decade axis, so the right
+            //  edge lands inside the upright's reach. Both are reachable corners
+            //  of the range rather than accidents, and both cost the same fix -
+            //  ask the two thin handles before handing the rest to the areas.
+            const bool onRow = at.y >= z.curve.getY() - 1.0f
+                            && at.y <= z.curve.getBottom() + 1.0f;
+
+            if (onRow && std::abs (at.x - g.preX) <= 7.0f)
+                return Part::preDelay;
+
+            if (onRow && std::abs (at.x - g.endX) <= 9.0f)
+                return Part::decay;
 
             //  The body owns its whole rectangle: it is the one part of the
             //  picture with no handle inside it, so there is nothing for a
@@ -15807,23 +15843,6 @@ namespace osui
             //  and drag size.
             if (! z.curve.contains (at))
                 return Part::none;
-
-            const Geo g = geometry (z.curve);
-
-            //  The right edge first: it is the outermost handle and the only one
-            //  that can sit under the pointer without ambiguity, since the row of
-            //  stems runs all the way to it.
-            if (std::abs (at.x - g.endX) <= 9.0f)
-                return Part::decay;
-
-            //  The left upright, including at zero - where it sits on the plot's
-            //  own edge and has no line to grab. Without that the pre-delay would
-            //  be a parameter you can turn down and never turn back up from here,
-            //  which is the one state a handle must not have. Nothing is drawn
-            //  within 7px of the left edge anyway: the first stem is one loop
-            //  later, 19 ms at the smallest size.
-            if (std::abs (at.x - g.preX) <= 7.0f)
-                return Part::preDelay;
 
             return Part::spacing;
         }
