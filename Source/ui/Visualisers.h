@@ -13141,16 +13141,35 @@ namespace osui
                            : "The bands, from their own settings");
         }
 
-        //  One handle per band, on the curve the band is making rather than at
-        //  its gain parameter's own height. The two are the same for a bell and
-        //  half a boost apart for a shelf - a corner is by definition the point
-        //  where a shelf has reached half its gain, so a dot drawn at
-        //  (cutoff, gain) floats above the line by half the lift: 9dB of boost
-        //  put its handle 4.5dB clear of the curve it was producing, and a hand
-        //  that grabs a dot and watches it leave the line reads that as "not
-        //  following". Sorted by band and not by position: the three are the
-        //  EQ's LOW / MID / HIGH in the grid's own order, and a hand that grabs
-        //  the middle dot means the middle band.
+        //  One handle per band, at its gain parameter's own height.
+        //
+        //  This used to put the handle on the drawn curve (`curveDbAt`), which
+        //  reads well until a band's switch is thrown: with HIGH MODE on the
+        //  band stops being a shelf and becomes a high-pass, and `bandDb` then
+        //  returns a curve that does not contain gain at all - a 12dB high-pass
+        //  has nothing for a gain to lift. So the vertical drag moved `gain`,
+        //  the curve did not move, and a handle pinned to the curve could not
+        //  move either: the hand dragged and the dot sat there. The gesture and
+        //  the picture disagreed about whether anything was happening.
+        //
+        //  At the gain's own height the three agree: the vertical axis of this
+        //  picture *is* the gain (the window comes from the gain parameters, see
+        //  DbWindow::gain), the drag edits that same gain, and the dot travels
+        //  with the hand in every state - including the switched ones, where it
+        //  moves and the curve deliberately does not, which is the honest
+        //  picture of "this number no longer shapes the line". vital draws its
+        //  own handles this way (equalizer_response.cpp:414-417).
+        //
+        //  The cost, and it is deliberate: for a shelf the handle now floats
+        //  half the lift above the curve it produces, because a shelf's corner
+        //  is by definition the point where it has reached half its gain - 9dB
+        //  of lift puts the dot 4.5dB clear. A handle that names a parameter is
+        //  drawn at the parameter, not at one of the arbitrarily many points on
+        //  a curve that parameter happens to make.
+        //
+        //  Sorted by band and not by position: the three are the EQ's LOW / MID
+        //  / HIGH in the grid's own order, and a hand that grabs the middle dot
+        //  means the middle band.
         void rebuildGrabs() override
         {
             if (! editable() || plot_.getWidth() < 8.0f)
@@ -13169,7 +13188,7 @@ namespace osui
 
                 Grab gr;
                 gr.at = { fxview::xForHz (plot_, (double) bs.hz()),
-                          fxview::yForDb (plot_, curveDbAt (shown_, bs.hz()), window_) };
+                          fxview::yForDb (plot_, (double) bs.gain, window_) };
                 gr.axes = { b.prefix + "cutoff", b.prefix + "gain" };
                 gr.reset = b.prefix + "cutoff";
                 // The band's own word, so a hover names the one under the hand
@@ -13543,9 +13562,10 @@ namespace osui
         }
 
         //  What the whole stack sums to at one frequency: where the drawn curve
-        //  actually is. The handles are put on it rather than on their own
-        //  parameters (see rebuildGrabs), and buildCurve walks it, so the
-        //  picture and the dots cannot disagree about where the line runs.
+        //  actually is. buildCurve walks it, and it is the only reader - the
+        //  handles sit at their gain parameters instead, deliberately, so that
+        //  the dot still travels when a band's switch takes gain out of the
+        //  curve (see rebuildGrabs).
         static double curveDbAt (const Settings& s, double hz)
         {
             double db = 0.0;
