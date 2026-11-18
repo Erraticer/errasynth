@@ -13199,8 +13199,9 @@ namespace osui
         void setEditable (bool on) override
         {
             EngineView::setEditable (on);
-            setIdleTip (on ? "Band shape - drag a handle sideways to move its corner,"
-                             " up and down for its gain, wheel for its Q"
+            setIdleTip (on ? "Band shape - drag sideways for the corner, up and down for"
+                             " gain, wheel for Q. A band with its MODE switch on has no"
+                             " gain, so its handle moves sideways only."
                            : "The bands, from their own settings");
         }
 
@@ -13230,6 +13231,12 @@ namespace osui
         //  drawn at the parameter, not at one of the arbitrarily many points on
         //  a curve that parameter happens to make.
         //
+        //  A mode-switched band is the one exception, and it has to be: there the
+        //  gain parameter stops reaching anything - the engine's high-pass,
+        //  notch and low-pass are built without a gain input - so the handle is
+        //  drawn on unity and is given no vertical axis at all. See the `dead`
+        //  test below.
+        //
         //  Sorted by band and not by position: the three are the EQ's LOW / MID
         //  / HIGH in the grid's own order, and a hand that grabs the middle dot
         //  means the middle band.
@@ -13257,9 +13264,20 @@ namespace osui
                 const Band& b = bands_[i];
 
                 Grab gr;
+                //  A band whose MODE switch is on is no longer a shelf, and gain
+                //  has nothing to lift: the engine's three switched filters take
+                //  `eq_*_cutoff` and `eq_*_resonance` and are never given
+                //  `eq_*_gain` (equalizer_module.cpp, init: the gain is plugged
+                //  into the three shelving filters only, lines 92/98/109), and
+                //  bandDb below draws the same curve for any gain. So the handle
+                //  loses its vertical axis and its dot sits on unity - where a
+                //  band with no gain belongs. Until this was done a vertical drag
+                //  moved a dot that nothing was listening to, which is what erra
+                //  reported: "the point says gain but the line does not move".
+                const bool dead = bs.hasMode && bs.mode;
                 gr.at = { fxview::xForHz (plot_, (double) bs.hz()),
-                          fxview::yForDb (plot_, (double) bs.gain, window_) };
-                gr.axes = { b.prefix + "cutoff", b.prefix + "gain" };
+                          fxview::yForDb (plot_, dead ? 0.0 : (double) bs.gain, window_) };
+                gr.axes = { b.prefix + "cutoff", dead ? std::string() : b.prefix + "gain" };
                 gr.reset = b.prefix + "cutoff";
                 // The band's own word, so a hover names the one under the hand
                 // rather than three identical "cutoff"s.
@@ -13279,7 +13297,9 @@ namespace osui
             // The band under the hand borrows both axes: sideways its corner,
             // up and down its gain. `gain` is the vertical axis here rather than
             // the second knob some other picture reads, because that is what a
-            // band handle means.
+            // band handle means - except on a mode-switched band, whose grab was
+            // built with an empty second axis and which therefore moves its
+            // corner and nothing else (fxdrag::apply skips an empty name).
             if (! fxdrag::apply (grabs()[(size_t) h].axes, delta, plot_, proc_))
                 return false;
 
@@ -13531,11 +13551,25 @@ namespace osui
                 const float target = juce::jlimit (0.0f, 1.0f,
                                                    (db - kScopeFloorDb) / (kScopeTopDb - kScopeFloorDb));
 
-                //  Up fast, down slow - the same ballistics the module rack's
-                //  spectrum uses. A column that fell as fast as the transform
-                //  changed would flicker instead of read.
+                //  Up fast, down slow, and *both* ends eased. The first version
+                //  was `target > was ? target : was * 0.72f`: rise instantly,
+                //  then on the way down ignore the target and multiply by a
+                //  constant. At the editor's 30Hz that constant is -2.8dB a
+                //  frame, so a column only had to wobble a couple of dB in the
+                //  transform to be shoved to the top on one frame and dropped
+                //  most of the way back on the next - which is exactly the
+                //  30Hz flicker erra saw, on a note that was not changing at
+                //  all. A steady peak should sit still.
+                //
+                //  Falling *towards* the new reading instead of multiplying the
+                //  old one is the difference between a meter and a flickering
+                //  bar: 0.15 of the way per frame is a ~190ms release, the same
+                //  shape the analysis scope uses (AnalysisSpectrumView::drawPlot:
+                //  `shown * 0.82f + target * 0.18f`). Rising keeps most of its
+                //  speed - 0.55 per frame reaches a transient in about 60ms -
+                //  because a peak that arrives is a fact, not noise.
                 float& was = shownBins_[(size_t) b];
-                const float now = target > was ? target : was * 0.72f;
+                const float now = was + (target - was) * (target > was ? 0.55f : 0.15f);
 
                 //  Snap at a thousandth rather than trailing it forever: a
                 //  column that is not visible must not keep the repaint alive.
@@ -13772,9 +13806,12 @@ namespace osui
                 //  are cleared while the pedal is off, and the word above a band
                 //  is still true then - it is what tells the three lines apart.
                 //  Same arithmetic rebuildGrabs uses for the dot, so the two sit
-                //  on one point in either state.
+                //  on one point in either state - including on unity when the
+                //  band's MODE switch has taken its gain away (see rebuildGrabs).
+                const bool dead = bs.hasMode && bs.mode;
                 const juce::Point<float> at = { fxview::xForHz (r, (double) bs.hz()),
-                                                fxview::yForDb (r, (double) bs.gain, window_) };
+                                                fxview::yForDb (r, dead ? 0.0 : (double) bs.gain,
+                                                                window_) };
 
                 const char* name = bands_[(size_t) i].prefix == "eq_band_" ? "MID"
                                  : (bands_[(size_t) i].prefix == "eq_low_" ? "LOW" : "HIGH");
@@ -13784,8 +13821,15 @@ namespace osui
                 //  x - the decade labels underneath say what that x means - and
                 //  three labels carrying a frequency each would overlap at the
                 //  100-200px the bands sit apart on a 632px picture.
-                const juce::String text = juce::String (name) + "  "
-                                        + (db > 0 ? "+" : "") + juce::String (db) + "dB";
+                //
+                //  A mode-switched band prints "--" instead of a number: the knob
+                //  still holds a value, but no gain reaches either the sound or
+                //  the line, and a number sitting there would be a reading of
+                //  something that is not happening.
+                const juce::String text = dead
+                    ? juce::String (name) + "  --"
+                    : juce::String (name) + "  "
+                        + (db > 0 ? "+" : "") + juce::String (db) + "dB";
 
                 const float w = 54.0f, h = 11.0f;
                 const float x = juce::jlimit (r.getX() + 1.0f,
