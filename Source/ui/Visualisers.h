@@ -694,6 +694,12 @@ namespace osui
             pressPos_ = last_;
             grabbed_ = grabAt (e.position.toFloat());
 
+            //  A new press is a new gesture: the dead bands start over, or the
+            //  second drag on the same picture would inherit the first one's
+            //  arming and answer from its first pixel.
+            axisArmed_[0] = axisArmed_[1] = false;
+            axisSlack_[0] = axisSlack_[1] = 0;
+
             //  Which handle a press found, and how many existed to find. A
             //  probe that presses the wrong place and a view that has no
             //  handles at all look identical from the outside - both do
@@ -728,6 +734,8 @@ namespace osui
         {
             grabbed_ = -1;
             lockAxis_ = 0;
+            axisArmed_[0] = axisArmed_[1] = false;
+            axisSlack_[0] = axisSlack_[1] = 0;
         }
 
         //  Whether a press anywhere counts as taking hold of the picture, rather
@@ -745,14 +753,44 @@ namespace osui
         //  takes a press anywhere, which is where the lock was born; the F.FX
         //  pedal overrides it because its two axes are two things a hand means
         //  to move together (erra, 2026-11-18: "一次拉只能拉 x 或者 y 轴").
-        //
-        //  The price of turning it off is the drift the lock was there for: a
-        //  sideways sweep on F.FX now moves the resonance by however far the
-        //  hand sagged, and on that picture the vertical axis is coarse (the
-        //  peak has 22px to travel in), so a sagging sweep is visible at reso.
-        //  Precision there is the wheel - one notch is 2% - which is why this
-        //  is an acceptable trade rather than a regression.
         virtual bool locksAxis() const { return grabsAnywhere(); }
+
+        //  Whether holding shift holds the gesture to one axis, for a picture
+        //  whose *default* is free. Off everywhere else: a picture that already
+        //  locks has nothing to gain, and a picture that was built free has never
+        //  answered a modifier.
+        virtual bool shiftLocksAxis() const { return false; }
+
+        //  How far the hand must travel on an axis before that axis is allowed
+        //  to move anything, for a picture that is free on both. Zero by default.
+        //
+        //  It exists for the second axis of a picture whose second parameter is
+        //  coarse: F.FX's resonance has 22px of travel in a 125px plot, so the
+        //  few pixels of sag in a long sideways sweep are 6% of its range - the
+        //  exact thing the old axis lock was protecting, paid for with a
+        //  gesture that could not move both. A dead band protects the same thing
+        //  while leaving the diagonal alone.
+        virtual int axisDeadband (bool) const { return 0; }
+
+        //  One axis' worth of this event, after its dead band. The held-back
+        //  pixels are *spent* arming the axis rather than dropped, so the travel
+        //  that does arrive is still one pixel for one - no jump when the axis
+        //  wakes up, and no accumulation of a dead zone the hand never sees.
+        int axisTravel (int axis, int step)
+        {
+            const int band = axisDeadband (axis == 1);
+            if (band <= 0 || step == 0 || axisArmed_[axis])
+                return step;
+
+            axisSlack_[axis] += step;
+            if (std::abs (axisSlack_[axis]) < band)
+                return 0;
+
+            axisArmed_[axis] = true;
+            const int out = axisSlack_[axis] - (axisSlack_[axis] > 0 ? band : -band);
+            axisSlack_[axis] = 0;
+            return out;
+        }
 
         //  The handle the hand is closest to, ignoring the hit radius. Only
         //  meaningful when grabsAnywhere() is true, and only correct with at
@@ -871,12 +909,12 @@ namespace osui
             //  every sweep.
             //
             //  It is now a separate question from "does a press anywhere count"
-            //  (see locksAxis): the F.FX pedal takes the press-anywhere half and
-            //  refuses the lock, because a filter's corner and its resonance are
-            //  two things a hand wants to move in one gesture. The pictures that
-            //  still lock keep the behaviour they were tuned with.
+            //  (see locksAxis), and a picture whose default is free can still be
+            //  held to one axis by holding shift (see shiftLocksAxis). The
+            //  pictures that always lock keep the behaviour they were tuned
+            //  with.
             juce::Point<int> delta = raw;
-            if (locksAxis())
+            if (locksAxis() || (shiftLocksAxis() && e.mods.isShiftDown()))
             {
                 //  The direction is decided from the *total* travel since the
                 //  press, not from this event: the first event of a drag is one
@@ -897,6 +935,16 @@ namespace osui
                     delta.y = 0;
                 else
                     delta.x = 0;
+            }
+            else
+            {
+                //  Free on both axes, with a dead band on any axis that asks for
+                //  one - the compromise between "the hand may move both" and
+                //  "a sagging sweep must not rewrite the coarse axis". See
+                //  axisDeadband; the pixels held back are spent arming the axis,
+                //  so the travel that does arrive is still one for one.
+                delta.x = axisTravel (0, raw.x);
+                delta.y = axisTravel (1, raw.y);
             }
 
             if (delta.isOrigin() || ! moveGrab (grabbed_, delta))
@@ -985,6 +1033,8 @@ namespace osui
         int grabbed_ = -1;      // the handle a drag is holding, or -1
         int hover_ = -1;        // the handle under the pointer, or -1
         int lockAxis_ = 0;      // 0 undecided, 1 across only, 2 up/down only
+        bool axisArmed_[2] = { false, false };  // past its dead band this gesture
+        int axisSlack_[2] = { 0, 0 };           // travel held back, per axis
         juce::Point<int> last_; // where the pointer was on the previous event
         juce::Point<int> pressPos_;  // ...and where it went down, for the axis lock
         juce::String idleTip_;  // the picture's own tooltip, put back on exit
@@ -11703,8 +11753,12 @@ namespace osui
         void setEditable (bool on) override
         {
             EngineView::setEditable (on);
-            setIdleTip (on ? "Filter shape - drag anywhere sideways for the cutoff,"
-                             " up and down for " + secondParam_ + ", wheel for fine " + secondParam_
+            //  "Both at once" is what the gesture now does, so the tooltip says
+            //  it, and shift is worth a word: it is the only way to say "one
+            //  axis" on a picture that no longer locks by itself.
+            setIdleTip (on ? "Filter shape - drag to move the cutoff and the "
+                             + secondParam_ + " together, shift holds it to one axis,"
+                             " wheel for fine " + secondParam_
                            : "The shape this filter makes, from its own settings");
         }
 
@@ -11725,6 +11779,24 @@ namespace osui
         //  both axes - so the FX page now reads the same way whichever picture
         //  the hand is on.
         bool locksAxis() const override { return false; }
+
+        //  ...and shift puts the lock back for the duration of the gesture, for
+        //  the sweep that must not touch the resonance at all. The direction is
+        //  decided by the hand's first 3px, exactly as the always-locked pictures
+        //  do it.
+        bool shiftLocksAxis() const override { return true; }
+
+        //  12px of vertical travel before the resonance moves at all (erra,
+        //  2026-11-18). Measured on this picture: a 120px sweep with 7px of sag
+        //  moved the resonance 0.35 -> 0.286, which is 6% of its range from a
+        //  gesture that had no vertical intent. The dead band is spent rather
+        //  than dropped (see axisTravel), so a deliberate upward pull still moves
+        //  as soon as it clears 12px, and from there it is one pixel for one.
+        //
+        //  Horizontal has no dead band: the cutoff's axis is fine - a note is
+        //  ~0.06 of the width - so there is no drift worth defending against, and
+        //  a 12px delay on the axis the hand mostly uses would read as lag.
+        int axisDeadband (bool vertical) const override { return vertical ? 12 : 0; }
 
         //  The wheel, for the axis the picture cannot give a pixel per pixel.
         //  Resonance moves the peak's height, and the peak has about 22px of a
