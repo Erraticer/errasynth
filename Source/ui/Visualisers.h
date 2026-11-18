@@ -15115,7 +15115,8 @@ namespace osui
                 return;
 
             hover_ = p;
-            setMouseCursor (p == Part::none ? juce::MouseCursor::NormalCursor
+            setMouseCursor (p == Part::body ? juce::MouseCursor::UpDownLeftRightResizeCursor
+                          : p == Part::none ? juce::MouseCursor::NormalCursor
                                             : juce::MouseCursor::LeftRightResizeCursor);
             repaint();
         }
@@ -15160,11 +15161,23 @@ namespace osui
             if (drag_ == Part::none || ! pull_.travel (e, delta))
                 return;
 
-            //  Across only. All three handles move along the time axis, and a
-            //  vertical component that also changed the value would make the
-            //  gesture drift when the hand is not quite level.
-            const fxdrag::Axes ax { paramFor (drag_), "" };
-            if (fxdrag::apply (ax, delta, plot_, proc_))
+            //  Across only on the three curve handles: they all move along the
+            //  time axis, and a vertical component that also changed the value
+            //  would make the gesture drift when the hand is not quite level.
+            //
+            //  The body is the exception, and it is half the reason the body
+            //  exists. Across is size, up is decay - the mapping the picture
+            //  already draws - so a drag on it can only mean both. Scaled
+            //  against the body's own rectangle, which is what makes the tip of
+            //  the shape track the hand instead of running away from it.
+            const Zones z = zonesOf (plot_);
+            const bool onBody = drag_ == Part::body;
+
+            const fxdrag::Axes ax = onBody
+                ? fxdrag::Axes { "reverb_size", "reverb_decay_time" }
+                : fxdrag::Axes { paramFor (drag_), "" };
+
+            if (fxdrag::apply (ax, delta, onBody ? z.barrel : z.curve, proc_))
                 syncFromEngine();
         }
 
@@ -15210,8 +15223,27 @@ namespace osui
             if (r.getWidth() < 8.0f || r.getHeight() < 8.0f)
                 return;
 
-            const Geo geo = geometry();
-            const bool lit = shown_.running;
+            //  Three zones when there is room for them: the body, which carries
+            //  the shape; the curve, which carries the ruler; and the readouts,
+            //  which carry the numbers. On a card (83 px) all three collapse
+            //  into the curve - see zonesOf().
+            const Zones z = zonesOf (r);
+
+            if (z.barrel.getWidth() > 40.0f)
+                drawBarrel (g, z.barrel, shown_.running);
+
+            drawCurve (g, z.curve, shown_.running, z.readouts.getWidth() < 1.0f);
+
+            if (z.readouts.getWidth() > 60.0f)
+                drawReadouts (g, z.readouts, shown_.running);
+
+            if (! shown_.running)
+                fxview::drawBypassed (g, r);
+        }
+
+        void drawCurve (juce::Graphics& g, juce::Rectangle<float> r, bool lit, bool chips)
+        {
+            const Geo geo = geometry (r);
             const float tail = juce::jmax (1.0e-4f, shown_.t60);
 
             // ---- the window it is read against -------------------------------
@@ -15378,7 +15410,7 @@ namespace osui
             //  line - and the first version proved it: at 1.00 s "76.6 ms apart"
             //  was drawn straight through the line's start and could not be read
             //  at all.
-            if (r.getWidth() > 150.0f)
+            if (chips && r.getWidth() > 150.0f)
             {
                 g.setFont (osui::uifont::font (9.0f));
 
@@ -15417,14 +15449,191 @@ namespace osui
                 chip (timeText (shown_.spacing) + " apart",
                       r.getRight() - 6.0f, r.getY() + 14.0f, 136.0f);
             }
+        }
 
-            if (! lit)
-                fxview::drawBypassed (g, r);
+        // ---- the body ------------------------------------------------------
+        //  The envelope as a solid of revolution.
+        //
+        //  Radius is the level the tail has left, height is the same log time
+        //  axis the curve is drawn against - so this is not a second picture of
+        //  the reverb, it is the first one wrapped around an axis. Which is why
+        //  it earns the pixels: a decay is a *length* on a curve and a *taper*
+        //  here, and the taper is the thing a hand recognises without reading
+        //  a number off it. 0.25 s is a thimble at the top of the picture; 64 s
+        //  is a column that only closes at the bottom edge.
+        //
+        //  Not animated. A slow rotation was the ask and it is the one part of
+        //  it that costs the most - a 30 Hz repaint for as long as the pedal is
+        //  on screen - so it comes after the shape and the gestures are agreed,
+        //  not with them.
+        void drawBarrel (juce::Graphics& g, juce::Rectangle<float> r, bool lit)
+        {
+            if (r.getWidth() < 24.0f || r.getHeight() < 24.0f)
+                return;
+
+            const float R = juce::jmin (r.getWidth() * 0.44f, r.getHeight() * 0.32f);
+            const float cx = r.getCentreX();
+            const float t60 = juce::jlimit (Geo::kAxisMinSecs, Geo::kAxisMaxSecs,
+                                            juce::jmax (1.0e-4f, shown_.t60));
+            const bool hot = hover_ == Part::body;
+
+            auto yFor = [&] (float t)
+            {
+                const float u = (float) std::log10 ((double) (juce::jlimit (Geo::kAxisMinSecs, Geo::kAxisMaxSecs, t)
+                                                                 / Geo::kAxisMinSecs)) / Geo::kAxisDecades;
+                return r.getY() + r.getHeight() * juce::jlimit (0.0f, 1.0f, u);
+            };
+
+            //  Sampled evenly along the *axis*, not evenly in time: evenly in
+            //  time would spend 47 of 48 samples inside the last second.
+            std::vector<float> ys, rad;
+            const int steps = 40;
+            for (int i = 0; i <= steps; ++i)
+            {
+                const float t = Geo::kAxisMinSecs
+                              * std::pow (Geo::kAxisMaxSecs / Geo::kAxisMinSecs, (float) i / (float) steps);
+                if (t > t60)
+                    break;
+                ys.push_back (yFor (t));
+                rad.push_back ((1.0f - t / t60) * R);
+            }
+
+            if (ys.size() < 2)
+                return;
+
+            ys.push_back (yFor (t60));
+            rad.push_back (0.0f);
+
+            // ---- the silhouette ----------------------------------------------
+            juce::Path body;
+            body.startNewSubPath (cx + rad[0], ys[0]);
+            for (size_t i = 1; i < ys.size(); ++i)
+                body.lineTo (cx + rad[i], ys[i]);
+            for (size_t i = ys.size(); i-- > 0;)
+                body.lineTo (cx - rad[i], ys[i]);
+            body.closeSubPath();
+
+            g.setColour (accent_.base.withAlpha (lit ? 0.11f : 0.055f));
+            g.fillPath (body);
+
+            // ---- the echoes, as rings ----------------------------------------
+            //  The same spacing the curve draws as stems, read around the
+            //  circumference instead of along a ruler. Dense rings are a small
+            //  room, a handful of wide ones is a hall: that is size, in the one
+            //  place the picture has to show it. The row test is what keeps
+            //  3300 echoes from being 3300 ellipses.
+            const float step = juce::jmax (1.0e-4f, shown_.spacing);
+            const int rows = juce::jmax (1, (int) std::ceil (r.getHeight()));
+            std::vector<char> used ((size_t) rows, 0);
+
+            g.setColour (accent_.base.withAlpha (lit ? 0.24f : 0.14f));
+            int guard = 2048;
+            for (float t = step; t < t60 && guard-- > 0; t += step)
+            {
+                const float y = yFor (t);
+                const int row = (int) (y - r.getY());
+                if (row < 0 || row >= rows || used[(size_t) row] != 0)
+                    continue;
+                used[(size_t) row] = 1;
+
+                const float rr = (1.0f - t / t60) * R;
+                if (rr < 0.7f)
+                    break;
+
+                g.drawEllipse (cx - rr, y - rr * 0.16f, rr * 2.0f, rr * 0.32f, 1.0f);
+            }
+
+            // ---- the wall ----------------------------------------------------
+            //  Seven uprights at fixed angles. Without them a tapered stack of
+            //  rings is a lampshade; with them the same stack is a surface with
+            //  a near side and a far side.
+            g.setColour (accent_.base.withAlpha (lit ? 0.18f : 0.11f));
+            for (float f : { -0.62f, -0.31f, 0.0f, 0.31f, 0.62f })
+            {
+                juce::Path p;
+                p.startNewSubPath (cx + rad[0] * f, ys[0]);
+                for (size_t i = 1; i < ys.size(); ++i)
+                    p.lineTo (cx + rad[i] * f, ys[i]);
+                g.strokePath (p, juce::PathStrokeType (0.9f));
+            }
+
+            g.setColour (accent_.base.withAlpha (hot ? 0.95f : (lit ? 0.78f : 0.42f)));
+            for (int side : { 1, -1 })
+            {
+                juce::Path p;
+                p.startNewSubPath (cx + rad[0] * (float) side, ys[0]);
+                for (size_t i = 1; i < ys.size(); ++i)
+                    p.lineTo (cx + rad[i] * (float) side, ys[i]);
+                g.strokePath (p, juce::PathStrokeType (hot ? 1.6f : 1.2f));
+            }
+
+            // ---- the mouth ---------------------------------------------------
+            //  The top ellipse is what makes the shape read as a volume rather
+            //  than as a filled profile: it is the one curve that is not on the
+            //  silhouette.
+            const float rTop = rad[0];
+            g.setColour (accent_.base.withAlpha (lit ? 0.55f : 0.30f));
+            g.drawEllipse (cx - rTop, ys[0] - rTop * 0.16f, rTop * 2.0f, rTop * 0.32f, 1.0f);
+
+            // ---- below -60 dB -------------------------------------------------
+            //  The network is still ringing down there, it is just no longer
+            //  what T60 measures. A dotted line rather than nothing, so the
+            //  empty half of a short-room picture reads as "the tail ends here"
+            //  and not as "this half is broken".
+            {
+                juce::Path src, dashed;
+                src.startNewSubPath (cx, yFor (t60));
+                src.lineTo (cx, r.getBottom());
+
+                const float dash[] = { 2.0f, 3.0f };
+                juce::PathStrokeType (1.0f).createDashedStroke (dashed, src, dash, 2);
+
+                g.setColour (accent_.base.withAlpha (lit ? 0.24f : 0.13f));
+                g.strokePath (dashed, juce::PathStrokeType (1.0f));
+            }
+        }
+
+        // ---- the three numbers, standing still ------------------------------
+        //  They used to be chips drawn over the curve, which meant they moved
+        //  with the picture and had to be read against whatever was behind them.
+        //  In a column of their own they can be read at a glance, which is the
+        //  difference between a picture you look at and a picture you measure.
+        void drawReadouts (juce::Graphics& g, juce::Rectangle<float> r, bool lit)
+        {
+            g.setColour (osui::kBody.withAlpha (lit ? 0.14f : 0.09f));
+            g.drawLine (r.getX(), r.getY() + 6.0f, r.getX(), r.getBottom() - 6.0f, 1.0f);
+
+            struct Line { const char* label; juce::String value; };
+            const Line lines[] = {
+                { "T60",          timeText (shown_.t60) },
+                { "ECHO SPACING", timeText (shown_.spacing) },
+                { "PRE-DELAY",    timeText (shown_.preDelay) },
+            };
+
+            const float slot = r.getHeight() / 3.0f;
+
+            for (int i = 0; i < 3; ++i)
+            {
+                const float y = r.getY() + slot * (float) i;
+
+                g.setFont (osui::uifont::font (8.0f));
+                g.setColour (osui::kOffText.withAlpha (lit ? 0.52f : 0.36f));
+                g.drawText (lines[i].label,
+                            juce::Rectangle<float> (r.getX() + 6.0f, y + 1.0f, r.getWidth() - 8.0f, 10.0f),
+                            juce::Justification::centredLeft, false);
+
+                g.setFont (osui::uifont::font (12.0f));
+                g.setColour (osui::kBody.withAlpha (lit ? 0.92f : 0.55f));
+                g.drawText (lines[i].value,
+                            juce::Rectangle<float> (r.getX() + 6.0f, y + 12.0f, r.getWidth() - 8.0f, 15.0f),
+                            juce::Justification::centredLeft, false);
+            }
         }
 
     private:
-        //  The three things this picture can move, plus nothing.
-        enum class Part { none, spacing, decay, preDelay };
+        //  What this picture can move: the body (both axes at once), the three
+        //  handles on the curve, and nothing.
+        enum class Part { none, body, spacing, decay, preDelay };
 
         static std::string paramFor (Part p)
         {
@@ -15434,6 +15643,43 @@ namespace osui
                 case Part::preDelay: return "reverb_delay";
                 default:             return "reverb_size";
             }
+        }
+
+        //  Where the three zones are. Split here rather than in paint() because
+        //  hitTest has to land in exactly the same rectangles the paint used,
+        //  and a second copy of this arithmetic is how a handle ends up drawn in
+        //  one place and grabbable in another.
+        //
+        //  Proportions rather than fixed widths off the measurements taken on
+        //  the installed build (2026-11-18): the detail band gives the picture
+        //  492 px, of which the body takes 156 and the readouts 123. Two of the
+        //  three are capped so the picture still reads when the knob drawer is
+        //  shut and the plot is 880 wide: a body wider than 1.45 x its own
+        //  height stops being a body and becomes a wall, and the numbers do not
+        //  need more room just because there is more room.
+        struct Zones
+        {
+            juce::Rectangle<float> barrel, curve, readouts;
+        };
+
+        Zones zonesOf (juce::Rectangle<float> r) const
+        {
+            Zones z;
+
+            //  Below this the three zones would each be a smudge: the card.
+            if (r.getWidth() < 340.0f)
+            {
+                z.curve = r;
+                return z;
+            }
+
+            const float readW = juce::jmin (124.0f, r.getWidth() * 0.24f);
+            const float bodyW = juce::jmin (r.getWidth() * 0.32f, r.getHeight() * 1.45f);
+
+            z.barrel = r.removeFromLeft (bodyW).reduced (2.0f, 0.0f);
+            z.readouts = r.removeFromRight (readW).reduced (5.0f, 2.0f);
+            z.curve = r.reduced (6.0f, 0.0f);
+            return z;
         }
 
         //  Where the plot's pixels are, in the two units the settings are in.
@@ -15524,13 +15770,13 @@ namespace osui
             return juce::String (juce::roundToInt (secs * 1000.0f)) + " ms";
         }
 
-        Geo geometry() const
+        Geo geometry (juce::Rectangle<float> r) const
         {
             Geo g;
-            g.left = plot_.getX();
-            g.right = plot_.getRight();
-            g.top = plot_.getY();
-            g.bottom = plot_.getBottom();
+            g.left = r.getX();
+            g.right = r.getRight();
+            g.top = r.getY();
+            g.bottom = r.getBottom();
             g.preX = g.xFor (shown_.preDelay);
             g.endX = g.xFor (shown_.preDelay + shown_.t60);
             return g;
@@ -15541,7 +15787,21 @@ namespace osui
             if (! plot_.contains (at))
                 return Part::none;
 
-            const Geo g = geometry();
+            const Zones z = zonesOf (plot_);
+
+            //  The body owns its whole rectangle: it is the one part of the
+            //  picture with no handle inside it, so there is nothing for a
+            //  pointer there to mean other than "this object".
+            if (z.barrel.contains (at))
+                return Part::body;
+
+            //  The readout column is a label, not a control. Missing before it
+            //  existed: without this, a click on "8.00 s" would grab the stems
+            //  and drag size.
+            if (! z.curve.contains (at))
+                return Part::none;
+
+            const Geo g = geometry (z.curve);
 
             //  The right edge first: it is the outermost handle and the only one
             //  that can sit under the pointer without ambiguity, since the row of
@@ -15579,8 +15839,8 @@ namespace osui
         static constexpr const char* kIdleTip =
             "The tail's length and the echoes inside it, from size and decay time";
         static constexpr const char* kLiveTip =
-            "Drag the stems apart for size, the right edge for decay time, "
-            "the left upright for the pre-delay; right-click to modulate";
+            "Drag the body for size and decay, the curve's right edge for decay "
+            "time, its left upright for the pre-delay; right-click to modulate";
 
         Settings shown_;
         fxdrag::Pull pull_;
