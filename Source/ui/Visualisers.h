@@ -16977,19 +16977,20 @@ namespace osui
                 setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
 
             setIdleTip (on ? "Drag the centre line up and down for the drive - its height is the drive."
-                             " The strip below it: sideways moves the filter's corner, up and down"
-                             " sharpens it. The top row picks the shaper and switches the filter"
-                             " before or after it"
+                             " The wash over the picture is the filter: the grip on its foot slides"
+                             " sideways with the corner, and the wheel over it sharpens it."
+                             " The top row picks the shaper and switches the filter before or after it"
                            : "What this distortion does to a wave, from its own settings");
         }
 
         //  Where the rail sits: the plot's full height less a margin, so the puck
         //  is never cut in half at either end of the range.
         //
-        //  Two handles, and they are in two different pictures. Handle 0 is the
-        //  drive rail on the transfer curve; handle 1 is the filter's corner on
-        //  the magnitude strip below it, where one drag edits two numbers at once
-        //  - the hand's x is the corner's frequency, its y is the resonance.
+        //  Two handles, in one picture. Handle 0 is the drive rail on the transfer
+        //  curve; handle 1 is the filter's corner on the picture's foot, and since
+        //  2026-11-18 that drag is horizontal only - the resonance went to the
+        //  wheel and the drawer dial, because the vertical axis up here is the
+        //  rail's.
         void rebuildGrabs() override
         {
             //  A bypassed pedal has no handles, and that is a ruling rather than
@@ -17019,8 +17020,9 @@ namespace osui
 
             //  Only when the filter is in the chain. A handle on a filter the
             //  engine is not running is a control that moves a number nobody can
-            //  hear, and the strip says why it is inert by lying flat at 0dB.
-            if (freq_.getWidth() > 8.0f && filterInChain())
+            //  hear, and the layer says why it is inert by not being drawn at
+            //  all.
+            if (layer_.getWidth() > 8.0f && filterInChain())
                 next.push_back ({ cornerPoint(),
                                   { {}, gatePrefix_ + "filter_cutoff" },
                                   gatePrefix_ + "filter_cutoff", "filter_cutoff" });
@@ -17029,9 +17031,10 @@ namespace osui
         }
 
         //  A rail is grabbed anywhere up and down it, not within 12px of a point:
-        //  the thing the hand is aiming at is the line, and the line is 109px
-        //  tall. Written as a strip rather than by turning on grabsAnywhere(),
-        //  because that flag also locks the gesture to the axis it starts on -
+        //  the thing the hand is aiming at is the line, and the line is 97px
+        //  tall in a 113px picture. Written as a strip rather than by turning on
+        //  grabsAnywhere(), because that flag also locks the gesture to the axis
+        //  it starts on -
         //  and this picture has only one axis, so a drag that began horizontally
         //  would be locked to the empty one and do nothing at all.
         int grabAt (juce::Point<float> p) const override
@@ -17039,11 +17042,12 @@ namespace osui
             if (grabs().empty() || ! editable())
                 return -1;
 
-            //  The whole strip is handle 1. There is one thing to pull down
-            //  there and it is 30px tall, so "within 12px of the puck" would be
-            //  most of the strip anyway - and the puck is the corner, which the
-            //  hand can see. 2px of slack above and below is the hairline.
-            if (grabs().size() > 1 && freq_.expanded (0.0f, kFreqGap).contains (p))
+            //  The grip first, before the rail: the corner's x can land on the
+            //  centre line, and the rail owns that whole column - so without
+            //  this order a press on the grip becomes a drive drag. This is the
+            //  one place the rail does not get its full height (12px around the
+            //  corner's x, 18px up from the picture's foot).
+            if (grabs().size() > 1 && gripZone().contains (p))
                 return 1;
 
             const auto& h = grabs()[0];
@@ -17125,13 +17129,16 @@ namespace osui
         }
 
         //  The wheel, for the last half decibel: a notch is 0.5 dB, so a hundred
-        //  and twenty of them cross the range, and one pixel of a 109px rail is
-        //  0.55 dB - the wheel is the finer of the two and the one a hand
-        //  reaches for when it wants 6.5 rather than 6.
+        //  and twenty of them cross the range, and one pixel of the rail is
+        //  0.62 dB (60dB over the 97px the rail is inset to in a 113px picture)
+        //  - the wheel is the finer of the two and the one a hand reaches for
+        //  when it wants 6.5 rather than 6.
         //
-        //  On the strip it turns the resonance, because that is the number the
-        //  drag cannot set finely: 30px of travel has to cover 30dB of peak, so
-        //  one pixel of a 30px strip is a tenth of the whole dial.
+        //  On the grip it turns the resonance, and since the drag gave that axis
+        //  up (see moveCorner) this is the only way to set Q on the picture at
+        //  all: a notch is 2% of the dial, which is finer than the 30px of
+        //  two-axis drag this replaces ever managed. The drawer's
+        //  `filter_resonance` dial is the other entry point and is unchanged.
         bool wheelGrab (int h, int steps) override
         {
             if (h < 0 || h >= (int) grabs().size())
@@ -17144,79 +17151,49 @@ namespace osui
             return fxview::nudge (proc_, gatePrefix_ + "drive", 0.5f * (float) steps);
         }
 
-        //  A drag on the strip's puck, with both axes live at once - the gesture
-        //  every EQ on the market has trained hands for: sideways moves the
-        //  corner, up and down sharpens it.
+        //  A drag on the grip: sideways moves the corner, and **nothing else**
+        //  (erra, 2026-11-18, "选择一").
         //
-        //  Both axes are drawn at 1:1 against the picture, not against the
-        //  parameter's range, and this is the only way either of them stays under
-        //  the pointer:
+        //  It used to be two axes at once - the gesture every EQ has trained
+        //  hands for - because the corner lived in its own 30px strip. Once the
+        //  filter became a layer over the picture that y axis collided with the
+        //  drive rail, which owns the vertical gesture on the whole centre
+        //  column: one pixel down would have been both "less drive" and "less Q"
+        //  depending on whether the hand was 6px left or right. The resonance
+        //  therefore leaves the drag and stays where it already was reachable
+        //  twice over: the wheel on this grip (`wheelGrab`, 2% a notch - which
+        //  always was the finer of the two) and `filter_resonance` in the drawer.
         //
-        //  x is logarithmic in frequency, so a fraction-of-range step gains 7% on
-        //  a long drag (the F.FX corner was measured doing exactly that before it
-        //  was fixed) - the step has to go out through hzForX and back through
-        //  noteForHz, which is what makes the corner land where the hand is.
-        //
-        //  y is drawn in dB, and the puck sits at 20*log10(Q) - the pass band
-        //  gain of a second-order section at its corner, which is the peak. So
-        //  the step is dB per pixel of *this strip*, and the resonance follows by
-        //  inverting Q = lerp(0.5, 16, r^3) (digital_svf.cpp:233-235). Mapping
-        //  the y axis as a fraction of 0..1 instead would run the pointer ahead
-        //  of the puck by 2x: the whole 30dB of peak only covers half the strip.
+        //  x is drawn at 1:1 against the picture, not as a fraction of the
+        //  parameter's range, because a log-frequency axis makes a
+        //  fraction-of-range step gain 7% on a long drag (the F.FX corner was
+        //  measured doing exactly that before it was fixed). The step goes out
+        //  through hzForX and back through noteForHz, which is what makes the
+        //  corner land where the hand is.
         bool moveCorner (juce::Point<int> delta)
         {
+            if (delta.x == 0)
+                return false;
+
             //  Read live, not from shown_: shown_ is what the last timer tick
             //  saw, and a drag delivers several of these between ticks. Building
             //  each step on a stale value makes the corner creep behind the hand,
             //  which is exactly the complaint this gesture has to not earn.
-            const float cut0  = engineRawValue (proc_, gatePrefix_ + "filter_cutoff");
-            const float reso0 = engineRawValue (proc_, gatePrefix_ + "filter_resonance");
+            const float cut0 = engineRawValue (proc_, gatePrefix_ + "filter_cutoff");
 
-            bool any = false;
+            const float hz = fxview::hzForNoteValue (cut0);
+            const float fromX = fxview::xForHz (layer_, (double) hz);
+            const double toHz = fxview::hzForX (layer_, fromX + (float) delta.x);
+            const float toNote = fxview::noteForHz (toHz);
 
-            if (delta.x != 0)
-            {
-                const float hz = fxview::hzForNoteValue (cut0);
-                const float fromX = fxview::xForHz (freq_, (double) hz);
-                const double toHz = fxview::hzForX (freq_, fromX + (float) delta.x);
-                const float toNote = fxview::noteForHz (toHz);
-
-                any |= fxview::nudge (proc_, gatePrefix_ + "filter_cutoff", toNote - cut0);
-            }
-
-            if (delta.y != 0)
-            {
-                //  Half speed, and this is a compromise the strip's height
-                //  forces rather than a preference. The peak runs from -6.02dB
-                //  (Q=0.5) to +24.08dB (Q=16) - 30dB of travel - inside a strip
-                //  whose window is 60dB tall, so the puck can only ever move
-                //  half the strip. At 1:1 the whole resonance dial would be 15px
-                //  of drag, which is a dial that cannot be set. Halving it gives
-                //  the hand 30px and keeps the puck moving the right way by the
-                //  right proportion; the wheel (2% a notch) is what a hand uses
-                //  for the last few percent.
-                const double dbPerPx = kResoDragGain * (kRespTop - kRespBottom)
-                                     / (double) juce::jmax (1.0f, freq_.getHeight());
-                //  respDb at the corner is already 20*log10(Q) - the section's
-                //  pass band gain - so the peak is that and nothing else. Adding
-                //  kResoMinDb to it (the first version did) double-counts the
-                //  Q=0.5 case and makes every drag under-shoot by 6dB.
-                const double peak = 20.0 * std::log10 (qForReso ((double) reso0));
-                const double want = juce::jlimit (kResoMinDb, kResoMaxDb,
-                                                  peak - (double) delta.y * dbPerPx);
-                const double q = std::pow (10.0, want / 20.0);
-                const double t = juce::jlimit (0.0, 1.0, (q - kQMin) / (kQMax - kQMin));
-
-                any |= fxview::nudge (proc_, gatePrefix_ + "filter_resonance",
-                                      (float) (std::cbrt (t) - (double) reso0));
-            }
+            const bool any = fxview::nudge (proc_, gatePrefix_ + "filter_cutoff", toNote - cut0);
 
             if (any && moddrag::traceEnabled())
                 moddrag::trace ("cornerdrag  " + juce::String (gatePrefix_)
                                 + "  dx " + juce::String (delta.x)
                                 + "  dy " + juce::String (delta.y)
-                                + "  strip " + juce::String ((int) freq_.getWidth())
-                                + "x" + juce::String ((int) freq_.getHeight())
+                                + "  layer " + juce::String ((int) layer_.getWidth())
+                                + "x" + juce::String ((int) layer_.getHeight())
                                 + "  cut " + juce::String (engineRawValue (proc_, gatePrefix_ + "filter_cutoff"), 2)
                                 + "  reso " + juce::String (engineRawValue (proc_, gatePrefix_ + "filter_resonance"), 3));
 
@@ -17231,9 +17208,9 @@ namespace osui
         //  drive           a number a curve can show            -> the rail
         //  type            a list of six                        -> the head row
         //  filter_order    where the filter sits in the chain   -> the head row
-        //  filter_cutoff   a frequency                          -> the strip
-        //  filter_resonance a peak height                       -> the strip
-        //  filter_blend    which side of the corner survives    -> the strip
+        //  filter_cutoff   a frequency                          -> the grip (a drag)
+        //  filter_resonance a peak height                       -> the wash (a wheel)
+        //  filter_blend    which side of the corner survives    -> the wash
         //
         //  All five continuous ones also exist as dials (see distortionLayout) but
         //  the two above do not: the picture answers "what is happening", the dial
@@ -17268,20 +17245,43 @@ namespace osui
             //  the pedal, where a 16px chip would be a third of the picture and
             //  none of it would be pressable. Same rule as the rail.
             header_ = {};
-            freq_ = {};
+            layer_ = {};
             if (editable())
             {
                 header_ = plot_.removeFromTop (kHeaderH);
 
-                //  The filter's own story, below the shaper's: the transfer
-                //  curve says what the shaping does to one cycle, the magnitude
-                //  strip says what the filter either side of it does to the
-                //  spectrum. They are two different quantities and they get two
-                //  different rectangles - never one picture with two vertical
-                //  scales, which is how an EQ that draws a wave gets read as a
-                //  wave that has been EQ'd.
-                freq_ = plot_.removeFromBottom (kFreqH);
-                plot_.removeFromBottom (kFreqGap);
+                //  The filter, as a *layer* rather than as a second picture
+                //  (erra, 2026-11-18). This deliberately overrules the note that
+                //  used to stand here, so read both before restoring it.
+                //
+                //  The old note said the two quantities must never share a
+                //  rectangle, because one picture with two vertical scales is
+                //  how a wave gets read as a wave that has been EQ'd. It was
+                //  right about the danger and wrong about the cure. As a 30px
+                //  strip the filter was a *second box*: its own plate, its own
+                //  border, 60dB squeezed into 2dB/px, a full-size handle taking
+                //  40% of its height, and the corner permanently in the right
+                //  29% of the width (measured: docs/G1_MEASURED.md 12). On the
+                //  glass it read as a control bolted under the picture rather
+                //  than as part of it - and it charged the transfer curve 33 of
+                //  the band's 131.
+                //
+                //  What makes sharing honest is what the layer refuses to be: no
+                //  response curve, no dB axis, no ticks, no numbers until the
+                //  pointer is on it. At rest it is one thing - a wash over the
+                //  part of the spectrum the filter takes away - and a wash is a
+                //  statement about a region, not a measurement against the
+                //  picture's own axes. The curve gets all 113px back, which is
+                //  what kHeaderH's note already promised before the strip took
+                //  them.
+                //
+                //  The cost, written down so it is not discovered later: the
+                //  filter's x is frequency and the curve's x is input level, so
+                //  the two never share an axis. The layer is drawn underneath
+                //  everything and only ever says "this side is being cut"; where
+                //  the corner *is* gets said by the ticks, and only on hover.
+                layer_ = plot_.withTop (plot_.getBottom()
+                                        - std::round (plot_.getHeight() * kLayerFraction));
 
                 layoutHeader();
                 rebuildGrabs();
@@ -17326,15 +17326,31 @@ namespace osui
                 repaint (headerHitBox().toNearestInt());
             }
 
+            //  The frequency ticks are the picture's only hover-only mark, so
+            //  "is the pointer in the picture" has to be a fact the paint can
+            //  read. Repainted whole rather than in a band: the ticks are three
+            //  1px lines plus three words and the wash under them does not
+            //  change, so a partial repaint would have to be the plot anyway.
+            {
+                const bool in = plot_.contains (e.position.toFloat());
+                if (in != pointerIn_)
+                {
+                    pointerIn_ = in;
+                    repaint();
+                }
+            }
+
             //  Three cursors, because the picture does three things: the head
-            //  row is buttons, the strip is a two-axis puck, the curve is a
-            //  one-axis rail. A hand that moves from the rail to the strip and
+            //  row is buttons, the grip is a sideways drag, the curve is a
+            //  one-axis rail. A hand that moves from the rail to the grip and
             //  keeps the same up-down arrow has been told the wrong thing about
-            //  what the drag will do.
+            //  what the drag will do - and now that the grip only moves sideways
+            //  (erra, 2026-11-18: resonance is the wheel's and the drawer dial's)
+            //  the honest cursor is the left-right one.
             if (hot_ != Hot::none)
                 setMouseCursor (juce::MouseCursor::PointingHandCursor);
-            else if (freq_.contains (e.position.toFloat()) && grabs().size() > 1)
-                setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+            else if (grabs().size() > 1 && gripZone().contains (e.position.toFloat()))
+                setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
             else
                 setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
         }
@@ -17346,6 +17362,11 @@ namespace osui
             {
                 hot_ = Hot::none;
                 repaint (header_.toNearestInt());
+            }
+            if (pointerIn_)
+            {
+                pointerIn_ = false;
+                repaint();
             }
             setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
         }
@@ -17422,26 +17443,49 @@ namespace osui
                                 + "  miss-x " + juce::String (grabAt ({ plot_.getRight() - 4.0f, plot_.getCentreY() })));
             }
 
-            //  The strip's own proof, and it needs its own flag because the
+            //  The grip's own proof, and it needs its own flag because the
             //  handle only exists while the filter is in the chain: the pedal
             //  ships with ORDER = OFF, so a run that started there has no corner
             //  to drag. Setting PRE from outside and letting the next tick find
             //  it is what makes this reachable without a hand.
             //
-            //  Both axes are checked against the picture rather than against the
-            //  parameters, because "does the puck stay under the pointer" is the
-            //  property that was wrong on the F.FX corner (a 60px drag moved the
-            //  ring 64.2px, the 7% that log-frequency axes cost when a drag is
-            //  stepped in fractions of range).
+            //  Three things are checked, and only the first one is about the
+            //  drag:
+            //
+            //    1. the grip lands under the pointer (60px of drag moves it 60px
+            //       - log-frequency axes cost 7% when a drag is stepped in
+            //       fractions of range, which is what the F.FX corner was
+            //       measured doing);
+            //    2. a *vertical* drag changes nothing at all, because the
+            //       resonance left this gesture (erra, 2026-11-18);
+            //    3. the wash moves by the same dx as the grip - the wash is the
+            //       only thing on this picture that says where the corner is, so
+            //       a wash that lags the parameter would be a picture that lies.
             if (! selftestCorner_ && std::getenv ("ERRA_FX_SELFTEST") != nullptr
                 && editable() && grabs().size() > 1)
             {
                 selftestCorner_ = true;
 
+                //  The leading edge of the wash, i.e. the first column the
+                //  filter takes 12dB off - half of kTintSpanDb, which is far
+                //  enough into the wash that a rounding step cannot move it.
+                auto washEdge = [this] (juce::Rectangle<float> rr)
+                {
+                    const int w = (int) std::ceil (rr.getWidth());
+                    for (int i = 0; i <= w; ++i)
+                    {
+                        const float x = rr.getX() + (float) i;
+                        if (-respDb (fxview::hzForX (rr, x)) >= 12.0)
+                            return x;
+                    }
+                    return -1.0f;
+                };
+
                 const float c0 = engineRawValue (proc_, gatePrefix_ + "filter_cutoff");
                 const float r0 = engineRawValue (proc_, gatePrefix_ + "filter_resonance");
                 const float x0 = grabs()[1].at.x;
                 const float y0 = grabs()[1].at.y;
+                const float w0 = washEdge (plot_);
 
                 moveGrab (1, { 60, 0 });
                 moveGrab (1, { 0, -20 });
@@ -17458,6 +17502,7 @@ namespace osui
                 const float r1 = shown_.reso;
                 const float x1 = grabs()[1].at.x;
                 const float y1 = grabs()[1].at.y;
+                const float w1 = washEdge (plot_);
 
                 moddrag::trace ("corner-selftest  cut " + juce::String (c0, 2)
                                 + " -> " + juce::String (c1, 2)
@@ -17465,14 +17510,18 @@ namespace osui
                                 + "  (moved " + juce::String (x1 - x0, 1) + " for dx 60)"
                                 + "  reso " + juce::String (r0, 3)
                                 + " -> " + juce::String (r1, 3)
+                                + "  (moved " + juce::String (r1 - r0, 3) + " for dy -20)"
                                 + "  y " + juce::String (y0, 1) + " -> " + juce::String (y1, 1)
-                                + "  (moved " + juce::String (y1 - y0, 1) + " for dy -20)"
-                                + "  strip " + juce::String ((int) freq_.getWidth())
-                                + "x" + juce::String ((int) freq_.getHeight())
+                                + "  layer " + juce::String ((int) layer_.getWidth())
+                                + "x" + juce::String ((int) layer_.getHeight())
+                                + "  wash " + juce::String (w0, 1)
+                                + " -> " + juce::String (w1, 1)
+                                + "  (moved " + juce::String (w1 - w0, 1) + ")"
                                 + "  peak " + juce::String (respDb (fxview::hzForNoteValue (c1)), 2)
                                 + " dB  q " + juce::String (qForReso ((double) r1), 2)
-                                + "  hit " + juce::String (grabAt (freq_.getCentre()))
-                                + "  miss " + juce::String (grabAt ({ freq_.getCentreX(), freq_.getBottom() + 20.0f }))
+                                + "  hit " + juce::String (grabAt (cornerPoint()))
+                                + "  miss " + juce::String (grabAt ({ plot_.getX() + 6.0f,
+                                                                      plot_.getCentreY() }))
                                 //  Where a drag from the LFO panel would land.
                                 //  Without destinationAt these three were all
                                 //  empty and the pedal silently refused every
@@ -17480,7 +17529,7 @@ namespace osui
                                 //  indistinguishable from "the engine does not
                                 //  take modulation here".
                                 + "  drop-rail " + juce::String (destinationAt (plot_.getCentre().toInt()))
-                                + "  drop-strip " + juce::String (destinationAt (freq_.getCentre().toInt()))
+                                + "  drop-grip " + juce::String (destinationAt (cornerPoint().toInt()))
                                 + "  drop-out " + juce::String (destinationAt ({ 4, 4 })));
             }
 
@@ -17502,9 +17551,11 @@ namespace osui
             //  share a pixel.
             drawHeader (g);
 
-            //  Same rule at the other end: the magnitude strip was taken off the
-            //  bottom of plot_, so it is drawn here but owns no pixel of `r`.
-            drawFreqStrip (g);
+            //  The filter's wash goes down first, under everything: the axes,
+            //  the rail and the curve are all drawn after it, so the curve stays
+            //  crisp and its own colour instead of being tinted by the region it
+            //  happens to cross.
+            drawFilterLayer (g, r);
 
             // These axes are the wave, not the spectrum, so this picture does not
             // use fxview's frequency window: the input runs the full width from
@@ -17663,8 +17714,8 @@ namespace osui
         //  of the travel - a handle drawn on the plot's edge loses half of
         //  itself, and a control that looks cut off looks broken rather than
         //  extreme. kRailHalfWidth is the strip the hand can land in: 28px wide
-        //  by the rail's full 109px, against the 12px circle the base class
-        //  tests, which on a 962px picture is 1.2% of the width.
+        //  by the rail's full 97px, against the 12px circle the base class
+        //  tests, which on a 964px picture is 1.5% of the width.
         static constexpr float kRailInset = 8.0f;
         static constexpr float kRailHalfWidth = 14.0f;
 
@@ -17676,35 +17727,36 @@ namespace osui
         static constexpr float kHeaderH = 18.0f;
         static constexpr int kTypeCount = 6;
 
-        //  The magnitude strip, off the bottom: 30px, and the 3px above it is
-        //  what stops two curves from looking like one picture with two vertical
-        //  scales. The transfer curve keeps 82 of the band's 131 - less than the
-        //  115 it had before, and it is the strip that buys it. Its second-order
-        //  shape does not need 115: an input ramp drawn into 82px still shows
-        //  the knees, and the strip is where this pedal's remaining four
-        //  parameters live.
-        static constexpr float kFreqH = 30.0f;
-        static constexpr float kFreqGap = 3.0f;
-        static constexpr float kFreqInset = 3.0f;
+        //  The layer: not cut off the picture, measured down from its foot. The
+        //  wash is full height - a filter takes frequencies out of the whole
+        //  spectrum, not out of the bottom third - but everything *drawn* lives
+        //  down here: the three ticks, their words, the corner's chip and the
+        //  grip. 55% gives that 62px of a 113px picture, 20 more than the old
+        //  strip had, and leaves 51px of curve above it. It is also the
+        //  rectangle the frequency axis is read against (xForHz/hzForX), which
+        //  is sound because its width is the picture's.
+        static constexpr float kLayerFraction = 0.55f;
 
-        //  The strip's level window. Not DbWindow::filterMagnitude (24/-48): the
-        //  resonance tops out at Q = 16, which is +24.08dB at the corner, so that
-        //  window would clip the very peak the strip exists to show. 26/-34
-        //  leaves 2dB of headroom over the highest peak and still puts a 30dB
-        //  peak range across half the strip - 0.5px per dB, 15px of travel for
-        //  the whole resonance dial.
-        static constexpr double kRespTop = 26.0;
-        static constexpr double kRespBottom = -34.0;
+        //  The grip: a handle on the picture's foot, and the box a hand aims at.
+        //  20 wide by 18 tall rather than square: the target is a point on a
+        //  line, the drag is horizontal, and 20px is what survives the 0.75
+        //  scaling as a 15px screen target. kGripLift keeps the 12px circle
+        //  whole - centred on the edge it would lose its lower half.
+        static constexpr float kGripHalfW = 10.0f;
+        static constexpr float kGripH = 18.0f;
+        static constexpr float kGripLift = 6.0f;
 
-        //  DigitalSvf's own bounds (digital_svf.h:26-27), and the corner's pass
-        //  band gain at each of them.
+        //  DigitalSvf's own bounds (digital_svf.h:26-27). The Q range still
+        //  matters here - it is what makes the corner's response, and therefore
+        //  the hardness of the wash's edge, what it is.
         static constexpr double kQMin = 0.5, kQMax = 16.0;
-        static constexpr double kResoMinDb = -6.0206;      // 20*log10(0.5)
-        static constexpr double kResoMaxDb = 24.0824;      // 20*log10(16)
 
-        //  See moveCorner: the peak can only cross half the strip, so the drag
-        //  is halved to give the hand a usable 30px over the dial.
-        static constexpr double kResoDragGain = 0.5;
+        //  How deep the wash goes and over how many dB it ramps there: 24dB is
+        //  "as much as this filter takes away and still passes something", past
+        //  which the tint is flat at its maximum rather than getting arbitrarily
+        //  dark. Alpha rather than colour, so the wash sits on any skin.
+        static constexpr float kTintMax = 0.10f;
+        static constexpr double kTintSpanDb = 24.0;
 
         static double qForReso (double reso)
         {
@@ -17726,7 +17778,9 @@ namespace osui
         //  (digital_svf.cpp:293-298). Because low^2 + band^2 = 1 while the two
         //  meet, the sum at the corner is exactly unity in every blend position,
         //  and the section's corner gain is Q - so the peak is 20*log10(Q)
-        //  whatever the blend is, and the strip's puck is that peak.
+        //  whatever the blend is. That peak is what makes the wash's edge hard at
+        //  high Q and soft at low Q: it is the only thing on the picture that
+        //  carries the resonance at all.
         //
         //  The three sections are summed as complex responses, not as magnitudes:
         //  low pass and high pass are 180 degrees apart below/above the corner,
@@ -17753,36 +17807,29 @@ namespace osui
             return 20.0 * std::log10 (juce::jmax (1.0e-6, num / juce::jmax (1.0e-6, den)));
         }
 
-        float yForRespDb (double db) const
-        {
-            const double t = (kRespTop - juce::jlimit (kRespBottom, kRespTop, db))
-                           / (kRespTop - kRespBottom);
-            return freq_.getY() + freq_.getHeight() * (float) t;
-        }
-
         float xForCutoff() const
         {
-            return fxview::xForHz (freq_, fxview::hzForNoteValue (shown_.cutoffNote));
+            return fxview::xForHz (layer_, fxview::hzForNoteValue (shown_.cutoffNote));
         }
 
-        //  The puck: on the corner, at the peak. y is the response *at* the
-        //  corner rather than a fraction of the resonance range, which is the
-        //  same rule the F.FX ring follows - the dot has to sit on the line it
-        //  names or the picture reads as something you look at.
+        //  The grip: the corner's frequency, standing on the picture's foot.
         //
-        //  Held 6px clear of both edges. A full resonance puts the peak at
-        //  +24.08dB in a window that tops out at 26, which is 0.96px from the
-        //  strip's ceiling - so the puck was drawn half outside the frame at
-        //  exactly the setting a hand reaches when it wants to hear the
-        //  resonance. The curve still runs to the edge (that is what "the peak
-        //  is off this window's top" looks like); only the thing the hand holds
-        //  is kept whole.
+        //  It used to sit at the peak - +24.08dB at full resonance, 0.96px from
+        //  the old strip's ceiling, which is why the old version had to clamp it
+        //  6px clear and why the dot stopped sitting on the line it names at
+        //  exactly the setting a hand reaches for. On the foot there is nothing
+        //  to clamp: the vertical axis up there belongs to the drive rail, and a
+        //  corner is a position on the spectrum, not a level.
         juce::Point<float> cornerPoint() const
         {
-            const double hz = fxview::hzForNoteValue (shown_.cutoffNote);
-            const float y = juce::jlimit (freq_.getY() + 6.0f, freq_.getBottom() - 6.0f,
-                                          yForRespDb (respDb (hz)));
-            return { xForCutoff(), y };
+            return { xForCutoff(), plot_.getBottom() - kGripLift };
+        }
+
+        juce::Rectangle<float> gripZone() const
+        {
+            const float cx = xForCutoff();
+            return { cx - kGripHalfW, plot_.getBottom() - kGripH,
+                     kGripHalfW * 2.0f, kGripH };
         }
 
         void layoutHeader()
@@ -18017,103 +18064,132 @@ namespace osui
             }
         }
 
-        //  The filter, as a strip under the curve - the second picture this
-        //  pedal owns, and the reason its drawer can go away.
+        //  The filter, as a wash inside the curve's own picture (erra,
+        //  2026-11-18). It used to be a second box under this one.
         //
-        //  Three of the four parameters are geometry here: the corner's
-        //  frequency is where the peak stands, the resonance is how high it
-        //  stands, and the blend is which side of it survives (low pass leaves
-        //  the left flat, high pass the right, band pass neither). The fourth -
-        //  whether the filter is in the chain at all - is the head row's switch,
-        //  and it is drawn rather than implied: when it is OFF the strip lies
-        //  flat on 0dB in a dashed line, because that is what a filter nobody
-        //  is running does to a spectrum.
-        void drawFreqStrip (juce::Graphics& g)
+        //  What it draws, in order: a wash over the part of the spectrum the
+        //  filter takes away, then - only while the pointer is in the picture -
+        //  a three-tick frequency scale and, on the grip, the corner's own
+        //  reading. What it does *not* draw is a response curve, a 0dB line, a
+        //  dB axis or a border: every one of those is what made the old strip
+        //  read as a second chart with a second vertical scale underneath the
+        //  first, which is the thing `resized()` has the long note about.
+        //
+        //  The wash is driven by the response itself rather than by a hand-drawn
+        //  feather, and that one decision does four jobs:
+        //
+        //    alpha(x) = kTintMax * clamp(-respDb(hz(x)) / kTintSpanDb, 0, 1)
+        //
+        //  1. low pass / band pass / high pass all come out right with no special
+        //     cases - LP washes the right, HP the left, BP both sides and leaves
+        //     a clear slot around the corner;
+        //  2. the resonance needs no separate mark: Q steepens the response, and
+        //     a steeper response is a harder edge on the wash, so the same 10%
+        //     reads sharp at Q 16 and soft at Q 0.5;
+        //  3. the depth of the wash says how much is being taken (it saturates at
+        //     -24dB, so the far end of a low pass is uniform rather than
+        //     arbitrarily dark);
+        //  4. there is no constant to tune and no shape that can disagree with
+        //     what the engine is actually doing.
+        //
+        //  Nothing is drawn when the filter is out of the chain: a wash at 0%
+        //  everywhere would be the old strip's dashed "inert" line by another
+        //  name, and the head row already says OFF in words.
+        void drawFilterLayer (juce::Graphics& g, juce::Rectangle<float> r)
         {
-            if (freq_.getWidth() < 40.0f || freq_.getHeight() < 10.0f)
+            if (! editable() || ! shown_.on || ! filterInChain())
+                return;
+            if (layer_.getWidth() < 40.0f || r.getWidth() < 40.0f)
                 return;
 
-            const auto r = freq_;
-            const bool live = filterInChain();
+            //  Eight alpha steps rather than one rectangle per column: a wash
+            //  that changes every pixel is ~960 fills a frame, which shows up as
+            //  a stutter while the grip is being dragged. At 10% the eye cannot
+            //  tell eight bands from a ramp, and the run-merging below means at
+            //  most nine fills in the common case.
+            constexpr int kBandSteps = 8;
+            const int w = (int) std::ceil (r.getWidth());
 
-            g.setColour (osui::kBody.withAlpha (0.045f));
-            g.fillRoundedRectangle (r, 3.0f);
-            g.setColour (osui::kBody.withAlpha (0.11f));
-            g.drawRoundedRectangle (r, 3.0f, 1.0f);
-
-            //  Unity. On a live filter it is a hairline the curve is read
-            //  against; on an idle one it *is* the picture, so it is drawn as the
-            //  dashed line the whole strip becomes - a 0.15 hairline under a
-            //  0.22 dash measured as a 6-step delta on a light skin, which is a
-            //  strip that reads as an empty box rather than as a filter doing
-            //  nothing.
-            const float zeroY = yForRespDb (0.0);
-
-            if (! live)
+            int runStart = 0, runBand = -1;
+            auto flush = [&] (int endX)
             {
-                g.setColour (osui::kBody.withAlpha (0.34f));
-                for (float x = r.getX() + 4.0f; x < r.getRight() - 4.0f; x += 7.0f)
-                    g.drawLine (x, zeroY, juce::jmin (x + 4.0f, r.getRight() - 4.0f), zeroY, 1.2f);
-                return;
-            }
+                if (runBand > 0 && endX > runStart)
+                {
+                    g.setColour (accent_.base.withAlpha (kTintMax * (float) runBand
+                                                         / (float) kBandSteps));
+                    g.fillRect ((float) (r.getX() + (float) runStart), r.getY(),
+                                (float) (endX - runStart), r.getHeight());
+                }
+            };
 
-            g.setColour (osui::kBody.withAlpha (0.15f));
-            g.drawHorizontalLine ((int) zeroY, r.getX() + 2.0f, r.getRight() - 2.0f);
-
-            juce::Path p;
-            const int steps = juce::jmax (48, (int) r.getWidth());
-            for (int i = 0; i <= steps; ++i)
+            for (int i = 0; i <= w; ++i)
             {
-                const float x = r.getX() + r.getWidth() * (float) i / (float) steps;
-                const float y = yForRespDb (respDb (fxview::hzForX (r, x)));
+                const float x = r.getX() + (float) i;
+                const double db = respDb (fxview::hzForX (r, x));
+                const int band = juce::jlimit (0, kBandSteps,
+                                               (int) std::ceil (-db / kTintSpanDb
+                                                                * (double) kBandSteps));
 
-                if (i == 0) p.startNewSubPath (x, y);
-                else        p.lineTo (x, y);
+                if (band != runBand)
+                {
+                    flush (i);
+                    runBand = band;
+                    runStart = i;
+                }
             }
-
-            //  Filled back to unity rather than to the floor: what a filter does
-            //  is add and remove energy relative to the input, so the area
-            //  between the curve and 0dB is the thing worth seeing. Filling to
-            //  the bottom would paint a low pass as a solid block and say nothing
-            //  about where it starts to roll.
-            juce::Path filled (p);
-            filled.lineTo (r.getRight(), zeroY);
-            filled.lineTo (r.getX(), zeroY);
-            filled.closeSubPath();
-
-            g.setColour (accent_.base.withAlpha (neu::areaAlpha (0.12f)));
-            g.fillPath (filled);
-            g.setColour (accent_.base.withAlpha (0.85f));
-            g.strokePath (p, juce::PathStrokeType (1.3f, juce::PathStrokeType::curved,
-                                                        juce::PathStrokeType::rounded));
+            flush (w + 1);
 
             if (! grabs().empty() && grabs().size() > 1)
             {
                 const auto at = grabs()[1].at;
+                const bool live = hovered() == 1 || grabbed() == 1;
 
-                //  The corner itself, as a hairline: on a pure low or high pass
-                //  the peak is the only landmark on the strip, and the puck sits
-                //  on it - the line is what makes "the knob is at 1.2k" readable
-                //  without a number.
-                g.setColour (accent_.base.withAlpha (0.18f));
-                g.drawVerticalLine ((int) at.x, r.getY() + 1.0f, r.getBottom() - 1.0f);
-
-                const bool live2 = hovered() == 1 || grabbed() == 1;
-                if (live2)
+                //  The scale, and only while the pointer is in the picture: at
+                //  rest a frequency axis floating over a transfer curve is
+                //  exactly the second reading this whole change is removing.
+                //  100 / 1k / 10k are the three every hand already knows, and
+                //  they are enough to place the corner by eye - the number
+                //  itself is on the grip's chip, where it is exact.
+                if (pointerIn_ || grabbed() == 1)
                 {
-                    const juce::String hz = fxview::hzText (fxview::hzForNoteValue (shown_.cutoffNote));
-                    const juce::String text = hz + "   Q " + juce::String (qForReso (shown_.reso), 1);
+                    g.setFont (osui::labelFont (10.0f));
+
+                    static const double kTicks[] = { 100.0, 1000.0, 10000.0 };
+                    static const char* const kTickNames[] = { "100", "1k", "10k" };
+
+                    for (int i = 0; i < 3; ++i)
+                    {
+                        const float x = fxview::xForHz (r, kTicks[i]);
+                        if (x < r.getX() + 2.0f || x > r.getRight() - 2.0f)
+                            continue;
+
+                        g.setColour (osui::kBody.withAlpha (0.34f));
+                        g.drawLine (x, r.getBottom() - 5.0f, x, r.getBottom(), 1.0f);
+
+                        //  The word sits to the right of its tick and above the
+                        //  grip's own band, so the two never fight for the same
+                        //  pixels.
+                        g.setColour (osui::kBodyText.withAlpha (0.52f));
+                        g.drawText (kTickNames[i],
+                                    juce::Rectangle<float> (x + 3.0f, r.getBottom() - 18.0f,
+                                                            30.0f, 12.0f),
+                                    juce::Justification::centredLeft, false);
+                    }
+                }
+
+                //  The corner's own reading, on the grip: the one number the
+                //  ticks cannot give exactly. Narrower than the old strip's chip
+                //  because there is no second axis to name - Q is a parameter
+                //  here, not a height.
+                if (live)
+                {
+                    const juce::String text = fxview::hzText (fxview::hzForNoteValue (shown_.cutoffNote))
+                                            + "   Q " + juce::String (qForReso (shown_.reso), 1);
 
                     g.setFont (osui::labelFont (10.0f));
-                    const float w = g.getCurrentFont().getStringWidthFloat (text) + 10.0f;
-                    auto chip = juce::Rectangle<float> (at.x + 10.0f, at.y - 7.0f, w, 14.0f)
-                                    .constrainedWithin (getLocalBounds().toFloat().reduced (1.0f));
-
-                    //  Above the puck when there is no room below - the corner
-                    //  of a low pass sits near the top of the strip, and a chip
-                    //  clamped inward from there would land on its own curve.
-                    if (chip.getBottom() > freq_.getBottom())
-                        chip.setY (at.y - 17.0f);
+                    const float cw = g.getCurrentFont().getStringWidthFloat (text) + 10.0f;
+                    auto chip = juce::Rectangle<float> (at.x + 10.0f, at.y - 22.0f, cw, 14.0f)
+                                    .constrainedWithin (r.reduced (1.0f));
 
                     g.setColour (osui::kTextBg.withAlpha (0.88f));
                     g.fillRoundedRectangle (chip, 3.0f);
@@ -18121,13 +18197,17 @@ namespace osui
                     g.drawText (text, chip, juce::Justification::centred, false);
                 }
 
+                //  The grip is a handle like the rail's - same call, same size -
+                //  because it is the same kind of thing: a point the hand holds.
+                //  It stands on the picture's foot rather than at the peak, so a
+                //  resonance of Q 16 has nothing to push out of the frame.
                 fxview::drawHandle (g, at, accent_.base, hovered() == 1);
 
-                //  One ring for the two parameters this puck stands for. The
+                //  One ring for the two parameters this grip stands for. The
                 //  corner is the one it is named after, so a connection there
-                //  wins the colour; a resonance-only connection borrows the
-                //  ring rather than going unmarked, because "something else is
-                //  moving this" is the fact worth seeing at a glance.
+                //  wins the colour; a resonance-only connection borrows the ring
+                //  rather than going unmarked, because "something else is moving
+                //  this" is the fact worth seeing at a glance.
                 juce::Colour mod = modulationColour (gatePrefix_ + "filter_cutoff");
                 if (mod.isTransparent())
                     mod = modulationColour (gatePrefix_ + "filter_resonance");
@@ -18160,9 +18240,10 @@ namespace osui
             int type = 0;
             bool on = true;
 
-            //  The filter half of the pedal, which the strip below draws. Read
-            //  on every sync even when the strip is not editable, because the
-            //  card's copy draws the same picture and takes no input.
+            //  The filter half of the pedal, which the wash draws. Read on
+            //  every sync even when the wash is not drawn (the card's copy and a
+            //  pedal that is off both skip it), because `sameAs` below is what
+            //  decides whether the picture has to be redrawn at all.
             float cutoffNote = 80.0f;       // midi note, 8..136 (SerumTables.h:1367)
             float reso = 0.5f;              // 0..1 (1369)
             float blend = 0.0f;             // 0..2, and 0 is pure low pass (1366)
@@ -18256,8 +18337,9 @@ namespace osui
 
         std::string gatePrefix_;
         juce::Rectangle<float> header_, typeBox_, typePrev_, typeNext_, typeMid_, typeName_, orderBox_;
-        juce::Rectangle<float> freq_;
+        juce::Rectangle<float> layer_;      //  the filter's band inside the picture, not a pane
         Hot hot_ = Hot::none;
+        bool pointerIn_ = false;            //  the ticks only exist while the pointer is
         float railTop_ = 0.0f;
         float railBottom_ = 0.0f;
         bool selftest_ = false;
