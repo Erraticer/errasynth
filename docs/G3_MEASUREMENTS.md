@@ -353,3 +353,76 @@ head `ba7ef0f`，备份后缀 `.bak-1605`（exe / vst3 / 公共槽 vst3 / dll / 
 md5 源与落点三处全对：exe `574116…`、vst3 `a78a7e…`（D 盘 = 公共槽）、dll `025955…`。
 装机版复验 `eq_inst1605_*`：卡片只有曲线 + 填充 + 单位线，细节带三圆点 /
 三段文字 / `100 1k 10k` / 频谱全在。
+
+## 十、2026-11-18：频谱闪烁 + MODE 开关下的 gain
+
+### 1. "输入显示一直闪"：弹道只有快升 + 纯衰减
+
+旧代码（`updateSpectrum`）：
+
+```cpp
+const float now = target > was ? target : was * 0.72f;
+```
+
+上升**立即**、下降**无视 target** 只乘常数。编辑器是 30Hz ⇒ 0.72/帧 = **-2.8dB/帧**。
+一个稳定音符的 FFT 读数本来就会在两三 dB 内抖，抖上去立刻顶满、下一帧又掉下去
+⇒ 同一列在 30Hz 上下跳，看起来就是闪。
+
+新代码：
+
+```cpp
+const float now = was + (target - was) * (target > was ? 0.55f : 0.15f);
+```
+
+两端都向 target 靠拢（0.15/帧 ≈ 190ms release），与 `AnalysisSpectrumView`
+的 `shown * 0.82f + target * 0.18f` 同一形状。上升仍快（0.55/帧 ≈ 60ms）。
+
+**实测**（`_ws/_eq_flicker.py`，14 帧 @90ms，220Hz 音符，阈值 12/255）：
+
+| 版本 | 帧间变化像素（>12） | (>2) |
+|---|---|---|
+| 旧（装机版 16:05） | 0.80% / 0.75%（两次）| — |
+| 新 | **0.00%** | **0.00%** |
+
+0.00% 不等于冻住：静音时频谱仍会消失（`eq_mode3_silent` 无频谱），
+按住时有频谱 —— 只是稳态下不再变。
+
+### 2. MODE 打开后 gain 不动：引擎那三支滤波器没接 gain
+
+`equalizer_module.cpp` 的 `init()`：
+
+| 滤波器 | 接了什么 |
+|---|---|
+| `high_pass_`（LOW MODE） | cutoff、resonance —— **没有 gain** |
+| `notch_`（BAND MODE） | cutoff、resonance —— **没有 gain** |
+| `low_pass_`（HIGH MODE） | cutoff、resonance —— **没有 gain** |
+| `low_shelf_` / `band_shelf_` / `high_shelf_`（MODE 关） | 三者都接 gain |
+
+所以 MODE 开时 gain 对**声音**和**曲线**都不起作用，而 reso 接在同一个滤波器的
+`kResonance` 上，所以调 reso 曲线会变 —— erra 看到的就是这个。
+
+顺带一条：`DigitalSvf::setupFilter` 里 `post_multiply_ = gain_amplitude / sqrt(drive)`
+在所有风格都会乘，只有 `kShelving` 覆盖成 1.0 ⇒ 真要把 gain 接上去，整条信号会
+整体抬降（"整体增益"，不是 band 增益）。erra 选的是**按惯例禁用**。
+
+### 3. 实现（UI-only，引擎没动）
+
+- `rebuildGrabs`：`dead = bs.hasMode && bs.mode` ⇒ 点的 y 落在 unity、
+  `axes.down` 置空（`fxdrag::apply` 跳过空名），水平轴保留。
+- `drawBandLabels`：`dead` 时打印 `LOW --`，不打印一个没发生的 dB。
+- tooltip 写明"开了 MODE 的 band 只能水平拖"。
+
+### 4. 实测（`_ws/_eq_mode_drag.py`，一次按下走 L 形：34px 横向 + 46px 向上）
+
+| 状态 | cutoff | gain |
+|---|---|---|
+| MODE 关（Shelf） | 45.0 → 52.71 | 7.0 → **15.0** |
+| MODE 开（High Pass） | 45.0 → 52.71 | 7.0 → **7.0**（同一笔里的 dy=-32 被丢弃）|
+
+同一笔拖拽、同一个手柄：横向照样改 corner，纵向在 MODE 关时改 gain、MODE 开时
+什么也不做。这就是"轴不见了"而不是"手势坏了"。
+
+### 5. 图
+
+`eq_mode_compare.png`（上 MODE off / 下 MODE on）、`eq_mode3_held_band3x.png`、
+`flicker_before_frame0.png` / `flicker_after_frame0.png`。
