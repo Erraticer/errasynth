@@ -12526,14 +12526,7 @@ namespace osui
         //  number back at the hand instead of stating where the band is.
         void rebuildGrabs() override
         {
-            //  Off is no dot. The band is still drawn - thin, under the word -
-            //  because a switched-out band still has a shape worth reading, but
-            //  there is nothing to pull: the pedal is not running, so a handle
-            //  would be an invitation to edit a value nothing is listening to.
-            //  Same rule as the distortion's corner, and asked here rather than
-            //  at each draw site, so the picture and the hit test cannot
-            //  disagree.
-            if (! editable() || ! shown_.on || plot_.getWidth() < 8.0f)
+            if (! editable() || plot_.getWidth() < 8.0f)
             {
                 setGrabs ({});
                 return;
@@ -12611,15 +12604,16 @@ namespace osui
 
             // Off, drawn the way a switched-out filter curve is: a thin line,
             // the word, no fill. The pedal's LED is the switch; this says which
-            // way it is thrown. No dot: rebuildGrabs clears it while the band is
-            // off, so the return below is the whole story and this draw site
-            // does not have to ask again.
+            // way it is thrown.
             if (! shown_.on)
             {
                 fxview::drawBypassed (g, r);
                 g.setColour (accent_.base.withAlpha (0.75f));
                 g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved,
                                                             juce::PathStrokeType::rounded));
+
+                if (! grabs().empty())
+                    fxview::drawHandle (g, grabs()[0].at, accent_.base, hovered() == 0);
                 return;
             }
 
@@ -13241,7 +13235,14 @@ namespace osui
         //  means the middle band.
         void rebuildGrabs() override
         {
-            if (! editable() || plot_.getWidth() < 8.0f)
+            //  Off is no dots. The three curves are still drawn - thin, under
+            //  the word - because a switched-out EQ still has a shape worth
+            //  reading, but there is nothing to pull: the pedal is not running,
+            //  so a handle would be an invitation to edit a value nothing is
+            //  listening to. Asked here rather than at the draw site so the
+            //  picture and the hit test cannot disagree. Same rule as the
+            //  distortion's corner and the chorus band's dot.
+            if (! editable() || ! shown_.on || plot_.getWidth() < 8.0f)
             {
                 setGrabs ({});
                 return;
@@ -13398,11 +13399,10 @@ namespace osui
                 g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved,
                                                             juce::PathStrokeType::rounded));
 
-                // The handles stay: a switched-out EQ still knows where its three
-                // bands are, and the dials beside it still edit them.
-                for (int i = 0; i < (int) grabs().size(); ++i)
-                    fxview::drawHandle (g, grabs()[(size_t) i].at, accent_.base, hovered() == i);
-
+                // No dots: rebuildGrabs clears them while the pedal is off, so
+                // this branch has nothing to hide. The words stay - a band's
+                // name and gain are still true switched out, and they are what
+                // the three lines are told apart by.
                 drawBandLabels (g, r);
                 return;
             }
@@ -13446,11 +13446,17 @@ namespace osui
 
             g.setFont (osui::labelFont (8.5f));
 
-            const int n = juce::jmin ((int) grabs().size(), (int) shown_.bands.size());
-            for (int i = 0; i < n && i < (int) bands_.size(); ++i)
+            const int n = juce::jmin ((int) shown_.bands.size(), (int) bands_.size());
+            for (int i = 0; i < n; ++i)
             {
                 const BandSettings& bs = shown_.bands[(size_t) i];
-                const juce::Point<float> at = grabs()[(size_t) i].at;
+                //  Placed from the band's own numbers, not from grabs: the dots
+                //  are cleared while the pedal is off, and the word above a band
+                //  is still true then - it is what tells the three lines apart.
+                //  Same arithmetic rebuildGrabs uses for the dot, so the two sit
+                //  on one point in either state.
+                const juce::Point<float> at = { fxview::xForHz (r, (double) bs.hz()),
+                                                fxview::yForDb (r, (double) bs.gain, window_) };
 
                 const char* name = bands_[(size_t) i].prefix == "eq_band_" ? "MID"
                                  : (bands_[(size_t) i].prefix == "eq_low_" ? "LOW" : "HIGH");
