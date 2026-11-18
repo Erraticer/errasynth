@@ -13385,7 +13385,7 @@ namespace osui
         //    control has to put unity in the middle; a signal level spans the
         //    whole 78dB under full scale. Mapping the spectrum into the gain
         //    window would clip every bar at the top of the box. So the bars get
-        //    -78..0 dBFS over the full height, the way an analyser is read, and
+        //    -78..+6 dBFS over the full height, the way an analyser is read, and
         //    they are drawn first and faintly: a backdrop, not a second curve
         //    competing with the one being edited.
         //
@@ -13519,7 +13519,7 @@ namespace osui
 
                 const float db = 20.0f * std::log10 (peak * scale + 1.0e-9f);
                 const float target = juce::jlimit (0.0f, 1.0f,
-                                                   (db - kScopeFloorDb) / (0.0f - kScopeFloorDb));
+                                                   (db - kScopeFloorDb) / (kScopeTopDb - kScopeFloorDb));
 
                 //  Up fast, down slow - the same ballistics the module rack's
                 //  spectrum uses. A bar that fell as fast as the transform
@@ -13658,17 +13658,22 @@ namespace osui
         //  Bars rather than a filled curve, because the two are read
         //  differently: a filled outline says "the spectrum is this shape" and
         //  invites measuring it against the curve, while a bar graph reads as a
-        //  level per band and stays behind the line it is context for. One and
-        //  a half pixels of gap is enough to see the bars as bars at 56 of them
-        //  across 500px, and small enough that the low decades do not turn into
-        //  a comb of hairlines.
+        //  level per band and stays behind the line it is context for. A third
+        //  of the pitch is left as gap so the bars read as bars at 56 of them
+        //  across 500px.
+        //
+        //  Each bar fades downwards and is capped by one solid pixel. The
+        //  gradient is what keeps a loud passage from turning the backdrop into
+        //  a second fill under the curve (a flat block of 56 columns does read
+        //  as one shape), and the cap is what makes the level an edge rather
+        //  than "where the colour happened to run out".
         void drawSpectrum (juce::Graphics& g, juce::Rectangle<float> r, float base)
         {
             if (! shown_.on || ! lit_)
                 return;
 
             const float pitch = r.getWidth() / (float) kBars;
-            const float barW  = juce::jmax (1.0f, pitch - 1.5f);
+            const float barW  = juce::jmax (1.0f, pitch * 0.68f);
             const float tall  = base - r.getY();
 
             for (int b = 0; b < kBars; ++b)
@@ -13677,22 +13682,23 @@ namespace osui
                 const float h = v * tall;
 
                 //  Under a pixel there is nothing to draw: the bar graph has a
-                //  78dB range in ~120px, so the last two pixels of it are -76dB
-                //  and below - quieter than the plate itself.
+                //  84dB range in ~120px, so the last pixel of it is -83dB and
+                //  below - quieter than the plate itself.
                 if (h < 1.0f)
                     continue;
 
-                const float x = r.getX() + (float) b * pitch;
+                const juce::Rectangle<float> bar (r.getX() + (float) b * pitch,
+                                                  base - h, barW, h);
 
-                //  Faint at the bottom, brighter at the top: the height already
-                //  says the level, and the alpha is what keeps a loud passage
-                //  from turning the backdrop into a second filling under the
-                //  curve. Both stay under what the curve is drawn at.
-                g.setColour (accent_.base.withAlpha (neu::areaAlpha (0.10f + 0.20f * v)));
-                g.fillRect (juce::Rectangle<float> (x, base - h, barW, h));
+                g.setGradientFill (juce::ColourGradient (accent_.base.withAlpha (0.42f),
+                                                         bar.getCentreX(), bar.getY(),
+                                                         accent_.base.withAlpha (0.05f),
+                                                         bar.getCentreX(), bar.getBottom(),
+                                                         false));
+                g.fillRect (bar);
 
-                g.setColour (accent_.base.withAlpha (0.30f + 0.35f * v));
-                g.fillRect (juce::Rectangle<float> (x, base - h, barW, 1.0f));
+                g.setColour (accent_.base.withAlpha (0.55f));
+                g.fillRect (juce::Rectangle<float> (bar.getX(), bar.getY(), barW, 1.0f));
             }
         }
 
@@ -13983,8 +13989,14 @@ namespace osui
 
         //  A signal level's own window. 78dB under full scale is where the
         //  module rack's spectrum puts its floor and where a master meter stops
-        //  being about level; below this a bar is sub-pixel anyway.
+        //  being about level; below this a bar is sub-pixel anyway. The top is
+        //  *above* full scale on purpose: a patch that peaks at -3dBFS would
+        //  otherwise put its loudest bar against the frame, and a graph whose
+        //  loudest reading touches its own border looks clipped whether it is
+        //  or not. 6dB of headroom is what a hardware analyser's faceplate has
+        //  above its 0 mark, for the same reason.
         static constexpr float kScopeFloorDb = -78.0f;
+        static constexpr float kScopeTopDb   = 6.0f;
 
         //  Below this the picture is the card's 89px copy, where 56 bars would
         //  be 1.6px wide and the transform would be spent on a placemat.
