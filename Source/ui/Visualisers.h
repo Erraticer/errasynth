@@ -15471,7 +15471,14 @@ namespace osui
             if (r.getWidth() < 24.0f || r.getHeight() < 24.0f)
                 return;
 
-            const float R = juce::jmin (r.getWidth() * 0.44f, r.getHeight() * 0.32f);
+            const float R = juce::jmin (r.getWidth() * 0.44f, r.getHeight() * 0.30f);
+            const float ry = R * 0.16f;
+
+            //  The mouth is an ellipse centred on the top of the axis, so half
+            //  of it sits above it. Inset the axis by that half rather than
+            //  clip the one curve that makes the shape read as a volume.
+            const juce::Rectangle<float> b = r.reduced (0.0f, ry + 1.0f);
+
             const float cx = r.getCentreX();
             const float t60 = juce::jlimit (Geo::kAxisMinSecs, Geo::kAxisMaxSecs,
                                             juce::jmax (1.0e-4f, shown_.t60));
@@ -15481,7 +15488,7 @@ namespace osui
             {
                 const float u = (float) std::log10 ((double) (juce::jlimit (Geo::kAxisMinSecs, Geo::kAxisMaxSecs, t)
                                                                  / Geo::kAxisMinSecs)) / Geo::kAxisDecades;
-                return r.getY() + r.getHeight() * juce::jlimit (0.0f, 1.0f, u);
+                return b.getY() + b.getHeight() * juce::jlimit (0.0f, 1.0f, u);
             };
 
             //  Sampled evenly along the *axis*, not evenly in time: evenly in
@@ -15523,7 +15530,7 @@ namespace osui
             //  place the picture has to show it. The row test is what keeps
             //  3300 echoes from being 3300 ellipses.
             const float step = juce::jmax (1.0e-4f, shown_.spacing);
-            const int rows = juce::jmax (1, (int) std::ceil (r.getHeight()));
+            const int rows = juce::jmax (1, (int) std::ceil (b.getHeight()));
             std::vector<char> used ((size_t) rows, 0);
 
             g.setColour (accent_.base.withAlpha (lit ? 0.24f : 0.14f));
@@ -15531,7 +15538,7 @@ namespace osui
             for (float t = step; t < t60 && guard-- > 0; t += step)
             {
                 const float y = yFor (t);
-                const int row = (int) (y - r.getY());
+                const int row = (int) (y - b.getY());
                 if (row < 0 || row >= rows || used[(size_t) row] != 0)
                     continue;
                 used[(size_t) row] = 1;
@@ -15583,7 +15590,7 @@ namespace osui
             {
                 juce::Path src, dashed;
                 src.startNewSubPath (cx, yFor (t60));
-                src.lineTo (cx, r.getBottom());
+                src.lineTo (cx, b.getBottom());
 
                 const float dash[] = { 2.0f, 3.0f };
                 juce::PathStrokeType (1.0f).createDashedStroke (dashed, src, dash, 2);
