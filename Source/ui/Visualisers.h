@@ -15038,15 +15038,21 @@ namespace osui
     //  offered were two shelf cutoffs and their two gains, while the twelve
     //  parameters that actually make a reverb had no picture at all.
     //
-    //  What it draws now is the decay. Time runs across on a *fixed*
-    //  logarithmic axis (10 ms .. 100 s), level (0 to -60 dB) down, the tail is
-    //  the T60 between them - an exponential curve on that axis - and the
-    //  network's own echoes stand on it as stems. Three handles, and each one is
-    //  a parameter the picture is made of:
+    //  What it draws now is the decay, twice: as a *length* on a fixed
+    //  logarithmic axis (10 ms .. 100 s) with the network's echoes standing on it
+    //  as stems, and as a *room* beside it - a wireframe chamber whose width is
+    //  `reverb_size` and whose height is `reverb_decay_time`. Four handles, and
+    //  each one is a parameter the picture is made of:
     //
-    //    stem spacing   `reverb_size`        19 ms .. 306 ms between echoes
+    //    the room       `reverb_size` + `reverb_decay_time`   width and height
     //    right edge     `reverb_decay_time`  how long the -60 dB takes
     //    left upright   `reverb_delay`       the gap before anything arrives
+    //
+    //  The room is the answer to "why does dragging only make it darker". It
+    //  used to wrap the decay envelope around an axis, which put decay on the
+    //  radius and left size with nothing to move but the ring spacing - so the
+    //  only visible change during a size drag was the hover tint. Radius belongs
+    //  to size: size is the one knob that means "how big is this space".
     //
     //  The axis is fixed because the first version stretched `pre_delay + t60`
     //  across the plot, which made the axis scale with the curve: 0.25 s, 1 s,
@@ -15072,17 +15078,16 @@ namespace osui
     //      container 0 channel 0 because a picture that fired four interleaved
     //      series would read as noise, and what has to be legible is the
     //      *spacing*, which all four scale by the same factor.
-    //    - The vertical axis is dB, so the envelope is a straight line: that is
-    //      what T60 means (60 dB of decay in T60 seconds), not a simplification.
-    //      A linear-amplitude version would bend it, and bend it differently at
-    //      every decay time, which is the opposite of an axis you can read.
+    //    - The vertical axis is dB, so level falls linearly in time: that is what
+    //      T60 means (60 dB of decay in T60 seconds), not a simplification. The
+    //      axis across is logarithmic, which is why the line is drawn as a curve
+    //      and steepens towards its end rather than running straight.
     //
     //  Chorus is drawn and not dragged. It sweeps the delay taps, so it shows as
     //  a tick across the top of each stem - the echoes arrive late or early by
-    //  an amount you can see - but its amount stays on the grid. Three handles
-    //  is a hand's worth; four in a 586px plot with two of them on the same axis
-    //  would be a coin toss, and the compressor's twelve-way hit test is the
-    //  precedent for what that costs.
+    //  an amount you can see - but its amount stays on the grid. A fifth handle
+    //  in a 586px plot would be a coin toss, and the compressor's twelve-way hit
+    //  test is the precedent for what that costs.
     class FxReverbView : public EngineView
     {
     public:
@@ -15237,25 +15242,28 @@ namespace osui
             if (r.getWidth() < 8.0f || r.getHeight() < 8.0f)
                 return;
 
-            //  Three zones when there is room for them: the body, which carries
-            //  the shape; the curve, which carries the ruler; and the readouts,
-            //  which carry the numbers. On a card (83 px) all three collapse
-            //  into the curve - see zonesOf().
+            //  Two zones when there is room for them: the room, which carries the
+            //  two shape parameters; and the curve, which carries the tail on a
+            //  time axis. On a card (83 px) the room is dropped and the curve
+            //  takes the whole strip - see zonesOf().
+            //
+            //  There used to be a third: a column of three numbers down the right
+            //  edge. It is gone. At 123 px wide and 131 tall the three labels and
+            //  their values overlapped each other into one unreadable block, and
+            //  every one of those numbers is already printed on the knob that
+            //  owns it.
             const Zones z = zonesOf (r);
 
             if (z.barrel.getWidth() > 40.0f)
                 drawBarrel (g, z.barrel, shown_.running);
 
-            drawCurve (g, z.curve, shown_.running, z.readouts.getWidth() < 1.0f);
-
-            if (z.readouts.getWidth() > 60.0f)
-                drawReadouts (g, z.readouts, shown_.running);
+            drawCurve (g, z.curve, shown_.running);
 
             if (! shown_.running)
                 fxview::drawBypassed (g, r);
         }
 
-        void drawCurve (juce::Graphics& g, juce::Rectangle<float> r, bool lit, bool chips)
+        void drawCurve (juce::Graphics& g, juce::Rectangle<float> r, bool lit)
         {
             const Geo geo = geometry (r);
             const float tail = juce::jmax (1.0e-4f, shown_.t60);
@@ -15414,241 +15422,109 @@ namespace osui
                 g.drawLine (geo.preX, r.getY(), geo.preX, r.getBottom(), 2.2f);
             }
 
-            // ---- what the two numbers are ------------------------------------
-            //  Only in the detail band. On the card (89 px) a caption is an
-            //  ellipsis over the curve already, and two numbers there would be
-            //  four characters of noise.
-            //
-            //  Each one gets a patch of the panel behind it. The envelope runs
-            //  corner to corner, so at some decay setting every label sits on the
-            //  line - and the first version proved it: at 1.00 s "76.6 ms apart"
-            //  was drawn straight through the line's start and could not be read
-            //  at all.
-            if (chips && r.getWidth() > 150.0f)
-            {
-                g.setFont (osui::uifont::font (9.0f));
-
-                //  A fixed width per label, not a measured one. Measuring came
-                //  out about a third of what drawText actually paints at this
-                //  font (uifont::font scales every height by the interface
-                //  scale, and the two paths disagree), so the measured box
-                //  clipped "306 ms apart" down to "306". Widths chosen from the
-                //  widest string each one can ever hold.
-                auto chip = [&] (const juce::String& text, float rightX, float y, float width)
-                {
-                    const juce::Rectangle<float> box (rightX - width, y, width, 13.0f);
-
-                    g.setColour (osui::kTextBg.withAlpha (0.90f));
-                    g.fillRoundedRectangle (box, 2.0f);
-                    g.setColour (osui::kOffText.withAlpha (lit ? 0.92f : 0.74f));
-                    g.drawText (text, box, juce::Justification::centredRight, false);
-                };
-
-                //  Both sit in the top-right corner, stacked. That corner is
-                //  still the one place a label can live without a backing patch
-                //  being read as part of the curve: the envelope starts at the
-                //  top-left and only ever descends, so the top-right is empty at
-                //  every setting. They are pinned to the *plot* rather than to
-                //  the decay handle now - on a fixed axis the handle can sit
-                //  half-way across, and a readout that followed it would land on
-                //  top of the stems it is describing.
-                //
-                //  The left-hand placement was tried first and drawn nothing:
-                //  the same chip call at `bottom - 12` and `bottom - 15` on a
-                //  125px plot put no pixels on the screen, while the identical
-                //  call at `top + 1` and `top + 13` renders both labels and the
-                //  trace confirms the rectangle is inside `r`. Something in this
-                //  view's bottom band swallows text and I have not found what.
-                chip (timeText (shown_.t60), r.getRight() - 6.0f, r.getY() + 1.0f, 74.0f);
-                chip (timeText (shown_.spacing) + " apart",
-                      r.getRight() - 6.0f, r.getY() + 14.0f, 136.0f);
-            }
         }
 
-        // ---- the body ------------------------------------------------------
-        //  The envelope as a solid of revolution.
+        // ---- the room ------------------------------------------------------
+        //  A chamber in wireframe, one knob per dimension:
         //
-        //  Radius is the level the tail has left, height is the same log time
-        //  axis the curve is drawn against - so this is not a second picture of
-        //  the reverb, it is the first one wrapped around an axis. Which is why
-        //  it earns the pixels: a decay is a *length* on a curve and a *taper*
-        //  here, and the taper is the thing a hand recognises without reading
-        //  a number off it. 0.25 s is a thimble at the top of the picture; 64 s
-        //  is a column that only closes at the bottom edge.
+        //      SIZE   -> radius    a bigger room is wider
+        //      DECAY  -> height    a longer tail is taller
         //
-        //  Not animated. A slow rotation was the ask and it is the one part of
-        //  it that costs the most - a 30 Hz repaint for as long as the pedal is
-        //  on screen - so it comes after the shape and the gestures are agreed,
-        //  not with them.
+        //  The previous drawing wrapped the decay envelope around an axis, so the
+        //  radius *was* the decay and `reverb_size` only moved the ring spacing a
+        //  couple of pixels. Dragging size changed nothing a hand could see - the
+        //  only thing that moved was the hover tint, which is what "it goes
+        //  darker instead of wider" was about. Radius belongs to size, because
+        //  size is the one knob that means "how big is this room".
+        //
+        //  One ring per echo, so ring density still reads as a small room against
+        //  a hall, and the rings dim towards the floor because that is the level
+        //  falling away. Not animated: 30 Hz for as long as the pedal is on
+        //  screen is a lot of power for a rotation.
         void drawBarrel (juce::Graphics& g, juce::Rectangle<float> r, bool lit)
         {
             if (r.getWidth() < 24.0f || r.getHeight() < 24.0f)
                 return;
 
-            const float R = juce::jmin (r.getWidth() * 0.44f, r.getHeight() * 0.30f);
-            const float ry = R * 0.16f;
-
-            //  The mouth is an ellipse centred on the top of the axis, so half
-            //  of it sits above it. Inset the axis by that half rather than
-            //  clip the one curve that makes the shape read as a volume.
-            const juce::Rectangle<float> b = r.reduced (0.0f, ry + 1.0f);
-
-            const float cx = r.getCentreX();
-            const float t60 = juce::jlimit (Geo::kAxisMinSecs, Geo::kAxisMaxSecs,
-                                            juce::jmax (1.0e-4f, shown_.t60));
             const bool hot = hover_ == Part::body;
+            const float cx = r.getCentreX();
 
-            auto yFor = [&] (float t)
-            {
-                const float u = (float) std::log10 ((double) (juce::jlimit (Geo::kAxisMinSecs, Geo::kAxisMaxSecs, t)
-                                                                 / Geo::kAxisMinSecs)) / Geo::kAxisDecades;
-                return b.getY() + b.getHeight() * juce::jlimit (0.0f, 1.0f, u);
-            };
+            //  size -> radius. 0.20..0.42 of the zone's width, so the widest room
+            //  still leaves its rim clear of both edges of the zone.
+            const float R = r.getWidth() * (0.20f + 0.22f * juce::jlimit (0.0f, 1.0f, shown_.size));
+            const float taper = 0.82f;      // the far end is a little narrower
+            const float ry = R * 0.20f;     // how open the mouth looks
 
-            //  Sampled evenly along the *axis*, not evenly in time: evenly in
-            //  time would spend 47 of 48 samples inside the last second.
-            std::vector<float> ys, rad;
-            const int steps = 40;
-            for (int i = 0; i <= steps; ++i)
+            //  decay -> height across the parameter's own twelve octaves
+            //  (15.6 ms .. 64 s): the shortest room is a squat disc, the longest
+            //  fills the zone. Never zero, because this object is also the handle
+            //  for both parameters and a shape with no height has nowhere to
+            //  grab.
+            const float t60 = juce::jlimit (0.015625f, 64.0f, juce::jmax (1.0e-4f, shown_.t60));
+            const float u = (float) (std::log2 ((double) t60 / 0.015625) / 12.0);
+            const float hMax = juce::jmax (8.0f, r.getHeight() - 2.0f * ry);
+            const float h = hMax * (0.34f + 0.66f * juce::jlimit (0.0f, 1.0f, u));
+
+            const float topY = r.getY() + ry;
+            const float botY = topY + h;
+            const float botR = R * taper;
+
+            auto radiusAt = [&] (float p) { return R + (botR - R) * p; };
+
+            // ---- the air inside ---------------------------------------------
+            //  The mouth's back half and the floor's front half are part of the
+            //  outline: without them the fill is a trapezium with two ellipses
+            //  stuck on it, which reads as a barrel seen from straight ahead
+            //  rather than as a volume seen from slightly above.
+            juce::Path volume;
+            volume.startNewSubPath (cx - R, topY);
+            volume.lineTo (cx - botR, botY);
+            volume.addArc (cx - botR, botY - ry * taper, botR * 2.0f, ry * taper * 2.0f,
+                           juce::MathConstants<float>::pi, 0.0f, true);
+            volume.lineTo (cx + R, topY);
+            volume.addArc (cx - R, topY - ry, R * 2.0f, ry * 2.0f,
+                           0.0f, -juce::MathConstants<float>::pi, true);
+            volume.closeSubPath();
+
+            g.setGradientFill (juce::ColourGradient (accent_.base.withAlpha (lit ? 0.13f : 0.07f),
+                                                     cx, topY,
+                                                     accent_.base.withAlpha (0.0f),
+                                                     cx, botY, false));
+            g.fillPath (volume);
+
+            // ---- one ring per echo -------------------------------------------
+            //  Capped at 22: at 64 s with a 19 ms loop there are 3300 of them, and
+            //  3300 ellipses a pixel apart is not a room, it is a fill. Below the
+            //  cap the count *is* the ring spacing, which is size.
+            const int rings = juce::jlimit (3, 22,
+                                            (int) std::round (t60 / juce::jmax (1.0e-4f, shown_.spacing)));
+
+            for (int i = 1; i < rings; ++i)
             {
-                const float t = Geo::kAxisMinSecs
-                              * std::pow (Geo::kAxisMaxSecs / Geo::kAxisMinSecs, (float) i / (float) steps);
-                if (t > t60)
-                    break;
-                ys.push_back (yFor (t));
-                rad.push_back ((1.0f - t / t60) * R);
+                const float p = (float) i / (float) rings;
+                const float rr = radiusAt (p);
+                const float y = topY + h * p;
+
+                g.setColour (accent_.base.withAlpha ((lit ? 0.26f : 0.14f) * (1.0f - 0.70f * p)));
+                g.drawEllipse (cx - rr, y - rr * 0.20f, rr * 2.0f, rr * 0.40f, 1.0f);
             }
 
-            if (ys.size() < 2)
-                return;
+            // ---- the walls ----------------------------------------------------
+            g.setColour (accent_.base.withAlpha (hot ? 0.95f : (lit ? 0.60f : 0.34f)));
+            g.drawLine (cx - R, topY, cx - botR, botY, hot ? 1.6f : 1.1f);
+            g.drawLine (cx + R, topY, cx + botR, botY, hot ? 1.6f : 1.1f);
 
-            ys.push_back (yFor (t60));
-            rad.push_back (0.0f);
+            // ---- the mouth and the floor --------------------------------------
+            //  The cavity is a whisker of accent so the rim reads as an opening
+            //  rather than as a line drawn across the top of the shape.
+            g.setColour (accent_.base.withAlpha (lit ? 0.07f : 0.04f));
+            g.fillEllipse (cx - R, topY - ry, R * 2.0f, ry * 2.0f);
 
-            // ---- the silhouette ----------------------------------------------
-            juce::Path body;
-            body.startNewSubPath (cx + rad[0], ys[0]);
-            for (size_t i = 1; i < ys.size(); ++i)
-                body.lineTo (cx + rad[i], ys[i]);
-            for (size_t i = ys.size(); i-- > 0;)
-                body.lineTo (cx - rad[i], ys[i]);
-            body.closeSubPath();
+            g.setColour (accent_.base.withAlpha (hot ? 0.95f : (lit ? 0.55f : 0.30f)));
+            g.drawEllipse (cx - R, topY - ry, R * 2.0f, ry * 2.0f, 1.1f);
 
-            g.setColour (accent_.base.withAlpha (lit ? 0.11f : 0.055f));
-            g.fillPath (body);
-
-            // ---- the echoes, as rings ----------------------------------------
-            //  The same spacing the curve draws as stems, read around the
-            //  circumference instead of along a ruler. Dense rings are a small
-            //  room, a handful of wide ones is a hall: that is size, in the one
-            //  place the picture has to show it. The row test is what keeps
-            //  3300 echoes from being 3300 ellipses.
-            const float step = juce::jmax (1.0e-4f, shown_.spacing);
-            const int rows = juce::jmax (1, (int) std::ceil (b.getHeight()));
-            std::vector<char> used ((size_t) rows, 0);
-
-            g.setColour (accent_.base.withAlpha (lit ? 0.24f : 0.14f));
-            int guard = 2048;
-            for (float t = step; t < t60 && guard-- > 0; t += step)
-            {
-                const float y = yFor (t);
-                const int row = (int) (y - b.getY());
-                if (row < 0 || row >= rows || used[(size_t) row] != 0)
-                    continue;
-                used[(size_t) row] = 1;
-
-                const float rr = (1.0f - t / t60) * R;
-                if (rr < 0.7f)
-                    break;
-
-                g.drawEllipse (cx - rr, y - rr * 0.16f, rr * 2.0f, rr * 0.32f, 1.0f);
-            }
-
-            // ---- the wall ----------------------------------------------------
-            //  Seven uprights at fixed angles. Without them a tapered stack of
-            //  rings is a lampshade; with them the same stack is a surface with
-            //  a near side and a far side.
-            g.setColour (accent_.base.withAlpha (lit ? 0.18f : 0.11f));
-            for (float f : { -0.62f, -0.31f, 0.0f, 0.31f, 0.62f })
-            {
-                juce::Path p;
-                p.startNewSubPath (cx + rad[0] * f, ys[0]);
-                for (size_t i = 1; i < ys.size(); ++i)
-                    p.lineTo (cx + rad[i] * f, ys[i]);
-                g.strokePath (p, juce::PathStrokeType (0.9f));
-            }
-
-            g.setColour (accent_.base.withAlpha (hot ? 0.95f : (lit ? 0.78f : 0.42f)));
-            for (int side : { 1, -1 })
-            {
-                juce::Path p;
-                p.startNewSubPath (cx + rad[0] * (float) side, ys[0]);
-                for (size_t i = 1; i < ys.size(); ++i)
-                    p.lineTo (cx + rad[i] * (float) side, ys[i]);
-                g.strokePath (p, juce::PathStrokeType (hot ? 1.6f : 1.2f));
-            }
-
-            // ---- the mouth ---------------------------------------------------
-            //  The top ellipse is what makes the shape read as a volume rather
-            //  than as a filled profile: it is the one curve that is not on the
-            //  silhouette.
-            const float rTop = rad[0];
-            g.setColour (accent_.base.withAlpha (lit ? 0.55f : 0.30f));
-            g.drawEllipse (cx - rTop, ys[0] - rTop * 0.16f, rTop * 2.0f, rTop * 0.32f, 1.0f);
-
-            // ---- below -60 dB -------------------------------------------------
-            //  The network is still ringing down there, it is just no longer
-            //  what T60 measures. A dotted line rather than nothing, so the
-            //  empty half of a short-room picture reads as "the tail ends here"
-            //  and not as "this half is broken".
-            {
-                juce::Path src, dashed;
-                src.startNewSubPath (cx, yFor (t60));
-                src.lineTo (cx, b.getBottom());
-
-                const float dash[] = { 2.0f, 3.0f };
-                juce::PathStrokeType (1.0f).createDashedStroke (dashed, src, dash, 2);
-
-                g.setColour (accent_.base.withAlpha (lit ? 0.24f : 0.13f));
-                g.strokePath (dashed, juce::PathStrokeType (1.0f));
-            }
-        }
-
-        // ---- the three numbers, standing still ------------------------------
-        //  They used to be chips drawn over the curve, which meant they moved
-        //  with the picture and had to be read against whatever was behind them.
-        //  In a column of their own they can be read at a glance, which is the
-        //  difference between a picture you look at and a picture you measure.
-        void drawReadouts (juce::Graphics& g, juce::Rectangle<float> r, bool lit)
-        {
-            g.setColour (osui::kBody.withAlpha (lit ? 0.14f : 0.09f));
-            g.drawLine (r.getX(), r.getY() + 6.0f, r.getX(), r.getBottom() - 6.0f, 1.0f);
-
-            struct Line { const char* label; juce::String value; };
-            const Line lines[] = {
-                { "T60",          timeText (shown_.t60) },
-                { "ECHO SPACING", timeText (shown_.spacing) },
-                { "PRE-DELAY",    timeText (shown_.preDelay) },
-            };
-
-            const float slot = r.getHeight() / 3.0f;
-
-            for (int i = 0; i < 3; ++i)
-            {
-                const float y = r.getY() + slot * (float) i;
-
-                g.setFont (osui::uifont::font (8.0f));
-                g.setColour (osui::kOffText.withAlpha (lit ? 0.52f : 0.36f));
-                g.drawText (lines[i].label,
-                            juce::Rectangle<float> (r.getX() + 6.0f, y + 1.0f, r.getWidth() - 8.0f, 10.0f),
-                            juce::Justification::centredLeft, false);
-
-                g.setFont (osui::uifont::font (12.0f));
-                g.setColour (osui::kBody.withAlpha (lit ? 0.92f : 0.55f));
-                g.drawText (lines[i].value,
-                            juce::Rectangle<float> (r.getX() + 6.0f, y + 12.0f, r.getWidth() - 8.0f, 15.0f),
-                            juce::Justification::centredLeft, false);
-            }
+            g.setColour (accent_.base.withAlpha (lit ? 0.32f : 0.17f));
+            g.drawEllipse (cx - botR, botY - ry * taper, botR * 2.0f, ry * taper * 2.0f, 1.0f);
         }
 
     private:
@@ -15666,39 +15542,36 @@ namespace osui
             }
         }
 
-        //  Where the three zones are. Split here rather than in paint() because
+        //  Where the two zones are. Split here rather than in paint() because
         //  hitTest has to land in exactly the same rectangles the paint used,
         //  and a second copy of this arithmetic is how a handle ends up drawn in
         //  one place and grabbable in another.
         //
-        //  Proportions rather than fixed widths off the measurements taken on
+        //  Proportions rather than fixed widths, off the measurements taken on
         //  the installed build (2026-11-18): the detail band gives the picture
-        //  492 px, of which the body takes 156 and the readouts 123. Two of the
-        //  three are capped so the picture still reads when the knob drawer is
-        //  shut and the plot is 880 wide: a body wider than 1.45 x its own
-        //  height stops being a body and becomes a wall, and the numbers do not
-        //  need more room just because there is more room.
+        //  492 px, of which the room takes a third. Capped against its own
+        //  height so the picture still reads when the knob drawer is shut and
+        //  the plot is 880 wide: a room wider than 1.35 x its height stops being
+        //  a room and becomes a wall.
         struct Zones
         {
-            juce::Rectangle<float> barrel, curve, readouts;
+            juce::Rectangle<float> barrel, curve;
         };
 
         Zones zonesOf (juce::Rectangle<float> r) const
         {
             Zones z;
 
-            //  Below this the three zones would each be a smudge: the card.
+            //  Below this two zones would each be a smudge: the card.
             if (r.getWidth() < 340.0f)
             {
                 z.curve = r;
                 return z;
             }
 
-            const float readW = juce::jmin (124.0f, r.getWidth() * 0.24f);
-            const float bodyW = juce::jmin (r.getWidth() * 0.32f, r.getHeight() * 1.45f);
+            const float bodyW = juce::jmin (r.getWidth() * 0.34f, r.getHeight() * 1.35f);
 
             z.barrel = r.removeFromLeft (bodyW).reduced (2.0f, 0.0f);
-            z.readouts = r.removeFromRight (readW).reduced (5.0f, 2.0f);
             z.curve = r.reduced (6.0f, 0.0f);
             return z;
         }
@@ -15784,13 +15657,6 @@ namespace osui
             return std::pow (2.0f, juce::jlimit (-6.0f, 6.0f, value));
         }
 
-        static juce::String timeText (float secs)
-        {
-            if (secs >= 1.0f)
-                return juce::String (secs, 2) + " s";
-            return juce::String (juce::roundToInt (secs * 1000.0f)) + " ms";
-        }
-
         Geo geometry (juce::Rectangle<float> r) const
         {
             Geo g;
@@ -15832,15 +15698,12 @@ namespace osui
             if (onRow && std::abs (at.x - g.endX) <= 9.0f)
                 return Part::decay;
 
-            //  The body owns its whole rectangle: it is the one part of the
+            //  The room owns its whole rectangle: it is the one part of the
             //  picture with no handle inside it, so there is nothing for a
             //  pointer there to mean other than "this object".
             if (z.barrel.contains (at))
                 return Part::body;
 
-            //  The readout column is a label, not a control. Missing before it
-            //  existed: without this, a click on "8.00 s" would grab the stems
-            //  and drag size.
             if (! z.curve.contains (at))
                 return Part::none;
 
@@ -15865,8 +15728,9 @@ namespace osui
         static constexpr const char* kIdleTip =
             "The tail's length and the echoes inside it, from size and decay time";
         static constexpr const char* kLiveTip =
-            "Drag the body for size and decay, the curve's right edge for decay "
-            "time, its left upright for the pre-delay; right-click to modulate";
+            "Drag the room for size (across) and decay (up and down), the curve's "
+            "right edge for decay time, its left upright for the pre-delay; "
+            "right-click to modulate";
 
         Settings shown_;
         fxdrag::Pull pull_;
