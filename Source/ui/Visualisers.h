@@ -15452,8 +15452,8 @@ namespace osui
             //  size -> radius. 0.20..0.42 of the zone's width, so the widest room
             //  still leaves its rim clear of both edges of the zone.
             const float R = r.getWidth() * (0.20f + 0.22f * juce::jlimit (0.0f, 1.0f, shown_.size));
-            const float taper = 0.82f;      // the far end is a little narrower
-            const float ry = R * 0.20f;     // how open the mouth looks
+            const float taper = 0.88f;      // the far end is a little narrower
+            const float ry = R * 0.17f;     // how open the mouth looks
 
             //  decay -> height across the parameter's own twelve octaves
             //  (15.6 ms .. 64 s): the shortest room is a squat disc, the longest
@@ -15496,7 +15496,7 @@ namespace osui
             //  Capped at 22: at 64 s with a 19 ms loop there are 3300 of them, and
             //  3300 ellipses a pixel apart is not a room, it is a fill. Below the
             //  cap the count *is* the ring spacing, which is size.
-            const int rings = juce::jlimit (3, 22,
+            const int rings = juce::jlimit (3, 16,
                                             (int) std::round (t60 / juce::jmax (1.0e-4f, shown_.spacing)));
 
             for (int i = 1; i < rings; ++i)
@@ -15505,8 +15505,8 @@ namespace osui
                 const float rr = radiusAt (p);
                 const float y = topY + h * p;
 
-                g.setColour (accent_.base.withAlpha ((lit ? 0.26f : 0.14f) * (1.0f - 0.70f * p)));
-                g.drawEllipse (cx - rr, y - rr * 0.20f, rr * 2.0f, rr * 0.40f, 1.0f);
+                g.setColour (accent_.base.withAlpha ((lit ? 0.22f : 0.12f) * (1.0f - 0.78f * p)));
+                g.drawEllipse (cx - rr, y - rr * 0.17f, rr * 2.0f, rr * 0.34f, 1.0f);
             }
 
             // ---- the walls ----------------------------------------------------
@@ -15515,16 +15515,39 @@ namespace osui
             g.drawLine (cx + R, topY, cx + botR, botY, hot ? 1.6f : 1.1f);
 
             // ---- the mouth and the floor --------------------------------------
-            //  The cavity is a whisker of accent so the rim reads as an opening
-            //  rather than as a line drawn across the top of the shape.
-            g.setColour (accent_.base.withAlpha (lit ? 0.07f : 0.04f));
-            g.fillEllipse (cx - R, topY - ry, R * 2.0f, ry * 2.0f);
+            //  The mouth is drawn as two arcs, not one ellipse: the near half is
+            //  the rim you would run a finger along and the far half is behind
+            //  it, and giving them the same weight is what made the first
+            //  version read as a line drawn across the top of a shape rather
+            //  than as an opening.
+            const juce::Rectangle<float> mouth (cx - R, topY - ry, R * 2.0f, ry * 2.0f);
 
-            g.setColour (accent_.base.withAlpha (hot ? 0.95f : (lit ? 0.55f : 0.30f)));
-            g.drawEllipse (cx - R, topY - ry, R * 2.0f, ry * 2.0f, 1.1f);
+            g.setColour (accent_.base.withAlpha (lit ? 0.055f : 0.03f));
+            g.fillEllipse (mouth);
 
-            g.setColour (accent_.base.withAlpha (lit ? 0.32f : 0.17f));
-            g.drawEllipse (cx - botR, botY - ry * taper, botR * 2.0f, ry * taper * 2.0f, 1.0f);
+            {
+                juce::Path back;
+                back.addArc (mouth.getX(), mouth.getY(), mouth.getWidth(), mouth.getHeight(),
+                             juce::MathConstants<float>::pi, juce::MathConstants<float>::twoPi, true);
+                g.setColour (accent_.base.withAlpha (lit ? 0.34f : 0.18f));
+                g.strokePath (back, juce::PathStrokeType (1.0f));
+
+                juce::Path front;
+                front.addArc (mouth.getX(), mouth.getY(), mouth.getWidth(), mouth.getHeight(),
+                              0.0f, juce::MathConstants<float>::pi, true);
+                g.setColour (accent_.base.withAlpha (hot ? 0.95f : (lit ? 0.62f : 0.32f)));
+                g.strokePath (front, juce::PathStrokeType (hot ? 1.5f : 1.1f));
+            }
+
+            //  The floor's far half is inside the body and invisible; only its
+            //  near half is a line you would actually see, and faintly at that.
+            {
+                juce::Path floorArc;
+                floorArc.addArc (cx - botR, botY - ry * taper, botR * 2.0f, ry * taper * 2.0f,
+                                 0.0f, juce::MathConstants<float>::pi, true);
+                g.setColour (accent_.base.withAlpha (lit ? 0.30f : 0.16f));
+                g.strokePath (floorArc, juce::PathStrokeType (1.0f));
+            }
         }
 
     private:
