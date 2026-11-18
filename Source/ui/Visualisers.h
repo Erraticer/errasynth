@@ -13372,13 +13372,19 @@ namespace osui
         //
         //  Three choices worth naming, because each one is a different picture:
         //
-        //   * Whose signal. This is *the EQ module's* output, not the synth's
-        //    master bus (vital::EqualizerModule keeps its own StereoMemory and
-        //    fills it after the mix, equalizer_module.cpp:177). Vital's own EQ
-        //    section reads the same buffer for its spectrogram
-        //    (equalizer_section.cpp:313), so the picture answers "what did the
-        //    three bands just do" rather than "what is the patch doing" - which
-        //    is the question the F.FX picture already answers on this page.
+        //   * Whose signal. The synth's master bus, not the EQ module's own
+        //    output (erra's call, and the bus is the better answer here): the
+        //    EQ sits late enough in the chain that its output *is* what leaves
+        //    the instrument, so a bump in the spectrum is a bump the listener
+        //    gets. The module-level buffer would answer "what did the three
+        //    bands just do" - a narrower question, and the one whose answer
+        //    stops moving the moment the pedal is switched out.
+        //
+        //    vital keeps this buffer itself: SynthBase::audio_memory_, filled
+        //    in writeAudio from engine_->output(0) (synth_base.cpp:603-614), the
+        //    same one vital's own GUI hands to its spectrogram
+        //    (synth_editor.cpp:33). 32768 samples (synth_constants.h:41), so an
+        //    8192-point transform has four windows of history to slide over.
         //
         //   * Its own window, not the curve's. The curve is drawn in the bands'
         //    gain window (+/-15dB, fxview::DbWindow::gain) because a gain
@@ -13389,34 +13395,45 @@ namespace osui
         //    they are drawn first and faintly: a backdrop, not a second curve
         //    competing with the one being edited.
         //
-        //   * 4096-point, not the 512 the analysis scope uses. The bars are
+        //   * 8192-point, not the 512 the analysis scope uses. The bars are
         //    placed by the *same* log axis as the curve (fxview::kFMin..kFMax),
-        //    so a bar sits over the frequency it is: at 4096 points and 48k the
-        //    bin is 12Hz, which puts the first bar of the 20Hz decade within
-        //    half a bar of where the grid says it is. 512 would spread the
-        //    lowest two decades over four bins, and the backdrop would lie
-        //    about where the bass is.
+        //    so a bar sits over the frequency it is: at 8192 points and 96k the
+        //    bin is 12Hz, which is what the bottom of that axis needs - one bar
+        //    at 20Hz is 1.37 octaves wide, and at 4096 (23Hz bins) the lowest
+        //    bars stepped by whole bins instead of gliding. 512 would spread the
+        //    lowest two decades over four bins, and the backdrop would lie about
+        //    where the bass is.
         //
-        //    ⚠ 12 and not 11. vital::FFT<bits> hands out one static transform
+        //    ⚠ 13 and not 11. vital::FFT<bits> hands out one static transform
         //    per order, and WaveFrame is FFT<11> (wave_frame.h:27) on the
         //    engine's side. Sharing that instance between the audio thread and
         //    this 30Hz poll is a data race inside juce::dsp::FFT - the kind
-        //    that works until it does not. One extra doubling costs ~1.5
-        //    MFLOP/s at 30Hz and buys an order nothing else uses.
+        //    that works until it does not. 13 is an order nothing else uses
+        //    (checked: only 11 and 9 are instantiated anywhere in this tree).
+        //    Doubling from 12 costs ~3 MFLOP/s at 30Hz, which is not measurable
+        //    next to a 30Hz full-width repaint.
         //
         //  Silence draws nothing, as everywhere else in this UI: the bars decay
         //  to zero and the loop stops repainting when the last one goes out.
         void updateSpectrum()
         {
-            const bool live = isShowing() && shown_.on && plot_.getWidth() >= kScopeMinWidth;
+            const bool live = isShowing() && plot_.getWidth() >= kScopeMinWidth;
 
             if (! live)
             {
-                //  A closed drawer, a switched-out pedal or the card's tiny
-                //  copy: put the bars out rather than freeze a spectrum from a
-                //  moment ago. A switched-out EQ stops processing, so its
-                //  buffer stops moving - frozen bars would be the one picture
-                //  on this page that lies about the state of the pedal.
+                //  A closed drawer or the card's tiny copy: put the bars out
+                //  rather than freeze a spectrum from a moment ago.
+                //
+                //  ⚠ The pedal's own on/off is deliberately *not* in this
+                //  condition, though it was while this read the EQ module's
+                //  buffer - a switched-out module stops processing, so frozen
+                //  bars would have been the one picture on this page lying about
+                //  the state of the pedal. The master bus never stops, so that
+                //  reason is gone, and with it the reason to blank the backdrop:
+                //  bypassed is exactly when a player looks at the spectrum to
+                //  decide whether the pedal is worth switching in. The curve
+                //  still goes thin and says BYPASS; the bars are the signal,
+                //  which really is there.
                 if (lit_)
                 {
                     std::fill (shownBins_.begin(), shownBins_.end(), 0.0f);
@@ -13426,13 +13443,13 @@ namespace osui
                 return;
             }
 
-            const auto* memory = proc_.engine().getEqualizerMemory();
+            const auto* memory = proc_.engine().getAudioMemory();
 
             //  ⚠ Not proc_.engine().getSampleRate(): that is the rate the host
-            //  asked for, and the effects run above it. vital multiplies every
+            //  asked for, and the engine runs above it. vital multiplies every
             //  module's rate by the oversampling factor (Processor::setSampleRate
-            //  in framework/processor.h:160-168), so the equaliser's own buffers
-            //  are at 96k while this call says 48k - measured on this build:
+            //  in framework/processor.h:160-168), so the engine's output buffer
+            //  is at 96k while this call says 48k - measured on this build:
             //  `oversampling` sits at 2x by default, and labelling the bins with
             //  the host rate put a 1kHz resonance at 500Hz on screen, exactly
             //  one octave low. At 30Hz that is not a subtle error, it is a
@@ -13669,7 +13686,10 @@ namespace osui
         //  than "where the colour happened to run out".
         void drawSpectrum (juce::Graphics& g, juce::Rectangle<float> r, float base)
         {
-            if (! shown_.on || ! lit_)
+            //  Not `shown_.on`: the bars are the master bus, which keeps
+            //  running with the pedal switched out. updateSpectrum is where that
+            //  decision lives; this is just "is there anything to draw".
+            if (! lit_)
                 return;
 
             const float pitch = r.getWidth() / (float) kBars;
@@ -13977,10 +13997,13 @@ namespace osui
         fxview::DbWindow window_;
 
         // ---- the spectrum behind the curve ----------------------------------
-        //  4096 for the reason in updateSpectrum: these bars are placed on the
+        //  8192 for the reason in updateSpectrum: these bars are placed on the
         //  curve's own axis, so the transform has to be fine enough at the
-        //  bottom of it that a bar is where the grid says it is.
-        static constexpr int kFftBits = 12;
+        //  bottom of it that a bar is where the grid says it is. At 96k that is
+        //  a 12Hz bin, so the 20Hz bar - 1.37 octaves wide on its own - has
+        //  enough bins under it to move smoothly instead of stepping by whole
+        //  bins as a note bends.
+        static constexpr int kFftBits = 13;
         static constexpr int kFftSize = 1 << kFftBits;
 
         //  The same count as the analysis spectrum (56), so two spectrums
