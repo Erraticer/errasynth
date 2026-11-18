@@ -13397,12 +13397,12 @@ namespace osui
         //
         //   * 8192-point, not the 512 the analysis scope uses. The bars are
         //    placed by the *same* log axis as the curve (fxview::kFMin..kFMax),
-        //    so a bar sits over the frequency it is: at 8192 points and 96k the
-        //    bin is 12Hz, which is what the bottom of that axis needs - one bar
-        //    at 20Hz is 1.37 octaves wide, and at 4096 (23Hz bins) the lowest
-        //    bars stepped by whole bins instead of gliding. 512 would spread the
-        //    lowest two decades over four bins, and the backdrop would lie about
-        //    where the bass is.
+        //    so a bar sits over the frequency it is: at 8192 points and the bus's
+        //    48k the bin is 5.9Hz, which is what the bottom of that axis needs -
+        //    one bar at 20Hz is 1.37 octaves wide, and at 4096 (11.7Hz bins) the
+        //    lowest bars stepped by whole bins instead of gliding. 512 would
+        //    spread the lowest two decades over four bins, and the backdrop would
+        //    lie about where the bass is.
         //
         //    ⚠ 13 and not 11. vital::FFT<bits> hands out one static transform
         //    per order, and WaveFrame is FFT<11> (wave_frame.h:27) on the
@@ -13445,39 +13445,30 @@ namespace osui
 
             const auto* memory = proc_.engine().getAudioMemory();
 
-            //  ⚠ Not proc_.engine().getSampleRate(): that is the rate the host
-            //  asked for, and the engine runs above it. vital multiplies every
-            //  module's rate by the oversampling factor (Processor::setSampleRate
-            //  in framework/processor.h:160-168), so the engine's output buffer
-            //  is at 96k while this call says 48k - measured on this build:
-            //  `oversampling` sits at 2x by default, and labelling the bins with
-            //  the host rate put a 1kHz resonance at 500Hz on screen, exactly
-            //  one octave low. At 30Hz that is not a subtle error, it is a
-            //  picture that names the wrong frequency.
+            //  ⚠ 48k here, 96k for the equaliser module's own buffer - and the
+            //  difference is not a detail, it is a whole octave.
             //
-            //  The rate-based halving is vital's own rule, copied from
-            //  sound_engine.cpp:268-289 rather than approximated: above 44.1k
-            //  the engine halves the factor instead of doubling the rate, and a
-            //  UI that skipped that would be right at 48k and wrong at 96k.
-            //  There is no accessor for the effective factor - the engine's own
-            //  getOversamplingAmount() hands back the *requested* one - so this
-            //  is a copy of five lines, with the source named for whoever has to
-            //  keep it honest.
-            int fs = proc_.engine().getSampleRate();
-
-            if (auto* engine = proc_.engine().getEngine())
-            {
-                int oversample = engine->getOversamplingAmount();
-                int mult = fs > 0 ? fs / 44100 : 1;
-
-                while (mult > 1 && oversample > 1)
-                {
-                    mult >>= 1;
-                    oversample >>= 1;
-                }
-
-                fs *= juce::jmax (1, oversample);
-            }
+            //  The oversampling factor multiplies every *module's* rate
+            //  (Processor::setSampleRate in framework/processor.h:160-168), so a
+            //  module's StereoMemory is filled at 96k when the pedal is at 2x.
+            //  The master bus is not one of those: SoundEngine's output is
+            //  produced by output_total_, which brings the oversampled domain
+            //  back down before it is written (ProcessorRouter::process divides
+            //  by the router's own factor, processor_router.cpp:76-84), and
+            //  writeAudio copies straight out of engine_->output(0). So the
+            //  samples in this buffer are at the host rate, and
+            //  proc_.engine().getSampleRate() - SynthBase::getSampleRate(),
+            //  which is SoundEngine's own state and never multiplied - is the
+            //  number to use.
+            //
+            //  Measured, not assumed: labelling the master bus with the
+            //  oversampling factor doubled every bin's frequency, put a saw's
+            //  220Hz fundamental at 440Hz and turned the harmonic series into a
+            //  flat wall of equal bars. The first version of this picture read
+            //  the EQ module's buffer instead and *did* need the 96k figure
+            //  (a 1kHz resonance landed at 500Hz when it was given 48k) - which
+            //  is exactly why the two must not share one conversion.
+            const int fs = proc_.engine().getSampleRate();
 
             if (memory == nullptr || fs < 1000)
                 return;
@@ -13999,10 +13990,10 @@ namespace osui
         // ---- the spectrum behind the curve ----------------------------------
         //  8192 for the reason in updateSpectrum: these bars are placed on the
         //  curve's own axis, so the transform has to be fine enough at the
-        //  bottom of it that a bar is where the grid says it is. At 96k that is
-        //  a 12Hz bin, so the 20Hz bar - 1.37 octaves wide on its own - has
-        //  enough bins under it to move smoothly instead of stepping by whole
-        //  bins as a note bends.
+        //  bottom of it that a bar is where the grid says it is. At the bus's
+        //  48k that is a 5.9Hz bin, so the 20Hz bar - 1.37 octaves wide on its
+        //  own - has enough bins under it to move smoothly instead of stepping
+        //  by whole bins as a note bends.
         static constexpr int kFftBits = 13;
         static constexpr int kFftSize = 1 << kFftBits;
 
