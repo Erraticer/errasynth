@@ -643,3 +643,18 @@ erra："我 filter 那里是不是也可以加一个像 eq 那里的那个显示
 
 `ffx_spec_held_band3x.png`（按住）、`ffx_spec_silent_band3x.png`、`ffx_spec_off_band3x.png`、
 `ffx_cards_row.png`（卡片行，确认卡片无频谱）、`eq_after_scope_held_band3x.png`（EQ 回归）。
+
+### 7. 装机（22:19，`325e5b5`）
+
+- 先对 main 树重跑一次 `cmake -G Ninja -S <repo> -B C:\osb -DCMAKE_BUILD_TYPE=Release`，
+  把构建戳写成 `ErraSynth build stamp: 325e5b5 at 2026-11-18 22:17`。
+  **坑**：21:19 那轮产物的戳还是 `97349ae`，看起来像"没编"，其实戳只在 configure 时写。
+  所以戳**不能当"这次到底编没编"的判据** —— 它只能证明 configure 的时间点，
+  内容要靠 md5 + 行为探针。反过来说，要用戳当验收依据，必须先 `-Configure`。
+- `ninja -j8` 三目标 116 秒，`exit=0`，`error C` 0 条；LNK 只有 46 条既有 `LNK4006`
+  （`sound_engine.cpp.obj` 重复符号，长期存在，不是本轮引入）。
+- 四落点 md5 与源逐位一致：exe `cc276a3a`(26302976)、vst3 `5c8365f7`(26239488)、
+  dll `4694104a`(26104832)；`D:\errasynth` 与 `%LOCALAPPDATA%` 两处 vst3 同 md5。
+  旧版备份后缀 `.bak-2221`。装前确认 `FL64` / `ErraSynth` / `ninja` 三个进程都没在跑。
+- 装机版冒烟（`_ffx_spec_shot.py --exe D:/errasynth/ErraSynth.exe`）：控制口 9765 起，
+  `filter_fx_on/model/style/cutoff/resonance/mix` 全部写入成功；静音无柱、按住 220Hz 出梳齿。
