@@ -15038,15 +15038,21 @@ namespace osui
     //  offered were two shelf cutoffs and their two gains, while the twelve
     //  parameters that actually make a reverb had no picture at all.
     //
-    //  What it draws now is the decay. Time runs across, level (0 to -60 dB)
-    //  down, the tail is a straight line between them, and the network's own
-    //  echoes stand on it as stems. Three handles, and each one is a parameter
-    //  the picture is made of:
+    //  What it draws now is the decay. Time runs across on a *fixed*
+    //  logarithmic axis (10 ms .. 100 s), level (0 to -60 dB) down, the tail is
+    //  the T60 between them - an exponential curve on that axis - and the
+    //  network's own echoes stand on it as stems. Three handles, and each one is
+    //  a parameter the picture is made of:
     //
     //    stem spacing   `reverb_size`        19 ms .. 306 ms between echoes
     //    right edge     `reverb_decay_time`  how long the -60 dB takes
     //    left upright   `reverb_delay`       the gap before anything arrives
     //
+    //  The axis is fixed because the first version stretched `pre_delay + t60`
+    //  across the plot, which made the axis scale with the curve: 0.25 s, 1 s,
+    //  8 s and 64 s all painted the identical diagonal, and decay time - the one
+    //  parameter the right edge is the handle for - had no shape of its own.
+    //  Measured on the installed build before the change. See Geo::xFor.
     //  This is also the only fix there was for the complaint that could not be
     //  answered by renaming anything: SIZE says "bigger" and sounds *drier*.
     //  Both are true. reverb.cpp:163-175 sets size_mult = pow(2, size*4 - 3)
@@ -15235,24 +15241,64 @@ namespace osui
             }
 
             // ---- the tail ----------------------------------------------------
-            //  From unity at the top of the pre-delay to -60 dB at the right
-            //  edge, and a light wash under it so the wedge has a body: the
-            //  line alone reads as a slope, and a slope is what an EQ draws.
-            const juce::Path envelope = [] (const Geo& gg, float pre, float end)
-            {
+            //  From unity at the pre-delay to -60 dB at the end of T60. On a
+            //  logarithmic time axis that is an exponential curve, not a line:
+            //  sampled rather than stroked corner to corner, so the length the
+            //  decay knob buys is the length the picture shows.
+            //
+            //  The wash under it gives the wedge a body: the line alone reads as
+            //  a slope, and a slope is what an EQ draws.
+            const float t0 = shown_.preDelay;
+            const float t1 = shown_.preDelay + tail;
+
+            const juce::Path envelope = [&] {
                 juce::Path p;
-                p.startNewSubPath (pre, gg.yFor (0.0f));
-                p.lineTo (end, gg.yFor (-60.0f));
+                p.startNewSubPath (geo.xFor (t0), geo.yFor (0.0f));
+                const int steps = 96;
+                for (int i = 1; i <= steps; ++i)
+                {
+                    const float t = t0 + (t1 - t0) * (float) i / (float) steps;
+                    p.lineTo (geo.xFor (t), geo.yFor (-60.0f * (t - t0) / tail));
+                }
                 return p;
-            } (geo, geo.preX, geo.endX);
+            } ();
 
             juce::Path wash (envelope);
-            wash.lineTo (geo.endX, r.getBottom());
-            wash.lineTo (geo.preX, r.getBottom());
+            wash.lineTo (geo.xFor (t1), r.getBottom());
+            wash.lineTo (geo.xFor (t0), r.getBottom());
             wash.closeSubPath();
 
             g.setColour (accent_.base.withAlpha (lit ? 0.10f : 0.05f));
             g.fillPath (wash);
+
+            // ---- the decades -------------------------------------------------
+            //  Without them a log axis is unreadable: the stems are spaced
+            //  evenly in time, so their density already sweeps rightwards as the
+            //  axis compresses, and a reader needs to know *where* on a ruler
+            //  that is. Deliberately faint - they are scale, not data - and only
+            //  in the detail band; on the card there is no room for the labels
+            //  and the picture is a thumbnail.
+            if (r.getWidth() > 150.0f)
+            {
+                g.setColour (osui::kBody.withAlpha (lit ? 0.10f : 0.06f));
+                for (float mark : { 0.1f, 1.0f, 10.0f })
+                {
+                    const float x = geo.xFor (mark);
+                    g.drawLine (x, r.getY(), x, r.getBottom(), 1.0f);
+                }
+
+                g.setFont (osui::uifont::font (8.0f));
+                g.setColour (osui::kOffText.withAlpha (lit ? 0.46f : 0.32f));
+                for (auto pair : { std::pair<float, const char*> { 0.1f, "100ms" },
+                                   std::pair<float, const char*> { 1.0f, "1s" },
+                                   std::pair<float, const char*> { 10.0f, "10s" } })
+                {
+                    g.drawText (pair.second,
+                                juce::Rectangle<float> (geo.xFor (pair.first) + 3.0f,
+                                                        r.getBottom() - 12.0f, 44.0f, 11.0f),
+                                juce::Justification::centredLeft, false);
+                }
+            }
 
             g.setColour (accent_.base.withAlpha (lit ? 0.75f : 0.35f));
             g.strokePath (envelope, juce::PathStrokeType (1.3f));
@@ -15276,6 +15322,12 @@ namespace osui
             int guard = 4096;
             for (float t = from + step; t < to && guard-- > 0; t += step)
             {
+                //  Before the left edge the axis does not exist, so the stems
+                //  that fall there are not "at the edge" - they are outside the
+                //  picture and must not be piled onto its first column.
+                if (t < Geo::kAxisMinSecs)
+                    continue;
+
                 const float x = geo.xFor (t);
                 const int col = (int) (x - r.getX());
                 if (col < 0 || col >= columns)
@@ -15298,9 +15350,9 @@ namespace osui
             }
 
             // ---- the two ends, as handles ------------------------------------
-            //  The right edge is always drawn, because it is also the scale: the
-            //  window ends where the tail does, so the edge is never off-screen
-            //  and never needs hunting for.
+            //  The right edge is where T60 ends, so it is the handle for the
+            //  decay and it moves with it - the axis no longer carries it, which
+            //  is the whole point of the change above.
             g.setColour (accent_.base.withAlpha (hover_ == Part::decay ? 0.95f : (lit ? 0.45f : 0.22f)));
             g.drawLine (geo.endX, r.getY(), geo.endX, r.getBottom(),
                         hover_ == Part::decay ? 2.2f : 1.3f);
@@ -15341,24 +15393,24 @@ namespace osui
                     g.drawText (text, box, juce::Justification::centredRight, false);
                 };
 
-                //  The tail's length at the right edge it measures, the spacing at
-                //  the left edge the stems start from - each beside the handle it
-                //  belongs to, and in the corner the envelope has not reached.
-                //  Both in the top-right corner, stacked.
+                //  Both sit in the top-right corner, stacked. That corner is
+                //  still the one place a label can live without a backing patch
+                //  being read as part of the curve: the envelope starts at the
+                //  top-left and only ever descends, so the top-right is empty at
+                //  every setting. They are pinned to the *plot* rather than to
+                //  the decay handle now - on a fixed axis the handle can sit
+                //  half-way across, and a readout that followed it would land on
+                //  top of the stems it is describing.
                 //
                 //  The left-hand placement was tried first and drawn nothing:
                 //  the same chip call at `bottom - 12` and `bottom - 15` on a
                 //  125px plot put no pixels on the screen, while the identical
                 //  call at `top + 1` and `top + 13` renders both labels and the
                 //  trace confirms the rectangle is inside `r`. Something in this
-                //  view's bottom band swallows text and I have not found what;
-                //  the top-right corner is the corner the envelope never reaches
-                //  (it runs from top-left to bottom-right), so it is the one
-                //  place a label can live without a backing patch being read as
-                //  part of the curve.
-                chip (timeText (shown_.t60), geo.endX - 14.0f, r.getY() + 1.0f, 74.0f);
+                //  view's bottom band swallows text and I have not found what.
+                chip (timeText (shown_.t60), r.getRight() - 6.0f, r.getY() + 1.0f, 74.0f);
                 chip (timeText (shown_.spacing) + " apart",
-                      geo.endX - 14.0f, r.getY() + 14.0f, 136.0f);
+                      r.getRight() - 6.0f, r.getY() + 14.0f, 136.0f);
             }
 
             if (! lit)
@@ -15385,11 +15437,37 @@ namespace osui
         struct Geo
         {
             float left = 0.0f, right = 1.0f, top = 0.0f, bottom = 1.0f;
-            float span = 1.0f, preX = 0.0f, endX = 1.0f;
+            float preX = 0.0f, endX = 1.0f;
+
+            //  A *fixed* logarithmic axis, 10 ms .. 100 s, rather than a window
+            //  that grows to fit the tail.
+            //
+            //  It used to be `pre_delay + t60` stretched across the plot, and the
+            //  tail drawn corner to corner on it - which made the axis and the
+            //  curve scale by the same factor, so every decay setting painted
+            //  the same diagonal. Measured on the installed build (2026-11-18):
+            //  0.25 s, 1 s, 8 s and 64 s give four identical slopes; only the
+            //  stem density and the corner number move. The one parameter the
+            //  right edge is the handle for had no picture at all.
+            //
+            //  Fixed because a window that follows the tail would still be an
+            //  axis disagreeing with the curve; logarithmic because every time
+            //  in this pedal - 19..306 ms between echoes, 0..300 ms pre-delay,
+            //  15 ms..64 s of tail - does not fit on one linear axis without
+            //  one end of it disappearing. Four decades, and the tail's length
+            //  is now the distance it covers: 1 s spans half the width, 64 s
+            //  almost all of it, 15 ms is a sliver at the left.
+            static constexpr float kAxisMinSecs = 0.010f;
+            static constexpr float kAxisMaxSecs = 100.0f;
+            //  log10 (100 / 0.01); written out because std::log10 is not a
+            //  constant expression in C++17.
+            static constexpr float kAxisDecades = 4.0f;
 
             float xFor (float t) const
             {
-                return left + (right - left) * juce::jlimit (0.0f, 1.0f, t / span);
+                const float clamped = juce::jlimit (kAxisMinSecs, kAxisMaxSecs, t);
+                const float u = (float) std::log10 ((double) (clamped / kAxisMinSecs)) / kAxisDecades;
+                return left + (right - left) * juce::jlimit (0.0f, 1.0f, u);
             }
 
             float yFor (float db) const
@@ -15448,7 +15526,6 @@ namespace osui
             g.right = plot_.getRight();
             g.top = plot_.getY();
             g.bottom = plot_.getBottom();
-            g.span = juce::jmax (0.02f, shown_.preDelay + shown_.t60);
             g.preX = g.xFor (shown_.preDelay);
             g.endX = g.xFor (shown_.preDelay + shown_.t60);
             return g;
