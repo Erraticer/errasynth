@@ -13389,13 +13389,20 @@ namespace osui
         //    they are drawn first and faintly: a backdrop, not a second curve
         //    competing with the one being edited.
         //
-        //   * 2048-point, not the 512 the analysis scope uses. The bars are
+        //   * 4096-point, not the 512 the analysis scope uses. The bars are
         //    placed by the *same* log axis as the curve (fxview::kFMin..kFMax),
-        //    so a bar sits over the frequency it is: at 2048 points and 48k the
-        //    bin is 23Hz, which puts the first bar of the 20Hz decade within
+        //    so a bar sits over the frequency it is: at 4096 points and 48k the
+        //    bin is 12Hz, which puts the first bar of the 20Hz decade within
         //    half a bar of where the grid says it is. 512 would spread the
         //    lowest two decades over four bins, and the backdrop would lie
         //    about where the bass is.
+        //
+        //    ⚠ 12 and not 11. vital::FFT<bits> hands out one static transform
+        //    per order, and WaveFrame is FFT<11> (wave_frame.h:27) on the
+        //    engine's side. Sharing that instance between the audio thread and
+        //    this 30Hz poll is a data race inside juce::dsp::FFT - the kind
+        //    that works until it does not. One extra doubling costs ~1.5
+        //    MFLOP/s at 30Hz and buys an order nothing else uses.
         //
         //  Silence draws nothing, as everywhere else in this UI: the bars decay
         //  to zero and the loop stops repainting when the last one goes out.
@@ -13420,7 +13427,40 @@ namespace osui
             }
 
             const auto* memory = proc_.engine().getEqualizerMemory();
-            const int   fs     = proc_.engine().getSampleRate();
+
+            //  ⚠ Not proc_.engine().getSampleRate(): that is the rate the host
+            //  asked for, and the effects run above it. vital multiplies every
+            //  module's rate by the oversampling factor (Processor::setSampleRate
+            //  in framework/processor.h:160-168), so the equaliser's own buffers
+            //  are at 96k while this call says 48k - measured on this build:
+            //  `oversampling` sits at 2x by default, and labelling the bins with
+            //  the host rate put a 1kHz resonance at 500Hz on screen, exactly
+            //  one octave low. At 30Hz that is not a subtle error, it is a
+            //  picture that names the wrong frequency.
+            //
+            //  The rate-based halving is vital's own rule, copied from
+            //  sound_engine.cpp:268-289 rather than approximated: above 44.1k
+            //  the engine halves the factor instead of doubling the rate, and a
+            //  UI that skipped that would be right at 48k and wrong at 96k.
+            //  There is no accessor for the effective factor - the engine's own
+            //  getOversamplingAmount() hands back the *requested* one - so this
+            //  is a copy of five lines, with the source named for whoever has to
+            //  keep it honest.
+            int fs = proc_.engine().getSampleRate();
+
+            if (auto* engine = proc_.engine().getEngine())
+            {
+                int oversample = engine->getOversamplingAmount();
+                int mult = fs > 0 ? fs / 44100 : 1;
+
+                while (mult > 1 && oversample > 1)
+                {
+                    mult >>= 1;
+                    oversample >>= 1;
+                }
+
+                fs *= juce::jmax (1, oversample);
+            }
 
             if (memory == nullptr || fs < 1000)
                 return;
@@ -13497,6 +13537,29 @@ namespace osui
 
             lit_ = ! std::all_of (shownBins_.begin(), shownBins_.end(),
                                   [] (float v) { return v <= 0.0f; });
+
+            //  One line per tick, like `fxstack`, and on purpose: the only
+            //  question this picture can get wrong silently is *which
+            //  frequency* a bar is, and a number in the trace is the one thing
+            //  that can be checked against a parameter that was set to 1kHz by
+            //  hand. `fs` is printed because that is the term that moves.
+            if (moddrag::traceEnabled())
+            {
+                int best = 0;
+                for (int b = 1; b < kBars; ++b)
+                    if (shownBins_[(size_t) b] > shownBins_[(size_t) best])
+                        best = b;
+
+                const double peakHz = fxview::kFMin
+                                    * std::pow (fxview::kFMax / fxview::kFMin,
+                                                ((double) best + 0.5) / (double) kBars);
+
+                moddrag::trace ("eqspec  fs " + juce::String (fs)
+                                + "  host " + juce::String (proc_.engine().getSampleRate())
+                                + "  peakbar " + juce::String (best)
+                                + "  hz " + juce::String (peakHz, 0)
+                                + "  v " + juce::String (shownBins_[(size_t) best], 3));
+            }
 
             if (changed || lit_)
                 repaint();
@@ -13908,10 +13971,10 @@ namespace osui
         fxview::DbWindow window_;
 
         // ---- the spectrum behind the curve ----------------------------------
-        //  2048 for the reason in updateSpectrum: these bars are placed on the
+        //  4096 for the reason in updateSpectrum: these bars are placed on the
         //  curve's own axis, so the transform has to be fine enough at the
         //  bottom of it that a bar is where the grid says it is.
-        static constexpr int kFftBits = 11;
+        static constexpr int kFftBits = 12;
         static constexpr int kFftSize = 1 << kFftBits;
 
         //  The same count as the analysis spectrum (56), so two spectrums
