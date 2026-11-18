@@ -13538,7 +13538,33 @@ namespace osui
         static double bandDb (const BandSettings& bs, double hz)
         {
             const double w = hz / juce::jmax (1.0, (double) bs.hz());
-            const double q = 0.5 + (double) bs.reso * 9.5;
+
+            //  The band's Q, off the engine's own map rather than a straight
+            //  line: all three bands plug `eq_*_resonance` into
+            //  DigitalSvf::kResonance - six times, once per shelf and once per
+            //  switched filter (equalizer_module.cpp:87, 92, 98, 104, 109, 114) -
+            //  and DigitalSvf interpolates its bounds by the *cube* of the
+            //  percent (digital_svf.cpp:234-235) between its own defaults, 0.5
+            //  and 16 (digital_svf.h:26-27). Nothing calls setResonanceBounds,
+            //  so the map is
+            //
+            //      Q = 0.5 + 15.5 r^3
+            //
+            //  This was `0.5 + 9.5 r`, linear and topping out at 10. At the
+            //  default reso (0.3163) that drew Q 3.51 where the engine runs
+            //  0.99 - three and a half times too resonant - so the +11dB bump
+            //  the picture showed at a high-pass corner is +1.2dB in the sound.
+            //  The MID band was off too, by a smaller factor: its default
+            //  (0.4473) drew Q 4.75 against the engine's 1.89, two and a half
+            //  times. The two lines cross at r = 0.78, which is why it looked
+            //  plausible at the top of the dial and was wrong everywhere a user
+            //  actually leaves it.
+            //
+            //  Only two paths read it: the MID bell (peakDb) and the switched
+            //  filters below. A shelf has no Q - shelfDb takes none - so nothing
+            //  about a plain LOW/HIGH shelf moves when this changes.
+            const double q = 0.5 + (double) bs.reso * (double) bs.reso
+                                 * (double) bs.reso * 15.5;
 
             // The switch is on: the band stops being a shelf and becomes the
             // filter vital hangs that switch on. The gain is not folded in - a
