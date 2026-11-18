@@ -17123,8 +17123,9 @@ namespace osui
                 moddrag::trace ("cornerdrag  " + juce::String (gatePrefix_)
                                 + "  dx " + juce::String (delta.x)
                                 + "  dy " + juce::String (delta.y)
-                                + "  layer " + juce::String ((int) layer_.getWidth())
-                                + "x" + juce::String ((int) layer_.getHeight())
+                                + "  view " + getLocalBounds().toString()
+                                + "  plot " + plot_.toString()
+                                + "  layer " + layer_.toString()
                                 + "  cut " + juce::String (engineRawValue (proc_, gatePrefix_ + "filter_cutoff"), 2)
                                 + "  reso " + juce::String (engineRawValue (proc_, gatePrefix_ + "filter_resonance"), 3));
 
@@ -17412,6 +17413,16 @@ namespace osui
                     return -1.0f;
                 };
 
+                //  ★ Sync before measuring the "before" position. This block
+                //  runs ahead of the sameAs check at the bottom of the function,
+                //  so `grabs()` still holds the *previous* tick's corner - the
+                //  first run of this selftest reported 220px of travel for a
+                //  60px drag because the pedal had been at its default cutoff
+                //  when the grab was built. The drag itself was right; the
+                //  measurement was reading a stale start.
+                shown_ = read();
+                rebuildGrabs();
+
                 const float c0 = engineRawValue (proc_, gatePrefix_ + "filter_cutoff");
                 const float r0 = engineRawValue (proc_, gatePrefix_ + "filter_resonance");
                 const float x0 = grabs()[1].at.x;
@@ -17443,8 +17454,9 @@ namespace osui
                                 + " -> " + juce::String (r1, 3)
                                 + "  (moved " + juce::String (r1 - r0, 3) + " for dy -20)"
                                 + "  y " + juce::String (y0, 1) + " -> " + juce::String (y1, 1)
-                                + "  layer " + juce::String ((int) layer_.getWidth())
-                                + "x" + juce::String ((int) layer_.getHeight())
+                                + "  view " + getLocalBounds().toString()
+                                + "  plot " + plot_.toString()
+                                + "  layer " + layer_.toString()
                                 + "  wash " + juce::String (w0, 1)
                                 + " -> " + juce::String (w1, 1)
                                 + "  (moved " + juce::String (w1 - w0, 1) + ")"
