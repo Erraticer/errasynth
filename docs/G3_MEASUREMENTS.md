@@ -103,3 +103,63 @@
   F.FX 的 `FORMANT`（5 格 3 列）都空一格。是 2 行网格的算术结果，不是漏排。
 - **抽屉开着时没有组标题行**，组与组之间只有一道缝（`kHeaderH` 11px 在 2 行 131px 里放不下）。
   这正是 REV 题注必须自带组名的原因，也说明第二件事（加标题行）能一并解决它。
+
+---
+
+## 六、2026-11-18：F.FX 的 Q + EQ 关着不画把手
+
+两笔都合过 `main`（`857fe2a` / `aea4dd8`），三个目标 `exit=0`，装机版复验过。
+落点：`Visualisers.h` 的 `filterdraw::qFor`、`FilterResponseView::responseDbAt`、
+`FxSectionStackView::rebuildGrabs / drawPlot / drawBandLabels`。
+
+### 1. F.FX 的 Q：一条线性式换成五条真映射
+
+原来 `0.5 + 9.5 r`。新的是 `filterdraw::qFor(model, style, r)`，每条都在注释里标了
+引擎出处（`sallen_key_filter.cpp:249-250` 等，见表 `docs/G3_FFX_Q_VERIFY.md`）。
+
+`resonance = 0.5` 这一档的对照（峰高 = `20 log10 Q`，窗口 24/-48 共 72dB）：
+
+| model | 旧绘图 Q | 新 Q | 旧峰高 | 新峰高 | 峰的图上高度 旧→新 |
+|---|---|---|---|---|---|
+| Analog（SallenKey） | 5.25 | **1.52** | 14.40dB | **3.64dB** | 20% → **5%** |
+| Dirty | 5.25 | **1.13** | 14.40dB | **1.02dB** | 20% → **1.4%** |
+| Ladder 12dB | 5.25 | **2.05** | 14.40dB | **6.24dB** | 20% → 8.7% |
+| Ladder 24dB | 5.25 | **2.90** | 14.40dB | 9.25dB | 20% → 12.8% |
+| Digital（DigitalSvf） | 5.25 | **2.44** | 14.40dB | 7.74dB | 20% → 10.8% |
+| Diode | 5.25 | **2.74** | 14.40dB | 8.75dB | 20% → 12.2% |
+
+图：`_ws/shots_g3/ffx_q_analog_{before,after}_*_band3x.png`、
+`ffx_q_digital_after_after_band3x.png`。
+
+★ **Analog 修完之后几乎看不出共振**（峰只 3.6dB，占图高 5%）。这不是没修对 ——
+Sallen-Key 的 Q 上限就是 2.15，`kMaxVisibleResonance` 自己也写着 2.0。要让它看着
+像"有共振"，得给它单独放宽窗口（会同时动 OSC 页 FILTER 列），是另一件事。
+
+### 2. EQ 关着时不画把手
+
+判定放在 `rebuildGrabs`：`! shown_.on` 就 `setGrabs({})`，绘制侧的 off 分支直接返回。
+试听/看图：`_ws/shots_g3/eq_off_{check,installed}_before_band3x.png` —— 曲线（细）、
+`BYPASS` 词、三个 `LOW/MID/HIGH 0dB` 标签都在，**三个圆点没了**。
+
+★ **标签原本会跟着消失**：`drawBandLabels` 原来从 `grabs()[i].at` 取位置，
+grabs 一空，`n = 0`，三个词一起没了。改成用 band 自己的 `hz / gain` 算
+（和 `rebuildGrabs` 同一套算术）⇒ 开着时位置逐像素不变，关着时词还在。
+词是这三条线彼此的唯一区分，不是可拖的东西。
+
+### 3. 视图类记反了（已更正任务单）
+
+EQ 的视图是 **`FxSectionStackView`**，不是 `FxBandResponseView`。后者是
+`PedalView::band`，而 `pedalSpecs()` 里**一个踏板都没用它** —— 本轮第一次改动就落在
+这段死代码上，图上一看没变化才发现。判据在 `FxPedals.h` 的 `PedalView` 枚举注释：
+`band` = chorus 的 pass band，`sections` = EQ 的三个 band。
+
+### 4. 构建：共用树的撞锁，这一轮撞了三次
+
+`12:57` / `13:02` / `13:14` 三轮，都出现对方的进程插进来：
+
+- `ninja: error: opening build log: Permission denied`（`_build_*.txt` 里 `binarydata exit=1`）；
+- `LINK : fatal error LNK1104: 无法打开 CMakeFiles\ErraSynth.dir\Source\PluginProcessor.cpp.obj`。
+
+判据：`.ninja_log` 的 mtime 在变 ⇒ 有人在编，不要去抢。等到**连续 30–36 秒无写入**
+再起，最后一轮 VST3 单目标（`scripts\build-line.ps1 -Target ErraSynth_VST3`）才成。
+`LNK1104` 报的是 obj 而不是 `.exe`，那是另一个 ninja 在写同一个 obj，不是源码错。
