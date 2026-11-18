@@ -13,13 +13,21 @@ worktree `D:/errasynth-ws/fx-g3`，分支 `ws/fx-g3`。不自建构建树，共�
 |---|---|---|---|
 | F.FX | `FilterResponseView`（约 11499，**只动 F.FX 那一路**） | `filterFxLayout()` | 927 行 |
 | REV | `FxReverbView`（约 14386） | `reverbLayout()` | 465 行 |
-| CHOR | `FxChorusView`（约 12680） | `chorusLayout()` | 254 行 |
-| EQ | `FxBandResponseView`（约 12426） | `eqLayout()` | 254 行 |
+| CHOR | `FxChorusView`（约 12749） | `chorusLayout()` | 254 行 |
+| EQ | `FxSectionStackView`（约 13180） | `equalizerLayout()`（`PanelLayouts.h:986`） | 254 行 |
+
+★ **本表 2026-11-18 更正两处**（原表写的 EQ 行是错的，实际动错了文件才发现）：
+- EQ 的视图是 **`FxSectionStackView`**，不是 `FxBandResponseView`。依据是
+  `FxPedals.h` 的 `PedalView` 枚举注释：`band` = "the pass band a chorus filter makes"
+  （CHOR），`sections` = "an EQ's three bands"（EQ）。原表把这两只记反了，
+  而 `FxBandResponseView` 也恰好在 `FxSectionStackView` 上方的文件里，很容易看错。
+- 布局函数叫 `equalizerLayout()`，`eqLayout()` 不存在。
 
 ★ **两处共用要小心**：
 - `FilterResponseView` 同时是 OSC 页 FILTER 列的视图（那一列不归任何组）。你改 F.FX 的行为时，
   **必须顺手看一眼 OSC 页的滤波器曲线没坏**。
-- `FxBandResponseView` 是 EQ 的视图，但 **G2 的 COMP 也在用它**。改之前先问 G2。
+- `FxBandResponseView` 是 **CHOR 的 pass band**，不是 EQ 的、也不归 G2 —— 它与 EQ 的
+  `FxSectionStackView` 是两只不同的类。改一类不会影响另一类。
 
 ---
 
