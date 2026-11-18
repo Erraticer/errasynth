@@ -17892,15 +17892,19 @@ namespace osui
                 selftestCorner_ = true;
 
                 //  The leading edge of the wash, i.e. the first column the
-                //  filter takes 12dB off - half of kTintSpanDb, which is far
+                //  filter takes kTintSpanDb off - the saturation point, far
                 //  enough into the wash that a rounding step cannot move it.
+                //  (It used to be hard-coded 12dB, which was half the old 24dB
+                //  span; at the 12dB span it would be the plateau itself, so the
+                //  expression would silently stop meaning what it says. Tied to
+                //  the constant instead.)
                 auto washEdge = [this] (juce::Rectangle<float> rr)
                 {
                     const int w = (int) std::ceil (rr.getWidth());
                     for (int i = 0; i <= w; ++i)
                     {
                         const float x = rr.getX() + (float) i;
-                        if (-respDb (fxview::hzForX (rr, x)) >= 12.0)
+                        if (-respDb (fxview::hzForX (rr, x)) >= kTintSpanDb)
                             return x;
                     }
                     return -1.0f;
@@ -18187,26 +18191,51 @@ namespace osui
         //  the hardness of the wash's edge, what it is.
         static constexpr double kQMin = 0.5, kQMax = 16.0;
 
-        //  How deep the wash goes and over how many dB it ramps there: 24dB is
-        //  "as much as this filter takes away and still passes something", past
-        //  which the tint is flat at its maximum rather than getting arbitrarily
-        //  dark. Alpha rather than colour, so the wash sits on any skin.
+        //  How deep the wash goes, over how many dB it ramps there, and how much
+        //  of its strength is lightness rather than hue.
         //
-        //  15%, not the 10% the mockups used: on real pixels the picture already
-        //  carries a *second* pale accent area - the fill between the transfer
-        //  curve and the identity line - and at 10% the two measured the same
-        //  strength (12 levels of green in the fill, 15 in the wash), so the
-        //  wash read as "the fill is pinker over here" rather than as a region.
-        //  At 15% it is 23 levels, roughly twice the fill, and the edge lands.
-        static constexpr float kTintMax = 0.15f;
-        static constexpr double kTintSpanDb = 24.0;
+        //  All three were re-measured on the installed build (2026-11-18, erra:
+        //  "开了 filter 后那个范围不是很明显，深浅和明亮程度"), against the
+        //  picture's own second accent area - the fill between the transfer
+        //  curve and the identity line, which is drawn *after* the wash:
+        //
+        //      fill                        dE  6.2   dL*  -4.4
+        //      wash, 15% over a 24dB span  dE  9.3   dL*  -6.3   1.5x the fill
+        //
+        //  So the region was the fill's own colour said 1.5x louder, and 37% of
+        //  it - 89 of the 240 design px the low pass takes - was *weaker* than
+        //  the fill. That is the whole of "范围不明显": not that it is too pale,
+        //  but that the pale part is indistinguishable from the texture already
+        //  there, and it covers a third of the region.
+        //
+        //  Three changes, and the last one matters as much as the first:
+        //
+        //    kTintMax 0.15 -> 0.22     dE 13.8, 2.2x the fill
+        //    kTintSpanDb 24 -> 12      full depth one octave from the corner
+        //                              instead of two, which takes the plateau
+        //                              from 40% of the taken range to 66% and
+        //                              the invisible tail from 37% to 10%
+        //    kWashDarken 0 -> 0.15     dL* -10.7: the fill is a *bright* pink,
+        //                              so differing from it means differing in
+        //                              lightness, not only in saturation
+        //
+        //  The ramp is still driven by the response itself, so Q still sets how
+        //  hard the edge is and LP/BP/HP still need no special cases. What
+        //  changed is only where "as much as it takes" saturates - and this
+        //  picture has no dB axis, so the depth was always read as "taken"
+        //  rather than as a number.
+        static constexpr float kTintMax = 0.22f;
+        static constexpr double kTintSpanDb = 12.0;
+        static constexpr float kWashDarken = 0.15f;     // Colour::darker(), 1.0 = black
 
-        //  Eight alpha steps rather than one rectangle per column: a wash that
+        //  Twelve alpha steps rather than one rectangle per column: a wash that
         //  changes every pixel is ~960 fills a frame, which shows up as a
-        //  stutter while the grip is being dragged. At these alphas the eye
-        //  cannot tell eight bands from a ramp, and run-merging means at most
-        //  nine fills in the common case.
-        static constexpr int kBandSteps = 8;
+        //  stutter while the grip is being dragged. The count is tied to the
+        //  depth, not picked: one step here is 1.83% alpha, ~2.5 levels of green,
+        //  i.e. the same per-step contrast the old eight steps had at 15%. Raise
+        //  kTintMax and this has to come up with it or the ladder starts to show
+        //  as bands.
+        static constexpr int kBandSteps = 12;
 
         //  One formula in one place: the wash paints with it and the acceptance
         //  probe in _ws/_g1_dist_layer.py measures the pixels it produced, so a
@@ -18547,7 +18576,7 @@ namespace osui
         //     a steeper response is a harder edge on the wash, so the same tint
         //     reads sharp at Q 16 and soft at Q 0.5;
         //  3. the depth of the wash says how much is being taken (it saturates at
-        //     -24dB, so the far end of a low pass is uniform rather than
+        //     kTintSpanDb, so the far end of a low pass is uniform rather than
         //     arbitrarily dark);
         //  4. there is no constant to tune and no shape that can disagree with
         //     what the engine is actually doing.
@@ -18571,8 +18600,13 @@ namespace osui
             {
                 if (runBand > 0 && endX > runStart)
                 {
-                    g.setColour (accent_.base.withAlpha (kTintMax * (float) runBand
-                                                         / (float) kBandSteps));
+                    //  Darkened, not just tinted: see kWashDarken. The transfer
+                    //  curve's own fill is a bright pale accent, so a bright
+                    //  wash - however strong - keeps reading as part of the
+                    //  fill; the separation has to come from lightness.
+                    g.setColour (accent_.base.darker (kWashDarken)
+                                     .withAlpha (kTintMax * (float) runBand
+                                                 / (float) kBandSteps));
                     g.fillRect ((float) (r.getX() + (float) runStart), r.getY(),
                                 (float) (endX - runStart), r.getHeight());
                 }
