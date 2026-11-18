@@ -229,6 +229,6 @@ DELAY 五个、PHAS 两个，一共七个参数会多出第二份控件。
 |---|---|---|
 | `distortion_on` | 1 | 关着时 `drawBypassed` 把曲线画成直线，看起来像功能坏了 |
 | `distortion_type` | 3 | Sine Fold |
-| `distortion_drive` | **30** | 范围 `-30..30`，eraser 那张图就是打在最大 |
+| `distortion_drive` | **30** | 范围 `-30..30`，用户那张图就是打在最大 |
 
 对比图 `docs/G1_DIST_DB_REMOVED.png`（改前 = 截图，改后 = 装好的二进制现拍）。
