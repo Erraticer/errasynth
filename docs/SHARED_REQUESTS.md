@@ -72,3 +72,13 @@ _（空）_
       `ChoiceCell`，下拉会显示 `Shelf ▾`，代价是多占高度。
       (a) 改动小、不动判定逻辑，而且顺带修好所有「抽屉里的两值开关」。
       状态：待处理
+
+- [x] `fxview` 新增 `SpectrumScope`（**只新增，不改现有函数**）
+      为什么：EQ 背后的实时频谱要复用到 F.FX（erra 2026-11-18）。复制那 190 行等于两份
+      采样率/弹道注释、两处可能改漏；上次抄公式抄出过「整图低一个八度」。
+      影响：`fxview` 多一个类（`yForDb` 之后）。`xForHz` / `hzForX` / `yForDb` / `DbWindow` /
+      `liveValue` / `running` 等现有函数一个字节没动，G1/G2 的视图不引用新类。
+      实现：`Visualisers.h`。EQ 的 `updateSpectrum`/`drawSpectrum` 删掉改用它（行为不变：
+      帧间抖动 0.00%，视觉逐点一致）；`FilterResponseView` 加构造参数 `withSpectrum`，
+      只有 F.FX 传 true（按 `spec_.prefix == "filter_fx_"` 判，不按视图类型）。
+      状态：已改 `3ff0c0d`（G3 自行新增，事后记录；若主会话要换自己的实现，删这个类即可）
