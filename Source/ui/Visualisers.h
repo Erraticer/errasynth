@@ -13417,7 +13417,7 @@ namespace osui
         //  to zero and the loop stops repainting when the last one goes out.
         void updateSpectrum()
         {
-            const bool live = isShowing() && plot_.getWidth() >= kScopeMinWidth;
+            const bool live = isShowing() && plot_.getWidth() >= kDetailMinWidth;
 
             if (! live)
             {
@@ -13593,17 +13593,30 @@ namespace osui
             //  counting decades, which is exactly what an EQ is not.
             const float axisY = r.getBottom() - 11.0f;
 
+            //  The card's copy is the pedal's symbol, not its reading: 83px of
+            //  curve, fill and unity. Everything that *names* something - the
+            //  three decades, the band words with their gains - belongs to the
+            //  detail band, and at 83 it was what made the small copy look like
+            //  a smudge: three 8.5pt words stacked into a 78px picture, above
+            //  three unlabelled uprights that say nothing but "there was an
+            //  axis". See kDetailMinWidth for where the line is.
+            const bool detail = r.getWidth() >= kDetailMinWidth;
+
             //  First, so the grid and the curve are read on top of it: the
             //  signal is context for the shape, not another shape.
             drawSpectrum (g, r, axisY);
 
-            g.setColour (osui::kBody.withAlpha (0.18f));
-            for (double hz = 100.0; hz < fxview::kFMax; hz *= 10.0)
-                g.drawVerticalLine ((int) fxview::xForHz (r, hz), r.getY(), axisY);
+            //  Unity survives into the card: it is the line the curve's shape is
+            //  read against, and a copy without it says nothing at all.
             g.setColour (osui::kBody.withAlpha (0.35f));
             g.drawHorizontalLine ((int) fxview::yForDb (r, 0.0, window_), r.getX(), r.getRight());
 
+            if (detail)
             {
+                g.setColour (osui::kBody.withAlpha (0.18f));
+                for (double hz = 100.0; hz < fxview::kFMax; hz *= 10.0)
+                    g.drawVerticalLine ((int) fxview::xForHz (r, hz), r.getY(), axisY);
+
                 static const char* words[] = { "100", "1k", "10k" };
                 g.setColour (osui::kOffText.withAlpha (0.85f));
                 g.setFont (osui::labelFont (8.0f));
@@ -13627,10 +13640,12 @@ namespace osui
                                                             juce::PathStrokeType::rounded));
 
                 // No dots: rebuildGrabs clears them while the pedal is off, so
-                // this branch has nothing to hide. The words stay - a band's
-                // name and gain are still true switched out, and they are what
-                // the three lines are told apart by.
-                drawBandLabels (g, r);
+                // this branch has nothing to hide. The words stay on the detail
+                // band - a band's name and gain are still true switched out, and
+                // they are what the three lines are told apart by - and are left
+                // off the card, which has no room for three of them either way.
+                if (detail)
+                    drawBandLabels (g, r);
                 return;
             }
 
@@ -13655,10 +13670,14 @@ namespace osui
             // A handle per band, at its corner and at the gain its knob holds, so
             // the marker and the number cannot come apart. Same dot as the other
             // eight pictures, and the one under the hand is the one drawn lit.
+            //  The card's copy has none to draw - buildView(false) never makes
+            //  it editable, so rebuildGrabs leaves its list empty - and it takes
+            //  no labels either, which is the point of the width test above.
             for (int i = 0; i < (int) grabs().size(); ++i)
                 fxview::drawHandle (g, grabs()[(size_t) i].at, accent_.base, hovered() == i);
 
-            drawBandLabels (g, r);
+            if (detail)
+                drawBandLabels (g, r);
         }
 
         //  The spectrum itself. Geometry only - the numbers were computed on the
@@ -14040,9 +14059,19 @@ namespace osui
         static constexpr float kScopeFloorDb = -78.0f;
         static constexpr float kScopeTopDb   = 6.0f;
 
-        //  Below this the picture is the card's 89px copy, where 56 bars would
-        //  be 1.6px wide and the transform would be spent on a placemat.
-        static constexpr float kScopeMinWidth = 200.0f;
+        //  Where the detail band stops and the card's copy begins. The card is
+        //  89x84 and its plot comes out 83 across; the detail band is 956 (721
+        //  at SIZE 75%). 200 is neither - it is the gap between them, and it
+        //  holds at every size the editor offers.
+        //
+        //  Everything this picture does that needs room is decided by this one
+        //  number: a 256-column spectrum at 83 would be 0.3px a column (only
+        //  the transform would be spent), the decade names would be three
+        //  8.5pt words in an 83px row, and the three band labels stacked into a
+        //  78px height read as a smear rather than as three readings. So the
+        //  card draws the curve, its fill and unity; the detail band draws the
+        //  axis, the labels and the spectrum.
+        static constexpr float kDetailMinWidth = 200.0f;
 
         //  A bar this short is a fifth of a pixel tall in the detail band, so
         //  snapping here ends the decay instead of letting it approach zero
