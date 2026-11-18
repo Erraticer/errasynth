@@ -10630,6 +10630,66 @@ namespace osui
             return Kind::low;
         }
 
+        // The resonance knob's Q, per model.
+        //
+        // The knob is normalised - resonance_percent is 0..1 - and every filter
+        // turns that one number into Q by a different function. No two share
+        // one:
+        //
+        //   model  filter      resonance_percent -> Q        where
+        //   0      SallenKey   2.15 * sqrt(r)                sallen_key_filter.cpp:249-250
+        //   1      Dirty       0.1 + 2.05 r                  dirty_filter.cpp:128
+        //   2      Ladder      0.001 + 4.099 r               ladder_filter.cpp:105-109
+        //                      (24dB and up: sin(r * pi/2))
+        //   3      Digital     0.5 + 15.5 r^3                digital_svf.cpp:234-235
+        //   4      Diode       0.7 + 16.3 r^3                diode_filter.cpp:104-105
+        //
+        // A single linear 0.5 -> 10 stood here for all five. It was nobody's
+        // map: at the default resonance it drew Q 3.5 where Analog runs 1.2,
+        // Dirty 0.75 and Digital 0.99, and at the top it drew 10 where Digital
+        // runs 16 and Diode 17 - so it crossed the real curve rather than
+        // overshooting it. See docs/G3_FFX_Q_VERIFY.md for the table.
+        //
+        // Two things are deliberately not folded in. Drive feeds Q on three of
+        // these filters (Sallen-Key up to 1.1*r, Dirty 0.05, Ladder 5.0), but
+        // this picture answers "where is the knob"; and Sallen-Key and Dirty
+        // divide by tuneResonance() as the corner climbs (sallen_key_filter.h:33),
+        // a frequency-dependent trim worth at most a few percent below 1kHz.
+        // Both would make the same knob position draw different shapes in
+        // different places, which is the one thing a response picture must not
+        // do.
+        inline double qFor (int model, int style, double reso)
+        {
+            const double r = juce::jlimit (0.0, 1.0, reso);
+            const double cubed = r * r * r;
+
+            switch (model)
+            {
+                // Analog is named Analog but the engine wires it to Sallen-Key
+                // (filter_module.cpp), and it is the only square root here.
+                case 0:  return 2.15 * std::sqrt (r);
+
+                // The only map that does not start at zero.
+                case 1:  return 0.1 + 2.05 * r;
+
+                // 12dB is linear; from 24dB up the engine bends the knob
+                // through a sine, because four poles need the Q earlier to keep
+                // the same peak. Style 0 is the only 12dB arm.
+                case 2:  return 0.001 + 4.099 * (style == 0
+                                                     ? r
+                                                     : std::sin (r * juce::MathConstants<double>::halfPi));
+
+                case 3:  return 0.5 + 15.5 * cubed;
+
+                case 4:  return 0.7 + 16.3 * cubed;
+
+                // Formant, Comb and Phaser are not Q at all - kindFor sends
+                // them to their own branches, which never ask. This is only a
+                // shape for a model number the engine does not have.
+                default: return 0.5 + 15.5 * cubed;
+            }
+        }
+
         // Magnitude of the idealised second-order section, in dB. `w` is the
         // frequency as a fraction of the corner.
         //
@@ -12297,7 +12357,10 @@ namespace osui
         {
             const auto kind = filterdraw::kindFor (s.model, s.style, s.blend);
             const int order = (s.style == 1 || s.model == 2) ? 2 : 1;
-            const double q = 0.5 + (double) s.reso * 9.5;
+            // The model's own map, not a stand-in: the ring this draws has to
+            // be as high as the filter's, or the knob and the picture disagree
+            // about how much resonance there is. See filterdraw::qFor.
+            const double q = filterdraw::qFor (s.model, s.style, (double) s.reso);
             const double w = hz / juce::jmax (1.0, (double) s.hz);
 
             switch (kind)
@@ -12463,7 +12526,14 @@ namespace osui
         //  number back at the hand instead of stating where the band is.
         void rebuildGrabs() override
         {
-            if (! editable() || plot_.getWidth() < 8.0f)
+            //  Off is no dot. The band is still drawn - thin, under the word -
+            //  because a switched-out band still has a shape worth reading, but
+            //  there is nothing to pull: the pedal is not running, so a handle
+            //  would be an invitation to edit a value nothing is listening to.
+            //  Same rule as the distortion's corner, and asked here rather than
+            //  at each draw site, so the picture and the hit test cannot
+            //  disagree.
+            if (! editable() || ! shown_.on || plot_.getWidth() < 8.0f)
             {
                 setGrabs ({});
                 return;
@@ -12541,16 +12611,15 @@ namespace osui
 
             // Off, drawn the way a switched-out filter curve is: a thin line,
             // the word, no fill. The pedal's LED is the switch; this says which
-            // way it is thrown.
+            // way it is thrown. No dot: rebuildGrabs clears it while the band is
+            // off, so the return below is the whole story and this draw site
+            // does not have to ask again.
             if (! shown_.on)
             {
                 fxview::drawBypassed (g, r);
                 g.setColour (accent_.base.withAlpha (0.75f));
                 g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved,
                                                             juce::PathStrokeType::rounded));
-
-                if (! grabs().empty())
-                    fxview::drawHandle (g, grabs()[0].at, accent_.base, hovered() == 0);
                 return;
             }
 
