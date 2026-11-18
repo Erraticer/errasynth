@@ -232,3 +232,39 @@ DELAY 五个、PHAS 两个，一共七个参数会多出第二份控件。
 | `distortion_drive` | **30** | 范围 `-30..30`，用户那张图就是打在最大 |
 
 对比图 `docs/G1_DIST_DB_REMOVED.png`（改前 = 截图，改后 = 装好的二进制现拍）。
+
+---
+
+## 11. 关着时不画把手（erra 选 (a)，`6dba208`，2026-11-18）
+
+**根子在 `rebuildGrabs()`，不在两个绘制点。** 旁通时把手照样生成，于是 DIST 的
+rail puck 正落在 `drawBypassed()` 居中的那个词上，4x 读出来是 `BY⊙ASS`。
+
+改法（一处，三只踏板）：`rebuildGrabs()` 的提前退出里加旁通条件 ——
+DIST `! shown_.on`，PHAS / SHIFT `! shown_.running`。这样
+
+- **不画**：两个绘制点都靠 `! grabs().empty()` 把门，自然都不画了（DIST 旁通分支里那句
+  显式调用随之删掉，问题只留一个主人）；
+- **也不可点**：`grabAt()` 见空 grabs 直接返回 -1 —— 看不见却还能拖的把手比丑更糟；
+- **打得开**：`on` / `running` 本来就在 `sameAs()` 里，重新打开时下一拍 `shown_ = s`
+  → `rebuildGrabs()` 走普通路径把把手装回来。
+
+### 实测（装好的二进制，`head=fbd32da`）
+
+同一套鼠标注入、同一个落点（画面中线，纵向拖 40 design px）：
+
+| 状态 | `distortion_drive` | 判定 |
+|---|---|---|
+| 关（`distortion_on=0`） | 30.0 → **30.0** | 没动 ✓ |
+| 开（`distortion_on=1`） | 30.0 → **-11.379** | 动了 ✓ |
+
+第二行是让第一行有意义的对照：同一套注入在开着的画面上确实能拖动，所以"没动"是旁通
+规则，不是注入失灵。词的特写见 `docs/G1_BYPASS_NO_HANDLE.png`（改前 `BY⊙ASS` / 关着干净 /
+开着有环 + `-11.4 dB` 气泡）。
+
+PHAS 同态复核：`phaser_on=0` 时 `BYPASS` 干净、无点（`_ws/shots_g1/phas_off_word_3x.png`）。
+
+### 没改的
+
+COMB 等另外六张图是同一形状（把手照画、词最后压在上面，`Visualisers.h:15900` 一带），
+属别的单子，只在这里记一笔：同一个一行判定的改法适用。
