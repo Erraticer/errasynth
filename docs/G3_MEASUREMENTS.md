@@ -572,3 +572,74 @@ dll `acde75` → `e154a5`）—— 重新链接出来的二进制不逐字节相
 
 已在 `INSTALLED.json` 补回三个 md5 与 `verified_by`（原文件备份 `.bak-2006`），
 保留 G2 写的 `line` / `slot` / `factory_modules` 等键。
+
+## 十二、2026-11-18：F.FX 也接上实时频谱（EQ 的频谱抽成公共组件）
+
+### 1. 需求
+
+erra："我 filter 那里是不是也可以加一个像 eq 那里的那个显示，正在播放的那个音频。"
+两条拍板：**信号源用主输出（和 EQ 一致）**；**只在 F.FX 上开，DELAY 的滤波视图不动**。
+
+### 2. 为什么抽公共而不是复制
+
+两处几乎同构：同一个基类 `EngineView`、同一条频率轴（`fxview::kFMin..kFMax` + `xForHz`）、
+同一个数据源（`getAudioMemory()` + `getSampleRate()`）、同样 83px 的卡片副本。
+
+真正不同的只有三处，全是参数：
+
+| 参数 | EQ | F.FX |
+|---|---|---|
+| 基线 `base` | `r.getBottom() - 11`（底下一行是 100/1k/10k） | `r.getBottom()`（网格画满高度，没有字带） |
+| 强调色 | `accent_.base` | 同（`kAccentFilter`） |
+| 是否启用 | 恒开 | 构造参数，只有 F.FX 传 true |
+
+复制一份的代价是：采样率那条 48k/96k 的注释、弹道 0.55/0.15、256 列的理由，都要写两遍，
+以后改一处忘一处。上次就是抄公式抄出了"整图低一个八度"。
+
+所以搬进 `fxview::SpectrumScope`：`update(proc, live, traceTag)` 返回"要不要重绘"，
+`draw(g, r, base, accent)` 只画。EQ 侧 225 行 → 12 行，净减 30 行。
+
+### 3. 三处必须自己回答的问题，留给调用方
+
+1. **`live` 判据**：`isShowing() && plot_.getWidth() >= SpectrumScope::kMinWidth`。
+   卡片副本 83px 不做 —— 实测卡片里确实没有频谱（`ffx_cards_row.png`）。
+2. **`base`**：见上表。
+3. **踏板的 on/off 不进 `live`**：关着也要画，这是上一轮为 EQ 定的规则，F.FX 沿用。
+
+### 4. 实测（`_ws/_ffx_spec_shot.py`，按住 A3=220Hz）
+
+| 状态 | 频谱 | 曲线 |
+|---|---|---|
+| 静音 | 无（衰到 0 停重绘） | 有 |
+| 按住 | **有**，梳齿到 261Hz 拐点后迅速衰减（滤波器在削高频） | 有 + 圆点 |
+| 松开 2s | 无 | 有 |
+| **关踏板（按住中）** | **有**（bypass 是全频段，梳齿一直铺到高频） | 细线 + `BYPASS`，无点 |
+
+帧间抖动（`_eq_flicker.py --pedal filter_fx`，14 帧 @90ms）：
+
+| 踏板 | >12 灰阶 | >2 灰阶 |
+|---|---|---|
+| F.FX | **0.00%** | **0.00%** |
+| EQ（回归） | **0.00%** | **0.00%** |
+
+频谱定位（trace `ffxspec`）：`fs 48000  peakbar 88  hz 217.841` —— 220Hz 的基频落在
+217.8Hz，与 EQ 的 `eqspec` 逐位相同（同一份实现、同一个信号、同一列宽 14Hz）。
+
+### 5. 已知限制（都不是 bug，是选择）
+
+1. **频谱是链尾，不是 F.FX 出口。** vital 的 `constants::Effect` 顺序里 F.FX 后面还有
+   flanger / phaser / reverb / frequency_shifter，所以 REV 开大时背影会被铺糊。要看干净信号
+   得给 `FilterModule` 加 StereoMemory —— 改 `D:/vital` 引擎，本轮没做（erra 选的方案）。
+2. **`FFT<13>` 现在有两个使用者**（EQ 与 F.FX 各一个 `SpectrumScope`）。同一阶只有一个静态
+   transform，所以靠调用方的 `live` 保证不同时跑：FX 页一次只开一只踏板抽屉。若以后有两个
+   频率图能同时可见，这条就破了，要重新设计（共用一个 scope 或换阶）。
+3. **`PedalView::response` 全树只有 F.FX 一只**（`FxPedals.h:313`），所以 G2 的 DELAY 不受
+   影响。构造参数是**按 prefix 判**的（`spec_.prefix == "filter_fx_"`），不是按视图类型，
+   避免以后新增第二只滤波图时悄悄继承。
+4. 曲线本身有面积填充（黄色），频谱也是同一强调色，通带内两层叠在一起。EQ 没有曲线填充，
+   所以这边比 EQ 更"满"。要不要给 F.FX 单独降 alpha，等 erra 看实际效果再定。
+
+### 6. 图
+
+`ffx_spec_held_band3x.png`（按住）、`ffx_spec_silent_band3x.png`、`ffx_spec_off_band3x.png`、
+`ffx_cards_row.png`（卡片行，确认卡片无频谱）、`eq_after_scope_held_band3x.png`（EQ 回归）。
