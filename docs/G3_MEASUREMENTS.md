@@ -426,3 +426,25 @@ const float now = was + (target - was) * (target > was ? 0.55f : 0.15f);
 
 `eq_mode_compare.png`（上 MODE off / 下 MODE on）、`eq_mode3_held_band3x.png`、
 `flicker_before_frame0.png` / `flicker_after_frame0.png`。
+
+### 6. 装机（16:51）
+
+head `0a273a5`（二进制对应代码提交 `21f4667`，`0a273a5` 只加文档），
+备份后缀 `.bak-1650`（exe / vst3 / 公共槽 vst3 / dll / INSTALLED.json）。
+md5 源=落点三处全对：exe `182e37…`、vst3 `7b4f0d…`（D 盘 = 公共槽）、dll `862022…`。
+
+> 构建时 `C:/osb` 有别的组在用（16:47:35 起 `ninja -C C:/osb ErraSynth_VST`），
+> vst3/dll 在那次里被重链（16:47:29 / 16:50:02）。源仍是 main@`0a273a5`、工作树干净，
+> 所以同源；但**装机前必须等 ninja 退出**，否则拷到的是半成品。
+
+装机版复验（全部跑 `D:/errasynth/ErraSynth.exe`）：
+
+| 项 | 结果 |
+|---|---|
+| 频谱帧间抖动（14 帧 @90ms，220Hz） | >12：**0.00%**；>2：**0.00%** |
+| MODE 开，L 形拖 34px 横 + 46px 竖 | cutoff 45.0 → 52.71、gain 7.0 → **7.0**（trace：`dx 30 dy -6 … gain 7.000`）|
+| MODE 关，同一笔 | cutoff 45.0 → 52.71、gain 7.0 → **15.0**（trace：`dy -37 … gain 15.000`）|
+| 画面 | 三圆点 / `LOW +6dB`·`MID -6dB`·`HIGH +4dB` / `100 1k 10k` / 频谱 |
+
+图：`_ws/shots_g3/eq_inst1650_held_band3x.png`、`flicker_inst1650_frame0.png`、
+`mode_drag_inst_*`。
