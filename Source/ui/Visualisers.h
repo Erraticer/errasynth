@@ -18074,6 +18074,23 @@ namespace osui
         static constexpr float kTintMax = 0.15f;
         static constexpr double kTintSpanDb = 24.0;
 
+        //  Eight alpha steps rather than one rectangle per column: a wash that
+        //  changes every pixel is ~960 fills a frame, which shows up as a
+        //  stutter while the grip is being dragged. At these alphas the eye
+        //  cannot tell eight bands from a ramp, and run-merging means at most
+        //  nine fills in the common case.
+        static constexpr int kBandSteps = 8;
+
+        //  One formula in one place: the wash paints with it and the acceptance
+        //  probe in _ws/_g1_dist_layer.py measures the pixels it produced, so a
+        //  change to the ladder has to show up in the shot rather than in a
+        //  second copy of the arithmetic.
+        static int tintBandFor (double db) noexcept
+        {
+            return juce::jlimit (0, kBandSteps,
+                                 (int) std::ceil (-db / kTintSpanDb * (double) kBandSteps));
+        }
+
         static double qForReso (double reso)
         {
             const double p = juce::jlimit (0.0, 1.0, reso);
@@ -18418,12 +18435,8 @@ namespace osui
             if (layer_.getWidth() < 40.0f || r.getWidth() < 40.0f)
                 return;
 
-            //  Eight alpha steps rather than one rectangle per column: a wash
-            //  that changes every pixel is ~960 fills a frame, which shows up as
-            //  a stutter while the grip is being dragged. At these alphas the eye
-            //  cannot tell eight bands from a ramp, and the run-merging below
-            //  means at most nine fills in the common case.
-            constexpr int kBandSteps = 8;
+            //  The band steps live on the class so the selftest can measure the
+            //  same ladder the painter uses; see tintBandFor.
             const int w = (int) std::ceil (r.getWidth());
 
             int runStart = 0, runBand = -1;
@@ -18441,10 +18454,7 @@ namespace osui
             for (int i = 0; i <= w; ++i)
             {
                 const float x = r.getX() + (float) i;
-                const double db = respDb (fxview::hzForX (r, x));
-                const int band = juce::jlimit (0, kBandSteps,
-                                               (int) std::ceil (-db / kTintSpanDb
-                                                                * (double) kBandSteps));
+                const int band = tintBandFor (respDb (fxview::hzForX (r, x)));
 
                 if (band != runBand)
                 {
