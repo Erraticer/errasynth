@@ -17483,38 +17483,25 @@ namespace osui
             g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved,
                                                         juce::PathStrokeType::rounded));
 
-            // The drive, so the number the curve was drawn from is on the
-            // picture. The shaper's own name used to be on this line too; it
-            // moved to the head row when TYPE became a selector there, and
-            // printing it twice would make the row look like a label for it.
-            //
-            // On a plate, because the curve starts at the picture's top-left
-            // corner for half the shapers and a bare number underneath a 3px
-            // trace is a number nobody can read. Same treatment as the value
-            // that follows the puck - one picture, one way of putting a number
-            // over the drawing.
-            {
-                const juce::String text (shown_.driveDb, 1);
-                const juce::String unit (" dB");
-                g.setFont (osui::labelFont (10.0f));
-                const float w = g.getCurrentFont().getStringWidthFloat (text + unit) + 8.0f;
-                auto plate = juce::Rectangle<float> (r.getX() + 4.0f, r.getY() + 2.0f, w, 14.0f);
-
-                g.setColour (osui::kTextBg.withAlpha (0.80f));
-                g.fillRoundedRectangle (plate, 3.0f);
-                g.setColour (osui::kOffText.withAlpha (0.90f));
-                g.drawText (text + unit, plate, juce::Justification::centred, false);
-            }
-
+            // The number is deliberately NOT printed in this corner any more.
+            // It used to be a plate at the picture's top-left, on the argument
+            // that a curve should carry the drive it was drawn from. On the
+            // glass it read as a second, boxed value under the TYPE chip - the
+            // same reading the panel's DRIVE knob above already shows - and it
+            // sat exactly where the curve starts for half the shapers.
+            // The value a hand needs is the one that follows the puck
+            // (drawRailHandle), and that one only appears while it is being
+            // moved: see below.
             if (! grabs().empty())
                 drawRailHandle (g, r);
         }
 
         //  The puck, and - only while the hand is on it - its number beside it.
-        //  The number is drawn here rather than left to the type name in the
-        //  corner because the corner is 480px away from the rail on a 962px
-        //  picture, which is too far to glance at while dragging. The plate
-        //  behind it is what keeps a 4-digit string legible over the trace.
+        //  Nothing else on this picture prints the drive, so this is the only
+        //  place the value appears while dragging; and it appears *here*, next
+        //  to the puck, because on a 962px picture the corner is 480px away
+        //  from the rail - too far to glance at mid-drag. The plate behind it
+        //  is what keeps a 4-digit string legible over the trace.
         void drawRailHandle (juce::Graphics& g, juce::Rectangle<float> r)
         {
             const auto at = grabs()[0].at;
