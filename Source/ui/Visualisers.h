@@ -16058,7 +16058,11 @@ namespace osui
         //  the axes, so it stays on its dial.
         void rebuildGrabs() override
         {
-            if (! editable() || plot_.getWidth() < 8.0f)
+            //  Same rule as FxDistortionView's: a bypassed pedal shows no
+            //  handles. The dot sits on the picture's centreline and the word
+            //  `drawBypassed()` writes is centred there too, so an off phaser
+            //  drew a dot inside the word.
+            if (! editable() || ! shown_.running || plot_.getWidth() < 8.0f)
             {
                 setGrabs ({});
                 return;
@@ -16561,7 +16565,10 @@ namespace osui
 
         void rebuildGrabs() override
         {
-            if (! editable() || plot_.getWidth() < 60.0f)
+            //  Same rule as FxDistortionView's: a bypassed pedal shows no
+            //  handles. Both dots sit on the same line through the middle of the
+            //  picture, and `drawBypassed()` writes its word there.
+            if (! editable() || ! shown_.running || plot_.getWidth() < 60.0f)
             {
                 setGrabs ({});
                 return;
@@ -16870,7 +16877,18 @@ namespace osui
         //  - the hand's x is the corner's frequency, its y is the resonance.
         void rebuildGrabs() override
         {
-            if (! editable() || plot_.getWidth() < 8.0f || plot_.getHeight() < 8.0f)
+            //  A bypassed pedal has no handles, and that is a ruling rather than
+            //  a preference (2026-11-18): the rail puck sits on the picture's
+            //  centreline, `drawBypassed()` centres the word there too, so the
+            //  off state read `BY⊙ASS` - the handle landed between the Y and the
+            //  A. Measured by zooming the 2x band crop.
+            //
+            //  Cleared here rather than skipped at the two draw sites, because
+            //  this also takes the rail out of the hit test: an invisible handle
+            //  that still takes a drag is worse than one that is merely ugly.
+            //  Turning the pedal back on changes `on`, so `sameAs()` fails on the
+            //  next sync and the handles come back by the ordinary path.
+            if (! editable() || ! shown_.on || plot_.getWidth() < 8.0f || plot_.getHeight() < 8.0f)
             {
                 setGrabs ({});
                 return;
@@ -17456,8 +17474,8 @@ namespace osui
                 g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved,
                                                             juce::PathStrokeType::rounded));
 
-                if (! grabs().empty())
-                    drawRailHandle (g, r);
+                //  No handle and no puck: `rebuildGrabs()` clears them while the
+                //  pedal is off, and it owns that question for both draw sites.
                 return;
             }
 
