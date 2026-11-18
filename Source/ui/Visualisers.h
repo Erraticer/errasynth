@@ -17773,7 +17773,14 @@ namespace osui
         //  "as much as this filter takes away and still passes something", past
         //  which the tint is flat at its maximum rather than getting arbitrarily
         //  dark. Alpha rather than colour, so the wash sits on any skin.
-        static constexpr float kTintMax = 0.10f;
+        //
+        //  15%, not the 10% the mockups used: on real pixels the picture already
+        //  carries a *second* pale accent area - the fill between the transfer
+        //  curve and the identity line - and at 10% the two measured the same
+        //  strength (12 levels of green in the fill, 15 in the wash), so the
+        //  wash read as "the fill is pinker over here" rather than as a region.
+        //  At 15% it is 23 levels, roughly twice the fill, and the edge lands.
+        static constexpr float kTintMax = 0.15f;
         static constexpr double kTintSpanDb = 24.0;
 
         static double qForReso (double reso)
@@ -18102,7 +18109,7 @@ namespace osui
         //     cases - LP washes the right, HP the left, BP both sides and leaves
         //     a clear slot around the corner;
         //  2. the resonance needs no separate mark: Q steepens the response, and
-        //     a steeper response is a harder edge on the wash, so the same 10%
+        //     a steeper response is a harder edge on the wash, so the same tint
         //     reads sharp at Q 16 and soft at Q 0.5;
         //  3. the depth of the wash says how much is being taken (it saturates at
         //     -24dB, so the far end of a low pass is uniform rather than
@@ -18122,9 +18129,9 @@ namespace osui
 
             //  Eight alpha steps rather than one rectangle per column: a wash
             //  that changes every pixel is ~960 fills a frame, which shows up as
-            //  a stutter while the grip is being dragged. At 10% the eye cannot
-            //  tell eight bands from a ramp, and the run-merging below means at
-            //  most nine fills in the common case.
+            //  a stutter while the grip is being dragged. At these alphas the eye
+            //  cannot tell eight bands from a ramp, and the run-merging below
+            //  means at most nine fills in the common case.
             constexpr int kBandSteps = 8;
             const int w = (int) std::ceil (r.getWidth());
 
