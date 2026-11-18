@@ -448,3 +448,60 @@ md5 源=落点三处全对：exe `182e37…`、vst3 `7b4f0d…`（D 盘 = 公共
 
 图：`_ws/shots_g3/eq_inst1650_held_band3x.png`、`flicker_inst1650_frame0.png`、
 `mode_drag_inst_*`。
+
+## 十一、2026-11-18：F.FX 拖动被锁成单轴
+
+### 1. 现象与根因
+
+erra："拖动的时候交互好像是单向的，一次拉只能拉 x 或者 y 轴。"
+
+根因不在 F.FX 的 `moveGrab`（它两个轴都写了），在基类 `EngineView::mouseDrag`：
+
+```cpp
+juce::Point<int> delta = raw;
+if (grabsAnywhere())          // ← F.FX 是唯一返回 true 的视图
+{
+    if (lockAxis_ == 0) { ... lockAxis_ = |total.x| >= |total.y| ? 1 : 2; }
+    if (lockAxis_ == 1) delta.y = 0; else delta.x = 0;
+}
+```
+
+按下后前 3px 决定锁哪根轴，整个手势另一根轴的 delta 被清零 —— 视图层根本没机会看到它。
+
+判据：`PedalView::response` 只有 F.FX 一只踏板用（`FxPedals.h:304`），
+`grabsAnywhere()` 的 override 也全树只有一处（`Visualisers.h:11700` 附近）。
+EQ 的 `FxSectionStackView` 不覆盖它 ⇒ 本来就是自由双轴，这就是两只踏板手感不一致的原因。
+
+### 2. 修法：把轴锁从 grabsAnywhere 里拆出来
+
+```cpp
+virtual bool locksAxis() const { return grabsAnywhere(); }   // EngineView，默认不变
+```
+
+`mouseDrag` 改判 `locksAxis()`；`FilterResponseView` 覆盖成 `false`。
+默认值等于旧行为，所以另外八只踏板、OSC 的 FILTER 列、延迟自己的滤波视图一个字节都没变
+（它们要么没开 grabsAnywhere，要么不可编辑）。
+
+### 3. 实测（`_ws/_ffx_drag.py`，同一笔按下不松手）
+
+| 手势 | 改前 | 改后 |
+|---|---|---|
+| A 对角 44 右 + 44 上 | 8 行 trace **全部 `dx 0`**；cutoff 60.00 → **60.00**（一点没动），reso 0.35 → 0.83 | **8/8 行双轴**；cutoff 60.00 → **70.67**，reso 0.35 → 0.83 |
+| B 横扫 120 + 下沉 7 | 12 行全部 `dy 0`，reso 不动 | 6 行带 `dy`，reso 0.35 → **0.286**（-0.064）|
+
+A 是 erra 报的那条；B 是轴锁原本存在的理由，现在它的代价被量化出来了：
+垂直轴整段行程只有 22px/125px，所以横扫时手下垂 7px 就会写进 reso（约 6.4% 量程）。
+
+### 4. 待 erra 定的三种收尾
+
+1. **就这样**（同 Pro-Q / Vital / 本工程 EQ）：自由优先，横扫会带一点 reso。
+2. **Shift = 锁轴**：想精确扫 cutoff 时按住 Shift，平时自由。
+3. **纵向 12px 死区**：横扫不动 reso，但故意调 reso 时前 12px 不动（"发黏"）。
+
+### 5. 探针坑：trace 的 box 是屏幕逻辑坐标
+
+`detail screen` 行给的是**逻辑**像素（scale=1.50 时 777 宽的带在屏幕上占 1166 物理像素），
+`SetCursorPos` 要的是物理像素。第一次没乘 1.5，按到了窗口别处 ⇒ 0 条 `grabdown`，
+输出看起来像"这只踏板根本不能拖"——差点误判成另一个 bug。
+
+图：`ffx_diag_compare.png`（上改前 / 下改后，同一笔对角拖拽）。
