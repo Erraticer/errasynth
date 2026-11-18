@@ -15517,9 +15517,15 @@ namespace osui
             //  inside the body. Drawn before the mouth so the mouth's cavity fill
             //  cannot cover it.
             {
+                //  Angles here run from 12 o'clock clockwise, not from 3 o'clock
+                //  like the maths convention: `pi/2 .. 3pi/2` is the *near* half
+                //  of the ellipse, and `0 .. pi` - the obvious guess - draws the
+                //  right-hand half and turns the room into a bowl with no
+                //  bottom. That is what the 00:36 build shipped.
                 juce::Path floorArc;
                 floorArc.addCentredArc (cx, botY, botR, ry * taper, 0.0f,
-                                        0.0f, juce::MathConstants<float>::pi, true);
+                                        juce::MathConstants<float>::halfPi,
+                                        juce::MathConstants<float>::halfPi * 3.0f, true);
                 g.setColour (accent_.base.withAlpha (lit ? 0.30f : 0.16f));
                 g.strokePath (floorArc, juce::PathStrokeType (1.0f));
             }
@@ -15535,14 +15541,15 @@ namespace osui
             {
                 juce::Path backArc;
                 backArc.addCentredArc (cx, topY, R, ry, 0.0f,
-                                       juce::MathConstants<float>::pi,
-                                       juce::MathConstants<float>::twoPi, true);
+                                       juce::MathConstants<float>::halfPi * 3.0f,
+                                       juce::MathConstants<float>::halfPi * 5.0f, true);
                 g.setColour (accent_.base.withAlpha (lit ? 0.34f : 0.18f));
                 g.strokePath (backArc, juce::PathStrokeType (1.0f));
 
                 juce::Path frontArc;
                 frontArc.addCentredArc (cx, topY, R, ry, 0.0f,
-                                        0.0f, juce::MathConstants<float>::pi, true);
+                                        juce::MathConstants<float>::halfPi,
+                                        juce::MathConstants<float>::halfPi * 3.0f, true);
                 g.setColour (accent_.base.withAlpha (hot ? 0.95f : (lit ? 0.62f : 0.32f)));
                 g.strokePath (frontArc, juce::PathStrokeType (hot ? 1.5f : 1.1f));
             }
