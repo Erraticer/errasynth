@@ -505,3 +505,42 @@ A 是 erra 报的那条；B 是轴锁原本存在的理由，现在它的代价�
 输出看起来像"这只踏板根本不能拖"——差点误判成另一个 bug。
 
 图：`ffx_diag_compare.png`（上改前 / 下改后，同一笔对角拖拽）。
+
+### 6. 收尾（erra 定）：Shift 锁轴 + 纵向 12px 死区，18:57 装机
+
+`EngineView` 上多了两个可按视图回答的问题，默认值都等于旧行为，所以只有 F.FX 变了：
+
+| 方法 | 默认 | F.FX | 作用 |
+|---|---|---|---|
+| `locksAxis()` | `= grabsAnywhere()` | `false` | 默认自由双轴 |
+| `shiftLocksAxis()` | `false` | `true` | 按住 Shift 时按前 3px 方向锁一根轴 |
+| `axisDeadband(bool vertical)` | `0` | 纵向 `12` | 纵向前 12px 不动，横向 0 |
+
+死区是**消耗**而不是丢弃（`axisTravel`）：攒够 12px 才放行，放行时扣掉这 12px，
+所以越过死区后仍然是 1:1，没有跳变；按下与抬起都清零，不会把上一次的手势带进来。
+
+装机版（`D:/errasynth/ErraSynth.exe`，head `02529dc`）四用例实测：
+
+| 用例 | 结果 |
+|---|---|
+| A 对角 44 右 + 44 上 | 5/5 行 trace 双轴；cutoff 60.0 → **70.7**，reso 0.35 → **0.73** |
+| B 横扫 120 + 下沉 7 | reso **0.350 原地不动**（死区挡住了 7px 下沉），cutoff 60 → 89.4 |
+| C Shift + 同一笔对角 | 锁在纵向：reso 0.35 → 0.83，cutoff **60.0 不变** |
+| D 纯纵向 70 上 | reso 0.35 → **1.00**（12px 抵掉后其余照样 1:1） |
+| EQ 回归（`_eq_mode_drag --no-mode`） | cutoff 45 → 52.71、gain 7 → 15，与改前逐位一致 |
+
+**装机**：head `02529dc`，`installed_at` 18:57，备份 `.bak-1856`。
+md5 源=落点：exe `6aabc0…`、vst3 `7adbd5…`（D 盘 = 公共槽）、dll `acde75…`。
+
+> 构建时又撞上别组在用 `C:/osb`：第一批三目标里 VST 目标
+> `LNK1104: 打不开 formant_filter.cpp.obj`（exit=1104），等 ninja 退出后单编该目标才成
+> （18:56:16）。共用构建树**没有锁**，只能靠 `tasklist | grep ninja` 排队。
+
+> `INSTALLED.json` 已被另一条线改成不含 `exe_md5` / `dll_md5` 的写法（18:54:57 那次安装），
+> 直接赋值会报"找不到属性"；补字段前先把现有键读进有序字典再写回，别整体重写。
+
+> 皮肤坑：上一次浅色截图把 skin 持久化成了浅色，导致 `_eq_mode_drag` 的白点检测
+> （阈值 >200 三通道）在浅色底上把整张图都算成"白"⇒ `no handle found`。
+> 跑这类探针时显式带上 `ERRA_SYNTH_SKIN=Classic`。
+
+图：`ffx_inst1856_four.png`（四用例）、`ffx_inst1856_shift.png`、`ffx_inst1856_vert.png`。
