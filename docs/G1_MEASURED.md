@@ -210,3 +210,25 @@ DELAY 五个、PHAS 两个，一共七个参数会多出第二份控件。
 属 G2 的文件，本单没动，只在这里留证：一行 `repaint()` 即可，与 PHAS 的 `c985d25` 同形。
 
 证据图：`_ws/shots_g1/phas_evidence.png`（三行：Free / Tempo / 抽屉开六格）。
+
+---
+
+## 10. DIST 去掉常显的 drive dB 底板（`a8cf879`，2026-11-18）
+
+用户看片：`Sine Fold` 卡片下面又出现一块带底色的 `30.0 dB`，跟上面 DRIVE 旋钮读的是
+同一个数，压在半个曲线族的起点上。
+
+来源：`FxDistortionView::drawPlot` 里**无条件**画的一块底板
+（`plate = {r.getX()+4, r.getY()+2, w, 14}`，`kTextBg` 铺 0.80 + `kOffText` 写字）。
+已整块删除。**保留**的是 `drawRailHandle()` 里那颗跟 puck 走的气泡 —— 它只在
+悬停/拖动时出现，是拖动过程中唯一看得见数的地方，跟常显的那块不是一回事。
+
+复现与验收状态必须对齐，否则会得出"曲线没了"的错误结论：
+
+| 参数 | 值 | 说明 |
+|---|---|---|
+| `distortion_on` | 1 | 关着时 `drawBypassed` 把曲线画成直线，看起来像功能坏了 |
+| `distortion_type` | 3 | Sine Fold |
+| `distortion_drive` | **30** | 范围 `-30..30`，eraser 那张图就是打在最大 |
+
+对比图 `docs/G1_DIST_DB_REMOVED.png`（改前 = 截图，改后 = 装好的二进制现拍）。
