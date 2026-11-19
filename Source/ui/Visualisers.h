@@ -15602,31 +15602,61 @@ namespace osui
         static fxview::DbWindow toneWindow() { return { 6.0, -36.0 }; }
 
         //  The response, in dB, at one frequency: the same arithmetic the drawing
-        //  uses, in a form a handle can be placed from later. Written out rather
-        //  than included because it is three lines of vital's `OnePoleFilter`
-        //  magnitude, and this view must not start depending on the filter
-        //  headers for a picture.
+        //  uses, in a form the four handles will be placed from. The chain, in
+        //  the order the engine applies it (reverb.cpp:242-249 and :283-298):
         //
-        //  The chain, in the order the engine applies it (reverb.cpp:242-249 and
-        //  :283-298):
-        //
-        //    pre     filtered = LP(pre_low) - LP(pre_high)   a band-pass, 0 dB
-        //                                                    across, 6dB/oct down
+        //    pre     filtered = LP(pre_low) - LP(pre_high)   a band-pass, unity
+        //                                                    across, falling either
+        //                                                    side of the two corners
         //    high    h = lp + a * (w - lp)                   a = the shelf's gain
         //    low     w -= lp * (1 - a)
         //
-        //  A one-pole low-pass at f against corner fc is (1 - jx)/(1 + x^2), so
-        //  all three are complex multiplications and the answer is one magnitude.
-        //  The 0.25 the engine scales the pre filter by (:245) is left out: it is
-        //  a constant on the whole curve and a picture that starts at -12 dB for
+        //  A one-pole, as the engine actually builds it. vital's OnePoleFilter
+        //  (filters/one_pole_filter.h) is not the textbook `y += c (x - y)`: it
+        //  updates its state twice per sample (:41-47) and takes
+        //
+        //      c = tan (theta / (theta + 1)),   theta = pi fc / sr
+        //
+        //  which is the bilinear prewarp (:52-56), so the corner is at fc and the
+        //  response dies at Nyquist rather than levelling off. Written out here
+        //  as c (1 + z^-1) / (1 - A z^-1), A = 1 - 2c, because the arithmetic is
+        //  four lines and this view must not start depending on the filter
+        //  headers for a picture.
+        //
+        //  The reason it is this and not the analog 1/(1 + jf/fc): the two agree
+        //  to a tenth of a dB through the middle and part company near the top -
+        //  measured against this picture's own pixels on 2026-11-19, the analog
+        //  form was up to 5 dB high at 16 kHz, which is a fifth of the picture's
+        //  whole vertical window. The rate is the 44.1 kHz reference the rest of
+        //  this file already measures loops at (kBaseLoopSecs), so the shape does
+        //  not change when the interface is opened in a 48 kHz session.
+        //
+        //  Everything else is complex arithmetic: the pre filter subtracts two of
+        //  these, and each shelf mixes one with the dry signal by its gain. The
+        //  0.25 the engine scales the pre filter by (:245) is left out - it is a
+        //  constant on the whole curve, and a picture starting at -12 dB for
         //  arithmetic reasons would be read as tone.
+        static constexpr float kRefRate = 44100.0f;
+
         float responseDbAt (float hz) const
         {
             auto lp = [] (float f, float fc)
             {
-                const float x = f / juce::jmax (0.5f, fc);
-                const float d = 1.0f + x * x;
-                return std::pair<float, float> (1.0f / d, -x / d);
+                constexpr float kPi = 3.14159265358979323846f;
+                const float theta = kPi * juce::jmax (0.5f, fc) / kRefRate;
+                const float c = std::tan (theta / (theta + 1.0f));
+                const float a = 1.0f - 2.0f * c;
+                const float w = 2.0f * kPi * f / kRefRate;
+
+                const float re = 1.0f - a * std::cos (w);
+                const float im = a * std::sin (w);
+                const float d = re * re + im * im;
+
+                const float nr = c * (1.0f + std::cos (w));
+                const float ni = -c * std::sin (w);
+
+                return std::pair<float, float> ((nr * re + ni * im) / d,
+                                                (ni * re - nr * im) / d);
             };
 
             auto mul = [] (std::pair<float, float> a, std::pair<float, float> b)
