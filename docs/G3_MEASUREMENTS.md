@@ -878,6 +878,19 @@ const float topY = r.getY() + ry + (hMax - h) * 0.5f;   // 半格余量给口部
 横向没动：`cx = r.getCentreX()`，腔体在自己的区段里本来就居中
 （实测左右留白对称，且不随 size 变化）。
 
-### 7. 仍未做
+### 7. 装机（2026-11-19 10:58，`5c9945c`）
+
+- **先 `-Configure`**：`scripts\build-line.ps1 -Configure -BuildTree C:\osb`，且必须用
+  **main 树自己的那份脚本**。在工作树里跑会报
+  `source "D:/errasynth-ws/fx-g3/CMakeLists.txt" does not match the source ... used to
+  generate cache` —— `C:\osb` 的 cache 写死 main 树。
+- 戳：`5c9945c at 2026-11-19 10:48`，`ERRA_GIT_DIRTY 0`。
+- 三目标串行 `exit=0`，`error C` 0 条：Standalone 10:51 / VST3 10:54 / VST 10:57。
+- 三产物各内嵌 `5c9945c` 一次、`5c7d15a` 0 次、戳字符串 1 次。
+- 四落点 md5 与源逐位一致：exe `368729e9` / vst3 `476345b6`（两处）/ dll `869f8833`，
+  旧版备份后缀 `.bak-1058`。装前 `FL64` / `ErraSynth` 均未运行（无文件锁）。
+- `D:\errasynth\INSTALLED.json` 已改写：head `5c9945c`、took_over_from `61b5505`。
+
+### 8. 仍未做
 
 - 若还想更疏，把 7.0 调到 9~10 即可，但 8 条以下短腔体就开始像"几个盘子"了。
