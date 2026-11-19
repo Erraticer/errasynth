@@ -14581,10 +14581,19 @@ namespace osui
 
             //  ---- the strip's two handles ---------------------------------------
             //
-            //  `cutoff` sits on the curve at the centre frequency, where the band
-            //  is highest; `spread` on the upper edge, the point the engine's own
-            //  `cutoff + radius` names (delay.cpp:97), so the dot a hand pulls is
-            //  the quantity the drag writes and not a decoration beside it.
+            //  `cutoff` sits on the curve at the centre frequency, which is also
+            //  where the band peaks: `cutoff + radius` and `cutoff - radius` are
+            //  symmetric in notes, so their geometric mean is the cutoff itself.
+            //
+            //  `spread` sits on the curve's **right foot** - the first point
+            //  6dB under the peak going right - and not on `cutoff + radius`,
+            //  which is the quantity the drag writes. Those are the same pixel
+            //  only when the band is normal: at spread 1 the engine's own edge is
+            //  pushed past 20kHz and clamps to the picture's right border, where
+            //  a handle sits on the frame and reads as a resize grip. The foot is
+            //  always on the slope, always the thing a hand means by "wider", and
+            //  always separated from the peak by a distance the band itself
+            //  decides.
             //
             //  Both are one-axis: the vertical is the response, which is not a
             //  parameter, so a vertical drag on this picture is a drag that moved
@@ -14602,10 +14611,8 @@ namespace osui
                 };
                 const auto window = fxview::DbWindow::filterMagnitude();
 
+                const juce::Point<float> foot = footPoint (shown_);
                 const float cutHz = fxview::hzForNoteValue (shown_.filterCutoff);
-                const float edgeNote = juce::jlimit (0.0f, 136.0f, shown_.filterCutoff
-                                                                     + shown_.filterSpread * kSpreadOctaves * 12.0f);
-                const float edgeHz = fxview::hzForNoteValue (edgeNote);
 
                 const std::string cutName = gatePrefix_ + "filter_cutoff";
                 out.push_back (Grab { { clampX (fxview::xForHz (curve_, cutHz)),
@@ -14613,8 +14620,7 @@ namespace osui
                                       fxdrag::Axes { cutName, std::string() }, cutName, "cutoff" });
 
                 const std::string spreadName = gatePrefix_ + "filter_spread";
-                out.push_back (Grab { { clampX (fxview::xForHz (curve_, edgeHz)),
-                                       clampY ((float) fxview::yForDb (curve_, filterDbAt (edgeHz, shown_), window)) },
+                out.push_back (Grab { { clampX (foot.x), clampY (foot.y) },
                                       fxdrag::Axes { spreadName, std::string() }, spreadName, "spread" });
             }
 
@@ -14658,18 +14664,29 @@ namespace osui
                                       fxview::noteForHz (hz1) - fxview::noteForHz (hz0));
             }
 
-            //  The upper edge. Dragging it right widens the band, which is what
-            //  the knob does too: spread is a radius in octaves.
+            //  The foot. Its position is not linear in spread - the crossing walks
+            //  a slope that itself moves as the band widens - so the rate is
+            //  measured around the current value: what 1/50th of the knob is worth
+            //  in pixels *here*. Without it the dot gains on the hand on a wide
+            //  band and falls behind on a narrow one, which is the "不跟手" the
+            //  filter page paid for once already.
             const float spread = juce::jlimit (0.0f, 1.0f,
                                                engineRawValue (proc_, gatePrefix_ + "filter_spread"));
-            const float span = kSpreadOctaves * 12.0f;
-            const float edge0 = note + spread * span;
-            const double hzEdge1 = fxview::hzForX (curve_,
-                                                   fxview::xForHz (curve_, fxview::hzForNoteValue (edge0))
-                                                       + (float) delta.x);
-            const float spread1 = juce::jlimit (0.0f, 1.0f,
-                                                (fxview::noteForHz (hzEdge1) - note) / span);
-            return fxview::nudge (proc_, gatePrefix_ + "filter_spread", spread1 - spread);
+            const float step = 0.02f;
+
+            Settings probe = shown_;
+            probe.filterCutoff = note;
+            probe.filterSpread = spread;
+            const float x0 = footPoint (probe).x;
+
+            probe.filterSpread = juce::jlimit (0.0f, 1.0f, spread + (spread + step <= 1.0f ? step : -step));
+            const float x1 = footPoint (probe).x;
+
+            const float slope = (x1 - x0) / (probe.filterSpread - spread);
+            if (std::abs (slope) < 0.05f)
+                return false;
+
+            return fxview::nudge (proc_, gatePrefix_ + "filter_spread", (float) delta.x / slope);
         }
 
         void syncFromEngine() override
@@ -14711,6 +14728,7 @@ namespace osui
                                 + "  db1k " + juce::String (filterDbAt (1000.0, s), 2)
                                 + "  db8k " + juce::String (filterDbAt (8000.0, s), 2)
                                 + "  laps " + juce::String (lapsFor (s))
+                                + "  foot " + juce::String ((int) footPoint (s).x)
                                 + "  strip " + juce::String ((int) curve_.getWidth()));
             }
 
@@ -15139,6 +15157,47 @@ namespace osui
 
             const double n = std::log (0.05) / std::log ((double) juce::jmin (0.99f, fb));
             return juce::jlimit (2, 24, (int) std::lround (n));
+        }
+
+        //  Where a band's right-hand -6dB crossing falls, and how high the peak
+        //  is above the window's floor. Found by sampling the same curve the
+        //  picture draws rather than solved: the response is a product of three
+        //  one-poles and there is no closed form for "where it is 6dB down" that
+        //  is shorter than the search.
+        //
+        //  64 samples over 210px puts the crossing within 1.5px of the drawn
+        //  path, which is finer than the 12px a handle is grabbed with.
+        juce::Point<float> footPoint (const Settings& s) const
+        {
+            constexpr int kScan = 64;
+
+            float peakDb = -1.0e9f, peakX = curve_.getX();
+            for (int i = 0; i <= kScan; ++i)
+            {
+                const float x = curve_.getX() + curve_.getWidth() * (float) i / (float) kScan;
+                const double db = filterDbAt (fxview::hzForX (curve_, x), s);
+                if (db > (double) peakDb)
+                {
+                    peakDb = (float) db;
+                    peakX = x;
+                }
+            }
+
+            float footX = curve_.getRight() - 6.0f;
+            for (int i = 0; i <= kScan; ++i)
+            {
+                const float x = curve_.getX() + curve_.getWidth() * (float) i / (float) kScan;
+                if (x <= peakX)
+                    continue;
+
+                if (filterDbAt (fxview::hzForX (curve_, x), s) <= (double) peakDb - 6.0)
+                {
+                    footX = x;
+                    break;
+                }
+            }
+
+            return { footX, peakDb - 6.0f };
         }
 
         void drawFilterStrip (juce::Graphics& g, const Settings& s)
