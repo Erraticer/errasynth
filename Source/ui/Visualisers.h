@@ -15920,7 +15920,8 @@ namespace osui
 
             drag_ = hitTest (e.position);
 
-            //  A new gesture, so no axis is committed to yet. See AxisLock.
+            //  Where the gesture started, which is what shift's axis decision is
+            //  measured from. No axis is chosen here: see AxisLock.
             lock_ = AxisLock::none;
             pressPos_ = e.position;
 
@@ -15970,16 +15971,23 @@ namespace osui
             if (drag_ == Part::none || ! pull_.on() || ! e.mods.isLeftButtonDown())
                 return;
 
-            //  The shelves commit to one axis here, three pixels in - see
-            //  AxisLock. Before that the dot does not move at all, which is also
-            //  what stops a click that wobbles by a pixel from nudging a corner.
-            if (isShelf (drag_) && lock_ == AxisLock::none)
+            //  Shift constrains a shelf to a single axis while it is held;
+            //  without it the dot follows the pointer in both directions. The
+            //  axis is re-decided on every event rather than committed once, so
+            //  letting go of shift mid-gesture hands the handle back to free
+            //  travel instead of stranding it on a line.
+            if (isShelf (drag_))
             {
-                const float ax = std::abs (e.position.x - pressPos_.x);
-                const float ay = std::abs (e.position.y - pressPos_.y);
-
-                if (juce::jmax (ax, ay) >= 3.0f)
+                if (e.mods.isShiftDown())
+                {
+                    const float ax = std::abs (e.position.x - pressPos_.x);
+                    const float ay = std::abs (e.position.y - pressPos_.y);
                     lock_ = ax >= ay ? AxisLock::x : AxisLock::y;
+                }
+                else
+                {
+                    lock_ = AxisLock::none;
+                }
             }
 
             const Zones z = zonesOf (plot_);
@@ -16226,12 +16234,13 @@ namespace osui
             if (! g.valid)
                 return false;
 
-            //  A shelf inside the three-pixel dead band has not chosen an axis
-            //  yet, and moving both would be exactly the coupling AxisLock is
-            //  here to remove.
-            if (isShelf (drag_) && lock_ == AxisLock::none)
-                return false;
-
+            //  Free travel, both axes, unless shift is holding one of them. The
+            //  dead band that used to sit here (three pixels before the dot was
+            //  allowed to move at all) is gone with the mandatory lock: it was
+            //  there to stop a click that wobbles by a pixel from nudging a
+            //  corner, and with absolute mapping a one-pixel wobble is a
+            //  one-pixel move - which is honest, and cheaper than a gesture that
+            //  starts by ignoring the hand.
             const juce::Point<float> tgt = e.position + grabOff_;
             bool moved = false;
 
@@ -16242,9 +16251,9 @@ namespace osui
             }
             else if (isShelf (drag_))
             {
-                //  Whichever axis the gesture committed to, and only that one.
-                //  The other coordinate still follows the pointer inside `tgt`,
-                //  but nothing reads it.
+                //  Both coordinates, read through the picture's own axes: the
+                //  corner is where the dot is, and the dot goes wherever the
+                //  pointer goes. Shift takes one of the two away (see AxisLock).
                 if (lock_ != AxisLock::y)
                     moved = nudgeTo (paramFor (drag_),
                                      fxview::noteForHz (hzForXTone (r, tgt.x)));
@@ -17176,20 +17185,24 @@ namespace osui
         }
 
     private:
-        //  Which axis this gesture has committed to, or neither yet.
+        //  Which axis this gesture is constrained to. `none` is the normal case:
+        //  a shelf writes both of its parameters and the dot follows the pointer
+        //  in both directions.
         //
-        //  The shelves are the only handles in this picture that write two
-        //  parameters at once, and until 2026-11-19 they wrote both on *every*
-        //  pixel of travel. A hand that meant to take 2 dB off the high shelf and
-        //  drifted four pixels to the right moved its corner by a third of an
-        //  octave as well - and nothing on screen said which of the two numbers
-        //  had been the accident. erra called the feel bad (2026-11-19), and that
-        //  coupling is the largest part of it.
+        //  ★ It was the other way round for one build. The shelves are the only
+        //  handles here that write two parameters, and until 2026-11-19 they
+        //  wrote both on *every* pixel - so a hand meaning to take 2 dB off the
+        //  high shelf and drifting four pixels right also moved the corner by a
+        //  third of an octave, and nothing on screen said which of the two was
+        //  the accident. Locking every gesture to its dominant axis cured that
+        //  coupling and broke something a hand notices sooner: the dot stopped
+        //  following diagonally, which reads as a handle that is stuck rather
+        //  than as one that is precise (erra, 2026-11-19: 上面那两个只能单向
+        //  挪动，希望可以自由移动).
         //
-        //  The lock is decided once, three pixels in, by whichever travel is
-        //  larger, and it holds until the button comes up. Shifting back to the
-        //  other axis mid-gesture is the behaviour of a knob that only has one,
-        //  and a reader who wants a different axis can let go and press again.
+        //  So the axis is a modifier now, not a policy. Hold shift and the
+        //  gesture runs on whichever axis has travelled further from the press
+        //  and ignores the other; let go and it is two-dimensional again.
         enum class AxisLock { none, x, y };
 
         //  What this picture can move: the room - an area, both of its axes at
@@ -17822,7 +17835,8 @@ namespace osui
             "for size (up and down) and decay (across); the two lines outside it "
             "are the stereo spread - drag either one; the squares along the floor "
             "are the input band's two corners, the dots on the curve are each "
-            "shelf's corner (across) and depth (up and down); double-click a "
+            "shelf's corner and depth - drag one anywhere, or hold shift to keep "
+            "it on one axis; double-click a "
             "handle to put it back, right-click to modulate";
 
         Settings shown_;
@@ -17830,9 +17844,10 @@ namespace osui
         Part drag_ = Part::none;
         Part hover_ = Part::none;
 
-        //  AxisLock's own state: where the gesture started and what it settled
-        //  on. Both are cleared on press and on release, so a stale lock can
-        //  never outlive the hand that made it.
+        //  AxisLock's own state: where the gesture started (shift measures the
+        //  axis decision from it) and what that decision currently is. Both are
+        //  cleared on press and on release, so a stale lock can never outlive
+        //  the hand that made it.
         AxisLock lock_ = AxisLock::none;
         juce::Point<float> pressPos_;
 
