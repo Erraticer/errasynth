@@ -1150,3 +1150,78 @@ pre 只复位自己那一个数。`nudgeToDefault` 走 `detailsFor()->default_va
 
 - `CHORUS AMT/FREQ` 还没有图（要"缓慢转圈"得 30Hz 持续重绘，要单独评估功耗）。
 - 卡片小窗仍只画圆柱（`z.tone` 为空），未受影响。
+
+---
+
+## 十九、REV 交互三处修补（2026-11-19 17:0x）
+
+erra 三条：① 手柄 hover 是"禁止"图标；② 曲线图拖起来很不跟手；③ 圆柱能不能加
+stereo width 交互，并整体评估圆柱手势。
+
+### 1. 「不跟手」是两个独立原因，都不是"灵敏度设小了"
+
+**（a）纵轴比例错了 7 倍。** `fxdrag::apply` 的换算是「参数全范围 ÷ 区域像素」，
+只有参数填满区域时才是 1:1。REV 音色区的纵窗是 `+6..-36`（42 dB），两个 shelf 的
+gain 只有 `-6..0`（6 dB）：拖 131 px，圆点只走 19 px。
+
+**（b）横轴有一段死区。** 四个 cutoff 是 MIDI note 0..128，note 0 = 8.175 Hz，
+而全页的轴是 20 Hz..20 kHz —— 默认值（preLow / lowCut）全在轴外，`xOf` 把它夹在内缩
+边上。往右拖要先把参数从 note 0 拖到 note 15.5（= 20 Hz）圆点才会离开那条边，按每
+像素 0.35 note 算，**前 43 px 手在动、点不动**。8 px 的内缩还额外吃掉 5 px。
+
+修法：
+
+- 音色区改用自己的轴 `kToneFMin = 8.175798915643707` .. `20000`，note 0 落在左边缘；
+  十进刻度仍按真实频率画（走同一个映射），只是轴的左端不再切掉半个八度。
+- 内缩 8 px → **3 px**（= 手柄半径），方块外沿正好压在区边上，一像素死区都不留。
+- 点手柄改**绝对映射**：`e.position + grabOff_` 经 `xForHzTone` / 新增的
+  `fxview::dbForY` 反算参数（`nudgeTo`），1 px 拖动 = 1 px 点。
+  `grabOff_` 是按下点与手柄中心的差 —— 圆点可抓半径 10 px，没有它按下就会先"跳"
+  到手指上。
+- 房间（面积手柄）保留增量，但换成它自己的映射：横向 `1/(0.22*W)` of size
+  （R 的 0.20..0.42 区间），纵向 `12/(0.66*hMax)` of log2 秒。原算法纵向**快 1.7 倍**
+  （decay 范围 12 / 131 px，而柱体只占 66% 高度）。
+- 房间横向的"哪边是变大"按**按下点**决定（`pressPos_`），不按当前指针 —— 拖过中轴
+  会翻符号，房间倒着走。
+
+### 2. 「禁止」光标
+
+代码里从来没有 `NotAllowedCursor`。视图级光标是 `Pull::setEditable` 设的
+`UpDownLeftRightResizeCursor`，Windows 上映射 `IDC_SIZEALL`（四向箭头）—— 在 erra 的
+自定义指针方案里被画成了禁止符号。而"禁止"恰恰是拖拽控件最不该给的暗示。
+
+改：`setEditable` 之后显式 `NormalCursor`；`updateCursor(Part)` 按部件给 ——
+body / 两个 shelf 用 `DraggingHandCursor`（抓手），pre / width 用
+`LeftRightResizeCursor`（只横拖），`mouseExit` 与 `mouseUp` 都复位。
+
+### 3. 圆柱的 stereo width
+
+`reverb_stereo_width`（0..2，默认 1）此前既无图形也无手势。现在：
+
+- 腔体轴上左右**两条淡竖线**，`x = cx ± R * width/2`：
+  0 = 并到中轴（单声道就是这么画的）、1 = 半宽、2 = 贴壁。
+- 拖任一条改宽度，**绝对**（线就是位置，`|x-cx|/R*2`），双击回 1。
+- 放在最后画，避免被环与口部填充压住；`width=0` 两条重合，读作一条中轴。
+- 命中排在 body 之前（4 px 半宽），否则永远抓不到 —— 这是这张图历史上所有 bug 的
+  同一种形状：细手柄输给它外面的矩形。
+- 顺带：**房间双击现在 size 与 decay 一起复位**。它拖的是两个参数，之前只回一个，
+  是半个 undo。
+
+几何抽成 `barrelGeo()`，paint 与 hitTest 共用（`width` 是 body 矩形内部的一块命中区，
+两处算法一分家就会"画一处、抓一处"）。
+
+### 4. 构建
+
+- `8d2aaa6` 三目标第一次构建 Standalone/VST3 都 exit=2：
+  `Visualisers.h(15277) error C2061: 语法错误: 标识符 Part` —— `updateCursor(Part)`
+  的**签名**写在枚举声明之前。C++ 允许函数体引用后声明的成员，不允许参数类型未声明。
+- `4029bb7` 把 `Part` 提到 `class` 首部的 public 区；merge 后 `ba0f1bc` 重编，
+  三目标 exit=0、error C 0 / LNK 0（195.5s / 199.9s / 192.9s）。
+- 戳 `ba0f1bc at 2026-11-19 17:20` dirty=0；三产物各内嵌一次、旧戳 0 次。
+  md5：exe `41c30502` / vst3 `c61ac3c9` / dll `bbe2a6bd`。**未装机**。
+
+### 5. 待验（要动鼠标）
+
+跟手是手感的判断，只能靠拖。验收计划：三个点各拖 80 px，量"点走了多少像素"，
+应当 ≈ 80（容差 10%）；pre 从默认 0 往右拖 20 px 点必须动；width 拖到贴壁后
+读参数应为 2.0。
