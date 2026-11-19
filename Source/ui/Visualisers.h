@@ -15325,7 +15325,12 @@ namespace osui
             filled.lineTo (r.getX(), axisY);
             filled.closeSubPath();
 
-            g.setColour (accent_.base.withAlpha (lit ? 0.10f : 0.05f));
+            //  A tint, not a slab. At a tenth of the accent the fill ran from the
+            //  curve straight down to the axis and, sitting right against the
+            //  room's edge, its left wall read as a card boundary - two pictures
+            //  side by side instead of one band. Half of that is enough to give
+            //  the line a body.
+            g.setColour (accent_.base.withAlpha (lit ? 0.05f : 0.03f));
             g.fillPath (filled);
 
             g.setColour (accent_.base.withAlpha (lit ? 0.85f : 0.40f));
