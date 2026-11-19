@@ -1243,3 +1243,55 @@ body / 两个 shelf 用 `DraggingHandCursor`（抓手），pre / width 用
 
 `30706ec`，四落点 md5 `4f2310e3` / `b5996823` ×2 / `1d2c4300`，备份 `.bak-1745`。
 装前 FL64 与 ErraSynth 均未运行。
+
+## 二十、2026-11-19 18:3x：REV 音色曲线背后加实时频谱
+
+erra：「能不能也像 eq，filter 那样可以有一个波形显示之类的」。
+
+用的是 EQ 页和 F.FX 踏板背图那**一个** `fxview::SpectrumScope`，没有第二份 FFT。
+
+### 1. 直接接上去会错两处，都不是"调一下就行"
+
+`SpectrumScope` 把两件事写死了，而 REV 的曲线两处都跟它不一样：
+
+| | SpectrScope 默认 | REV 音色区 | 照搬的后果 |
+|---|---|---|---|
+| 频率轴 | 20 Hz .. 20 kHz | note 0（8.1758 Hz）.. 20 kHz | 20 Hz 落在 11.5% 处，整条谱右移**五分之一个八度**：1 kHz 的峰画在 1.15 kHz |
+| 纵窗 | +6 .. −78 dBFS（84 dB） | +6 .. −24（30 dB） | 响于 −24 dBFS 的列全部被 clamp 削平贴顶，图成白块 |
+
+所以给 `SpectrumScope` 加了 `setAxis(fLo, fHi)` / `setWindow(top, floor)`，默认值保持原样（EQ 与 F.FX 的行为逐位不变），REV 在构造函数里设成自己的轴与窗。两个 setter 都清空列数据：**一个轴上的读数不是另一个轴上的读数**。
+
+轴的验证不靠看：按 note 57（A3 = 220 Hz），trace 报 `peakbar 107 hz 216.489`，偏 **−1.6%**（一列 = 轴宽 1/256 = 0.39%，等于不到五列）。若还留在默认 20 Hz 轴上，同一个峰会报 ~249 Hz。
+
+### 2. 接入点
+
+- **`syncFromEngine`**：`spectrum_.update` 放在 `s.sameAs(shown_)` 早退**之前** —— 参数一个都没动时频谱照样在动，放后面就再也不刷新了（F.FX 那边同一个理由）。
+- **`live` 条件用 `zonesOf(plot_).tone` 的宽度**，不用视图宽度：这个视图在页面上存在两份，详情带画圆柱+曲线，卡片副本只画圆柱（340 px 分界）。卡片宽 77 px 报 live 的话，会把 8192 点的变换花在一个根本不画的矩形上，也会让共享的 `vital::FFT<13>` 被两个视图同时驱动（那是 `juce::dsp::FFT` 内部的数据竞争，见 `SpectrumScope::update` 的 ⚠）。
+- **`drawTone`**：画在 decade 网格**之前**（信号是形状的背景，不是另一个形状），底边收到 `axisY` 而不是区域底边 —— 否则列会长进刻度词里。
+
+### 3. 实测（Standalone，`76dffc7`，48000 Hz，0 error）
+
+`_ws/_rev_spec_shot.py`（新，改自 `_eq_spec_shot.py`；音符走控制端口，不动鼠标）。
+
+| 状态 | trace | 判定 |
+|---|---|---|
+| 静音 | `peakbar 0 hz 8.30 v 0.000` | 不画 ✓ |
+| A3（note 57） | `peakbar 107 hz 216.489 v 0.315` | 峰位 −1.6% ✓ |
+| 松开 2.2 s 后 | `v 0.000` | 归零 ✓ |
+| high shelf −6 dB @ 1.5 k | `v 0.315 → 0.273` | 跟着踏板动 ✓ |
+| 和弦 45/57/64/69/76 | `v 0.411`，梳齿 5 根 | 形态可读 ✓ |
+
+截图：`shots_g3/rev_spec_{silent,held,released}_band2x.png`、`rev_spec_hs_held_band2x.png`、`rev_spec_chord_held_band2x.png`。
+单音只有基频 + 一根弱三次谐波（混响把偶次抹平了），**和弦**才出 F.FX 那种梳齿 —— 这是信号本身，不是画法。
+
+### 4. 取舍：读的是 master bus，即链路末端
+
+这是**过了这个踏板之后**的声音，与 EQ / F.FX 同一个缓冲（全编辑器只有一个）。对 shelf 正合适：拉 −6 dB 就能看那一段掉下去（上表第四行）。对 pre 带通要留个心眼 —— 把截止拖到全切的位置，曲线的右边本来就已经没有信号了，频谱沉默不是故障。
+
+### 5. 构建：撞上 G2 组
+
+第一次 `_build3.ps1`：Standalone exit=0，VST3 **exit=1104**（`LNK1104` 打不开 `interface_look_and_feel.cpp.obj`），VST **exit=1**（`ninja: error: opening build log: Permission denied`）。
+查进程：`D:/errasynth-ws/fx-g2/scripts/build-line.ps1 -BuildTree C:/osb` 正在跑，**同一棵树被两组同时写**。没杀它，等它 18:43:00 三目标全 exit=0 后直接验收 —— 双方读的都是 main 头，产物本就是同一份源码，不必重编。
+★ 教训：`C:/osb` 是**三方共用的全局锁**，起构建前先 `Get-CimInstance Win32_Process -Filter "Name='ninja.exe'"` 看一眼，不然 LNK1104 会被误读成"代码坏了"。
+
+代号 `76dffc7`（含 G2 的 DELAY 文档 merge），三产物各内嵌一次、旧戳 `30706ec` 零次：exe `2d95c978` / vst3 `a479c997` / dll `4af5ec2d`。**未装机**。
