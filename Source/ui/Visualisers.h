@@ -16468,6 +16468,9 @@ namespace osui
             //  by _rev_strip_drag.py T3, which had never been run before).
             const float at = engineRawValue (proc_, "reverb_chorus_frequency");
 
+            //  One notch is a trim, not a leap: Windows reports deltaY ~0.233
+            //  per notch, so x1.5 lands at 0.35 of an octave - measured, not
+            //  assumed (_rev_strip_drag.py T5/T6, 2026-11-20).
             if (nudgeTo ("reverb_chorus_frequency",
                          juce::jlimit (-8.0f, 3.0f, at + w.deltaY * 1.5f)))
                 syncFromEngine();
