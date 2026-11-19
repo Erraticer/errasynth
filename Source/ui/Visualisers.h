@@ -15114,8 +15114,23 @@ namespace osui
             EngineView::resized();
 
             if (moddrag::traceEnabled() && isShowing())
+            {
+                //  The handle positions travel with the layout, once per
+                //  resize, so a probe can aim at the squares a hand would aim
+                //  at instead of solving the axis arithmetic a second time and
+                //  being wrong about the plot's 3 px inset.
+                const Zones z = zonesOf (plot_);
+                const ToneGeo geo = toneGeo (z.tone);
+
                 moddrag::trace ("fxreverb  rect  screen " + getScreenBounds().toString()
-                                + "  local " + getLocalBounds().toString());
+                                + "  local " + getLocalBounds().toString()
+                                + (geo.valid
+                                     ? "  lo " + juce::String (geo.preLo.x, 1) + "," + juce::String (geo.preLo.y, 1)
+                                     + "  hi " + juce::String (geo.preHi.x, 1) + "," + juce::String (geo.preHi.y, 1)
+                                     + "  low " + juce::String (geo.lowDot.x, 1) + "," + juce::String (geo.lowDot.y, 1)
+                                     + "  high " + juce::String (geo.highDot.x, 1) + "," + juce::String (geo.highDot.y, 1)
+                                     : juce::String ("  no tone zone")));
+            }
         }
 
         void mouseMove (const juce::MouseEvent& e) override
@@ -15125,8 +15140,13 @@ namespace osui
                 return;
 
             hover_ = p;
-            setMouseCursor (p == Part::body ? juce::MouseCursor::UpDownLeftRightResizeCursor
-                          : p == Part::none ? juce::MouseCursor::NormalCursor
+
+            //  The cursor says which axis the handle has before the hand
+            //  commits: a shelf corner goes both ways, a pre corner only along
+            //  the frequency axis.
+            const bool bothWays = p == Part::body || p == Part::lowShelf || p == Part::highShelf;
+            setMouseCursor (p == Part::none ? juce::MouseCursor::NormalCursor
+                          : bothWays        ? juce::MouseCursor::UpDownLeftRightResizeCursor
                                             : juce::MouseCursor::LeftRightResizeCursor);
             repaint();
         }
@@ -15173,7 +15193,8 @@ namespace osui
                                 + ".." + juce::String (zt.barrel.getRight(), 1)
                                 + "  tone " + juce::String (zt.tone.getX(), 1)
                                 + ".." + juce::String (zt.tone.getRight(), 1)
-                                + "  t60 " + juce::String (shown_.t60, 3));
+                                + "  t60 " + juce::String (shown_.t60, 3)
+                                + "  name " + partName (drag_));
             }
             pull_.begin (e);
         }
@@ -15184,22 +15205,15 @@ namespace osui
             if (drag_ == Part::none || ! pull_.travel (e, delta))
                 return;
 
-            //  Across only. The tone handles come next and two of them will want
-            //  both axes; the body needs both now.
-            //
-            //  The body is half the reason the body exists. Across is size, up is
-            //  decay - the mapping the picture already draws - so a drag on it
-            //  can only mean both. Scaled against the body's own rectangle, which
-            //  is what makes the tip of the shape track the hand instead of
-            //  running away from it.
+            //  Which axes a gesture has is the handle's own answer (axesFor), and
+            //  so is the rectangle it is scaled against: the room is dragged
+            //  across its own body, every tone handle across the tone zone -
+            //  which is the axis the frequencies are actually drawn on, so the
+            //  square under the hand keeps up with the hand.
             const Zones z = zonesOf (plot_);
             const bool onBody = drag_ == Part::body;
 
-            const fxdrag::Axes ax = onBody
-                ? fxdrag::Axes { "reverb_size", "reverb_decay_time" }
-                : fxdrag::Axes { paramFor (drag_), "" };
-
-            if (fxdrag::apply (ax, delta, onBody ? z.barrel : z.tone, proc_))
+            if (fxdrag::apply (axesFor (drag_), delta, onBody ? z.barrel : z.tone, proc_))
                 syncFromEngine();
         }
 
@@ -15211,14 +15225,11 @@ namespace osui
             if (p == Part::none)
                 return;
 
-            const auto* d = detailsFor (paramFor (p));
-            if (d == nullptr)
-                return;
-
-            const std::string name = paramFor (p);
-            const float back = d->default_value - engineRawValue (proc_, name);
-            if (std::abs (back) > 1.0e-5f && fxview::nudge (proc_, name, back))
-                syncFromEngine();
+            //  A shelf goes back to flat in one gesture: corner and depth both.
+            //  The room's double click puts size back, which is the number its
+            //  width is drawn from; the pedal's own knobs are the way to reset
+            //  decay.
+            resetPart (p);
         }
 
         void syncFromEngine() override
@@ -15293,7 +15304,14 @@ namespace osui
             //  The named decades stop eleven pixels short of the floor: that
             //  strip is where the words go, and a grid line through a word is a
             //  word nobody reads. Same treatment as the EQ's.
-            const float axisY = r.getBottom() - 11.0f;
+            //
+            //  Everything this picture has to place - the words' shelf, the pre
+            //  lane along it, the four handles - comes out of toneGeo(), because
+            //  hitTest has to land on exactly what paint drew and a second copy
+            //  of this arithmetic is how a handle ends up drawn in one place and
+            //  grabbable in another.
+            const ToneGeo geo = toneGeo (r);
+            const float axisY = geo.axisY;
 
             g.setColour (osui::kBody.withAlpha (lit ? 0.18f : 0.11f));
             for (double hz = 100.0; hz < fxview::kFMax; hz *= 10.0)
@@ -15301,6 +15319,48 @@ namespace osui
 
             g.setColour (osui::kBody.withAlpha (lit ? 0.35f : 0.20f));
             g.drawHorizontalLine ((int) fxview::yForDb (r, 0.0, window), r.getX(), r.getRight());
+
+            //  ---- what the network is fed ---------------------------------------
+            //  The pre filter is a band-pass - LP(pre_low) minus LP(pre_high),
+            //  unity between the two corners and falling either side
+            //  (reverb.cpp:123-127). The composite curve below contains it, but a
+            //  curve cannot say *where the band is* at a glance: the eye has to
+            //  find two corners and infer an extent from them. So the band is
+            //  drawn as an object of its own, a soft ribbon on a lane along the
+            //  floor, with its two corners as square handles at the ends.
+            //
+            //  A lane of its own rather than a ribbon at unity, and this is the
+            //  part worth explaining. Both pre corners default to the bass end
+            //  (8.2 Hz, the parameter's note 0), where the window has already run
+            //  out - a handle drawn *on* the curve there would sit at the floor,
+            //  reading as "the input is cut to nothing" when what is true is
+            //  that the corner is below the picture. The lane says the same
+            //  thing at every setting: this is the door, these are its sides,
+            //  and everything between them gets in.
+            if (geo.valid && std::abs (geo.preHi.x - geo.preLo.x) > 1.0f)
+            {
+                const bool hot = isPre (hover_);
+                //  Between the two corners whichever way round they are: the
+                //  knobs allow pre_low above pre_high - the engine then subtracts
+                //  the *wider* low-pass from the narrower one, which inverts the
+                //  band rather than emptying it - and a picture that blinked out
+                //  at that point would be a picture pretending the state is
+                //  impossible.
+                const float x0 = juce::jmin (geo.preLo.x, geo.preHi.x);
+                const float x1 = juce::jmax (geo.preLo.x, geo.preHi.x);
+
+                const juce::Rectangle<float> band (x0, geo.laneY - 3.5f, x1 - x0, 7.0f);
+
+                //  Denser at the floor, gone at the top: a band that ends in a
+                //  hard line at both edges would read as a bar chart. 0.14 at
+                //  full is enough to sit over the curve's own 0.05 fill and
+                //  still be a wash rather than a slab.
+                g.setGradientFill (juce::ColourGradient (
+                    accent_.base.withAlpha (lit ? 0.02f : 0.01f), band.getX(), band.getY(),
+                    accent_.base.withAlpha (hot ? 0.22f : (lit ? 0.14f : 0.08f)),
+                    band.getX(), band.getBottom(), false));
+                g.fillRoundedRectangle (band, 3.5f);
+            }
 
             //  The curve. Sampled once per pixel of width: the pre filter's skirts
             //  are one-pole, so they are already smooth at that pitch, and a
@@ -15353,6 +15413,55 @@ namespace osui
                                                     axisY + 1.0f, 30.0f, 10.0f),
                             juce::Justification::centred, false);
             }
+
+            if (! geo.valid)
+                return;
+
+            //  ---- the four handles ----------------------------------------------
+            //  Two shapes, because they are two different kinds of number and a
+            //  hand should be able to tell them apart before hovering:
+            //
+            //    squares on the floor  -> the pre filter's two corners. Across
+            //                             only: a corner of a band has no depth.
+            //    dots on the curve     -> the shelves. Across is the corner, up
+            //                             and down is how much that end is damped.
+            //
+            //  A dot sits at its shelf's *gain*, not on the response line. The
+            //  response at a shelf's own corner is only half the gain, and the
+            //  pre filter has already moved the curve there besides, so a dot
+            //  pinned to the line would not track a vertical drag one to one -
+            //  it would slide at half speed and leave the hand behind. At the
+            //  gain it is a level the reader already knows how to read, and the
+            //  drag is exact.
+            drawPreHandle (g, geo.preLo, accent_.base, hover_ == Part::preLow, lit);
+            drawPreHandle (g, geo.preHi, accent_.base, hover_ == Part::preHigh, lit);
+
+            //  Drawn after the curve so a dot is never buried by the line it
+            //  belongs to. Same call the EQ band makes, so the two pictures in
+            //  this page put the same white puck under the same ring.
+            fxview::drawHandle (g, geo.lowDot, accent_.base, hover_ == Part::lowShelf);
+            fxview::drawHandle (g, geo.highDot, accent_.base, hover_ == Part::highShelf);
+        }
+
+        //  A square version of fxview::drawHandle, for the pre corners. Same
+        //  white fill and accent ring - it is the same family of object - but a
+        //  square edge, because the distinction this picture has to make is
+        //  "these two come in a pair and only go sideways".
+        static void drawPreHandle (juce::Graphics& g, juce::Point<float> at,
+                                   juce::Colour accent, bool hot, bool lit)
+        {
+            const float h = hot ? 3.6f : 3.0f;
+
+            g.setColour (accent.withAlpha (hot ? 0.22f : 0.10f));
+            g.fillRoundedRectangle (at.x - h - 2.5f, at.y - h - 2.5f,
+                                    (h + 2.5f) * 2.0f, (h + 2.5f) * 2.0f, 3.0f);
+
+            g.setColour (juce::Colours::white.withAlpha (hot ? 0.95f : (lit ? 0.78f : 0.55f)));
+            g.fillRoundedRectangle (at.x - h, at.y - h, h * 2.0f, h * 2.0f, 1.0f);
+
+            g.setColour (accent.withAlpha (hot ? 1.0f : (lit ? 0.80f : 0.55f)));
+            g.drawRoundedRectangle (at.x - h, at.y - h, h * 2.0f, h * 2.0f, 1.0f,
+                                    hot ? 1.6f : 1.2f);
         }
 
         // ---- the room ------------------------------------------------------
@@ -15515,16 +15624,95 @@ namespace osui
         }
 
     private:
-        //  What this picture can move. The room is the only object so far: the
-        //  tone curve is a reading, not a control, until its four handles land.
-        enum class Part { none, body };
+        //  What this picture can move: the room - an area, both of its axes at
+        //  once - and the four tone corners. The tone handles are points and are
+        //  tested *before* the room, for the reason every bug this picture has
+        //  had was one of: a thin handle that loses to a rectangle around it is
+        //  unreachable. (The old curve lost its zero-pre-delay upright to the
+        //  barrel and its shortest tail to that upright, 2026-11-18.)
+        enum class Part { none, body, preLow, preHigh, lowShelf, highShelf };
 
-        static std::string paramFor (Part)
+        //  The two corners of the input band, as opposed to the two shelves.
+        static bool isPre (Part p)
         {
+            return p == Part::preLow || p == Part::preHigh;
+        }
+
+        //  The trace's own spelling of a part. The enum's numbers move whenever
+        //  a part is added, and a log line that says "highShelf" survives that.
+        static const char* partName (Part p)
+        {
+            switch (p)
+            {
+                case Part::body:      return "body";
+                case Part::preLow:    return "preLow";
+                case Part::preHigh:   return "preHigh";
+                case Part::lowShelf:  return "lowShelf";
+                case Part::highShelf: return "highShelf";
+                default:              return "none";
+            }
+        }
+
+        static std::string paramFor (Part p)
+        {
+            switch (p)
+            {
+                case Part::preLow:    return "reverb_pre_low_cutoff";
+                case Part::preHigh:   return "reverb_pre_high_cutoff";
+                case Part::lowShelf:  return "reverb_low_shelf_cutoff";
+                case Part::highShelf: return "reverb_high_shelf_cutoff";
+                default: break;
+            }
+
             //  The room carries two parameters and one right click can only name
             //  one of them. Size is the one its width is drawn from, and the menu
             //  it opens lists the whole pedal anyway.
             return "reverb_size";
+        }
+
+        //  The two axes under each handle. An empty name is an axis the handle
+        //  does not have: a pre corner is a place on a frequency axis and has no
+        //  vertical degree of freedom at all, while a shelf corner has both -
+        //  where it turns and how far down the other side sits.
+        //
+        //  The pairs are the knob's own two parameters, so a drag writes the
+        //  same numbers the knob writes and the picture cannot drift from the
+        //  panel.
+        static fxdrag::Axes axesFor (Part p)
+        {
+            switch (p)
+            {
+                case Part::body:      return { "reverb_size", "reverb_decay_time" };
+                case Part::lowShelf:  return { "reverb_low_shelf_cutoff", "reverb_low_shelf_gain" };
+                case Part::highShelf: return { "reverb_high_shelf_cutoff", "reverb_high_shelf_gain" };
+                default:              return { paramFor (p), "" };
+            }
+        }
+
+        //  Double click. A shelf is a corner *and* a depth, and putting one back
+        //  means both - restoring only the corner would leave the curve bent.
+        //  The pre corners are one number each, against a floor the reader
+        //  cannot see, so they name only themselves.
+        void resetPart (Part p)
+        {
+            bool moved = false;
+
+            if (p == Part::lowShelf)  moved = nudgeToDefault ("reverb_low_shelf_gain");
+            if (p == Part::highShelf) moved = nudgeToDefault ("reverb_high_shelf_gain");
+            if (nudgeToDefault (paramFor (p))) moved = true;
+
+            if (moved)
+                syncFromEngine();
+        }
+
+        bool nudgeToDefault (const std::string& name)
+        {
+            const auto* d = detailsFor (name);
+            if (d == nullptr || ! pull_.on())
+                return false;
+
+            const float back = d->default_value - engineRawValue (proc_, name);
+            return std::abs (back) > 1.0e-5f && fxview::nudge (proc_, name, back);
         }
 
         //  Where the two zones are. Split here rather than in paint() because
@@ -15734,22 +15922,101 @@ namespace osui
             return std::pow (2.0f, juce::jlimit (-6.0f, 6.0f, value));
         }
 
+        //  Where the tone picture's landmarks are, in one place.
+        //
+        //  paint() and hitTest() both come through here, so the squares a hand
+        //  aims at are the squares the drawing put down. The two things that are
+        //  not obvious:
+        //
+        //  - the lane. The pre corners sit on a strip along the floor, 4.5 px
+        //    above the axis line and clear of the words under it. That is the
+        //    whole point of the shape (see the band in drawTone): both corners
+        //    default below the window's floor, so a handle on the curve would be
+        //    pinned to the bottom pixel and tell nobody anything.
+        //  - the clamp on x. A cutoff of 8.2 Hz is left of kFMin, and its handle
+        //    would otherwise be drawn half outside the zone, where a press
+        //    misses it. Four pixels in, at every edge.
+        struct ToneGeo
+        {
+            bool valid = false;
+            juce::Rectangle<float> r;
+            float axisY = 0.0f;
+            float laneY = 0.0f;
+            juce::Point<float> preLo, preHi, lowDot, highDot;
+        };
+
+        ToneGeo toneGeo (juce::Rectangle<float> r) const
+        {
+            ToneGeo g;
+
+            if (r.getWidth() < 40.0f || r.getHeight() < 24.0f)
+                return g;
+
+            g.valid = true;
+            g.r = r;
+            g.axisY = r.getBottom() - 11.0f;
+            g.laneY = g.axisY - 4.5f;
+
+            const float x0 = r.getX() + 4.0f;
+            const float x1 = r.getRight() - 4.0f;
+
+            auto xOf = [&] (float note)
+            {
+                return juce::jlimit (x0, x1,
+                                     fxview::xForHz (r, fxview::hzForNoteValue (note)));
+            };
+
+            g.preLo = { xOf (shown_.preLow),  g.laneY };
+            g.preHi = { xOf (shown_.preHigh), g.laneY };
+
+            //  The shelves' dots sit at their gain, between the unity line and
+            //  the -6 dB the parameter stops at; clamped so a dot can never be
+            //  drawn on top of the decade words.
+            const auto window = toneWindow();
+            const float top = r.getY() + 5.0f;
+            const float floor = g.axisY - 6.0f;
+
+            g.lowDot  = { xOf (shown_.lowCut),
+                          juce::jlimit (top, floor, fxview::yForDb (r, shown_.lowGain, window)) };
+            g.highDot = { xOf (shown_.highCut),
+                          juce::jlimit (top, floor, fxview::yForDb (r, shown_.highGain, window)) };
+            return g;
+        }
+
         //  The room owns its whole rectangle: it is the one part of the picture
         //  with no handle inside it, so there is nothing for a pointer there to
         //  mean other than "this object".
         //
-        //  The tone curve is not editable yet, so nothing tests the tone zone.
-        //  When its four handles land they have to be tested *before* this: every
-        //  bug this picture's hit test has ever had was a thin handle losing to
-        //  the rectangle around it - the pre-delay upright against the barrel at
-        //  zero delay, and the shortest tail's right edge against that upright
-        //  (2026-11-18).
+        //  The four tone handles are tested first, and the order inside them is
+        //  also deliberate: the pre squares are the smallest targets on the
+        //  picture (7 px) and they live in a lane nothing else occupies, then the
+        //  shelf dots at 10 px. Every bug this picture's hit test has ever had
+        //  was a thin handle losing to a rectangle around it, so the thin ones go
+        //  first and the rectangle is asked last.
         Part hitTest (juce::Point<float> at) const
         {
             if (! plot_.contains (at))
                 return Part::none;
 
             const Zones z = zonesOf (plot_);
+            const ToneGeo geo = toneGeo (z.tone);
+
+            if (geo.valid)
+            {
+                if (std::abs (at.x - geo.preLo.x) <= 7.0f
+                    && std::abs (at.y - geo.laneY) <= 7.0f)
+                    return Part::preLow;
+
+                if (std::abs (at.x - geo.preHi.x) <= 7.0f
+                    && std::abs (at.y - geo.laneY) <= 7.0f)
+                    return Part::preHigh;
+
+                if (at.getDistanceFrom (geo.lowDot) <= 10.0f)
+                    return Part::lowShelf;
+
+                if (at.getDistanceFrom (geo.highDot) <= 10.0f)
+                    return Part::highShelf;
+            }
 
             if (z.barrel.contains (at))
                 return Part::body;
@@ -15788,8 +16055,10 @@ namespace osui
             "The room, from size and decay; the tone curve beside it, from the "
             "pre filter and the two shelves";
         static constexpr const char* kLiveTip =
-            "Drag the room for size (across) and decay (up and down); "
-            "right-click to modulate";
+            "Drag the room for size (across) and decay (up and down); the squares "
+            "along the floor are the input band's two corners, the dots on the "
+            "curve are each shelf's corner (across) and depth (up and down); "
+            "double-click a handle to put it back, right-click to modulate";
 
         Settings shown_;
         fxdrag::Pull pull_;
