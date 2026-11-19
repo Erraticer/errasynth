@@ -11295,21 +11295,29 @@ namespace osui
             //  copy", used by whoever is drawing.
             static constexpr float kMinWidth = 200.0f;
 
-            //  ---- where the columns and the heights are measured -------------
-            //  The defaults are the page's own axis and window: 20 Hz .. 20 kHz
-            //  and +6 .. -78 dBFS, which is what the equaliser and the F.FX
-            //  pedal are read against. A caller whose picture is drawn on a
-            //  different pair moves them, and the reverb is the first that has
-            //  to: its tone curve starts at note 0 (8.18 Hz) and spans 30 dB,
-            //  so a spectrum left on the default scale would put 20 Hz eleven
-            //  percent of the way in - the same shape, a fifth of an octave to
-            //  the right of the curve above it - and clip every column louder
-            //  than -24 dBFS against the top of the frame.
+            //  ---- where the columns are measured -------------------------------
+            //  The default is the page's own axis, 20 Hz .. 20 kHz, which is what
+            //  the equaliser and the F.FX pedal are read against. A caller whose
+            //  picture is drawn on a different one moves it, and the reverb is
+            //  the first that has to: its tone curve starts at note 0 (8.18 Hz),
+            //  so a spectrum left on the default would put 20 Hz eleven percent
+            //  of the way in - the same shape, a fifth of an octave to the right
+            //  of the curve above it.
             //
-            //  Both clear the columns: a reading taken on one axis is not a
+            //  Only the *axis* is movable, and that is deliberate. The heights
+            //  stay on the page's own +6 .. -78 dBFS, because a spectrum is an
+            //  absolute level: the same note has to reach the same height in
+            //  every picture on this page or the reading means nothing when two
+            //  of them are compared. A first attempt gave the reverb its own
+            //  30 dB window to match its response curve's, and it was wrong for
+            //  exactly this reason - everything below -24 dBFS was clamped to
+            //  the floor, so a voice that carries ten harmonics drew one spike
+            //  (erra 2026-11-19: 没有 eq 那里显示的波形更正确).
+            //
+            //  Clearing the columns: a reading taken on one axis is not a
             //  reading on another, and the first frame after a change would
             //  otherwise draw yesterday's bins at today's x. Only construction
-            //  calls these, so nothing is lost.
+            //  calls this, so nothing is lost.
             void setAxis (double fLo, double fHi)
             {
                 const double lo = juce::jmax (1.0, fLo);
@@ -11320,21 +11328,6 @@ namespace osui
 
                 fLo_ = lo;
                 fHi_ = hi;
-
-                std::fill (shown_.begin(), shown_.end(), 0.0f);
-                lit_ = false;
-            }
-
-            void setWindow (float top, float floor)
-            {
-                const float t = top;
-                const float f = juce::jmin (floor, top - 1.0f);   // never a zero span
-
-                if (t == dbTop_ && f == dbFloor_)
-                    return;
-
-                dbTop_ = t;
-                dbFloor_ = f;
 
                 std::fill (shown_.begin(), shown_.end(), 0.0f);
                 lit_ = false;
@@ -11421,7 +11414,7 @@ namespace osui
 
                     const float db = 20.0f * std::log10 (peak * scale + 1.0e-9f);
                     const float target = juce::jlimit (0.0f, 1.0f,
-                                                       (db - dbFloor_) / (dbTop_ - dbFloor_));
+                                                       (db - kFloorDb) / (kTopDb - kFloorDb));
 
                     //  Both ends eased towards the reading. The first version was
                     //  `target > was ? target : was * 0.72f`: rise instantly,
@@ -11538,10 +11531,10 @@ namespace osui
             std::vector<float> shown_ = std::vector<float> ((size_t) kCols, 0.0f);
             bool lit_ = false;                                          // any column above zero
 
-            //  The axis the columns are cut on and the window their heights are
-            //  measured in. Const until construction says otherwise; see setAxis.
+            //  The axis the columns are cut on. Const until construction says
+            //  otherwise; see setAxis. The heights have no such member on
+            //  purpose - see the note there.
             double fLo_ = kFMin, fHi_ = kFMax;
-            float  dbTop_ = kTopDb, dbFloor_ = kFloorDb;
         };
 
         inline bool running (ErraSynthAudioProcessor& proc, const std::string& gatePrefix)
@@ -15185,15 +15178,18 @@ namespace osui
             setCaptionVisible (false);
             setTooltip (kIdleTip);
 
-            //  The signal behind the curve is measured on *this* picture's axes,
-            //  not on the page's. Left on SpectrumScope's defaults (20 Hz ..
-            //  20 kHz, +6 .. -78 dBFS) the same shape would land a fifth of an
-            //  octave to the right of the curve above it - this axis starts at
-            //  note 0 - and every column above -24 dBFS would be clipped flat
-            //  against the top of a window that only spans 30 dB.
+            //  The signal behind the curve is measured on *this* picture's axis,
+            //  not on the page's. Left on SpectrumScope's default (20 Hz ..
+            //  20 kHz) the same shape would land a fifth of an octave to the
+            //  right of the curve above it, because this axis starts at note 0.
+            //
+            //  The heights are *not* given a window of their own, and the first
+            //  version did: the tone curve spans 30 dB, so the spectrum was
+            //  fitted to 30 dB too, and that is what made it look wrong beside
+            //  the EQ's (erra 2026-11-19). A level is a level - on an 84 dB
+            //  window the tenth harmonic is still a column, on a 30 dB one it is
+            //  clamped flat to the floor and a whole voice draws one spike.
             spectrum_.setAxis (kToneFMin, kToneFMax);
-            spectrum_.setWindow (static_cast<float> (toneWindow().top),
-                                 static_cast<float> (toneWindow().bottom));
 
             syncFromEngine();
         }
@@ -15269,7 +15265,6 @@ namespace osui
             }
 
             drag_ = hitTest (e.position);
-            pressPos_ = e.position;
 
             //  Where on the handle the hand landed, in handle-minus-pointer
             //  pixels. A point handle dragged absolutely without this jumps by
@@ -15376,9 +15371,10 @@ namespace osui
         //  so "the value under the pointer" means nothing here. What an area
         //  does have is an edge, and the edge's own map is the conversion:
         //
-        //      R = width * (0.20 + 0.22 * size)  ->  1 px of wall = 1/(0.22*width) size
-        //      h = hMax  * (0.34 + 0.66 * u)     ->  1 px of top   = 12/(0.66*hMax) of the
-        //                                             decay parameter, which is log2 seconds
+        //      R = width * (0.19 + 0.19 * size)  ->  1 px of wall = 1/(0.19*width) size
+        //      h = hMax  * (1 - 0.66 * u)        ->  1 px of top   = 12/(0.66*hMax) of the
+        //                                             decay parameter, which is log2 seconds,
+        //                                             running the *other* way now
         //
         //  The shared arithmetic (range over the zone) got the horizontal one
         //  right by coincidence and the vertical one 1.7x too fast: decay's range
@@ -15398,20 +15394,24 @@ namespace osui
 
             if (d.x != 0)
             {
-                //  Which way is "bigger" depends on the wall the hand grabbed,
-                //  and it is decided from the press rather than from where the
-                //  pointer is now: a hand that crosses the axis mid-gesture would
-                //  otherwise flip the sign and run the room back the way it came.
-                const float side = pressPos_.x >= b.cx ? 1.0f : -1.0f;
+                //  Right is always bigger, whichever wall the hand took hold of.
+                //  A "grab the left wall and pull it left" reading was tried and
+                //  it is the wrong way round for a knob whose printed value runs
+                //  left to right: erra, 2026-11-19, 横向变大是和 SIZE 成正相关.
                 const float w = juce::jmax (1.0f, r.getWidth());
                 moved = nudgeTo ("reverb_size",
                                  engineRawValue (proc_, "reverb_size")
-                                     + side * (float) d.x / (0.22f * w));
+                                     + (float) d.x / (0.19f * w));
             }
 
             if (d.y != 0)
             {
-                const float dv = -12.0f * (float) d.y
+                //  Up is shorter now, because the body's height is the *inverse*
+                //  of the decay (see barrelGeo). `d.y` is positive downwards, so
+                //  the sign that used to be here is gone: one pixel of travel is
+                //  still 12/(0.66*hMax) of log2 seconds, it just runs the other
+                //  way.
+                const float dv = 12.0f * (float) d.y
                                  / (0.66f * juce::jmax (8.0f, b.hMax));
                 moved = nudgeTo ("reverb_decay_time",
                                  engineRawValue (proc_, "reverb_decay_time") + dv) || moved;
@@ -15432,8 +15432,14 @@ namespace osui
                 return false;
 
             const float off = std::abs (e.position.x - b.cx);
+
+            //  The inverse of barrelGeo's map: x = 1.5 R sqrt(width / 2), so the
+            //  width that puts the line where the hand is. Squared rather than
+            //  linear, or dragging a line out to the plate would jump the value
+            //  its last quarter and stop dead.
+            const float t = juce::jmax (0.0f, off / (b.R * 1.50f));
             return nudgeTo ("reverb_stereo_width",
-                            juce::jlimit (0.0f, 2.0f, off / b.R * 2.0f));
+                            juce::jlimit (0.0f, 2.0f, 2.0f * t * t));
         }
 
         //  ---- a tone corner: absolute, through the picture's own axes ----------
@@ -15822,20 +15828,25 @@ namespace osui
             b.valid = true;
             b.cx = r.getCentreX();
 
-            //  size -> radius. 0.20..0.42 of the zone's width, so the widest room
-            //  still leaves its rim clear of both edges of the zone.
-            b.R = r.getWidth() * (0.20f + 0.22f * juce::jlimit (0.0f, 1.0f, shown_.size));
+            //  size -> radius. 0.17..0.33 of the zone's width. The band was
+            //  widened at the same time (0.34 -> 0.41 of the plot) and the room
+            //  made proportionally smaller inside it, because the two changes pay
+            //  for each other: the stereo hairlines have to sit outside the walls
+            //  now, and a room already running to 0.42 of the band left 0.08 of
+            //  it for them to move in (erra 2026-11-19: the lines 希望是在圆柱
+            //  外侧的两个竖线).
+            b.R = r.getWidth() * (0.19f + 0.19f * juce::jlimit (0.0f, 1.0f, shown_.size));
             b.ry = b.R * 0.17f;     // how open the mouth looks
 
-            //  decay -> height across the parameter's own twelve octaves
-            //  (15.6 ms .. 64 s): the shortest room is a squat disc, the longest
-            //  fills the zone. Never zero, because this object is also the handle
-            //  for both parameters and a shape with no height has nowhere to
-            //  grab.
+            //  decay -> height, and the other way round now. A long tail used to
+            //  draw a tall room; erra asked for the inverse (2026-11-19), so the
+            //  shortest decay fills the band and the longest is a squat disc.
+            //  Never zero, because this object is also the handle for both
+            //  parameters and a shape with no height has nowhere to grab.
             const float t60 = juce::jlimit (0.015625f, 64.0f, juce::jmax (1.0e-4f, shown_.t60));
             const float u = (float) (std::log2 ((double) t60 / 0.015625) / 12.0);
             b.hMax = juce::jmax (8.0f, r.getHeight() - 2.0f * b.ry);
-            b.h = b.hMax * (0.34f + 0.66f * juce::jlimit (0.0f, 1.0f, u));
+            b.h = b.hMax * (1.0f - 0.66f * juce::jlimit (0.0f, 1.0f, u));
 
             //  Centred in the band, not hung from the top. `topY` used to be
             //  `r.getY() + ry`, so a short room sat against the ceiling and left
@@ -15846,9 +15857,21 @@ namespace osui
             b.topY = r.getY() + b.ry + (b.hMax - b.h) * 0.5f;
             b.botY = b.topY + b.h;
 
-            //  The two stereo hairlines: half the width parameter, so 0 collapses
-            //  them onto the axis, 1 puts them mid-room, 2 puts them on the walls.
-            b.widthX = b.R * juce::jlimit (0.0f, 2.0f, shown_.width) * 0.5f;
+            //  The two stereo hairlines, now *outside* the walls: `reverb_stereo_
+            //  width` describes the field the room sits in, not the air inside
+            //  it, and drawn inside they read as two more rings on the body.
+            //
+            //  The square root is what puts the default (1) just past the wall
+            //  instead of halfway: with a linear map the first half of the
+            //  parameter is spent in the first tenth of the pixels and every
+            //  setting from 1 to 2 lands three pixels apart. At 0 the pair
+            //  collapses onto the axis - which is the one centre line mono
+            //  actually is - at 1 it is 1.06 R (a hair outside), at 2 it is
+            //  1.50 R, the edge of the band. Clamped there, so a wide room cannot
+            //  push its own field lines off the plate.
+            const float room = juce::jlimit (0.0f, 2.0f, shown_.width);
+            const float half = r.getWidth() * 0.5f - 3.0f;
+            b.widthX = juce::jmin (half, b.R * 1.50f * std::sqrt (room * 0.5f));
             return b;
         }
 
@@ -15856,7 +15879,7 @@ namespace osui
         //  A chamber in wireframe, one knob per dimension:
         //
         //      SIZE   -> radius    a bigger room is wider
-        //      DECAY  -> height    a longer tail is taller
+        //      DECAY  -> height    a longer tail is *shorter*
         //
         //  The previous drawing wrapped the decay envelope around an axis, so the
         //  radius *was* the decay and `reverb_size` only moved the ring spacing a
@@ -15934,9 +15957,10 @@ namespace osui
             //  with itself is a picture that is wrong.
             //
             //  So the rings are now a *drawing ruler*: one every 7 px of body,
-            //  3..16 of them. The body's height already is the tail, so a longer
-            //  tail gets more rings and a shorter one gets fewer, and size is
-            //  answered by exactly one thing on screen - how wide the room is.
+            //  3..16 of them. The body's height is the tail's inverse (a long
+            //  decay is a short room, erra 2026-11-19), so a short decay draws
+            //  the tall one and gets the rings, and size is answered by exactly
+            //  one thing on screen - how wide the room is.
             //  7 px is the pitch at which two 1 px strokes still read as two
             //  (measured on the 10:08 build, where 4.7 px fused into a coil).
             const int rings = juce::jlimit (3, 16, (int) (h / 7.0f));
@@ -16001,24 +16025,24 @@ namespace osui
             }
 
             // ---- the stereo spread -------------------------------------------
-            //  Two hairlines either side of the room's axis: `reverb_stereo_width`,
+            //  Two hairlines either side of the room: `reverb_stereo_width`,
             //  0 (mono) to 2 (widest), default 1.
             //
-            //  Inside the room rather than around it, and that is a fact about
-            //  the zone rather than about the metaphor: the barrel gets ~150 px
-            //  and the room already takes 40% of it, so a halo outside the walls
-            //  would be clipped as soon as the width passed 1. Inside, the
-            //  reading holds at every size - the axis is where mono collapses
-            //  to, the walls are where the spread runs out - and it is also the
-            //  honest place: this is the spread of what is *in* the room, not a
-            //  second room.
+            //  Outside the walls, not inside them. Inside is where they started
+            //  (10:0x build) and it was wrong for two reasons: at a glance they
+            //  read as two more rings on the body, and the room's *width* is
+            //  size, so a second pair of uprights within the same walls argues
+            //  with the knob the walls are drawn from. Outside they are what the
+            //  parameter names - the field the room sits in - and the two regions
+            //  no longer compete for the same pixels. erra, 2026-11-19: 希望是在
+            //  圆柱外侧的两个竖线，这样更有 stereo 的感觉.
+            //
+            //  At 0 the pair collapses onto the axis, which is the single centre
+            //  line mono actually is; at 2 they sit on the plate's edge.
             //
             //  Last, so neither the rings nor the mouth's cavity fill can bury
-            //  it. At 0 the two lines land on each other and read as the single
-            //  centre line mono actually is; at 2 they sit on the walls.
-            //
-            //  No wash between them. Tried: at 5% it turned the rings into a
-            //  lighter and a darker half, and the two lines already say it.
+            //  it. No wash between them: tried at 5% and it turned the rings into
+            //  a lighter and a darker half - the two lines already say it.
             {
                 const float xo = b.widthX;
                 const bool wHot = hover_ == Part::width;
@@ -16176,7 +16200,15 @@ namespace osui
                 return z;
             }
 
-            const float bodyW = juce::jmin (r.getWidth() * 0.34f, r.getHeight() * 1.35f);
+            //  The band the room lives in. The width term used to lose to the
+            //  height one on this page - 486 x 125 local, so `0.34 * W` (165) and
+            //  `1.35 * H` (169) came out within four pixels of each other and the
+            //  room sat in a band barely wider than the picture was tall. Both
+            //  limits are lifted (0.42 / 1.9): the room takes the larger share of
+            //  the picture it can get without squeezing the curve's decades, and
+            //  the stereo lines need that outside wall to live in (erra,
+            //  2026-11-19: 圆柱的位置可能占的更多一些，横向上).
+            const float bodyW = juce::jmin (r.getWidth() * 0.42f, r.getHeight() * 1.9f);
 
             z.barrel = r.removeFromLeft (bodyW).reduced (2.0f, 0.0f);
             z.tone = r.reduced (6.0f, 0.0f);
@@ -16505,12 +16537,13 @@ namespace osui
 
             if (z.barrel.contains (at))
             {
-                //  The stereo hairlines are tested before the body, because the
-                //  body is the one part that answers a press anywhere in its
-                //  rectangle and the lines live inside it. Four pixels a side -
-                //  narrower than the pre squares, because at width 0 the two
-                //  lines are one line down the axis and a wider reach there
-                //  would take the middle of the room away from size.
+                //  The stereo hairlines are tested before the body: the body
+                //  answers a press anywhere in its rectangle, and the lines share
+                //  that rectangle even though they are now drawn outside the
+                //  walls. Four pixels a side - narrower than the pre squares,
+                //  because at width 0 the two lines are one line down the axis
+                //  and a wider reach there would take the middle of the room
+                //  away from size.
                 const BarrelGeo b = barrelGeo (z.barrel);
                 if (b.valid
                     && at.y >= b.topY - b.ry && at.y <= b.botY + b.ry
@@ -16558,7 +16591,7 @@ namespace osui
             "it, from the pre filter and the two shelves";
         static constexpr const char* kLiveTip =
             "Drag the room for size (across) and decay (up and down); the two "
-            "lines inside it are the stereo spread - drag either one; the squares "
+            "lines outside it are the stereo spread - drag either one; the squares "
             "along the floor are the input band's two corners, the dots on the "
             "curve are each shelf's corner (across) and depth (up and down); "
             "double-click a handle to put it back, right-click to modulate";
@@ -16578,10 +16611,6 @@ namespace osui
         //  press that far off centre would snap the dot to the pointer on the
         //  first pixel of travel.
         juce::Point<float> grabOff_;
-
-        //  Where the press landed, kept because the room's horizontal sense of
-        //  direction is decided once, at the press, and not per event.
-        juce::Point<float> pressPos_;
 
         //  Whether this layout's handle positions have been written to the
         //  trace, and the six values they were written for. Cleared by resized()
