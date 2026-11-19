@@ -15483,7 +15483,8 @@ namespace osui
     //  Two pictures side by side, and between them every parameter this pedal
     //  has that is a *shape*:
     //
-    //    the room       `reverb_size` + `reverb_decay_time`   width and height
+    //    the room       `reverb_decay_time` -> radius  a long tail is wide
+    //                   `reverb_size`       -> height  a big room is squat
     //    the tone curve `reverb_pre_low_cutoff`, `reverb_pre_high_cutoff`,
     //                   `reverb_low_shelf_cutoff/gain`,
     //                   `reverb_high_shelf_cutoff/gain`
@@ -15491,8 +15492,10 @@ namespace osui
     //  The room is the answer to "why does dragging only make it darker". It
     //  used to wrap the decay envelope around an axis, which put decay on the
     //  radius and left size with nothing to move but the ring spacing - so the
-    //  only visible change during a size drag was the hover tint. Radius belongs
-    //  to size: size is the one knob that means "how big is this space".
+    //  only visible change during a size drag was the hover tint. Radius stayed
+    //  with the tail, and size took the height - which is also the axis its
+    //  own printed value runs down. erra settled that pairing on 2026-11-19
+    //  after the first attempt gave radius to size instead.
     //
     //  That is also the only fix there was for a complaint that could not be
     //  answered by renaming anything: SIZE says "bigger" and sounds *drier*.
@@ -15502,14 +15505,15 @@ namespace osui
     //  against the engine's own numbers: the spacing goes 19 -> 77 -> 306 ms
     //  while the tail stays exactly 1.00 s at every setting. 19 ms fuses into a
     //  continuous tail; 306 ms is a handful of separate repeats, which the ear
-    //  reports as "less reverb". Drawn, turning size up opens the room out and
-    //  the rings keep their ruler, so the knob stops lying.
+    //  reports as "less reverb". Drawn, turning size up spreads the repeats out
+    //  and drops the chamber into a disc, so the knob stops lying about what it
+    //  does to the sound.
     //
     //  The right half used to draw the tail as well - unity falling to -60 dB
     //  across a decade axis, with the network's echoes standing on it. It was
     //  the same two numbers a third time: its length was `reverb_decay_time` on
-    //  a log axis where the room's height is that parameter on another, and its
-    //  stem spacing was `reverb_size` where the room's width is. 390 px of the
+    //  a log axis where the room's radius is that parameter on another, and its
+    //  stem spacing was `reverb_size` where the room's height now is. 390 px of the
     //  band restating the room, while six knobs - both shelves and the pre
     //  filter - had no picture at all (erra, 2026-11-19: "右侧这个曲线基本上
     //  就是和左侧圆柱一样的，感觉可以删掉了").
@@ -15750,21 +15754,22 @@ namespace osui
             setMouseCursor (c);
         }
 
-        //  ---- the room: size across, decay up and down -------------------------
+        //  ---- the room: decay across, size up and down -------------------------
         //  Deliberately the one gesture that is *not* absolute. An area handle
         //  has no point the hand is on - the press can land anywhere inside it -
         //  so "the value under the pointer" means nothing here. What an area
         //  does have is an edge, and the edge's own map is the conversion:
         //
-        //      R = width * (0.19 + 0.19 * size)  ->  1 px of wall = 1/(0.19*width) size
-        //      h = hMax  * (1 - 0.66 * u)        ->  1 px of top   = 12/(0.66*hMax) of the
-        //                                             decay parameter, which is log2 seconds,
-        //                                             running the *other* way now
+        //      R = width * (0.19 + 0.19 * u)     ->  1 px of wall = 12/(0.19*width) of the
+        //                                             decay parameter, which is log2 seconds
+        //      h = hMax  * (1 - 0.66 * size)     ->  1 px of top  = 1/(0.66*hMax) size,
+        //                                             running downwards with the wall
         //
-        //  The shared arithmetic (range over the zone) got the horizontal one
-        //  right by coincidence and the vertical one 1.7x too fast: decay's range
-        //  is 12, the zone is 131 px, and the body only covers 66% of the zone's
-        //  height.
+        //  Both are read off the *edges* barrelGeo() produced, not off the zone,
+        //  which is what keeps the wall under the hand: the shared arithmetic
+        //  (range over the zone) got the old horizontal axis right by coincidence
+        //  and the vertical one 1.7x too fast, because the body only covers 66%
+        //  of the zone's height.
         bool dragRoom (const juce::MouseEvent& e, juce::Rectangle<float> r)
         {
             juce::Point<int> d;
@@ -15779,27 +15784,26 @@ namespace osui
 
             if (d.x != 0)
             {
-                //  Right is always bigger, whichever wall the hand took hold of.
+                //  Right is a longer tail, whichever wall the hand took hold of.
                 //  A "grab the left wall and pull it left" reading was tried and
                 //  it is the wrong way round for a knob whose printed value runs
-                //  left to right: erra, 2026-11-19, 横向变大是和 SIZE 成正相关.
+                //  left to right. One pixel is 12/(0.19 W) of log2 seconds,
+                //  because R spans that same 0.19 W across those twelve units.
                 const float w = juce::jmax (1.0f, r.getWidth());
-                moved = nudgeTo ("reverb_size",
-                                 engineRawValue (proc_, "reverb_size")
-                                     + (float) d.x / (0.19f * w));
+                moved = nudgeTo ("reverb_decay_time",
+                                 engineRawValue (proc_, "reverb_decay_time")
+                                     + 12.0f * (float) d.x / (0.19f * w));
             }
 
             if (d.y != 0)
             {
-                //  Up is shorter now, because the body's height is the *inverse*
-                //  of the decay (see barrelGeo). `d.y` is positive downwards, so
-                //  the sign that used to be here is gone: one pixel of travel is
-                //  still 12/(0.66*hMax) of log2 seconds, it just runs the other
-                //  way.
-                const float dv = 12.0f * (float) d.y
-                                 / (0.66f * juce::jmax (8.0f, b.hMax));
-                moved = nudgeTo ("reverb_decay_time",
-                                 engineRawValue (proc_, "reverb_decay_time") + dv) || moved;
+                //  Down is a *bigger* room, and bigger is shorter (see
+                //  barrelGeo). `d.y` is positive downwards, so the sign needs no
+                //  flip: one pixel is 1/(0.66 hMax) of size, the whole band being
+                //  0.66 of hMax, and the wall tracks the hand.
+                const float dv = (float) d.y / (0.66f * juce::jmax (8.0f, b.hMax));
+                moved = nudgeTo ("reverb_size",
+                                 engineRawValue (proc_, "reverb_size") + dv) || moved;
             }
 
             return moved;
@@ -16213,25 +16217,39 @@ namespace osui
             b.valid = true;
             b.cx = r.getCentreX();
 
-            //  size -> radius. 0.17..0.33 of the zone's width. The band was
-            //  widened at the same time (0.34 -> 0.41 of the plot) and the room
-            //  made proportionally smaller inside it, because the two changes pay
-            //  for each other: the stereo hairlines have to sit outside the walls
+            //  ★ The two dimensions were the wrong way round, and this is the
+            //  correction (erra, 2026-11-19, second read of the two screenshots:
+            //  "size和高度负相关，decay和横向正相关，你把两个挂反了").
+            //
+            //  The version this replaces bound the radius to `size` and the
+            //  height to `decay`, on the reading that "a bigger room is wider" is
+            //  the obvious sentence. It is, but it is not what this pedal's two
+            //  knobs mean: SIZE is how squat or tall the chamber stands in the
+            //  picture, DECAY TIME is how far it spreads. Both halves of the
+            //  binding are kept exactly as they were, only the knobs have swapped
+            //  sides - so size is still inversed (a big room is a low disc, never
+            //  a tall column) and decay is still positive.
+            //
+            //  decay -> radius. 0.19..0.38 of the zone's width, positive: the
+            //  longest tail (64 s) is the widest room. The band was widened at
+            //  the same time (0.34 -> 0.42 of the plot) and the room made
+            //  proportionally smaller inside it, because the two changes pay for
+            //  each other: the stereo hairlines have to sit outside the walls
             //  now, and a room already running to 0.42 of the band left 0.08 of
             //  it for them to move in (erra 2026-11-19: the lines 希望是在圆柱
             //  外侧的两个竖线).
-            b.R = r.getWidth() * (0.19f + 0.19f * juce::jlimit (0.0f, 1.0f, shown_.size));
+            const float t60 = juce::jlimit (0.015625f, 64.0f, juce::jmax (1.0e-4f, shown_.t60));
+            const float u   = (float) (std::log2 ((double) t60 / 0.015625) / 12.0);   // 0..1
+
+            b.R = r.getWidth() * (0.19f + 0.19f * juce::jlimit (0.0f, 1.0f, u));
             b.ry = b.R * 0.17f;     // how open the mouth looks
 
-            //  decay -> height, and the other way round now. A long tail used to
-            //  draw a tall room; erra asked for the inverse (2026-11-19), so the
-            //  shortest decay fills the band and the longest is a squat disc.
-            //  Never zero, because this object is also the handle for both
-            //  parameters and a shape with no height has nowhere to grab.
-            const float t60 = juce::jlimit (0.015625f, 64.0f, juce::jmax (1.0e-4f, shown_.t60));
-            const float u = (float) (std::log2 ((double) t60 / 0.015625) / 12.0);
+            //  size -> height, inverse: size 0 fills the band, size 1 is the
+            //  squat disc at 0.34 of it. Never zero, because this object is also
+            //  the handle for both parameters and a shape with no height has
+            //  nowhere to grab.
             b.hMax = juce::jmax (8.0f, r.getHeight() - 2.0f * b.ry);
-            b.h = b.hMax * (1.0f - 0.66f * juce::jlimit (0.0f, 1.0f, u));
+            b.h = b.hMax * (1.0f - 0.66f * juce::jlimit (0.0f, 1.0f, shown_.size));
 
             //  Centred in the band, not hung from the top. `topY` used to be
             //  `r.getY() + ry`, so a short room sat against the ceiling and left
@@ -16247,10 +16265,11 @@ namespace osui
             //  it, and drawn inside they read as two more rings on the body.
             //
             //  The exponent is what puts the default (1) clearly outside the wall
-            //  instead of on it: a square root lands at 1.06 R, which at size 50
-            //  is three pixels from the rim - measured on the 20:13 build, and it
-            //  read as the wall drawn twice rather than as a field around the
-            //  room. 0.4 puts it at 1.14 R, an eighth of a radius clear.
+            //  instead of on it: a square root lands at 1.06 R, which on a
+            //  mid-length decay is three pixels from the rim - measured on the
+            //  20:13 build, and it read as the wall drawn twice rather than as a
+            //  field around the room. 0.4 puts it at 1.14 R, an eighth of a
+            //  radius clear.
             //
             //  At 0 the pair collapses onto the axis - which is the one centre
             //  line mono actually is - at 2 it is 1.50 R, the edge of the band,
@@ -16265,15 +16284,24 @@ namespace osui
         // ---- the room ------------------------------------------------------
         //  A chamber in wireframe, one knob per dimension:
         //
-        //      SIZE   -> radius    a bigger room is wider
-        //      DECAY  -> height    a longer tail is *shorter*
+        //      SIZE   -> height    a bigger room is a *squat* disc
+        //      DECAY  -> radius    a longer tail is a wider room
         //
-        //  The previous drawing wrapped the decay envelope around an axis, so the
+        //  ★ Both sentences were the other way round until 2026-11-19. The
+        //  earlier drawing wrapped the decay envelope around an axis, so the
         //  radius *was* the decay and `reverb_size` only moved the ring spacing a
         //  couple of pixels. Dragging size changed nothing a hand could see - the
         //  only thing that moved was the hover tint, which is what "it goes
-        //  darker instead of wider" was about. Radius belongs to size, because
-        //  size is the one knob that means "how big is this room".
+        //  darker instead of wider" was about. The fix for that was right about
+        //  the *pixel* and wrong about the *knob*: it gave radius to size and
+        //  height to decay, and erra has now said the pair is crossed
+        //  (2026-11-19). The pixel still answers a hand one to one on both axes;
+        //  only which knob each one writes has moved.
+        //
+        //  Why the inverse for size is not a mistake either: the height is the
+        //  thing the picture spends on this knob, and a bigger room reading as a
+        //  lower, wider-standing disc is the shape erra picked from the two
+        //  screenshots - SIZE sits over the vertical, and it runs downwards.
         //
         //  Straight walls, not a taper. Until the 10:0x build the floor was 0.88
         //  of the mouth and the rings shrank with it, which turned the room into
@@ -16331,7 +16359,10 @@ namespace osui
             g.fillPath (volume);
 
             // ---- the rings ----------------------------------------------------
-            //  One axis per parameter, and the rings belong to the decay.
+            //  One axis per parameter, and the rings belong to whichever knob is
+            //  on the height. Since 2026-11-19 that is size, and its height is
+            //  inverse - so the small room draws the tall column and takes the
+            //  rings, and the big one is the flat disc.
             //
             //  Until the 12:10 build the count was the echo count
             //  (`t60 / spacing`), which made the rings a second, contradictory
@@ -16344,10 +16375,10 @@ namespace osui
             //  with itself is a picture that is wrong.
             //
             //  So the rings are now a *drawing ruler*: one every 7 px of body,
-            //  3..16 of them. The body's height is the tail's inverse (a long
-            //  decay is a short room, erra 2026-11-19), so a short decay draws
-            //  the tall one and gets the rings, and size is answered by exactly
-            //  one thing on screen - how wide the room is.
+            //  3..16 of them. The body's height is the size, inverse (a big room
+            //  is a low disc, erra 2026-11-19), so a small room draws the tall
+            //  column and gets the rings, and decay is answered by exactly one
+            //  thing on screen - how wide the room is.
             //  7 px is the pitch at which two 1 px strokes still read as two
             //  (measured on the 10:08 build, where 4.7 px fused into a coil).
             const int rings = juce::jlimit (3, 16, (int) (h / 7.0f));
@@ -16484,6 +16515,7 @@ namespace osui
         {
             switch (p)
             {
+                case Part::body:      return "reverb_decay_time";
                 case Part::width:     return "reverb_stereo_width";
                 case Part::preLow:    return "reverb_pre_low_cutoff";
                 case Part::preHigh:   return "reverb_pre_high_cutoff";
@@ -16493,8 +16525,9 @@ namespace osui
             }
 
             //  The room carries two parameters and one right click can only name
-            //  one of them. Size is the one its width is drawn from, and the menu
-            //  it opens lists the whole pedal anyway.
+            //  one of them. The horizontal axis is the tail since 2026-11-19 (it
+            //  is the radius), so that is the one the menu opens on; the menu it
+            //  opens lists the whole pedal anyway.
             return "reverb_size";
         }
 
@@ -16506,7 +16539,7 @@ namespace osui
         {
             switch (p)
             {
-                case Part::body:      return "reverb_decay_time";
+                case Part::body:      return "reverb_size";
                 case Part::lowShelf:  return "reverb_low_shelf_gain";
                 case Part::highShelf: return "reverb_high_shelf_gain";
                 default:              return std::string();
@@ -16611,9 +16644,9 @@ namespace osui
         //  falling to -60 dB across a fixed four-decade time axis.
         //
         //  It is gone, and not because it was wrong: it was the same two numbers
-        //  the room already carries. The barrel's height is `decay_time` on a
+        //  the room already carries. The barrel's radius is `decay_time` on a
         //  log2 scale and the curve's length was `decay_time` on a log10 one; the
-        //  barrel's width is `size` and the stems' spacing was `size` again.
+        //  barrel's height is `size` and the stems' spacing was `size` again.
         //  Everything a reader got from the curve that the barrel does not say -
         //  the pre-delay upright, the decade words, the echo stems - was three
         //  facts for 390 px of duplication (erra, 2026-11-19: "右侧这个曲线基本
@@ -16933,7 +16966,7 @@ namespace osui
                 //  walls. Four pixels a side - narrower than the pre squares,
                 //  because at width 0 the two lines are one line down the axis
                 //  and a wider reach there would take the middle of the room
-                //  away from size.
+                //  away from the body drag.
                 const BarrelGeo b = barrelGeo (z.barrel);
                 if (b.valid
                     && at.y >= b.topY - b.ry && at.y <= b.botY + b.ry
