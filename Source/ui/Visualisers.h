@@ -15059,17 +15059,13 @@ namespace osui
             if (phase >= 0.0f && ! tr.paths.empty())
             {
                 const auto& first = tr.paths.front();
+                const auto loud = stations (first);
 
-                std::vector<int> lit;
-                for (int i = 0; i < (int) first.size(); ++i)
-                    if (first[(size_t) i].level >= 0.008f)
-                        lit.push_back (i);
-
-                if (! lit.empty())
+                if (! loud.empty())
                 {
-                    const int n = (int) lit.size();
+                    const int n = (int) loud.size();
                     const int slot = ((animHead_ % n) + n) % n;
-                    cursorX = xFor (r, first[(size_t) lit[(size_t) slot]].time, tr.window);
+                    cursorX = xFor (r, first[(size_t) loud[(size_t) slot]].time, tr.window);
                 }
             }
 
@@ -15116,26 +15112,28 @@ namespace osui
 
             for (auto& path : tr.paths)
             {
-                //  Only the repeats that are actually drawn take part. A head
-                //  that walked all of them would spend most of its time on dots
-                //  that faded out three repeats ago, and the picture would look
-                //  frozen for the two thirds of the cycle when nothing visible
-                //  is lit.
-                std::vector<int> lit;
-                lit.reserve (path.size());
+                //  Two lists, because they answer two questions. `drawn` is
+                //  everything with ink - below 40 dB under the first repeat is a
+                //  dot smaller than the pen. `loud` is the part of it the clock
+                //  walks on: the head spent half of its cycle on the tail of the
+                //  comb, where the dots are 2px and 60px apart, and a cursor
+                //  crossing that reads as a flicker at the right edge rather than
+                //  as a step. The last six or seven repeats are the ones a reader
+                //  can actually aim at.
+                std::vector<int> drawn;
+                drawn.reserve (path.size());
                 for (int i = 0; i < (int) path.size(); ++i)
                     if (path[(size_t) i].level >= 0.008f)
-                        lit.push_back (i);
+                        drawn.push_back (i);
 
-                const int n = (int) lit.size();
+                const auto loud = stations (path);
+                const int n = (int) loud.size();
                 const int head = n > 0 ? (((animHead_ % n) + n) % n) : -1;
 
-                //  Silent repeats are kept in the model - the feedback handle
-                //  stands on one - but not drawn: a dot at feedback 0 would say a
-                //  repeat was heard when none was. That is the filter above.
-                for (int k = 0; k < n; ++k)
+                for (int k = 0; k < (int) drawn.size(); ++k)
                 {
-                    const Tap& t = path[(size_t) lit[(size_t) k]];
+                    const int idx = drawn[(size_t) k];
+                    const Tap& t = path[(size_t) idx];
 
                     const float x = xFor (r, t.time, tr.window);
                     const float y = laneY (lanes, t.lane, tr.twoLanes);
@@ -15145,11 +15143,16 @@ namespace osui
                     //  landing now, 1 the one before it. Counted around the ring,
                     //  so the tail of the window is "older than the head" and not
                     //  "still to come" - the picture holds the last n arrivals.
-                    int steps = 0;
-                    if (head >= 0)
-                        steps = ((head - k) % n + n) % n;
+                    //  A dot outside `loud` is not on the clock's round at all.
+                    int station = -1;
+                    for (int j = 0; j < n; ++j)
+                        if (loud[(size_t) j] == idx) { station = j; break; }
 
-                    const float fresh = phase >= 0.0f
+                    int steps = -1;
+                    if (head >= 0 && station >= 0)
+                        steps = ((head - station) % n + n) % n;
+
+                    const float fresh = (phase >= 0.0f && steps >= 0)
                             ? std::pow (kAgeDecay, (float) steps)
                             : 0.0f;
 
@@ -15256,6 +15259,25 @@ namespace osui
         //  the head is unmistakable and the one before it is still visible as
         //  "just happened".
         static constexpr float kAgeDecay = 0.66f;
+
+        //  The repeat the clock stands on, and how many of them it walks. Eight
+        //  because that is about what a reader can point at on a 650px band: the
+        //  tenth repeat is a 2px dot 60px from its neighbours, and a cursor that
+        //  spent half its cycle out there would read as a flicker at the frame
+        //  edge. The count is capped rather than derived from feedback so the
+        //  step rate stays one per period whatever the tail length.
+        static constexpr int kMaxStations = 8;
+        static constexpr float kStationLevel = 0.04f;
+
+        //  The repeats the clock walks, in the order they arrive.
+        static std::vector<int> stations (const std::vector<Tap>& path)
+        {
+            std::vector<int> out;
+            for (int i = 0; i < (int) path.size() && (int) out.size() < kMaxStations; ++i)
+                if (path[(size_t) i].level >= kStationLevel)
+                    out.push_back (i);
+            return out;
+        }
 
         //  True when this tick moved the picture. The poll has to ask even on
         //  frames where no parameter changed, which is the one place this view
