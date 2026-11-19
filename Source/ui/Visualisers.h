@@ -14358,7 +14358,11 @@ namespace osui
                     curveShown_ = true;
                     curve_     = plot_.removeFromRight (kCurveW);
                     plot_.removeFromRight (kCurveGap);
-                    curveHead_ = curve_.removeFromTop (kHeaderH);
+                    //  The reading sits *inside* the strip's top, not in a row of
+                    //  its own: the two pictures then start and end on the same
+                    //  pixels, which is what makes them read as one band rather
+                    //  than as a picture with a caption tray under it.
+                    curveHead_ = curve_.withHeight (kHeaderH);
                     header_    = header_.withWidth (plot_.getWidth());
                 }
 
@@ -15197,7 +15201,18 @@ namespace osui
                 }
             }
 
-            return { footX, peakDb - 6.0f };
+            //  Wide open, the curve never falls 6dB from its peak: at spread 1
+            //  the band is the whole spectrum and the line is nearly level, so
+            //  the crossing does not exist and the foot falls back to the right
+            //  border. What it must *not* fall back to is the height that
+            //  crossing would have had - a dot 6dB under a peak the curve never
+            //  reaches floats in the air beside the line, which is what the first
+            //  installed build did (2026-11-20, spread 1: handle at y 44 while
+            //  the curve there was at -0.7dB). The dot is read off the curve at
+            //  the x it lands on, so it is always on the line.
+            footX = juce::jmax (footX, peakX + 26.0f);
+
+            return { footX, (float) filterDbAt (fxview::hzForX (curve_, footX), s) };
         }
 
         void drawFilterStrip (juce::Graphics& g, const Settings& s)
@@ -15268,7 +15283,7 @@ namespace osui
                 field.lineTo (curve_.getRight(), curve_.getBottom());
                 field.lineTo (curve_.getX(), curve_.getBottom());
                 field.closeSubPath();
-                g.setColour (col.withAlpha (0.09f * alpha));
+                g.setColour (col.withAlpha (0.06f * alpha));
                 g.fillPath (field);
             }
 
