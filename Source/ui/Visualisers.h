@@ -16858,7 +16858,7 @@ namespace osui
             //  part a reader learns to look at, so the wait is never allowed to
             //  squeeze it out of existence.
             const float pd = juce::jlimit (0.0f, 1.0f, shown_.preDelay / 0.3f);
-            g.startY = g.topY + g.span * 0.55f * pd;
+            g.startY = g.topY + 2.0f + g.span * 0.55f * pd;
 
             //  Amount is the swing, capped by the zone so a wide one cannot draw
             //  outside its own strip. 0.85 rather than 1: the strip sits between
@@ -16966,8 +16966,12 @@ namespace osui
             //  The tick the axis ends on. Not a word: three letters will not fit
             //  in 45 px beside two other zones, and every one of these numbers is
             //  already printed on the knob that owns it.
+            //
+            //  Four pixels below the drift's last sample, not on it: at full
+            //  amount the wave ends *at* botY and the two would read as one
+            //  crossing rather than as a tick under a trace.
             g.setColour (accent_.base.withAlpha (lit ? 0.30f : 0.16f));
-            g.drawHorizontalLine ((int) s.botY, s.cx - 4.0f, s.cx + 4.0f);
+            g.drawHorizontalLine ((int) (s.botY + 4.0f), s.cx - 4.0f, s.cx + 4.0f);
         }
 
         // ---- the room ------------------------------------------------------
