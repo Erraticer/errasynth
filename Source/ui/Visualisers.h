@@ -14903,18 +14903,29 @@ namespace osui
                 g.setColour (osui::kBody.withAlpha (0.14f * alpha));
                 g.drawHorizontalLine ((int) mid, r.getX(), r.getRight());
 
-                g.setFont (osui::labelFont (8.5f));
+                //  The lane's own letter, and only while the first repeat is
+                //  far enough right to not sit on it: at 10 ms the head lands in
+                //  the margin, and a dot under a letter is worse than a row
+                //  without a name - the row is still two rows.
+                float earliest = 1.0e9f;
+                for (auto& t : tr.left)  earliest = juce::jmin (earliest, t.time);
+                for (auto& t : tr.right) earliest = juce::jmin (earliest, t.time);
 
-                const auto mark = [&] (const char* word, float y, juce::Colour c)
+                if (xFor (r, earliest, tr.window) > r.getX() + 18.0f)
                 {
-                    g.setColour (c.withAlpha (0.62f * alpha));
-                    g.drawText (word,
-                                juce::Rectangle<float> (r.getX() + 2.0f, y - 6.0f, 10.0f, 12.0f),
-                                juce::Justification::centredLeft, false);
-                };
+                    g.setFont (osui::labelFont (8.5f));
 
-                mark ("L", laneY (lanes, 0, true), leftCol);
-                mark ("R", laneY (lanes, 1, true), rightCol);
+                    const auto mark = [&] (const char* word, float y, juce::Colour c)
+                    {
+                        g.setColour (c.withAlpha (0.75f * alpha));
+                        g.drawText (word,
+                                    juce::Rectangle<float> (r.getX() + 2.0f, y - 6.0f, 10.0f, 12.0f),
+                                    juce::Justification::centredLeft, false);
+                    };
+
+                    mark ("L", laneY (lanes, 0, true), leftCol);
+                    mark ("R", laneY (lanes, 1, true), rightCol);
+                }
             }
 
             // ---- the ruler ----------------------------------------------------
@@ -14934,7 +14945,11 @@ namespace osui
             g.setColour (osui::kBody.withAlpha (0.30f * alpha));
             g.drawHorizontalLine ((int) r.getBottom(), r.getX(), r.getRight());
 
-            if (axisH > 0.0f)
+            //  Labels only where there is room for three of them: the card's
+            //  copy of this picture is 83px wide, and three 52px label boxes on
+            //  83 pixels is one word on top of another. The grid lines stay;
+            //  they are what carries the scale when the numbers cannot.
+            if (axisH > 0.0f && r.getWidth() > 220.0f)
             {
                 g.setFont (osui::labelFont (8.5f));
                 g.setColour (osui::kOffText.withAlpha (0.78f * alpha));
