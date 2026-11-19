@@ -15496,11 +15496,23 @@ namespace osui
             g.fillPath (volume);
 
             // ---- one ring per echo -------------------------------------------
-            //  Capped at 16: at 64 s with a 19 ms loop there are 3300 of them, and
-            //  3300 ellipses a pixel apart is not a room, it is a fill. Below the
+            //  Two caps, not one. The first is the echo count itself, capped at
+            //  16: at 64 s with a 19 ms loop there are 3300 of them, and 3300
+            //  ellipses a pixel apart is not a room, it is a fill. Below that
             //  cap the count *is* the ring spacing, which is size.
-            const int rings = juce::jlimit (3, 16,
-                                            (int) std::round (t60 / juce::jmax (1.0e-4f, shown_.spacing)));
+            //
+            //  The second cap is the height. A squat room (0.25 s, 19 ms echoes)
+            //  asks for 13 rings in 61 px of body, which is one every 4.7 px - at
+            //  that pitch the rings stop reading as separate echoes and the
+            //  cylinder turns into a coil (10:08 build, size 0 / decay 0.25 s).
+            //  So the body is asked how many rings fit at 7 px apart and the
+            //  smaller of the two wins. What this costs is the claim "ring count
+            //  == echo count" in short rooms: there the count is a drawing limit
+            //  rather than a number. Everywhere the room is tall enough to hold
+            //  them - which is most of the parameter range - nothing changes.
+            const int echoes = (int) std::round (t60 / juce::jmax (1.0e-4f, shown_.spacing));
+            const int fitAt7 = (int) (h / 7.0f);
+            const int rings = juce::jlimit (3, 16, juce::jmin (echoes, fitAt7));
 
             for (int i = 1; i < rings; ++i)
             {
