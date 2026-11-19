@@ -14204,32 +14204,33 @@ namespace osui
         static constexpr float kDetailMinWidth = fxview::SpectrumScope::kMinWidth;
     };
 
-    // ---- the delay, drawn as the thing it is --------------------------------
+    // ---- the delay, drawn as the space it moves through ---------------------
     //
-    //  What this pedal used to draw: the magnitude of the one-pole filter that
-    //  sits inside its feedback path, borrowed from the filter band's picture.
-    //  That is a curve of the filter on the way *into* the repeats, and it says
-    //  nothing about the repeats - which is the whole effect. Nine of this
-    //  pedal's eleven controls write numbers the borrowed curve never showed:
-    //  the two delay times, the feedback, the style.
+    //  What this pedal drew before 2026-11-19: one curve. Time across to the
+    //  engine's 4 s ceiling on a log axis, and every repeat a point on a decay
+    //  envelope, with the two delay times as uprights meeting the axis. It was
+    //  truthful about the repeats and silent about the one thing this pedal has
+    //  that the others do not - two independent time lines (delay.cpp:71-92).
+    //  Measured that day: STEREO, PING PONG and MID PING PONG produced the same
+    //  picture, differing only in a chip's word, because the picture had no
+    //  dimension in which they differ.
     //
-    //  What it draws now is the timeline. Time runs across to the engine's own
-    //  ceiling (DelayModule::kMaxDelayTime, 4 s), the input arrives at the left
-    //  edge, and every repeat stands where it arrives - one period apart, each
-    //  one shorter than the last by the feedback. Two taps are drawn because
-    //  three of the four styles have two delay lines (delay.cpp:71-92):
-    //  Stereo gives the aux line the right channel, PingPong gives it the right
-    //  channel and pins that channel's feedback to 1, MidPingPong makes the
-    //  left channel the *sum* of the two. Mono has no second line, so the
-    //  picture leaves the second upright out rather than drawing a tap that
-    //  does nothing.
+    //  So the drawing is now the space: a lane per channel, one dot per repeat.
+    //  The three things a repeat has are three axes - *when* (x), *which
+    //  channel* (y), *how much is left* (radius) - and the four styles fall out
+    //  of the engine's own arithmetic instead of being labelled onto it:
     //
-    //  The axis is logarithmic, because the parameter is. `delay_frequency` is
-    //  log2(Hz) from -2 to 9 (synth_parameters.cpp:67), which is a period of
-    //  4 s down to 2 ms - eleven octaves - and a linear axis would put every
-    //  usable setting in the leftmost 15 pixels. The cost is that repeats are
-    //  not evenly spaced on screen; the decade grid is drawn so the narrowing
-    //  is read as an axis and not as a mistake.
+    //    MONO           one lane, repeats at n x its one period
+    //    STEREO         two lanes, combs at n x main and n x aux, not touching
+    //    PING PONG      one zigzag: R at aux, L at aux+main, R at 2aux+main, ...
+    //    MID PING PONG  the same zigzag with the left period at main+aux, so
+    //                   every other gap is wider and the decay is per hop
+    //
+    //  The axis is linear over a window this delay chooses (Tracks::window):
+    //  equal time is equal distance, which is what makes an even comb read as
+    //  even, and four repeats are always in the frame. The old log axis put a
+    //  1/8 note at 63% of the width and spent the left 60% on nothing at every
+    //  usable setting.
     class FxDelayView : public EngineView
     {
     public:
@@ -14237,16 +14238,17 @@ namespace osui
             : EngineView (proc, accent), gatePrefix_ (gatePrefix)
         {
             setCaptionVisible (false);
-            setIdleTip ("The repeats this delay makes, from its own times and feedback");
+            setIdleTip ("The repeats this delay makes, on the channel each one lands in");
             syncFromEngine();
         }
 
         void setEditable (bool on) override
         {
             EngineView::setEditable (on);
-            setIdleTip (on ? "Drag a tap sideways for its time, the dot on the tail up and"
-                             " down for the feedback"
-                           : "The repeats this delay makes, from its own times and feedback");
+            setIdleTip (on ? "Drag a head sideways for its time - left is the main"
+                             " delay, right is the aux - or a repeat up and down"
+                             " for the feedback"
+                           : "The repeats this delay makes, on the channel each one lands in");
         }
 
         //  ---- the head row: five lists, on the picture ------------------------
@@ -14360,7 +14362,13 @@ namespace osui
             const int i = chipAt (e.position.toFloat());
             if (i >= 0)
             {
-                openList (chips_[(size_t) i].param, chips_[(size_t) i].box);
+                //  A segment carries its own value, so the press is the choice -
+                //  one click, no list, and no way to pick a style that is not on
+                //  the row.
+                if (chips_[(size_t) i].choice >= 0)
+                    applyChoice (chips_[(size_t) i].param, chips_[(size_t) i].choice);
+                else
+                    openList (chips_[(size_t) i].param, chips_[(size_t) i].box);
                 return;
             }
 
@@ -14403,11 +14411,13 @@ namespace osui
 
         // ---- the three handles ----------------------------------------------
         //
-        //  The two taps, at the foot of the plot where their uprights meet the
-        //  axis, and the feedback on the tail's second repeat. The taps carry
-        //  their time value horizontally; the feedback dot is vertical only,
-        //  because the horizontal position of a repeat is its time and moving
-        //  that with a vertical gesture would be two parameters on one axis.
+        //  One per time, standing on the head of its own track, and the feedback
+        //  on the second repeat of the left track. Heads rather than "the first
+        //  repeat": on the two ping-pong styles the first repeat lands on the
+        //  right channel (it reads at the aux time, delay.cpp:72-73), so a
+        //  picture with a single "first" would have no dot to put the main time
+        //  on. Each track's own head is always there and always full level, which
+        //  is what makes it findable without being told where to look.
         void rebuildGrabs() override
         {
             if (! editable() || plot_.getWidth() < 60.0f || plot_.getHeight() < 30.0f)
@@ -14416,43 +14426,51 @@ namespace osui
                 return;
             }
 
-            const float foot = plot_.getBottom();
+            const Tracks tr = tracks();
+            auto lanes = plot_.withTrimmedBottom (axisHeight (plot_));
+
             std::vector<Grab> out;
 
-            //  Kept inside the frame. A 1.4 s delay has its tap at 86% of the
-            //  axis and a 3 s one at 95%, where half of a 9px dot is off the
-            //  edge and cannot be caught - the value is still the value, the
-            //  handle just cannot leave the picture.
-            const auto inside = [&] (float x)
+            const auto at = [&] (const Tap& t)
             {
-                return juce::jlimit (plot_.getX() + 6.0f, plot_.getRight() - 6.0f, x);
+                return juce::Point<float> (xFor (plot_, t.time, tr.window),
+                                           laneY (lanes, t.lane, tr.twoLanes));
             };
 
-            const std::string mainName = gatePrefix_ + "frequency";
-            out.push_back (Grab { { inside (xFor (plot_, shown_.period)), foot },
-                                  fxdrag::Axes { mainName, std::string() },
-                                  mainName, "time" });
-
-            if (shown_.usesAux())
+            //  Kept inside the frame: a dot on the last repeat of a long window
+            //  sits where half of it is off the edge and cannot be caught. The
+            //  value is still the value, the handle just cannot leave the picture.
+            const auto inside = [&] (juce::Point<float> p)
             {
-                const std::string auxName = gatePrefix_ + "aux_frequency";
-                out.push_back (Grab { { inside (xFor (plot_, shown_.periodAux)), foot - 13.0f },
-                                      fxdrag::Axes { auxName, std::string() },
-                                      auxName, "aux time" });
+                return juce::Point<float> (juce::jlimit (plot_.getX() + 6.0f, plot_.getRight() - 6.0f, p.x),
+                                           p.y);
+            };
+
+            if (! tr.left.empty())
+            {
+                const std::string n = gatePrefix_ + "frequency";
+                out.push_back (Grab { inside (at (tr.left.front())),
+                                      fxdrag::Axes { n, std::string() }, n, "time" });
             }
 
-            //  The tail's second repeat, which is the one place the feedback is
-            //  legible as a height: the first repeat is always full height, and
-            //  by the third the drop may already be past the floor.
-            const float second = shown_.period * 2.0f;
-            if (second >= kMinPeriod && second <= kMaxPeriod)
+            if (tr.twoLanes && ! tr.right.empty())
             {
-                const float h = juce::jlimit (0.06f, 1.0f, std::abs (shown_.feedback));
-                const std::string fbName = gatePrefix_ + "feedback";
-                out.push_back (Grab { { inside (xFor (plot_, second)),
-                                        plot_.getBottom() - plot_.getHeight() * kTailFraction * h },
-                                      fxdrag::Axes { std::string(), fbName },
-                                      fbName, "feedback" });
+                const std::string n = gatePrefix_ + "aux_frequency";
+                out.push_back (Grab { inside (at (tr.right.front())),
+                                      fxdrag::Axes { n, std::string() }, n, "aux time" });
+            }
+
+            //  The feedback, on the second repeat of the left track: vertical
+            //  only, because a repeat's horizontal position *is* its time and
+            //  moving that with a vertical gesture would be two parameters on one
+            //  axis. Always built - even at feedback 0, where the repeat is
+            //  silent - or a drag to zero would take away the handle that brings
+            //  it back.
+            if (tr.left.size() > 1)
+            {
+                const std::string n = gatePrefix_ + "feedback";
+                out.push_back (Grab { inside (at (tr.left[1])),
+                                      fxdrag::Axes { std::string(), n }, n, "feedback" });
             }
 
             setGrabs (std::move (out));
@@ -14476,6 +14494,12 @@ namespace osui
                                 + "  damp " + juce::String (s.damping, 3)
                                 + "  style " + juce::String (s.style)
                                 + "  running " + juce::String (s.running ? 1 : 0));
+
+            //  The picture's own numbers, so a claim about what the plot shows
+            //  can be checked against the parameters that made it without a
+            //  screenshot: every repeat as (channel, time, level), in time order.
+            if (moddrag::traceEnabled() && isShowing())
+                moddrag::trace (tapTrace (tracks (s)));
 
             if (s.sameAs (shown_))
             {
@@ -14531,21 +14555,291 @@ namespace osui
         }
 
     protected:
-        //  The engine's own window: 4 s is kMaxDelayTime, and 2 ms is what
-        //  delay_frequency's top of range (512 Hz) is worth at 44.1 kHz.
-        static constexpr float kMinPeriod = 0.002f;
-        static constexpr float kMaxPeriod = 4.0f;
-
-        //  How much of the plot the first repeat fills. The rest is left for the
-        //  tap labels and for the stems to keep their heads off the edge.
-        static constexpr float kTailFraction = 0.82f;
-
-        static float xFor (juce::Rectangle<float> r, float period)
+        //  What the picture is drawn from: the periods the engine will actually
+        //  use, and the three numbers that shape the ladder.
+        struct Settings
         {
-            const double t = std::log2 (juce::jlimit (kMinPeriod, kMaxPeriod, period)
-                                        / kMinPeriod)
-                           / std::log2 (kMaxPeriod / kMinPeriod);
-            return r.getX() + r.getWidth() * (float) t;
+            float period = 0.25f;      // seconds, the left channel
+            float periodAux = 0.25f;
+            float feedback = 0.5f;
+            float damping = 0.5f;
+            int style = 0;
+            bool running = true;
+
+            //  Mono has one time line. The other three read the aux frequency on
+            //  the right channel (delay.cpp:72-73), so on those the second lane
+            //  is real and its head can be dragged.
+            bool usesAux() const { return style >= 1 && style <= 3; }
+
+            bool sameAs (const Settings& o) const
+            {
+                auto near = [] (float a, float b) { return std::abs (a - b) < 1.0e-3f; };
+                return near (period, o.period) && near (periodAux, o.periodAux)
+                    && near (feedback, o.feedback) && near (damping, o.damping)
+                    && style == o.style && running == o.running;
+            }
+        };
+
+        //  The widest window this picture will open. Not the engine's 4 s cap:
+        //  this is a picture of two repeats of the longest delay the pedal
+        //  allows, which is already more than a reader can use.
+        static constexpr float kMaxSpan = 8.0f;
+
+        //  A repeat: when it arrives, which channel it arrives on, and how much
+        //  of it is left. `lane` is 0 for left, 1 for right, 2 for the single
+        //  track a mono delay has (both channels carry the same signal, so two
+        //  lanes would be one drawing twice).
+        struct Tap
+        {
+            float time = 0.0f;
+            int lane = 0;
+            float level = 1.0f;
+        };
+
+        //  The repeats, grouped three ways: per channel, because that is where
+        //  the two time handles stand; as the chains the signal actually
+        //  travels, which is one per channel for a stereo comb and one zigzag
+        //  for the ping-pongs; and the window all of it is drawn in.
+        struct Tracks
+        {
+            std::vector<Tap> left, right;
+            std::vector<std::vector<Tap>> paths;
+            bool twoLanes = false;
+            float window = 1.0f;
+        };
+
+        Tracks tracks() const { return tracks (shown_); }
+
+        //  Every repeat the engine will make, read off delay.cpp rather than
+        //  guessed - the same three ladders the pedal actually runs:
+        //
+        //  - kMono (0) and kStereo (1): one comb per channel, read at that
+        //    channel's own period and decaying by `feedback` per repeat
+        //    (delay.cpp:111-116 into tick()). Mono's two channels read the same
+        //    period, so it is one ladder.
+        //  - kPingPong (2): the right channel reads at the aux time and its
+        //    feedback is forced to 1.0 (delay.cpp:72-73, 86-89), and
+        //    tickMonoPingPong writes the *swapped* sum back. The ladder that
+        //    comes out is R at aux, L at aux+main, R at 2aux+main, L at
+        //    2aux+2main, ...: one hop per channel, the level dropping by
+        //    `feedback` every second hop, because a round trip takes both.
+        //  - kMidPingPong (3): the left channel reads at main+aux
+        //    (delay.cpp:84-85) and nothing is forced, so the same zigzag decays
+        //    by `feedback` every hop and every other gap is wider by `main`.
+        //
+        //  Two repeats are always kept even when they are silent, because the
+        //  feedback handle lives on the second one: a drag to zero must not take
+        //  away the way back.
+        Tracks tracks (const Settings& s) const
+        {
+            Tracks out;
+
+            const float fb = juce::jlimit (0.0f, 0.995f, std::abs (s.feedback));
+            const float main = juce::jmax (0.001f, s.period);
+            const float aux  = juce::jmax (0.001f, s.usesAux() ? s.periodAux : s.period);
+
+            //  A repeat belongs to the picture while it is within 40 dB of the
+            //  first. Below that its dot is smaller than the pen.
+            const float floorLevel = 0.01f;
+            const auto level = [&] (int k) { return std::pow (fb, (float) juce::jmax (0, k)); };
+            const auto add = [&] (std::vector<Tap>& into, float t, int lane, float lv)
+            {
+                into.push_back ({ t, lane, juce::jlimit (0.0f, 1.0f, lv) });
+            };
+
+            switch (s.style)
+            {
+                case 1:     // kStereo
+                    out.twoLanes = true;
+                    for (int n = 1; n <= 128; ++n)
+                    {
+                        const float lv = level (n - 1);
+                        if (main * (float) n > kMaxSpan) break;
+                        if (lv < floorLevel && n > 2)   break;
+                        add (out.left, main * (float) n, 0, lv);
+                    }
+                    for (int n = 1; n <= 128; ++n)
+                    {
+                        const float lv = level (n - 1);
+                        if (aux * (float) n > kMaxSpan) break;
+                        if (lv < floorLevel && n > 2)  break;
+                        add (out.right, aux * (float) n, 1, lv);
+                    }
+                    out.paths = { out.left, out.right };
+                    break;
+
+                case 2:     // kPingPong
+                case 3:     // kMidPingPong
+                {
+                    out.twoLanes = true;
+                    const bool mid = s.style == 3;
+
+                    //  The left channel's period, which is the one number that
+                    //  separates the two ping-pongs.
+                    const float d = mid ? main + aux : main;
+
+                    for (int k = 1; k <= 64; ++k)
+                    {
+                        const float tRight = (float) (k - 1) * (aux + d) + aux;
+                        const float tLeft  = (float) k * (aux + d);
+
+                        const float lRight = mid ? level (2 * (k - 1)) : level (k - 1);
+                        const float lLeft  = mid ? level (2 * k - 1)   : level (k - 1);
+
+                        if (tRight > kMaxSpan || tLeft > kMaxSpan) break;
+                        if (lRight < floorLevel && lLeft < floorLevel && k > 2) break;
+
+                        add (out.right, tRight, 1, lRight);
+                        add (out.left,  tLeft,  0, lLeft);
+                    }
+
+                    //  One chain through both lanes: here the signal really does
+                    //  hop, and the line is the hop. A stereo comb gets two
+                    //  chains instead, because those two ladders never meet.
+                    std::vector<Tap> zig;
+                    size_t i = 0, j = 0;
+                    while (i < out.right.size() || j < out.left.size())
+                    {
+                        const bool takeRight = j >= out.left.size()
+                                            || (i < out.right.size()
+                                                && out.right[i].time <= out.left[j].time);
+                        zig.push_back (takeRight ? out.right[i++] : out.left[j++]);
+                    }
+                    out.paths = { zig };
+                    break;
+                }
+
+                default:    // kMono
+                    for (int n = 1; n <= 128; ++n)
+                    {
+                        const float lv = level (n - 1);
+                        if (main * (float) n > kMaxSpan) break;
+                        if (lv < floorLevel && n > 2)   break;
+                        add (out.left, main * (float) n, 2, lv);
+                    }
+                    out.paths = { out.left };
+                    break;
+            }
+
+            // ---- the window --------------------------------------------------
+            float last = 0.0f;
+            for (auto& t : out.left)  last = juce::jmax (last, t.time);
+            for (auto& t : out.right) last = juce::jmax (last, t.time);
+
+            //  At least four repeats' worth of room, and always a little past
+            //  the last one: a dot on the frame edge is a dot half cut off. The
+            //  upper bound is the widest a dot can march and still read as a dot.
+            out.window = niceCeil (juce::jlimit (0.005f, kMaxSpan,
+                                                 juce::jmax (last * 1.06f,
+                                                             juce::jmax (main, aux) * 4.2f)));
+            return out;
+        }
+
+        //  The smallest number of the shape 1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 6, 8
+        //  times a power of ten that is at least `v`. A window has to be a
+        //  number a reader can divide - 1.25 s halves twice, 1.47 s does not -
+        //  and the axis labels are derived from the same set, so the ruler and
+        //  the frame agree.
+        static float niceCeil (float v)
+        {
+            if (! (v > 0.0f))
+                return 0.001f;
+
+            static const float steps[] = { 1.0f, 1.25f, 1.5f, 2.0f, 2.5f, 3.0f, 4.0f, 5.0f, 6.0f, 8.0f };
+            const float mag = std::pow (10.0f, std::floor (std::log10 (v)));
+
+            for (float s : steps)
+                if (s * mag >= v * (1.0f - 1.0e-5f))
+                    return s * mag;
+
+            return 10.0f * mag;
+        }
+
+        //  Linear, and inset a hair at both ends: equal time is equal distance,
+        //  which is the one thing a timeline has to be able to say. The axis this
+        //  replaces was log over the engine's whole 2 ms..4 s, which put a 1/8
+        //  note at 63% of the width and left the left 60% of the picture empty
+        //  at every setting.
+        static float xFor (juce::Rectangle<float> r, float t, float window)
+        {
+            const float x0 = r.getX() + 5.0f;
+            const float w  = juce::jmax (1.0f, r.getWidth() - 10.0f);
+            return x0 + w * juce::jlimit (0.0f, 1.0f, t / juce::jmax (1.0e-4f, window));
+        }
+
+        //  A ruler worth 12 of the band's 107 pixels, and nothing at all when
+        //  there is no room for labels under it.
+        static float axisHeight (juce::Rectangle<float> r)
+        {
+            return r.getHeight() > 70.0f ? 12.0f : 0.0f;
+        }
+
+        //  Two lanes, or one in the middle for the mono delay. A shade over a
+        //  quarter of the height from each edge, so a full-level dot - 12px
+        //  across - has room above and below it.
+        static float laneY (juce::Rectangle<float> r, int lane, bool two)
+        {
+            if (! two)
+                return r.getCentreY();
+
+            return r.getY() + r.getHeight() * (lane == 1 ? 0.72f : 0.28f);
+        }
+
+        //  Where the ruler's own ticks go: a step that divides the window into
+        //  about three, rounded to the same set of numbers the window comes from.
+        static std::vector<float> axisTicks (float window)
+        {
+            const float step = niceCeil (window / 3.0f);
+            std::vector<float> out;
+
+            for (int i = 0; i <= 12; ++i)
+            {
+                const float t = step * (float) i;
+                if (t > window * 1.001f)
+                    break;
+                out.push_back (t);
+            }
+            return out;
+        }
+
+        static juce::String timeLabel (float t)
+        {
+            if (t <= 0.0f)
+                return "0";
+
+            if (t < 1.0f)
+                return juce::String (juce::roundToInt (t * 1000.0f)) + " ms";
+
+            juce::String s = juce::String (t, 2);
+            while (s.endsWithChar ('0'))  s = s.dropLastCharacters (1);
+            if (s.endsWithChar ('.'))     s = s.dropLastCharacters (1);
+            return s + " s";
+        }
+
+        //  Every repeat as (channel, milliseconds, level), in time order - the
+        //  picture's own numbers, so a claim about what the plot shows can be
+        //  checked against the parameters that made it without a screenshot.
+        juce::String tapTrace (const Tracks& tr) const
+        {
+            std::vector<Tap> all;
+            size_t i = 0, j = 0;
+            while (i < tr.left.size() || j < tr.right.size())
+            {
+                const bool takeLeft = j >= tr.right.size()
+                                   || (i < tr.left.size() && tr.left[i].time <= tr.right[j].time);
+                all.push_back (takeLeft ? tr.left[i++] : tr.right[j++]);
+            }
+
+            juce::String s ("fxdelaytap  win " + juce::String (tr.window, 3)
+                            + "  lanes " + juce::String (tr.twoLanes ? 2 : 1)
+                            + "  taps " + juce::String ((int) all.size()));
+
+            for (auto& t : all)
+                s += "  " + juce::String (t.lane == 1 ? "R" : "L")
+                     + "@" + juce::String (juce::roundToInt (t.time * 1000.0f))
+                     + ":" + juce::String (t.level, 2);
+
+            return s;
         }
 
         void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
@@ -14553,137 +14847,131 @@ namespace osui
             if (r.getWidth() < 60.0f || r.getHeight() < 30.0f)
                 return;
 
-            const float baseY = r.getBottom();
-            const float tailH = r.getHeight() * kTailFraction;
+            const Tracks tr = tracks();
             const float alpha = shown_.running ? 1.0f : 0.45f;
 
-            // ---- the axis ---------------------------------------------------
-            //  A line per power of two, but only where there is room for one:
-            //  the same picture is 280px in this band and 89px on the card, and
-            //  eleven lines in 89 pixels is a grey smear rather than an axis.
-            //  The decade lines are the last to go, because they are the ones a
-            //  reader can name.
-            const float spacing = xFor (r, kMinPeriod * 2.0f) - xFor (r, kMinPeriod);
-            const bool everyOctave = r.getWidth() > 60.0f * 8.0f;
+            const juce::Colour leftCol  = accent_.base;
+            const juce::Colour rightCol = accent_.tip;
 
-            g.setColour (osui::kBody.withAlpha (everyOctave ? 0.16f : 0.0f));
-            if (everyOctave)
-                for (float p = kMinPeriod; p <= kMaxPeriod; p *= 2.0f)
-                    g.drawVerticalLine ((int) xFor (r, p), r.getY(), baseY);
-            else
+            const float axisH = axisHeight (r);
+            auto lanes = r.withTrimmedBottom (axisH);
+
+            // ---- the two lanes -----------------------------------------------
+            //  A channel is a row. The old picture had no vertical dimension at
+            //  all - both times were uprights meeting one axis - so every style
+            //  but MONO came out as the same drawing. Here the height is a thing
+            //  the engine already has: two independent time lines (delay.cpp:
+            //  72-73), which is why a repeat has to say *which* one it lands in.
+            if (tr.twoLanes)
             {
-                juce::ignoreUnused (spacing);
-                for (float p = 0.01f; p <= kMaxPeriod; p *= 10.0f)
+                const float mid = (laneY (lanes, 0, true) + laneY (lanes, 1, true)) * 0.5f;
+                g.setColour (osui::kBody.withAlpha (0.14f * alpha));
+                g.drawHorizontalLine ((int) mid, r.getX(), r.getRight());
+
+                g.setFont (osui::labelFont (8.5f));
+
+                const auto mark = [&] (const char* word, float y, juce::Colour c)
                 {
-                    g.setColour (osui::kBody.withAlpha (0.16f));
-                    g.drawVerticalLine ((int) xFor (r, p), r.getY(), baseY);
+                    g.setColour (c.withAlpha (0.62f * alpha));
+                    g.drawText (word,
+                                juce::Rectangle<float> (r.getX() + 2.0f, y - 6.0f, 10.0f, 12.0f),
+                                juce::Justification::centredLeft, false);
+                };
+
+                mark ("L", laneY (lanes, 0, true), leftCol);
+                mark ("R", laneY (lanes, 1, true), rightCol);
+            }
+
+            // ---- the ruler ----------------------------------------------------
+            //  Linear over a window this delay chose for itself (Tracks::window),
+            //  not log over the engine's 2 ms..4 s: equal time is equal distance,
+            //  which is what makes an even comb read as even. The grid lines are
+            //  the ticks, so the ruler and the drawing cannot disagree.
+            const auto ticks = axisTicks (tr.window);
+
+            for (float t : ticks)
+                if (t > 0.0f)
+                {
+                    g.setColour (osui::kBody.withAlpha (0.13f * alpha));
+                    g.drawVerticalLine ((int) xFor (r, t, tr.window), r.getY(), lanes.getBottom());
+                }
+
+            g.setColour (osui::kBody.withAlpha (0.30f * alpha));
+            g.drawHorizontalLine ((int) r.getBottom(), r.getX(), r.getRight());
+
+            if (axisH > 0.0f)
+            {
+                g.setFont (osui::labelFont (8.5f));
+                g.setColour (osui::kOffText.withAlpha (0.78f * alpha));
+
+                for (float t : ticks)
+                {
+                    auto box = juce::Rectangle<float> (xFor (r, t, tr.window) - 26.0f,
+                                                       r.getBottom() - 11.0f, 52.0f, 11.0f);
+                    box.setX (juce::jlimit (r.getX(), r.getRight() - box.getWidth(), box.getX()));
+                    g.drawText (timeLabel (t), box, juce::Justification::centred, false);
                 }
             }
 
-            g.setColour (osui::kBody.withAlpha (0.32f));
-            g.drawHorizontalLine ((int) baseY, r.getX(), r.getRight());
-
-            // ---- the two taps -----------------------------------------------
-            //  Filled up from the axis to the first repeat's height, because a
-            //  tap is where the line leaves and the wall says how much of the
-            //  window it has used.
-            const juce::Colour main = accent_.base;
-            const juce::Colour aux = accent_.tip;
-
-            auto tap = [&] (float period, juce::Colour colour, float foot)
+            // ---- the repeats --------------------------------------------------
+            //  A dot per arrival: x is *when* it lands, the lane is *which
+            //  channel*, the radius is *how much is left*. The three things the
+            //  old picture said with one curve are now three axes, which is why
+            //  the four styles finally look like four things.
+            //
+            //  The chain is drawn first and faintly: on a ping-pong it is the hop
+            //  (and the only way to see that the two lanes are one path), on a
+            //  stereo comb it is two lanes that never touch - so it is per path,
+            //  never across them.
+            for (auto& path : tr.paths)
             {
-                const float x = xFor (r, period);
-                g.setColour (colour.withAlpha (0.10f * alpha));
-                g.fillRect (juce::Rectangle<float> (x - 1.0f, r.getY(),
-                                                    2.0f, baseY - r.getY()));
-                g.setColour (colour.withAlpha (0.75f * alpha));
-                g.drawLine (x, r.getY(), x, foot, 1.4f);
-            };
+                juce::Path line;
+                bool started = false;
 
-            tap (shown_.period, main, baseY);
-            if (shown_.usesAux())
-                tap (shown_.periodAux, aux, baseY - 10.0f);
-
-            // ---- the tail ----------------------------------------------------
-            //  Repeat n arrives at n x period and has feedback^(n-1) of its
-            //  level left. Stems rather than a smooth curve: a delay's repeats
-            //  are discrete arrivals, and the gap between two of them *is* the
-            //  sound.
-            const float fb = juce::jlimit (0.0f, 0.995f, std::abs (shown_.feedback));
-
-            juce::Path tail;
-            bool started = false;
-            int drawn = 0;
-
-            for (int n = 1; n <= 96; ++n)
-            {
-                const float t = shown_.period * (float) n;
-                if (t > kMaxPeriod)
-                    break;
-
-                const float h = std::pow (fb, (float) (n - 1));
-                if (h < 0.02f)
-                    break;
-
-                const float x = xFor (r, t);
-                const float y = baseY - tailH * h;
-
-                if (! started)
+                for (auto& t : path)
                 {
-                    //  The tail starts where the first repeat lands. Before that
-                    //  the wet signal is silence, and a line drawn in from the
-                    //  left edge would say the input was already there at full
-                    //  level - which is the dry signal's story, not this one's.
-                    tail.startNewSubPath (x, y);
-                    started = true;
-                }
-                else
-                    tail.lineTo (x, y);
+                    const float x = xFor (r, t.time, tr.window);
+                    const float y = laneY (lanes, t.lane, tr.twoLanes);
 
-                //  Damping rounds the repeats off one by one, so it is drawn as
-                //  the stems losing their tops: darker and shorter than the
-                //  feedback alone would make them.
-                const float damped = 1.0f - 0.45f * shown_.damping;
-                g.setColour (main.withAlpha ((0.30f + 0.55f * h) * damped * alpha));
-                g.drawLine (x, baseY, x, y, 1.0f);
-
-                if (h > 0.06f)
-                {
-                    g.setColour (main.withAlpha (0.85f * damped * alpha));
-                    g.fillEllipse (x - 1.8f, y - 1.8f, 3.6f, 3.6f);
+                    if (! started)
+                    {
+                        line.startNewSubPath (x, y);
+                        started = true;
+                    }
+                    else
+                        line.lineTo (x, y);
                 }
 
-                ++drawn;
-            }
-
-            if (started)
-            {
-                g.setColour (main.withAlpha (0.80f * alpha));
-                g.strokePath (tail, juce::PathStrokeType (1.3f, juce::PathStrokeType::curved,
-                                                                juce::PathStrokeType::rounded));
-            }
-
-            // ---- the aux line's own repeats ----------------------------------
-            //  Fainter, and only the first four. Two interleaved series drawn
-            //  equally loud is a thicker picture rather than a clearer one: what
-            //  has to be legible is that there are two lines and where each
-            //  one's first repeat lands, and the main tail already carries the
-            //  decay.
-            if (shown_.usesAux())
-            {
-                for (int n = 1; n <= 4; ++n)
+                if (started)
                 {
-                    const float t = shown_.periodAux * (float) n;
-                    if (t > kMaxPeriod)
-                        break;
+                    g.setColour (osui::kBody.withAlpha (0.26f * alpha));
+                    g.strokePath (line, juce::PathStrokeType (1.0f,
+                                                              juce::PathStrokeType::curved,
+                                                              juce::PathStrokeType::rounded));
+                }
+            }
 
-                    const float h = std::pow (fb, (float) (n - 1)) * 0.55f;
-                    if (h < 0.04f)
-                        break;
+            for (auto& path : tr.paths)
+            {
+                for (auto& t : path)
+                {
+                    //  Silent repeats are kept in the model - the feedback handle
+                    //  stands on one - but not drawn: a dot at feedback 0 would
+                    //  say a repeat was heard when none was.
+                    if (t.level < 0.008f)
+                        continue;
 
-                    const float x = xFor (r, t);
-                    g.setColour (aux.withAlpha ((0.20f + 0.55f * h) * alpha));
-                    g.drawLine (x, baseY, x, baseY - tailH * h, 1.0f);
+                    const float x = xFor (r, t.time, tr.window);
+                    const float y = laneY (lanes, t.lane, tr.twoLanes);
+                    const float rad = 1.5f + 4.3f * t.level;
+                    const juce::Colour c = t.lane == 1 ? rightCol : leftCol;
+
+                    //  Damping takes the top off the later repeats as well as
+                    //  darkening them, which is the same number the old picture
+                    //  drew as a shortening stem.
+                    const float dim = 1.0f - 0.35f * shown_.damping * (1.0f - t.level);
+                    g.setColour (c.withAlpha ((0.30f + 0.62f * t.level) * dim * alpha));
+                    g.fillEllipse (x - rad, y - rad, rad * 2.0f, rad * 2.0f);
                 }
             }
 
@@ -14706,7 +14994,7 @@ namespace osui
 
                 if (shown_.usesAux())
                 {
-                    g.setColour (aux.withAlpha (0.85f * alpha));
+                    g.setColour (rightCol.withAlpha (0.85f * alpha));
                     g.drawText ("aux " + juce::String (timeText (shown_.periodAux)),
                                 r.reduced (4.0f, 2.0f), juce::Justification::topRight, false);
                 }
@@ -14726,15 +15014,26 @@ namespace osui
         //  come out of the timeline, which has repeats to spare.
         static constexpr float kHeaderH = 18.0f;
 
+        //  Between two chips in the head row. Named because the width test that
+        //  decides whether the four style boxes fit has to count the same gaps
+        //  the laying-out does - a test with its own copy of this number is a
+        //  test that can disagree with the row it is predicting.
+        static constexpr float kChipGap = 5.0f;
+
         //  One chip: a rectangle, the control it opens, and the words on it. An
         //  empty `param` is a *reading*, not a control - the free time, the word
         //  "aux" - so it is drawn as plain text, has no box, and is skipped by
         //  hit-testing.
+        //
+        //  `choice` is what separates a list from a set: -1 opens `param`'s list,
+        //  and a value writes that value straight through. Four of those make the
+        //  style a segmented control - see the note in `layoutChips`.
         struct Chip
         {
             juce::Rectangle<float> box;
             std::string param;
             juce::String text;
+            int choice = -1;
         };
 
         void layoutChips()
@@ -14766,7 +15065,7 @@ namespace osui
             const int auxTempo = juce::roundToInt (engineRawValue (proc_, gatePrefix_ + "aux_tempo"));
             const int style    = juce::jlimit (0, 3, juce::roundToInt (engineRawValue (proc_, gatePrefix_ + "style")));
 
-            std::vector<Chip> left, right;
+            std::vector<Chip> left, right, segs;
 
             left.push_back ({ {}, gatePrefix_ + "sync", syncWord (sync) });
             if (sync == 0)
@@ -14775,7 +15074,18 @@ namespace osui
                 left.push_back ({ {}, gatePrefix_ + "tempo",
                                   divisionWord (gatePrefix_ + "tempo", tempo) });
 
-            left.push_back ({ {}, gatePrefix_ + "style", styleName (style) });
+            //  ★  The style is four boxes, not one chip that opens a list.
+            //
+            //  A chip answers "there is a list" and says nothing about its
+            //  length: the count is invisible until the list is open, and three
+            //  of these four entries used to be indistinguishable anyway - until
+            //  this change, STEREO, PING PONG and MID PING PONG drew the *same*
+            //  picture (measured 2026-11-18, four screenshots), so the chip's
+            //  own word was the only place a choice showed. Four boxes make the
+            //  set visible without a click, and the plot below now changes shape
+            //  with each of them, which is what makes the set worth showing.
+            for (int i = 0; i < 4; ++i)
+                segs.push_back ({ {}, gatePrefix_ + "style", styleName (i), i });
 
             //  The second tap's pair, right-aligned where its readout used to
             //  be. Only when the style has a second tap at all.
@@ -14797,19 +15107,36 @@ namespace osui
                 {
                     const float w = widthOf (c.text);
                     c.box = { x, row.getY(), w, row.getHeight() };
-                    x += w + 5.0f;
+                    x += w + kChipGap;
                 }
             };
 
+            //  Does the row hold the four? Measured, not assumed: the band is
+            //  narrower while the drawer is open, and a row that ran into the
+            //  AUX chips would be two controls on one box. When it does not fit,
+            //  the single cycling chip comes back - the old row, which is known
+            //  to fit at every width.
+            float wLeft = 0.0f, wSegs = 0.0f, wRight = 0.0f;
+            for (auto& c : left)  wLeft  += widthOf (c.text) + kChipGap;
+            for (auto& c : segs)  wSegs  += widthOf (c.text) + kChipGap;
+            for (auto& c : right) wRight += widthOf (c.text) + kChipGap;
+
+            if (wLeft + wSegs + wRight > row.getWidth())
+            {
+                segs.clear();
+                segs.push_back ({ {}, gatePrefix_ + "style", styleName (style) });
+            }
+
+            left.insert (left.end(), segs.begin(), segs.end());
             lay (left);
 
             if (! right.empty())
             {
                 float total = 0.0f;
                 for (auto& c : right)
-                    total += widthOf (c.text) + 5.0f;
+                    total += widthOf (c.text) + kChipGap;
 
-                x = row.getRight() - (total - 5.0f);
+                x = row.getRight() - (total - kChipGap);
                 lay (right);
             }
 
@@ -14827,12 +15154,21 @@ namespace osui
         }
 
         //  -1 when the point is not on a *control* (a reading does not count).
+        //  Exact containment for a segment and a pixel of slack for a list: a
+        //  segment shares its edge with its neighbour, and slack there would let
+        //  a press on MONO's right border choose STEREO - a silent edit, since a
+        //  style change is not something the hand can hear.
         int chipAt (juce::Point<float> p) const
         {
             for (int i = 0; i < (int) chips_.size(); ++i)
-                if (! chips_[(size_t) i].param.empty()
-                    && chips_[(size_t) i].box.expanded (1.0f, 2.0f).contains (p))
+            {
+                const auto& c = chips_[(size_t) i];
+                if (c.param.empty())
+                    continue;
+
+                if (c.choice >= 0 ? c.box.contains (p) : c.box.expanded (1.0f, 2.0f).contains (p))
                     return i;
+            }
 
             return -1;
         }
@@ -14927,6 +15263,27 @@ namespace osui
                 const bool live = ! c.param.empty();
                 const bool hot = live && i == hot_;
 
+                if (c.choice >= 0)
+                {
+                    //  A segment. The chosen one is a plate, its neighbours the
+                    //  outline of one - both keep a border, because a row where
+                    //  one box is filled and three are bare reads as one control
+                    //  and three readings. Which is also why the chosen one is
+                    //  filled rather than lifted: "these four are one question,
+                    //  and this is the answer" is the whole of what it has to say.
+                    const bool on = c.choice == shown_.style;
+
+                    g.setColour (accent_.base.withAlpha (on ? 0.24f : (hot ? 0.14f : 0.05f)));
+                    g.fillRoundedRectangle (c.box, 3.0f);
+                    g.setColour (accent_.base.withAlpha (on ? 0.88f : (hot ? 0.55f : 0.26f)));
+                    g.drawRoundedRectangle (c.box.reduced (0.5f), 2.5f, 1.0f);
+
+                    g.setColour (osui::kBodyText.withAlpha (on ? 1.0f : 0.60f));
+                    g.drawText (c.text, c.box.reduced (5.0f, 0.0f),
+                                juce::Justification::centredLeft, false);
+                    continue;
+                }
+
                 //  A chip is a control of this pedal, so it wears this pedal's
                 //  accent - the same argument as the distortion's head row
                 //  (fxview::drawChipPlate). Its readings - the free time, the
@@ -14945,28 +15302,6 @@ namespace osui
             g.setColour (osui::kBody.withAlpha (0.10f));
             g.drawHorizontalLine ((int) header_.getBottom(), header_.getX(), header_.getRight());
         }
-
-        struct Settings
-        {
-            float period = 0.25f;      // seconds, the main line
-            float periodAux = 0.25f;
-            float feedback = 0.5f;
-            float damping = 0.5f;
-            int style = 0;
-            bool running = true;
-
-            //  Mono has one line. The other three read the aux frequency
-            //  (delay.cpp:71-73), so on those the second upright is a real tap.
-            bool usesAux() const { return style >= 1 && style <= 3; }
-
-            bool sameAs (const Settings& o) const
-            {
-                auto near = [] (float a, float b) { return std::abs (a - b) < 1.0e-3f; };
-                return near (period, o.period) && near (periodAux, o.periodAux)
-                    && near (feedback, o.feedback) && near (damping, o.damping)
-                    && style == o.style && running == o.running;
-            }
-        };
 
         Settings read() const
         {
