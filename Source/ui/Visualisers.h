@@ -15320,48 +15320,6 @@ namespace osui
             g.setColour (osui::kBody.withAlpha (lit ? 0.35f : 0.20f));
             g.drawHorizontalLine ((int) fxview::yForDb (r, 0.0, window), r.getX(), r.getRight());
 
-            //  ---- what the network is fed ---------------------------------------
-            //  The pre filter is a band-pass - LP(pre_low) minus LP(pre_high),
-            //  unity between the two corners and falling either side
-            //  (reverb.cpp:123-127). The composite curve below contains it, but a
-            //  curve cannot say *where the band is* at a glance: the eye has to
-            //  find two corners and infer an extent from them. So the band is
-            //  drawn as an object of its own, a soft ribbon on a lane along the
-            //  floor, with its two corners as square handles at the ends.
-            //
-            //  A lane of its own rather than a ribbon at unity, and this is the
-            //  part worth explaining. Both pre corners default to the bass end
-            //  (8.2 Hz, the parameter's note 0), where the window has already run
-            //  out - a handle drawn *on* the curve there would sit at the floor,
-            //  reading as "the input is cut to nothing" when what is true is
-            //  that the corner is below the picture. The lane says the same
-            //  thing at every setting: this is the door, these are its sides,
-            //  and everything between them gets in.
-            if (geo.valid && std::abs (geo.preHi.x - geo.preLo.x) > 1.0f)
-            {
-                const bool hot = isPre (hover_);
-                //  Between the two corners whichever way round they are: the
-                //  knobs allow pre_low above pre_high - the engine then subtracts
-                //  the *wider* low-pass from the narrower one, which inverts the
-                //  band rather than emptying it - and a picture that blinked out
-                //  at that point would be a picture pretending the state is
-                //  impossible.
-                const float x0 = juce::jmin (geo.preLo.x, geo.preHi.x);
-                const float x1 = juce::jmax (geo.preLo.x, geo.preHi.x);
-
-                const juce::Rectangle<float> band (x0, geo.laneY - 3.5f, x1 - x0, 7.0f);
-
-                //  Denser at the floor, gone at the top: a band that ends in a
-                //  hard line at both edges would read as a bar chart. 0.14 at
-                //  full is enough to sit over the curve's own 0.05 fill and
-                //  still be a wash rather than a slab.
-                g.setGradientFill (juce::ColourGradient (
-                    accent_.base.withAlpha (lit ? 0.02f : 0.01f), band.getX(), band.getY(),
-                    accent_.base.withAlpha (hot ? 0.22f : (lit ? 0.14f : 0.08f)),
-                    band.getX(), band.getBottom(), false));
-                g.fillRoundedRectangle (band, 3.5f);
-            }
-
             //  The curve. Sampled once per pixel of width: the pre filter's skirts
             //  are one-pole, so they are already smooth at that pitch, and a
             //  spline through the samples would round off the corners the two
@@ -15392,6 +15350,55 @@ namespace osui
             //  the line a body.
             g.setColour (accent_.base.withAlpha (lit ? 0.05f : 0.03f));
             g.fillPath (filled);
+
+            //  ---- what the network is fed ---------------------------------------
+            //  The pre filter is a band-pass - LP(pre_low) minus LP(pre_high),
+            //  unity between the two corners and falling either side
+            //  (reverb.cpp:123-127). The composite curve contains it, but a curve
+            //  cannot say *where the band is* at a glance: the eye has to find
+            //  two corners and infer an extent from them. So the band is drawn as
+            //  an object of its own: a wash on a lane along the floor, bounded by
+            //  a hairline and closed at each end by a square handle.
+            //
+            //  A lane of its own rather than a ribbon at unity, and this is the
+            //  part worth explaining. Both pre corners default to the bass end
+            //  (8.2 Hz, the parameter's note 0), where the window has already run
+            //  out - a handle drawn *on* the curve there would sit at the floor,
+            //  reading as "the input is cut to nothing" when what is true is
+            //  that the corner is below the picture. The lane says the same
+            //  thing at every setting: this is the door, these are its sides,
+            //  and everything between them gets in.
+            //
+            //  After the fill, not before. The first attempt drew this under the
+            //  curve's own 5% wash and then measured it as invisible at 1x (10
+            //  states shot at 13:47): 14% of the accent under a 5% screen of the
+            //  same colour is not a band, it is a slightly different shade of
+            //  background. The band goes on top of the fill and under the line.
+            if (geo.valid && std::abs (geo.preHi.x - geo.preLo.x) > 1.0f)
+            {
+                const bool hot = isPre (hover_);
+
+                //  Between the two corners whichever way round they are: the
+                //  knobs allow pre_low above pre_high - the engine then subtracts
+                //  the *wider* low-pass from the narrower one, which inverts the
+                //  band rather than emptying it - and a picture that blinked out
+                //  at that point would be a picture pretending the state is
+                //  impossible.
+                const float x0 = juce::jmin (geo.preLo.x, geo.preHi.x);
+                const float x1 = juce::jmax (geo.preLo.x, geo.preHi.x);
+                const float top = geo.laneY - 4.0f;
+                const juce::Rectangle<float> band (x0, top, x1 - x0, 8.0f);
+
+                g.setColour (accent_.base.withAlpha (hot ? 0.16f : (lit ? 0.10f : 0.06f)));
+                g.fillRoundedRectangle (band, 2.5f);
+
+                //  One hairline along the top so the band has an edge to see:
+                //  a wash alone, over a wash, has no boundary, and at 131 px the
+                //  boundary is the whole reading. Not on the floor, because the
+                //  axis line is already there.
+                g.setColour (accent_.base.withAlpha (hot ? 0.34f : (lit ? 0.20f : 0.11f)));
+                g.drawLine (x0 + 2.0f, top, x1 - 2.0f, top, 1.0f);
+            }
 
             g.setColour (accent_.base.withAlpha (lit ? 0.85f : 0.40f));
             g.strokePath (p, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved,
@@ -15957,8 +15964,8 @@ namespace osui
             g.axisY = r.getBottom() - 11.0f;
             g.laneY = g.axisY - 4.5f;
 
-            const float x0 = r.getX() + 4.0f;
-            const float x1 = r.getRight() - 4.0f;
+            const float x0 = r.getX() + 8.0f;
+            const float x1 = r.getRight() - 8.0f;
 
             auto xOf = [&] (float note)
             {
