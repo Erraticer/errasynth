@@ -14293,8 +14293,8 @@ namespace osui
             EngineView::setEditable (on);
             setIdleTip (on ? "Drag a head sideways for its time - left is the main"
                              " delay, right is the aux - a repeat up and down for"
-                             " the feedback, or the curve on the right: its peak for"
-                             " the cutoff, its upper edge for the spread. One line is"
+                             " the feedback, or anywhere on the curve: across for"
+                             " its cutoff, up and down for the spread. One line is"
                              " one pass, the dashed one is the tail"
                            : "The repeats this delay makes, on the channel each one lands in");
         }
@@ -14463,6 +14463,62 @@ namespace osui
                                     + " wrote " + segWrote
                                     + " wrong " + juce::String (segWrong));
                 }
+
+                //  ---- the strip, proved from inside --------------------------
+                //
+                //  Two claims no screenshot can make. First, that a press
+                //  *anywhere* on the strip takes the curve: the dots are 4px
+                //  discs and the picture is 210x96, so "I dragged the curve and
+                //  nothing happened" is what the old rule produced for every
+                //  press more than 12px from one of them. Second, that the
+                //  gesture actually writes - the handle can be on the right
+                //  pixel with the write going to a name the engine does not have,
+                //  and that failure is silent and invisible.
+                if (! curveTested_ && std::getenv ("ERRA_FX_SELFTEST") != nullptr
+                    && curveShown_ && cutGrab_ >= 0)
+                {
+                    curveTested_ = true;
+
+                    int probes = 0, hits = 0;
+                    for (int ix = 0; ix < 5; ++ix)
+                        for (int iy = 0; iy < 3; ++iy)
+                        {
+                            const juce::Point<float> p (
+                                curve_.getX() + curve_.getWidth() * (0.10f + 0.20f * (float) ix),
+                                curve_.getY() + curve_.getHeight() * (0.20f + 0.30f * (float) iy));
+                            ++probes;
+                            if (grabAt (p) == cutGrab_)
+                                ++hits;
+                        }
+
+                    //  And the timeline keeps refusing them: a press halfway
+                    //  between two repeats is not a control, and turning the
+                    //  whole picture into one would be the old whole-rectangle
+                    //  drag coming back through the side door.
+                    const int empty = grabAt ({ plot_.getCentreX(),
+                                                plot_.getY() + plot_.getHeight() * 0.80f });
+
+                    const float cut0 = engineRawValue (proc_, gatePrefix_ + "filter_cutoff");
+                    const float spr0 = engineRawValue (proc_, gatePrefix_ + "filter_spread");
+
+                    const bool movedX = moveGrab (cutGrab_, { 24, 0 });
+                    const float cut1 = engineRawValue (proc_, gatePrefix_ + "filter_cutoff");
+
+                    const bool movedY = moveGrab (cutGrab_, { 0, -14 });
+                    const float spr1 = engineRawValue (proc_, gatePrefix_ + "filter_spread");
+
+                    proc_.setControlValue (gatePrefix_ + "filter_cutoff", cut0);
+                    proc_.setControlValue (gatePrefix_ + "filter_spread", spr0);
+                    syncFromEngine();
+
+                    moddrag::trace ("dlycurve  probes " + juce::String (probes)
+                                    + " hits " + juce::String (hits)
+                                    + "  timeline " + juce::String (empty)
+                                    + "  x " + (movedX ? "moved" : "STUCK")
+                                    + " " + juce::String (cut0, 1) + "->" + juce::String (cut1, 1)
+                                    + "  y " + (movedY ? "moved" : "STUCK")
+                                    + " " + juce::String (spr0, 3) + "->" + juce::String (spr1, 3));
+                }
             }
         }
 
@@ -14532,6 +14588,7 @@ namespace osui
         {
             if (! editable() || plot_.getWidth() < 60.0f || plot_.getHeight() < 30.0f)
             {
+                cutGrab_ = -1;
                 setGrabs ({});
                 return;
             }
@@ -14599,10 +14656,14 @@ namespace osui
             //  always separated from the peak by a distance the band itself
             //  decides.
             //
-            //  Both are one-axis: the vertical is the response, which is not a
-            //  parameter, so a vertical drag on this picture is a drag that moved
-            //  nothing. Naming the second axis empty is how that is said - see
-            //  fxdrag::Axes.
+            //  Both dots are one-axis where a horizontal drag is concerned: the
+            //  vertical on this picture is the response, which is not a
+            //  parameter. The peak's second axis is the *band's width* all the
+            //  same, which is what a delay's filter curve does everywhere else
+            //  on this page (FxBandResponseView, and Vital's own delay_section,
+            //  which this picture is a portrait of): across for the centre, up
+            //  and down for how wide. So only the peak names a `down`, and only
+            //  the peak is allowed to move it - see axisDeadband.
             if (curveShown_)
             {
                 const auto clampX = [&] (float x)
@@ -14619,14 +14680,19 @@ namespace osui
                 const float cutHz = fxview::hzForNoteValue (shown_.filterCutoff);
 
                 const std::string cutName = gatePrefix_ + "filter_cutoff";
+                const std::string spreadName = gatePrefix_ + "filter_spread";
+                cutGrab_ = (int) out.size();
                 out.push_back (Grab { { clampX (fxview::xForHz (curve_, cutHz)),
                                        clampY ((float) fxview::yForDb (curve_, filterDbAt (cutHz, shown_), window)) },
-                                      fxdrag::Axes { cutName, std::string() }, cutName, "cutoff" });
+                                      fxdrag::Axes { cutName, spreadName }, cutName, "cutoff" });
 
-                const std::string spreadName = gatePrefix_ + "filter_spread";
                 out.push_back (Grab { { clampX (foot.x),
                                        clampY ((float) fxview::yForDb (curve_, foot.y, window)) },
                                       fxdrag::Axes { spreadName, std::string() }, spreadName, "spread" });
+            }
+            else
+            {
+                cutGrab_ = -1;
             }
 
             setGrabs (std::move (out));
@@ -14650,12 +14716,58 @@ namespace osui
             return fxdrag::apply (grabs()[(size_t) h].axes, delta, plot_, proc_);
         }
 
-        //  A drag on the strip. Both axes are horizontal and both go through the
-        //  frequency map; what differs is which end of the band the hand is
-        //  holding.
+        //  A press anywhere on the strip takes the curve, not only a press that
+        //  lands on one of its two dots.
+        //
+        //  Why: the dots are 4px discs with a 12px hit radius on a 210x96
+        //  picture, and a hand that means "slide this curve down to 200Hz"
+        //  aims at the curve - which is 1px wide and 40px tall in the middle of
+        //  the picture, so it lands 30px from the nearest dot and hits nothing.
+        //  Measured on the installed build (2026-11-20): the same gesture that
+        //  moves the cutoff 36 semitones from the dot moves nothing from the
+        //  body of the curve. Every other frequency picture on this page has
+        //  solved this by making the press surface the picture (the EQ, F.FX and
+        //  the reverb all ask for the nearest handle); this one is small enough
+        //  that it can afford the simpler rule - the body of the strip is the
+        //  cutoff, and the foot dot keeps its own.
+        //
+        //  ⚠ Only the strip, not the timeline: a press between two repeats must
+        //  keep meaning nothing, or a stretch of empty time becomes a control
+        //  that moves the delay whenever the page is touched.
+        int grabAt (juce::Point<float> p) const override
+        {
+            const int h = EngineView::grabAt (p);      // a dot wins over the body
+            if (h >= 0)
+                return h;
+
+            if (curveShown_ && cutGrab_ >= 0 && curve_.contains (p))
+                return cutGrab_;
+
+            return -1;
+        }
+
+        //  Whether the vertical axis of a drag is armed. Only the strip moves two
+        //  things at once, so only the strip needs the guard: a hand pulling a
+        //  cutoff sideways always sags a pixel or two, and on this picture two
+        //  pixels of sag are 4% of the band's width. The head dots keep the
+        //  pixel-for-pixel response they were tuned with.
+        int axisDeadband (bool vertical) const override
+        {
+            if (! vertical || cutGrab_ < 0)
+                return 0;
+
+            const int h = grabbed();
+            return (h >= 0 && h < (int) grabs().size()
+                    && grabs()[(size_t) h].what == "cutoff") ? 4 : 0;
+        }
+
+        //  A drag on the strip. Both horizontal gestures go through the frequency
+        //  map; what differs is which end of the band the hand is holding. The
+        //  peak also reads the vertical as the band's width, which is the pair
+        //  every other filter picture here carries.
         bool moveCurveGrab (const juce::String& what, juce::Point<int> delta)
         {
-            if (delta.x == 0 || curve_.getWidth() < 40.0f)
+            if (curve_.getWidth() < 40.0f)
                 return false;
 
             const float note = juce::jlimit (0.0f, 136.0f,
@@ -14663,11 +14775,28 @@ namespace osui
 
             if (what == "cutoff")
             {
-                const float hz0 = fxview::hzForNoteValue (note);
-                const double hz1 = fxview::hzForX (curve_, fxview::xForHz (curve_, hz0) + (float) delta.x);
-                return fxview::nudge (proc_, gatePrefix_ + "filter_cutoff",
-                                      fxview::noteForHz (hz1) - fxview::noteForHz (hz0));
+                bool moved = false;
+
+                //  Up widens, down narrows - the knob's own direction, and the
+                //  one FxBandResponseView already answers to. A hair of travel
+                //  per pixel: the whole range is 96px of picture.
+                if (delta.y != 0)
+                    moved = fxview::nudge (proc_, gatePrefix_ + "filter_spread",
+                                           -(float) delta.y / juce::jmax (1.0f, curve_.getHeight()));
+
+                if (delta.x != 0)
+                {
+                    const float hz0 = fxview::hzForNoteValue (note);
+                    const double hz1 = fxview::hzForX (curve_, fxview::xForHz (curve_, hz0) + (float) delta.x);
+                    moved = fxview::nudge (proc_, gatePrefix_ + "filter_cutoff",
+                                           fxview::noteForHz (hz1) - fxview::noteForHz (hz0)) || moved;
+                }
+
+                return moved;
             }
+
+            if (delta.x == 0)
+                return false;
 
             //  The foot. Its position is not linear in spread - the crossing walks
             //  a slope that itself moves as the band widens - so the rate is
@@ -14746,6 +14875,21 @@ namespace osui
                                 + "  beat " + juce::String (animBeat_)
                                 + "  head " + juce::String (animHead_)
                                 + "  phase " + juce::String (animPhase(), 3));
+
+            //  The signal behind the curve, asked on every poll and before the
+            //  early return below: the settings only change when a hand moves
+            //  them, the sound changes every block, and a spectrum that only
+            //  redrew on a parameter change would be a photograph of the note
+            //  that happened to be playing when the knob was last touched.
+            //
+            //  `curve_` is 210px, just over the 200px below which a transform is
+            //  spent on a placemat (SpectrumScope::kMinWidth), so the strip earns
+            //  it and a narrow copy does not.
+            if (spectrum_.update (proc_,
+                                  isShowing() && curveShown_
+                                    && curve_.getWidth() >= fxview::SpectrumScope::kMinWidth,
+                                  "dlyspec"))
+                repaint();
 
             if (s.sameAs (shown_))
             {
@@ -15224,6 +15368,14 @@ namespace osui
             const float alpha = s.running ? 1.0f : 0.45f;
             const juce::Colour col = accent_.base;
             const auto window = fxview::DbWindow::filterMagnitude();
+            const bool labels = curve_.getHeight() > 62.0f;
+
+            //  The signal, first: the curve is a promise about the sound, and a
+            //  promise is read against what is actually there. Drawn up from the
+            //  tick row rather than from the plate's floor, or the three
+            //  frequencies the curve is read against sit inside the spectrum.
+            spectrum_.draw (g, curve_, curve_.getBottom() - (labels ? 10.0f : 0.0f),
+                            accent_.base);
 
             //  The rule between the two pictures. They share a plate but not an
             //  axis - one is when, the other is which frequencies - and without it
@@ -15237,7 +15389,6 @@ namespace osui
             g.drawHorizontalLine ((int) fxview::yForDb (curve_, 0.0, window),
                                   curve_.getX(), curve_.getRight());
 
-            const bool labels = curve_.getHeight() > 62.0f;
             const struct { double hz; const char* text; } marks[] = {
                 { 100.0, "100" }, { 1000.0, "1k" }, { 10000.0, "10k" }
             };
@@ -16163,9 +16314,25 @@ namespace osui
         juce::Rectangle<float> curve_;
         juce::Rectangle<float> curveHead_;
         bool curveShown_ = false;
+
+        //  Where the strip's peak landed in `grabs_`, or -1. `grabAt` needs the
+        //  index to answer a press on the body of the curve, and it is not a
+        //  constant: the three timeline handles are only there while the tracks
+        //  that carry them exist (a MONO delay at feedback 0 has one, a STEREO
+        //  one has three).
+        int cutGrab_ = -1;
+
+        //  The signal behind the curve, the same backdrop the EQ, F.FX and the
+        //  reverb draw (fxview::SpectrumScope). It reads the master bus - there
+        //  is nothing at a delay's own output to read - so what it shows is what
+        //  the patch sounds like, which is what a hand reaching for a tone
+        //  control is listening to anyway.
+        fxview::SpectrumScope spectrum_;
+
         std::vector<Chip> chips_;
         int hot_ = -1;
         bool selftest_ = false;
+        bool curveTested_ = false;      // the strip's own proof, once per view
         RowKey rowKey_;                 // the values `chips_` was built from
         Settings shown_;
     };
