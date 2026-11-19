@@ -164,14 +164,22 @@ ErraSynth_VST      exit=0 errorC=0 errorLNK=0
 ```
 
 装到四个落点（`install-vst.sh` 的 verify 三份 md5 与构建输出一致，
-slot: main @ `0f54a31`）：
+slot: main @ `76dffc7` —— 这个 head 里同时有 G3 的 REV 背图频谱，
+所以装的是"两个人的改动一起编出来的那一份"，不是只含 DELAY 的中间态）：
 
 ```
-b1767f369d30  %LOCALAPPDATA%\Programs\Common\VST3\ErraSynth.vst3\…\ErraSynth.vst3
-b1767f369d30  D:\errasynth\ErraSynth.vst3
-5dfac018b30d  D:\errasynth\ErraSynth.dll
+a479c997620d  %LOCALAPPDATA%\Programs\Common\VST3\ErraSynth.vst3\…\ErraSynth.vst3
+a479c997620d  D:\errasynth\ErraSynth.vst3
+4af5ec2d966e  D:\errasynth\ErraSynth.dll
 ```
 
 单 TU 校验（`ErraSynthEditor.cpp`，含 `Visualisers.h`）：exit 0 / errorC 0。
 
 装完重跑四 style，`fxdelaytap` / `fxgrab` / `delychips` 三行与构建时逐字一致。
+
+> 中间踩到一次：18:22 那轮构建时 main @ `0f54a31`，装完 18:29；随后 G3 把
+> `971d045`（REV 背图频谱，同一个 `Visualisers.h`）合进 main 并只重编了
+> Standalone（18:34）。⇒ 整轮从 `76dffc7` 重建再装，避免"装的树不存在"。
+> `C:\osb` 的 `CMakeCache.txt` 里 `SOURCE_DIR` 指的就是 main 那份工作树
+> （`…/serum-synth/opensynth`），所以在任何 worktree 里跑 `_build3.ps1
+> -BuildTree C:\osb` 编的都是 **main 的源码**。
