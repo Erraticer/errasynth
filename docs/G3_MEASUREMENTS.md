@@ -1368,4 +1368,5 @@ erra 一次提了五件事，第一件「没有 eq 那里显示的波形更正�
 
 截图：`rev_room2_rooms2x.png`（size×decay 六格）、`rev_width3_rooms2x.png`（width 三态）、`rev_spec3_held_band2x.png`（和弦频谱）。
 
-产物 md5：exe `a8e5b3d6` / vst3 `8fa3c2a1` / dll `5c7d1e04`（`05d8acd`，20:29）。**未装机。**
+产物：戳 `05d8acd at 2026-11-19 20:22`，三产物各内嵌一次、旧戳 `ded2c02` 零次。
+md5：exe `f7706d15` / vst3 `c3fb1c60` / dll `164d8fb9`。**未装机。**
