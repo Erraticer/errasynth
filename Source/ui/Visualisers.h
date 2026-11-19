@@ -16032,8 +16032,14 @@ namespace osui
                 return;
             }
 
-            const float at = std::log2 (juce::jmax (1.0e-6f,
-                                     engineRawValue (proc_, "reverb_chorus_frequency")));
+            //  `reverb_chorus_frequency` is stored as its own octave exponent,
+            //  -8..3 standing for 2^-8..2^3 Hz - read() turns it into Hz with a
+            //  pow(2, ...) for the drawing. So the raw value is already the
+            //  octave this arithmetic works in, and taking a log2 of it again
+            //  put the rate at 2^-19.9 for anything at or below zero: every
+            //  wheel notch snapped the value to its floor (found on 2026-11-19
+            //  by _rev_strip_drag.py T3, which had never been run before).
+            const float at = engineRawValue (proc_, "reverb_chorus_frequency");
 
             if (nudgeTo ("reverb_chorus_frequency",
                          juce::jlimit (-8.0f, 3.0f, at + w.deltaY * 1.5f)))
@@ -16197,9 +16203,13 @@ namespace osui
                     //  axis is plenty: eleven across 110 px overshoots any rate
                     //  a reader means to land on. Downwards is denser - more
                     //  cycles further along the same axis of time.
+                    //
+                    //  `at` is the raw parameter, which *is* the octave exponent
+                    //  (see read(): pow(2, raw) is the Hz the drawing uses). The
+                    //  log2 that used to be here made it 2^-19.9 and every
+                    //  shift-drag dove straight to -8.
                     const float dv = 5.5f * (float) d.y / s.span;
-                    const float at = std::log2 (juce::jmax (1.0e-6f,
-                                             engineRawValue (proc_, "reverb_chorus_frequency")));
+                    const float at = engineRawValue (proc_, "reverb_chorus_frequency");
                     moved = nudgeTo ("reverb_chorus_frequency",
                                      juce::jlimit (-8.0f, 3.0f, at + dv)) || moved;
                 }
