@@ -20052,9 +20052,22 @@ namespace osui
             //  none of it would be pressable. Same rule as the rail.
             header_ = {};
             layer_ = {};
+            pane_ = {};
             if (editable())
             {
                 header_ = plot_.removeFromTop (kHeaderH);
+
+                //  The pane is taken out of the picture's width, not added beside
+                //  it: the band is 1061 wide and everything in it - the plate, the
+                //  44px name, the 20px drawer handle - is spoken for (§15.2). The
+                //  drawer already does exactly this when it opens (962 -> 800), so
+                //  this is a width budget, not a new mechanism.
+                //
+                //  Order matters: the pane comes off first, so `plot_` is what
+                //  every other line in this file already means - the wave, the
+                //  rail's centre, the wash's frequency axis, the grips.
+                pane_ = plot_.removeFromRight (kPaneW);
+                plot_ = plot_.withTrimmedRight (kPaneGap);
 
                 //  The filter, as a *layer* rather than as a second picture
                 //  (erra, 2026-11-18). This deliberately overrules the note that
@@ -20117,6 +20130,13 @@ namespace osui
                     if (orderSegment (i).contains (p)) { setOrder (i); return; }
                 return;                          // the row's own gap: swallow it
             }
+
+            //  The pane is a picture, not a control: a press on it is neither a
+            //  near-miss on the rail nor a grab of the corner, and letting it
+            //  through would start a drive drag from a rectangle that is not the
+            //  drive's.
+            if (pane_.contains (p))
+                return;
 
             EngineView::mouseDown (e);
         }
@@ -20378,6 +20398,11 @@ namespace osui
             //  happens to cross.
             drawFilterLayer (g, r);
 
+            //  The pane sits beside the picture and shares none of its pixels, so
+            //  the order against the axes below does not matter - it is drawn
+            //  here only to keep "the filter's two statement" adjacent.
+            drawPane (g);
+
             // These axes are the wave, not the spectrum, so this picture does not
             // use fxview's frequency window: the input runs the full width from
             // -1 to +1 and the output the full height. The identity line down the
@@ -20557,6 +20582,27 @@ namespace osui
         //  rectangle the frequency axis is read against (xForHz/hzForX), which
         //  is sound because its width is the picture's.
         static constexpr float kLayerFraction = 0.55f;
+
+        //  The pane: the filter gets its own box on the right (erra, 2026-11-19,
+        //  "A′ 留洗色 + 320"). §15 measured why widening the wash could not work
+        //  - 29% of this picture is already a pale accent fill and another 14% of
+        //  the same hue does not separate from it, and a wash has nowhere to
+        //  write a dB: the picture's 107px is 1.49px/dB and the wash spends none
+        //  of it. The pane is that vertical scale put to use.
+        //
+        //      pane 320, axis 26 -> 294 of curve  = 29.5px per octave
+        //      12dB/oct leaves the corner at 31 deg, against 10.5 on the
+        //      picture's own 962-wide frequency axis (A' figure, docs §17)
+        //      Q's peak: 0px in the wash, 11.5px at the default +7.7dB,
+        //      36px at full resonance
+        //
+        //  The wash stays. It answers "which side is being taken" while the eye
+        //  is on the wave; the pane answers "how much, how steep, and how high".
+        //  Two questions, two places - the price of keeping both is that the
+        //  wave loses 326 of its 962, which is 57 -> 38px per period.
+        static constexpr float kPaneW = 320.0f;
+        static constexpr float kPaneGap = 6.0f;      //  the seam, not part of either
+        static constexpr float kPaneAxisW = 26.0f;   //  the dB labels, left of the curve
 
         //  The grip: a handle on the picture's foot, and the box a hand aims at.
         //  20 wide by 18 tall rather than square: the target is a point on a
@@ -21084,6 +21130,161 @@ namespace osui
             }
         }
 
+        //  The filter's own box: the same magnitude picture the rest of this page
+        //  draws (decade grid, 0dB line, 14% fill - FxFilterResponse's idiom),
+        //  with the two things the wash cannot say: a dB axis on the left and a
+        //  corner that is a place on a frequency axis instead of a borrowed one.
+        //
+        //  Deliberately *not* interactive yet: the grip stays on the picture's
+        //  foot, where it moves 5.3px per semitone. The pane's 2.46 would be the
+        //  worse of the two drags, and a second handle for one parameter is a
+        //  control that makes a hand wonder which of the two it is holding.
+        void drawPane (juce::Graphics& g)
+        {
+            if (! editable() || pane_.getWidth() < 80.0f || pane_.getHeight() < 40.0f)
+                return;
+
+            const auto window = fxview::DbWindow::filterMagnitude();
+            auto axis = pane_;
+            const auto r = axis.removeFromLeft (kPaneAxisW);
+
+            auto xFor = [&] (double hz) { return fxview::xForHz (r, hz); };
+            auto yFor = [&] (double db) { return fxview::yForDb (r, db, window); };
+
+            //  The seam. Without it the pane and the wave read as one rectangle
+            //  with an unaccounted gap - which is the reading this whole change
+            //  exists to stop.
+            g.setColour (osui::kBody.withAlpha (0.16f));
+            g.drawVerticalLine ((int) (pane_.getX() - kPaneGap * 0.5f),
+                                pane_.getY(), pane_.getBottom());
+
+            //  Decade grid and the 0dB the curve is read against, at the alphas
+            //  the rest of the page uses for the same two lines.
+            g.setColour (osui::kBody.withAlpha (0.18f));
+            for (double hz = 100.0; hz < fxview::kFMax; hz *= 10.0)
+                g.drawVerticalLine ((int) xFor (hz), r.getY(), r.getBottom());
+            g.setColour (osui::kBody.withAlpha (0.35f));
+            g.drawHorizontalLine ((int) yFor (0.0), r.getX(), r.getRight());
+
+            //  The dB axis: five marks, 0 the bright one. Five is what 107px holds
+            //  at a 12px line height; seven would be a ladder, not a scale.
+            g.setFont (osui::labelFont (9.0f));
+            static const int kDbTicks[] = { 12, 0, -12, -24, -36 };
+            for (int db : kDbTicks)
+            {
+                const float y = yFor ((double) db);
+
+                g.setColour (osui::kBody.withAlpha (0.30f));
+                g.drawLine (axis.getRight() - 4.0f, y, axis.getRight(), y, 1.0f);
+
+                g.setColour (osui::kBodyText.withAlpha (db == 0 ? 0.62f : 0.42f));
+                g.drawText (db == 0 ? juce::String ("0")
+                                    : juce::String (db > 0 ? "+" : "") + juce::String (db),
+                            juce::Rectangle<float> (axis.getX(), y - 6.0f,
+                                                    axis.getWidth() - 6.0f, 12.0f),
+                            juce::Justification::centredRight, false);
+            }
+
+            //  The decade words, on the picture's own reading: three, centred on
+            //  their ticks, low enough not to sit on the curve's shoulders.
+            {
+                static const double kTicks[] = { 100.0, 1000.0, 10000.0 };
+                static const char* const kNames[] = { "100", "1k", "10k" };
+
+                g.setFont (osui::labelFont (9.0f));
+                g.setColour (osui::kBodyText.withAlpha (0.46f));
+
+                for (int i = 0; i < 3; ++i)
+                {
+                    const float x = xFor (kTicks[i]);
+                    if (x < r.getX() + 2.0f || x > r.getRight() - 2.0f)
+                        continue;
+
+                    g.drawLine (x, r.getBottom() - 3.0f, x, r.getBottom(), 1.0f);
+                    g.drawText (kNames[i],
+                                juce::Rectangle<float> (x - 14.0f, r.getBottom() - 14.0f,
+                                                        28.0f, 11.0f),
+                                juce::Justification::centred, false);
+                }
+            }
+
+            const bool live = shown_.on && filterInChain();
+            const double fc = juce::jmax (8.0f, fxview::hzForNoteValue (shown_.cutoffNote));
+
+            if (! live)
+            {
+                //  A straight line at unity, faint and dashed by hand, then the
+                //  state. "Nothing is being taken" has to be a shape, because a
+                //  blank pane reads as a pane that failed to draw.
+                g.setColour (osui::kBodyText.withAlpha (0.22f));
+                for (float x = r.getX(); x < r.getRight(); x += 6.0f)
+                    g.drawLine (x, yFor (0.0), juce::jmin (x + 3.0f, r.getRight()),
+                                yFor (0.0), 1.0f);
+
+                g.setFont (osui::labelFont (10.0f));
+                g.setColour (osui::kBodyText.withAlpha (0.34f));
+                g.drawText (shown_.on ? "FILTER OFF" : "BYPASS", r,
+                            juce::Justification::centred, false);
+                return;
+            }
+
+            const int steps = juce::jmax (32, (int) r.getWidth());
+            juce::Path p;
+            for (int i = 0; i <= steps; ++i)
+            {
+                const double t = (double) i / (double) steps;
+                const double hz = fxview::kFMin * std::pow (fxview::kFMax / fxview::kFMin, t);
+                const float x = r.getX() + (float) (t * (double) r.getWidth());
+                const float y = yFor (respDb (hz));
+
+                if (i == 0)
+                    p.startNewSubPath (x, y);
+                else
+                    p.lineTo (x, y);
+            }
+
+            juce::Path filled (p);
+            filled.lineTo (r.getRight(), yFor (window.bottom));
+            filled.lineTo (r.getX(), yFor (window.bottom));
+            filled.closeSubPath();
+
+            g.setColour (accent_.base.withAlpha (neu::areaAlpha (0.14f)));
+            g.fillPath (filled);
+            g.setColour (accent_.base.withAlpha (0.28f));
+            g.strokePath (p, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved,
+                                                        juce::PathStrokeType::rounded));
+            g.setColour (accent_.base);
+            g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved,
+                                                        juce::PathStrokeType::rounded));
+
+            //  The corner, as a line rather than a handle - see the note above
+            //  about why the grip stays on the picture's foot.
+            const float cx = xFor (fc);
+            if (cx > r.getX() && cx < r.getRight())
+            {
+                g.setColour (accent_.tip.withAlpha (0.55f));
+                g.drawVerticalLine ((int) cx, r.getY(), r.getBottom());
+            }
+
+            //  The peak, always on: 11.5px at the default settings, 36 at full Q,
+            //  and the one number on this pedal that was 0px before the pane.
+            const double peak = respDb (fc);
+            if (peak > 0.5)
+            {
+                const juce::String text = "+" + juce::String (peak, 1);
+                g.setFont (osui::labelFont (9.0f));
+
+                const float w = g.getCurrentFont().getStringWidthFloat (text) + 7.0f;
+                auto chip = juce::Rectangle<float> (cx - w - 3.0f, yFor (peak) - 11.0f, w, 11.0f)
+                                .constrainedWithin (r.reduced (1.0f));
+
+                g.setColour (osui::kTextBg.withAlpha (0.86f));
+                g.fillRoundedRectangle (chip, 2.5f);
+                g.setColour (accent_.base.withAlpha (0.95f));
+                g.drawText (text, chip, juce::Justification::centred, false);
+            }
+        }
+
         //  Drive -> a place on the rail. Read from the parameter's own range
         //  rather than from the -30/+30 this shaper happens to use, so a table
         //  change moves the rail with it instead of leaving the puck hanging at
@@ -21205,7 +21406,8 @@ namespace osui
 
         std::string gatePrefix_;
         juce::Rectangle<float> header_, typeBox_, typePrev_, typeNext_, typeMid_, typeName_, orderBox_;
-        juce::Rectangle<float> layer_;      //  the filter's band inside the picture, not a pane
+        juce::Rectangle<float> layer_;      //  the wash's band inside the picture
+        juce::Rectangle<float> pane_;       //  the filter's own box, right of it
         Hot hot_ = Hot::none;
         bool pointerIn_ = false;            //  the ticks only exist while the pointer is
         float railTop_ = 0.0f;
