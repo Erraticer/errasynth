@@ -1055,3 +1055,15 @@ delta = c * (in - state); state += delta; current = state; state += delta;
    代价是 pre 的裙边（−30 dB 以下）直接贴底
 3. 卡片小窗仍是圆柱（`z.tone` 为空），确认保持
 4. `_ws/_rev_tone_shot.py` 的裁剪要减去 `plot_` 的 3px 内边距，否则最右半八度量不准
+
+### 9. 装机（ecaa4f7，12:58）
+
+- 顺序照旧：工作树与 main 已同步（0/0，无待提交）→ **main 树**脚本 `-Configure`
+  → 三目标串行 → 四落点。
+- 戳 `ecaa4f7 at 2026-11-19 12:48`、`dirty 0`；Standalone 12:51 / VST3 12:54 / VST 12:58，
+  三目标 exit=0、`error C` 0 条。
+- 三产物各内嵌 `ecaa4f7` **一次**、旧戳 `867a740` **0 次**。
+- md5：exe `22c6d264` / vst3 `11dc4e00`（D: 与 LOCALAPPDATA 两处）/ dll `52266e01`，
+  四落点与源逐位一致，备份 `.bak-1258`。`INSTALLED.json` 已更新（took_over_from `5c9945c`）。
+- 本版内容：REV 右半区由衰减曲线改为音色频响，滤波器用 vital 真实一阶
+  （bilinear 预畸变 + Nyquist 零点）。
