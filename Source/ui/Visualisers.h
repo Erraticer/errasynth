@@ -16143,7 +16143,7 @@ namespace osui
 
         //  ---- the time axis: two axes, and the wheel for the third ------------
         //  Travel rather than absolute, unlike the tone handles, and for a reason
-        //  that is about what these numbers *are*: this strip is 45 px wide and
+        //  that is about what these numbers *are*: this strip is 62 px wide and
         //  neither of its readings lives at a position on it. The wait is a
         //  length and the drift is a swing, and a length is dragged - the same
         //  arithmetic the room uses, for the same reason.
@@ -16894,12 +16894,15 @@ namespace osui
 
             //  ---- the mouth ----------------------------------------------------
             //  A small solid triangle sitting on the axis, pointing down: the
-            //  input entering the picture. Three and a half pixels either side,
-            //  which is as wide as the strip can carry without becoming a band.
+            //  input entering the picture. Three and a half pixels either side
+            //  was as wide as the 45 px strip could carry; the strip is 62 now,
+            //  so the mouth grows with it (capped at 5.5) rather than staying a
+            //  speck on a wider band.
             {
+                const float half = juce::jlimit (3.5f, 5.5f, r.getWidth() * 0.09f);
                 juce::Path in;
-                in.addTriangle (s.cx - 3.5f, s.topY - 4.0f,
-                                s.cx + 3.5f, s.topY - 4.0f,
+                in.addTriangle (s.cx - half, s.topY - 4.0f,
+                                s.cx + half, s.topY - 4.0f,
                                 s.cx, s.topY + 1.0f);
                 g.setColour (accent_.base.withAlpha (hot ? 0.95f : (lit ? 0.60f : 0.34f)));
                 g.fillPath (in);
@@ -16963,15 +16966,20 @@ namespace osui
                                                            juce::PathStrokeType::rounded));
             }
 
-            //  The tick the axis ends on. Not a word: three letters will not fit
-            //  in 45 px beside two other zones, and every one of these numbers is
-            //  already printed on the knob that owns it.
+            //  The tick the axis ends on. Not a word: three letters would not fit
+            //  beside two other zones, and every one of these numbers is already
+            //  printed on the knob that owns it.
             //
             //  Four pixels below the drift's last sample, not on it: at full
             //  amount the wave ends *at* botY and the two would read as one
-            //  crossing rather than as a tick under a trace.
-            g.setColour (accent_.base.withAlpha (lit ? 0.30f : 0.16f));
-            g.drawHorizontalLine ((int) (s.botY + 4.0f), s.cx - 4.0f, s.cx + 4.0f);
+            //  crossing rather than as a tick under a trace. It spans the same
+            //  share of the width the mouth does, so the two ends of the ruler
+            //  belong to each other on a wide strip as well as a narrow one.
+            {
+                const float half = juce::jlimit (4.0f, 6.0f, r.getWidth() * 0.09f);
+                g.setColour (accent_.base.withAlpha (lit ? 0.30f : 0.16f));
+                g.drawHorizontalLine ((int) (s.botY + 4.0f), s.cx - half, s.cx + half);
+            }
         }
 
         // ---- the room ------------------------------------------------------
@@ -17364,7 +17372,19 @@ namespace osui
             //  px, which is 47 px per decade and less than SpectrumScope's own
             //  kMinWidth - the spectrum it carries would switch itself off. The
             //  strip is what buys the middle, and it buys it on the left only.
-            const float stripW = juce::jlimit (30.0f, 48.0f, r.getHeight() * 0.36f);
+            //  0.36 of the height was 45 px on the 486 x 125 plot, and erra read
+            //  it as too narrow (2026-11-19: 最左侧的那个是不是有点窄了). It was
+            //  drawn to be a *ruler* - a line with a wave on it - and 43 px of
+            //  inner width left the chorus swing at 18 px, which is a vibration
+            //  rather than a wave. 0.50 gives 62 px of zone, 60 of inner width,
+            //  a 25 px swing, and still 10 px of headroom over the curve's floor
+            //  (see below): the tone zone lands at 210 px against
+            //  SpectrumScope::kMinWidth = 200.
+            //
+            //  Not wider than this. At 72 px the tone zone falls to 199 and the
+            //  spectrum behind the curve switches itself off - the one thing on
+            //  this page that cannot be traded for width.
+            const float stripW = juce::jlimit (46.0f, 72.0f, r.getHeight() * 0.50f);
 
             //  The band the room lives in. The width term used to lose to the
             //  height one on this page - 486 x 125 local, so `0.34 * W` (165) and
@@ -17384,10 +17404,10 @@ namespace osui
             z.strip = r.removeFromLeft (stripW).reduced (1.0f, 0.0f);
             z.barrel = r.removeFromLeft (bodyW).reduced (2.0f, 0.0f);
 
-            //  Five, not six: the curve lost 43 px to the strip and its decades
-            //  are already the tightest thing in the picture. 227 px of zone is
-            //  still above SpectrumScope::kMinWidth, which is the line past which
-            //  the signal behind the shape stops being drawn at all.
+            //  Five, not six. The curve lost 62 px to the strip and its decades
+            //  are already the tightest thing in the picture: 210 px of zone is
+            //  the floor it can take before SpectrumScope::kMinWidth (200) stops
+            //  the signal behind the shape from being drawn at all.
             z.tone = r.reduced (5.0f, 0.0f);
             return z;
         }
