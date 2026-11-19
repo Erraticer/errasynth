@@ -15375,9 +15375,9 @@ namespace osui
         //  ---- a tone corner: absolute, through the picture's own axes ----------
         //  This is the fix for "很不跟手". The shared arithmetic scaled each
         //  parameter's full range by the zone's pixels, which is only right when
-        //  the parameter fills the zone: a 6 dB shelf in a 42 dB window moved the
-        //  dot at a seventh of the hand's speed (131 px of travel, 19 px of
-        //  visible movement), and the cutoffs - MIDI notes 0..128 on a 20 Hz ..
+        //  the parameter fills the zone: a 6 dB shelf in the 42 dB window this
+        //  zone used to have moved the dot at a seventh of the hand's speed
+        //  (131 px of travel, 19 px of visible movement), and the cutoffs - MIDI notes 0..128 on a 20 Hz ..
         //  20 kHz axis - spent their first 43 px getting from note 0 (8.2 Hz,
         //  off the axis) back onto it.
         //
@@ -16106,17 +16106,22 @@ namespace osui
         //  that halves the tail and shows nothing is the worst case for "the
         //  picture answers what is happening".
         //
-        //  Same frequency axis as the EQ pedal and the delay's pass band
-        //  (fxview::kFMin .. kFMax), so a cutoff means one x on this page.
+        //  The window is this picture's own, +6 .. -24 dB, and not
+        //  fxview::DbWindow::filterMagnitude() (24/-48): a six-decibel step there
+        //  is eight pixels on a 131 px band, which is a step you can see but not
+        //  aim at.
         //
-        //  The window is this picture's own, +6 .. -36 dB, and not
-        //  fxview::DbWindow::filterMagnitude(). Two reasons, both about reading
-        //  the shelf: at 24/-48 a six-decibel step is eight pixels on a 131px
-        //  band, which is a step you can see but not aim at; and the pre filter
-        //  needs the depth, because it is a band-pass whose skirts fall at six
-        //  dB per octave to the floor. 42 dB over 131 px gives 14 px to the
-        //  shelf and still holds the skirt.
-        static fxview::DbWindow toneWindow() { return { 6.0, -36.0 }; }
+        //  30 dB rather than the 42 (+6..-36) this opened with. That was chosen
+        //  when a drag moved the dot at a seventh of the pointer's speed, so the
+        //  dot had to be given as much room as the window could spare. Now that
+        //  the dot is 1:1 the window *is* the travel, and at 42 the shelf had
+        //  19 px of it - correct to drag and too cramped to aim, while pre's
+        //  skirts were spending six of those decibels a long way above the floor
+        //  where nobody reads them. At 30 the shelf has 26 px - a third of the
+        //  picture's useful height - and the band-pass still shows four octaves
+        //  of skirt before it reaches the floor. erra took this trade on
+        //  2026-11-19.
+        static fxview::DbWindow toneWindow() { return { 6.0, -24.0 }; }
 
         //  The frequency axis this picture's own handles are placed on.
         //
