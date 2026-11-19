@@ -15113,24 +15113,13 @@ namespace osui
         {
             EngineView::resized();
 
-            if (moddrag::traceEnabled() && isShowing())
-            {
-                //  The handle positions travel with the layout, once per
-                //  resize, so a probe can aim at the squares a hand would aim
-                //  at instead of solving the axis arithmetic a second time and
-                //  being wrong about the plot's 3 px inset.
-                const Zones z = zonesOf (plot_);
-                const ToneGeo geo = toneGeo (z.tone);
-
-                moddrag::trace ("fxreverb  rect  screen " + getScreenBounds().toString()
-                                + "  local " + getLocalBounds().toString()
-                                + (geo.valid
-                                     ? "  lo " + juce::String (geo.preLo.x, 1) + "," + juce::String (geo.preLo.y, 1)
-                                     + "  hi " + juce::String (geo.preHi.x, 1) + "," + juce::String (geo.preHi.y, 1)
-                                     + "  low " + juce::String (geo.lowDot.x, 1) + "," + juce::String (geo.lowDot.y, 1)
-                                     + "  high " + juce::String (geo.highDot.x, 1) + "," + juce::String (geo.highDot.y, 1)
-                                     : juce::String ("  no tone zone")));
-            }
+            //  The handle geometry is published on the first paint, not here:
+            //  resized() runs while the window is being laid out and isShowing()
+            //  is still false, so the line this used to write never appeared in
+            //  any trace. A layout change clears the flag so the next paint
+            //  republishes it, which is the case a probe cares about (the band
+            //  re-splits when the knob drawer opens).
+            geoTraced_ = false;
         }
 
         void mouseMove (const juce::MouseEvent& e) override
@@ -15312,6 +15301,24 @@ namespace osui
             //  grabbable in another.
             const ToneGeo geo = toneGeo (r);
             const float axisY = geo.axisY;
+
+            //  Once per layout, and from the paint rather than from resized():
+            //  this is where the numbers are settled and where isShowing() is
+            //  finally true. A probe aims at the squares a hand would aim at
+            //  instead of solving the axis arithmetic a second time and being
+            //  wrong about the plot's 3 px inset and the tone zone's 6 px one.
+            if (moddrag::traceEnabled() && ! geoTraced_)
+            {
+                geoTraced_ = true;
+                moddrag::trace ("fxreverb  rect  screen " + getScreenBounds().toString()
+                                + "  local " + getLocalBounds().toString()
+                                + (geo.valid
+                                     ? "  lo " + juce::String (geo.preLo.x, 1) + "," + juce::String (geo.preLo.y, 1)
+                                     + "  hi " + juce::String (geo.preHi.x, 1) + "," + juce::String (geo.preHi.y, 1)
+                                     + "  low " + juce::String (geo.lowDot.x, 1) + "," + juce::String (geo.lowDot.y, 1)
+                                     + "  high " + juce::String (geo.highDot.x, 1) + "," + juce::String (geo.highDot.y, 1)
+                                     : juce::String ("  no tone zone")));
+            }
 
             g.setColour (osui::kBody.withAlpha (lit ? 0.18f : 0.11f));
             for (double hz = 100.0; hz < fxview::kFMax; hz *= 10.0)
@@ -16071,6 +16078,10 @@ namespace osui
         fxdrag::Pull pull_;
         Part drag_ = Part::none;
         Part hover_ = Part::none;
+
+        //  Whether this layout's handle positions have been written to the
+        //  trace yet. Cleared by resized(), set by the paint that follows.
+        bool geoTraced_ = false;
     };
 
     // ---- a compressor's three transfer curves -------------------------------
