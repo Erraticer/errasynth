@@ -22070,12 +22070,25 @@ namespace osui
         Settings read() const
         {
             Settings s;
+
+            //  ★ All four through liveValue, never engineRawValue.
+            //
+            //  erra, 2026-11-20: "filter 那边的旋钮挂上 lfo 之后，旋钮值会变化，但是
+            //  图没变". The dial reads engineDrivenValue (ControlWidgets.h:439); the
+            //  picture read the base. With a source on filter_cutoff the two were
+            //  looking at different numbers, and since the wash, the foot's corner,
+            //  the pane's curve and the pane's grip are all derived from `read()`,
+            //  the whole filter half of this pedal sat still while the dial swept.
+            //
+            //  Only drive went through liveValue here, which is why the rail did
+            //  move under an LFO and made the others look broken rather than
+            //  simply unmodulated.
             s.driveDb     = fxview::liveValue (proc_, gatePrefix_, gatePrefix_ + "drive");
             s.type        = juce::roundToInt (engineRawValue (proc_, gatePrefix_ + "type"));
             s.on          = fxview::running (proc_, gatePrefix_);
-            s.cutoffNote  = engineRawValue (proc_, gatePrefix_ + "filter_cutoff");
-            s.reso        = engineRawValue (proc_, gatePrefix_ + "filter_resonance");
-            s.blend       = engineRawValue (proc_, gatePrefix_ + "filter_blend");
+            s.cutoffNote  = fxview::liveValue (proc_, gatePrefix_, gatePrefix_ + "filter_cutoff");
+            s.reso        = fxview::liveValue (proc_, gatePrefix_, gatePrefix_ + "filter_resonance");
+            s.blend       = fxview::liveValue (proc_, gatePrefix_, gatePrefix_ + "filter_blend");
             s.order       = juce::roundToInt (engineRawValue (proc_, gatePrefix_ + "filter_order"));
             return s;
         }
