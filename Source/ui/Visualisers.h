@@ -14624,7 +14624,8 @@ namespace osui
                                       fxdrag::Axes { cutName, std::string() }, cutName, "cutoff" });
 
                 const std::string spreadName = gatePrefix_ + "filter_spread";
-                out.push_back (Grab { { clampX (foot.x), clampY (foot.y) },
+                out.push_back (Grab { { clampX (foot.x),
+                                       clampY ((float) fxview::yForDb (curve_, foot.y, window)) },
                                       fxdrag::Axes { spreadName, std::string() }, spreadName, "spread" });
             }
 
@@ -15316,11 +15317,17 @@ namespace osui
 
             //  The strip's own reading, where the chips are on the other side: a
             //  curve answers "what shape", and the two numbers it was drawn from
-            //  are the part it cannot say.
+            //  are the part it cannot say. Its own formatting rather than
+            //  fxview::hzText: that one prints a cutoff to three decimals, which
+            //  is right on a 686px page and is half of 210.
+            const float cutHz = fxview::hzForNoteValue (s.filterCutoff);
+            const juce::String cutText = cutHz >= 1000.0f
+                    ? juce::String (cutHz / 1000.0f, 1) + " kHz"
+                    : juce::String (juce::roundToInt (cutHz)) + " Hz";
+
             g.setFont (osui::labelFont (9.0f));
             g.setColour (osui::kOffText.withAlpha (0.86f * alpha));
-            g.drawText (fxview::hzText (fxview::hzForNoteValue (s.filterCutoff))
-                        + "   " + juce::String (s.filterSpread * kSpreadOctaves, 1) + " oct",
+            g.drawText (cutText + "   " + juce::String (s.filterSpread * kSpreadOctaves, 1) + " oct",
                         curveHead_.reduced (4.0f, 0.0f), juce::Justification::centredLeft, false);
         }
 
