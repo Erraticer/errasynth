@@ -21145,8 +21145,9 @@ namespace osui
                 return;
 
             const auto window = fxview::DbWindow::filterMagnitude();
-            auto axis = pane_;
-            const auto r = axis.removeFromLeft (kPaneAxisW);
+            auto plate = pane_;
+            const auto axis = plate.removeFromLeft (kPaneAxisW);   //  labels, left
+            const auto r = plate;                                  //  the curve, 294
 
             auto xFor = [&] (double hz) { return fxview::xForHz (r, hz); };
             auto yFor = [&] (double db) { return fxview::yForDb (r, db, window); };
