@@ -14292,8 +14292,10 @@ namespace osui
         {
             EngineView::setEditable (on);
             setIdleTip (on ? "Drag a head sideways for its time - left is the main"
-                             " delay, right is the aux - or a repeat up and down"
-                             " for the feedback"
+                             " delay, right is the aux - a repeat up and down for"
+                             " the feedback, or the curve on the right: its peak for"
+                             " the cutoff, its upper edge for the spread. One line is"
+                             " one pass, the dashed one is the tail"
                            : "The repeats this delay makes, on the channel each one lands in");
         }
 
@@ -14334,9 +14336,32 @@ namespace osui
             //  wide, where a chip would be most of the picture. Same rule as the
             //  distortion's.
             header_ = {};
+            curve_ = {};
+            curveHead_ = {};
+            curveShown_ = false;
+
             if (editable())
             {
                 header_ = plot_.removeFromTop (kHeaderH);
+
+                //  ---- the filter strip ----------------------------------------
+                //  On the right of the plot, and *not* a child of the drawer
+                //  (erra, 2026-11-19: "抽屉开不开这个 filter 都显示"). It is the
+                //  picture of three of the six knobs the drawer holds, so a strip
+                //  that came and went with the grid would make the same pedal
+                //  look like two different pedals. The timeline gives up the
+                //  width instead, and keeps a floor of its own: below 300px the
+                //  repeat dots sit closer together than the handles are wide, and
+                //  a strip is not worth a timeline that cannot be dragged.
+                if (plot_.getWidth() >= kCurveW + kCurveGap + kTimeMinW)
+                {
+                    curveShown_ = true;
+                    curve_     = plot_.removeFromRight (kCurveW);
+                    plot_.removeFromRight (kCurveGap);
+                    curveHead_ = curve_.removeFromTop (kHeaderH);
+                    header_    = header_.withWidth (plot_.getWidth());
+                }
+
                 layoutChips();
                 rebuildGrabs();             // the taps stand on a shorter plot now
 
@@ -14554,6 +14579,45 @@ namespace osui
                                       fxdrag::Axes { std::string(), n }, n, "feedback" });
             }
 
+            //  ---- the strip's two handles ---------------------------------------
+            //
+            //  `cutoff` sits on the curve at the centre frequency, where the band
+            //  is highest; `spread` on the upper edge, the point the engine's own
+            //  `cutoff + radius` names (delay.cpp:97), so the dot a hand pulls is
+            //  the quantity the drag writes and not a decoration beside it.
+            //
+            //  Both are one-axis: the vertical is the response, which is not a
+            //  parameter, so a vertical drag on this picture is a drag that moved
+            //  nothing. Naming the second axis empty is how that is said - see
+            //  fxdrag::Axes.
+            if (curveShown_)
+            {
+                const auto clampX = [&] (float x)
+                {
+                    return juce::jlimit (curve_.getX() + 6.0f, curve_.getRight() - 6.0f, x);
+                };
+                const auto clampY = [&] (float y)
+                {
+                    return juce::jlimit (curve_.getY() + 5.0f, curve_.getBottom() - 5.0f, y);
+                };
+                const auto window = fxview::DbWindow::filterMagnitude();
+
+                const float cutHz = fxview::hzForNoteValue (shown_.filterCutoff);
+                const float edgeNote = juce::jlimit (0.0f, 136.0f, shown_.filterCutoff
+                                                                     + shown_.filterSpread * kSpreadOctaves * 12.0f);
+                const float edgeHz = fxview::hzForNoteValue (edgeNote);
+
+                const std::string cutName = gatePrefix_ + "filter_cutoff";
+                out.push_back (Grab { { clampX (fxview::xForHz (curve_, cutHz)),
+                                       clampY ((float) fxview::yForDb (curve_, filterDbAt (cutHz, shown_), window)) },
+                                      fxdrag::Axes { cutName, std::string() }, cutName, "cutoff" });
+
+                const std::string spreadName = gatePrefix_ + "filter_spread";
+                out.push_back (Grab { { clampX (fxview::xForHz (curve_, edgeHz)),
+                                       clampY ((float) fxview::yForDb (curve_, filterDbAt (edgeHz, shown_), window)) },
+                                      fxdrag::Axes { spreadName, std::string() }, spreadName, "spread" });
+            }
+
             setGrabs (std::move (out));
         }
 
@@ -14561,7 +14625,51 @@ namespace osui
         {
             if (h < 0 || h >= (int) grabs().size())
                 return false;
+
+            //  The strip's two are read off a log axis, so they cannot go through
+            //  fxdrag::apply's "fraction of the range per pixel": on 63px per
+            //  decade that gains a few percent per drag and the dot drifts out
+            //  from under the hand. Out through the picture's own map and back is
+            //  what makes the dot stay under the pointer (FilterResponseView
+            //  measured the same thing at 64.2px of travel for a 60px drag).
+            const juce::String what = grabs()[(size_t) h].what;
+            if (what == "cutoff" || what == "spread")
+                return moveCurveGrab (what, delta);
+
             return fxdrag::apply (grabs()[(size_t) h].axes, delta, plot_, proc_);
+        }
+
+        //  A drag on the strip. Both axes are horizontal and both go through the
+        //  frequency map; what differs is which end of the band the hand is
+        //  holding.
+        bool moveCurveGrab (const juce::String& what, juce::Point<int> delta)
+        {
+            if (delta.x == 0 || curve_.getWidth() < 40.0f)
+                return false;
+
+            const float note = juce::jlimit (0.0f, 136.0f,
+                                             engineRawValue (proc_, gatePrefix_ + "filter_cutoff"));
+
+            if (what == "cutoff")
+            {
+                const float hz0 = fxview::hzForNoteValue (note);
+                const double hz1 = fxview::hzForX (curve_, fxview::xForHz (curve_, hz0) + (float) delta.x);
+                return fxview::nudge (proc_, gatePrefix_ + "filter_cutoff",
+                                      fxview::noteForHz (hz1) - fxview::noteForHz (hz0));
+            }
+
+            //  The upper edge. Dragging it right widens the band, which is what
+            //  the knob does too: spread is a radius in octaves.
+            const float spread = juce::jlimit (0.0f, 1.0f,
+                                               engineRawValue (proc_, gatePrefix_ + "filter_spread"));
+            const float span = kSpreadOctaves * 12.0f;
+            const float edge0 = note + spread * span;
+            const double hzEdge1 = fxview::hzForX (curve_,
+                                                   fxview::xForHz (curve_, fxview::hzForNoteValue (edge0))
+                                                       + (float) delta.x);
+            const float spread1 = juce::jlimit (0.0f, 1.0f,
+                                                (fxview::noteForHz (hzEdge1) - note) / span);
+            return fxview::nudge (proc_, gatePrefix_ + "filter_spread", spread1 - spread);
         }
 
         void syncFromEngine() override
@@ -14586,6 +14694,25 @@ namespace osui
             //  screenshot: every repeat as (channel, time, level), in time order.
             if (moddrag::traceEnabled() && isShowing())
                 moddrag::trace (tapTrace (tracks (s)));
+
+            //  The strip's numbers, in the units the curve was drawn from: the
+            //  two parameters, the two frequencies the band is made of, what one
+            //  pass does at 1k and at 8k, and how many laps the dashed line is.
+            //  A screenshot can say "there is a hill"; only this can say where
+            //  its feet are.
+            if (moddrag::traceEnabled() && isShowing() && curveShown_)
+            {
+                const float edgeNote = juce::jlimit (0.0f, 136.0f,
+                                                     s.filterCutoff + s.filterSpread * kSpreadOctaves * 12.0f);
+                moddrag::trace ("fxdelayfilter  cut " + juce::String (s.filterCutoff, 1)
+                                + "  spread " + juce::String (s.filterSpread, 3)
+                                + "  f " + juce::String (fxview::hzForNoteValue (s.filterCutoff), 1)
+                                + "  high " + juce::String (fxview::hzForNoteValue (edgeNote), 1)
+                                + "  db1k " + juce::String (filterDbAt (1000.0, s), 2)
+                                + "  db8k " + juce::String (filterDbAt (8000.0, s), 2)
+                                + "  laps " + juce::String (lapsFor (s))
+                                + "  strip " + juce::String ((int) curve_.getWidth()));
+            }
 
             //  The animation's own numbers. `head` counts periods since the
             //  processor was prepared and `phase` is where this frame sits inside
@@ -14667,6 +14794,15 @@ namespace osui
             float periodAux = 0.25f;
             float feedback = 0.5f;
             float damping = 0.5f;
+
+            //  The filter, in the engine's own units: a MIDI note (8..136) and a
+            //  radius in octaves' worth of notes (0..8). Read here rather than
+            //  from a driven readout for the reason the filter page gives: a
+            //  picture answers for the knob, and an audio-rate readout is one
+            //  block behind it and smoothed besides.
+            float filterCutoff = 60.0f;
+            float filterSpread = 1.0f;
+
             int style = 0;
             bool running = true;
 
@@ -14680,6 +14816,7 @@ namespace osui
                 auto near = [] (float a, float b) { return std::abs (a - b) < 1.0e-3f; };
                 return near (period, o.period) && near (periodAux, o.periodAux)
                     && near (feedback, o.feedback) && near (damping, o.damping)
+                    && near (filterCutoff, o.filterCutoff) && near (filterSpread, o.filterSpread)
                     && style == o.style && running == o.running;
             }
         };
@@ -14946,6 +15083,173 @@ namespace osui
             return s;
         }
 
+        //  ---- one pass through the delay's filter, in dB -----------------------
+        //
+        //  Written from the engine's own arithmetic rather than sampled from it:
+        //  the filter sits on the ring's *write* path (delay.cpp, tick()), so what
+        //  shapes a repeat is
+        //
+        //      H(f) = gain * LP(f, cutoff + radius) * (1 - LP(f, cutoff - radius))
+        //
+        //  where LP is a one-pole (delay.cpp:94-107). The second factor is the
+        //  subtraction of the same signal filtered again - the "high pass" half
+        //  of the band - and its magnitude is x/sqrt(1+x^2) with x = f/f2, not the
+        //  1/sqrt(1+x^2) a low pass would give. Written the easy way the picture
+        //  draws a 12dB/oct skirt where the engine has 6.
+        //
+        //  Damping is a fourth factor now that it does something: one more
+        //  one-pole per lap, `kMaxDampNote` at 0 and `kMinDampNote` at 1
+        //  (delay.cpp, the damping block), which is why the dashed line pulls away
+        //  from the solid one at the top of the spectrum first.
+        double filterDbAt (double hz, const Settings& s) const
+        {
+            const double radius = juce::jlimit (0.0, (double) (kSpreadOctaves * 12.0),
+                                                (double) s.filterSpread * kSpreadOctaves * 12.0);
+            const double f1 = juce::jlimit (1.0, 20000.0,
+                                            (double) fxview::hzForNoteValue (s.filterCutoff + (float) radius));
+            const double f2 = juce::jlimit (1.0, 20000.0,
+                                            (double) fxview::hzForNoteValue (s.filterCutoff - (float) radius));
+            const double gain = f2 / f1 + 1.0;
+
+            const double x1 = hz / f1;
+            const double x2 = hz / f2;
+            const double lowPass = 1.0 / std::sqrt (1.0 + x1 * x1);
+            const double band = lowPass * (x2 / std::sqrt (1.0 + x2 * x2));
+
+            //  The damping one-pole, upside down from Vital's interpolation for
+            //  the reason the engine gives: more damping means less top.
+            const double dampNote = 136.0 - 76.0 * (double) s.damping;
+            const double fd = juce::jlimit (1.0, 20000.0,
+                                            (double) fxview::hzForNoteValue ((float) dampNote));
+            const double xd = hz / fd;
+            const double damp = 1.0 / std::sqrt (1.0 + xd * xd);
+
+            return 20.0 * std::log10 (juce::jmax (1.0e-9, gain * band * damp));
+        }
+
+        //  How many laps it takes the tail to fall 26dB - the number the dashed
+        //  line is raised to. Read off feedback rather than off the repeat count
+        //  the timeline draws: this line is about one frequency at a time and the
+        //  timeline about one arrival at a time.
+        int lapsFor (const Settings& s) const
+        {
+            const float fb = std::abs (s.feedback);
+            if (fb <= 0.06f)
+                return 1;
+
+            const double n = std::log (0.05) / std::log ((double) juce::jmin (0.99f, fb));
+            return juce::jlimit (2, 24, (int) std::lround (n));
+        }
+
+        void drawFilterStrip (juce::Graphics& g, const Settings& s)
+        {
+            if (! curveShown_ || curve_.getWidth() < 40.0f || curve_.getHeight() < 24.0f)
+                return;
+
+            const float alpha = s.running ? 1.0f : 0.45f;
+            const juce::Colour col = accent_.base;
+            const auto window = fxview::DbWindow::filterMagnitude();
+
+            //  The rule between the two pictures. They share a plate but not an
+            //  axis - one is when, the other is which frequencies - and without it
+            //  the strip reads as the right-hand end of the timeline.
+            g.setColour (osui::kBody.withAlpha (0.22f * alpha));
+            g.drawVerticalLine ((int) (curve_.getX() - kCurveGap * 0.5f),
+                                curveHead_.getY(), curve_.getBottom());
+
+            //  Unity: the line a pass band is read against.
+            g.setColour (osui::kBody.withAlpha (0.16f * alpha));
+            g.drawHorizontalLine ((int) fxview::yForDb (curve_, 0.0, window),
+                                  curve_.getX(), curve_.getRight());
+
+            const bool labels = curve_.getHeight() > 62.0f;
+            const struct { double hz; const char* text; } marks[] = {
+                { 100.0, "100" }, { 1000.0, "1k" }, { 10000.0, "10k" }
+            };
+
+            for (const auto& m : marks)
+            {
+                g.setColour (osui::kBody.withAlpha (0.12f * alpha));
+                g.drawVerticalLine ((int) fxview::xForHz (curve_, m.hz), curve_.getY(),
+                                    curve_.getBottom() - (labels ? 10.0f : 0.0f));
+            }
+
+            //  One sample per pixel: the curve is smooth at this scale and a
+            //  denser one would only cost repaints - this view is asked to redraw
+            //  at 30Hz while the clock walks.
+            const int steps = juce::jmax (32, juce::roundToInt (curve_.getWidth()));
+            const int laps = lapsFor (s);
+
+            juce::Path one, many;
+            for (int i = 0; i <= steps; ++i)
+            {
+                const float x = curve_.getX() + curve_.getWidth() * (float) i / (float) steps;
+                const double hz = fxview::hzForX (curve_, x);
+                const double db = filterDbAt (hz, s);
+
+                const float y = fxview::yForDb (curve_, db, window);
+                const float yMany = fxview::yForDb (curve_, db * (double) laps, window);
+
+                if (i == 0)
+                {
+                    one.startNewSubPath (x, y);
+                    many.startNewSubPath (x, yMany);
+                }
+                else
+                {
+                    one.lineTo (x, y);
+                    many.lineTo (x, yMany);
+                }
+            }
+
+            //  What the band lets through, as a field under the line: the shape is
+            //  a hill, and a hill drawn as one stroke reads as a border.
+            {
+                juce::Path field (one);
+                field.lineTo (curve_.getRight(), curve_.getBottom());
+                field.lineTo (curve_.getX(), curve_.getBottom());
+                field.closeSubPath();
+                g.setColour (col.withAlpha (0.09f * alpha));
+                g.fillPath (field);
+            }
+
+            if (laps > 1)
+            {
+                juce::Path dashed;
+                const float dashes[] = { 2.5f, 2.5f };
+                juce::PathStrokeType (1.0f).createDashedStroke (dashed, many, dashes, 2);
+                g.setColour (col.withAlpha (0.40f * alpha));
+                g.strokePath (dashed, juce::PathStrokeType (1.0f));
+            }
+
+            g.setColour (col.withAlpha (0.92f * alpha));
+            g.strokePath (one, juce::PathStrokeType (1.3f, juce::PathStrokeType::curved,
+                                                     juce::PathStrokeType::rounded));
+
+            if (labels)
+            {
+                g.setFont (osui::labelFont (8.0f));
+                g.setColour (osui::kOffText.withAlpha (0.70f * alpha));
+
+                for (const auto& m : marks)
+                {
+                    auto box = juce::Rectangle<float> (fxview::xForHz (curve_, m.hz) - 16.0f,
+                                                       curve_.getBottom() - 10.0f, 32.0f, 10.0f);
+                    box.setX (juce::jlimit (curve_.getX(), curve_.getRight() - box.getWidth(), box.getX()));
+                    g.drawText (m.text, box, juce::Justification::centred, false);
+                }
+            }
+
+            //  The strip's own reading, where the chips are on the other side: a
+            //  curve answers "what shape", and the two numbers it was drawn from
+            //  are the part it cannot say.
+            g.setFont (osui::labelFont (9.0f));
+            g.setColour (osui::kOffText.withAlpha (0.86f * alpha));
+            g.drawText (fxview::hzText (fxview::hzForNoteValue (s.filterCutoff))
+                        + "   " + juce::String (s.filterSpread * kSpreadOctaves, 1) + " oct",
+                        curveHead_.reduced (4.0f, 0.0f), juce::Justification::centredLeft, false);
+        }
+
         void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
         {
             if (r.getWidth() < 60.0f || r.getHeight() < 30.0f)
@@ -15179,15 +15483,20 @@ namespace osui
                                        (rad + glow) * 2.0f, (rad + glow) * 2.0f);
                     }
 
-                    //  Damping takes the top off the later repeats as well as
-                    //  darkening them, which is the same number the old picture
-                    //  drew as a shortening stem. `fresh` is a second sentence on
-                    //  top of it: how recently this one landed, which no parameter
-                    //  carries and only the clock knows.
-                    const float dim = 1.0f - 0.35f * shown_.damping * (1.0f - t.level);
+                    //  `fresh` is a second sentence on top of the level: how
+                    //  recently this one landed, which no parameter carries and
+                    //  only the clock knows.
+                    //
+                    //  ★ No damping term here any more (2026-11-19). It used to
+                    //  darken the later dots by `damping`, and damping did nothing
+                    //  to the sound on any of the four styles - the picture was
+                    //  reporting a parameter the engine ignored. Now that it is
+                    //  real, what it does happens in the spectrum, and the strip on
+                    //  the right is where a spectrum is read; a dot says when and
+                    //  how loud, and nothing else.
                     const float ink = juce::jlimit (0.0f, 1.0f,
                                                     0.30f + 0.62f * t.level + 0.30f * fresh);
-                    g.setColour (c.withAlpha (ink * dim * alpha));
+                    g.setColour (c.withAlpha (ink * alpha));
                     g.fillEllipse (x - rad, y - rad, rad * 2.0f, rad * 2.0f);
                 }
             }
@@ -15216,6 +15525,12 @@ namespace osui
                                 r.reduced (4.0f, 2.0f), juce::Justification::topRight, false);
                 }
             }
+
+            //  Before the bypass wash and before the handles: the strip is a
+            //  picture of a setting, so it stays readable while the pedal is off
+            //  (dimmed, like the repeats) and its two dots stay on top of it.
+            if (curveShown_)
+                drawFilterStrip (g, shown_);
 
             if (! shown_.running)
                 fxview::drawBypassed (g, r);
@@ -15374,6 +15689,27 @@ namespace osui
         //  (fxview::kChipFont) and a 14px chip was cropping it. The two pixels
         //  come out of the timeline, which has repeats to spare.
         static constexpr float kHeaderH = 18.0f;
+
+        //  ---- the filter strip ----------------------------------------------
+        //
+        //  210px of the plot's right-hand side, spending the width the drawer
+        //  used to take for two knobs it no longer shares a language with. The
+        //  number is the curve's, not the layout's: 20Hz..20kHz across 210px is
+        //  63px to the decade, which resolves an octave in 19 and lets a 1/8-
+        //  octave spread be seen as a shape rather than a smudge.
+        static constexpr float kCurveW = 210.0f;
+        static constexpr float kCurveGap = 8.0f;
+
+        //  What the timeline keeps, whatever the strip wants. Below this the
+        //  eight stations the clock walks are closer together than the handles
+        //  are wide - a picture that can be read but not pulled, which is the
+        //  state the whole DELAY redesign was about leaving.
+        static constexpr float kTimeMinW = 300.0f;
+
+        //  Vital's spread is a radius in *octaves*: kSpreadOctaveRange = 8, and
+        //  getFilterRadius multiplies it by kNotesPerOctave (delay.h:28-37). The
+        //  same number has to appear here or the drawn band is not the band.
+        static constexpr float kSpreadOctaves = 8.0f;
 
         //  Between two chips in the head row. Named because the width test that
         //  decides whether the four style boxes fit has to count the same gaps
@@ -15673,6 +16009,10 @@ namespace osui
                                        engineRawValue (proc_, gatePrefix_ + "feedback"));
             s.damping = juce::jlimit (0.0f, 1.0f,
                                       engineRawValue (proc_, gatePrefix_ + "damping"));
+            s.filterCutoff = juce::jlimit (0.0f, 136.0f,
+                                           engineRawValue (proc_, gatePrefix_ + "filter_cutoff"));
+            s.filterSpread = juce::jlimit (0.0f, 1.0f,
+                                           engineRawValue (proc_, gatePrefix_ + "filter_spread"));
 
             s.period = periodOf (gatePrefix_ + "frequency",
                                  engineRawValue (proc_, gatePrefix_ + "sync"),
@@ -15736,6 +16076,12 @@ namespace osui
 
         std::string gatePrefix_;
         juce::Rectangle<float> header_;
+        //  The filter strip and the row above it. Empty when the picture is too
+        //  narrow to hold one (the card's copy), which is the same test the head
+        //  row makes - `curveShown_` is what every other member asks.
+        juce::Rectangle<float> curve_;
+        juce::Rectangle<float> curveHead_;
+        bool curveShown_ = false;
         std::vector<Chip> chips_;
         int hot_ = -1;
         bool selftest_ = false;
