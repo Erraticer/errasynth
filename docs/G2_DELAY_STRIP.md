@@ -160,6 +160,88 @@ fxgrab  4 handles  plot 3 21 432 107  [time 60.75,68.5] [feedback 113.5,68.5] [c
 - **spread=1 时曲线几乎是平的**：这是引擎事实（半径 8 个八度就是全通），不是画错。
   想看见山丘，把 SPREAD 拧到 0.6 以下。
 - **默认 damping 让音色变闷**（上面「代价」一节）。
-- 曲线不随时间滚动，也不参与动画 —— 它是设定值的图，不是信号。
+- 曲线不随时间滚动，也不参与动画 —— 它是设定值的图；背后的频谱是信号，
+  曲线本身不动。
 - STEREO 的右轨仍然只有点没有光标（既有，未动）。
 - 横向拖动仍然是「按 log 轴 1:1」，没有做按 dB 的吸附。
+
+## 六、2026-11-20 补：整条曲线可拖，背后画出信号
+
+erra：*"那个曲线要支持拖动的，并且要显示波形（可以看一下 eq，filter，rev 都有类似的做法）"*。
+
+### 6.1 拖动：从两个点，到整条
+
+上一版只有两个 12px 的手柄圆点能抓。实测过这件事：同一个手势从点上拖，cutoff
+走 36 个半音；从曲线中间拖，`grabout hit` 根本没有这行 —— 什么都没发生。图的
+主体比目标大两个数量级，手自然会落在曲线上。
+
+现在 `grabAt` 先问基类（点仍优先，12px），没中且落点在 `curve_` 里就返回
+`cutGrab_`：
+
+```cpp
+const int h = EngineView::grabAt (p);
+if (h >= 0) return h;                                   // 点优先
+if (curveShown_ && cutGrab_ >= 0 && curve_.contains (p)) return cutGrab_;
+return -1;
+```
+
+`cutGrab_` 不是常量 —— 时间线的手柄数是随 track 变的（MONO + feedback 0 时
+只有一个），所以它在 `rebuildGrabs` 里记下压入时的下标。
+
+**只限 strip，不含时间线**：两个 repeat 之间的空白仍然是空白。否则整张图变成
+一个控件，那正是旧的"整块矩形都能拖"从侧门回来。
+
+### 6.2 竖直方向 = 带宽
+
+峰的第二个轴接了 `filter_spread`（上宽下窄），与 `FxBandResponseView`、以及
+Vital 的 `delay_section` 一致。横向扫时手会下垂几个像素，所以竖直轴有 **8px
+死区**（F.FX 在 125px 图上用 12px，这里按 96px 缩过来），而且**只有手柄是
+cutoff 时**才生效 —— 时间线上的反馈点仍是一像素一像素。
+
+### 6.3 信号：和 EQ / F.FX / 混响同一个 SpectrumScope
+
+```cpp
+spectrum_.update (proc_, isShowing() && curveShown_ && curve_.getWidth() >= 200, "dlyspec");
+spectrum_.draw (g, curve_, curve_.getBottom() - 10, accent_.base, 2.6f);
+```
+
+- 读 master bus（delay 自己的输出没有缓冲区），对数横轴 20Hz..20kHz，+6..-78dBFS
+  与 EQ 完全同一把尺，所以两张图的高度可以直接比；
+- `update` 在 `syncFromEngine` 的 `sameAs` 早退**之前**调用 —— 设置不变、声音在变；
+- 210px 的 strip 上 256 列是 0.82px 一列，对数轴上每列只够到一个 bin，相邻列在
+  "有能量/空"之间交替 ⇒ 第一版画出来是一排一像素尖刺。`draw` 加了 `minPitch`
+  （默认 0，其它三张图逐字节不变），低于它就按组取最大值。2.6px 一列之后才
+  读得出"这是个频谱"。
+
+![曲线与信号](G2_DELAY_CURVE_LIVE.png)
+![放大](G2_DELAY_CURVE_ZOOM.png)
+
+### 6.4 实测
+
+视图内自证（`ERRA_FX_SELFTEST=1`，这台机器的鼠标注入只能用于粗测，读回要靠它）：
+
+```
+dlycurve  probes 15 hits 15  timeline -1  x moved 60.0->73.7  y moved 1.000->0.869
+```
+
+15 个散布在 strip 上的点全部落到 cutoff 手柄；时间线中间那个点仍然落空（-1）；
+横拖走 13.7 个半音；竖拖把 spread 从 1.0 拉到 0.869，随后复位。
+
+真实鼠标（`SetCursorPos` + `mouse_event`，客户端坐标换算 = local × 1.126 + (67,332)）：
+
+| 手势 | 起点 | 结果 |
+|---|---|---|
+| 横拖 45px（曲线中间，离最近的圆点 52px） | (968,433) | cut 60 → 82.8（261Hz → 975Hz），`grabdown hit 2 of 4` |
+| 竖拖 −40px | (968,420) | spread 1.000 → 0.748 |
+| 竖拖 +40px | (968,430) | spread 0.748 → 0.991 |
+
+频谱（`dlyspec`）：
+
+| 状态 | fs | peakbar | hz | v |
+|---|---|---|---|---|
+| 没有音 | 48000 | 0 | 20.3 | 0.000 |
+| 和弦按下（48/55/60/64） | 48000 | 82 | 185.3 | 0.801 |
+| 松开 2s 后 | 48000 | 82 | 185.3 | 0.316 |
+
+fs 是 48k 而不是模块的 96k —— 与 EQ 那条注释同一个坑：master bus 是降采样
+之后的总线。
