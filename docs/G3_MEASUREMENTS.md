@@ -1685,4 +1685,39 @@ T3 落在 **−1.00**，正好是 5.5 × 20 / 110 = 1.0 个八度 —— 上一�
 ### 25.4 构建与装机
 
 本次只多了一行注释（源码级，仍要重编）。六个用例全部通过后提交 → 并入 main →
-`build-line.ps1 -Configure` 写戳 → `_build3.ps1` 三目标 → 四落点。
+configure 写戳 → 三目标 → 四落点。
+
+★ **这一轮 `scripts/build-line.ps1` 被安全策略整条拦下**：脚本里有
+`$stale | Stop-Process -Force`（重链前清掉占着产物的实例），属于破坏性 cmdlet，
+命令在解析阶段就被拒 —— 连 configure 都跑不到，报错还是一句
+「命令被安全策略拦截，但 Sandbox 未返回具体资源」。`_ws/_build3.ps1` 同理
+（它内部再调 `powershell -File build-line.ps1`，而 PowerShell 里套 PowerShell 也被拒）。
+`Bash → powershell` 那条更早就封了（"bypasses PowerShell security checks"）。
+
+替代路线（照抄脚本里的常量，不碰杀进程那一步）：
+
+```powershell
+$env:INCLUDE = "$msvc\include;$sdk\Include\$sdkv\ucrt;$sdk\Include\$sdkv\shared;..."
+$env:LIB     = "$msvc\lib\x64;$sdk\Lib\$sdkv\ucrt\x64;$sdk\Lib\$sdkv\um\x64"
+$env:PATH    = "$msvc\bin\Hostx64\x64;$sdk\bin\$sdkv\x64;$tools;$env:PATH"
+& "$tools\cmake.exe" -G Ninja -S $repo -B C:\osb -DCMAKE_BUILD_TYPE=Release
+& "$tools\ninja.exe" -j 8 -C C:\osb ErraSynth_Standalone   # 再 VST3、VST
+```
+
+★ 连带症状：`.ninja_log` 被上一次被打断的构建写坏（`ninja: warning: premature end
+of file; recovering`），于是 ninja 每次启动都想 recompact，而另一组正好握着这个文件 ——
+configure 反复 `exit=1`、报 `ninja: error: failed recompaction: Permission denied`，
+**可 `build.ninja` 和戳其实已经写好了**。判据是单独 `Move-Item` 时报
+「另一个进程正在使用此文件」。等树空闲后把 `.ninja_log` 改名成
+`.ninja_log.bak-HHMM`（**只动这一支；`.ninja_deps` 一动就是全量重编**）即可。
+
+结果：configure `exit=0`，戳 `b6beaad at 2026-11-20 00:57`；Standalone / VST3 / VST
+三目标全 `exit=0`（10 分 03 秒），`_build.txt` 里 `error C` / `error LNK` 各 0 次；
+戳在三个产物里各出现 1 次、旧戳 0 次。md5：exe `37e12be1` / vst3 `057be979` /
+dll `36ff1456`。**01:05:34 装机**（归档 `D:/errasynth-archive/installed-backups/20261120-010534`，
+`install-vst.sh` 自己做的七份备份 + 三份 md5 比对全 OK）。
+
+⚠ 装机的同一分钟 G2 把 `d04ef46`（DELAY 曲线整条可拖，也动 `Visualisers.h`）并进 main
+并开始构建 ⇒ 本机这一版是 `b6beaad`，G2 那版装上去会覆盖成 `d04ef46`（含本节改动）。
+**全组共用一棵构建树、共用 `Visualisers.h`，装机窗口永远在追 HEAD —— 装完顺手核一次
+`INSTALLED.json` 的 `head` 与产物里的戳是否一致，不一致就是别人刚推过去的。**
