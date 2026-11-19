@@ -15032,6 +15032,50 @@ namespace osui
                 }
             }
 
+            //  Where the arrival is inside its period, or -1 when nothing is
+            //  running (a bypassed pedal, a period too short for 30 Hz, the
+            //  card's 83px copy). A negative phase means "draw the picture as a
+            //  still", which is exactly what this was before the clock existed.
+            //  Read here because both the column and the dots ask for it, and a
+            //  second call could only disagree with the first.
+            const float phase = animPhase();
+
+            // ---- the arrival's column ------------------------------------------
+            //  The clock's own mark, and the one part of this that reads at a
+            //  glance: the band, halo and white core are the same three strips
+            //  every modulator's playhead is built from (drawTimeCursor), so a
+            //  reader who has met the LFO page already knows what this is. It
+            //  stands on the repeat that is landing now and jumps one dot per
+            //  period - the walk is the point, and a dot that merely grew would
+            //  be a 4px difference nobody notices at arm's length.
+            //
+            //  First path only. On the two ping-pongs there is one chain and
+            //  this is it; on a stereo comb there are two ladders running at their
+            //  own rates, and two full-height bands crossing the picture is a
+            //  lattice rather than a position. The right channel keeps its dot
+            //  swelling, which is the part that has no column.
+            float cursorX = -1.0f;
+
+            if (phase >= 0.0f && ! tr.paths.empty())
+            {
+                const auto& first = tr.paths.front();
+
+                std::vector<int> lit;
+                for (int i = 0; i < (int) first.size(); ++i)
+                    if (first[(size_t) i].level >= 0.008f)
+                        lit.push_back (i);
+
+                if (! lit.empty())
+                {
+                    const int n = (int) lit.size();
+                    const int slot = ((animHead_ % n) + n) % n;
+                    cursorX = xFor (r, first[(size_t) lit[(size_t) slot]].time, tr.window);
+                }
+            }
+
+            if (cursorX >= 0.0f)
+                drawTimeCursor (g, lanes, cursorX, accent_.base);
+
             // ---- the repeats --------------------------------------------------
             //  A dot per arrival: x is *when* it lands, the lane is *which
             //  channel*, the radius is *how much is left*. The three things the
@@ -15069,12 +15113,6 @@ namespace osui
                                                               juce::PathStrokeType::rounded));
                 }
             }
-
-            //  Where the arrival is inside its period, or -1 when nothing is
-            //  running (a bypassed pedal, a period too short for 30 Hz, the
-            //  card's 83px copy). A negative phase means "draw the picture as a
-            //  still", which is exactly what this was before the clock existed.
-            const float phase = animPhase();
 
             for (auto& path : tr.paths)
             {
@@ -15119,14 +15157,24 @@ namespace osui
                     //  struck. Squared rather than linear, so the swell is over in
                     //  the first third of the period and the dot is back to its
                     //  measured size while the ear is still on that repeat.
-                    //
-                    //  A halo was tried and taken out: `drawHandle` already puts
-                    //  a white disc with an accent ring on three of these dots, so
-                    //  a fourth ring around one of them reads as a handle the
-                    //  reader has not found yet. The dot growing is unmistakable
-                    //  and collides with nothing.
                     const float hit = (phase >= 0.0f && steps == 0) ? (1.0f - phase) : 0.0f;
-                    const float rad = (1.5f + 4.3f * t.level) * (1.0f + 0.62f * hit * hit);
+                    const float rad = (1.5f + 4.3f * t.level) * (1.0f + 1.05f * hit * hit);
+
+                    //  A pale disc under the arrival, wider than the handle's
+                    //  own ring. The handles are drawn after this and they are
+                    //  white discs with a 4px accent ring, so growing the dot
+                    //  alone disappears exactly when the arrival lands on one of
+                    //  the three dots that carry a handle - which, on this pedal,
+                    //  is the first and second repeat, the two the head spends
+                    //  most of its time on. The wash is under the dot and much
+                    //  larger than 4.65px, so it shows through either way.
+                    if (hit > 0.0f)
+                    {
+                        const float glow = 5.0f + 4.0f * (1.0f - hit);
+                        g.setColour (c.withAlpha (0.26f * hit * alpha));
+                        g.fillEllipse (x - rad - glow, y - rad - glow,
+                                       (rad + glow) * 2.0f, (rad + glow) * 2.0f);
+                    }
 
                     //  Damping takes the top off the later repeats as well as
                     //  darkening them, which is the same number the old picture
