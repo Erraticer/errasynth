@@ -15818,13 +15818,13 @@ namespace osui
 
             const float off = std::abs (e.position.x - b.cx);
 
-            //  The inverse of barrelGeo's map: x = 1.5 R sqrt(width / 2), so the
-            //  width that puts the line where the hand is. Squared rather than
-            //  linear, or dragging a line out to the plate would jump the value
-            //  its last quarter and stop dead.
+            //  The inverse of barrelGeo's map: x = 1.5 R (width/2)^0.4, so the
+            //  width that puts the line where the hand is. Raised to 1/0.4 rather
+            //  than left linear, or dragging a line out to the plate would jump
+            //  the value over its last quarter and stop dead.
             const float t = juce::jmax (0.0f, off / (b.R * 1.50f));
             return nudgeTo ("reverb_stereo_width",
-                            juce::jlimit (0.0f, 2.0f, 2.0f * t * t));
+                            juce::jlimit (0.0f, 2.0f, 2.0f * std::pow (t, 2.5f)));
         }
 
         //  ---- a tone corner: absolute, through the picture's own axes ----------
@@ -16246,17 +16246,19 @@ namespace osui
             //  width` describes the field the room sits in, not the air inside
             //  it, and drawn inside they read as two more rings on the body.
             //
-            //  The square root is what puts the default (1) just past the wall
-            //  instead of halfway: with a linear map the first half of the
-            //  parameter is spent in the first tenth of the pixels and every
-            //  setting from 1 to 2 lands three pixels apart. At 0 the pair
-            //  collapses onto the axis - which is the one centre line mono
-            //  actually is - at 1 it is 1.06 R (a hair outside), at 2 it is
-            //  1.50 R, the edge of the band. Clamped there, so a wide room cannot
-            //  push its own field lines off the plate.
+            //  The exponent is what puts the default (1) clearly outside the wall
+            //  instead of on it: a square root lands at 1.06 R, which at size 50
+            //  is three pixels from the rim - measured on the 20:13 build, and it
+            //  read as the wall drawn twice rather than as a field around the
+            //  room. 0.4 puts it at 1.14 R, an eighth of a radius clear.
+            //
+            //  At 0 the pair collapses onto the axis - which is the one centre
+            //  line mono actually is - at 2 it is 1.50 R, the edge of the band,
+            //  and clamped there so a wide room cannot push its own field lines
+            //  off the plate.
             const float room = juce::jlimit (0.0f, 2.0f, shown_.width);
             const float half = r.getWidth() * 0.5f - 3.0f;
-            b.widthX = juce::jmin (half, b.R * 1.50f * std::sqrt (room * 0.5f));
+            b.widthX = juce::jmin (half, b.R * 1.50f * std::pow (room * 0.5f, 0.4f));
             return b;
         }
 
@@ -16432,7 +16434,10 @@ namespace osui
                 const float xo = b.widthX;
                 const bool wHot = hover_ == Part::width;
 
-                g.setColour (accent_.base.withAlpha (wHot ? 0.95f : (lit ? 0.34f : 0.17f)));
+                //  0.44 and not 0.34: outside the walls the line has no shape
+                //  behind it to read against, and at a third of the accent a
+                //  hairline on a 3% wash was a hairline the eye skipped.
+                g.setColour (accent_.base.withAlpha (wHot ? 0.95f : (lit ? 0.44f : 0.22f)));
                 g.drawLine (cx - xo, topY, cx - xo, botY, wHot ? 1.6f : 1.0f);
                 g.drawLine (cx + xo, topY, cx + xo, botY, wHot ? 1.6f : 1.0f);
             }
