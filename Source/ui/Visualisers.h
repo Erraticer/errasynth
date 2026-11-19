@@ -20585,6 +20585,18 @@ namespace osui
                                 + " dB  q " + juce::String (qForReso ((double) r1), 2));
             }
 
+            //  The spectrum behind the curve, kept alive on the same tick as
+            //  everything else. `paneGrab_ >= 0` is "there is a pane and the
+            //  filter is in the chain" - the same condition the pane's own grip
+            //  is built under, so the backdrop cannot outlive the picture.
+            if (paneGrab_ >= 0
+                && spectrum_.update (proc_,
+                                     isShowing()
+                                       && paneCurveArea().getWidth()
+                                            >= fxview::SpectrumScope::kMinWidth,
+                                     "distspec"))
+                repaint();
+
             if (s.sameAs (shown_))
                 return;
             shown_ = s;
@@ -21419,6 +21431,23 @@ namespace osui
             g.setColour (osui::kBody.withAlpha (0.18f));
             for (double hz = 100.0; hz < fxview::kFMax; hz *= 10.0)
                 g.drawVerticalLine ((int) xFor (hz), r.getY(), r.getBottom());
+
+            //  The signal behind the curve - the same backdrop the EQ has
+            //  (erra 2026-11-19: "有波形显示（类似 eq 和 filter）那种的"; on the
+            //  equaliser, 2026-11-18: "背图有个 fft 这样可以同时看信号").
+            //
+            //  It is read off the master bus, which is the only buffer there is -
+            //  so this is what leaves the *pedal*, not what enters it: everything
+            //  after the distortion in constants::Effect runs after this one, and
+            //  a big reverb later in the chain shows up here too. Said plainly
+            //  because the alternative is a backdrop that quietly answers a
+            //  slightly different question than the curve above it.
+            //
+            //  Under the 0dB line and under the curve: a level read off a fill is
+            //  a guess, so the line the reading is against has to sit on top.
+            if (paneGrab_ >= 0 && spectrum_.lit())
+                spectrum_.draw (g, r, r.getBottom(), accent_.base);
+
             g.setColour (osui::kBody.withAlpha (0.35f));
             g.drawHorizontalLine ((int) yFor (0.0), r.getX(), r.getRight());
 
@@ -21679,6 +21708,7 @@ namespace osui
         juce::Rectangle<float> layer_;      //  the wash's band inside the picture
         juce::Rectangle<float> pane_;       //  the filter's own box, right of it
         int paneGrab_ = -1;                 //  the pane's grip, in grabs(); -1 = none
+        fxview::SpectrumScope spectrum_;    //  the signal behind the pane's curve
         Hot hot_ = Hot::none;
         bool pointerIn_ = false;            //  the ticks only exist while the pointer is
         float railTop_ = 0.0f;
