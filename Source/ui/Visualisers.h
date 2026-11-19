@@ -15211,6 +15211,11 @@ namespace osui
         void mouseDoubleClick (const juce::MouseEvent& e) override
         {
             const Part p = hitTest (e.position);
+            if (moddrag::traceEnabled() && isShowing())
+                moddrag::trace ("fxreverb  dbl  part " + juce::String ((int) p)
+                                + "  name " + partName (p)
+                                + "  at " + e.getPosition().toString()
+                                + "  clicks " + juce::String (e.getNumberOfClicks()));
             if (p == Part::none)
                 return;
 
