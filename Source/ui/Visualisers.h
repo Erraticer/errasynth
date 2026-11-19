@@ -14589,7 +14589,7 @@ namespace osui
 
             //  The animation's own numbers. `head` counts periods since the
             //  processor was prepared and `phase` is where this frame sits inside
-            //  the current one, so "the ring is on the third dot" can be checked
+            //  the current one, so "the head is on the third dot" can be checked
             //  against a head of 3 and a phase just past 0 rather than by eye.
             if (moddrag::traceEnabled() && isShowing() && animating_)
                 moddrag::trace ("fxdelayanim  sec " + juce::String (animSec_, 3)
@@ -14606,9 +14606,9 @@ namespace osui
                     layoutChips();
 
                 //  The one poll this view never short-circuits: the repeats keep
-                //  arriving while every parameter stands still, and the ring has
-                //  grown between the last frame and this one even when no beat
-                //  fell in it.
+                //  arriving while every parameter stands still, and the swell has moved
+                //  on between the last frame and this one even when no beat fell
+                //  in it.
                 if (animMoved)
                     repaint();
 
@@ -15078,62 +15078,66 @@ namespace osui
 
             for (auto& path : tr.paths)
             {
-                //  The head walks the chain the signal walks: one step per
-                //  period, in the order the repeats arrive. On a ping-pong that
-                //  is the zigzag itself, which is why the ring reads as the ball
-                //  bouncing rather than as a dot blinking.
-                const int n = (int) path.size();
+                //  Only the repeats that are actually drawn take part. A head
+                //  that walked all of them would spend most of its time on dots
+                //  that faded out three repeats ago, and the picture would look
+                //  frozen for the two thirds of the cycle when nothing visible
+                //  is lit.
+                std::vector<int> lit;
+                lit.reserve (path.size());
+                for (int i = 0; i < (int) path.size(); ++i)
+                    if (path[(size_t) i].level >= 0.008f)
+                        lit.push_back (i);
+
+                const int n = (int) lit.size();
                 const int head = n > 0 ? (((animHead_ % n) + n) % n) : -1;
 
-                for (int i = 0; i < n; ++i)
+                //  Silent repeats are kept in the model - the feedback handle
+                //  stands on one - but not drawn: a dot at feedback 0 would say a
+                //  repeat was heard when none was. That is the filter above.
+                for (int k = 0; k < n; ++k)
                 {
-                    const Tap& t = path[(size_t) i];
-
-                    //  Silent repeats are kept in the model - the feedback handle
-                    //  stands on one - but not drawn: a dot at feedback 0 would
-                    //  say a repeat was heard when none was.
-                    if (t.level < 0.008f)
-                        continue;
+                    const Tap& t = path[(size_t) lit[(size_t) k]];
 
                     const float x = xFor (r, t.time, tr.window);
                     const float y = laneY (lanes, t.lane, tr.twoLanes);
-                    const float rad = 1.5f + 4.3f * t.level;
                     const juce::Colour c = t.lane == 1 ? rightCol : leftCol;
 
                     //  How many periods ago this repeat arrived: 0 is the one
-                    //  landing now, 1 the one before it. Counted around the ring
+                    //  landing now, 1 the one before it. Counted around the ring,
                     //  so the tail of the window is "older than the head" and not
-                    //  "still to come" - the picture holds the last n arrivals,
-                    //  not the first n.
+                    //  "still to come" - the picture holds the last n arrivals.
                     int steps = 0;
                     if (head >= 0)
-                        steps = ((head - i) % n + n) % n;
+                        steps = ((head - k) % n + n) % n;
+
                     const float fresh = phase >= 0.0f
                             ? std::pow (kAgeDecay, (float) steps)
                             : 0.0f;
 
+                    //  The arrival itself: full ink and a dot that has just been
+                    //  struck. Squared rather than linear, so the swell is over in
+                    //  the first third of the period and the dot is back to its
+                    //  measured size while the ear is still on that repeat.
+                    //
+                    //  A halo was tried and taken out: `drawHandle` already puts
+                    //  a white disc with an accent ring on three of these dots, so
+                    //  a fourth ring around one of them reads as a handle the
+                    //  reader has not found yet. The dot growing is unmistakable
+                    //  and collides with nothing.
+                    const float hit = (phase >= 0.0f && steps == 0) ? (1.0f - phase) : 0.0f;
+                    const float rad = (1.5f + 4.3f * t.level) * (1.0f + 0.62f * hit * hit);
+
                     //  Damping takes the top off the later repeats as well as
                     //  darkening them, which is the same number the old picture
-                    //  drew as a shortening stem. `fresh` is the second sentence
-                    //  on top of it: how recently this one landed, which no
-                    //  parameter carries and only the clock knows.
+                    //  drew as a shortening stem. `fresh` is a second sentence on
+                    //  top of it: how recently this one landed, which no parameter
+                    //  carries and only the clock knows.
                     const float dim = 1.0f - 0.35f * shown_.damping * (1.0f - t.level);
                     const float ink = juce::jlimit (0.0f, 1.0f,
-                                                    0.30f + 0.62f * t.level + 0.26f * fresh);
+                                                    0.30f + 0.62f * t.level + 0.30f * fresh);
                     g.setColour (c.withAlpha (ink * dim * alpha));
                     g.fillEllipse (x - rad, y - rad, rad * 2.0f, rad * 2.0f);
-
-                    //  The ring only on the arrival itself, and only while it is
-                    //  still growing out of the dot: a ring that stayed put would
-                    //  be a second dot, and one at every repeat would be a
-                    //  pattern rather than an event.
-                    if (phase >= 0.0f && steps == 0)
-                    {
-                        const float grow = 2.5f + 9.0f * phase;
-                        g.setColour (c.withAlpha (0.55f * (1.0f - phase) * alpha));
-                        g.drawEllipse (x - rad - grow, y - rad - grow,
-                                       (rad + grow) * 2.0f, (rad + grow) * 2.0f, 1.4f);
-                    }
                 }
             }
 
@@ -15199,7 +15203,7 @@ namespace osui
         //  how short it is. 1/32 at 140 BPM is 54 ms.
         static constexpr double kMinAnimPeriod = 0.10;
 
-        //  How fast the ring fades behind the arrival. Pitch of the exponent, not
+        //  How fast the tail fades behind the head. Pitch of the exponent, not
         //  a time: one period's worth of steps should end at about a third, so
         //  the head is unmistakable and the one before it is still visible as
         //  "just happened".
@@ -15210,10 +15214,17 @@ namespace osui
         //  does not follow the sameAs() short circuit the others use.
         bool animate (const Settings& s)
         {
-            //  The card's copy is 83px wide and shares this class: a ring on it
-            //  would be a dot with a halo round a dot, and fourteen of them
+            //  A pedal that is off makes no repeats, and the stretch it spent off
+            //  must not be counted as beats: the next time it comes on the head
+            //  resumes where it stopped rather than jumping by however many
+            //  periods went by in the meantime.
+            if (! s.running)
+                animBeat_ = -1;
+
+            //  The card's copy is 83px wide and shares this class: a 1.6x dot on
+            //  a 4px dot is not a pulse anybody can see, and fourteen of them
             //  repainting at 30 Hz is the whole page's redraw budget spent on
-            //  something nobody can see.
+            //  nothing.
             if (! isShowing() || ! s.running || plot_.getWidth() < 200.0f)
             {
                 const bool was = animating_;
