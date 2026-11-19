@@ -14343,6 +14343,37 @@ namespace osui
                     }
                     applyChoice (gatePrefix_ + "style", styleBefore);  // put it back
 
+                    //  ★ The four style boxes are new, and they are the one thing
+                    //  a screenshot cannot check: four controls with the same
+                    //  parameter and different values, where a box that answered
+                    //  for its neighbour would still draw *a* style. So each value
+                    //  is written in turn, the box that claims it is found, and a
+                    //  press on that box's centre has to come back to it.
+                    int segSeen = 0, segHits = 0, segWrong = 0;
+                    juce::String segWrote;
+
+                    for (int v = 0; v < 4; ++v)
+                    {
+                        applyChoice (gatePrefix_ + "style", v);
+
+                        for (int i = 0; i < (int) chips_.size(); ++i)
+                        {
+                            if (chips_[(size_t) i].choice != v)
+                                continue;
+
+                            ++segSeen;
+                            if (chipAt (chips_[(size_t) i].box.getCentre()) == i)
+                                ++segHits;
+                        }
+
+                        const int now = juce::roundToInt (engineRawValue (proc_, gatePrefix_ + "style"));
+                        if (now != v)
+                            ++segWrong;
+                        segWrote += juce::String (now);
+                    }
+
+                    applyChoice (gatePrefix_ + "style", styleBefore);
+
                     moddrag::trace ("delychips  chips " + juce::String ((int) chips_.size())
                                     + "  live " + juce::String (live)
                                     + "  hits " + juce::String (hits)
@@ -14351,7 +14382,11 @@ namespace osui
                                     + "  stereo " + juce::String (chipsBefore)
                                     + "->" + juce::String (chipsStereo)
                                     + " live " + juce::String (live2)
-                                    + " hits " + juce::String (hits2));
+                                    + " hits " + juce::String (hits2)
+                                    + "  segs " + juce::String (segSeen)
+                                    + " hits " + juce::String (segHits)
+                                    + " wrote " + segWrote
+                                    + " wrong " + juce::String (segWrong));
                 }
             }
         }
