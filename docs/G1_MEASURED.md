@@ -875,3 +875,82 @@ if (paneGrab_ >= 0 && spectrum_.update (proc_, isShowing()
 
 重跑一次全部回到原值（288 / 162 / 0），所以那不是回归。判据：**所有 x 类数字同时差 1**
 就是整幅位移，不是某个元素坏了；只有一个数字差、别的都不差，才是代码问题。
+
+## 22. filter 图不跟调制（erra，2026-11-20，`64e645d`）
+
+原话："我们的 filter 那边的旋钮挂上 lfo 之后，旋钮值会变化，但是图没变，看一下，修一下。"
+
+图：`docs/G1_DIST_MODULATION.png`（静态源 macro 0 / 0.5 / 1，raw 全程 90）。
+探针：`_ws/_g1_dist_mod.py`，拼图 `_ws/_g1_dist_mod_sheet.py`。
+
+### 22.1 根因：一个函数里的两个读法
+
+`FxDistortionView::Settings read()` 读六个值，**只有 drive 走的是驱动值**：
+
+```cpp
+s.driveDb     = fxview::liveValue (...)                    // 调制后
+s.cutoffNote  = engineRawValue (... "filter_cutoff")       // 旋钮值  <- 错
+s.reso        = engineRawValue (... "filter_resonance")    // 旋钮值  <- 错
+s.blend       = engineRawValue (... "filter_blend")        // 旋钮值  <- 错
+```
+
+旋钮走的是 `engineDrivenValue`（`ControlWidgets.h:439`）。所以挂上 LFO 之后，
+旋钮在动、图不动 —— 两处看的是两个数。而洗色、画面脚的 corner、pane 的曲线、
+pane 的把手**全部**从 `read()` 派生，于是 filter 这一半整块停住，只有 drive 的
+rail 在动（它本来就走的 liveValue），看上去更像"filter 那边坏了"。
+
+修法是三行：三个 `engineRawValue` 换成 `fxview::liveValue`。
+
+这不是新约定。`FxBandResponseView`（F.FX / 共振峰）从建立起就是 liveValue，
+注释写着 "Driven while the pedal runs, so an LFO on either moves the band the way
+it moves the sound"（`Visualisers.h:13092`）。DIST 是唯一漏掉的那个。
+
+### 22.2 拖动仍然读 raw，这是有意的
+
+`moveCorner` / `movePaneGrip` 里的 `engineRawValue` **没有改**：LFO 是加在 base
+之上的偏移，拖动改的是 base。读驱动值会让每一步都从"上一帧被 LFO 推过的位置"
+再推一次，60px 的拖动会走成 60 + 偏移。
+
+### 22.3 验收（`_ws/_g1_dist_mod.py`，装好的二进制，NeuLight）
+
+静态源，因为自由跑的 LFO 与截图对不齐（见 22.4）：
+
+```
+macro_control_1 -> distortion_filter_cutoff, amount 0.05
+  macro 0.0   raw 90.00   driven 90.00   wash 435.3
+  macro 0.5   raw 90.00   driven 93.20   wash 452.6
+  macro 1.0   raw 90.00   driven 96.40   wash 470.6
+```
+
+- **raw 全程 90.00**：三帧的旋钮值一模一样，画面里任何位移都只能来自调制。
+- **6.40 个半音 → 35.2 px**，即 **5.50 px/半音**。
+- 同一把尺子由手拧旋钮标定：`cutoff ∓1.5` → wash 16.0 px / 3.0 = **5.32 px/半音**。
+  两条独立路径给出同一个斜率，差 3%。
+- 断开调制 → wash 回到 **435.3，漂移 0.0 px**；driven 回 90.00。
+
+自由跑的 LFO 也能对上（3 帧，64s 周期）：
+
+```
+  driven 90.23 -> 87.98      wash 440.0 -> 425.4
+  回归 5.38 px/semitone, r2 0.827
+```
+
+pane 的像素差 35.6%（base 对 macro 1.0）：曲线、峰、拐点竖线、dB 读数一起右移。
+
+### 22.4 三个量具的坑
+
+1. **截图比读数慢 100–300ms。** `syncFromEngine()` 在 UI tick 上读、repaint 之后
+   才落到屏幕上。2s 周期的 LFO 里这值 3 个半音 —— 第一版探针因此报出"洗色边缘
+   与读数反向移动"，看起来像代码把方向写反了。把周期放到 64s 后误差降到 0.2。
+2. **所以证据换成了静态源。** macro 不自己动，raw / driven / 画面三者可以同时
+   成立；这比"抓一帧跑着的 LFO"稳得多，也是 22.3 那张表成立的原因。
+3. **洗色边缘的阈值要取 6 级，不是 1 级。** 1 级差落在 alpha 渐变的最尾巴上，
+   1 个色阶的量化就能让列号跳好几点（同一状态两次读 430.7 / 432.0）。6 级在
+   坡的中段，重复性好；两者在 22.3 里都打出来了，取哪个是明写的。
+
+### 22.5 没有做的
+
+- **没画 base 的参考曲线。** 调制时 pane 只显示驱动后的曲线，用户看不到自己设的
+  base —— 但这是页面既有约定（F.FX、EQ、formant 都是这样），而且拖动时读 raw，
+  所以手感上 base 仍然跟手。
+- **blend 也没画第二条**，同理。
