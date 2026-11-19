@@ -15113,6 +15113,19 @@ namespace osui
     class FxReverbView : public EngineView
     {
     public:
+        //  What this picture can move. Declared here rather than down with the
+        //  hit test because the drag helpers take it as a parameter, and a
+        //  parameter type has to be known before the signature that names it -
+        //  C++ will happily resolve an enum used inside a *body* declared later,
+        //  but not one used in a prototype.
+        //
+        //  The room is an area (both axes at once), `width` is the pair of
+        //  hairlines inside it, and the four tone corners are points. The points
+        //  are tested before the area, because every bug this picture has had
+        //  was one of: a thin handle that loses to a rectangle around it is
+        //  unreachable.
+        enum class Part { none, body, width, preLow, preHigh, lowShelf, highShelf };
+
         FxReverbView (ErraSynthAudioProcessor& proc, Accent accent)
             : EngineView (proc, accent)
         {
@@ -15919,17 +15932,12 @@ namespace osui
 
     private:
         //  What this picture can move: the room - an area, both of its axes at
-        //  once - the stereo spread inside it, and the four tone corners. The
-        //  tone handles are points and are tested *before* the room, for the
-        //  reason every bug this picture has had was one of: a thin handle that
-        //  loses to a rectangle around it is unreachable. (The old curve lost
-        //  its zero-pre-delay upright to the barrel and its shortest tail to
-        //  that upright, 2026-11-18.)
+        //  once - the stereo spread inside it, and the four tone corners. See
+        //  the enum at the top of the class for why it is declared there.
         //
         //  `width` is the newest and the narrowest: two hairlines either side
         //  of the room's axis, which is `reverb_stereo_width` - the one knob of
         //  this pedal that had neither a mark nor a gesture (erra, 2026-11-19).
-        enum class Part { none, body, width, preLow, preHigh, lowShelf, highShelf };
 
         //  The two corners of the input band, as opposed to the two shelves.
         static bool isPre (Part p)
