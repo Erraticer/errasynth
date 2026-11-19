@@ -19855,6 +19855,7 @@ namespace osui
             //  next sync and the handles come back by the ordinary path.
             if (! editable() || ! shown_.on || plot_.getWidth() < 8.0f || plot_.getHeight() < 8.0f)
             {
+                paneGrab_ = -1;
                 setGrabs ({});
                 return;
             }
@@ -19867,6 +19868,8 @@ namespace osui
                               { {}, gatePrefix_ + "drive" },
                               gatePrefix_ + "drive", "drive" });
 
+            paneGrab_ = -1;
+
             //  Only when the filter is in the chain. A handle on a filter the
             //  engine is not running is a control that moves a number nobody can
             //  hear, and the layer says why it is inert by not being drawn at
@@ -19875,6 +19878,26 @@ namespace osui
                 next.push_back ({ cornerPoint(),
                                   { {}, gatePrefix_ + "filter_cutoff" },
                                   gatePrefix_ + "filter_cutoff", "filter_cutoff" });
+
+            //  The pane's own grip: the corner's peak, where the response curve
+            //  is (erra, 2026-11-19: "这个希望可以拖动操作的，而不只是作为旋钮，
+            //  显示而且有波形显示（类似eq和filter）那种的"). Two axes, because a
+            //  filter has exactly two things to say: where the corner is (across)
+            //  and how sharp it is (up and down).
+            //
+            //  The foot's corner stays as well - it is the same pair of numbers,
+            //  and having both is not a second truth: 5.3 px per semitone on the
+            //  foot's own axis against 2.46 in the pane, so which one a hand
+            //  reaches for is a question of whether it wants the wave or the
+            //  curve in view.
+            if (pane_.getWidth() > kPaneAxisW + 40.0f && filterInChain())
+            {
+                paneGrab_ = (int) next.size();
+                next.push_back ({ paneGripPoint(),
+                                  { gatePrefix_ + "filter_cutoff",
+                                    gatePrefix_ + "filter_resonance" },
+                                  gatePrefix_ + "filter_cutoff", "filter-peak" });
+            }
 
             setGrabs (next);
         }
@@ -19890,6 +19913,14 @@ namespace osui
         {
             if (grabs().empty() || ! editable())
                 return -1;
+
+            //  The pane first, and by rectangle rather than by a 12px circle
+            //  around the peak: the pane is its own box, it shares no pixel with
+            //  the rail or the foot, and a 294px curve whose grip is grabbable on
+            //  24 of its pixels reads as "cannot be dragged" - which is exactly
+            //  what erra said about it before this existed.
+            if (paneGrab_ >= 0 && pane_.contains (p))
+                return paneGrab_;
 
             //  The grip first, before the rail: the corner's x can land on the
             //  centre line, and the rail owns that whole column - so without
@@ -19946,6 +19977,9 @@ namespace osui
             if (h < 0 || h >= (int) grabs().size())
                 return false;
 
+            if (h == paneGrab_)
+                return movePaneGrip (delta);
+
             if (h == 1)
                 return moveCorner (delta);
 
@@ -19993,7 +20027,7 @@ namespace osui
             if (h < 0 || h >= (int) grabs().size())
                 return false;
 
-            if (h == 1)
+            if (h == 1 || h == paneGrab_)
                 return fxview::nudge (proc_, gatePrefix_ + "filter_resonance",
                                       0.02f * (float) steps);
 
@@ -20050,6 +20084,71 @@ namespace osui
             return any;
         }
 
+        //  ---- the pane's grip: a corner that can be dragged, not only drawn --
+        //
+        //  erra, 2026-11-19: "这个希望可以拖动操作的，而不只是作为旋钮，显示而且有波形
+        //  显示（类似eq和filter）那种的". The knob stays in the drawer - the picture
+        //  answers "what is it doing", the dial answers "what is it set to" - but a
+        //  picture of a filter that cannot be dragged is a picture of somebody
+        //  else's filter.
+        //
+        //  Two axes, and both are 1:1 in the axis they live on:
+        //    x  the corner, through the pane's own log map (hzForX -> noteForHz),
+        //       not as a fraction of the parameter's 128-note range - that version
+        //       is 7% fast and was measured doing it on the F.FX corner.
+        //    y  the peak, as a fraction of the *parameter*, which is the same
+        //       call FilterResponseView makes and for the same measured reason:
+        //       resonance's whole travel is 44.6px of this pane (Q 0.5 -> 16 is
+        //       -6.0 -> +24.1 dB in a 24/-48 window), so a 1:1 vertical drag
+        //       would spend the parameter in the top 44px and leave the lower
+        //       62 as dead glass. One pixel per percent is slower than the hand
+        //       and always moves; 1:1 is faster and stops. Here the pane is tall
+        //       enough that the second one is tempting - it still loses, because
+        //       a control that dies two thirds of the way down reads as broken.
+        bool movePaneGrip (juce::Point<int> delta)
+        {
+            const auto r = paneCurveArea();
+            if (r.isEmpty())
+                return false;
+
+            const std::string cutName = gatePrefix_ + "filter_cutoff";
+            const std::string resoName = gatePrefix_ + "filter_resonance";
+
+            //  Read live, not from shown_: see moveCorner - a drag delivers
+            //  several of these between two timer ticks.
+            const float cut0 = engineRawValue (proc_, cutName);
+            bool any = false;
+
+            if (delta.x != 0)
+            {
+                const float hz0 = fxview::hzForNoteValue (cut0);
+                const double hz1 = fxview::hzForX (r, fxview::xForHz (r, (double) hz0)
+                                                        + (float) delta.x);
+                any = fxview::nudge (proc_, cutName,
+                                     fxview::noteForHz (hz1) - fxview::noteForHz (hz0)) || any;
+            }
+
+            if (delta.y != 0)
+            {
+                const float reso0 = engineRawValue (proc_, resoName);
+                const float amount = -(float) delta.y * fxview::rangeOf (resoName)
+                                     / juce::jmax (1.0f, r.getHeight());
+                any = fxview::nudge (proc_, resoName, amount) || any;
+            }
+
+            if (any && moddrag::traceEnabled())
+                moddrag::trace ("panedrag  " + juce::String (gatePrefix_)
+                                + "  dx " + juce::String (delta.x)
+                                + "  dy " + juce::String (delta.y)
+                                + "  pane " + pane_.toString()
+                                + "  curve " + r.toString()
+                                + "  cut " + juce::String (engineRawValue (proc_, cutName), 2)
+                                + "  reso " + juce::String (engineRawValue (proc_, resoName), 3)
+                                + "  peak " + juce::String (respDb (fxview::hzForNoteValue (cut0)), 2));
+
+            return any;
+        }
+
         //  ---- the head row: the two of the seven that were never dials -------
         //
         //  This pedal's drawer used to hold six cells and no picture explained
@@ -20059,7 +20158,9 @@ namespace osui
         //  type            a list of six                        -> the head row
         //  filter_order    where the filter sits in the chain   -> the head row
         //  filter_cutoff   a frequency                          -> the grip (a drag)
-        //  filter_resonance a peak height                       -> the wash (a wheel)
+        //                                                          or the pane (across)
+        //  filter_resonance a peak height                       -> the pane (up and down),
+        //                                                          the wheel, the wash
         //  filter_blend    which side of the corner survives    -> the wash
         //
         //  All five continuous ones also exist as dials (see distortionLayout) but
@@ -20097,6 +20198,7 @@ namespace osui
             header_ = {};
             layer_ = {};
             pane_ = {};
+            paneGrab_ = -1;
             if (editable())
             {
                 header_ = plot_.removeFromTop (kHeaderH);
@@ -20175,11 +20277,12 @@ namespace osui
                 return;                          // the row's own gap: swallow it
             }
 
-            //  The pane is a picture, not a control: a press on it is neither a
-            //  near-miss on the rail nor a grab of the corner, and letting it
-            //  through would start a drive drag from a rectangle that is not the
-            //  drive's.
-            if (pane_.contains (p))
+            //  The pane takes presses only when it has a grip of its own to put
+            //  one on (see rebuildGrabs). Without one it is a picture: a press
+            //  on it is neither a near-miss on the rail nor a grab of the foot's
+            //  corner, and letting it through would start a drive drag from a
+            //  rectangle that is not the drive's.
+            if (pane_.contains (p) && paneGrab_ < 0)
                 return;
 
             EngineView::mouseDown (e);
@@ -20221,6 +20324,8 @@ namespace osui
                 setMouseCursor (juce::MouseCursor::PointingHandCursor);
             else if (grabs().size() > 1 && gripZone().contains (e.position.toFloat()))
                 setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
+            else if (paneGrab_ >= 0 && pane_.contains (e.position.toFloat()))
+                setMouseCursor (juce::MouseCursor::UpDownLeftRightResizeCursor);
             else
                 setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
         }
@@ -20416,6 +20521,68 @@ namespace osui
                                 + "  drop-rail " + juce::String (destinationAt (plot_.getCentre().toInt()))
                                 + "  drop-grip " + juce::String (destinationAt (cornerPoint().toInt()))
                                 + "  drop-out " + juce::String (destinationAt ({ 4, 4 })));
+            }
+
+            //  ---- the pane's grip, proved the same way ----------------------
+            //
+            //  Three claims, none of which a screenshot can show:
+            //    1. across moves the corner, 1:1 against the pane's own log map
+            //       (not as a fraction of the 128-note range, which is 7% fast);
+            //    2. up and down moves the resonance, and the handle follows it;
+            //    3. the whole pane takes the press, not only the 24px around the
+            //       peak - that is what "可以拖动操作" asks for, and a grip that
+            //       needs a pixel-hunt reads as a picture again.
+            if (! selftestPane_ && std::getenv ("ERRA_FX_SELFTEST") != nullptr
+                && paneGrab_ >= 0)
+            {
+                selftestPane_ = true;
+
+                //  A known start. The corner selftest above has just dragged the
+                //  cutoff 60px and the resonance 20px; measuring this one on top
+                //  of that would report the sum of two gestures.
+                fxview::nudge (proc_, gatePrefix_ + "filter_cutoff",
+                               100.0f - engineRawValue (proc_, gatePrefix_ + "filter_cutoff"));
+                fxview::nudge (proc_, gatePrefix_ + "filter_resonance",
+                               0.5f - engineRawValue (proc_, gatePrefix_ + "filter_resonance"));
+
+                shown_ = read();
+                rebuildGrabs();
+
+                const int h = paneGrab_;
+                const float c0 = engineRawValue (proc_, gatePrefix_ + "filter_cutoff");
+                const float r0 = engineRawValue (proc_, gatePrefix_ + "filter_resonance");
+                const juce::Point<float> p0 = grabs()[(size_t) h].at;
+
+                //  On the peak, and in the far corner of the pane: both have to
+                //  answer with the same handle.
+                const int hitPeak = grabAt (p0);
+                const int hitWide = grabAt (pane_.getTopLeft()
+                                            + juce::Point<float> (pane_.getWidth() * 0.5f,
+                                                                  pane_.getHeight() * 0.75f));
+
+                const bool mx = movePaneGrip ({ 40, 0 });
+                const bool my = movePaneGrip ({ 0, -20 });
+
+                shown_ = read();
+                rebuildGrabs();
+
+                const float c1 = engineRawValue (proc_, gatePrefix_ + "filter_cutoff");
+                const float r1 = engineRawValue (proc_, gatePrefix_ + "filter_resonance");
+                const juce::Point<float> p1 = grabs()[(size_t) h].at;
+
+                moddrag::trace ("pane-selftest  pane " + pane_.toString()
+                                + "  curve " + paneCurveArea().toString()
+                                + "  grip " + juce::String (p0.x, 1) + "," + juce::String (p0.y, 1)
+                                + " -> " + juce::String (p1.x, 1) + "," + juce::String (p1.y, 1)
+                                + "  (moved " + juce::String (p1.x - p0.x, 1) + ","
+                                + juce::String (p1.y - p0.y, 1) + " for dx 40 dy -20)"
+                                + "  cut " + juce::String (c0, 2) + " -> " + juce::String (c1, 2)
+                                + "  reso " + juce::String (r0, 3) + " -> " + juce::String (r1, 3)
+                                + "  moved " + juce::String (mx ? 1 : 0) + juce::String (my ? 1 : 0)
+                                + "  hit-peak " + juce::String (hitPeak)
+                                + "  hit-wide " + juce::String (hitWide)
+                                + "  peak " + juce::String (respDb (fxview::hzForNoteValue (c1)), 2)
+                                + " dB  q " + juce::String (qForReso ((double) r1), 2));
             }
 
             if (s.sameAs (shown_))
@@ -20750,11 +20917,21 @@ namespace osui
         //      H_low = 1/D      H_band = jw/D      H_high = -w^2/D
         double respDb (double hz) const
         {
-            const double fc = juce::jmax (8.0f, fxview::hzForNoteValue (shown_.cutoffNote));
-            const double w = juce::jlimit (1.0e-4, 1.0e4, hz / fc);
-            const double q = qForReso ((double) shown_.reso);
+            return respDbAt (hz, shown_.cutoffNote, (double) shown_.reso, (double) shown_.blend);
+        }
 
-            const double b = juce::jlimit (-1.0, 1.0, (double) shown_.blend - 1.0);
+        //  The same response with the three numbers handed in. The drag needs
+        //  this: `shown_` is what the last timer tick saw, and a two-axis drag
+        //  delivers several steps between two ticks - reading the peak off
+        //  shown_ while the pointer has already moved the corner would start
+        //  every vertical step from the previous frame's peak.
+        static double respDbAt (double hz, float cutoffNote, double reso, double blendP)
+        {
+            const double fc = juce::jmax (8.0f, fxview::hzForNoteValue (cutoffNote));
+            const double w = juce::jlimit (1.0e-4, 1.0e4, hz / fc);
+            const double q = qForReso (reso);
+
+            const double b = juce::jlimit (-1.0, 1.0, blendP - 1.0);
             const double low  = juce::jmax (-b, 0.0);
             const double band = std::sqrt (juce::jmax (0.0, 1.0 - b * b));
             const double high = juce::jmax (b, 0.0);
@@ -20790,6 +20967,40 @@ namespace osui
             const float cx = xForCutoff();
             return { cx - kGripHalfW, plot_.getBottom() - kGripH,
                      kGripHalfW * 2.0f, kGripH };
+        }
+
+        //  The pane's curve, without its 26px dB axis - the rectangle the grip
+        //  is placed in and the map a drag is measured against. Empty when there
+        //  is no pane (the card's copy, a pedal that is off).
+        juce::Rectangle<float> paneCurveArea() const
+        {
+            if (pane_.getWidth() <= kPaneAxisW + 20.0f || pane_.getHeight() < 40.0f)
+                return {};
+            return pane_.withTrimmedLeft (kPaneAxisW);
+        }
+
+        //  Where the grip sits: on the peak, at the corner's own frequency. On
+        //  the curve rather than beside it, because a filter's two numbers are
+        //  "where" and "how sharp", and the peak is the only point on the drawing
+        //  that moves for both.
+        //
+        //  Clamped 5px clear of the pane's edges: at full Q the peak is +24.08 dB
+        //  and the window's ceiling is +24, so the handle would otherwise be cut
+        //  in half at exactly the setting a hand reaches for.
+        juce::Point<float> paneGripPoint() const
+        {
+            const auto r = paneCurveArea();
+            if (r.isEmpty())
+                return {};
+
+            const double fc = juce::jmax (8.0f, fxview::hzForNoteValue (shown_.cutoffNote));
+            const auto window = fxview::DbWindow::filterMagnitude();
+
+            const float x = juce::jlimit (r.getX() + 4.0f, r.getRight() - 4.0f,
+                                          fxview::xForHz (r, fc));
+            const float y = juce::jlimit (r.getY() + 5.0f, r.getBottom() - 5.0f,
+                                          fxview::yForDb (r, respDb (fc), window));
+            return { x, y };
         }
 
         void layoutHeader()
@@ -21320,7 +21531,13 @@ namespace osui
                 g.setFont (osui::labelFont (9.0f));
 
                 const float w = g.getCurrentFont().getStringWidthFloat (text) + 7.0f;
-                auto chip = juce::Rectangle<float> (cx - w - 3.0f, yFor (peak) - 11.0f, w, 11.0f)
+
+                //  Beside the grip, on whichever side has room. It used to sit at
+                //  the peak's left, which was fine while the peak was only a
+                //  line; with a handle on it the chip landed on the handle.
+                const bool right = cx - w - 11.0f < r.getX();
+                auto chip = juce::Rectangle<float> (right ? cx + 9.0f : cx - w - 9.0f,
+                                                    yFor (peak) - 11.0f, w, 11.0f)
                                 .constrainedWithin (r.reduced (1.0f));
 
                 g.setColour (osui::kTextBg.withAlpha (0.86f));
@@ -21328,6 +21545,14 @@ namespace osui
                 g.setColour (accent_.base.withAlpha (0.95f));
                 g.drawText (text, chip, juce::Justification::centred, false);
             }
+
+            //  The grip, last and over its own curve: it is what the pointer aims
+            //  at, so nothing on this pane may be drawn on top of it. Only when
+            //  there is one - the two early returns above are exactly the states
+            //  in which a drag would move a filter the engine is not running.
+            if (paneGrab_ >= 0)
+                fxview::drawHandle (g, paneGripPoint(), accent_.base,
+                                    hovered() == paneGrab_);
         }
 
         //  Drive -> a place on the rail. Read from the parameter's own range
@@ -21453,12 +21678,14 @@ namespace osui
         juce::Rectangle<float> header_, typeBox_, typePrev_, typeNext_, typeMid_, typeName_, orderBox_;
         juce::Rectangle<float> layer_;      //  the wash's band inside the picture
         juce::Rectangle<float> pane_;       //  the filter's own box, right of it
+        int paneGrab_ = -1;                 //  the pane's grip, in grabs(); -1 = none
         Hot hot_ = Hot::none;
         bool pointerIn_ = false;            //  the ticks only exist while the pointer is
         float railTop_ = 0.0f;
         float railBottom_ = 0.0f;
         bool selftest_ = false;
         bool selftestCorner_ = false;
+        bool selftestPane_ = false;
         juce::String modSig_;
         Settings shown_;
     };
