@@ -11463,24 +11463,50 @@ namespace osui
                 return changed || lit_;
             }
 
+            //  `minPitch` is the narrowest a column may be drawn, in pixels. It
+            //  exists because the columns are cut on a *log* axis and their
+            //  count is fixed at 256: at the 800px the FX page gives a pedal
+            //  that is 3.1px a column and the curve is smooth, but the delay's
+            //  strip is 210px - 0.82px a column - and there each column can
+            //  only reach a single FFT bin, so neighbouring columns alternate
+            //  between a bin with energy and an empty one. Measured on the
+            //  installed build 2026-11-20: the picture read as a comb of
+            //  one-pixel spikes, not as a spectrum. Asking for 2.6px makes the
+            //  draw take the loudest of each group of three, which is the same
+            //  shape at the resolution the strip can actually show.
+            //
+            //  Default 0 keeps every other caller byte-identical.
             void draw (juce::Graphics& g, juce::Rectangle<float> r, float base,
-                       juce::Colour accent) const
+                       juce::Colour accent, float minPitch = 0.0f) const
             {
                 if (! lit_)
                     return;
 
-                const float pitch = r.getWidth() / (float) kCols;
+                const float native = r.getWidth() / (float) kCols;
+                const int   group  = (minPitch > native)
+                        ? juce::jmax (1, juce::roundToInt (minPitch / native)) : 1;
+                const int   cols   = (kCols + group - 1) / group;
+
+                const float pitch = r.getWidth() / (float) cols;
                 const float tall  = base - r.getY();
                 const float x0    = r.getX() + 0.5f * pitch;
-                const float x1    = r.getX() + ((float) (kCols - 1) + 0.5f) * pitch;
+                const float x1    = r.getX() + ((float) (cols - 1) + 0.5f) * pitch;
 
                 juce::Path edge;
-                for (int b = 0; b < kCols; ++b)
+                for (int c = 0; c < cols; ++c)
                 {
-                    const float x = r.getX() + ((float) b + 0.5f) * pitch;
-                    const float y = base - shown_[(size_t) b] * tall;
+                    float v = 0.0f;
+                    for (int k = 0; k < group; ++k)
+                    {
+                        const int b = c * group + k;
+                        if (b < kCols)
+                            v = juce::jmax (v, shown_[(size_t) b]);
+                    }
 
-                    if (b == 0)
+                    const float x = r.getX() + ((float) c + 0.5f) * pitch;
+                    const float y = base - v * tall;
+
+                    if (c == 0)
                         edge.startNewSubPath (x, y);
                     else
                         edge.lineTo (x, y);
@@ -14504,7 +14530,12 @@ namespace osui
                     const bool movedX = moveGrab (cutGrab_, { 24, 0 });
                     const float cut1 = engineRawValue (proc_, gatePrefix_ + "filter_cutoff");
 
-                    const bool movedY = moveGrab (cutGrab_, { 0, -14 });
+                    //  The vertical drag spends itself where there is room: at
+                    //  spread 1 the band is already as wide as it goes, and a
+                    //  probe that pulls *up* there is measuring the clamp, not
+                    //  the gesture (it did, first time: "y STUCK 1.000->1.000").
+                    const int dy = (spr0 > 0.5f) ? 14 : -14;
+                    const bool movedY = moveGrab (cutGrab_, { 0, dy });
                     const float spr1 = engineRawValue (proc_, gatePrefix_ + "filter_spread");
 
                     proc_.setControlValue (gatePrefix_ + "filter_cutoff", cut0);
@@ -14756,9 +14787,14 @@ namespace osui
             if (! vertical || cutGrab_ < 0)
                 return 0;
 
+            //  Eight, not four. F.FX measured twelve on a 125px plot for the
+            //  same reason (a 60px sweep sags a handful of pixels, and the
+            //  second axis is coarse enough that a few pixels are a visible
+            //  change); the strip is 96px tall and its second axis is the whole
+            //  band's width, so the number is scaled to it rather than copied.
             const int h = grabbed();
             return (h >= 0 && h < (int) grabs().size()
-                    && grabs()[(size_t) h].what == "cutoff") ? 4 : 0;
+                    && grabs()[(size_t) h].what == "cutoff") ? 8 : 0;
         }
 
         //  A drag on the strip. Both horizontal gestures go through the frequency
@@ -15374,8 +15410,11 @@ namespace osui
             //  promise is read against what is actually there. Drawn up from the
             //  tick row rather than from the plate's floor, or the three
             //  frequencies the curve is read against sit inside the spectrum.
+            //
+            //  The 2.6px floor on the column width is the strip's, not the
+            //  class's: see SpectrumScope::draw, where the numbers are.
             spectrum_.draw (g, curve_, curve_.getBottom() - (labels ? 10.0f : 0.0f),
-                            accent_.base);
+                            accent_.base, 2.6f);
 
             //  The rule between the two pictures. They share a plate but not an
             //  axis - one is when, the other is which frequencies - and without it
