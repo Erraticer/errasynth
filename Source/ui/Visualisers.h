@@ -15437,6 +15437,15 @@ namespace osui
         //  darker instead of wider" was about. Radius belongs to size, because
         //  size is the one knob that means "how big is this room".
         //
+        //  Straight walls, not a taper. Until the 10:0x build the floor was 0.88
+        //  of the mouth and the rings shrank with it, which turned the room into
+        //  a spinning top: a cone with a point down at the floor. The taper was
+        //  only ever there to suggest perspective, and at a hundred pixels wide
+        //  it suggested a spinning top instead. A room's walls are parallel, and
+        //  so are a cylinder's, so the rings now keep the mouth's width the
+        //  whole way down and what changes as they fall is the level alone -
+        //  which is what the fade was always meant to say.
+        //
         //  One ring per echo, so ring density still reads as a small room against
         //  a hall, and the rings dim towards the floor because that is the level
         //  falling away. Not animated: 30 Hz for as long as the pedal is on
@@ -15452,7 +15461,6 @@ namespace osui
             //  size -> radius. 0.20..0.42 of the zone's width, so the widest room
             //  still leaves its rim clear of both edges of the zone.
             const float R = r.getWidth() * (0.20f + 0.22f * juce::jlimit (0.0f, 1.0f, shown_.size));
-            const float taper = 0.88f;      // the far end is a little narrower
             const float ry = R * 0.17f;     // how open the mouth looks
 
             //  decay -> height across the parameter's own twelve octaves
@@ -15467,20 +15475,17 @@ namespace osui
 
             const float topY = r.getY() + ry;
             const float botY = topY + h;
-            const float botR = R * taper;
-
-            auto radiusAt = [&] (float p) { return R + (botR - R) * p; };
 
             // ---- the air inside ---------------------------------------------
-            //  A plain trapezium, filled. The two rounds - the mouth and the
-            //  floor - are drawn on top of it as separate paths rather than bent
-            //  into the fill: an earlier version put them into the same path
-            //  and JUCE's addArc starts a new subpath instead of joining, which
-            //  drew a diagonal across the shape (seen on the 23:12 build).
+            //  A plain column, filled. The two rounds - the mouth and the floor -
+            //  are drawn on top of it as separate paths rather than bent into the
+            //  fill: an earlier version put them into the same path and JUCE's
+            //  addArc starts a new subpath instead of joining, which drew a
+            //  diagonal across the shape (seen on the 23:12 build).
             juce::Path volume;
             volume.startNewSubPath (cx - R, topY);
-            volume.lineTo (cx - botR, botY);
-            volume.lineTo (cx + botR, botY);
+            volume.lineTo (cx - R, botY);
+            volume.lineTo (cx + R, botY);
             volume.lineTo (cx + R, topY);
             volume.closeSubPath();
 
@@ -15500,17 +15505,19 @@ namespace osui
             for (int i = 1; i < rings; ++i)
             {
                 const float p = (float) i / (float) rings;
-                const float rr = radiusAt (p);
                 const float y = topY + h * p;
 
                 g.setColour (accent_.base.withAlpha ((lit ? 0.22f : 0.12f) * (1.0f - 0.78f * p)));
-                g.drawEllipse (cx - rr, y - rr * 0.17f, rr * 2.0f, rr * 0.34f, 1.0f);
+                g.drawEllipse (cx - R, y - ry, R * 2.0f, ry * 2.0f, 1.0f);
             }
 
             // ---- the walls ----------------------------------------------------
+            //  Plumb, both of them: a room drawn in this projection has parallel
+            //  sides, and a rim that leans is the one line that made the old
+            //  shape read as a cone rather than as a space.
             g.setColour (accent_.base.withAlpha (hot ? 0.95f : (lit ? 0.60f : 0.34f)));
-            g.drawLine (cx - R, topY, cx - botR, botY, hot ? 1.6f : 1.1f);
-            g.drawLine (cx + R, topY, cx + botR, botY, hot ? 1.6f : 1.1f);
+            g.drawLine (cx - R, topY, cx - R, botY, hot ? 1.6f : 1.1f);
+            g.drawLine (cx + R, topY, cx + R, botY, hot ? 1.6f : 1.1f);
 
             // ---- the floor ----------------------------------------------------
             //  The near half of the bottom ellipse, and only that: the far half is
@@ -15523,7 +15530,7 @@ namespace osui
                 //  right-hand half and turns the room into a bowl with no
                 //  bottom. That is what the 00:36 build shipped.
                 juce::Path floorArc;
-                floorArc.addCentredArc (cx, botY, botR, ry * taper, 0.0f,
+                floorArc.addCentredArc (cx, botY, R, ry, 0.0f,
                                         juce::MathConstants<float>::halfPi,
                                         juce::MathConstants<float>::halfPi * 3.0f, true);
                 g.setColour (accent_.base.withAlpha (lit ? 0.30f : 0.16f));
