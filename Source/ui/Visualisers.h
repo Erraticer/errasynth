@@ -15473,7 +15473,13 @@ namespace osui
             const float hMax = juce::jmax (8.0f, r.getHeight() - 2.0f * ry);
             const float h = hMax * (0.34f + 0.66f * juce::jlimit (0.0f, 1.0f, u));
 
-            const float topY = r.getY() + ry;
+            //  Centred in the band, not hung from the top. `topY` used to be
+            //  `r.getY() + ry`, so a short room sat against the ceiling and left
+            //  a void under it - at 0.25 s the gap was 7 px above and 69 px below
+            //  (10:26 build, measured), which reads as a drawing that fell off the
+            //  top rather than as a small room. The mouth now takes half of the
+            //  slack, so the same room sits in the middle of the card.
+            const float topY = r.getY() + ry + (hMax - h) * 0.5f;
             const float botY = topY + h;
 
             // ---- the air inside ---------------------------------------------
