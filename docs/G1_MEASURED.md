@@ -626,7 +626,7 @@ erra 选了 A′。图：`docs/G1_DIST_A_PRIME.png`（探针 `_ws/_g1_dist_a_pri
 4. **把手不建议挪到面板**：面板是 2.46 px/半音，比画面脚的 5.3 还粗（§15.5 第 2 件由此有答案）。
 5. 面板给的是**静态曲线**，不是实时电平 —— 它回答"设成什么样"，不回答"现在多响"。
 
-实现路径（未动手，等 erra 一句话）：
+实现路径（2026-11-19 22:50 已动手，见 §18）：
 
 - `FxDistortionView::resized()`：`plot_ = plot_.withTrimmedRight(326)`（320 面板 + 6 间隙），
   画面 962 → 636，`layer_` 跟着 plot 走，洗色不用改（它按 `layer_` 映射）。
@@ -634,3 +634,61 @@ erra 选了 A′。图：`docs/G1_DIST_A_PRIME.png`（探针 `_ws/_g1_dist_a_pri
   `respDb(hz)`；再加左侧 26 px 的 dB 轴（+12 / 0 / −12 / −24 / −36）与拐点竖线。
 - 验收契约要改：`plot 962×107` → **636×107**；`wash 794→854` 的数字按 636/962 重算；
   刻度 233/551/874 → 按 636 重算；`OFF→ON→OFF` 仍须 0 px。
+
+## 18. A′ 实装（2026-11-19 22:50，`9c371cb` + `e075136`）
+
+图：`docs/G1_DIST_A_PRIME_SHIPPED.png`（`_ws/_g1_dist_shot.py`，装好的二进制三个状态）。
+代码：`FxDistortionView`，两处 —— `resized()` 切宽、新增 `drawPane()`。
+
+```
+header_   = plot_.removeFromTop (kHeaderH);         // 18, 全宽，芯片位置不动
+pane_     = plot_.removeFromRight (kPaneW);         // 320
+plot_     = plot_.withTrimmedRight (kPaneGap);      // 6，画面 636
+```
+
+**画面上没有变宽一像素**：带子还是 1061，面板是从画面里切出来的，和抽屉打开时
+（962 → 800）用同一个办法。零新机制。
+
+`drawPane()` 画的东西，逐条对应"洗色给不出的"：
+
+| 元素 | 依据 |
+|---|---|
+| 十进制网格 + 0 dB 线 | `osui::kBody` 0.18 / 0.35，与 `FxFilterResponse` 同一组 alpha |
+| 14% 填充 + 3px/0.28 + 1.4px 描边 | `neu::areaAlpha(0.14f)`，与页面所有幅度图同一套 |
+| 左侧 26px dB 轴 | +12 / 0 / −12 / −24 / −36，五个；107px 放七个就是梯子不是刻度 |
+| 曲线 | 已有的 `respDb(hz)`，不新写算式 |
+| 拐点竖线 | `accent_.tip` 0.55，位置 = `xForHz(fc)` |
+| 峰读数常显 | `+7.7`，chip 在峰右上，峰值 > 0.5 dB 才出现 |
+| OFF / BYPASS | 一条手绘 0 dB 虚线 + `FILTER OFF`（踏板整体关时写 `BYPASS`） |
+
+面板**不接管手势**：把手仍在画面脚上。理由是数字 —— 画面 636 是 5.3 px/半音，
+面板 294 是 2.46，挪过去只会更难对准。按下落在面板上直接吞掉，不落到 rail 的
+hit test 里（`mouseDown` 里一句 `if (pane_.contains (p)) return;`）。
+
+### 18.1 验收（`_ws/_g1_dist_layer.py`，NeuLight，1062×729）
+
+```
+corner-selftest  plot 3 21 636 107   layer 3 69 636 59   wash 526.0 -> 586.0
+                 cut 100 -> 111.28  (moved 60.0 for dx 60)
+                 reso 0.500 -> 0.500 (moved 0.000 for dy -20)   peak 7.74 dB  q 2.44
+pane             curve 288 of 294 design px · axis ink 742 · OFF-frame pane accent 0
+wash             lp 86% · bp 1%（洞 475..557，13%）· hp 1%
+ticks            162 / 371 / 586，只 hover 出现（in/out 两帧不同）
+OFF -> ON -> OFF  画面上 0 个差异像素
+```
+
+契约从 `plot 962×107` 改成 `636×107`，其余不变：拖拽 60 → 洗色 60、纵向 0，
+LP/BP/HP 三个区域各自成立。
+
+### 18.2 三个坑（都不是 UI 的，是量它的工具的）
+
+1. **`at()` 是 x 的映射，不能拿来算 y。** `peak` 一度报 −13.75 dB：`ytop, ybot =
+   at(21), at(128)` 把 design-0 的像素偏移也加进了纵向，窗口变成 design 55..107，
+   探针于是把低通的下坡尾巴当成了"最高点"。
+2. **拐点竖线、峰读数 chip、曲线是同一个 accent。** 取每列最上面的 accent 像素，
+   拿到的是 chip 的顶边（+13.98 dB），不是曲线的峰（+7.74）。现在探针不测峰高，
+   只报曲线覆盖 288/294 与"OFF 帧 pane 里 0 个 accent"；峰高按 selftest 的
+   `peak 7.74 dB` × 1.487 px/dB 换算 —— 一个数，一次换算。
+3. **`accentish` 的阈值要按"被缩放过的细线"定。** 第一版要 r−g > 55，只有陡段
+   满足；0 dB 通带上 1.4px 的线在 1.5044 下只剩 r−g ≈ 30，于是 442 列里只认出 25 列。
+   14% 填充混出来是 r−g ≈ 14，所以阈值可以降到 28 而不把填充错认成线。
