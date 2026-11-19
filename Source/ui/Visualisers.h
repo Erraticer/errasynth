@@ -11249,6 +11249,23 @@ namespace osui
             return r.getY() + r.getHeight() * (float) t;
         }
 
+        //  The same map read backwards: a pointer's height as a level.
+        //
+        //  A drag that has to keep up with the hand comes back through here
+        //  instead of scaling the parameter's range by the zone's height. Those
+        //  two are only the same number when the parameter fills the window -
+        //  the reverb's tone zone spans 42 dB and its shelf gain only 6, so the
+        //  range version moved the dot at a seventh of the pointer's speed
+        //  (measured 2026-11-19 on the installed build: 131 px of travel, 19 px
+        //  of visible movement, which is what "很不跟手" was).
+        inline double dbForY (juce::Rectangle<float> r, float y, DbWindow window)
+        {
+            const double t = juce::jlimit (0.0, 1.0,
+                                           (double) (y - r.getY())
+                                               / (double) juce::jmax (1.0f, r.getHeight()));
+            return window.top - t * (window.top - window.bottom);
+        }
+
         //  ---- the signal behind a frequency picture --------------------------
         //
         //  A faint FFT of what is actually playing, drawn behind a response
@@ -15107,6 +15124,13 @@ namespace osui
         void setEditable (bool on) override
         {
             pull_.setEditable (*this, on, kLiveTip, kIdleTip);
+
+            //  Pull puts IDC_SIZEALL on the whole view as a hint that it can be
+            //  dragged. Overridden here, for two reasons: this picture says
+            //  which part is under the pointer instead of saying "some part of
+            //  this can move", and on erra's pointer scheme that icon reads as a
+            //  prohibition sign (2026-11-19) - the exact opposite of the hint.
+            setMouseCursor (juce::MouseCursor::NormalCursor);
         }
 
         void resized() override
@@ -15125,27 +15149,27 @@ namespace osui
         void mouseMove (const juce::MouseEvent& e) override
         {
             const Part p = hitTest (e.position);
-            if (p == hover_)
-                return;
+            if (p != hover_)
+            {
+                hover_ = p;
+                repaint();
+            }
 
-            hover_ = p;
-
-            //  The cursor says which axis the handle has before the hand
-            //  commits: a shelf corner goes both ways, a pre corner only along
-            //  the frequency axis.
-            const bool bothWays = p == Part::body || p == Part::lowShelf || p == Part::highShelf;
-            setMouseCursor (p == Part::none ? juce::MouseCursor::NormalCursor
-                          : bothWays        ? juce::MouseCursor::UpDownLeftRightResizeCursor
-                                            : juce::MouseCursor::LeftRightResizeCursor);
-            repaint();
+            //  On every move, not only on the ones that changed the part: the
+            //  cursor belongs to the window, and whatever was under the pointer
+            //  a moment ago may have set it since.
+            updateCursor (p);
         }
 
         void mouseExit (const juce::MouseEvent&) override
         {
-            if (hover_ == Part::none)
-                return;
-            hover_ = Part::none;
-            repaint();
+            if (hover_ != Part::none)
+            {
+                hover_ = Part::none;
+                repaint();
+            }
+
+            setMouseCursor (juce::MouseCursor::NormalCursor);
         }
 
         void mouseDown (const juce::MouseEvent& e) override
@@ -15168,6 +15192,27 @@ namespace osui
             }
 
             drag_ = hitTest (e.position);
+            pressPos_ = e.position;
+
+            //  Where on the handle the hand landed, in handle-minus-pointer
+            //  pixels. A point handle dragged absolutely without this jumps by
+            //  however far off centre the press was - up to the 10 px the ring
+            //  is grabbable over - and a handle that jumps on the first pixel of
+            //  a gesture reads as a handle that is not attached to anything.
+            grabOff_ = { 0.0f, 0.0f };
+            if (isPre (drag_) || isShelf (drag_))
+            {
+                const ToneGeo g = toneGeo (zonesOf (plot_).tone);
+                if (g.valid)
+                {
+                    const juce::Point<float> at = drag_ == Part::preLow   ? g.preLo
+                                                : drag_ == Part::preHigh ? g.preHi
+                                                : drag_ == Part::lowShelf ? g.lowDot
+                                                                          : g.highDot;
+                    grabOff_ = at - e.position;
+                }
+            }
+
             if (moddrag::traceEnabled() && isShowing())
             {
                 //  The zone geometry goes into the trace as well as the answer.
@@ -15183,6 +15228,8 @@ namespace osui
                                 + "  tone " + juce::String (zt.tone.getX(), 1)
                                 + ".." + juce::String (zt.tone.getRight(), 1)
                                 + "  t60 " + juce::String (shown_.t60, 3)
+                                + "  off " + juce::String (grabOff_.x, 1)
+                                + "," + juce::String (grabOff_.y, 1)
                                 + "  name " + partName (drag_));
             }
             pull_.begin (e);
@@ -15190,23 +15237,163 @@ namespace osui
 
         void mouseDrag (const juce::MouseEvent& e) override
         {
-            juce::Point<int> delta;
-            if (drag_ == Part::none || ! pull_.travel (e, delta))
+            if (drag_ == Part::none || ! pull_.on() || ! e.mods.isLeftButtonDown())
                 return;
 
-            //  Which axes a gesture has is the handle's own answer (axesFor), and
-            //  so is the rectangle it is scaled against: the room is dragged
-            //  across its own body, every tone handle across the tone zone -
-            //  which is the axis the frequencies are actually drawn on, so the
-            //  square under the hand keeps up with the hand.
             const Zones z = zonesOf (plot_);
-            const bool onBody = drag_ == Part::body;
+            bool moved = false;
 
-            if (fxdrag::apply (axesFor (drag_), delta, onBody ? z.barrel : z.tone, proc_))
+            switch (drag_)
+            {
+                case Part::body:  moved = dragRoom  (e, z.barrel); break;
+                case Part::width: moved = dragWidth (e, z.barrel); break;
+                case Part::none:  break;
+                default:          moved = dragTone  (e, z.tone);   break;
+            }
+
+            if (moved)
                 syncFromEngine();
         }
 
-        void mouseUp (const juce::MouseEvent&) override { drag_ = Part::none; }
+        void mouseUp (const juce::MouseEvent& e) override
+        {
+            drag_ = Part::none;
+            grabOff_ = { 0.0f, 0.0f };
+            updateCursor (hitTest (e.position));
+        }
+
+        //  ---- which cursor a part deserves -----------------------------------
+        //  Not `UpDownLeftRightResizeCursor` on the view any more. That is
+        //  IDC_SIZEALL, the four-arrow that belongs to "move this window", and
+        //  on a custom pointer scheme it is whatever the scheme says it is:
+        //  erra read the one his draws as a prohibition sign (2026-11-19) - and
+        //  a sign that means "you may not" is the worst possible label on the
+        //  one part of the picture that *is* draggable.
+        //
+        //  A grip is what the gesture is. The three that move both ways say
+        //  "drag me"; the two pre corners and the spread only go sideways and
+        //  say so; the room says nothing until it is entered, which is what
+        //  Normal means.
+        void updateCursor (Part p)
+        {
+            juce::MouseCursor c = juce::MouseCursor::NormalCursor;
+
+            switch (p)
+            {
+                case Part::body:
+                case Part::lowShelf:
+                case Part::highShelf: c = juce::MouseCursor::DraggingHandCursor; break;
+                case Part::width:
+                case Part::preLow:
+                case Part::preHigh:   c = juce::MouseCursor::LeftRightResizeCursor; break;
+                case Part::none:
+                default: break;
+            }
+
+            setMouseCursor (c);
+        }
+
+        //  ---- the room: size across, decay up and down -------------------------
+        //  Deliberately the one gesture that is *not* absolute. An area handle
+        //  has no point the hand is on - the press can land anywhere inside it -
+        //  so "the value under the pointer" means nothing here. What an area
+        //  does have is an edge, and the edge's own map is the conversion:
+        //
+        //      R = width * (0.20 + 0.22 * size)  ->  1 px of wall = 1/(0.22*width) size
+        //      h = hMax  * (0.34 + 0.66 * u)     ->  1 px of top   = 12/(0.66*hMax) of the
+        //                                             decay parameter, which is log2 seconds
+        //
+        //  The shared arithmetic (range over the zone) got the horizontal one
+        //  right by coincidence and the vertical one 1.7x too fast: decay's range
+        //  is 12, the zone is 131 px, and the body only covers 66% of the zone's
+        //  height.
+        bool dragRoom (const juce::MouseEvent& e, juce::Rectangle<float> r)
+        {
+            juce::Point<int> d;
+            if (! pull_.travel (e, d))
+                return false;
+
+            const BarrelGeo b = barrelGeo (r);
+            if (! b.valid)
+                return false;
+
+            bool moved = false;
+
+            if (d.x != 0)
+            {
+                //  Which way is "bigger" depends on the wall the hand grabbed,
+                //  and it is decided from the press rather than from where the
+                //  pointer is now: a hand that crosses the axis mid-gesture would
+                //  otherwise flip the sign and run the room back the way it came.
+                const float side = pressPos_.x >= b.cx ? 1.0f : -1.0f;
+                const float w = juce::jmax (1.0f, r.getWidth());
+                moved = nudgeTo ("reverb_size",
+                                 engineRawValue (proc_, "reverb_size")
+                                     + side * (float) d.x / (0.22f * w));
+            }
+
+            if (d.y != 0)
+            {
+                const float dv = -12.0f * (float) d.y
+                                 / (0.66f * juce::jmax (8.0f, b.hMax));
+                moved = nudgeTo ("reverb_decay_time",
+                                 engineRawValue (proc_, "reverb_decay_time") + dv) || moved;
+            }
+
+            return moved;
+        }
+
+        //  ---- the spread: one line, one x --------------------------------------
+        //  Absolute, because unlike the room's area this handle *is* a position:
+        //  the line sits at |x - axis| / R * 2, so the line goes wherever the
+        //  hand puts it and comes back from the same arithmetic. No grab offset
+        //  either - a line has no interior to grab off centre.
+        bool dragWidth (const juce::MouseEvent& e, juce::Rectangle<float> r)
+        {
+            const BarrelGeo b = barrelGeo (r);
+            if (! b.valid || b.R < 4.0f)
+                return false;
+
+            const float off = std::abs (e.position.x - b.cx);
+            return nudgeTo ("reverb_stereo_width",
+                            juce::jlimit (0.0f, 2.0f, off / b.R * 2.0f));
+        }
+
+        //  ---- a tone corner: absolute, through the picture's own axes ----------
+        //  This is the fix for "很不跟手". The shared arithmetic scaled each
+        //  parameter's full range by the zone's pixels, which is only right when
+        //  the parameter fills the zone: a 6 dB shelf in a 42 dB window moved the
+        //  dot at a seventh of the hand's speed (131 px of travel, 19 px of
+        //  visible movement), and the cutoffs - MIDI notes 0..128 on a 20 Hz ..
+        //  20 kHz axis - spent their first 43 px getting from note 0 (8.2 Hz,
+        //  off the axis) back onto it.
+        //
+        //  Reading the value back through xForHzTone and dbForY makes one pixel
+        //  of drag one pixel of dot, everywhere, at every setting.
+        bool dragTone (const juce::MouseEvent& e, juce::Rectangle<float> r)
+        {
+            const ToneGeo g = toneGeo (r);
+            if (! g.valid)
+                return false;
+
+            const juce::Point<float> tgt = e.position + grabOff_;
+            bool moved = false;
+
+            if (isPre (drag_))
+            {
+                moved = nudgeTo (paramFor (drag_),
+                                 fxview::noteForHz (hzForXTone (r, tgt.x)));
+            }
+            else if (isShelf (drag_))
+            {
+                moved = nudgeTo (paramFor (drag_), 
+                                 fxview::noteForHz (hzForXTone (r, tgt.x)));
+                moved = nudgeTo (downParamFor (drag_),
+                                 (float) fxview::dbForY (r, tgt.y, toneWindow())) || moved;
+            }
+
+            return moved;
+        }
 
         void mouseDoubleClick (const juce::MouseEvent& e) override
         {
@@ -15220,9 +15407,9 @@ namespace osui
                 return;
 
             //  A shelf goes back to flat in one gesture: corner and depth both.
-            //  The room's double click puts size back, which is the number its
-            //  width is drawn from; the pedal's own knobs are the way to reset
-            //  decay.
+            //  The room goes back to its own default on both axes for the same
+            //  reason - it carries size and decay, and until 2026-11-19 a double
+            //  click there put only size back, which is half an undo.
             resetPart (p);
         }
 
@@ -15236,6 +15423,7 @@ namespace osui
                                 + "  pre " + juce::String (s.preDelay, 4)
                                 + "  spacing " + juce::String (s.spacing, 4)
                                 + "  chorus " + juce::String (s.chorus, 3)
+                                + "  width " + juce::String (s.width, 3)
                                 + "  running " + juce::String (s.running ? 1 : 0)
                                 //  The tone section, so a probe can compare the
                                 //  curve it photographed with the numbers it was
@@ -15343,7 +15531,7 @@ namespace osui
 
             g.setColour (osui::kBody.withAlpha (lit ? 0.18f : 0.11f));
             for (double hz = 100.0; hz < fxview::kFMax; hz *= 10.0)
-                g.drawVerticalLine ((int) fxview::xForHz (r, hz), r.getY(), axisY);
+                g.drawVerticalLine ((int) xForHzTone (r, hz), r.getY(), axisY);
 
             g.setColour (osui::kBody.withAlpha (lit ? 0.35f : 0.20f));
             g.drawHorizontalLine ((int) fxview::yForDb (r, 0.0, window), r.getX(), r.getRight());
@@ -15357,7 +15545,7 @@ namespace osui
             for (int i = 0; i <= steps; ++i)
             {
                 const float x = r.getX() + r.getWidth() * (float) i / (float) steps;
-                const float hz = (float) fxview::hzForX (r, x);
+                const float hz = (float) hzForXTone (r, x);
                 const float y = fxview::yForDb (r, responseDbAt (hz), window);
 
                 if (i == 0) p.startNewSubPath (x, y);
@@ -15444,7 +15632,7 @@ namespace osui
             {
                 const double hz = i == 0 ? 100.0 : (i == 1 ? 1000.0 : 10000.0);
                 g.drawText (words[i],
-                            juce::Rectangle<float> (fxview::xForHz (r, hz) - 15.0f,
+                            juce::Rectangle<float> (xForHzTone (r, hz) - 15.0f,
                                                     axisY + 1.0f, 30.0f, 10.0f),
                             juce::Justification::centred, false);
             }
@@ -15499,6 +15687,59 @@ namespace osui
                                     hot ? 1.6f : 1.2f);
         }
 
+        //  The room's geometry in one place. drawBarrel and hitTest both come
+        //  through here, for the reason the tone zone has toneGeo(): the two
+        //  stereo hairlines are a hit region *inside* a rectangle that already
+        //  answers as the body, so "drawn where the hand can reach it" has to be
+        //  one set of numbers or it is two.
+        struct BarrelGeo
+        {
+            bool valid = false;
+            float cx = 0.0f, R = 0.0f, ry = 0.0f;
+            float topY = 0.0f, botY = 0.0f, h = 0.0f, hMax = 0.0f;
+            float widthX = 0.0f;     // half the stereo spread, in pixels
+        };
+
+        BarrelGeo barrelGeo (juce::Rectangle<float> r) const
+        {
+            BarrelGeo b;
+
+            if (r.getWidth() < 24.0f || r.getHeight() < 24.0f)
+                return b;
+
+            b.valid = true;
+            b.cx = r.getCentreX();
+
+            //  size -> radius. 0.20..0.42 of the zone's width, so the widest room
+            //  still leaves its rim clear of both edges of the zone.
+            b.R = r.getWidth() * (0.20f + 0.22f * juce::jlimit (0.0f, 1.0f, shown_.size));
+            b.ry = b.R * 0.17f;     // how open the mouth looks
+
+            //  decay -> height across the parameter's own twelve octaves
+            //  (15.6 ms .. 64 s): the shortest room is a squat disc, the longest
+            //  fills the zone. Never zero, because this object is also the handle
+            //  for both parameters and a shape with no height has nowhere to
+            //  grab.
+            const float t60 = juce::jlimit (0.015625f, 64.0f, juce::jmax (1.0e-4f, shown_.t60));
+            const float u = (float) (std::log2 ((double) t60 / 0.015625) / 12.0);
+            b.hMax = juce::jmax (8.0f, r.getHeight() - 2.0f * b.ry);
+            b.h = b.hMax * (0.34f + 0.66f * juce::jlimit (0.0f, 1.0f, u));
+
+            //  Centred in the band, not hung from the top. `topY` used to be
+            //  `r.getY() + ry`, so a short room sat against the ceiling and left
+            //  a void under it - at 0.25 s the gap was 7 px above and 69 px
+            //  below (10:26 build, measured), which reads as a drawing that fell
+            //  off the top rather than as a small room. The mouth now takes half
+            //  of the slack, so the same room sits in the middle of the card.
+            b.topY = r.getY() + b.ry + (b.hMax - b.h) * 0.5f;
+            b.botY = b.topY + b.h;
+
+            //  The two stereo hairlines: half the width parameter, so 0 collapses
+            //  them onto the axis, 1 puts them mid-room, 2 puts them on the walls.
+            b.widthX = b.R * juce::jlimit (0.0f, 2.0f, shown_.width) * 0.5f;
+            return b;
+        }
+
         // ---- the room ------------------------------------------------------
         //  A chamber in wireframe, one knob per dimension:
         //
@@ -15532,31 +15773,21 @@ namespace osui
                 return;
 
             const bool hot = hover_ == Part::body;
-            const float cx = r.getCentreX();
 
-            //  size -> radius. 0.20..0.42 of the zone's width, so the widest room
-            //  still leaves its rim clear of both edges of the zone.
-            const float R = r.getWidth() * (0.20f + 0.22f * juce::jlimit (0.0f, 1.0f, shown_.size));
-            const float ry = R * 0.17f;     // how open the mouth looks
+            //  Every number below comes out of barrelGeo(), because hitTest has
+            //  to land on exactly what this drew - including the two stereo
+            //  hairlines, which are a hit region inside a rectangle that already
+            //  answers as the body. A second copy of this arithmetic here is how
+            //  a handle ends up drawn in one place and grabbable in another,
+            //  which is this picture's oldest bug.
+            const BarrelGeo b = barrelGeo (r);
 
-            //  decay -> height across the parameter's own twelve octaves
-            //  (15.6 ms .. 64 s): the shortest room is a squat disc, the longest
-            //  fills the zone. Never zero, because this object is also the handle
-            //  for both parameters and a shape with no height has nowhere to
-            //  grab.
-            const float t60 = juce::jlimit (0.015625f, 64.0f, juce::jmax (1.0e-4f, shown_.t60));
-            const float u = (float) (std::log2 ((double) t60 / 0.015625) / 12.0);
-            const float hMax = juce::jmax (8.0f, r.getHeight() - 2.0f * ry);
-            const float h = hMax * (0.34f + 0.66f * juce::jlimit (0.0f, 1.0f, u));
-
-            //  Centred in the band, not hung from the top. `topY` used to be
-            //  `r.getY() + ry`, so a short room sat against the ceiling and left
-            //  a void under it - at 0.25 s the gap was 7 px above and 69 px below
-            //  (10:26 build, measured), which reads as a drawing that fell off the
-            //  top rather than as a small room. The mouth now takes half of the
-            //  slack, so the same room sits in the middle of the card.
-            const float topY = r.getY() + ry + (hMax - h) * 0.5f;
-            const float botY = topY + h;
+            const float cx   = b.cx;
+            const float R    = b.R;
+            const float ry   = b.ry;
+            const float topY = b.topY;
+            const float botY = b.botY;
+            const float h    = b.h;
 
             // ---- the air inside ---------------------------------------------
             //  A plain column, filled. The two rounds - the mouth and the floor -
@@ -15656,21 +15887,60 @@ namespace osui
                 g.setColour (accent_.base.withAlpha (hot ? 0.95f : (lit ? 0.62f : 0.32f)));
                 g.strokePath (frontArc, juce::PathStrokeType (hot ? 1.5f : 1.1f));
             }
+
+            // ---- the stereo spread -------------------------------------------
+            //  Two hairlines either side of the room's axis: `reverb_stereo_width`,
+            //  0 (mono) to 2 (widest), default 1.
+            //
+            //  Inside the room rather than around it, and that is a fact about
+            //  the zone rather than about the metaphor: the barrel gets ~150 px
+            //  and the room already takes 40% of it, so a halo outside the walls
+            //  would be clipped as soon as the width passed 1. Inside, the
+            //  reading holds at every size - the axis is where mono collapses
+            //  to, the walls are where the spread runs out - and it is also the
+            //  honest place: this is the spread of what is *in* the room, not a
+            //  second room.
+            //
+            //  Last, so neither the rings nor the mouth's cavity fill can bury
+            //  it. At 0 the two lines land on each other and read as the single
+            //  centre line mono actually is; at 2 they sit on the walls.
+            //
+            //  No wash between them. Tried: at 5% it turned the rings into a
+            //  lighter and a darker half, and the two lines already say it.
+            {
+                const float xo = b.widthX;
+                const bool wHot = hover_ == Part::width;
+
+                g.setColour (accent_.base.withAlpha (wHot ? 0.95f : (lit ? 0.34f : 0.17f)));
+                g.drawLine (cx - xo, topY, cx - xo, botY, wHot ? 1.6f : 1.0f);
+                g.drawLine (cx + xo, topY, cx + xo, botY, wHot ? 1.6f : 1.0f);
+            }
         }
 
     private:
         //  What this picture can move: the room - an area, both of its axes at
-        //  once - and the four tone corners. The tone handles are points and are
-        //  tested *before* the room, for the reason every bug this picture has
-        //  had was one of: a thin handle that loses to a rectangle around it is
-        //  unreachable. (The old curve lost its zero-pre-delay upright to the
-        //  barrel and its shortest tail to that upright, 2026-11-18.)
-        enum class Part { none, body, preLow, preHigh, lowShelf, highShelf };
+        //  once - the stereo spread inside it, and the four tone corners. The
+        //  tone handles are points and are tested *before* the room, for the
+        //  reason every bug this picture has had was one of: a thin handle that
+        //  loses to a rectangle around it is unreachable. (The old curve lost
+        //  its zero-pre-delay upright to the barrel and its shortest tail to
+        //  that upright, 2026-11-18.)
+        //
+        //  `width` is the newest and the narrowest: two hairlines either side
+        //  of the room's axis, which is `reverb_stereo_width` - the one knob of
+        //  this pedal that had neither a mark nor a gesture (erra, 2026-11-19).
+        enum class Part { none, body, width, preLow, preHigh, lowShelf, highShelf };
 
         //  The two corners of the input band, as opposed to the two shelves.
         static bool isPre (Part p)
         {
             return p == Part::preLow || p == Part::preHigh;
+        }
+
+        //  The two shelves, which carry a corner *and* a depth.
+        static bool isShelf (Part p)
+        {
+            return p == Part::lowShelf || p == Part::highShelf;
         }
 
         //  The trace's own spelling of a part. The enum's numbers move whenever
@@ -15680,6 +15950,7 @@ namespace osui
             switch (p)
             {
                 case Part::body:      return "body";
+                case Part::width:     return "width";
                 case Part::preLow:    return "preLow";
                 case Part::preHigh:   return "preHigh";
                 case Part::lowShelf:  return "lowShelf";
@@ -15692,6 +15963,7 @@ namespace osui
         {
             switch (p)
             {
+                case Part::width:     return "reverb_stereo_width";
                 case Part::preLow:    return "reverb_pre_low_cutoff";
                 case Part::preHigh:   return "reverb_pre_high_cutoff";
                 case Part::lowShelf:  return "reverb_low_shelf_cutoff";
@@ -15705,22 +15977,18 @@ namespace osui
             return "reverb_size";
         }
 
-        //  The two axes under each handle. An empty name is an axis the handle
-        //  does not have: a pre corner is a place on a frequency axis and has no
-        //  vertical degree of freedom at all, while a shelf corner has both -
-        //  where it turns and how far down the other side sits.
-        //
-        //  The pairs are the knob's own two parameters, so a drag writes the
-        //  same numbers the knob writes and the picture cannot drift from the
-        //  panel.
-        static fxdrag::Axes axesFor (Part p)
+        //  The parameter a drag writes on each axis of a handle. The room is the
+        //  only one with two; everything else names itself and has no second
+        //  degree of freedom except the shelves, whose vertical is the gain that
+        //  rides with the corner.
+        static std::string downParamFor (Part p)
         {
             switch (p)
             {
-                case Part::body:      return { "reverb_size", "reverb_decay_time" };
-                case Part::lowShelf:  return { "reverb_low_shelf_cutoff", "reverb_low_shelf_gain" };
-                case Part::highShelf: return { "reverb_high_shelf_cutoff", "reverb_high_shelf_gain" };
-                default:              return { paramFor (p), "" };
+                case Part::body:      return "reverb_decay_time";
+                case Part::lowShelf:  return "reverb_low_shelf_gain";
+                case Part::highShelf: return "reverb_high_shelf_gain";
+                default:              return std::string();
             }
         }
 
@@ -15728,12 +15996,17 @@ namespace osui
         //  means both - restoring only the corner would leave the curve bent.
         //  The pre corners are one number each, against a floor the reader
         //  cannot see, so they name only themselves.
+        //
+        //  The room is two numbers for the same reason, and until now it reset
+        //  only one of them: a hand that had dragged both and double-clicked to
+        //  undo would have got back a room half its original shape. erra asked
+        //  for the gesture, not for half of it (2026-11-19).
         void resetPart (Part p)
         {
             bool moved = false;
 
-            if (p == Part::lowShelf)  moved = nudgeToDefault ("reverb_low_shelf_gain");
-            if (p == Part::highShelf) moved = nudgeToDefault ("reverb_high_shelf_gain");
+            if (isShelf (p))     moved = nudgeToDefault (downParamFor (p));
+            if (p == Part::body) moved = nudgeToDefault (downParamFor (p)) || moved;
             if (nudgeToDefault (paramFor (p))) moved = true;
 
             if (moved)
@@ -15748,6 +16021,19 @@ namespace osui
 
             const float back = d->default_value - engineRawValue (proc_, name);
             return std::abs (back) > 1.0e-5f && fxview::nudge (proc_, name, back);
+        }
+
+        //  One parameter *to* a value rather than by an amount. This is the form
+        //  the point handles drag with, and it is what makes them keep up: the
+        //  value is whatever sits under the pointer now, so the dot and the
+        //  pointer travel the same pixels. The by-an-amount form needed a
+        //  scale factor, and every scale that is not the picture's own map is
+        //  wrong in one direction or the other (see fxview::dbForY).
+        bool nudgeTo (const std::string& name, float target)
+        {
+            if (! pull_.on())
+                return false;
+            return fxview::nudge (proc_, name, target - engineRawValue (proc_, name));
         }
 
         //  Where the two zones are. Split here rather than in paint() because
@@ -15823,6 +16109,44 @@ namespace osui
         //  dB per octave to the floor. 42 dB over 131 px gives 14 px to the
         //  shelf and still holds the skirt.
         static fxview::DbWindow toneWindow() { return { 6.0, -36.0 }; }
+
+        //  The frequency axis this picture's own handles are placed on.
+        //
+        //  20 Hz .. 20 kHz is the page's axis and this zone was written on it -
+        //  but the four cutoffs are MIDI notes 0..128, and note 0 is 8.175 Hz,
+        //  which is *below* the page's floor. On the shared axis both pre
+        //  corners and the low shelf's default (all note 0) were clamped to the
+        //  left inset, so the first 43 px of a rightward drag moved the dot not
+        //  at all: a note of 0 has to reach 15.5 - 20 Hz - before the mapped x
+        //  leaves the inset. That is the other half of what erra called
+        //  "很不跟手" (2026-11-19), and no amount of drag arithmetic fixes it,
+        //  because the dot is not where the parameter is.
+        //
+        //  So this one zone spans note 0 to 20 kHz. The decade labels stay where
+        //  the frequencies are, because they are placed through this same map -
+        //  what changes is that note 0 lands on the left edge instead of off
+        //  it. The right end stays 20 kHz rather than 13.3 kHz (note 128) so
+        //  the picture still reads as "the top of the range"; a shelf parked at
+        //  its maximum is 8 px short of the edge, which is where its handle sits
+        //  anyway.
+        static constexpr double kToneFMin = 8.175798915643707;   // MIDI note 0
+        static constexpr double kToneFMax = 20000.0;
+
+        static float xForHzTone (juce::Rectangle<float> r, double hz)
+        {
+            const double t = (std::log10 (juce::jlimit (kToneFMin, kToneFMax, hz))
+                                  - std::log10 (kToneFMin))
+                           / (std::log10 (kToneFMax) - std::log10 (kToneFMin));
+            return r.getX() + r.getWidth() * (float) t;
+        }
+
+        static double hzForXTone (juce::Rectangle<float> r, float x)
+        {
+            const double t = juce::jlimit (0.0, 1.0,
+                                           (double) (x - r.getX())
+                                               / (double) juce::jmax (1.0f, r.getWidth()));
+            return kToneFMin * std::pow (kToneFMax / kToneFMin, t);
+        }
 
         //  The response, in dB, at one frequency: the same arithmetic the drawing
         //  uses, in a form the four handles will be placed from. The chain, in
@@ -15915,6 +16239,11 @@ namespace osui
             float spacing = 0.05f;
             float chorus = 0.0f;
 
+            //  reverb_stereo_width: 0 mono, 1 the pedal's default, 2 widest.
+            //  Drawn as the pair of hairlines inside the room and dragged by
+            //  either of them.
+            float width = 1.0f;
+
             //  The four knobs that had no picture of their own. Cutoffs are the
             //  MIDI notes the engine reads (synth_parameters.cpp:142-152: 0..128,
             //  i.e. 8.2 Hz .. 13.3 kHz); the two gains are dB and the engine only
@@ -15931,7 +16260,7 @@ namespace osui
                 auto near = [] (float a, float b) { return std::abs (a - b) < 1.0e-3f; };
                 return near (size, o.size) && near (t60, o.t60)
                     && near (preDelay, o.preDelay) && near (spacing, o.spacing)
-                    && near (chorus, o.chorus)
+                    && near (chorus, o.chorus) && near (width, o.width)
                     && near (preLow, o.preLow) && near (preHigh, o.preHigh)
                     && near (lowCut, o.lowCut) && near (lowGain, o.lowGain)
                     && near (highCut, o.highCut) && near (highGain, o.highGain)
@@ -15968,9 +16297,13 @@ namespace osui
         //    whole point of the shape (see the band in drawTone): both corners
         //    default below the window's floor, so a handle on the curve would be
         //    pinned to the bottom pixel and tell nobody anything.
-        //  - the clamp on x. A cutoff of 8.2 Hz is left of kFMin, and its handle
-        //    would otherwise be drawn half outside the zone, where a press
-        //    misses it. Four pixels in, at every edge.
+        //  - the clamp on x. The picture's own axis now reaches down to note 0
+        //    (kFMin), so a low corner is *on* the zone rather than off it - but
+        //    its handle is still six pixels wide, and half of it would hang
+        //    outside where a press misses. Three pixels in, at every edge, which
+        //    is exactly the handle's radius: the square's outer edge lands on
+        //    the zone's own edge and not one pixel of drag is spent in a dead
+        //    margin.
         struct ToneGeo
         {
             bool valid = false;
@@ -15992,13 +16325,18 @@ namespace osui
             g.axisY = r.getBottom() - 11.0f;
             g.laneY = g.axisY - 4.5f;
 
-            const float x0 = r.getX() + 8.0f;
-            const float x1 = r.getRight() - 8.0f;
+            //  Three pixels, not eight: the handles are six wide, so at three
+            //  in their left edge is exactly the zone's edge - and every pixel
+            //  of inset is a pixel of drag in which a note-0 corner (all three
+            //  low corners default there) cannot move. Measured 2026-11-19:
+            //  at eight the first 5 px of a drag moved nothing.
+            const float x0 = r.getX() + 3.0f;
+            const float x1 = r.getRight() - 3.0f;
 
             auto xOf = [&] (float note)
             {
                 return juce::jlimit (x0, x1,
-                                     fxview::xForHz (r, fxview::hzForNoteValue (note)));
+                                     xForHzTone (r, fxview::hzForNoteValue (note)));
             };
 
             g.preLo = { xOf (shown_.preLow),  g.laneY };
@@ -16054,7 +16392,22 @@ namespace osui
             }
 
             if (z.barrel.contains (at))
+            {
+                //  The stereo hairlines are tested before the body, because the
+                //  body is the one part that answers a press anywhere in its
+                //  rectangle and the lines live inside it. Four pixels a side -
+                //  narrower than the pre squares, because at width 0 the two
+                //  lines are one line down the axis and a wider reach there
+                //  would take the middle of the room away from size.
+                const BarrelGeo b = barrelGeo (z.barrel);
+                if (b.valid
+                    && at.y >= b.topY - b.ry && at.y <= b.botY + b.ry
+                    && (std::abs (at.x - (b.cx - b.widthX)) <= 4.0f
+                        || std::abs (at.x - (b.cx + b.widthX)) <= 4.0f))
+                    return Part::width;
+
                 return Part::body;
+            }
 
             return Part::none;
         }
@@ -16070,6 +16423,8 @@ namespace osui
                                        fxview::liveValue (proc_, "reverb_", "reverb_delay"));
             s.chorus = juce::jlimit (0.0f, 1.0f,
                                      fxview::liveValue (proc_, "reverb_", "reverb_chorus_amount"));
+            s.width = juce::jlimit (0.0f, 2.0f,
+                                    fxview::liveValue (proc_, "reverb_", "reverb_stereo_width"));
             s.spacing = spacingForSize (s.size);
 
             //  The tone section, in the engine's own units: no conversion here,
@@ -16087,10 +16442,11 @@ namespace osui
         }
 
         static constexpr const char* kIdleTip =
-            "The room, from size and decay; the tone curve beside it, from the "
-            "pre filter and the two shelves";
+            "The room, from size, decay and stereo spread; the tone curve beside "
+            "it, from the pre filter and the two shelves";
         static constexpr const char* kLiveTip =
-            "Drag the room for size (across) and decay (up and down); the squares "
+            "Drag the room for size (across) and decay (up and down); the two "
+            "lines inside it are the stereo spread - drag either one; the squares "
             "along the floor are the input band's two corners, the dots on the "
             "curve are each shelf's corner (across) and depth (up and down); "
             "double-click a handle to put it back, right-click to modulate";
@@ -16099,6 +16455,16 @@ namespace osui
         fxdrag::Pull pull_;
         Part drag_ = Part::none;
         Part hover_ = Part::none;
+
+        //  Where on the handle this gesture was grabbed, in handle-minus-pointer
+        //  pixels: a ring is grabbable ten pixels out, and without the offset a
+        //  press that far off centre would snap the dot to the pointer on the
+        //  first pixel of travel.
+        juce::Point<float> grabOff_;
+
+        //  Where the press landed, kept because the room's horizontal sense of
+        //  direction is decided once, at the press, and not per event.
+        juce::Point<float> pressPos_;
 
         //  Whether this layout's handle positions have been written to the
         //  trace, and the six values they were written for. Cleared by resized()
