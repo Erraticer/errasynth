@@ -15824,7 +15824,7 @@ namespace osui
         //  are tested before the area, because every bug this picture has had
         //  was one of: a thin handle that loses to a rectangle around it is
         //  unreachable.
-        enum class Part { none, body, width, preLow, preHigh, lowShelf, highShelf };
+        enum class Part { none, body, width, time, preLow, preHigh, lowShelf, highShelf };
 
         FxReverbView (ErraSynthAudioProcessor& proc, Accent accent)
             : EngineView (proc, accent)
@@ -15920,6 +15920,10 @@ namespace osui
 
             drag_ = hitTest (e.position);
 
+            //  A new gesture, so no axis is committed to yet. See AxisLock.
+            lock_ = AxisLock::none;
+            pressPos_ = e.position;
+
             //  Where on the handle the hand landed, in handle-minus-pointer
             //  pixels. A point handle dragged absolutely without this jumps by
             //  however far off centre the press was - up to the 10 px the ring
@@ -15966,6 +15970,18 @@ namespace osui
             if (drag_ == Part::none || ! pull_.on() || ! e.mods.isLeftButtonDown())
                 return;
 
+            //  The shelves commit to one axis here, three pixels in - see
+            //  AxisLock. Before that the dot does not move at all, which is also
+            //  what stops a click that wobbles by a pixel from nudging a corner.
+            if (isShelf (drag_) && lock_ == AxisLock::none)
+            {
+                const float ax = std::abs (e.position.x - pressPos_.x);
+                const float ay = std::abs (e.position.y - pressPos_.y);
+
+                if (juce::jmax (ax, ay) >= 3.0f)
+                    lock_ = ax >= ay ? AxisLock::x : AxisLock::y;
+            }
+
             const Zones z = zonesOf (plot_);
             bool moved = false;
 
@@ -15973,6 +15989,7 @@ namespace osui
             {
                 case Part::body:  moved = dragRoom  (e, z.barrel); break;
                 case Part::width: moved = dragWidth (e, z.barrel); break;
+                case Part::time:  moved = dragTime  (e, z.strip);  break;
                 case Part::none:  break;
                 default:          moved = dragTone  (e, z.tone);   break;
             }
@@ -15985,7 +16002,29 @@ namespace osui
         {
             drag_ = Part::none;
             grabOff_ = { 0.0f, 0.0f };
+            lock_ = Lock::none;
             updateCursor (hitTest (e.position));
+        }
+
+        //  The third knob of the strip, on the wheel. Frequency is the one of the
+        //  three that the picture shows as *density* - something to look at
+        //  rather than to push - and a wheel is the gesture that changes a
+        //  density without moving anything.
+        //
+        //  Up is faster, which is the direction every strip and every knob in
+        //  this instrument already runs.
+        void mouseWheelMove (const juce::MouseEvent& e,
+                             const juce::MouseWheelDetails& w) override
+        {
+            if (! pull_.on() || w.deltaY == 0.0f || hitTest (e.position) != Part::time)
+                return;
+
+            const float at = std::log2 (juce::jmax (1.0e-6f,
+                                     engineRawValue (proc_, "reverb_chorus_frequency")));
+
+            if (nudgeTo ("reverb_chorus_frequency",
+                         juce::jlimit (-8.0f, 3.0f, at + w.deltaY * 1.5f)))
+                syncFromEngine();
         }
 
         //  ---- which cursor a part deserves -----------------------------------
@@ -16007,6 +16046,7 @@ namespace osui
             switch (p)
             {
                 case Part::body:
+                case Part::time:
                 case Part::lowShelf:
                 case Part::highShelf: c = juce::MouseCursor::DraggingHandCursor; break;
                 case Part::width:
@@ -16096,6 +16136,74 @@ namespace osui
                             juce::jlimit (0.0f, 2.0f, 2.0f * std::pow (t, 2.5f)));
         }
 
+        //  ---- the time axis: two axes, and the wheel for the third ------------
+        //  Travel rather than absolute, unlike the tone handles, and for a reason
+        //  that is about what these numbers *are*: this strip is 45 px wide and
+        //  neither of its readings lives at a position on it. The wait is a
+        //  length and the drift is a swing, and a length is dragged - the same
+        //  arithmetic the room uses, for the same reason.
+        //
+        //      across          chorus amount     1 px = 1/(1.8 * strip width)
+        //      up / down       pre-delay        1 px = 0.3 / span seconds
+        //      shift + up/down chorus frequency 1 px = 5.5 / span octaves
+        //
+        //  Frequency on a modifier because there are three knobs and two axes,
+        //  and because the two that keep an axis are the two a hand reaches for:
+        //  the wait is a length and the swing is a width, and both of those the
+        //  picture shows directly. Frequency is drawn as *density* - something to
+        //  look at rather than something to push - so it rides the wheel and the
+        //  shift key, and the tooltip says so.
+        bool dragTime (const juce::MouseEvent& e, juce::Rectangle<float> r)
+        {
+            juce::Point<int> d;
+            if (! pull_.travel (e, d))
+                return false;
+
+            const StripGeo s = stripGeo (r);
+            if (! s.valid)
+                return false;
+
+            bool moved = false;
+
+            if (d.x != 0)
+            {
+                //  Right is more drift, matching every other horizontal in this
+                //  picture: the wall goes out, the shelf corner goes up the axis.
+                const float w = juce::jmax (12.0f, r.getWidth());
+                moved = nudgeTo ("reverb_chorus_amount",
+                                 juce::jlimit (0.0f, 1.0f,
+                                               engineRawValue (proc_, "reverb_chorus_amount")
+                                                   + (float) d.x / (1.8f * w)));
+            }
+
+            if (d.y != 0)
+            {
+                if (e.mods.isShiftDown())
+                {
+                    //  Eleven octaves is the parameter's whole range and half the
+                    //  axis is plenty: eleven across 110 px overshoots any rate
+                    //  a reader means to land on. Downwards is denser - more
+                    //  cycles further along the same axis of time.
+                    const float dv = 5.5f * (float) d.y / s.span;
+                    const float at = std::log2 (juce::jmax (1.0e-6f,
+                                             engineRawValue (proc_, "reverb_chorus_frequency")));
+                    moved = nudgeTo ("reverb_chorus_frequency",
+                                     juce::jlimit (-8.0f, 3.0f, at + dv)) || moved;
+                }
+                else
+                {
+                    //  Down is a longer wait, which is the direction the axis
+                    //  already runs: later is lower.
+                    moved = nudgeTo ("reverb_delay",
+                                     juce::jlimit (0.0f, 0.3f,
+                                                   engineRawValue (proc_, "reverb_delay")
+                                                       + 0.3f * (float) d.y / s.span)) || moved;
+                }
+            }
+
+            return moved;
+        }
+
         //  ---- a tone corner: absolute, through the picture's own axes ----------
         //  This is the fix for "很不跟手". The shared arithmetic scaled each
         //  parameter's full range by the zone's pixels, which is only right when
@@ -16113,6 +16221,12 @@ namespace osui
             if (! g.valid)
                 return false;
 
+            //  A shelf inside the three-pixel dead band has not chosen an axis
+            //  yet, and moving both would be exactly the coupling AxisLock is
+            //  here to remove.
+            if (isShelf (drag_) && lock_ == AxisLock::none)
+                return false;
+
             const juce::Point<float> tgt = e.position + grabOff_;
             bool moved = false;
 
@@ -16123,10 +16237,16 @@ namespace osui
             }
             else if (isShelf (drag_))
             {
-                moved = nudgeTo (paramFor (drag_), 
-                                 fxview::noteForHz (hzForXTone (r, tgt.x)));
-                moved = nudgeTo (downParamFor (drag_),
-                                 (float) fxview::dbForY (r, tgt.y, toneWindow())) || moved;
+                //  Whichever axis the gesture committed to, and only that one.
+                //  The other coordinate still follows the pointer inside `tgt`,
+                //  but nothing reads it.
+                if (lock_ != AxisLock::y)
+                    moved = nudgeTo (paramFor (drag_),
+                                     fxview::noteForHz (hzForXTone (r, tgt.x)));
+
+                if (lock_ != AxisLock::x)
+                    moved = nudgeTo (downParamFor (drag_),
+                                     (float) fxview::dbForY (r, tgt.y, toneWindow())) || moved;
             }
 
             return moved;
@@ -16222,6 +16342,13 @@ namespace osui
             //  owns it.
             const Zones z = zonesOf (r);
 
+            //  Left to right, in the order the zones are cut: the time axis, the
+            //  room, the curve. The strip draws first because it is the picture's
+            //  quietest element and the other two are read against the same
+            //  baseline it establishes.
+            if (z.strip.getWidth() > 18.0f)
+                drawStrip (g, z.strip, shown_.running);
+
             if (z.barrel.getWidth() > 40.0f)
                 drawBarrel (g, z.barrel, shown_.running);
 
@@ -16232,6 +16359,122 @@ namespace osui
 
             if (! shown_.running)
                 fxview::drawBypassed (g, r);
+
+            //  Last, over everything: it is the one element that is not part of
+            //  the picture, it is the picture talking back while a hand is on it.
+            drawReadout (g, r);
+        }
+
+        static juce::String hzText (float hz)
+        {
+            if (hz >= 1000.0f)
+                return juce::String (hz / 1000.0f, hz < 10000.0f ? 2 : 1) + " kHz";
+
+            return juce::String (hz, hz < 100.0f ? 1 : 0) + " Hz";
+        }
+
+        //  ---- the number the hand is moving -----------------------------------
+        //  A dot on the curve and a dial on the knob are two views of one number,
+        //  and while a gesture is running the dot is the only one in sight.
+        //
+        //  This is the third of the three things that made this curve feel bad
+        //  (erra, 2026-11-19). The first two were real faults, and both are now
+        //  fixed: the plot is 1:1 with the pointer, and a shelf commits to one
+        //  axis. What is left is that a hand has nothing to *read* - an absolute
+        //  drag gives a position, not a scale, and 26 px of vertical travel is
+        //  not enough to count decibels off by eye.
+        //
+        //  Shown only while dragging, never on hover: a picture that labels
+        //  itself when merely passed over is a picture that keeps interrupting.
+        void drawReadout (juce::Graphics& g, juce::Rectangle<float> plot)
+        {
+            if (drag_ == Part::none || ! pull_.on())
+                return;
+
+            const Zones z = zonesOf (plot);
+            const ToneGeo geo = toneGeo (z.tone);
+
+            juce::String text;
+            juce::Point<float> at;
+
+            switch (drag_)
+            {
+                case Part::lowShelf:
+                case Part::highShelf:
+                {
+                    if (! geo.valid)
+                        return;
+
+                    const bool low = drag_ == Part::lowShelf;
+                    text = juce::String (low ? shown_.lowGain : shown_.highGain, 1) + " dB   "
+                         + hzText (fxview::hzForNoteValue (low ? shown_.lowCut : shown_.highCut));
+                    at = low ? geo.lowDot : geo.highDot;
+                    break;
+                }
+
+                case Part::preLow:
+                case Part::preHigh:
+                {
+                    if (! geo.valid)
+                        return;
+
+                    const bool lo = drag_ == Part::preLow;
+                    text = hzText (fxview::hzForNoteValue (lo ? shown_.preLow : shown_.preHigh));
+                    at = lo ? geo.preLo : geo.preHi;
+                    break;
+                }
+
+                case Part::time:
+                {
+                    //  All three, because the gesture that moved them is one
+                    //  rectangle: a reader who has just dragged sideways wants
+                    //  the amount, and the two numbers beside it say what the
+                    //  strip is showing while the hand is still down.
+                    text = juce::String (shown_.preDelay, 2) + " s   "
+                         + juce::String (juce::roundToInt (shown_.chorus * 100.0f)) + "%   "
+                         + hzText (shown_.chorusHz);
+                    at = z.strip.getCentre();
+                    break;
+                }
+
+                default:
+                    return;   // the room carries its own numbers, on its own walls
+            }
+
+            const juce::Font f = osui::labelFont (8.5f);
+            g.setFont (f);
+
+            const float padX = 4.0f;
+            const float h = 12.0f;
+            const float w = f.getStringWidthFloat (text) + padX * 2.0f;
+
+            //  Above the handle, and below it when there is no room above: the
+            //  top of this plot is where the shelf's own -6 dB ceiling sits, so
+            //  "above" runs out at the very gesture that needs it most.
+            float x = at.x - w * 0.5f;
+            float y = at.y - h - 9.0f;
+
+            if (y < plot.getY() + 1.0f)
+                y = at.y + 10.0f;
+
+            x = juce::jlimit (plot.getX() + 1.0f,
+                              juce::jmax (plot.getX() + 1.0f, plot.getRight() - w - 1.0f), x);
+            y = juce::jlimit (plot.getY() + 1.0f,
+                              juce::jmax (plot.getY() + 1.0f, plot.getBottom() - h - 1.0f), y);
+
+            const juce::Rectangle<float> box (x, y, w, h);
+
+            //  The card colour rather than a black plate: this page's pictures
+            //  are drawn on the card, and a bubble that punches a hole in it
+            //  reads as a tooltip from somewhere else.
+            g.setColour (osui::kCardBg.withAlpha (0.94f));
+            g.fillRoundedRectangle (box, 2.5f);
+
+            g.setColour (accent_.base.withAlpha (0.30f));
+            g.drawRoundedRectangle (box, 2.5f, 1.0f);
+
+            g.setColour (osui::kBodyText.withAlpha (0.95f));
+            g.drawText (text, box, juce::Justification::centred, false);
         }
 
         //  ---- the tone curve -------------------------------------------------
@@ -16546,6 +16789,182 @@ namespace osui
             return b;
         }
 
+        // ---- the time axis ---------------------------------------------------
+        //  The two knobs nothing in this picture could show until now: PRE-DELAY
+        //  and the CHORUS pair. Neither is a frequency, so the tone curve can
+        //  never carry them, and neither is a dimension of the room, so the
+        //  barrel has nowhere to put them - it already answers size, decay and
+        //  the sterling spread, and a fourth reading on it was tried on paper and
+        //  rejected (erra, 2026-11-19: 圆柱那边已经很多信息，基本上已经满交互了).
+        //
+        //  So they get the one axis the picture did not have: down is *later*.
+        //
+        //      the mouth at the top     the input, arriving
+        //      the dashed wait          pre-delay - how long it waits outside
+        //      the drift below it       chorus: amount is how far it wanders,
+        //                               frequency how often, and the two lines
+        //                               run in antiphase because that is what a
+        //                               stereo chorus does to L and R
+        //
+        //  Antiphase is the whole reason there are two lines and not one. A
+        //  single wobbling line says "something is modulating"; the pair
+        //  crossing over itself says "left and right are modulating *apart*",
+        //  which is the difference between a chorus and a vibrato and the reason
+        //  the knob is worth a picture.
+        //
+        //  At amount 0 the two lines collapse onto the axis and the strip reads
+        //  as a plain ruler - the same trick the stereo hairlines use, and the
+        //  reason a reader can tell chorus is off without reading a number.
+        struct StripGeo
+        {
+            bool valid = false;
+            juce::Rectangle<float> r;
+            float cx = 0.0f;
+            float topY = 0.0f, botY = 0.0f;
+            float startY = 0.0f;    // where the drift begins: the end of the wait
+            float amp = 0.0f;       // swing either side of the axis, px
+            float cycles = 1.0f;
+            float span = 1.0f;      // topY..botY, for the drag conversions
+        };
+
+        //  Every number drawStrip and hitTest share comes from here, for the
+        //  reason the tone zone has toneGeo(): a handle drawn in one place and
+        //  grabbable in another is this picture's oldest bug.
+        StripGeo stripGeo (juce::Rectangle<float> r) const
+        {
+            StripGeo g;
+
+            if (r.getWidth() < 18.0f || r.getHeight() < 40.0f)
+                return g;
+
+            g.valid = true;
+            g.r = r;
+            g.cx = r.getCentreX();
+
+            //  Four pixels off the top for the mouth, eleven off the bottom for
+            //  the tick: the same eleven the tone curve keeps for its decade
+            //  words, so the two zones agree about where the picture's floor is.
+            g.topY = r.getY() + 4.0f;
+            g.botY = r.getBottom() - 11.0f;
+            g.span = juce::jmax (12.0f, g.botY - g.topY);
+
+            //  The wait takes at most 0.55 of the axis. Not the whole of it: a
+            //  0.3 s pre-delay is already a long one and the drift below is the
+            //  part a reader learns to look at, so the wait is never allowed to
+            //  squeeze it out of existence.
+            const float pd = juce::jlimit (0.0f, 1.0f, shown_.preDelay / 0.3f);
+            g.startY = g.topY + g.span * 0.55f * pd;
+
+            //  Amount is the swing, capped by the zone so a wide one cannot draw
+            //  outside its own strip. 0.85 rather than 1: the strip sits between
+            //  two neighbours and a wave touching both edges reads as a border.
+            const float a = juce::jlimit (0.0f, 1.0f, shown_.chorus);
+            g.amp = (r.getWidth() * 0.5f - 2.0f) * 0.85f * a;
+
+            //  Frequency as cycles over the strip's height, on the parameter's
+            //  own log2 scale: 1/256 Hz draws one slow sweep, 8 Hz draws six.
+            //  Six and not thirty because the drawing is a *diagram of a rate*,
+            //  not an oscilloscope - past six the wave stops being countable and
+            //  starts being a texture.
+            const float octaves = (float) (std::log2 (juce::jmax (1.0e-6f, shown_.chorusHz))
+                                           - std::log2 (0.00390625f));   // 2^-8 Hz
+            g.cycles = 1.0f + juce::jlimit (0.0f, 1.0f, octaves / 11.0f) * 5.0f;
+            return g;
+        }
+
+        void drawStrip (juce::Graphics& g, juce::Rectangle<float> r, bool lit)
+        {
+            const StripGeo s = stripGeo (r);
+            if (! s.valid)
+                return;
+
+            const bool hot = hover_ == Part::time;
+
+            //  ---- the axis -----------------------------------------------------
+            //  Faint, and dashed under the wait: the wait is *absence*, so the
+            //  line through it should read as a rule rather than as a path. It
+            //  is also what makes the strip a ruler at amount 0.
+            g.setColour (osui::kBody.withAlpha (lit ? 0.16f : 0.09f));
+            g.drawVerticalLine ((int) s.cx, s.topY, s.botY);
+
+            //  ---- the mouth ----------------------------------------------------
+            //  A small solid triangle sitting on the axis, pointing down: the
+            //  input entering the picture. Three and a half pixels either side,
+            //  which is as wide as the strip can carry without becoming a band.
+            {
+                juce::Path in;
+                in.addTriangle (s.cx - 3.5f, s.topY - 4.0f,
+                                s.cx + 3.5f, s.topY - 4.0f,
+                                s.cx, s.topY + 1.0f);
+                g.setColour (accent_.base.withAlpha (hot ? 0.95f : (lit ? 0.60f : 0.34f)));
+                g.fillPath (in);
+            }
+
+            //  ---- the wait -----------------------------------------------------
+            //  Dashed, and only drawn when there is a wait to draw: at 0 the
+            //  drift starts on the mouth's own pixel and a dash of no length
+            //  would be a smudge under the triangle.
+            if (s.startY > s.topY + 2.0f)
+            {
+                g.setColour (accent_.base.withAlpha (hot ? 0.55f : (lit ? 0.26f : 0.14f)));
+                const float dash[] = { 1.0f, 2.6f };
+                g.drawDashedLine (juce::Line<float> (s.cx, s.topY + 1.0f, s.cx, s.startY),
+                                  dash, 2, 1.0f);
+            }
+
+            //  ---- the drift ----------------------------------------------------
+            //  Two sines through the same samples, one the mirror of the other.
+            //  Sampled every 1.5 px: at six cycles over 100 px that is fifteen
+            //  samples a cycle, enough for the stroke to stay a curve.
+            const float h = s.botY - s.startY;
+
+            if (h > 4.0f)
+            {
+                const int steps = juce::jlimit (24, 200, (int) (h / 1.5f));
+
+                juce::Path left, right;
+
+                for (int i = 0; i <= steps; ++i)
+                {
+                    const float t = (float) i / (float) steps;
+                    const float y = s.startY + h * t;
+                    const float ph = juce::MathConstants<float>::twoPi * s.cycles * t;
+                    const float sw = s.amp * std::sin (ph);
+
+                    if (i == 0)
+                    {
+                        left.startNewSubPath (s.cx + sw, y);
+                        right.startNewSubPath (s.cx - sw, y);
+                    }
+                    else
+                    {
+                        left.lineTo (s.cx + sw, y);
+                        right.lineTo (s.cx - sw, y);
+                    }
+                }
+
+                //  Two weights, not two colours: at amount 0 both lines are the
+                //  axis and a difference in hue would read as a stray mark. The
+                //  brighter one is whichever wall of the pair is on the left,
+                //  which is the convention the stereo hairlines already set.
+                g.setColour (accent_.base.withAlpha (hot ? 0.95f : (lit ? 0.62f : 0.34f)));
+                g.strokePath (left, juce::PathStrokeType (hot ? 1.6f : 1.1f,
+                                                          juce::PathStrokeType::curved,
+                                                          juce::PathStrokeType::rounded));
+
+                g.setColour (accent_.base.withAlpha (hot ? 0.90f : (lit ? 0.40f : 0.22f)));
+                g.strokePath (right, juce::PathStrokeType (hot ? 1.6f : 1.0f,
+                                                           juce::PathStrokeType::curved,
+                                                           juce::PathStrokeType::rounded));
+            }
+
+            //  The tick the axis ends on. Not a word: three letters will not fit
+            //  in 45 px beside two other zones, and every one of these numbers is
+            //  already printed on the knob that owns it.
+            g.setColour (accent_.base.withAlpha (lit ? 0.30f : 0.16f));
+            g.drawHorizontalLine ((int) s.botY, s.cx - 4.0f, s.cx + 4.0f);
+        }
+
         // ---- the room ------------------------------------------------------
         //  A chamber in wireframe, one knob per dimension:
         //
@@ -16740,6 +17159,22 @@ namespace osui
         }
 
     private:
+        //  Which axis this gesture has committed to, or neither yet.
+        //
+        //  The shelves are the only handles in this picture that write two
+        //  parameters at once, and until 2026-11-19 they wrote both on *every*
+        //  pixel of travel. A hand that meant to take 2 dB off the high shelf and
+        //  drifted four pixels to the right moved its corner by a third of an
+        //  octave as well - and nothing on screen said which of the two numbers
+        //  had been the accident. erra called the feel bad (2026-11-19), and that
+        //  coupling is the largest part of it.
+        //
+        //  The lock is decided once, three pixels in, by whichever travel is
+        //  larger, and it holds until the button comes up. Shifting back to the
+        //  other axis mid-gesture is the behaviour of a knob that only has one,
+        //  and a reader who wants a different axis can let go and press again.
+        enum class AxisLock { none, x, y };
+
         //  What this picture can move: the room - an area, both of its axes at
         //  once - the stereo spread inside it, and the four tone corners. See
         //  the enum at the top of the class for why it is declared there.
@@ -16768,6 +17203,7 @@ namespace osui
             {
                 case Part::body:      return "body";
                 case Part::width:     return "width";
+                case Part::time:      return "time";
                 case Part::preLow:    return "preLow";
                 case Part::preHigh:   return "preHigh";
                 case Part::lowShelf:  return "lowShelf";
@@ -16782,6 +17218,7 @@ namespace osui
             {
                 case Part::body:      return "reverb_decay_time";
                 case Part::width:     return "reverb_stereo_width";
+                case Part::time:      return "reverb_delay";
                 case Part::preLow:    return "reverb_pre_low_cutoff";
                 case Part::preHigh:   return "reverb_pre_high_cutoff";
                 case Part::lowShelf:  return "reverb_low_shelf_cutoff";
@@ -16826,6 +17263,18 @@ namespace osui
 
             if (isShelf (p))     moved = nudgeToDefault (downParamFor (p));
             if (p == Part::body) moved = nudgeToDefault (downParamFor (p)) || moved;
+
+            //  The strip is three knobs under one gesture, so putting it back is
+            //  three writes: a double click that restored the wait but left the
+            //  drift running would be the same half-an-undo the room had until
+            //  earlier today.
+            if (p == Part::time)
+            {
+                moved = nudgeToDefault ("reverb_delay") || moved;
+                moved = nudgeToDefault ("reverb_chorus_amount") || moved;
+                moved = nudgeToDefault ("reverb_chorus_frequency") || moved;
+            }
+
             if (nudgeToDefault (paramFor (p))) moved = true;
 
             if (moved)
@@ -16868,7 +17317,7 @@ namespace osui
         //  a room and becomes a wall.
         struct Zones
         {
-            juce::Rectangle<float> barrel, tone;
+            juce::Rectangle<float> strip, barrel, tone;
         };
 
         Zones zonesOf (juce::Rectangle<float> r) const
@@ -16888,6 +17337,26 @@ namespace osui
                 return z;
             }
 
+            //  Three zones since 2026-11-19, left to right:
+            //
+            //      the time axis   pre-delay's wait + the chorus drift
+            //      the room        size, decay, stereo spread
+            //      the tone curve  the four filter knobs, over the spectrum
+            //
+            //  erra's layout note is the reason the time axis went *first*
+            //  rather than between the other two (2026-11-19: 位置不是圆柱和
+            //  曲线之间插入，希望圆柱是要在中间的) - and it is also why the
+            //  room is no longer flush against the left edge. With a strip to
+            //  its left and a curve to its right the room is the middle of the
+            //  picture instead of its first third.
+            //
+            //  A strict centring was measured and dropped: to put the room's
+            //  centre on the picture's centre the curve would be left with 141
+            //  px, which is 47 px per decade and less than SpectrumScope's own
+            //  kMinWidth - the spectrum it carries would switch itself off. The
+            //  strip is what buys the middle, and it buys it on the left only.
+            const float stripW = juce::jlimit (30.0f, 48.0f, r.getHeight() * 0.36f);
+
             //  The band the room lives in. The width term used to lose to the
             //  height one on this page - 486 x 125 local, so `0.34 * W` (165) and
             //  `1.35 * H` (169) came out within four pixels of each other and the
@@ -16896,10 +17365,21 @@ namespace osui
             //  the picture it can get without squeezing the curve's decades, and
             //  the stereo lines need that outside wall to live in (erra,
             //  2026-11-19: 圆柱的位置可能占的更多一些，横向上).
+            //
+            //  Measured off the *whole* width and taken before the strip, so the
+            //  room keeps the 204 px it had at 486 wide. Taking 0.42 of what the
+            //  strip left would have shrunk it by 27 px to pay for a zone it does
+            //  not live in.
             const float bodyW = juce::jmin (r.getWidth() * 0.42f, r.getHeight() * 1.9f);
 
+            z.strip = r.removeFromLeft (stripW).reduced (1.0f, 0.0f);
             z.barrel = r.removeFromLeft (bodyW).reduced (2.0f, 0.0f);
-            z.tone = r.reduced (6.0f, 0.0f);
+
+            //  Five, not six: the curve lost 43 px to the strip and its decades
+            //  are already the tightest thing in the picture. 227 px of zone is
+            //  still above SpectrumScope::kMinWidth, which is the line past which
+            //  the signal behind the shape stops being drawn at all.
+            z.tone = r.reduced (5.0f, 0.0f);
             return z;
         }
 
@@ -17071,6 +17551,14 @@ namespace osui
             float spacing = 0.05f;
             float chorus = 0.0f;
 
+            //  reverb_chorus_frequency, in Hz after the engine's own conversion.
+            //  The parameter is a log2 value on -8..3 (synth_parameters.cpp) and
+            //  the network reads pow(2, it) as an LFO rate, so 1/256 Hz to 8 Hz:
+            //  one full sweep of the drift in sixteen minutes at the bottom and
+            //  eight a second at the top. Carried in Hz because the strip draws
+            //  *cycles over its own height*, which is a rate, not an exponent.
+            float chorusHz = 0.25f;
+
             //  reverb_stereo_width: 0 mono, 1 the pedal's default, 2 widest.
             //  Drawn as the pair of hairlines inside the room and dragged by
             //  either of them.
@@ -17092,7 +17580,8 @@ namespace osui
                 auto near = [] (float a, float b) { return std::abs (a - b) < 1.0e-3f; };
                 return near (size, o.size) && near (t60, o.t60)
                     && near (preDelay, o.preDelay) && near (spacing, o.spacing)
-                    && near (chorus, o.chorus) && near (width, o.width)
+                    && near (chorus, o.chorus) && near (chorusHz, o.chorusHz)
+                    && near (width, o.width)
                     && near (preLow, o.preLow) && near (preHigh, o.preHigh)
                     && near (lowCut, o.lowCut) && near (lowGain, o.lowGain)
                     && near (highCut, o.highCut) && near (highGain, o.highGain)
@@ -17204,6 +17693,15 @@ namespace osui
                 return Part::none;
 
             const Zones z = zonesOf (plot_);
+
+            //  The strip owns its whole rectangle and has no handles inside it -
+            //  one gesture, three knobs, on two axes plus the wheel. Asked before
+            //  the tone geometry because it shares no pixels with it, and before
+            //  the room for the same reason; the order here is only about not
+            //  paying for a toneGeo() nobody asked for.
+            if (z.strip.getWidth() > 18.0f && z.strip.contains (at))
+                return Part::time;
+
             const ToneGeo geo = toneGeo (z.tone);
 
             if (geo.valid)
@@ -17256,6 +17754,8 @@ namespace osui
                                        fxview::liveValue (proc_, "reverb_", "reverb_delay"));
             s.chorus = juce::jlimit (0.0f, 1.0f,
                                      fxview::liveValue (proc_, "reverb_", "reverb_chorus_amount"));
+            s.chorusHz = std::pow (2.0f, juce::jlimit (-8.0f, 3.0f,
+                                     fxview::liveValue (proc_, "reverb_", "reverb_chorus_frequency")));
             s.width = juce::jlimit (0.0f, 2.0f,
                                     fxview::liveValue (proc_, "reverb_", "reverb_stereo_width"));
             s.spacing = spacingForSize (s.size);
@@ -17275,19 +17775,28 @@ namespace osui
         }
 
         static constexpr const char* kIdleTip =
-            "The room, from size, decay and stereo spread; the tone curve beside "
-            "it, from the pre filter and the two shelves";
+            "The time axis, from pre-delay and the chorus; the room, from size, "
+            "decay and stereo spread; the tone curve beside it, from the pre "
+            "filter and the two shelves";
         static constexpr const char* kLiveTip =
-            "Drag the room for size (across) and decay (up and down); the two "
-            "lines outside it are the stereo spread - drag either one; the squares "
-            "along the floor are the input band's two corners, the dots on the "
-            "curve are each shelf's corner (across) and depth (up and down); "
-            "double-click a handle to put it back, right-click to modulate";
+            "The strip on the left: drag across for chorus amount, up and down for "
+            "pre-delay, shift+drag or the wheel for the chorus rate; drag the room "
+            "for size (up and down) and decay (across); the two lines outside it "
+            "are the stereo spread - drag either one; the squares along the floor "
+            "are the input band's two corners, the dots on the curve are each "
+            "shelf's corner (across) and depth (up and down); double-click a "
+            "handle to put it back, right-click to modulate";
 
         Settings shown_;
         fxdrag::Pull pull_;
         Part drag_ = Part::none;
         Part hover_ = Part::none;
+
+        //  AxisLock's own state: where the gesture started and what it settled
+        //  on. Both are cleared on press and on release, so a stale lock can
+        //  never outlive the hand that made it.
+        AxisLock lock_ = AxisLock::none;
+        juce::Point<float> pressPos_;
 
         //  The signal behind the curve. Configured for this picture's own axes
         //  in the constructor - see the note there - and asked once a tick from
