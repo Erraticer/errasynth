@@ -1578,6 +1578,12 @@ void ErraSynthAudioProcessor::prepareToPlay (double sampleRate, int)
         lastRate = sampleRate;
     }
 
+    //  Back to zero with the engine's own buffers. setSampleRate above rebuilds
+    //  every effects ring (delay.cpp:46-49 makes a fresh StereoMemory, whose
+    //  offset starts at 0), so the counter has to start there too or the delay
+    //  picture would keep a phase the engine has thrown away.
+    audioSampleClock_.store (0, std::memory_order_relaxed);
+
     //  The engine's MIDI layer keeps its own copy of the MPE flags, and both
     //  paths that set them - a host restoring a project, and a brand new
     //  instance - write parameter values without ever reaching
@@ -5733,6 +5739,13 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
 
     const int totalSamples = buffer.getNumSamples();
     const int numChannels = getTotalNumOutputChannels();
+
+    //  One relaxed add per block, next to countAudioBlock and for a different
+    //  reader: FxDelayView derives the phase of the delay's write head from it
+    //  (see audioSampleClock in the header). Added before the block is
+    //  processed, because the head moves while it is being processed and the
+    //  picture must not be a block behind.
+    audioSampleClock_.fetch_add ((std::uint64_t) totalSamples, std::memory_order_relaxed);
 
     // host transport -> engine bpm / song position (tempo-synced LFOs and delays)
     bool hostPlaying = false;
