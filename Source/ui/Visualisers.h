@@ -15304,7 +15304,17 @@ namespace osui
 
             const double rate = proc_.getSampleRate();
             if (! (rate > 0.0))
-                return false;
+            {
+                //  No device yet: prepareToPlay has not run, so there is no clock
+                //  to divide by and the head has nowhere to stand. Clear the flag
+                //  rather than leave the last frame's answer in place - a stale
+                //  `true` here makes the poll repaint at 30 Hz for a picture that
+                //  never changes, and the trace claims a phase from a clock that
+                //  is not running.
+                const bool was = animating_;
+                animating_ = false;
+                return was;
+            }
 
             const std::uint64_t clock = proc_.audioSampleClock();
 
