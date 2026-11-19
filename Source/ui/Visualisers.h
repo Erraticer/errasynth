@@ -15257,7 +15257,10 @@ namespace osui
             if (z.barrel.getWidth() > 40.0f)
                 drawBarrel (g, z.barrel, shown_.running);
 
-            drawCurve (g, z.curve, shown_.running);
+            //  A card leaves the curve zone empty; an empty rectangle would make
+            //  drawCurve plot a zero-width axis, so it is not called at all.
+            if (z.curve.getWidth() > 1.0f)
+                drawCurve (g, z.curve, shown_.running);
 
             if (! shown_.running)
                 fxview::drawBypassed (g, r);
@@ -15446,10 +15449,11 @@ namespace osui
         //  whole way down and what changes as they fall is the level alone -
         //  which is what the fade was always meant to say.
         //
-        //  One ring per echo, so ring density still reads as a small room against
-        //  a hall, and the rings dim towards the floor because that is the level
-        //  falling away. Not animated: 30 Hz for as long as the pedal is on
-        //  screen is a lot of power for a rotation.
+        //  The rings are a ruler for the body's height, and they dim towards the
+        //  floor because that is the level falling away - see the block above
+        //  the loop for why they are no longer one per echo. Not animated: 30 Hz
+        //  for as long as the pedal is on screen is a lot of power for a
+        //  rotation.
         void drawBarrel (juce::Graphics& g, juce::Rectangle<float> r, bool lit)
         {
             if (r.getWidth() < 24.0f || r.getHeight() < 24.0f)
@@ -15501,24 +15505,26 @@ namespace osui
                                                      cx, botY, false));
             g.fillPath (volume);
 
-            // ---- one ring per echo -------------------------------------------
-            //  Two caps, not one. The first is the echo count itself, capped at
-            //  16: at 64 s with a 19 ms loop there are 3300 of them, and 3300
-            //  ellipses a pixel apart is not a room, it is a fill. Below that
-            //  cap the count *is* the ring spacing, which is size.
+            // ---- the rings ----------------------------------------------------
+            //  One axis per parameter, and the rings belong to the decay.
             //
-            //  The second cap is the height. A squat room (0.25 s, 19 ms echoes)
-            //  asks for 13 rings in 61 px of body, which is one every 4.7 px - at
-            //  that pitch the rings stop reading as separate echoes and the
-            //  cylinder turns into a coil (10:08 build, size 0 / decay 0.25 s).
-            //  So the body is asked how many rings fit at 7 px apart and the
-            //  smaller of the two wins. What this costs is the claim "ring count
-            //  == echo count" in short rooms: there the count is a drawing limit
-            //  rather than a number. Everywhere the room is tall enough to hold
-            //  them - which is most of the parameter range - nothing changes.
-            const int echoes = (int) std::round (t60 / juce::jmax (1.0e-4f, shown_.spacing));
-            const int fitAt7 = (int) (h / 7.0f);
-            const int rings = juce::jlimit (3, 16, juce::jmin (echoes, fitAt7));
+            //  Until the 12:10 build the count was the echo count
+            //  (`t60 / spacing`), which made the rings a second, contradictory
+            //  reading of size: a small room has 19 ms echoes and so drew a
+            //  dense cylinder, a big one has 306 ms echoes and drew three rings.
+            //  Width said "bigger", ink said "more"; erra read the ink and
+            //  reported size as inverted (2026-11-19). It is not - the engine
+            //  scales the loop 0.125x..2x with size (reverb.cpp:162-163) and the
+            //  knob prints that percent straight - but a picture that argues
+            //  with itself is a picture that is wrong.
+            //
+            //  So the rings are now a *drawing ruler*: one every 7 px of body,
+            //  3..16 of them. The body's height already is the tail, so a longer
+            //  tail gets more rings and a shorter one gets fewer, and size is
+            //  answered by exactly one thing on screen - how wide the room is.
+            //  7 px is the pitch at which two 1 px strokes still read as two
+            //  (measured on the 10:08 build, where 4.7 px fused into a coil).
+            const int rings = juce::jlimit (3, 16, (int) (h / 7.0f));
 
             for (int i = 1; i < rings; ++i)
             {
@@ -15615,10 +15621,16 @@ namespace osui
         {
             Zones z;
 
-            //  Below this two zones would each be a smudge: the card.
+            //  Below this two zones would each be a smudge: the card. It shows
+            //  the room and nothing else (erra, 2026-11-19: "上方的那个小窗块
+            //  能不能显示圆柱"). The curve was the wrong thumbnail there - at
+            //  230 px the stems fuse into a grey wash and the one thing the
+            //  window still says clearly is the shape of the room, which the
+            //  curve cannot draw at all. The curve keeps the detail band, where
+            //  there is room for its axis.
             if (r.getWidth() < 340.0f)
             {
-                z.curve = r;
+                z.barrel = r;
                 return z;
             }
 
@@ -15742,7 +15754,8 @@ namespace osui
             //  edge lands inside the upright's reach. Both are reachable corners
             //  of the range rather than accidents, and both cost the same fix -
             //  ask the two thin handles before handing the rest to the areas.
-            const bool onRow = at.y >= z.curve.getY() - 1.0f
+            const bool onRow = z.curve.getWidth() > 1.0f
+                            && at.y >= z.curve.getY() - 1.0f
                             && at.y <= z.curve.getBottom() + 1.0f;
 
             if (onRow && std::abs (at.x - g.preX) <= 7.0f)
