@@ -15119,7 +15119,7 @@ namespace osui
             //  any trace. A layout change clears the flag so the next paint
             //  republishes it, which is the case a probe cares about (the band
             //  re-splits when the knob drawer opens).
-            geoTraced_ = false;
+            geoPublished_ = false;
         }
 
         void mouseMove (const juce::MouseEvent& e) override
@@ -15307,14 +15307,30 @@ namespace osui
             const ToneGeo geo = toneGeo (r);
             const float axisY = geo.axisY;
 
-            //  Once per layout, and from the paint rather than from resized():
-            //  this is where the numbers are settled and where isShowing() is
-            //  finally true. A probe aims at the squares a hand would aim at
-            //  instead of solving the axis arithmetic a second time and being
-            //  wrong about the plot's 3 px inset and the tone zone's 6 px one.
-            if (moddrag::traceEnabled() && ! geoTraced_)
+            //  Once per layout *or per change of the numbers it carries*,
+            //  and from the paint rather than from resized(): this is where the
+            //  geometry is settled and where isShowing() is finally true. A
+            //  probe aims at the squares a hand would aim at instead of solving
+            //  the axis arithmetic a second time and being wrong about the
+            //  plot's 3 px inset and the tone zone's 6 px one.
+            //
+            //  Republished when the six values move, because the handles are
+            //  placed *from* those values: a probe that set a corner and then
+            //  clicked where the trace last said the handle was would be aiming
+            //  at where it used to be. Six comparisons, so a view whose
+            //  parameters are still costs nothing.
+            const bool stale = ! geoPublished_
+                            || geoPreLow_  != shown_.preLow  || geoPreHigh_ != shown_.preHigh
+                            || geoLowCut_  != shown_.lowCut  || geoLowGain_ != shown_.lowGain
+                            || geoHighCut_ != shown_.highCut || geoHighGain_ != shown_.highGain;
+
+            if (moddrag::traceEnabled() && stale)
             {
-                geoTraced_ = true;
+                geoPublished_ = true;
+                geoPreLow_  = shown_.preLow;  geoPreHigh_ = shown_.preHigh;
+                geoLowCut_  = shown_.lowCut;  geoLowGain_ = shown_.lowGain;
+                geoHighCut_ = shown_.highCut; geoHighGain_ = shown_.highGain;
+
                 moddrag::trace ("fxreverb  rect  screen " + getScreenBounds().toString()
                                 + "  local " + getLocalBounds().toString()
                                 + (geo.valid
@@ -16085,8 +16101,12 @@ namespace osui
         Part hover_ = Part::none;
 
         //  Whether this layout's handle positions have been written to the
-        //  trace yet. Cleared by resized(), set by the paint that follows.
-        bool geoTraced_ = false;
+        //  trace, and the six values they were written for. Cleared by resized()
+        //  and rewritten by the next paint.
+        bool geoPublished_ = false;
+        float geoPreLow_ = -1.0f, geoPreHigh_ = -1.0f;
+        float geoLowCut_ = -1.0f, geoLowGain_ = 1.0f;
+        float geoHighCut_ = -1.0f, geoHighGain_ = 1.0f;
     };
 
     // ---- a compressor's three transfer curves -------------------------------
