@@ -16002,7 +16002,7 @@ namespace osui
         {
             drag_ = Part::none;
             grabOff_ = { 0.0f, 0.0f };
-            lock_ = Lock::none;
+            lock_ = AxisLock::none;
             updateCursor (hitTest (e.position));
         }
 
@@ -16017,7 +16017,12 @@ namespace osui
                              const juce::MouseWheelDetails& w) override
         {
             if (! pull_.on() || w.deltaY == 0.0f || hitTest (e.position) != Part::time)
+            {
+                //  Everything else on this picture keeps the base class's wheel,
+                //  which is what the page's other views do with it.
+                EngineView::mouseWheelMove (e, w);
                 return;
+            }
 
             const float at = std::log2 (juce::jmax (1.0e-6f,
                                      engineRawValue (proc_, "reverb_chorus_frequency")));
