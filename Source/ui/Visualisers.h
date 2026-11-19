@@ -11295,6 +11295,51 @@ namespace osui
             //  copy", used by whoever is drawing.
             static constexpr float kMinWidth = 200.0f;
 
+            //  ---- where the columns and the heights are measured -------------
+            //  The defaults are the page's own axis and window: 20 Hz .. 20 kHz
+            //  and +6 .. -78 dBFS, which is what the equaliser and the F.FX
+            //  pedal are read against. A caller whose picture is drawn on a
+            //  different pair moves them, and the reverb is the first that has
+            //  to: its tone curve starts at note 0 (8.18 Hz) and spans 30 dB,
+            //  so a spectrum left on the default scale would put 20 Hz eleven
+            //  percent of the way in - the same shape, a fifth of an octave to
+            //  the right of the curve above it - and clip every column louder
+            //  than -24 dBFS against the top of the frame.
+            //
+            //  Both clear the columns: a reading taken on one axis is not a
+            //  reading on another, and the first frame after a change would
+            //  otherwise draw yesterday's bins at today's x. Only construction
+            //  calls these, so nothing is lost.
+            void setAxis (double fLo, double fHi)
+            {
+                const double lo = juce::jmax (1.0, fLo);
+                const double hi = juce::jmax (lo * 2.0, fHi);
+
+                if (lo == fLo_ && hi == fHi_)
+                    return;
+
+                fLo_ = lo;
+                fHi_ = hi;
+
+                std::fill (shown_.begin(), shown_.end(), 0.0f);
+                lit_ = false;
+            }
+
+            void setWindow (float top, float floor)
+            {
+                const float t = top;
+                const float f = juce::jmin (floor, top - 1.0f);   // never a zero span
+
+                if (t == dbTop_ && f == dbFloor_)
+                    return;
+
+                dbTop_ = t;
+                dbFloor_ = f;
+
+                std::fill (shown_.begin(), shown_.end(), 0.0f);
+                lit_ = false;
+            }
+
             //  Returns true when the picture changed and the caller owes a
             //  repaint. `live` is the caller's "on screen and big enough".
             bool update (ErraSynthAudioProcessor& proc, bool live, const char* traceTag)
@@ -11334,9 +11379,12 @@ namespace osui
                 //  transform per order, and WaveFrame is FFT<11> on the engine's
                 //  side; sharing that instance with this 30Hz poll is a data
                 //  race inside juce::dsp::FFT. Nothing else in this tree
-                //  instantiates 13. Two SpectrumScopes can use it, because their
-                //  callers' `live` flags are never true at the same time - the
-                //  FX page opens one pedal drawer at a time.
+                //  instantiates 13. Three SpectrumScopes can use it - the EQ,
+                //  the F.FX pedal and (since 2026-11-19) the reverb - because
+                //  their callers' `live` flags are never true together: the FX
+                //  page shows one pedal at a time, and a pedal's card-sized copy
+                //  is either too narrow or has no tone zone to draw into, so it
+                //  reports false and never asks for the transform.
                 vital::FFT<kFftBits>::transform()->transformRealForward (fft_.data());
 
                 const auto* bins  = reinterpret_cast<const std::complex<float>*> (fft_.data());
@@ -11358,8 +11406,8 @@ namespace osui
                     //  1kHz, which is the reason for the count.
                     const double t0  = (double) b / (double) kCols;
                     const double t1  = (double) (b + 1) / (double) kCols;
-                    const double hz0 = kFMin * std::pow (kFMax / kFMin, t0);
-                    const double hz1 = kFMin * std::pow (kFMax / kFMin, t1);
+                    const double hz0 = fLo_ * std::pow (fHi_ / fLo_, t0);
+                    const double hz1 = fLo_ * std::pow (fHi_ / fLo_, t1);
 
                     int i0 = (int) std::floor (hz0 * (double) kFftSize / (double) fs);
                     int i1 = (int) std::ceil  (hz1 * (double) kFftSize / (double) fs);
@@ -11373,7 +11421,7 @@ namespace osui
 
                     const float db = 20.0f * std::log10 (peak * scale + 1.0e-9f);
                     const float target = juce::jlimit (0.0f, 1.0f,
-                                                       (db - kFloorDb) / (kTopDb - kFloorDb));
+                                                       (db - dbFloor_) / (dbTop_ - dbFloor_));
 
                     //  Both ends eased towards the reading. The first version was
                     //  `target > was ? target : was * 0.72f`: rise instantly,
@@ -11409,8 +11457,8 @@ namespace osui
                         if (shown_[(size_t) b] > shown_[(size_t) best])
                             best = b;
 
-                    const double peakHz = kFMin * std::pow (kFMax / kFMin,
-                                                            ((double) best + 0.5) / (double) kCols);
+                    const double peakHz = fLo_ * std::pow (fHi_ / fLo_,
+                                                           ((double) best + 0.5) / (double) kCols);
 
                     moddrag::trace (juce::String (traceTag)
                                     + "  fs " + juce::String (fs)
@@ -11489,6 +11537,11 @@ namespace osui
             std::vector<float> fft_;                                    // scratch, 2*kFftSize
             std::vector<float> shown_ = std::vector<float> ((size_t) kCols, 0.0f);
             bool lit_ = false;                                          // any column above zero
+
+            //  The axis the columns are cut on and the window their heights are
+            //  measured in. Const until construction says otherwise; see setAxis.
+            double fLo_ = kFMin, fHi_ = kFMax;
+            float  dbTop_ = kTopDb, dbFloor_ = kFloorDb;
         };
 
         inline bool running (ErraSynthAudioProcessor& proc, const std::string& gatePrefix)
@@ -15131,6 +15184,17 @@ namespace osui
         {
             setCaptionVisible (false);
             setTooltip (kIdleTip);
+
+            //  The signal behind the curve is measured on *this* picture's axes,
+            //  not on the page's. Left on SpectrumScope's defaults (20 Hz ..
+            //  20 kHz, +6 .. -78 dBFS) the same shape would land a fifth of an
+            //  octave to the right of the curve above it - this axis starts at
+            //  note 0 - and every column above -24 dBFS would be clipped flat
+            //  against the top of a window that only spans 30 dB.
+            spectrum_.setAxis (kToneFMin, kToneFMax);
+            spectrum_.setWindow (static_cast<float> (toneWindow().top),
+                                 static_cast<float> (toneWindow().bottom));
+
             syncFromEngine();
         }
 
@@ -15448,6 +15512,32 @@ namespace osui
                                 + " " + juce::String (s.highCut, 1)
                                 + " " + juce::String (s.highGain, 2));
 
+            //  ---- the signal behind the curve --------------------------------
+            //  Whatever is playing, faint, behind the response - the same
+            //  picture the EQ and the F.FX pedal carry, and the same transform
+            //  (fxview::SpectrumScope). What is decided here is only *when* to
+            //  ask, and it has to be before the early return below: a spectrum
+            //  moves on every tick whether a parameter did or not.
+            //
+            //  `live` is asked of zonesOf, not of the view's width. This view
+            //  exists twice on the page - the detail band draws the room *and*
+            //  the curve, the card-sized copy draws the room alone (the 340 px
+            //  split) - and a card reporting live would spend an 8192-point
+            //  transform on a rectangle nothing is drawn into. It also keeps the
+            //  shared FFT from being driven by two views at once.
+            //
+            //  The bus read here is the master's, which is at the *end* of the
+            //  chain: this is the sound after this pedal, not the sound arriving
+            //  at it. For a shelf that is the useful one - pull -6 dB and watch
+            //  the band go down - and for the pre filter it is a caveat worth
+            //  knowing: a corner that cuts everything is drawn on a curve whose
+            //  right-hand side is already silent.
+            const bool live = isShowing()
+                           && zonesOf (plot_).tone.getWidth() >= fxview::SpectrumScope::kMinWidth;
+
+            if (spectrum_.update (proc_, live, "revspec"))
+                repaint();
+
             if (s.sameAs (shown_))
                 return;
             shown_ = s;
@@ -15541,6 +15631,15 @@ namespace osui
                                      + "  high " + juce::String (geo.highDot.x, 1) + "," + juce::String (geo.highDot.y, 1)
                                      : juce::String ("  no tone zone")));
             }
+
+            //  First, so the grid and the curve are read on top of it: the
+            //  signal is context for the shape, not another shape. The same
+            //  order, and the same call, as the EQ's and the F.FX pedal's.
+            //
+            //  It runs to `axisY` and not to the bottom of the zone, because the
+            //  strip under the axis is where the decades are named - a column
+            //  growing through a word is a word nobody reads.
+            spectrum_.draw (g, r, axisY, accent_.base);
 
             g.setColour (osui::kBody.withAlpha (lit ? 0.18f : 0.11f));
             for (double hz = 100.0; hz < fxview::kFMax; hz *= 10.0)
@@ -16468,6 +16567,11 @@ namespace osui
         fxdrag::Pull pull_;
         Part drag_ = Part::none;
         Part hover_ = Part::none;
+
+        //  The signal behind the curve. Configured for this picture's own axes
+        //  in the constructor - see the note there - and asked once a tick from
+        //  syncFromEngine.
+        fxview::SpectrumScope spectrum_;
 
         //  Where on the handle this gesture was grabbed, in handle-minus-pointer
         //  pixels: a ring is grabbable ten pixels out, and without the offset a
