@@ -1012,6 +1012,23 @@ public:
     double uiBpm() const { return uiBpm_.load (std::memory_order_relaxed); }
     double uiPpq() const { return uiPpq_.load (std::memory_order_relaxed); }
 
+    //  Output samples processed since the engine was (re)started, and the sample
+    //  rate that number is counted in. Together they are the phase of every
+    //  free-running ring in the effects chain.
+    //
+    //  A delay is such a ring: `MemoryTemplate::push` advances its write head by
+    //  one sample per sample the chain sees (memory.h:56-57), `hardReset` clears
+    //  the contents without touching that head (memory.h:84-87), and only
+    //  `setMaxSamples` - a sample-rate change - rebuilds it (delay.cpp:46-49).
+    //  So "when did the next repeat arrive" is `clock / rate` modulo the period,
+    //  which is what FxDelayView animates on.
+    //
+    //  Counting *output* samples and not the engine's own: the chain may run
+    //  oversampled, but both the count and the period are in engine samples, so
+    //  the factor cancels in the modulo. That is also why this needs no new
+    //  engine readout and no change under /d/vital.
+    std::uint64_t audioSampleClock() const { return audioSampleClock_.load (std::memory_order_relaxed); }
+
     // A preset library root: a name the menu shows and the folder it scans.  The
     // synth's own tree is always a root; the three foreign libraries appear only
     // when their folder actually resolves, so a user who never installed Serum
@@ -1245,6 +1262,10 @@ private:
     // timer. See uiBpm() / uiPpq() above for why they are atomics.
     std::atomic<double> uiBpm_ { 0.0 };
     std::atomic<double> uiPpq_ { 0.0 };
+
+    // The delay picture's clock. See audioSampleClock(). Reset in prepareToPlay,
+    // which is also where the engine rebuilds its ring buffers.
+    std::atomic<std::uint64_t> audioSampleClock_ { 0 };
 
     ValueBridge* bypassParameter = nullptr;
     std::map<std::string, ValueBridge*> bridgeLookup;

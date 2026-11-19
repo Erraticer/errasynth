@@ -14568,6 +14568,11 @@ namespace osui
         {
             const Settings s = read();
 
+            //  Before the traces: they are the record of this frame, and the
+            //  frame's clock is part of what has to be recordable - a claim
+            //  about which dot is alight is otherwise untestable from outside.
+            const bool animMoved = animate (s);
+
             if (moddrag::traceEnabled() && isShowing())
                 moddrag::trace ("fxdelay  main " + juce::String (s.period, 4)
                                 + "  aux " + juce::String (s.periodAux, 4)
@@ -14582,6 +14587,16 @@ namespace osui
             if (moddrag::traceEnabled() && isShowing())
                 moddrag::trace (tapTrace (tracks (s)));
 
+            //  The animation's own numbers. `head` counts periods since the
+            //  processor was prepared and `phase` is where this frame sits inside
+            //  the current one, so "the ring is on the third dot" can be checked
+            //  against a head of 3 and a phase just past 0 rather than by eye.
+            if (moddrag::traceEnabled() && isShowing() && animating_)
+                moddrag::trace ("fxdelayanim  sec " + juce::String (animSec_, 3)
+                                + "  beat " + juce::String (animBeat_)
+                                + "  head " + juce::String (animHead_)
+                                + "  phase " + juce::String (animPhase(), 3));
+
             if (s.sameAs (shown_))
             {
                 //  A patch load can change the row's shape without changing
@@ -14589,6 +14604,14 @@ namespace osui
                 //  not allowed to skip the check. See RowKey.
                 if (! header_.isEmpty() && shapeKey() != rowKey_)
                     layoutChips();
+
+                //  The one poll this view never short-circuits: the repeats keep
+                //  arriving while every parameter stands still, and the ring has
+                //  grown between the last frame and this one even when no beat
+                //  fell in it.
+                if (animMoved)
+                    repaint();
+
                 return;
             }
             shown_ = s;
@@ -15047,10 +15070,25 @@ namespace osui
                 }
             }
 
+            //  Where the arrival is inside its period, or -1 when nothing is
+            //  running (a bypassed pedal, a period too short for 30 Hz, the
+            //  card's 83px copy). A negative phase means "draw the picture as a
+            //  still", which is exactly what this was before the clock existed.
+            const float phase = animPhase();
+
             for (auto& path : tr.paths)
             {
-                for (auto& t : path)
+                //  The head walks the chain the signal walks: one step per
+                //  period, in the order the repeats arrive. On a ping-pong that
+                //  is the zigzag itself, which is why the ring reads as the ball
+                //  bouncing rather than as a dot blinking.
+                const int n = (int) path.size();
+                const int head = n > 0 ? (((animHead_ % n) + n) % n) : -1;
+
+                for (int i = 0; i < n; ++i)
                 {
+                    const Tap& t = path[(size_t) i];
+
                     //  Silent repeats are kept in the model - the feedback handle
                     //  stands on one - but not drawn: a dot at feedback 0 would
                     //  say a repeat was heard when none was.
@@ -15062,12 +15100,40 @@ namespace osui
                     const float rad = 1.5f + 4.3f * t.level;
                     const juce::Colour c = t.lane == 1 ? rightCol : leftCol;
 
+                    //  How many periods ago this repeat arrived: 0 is the one
+                    //  landing now, 1 the one before it. Counted around the ring
+                    //  so the tail of the window is "older than the head" and not
+                    //  "still to come" - the picture holds the last n arrivals,
+                    //  not the first n.
+                    int steps = 0;
+                    if (head >= 0)
+                        steps = ((head - i) % n + n) % n;
+                    const float fresh = phase >= 0.0f
+                            ? std::pow (kAgeDecay, (float) steps)
+                            : 0.0f;
+
                     //  Damping takes the top off the later repeats as well as
                     //  darkening them, which is the same number the old picture
-                    //  drew as a shortening stem.
+                    //  drew as a shortening stem. `fresh` is the second sentence
+                    //  on top of it: how recently this one landed, which no
+                    //  parameter carries and only the clock knows.
                     const float dim = 1.0f - 0.35f * shown_.damping * (1.0f - t.level);
-                    g.setColour (c.withAlpha ((0.30f + 0.62f * t.level) * dim * alpha));
+                    const float ink = juce::jlimit (0.0f, 1.0f,
+                                                    0.30f + 0.62f * t.level + 0.26f * fresh);
+                    g.setColour (c.withAlpha (ink * dim * alpha));
                     g.fillEllipse (x - rad, y - rad, rad * 2.0f, rad * 2.0f);
+
+                    //  The ring only on the arrival itself, and only while it is
+                    //  still growing out of the dot: a ring that stayed put would
+                    //  be a second dot, and one at every repeat would be a
+                    //  pattern rather than an event.
+                    if (phase >= 0.0f && steps == 0)
+                    {
+                        const float grow = 2.5f + 9.0f * phase;
+                        g.setColour (c.withAlpha (0.55f * (1.0f - phase) * alpha));
+                        g.drawEllipse (x - rad - grow, y - rad - grow,
+                                       (rad + grow) * 2.0f, (rad + grow) * 2.0f, 1.4f);
+                    }
                 }
             }
 
@@ -15104,6 +15170,114 @@ namespace osui
         }
 
     private:
+        // ---- the picture's own clock ---------------------------------------
+        //
+        //  A delay's repeats arrive whether or not anything in the editor is
+        //  moving, so the only honest way to show them arriving is to run on the
+        //  engine's clock rather than on a counter of repaints. `animSec_` is
+        //  seconds of *output* the processor has produced since its last
+        //  prepareToPlay - the same count the delay's write head advances by
+        //  (PluginProcessor::audioSampleClock explains why the count and the
+        //  period can both be in output samples even when the chain runs
+        //  oversampled).
+        //
+        //  `animBeat_` is which period that lands in, and `animHead_` how many
+        //  periods have gone by; the two are separate because a period can be
+        //  long (4 s) and the head must not overflow while it waits.
+        double animSec_ = 0.0;
+        std::uint64_t animBase_ = 0;
+        double animRate_ = 0.0;
+        int animBeat_ = -1;
+        int animHead_ = 0;
+        bool animating_ = false;
+
+        //  Below this a repeat lands more often than the editor's 30 Hz poll can
+        //  show it (three frames a period at 100 ms), and what the eye gets is
+        //  not a pulse but a beat between the two rates - a dot that flickers at
+        //  whatever frequency the difference happens to make. Standing still is
+        //  the better answer; the shape is still there and the chip still says
+        //  how short it is. 1/32 at 140 BPM is 54 ms.
+        static constexpr double kMinAnimPeriod = 0.10;
+
+        //  How fast the ring fades behind the arrival. Pitch of the exponent, not
+        //  a time: one period's worth of steps should end at about a third, so
+        //  the head is unmistakable and the one before it is still visible as
+        //  "just happened".
+        static constexpr float kAgeDecay = 0.66f;
+
+        //  True when this tick moved the picture. The poll has to ask even on
+        //  frames where no parameter changed, which is the one place this view
+        //  does not follow the sameAs() short circuit the others use.
+        bool animate (const Settings& s)
+        {
+            //  The card's copy is 83px wide and shares this class: a ring on it
+            //  would be a dot with a halo round a dot, and fourteen of them
+            //  repainting at 30 Hz is the whole page's redraw budget spent on
+            //  something nobody can see.
+            if (! isShowing() || ! s.running || plot_.getWidth() < 200.0f)
+            {
+                const bool was = animating_;
+                animating_ = false;
+                return was;
+            }
+
+            const double rate = proc_.getSampleRate();
+            if (! (rate > 0.0))
+                return false;
+
+            const std::uint64_t clock = proc_.audioSampleClock();
+
+            //  A rate change rebuilds the engine's rings and starts their heads
+            //  at zero (delay.cpp:46-49). The picture has to start with them, or
+            //  it keeps a phase the engine no longer has.
+            if (std::abs (rate - animRate_) > 0.5)
+            {
+                animRate_ = rate;
+                animBase_ = clock;
+                animSec_ = 0.0;
+                animBeat_ = -1;
+            }
+
+            animSec_ = (double) (clock - animBase_) / rate;
+
+            if ((double) s.period < kMinAnimPeriod)
+            {
+                const bool was = animating_;
+                animating_ = false;
+                return was;
+            }
+
+            const int beat = (int) std::floor (animSec_ / (double) s.period);
+            if (animBeat_ < 0)
+                animBeat_ = beat;      // first tick: take the phase, do not count it
+
+            if (beat != animBeat_)
+            {
+                animHead_ += beat - animBeat_;
+                animBeat_ = beat;
+            }
+
+            animating_ = true;
+
+            //  Every tick the ring has grown, so every tick is a new picture -
+            //  even the 29 that carry no beat. This is the repaint this view
+            //  would otherwise skip.
+            return true;
+        }
+
+        //  Where the arrival stands inside its period, 0..1. Drawn from here
+        //  rather than from a frame counter so the ring's growth is in seconds
+        //  and a 4 s delay's ring creeps instead of flicking.
+        float animPhase() const
+        {
+            if (! animating_ || ! (shown_.period > 0.0f))
+                return -1.0f;
+
+            const double p = (double) shown_.period;
+            const double frac = animSec_ - std::floor (animSec_ / p) * p;
+            return (float) juce::jlimit (0.0, 1.0, frac / p);
+        }
+
         //  Eighteen of the band's 131 pixels, the same row the distortion takes.
         //  It was 16 when the chips were drawn at 9px; the word is a title now
         //  (fxview::kChipFont) and a 14px chip was cropping it. The two pixels
