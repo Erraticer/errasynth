@@ -1529,3 +1529,110 @@ tick  half = jlimit (4.0f, 6.0f, W * 0.09f);
 
 三目标 `exit=0`，`errorC=0` / `errorLNK=0`。戳 `f8a601d`（新 1 次、旧 0 次）。
 md5：exe `91198305` / vst3 `c82bbb7f` / dll `b833561c`。**未装机。**
+
+## 二十四、2026-11-20 00:0x：shelf 圆点改回自由二维（Shift 才锁轴）+ chorus 频率二次 log2
+
+### 24.1 起因
+
+erra 截了曲线上的两个圆点（LOW/HIGH SHELF 的转角+增益）：
+「上面那两个只能单向挪动（横向或竖向），希望可以自由移动」。
+
+罪魁是第二十二节刚加的 `AxisLock`：它把 shelf 的每次手势按下 3 px 后**永久**锁到主轴，
+于是圆点只能沿一条线走。当初加它是为了解决「调增益顺带把转角带偏」的耦合，
+但锁死的代价比耦合更先被手感觉到 —— 一个斜着拖不动的点，读起来是**卡住**，不是**精准**。
+
+### 24.2 改法：轴变成修饰键，而不是策略
+
+```cpp
+if (isShelf (drag_))
+{
+    if (e.mods.isShiftDown())     // 按住 Shift：按位移较大的轴锁定
+    {
+        const float ax = std::abs (e.position.x - pressPos_.x);
+        const float ay = std::abs (e.position.y - pressPos_.y);
+        lock_ = ax >= ay ? AxisLock::x : AxisLock::y;
+    }
+    else
+        lock_ = AxisLock::none;   // 默认：两轴同时跟手
+}
+```
+
+- 轴判定**每帧重算**，不再一次性 commit：中途松开 Shift 立刻恢复自由。
+- **删掉 3 px 死区**。原来那 3 px 是为了让「点一下抖一像素」不动值；但绝对映射下
+  1 px 抖动就是 1 px 移动，这是诚实的，比「手势开头先无视手」便宜。
+
+### 24.3 探针先被修了两处（否则量的是探针自己）
+
+第一次跑 F1–F7 得到 F1 0.60 / F7 直接撞上限，两例互相矛盾。另写 `_rev_shelf_diag.py`
+直接问 app：把 cutoff 扫 40/60/90/110/125，比对**绘制出来的圆点 x**与**映射算出的 x**：
+
+| cutoff | 圆点 x | 应有 x | 差 |
+|---|---|---|---|
+| 40 | 341.0 | 341.0 | −0.0 |
+| 90 | 416.2 | 416.2 | −0.0 |
+| 125 | 468.8 | 468.8 | +0.0 |
+
+差全为 0 ⇒ 绘制与映射完全一致，不是代码问题。再用**正确落点**压一次，`grabOff` 只有
+(−1.8, 0.8)，横拖 +57.2（撞 128 上限）、斜拖 dx +24.0 / dy +9.3 —— 两轴都 1:1。
+
+所以问题在探针：`_rev_follow_drag.py` 只在**开头**前置一次窗口。第二、三次跑里
+F4–F7 的参数一个都没变（完全没收到按压），是第一轮里 F1/F7 的落点偏了。
+两处修正：
+
+- `press()` 包装：**每次**手势前重新 `focus(hwnd)`（原来只在前置一次）；
+- `gesture()`：按下后保持 0.12 → **0.25 s**，步数 10 → 14 —— 0.12 s 时视图偶尔
+  整场都没收到按下，后面每个用例都报「参数没动」，看着像拖拽坏了。
+
+### 24.4 七例结果（`--tag free2d_d`）
+
+```
+F1 PASS dot dx 57.2 / 60 hand  ratio 0.95  cutoff 90 -> 128（撞上限，故不是 1.00）
+F2 PASS dot dy 8.0  /  8 hand  ratio 1.00  gain -1.00 -> -4.92
+F3 PASS dot dx 29.3 / 30 hand  ratio 0.98
+F4 PASS width 1.998（拖到板边）
+F5 PASS decay 0.00 -> 3.16   want 2.52（+8 px）
+F6 PASS size  0.500 -> 0.356 want 0.357（−10 px）
+F7 PASS diagonal +24,+9 -> dot dx +24.0 dy +9.3 | cutoff 90->106  gain -1.00 -> -3.24
+7/7
+```
+
+★ **F7 是这一版存在的理由**：旧行为下它的 dx 或 dy 必有一个是 0.0。
+单轴用例（F1/F2）永远分不出「自由」和「锁轴」——两者在纯横/纯竖上都完美。
+
+### 24.5 顺带挖出一个真 bug：chorus 频率取过两次 log2
+
+跑 `_rev_strip_drag.py` 四例（这条线之前从没跑过）时 T3 失败：
+
+```
+T3 FAIL  freq -2.00 -> -8.00  want ~-1.00 (shift + 20 px down)
+```
+
+`reverb_chorus_frequency` 本身存的就是**八度指数**（−8..3 表示 2⁻⁸..2³ Hz），
+`read()` 里 `pow(2, raw)` 才变成 Hz 交给绘制。而 `dragTime` 的 shift 分支和滚轮
+都对它又取了一次 `log2`：raw ≤ 0 时 log2 得到 −19.9，`jlimit(-8, 3)` 直接压到下限 ——
+**shift 拖拽和滚轮这两条路都会一步掉到最慢**。
+
+改为直接使用 raw：
+
+```cpp
+const float at = engineRawValue (proc_, "reverb_chorus_frequency");   // 已经是八度
+```
+
+同一轮里 T1 / T2 / T4 通过：
+
+```
+T1 PASS amount 0.224 -> 0.390  want 0.390 (+20 px across, 1.8 * 66.8)
+T2 PASS delay  0.000 -> 0.055  want 0.055 (+20 px down)
+T4 PASS 双击三项回默认 0.224 / 0.000 / -2.00
+```
+
+⚠ **T3 的修复尚未复验**：修完重跑探针时命中一次控制端口竞态（端口已发布、监听未起，
+`ConnectionRefusedError`），随后该命令被安全策略拦下，没有重试。按代码路径推算
+（raw −2 + dv 1.0 = −1，仍在 −8..3 内）应当落在 −1，但**这一条是推断，不是实测**。
+
+### 24.6 构建
+
+三目标 `exit=0`。第一次 `_build3` 里 Standalone 出现一次 `LNK1104`
+（`PluginProcessor.cpp.obj` 被占，另一个组同时在用 `C:/osb`），单独重链后干净通过。
+戳 `3209b29`（= 合并进 main 时的 HEAD）。md5：exe `cc99c1f9` / vst3 `a8caf364` / dll `51eb4528`。
+**00:11 已装机**（备份 `.bak-0011`）。
