@@ -17372,20 +17372,7 @@ namespace osui
             //  px, which is 47 px per decade and less than SpectrumScope's own
             //  kMinWidth - the spectrum it carries would switch itself off. The
             //  strip is what buys the middle, and it buys it on the left only.
-            //  0.36 of the height was 45 px on the 486 x 125 plot, and erra read
-            //  it as too narrow (2026-11-19: 最左侧的那个是不是有点窄了). It was
-            //  drawn to be a *ruler* - a line with a wave on it - and 43 px of
-            //  inner width left the chorus swing at 18 px, which is a vibration
-            //  rather than a wave. 0.50 gives 62 px of zone, 60 of inner width,
-            //  a 25 px swing, and still 10 px of headroom over the curve's floor
-            //  (see below): the tone zone lands at 210 px against
-            //  SpectrumScope::kMinWidth = 200.
             //
-            //  Not wider than this. At 72 px the tone zone falls to 199 and the
-            //  spectrum behind the curve switches itself off - the one thing on
-            //  this page that cannot be traded for width.
-            const float stripW = juce::jlimit (46.0f, 72.0f, r.getHeight() * 0.50f);
-
             //  The band the room lives in. The width term used to lose to the
             //  height one on this page - 486 x 125 local, so `0.34 * W` (165) and
             //  `1.35 * H` (169) came out within four pixels of each other and the
@@ -17401,13 +17388,35 @@ namespace osui
             //  not live in.
             const float bodyW = juce::jmin (r.getWidth() * 0.42f, r.getHeight() * 1.9f);
 
+            //  0.36 of the height was 45 px on the 486 x 125 plot, and erra read
+            //  it as too narrow (2026-11-19: 最左侧的那个是不是有点窄了). It was
+            //  drawn to be a *ruler* - a line with a wave on it - and 43 px of
+            //  inner width left the chorus swing at 18 px, which is a vibration
+            //  rather than a wave.
+            //
+            //  Two numbers, because this zone has two limits. The first is how
+            //  wide a time axis wants to be for its own sake: 0.55 of the
+            //  picture's height, capped at 78. The second is what the *curve* can
+            //  spare - the tone zone has to keep SpectrumScope::kMinWidth (200)
+            //  plus the 5 px of padding it carries on each side, or the spectrum
+            //  behind the shape stops being drawn at all. Taking the smaller of
+            //  the two lets the strip grow on this band (72 px, tone 203) without
+            //  being able to strangle the signal on a narrower one: a 460-wide
+            //  window would shrink the strip to 57 rather than starve the
+            //  spectrum, which is the failure this zone must not be able to cause.
+            const float curveFloor = 200.0f + 10.0f;
+            const float stripMax = juce::jmax (46.0f, r.getWidth() - bodyW - curveFloor);
+            const float stripW = juce::jmin (juce::jlimit (46.0f, 78.0f, r.getHeight() * 0.55f),
+                                             stripMax);
+
             z.strip = r.removeFromLeft (stripW).reduced (1.0f, 0.0f);
             z.barrel = r.removeFromLeft (bodyW).reduced (2.0f, 0.0f);
 
-            //  Five, not six. The curve lost 62 px to the strip and its decades
-            //  are already the tightest thing in the picture: 210 px of zone is
-            //  the floor it can take before SpectrumScope::kMinWidth (200) stops
-            //  the signal behind the shape from being drawn at all.
+            //  Five, not six. This padding is also the reserve the strip's own
+            //  cap is written against (`curveFloor` above), so the two numbers
+            //  have to move together: whatever this is, the tone zone is left
+            //  with width - strip - room - 2 * this, and past 200 the spectrum
+            //  behind the shape stops being drawn at all.
             z.tone = r.reduced (5.0f, 0.0f);
             return z;
         }
