@@ -19584,6 +19584,21 @@ namespace osui
         {
             setCaptionVisible (false);
             setIdleTip ("The all-pass notches the phaser makes, from its own frequency and feedback");
+
+            //  The signal behind the curve is cut on *this* picture's axis, not
+            //  on the page's. The x of this curve is the shader's own
+            //  position.x, which runs midi 8..137 (filterdraw::cutoffRatio) -
+            //  12.98 Hz to 22.35 kHz - where the EQ's axis is the page's 20 Hz
+            //  .. 20 kHz. Left on the default, the same shape would land most of
+            //  an octave to the left of the curve drawn over it.
+            //
+            //  The reverb was the first picture to need this (its tone curve
+            //  starts at note 0); this is the same move with this axis's own two
+            //  ends, taken from the constants the curve is built from so the two
+            //  cannot drift apart.
+            spectrum_.setAxis (filterdraw::hzForMidiNote (filterdraw::kShaderMinMidiNote),
+                               filterdraw::hzForMidiNote (filterdraw::kShaderMaxMidiNote));
+
             syncFromEngine();
         }
 
@@ -19763,6 +19778,24 @@ namespace osui
                                 + "  mix " + juce::String (s.mix, 3)
                                 + "  running " + juce::String (s.running ? 1 : 0));
 
+            //  ---- the signal behind the curve --------------------------------
+            //  Whatever is playing, faint, behind the response: the same call the
+            //  EQ, the F.FX pedal and the reverb make, on this picture's axis
+            //  (see the constructor). Asked before the early return below,
+            //  because a spectrum moves on every tick whether a parameter did or
+            //  not.
+            //
+            //  `live` is the picture's width, not the view's. This view exists
+            //  twice on the page - the detail band and the 83px card - and a
+            //  card reporting live would spend an 8192-point transform on a
+            //  rectangle no column is drawn into, and would drive the shared
+            //  FFT<13> from two places at once.
+            if (spectrum_.update (proc_,
+                                  isShowing()
+                                    && plot_.getWidth() >= fxview::SpectrumScope::kMinWidth,
+                                  "phasspec"))
+                repaint();
+
             if (s.sameAs (shown_))
             {
                 //  A patch load can change the row's shape without changing
@@ -19834,6 +19867,12 @@ namespace osui
             // This one needs no solving: vital's line_data_ x is 2t-1 over the
             // whole width (phaser_section.cpp:50), so the shader's x is just the
             // plot's own -1..1.
+
+            //  First, so the grid and the curve are read on top of it: the signal
+            //  is context for the shape, not another shape. Same order, and the
+            //  same call, as the EQ's, the F.FX pedal's and the reverb's.
+            spectrum_.draw (g, r, r.getBottom(), accent_.base);
+
             juce::Path p;
             const int steps = juce::jmax (32, (int) r.getWidth());
             for (int i = 0; i <= steps; ++i)
@@ -20118,6 +20157,7 @@ namespace osui
         int hot_ = -1;
         bool selftest_ = false;
         RowKey rowKey_;                 // the values `chips_` was built from
+        fxview::SpectrumScope spectrum_;    //  the signal behind the curve
     };
 
     // ---- SHIFT: the two channels' offsets -----------------------------------    //
