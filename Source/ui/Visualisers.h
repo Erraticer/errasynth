@@ -12302,8 +12302,9 @@ namespace osui
             //  Across is the curve's own corner rather than the parameter's
             //  fraction of its range: the picture draws frequency logarithmically
             //  and a dot at the linear fraction would sit off the corner it
-            //  names. Up is the vertical parameter's fraction, because that axis
-            //  is not drawn from anything the curve has a landmark for.
+            //  names. Up is the vertical parameter's fraction, drawn on the
+            //  corner's own rail, because that axis is not drawn from anything
+            //  the curve has a landmark for - and on a resonance it cannot be.
             //  ★ The handle sits on the *parameter*, not on the driven value the
             //  curve is drawn from. Both halves of this used to disagree: the
             //  vertical one read normOf (the raw control) while the horizontal
@@ -12320,28 +12321,28 @@ namespace osui
             const float x = juce::jlimit (plot_.getX(), plot_.getRight(),
                                           fxview::xForHz (plot_, (double) fxview::hzForNoteValue (rawNote)));
 
-            //  ★ On the curve, not at the resonance's fraction of its range.
-            //  The fraction version put the ring in the middle of the picture
-            //  while the corner it named sat up at the pass band - a dot with no
-            //  visible relationship to the line, which is why the picture read
-            //  as something you look at rather than something you pull.
+            //  ★ The height is the *parameter*'s fraction, and the corner
+            //  carries it on a rail (drawCornerRail). This replaces "the ring
+            //  sits on the curve", which was the answer here for two months and
+            //  is wrong for this pedal for a reason that only became measurable
+            //  once the filter's own feedback was read as feedback: past
+            //  resonance 0.866 a Sallen-Key's loop gain reaches unity and its
+            //  peak goes to *infinity*, so a window with a top can only ever
+            //  draw the first part of the travel. Measured 2026-11-20 on the
+            //  installed build: the ring climbed 30dB (about 50px of a 119px
+            //  picture) and then stopped, while 0.43dB - 0.75px - of it
+            //  separated "a filter" from a siren at -20dBFS that never stops
+            //  (docs/G3_MEASUREMENTS.md §29). A dot that stops moving while the
+            //  sound turns into an oscillator is the worst possible trade.
             //
-            //  Both coordinates are computed from the *parameters*, for the same
-            //  reason the horizontal one is: a handle is the number the drag
-            //  writes, and a handle placed from a smoothed audio readout lags the
-            //  hand. Without modulation the two are equal, so the dot sits
-            //  exactly on the line; with an LFO the curve swings past a dot that
-            //  stays where the knobs are, and it stays on the drawn line at its
-            //  own frequency rather than leaving the picture.
-            const float hzAt = fxview::hzForNoteValue (rawNote);
-            Settings base = shown_;
-            base.hz   = hzAt;
-            base.reso = engineRawValue (proc_, down);
-
-            const float y = secondParam_ == "resonance"
-                              ? fxview::yForDb (plot_, responseDbAt (base, (double) hzAt),
-                                                fxview::DbWindow::filterMagnitude())
-                              : plot_.getY() + plot_.getHeight() * (1.0f - fxview::normOf (proc_, down));
+            //  A handle glued to the pointer for the whole range and a handle
+            //  glued to a curve that leaves the top of the window cannot both be
+            //  true, so on the picture the handle wins: 1px of hand is 1/height
+            //  of the range, which is exactly what moveGrab writes, and the
+            //  rail's tick says where the model stops being a filter. The
+            //  horizontal half is untouched - it is drawn from the parameter
+            //  through the plot's own log-frequency map.
+            const float y = plot_.getY() + plot_.getHeight() * (1.0f - fxview::normOf (proc_, down));
 
             setGrabs ({ { { x, y }, { across, down }, across, "cutoff" } });
         }
@@ -12370,19 +12371,17 @@ namespace osui
 
             if (delta.y != 0 && ! axes.down.empty())
             {
-                //  ★ The vertical axis stays a fraction of the *parameter*
-                //  rather than of the picture, and that is a deliberate
-                //  exception to everything above. Bisecting the curve for a
-                //  1:1 vertical drag was tried and measured: the resonance's
-                //  whole travel is about 22px of a 125px plot (the level window
-                //  spans 66dB, a peak reaches 12 of them), so a 40px drag asked
-                //  for more than the axis could give and slammed the parameter
-                //  to 1.0 after 10px of visible movement. A handle that is on
-                //  the line and a vertical drag that is one pixel per pixel
-                //  cannot both be true on this picture; the line wins, because
-                //  being able to see the handle is what makes the picture worth
-                //  dragging at all. Precision went to the wheel instead - see
-                //  wheelGrab, one notch for 2%.
+                //  ★ The vertical axis is a fraction of the *parameter*, one
+                //  pixel per pixel of the plot's height - and since 2026-11-20
+                //  the handle is drawn in that same fraction on the corner rail,
+                //  so the dot tracks the hand exactly. That pair used to be
+                //  impossible: the handle rode the curve, and the resonance's
+                //  whole travel was about 22px of a 125px plot (a level window
+                //  spans 72dB, a peak reaches 30 of them), so a 40px drag asked
+                //  for more than the axis could give and slammed the parameter to
+                //  1.0 after 10px of visible movement. The rail is what makes
+                //  both true at once - see drawCornerRail - and the wheel is
+                //  still there for finer work, one notch for 2%.
                 moved = fxview::nudge (proc_, axes.down,
                                        -(float) delta.y * fxview::rangeOf (axes.down)
                                            / juce::jmax (1.0f, plot_.getHeight())) || moved;
@@ -12906,7 +12905,12 @@ namespace osui
 
                 //  The dot stays: a switched-out filter still has a cutoff, and
                 //  the point of a handle is that the picture can be edited
-                //  wherever it is drawn.
+                //  wherever it is drawn - and so does its rail, or the dot would
+                //  be a ring hanging in the fill with nothing under it.
+                const float bx = xFor ((double) shown_.hz);
+                if (bx > r.getX() && bx < r.getRight())
+                    drawCornerRail (g, r, bx);
+
                 if (! grabs().empty())
                     fxview::drawHandle (g, grabs()[0].at, accent_.base, hovered() == 0);
                 return;
@@ -12929,13 +12933,95 @@ namespace osui
             // The corner, so the number in the caption has somewhere to be.
             const float cx = xFor ((double) shown_.hz);
             if (cx > r.getX() && cx < r.getRight())
-            {
-                g.setColour (accent_.tip.withAlpha (0.8f));
-                g.drawVerticalLine ((int) cx, r.getY(), r.getBottom());
-            }
+                drawCornerRail (g, r, cx);
 
             if (! grabs().empty())
                 fxview::drawHandle (g, grabs()[0].at, accent_.base, hovered() == 0);
+        }
+
+        //  ---- the corner, and the resonance that lives on it ----------------
+        //
+        //  A vertical line at the cutoff has always been on this picture; on the
+        //  pedal it also carries the *resonance*, which has nowhere else to go.
+        //  The curve cannot hold it: the peak is a magnitude, the window has a
+        //  top, and past the model's unity point the peak is infinite - so the
+        //  ring stops climbing while the parameter keeps going, and the last 13%
+        //  of a drag that turns a filter into an oscillator is under one pixel
+        //  of drawn movement. The corner line is the one place in this picture
+        //  with the whole height available, so it becomes the rail: track for the
+        //  range, fill for the amount, the ring for the value.
+        //
+        //  Read-only pictures keep the plain line: the FILTER column edits
+        //  through its controls and reads the shape here, and a fader it cannot
+        //  pull would be furniture.
+        void drawCornerRail (juce::Graphics& g, juce::Rectangle<float> r, float cx)
+        {
+            if (grabs().empty())
+            {
+                g.setColour (accent_.tip.withAlpha (0.8f));
+                g.drawVerticalLine ((int) cx, r.getY(), r.getBottom());
+                return;
+            }
+
+            g.setColour (osui::kBody.withAlpha (0.16f));
+            g.fillRect (juce::Rectangle<float> (cx - 0.5f, r.getY(), 1.0f, r.getHeight()));
+
+            //  The tick is where this model's own feedback reaches unity - above
+            //  it the pedal is an oscillator, not a filter, and that has been
+            //  true of every filter here since it was lifted from vital. Only the
+            //  two models whose unity point has been measured get one: a tick in
+            //  the wrong place is worse than no tick. See unityResonance.
+            if (const double unity = unityResonance(); unity > 0.0 && unity < 1.0)
+            {
+                const float uy = railY (r, (float) unity);
+                g.setColour (osui::kBody.withAlpha (0.5f));
+                g.fillRect (juce::Rectangle<float> (cx - 3.5f, uy - 0.5f, 7.0f, 1.0f));
+            }
+
+            const float hy = grabs()[0].at.y;
+            g.setColour (accent_.base.withAlpha (hovered() == 0 ? 0.55f : 0.75f));
+            g.fillRect (juce::Rectangle<float> (cx - 1.5f, hy, 3.0f,
+                                                juce::jmax (0.0f, r.getBottom() - hy)));
+        }
+
+        static float railY (juce::Rectangle<float> r, float fraction)
+        {
+            return r.getY() + r.getHeight() * (1.0f - juce::jlimit (0.0f, 1.0f, fraction));
+        }
+
+        //  Where the model stops being a filter, as a resonance fraction.
+        //
+        //  Both numbers are the engine's own arithmetic with the knob solved for
+        //  unity, and both were then confirmed by ear-side measurement on the
+        //  installed build (docs/G3_MEASUREMENTS.md §29): the Analog pedal is
+        //  quiet at 0.85 and self-oscillates at 0.88 (0.866 predicted), the
+        //  Ladder is quiet at 0.95 and sings at 0.98 (0.976 predicted). The other
+        //  models map the knob through their own curves and have not been
+        //  measured, so they get no tick rather than a guess.
+        double unityResonance() const
+        {
+            const int model = shown_.model;
+            const int style = shown_.style;
+
+            //  Sallen-Key: resonance_ = 2.15*sqrt(r) (sallen_key_filter.cpp:249-250),
+            //  and this topology oscillates at resonance_ = 2 (Q = 1/(2 - k)).
+            if (model == 0)
+                return 4.0 / (2.15 * 2.15);
+
+            //  Ladder: resonance_ = 0.001 + 4.099*r, oscillates at 4.0... except
+            //  that from 24dB up the knob bends through a sine
+            //  (ladder_filter.cpp:105-109), which puts unity at 0.860 instead.
+            if (model == 2)
+            {
+                const double kMax = 4.099, kMin = 0.001;
+                if (style == 0)
+                    return (4.0 - kMin) / kMax;
+
+                return 2.0 / juce::MathConstants<double>::pi
+                     * std::asin (juce::jlimit (0.0, 1.0, (4.0 - kMin) / kMax));
+            }
+
+            return 0.0;
         }
 
     private:
