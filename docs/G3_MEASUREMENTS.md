@@ -1721,3 +1721,99 @@ dll `36ff1456`。**01:05:34 装机**（归档 `D:/errasynth-archive/installed-ba
 并开始构建 ⇒ 本机这一版是 `b6beaad`，G2 那版装上去会覆盖成 `d04ef46`（含本节改动）。
 **全组共用一棵构建树、共用 `Visualisers.h`，装机窗口永远在追 HEAD —— 装完顺手核一次
 `INSTALLED.json` 的 `head` 与产物里的戳是否一致，不一致就是别人刚推过去的。**
+
+---
+
+## 二十六、调制跟随审计：EQ / F.FX / REV / CHOR（2026-11-20）
+
+### 26.1 症状
+
+别的 FX 踏板报了同一件事：**给旋钮挂上 LFO，旋钮跟着动，旋钮旁边的图不动**。
+按说两者必须是同一个数——图是拿旋钮的值画的。
+
+机制一句话：旋钮读的是**驱动值**（`ControlKnob::syncFromEngine` → `engineDrivenValue`
+→ `drivenControlValue`），而视图若读 `engineRawValue`，拿到的是"用户拧的那个值"。
+调制是在 mono 链路里**加进去**的，`raw` 永远不动 ⇒ 图就钉在原地。
+共用的答案是 `fxview::liveValue(proc, gatePrefix, name)`：效果在跑就给驱动值，
+效果关掉/不运行就回落到旋钮值（这个回落是有意的，见 `drivenControlValue` 的注释）。
+
+### 26.2 量具：一个静态源，三个数
+
+`_ws/_fx_mod_probe.py`，纯控制端口，不动鼠标（erra 可能正在用机器）：
+
+- 源用 **`macro_control_1`** 手扫 0 / 0.5 / 1，而不是自由跑的 LFO —— 三次的数是可比的，
+  不用去做相关性；
+- 每次同时读三个：`knob(raw)` 必须不动、`knob(driven)` 必须动、`drawn` 必须动；
+- `drawn` 来自视图自己在 `syncFromEngine` 里打的那行 trace（`fxchorus` / `fxstack` /
+  `filtercurve` / `fxreverb`），而那行正是从**画图用的同一个 Settings** 打出来的 ——
+  所以 trace 动了就等于图动了，不必截图（G1 在 `docs/G1_MEASURED.md` §22 用的同一招）。
+
+三个坑，都踩过：
+
+1. **静音下全是假的**。`drivenControlValue` 在 `voices <= 0` 时直接返回 fallback
+   （PluginProcessor.cpp 那条早退：没有声部时 mono 链路不再重算，缓冲区会永远留着
+   LFO 最后一个值）。不按着音去测，EQ/F.FX/REV 也全是"不跟随"。探针每个用例先
+   `note on 60`，扫完再 `allOff`。
+2. **`findall` 单组返回字符串**。`hits[-1][0]` 取的是首字符——0.350 读成 0.0、
+   1.380 读成 1.0，七例一起报"图像钉死在 0"，看起来像全坏。
+3. **端口发布早于监听**：新实例第一个 `call` 会 `ConnectionRefusedError`，
+   每个调用重试 10 次 × 0.4 s。
+
+### 26.3 修前：七例，2 个真的坏
+
+```
+CHOR.depth   FAIL knob(raw) 0.350 -> 0.350  knob(driven) 0.350 -> 0.950  drawn depth 0.350 -> 0.350
+CHOR.delay1  FAIL knob(raw) -9.500 -> -9.500 knob(driven) -9.500 -> -6.886 drawn d1 ms 1.380 -> 1.380
+EQ.bandgain  PASS drawn gain 0.000 / 9.000 / 15.000
+F.FX.cutoff  PASS drawn hz 261.630 / 548.000 / 1147.830
+F.FX.reso    PASS drawn reso 0.200 / 0.500 / 0.800
+REV.size     PASS drawn size 0.200 / 0.500 / 0.800
+REV.shelf    PASS drawn lowGain dB -5.000 / -2.900 / -0.800
+```
+
+★ **EQ、F.FX、REV 本来就是对的**：三者画图的每个量都从 `read()`/`readSettings()`
+出来，而那两个函数早就走 `liveValue`（第二十一节之后陆续换的）。filter 相关的两条
+（F.FX 的 cutoff 与 resonance、REV 的两个 shelf）单独测了，都跟。
+
+★ **CHOR 是唯一的漏**：`FxChorusView::read()` 的三行是 `engineRawValue`
+（`delay_1` / `delay_2` / `mod_depth`），所以旋钮从 0.350 走到 0.950 时，泳道还停在
+1.38 ms。
+
+### 26.4 修
+
+```cpp
+s.delay1 = fxview::liveValue (proc_, gatePrefix_, gatePrefix_ + "delay_1");
+s.delay2 = fxview::liveValue (proc_, gatePrefix_, gatePrefix_ + "delay_2");
+s.depth  = fxview::liveValue (proc_, gatePrefix_, gatePrefix_ + "mod_depth");
+```
+
+`voices` 仍是 raw：那是**数**，是挑的不是扫的（和 `model`/`style`/`sync` 同一类）。
+
+### 26.5 修后：7/7
+
+```
+CHOR.depth   PASS drawn depth 0.350 / 0.650 / 0.950     （= knob driven）
+CHOR.delay1  PASS drawn d1 ms 1.380 / 3.420 / 8.450     （2^-6.886 s = 8.45 ms）
+EQ / F.FX ×2 / REV ×2  同上，未变
+```
+
+`drawn` 与 `knob(driven)` 逐格相等 —— 图现在画的正是旋钮显示的那个数。
+
+### 26.6 构建与装机
+
+`_ws/_syntax_check_g3.py` 单 TU 通过 → 提交 `0e75e86` → 并入 main → configure 写戳
+→ 三目标。第一次 Standalone 有一个 TU 报
+`C1083: 无法打开包括文件 "Visualisers.h"`（`ParamPanel.h:13`），紧接着的 VST3 / VST
+同一个头文件编过 —— 是另一个组当时在动 main 的工作树，不是代码问题；重跑后三目标
+`exit=0`。
+
+最终戳 `df00bb8`（三产物各 1 次、旧戳 0 次），`error C` / `LNK` 各 0 次，
+md5：exe `c4b1bb20` / vst3 `522af0db` / dll `a6ffbabd`。装甲见 `INSTALLED.json`
+（装的那一分钟 main 已经走到 `99cef70`，产物是 `df00bb8` —— 又是"装机窗口追 HEAD"，
+与 25.4 同一条）。
+
+### 26.7 没测的部分（免得当成已验）
+
+其它组的踏板（DELAY / DIST / FLAN / PHAS / SHIFT / COMP）**没有测**，只 grep 过一眼；
+`FxShiftView` 里 `pow(2, engineRawValue("phaser_frequency"))` 这类读法出现在拖拽分支里
+是正常的，但谁家画图还在读 raw，得各自拿 `_fx_mod_probe.py` 跑一遍才算数。
