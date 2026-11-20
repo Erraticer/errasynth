@@ -13570,9 +13570,16 @@ namespace osui
         Settings read() const
         {
             Settings s;
-            s.delay1 = engineRawValue (proc_, gatePrefix_ + "delay_1");
-            s.delay2 = engineRawValue (proc_, gatePrefix_ + "delay_2");
-            s.depth  = engineRawValue (proc_, gatePrefix_ + "mod_depth");
+            //  Driven, not raw: the knob beside this picture reads
+            //  engineDrivenValue (ControlKnob::syncFromEngine), so a modulator
+            //  on delay or depth moves the knob. Handed `engineRawValue`, the
+            //  drawing kept the dial's own number and sat still - the
+            //  "knob moves, picture does not" report of 2026-11-20, measured on
+            //  this pedal as knob 0.350 -> 0.950 with the lanes still on 1.38 ms.
+            //  voices is a count that is picked, not swept, so it stays raw.
+            s.delay1 = fxview::liveValue (proc_, gatePrefix_, gatePrefix_ + "delay_1");
+            s.delay2 = fxview::liveValue (proc_, gatePrefix_, gatePrefix_ + "delay_2");
+            s.depth  = fxview::liveValue (proc_, gatePrefix_, gatePrefix_ + "mod_depth");
             s.voices = juce::jlimit (1, kMaxVoices,
                                      juce::roundToInt (engineRawValue (proc_, gatePrefix_ + "voices")));
             s.on     = fxview::running (proc_, gatePrefix_);
