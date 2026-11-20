@@ -16440,6 +16440,22 @@ namespace osui
             for (auto& c : segs)  wSegs  += widthOf (c.text) + kChipGap;
             for (auto& c : right) wRight += widthOf (c.text) + kChipGap;
 
+            //  What the row needs against what it has, published before the
+            //  decision: the four style boxes are the first thing a narrower
+            //  timeline costs, and "the row went back to one cycling chip" is a
+            //  layout change no screenshot can explain. 2026-11-20: the strip
+            //  takes 40% of the plot now, which is 50px off the row - this line
+            //  is how that was checked rather than guessed.
+            //
+            //  No `isShowing()` here, unlike every other trace in this view: the
+            //  row is laid out during the first `resized()`, which happens
+            //  before the component is on screen, and a gate would publish
+            //  nothing at all (measured: two runs, zero lines).
+            if (moddrag::traceEnabled())
+                moddrag::trace ("delyrow  need " + juce::String ((int) (wLeft + wSegs + wRight))
+                                + "  have " + juce::String ((int) row.getWidth())
+                                + "  segs " + juce::String ((int) segs.size()));
+
             if (wLeft + wSegs + wRight > row.getWidth())
             {
                 segs.clear();
