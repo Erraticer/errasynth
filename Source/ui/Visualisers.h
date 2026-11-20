@@ -12966,22 +12966,26 @@ namespace osui
             g.setColour (osui::kBody.withAlpha (0.16f));
             g.fillRect (juce::Rectangle<float> (cx - 0.5f, r.getY(), 1.0f, r.getHeight()));
 
+            const float hy = grabs()[0].at.y;
+            g.setColour (accent_.base.withAlpha (hovered() == 0 ? 0.55f : 0.75f));
+            g.fillRect (juce::Rectangle<float> (cx - 1.5f, hy, 3.0f,
+                                                juce::jmax (0.0f, r.getBottom() - hy)));
+
             //  The tick is where this model's own feedback reaches unity - above
             //  it the pedal is an oscillator, not a filter, and that has been
             //  true of every filter here since it was lifted from vital. Only the
             //  two models whose unity point has been measured get one: a tick in
             //  the wrong place is worse than no tick. See unityResonance.
+            //
+            //  Drawn last, over the fill: at a resonance above unity the fill
+            //  covers this height, and the mark it would leave is the one thing
+            //  on the rail that must not be lost at the far end of the travel.
             if (const double unity = unityResonance(); unity > 0.0 && unity < 1.0)
             {
                 const float uy = railY (r, (float) unity);
-                g.setColour (osui::kBody.withAlpha (0.5f));
-                g.fillRect (juce::Rectangle<float> (cx - 3.5f, uy - 0.5f, 7.0f, 1.0f));
+                g.setColour (osui::kBody.withAlpha (0.72f));
+                g.fillRect (juce::Rectangle<float> (cx - 4.5f, uy - 0.5f, 9.0f, 1.0f));
             }
-
-            const float hy = grabs()[0].at.y;
-            g.setColour (accent_.base.withAlpha (hovered() == 0 ? 0.55f : 0.75f));
-            g.fillRect (juce::Rectangle<float> (cx - 1.5f, hy, 3.0f,
-                                                juce::jmax (0.0f, r.getBottom() - hy)));
         }
 
         static float railY (juce::Rectangle<float> r, float fraction)
