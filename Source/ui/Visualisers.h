@@ -13628,7 +13628,10 @@ namespace osui
                 //  The two ends of a window that now moves are often carrying a
                 //  label themselves - the default setting puts 8 and 32 exactly
                 //  on the frame - so they are aligned inwards instead of being
-                //  centred off the edge.
+                //  centred off the edge. The right one stops 23px short, because
+                //  the axis ends on a power of two by construction and the "ms"
+                //  unit sits in that corner: without the gap the two printed on
+                //  top of each other every single time.
                 juce::Rectangle<float> box (x - 12.0f, foot.getY() + 1.0f, 24.0f, 12.0f);
                 auto just = juce::Justification::centred;
                 if (ms <= axisLo_ * 1.001f)
@@ -13638,7 +13641,7 @@ namespace osui
                 }
                 else if (ms >= axisHi_ * 0.999f)
                 {
-                    box.setX (x - 24.0f);
+                    box.setX (foot.getRight() - 23.0f - 24.0f);
                     just = juce::Justification::centredRight;
                 }
 
