@@ -21825,7 +21825,8 @@ namespace osui
     // its horizontal position is the phaser's own cutoff, which the engine
     // publishes as a midi note. Its style is not a parameter of the effect, so
     // vital reads it as the default 0 - which is k12Db, which is db24 = 0.
-    class FxPhaserView : public EngineView
+    class FxPhaserView : public EngineView,
+                         private juce::Timer
     {
     public:
         FxPhaserView (ErraSynthAudioProcessor& proc, Accent accent)
@@ -21873,37 +21874,35 @@ namespace osui
         //  distortion follow.
         static constexpr float kHeaderH = 18.0f;
 
-        //  ---- the vortex's own numbers ---------------------------------------
-        //  Four constants, all of them about the *eye* rather than the DSP: the
-        //  turns decide how many rings the funnel has, the squash how flat each
-        //  ring is drawn, the two perspective numbers how fast it narrows. The
-        //  DSP's numbers reach the picture through the notch marks and nothing
+        //  ---- the helix's own numbers -----------------------------------------
+        //  All of them about the *eye*: how wide one winding is on screen, how far
+        //  the bands sit from the axis, how fast they travel. The DSP's numbers
+        //  reach the picture through the notch marks and the axis and nothing
         //  else (see notchUs()), which is the point - a phaser's phase wraps
-        //  without limit, and a picture of it has to choose a number of turns
-        //  that can be looked at.
+        //  without limit, and a picture of it has to choose a winding that can be
+        //  looked at.
         //
-        //  3.4 turns, not 1.9: at 1.9 the funnel reads as two stacked rings
-        //  rather than as a spiral, because 1.9 turns over the whole height
-        //  leaves the rings far enough apart to be counted one by one. 3.4 is
-        //  the smallest count that reads as continuous here. It is **not** a
-        //  function of `blend` - the notch marks already say how many notches
-        //  there are (2/4/6 at blend 0/1/2), and scaling the turns by the same
-        //  number meant the 4-stage setting showed the *fewest* rings, which is
-        //  backwards from what the reader is being told.
-        static constexpr double kTurns  = 3.4;
-        static constexpr double kSquash = 0.30;     // sin() of the 17° elevation
-        static constexpr double kPerspD = 2.0;      // perspective: f(u) = D/(D+uL)
-        static constexpr double kPerspL = 1.9;
+        //  **Why the axis is horizontal.** The funnel this replaces stood upright
+        //  and was only 208px wide in a 1064px band, because a ring of radius r
+        //  reaches r*squash above and below the axis and the whole funnel fits
+        //  only when h >= 0.228*w - 243px at this size, 2.15x what the band has.
+        //  Laid on its side the same winding needs no height at all: the axis is
+        //  the frequency axis (left low, right high) and the two bands wind
+        //  around it across the full width. docs/G1_PHAS_VORTEX.md has the
+        //  arithmetic and the renders of every shape that failed.
+        static constexpr double kWavelength  = 250.0;   // one winding, in pixels
+        static constexpr double kAxisWave    = 8.0;     // the axis's own sway
+        static constexpr double kAxisWaveLen = 760.0;
 
-        //  Below this the band's copy draws a reduced funnel: at 83px every ring
-        //  is a hairline and the notch marks are a single pixel each, so the
-        //  card gets 6 segments with no notch marks and no rotation.
-        static constexpr float kMinVortexWidth = 240.0f;
+        //  Radians per second of the idle travel: one winding every ~10s. Slow
+        //  enough to read as "alive", and at 60Hz the bands advance ~0.4px a
+        //  frame - which is why this view drives its own timer instead of riding
+        //  the page's 20Hz tick (see timerCallback).
+        static constexpr double kSpinRate = 0.62;
 
-        //  Radians per second of the idle turn: a full revolution in ~31s. Slow
-        //  enough to read as "alive" rather than as an animation, and slow enough
-        //  that 20 repaints a second move the nearest ring by 0.4px a frame.
-        static constexpr double kSpinRate = 0.20;
+        //  Below this the card draws a still, coarser helix: at 83px one winding
+        //  is a third of the picture and the notch marks are a pixel each.
+        static constexpr float kMinHelixWidth = 240.0f;
 
         //  The axis's two ends - the same notes the shader's position.x spans
         //  (filterdraw::kShaderMinMidiNote / kShaderMaxMidiNote), as floats
@@ -21911,49 +21910,37 @@ namespace osui
         static constexpr float kNoteLo =  8.0f;
         static constexpr float kNoteHi = 137.0f;
 
-        //  The funnel's frame, in one place so the drawing and the handle cannot
-        //  disagree about where the axis is.
-        //
-        //  **Sized by the height, not the width.** A ring of radius r reaches
-        //  r*kSquash above and below the axis, so the whole funnel fits inside
-        //  the picture only when the axis still has height left over:
-        //
-        //      r0 = 0.92*h   ⇒   axis = h - 2*r0*kSquash = 0.45*h
-        //
-        //  At 1064x113 that is r0 = 104px, a funnel 208px wide and 113 tall - one
-        //  fifth of the band's width, centred, complete. Drawing it at the
-        //  width's own 38% instead (r0 = 404) is what the first build did, and
-        //  the top of the funnel and its widest ring both fell outside the
-        //  picture: at 9.4:1 the funnel would need to be 243px tall to fit at
-        //  that radius. docs/G1_PHAS_VORTEX.md §2.2 has the arithmetic and both
-        //  renders.
-        //
-        //  The 0.22*W ceiling is for a narrow canvas (the 83px card), where an
-        //  h-sized funnel would be wider than the picture.
-        struct VortexGeom
+        //  The helix's frame, in one place so the drawing, the handle and the
+        //  ticks cannot disagree about where the axis is.
+        struct HelixGeom
         {
-            float cx = 0.0f, cyB = 0.0f, cyT = 0.0f, r0 = 0.0f;
+            float x0 = 0.0f, x1 = 0.0f, midY = 0.0f;
+            float radius = 0.0f, halfW = 0.0f;
 
-            double f (double u) const { return kPerspD / (kPerspD + u * kPerspL); }
-            double along (double u) const { return (f (0.0) - f (u)) / (f (0.0) - f (1.0)); }
+            float axisY (double x) const
+            {
+                return midY + (float) (kAxisWave
+                         * std::sin (juce::MathConstants<double>::twoPi
+                                     * (x - (double) x0) / kAxisWaveLen));
+            }
 
-            float radius (double u) const { return r0 * (float) (f (u) * (1.0 - 0.30 * u)); }
-            float axisY  (double u) const { return cyB - (cyB - cyT) * (float) along (u); }
+            float xForNote (double note) const
+            {
+                const double t = (note - (double) kNoteLo)
+                                   / ((double) kNoteHi - (double) kNoteLo);
+                return x0 + (float) juce::jlimit (0.0, 1.0, t) * (x1 - x0);
+            }
         };
 
-        static VortexGeom vortexGeom (juce::Rectangle<float> r)
+        static HelixGeom helixGeom (juce::Rectangle<float> r)
         {
-            VortexGeom v;
-            v.r0 = juce::jmin (r.getHeight() * 0.92f,
-                               r.getWidth()  * 0.22f);
-
-            const float axis = juce::jmax (1.0f,
-                                           r.getHeight() - 2.0f * v.r0 * (float) kSquash);
-
-            v.cx  = r.getCentreX();
-            v.cyB = r.getCentreY() + axis * 0.5f;
-            v.cyT = r.getCentreY() - axis * 0.5f;
-            return v;
+            HelixGeom h;
+            h.x0     = r.getX() + 12.0f;
+            h.x1     = r.getRight() - 12.0f;
+            h.midY   = r.getY() + r.getHeight() * 0.44f;
+            h.radius = juce::jmin (r.getHeight() * 0.275f, 36.0f);
+            h.halfW  = juce::jlimit (3.5f, 9.0f, r.getHeight() * 0.075f);
+            return h;
         }
 
         //  Whether this copy of the view animates. The card's does not (a still
@@ -21962,7 +21949,24 @@ namespace osui
         //  pays for the repaint the other eight never ask for.
         bool spins() const
         {
-            return shown_.running && isShowing() && plot_.getWidth() >= kMinVortexWidth;
+            return shown_.running && isShowing() && plot_.getWidth() >= kMinHelixWidth;
+        }
+
+        //  The spin tick: 60Hz, and only while `spins()`. A bypassed pedal, the
+        //  card's copy and a hidden view all stop it, so with nothing to animate
+        //  this view costs nothing at all - which is the same bargain the other
+        //  eight make by never asking for a repaint.
+        //
+        //  A timer of its own rather than more ticks from the page: the page's
+        //  tick is 20Hz, and a periodic signal sampled at 20Hz is exactly what
+        //  "the animation stutters" looks like. Nothing else on this page needs
+        //  more than 20, so nothing else pays for more than 20.
+        void timerCallback() override
+        {
+            if (spins())
+                repaint();
+            else
+                stopTimer();
         }
 
         void resized() override
@@ -22028,24 +22032,21 @@ namespace osui
                 return;
             }
 
-            //  The handle stands on the funnel's *axis*, at the position along it
-            //  the centre frequency draws. That is where `centre` lives in this
-            //  picture - the axis is the frequency axis, bottom/near the lowest
-            //  note and top/far the highest - so the handle and the number it
-            //  writes are the same object.
+            //  The handle stands on the helix's *axis*, at the x the centre
+            //  frequency draws. That is where `centre` lives in this picture: the
+            //  axis is the frequency axis, left the lowest note and right the
+            //  highest, so the handle and the number it writes are one object.
             //
-            //  Which is also why the two axes swapped. In the curve's picture
-            //  `centre` was the horizontal axis (the notch moved left and right),
-            //  so the handle was dragged across. Here it is the vertical one, and
-            //  a handle dragged sideways to move a value that travels up and down
-            //  would be the gesture fighting the picture. Down is the centre;
-            //  across is the feedback, which no axis carries.
-            const VortexGeom v = vortexGeom (plot_);
-            const float u = juce::jlimit (0.0f, 1.0f,
-                                          (shown_.centreNote - kNoteLo) / (kNoteHi - kNoteLo));
+            //  Which is also why the two axes went back to the way the curve had
+            //  them. When the winding stood upright the axis was vertical and
+            //  `centre` had to be the down-drag; laid on its side the axis is the
+            //  page's own x, so centre is the across-drag again and feedback -
+            //  which no axis carries - is the down one.
+            const HelixGeom h = helixGeom (plot_);
+            const float hx = h.xForNote ((double) shown_.centreNote);
 
-            setGrabs ({ { { v.cx, v.axisY (u) },
-                          { "phaser_feedback", "phaser_center" },
+            setGrabs ({ { { hx, h.axisY ((double) hx) },
+                          { "phaser_center", "phaser_feedback" },
                           "phaser_center", "centre frequency" } });
         }
 
@@ -22126,14 +22127,25 @@ namespace osui
 
             if (s.sameAs (shown_))
             {
-                //  ...except that the funnel turns whether a parameter moved or
+                //  ...except that the helix travels whether a parameter moved or
                 //  not, which is a reason to repaint the other eight views do not
-                //  have. Only the band's copy: the card draws a still frame (see
-                //  drawVortex), and repainting it 20 times a second to redraw the
-                //  same six segments is exactly the cost the spectrum's `live`
-                //  argument used to be there to avoid.
+                //  have. Only the band's copy: the card draws a still frame, and
+                //  repainting it to redraw the same six segments is exactly the
+                //  cost the spectrum's `live` argument used to be there to avoid.
+                //
+                //  Driven by this view's own timer rather than by the page's 20Hz
+                //  tick. At 20Hz the bands advance 1.3px a frame and the motion
+                //  reads as steps - measured on the installed build, which is why
+                //  the timer exists at all; this tick only starts and stops it.
                 if (spins())
-                    repaint();
+                {
+                    if (! isTimerRunning())
+                        startTimerHz (60);
+                }
+                else
+                {
+                    stopTimer();
+                }
 
                 //  A patch load can change the row's shape without changing
                 //  anything this view draws on the plot, so the early return is
@@ -22172,9 +22184,9 @@ namespace osui
                                 + "  centre " + juce::String (s.centreNote, 3)
                                 + "  depth " + juce::String (s.depth, 2));
 
-            //  The funnel's own two readings: how many notch marks it drew (2, 4
-            //  or 6 - the thing `blend` actually changes) and the turn it is
-            //  drawing at. Traced here and not in drawVortex() because this is the
+            //  The helix's own two readings: how many notch marks it drew (2, 4
+            //  or 6 - the thing `blend` actually changes) and the position it is
+            //  drawing at. Traced here and not in drawHelix() because this is the
             //  branch that runs when a parameter moved; a trace per repaint would
             //  be twenty lines a second of the same numbers.
             if (moddrag::traceEnabled())
@@ -22226,14 +22238,19 @@ namespace osui
             //  plot_ before the picture was placed, so the two share no pixel.
             drawHeader (g);
 
-            //  The whole picture is the funnel now. What used to be here - a
+            //  The whole picture is the helix now. What used to be here - a
             //  spectrum, a sweep band, two response curves and a grid - was four
             //  layers of context stacked on a 36dB window, and the reader still
-            //  had to know that the notches *travel* to read the sweep out of it
-            //  (that is what the band was added for). The vortex says the same
-            //  thing with one shape: the phase winds, the notches are where it
-            //  winds past half a turn, and the whole thing leans with the LFO.
-            drawVortex (g, r);
+            //  had to know that the notches *travel* to read the sweep out of it.
+            //  The helix says the same thing with one shape: the phase winds, the
+            //  notches are where it winds past half a turn, and the whole thing
+            //  travels with the LFO.
+            //
+            //  The axis goes down first: it carries the sweep's two ends and the
+            //  frequency ticks, and both are things the bands are read *against*,
+            //  not things that sit on top of them.
+            drawAxis (g, r, helixGeom (r));
+            drawHelix (g, r);
 
             if (! grabs().empty())
                 fxview::drawHandle (g, grabs()[0].at, accent_.base, hovered() == 0);
@@ -22246,38 +22263,27 @@ namespace osui
         }
 
     private:
-        //  ---- the funnel ------------------------------------------------------
+        //  ---- the helix -------------------------------------------------------
         //  What the pedal does, drawn as the thing it is: the all-pass chain's
-        //  phase winding around a frequency axis. The axis runs from the bottom
-        //  of the picture (lowest note, nearest, widest ring) to the top (the
-        //  highest, furthest, narrowest), so the funnel opens towards the player
-        //  and narrows away - which is also how the sweep is read, since the
-        //  rings closest to the eye move the furthest on screen.
+        //  phase winding around the frequency axis. The axis runs left to right
+        //  (lowest note to highest) and two bands wind around it, pi apart - the
+        //  same winding seen from either side. A notch is exactly where one band
+        //  passes the dry path, which is why the marks belong to the bands rather
+        //  than to a second set of curves.
         //
-        //  Two arms, π apart. They are the same winding seen from the other side,
-        //  and a notch is exactly where one arm passes the dry path - which is
-        //  why the two sets of notches belong to one object rather than to two
-        //  curves.
+        //  Laid on its side rather than upright because of the frame: this band is
+        //  1064x113 (9.4:1), and an upright funnel needs h >= 0.228*w = 243px to
+        //  be drawn whole. Sideways the winding costs no height at all, which is
+        //  the whole reason for the change - see docs/G1_PHAS_VORTEX.md.
         //
-        //  Three things this says that the response curve could not:
-        //   · the winding is endless. `phaserResponseDb` draws a snapshot with a
-        //     hard left and right edge; the funnel has neither, it keeps
-        //     narrowing. That is what the pedal sounds like while the LFO runs.
-        //   · the sweep is a motion, not a band. The sweep band answered "how far
-        //     does it travel" with two dashed edges at centre ± depth; the funnel
-        //     leans by the cutoff the engine publishes (phaser.cpp:95) and by
-        //     nothing else, so the picture moves when the sound does.
-        //   · how many notches there are, without being told. 4, 8 and 12 stages
-        //     put 2, 4 and 6 marks on the arms (notchUs()).
-        //
-        //  Nothing here is GL. The funnel is `juce::Path` fills sorted back to
-        //  front - 2 arms × 20 segments, ~14 points each, once per tick at 20Hz.
-        //  A GL context per panel was ruled out when WavetableEditorOverlay's
-        //  took the app down with it (0xC0000005).
+        //  Nothing here is GL. It is `juce::Path` fills sorted back to front,
+        //  two bands x 16 segments, once per spin tick. A GL context per panel was
+        //  ruled out when WavetableEditorOverlay's took the app down with it
+        //  (0xC0000005).
         struct Vtx
         {
-            float x = 0.0f, y = 0.0f, halfW = 0.0f, nx = 0.0f, ny = 0.0f;
-            double u = 0.0, sn = 0.0;
+            float x = 0.0f, y = 0.0f, halfW = 0.0f;
+            double u = 0.0;
         };
 
         struct Seg
@@ -22286,92 +22292,97 @@ namespace osui
             double depth = 0.0;
         };
 
-        void drawVortex (juce::Graphics& g, juce::Rectangle<float> r)
+        void drawHelix (juce::Graphics& g, juce::Rectangle<float> r)
         {
             constexpr double pi    = juce::MathConstants<double>::pi;
             constexpr double twoPi = juce::MathConstants<double>::twoPi;
 
-            const bool card = r.getWidth() < kMinVortexWidth;
-            const VortexGeom v = vortexGeom (r);
+            const bool card = r.getWidth() < kMinHelixWidth;
+            const HelixGeom h = helixGeom (r);
 
             const int arms  = 2;
-            const int segs  = card ? 6  : 20;
-            const int steps = card ? 72 : 280;
 
-            //  The rotation is read off the clock, not accumulated per tick: a
-            //  dropped tick then slows nothing down, and the band's copy and the
-            //  card's can never drift apart. `cutoffNote` is added on top, which
-            //  is the one thing that makes this a *sweep* - the funnel turns
-            //  because the LFO moved the notches, not because time passed.
-            //
-            //  A quarter of a turn per 130 notes, so a full sweep of
-            //  `phaser_mod_depth`'s 48 semitones turns the funnel ~17°: visible
-            //  as motion while dragging, not as a jolt.
+            //  Read off the clock rather than accumulated per tick, so a dropped
+            //  tick slows nothing down and the band's copy and the card's can
+            //  never drift apart. `cutoffNote` is added on top: that is the one
+            //  thing that makes this a *sweep* - the bands travel because the LFO
+            //  moved the notches, not because time passed.
             const double spin = (card || ! shown_.running)
-                                  ? 0.35
+                                  ? 0.55
                                   : std::fmod (juce::Time::getMillisecondCounterHiRes()
                                                  * 0.001 * kSpinRate, twoPi)
                                       + (double) shown_.cutoffNote / (double) kNoteHi * pi * 0.5;
 
-            const auto point = [&] (double u, double ph)
-            {
-                const double th  = twoPi * kTurns * u + ph;
-                const double sn  = std::sin (th);
-                const double rad = (double) v.radius (u);
+            const auto notches = notchUs();
 
-                Vtx p;
-                p.u     = u;
-                p.sn    = sn;
-                p.x     = v.cx + (float) (rad * std::cos (th));
-                p.y     = v.axisY (u) + (float) (rad * kSquash * sn);
-
-                //  Tapered at both ends: a ribbon cut flat at u = 0 or u = 1
-                //  shows its square section, which reads as a cut-off object
-                //  rather than one continuing out of frame.
-                p.halfW = (float) (5.4 * v.f (u) * juce::jmin (1.0, u / 0.05)
-                                                    * juce::jmin (1.0, (1.0 - u) / 0.06));
-                if (card)
-                    p.halfW = juce::jmax (1.2f, p.halfW * 0.55f);
-                return p;
-            };
-
-            //  Built per segment so each can be depth-sorted on its own. The
-            //  normal at a point comes from its neighbours' positions, which is
-            //  why the ribbon keeps its width as the funnel narrows: the width is
-            //  a screen-space half-width applied along that normal, never a
-            //  fraction of `sin(th)` (which goes to zero twice a turn and turned
-            //  the sides into spikes - docs/G1_PHAS_VORTEX.md).
             std::vector<Seg> out;
-            out.reserve ((size_t) (arms * segs));
+            out.reserve (48);
 
             for (int k = 0; k < arms; ++k)
             {
                 const double ph = (double) k * pi + spin;
 
-                for (int c = 0; c < segs; ++c)
+                //  **Segment boundaries sit on sin's zeroes** - where the band
+                //  crosses the axis, which is also where the two bands cross each
+                //  other. Every seam is a straight edge across the ribbon (a fill
+                //  lands there, a stroke cap lands there), so a seam placed by even
+                //  division of the width fell on the band's *widest* point and read
+                //  as a little step, measured on the installed build at each
+                //  crossing. On a zero-crossing the ribbon is at its thinnest and
+                //  the two bands overlap, so the same seam has nowhere to show.
+                std::vector<double> cuts { 0.0 };
+                for (int m = 0; ; ++m)
                 {
-                    const int i0 = (int) ((double) c * steps / segs);
-                    const int i1 = (int) ((double) (c + 1) * steps / segs);
-                    const int j0 = c == 0 ? 0 : i0;
-                    const int j1 = c == segs - 1 ? steps : i1;
+                    const double xc = (double) h.x0
+                                        + kWavelength * ((double) m * pi - ph) / twoPi;
+                    if (xc >= (double) h.x1)
+                        break;
+                    if (xc > (double) h.x0 + 2.0)
+                        cuts.push_back ((xc - (double) h.x0) / ((double) h.x1 - (double) h.x0));
+                }
+                //  The notches get their own boundaries as well, so a mark can be
+                //  a short *stretch* of the ribbon rather than a line across it: a
+                //  full-height tick was tried on the installed build and read as a
+                //  crack, because it cut every band it crossed.
+                for (const auto& n : notches)
+                {
+                    cuts.push_back (juce::jlimit (0.0, 1.0, n.first - 0.012));
+                    cuts.push_back (juce::jlimit (0.0, 1.0, n.first + 0.012));
+                }
+
+                std::sort (cuts.begin(), cuts.end());
+                cuts.erase (std::unique (cuts.begin(), cuts.end()), cuts.end());
+                cuts.push_back (1.0);
+
+                for (size_t s = 0; s + 1 < cuts.size(); ++s)
+                {
+                    const double u0 = cuts[s], u1 = cuts[s + 1];
+                    const int n = card ? 8 : juce::jlimit (6, 40, (int) ((u1 - u0) * 380.0));
 
                     Seg sg;
                     double ds = 0.0;
 
-                    for (int i = j0; i <= j1; ++i)
+                    for (int i = 0; i <= n; ++i)
                     {
-                        const double u = (double) i / (double) steps;
-                        Vtx p = point (u, ph);
+                        const double u = u0 + (u1 - u0) * (double) i / (double) n;
+                        const double x = (double) h.x0 + ((double) h.x1 - (double) h.x0) * u;
+                        const double th = twoPi * (x - (double) h.x0) / kWavelength + ph;
+                        const double sn = std::sin (th);
+                        const double cs = std::cos (th);
 
-                        const Vtx a = point (juce::jmax (0.0, u - 0.004), ph);
-                        const Vtx b = point (juce::jmin (1.0, u + 0.004), ph);
-                        const float dx = b.x - a.x, dy = b.y - a.y;
-                        const float len = juce::jmax (1.0e-3f, std::sqrt (dx * dx + dy * dy));
-                        p.nx = -dy / len;
-                        p.ny =  dx / len;
+                        Vtx p;
+                        p.u     = u;
+                        p.x     = (float) x;
+                        p.y     = h.axisY (x) + h.radius * (float) sn;
+
+                        //  The band's screen width is the projection of its face:
+                        //  full when the face turns towards the eye, a hairline
+                        //  when it is edge-on. Never zero - a band that vanishes
+                        //  twice a turn reads as a dashed line, not as a ribbon.
+                        p.halfW = juce::jmax (1.1f, h.halfW * (float) std::abs (cs) + 1.0f);
 
                         sg.pts.push_back (p);
-                        ds += u * kPerspL + 0.55 * p.sn;
+                        ds += sn;
                     }
 
                     if (sg.pts.size() > 1)
@@ -22382,106 +22393,138 @@ namespace osui
                 }
             }
 
+            //  Back to front by `sin(th)`: a segment whose band is on the near side
+            //  covers the one behind it, which is the whole of the depth cue.
             std::sort (out.begin(), out.end(),
                        [] (const Seg& a, const Seg& b) { return a.depth < b.depth; });
 
-            const double dMin  = out.empty() ? 0.0 : out.front().depth;
-            const double dMax  = out.empty() ? 1.0 : out.back().depth;
-            const double dSpan = juce::jmax (1.0e-3, dMax - dMin);
-
-            const auto notches = notchUs();
             const float dim = shown_.running ? 1.0f : 0.45f;
-
-            const auto fillSeg = [&] (const Seg& sg, float alpha, float widen)
-            {
-                const auto& q = sg.pts;
-                if (q.size() < 2)
-                    return;
-
-                juce::Path path;
-                path.startNewSubPath (q[0].x + q[0].nx * q[0].halfW * widen,
-                                      q[0].y + q[0].ny * q[0].halfW * widen);
-                for (size_t i = 1; i < q.size(); ++i)
-                    path.lineTo (q[i].x + q[i].nx * q[i].halfW * widen,
-                                 q[i].y + q[i].ny * q[i].halfW * widen);
-                for (int i = (int) q.size() - 1; i >= 0; --i)
-                    path.lineTo (q[i].x - q[i].nx * q[i].halfW * widen,
-                                 q[i].y - q[i].ny * q[i].halfW * widen);
-                path.closeSubPath();
-
-                g.setColour (accent_.base.withAlpha (juce::jlimit (0.0f, 1.0f, alpha)));
-                g.fillPath (path);
-            };
 
             for (const auto& sg : out)
             {
-                const float dn   = (float) ((sg.depth - dMin) / dSpan);
-                const float base = (0.18f + 0.52f * dn) * dim;
+                const auto& q = sg.pts;
+                if (q.size() < 2)
+                    continue;
 
-                fillSeg (sg, base, 1.0f);
+                const float near = juce::jlimit (0.0f, 1.0f,
+                                                 0.5f + 0.5f * (float) sg.depth);
 
-                //  A notch is drawn as a second pass over the *same* segment, so
-                //  it inherits that segment's place in the depth order. A ring of
-                //  its own - which is what this was first - cut straight across
-                //  every arm in front of it and read as a wire through the
-                //  funnel rather than as a mark on it.
-                if (! card && ! notches.empty())
+                juce::Path fill;
+                fill.startNewSubPath (q[0].x, q[0].y - q[0].halfW);
+                for (size_t i = 1; i < q.size(); ++i)
+                    fill.lineTo (q[i].x, q[i].y - q[i].halfW);
+                for (int i = (int) q.size() - 1; i >= 0; --i)
+                    fill.lineTo (q[i].x, q[i].y + q[i].halfW);
+                fill.closeSubPath();
+
+                //  Stroked as two *open* edges, never as the closed outline. The
+                //  closing edge is a vertical line at the segment's own end, and
+                //  stroking it put a little wall at every seam - measured on the
+                //  installed build as a dark tick at each crossing, where the
+                //  seams are densest.
+                juce::Path edges;
+                edges.startNewSubPath (q[0].x, q[0].y - q[0].halfW);
+                for (size_t i = 1; i < q.size(); ++i)
+                    edges.lineTo (q[i].x, q[i].y - q[i].halfW);
+                edges.startNewSubPath (q[0].x, q[0].y + q[0].halfW);
+                for (size_t i = 1; i < q.size(); ++i)
+                    edges.lineTo (q[i].x, q[i].y + q[i].halfW);
+
+                //  The two ends fade rather than stop: the winding is cut by the
+                //  frame, not finished at it, and a band that ends square reads as
+                //  a cropped object.
+                const double uMid = 0.5 * (q.front().u + q.back().u);
+                const float edge  = juce::jlimit (0.0f, 1.0f,
+                                                  (float) juce::jmin (uMid / 0.035,
+                                                                      (1.0 - uMid) / 0.035));
+
+                g.setColour (accent_.base.withAlpha ((0.14f + 0.30f * near) * dim * edge));
+                g.fillPath (fill);
+
+                float hottest = 0.0f;
+                if (! card)
+                    for (const auto& n : notches)
+                    {
+                        const double dd = std::abs (uMid - n.first);
+                        if (dd < 0.012)
+                            hottest = juce::jmax (hottest, (float) (1.0 - dd / 0.012)
+                                                             * (float) n.second);
+                    }
+
+                g.setColour (accent_.base.withAlpha ((0.48f + 0.34f * near
+                                                      + 0.34f * hottest) * dim * edge));
+                g.strokePath (edges, juce::PathStrokeType (1.1f + 1.3f * hottest,
+                                                           juce::PathStrokeType::curved,
+                                                           juce::PathStrokeType::rounded));
+            }
+
+            //  The notch marks are segments of the ribbon itself (see the cuts
+            //  above), so there is nothing to draw here: a notch that needed a
+            //  shape of its own was the wrong mark on the wrong object.
+        }
+
+        //  The axis itself: where the sweep's two ends are, the ticks, and the
+        //  line the bands wind around. Under the bands, not over them - it is the
+        //  ruler they are read against, not another band.
+        void drawAxis (juce::Graphics& g, juce::Rectangle<float> r, const HelixGeom& h)
+        {
+            if (shown_.running && shown_.depth >= 0.5f)
+            {
+                const float xa = h.xForNote ((double) shown_.centreNote - (double) shown_.depth);
+                const float xb = h.xForNote ((double) shown_.centreNote + (double) shown_.depth);
+
+                if (xb - xa >= 1.5f)
                 {
-                    float hottest = 0.0f;
-                    for (const auto& p : sg.pts)
-                        hottest = juce::jmax (hottest, hotAt (notches, p.u));
+                    //  A bar *on* the axis, not a slab over the picture. A
+                    //  full-height wash was tried on the installed build and it
+                    //  greyed the bands it was supposed to annotate; the sweep is
+                    //  a reach the notches travel over, and a reach is read best
+                    //  where the axis already is.
+                    const float yc = h.axisY ((double) (0.5f * (xa + xb)));
 
-                    if (hottest > 0.04f)
-                        fillSeg (sg, base * (0.70f + 0.95f * hottest),
-                                 juce::jmax (1.0f, 1.0f + 1.05f * hottest));
+                    g.setColour (accent_.base.withAlpha (0.22f));
+                    g.fillRoundedRectangle (xa, yc - 2.0f, xb - xa, 4.0f, 2.0f);
+
+                    g.setColour (accent_.base.withAlpha (0.34f));
+                    g.fillRoundedRectangle (xa - 1.0f, yc - 4.0f, 2.0f, 8.0f, 1.0f);
+                    g.fillRoundedRectangle (xb - 1.0f, yc - 4.0f, 2.0f, 8.0f, 1.0f);
                 }
             }
 
-            //  Last, so a reading can never be buried by a ring: the funnel is
-            //  208px wide in a 1064px band, and the two sides it leaves are where
-            //  the numbers go.
-            drawReadouts (g, r, (int) notches.size());
-        }
-
-        //  Two readings, one a side, in the space the funnel leaves: where it
-        //  sits and how many notches it marks.
-        //
-        //  Not four. `feedback` and `depth` were the next two, and four readings
-        //  at this size turn the picture into a caption for itself. These two are
-        //  the ones the *drawing* is about - the funnel's position along the
-        //  axis, and how many marks the tap weights put on it (the only thing
-        //  `blend` really changes).
-        void drawReadouts (juce::Graphics& g, juce::Rectangle<float> r, int notchCount)
-        {
-            if (r.getWidth() < kMinVortexWidth)
-                return;
-
+            //  Ticks on the same log axis the handle's drag is solved on. The
+            //  numbers are the point: without them the bands say "somewhere low"
+            //  and the reader has to convert.
+            const float ty = r.getBottom() - 11.0f;
             g.setFont (osui::labelFont (fxview::kChipFont));
 
-            const float pad   = 12.0f;
-            const float lineH = 13.0f;
-            const float colW  = 76.0f;
-            const float top   = r.getCentreY() - lineH;
+            const std::pair<double, const char*> ticks[] = { { 100.0, "100" },
+                                                             { 500.0, "500" },
+                                                             { 1000.0, "1k" },
+                                                             { 5000.0, "5k" },
+                                                             { 10000.0, "10k" } };
 
-            const auto label = [&] (const juce::String& t, float x)
+            for (const auto& tick : ticks)
             {
-                g.setColour (osui::kBodyText.withAlpha (0.42f));
-                g.drawText (t, juce::Rectangle<float> { x, top, colW, lineH },
-                            juce::Justification::centredLeft, false);
-            };
-            const auto value = [&] (const juce::String& t, float x)
-            {
-                g.setColour (osui::kBodyText.withAlpha (0.80f));
-                g.drawText (t, juce::Rectangle<float> { x, top + lineH, colW, lineH },
-                            juce::Justification::centredLeft, false);
-            };
+                const float x = h.xForNote ((double) fxview::noteForHz (tick.first));
+                if (x < h.x0 || x > h.x1)
+                    continue;
 
-            label ("CENTRE", r.getX() + pad);
-            value (hzText (shown_.centreNote), r.getX() + pad);
+                g.setColour (osui::kBodyText.withAlpha (0.28f));
+                g.drawLine (x, ty - 3.0f, x, ty, 1.0f);
 
-            const float rx = r.getRight() - pad - colW;
-            label ("NOTCH", rx);
-            value (juce::String (notchCount), rx);
+                g.setColour (osui::kBodyText.withAlpha (0.46f));
+                g.drawText (juce::String (tick.second),
+                            juce::Rectangle<float> { x - 14.0f, ty + 1.0f, 28.0f, 11.0f },
+                            juce::Justification::centred, false);
+            }
+
+            juce::Path axis;
+            axis.startNewSubPath (h.x0, h.axisY ((double) h.x0));
+            for (float x = h.x0 + 8.0f; x <= h.x1; x += 8.0f)
+                axis.lineTo (x, h.axisY ((double) x));
+
+            g.setColour (osui::kBodyText.withAlpha (0.20f));
+            g.strokePath (axis, juce::PathStrokeType (1.0f));
         }
 
         //  A cutoff is a frequency, not a note name - the reader is looking at
