@@ -21390,25 +21390,31 @@ namespace osui
             const auto t = corrTrack();
             const float cy = t.getCentreY();
 
-            //  A floor line and a groove, both in the accent and not in `kBody`:
-            //  kBody is the panel's own colour, so on the light skin those two
-            //  would be drawn in the background's colour and the strip would
-            //  look like one ball floating under the curve. That mistake has
-            //  been made twice on this page already (the F.FX rail, 2026-11-20).
-            g.setColour (accent_.base.withAlpha (0.14f));
+            //  A floor line and a travelled band, all in the accent and none of
+            //  them in `kBody`: kBody is the panel's own colour, so on the light
+            //  skin those would be drawn in the background's colour and the
+            //  strip would look like one ball floating under the curve. That
+            //  mistake has been made twice on this page already (the F.FX rail,
+            //  2026-11-20) and once more here before this line was written.
+            g.setColour (accent_.base.withAlpha (0.16f));
             g.drawHorizontalLine ((int) r.getY(), r.getX(), r.getRight());
 
-            g.setColour (accent_.base.withAlpha (0.16f));
-            g.fillRoundedRectangle (t.reduced (0.0f, 4.0f), 2.0f);
-            g.setColour (accent_.base.withAlpha (0.22f));
-            g.drawHorizontalLine ((int) cy, t.getX(), t.getRight());
+            //  The band *is* the travel: filling it wall to wall is what makes
+            //  the strip read as a distance rather than as a line with a ball
+            //  on it. Without the fill there is nothing for "how far does it
+            //  sweep" to look like.
+            const auto band = t.reduced (0.0f, 3.0f);
+            g.setColour (accent_.base.withAlpha (0.13f));
+            g.fillRoundedRectangle (band, 3.0f);
+            g.setColour (accent_.base.withAlpha (0.34f));
+            g.drawRoundedRectangle (band, 3.0f, 1.0f);
 
-            //  The two ends. Narrow, and taller than the groove, because they are
+            //  The two ends. Narrow, and taller than the band, because they are
             //  the thing the ball stops at rather than a tick beside it.
-            g.setColour (accent_.base.withAlpha (0.72f));
-            g.fillRect (juce::Rectangle<float> (t.getX() - 1.0f, t.getY() + 0.5f, 2.5f, 12.0f));
+            g.setColour (accent_.base.withAlpha (0.85f));
+            g.fillRect (juce::Rectangle<float> (t.getX() - 1.5f, t.getY() + 0.5f, 3.0f, 12.0f));
             g.fillRect (juce::Rectangle<float> (t.getRight() - 1.5f, t.getY() + 0.5f,
-                                               2.5f, 12.0f));
+                                               3.0f, 12.0f));
 
             //  Filled for the left channel, outline for the right - the same two
             //  weights the combs above use, so whoever read the curve already
@@ -21419,12 +21425,12 @@ namespace osui
 
             if (std::abs (xr - xl) > 1.5f)
             {
-                g.setColour (accent_.base.withAlpha (0.42f * lit));
-                g.drawEllipse (juce::Rectangle<float> (7.0f, 7.0f).withCentre ({ xr, cy }), 1.2f);
+                g.setColour (accent_.base.withAlpha (0.55f * lit));
+                g.drawEllipse (juce::Rectangle<float> (8.0f, 8.0f).withCentre ({ xr, cy }), 1.3f);
             }
 
-            g.setColour (accent_.base.withAlpha (0.92f * lit));
-            g.fillEllipse (juce::Rectangle<float> (7.0f, 7.0f).withCentre ({ xl, cy }));
+            g.setColour (accent_.base.withAlpha (0.95f * lit));
+            g.fillEllipse (juce::Rectangle<float> (8.0f, 8.0f).withCentre ({ xl, cy }));
 
             //  The travel in milliseconds. At depth 0 the two ends are the same
             //  number on the same pixel, so it is said once, centred.
