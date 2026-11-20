@@ -21035,7 +21035,11 @@ namespace osui
 
                     const float xLo = corrXFor ((float) (1000.0 / juce::jmax (1.0e-6, s0.x)));
                     const float xHi = corrXFor ((float) (1000.0 / juce::jmax (1.0e-6, s0.y)));
-                    const float hzNow = fxview::statusValue (proc_, "flanger_delay_frequency");
+                    //  `shown_.delayHz`, not another status read: read() is where
+                    //  the "0 until the first block" fallback lives, and asking
+                    //  the port again here got the raw 0 - which put the ball on
+                    //  the right-hand wall and looked like a range of 1e6 ms.
+                    const float hzNow = shown_.delayHz;
 
                     const float dWas = engineRawValue (proc_, "flanger_mod_depth");
                     proc_.setControlValue ("flanger_mod_depth", 0.2f);
@@ -21396,17 +21400,22 @@ namespace osui
             const auto t = corrTrack();
             const float cy = t.getCentreY();
 
-            //  A floor line, so the strip reads as its own band and not as the
-            //  bottom of the curve's area.
-            g.setColour (osui::kBody.withAlpha (0.10f));
+            //  A floor line and a groove, both in the accent and not in `kBody`:
+            //  kBody is the panel's own colour, so on the light skin those two
+            //  would be drawn in the background's colour and the strip would
+            //  look like one ball floating under the curve. That mistake has
+            //  been made twice on this page already (the F.FX rail, 2026-11-20).
+            g.setColour (accent_.base.withAlpha (0.14f));
             g.drawHorizontalLine ((int) r.getY(), r.getX(), r.getRight());
 
-            g.setColour (osui::kBody.withAlpha (0.13f));
+            g.setColour (accent_.base.withAlpha (0.16f));
             g.fillRoundedRectangle (t.reduced (0.0f, 4.0f), 2.0f);
+            g.setColour (accent_.base.withAlpha (0.22f));
+            g.drawHorizontalLine ((int) cy, t.getX(), t.getRight());
 
             //  The two ends. Narrow, and taller than the groove, because they are
             //  the thing the ball stops at rather than a tick beside it.
-            g.setColour (accent_.base.withAlpha (0.50f));
+            g.setColour (accent_.base.withAlpha (0.72f));
             g.fillRect (juce::Rectangle<float> (t.getX() - 1.0f, t.getY() + 0.5f, 2.5f, 12.0f));
             g.fillRect (juce::Rectangle<float> (t.getRight() - 1.5f, t.getY() + 0.5f,
                                                2.5f, 12.0f));
