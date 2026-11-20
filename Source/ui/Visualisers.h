@@ -20374,7 +20374,11 @@ namespace osui
             const bool hasLo = edgeLo > lo + 0.5;
             const bool hasHi = edgeHi < hi - 0.5;
 
-            g.setColour (accent_.base.withAlpha (0.32f));
+            //  0.36, not the 0.32 it started at: the band sits over the
+            //  spectrum, whose own bars are the same accent at 20-25%, and at
+            //  0.32 the dash read as one more bar edge in the dense half of the
+            //  picture (measured on the shipped build, tagged `window`).
+            g.setColour (accent_.base.withAlpha (0.36f));
             for (float y = r.getY() + 2.0f; y < r.getBottom() - 2.0f; y += 8.0f)
             {
                 const float y2 = juce::jmin (r.getBottom(), y + 4.0f);
@@ -20854,9 +20858,9 @@ namespace osui
                                 .toNearestInt(),
                             juce::Justification::centredRight, false);
                 g.drawText ("0",
-                            juce::Rectangle<float> (zeroX - 10.0f, ty, 20.0f, 11.0f)
+                            juce::Rectangle<float> (zeroX + 4.0f, ty, 20.0f, 11.0f)
                                 .toNearestInt(),
-                            juce::Justification::centred, false);
+                            juce::Justification::centredLeft, false);
             }
 
             const float value = shown_.span;                        // one channel, before the swap
