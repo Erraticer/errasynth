@@ -14320,8 +14320,9 @@ namespace osui
             setIdleTip (on ? "Drag a head sideways for its time - left is the main"
                              " delay, right is the aux - a repeat up and down for"
                              " the feedback, or anywhere on the curve: across for"
-                             " its cutoff, up and down for the spread. One line is"
-                             " one pass, the dashed one is the tail"
+                             " its cutoff, up and down for the spread, the wheel"
+                             " for its damping. One line is one pass, the dashed"
+                             " one is the tail"
                            : "The repeats this delay makes, on the channel each one lands in");
         }
 
@@ -14549,6 +14550,47 @@ namespace osui
                                     + " " + juce::String (cut0, 1) + "->" + juce::String (cut1, 1)
                                     + "  y " + (movedY ? "moved" : "STUCK")
                                     + " " + juce::String (spr0, 3) + "->" + juce::String (spr1, 3));
+
+                    //  ---- and the wheel, which is damping's only hand --------
+                    //  The strip's third parameter has no dot, so nothing on the
+                    //  picture answers for it and no screenshot can say whether
+                    //  the wheel reaches it. It has to be told, and the only
+                    //  honest witness is the parameter itself before and after.
+                    //
+                    //  Two notches up and four down, not one each way: the step
+                    //  is a fraction of the delta, so a single notch at the
+                    //  default comes back as a value this 3-decimal trace cannot
+                    //  tell from the one it started at.
+                    const float damp0 = engineRawValue (proc_, gatePrefix_ + "damping");
+                    const bool dampUp = wheelDamping (2.0f);
+                    const float damp1 = engineRawValue (proc_, gatePrefix_ + "damping");
+                    const bool dampDn = wheelDamping (-4.0f);
+                    const float damp2 = engineRawValue (proc_, gatePrefix_ + "damping");
+
+                    //  And the clamp: a wheel that keeps going has to stop at the
+                    //  knob's own ends rather than report a write that the
+                    //  parameter refused.
+                    for (int i = 0; i < 40; ++i)
+                        wheelDamping (4.0f);
+                    const float dampEnd = engineRawValue (proc_, gatePrefix_ + "damping");
+
+                    //  Half a strip has to be enough and a point outside must not
+                    //  be: the wheel below the curve is the timeline's, which is
+                    //  to say nobody's.
+                    const bool inStrip = curve_.contains (curve_.getCentre());
+                    const bool outStrip = ! curve_.contains (juce::Point<float> (plot_.getCentreX(),
+                                                                                plot_.getY() + plot_.getHeight() * 0.5f));
+
+                    proc_.setControlValue (gatePrefix_ + "damping", damp0);
+                    syncFromEngine();
+
+                    moddrag::trace (juce::String ("dlywheel  up ") + (dampUp ? "yes" : "no")
+                                    + " " + juce::String (damp0, 3) + "->" + juce::String (damp1, 3)
+                                    + "  down " + juce::String (dampDn ? "yes" : "no")
+                                    + "->" + juce::String (damp2, 3)
+                                    + "  top " + juce::String (dampEnd, 3)
+                                    + "  in " + juce::String (inStrip ? 1 : 0)
+                                    + " out " + juce::String (outStrip ? 1 : 0));
                 }
             }
         }
@@ -14596,6 +14638,68 @@ namespace osui
                 hot_ = -1;
                 repaint (header_.toNearestInt());
             }
+        }
+
+        //  ---- the strip's third knob, on the wheel ------------------------------
+        //
+        //  The FILTER cell has three knobs and the curve has two places to put a
+        //  hand. Cutoff and spread are where the band is, so they are dots on it;
+        //  damping is none of that - it is an extra low-pass inside the loop, and
+        //  the only trace it leaves on this picture is that the whole curve sits
+        //  lower and every lap takes more off the top. A quantity that is not a
+        //  position cannot have a dot, so it gets the gesture the reverb's strip
+        //  gave its third knob (FxReverbView, mouseWheelMove): the wheel.
+        //
+        //  Not through the base class's `wheelGrab`, which is handed a notched
+        //  -1/0/+1 and no coordinates. A trackpad reports a third of that per
+        //  event, and a step that depends on how fast the hand moved is not a
+        //  step. `deltaY` is the number that survives a trackpad.
+        void mouseWheelMove (const juce::MouseEvent& e,
+                             const juce::MouseWheelDetails& w) override
+        {
+            //  Anywhere on the strip, dots included: the picture was just taught
+            //  that the whole of it belongs to the curve, and a wheel that went
+            //  dead on the two spots that *are* marked would be a hole in that.
+            if (! curveShown_ || ! curve_.contains (e.position))
+            {
+                EngineView::mouseWheelMove (e, w);
+                return;
+            }
+
+            if (wheelDamping (w.deltaY))
+            {
+                syncFromEngine();
+                rebuildGrabs();             // the dots stand on the curve, which just moved
+            }
+        }
+
+        //  One notch is a quarter of the raw delta, not a leap: damping is a
+        //  filter inside the feedback loop, so its effect compounds per lap and
+        //  the useful part of the range is narrow. Windows reports ~0.233 per
+        //  notch (the number the reverb measured on 2026-11-20), which at 0.25 is
+        //  0.058 - seventeen notches across the whole knob.
+        bool wheelDamping (float deltaY)
+        {
+            if (! editable() || deltaY == 0.0f)
+                return false;
+
+            return fxview::nudge (proc_, gatePrefix_ + "damping", deltaY * kDampPerNotch);
+        }
+
+        static constexpr float kDampPerNotch = 0.25f;
+
+        //  The wheel is the one thing here a pointer cannot find by hovering over
+        //  the shape, so the dots say it.
+        juce::String handleTip (int h) override
+        {
+            if (h < 0 || h >= (int) grabs().size())
+                return {};
+
+            const juce::String what = grabs()[(size_t) h].what;
+            if (what != "cutoff" && what != "spread")
+                return {};
+
+            return "  -  wheel: damping";
         }
 
         //  A chip is a control, so a modulator dragged onto it lands on the
@@ -14893,6 +14997,7 @@ namespace osui
                                                      s.filterCutoff + s.filterSpread * kSpreadOctaves * 12.0f);
                 moddrag::trace ("fxdelayfilter  cut " + juce::String (s.filterCutoff, 1)
                                 + "  spread " + juce::String (s.filterSpread, 3)
+                                + "  damp " + juce::String (s.damping, 3)
                                 + "  f " + juce::String (fxview::hzForNoteValue (s.filterCutoff), 1)
                                 + "  high " + juce::String (fxview::hzForNoteValue (edgeNote), 1)
                                 + "  db1k " + juce::String (filterDbAt (1000.0, s), 2)
