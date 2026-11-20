@@ -495,11 +495,24 @@ namespace osui
             if (hover_ >= (int) grabs_.size())
                 hover_ = -1;
 
-            //  The count and the positions, never the values: a test asks
-            //  "does this picture have a handle, and is it on the picture", and a
-            //  log line per poll of the ten numbers would bury both.
-            if (moddrag::traceEnabled() && grabs_.size() != before)
+            //  The count, the plot's rectangle, and the positions: never the
+            //  values. A test asks "does this picture have a handle, and is it on
+            //  the picture", and a log line per poll of the ten numbers would
+            //  bury both.
+            //
+            //  ★ The rectangle is part of the trigger (2026-11-20). Tracing on a
+            //  change of *count* alone meant a resize that kept the four handles
+            //  published nothing, so a probe read the previous layout's line -
+            //  four handles placed against a plot that had since lost 218px to
+            //  the strip - and concluded the picture was broken. Two hours went
+            //  into that stale line. A rectangle comparison is four floats and
+            //  happens once per poll, so there is no reason to be shy with it:
+            //  the *values* are what must not be traced here.
+            if (moddrag::traceEnabled()
+                && (grabs_.size() != before || plot_ != tracedPlot_))
             {
+                tracedPlot_ = plot_;
+
                 juce::String line ("fxgrab     " + juce::String ((int) grabs_.size())
                                    + " handles  plot " + plot_.toString());
                 for (const auto& h : grabs_)
@@ -1030,6 +1043,10 @@ namespace osui
 
         // ---- the handles and the hand ---------------------------------------
         std::vector<Grab> grabs_;
+        //  The plot the newest `fxgrab` line was written against. Kept so a
+        //  relayout that keeps the same number of handles still publishes -
+        //  see setGrabs.
+        juce::Rectangle<float> tracedPlot_;
         int grabbed_ = -1;      // the handle a drag is holding, or -1
         int hover_ = -1;        // the handle under the pointer, or -1
         int lockAxis_ = 0;      // 0 undecided, 1 across only, 2 up/down only
@@ -14387,10 +14404,28 @@ namespace osui
                 //  width instead, and keeps a floor of its own: below 300px the
                 //  repeat dots sit closer together than the handles are wide, and
                 //  a strip is not worth a timeline that cannot be dragged.
-                if (plot_.getWidth() >= kCurveW + kCurveGap + kTimeMinW)
+                //
+                //  ★ A share, not a constant (erra, 2026-11-20: "曲线的占位
+                //  （展开时是不是可以大一些，而不是展开那么多左侧 delay
+                //  那里）"). 210px was chosen on the shut band, where the plot is
+                //  ~870 wide and the strip is a quarter of it. Open, the drawer
+                //  takes 220 of those pixels and the same 210 becomes a *third*
+                //  of what is left - and the frequency axis is the thing that
+                //  pays: 20Hz..20kHz in 210px is 70px to the decade, so the 100 /
+                //  1k / 10k labels sit 70px apart and touch. Two thirds of the
+                //  width then goes to a timeline whose eight repeats reach 300px.
+                //  Forty percent, held between the old 210 and 320, keeps the
+                //  four-style strip legible at both widths; the timeline's 300
+                //  floor still wins wherever the two disagree.
+                const float plotW = plot_.getWidth();
+                const float stripW = juce::jlimit (kCurveMinW, kCurveMaxW,
+                                                   juce::jmin (plotW * kCurveShare,
+                                                               plotW - kCurveGap - kTimeMinW));
+
+                if (stripW >= kCurveMinW && plotW - kCurveGap - stripW >= kTimeMinW - 0.5f)
                 {
                     curveShown_ = true;
-                    curve_     = plot_.removeFromRight (kCurveW);
+                    curve_     = plot_.removeFromRight (stripW);
                     plot_.removeFromRight (kCurveGap);
                     //  The reading sits *inside* the strip's top, not in a row of
                     //  its own: the two pictures then start and end on the same
@@ -14599,6 +14634,115 @@ namespace osui
                                     + "  top " + juce::String (dampEnd, 3)
                                     + "  in " + juce::String (inStrip ? 1 : 0)
                                     + " out " + juce::String (outStrip ? 1 : 0));
+
+                    //  ---- and a hand, not a call --------------------------
+                    //  `moveGrab` is the *last* step of a gesture. Everything
+                    //  before it - which handle the press found, the dead band,
+                    //  the per-event delta, the rebuild that moves the dot out
+                    //  from under the hand - is where the two reports of
+                    //  2026-11-20 live: "上下一共只能各动一次" and "右边那个点
+                    //  好像交互无效". Called directly, all of that is skipped and
+                    //  a broken gesture reads exactly like a working one.
+                    //
+                    //  So the press and the drags go in as *events*, in the
+                    //  shape the window manager sends them, and every step is
+                    //  read back out of the parameter. A trace that shows five
+                    //  numbers for five drags is the only thing that can tell
+                    //  "moves once" from "moves".
+                    {
+                        const auto src = juce::Desktop::getInstance().getMainMouseSource();
+                        const auto when = juce::Time::getCurrentTime();
+
+                        const auto atOf = [&] (const juce::String& name) -> juce::Point<float>
+                        {
+                            for (const auto& g : grabs())
+                                if (g.what == name)
+                                    return g.at;
+                            return {};
+                        };
+
+                        const auto stroke = [&] (juce::Point<float> from,
+                                                 juce::Point<int> step, int n,
+                                                 const std::string& watch)
+                        {
+                            juce::MouseEvent down (src, from, juce::ModifierKeys::leftButtonModifier,
+                                                   1.0f, 0.0f, 0.0f, 0.0f, 0.0f, this, this,
+                                                   when, from, when, 1, false);
+                            noteDown (down);
+
+                            juce::String out (" hit" + juce::String (grabbed())
+                                              + " " + juce::String (engineRawValue (proc_, watch), 3));
+                            juce::Point<float> p = from;
+
+                            for (int i = 0; i < n; ++i)
+                            {
+                                p += juce::Point<float> ((float) step.x, (float) step.y);
+                                juce::MouseEvent drag (src, p,
+                                                       juce::ModifierKeys::leftButtonModifier,
+                                                       1.0f, 0.0f, 0.0f, 0.0f, 0.0f, this, this,
+                                                       when, from, when, 1, true);
+                                mouseDrag (drag);
+                                out += " " + juce::String (engineRawValue (proc_, watch), 3);
+                            }
+
+                            noteUp();
+                            return out;
+                        };
+
+                        const std::string cutName = gatePrefix_ + "filter_cutoff";
+                        const std::string sprName = gatePrefix_ + "filter_spread";
+
+                        //  Every stroke starts from the same place. The first
+                        //  version ran them back to back and the second foot
+                        //  stroke therefore began at 0.998 - it measured the clamp
+                        //  and read exactly like the dead dot it was meant to tell
+                        //  apart from a working one.
+                        const auto restart = [&] (float spread)
+                        {
+                            proc_.setControlValue (sprName, spread);
+                            syncFromEngine();
+                            rebuildGrabs();
+                        };
+
+                        const auto footXNow = [&] { return (int) footPoint (shown_).x; };
+
+                        restart (0.5f);
+                        juce::String up   = stroke (atOf ("cutoff"), { 0, -6 }, 5, sprName);
+                        juce::String down = stroke (atOf ("cutoff"), { 0, 6 }, 5, sprName);
+
+                        //  The foot, both ways, and the pixel it moved: "the dot
+                        //  stays under the hand" is the claim the old rate could
+                        //  not keep, so the trace has to carry both ends of it.
+                        restart (0.5f);
+                        const int fx0 = footXNow();
+                        juce::String footX = stroke (atOf ("spread"), { 8, 0 }, 4, sprName);
+                        const int fx1 = footXNow();
+
+                        restart (0.5f);
+                        const int fy0 = footXNow();
+                        juce::String footY = stroke (atOf ("spread"), { 0, -8 }, 4, sprName);
+                        const int fy1 = footXNow();
+
+                        restart (0.5f);
+                        juce::String footBack = stroke (atOf ("spread"), { -8, 0 }, 4, sprName);
+
+                        //  And at the top, where the band is as wide as it goes:
+                        //  the report's picture stood there (spread 1.0, the
+                        //  engine's own default).
+                        restart (1.0f);
+                        juce::String topUp    = stroke (atOf ("cutoff"), { 0, -6 }, 3, sprName);
+                        juce::String topRight = stroke (atOf ("spread"), { 8, 0 }, 3, sprName);
+
+                        moddrag::trace ("dlydrag  peak-up" + up + "  |  peak-down" + down
+                                        + "  |  foot-right" + footX
+                                        + " px " + juce::String (fx0) + "->" + juce::String (fx1)
+                                        + " (32)  |  foot-up" + footY
+                                        + " px " + juce::String (fy0) + "->" + juce::String (fy1)
+                                        + " (32=17)  |  foot-left" + footBack
+                                        + "  |  top-up" + topUp + "  |  top-right" + topRight);
+
+                        restart (spr0);
+                    }
                 }
             }
         }
@@ -14919,7 +15063,8 @@ namespace osui
                 return false;
 
             const float note = juce::jlimit (0.0f, 136.0f,
-                                             engineRawValue (proc_, gatePrefix_ + "filter_cutoff"));
+                                             fxview::liveValue (proc_, gatePrefix_,
+                                                                gatePrefix_ + "filter_cutoff"));
 
             if (what == "cutoff")
             {
@@ -14943,33 +15088,67 @@ namespace osui
                 return moved;
             }
 
-            if (delta.x == 0)
+            //  ---- the foot ------------------------------------------------------
+            //
+            //  ★ This dot was dead, and it was dead in a way that looks like a
+            //  working control: the press found it (`grabdown hit 3`), the drag
+            //  arrived, and nothing moved. Measured 2026-11-20 in-process, four
+            //  8px drags at spread 0.500:
+            //
+            //      foot-right hit3 0.500 0.500 0.500 0.500 0.500
+            //
+            //  The old gesture took its rate from the difference of two nearby
+            //  spreads - 0.02 of the knob - and `footPoint` finds the crossing by
+            //  scanning 64 samples over the strip, which is 3.3px a step. Two
+            //  hundredths of the knob moves the crossing by less than a sample,
+            //  so `slope` came out exactly 0 about half the time and the guard
+            //  below (`|slope| < 0.05`) turned the whole drag into a no-op. When
+            //  it *did* come out non-zero it was quantised to one sample, i.e. a
+            //  rate of 165px per unit - wrong by a factor of two either way.
+            //
+            //  So the dot is not driven by a rate any more; it is placed. The
+            //  hand says "put the edge *there*", and `spreadForFootX` answers
+            //  with the spread whose foot lands on that pixel. No magic number,
+            //  no derivative, and it cannot be zero: the map's own resolution is
+            //  one bisection step, not one scan step.
+            //
+            //  Both axes, because "out" on this picture is right **and** up: the
+            //  axis is a frequency and the height is how much gets through, so a
+            //  hand that pushes the edge up is asking for the same thing as one
+            //  that pushes it right (erra, 2026-11-20: "不能双向移动"). One full
+            //  width and one full height are the same distance in the knob, so
+            //  the vertical is converted into the horizontal it means.
+            const float height = juce::jmax (1.0f, curve_.getHeight());
+            const float out = (float) delta.x - (float) delta.y * (curve_.getWidth() / height);
+            if (std::abs (out) < 0.5f)
                 return false;
 
-            //  The foot. Its position is not linear in spread - the crossing walks
-            //  a slope that itself moves as the band widens - so the rate is
-            //  measured around the current value: what 1/50th of the knob is worth
-            //  in pixels *here*. Without it the dot gains on the hand on a wide
-            //  band and falls behind on a narrow one, which is the "不跟手" the
-            //  filter page paid for once already.
             const float spread = juce::jlimit (0.0f, 1.0f,
-                                               engineRawValue (proc_, gatePrefix_ + "filter_spread"));
-            const float step = 0.02f;
+                                               fxview::liveValue (proc_, gatePrefix_,
+                                                                  gatePrefix_ + "filter_spread"));
+            const float here = footPoint (shown_).x;
+            const float want = juce::jlimit (curve_.getX() + 6.0f, curve_.getRight() - 6.0f,
+                                             here + out);
+            const float target = spreadForFootX (want, note);
 
-            Settings probe = shown_;
-            probe.filterCutoff = note;
-            probe.filterSpread = spread;
-            const float x0 = footPoint (probe).x;
-
-            probe.filterSpread = juce::jlimit (0.0f, 1.0f, spread + (spread + step <= 1.0f ? step : -step));
-            const float x1 = footPoint (probe).x;
-
-            const float slope = (x1 - x0) / (probe.filterSpread - spread);
-            if (std::abs (slope) < 0.05f)
+            //  Out is out, never back: past about 0.55 the band is so wide that
+            //  every spread draws its edge on the border, so the map returns the
+            //  *start* of that plateau (0.998 measured) and a rightward drag at
+            //  the top came back as a two-thousandth of a narrowing. A gesture
+            //  that reverses itself is worse than one that stops.
+            if ((out > 0.0f && target <= spread) || (out < 0.0f && target >= spread))
                 return false;
 
-            return fxview::nudge (proc_, gatePrefix_ + "filter_spread", (float) delta.x / slope);
+            //  And bounded: in the plateau the map is so compressed that one
+            //  8px event was worth half the knob (measured: foot-up 0.500 ->
+            //  0.998 in a single step). The dot has nowhere to go there - that
+            //  is what "flat band" means - but the knob should still travel at
+            //  something like the speed of the hand.
+            return fxview::nudge (proc_, gatePrefix_ + "filter_spread",
+                                  juce::jlimit (-kMaxFootStep, kMaxFootStep, target - spread));
         }
+
+        static constexpr float kMaxFootStep = 0.12f;
 
         void syncFromEngine() override
         {
@@ -15012,7 +15191,12 @@ namespace osui
                                 + "  db8k " + juce::String (filterDbAt (8000.0, s), 2)
                                 + "  laps " + juce::String (lapsFor (s))
                                 + "  foot " + juce::String ((int) footPoint (s).x)
-                                + "  strip " + juce::String ((int) curve_.getWidth()));
+                                + "  strip " + juce::String ((int) curve_.getWidth())
+                                //  The timeline's width as well as the strip's: the
+                                //  two are a trade, and a claim about "the strip got
+                                //  wider" is only half a claim until this number has
+                                //  been read too (2026-11-20).
+                                + "  time " + juce::String ((int) plot_.getWidth()));
             }
 
             //  The animation's own numbers. `head` counts periods since the
@@ -15112,10 +15296,14 @@ namespace osui
             float damping = 0.5f;
 
             //  The filter, in the engine's own units: a MIDI note (8..136) and a
-            //  radius in octaves' worth of notes (0..8). Read here rather than
-            //  from a driven readout for the reason the filter page gives: a
-            //  picture answers for the knob, and an audio-rate readout is one
-            //  block behind it and smoothed besides.
+            //  radius in octaves' worth of notes (0..8).
+            //
+            //  These were read from the *parameter* on the argument that "a
+            //  picture answers for the knob" - and that argument is wrong the
+            //  moment a modulator exists, because the knob beside this picture
+            //  is not showing the parameter either: ControlKnob draws the driven
+            //  value. Two dials on one page cannot answer for two different
+            //  numbers. See read() for the measurement.
             float filterCutoff = 60.0f;
             float filterSpread = 1.0f;
 
@@ -15467,6 +15655,16 @@ namespace osui
         //  path, which is finer than the 12px a handle is grabbed with.
         juce::Point<float> footPoint (const Settings& s) const
         {
+            const float footX = footXFor (s);
+            return { footX, (float) filterDbAt (fxview::hzForX (curve_, footX), s) };
+        }
+
+        //  The crossing on its own, without the height: the foot's *x* is what
+        //  the gesture is about, and asking for a point to read one number off it
+        //  was the reason the first version of that gesture measured a rate
+        //  instead of a position.
+        float footXFor (const Settings& s) const
+        {
             constexpr int kScan = 64;
 
             float peakDb = -1.0e9f, peakX = curve_.getX();
@@ -15504,9 +15702,40 @@ namespace osui
             //  installed build did (2026-11-20, spread 1: handle at y 44 while
             //  the curve there was at -0.7dB). The dot is read off the curve at
             //  the x it lands on, so it is always on the line.
-            footX = juce::jmax (footX, peakX + 26.0f);
+            return juce::jmax (footX, peakX + 26.0f);
+        }
 
-            return { footX, (float) filterDbAt (fxview::hzForX (curve_, footX), s) };
+        //  The map above, inverted: the spread whose foot stands at `x`.
+        //
+        //  By halving, because the foot only ever moves right as the band widens -
+        //  the crossing walks out along a slope that moves with it, so there is no
+        //  closed form, and the *rate* the old gesture used was quantised by the
+        //  64-sample scan (3.3px a step) until it read as zero. Eight steps land
+        //  within 0.004 of the knob, which on a 320px strip is under half a pixel
+        //  - finer than the hand can ask for.
+        //
+        //  At the top of the range this saturates: the foot is pinned to the
+        //  border, every spread from about 0.9 up draws the same x, and the
+        //  halving returns a value in that plateau. Pushing further right is then
+        //  a write the parameter clamps, i.e. nothing - and pulling left still
+        //  narrows, which is the way back the hand needs.
+        float spreadForFootX (float x, float note) const
+        {
+            Settings probe = shown_;
+            probe.filterCutoff = note;
+
+            float lo = 0.0f, hi = 1.0f;
+            for (int i = 0; i < 8; ++i)
+            {
+                const float mid = 0.5f * (lo + hi);
+                probe.filterSpread = mid;
+
+                if (footXFor (probe) < x)
+                    lo = mid;
+                else
+                    hi = mid;
+            }
+            return 0.5f * (lo + hi);
         }
 
         void drawFilterStrip (juce::Graphics& g, const Settings& s)
@@ -16076,12 +16305,21 @@ namespace osui
 
         //  ---- the filter strip ----------------------------------------------
         //
-        //  210px of the plot's right-hand side, spending the width the drawer
-        //  used to take for two knobs it no longer shares a language with. The
-        //  number is the curve's, not the layout's: 20Hz..20kHz across 210px is
-        //  63px to the decade, which resolves an octave in 19 and lets a 1/8-
-        //  octave spread be seen as a shape rather than a smudge.
-        static constexpr float kCurveW = 210.0f;
+        //  The strip's share of the plot's right-hand side, spending the width
+        //  the drawer used to take for two knobs it no longer shares a language
+        //  with. The numbers are the curve's, not the layout's: 20Hz..20kHz
+        //  across 210px is 70px to the decade, which is where an octave is 21px
+        //  and a 1/8-octave spread is a shape rather than a smudge; across 320
+        //  it is 107px to the decade, which is where the three labels stop
+        //  touching.
+        //
+        //  A range rather than one number because the band has two widths: the
+        //  drawer is 220px of it, and a fixed 210 is a quarter of the shut band
+        //  and a third of the open one. See the note in resized() for the
+        //  measurement that made this a share.
+        static constexpr float kCurveMinW = 210.0f;
+        static constexpr float kCurveMaxW = 320.0f;
+        static constexpr float kCurveShare = 0.40f;
         static constexpr float kCurveGap = 8.0f;
 
         //  What the timeline keeps, whatever the strip wants. Below this the
@@ -16386,17 +16624,36 @@ namespace osui
 
         Settings read() const
         {
+            //  ★ Driven, not raw (erra, 2026-11-20: "我挂了 lfo，自动化控制的
+            //  时候，旋钮值变化，但是图没变化"). The knob beside this picture
+            //  reads the driven value (ControlKnob::syncFromEngine ->
+            //  engineDrivenValue), so an LFO on cutoff moves the dial and does
+            //  not move the parameter - and this function was reading the
+            //  parameter. Handed `engineRawValue`, the drawing kept the dial's
+            //  own number: measured on the strip, cutoff 0.35 -> 0.95 under a
+            //  modulator with the peak still on the pixel it started on.
+            //
+            //  This is the second pedal caught by the same mistake in one
+            //  morning - CHOR's delay and depth at 11:58 (Visualisers.h, the
+            //  FxChorusView read), this one at 12:31. The rule that comes out of
+            //  it: a view reads raw *only* for a quantity a modulator cannot
+            //  sweep - a style, a count, a mode - and everything drawn as a
+            //  position, a length or a level reads the driven value.
+            //
+            //  `liveValue` also answers for a bypassed pedal (raw), which is the
+            //  state the picture is dimmed in and the parameter is not moving.
+            const std::string cut = gatePrefix_ + "filter_cutoff";
+            const std::string spr = gatePrefix_ + "filter_spread";
+
             Settings s;
             s.running = fxview::running (proc_, gatePrefix_);
             s.style = juce::jlimit (0, 3, juce::roundToInt (engineRawValue (proc_, gatePrefix_ + "style")));
             s.feedback = juce::jlimit (-1.0f, 1.0f,
-                                       engineRawValue (proc_, gatePrefix_ + "feedback"));
+                                       fxview::liveValue (proc_, gatePrefix_, gatePrefix_ + "feedback"));
             s.damping = juce::jlimit (0.0f, 1.0f,
-                                      engineRawValue (proc_, gatePrefix_ + "damping"));
-            s.filterCutoff = juce::jlimit (0.0f, 136.0f,
-                                           engineRawValue (proc_, gatePrefix_ + "filter_cutoff"));
-            s.filterSpread = juce::jlimit (0.0f, 1.0f,
-                                           engineRawValue (proc_, gatePrefix_ + "filter_spread"));
+                                      fxview::liveValue (proc_, gatePrefix_, gatePrefix_ + "damping"));
+            s.filterCutoff = juce::jlimit (0.0f, 136.0f, fxview::liveValue (proc_, gatePrefix_, cut));
+            s.filterSpread = juce::jlimit (0.0f, 1.0f, fxview::liveValue (proc_, gatePrefix_, spr));
 
             s.period = periodOf (gatePrefix_ + "frequency",
                                  engineRawValue (proc_, gatePrefix_ + "sync"),
@@ -16418,7 +16675,12 @@ namespace osui
 
             if (sync == 0)   // kFrequencyMode
             {
-                const double hz = std::pow (2.0, (double) engineRawValue (proc_, frequencyName));
+                //  Driven: an LFO on the delay time is a hand on the same dial,
+                //  and the picture is a picture of where the repeats *are*. The
+                //  mode and the division are picked, never swept, so those stay
+                //  raw - see read().
+                const double hz = std::pow (2.0, (double) fxview::liveValue (proc_, gatePrefix_,
+                                                                            frequencyName));
                 return (float) (1.0 / juce::jmax (1.0e-6, hz));
             }
 
