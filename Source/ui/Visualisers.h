@@ -11692,12 +11692,30 @@ namespace osui
         // createStatusOutput (sound_engine.cpp:104-108), which are not
         // parameters and so are not in the controls map engineRawValue reads.
         // `flanger_delay_frequency` (Hz) and `phaser_cutoff` (already a midi
-        // note) are the two this page needs; both are per-channel, and channel
-        // 0 is the left one. Zero when the effect has not published yet.
-        inline float statusValue (ErraSynthAudioProcessor& proc, const std::string& name)
+        // note) are the two this page needs. Zero when the effect has not
+        // published yet.
+        //
+        //  ★ Per channel, and the second lane is the right one - not a nuance.
+        //  StatusOutput::value() hands back a `poly_float` (framework/
+        //  synth_module.h:35), and vital's stereo is that float's first two
+        //  lanes. `flanger_module.cpp:70-73` computes its delay as a poly_float
+        //  and writes the *whole* vector to kFrequencyOutput, so lanes 0 and 1
+        //  are the two channels' instantaneous (1/delay) - and their difference
+        //  IS `flanger_phase_offset`. Reading only lane 0 drew one comb for a
+        //  stereo flanger, which is what the FLAN picture did until 2026-11-20.
+        inline float statusValueLane (ErraSynthAudioProcessor& proc,
+                                      const std::string& name, int lane)
         {
             const auto* out = proc.engine().getEngine()->getStatusOutput (name);
-            return out != nullptr ? out->value()[0] : 0.0f;
+            if (out == nullptr)
+                return 0.0f;
+
+            return out->value()[juce::jlimit (0, 3, lane)];
+        }
+
+        inline float statusValue (ErraSynthAudioProcessor& proc, const std::string& name)
+        {
+            return statusValueLane (proc, name, 0);
         }
 
         //  The same readout's right channel. Every status output is a poly_float
@@ -11805,6 +11823,92 @@ namespace osui
             g.setColour (accent.withAlpha (hot ? 0.90f : 0.46f));
             g.drawRoundedRectangle (box.reduced (0.5f), 2.5f, 1.0f);
         }
+
+        //  ---- a row of lists on a picture's top strip ------------------------
+        //
+        //  DELAY and DIST each carry their own copy of this (Visualisers.h, the
+        //  Chip struct and the five methods after it, twice - 16350 and 20130).
+        //  That was the price of the first two: each needed a different rule for
+        //  its second group. FLAN needs neither group - two lists, left-aligned,
+        //  no segments, no fallback - so it gets the shared version rather than a
+        //  third copy, and the two older ones can move over to it when someone
+        //  has a reason to touch them.
+        //
+        //  What a chip is stays the same as there: a `param` makes it a control
+        //  (it opens that parameter's list); an empty `param` makes it a reading
+        //  (no plate, no press), which is how a free-running tap shows a time
+        //  where a synced one shows a division. The width is its word, because a
+        //  chip is named, not measured.
+        class ChipRow
+        {
+        public:
+            struct Item
+            {
+                juce::Rectangle<float> box;
+                std::string param;              // empty = a reading
+                juce::String text;
+            };
+
+            void clear()                  { items_.clear(); }
+            void add (std::string param, juce::String text)
+            {
+                items_.push_back ({ {}, std::move (param), std::move (text) });
+            }
+
+            void layout (juce::Rectangle<float> row, float gap)
+            {
+                const juce::Font font = osui::labelFont (kChipFont);
+                float x = row.getX();
+                for (auto& c : items_)
+                {
+                    const float w = juce::GlyphArrangement::getStringWidth (font, c.text) + 16.0f;
+                    c.box = { x, row.getY(), w, row.getHeight() };
+                    x += w + gap;
+                }
+            }
+
+            int at (juce::Point<float> p) const
+            {
+                for (int i = 0; i < (int) items_.size(); ++i)
+                {
+                    const auto& c = items_[(size_t) i];
+
+                    //  A pixel of slack for a list, none for a reading. The
+                    //  segment rows elsewhere need exact containment because
+                    //  they share edges; this row has no segments.
+                    if (! c.param.empty() && c.box.expanded (1.0f, 2.0f).contains (p))
+                        return i;
+                }
+                return -1;
+            }
+
+            void draw (juce::Graphics& g, juce::Colour accent, int hot) const
+            {
+                g.setFont (osui::labelFont (kChipFont));
+
+                for (int i = 0; i < (int) items_.size(); ++i)
+                {
+                    const auto& c = items_[(size_t) i];
+                    const bool live = ! c.param.empty();
+
+                    drawChipPlate (g, c.box, accent, live, i == hot);
+                    g.setColour (live ? osui::kBodyText
+                                      : osui::kBodyText.withAlpha (0.55f));
+                    g.drawText (c.text, c.box.reduced (5.0f, 0.0f),
+                                juce::Justification::centredLeft, false);
+                }
+            }
+
+            int size() const                       { return (int) items_.size(); }
+            const Item& operator[] (int i) const   { return items_[(size_t) i]; }
+            float right() const
+            {
+                return items_.empty() ? 0.0f : items_.back().box.getRight();
+            }
+
+        private:
+            std::vector<Item> items_;
+        };
 
         // The caret is the only thing that says "this word opens a list". The
         // arrows beside it promise a step, which is also a way to the sixth
@@ -20084,6 +20188,40 @@ namespace osui
             syncFromEngine();
         }
 
+        //  ---- the head row: two lists, on the picture ------------------------
+        //
+        //  The drawer holds seven cells for this pedal and two of them are lists
+        //  - `flanger_sync` (Seconds / Tempo / Dotted / Triplets) and
+        //  `flanger_tempo` (a division). A list is the one thing a picture cannot
+        //  show, which is why they lived in the grid; DELAY moved its five up
+        //  here first and this is the same row with two (2026-11-20).
+        //
+        //  The row costs 18 of the picture's 131 vertical pixels. What it buys:
+        //  the rate is reachable without opening the grid - and the rate is the
+        //  one knob on this pedal with no place on the comb at all, because the
+        //  comb is drawn at *this instant's* delay and the LFO's speed does not
+        //  appear in it.
+        //
+        //  Same two rules DELAY settled, both from the engine:
+        //  - a division chip exists only while the LFO is synced; in Seconds mode
+        //    the rate is a frequency and the picture already moves at it.
+        //  - picking a division while free switches to Tempo, so the click is
+        //    audible.
+        void resized() override
+        {
+            EngineView::resized();          // lays out plot_, calls rebuildGrabs
+
+            header_ = {};
+
+            //  Only the band's copy gets a row: the card's copy is 83px wide,
+            //  where a chip would be most of the picture.
+            if (editable() && plot_.getHeight() > kHeaderH + 40.0f)
+                header_ = plot_.removeFromTop (kHeaderH);
+
+            layoutChips();
+            rebuildGrabs();                 // the picture is shorter now
+        }
+
         //  Editable from the two numbers the comb is solved out of. Across is
         //  `flanger_center`: flanger_module.cpp turns it into a delay with
         //  `1/midiNoteToFrequency(center)` and then publishes `1/delay`, which
@@ -20107,7 +20245,8 @@ namespace osui
         {
             EngineView::setEditable (on);
             setIdleTip (on ? "Drag the dot for the centre frequency and how far the comb"
-                             " sweeps; wheel for feedback"
+                             " sweeps; wheel for feedback, shift + wheel for the stereo"
+                             " phase"
                            : "The comb the flanger makes, from its own feedback and delay frequency");
         }
 
@@ -20124,27 +20263,26 @@ namespace osui
                 return;
             }
 
-            const float t = fxview::normOf (proc_, "flanger_center");
-            const float x = plot_.getX() + plot_.getWidth() * t;
-
-            //  On the curve, not at the height of the number. The comb is solved
-            //  out of the parameters, so a dot floating beside the teeth reads as
-            //  an unrelated mark; sitting on the curve, it says "this is the
-            //  reading you are about to move". The same formula the drawing
-            //  uses, so the two cannot come apart.
+            //  ★ On the page's own axis now, not on the shader's (2026-11-20).
             //
-            //  Depth does not appear in that formula - it is how far the whole
-            //  shape travels, not the shape - so the dot stays on the curve while
-            //  it moves, and the *sweep line* drawn beside it is what changes
-            //  length. That is the honest reading: the curve is where the comb
-            //  is right now, the line is the road it is walking.
-            const double midi = shown_.delayMidi;
-            const double px = (double) x - (double) plot_.getX();
-            const double shaderX = 2.0 * px / (double) juce::jmax (1.0f, plot_.getWidth())
-                                   - midi / 64.0 - 1.0;
-            const double db = filterdraw::combResponseDb (
-                shaderX, 0.5, 0.0, shown_.resonance, 1.0, shown_.mix, 1.0, 1.0, 0.0, -48.0);
-            const float y = fxview::yForShaderDb (plot_, db);
+            //  The picture used to place its teeth with the *shader's* vertex
+            //  coordinate - `2p/W - midi/64 - 1` with `midiCutoff` passed as 0 -
+            //  which works (it is what flanger_section.cpp's shader does) but
+            //  puts this one picture on a different ruler from the other six
+            //  frequency pictures on the page. The shader's axis is midi 8..137
+            //  (12.98Hz..22.35kHz); ours is 20Hz..20kHz, and `shaderXForHz` is
+            //  the conversion that has been sitting next to `combResponseDb` for
+            //  exactly this purpose since the filter page needed it.
+            //
+            //  Measured before the change: 100Hz sat 4.1% (26px) to the right of
+            //  where the decade grid puts it, 1kHz 1.7%, 20kHz -1.5%. Small
+            //  numbers, but they are the difference between "this notch is at
+            //  500Hz" and "this notch is at 600Hz", and nothing on the picture
+            //  could say which - there was no grid to read against. Now there is.
+            const float centerMidi = engineRawValue (proc_, "flanger_center");
+            const float x = fxview::xForHz (plot_, filterdraw::hzForMidiNote ((double) centerMidi));
+            const float y = fxview::yForShaderDb (body(),
+                                                  combDbAt (body(), x, (double) shown_.delayMidi));
 
             setGrabs ({ { { x, y }, { "flanger_center", "flanger_mod_depth" },
                           "flanger_center", "centre frequency" } });
@@ -20190,11 +20328,310 @@ namespace osui
 
         juce::String handleTip (int h) override
         {
-            return h == 0 ? juce::String ("wheel for feedback") : juce::String();
+            return h == 0 ? juce::String ("wheel for feedback, shift + wheel for the stereo phase")
+                          : juce::String();
+        }
+
+        //  ---- the stereo phase, on the wheel behind shift --------------------
+        //
+        //  `flanger_phase_offset` is the one knob on this pedal whose effect is
+        //  *only* visible against the second channel: it offsets the right
+        //  channel's LFO by that fraction of a cycle, so it is what makes the two
+        //  combs stand apart (the picture draws both - see drawPlot).
+        //
+        //  It cannot be a drag on the picture, and that is a fact about the
+        //  engine rather than a shortcut. A dot would have to sit somewhere, and
+        //  the only place phase shows up is *where the right comb is* - which
+        //  runs through a whole cycle (and back, it is a triangle wave) as the
+        //  offset goes 0..1. A land a hand could pull toward a pixel would have
+        //  two answers at most values. The wheel takes a step instead: one notch
+        //  is 90 degrees at the stock amount, and the fact that the picture is
+        //  redrawn from two lanes means it is watching the whole way.
+        void mouseWheelMove (const juce::MouseEvent& e,
+                             const juce::MouseWheelDetails& w) override
+        {
+            if (! editable() || ! e.mods.isShiftDown())
+            {
+                EngineView::mouseWheelMove (e, w);
+                return;
+            }
+
+            wheelOffset (w.deltaY);
+        }
+
+        //  The write path, separate from the modifier test so it can be
+        //  exercised without a pointer (see the self-check in resized()).
+        bool wheelOffset (float deltaY)
+        {
+            //  Same as the damping strip: the raw delta, not a step count, so a
+            //  trackpad's fractional notches are worth what they say.
+            if (! fxview::nudge (proc_, "flanger_phase_offset", deltaY * 0.25f))
+                return false;
+
+            syncFromEngine();
+            repaint();
+
+            if (moddrag::traceEnabled())
+                moddrag::trace ("combwheel  dy " + juce::String (deltaY, 3)
+                                + "  offset " + juce::String (engineRawValue (proc_,
+                                                    "flanger_phase_offset"), 4));
+            return true;
+        }
+
+        //  ---- the head row ---------------------------------------------------
+        struct RowKey
+        {
+            int sync = -1, tempo = -1;
+
+            bool operator!= (const RowKey& o) const
+            {
+                return sync != o.sync || tempo != o.tempo;
+            }
+        };
+
+        RowKey shapeKey() const
+        {
+            RowKey k;
+            k.sync  = juce::jlimit (0, 3, juce::roundToInt (engineRawValue (proc_, "flanger_sync")));
+            k.tempo = juce::roundToInt (engineRawValue (proc_, "flanger_tempo"));
+            return k;
+        }
+
+        void layoutChips()
+        {
+            chips_.clear();
+            hot_ = -1;
+            rowKey_ = shapeKey();
+
+            if (header_.getWidth() < 120.0f)
+                return;
+
+            const int sync  = rowKey_.sync;
+            const int tempo = rowKey_.tempo;
+
+            chips_.add ("flanger_sync", syncWord (sync));
+
+            //  A division only exists while the LFO is synced. In Seconds mode
+            //  the second chip is a *reading* of the rate - no plate, no press -
+            //  because the time there is a frequency and the picture already
+            //  moves at it.
+            if (sync == 0)
+                chips_.add ({}, rateText (engineRawValue (proc_, "flanger_frequency")));
+            else
+                chips_.add ("flanger_tempo", divisionWord ("flanger_tempo", tempo));
+
+            chips_.layout (header_.reduced (3.0f, 1.0f), kChipGap);
+
+            if (moddrag::traceEnabled())
+            {
+                juce::String line ("combrow  row " + header_.toString()
+                                   + "  need " + juce::String ((int) (chips_.right()
+                                                    - header_.getX())));
+                for (int i = 0; i < chips_.size(); ++i)
+                    line += "  [" + juce::String (chips_[i].param) + " '"
+                          + chips_[i].text + "'] " + chips_[i].box.toString();
+                moddrag::trace (line);
+            }
+
+            //  Proved from inside, for the same reason DELAY's row is (this
+            //  machine's mouse injection has not reached the app's components
+            //  since 2026-11-15): that each control chip answers for its own
+            //  centre, and that picking a division while the LFO is free really
+            //  does switch it to Tempo. The second one is a side effect -
+            //  exactly the kind that goes quietly missing.
+            if (! selftest_ && std::getenv ("ERRA_FX_SELFTEST") != nullptr
+                && chips_.size() > 0 && ! header_.isEmpty())
+            {
+                selftest_ = true;
+
+                int live = 0, hits = 0;
+                for (int i = 0; i < chips_.size(); ++i)
+                {
+                    if (chips_[i].param.empty())
+                        continue;
+
+                    ++live;
+                    if (chipAt (chips_[i].box.getCentre()) == i)
+                        ++hits;
+                }
+
+                const float syncWas = engineRawValue (proc_, "flanger_sync");
+                proc_.setControlValue ("flanger_sync", (vital::mono_float) 0);
+                applyChoice ("flanger_tempo", 8);
+                const float syncAfter = engineRawValue (proc_, "flanger_sync");
+                proc_.setControlValue ("flanger_sync", (vital::mono_float) syncWas);
+
+                moddrag::trace ("combchips  chips " + juce::String (chips_.size())
+                                + "  live " + juce::String (live)
+                                + "  hits " + juce::String (hits)
+                                + "  free->tempo 0->" + juce::String (syncAfter, 0));
+
+                //  And the wheel behind shift. Two notches up, two down, then
+                //  the top: the middle two have to come back where they started,
+                //  and the last has to stop rather than wrap.
+                const float off0 = engineRawValue (proc_, "flanger_phase_offset");
+
+                wheelOffset (0.7f);
+                const float off1 = engineRawValue (proc_, "flanger_phase_offset");
+                wheelOffset (-1.4f);
+                const float off2 = engineRawValue (proc_, "flanger_phase_offset");
+
+                proc_.setControlValue ("flanger_phase_offset", (vital::mono_float) 1);
+                syncFromEngine();
+                wheelOffset (4.0f);
+                const float offTop = engineRawValue (proc_, "flanger_phase_offset");
+
+                proc_.setControlValue ("flanger_phase_offset", (vital::mono_float) off0);
+                syncFromEngine();
+
+                moddrag::trace ("combwheel  " + juce::String (off0, 3) + " -> "
+                                + juce::String (off1, 3) + " -> "
+                                + juce::String (off2, 3) + "  top "
+                                + juce::String (offTop, 3));
+            }
+        }
+
+        int chipAt (juce::Point<float> p) const { return chips_.at (p); }
+
+        void openList (const std::string& name, juce::Rectangle<float> box)
+        {
+            const auto* d = detailsFor (name);
+            if (d == nullptr || d->string_lookup == nullptr)
+                return;
+
+            const int lo = juce::roundToInt (d->min);
+            const int hi = juce::roundToInt (d->max);
+            const int cur = juce::jlimit (lo, hi, juce::roundToInt (engineRawValue (proc_, name)));
+
+            juce::PopupMenu menu;
+            for (int v = lo; v <= hi; ++v)
+                menu.addItem (v - lo + 1, juce::String (d->string_lookup[v]), true, v == cur);
+
+            osui::menu::showAt (menu, *this,
+                                localPointToGlobal (box.getBottomLeft().toInt()),
+                                [safe = juce::Component::SafePointer<FxCombView> (this),
+                                 name, lo] (int result)
+                                {
+                                    if (safe == nullptr || result <= 0)
+                                        return;
+                                    safe->applyChoice (name, lo + result - 1);
+                                });
+        }
+
+        void applyChoice (const std::string& name, int value)
+        {
+            proc_.setControlValue (name, (vital::mono_float) value);
+
+            //  A division picked while the LFO is free switches it to Tempo, so
+            //  the choice is audible on the click that made it.
+            if (juce::String (name).endsWith ("tempo")
+                && juce::roundToInt (engineRawValue (proc_, "flanger_sync")) == 0)
+                proc_.setControlValue ("flanger_sync", (vital::mono_float) 1);
+
+            syncFromEngine();
+            repaint();
+        }
+
+        static juce::String syncWord (int sync)
+        {
+            switch (sync)
+            {
+                case 0:  return "FREE";
+                case 1:  return "TEMPO";
+                case 2:  return "DOTTED";
+                case 3:  return "TRIPLET";
+                default: return "FREE";
+            }
+        }
+
+        //  Indexed by the parameter's *value*, like the delay's (its table also
+        //  starts at a value that is not 0 - this one's does not, but reading it
+        //  the same way means the two rows cannot drift apart).
+        static juce::String divisionWord (const std::string& name, int value)
+        {
+            const auto* d = detailsFor (name);
+            if (d == nullptr || d->string_lookup == nullptr)
+                return {};
+
+            const int lo = juce::roundToInt (d->min);
+            const int hi = juce::roundToInt (d->max);
+            return juce::String (d->string_lookup[juce::jlimit (lo, hi, value)]);
+        }
+
+        //  `flanger_frequency` is log2(Hz): -5..2 is 0.031Hz..4Hz, a period of
+        //  half a minute down to a quarter of a second.
+        static juce::String rateText (float log2Hz)
+        {
+            const float hz = std::pow (2.0f, juce::jlimit (-5.0f, 2.0f, log2Hz));
+            const float sec = 1.0f / juce::jmax (1.0e-4f, hz);
+
+            return sec < 1.0f ? juce::String (sec * 1000.0f, 0) + " ms"
+                              : juce::String (sec, 2) + " s";
+        }
+
+        void drawHeader (juce::Graphics& g)
+        {
+            if (header_.getWidth() < 60.0f)
+                return;
+
+            chips_.draw (g, accent_.base, hot_);
+
+            g.setColour (osui::kBody.withAlpha (0.10f));
+            g.drawHorizontalLine ((int) header_.getBottom(), header_.getX(), header_.getRight());
+        }
+
+        //  A press on a chip is the chip's; anything else is the picture's.
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            const int i = chipAt (e.position.toFloat());
+            if (i >= 0)
+            {
+                openList (chips_[i].param, chips_[i].box);
+                return;
+            }
+
+            EngineView::mouseDown (e);
+        }
+
+        void mouseMove (const juce::MouseEvent& e) override
+        {
+            EngineView::mouseMove (e);
+
+            const int i = chipAt (e.position.toFloat());
+            if (i != hot_)
+            {
+                hot_ = i;
+                repaint (header_.toNearestInt());
+            }
+
+            if (i >= 0)
+                setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        }
+
+        void mouseExit (const juce::MouseEvent& e) override
+        {
+            EngineView::mouseExit (e);
+
+            if (hot_ >= 0)
+            {
+                hot_ = -1;
+                repaint (header_.toNearestInt());
+            }
         }
 
         void syncFromEngine() override
         {
+            //  The spectrum first and unguarded by `sameAs`: it is not one of
+            //  this picture's numbers, it is a reading of the output, and the
+            //  parameters can sit still for a whole note.
+            if (spectrum_.update (proc_, isShowing()
+                                        && plot_.getWidth() >= fxview::SpectrumScope::kMinWidth,
+                                  "combspec"))
+                repaint();
+
+            if (! header_.isEmpty() && shapeKey() != rowKey_)
+                layoutChips();
+
             const Settings s = read();
 
             if (moddrag::traceEnabled() && isShowing())
@@ -20204,6 +20641,7 @@ namespace osui
                                 + "  mix " + juce::String (s.mix, 3)
                                 + "  delay_hz " + juce::String (s.delayHz, 2)
                                 + "  midi " + juce::String (s.delayMidi, 3)
+                                + "  midi_r " + juce::String (s.delayMidiRight, 3)
                                 + "  running " + juce::String (s.running ? 1 : 0));
 
             if (s.sameAs (shown_))
@@ -20219,56 +20657,105 @@ namespace osui
             if (r.getWidth() < 8.0f || r.getHeight() < 8.0f)
                 return;
 
-            // flanger_section.cpp:181-189, solved for the shader's x. vital
-            // draws point i at 3W*i/(N-1) + offset with the vertex reading
-            // 6*i/(N-1) - 4, and offset = midi*(W/128) - 1.5W:
-            //
-            //     shaderX(p) = 2p/W - midi/64 - 1
-            const double midi = shown_.delayMidi;
-            auto shaderX = [&] (double p) { return 2.0 * p / (double) r.getWidth() - midi / 64.0 - 1.0; };
+            //  The decade names take a strip of their own along the bottom, so
+            //  the curve is drawn above them rather than through them. Same
+            //  eleven pixels the phaser and the equaliser give, and the same
+            //  width gate: 83px of card has no room for a word.
+            const bool named = r.getWidth() >= fxview::SpectrumScope::kMinWidth;
+            const auto body = named ? r.withTrimmedBottom (kAxisH) : r;
 
-            juce::Path p;
-            const int steps = juce::jmax (32, (int) r.getWidth());
-            for (int i = 0; i <= steps; ++i)
+            if (body.getHeight() < 8.0f)
+                return;
+
+            const float base = body.getBottom();
+
+            //  The signal first, so the grid and the comb are read on top of it.
+            //  A flanger is the second picture on this page whose shape *is* the
+            //  sound (the reverb was the first): what it notches is exactly what
+            //  is missing from the master bus, and until now the picture was a
+            //  drawing that nothing on screen corroborated.
+            if (named)
+                spectrum_.draw (g, body, base, accent_.base, 2.0f);
+
+            fxview::drawShaderGrid (g, body);
+
+            if (named)
             {
-                const double px = (double) i / (double) steps * (double) r.getWidth();
-                const double db = filterdraw::combResponseDb (
-                    shaderX (px), 0.5, 0.0, shown_.resonance, 1.0, shown_.mix,
-                    1.0, 1.0, 0.0, -48.0);
-                const float x = r.getX() + (float) px;
-                const float y = fxview::yForShaderDb (r, db);
-                if (i == 0)
-                    p.startNewSubPath (x, y);
-                else
-                    p.lineTo (x, y);
+                //  ★ The ruler the other six pictures use. Until 2026-11-20 this
+                //  one drew on the shader's midi 8..137 instead of the page's
+                //  20Hz..20kHz, which put 100Hz 26px away from where every
+                //  decade grid on this page says it is - see rebuildGrabs.
+                g.setColour (osui::kBody.withAlpha (0.18f));
+                for (double hz = 100.0; hz < fxview::kFMax; hz *= 10.0)
+                    g.drawVerticalLine ((int) fxview::xForHz (body, hz), body.getY(), base);
+
+                static const char* words[] = { "100", "1k", "10k" };
+                g.setColour (osui::kOffText.withAlpha (0.85f));
+                g.setFont (osui::labelFont (8.0f));
+                for (int i = 0; i < 3; ++i)
+                {
+                    const double hz = i == 0 ? 100.0 : (i == 1 ? 1000.0 : 10000.0);
+                    g.drawText (words[i],
+                                juce::Rectangle<float> (fxview::xForHz (body, hz) - 15.0f,
+                                                        base + 1.0f, 30.0f, kAxisH - 1.0f),
+                                juce::Justification::centred, false);
+                }
+            }
+
+            //  ---- the right channel, behind the left ---------------------------
+            //
+            //  `flanger_delay_frequency` is a two-lane status (see
+            //  fxview::statusValueLane): the flanger runs one LFO per channel and
+            //  `flanger_phase_offset` is the difference between them. Drawing
+            //  only lane 0 said "mono flanger" about a stereo one, and left the
+            //  OFFSET knob as the single control on this pedal with nothing on
+            //  the picture to move.
+            //
+            //  Behind, thin and at 42%, because the two combs are the same shape
+            //  by definition and the front one is the one the hand is on. It is
+            //  drawn only when the channels are actually apart: at offset 0 the
+            //  two paths are the same pixels, and a second pass would just make
+            //  the front line look bold.
+            const double midiR = (double) shown_.delayMidiRight;
+            const double midiL = (double) shown_.delayMidi;
+
+            if (std::abs (midiR - midiL) > 0.03)
+            {
+                g.setColour (accent_.base.withAlpha (0.42f));
+                g.strokePath (combPath (body, midiR),
+                              juce::PathStrokeType (1.0f, juce::PathStrokeType::curved,
+                                                        juce::PathStrokeType::rounded));
             }
 
             g.setColour (accent_.base.withAlpha (shown_.running ? 0.95f : 0.45f));
-            g.strokePath (p, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved,
-                                                        juce::PathStrokeType::rounded));
-
-            fxview::drawShaderGrid (g, r);
+            g.strokePath (combPath (body, midiL),
+                          juce::PathStrokeType (1.6f, juce::PathStrokeType::curved,
+                                                    juce::PathStrokeType::rounded));
 
             if (! grabs().empty())
             {
                 //  The road the comb walks. `mod_depth` scales the delay by
-                //  1 ± depth (flanger_module.cpp:70-73), and a delay shorter by
-                //  that factor moves every tooth to a higher frequency - which
-                //  is leftward here, because the curve is drawn against
-                //  1/delay. So the two ends sit at ±12·log2(mod) midi, and one
-                //  midi is 128/W of this picture's width (shaderX carries
-                //  midi/64, and a half-width is one shader unit).
+                //  1 ± depth (flanger_module.cpp:70-73), and the frequency this
+                //  picture is drawn against is 1/delay - so the two ends sit at
+                //  `f0 / (1 + depth)` and `f0 / (1 - depth)`.
+                //
+                //  ⚠ Not "±12·log2(mod) midi at w/128 per midi" any more. That
+                //  was the shader axis's arithmetic: 128 pixels to the octave is
+                //  *its* unit, and the page axis has 119.6 midi across the same
+                //  width, so the span came out 7% wide - measured on a 662px
+                //  picture, 3px at depth 0.3 and 9px at 0.9. Going out through
+                //  xForHz keeps the ends where the curve actually goes.
                 //
                 //  A line rather than two more curves: three combs overlaid at
                 //  two-hundred-odd teeth are one grey smear, and the teeth of a
                 //  flanger are exactly what the line stands in for.
                 const float depth = juce::jlimit (0.0f, 0.9f, shown_.modDepth);
-                const float w = juce::jmax (1.0f, r.getWidth());
-                const float outL = (float) (12.0 * std::log2 (1.0 / (1.0 - depth))) * w / 128.0f;
-                const float outR = (float) (12.0 * std::log2 (1.0 + depth)) * w / 128.0f;
+                const double f0 = juce::jmax (1.0, (double) shown_.delayHz);
                 const auto at = grabs()[0].at;
-                const float l = juce::jmax (r.getX() + 2.0f, at.x - outL);
-                const float rr = juce::jmin (r.getRight() - 2.0f, at.x + outR);
+                const float l  = juce::jmax (body.getX() + 2.0f,
+                                             fxview::xForHz (body, f0 / (1.0 + depth)));
+                const float rr = juce::jmin (body.getRight() - 2.0f,
+                                             fxview::xForHz (body, f0 / (1.0 - depth)));
 
                 if (depth > 0.002f && rr - l > 6.0f)
                 {
@@ -20292,13 +20779,62 @@ namespace osui
             // turned down". The word is the same word the other eight pictures
             // use, at the same size.
             if (! shown_.running)
-                fxview::drawBypassed (g, r);
+                fxview::drawBypassed (g, body);
+
+            if (! header_.isEmpty())
+                drawHeader (g);
         }
 
     private:
+        //  ---- where the picture is drawn -------------------------------------
+        static constexpr float kAxisH   = 11.0f;    // the decade names
+        static constexpr float kHeaderH = 18.0f;    // the two chips
+        static constexpr float kChipGap = 5.0f;
+
+        //  The comb, read on the page's axis. `midiCutoff` is 1/delay as a note
+        //  (see read()), which is what `combResponseDb` expects in that slot:
+        //  the old call passed 0 there and folded the delay into `x` instead,
+        //  which is the shader's own convention and nobody else's.
+        double combDbAt (juce::Rectangle<float> area, float xPix, double midiCutoff) const
+        {
+            const double hz = fxview::hzForX (area, xPix);
+            return filterdraw::combResponseDb (filterdraw::shaderXForHz (hz), 0.5, midiCutoff,
+                                               shown_.resonance, 1.0, shown_.mix,
+                                               1.0, 1.0, 0.0, -48.0);
+        }
+
+        juce::Path combPath (juce::Rectangle<float> area, double midiCutoff) const
+        {
+            juce::Path p;
+            const int steps = juce::jmax (32, (int) area.getWidth());
+
+            for (int i = 0; i <= steps; ++i)
+            {
+                const float x = area.getX() + area.getWidth() * (float) i / (float) steps;
+                const float y = fxview::yForShaderDb (area, combDbAt (area, x, midiCutoff));
+
+                if (i == 0)
+                    p.startNewSubPath (x, y);
+                else
+                    p.lineTo (x, y);
+            }
+            return p;
+        }
+
+        //  What the handles stand on: the picture without its axis strip, so a
+        //  dot can never be drawn on top of the word that names its decade.
+        juce::Rectangle<float> body() const
+        {
+            return plot_.getWidth() >= fxview::SpectrumScope::kMinWidth
+                 ? plot_.withTrimmedBottom (kAxisH) : plot_;
+        }
+
         struct Settings
         {
             float feedback = 0.0f, resonance = 0.0f, mix = 1.0f, delayHz = 0.0f, delayMidi = 0.0f;
+            //  The right channel's comb. Same formula, second lane - its
+            //  difference from `delayMidi` IS `flanger_phase_offset`.
+            float delayMidiRight = 0.0f;
             //  How far the delay travels either side of the centre: the second
             //  axis now, and the reason the sweep line exists - it is the only
             //  thing on this picture that says the comb is moving rather than
@@ -20311,6 +20847,7 @@ namespace osui
                 auto near = [] (float a, float b) { return std::abs (a - b) < 1.0e-3f; };
                 return near (feedback, o.feedback) && near (resonance, o.resonance)
                     && near (mix, o.mix) && near (delayMidi, o.delayMidi)
+                    && near (delayMidiRight, o.delayMidiRight)
                     && near (modDepth, o.modDepth)
                     && running == o.running;
             }
@@ -20342,9 +20879,22 @@ namespace osui
             fb /= std::sqrt (std::abs (fb) + 0.00001f);
             s.resonance = juce::jlimit (-0.99f, 0.99f, fb);
             s.delayMidi = midiForHz (s.delayHz);
+
+            //  Zero means "has not published yet" (see statusValueLane), and
+            //  midiForHz(0) is -156 - which would draw a second comb whose
+            //  cutoff is 40 octaves below the first, i.e. one solid block of
+            //  teeth. Fall back to the left channel instead.
+            const float hzR = fxview::statusValueLane (proc_, "flanger_delay_frequency", 1);
+            s.delayMidiRight = hzR > 1.0f ? midiForHz (hzR) : s.delayMidi;
             return s;
         }
 
+        fxview::SpectrumScope spectrum_;
+        fxview::ChipRow chips_;
+        juce::Rectangle<float> header_;
+        int hot_ = -1;
+        bool selftest_ = false;
+        RowKey rowKey_;
         Settings shown_;
     };
 
