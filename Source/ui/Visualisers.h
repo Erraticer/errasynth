@@ -12963,7 +12963,12 @@ namespace osui
                 return;
             }
 
-            g.setColour (osui::kBody.withAlpha (0.16f));
+            //  Ink, not kBody. kBody is ColorId::body - the panel's own fill - so
+            //  a 1px line in it is tone on tone and cannot be seen in *either*
+            //  skin. Measured on this page's snapshot 2026-11-20: the track came
+            //  out at L231 against a panel of L237, six levels, i.e. nothing.
+            //  Every other hairline in this file is kBodyText.
+            g.setColour (osui::kBodyText.withAlpha (0.16f));
             g.fillRect (juce::Rectangle<float> (cx - 0.5f, r.getY(), 1.0f, r.getHeight()));
 
             const float hy = grabs()[0].at.y;
@@ -12980,10 +12985,16 @@ namespace osui
             //  Drawn last, over the fill: at a resonance above unity the fill
             //  covers this height, and the mark it would leave is the one thing
             //  on the rail that must not be lost at the far end of the travel.
+            //
+            //  kBodyText here too, and this was the real reason the tick was
+            //  invisible: in kBody at alpha 0.80 it measured L221 on an L237
+            //  panel - sixteen levels, a smudge indistinguishable from the
+            //  zero-crossing grid. It read as "the mark is only 1px, make it
+            //  thicker"; thickness was never the problem.
             if (const double unity = unityResonance(); unity > 0.0 && unity < 1.0)
             {
                 const float uy = railY (r, (float) unity);
-                g.setColour (osui::kBody.withAlpha (0.80f));
+                g.setColour (osui::kBodyText.withAlpha (0.85f));
                 g.fillRect (juce::Rectangle<float> (cx - 5.5f, uy - 0.5f, 11.0f, 2.0f));
             }
         }
