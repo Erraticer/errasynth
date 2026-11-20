@@ -1010,3 +1010,82 @@ PHAS 的 x 是 shader 自己的 `position.x`（`phaser_section.cpp:50` 的 `line
 - **没给背图第二个 dB 轴。** 和 REV 一样：高度是绝对电平，+6..−78 dBFS 全页统一；
   这张图的曲线窗是 −6..+30 dB，背图不跟着改窗（REV 那次试过，见 §21.2 / `FxReverbView` 构造处的注释）。
 - **卡片副本不画**，理由同 §23.3 最后一行。
+
+## 24. 面板把手不像把手（erra，2026-11-20，`b597dc0`）
+
+原话：「dist 右侧那个曲线上的交互为什么是一个禁止🚫符号，应该是一个拉手，看一下 eq，filter 之类的点」。
+
+一句话里其实是**两件事**，只有一件是画出来的：
+
+| | 改之前 | 改之后 |
+|---|---|---|
+| **画**（拐点竖线） | 整条从顶到底，**穿过**白点：白心是 0.78 的透明白，盖不住 0.55 的线，于是圆里透出一线红 | 在把手上下各让开 10px，两段线各自画 |
+| **指针**（`GetCursorInfo`） | `IDC_SIZEALL`，四向箭头 | `0xdc0135`，JUCE 自绘的 `DraggingHandCursor` —— 与 EQ/F.FX 点上那只手同一个枚举 |
+
+两件都没错到能自动暴露：线看起来"信息更全"，四向箭头看起来"更诚实地说两轴"。
+但手心里多一条横线的形状，就是禁止符号的形状。
+
+### 24.1 画：断口
+
+```cpp
+const float lx = std::floor (cx) + 0.5f;        // 原 drawVerticalLine(int) 的那一列
+const juce::Point<float> grip = paneGripPoint();
+const float gap = 10.0f;                        // drawHandle 光环 r+3，r 4..5.5 ⇒ 最多 8.5
+if (paneGrab_ >= 0 && std::abs (grip.x - lx) < 1.5f)
+{
+    g.drawLine (lx, r.getY(), lx, juce::jmax (r.getY(), grip.y - gap), 1.0f);
+    g.drawLine (lx, juce::jmin (r.getBottom(), grip.y + gap), lx, r.getBottom(), 1.0f);
+}
+else
+    g.drawLine (lx, r.getY(), lx, r.getBottom(), 1.0f);
+```
+
+- 用 `std::floor(cx)+0.5` 而不是 `drawVerticalLine(int)`：线本身一个像素都没挪，只是断开。
+- 断口条件挂在 `|grip.x − lx| < 1.5` 上：Q 大了以后峰本来就在拐点右边（§18 那张图里
+  峰离开竖线 11px），那时不该断，也不该让线穿过把手。
+- 上下用 `jmax/jmin` 夹住：峰贴到窗顶/窗底时那一段长度归零，不会画出反向线段。
+
+### 24.2 指针：四向箭头 → 张手
+
+DIST 的 `mouseMove` 自己排了一份光标表（它比基类多说一件事：rail 是单轴的、脚上的
+corner 是左右拉的），面板那一档原来写的是 `UpDownLeftRightResizeCursor`：
+
+```cpp
+else if (paneGrab_ >= 0 && pane_.contains (e.position.toFloat()))
+    setMouseCursor (juce::MouseCursor::DraggingHandCursor);   // 原来是 UpDownLeftRightResizeCursor
+```
+
+同一个枚举就是 `EngineView::hoverAt` 给每一个把手用的那只手（EQ 的三个点、F.FX 的
+corner、PHAS 的点），所以「看一下 eq，filter 之类的点」现在点上去是同一只。
+
+### 24.3 验收（装好的二进制，NeuLight，1062×729）
+
+| 位置（design） | 改之前 | 改之后 |
+|---|---|---|
+| 面板曲线区 (800,70) | `IDC_SIZEALL` | `0xdc0135` |
+| 面板峰行 (790,42) | `IDC_SIZEALL` | `0xdc0135` |
+| 波形区 rail (300,90) | `IDC_SIZENS` | `IDC_SIZENS`（未动） |
+| 脚上 corner | `IDC_SIZEWE` | `IDC_SIZEWE`（未动） |
+
+像素：`docs/G1_DIST_HANDLE.png` —— 第一行是 erra 的截图（线穿过白点），第二、三行是
+装好的二进制（线在把手上下各让开，6× 最近邻下断口两头各留 2px 空气）。
+
+`0xdc0135` 不是 `IDC_*` 里的任何一个：JUCE 在 Windows 上只有 `PointingHandCursor`
+借系统的手（`IDC_HAND`），`DraggingHandCursor` 是自己画的资源 —— 句柄对不上系统表，
+正是"那只自绘的手"的特征。
+
+### 24.4 两个量具的坑
+
+- **客户端坐标 ≠ 屏幕坐标。** 第一版直接把截图里的 x/y 喂给 `SetCursorPos`，指针落在
+  窗口边框上，量出"head row 是 IDC_SIZEWE"，全是假的。要先
+  `ClientToScreen(hwnd, (0,0))` 再加偏移。
+- **窗口会被屏幕边界钳住。** 设计 1062×729 × 1.5044 = 1597×1096，屏幕装不下就只给
+  1196×1030；此时再按"我以为的窗口原点 + 设计坐标"去点，整轮全部读成 `IDC_ARROW`
+  （指针根本不在窗口里）。判据：**所有位置同时变成 ARROW = 原点错了**，不是光标没生效。
+
+### 24.5 没有做的
+
+- **没把线整条删掉。** 线是 §18 要的"拐点在哪"的答案，峰的位置和拐点不是一回事
+  （Q 拉高后峰右移），删了就把这个信息一起删了。
+- **`mouseExit` 仍落 `UpDownResizeCursor`**（不是基类的 `NormalCursor`）。留着是因为它
+  是这次改动之前的行为，与本次投诉无关；要改应当单独一次，免得把两件事混在一起验。
