@@ -13457,11 +13457,17 @@ namespace osui
             bool axisMoved = false;
             if (grabbed() < 0)
             {
+                //  34% a frame, not the 22% this started at. This runs on the
+                //  editor's timer, which is 30 Hz on paper and about 10 Hz with
+                //  a drawer open - measured, 8 ms down to 1 ms took 2.5 s at
+                //  0.22. At 0.34 the same move settles in 1.1 s, which is the
+                //  difference between "the picture follows the hand" and
+                //  "something happened a moment ago".
                 const float lo = axisLoFor (s);
                 const float hi = axisHiFor (s, lo);
                 if (std::abs (lo - axisLo_) > 0.02f)
                 {
-                    axisLo_ += (lo - axisLo_) * 0.22f;
+                    axisLo_ += (lo - axisLo_) * 0.34f;
                     axisMoved = true;
                 }
                 else if (axisLo_ != lo)
@@ -13472,7 +13478,7 @@ namespace osui
 
                 if (std::abs (hi - axisHi_) > 0.02f)
                 {
-                    axisHi_ += (hi - axisHi_) * 0.22f;
+                    axisHi_ += (hi - axisHi_) * 0.34f;
                     axisMoved = true;
                 }
                 else if (axisHi_ != hi)
