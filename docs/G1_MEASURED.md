@@ -954,3 +954,59 @@ pane 的像素差 35.6%（base 对 macro 1.0）：曲线、峰、拐点竖线、
   base —— 但这是页面既有约定（F.FX、EQ、formant 都是这样），而且拖动时读 raw，
   所以手感上 base 仍然跟手。
 - **blend 也没画第二条**，同理。
+
+## 23. PHAS 曲线背后也画信号（erra，2026-11-20，`f4932ce`）
+
+原话：「能不能也显示波形，就是曲线那里，就像 eq，filter 那种，rev 也有类似的，看一下，补一下」。
+补的是 **PHAS**：同一个 FX 页上，EQ / F.FX（filter）/ DELAY / REV / DIST 面板都有背图，
+只有 PHAS 的曲线底下是空的（`_ws/shots_g1/curve_spec_phaser_before.png`，和弦在响，画面里没有一个像素在动）。
+
+### 23.1 一行调用，三处改动
+
+用的是同一个 `fxview::SpectrumScope`（EQ 起家，F.FX、DELAY、REV、DIST 复用），没有新写画法：
+
+| 位置 | 改什么 |
+|---|---|
+| 构造 | `spectrum_.setAxis (hzForMidiNote (kShaderMinMidiNote), hzForMidiNote (kShaderMaxMidiNote))` |
+| `syncFromEngine()` | 在早退**之前** `spectrum_.update (...)`，变了才 `repaint()` |
+| `drawPlot()` | 曲线之前 `spectrum_.draw (g, r, r.getBottom(), accent_.base)` |
+| 成员 | `fxview::SpectrumScope spectrum_;` |
+
+### 23.2 为什么必须 `setAxis`：这张图的横轴不是页面的横轴
+
+PHAS 的 x 是 shader 自己的 `position.x`（`phaser_section.cpp:50` 的 `line_data_`），
+`filterdraw::cutoffRatio` 把它读成 **midi 8..137**，即 **12.98 Hz .. 22.35 kHz**；
+而 `SpectrumScope` 的默认轴是页面的 20 Hz..20 kHz。留着默认，同一个形状会整体偏左
+——REV 是第一个遇到这件事的（它的 tone 曲线从 note 0 开始），这里是同一个动作。
+
+关键是两个数**取自画曲线的同一对常量**：`cutoffRatio` 用的是
+`kShaderMinMidiNote / kShaderMaxMidiNote`，`setAxis` 用的也是它们，
+所以曲线和背图不可能各自漂。加上两者画在同一个矩形 `r` 上（同一个 `t`），
+对齐是构造出来的，不是调出来的。
+
+### 23.3 验收
+
+| 项 | 数 | 结论 |
+|---|---|---|
+| 自证 trace | `phasspec  fs 48000  peakbar 116  hz 385.4` | 和弦里的 G4（392 Hz）落在第 116/256 列，与 `t=(60−8)/129=0.403` 一致 |
+| 像素·刻度 | midi 48 与 84 最响列相差 **271.9 px** | 这张轴 3 个八度 = 268.5 px（**1.3%**）；默认轴会是多少 = 289.6 px（6.5%）⇒ 画的是这张轴 |
+| 视觉 | `docs/G1_PHAS_SPECTRUM.png` 三行 | EQ / PHAS 之前 / PHAS 之后，同一组和弦；低频端的台阶两边一样 |
+| 卡片副本 | 83 px < `kMinWidth`(200) | `live` 为假，不花变换、不与主图抢 `FFT<13>` |
+
+### 23.4 三个量具的坑
+
+- **「最响的列 = 基频」不成立。** midi 48 的最响列在 600 Hz 附近（第 4~5 次谐波），
+  因为这个音色过自己的滤波器。第一版拿它当基频去核对 130.81 Hz，得出「轴错了」的假结论。
+- **想让曲线不动，反而把频谱改了。** 为了消掉 LFO 扫动的把手，把 `phaser_frequency` 设 0：
+  曲线确实平了（feedback 0 时 `|H|=1`），但 phaser 的**音频**也从"扫动的梳"变成"固定的梳"，
+  最响谐波换了一支，48/84 的列差从 271.9 掉到 59.8。量轴线不该改音色。
+- **静止帧之差会被 1px 位移污染。** 两次抓图之间窗口/画面可能有 1px 偏移，边缘列总在差里，
+  于是"第一列有墨"永远落在最左边。差图只适合看"有没有"，不适合定坐标。
+
+### 23.5 没有做的
+
+- **SHIFT 没画。** 它的横轴是"偏移了多少赫兹"（带符号，±range），不是频率轴 ——
+  在它后面铺一条频谱会把两个不相干的东西画在同一个 x 上，比空着更错。
+- **没给背图第二个 dB 轴。** 和 REV 一样：高度是绝对电平，+6..−78 dBFS 全页统一；
+  这张图的曲线窗是 −6..+30 dB，背图不跟着改窗（REV 那次试过，见 §21.2 / `FxReverbView` 构造处的注释）。
+- **卡片副本不画**，理由同 §23.3 最后一行。
