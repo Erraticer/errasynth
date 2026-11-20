@@ -130,14 +130,14 @@ midi 75.405  midi_r 57.183
 自证（`ERRA_FX_SELFTEST=1`）：
 
 ```
-combphaseset  0.333 -> 0.425 -> 0.333  top 1.000  w 654  x0 222.0  x2 222.0  hit 1/-1  rail 3 21 656 13
+combphaseset  0.333 -> 0.426 -> 0.333  top 1.000  w 648  x0 223.0  x2 223.0  hit 1/-1  rail 3 21 656 13
 ```
 
 | 读数 | 它证明的事 |
 |---|---|
-| `0.333 -> 0.425` | 60px ÷ 654 = 0.0917，像素与值真的是这个比例 |
+| `0.333 -> 0.426` | 60px ÷ 648 = 0.0926，像素与值真的是这个比例 |
 | `-> 0.333` | 一进一退回到同一个数 |
-| `x0 == x2 == 222.0` | 同一个值落在同一个像素 —— 带拖拽状态的实现会在这里漂 |
+| `x0 == x2 == 223.0` | 同一个值落在同一个像素 —— 带拖拽状态的实现会在这里漂 |
 | `top 1.000` | 到顶是钳位，不是回绕 |
 | `hit 1/-1` | 尺上命中 1 号手柄，尺下方 40px 什么都没命中。`grabAt` 是 `mouseDown` 唯一问的东西，所以这就是"按下会不会抓到尺"的真答案 |
 | `rail 3 21 656 13` | 尺就是那一行 13px，不是猜的 |
@@ -191,6 +191,16 @@ combchips  chips 2  live 2  hits 2  free->tempo 0->1
 5. **查 trace 别 grep 探针的 stdout。** 探针只打印 `COMB_RE` 匹配到的行（14 条），
    `combdiag` / `combspec` 在 trace 文件里 —— 我 grep 了 `/tmp/*.txt`，白白追了一轮。
    trace 文件在 `%APPDATA%\ErraSynth\drag_trace_<pid>.log`。
+6. **`accent_.base` 是 `ostheme::ThemeColour`，不是 `juce::Colour`** —— 它没有
+   `toDisplayString`。要打十六进制得用 `ostheme::hexOf`（Theme.h:1366）。写错这一次
+   把 main 编挂了（`PluginProcessor.cpp` 报 C2039），而且单 TU 语法检查当时给的是绿灯
+   —— 头文件改动还是要以真构建为准。
+7. **`detail` 报的图区矩形是屏幕坐标**，拿它去 crop `cap.capture(hwnd)` 会落到图像外面，
+   PIL 补黑边 ⇒ 两帧恒等 ⇒ "frames differ by 0 levels" 是假的（曲线一直在走，
+   trace 里 `delay_hz` 242→340）。整窗比较才是对的。
+8. **看手柄画没画，别用"扫一圈琥珀像素"下结论。** 8px 的胶囊在 offset 0/0.5/1 分别落在
+   69-75 / 434-443 / 802-810，我扫的区间是 90..780，两次都恰好把它排除在外，于是得出
+   "手柄没画"的错误结论。现在有 `combdrawrail` 一行一次性 trace 直接说 slot/off/hx。
 
 ## 八、还没做的
 
