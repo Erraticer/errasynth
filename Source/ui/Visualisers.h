@@ -20932,6 +20932,13 @@ namespace osui
             {
                 selftest_ = true;
 
+                //  The corridor is the one thing in this check that reads
+                //  `shown_` rather than a control port, and `layoutChips()`
+                //  runs before the first `syncFromEngine()` - so without this
+                //  line the corridor would be asked about a delay of 0 and
+                //  answer "500ms .. 1500ms" with the ball dead centre.
+                shown_ = read();
+
                 int live = 0, hits = 0;
                 for (int i = 0; i < chips_.size(); ++i)
                 {
@@ -21636,7 +21643,7 @@ namespace osui
             if (span.y - span.x < 1.0e-3)
                 return t.getCentreX();
 
-            const double ms = 1000.0 / juce::jmax (1.0, (double) hz);
+            const double ms = 1000.0 / juce::jmax (1.0e-3, (double) hz);
             return t.getX() + t.getWidth()
                             * (float) juce::jlimit (0.0, 1.0, (ms - span.x) / (span.y - span.x));
         }
@@ -21741,6 +21748,18 @@ namespace osui
             s.mix = juce::jlimit (0.0f, 1.0f,
                                   fxview::liveValue (proc_, "flanger_", "flanger_dry_wet"));
             s.delayHz = fxview::statusValue (proc_, "flanger_delay_frequency");
+
+            //  ★ Zero until the engine has run a block - and 1000/0 is not a
+            //  delay, it is 1000ms, which put "500ms .. 1500ms" under a
+            //  corridor whose ball sat exactly in the middle on every launch.
+            //  `flanger_center` is what the delay is solved out of
+            //  (flanger_module.cpp:63 turns it into `1/midiNoteToFrequency`), so
+            //  it is the honest fallback - and a better answer than
+            //  `midiForHz(0)` = -156, which drew a comb whose teeth are forty
+            //  octaves apart, i.e. a flat line that reads as "no effect".
+            if (s.delayHz < 20.0f)
+                s.delayHz = (float) filterdraw::hzForMidiNote ((double)
+                                fxview::liveValue (proc_, "flanger_", "flanger_center"));
             s.modDepth = juce::jlimit (0.0f, 1.0f,
                                        fxview::liveValue (proc_, "flanger_", "flanger_mod_depth"));
 
