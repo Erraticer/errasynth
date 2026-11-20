@@ -13320,8 +13320,10 @@ namespace osui
     //  `chorus_spread`. That is the one-pole filter Vital hangs inside the
     //  chorus's feedback path (chorus_module.cpp builds it through MultiDelay's
     //  kFilterSpread), and it was wrong twice over: it is a picture of the tone
-    //  entering the delay rather than of the delay, and `chorus_spread` is that
-    //  filter's *stereo* spread, not the width of the chorus. Nine of the ten
+    //  entering the delay rather than of the delay, and it drew `chorus_spread`
+    //  as a stereo quantity, which it is not - it is the band's half width,
+    //  spread * 8 octaves of notes either side of the cutoff (delay.h:35-37,
+    //  delay.cpp:100-111), and both channels get the same one. Nine of the ten
     //  parameters were invisible, and the two the dot could reach were the two
     //  that say least about what a chorus does.
     //
@@ -13417,6 +13419,7 @@ namespace osui
                                 + "  rate " + juce::String (std::pow (2.0f, s.rate), 3)
                                 + "  fb " + juce::String (s.feedback, 3)
                                 + "  cut " + juce::String (s.cutoff, 1)
+                                + "  sp " + juce::String (s.spread, 3)
                                 + "  axis " + juce::String (axisLo_, 2) + ".."
                                 + juce::String (axisHi_, 2)
                                 //  The view's own corner in screen pixels. Every
@@ -13822,6 +13825,12 @@ namespace osui
                 //  two ears are at different delays - which is the whole reason a
                 //  chorus sounds wide. Read from lane 1 of the same status output
                 //  rather than reconstructed: the gap *is* the stereo image.
+                //
+                //  `chorus_spread` deliberately does not join it here. The ring
+                //  is a gap in *time*; spread is a width in *notes*, the same on
+                //  both channels, so drawing it on this plane would invent a
+                //  frequency axis. It is merged with the number it belongs to
+                //  instead - the cutoff, whose band it sets - up in the head row.
                 const float liveR = shown_.liveR[i] > 0.0f ? shown_.liveR[i] : 0.0f;
                 if (liveR > 0.0f)
                 {
@@ -13888,18 +13897,59 @@ namespace osui
                             juce::Justification::centredLeft, false);
                 hx += kHeadH * 4.0f + 12.0f;
 
-                //  The loop's low pass, drawn the way everyone draws one.
+                //  ---- the band, not a low pass --------------------------------
+                //
+                //  This used to be a low-pass corner and the cutoff in Hz, and
+                //  it was wrong twice over.
+                //
+                //  The filter in the feedback path is a *band*: delay.cpp:100-111
+                //  takes one low pass at `cutoff + radius` and one high pass at
+                //  `cutoff - radius` and keeps the difference, and delay.h:35-37
+                //  makes `radius = spread * 8 octaves` of notes. So
+                //  `chorus_spread` is not a second, unrelated knob - it is the
+                //  half-width of the very filter the number beside it centres.
+                //  One mark carries the pair.
+                //
+                //  The old reading was not merely incomplete, it was inverted. At
+                //  the shipped default (cutoff 60, spread 1 - synth_parameters.cpp
+                //  :300-302) the radius is eight octaves either way, so the band
+                //  covers the whole spectrum and the filter is effectively open;
+                //  "LP 262 Hz" said every repeat comes back muffled above middle
+                //  C, which is the opposite of what a fresh chorus sounds like.
+                const float bandW = 30.0f;
+                const auto track = juce::Rectangle<float> (hx, hy - 4.0f, bandW, 8.0f);
+
+                //  The cutoff's own range, 8..136 notes, is the frame: it is what
+                //  the knob can reach, so the band is never drawn past an edge it
+                //  could not have reached anyway.
+                const auto noteX = [&track] (float n)
                 {
-                    juce::Path lp;
-                    lp.startNewSubPath (hx, hy - 2.0f);
-                    lp.lineTo (hx + 4.0f, hy - 2.0f);
-                    lp.lineTo (hx + 8.0f, hy + 3.0f);
-                    g.setColour (osui::kBody.withAlpha (0.5f * alpha));
-                    g.strokePath (lp, juce::PathStrokeType (1.0f));
-                }
+                    return track.getX() + track.getWidth()
+                           * juce::jlimit (0.0f, 1.0f, (n - 8.0f) / 128.0f);
+                };
+
+                g.setColour (osui::kBody.withAlpha (0.16f * alpha));
+                g.drawRect (track, 1.0f);
+
+                const float radius = shown_.spread * 96.0f;      // 8 octaves of notes
+                const float bx0 = noteX (shown_.cutoff - radius);
+                const float bx1 = noteX (shown_.cutoff + radius);
+                g.setColour (accent_.base.withAlpha (0.22f * alpha));
+                g.fillRect (juce::Rectangle<float> (bx0, track.getY() + 1.0f,
+                                                    juce::jmax (1.0f, bx1 - bx0),
+                                                    track.getHeight() - 2.0f));
+
+                //  The centre, and the value the dial is on: the two edges move
+                //  with spread, this one moves with cutoff, so the mark says
+                //  which of the two knobs a hand has just turned.
+                g.setColour (accent_.base.withAlpha (0.9f * alpha));
+                g.fillRect (juce::Rectangle<float> (noteX (shown_.cutoff) - 0.5f,
+                                                    track.getY() - 1.0f, 1.0f,
+                                                    track.getHeight() + 2.0f));
+
                 g.setColour (osui::kBody.withAlpha (0.62f * alpha));
                 g.drawText (fxview::hzText (fxview::hzForNoteValue (shown_.cutoff)),
-                            juce::Rectangle<float> (hx + 11.0f, head.getY(), 52.0f, kHeadH),
+                            juce::Rectangle<float> (hx + bandW + 5.0f, head.getY(), 52.0f, kHeadH),
                             juce::Justification::centredLeft, false);
             }
 
@@ -13958,6 +14008,14 @@ namespace osui
             float feedback = 0.4f;
             float cutoff   = 60.0f;
 
+            //  ...and the *width* of the band `cutoff` sits in the middle of,
+            //  in the same units the engine uses: spread * 96 semitones either
+            //  way (delay.h:35-37). Not a stereo quantity - it is one filter
+            //  per delay line and both channels are given the same radius - and
+            //  not the chorus's own width either. It belongs with the cutoff
+            //  because the two of them describe one band.
+            float spread   = 1.0f;
+
             //  Each pair's instantaneous delay, in seconds, from the engine's
             //  own status outputs. 0 where nothing has been published.
             float live[kMaxVoices] { 0.0f, 0.0f, 0.0f, 0.0f };
@@ -13972,7 +14030,7 @@ namespace osui
                 if (! near (delay1, o.delay1) || ! near (delay2, o.delay2)
                     || ! near (depth, o.depth) || voices != o.voices || on != o.on
                     || ! near (rate, o.rate) || ! near (feedback, o.feedback)
-                    || ! near (cutoff, o.cutoff))
+                    || ! near (cutoff, o.cutoff) || ! near (spread, o.spread))
                     return false;
 
                 //  Tighter, because these are the animation: a 30 ms sweep
@@ -14002,6 +14060,7 @@ namespace osui
             s.rate     = fxview::liveValue (proc_, gatePrefix_, gatePrefix_ + "frequency");
             s.feedback = fxview::liveValue (proc_, gatePrefix_, gatePrefix_ + "feedback");
             s.cutoff   = fxview::liveValue (proc_, gatePrefix_, gatePrefix_ + "cutoff");
+            s.spread   = fxview::liveValue (proc_, gatePrefix_, gatePrefix_ + "spread");
             s.voices   = juce::jlimit (1, kMaxVoices,
                                        juce::roundToInt (engineRawValue (proc_, gatePrefix_ + "voices")));
             s.on       = fxview::running (proc_, gatePrefix_);
