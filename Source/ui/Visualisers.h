@@ -15382,6 +15382,105 @@ namespace osui
                                         + " (32=17)  |  foot-left" + footBack
                                         + "  |  top-up" + topUp + "  |  top-right" + topRight);
 
+                        //  ---- the three dots on the timeline ------------------
+                        //
+                        //  erra (2026-11-20): "这三个图上的钮看上去都可以拖动，
+                        //  但是只有右边第三个可以交互". Both taps write
+                        //  `delay_frequency`, which a synced tap does not read -
+                        //  so the two time dots were dead exactly while the chips
+                        //  said TEMPO, and only the feedback dot (not a time)
+                        //  answered. dragTap is the fix; this is the proof, and
+                        //  the number it prints is the *period* the picture is
+                        //  drawn from, not the parameter the drag wrote.
+                        {
+                            const std::string syncName  = gatePrefix_ + "sync";
+                            const std::string asName    = gatePrefix_ + "aux_sync";
+                            const std::string tempoName = gatePrefix_ + "tempo";
+                            const std::string atempoName= gatePrefix_ + "aux_tempo";
+                            const std::string freqName  = gatePrefix_ + "frequency";
+
+                            const float syncWas = engineRawValue (proc_, syncName);
+                            const float asWas   = engineRawValue (proc_, asName);
+                            const float tempoWas= engineRawValue (proc_, tempoName);
+                            const float atWas   = engineRawValue (proc_, atempoName);
+                            const float freqWas = engineRawValue (proc_, freqName);
+
+                            const auto tapStroke = [&] (const juce::String& what,
+                                                        juce::Point<int> step, int n,
+                                                        bool aux, const std::string& tName)
+                            {
+                                const juce::Point<float> from = atOf (what);
+                                if (from.isOrigin())
+                                    return juce::String (" (no handle)");
+
+                                const auto state = [&]
+                                {
+                                    const Settings s = read();
+                                    return juce::String (aux ? s.periodAux : s.period, 3)
+                                         + "/" + juce::String (juce::roundToInt (engineRawValue (proc_, tName)));
+                                };
+
+                                juce::MouseEvent down (src, from, juce::ModifierKeys::leftButtonModifier,
+                                                       1.0f, 0.0f, 0.0f, 0.0f, 0.0f, this, this,
+                                                       when, from, when, 1, false);
+                                //  Through mouseDown, not noteDown: the press is
+                                //  what resets a tap drag's anchor, and a check
+                                //  that skipped it would start every stroke where
+                                //  the last one ended.
+                                mouseDown (down);
+
+                                juce::String out (" hit" + juce::String (grabbed()) + " " + state());
+                                juce::Point<float> p = from;
+
+                                for (int i = 0; i < n; ++i)
+                                {
+                                    p += juce::Point<float> ((float) step.x, (float) step.y);
+                                    juce::MouseEvent drag (src, p, juce::ModifierKeys::leftButtonModifier,
+                                                           1.0f, 0.0f, 0.0f, 0.0f, 0.0f, this, this,
+                                                           when, from, when, 1, true);
+                                    mouseDrag (drag);
+                                    out += " " + state();
+                                }
+
+                                noteUp();
+                                return out;
+                            };
+
+                            //  Synced, both taps on 1/8: what the chips say on the
+                            //  shipped default and the state the report came from.
+                            proc_.setControlValue (syncName, 1);
+                            proc_.setControlValue (asName, 1);
+                            proc_.setControlValue (tempoName, 9);
+                            proc_.setControlValue (atempoName, 9);
+                            syncFromEngine();
+                            rebuildGrabs();
+
+                            juce::String tapMain = tapStroke ("time", { 8, 0 }, 5, false, tempoName);
+                            juce::String tapAux  = tapStroke ("aux time", { 8, 0 }, 5, true, atempoName);
+                            juce::String tapBack = tapStroke ("time", { -8, 0 }, 5, false, tempoName);
+
+                            //  And the same dot with the tap free, where the old
+                            //  path was already working - that half is the control.
+                            proc_.setControlValue (syncName, 0);
+                            proc_.setControlValue (asName, 0);
+                            syncFromEngine();
+                            rebuildGrabs();
+                            juce::String tapFree = stroke (atOf ("time"), { 8, 0 }, 4, freqName);
+
+                            moddrag::trace ("dlytaps  sync  main" + tapMain
+                                            + "  |  aux" + tapAux
+                                            + "  |  back" + tapBack
+                                            + "  |  free" + tapFree);
+
+                            proc_.setControlValue (syncName, syncWas);
+                            proc_.setControlValue (asName, asWas);
+                            proc_.setControlValue (tempoName, tempoWas);
+                            proc_.setControlValue (atempoName, atWas);
+                            proc_.setControlValue (freqName, freqWas);
+                            syncFromEngine();
+                            rebuildGrabs();
+                        }
+
                         restart (spr0);
                     }
                 }
@@ -15391,6 +15490,12 @@ namespace osui
         //  A press on a chip is the chip's; anything else is the picture's.
         void mouseDown (const juce::MouseEvent& e) override
         {
+            //  A new press is a new hand position for the tap drag: its anchor is
+            //  the tap's time at *this* moment, not the one the last gesture left
+            //  behind (see dragTap).
+            tapAnchorTime_ = -1.0f;
+            tapTravel_ = 0.0f;
+
             const int i = chipAt (e.position.toFloat());
             if (i >= 0)
             {
@@ -15641,7 +15746,111 @@ namespace osui
             if (what == "cutoff" || what == "spread")
                 return moveCurveGrab (what, delta);
 
+            //  ---- the timeline's three dots -----------------------------------
+            //
+            //  Across is always a time here, so it goes through dragTap() rather
+            //  than straight through fxdrag::apply: a synced tap does not read
+            //  the free frequency at all, and `apply` would write exactly that
+            //  number (see dragTap for the measurement).
+            if (what == "time" || what == "feedback")
+            {
+                bool moved = delta.x != 0 && dragTap (false, delta.x);
+
+                //  The second repeat is also the feedback's grip: up and down is
+                //  that number, across is the same time the first dot moves - a
+                //  repeat's x position *is* its time, so the two axes carry one
+                //  parameter each instead of one axis carrying two meanings.
+                if (what == "feedback" && delta.y != 0)
+                    moved = fxdrag::apply (grabs()[(size_t) h].axes, { 0, delta.y }, plot_, proc_)
+                            || moved;
+
+                return moved;
+            }
+
+            if (what == "aux time")
+                return delta.x != 0 && dragTap (true, delta.x);
+
             return fxdrag::apply (grabs()[(size_t) h].axes, delta, plot_, proc_);
+        }
+
+        //  ---- the tap's horizontal -------------------------------------------
+        //
+        //  ★ A synced tap does not read `delay_frequency`. The engine's
+        //  TempoChooser hands the delay a frequency computed from `delay_tempo`
+        //  and the host's clock (delay_module.cpp:36, operators.cpp:316-344), and
+        //  the free parameter sits on the *other* side of that switch. So the old
+        //  drag wrote a number that went nowhere: measured 2026-11-20 by writing
+        //  the control straight, `delay_frequency` 2.0 -> 3.4 moved the period
+        //  0.2500 -> 0.0947 s with the tap free and 0.2500 -> 0.2500 s with it
+        //  synced. That is erra's "这三个图上的钮看上去都可以拖动，但是只有右边第
+        //  三个可以交互" - two dots writing a dead number, and the third one (the
+        //  feedback, which is not a time) answering.
+        //
+        //  What the dot moves while synced is the *division*, which is the only
+        //  time a synced tap has. The hand's travel is kept as seconds - not
+        //  thrown away between events - and the nearest division wins, nearest in
+        //  log time: the ladder is even in log (each step is a factor of two:
+        //  synth_constants.h:149) while this picture's axis is linear, so a plain
+        //  "closest in seconds" would make the long divisions twice as easy to
+        //  reach as the short ones.
+        bool dragTap (bool aux, int dx)
+        {
+            const std::string syncName  = gatePrefix_ + (aux ? "aux_sync" : "sync");
+            const std::string tempoName = gatePrefix_ + (aux ? "aux_tempo" : "tempo");
+            const std::string freeName  = gatePrefix_ + (aux ? "aux_frequency" : "frequency");
+
+            const float syncRaw = engineRawValue (proc_, syncName);
+
+            if (juce::roundToInt (syncRaw) == 0)
+                return fxdrag::apply ({ freeName, std::string() }, { dx, 0 }, plot_, proc_);
+
+            //  One anchor per gesture: the tap's time when the hand landed, and
+            //  how many seconds a pixel is worth on this window. Re-anchoring on
+            //  every event would discard the travel that has not been worth a
+            //  division yet, which on a coarse ladder is most of a slow drag -
+            //  the dot would answer only fast flicks, which is the "dead" report
+            //  in a new costume.
+            if (tapAnchorTime_ < 0.0f)
+            {
+                tapAnchorTime_  = juce::jmax (0.001f, aux ? shown_.periodAux : shown_.period);
+                tapAnchorPerPx_ = juce::jmax (1.0e-4f, tracks().window
+                                                          / juce::jmax (1.0f, plot_.getWidth()));
+                tapTravel_ = 0.0f;
+            }
+
+            tapTravel_ += (float) dx * tapAnchorPerPx_;
+            const float want = juce::jlimit (0.001f, kMaxSpan, tapAnchorTime_ + tapTravel_);
+
+            const int cur = juce::roundToInt (engineRawValue (proc_, tempoName));
+            const auto* details = detailsFor (tempoName);
+            const int lo = details != nullptr ? juce::roundToInt (details->min) : 1;
+            const int hi = details != nullptr ? juce::roundToInt (details->max) : 12;
+
+            int best = cur;
+            float bestD = std::numeric_limits<float>::max();
+            for (int i = lo; i <= hi; ++i)
+            {
+                const float t = periodOf (freeName, syncRaw, (float) i);
+                const float d = std::abs (std::log2 (juce::jmax (1.0e-4f, t) / want));
+                if (d < bestD)
+                {
+                    bestD = d;
+                    best = i;
+                }
+            }
+
+            if (best == cur)
+                return false;
+
+            proc_.setControlValue (tempoName, (vital::mono_float) best);
+
+            if (moddrag::traceEnabled())
+                moddrag::trace ("dlytap  " + juce::String (aux ? "aux" : "main")
+                                + "  idx " + juce::String (cur) + " -> " + juce::String (best)
+                                + "  want " + juce::String (want, 3)
+                                + "  anchor " + juce::String (tapAnchorTime_, 3)
+                                + "  travel " + juce::String (tapTravel_, 3));
+            return true;
         }
 
         //  A press anywhere on the strip takes the curve, not only a press that
@@ -17392,6 +17601,15 @@ namespace osui
         //  that carry them exist (a MONO delay at feedback 0 has one, a STEREO
         //  one has three).
         int cutGrab_ = -1;
+
+        //  The tap drag's own state, and it is state only because a synced tap
+        //  lands on divisions: the hand's travel has to be remembered between
+        //  events or most of a slow drag is thrown away (see dragTap). Reset on
+        //  every press - one handle is held at a time, and a new press is a new
+        //  hand position, not a continuation of the last gesture.
+        float tapAnchorTime_ = -1.0f;   // the tap's time when the press landed
+        float tapAnchorPerPx_ = 0.0f;   // seconds of picture per pixel, fixed then
+        float tapTravel_ = 0.0f;        // seconds asked for since the press
 
         //  The signal behind the curve, the same backdrop the EQ, F.FX and the
         //  reverb draw (fxview::SpectrumScope). It reads the master bus - there
