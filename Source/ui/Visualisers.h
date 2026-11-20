@@ -11722,23 +11722,37 @@ namespace osui
         static constexpr double kPlotMinDb = -6.0;
         static constexpr double kPlotMaxDb = 30.0;
 
-        inline float yForShaderDb (juce::Rectangle<float> r, double db)
+        //  A caller may bring its own window, because -6..+30 is the *comb's*
+        //  window and only the comb's: it was chosen so flanger_feedback
+        //  0.50..0.99 keeps its trough just inside the bottom edge while the
+        //  peaks grow into the empty top half.
+        //
+        //  The phaser cannot use it. `phaserResponseDb` returns
+        //  0.5 + 0.5·Re — measured over the shader axis it runs -16.1..+3.5 dB
+        //  at feedback 0.50 and -13.6..+11.6 at 0.85, so with a +30 dB ceiling
+        //  the 0 dB line lands at 0.83 of the height and the whole curve is
+        //  squeezed into the bottom 1/6 of a 125px picture. It brings
+        //  +12..-24 instead: the same 36 dB of span, all of it used
+        //  (docs/G1_PHAS_WINDOW.png). The defaults keep every existing caller
+        //  (the comb, the distortion's own pane) on the numbers above.
+        inline float yForShaderDb (juce::Rectangle<float> r, double db,
+                                   double minDb = kPlotMinDb, double maxDb = kPlotMaxDb)
         {
-            const double t = (kPlotMaxDb
-                              - juce::jlimit (kPlotMinDb, kPlotMaxDb, db))
-                           / (kPlotMaxDb - kPlotMinDb);
+            const double t = (maxDb - juce::jlimit (minDb, maxDb, db)) / (maxDb - minDb);
             return r.getY() + r.getHeight() * (float) t;
         }
 
         // The lines that window is read against: 0 dB, and its two ends.
-        inline void drawShaderGrid (juce::Graphics& g, juce::Rectangle<float> r)
+        inline void drawShaderGrid (juce::Graphics& g, juce::Rectangle<float> r,
+                                    double minDb = kPlotMinDb, double maxDb = kPlotMaxDb)
         {
             g.setColour (osui::kBody.withAlpha (0.35f));
-            g.drawHorizontalLine ((int) yForShaderDb (r, 0.0), r.getX(), r.getRight());
-            g.setColour (osui::kBody.withAlpha (0.16f));
-            g.drawHorizontalLine ((int) yForShaderDb (r, kPlotMinDb),
+            g.drawHorizontalLine ((int) yForShaderDb (r, 0.0, minDb, maxDb),
                                   r.getX(), r.getRight());
-            g.drawHorizontalLine ((int) yForShaderDb (r, kPlotMaxDb),
+            g.setColour (osui::kBody.withAlpha (0.16f));
+            g.drawHorizontalLine ((int) yForShaderDb (r, minDb, minDb, maxDb),
+                                  r.getX(), r.getRight());
+            g.drawHorizontalLine ((int) yForShaderDb (r, maxDb, minDb, maxDb),
                                   r.getX(), r.getRight());
         }
 
@@ -20021,6 +20035,16 @@ namespace osui
         //  distortion follow.
         static constexpr float kHeaderH = 18.0f;
 
+        //  This picture's own vertical window. `fxview::kPlotMinDb /
+        //  kPlotMaxDb` (-6..+30) belongs to the comb - see the note there;
+        //  `phaserResponseDb` runs -16.1..+3.5 dB at feedback 0.50 and
+        //  -13.6..+11.6 at 0.85, so against a +30 dB ceiling the 0 dB line sits
+        //  at 0.83 of the height and the curve is confined to the bottom sixth.
+        //  The same 36 dB of span, moved down: all of the curve, 0 dB at 1/3.
+        //  docs/G1_PHAS_WINDOW.png has the three windows side by side.
+        static constexpr double kWindowMinDb = -24.0;
+        static constexpr double kWindowMaxDb = 12.0;
+
         void resized() override
         {
             EngineView::resized();          // lays out plot_, calls rebuildGrabs
@@ -20093,7 +20117,7 @@ namespace osui
             const double db = filterdraw::phaserResponseDb (
                 2.0 * (double) t - 1.0, shown_.cutoffNote, shown_.resonance, 0.0,
                 shown_.peak1, shown_.peak3, shown_.peak5, shown_.mix);
-            const float y = fxview::yForShaderDb (plot_, db);
+            const float y = fxview::yForShaderDb (plot_, db, kWindowMinDb, kWindowMaxDb);
 
             setGrabs ({ { { x, y }, { "phaser_center", "phaser_feedback" },
                           "phaser_center", "centre frequency" } });
@@ -20264,6 +20288,8 @@ namespace osui
             //  same call, as the EQ's, the F.FX pedal's and the reverb's.
             spectrum_.draw (g, r, r.getBottom(), accent_.base);
 
+            drawSweepBand (g, r);
+
             juce::Path p;
             const int steps = juce::jmax (32, (int) r.getWidth());
             for (int i = 0; i <= steps; ++i)
@@ -20273,7 +20299,7 @@ namespace osui
                     2.0 * t - 1.0, shown_.cutoffNote, shown_.resonance, 0.0,
                     shown_.peak1, shown_.peak3, shown_.peak5, shown_.mix);
                 const float x = r.getX() + (float) (t * (double) r.getWidth());
-                const float y = fxview::yForShaderDb (r, db);
+                const float y = fxview::yForShaderDb (r, db, kWindowMinDb, kWindowMaxDb);
                 if (i == 0)
                     p.startNewSubPath (x, y);
                 else
@@ -20284,7 +20310,7 @@ namespace osui
             g.strokePath (p, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved,
                                                         juce::PathStrokeType::rounded));
 
-            fxview::drawShaderGrid (g, r);
+            fxview::drawShaderGrid (g, r, kWindowMinDb, kWindowMaxDb);
 
             if (! grabs().empty())
                 fxview::drawHandle (g, grabs()[0].at, accent_.base, hovered() == 0);
@@ -20299,6 +20325,64 @@ namespace osui
         }
 
     private:
+        //  ---- the sweep -------------------------------------------------------
+        //  The one dimension the curve cannot say. `phaserResponseDb` takes a
+        //  cutoff, not a range, so the comb it draws is a snapshot: "the notches
+        //  are here". That they *travel* - and how far - is `phaser_mod_depth`
+        //  (0..48 semitones, default 24), which appeared in this picture
+        //  nowhere at all.
+        //
+        //  The band is not an estimate. phaser.cpp:78 makes the cutoff
+        //  `centre + modulation * depth` with modulation in [-1, 1] (a folded
+        //  triangle, `folded_phase * (2/INT_MAX) - 1`), so the two edges are
+        //  centre ± depth exactly, and no LFO phase has to be read to know
+        //  where the ends are.
+        //
+        //  Drawn over the spectrum but under the grid and the curve, at 7%:
+        //  context for both, not ink of its own. Bypassed, nothing - the same
+        //  rule the handles and the curve follow.
+        void drawSweepBand (juce::Graphics& g, juce::Rectangle<float> r)
+        {
+            if (! shown_.running || shown_.depth < 0.5f)
+                return;
+
+            constexpr double lo = (double) filterdraw::kShaderMinMidiNote;
+            constexpr double hi = (double) filterdraw::kShaderMaxMidiNote;
+
+            const auto xForNote = [&r] (double note)
+            {
+                const double a = filterdraw::kShaderMinMidiNote;
+                const double b = filterdraw::kShaderMaxMidiNote;
+                const double t = (note - a) / (b - a);
+                return r.getX() + (float) juce::jlimit (0.0, 1.0, t) * r.getWidth();
+            };
+
+            const double edgeLo = (double) shown_.centreNote - (double) shown_.depth;
+            const double edgeHi = (double) shown_.centreNote + (double) shown_.depth;
+            const float x0 = xForNote (edgeLo);
+            const float x1 = xForNote (edgeHi);
+
+            if (x1 - x0 < 1.5f)
+                return;
+
+            g.setColour (accent_.base.withAlpha (0.07f));
+            g.fillRect (x0, r.getY(), x1 - x0, r.getHeight());
+
+            //  An edge that falls outside the picture is not drawn: a dashed
+            //  line sitting on the frame reads as "the sweep stops here", which
+            //  is the one thing it would be wrong about.
+            const bool hasLo = edgeLo > lo + 0.5;
+            const bool hasHi = edgeHi < hi - 0.5;
+
+            g.setColour (accent_.base.withAlpha (0.32f));
+            for (float y = r.getY() + 2.0f; y < r.getBottom() - 2.0f; y += 8.0f)
+            {
+                const float y2 = juce::jmin (r.getBottom(), y + 4.0f);
+                if (hasLo)  g.drawLine (x0, y, x0, y2, 1.0f);
+                if (hasHi)  g.drawLine (x1, y, x1, y2, 1.0f);
+            }
+        }
+
         //  ---- the head row's chips -------------------------------------------
         //  Same shape as FxDelayView's, deliberately: a chip is a control when
         //  `param` names one and a reading when it does not (an empty `param`
@@ -20507,6 +20591,16 @@ namespace osui
         {
             float cutoffNote = 0.0f, resonance = 0.0f, mix = 1.0f;
             float peak1 = 1.0f, peak3 = 0.0f, peak5 = 0.0f;
+
+            //  The sweep, which the curve itself cannot say: `cutoffNote` above
+            //  is where the notches are *this tick* (the engine's own status
+            //  output, phaser.cpp:95), `centreNote` is the parameter the reader
+            //  drags, and `depth` is how far either side of it the LFO takes
+            //  them. The band is centre ± depth and needs no phase: `cutoff =
+            //  centre + modulation * depth`, modulation ∈ [-1, 1]
+            //  (phaser.cpp:78).
+            float centreNote = 80.0f, depth = 0.0f;
+
             bool running = true;
 
             bool sameAs (const Settings& o) const
@@ -20514,7 +20608,8 @@ namespace osui
                 auto near = [] (float a, float b) { return std::abs (a - b) < 1.0e-3f; };
                 return near (cutoffNote, o.cutoffNote) && near (resonance, o.resonance)
                     && near (mix, o.mix) && near (peak1, o.peak1)
-                    && near (peak5, o.peak5) && running == o.running;
+                    && near (peak5, o.peak5) && near (centreNote, o.centreNote)
+                    && near (depth, o.depth) && running == o.running;
             }
         };
 
@@ -20525,6 +20620,16 @@ namespace osui
             // The status output is already a midi note - vital assigns it
             // straight into FilterState::midi_cutoff (phaser_section.cpp:139).
             s.cutoffNote = juce::jlimit (0.0f, 136.0f, fxview::statusValue (proc_, "phaser_cutoff"));
+            //  The parameter behind that status value, and the distance it
+            //  travels. Driven, not raw: a macro or an LFO on `phaser_centre`
+            //  moves where the sweep is centred, and a band drawn at the raw
+            //  value would then enclose a curve that had walked out of it -
+            //  the same one-function-two-readings bug §22 fixed in the
+            //  distortion's pane.
+            s.centreNote = juce::jlimit (0.0f, 136.0f,
+                                         fxview::liveValue (proc_, "phaser_", "phaser_center"));
+            s.depth = juce::jlimit (0.0f, 48.0f,
+                                    fxview::liveValue (proc_, "phaser_", "phaser_mod_depth"));
             s.resonance = juce::jlimit (0.0f, 1.0f,
                                         fxview::liveValue (proc_, "phaser_", "phaser_feedback"));
             s.mix = juce::jlimit (0.0f, 1.0f,
@@ -20703,16 +20808,22 @@ namespace osui
 
             const float laneL = axis.getY() + axis.getHeight() * 0.30f;
             const float laneR = axis.getY() + axis.getHeight() * 0.72f;
-            const float barH = juce::jlimit (4.0f, 11.0f, axis.getHeight() * 0.17f);
+            const float barH = juce::jlimit (4.0f, 13.0f, axis.getHeight() * 0.17f);
             const float alpha = shown_.running ? 1.0f : 0.42f;
 
             // The grid every picture on this band draws: full scale at the two
             // ends, and zero. Zero is the bright one - it is the line the whole
             // reading is against.
-            g.setColour (osui::kBody.withAlpha (0.18f));
+            //
+            //  The three colours are §19.3's, measured on the shipped build: at
+            //  `kBody 0.18` the end lines mixed to (219,224,234) on a
+            //  (232,236,244) ground - five levels, the same "a line nobody sees"
+            //  the lane's own track had. The labels below are the other half of
+            //  the fix: a scale with no numbers on it is a picture of a scale.
+            g.setColour (juce::Colour::fromRGB (194, 205, 222));
             g.drawVerticalLine ((int) xFor (-1.0f), axis.getY(), axis.getBottom());
             g.drawVerticalLine ((int) xFor ( 1.0f), axis.getY(), axis.getBottom());
-            g.setColour (osui::kBodyText.withAlpha (0.34f));
+            g.setColour (juce::Colour::fromRGB (148, 156, 171));
             g.drawVerticalLine ((int) zeroX, axis.getY(), axis.getBottom());
 
             // The mirror, and what the width pulls towards. Drawn even at width 0
@@ -20720,8 +20831,32 @@ namespace osui
             // there is a shift to mirror, since at zero it is the zero line.
             if (std::abs (shown_.span) > 1.0e-3f)
             {
-                g.setColour (osui::kBodyText.withAlpha (0.28f));
+                g.setColour (juce::Colour::fromRGB (186, 194, 208));
                 g.drawVerticalLine ((int) xFor (-shown_.span), axis.getY(), axis.getBottom());
+            }
+
+            //  What the three lines mean. `fullHz` is 2^range (default 1024), so
+            //  the ends move with the RANGE knob and a fixed caption would lie.
+            //  Between the lanes, not at the bottom: the bottom-right corner
+            //  belongs to the R readout.
+            if (axis.getWidth() > 220.0f)
+            {
+                const float ty = (laneL + laneR) * 0.5f - 5.5f;
+                g.setFont (osui::labelFont (8.5f));
+                g.setColour (osui::kBodyText.withAlpha (0.62f * alpha));
+
+                g.drawText (hzLabel (-shown_.fullHz),
+                            juce::Rectangle<float> (axis.getX() + 3.0f, ty, 64.0f, 11.0f)
+                                .toNearestInt(),
+                            juce::Justification::centredLeft, false);
+                g.drawText (hzLabel (shown_.fullHz),
+                            juce::Rectangle<float> (axis.getRight() - 67.0f, ty, 64.0f, 11.0f)
+                                .toNearestInt(),
+                            juce::Justification::centredRight, false);
+                g.drawText ("0",
+                            juce::Rectangle<float> (zeroX - 10.0f, ty, 20.0f, 11.0f)
+                                .toNearestInt(),
+                            juce::Justification::centred, false);
             }
 
             const float value = shown_.span;                        // one channel, before the swap
