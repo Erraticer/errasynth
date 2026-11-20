@@ -13929,9 +13929,14 @@ namespace osui
         }
 
         //  Where the window starts: the left end of the shortest sweep on the
-        //  line, less a little air, rounded *down* to a whole octave. The left
-        //  end was the bigger half of the problem - the old fixed 1 ms spent the
-        //  first 54% of the band on delays no setting ever enters.
+        //  line, rounded *down* to a whole octave. The left end was the bigger
+        //  half of the problem - the old fixed 1 ms spent the first 54% of the
+        //  band on delays no setting ever enters.
+        //
+        //  No air taken off this end, unlike the right one: the octave rounding
+        //  already leaves up to a factor of two, and subtracting 6% more here
+        //  pushed 16.95 ms down from an octave of 16 to one of 8 - a whole
+        //  octave of empty axis, bought with a rounding error.
         float axisLoFor (const Settings& s) const
         {
             const int lanes = juce::jlimit (1, kMaxVoices, s.voices);
@@ -13940,7 +13945,6 @@ namespace osui
             for (int i = 0; i < lanes; ++i)
                 lo = juce::jmin (lo, baselineMsIn (s, i, lanes) + 0.5f * swing);
 
-            lo /= 1.06f;
             float ms = kMinMs;
             while (ms * 2.0f <= lo && ms < kMaxMs)
                 ms *= 2.0f;
@@ -13951,6 +13955,12 @@ namespace osui
         //  rounded up to a whole octave. Two octaves minimum, so a window is
         //  never a single line of grid with everything piled on it.
         //
+        //  The air is applied to the *content* and the two-octave floor to the
+        //  window, in that order. Doing it the other way - take the floor, then
+        //  multiply - pushes a 32 ms floor past itself and the loop climbs to 64,
+        //  which is half the band spent on nothing: the exact bug the moving
+        //  window was meant to fix, reintroduced by a factor of 1.06.
+        //
         //  The ceiling stays at 64 ms rather than "whatever looks nice", because
         //  a base of 20 ms with depth 1 really does put a line at 65 ms, and a
         //  picture that clamps its own drawing is a picture that lies about
@@ -13959,11 +13969,13 @@ namespace osui
         {
             const int lanes = juce::jlimit (1, kMaxVoices, s.voices);
             const float swing = s.depth * kMaxDepthSec * 1000.0f;
-            float top = lo * 4.0f;
-            for (int i = 0; i < lanes; ++i)
-                top = juce::jmax (top, baselineMsIn (s, i, lanes) + 1.5f * swing);
 
-            top *= 1.06f;
+            float content = 0.0f;
+            for (int i = 0; i < lanes; ++i)
+                content = juce::jmax (content, baselineMsIn (s, i, lanes) + 1.5f * swing);
+            content *= 1.06f;
+
+            const float top = juce::jmax (content, lo * 4.0f);
             float ms = lo * 2.0f;
             while (ms < top && ms < kMaxMs)
                 ms *= 2.0f;
