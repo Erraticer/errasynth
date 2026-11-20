@@ -494,3 +494,84 @@ WorkBuddy 挡着 —— `PrintWindow` 照样能截到它（所以截图里一切
    现在 plot 矩形也进触发器；`fxdelayfilter` 补了 `time`。
 3. **`lfo_1_rate` 这个名字不存在**（真名不是它），猜名字的探针会静默失败；
    `readout` 命令是查"为什么驱动值和滑块不一样"的那把钥匙。
+
+## 九、2026-11-20 补：时间轴上三个点，只有第三个会动
+
+erra（截图，三个点各画一个红框）：*"这三个图上的钮看上去都可以拖动，但是只有右边
+第三个可以交互，希望三个都能交互"*。
+
+三个框就是时间轴上仅有的三个 handle，顺序也是它们在 `grabs_` 里的顺序：
+
+```
+fxgrab  5 handles  [time 54.5,47.6]  [aux time 54.5,89.4]  [feedback 101,47.6]
+                  [cutoff 489.776,…]  [spread 596.125,…]
+```
+
+### 9.1 为什么只有第三个会动
+
+前两个 handle 的横向写的都是 `delay_frequency`，而**同步的 tap 根本不读这个参数**：
+
+```
+delay_module.cpp:36   createTempoSyncSwitch("delay", free_frequency->owner, beats_per_second_, false)
+operators.cpp:316     TempoChooser::process: tempo_value = kSyncedFrequencyRatios[idx] * bps
+```
+
+`sync != 0` 时开关走的是 division 那条支路，自由频率站在另一侧 —— 写进去的数字没有
+任何东西在读。从外面直接写控制口就能看见（`_ws/_dly_sync_probe.py`）：
+
+```
+sync 1   control 2.000 -> 3.400   period 0.2500 -> 0.2500 s
+sync 0   control 2.000 -> 3.400   period 0.2500 -> 0.0947 s
+```
+
+所以 chips 写着 TEMPO 时，两个时间点拖了等于没拖 —— 只有 `feedback` 那个会响，
+因为它写的不是时间（纵向 `delay_feedback`）。"看上去都可以拖"是真的：三个点都画
+成同一种空心圆，而"只有第三个能拖"也是真的。
+
+**先量这个再改**，否则最容易的误判是"命中判定坏了"或"手势没到" —— 两样都是好的，
+`grabdown` 一直报 `hit0/hit1/hit2`。
+
+### 9.2 改法：同步时拖的是 division
+
+同步的 tap 没有连续时间可写，它只有一段梯子（`delay_tempo` 4..12，每级 2 倍，
+`synth_constants.h:149`）。所以 `dragTap(aux, dx)`：
+
+- **free**：照旧走 `fxdrag::apply` 写 `frequency`（一个像素一段连续时间）。
+- **synced**：把手上的行程按**秒**存着，落点取最近的 division —— 按 log 时间最近，
+  因为梯子是等比的而这幅图的横轴是线性的：1/4→1/8 在 120bpm 是 250ms，1/8→1/16
+  只有 125ms，按秒取"最近"会让长 division 比短的容易够到一倍。
+- 行程**不能每个事件重新锚**：锚点只在按下时取一次（`tapAnchorTime_`、
+  `tapAnchorPerPx_`、`tapTravel_`，`mouseDown` 复位）。每事件重锚会把"还不够一格"
+  的行程丢掉，慢拖就永远不动 —— 那是"死的"换了个说法。
+
+顺带把第二个 repeat 的横向也接上同一个 `dragTap`：横向是时间（它和第一个点同步，
+位置本来就是时间），纵向是 feedback。一条轴一个参数，不再有一条空轴。
+
+### 9.3 自证
+
+`ERRA_FX_SELFTEST=1`，走 `mouseDown`/`mouseDrag` 真事件（不直接调 `moveGrab`），
+每组八像素一笔、五笔。打出来的数是**画图用的 period**/index，不是拖拽写的那个参数：
+
+```
+dlytaps  sync  main   hit0 0.250/9 0.250/9 0.250/9 0.500/8 0.500/8 0.500/8
+       | aux    hit1 0.250/9 0.250/9 0.500/8 0.500/8 0.500/8 0.500/8
+       | repeat hit2 0.500/8 0.500/8 0.500/8 1.000/7 1.000/7 1.000/7
+       | back   hit0 1.000/7 1.000/7 0.500/8 0.500/8 0.250/9 0.125/10
+       | free   hit0 2.000 2.230 2.461 2.691 2.921
+```
+
+- `hit0/hit1/hit2`：三个点各自在自己位置上被按下（`grabAt` 是 `mouseDown` 唯一问的）。
+- `main` 与 `aux`：0.250 → 0.500，division 走了两格的一半（1/8 → 1/4）。
+- `repeat`：横向同样把时间推到 1.000（1/4），点本身没动 —— 它动的是时间轴。
+- `back`：反向拖回起点并继续（1.000 → 0.125），说明不是单向的。
+- `free`：2.000 → 2.921 连续，旧路径没被碰坏。
+
+一笔的长度是 24px 才跨一格（`0.250 → 0.500` 在对数上跨 √2，也就是 0.354 处），
+这是"落点跟着手"的代价：格子是离散的，点落地时手已经走过半格。想要更灵敏只能让
+点跑到手前面，那条规矩（点在手下面）是这个工程一直在守的。
+
+### 9.4 复用
+
+- `_ws/_dly_sync_probe.py [style]`：只写控制口，回答"这个参数到底影响了哪个数"。
+  这台机器上鼠标注入不成立，但"写一个参数、看 period 变没变"永远成立。
+- `_ws/_dly_grabs.py [style] [tag]`：手柄清单 + `dlytaps` + 截图。
