@@ -123,8 +123,9 @@ namespace fxpedals
         shift,
         // FxChorusView: the delay lines, one lane per voice pair. It used to
         // borrow `band`, which drew the one-pole filter inside the chorus's
-        // feedback path - and `chorus_spread` is that filter's stereo spread,
-        // not the width of the chorus. See the view's own comment.
+        // feedback path - and `chorus_spread` is that filter's band *half width*
+        // (spread * 8 octaves, delay.h:35-37), neither a stereo quantity nor the
+        // width of the chorus. See the view's own comment.
         chorus
     };
 
