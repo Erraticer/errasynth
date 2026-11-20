@@ -14564,14 +14564,15 @@ namespace osui
                     //  the wheel reaches it. It has to be told, and the only
                     //  honest witness is the parameter itself before and after.
                     //
-                    //  Two notches up and four down, not one each way: the step
-                    //  is a fraction of the delta, so a single notch at the
-                    //  default comes back as a value this 3-decimal trace cannot
+                    //  The numbers handed to `wheelDamping` are `deltaY`s, not
+                    //  notches: one Windows notch arrives as about 0.233, so 0.7
+                    //  here is three notches and -1.4 is six. A single notch at
+                    //  the default comes back as a value a 3-decimal trace cannot
                     //  tell from the one it started at.
                     const float damp0 = engineRawValue (proc_, gatePrefix_ + "damping");
-                    const bool dampUp = wheelDamping (2.0f);
+                    const bool dampUp = wheelDamping (0.7f);
                     const float damp1 = engineRawValue (proc_, gatePrefix_ + "damping");
-                    const bool dampDn = wheelDamping (-4.0f);
+                    const bool dampDn = wheelDamping (-1.4f);
                     const float damp2 = engineRawValue (proc_, gatePrefix_ + "damping");
 
                     //  And the clamp: a wheel that keeps going has to stop at the
