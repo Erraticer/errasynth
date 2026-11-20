@@ -21167,6 +21167,17 @@ namespace osui
             //  2026-11-17: `delay_style = 1` left the row saying MONO with three
             //  hit boxes for a six-chip row, and `chipAt` answers by box, so the
             //  next press landed on the neighbour).
+            //
+            //  Both lanes are traced here too, so a measurement can tell "two
+            //  combs" from "one comb drawn twice": the two numbers have to
+            //  differ, and by what `phase_offset` does - which is 2*offset
+            //  cycles of the folded triangle, not offset.
+            if (moddrag::traceEnabled())
+                moddrag::trace ("fxphascomb L " + juce::String (s.cutoffNote, 3)
+                                + " R " + juce::String (s.cutoffNoteR, 3)
+                                + "  centre " + juce::String (s.centreNote, 3)
+                                + "  depth " + juce::String (s.depth, 2));
+
             if (! header_.isEmpty() && shapeKey() != rowKey_)
                 layoutChips();
 
@@ -21218,25 +21229,49 @@ namespace osui
 
             drawSweepBand (g, r);
 
-            juce::Path p;
-            const int steps = juce::jmax (32, (int) r.getWidth());
-            for (int i = 0; i <= steps; ++i)
+            //  Two combs, because the pedal has two. See Settings::cutoffNoteR
+            //  for why the right channel's note is *read* rather than
+            //  reconstructed from the LFO phase. The right channel is drawn
+            //  thinner and at half the alpha and *first*, so the left one still
+            //  reads as the curve and the second reads as the same curve in
+            //  another place - which is what a stereo phase offset is.
+            //
+            //  Skipped when the two lanes sit on the same note (phase_offset at
+            //  0, or the instant two lanes cross): half-alpha under full-alpha
+            //  is not a second curve, only a muddier first one.
+            const auto pathFor = [this, &r] (float note)
             {
-                const double t = (double) i / (double) steps;
-                const double db = filterdraw::phaserResponseDb (
-                    2.0 * t - 1.0, shown_.cutoffNote, shown_.resonance, 0.0,
-                    shown_.peak1, shown_.peak3, shown_.peak5, shown_.mix);
-                const float x = r.getX() + (float) (t * (double) r.getWidth());
-                const float y = fxview::yForShaderDb (r, db, kWindowMinDb, kWindowMaxDb);
-                if (i == 0)
-                    p.startNewSubPath (x, y);
-                else
-                    p.lineTo (x, y);
+                juce::Path path;
+                const int steps = juce::jmax (32, (int) r.getWidth());
+                for (int i = 0; i <= steps; ++i)
+                {
+                    const double t = (double) i / (double) steps;
+                    const double db = filterdraw::phaserResponseDb (
+                        2.0 * t - 1.0, note, shown_.resonance, 0.0,
+                        shown_.peak1, shown_.peak3, shown_.peak5, shown_.mix);
+                    const float x = r.getX() + (float) (t * (double) r.getWidth());
+                    const float y = fxview::yForShaderDb (r, db, kWindowMinDb, kWindowMaxDb);
+                    if (i == 0)
+                        path.startNewSubPath (x, y);
+                    else
+                        path.lineTo (x, y);
+                }
+                return path;
+            };
+
+            const float curveAlpha = shown_.running ? 0.95f : 0.45f;
+            if (std::abs (shown_.cutoffNoteR - shown_.cutoffNote) > 0.05f)
+            {
+                g.setColour (accent_.base.withAlpha (curveAlpha * 0.5f));
+                g.strokePath (pathFor (shown_.cutoffNoteR),
+                              juce::PathStrokeType (1.2f, juce::PathStrokeType::curved,
+                                                          juce::PathStrokeType::rounded));
             }
 
-            g.setColour (accent_.base.withAlpha (shown_.running ? 0.95f : 0.45f));
-            g.strokePath (p, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved,
-                                                        juce::PathStrokeType::rounded));
+            g.setColour (accent_.base.withAlpha (curveAlpha));
+            g.strokePath (pathFor (shown_.cutoffNote),
+                          juce::PathStrokeType (1.6f, juce::PathStrokeType::curved,
+                                                      juce::PathStrokeType::rounded));
 
             fxview::drawShaderGrid (g, r, kWindowMinDb, kWindowMaxDb);
 
@@ -21533,6 +21568,19 @@ namespace osui
             //  (phaser.cpp:78).
             float centreNote = 80.0f, depth = 0.0f;
 
+            //  The right channel's own comb. `phaser_phase_offset` is a
+            //  *stereo* offset, not a phase: phaser.cpp:58-61 multiplies it by
+            //  constants::kStereoSplit, which is (1, -1) (synth_constants.h:169),
+            //  so the left lane runs `phase + offset` and the right `phase -
+            //  offset` - the two sit 2*offset cycles apart, 0.666 at the
+            //  default 0.333. The engine computes both cutoffs every block and
+            //  publishes them in one poly_float (phaser.cpp:95), one lane per
+            //  channel, so lane 1 is the right channel's exact value. Nothing
+            //  is reconstructed from the LFO phase here, which matters: the
+            //  folded triangle in phaser.cpp:76-77 has two phase solutions per
+            //  value, and a reconstruction would have to pick one.
+            float cutoffNoteR = 0.0f;
+
             bool running = true;
 
             bool sameAs (const Settings& o) const
@@ -21541,7 +21589,8 @@ namespace osui
                 return near (cutoffNote, o.cutoffNote) && near (resonance, o.resonance)
                     && near (mix, o.mix) && near (peak1, o.peak1)
                     && near (peak5, o.peak5) && near (centreNote, o.centreNote)
-                    && near (depth, o.depth) && running == o.running;
+                    && near (depth, o.depth) && near (cutoffNoteR, o.cutoffNoteR)
+                    && running == o.running;
             }
         };
 
@@ -21552,6 +21601,10 @@ namespace osui
             // The status output is already a midi note - vital assigns it
             // straight into FilterState::midi_cutoff (phaser_section.cpp:139).
             s.cutoffNote = juce::jlimit (0.0f, 136.0f, fxview::statusValue (proc_, "phaser_cutoff"));
+            //  The same output's other lane - the right channel's comb. Read
+            //  rather than derived, for the reason in Settings::cutoffNoteR.
+            s.cutoffNoteR = juce::jlimit (0.0f, 136.0f,
+                                          fxview::statusValueRight (proc_, "phaser_cutoff"));
             //  The parameter behind that status value, and the distance it
             //  travels. Driven, not raw: a macro or an LFO on `phaser_centre`
             //  moves where the sweep is centred, and a band drawn at the raw

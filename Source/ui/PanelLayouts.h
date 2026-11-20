@@ -869,18 +869,44 @@ namespace osui
     // what range, then how the two channels relate, then the delay that feeds
     // the shifted signal back into the network, then the output trim.
     //
-    // Four groups rather than six. A panel's height is shared out over as many
-    // grid rows as its groups need, so packing the eleven controls into four
-    // single-row groups is what keeps the knobs at a readable size on a page
-    // that now holds nine effects.
+    //  One group, not four (erra, 2026-11-20).
+    //
+    //  It was SHIFT / STEREO / DELAY / OUTPUT, and the reason to keep them was
+    //  that they name four different things. The reason to drop them is
+    //  arithmetic: the drawer is two rows deep and fills **down each column**, so
+    //  a group of n costs ceil(n/2) columns whether or not the last one is full.
+    //  Four groups of 2/3/4/1 need 1+2+2+1 = six columns and hold ten cells:
+    //  the group of three puts its third cell on the top row of a column whose
+    //  bottom is empty, and the group of one is a column with nothing under it.
+    //  Measured on the shipped build, `drawercells placed 10 of 10 drawer 564 0
+    //  470 131` - the two holes were at (722,67) and (962,67), 72x63 each, so
+    //  14.7% of the drawer's area went spare.
+    //
+    //  As one group the same ten cells pack into five full columns (10 = 5x2,
+    //  nothing left over) and the drawer is 376 wide instead of 470. The 94px
+    //  that buys is the picture's. Nothing readable is lost: the group *names*
+    //  were never drawn in a drawer (only the seams between them were - the
+    //  header row that spells titles out belongs to the four-plus-group band),
+    //  and every cell still carries its own caption, so DELAY TIME / FEEDBACK /
+    //  DLY BALANCE / BLUR still sit together and still say what they are.
+    //
+    //  The order stays the signal order it was, and the fill is still down each
+    //  column, so the two rows read as the odd and the even members of it:
+    //  SHIFT / DIRECTION / MONO IN / FEEDBACK / BLUR on top, RANGE / WIDTH /
+    //  DELAY / DLY BALANCE / LEVEL under them.
+    //
+    //  phaserLayout() below is where this was learned: it went from RATE +
+    //  SHAPE to one group of six for exactly this reason, and its note names the
+    //  same two holes (728,67 and 962,67) that this one had. `columns` is the
+    //  parameter count, as it is in every layout in this file - the drawer works
+    //  its own column count out from the cells and never reads it.
     inline Layout frequencyShifterLayout()
     {
         const std::string p = "frequency_shifter_";
         return {
-            { "SHIFT",  withPrefix (p, { "shift", "range" }), 2 },
-            { "STEREO", withPrefix (p, { "direction", "width", "mono_input" }), 3 },
-            { "DELAY",  withPrefix (p, { "delay", "feedback", "delay_balance", "blur" }), 4 },
-            { "OUTPUT", withPrefix (p, { "level" }), 1 },
+            { "SHIFT", withPrefix (p, { "shift", "range", "direction", "width",
+                                       "mono_input", "delay", "feedback",
+                                       "delay_balance", "blur", "level" }), 10 },
         };
     }
 
