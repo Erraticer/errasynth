@@ -13313,7 +13313,8 @@ namespace osui
                                 + "  rate " + juce::String (std::pow (2.0f, s.rate), 3)
                                 + "  fb " + juce::String (s.feedback, 3)
                                 + "  cut " + juce::String (s.cutoff, 1)
-                                + "  axis " + juce::String (axisHi_, 2)
+                                + "  axis " + juce::String (axisLo_, 2) + ".."
+                                + juce::String (axisHi_, 2)
                                 //  The view's own corner in screen pixels. Every
                                 //  attempt to derive this from the band's
                                 //  rectangle has been off by a border or a name
@@ -13352,15 +13353,27 @@ namespace osui
             bool axisMoved = false;
             if (grabbed() < 0)
             {
-                const float want = axisTarget (s);
-                if (std::abs (want - axisHi_) > 0.02f)
+                const float lo = axisLoFor (s);
+                const float hi = axisHiFor (s, lo);
+                if (std::abs (lo - axisLo_) > 0.02f)
                 {
-                    axisHi_ += (want - axisHi_) * 0.22f;
+                    axisLo_ += (lo - axisLo_) * 0.22f;
                     axisMoved = true;
                 }
-                else if (axisHi_ != want)
+                else if (axisLo_ != lo)
                 {
-                    axisHi_ = want;
+                    axisLo_ = lo;
+                    axisMoved = true;
+                }
+
+                if (std::abs (hi - axisHi_) > 0.02f)
+                {
+                    axisHi_ += (hi - axisHi_) * 0.22f;
+                    axisMoved = true;
+                }
+                else if (axisHi_ != hi)
+                {
+                    axisHi_ = hi;
                     axisMoved = true;
                 }
             }
@@ -13384,20 +13397,25 @@ namespace osui
 
 
     protected:
-        //  The axis window. The short end is the shortest base delay the
-        //  parameter allows (2^-10 s = 0.98 ms), so the bottom of every lane's
-        //  travel is just inside the frame.
+        //  ---- the axis window ------------------------------------------------
         //
-        //  The long end used to be a hard 64 ms - the worst case the parameters
-        //  can reach, a 20 ms base with depth 1 putting a line at 65 ms - and
-        //  that was right about the *range* and wrong about the *picture*: six
-        //  and a third octaves of axis, of which a real setting uses the two
-        //  around 4..30 ms. Measured on the shipped build at the defaults, the
-        //  content sat between 54% and 80% of the width, so half the band was
-        //  permanently empty and the other fifth was too. It now stretches to
-        //  what is actually on it (axisTarget below), rounded up to a whole
-        //  octave so the labels stay 2/4/8/16/32, and eases between those
-        //  steps instead of snapping.
+        //  The window used to be pinned at 1..64 ms. That was right about the
+        //  *range* the parameters can reach - the shortest base delay is 2^-10 s
+        //  = 0.98 ms, and a 20 ms base with depth 1 puts a line at 65 ms - and
+        //  wrong about the *picture*: six and a third octaves of axis, of which
+        //  a real setting uses roughly two, around 4..30 ms.
+        //
+        //  Measured on the shipped build at the defaults: the content sat
+        //  between 54% and 80% of the width. Half the band was permanently
+        //  empty, plus another fifth after it. Both ends now follow what is on
+        //  the line (axisLoFor / axisHiFor below), each rounded to a whole octave
+        //  so the labels stay 2/4/8/16/32, and each eased between those steps
+        //  rather than snapping.
+        //
+        //  Both ends and not just the right one: with only the ceiling moving,
+        //  the default setting would have filled 65%..95% - still 65% of the band
+        //  spent on delays nothing is playing at, because the *left* end was the
+        //  real offender (1..9 ms, never entered).
         static constexpr float kMinMs = 1.0f;
         static constexpr float kMaxMs = 64.0f;   // the hard ceiling, never left
 
@@ -13411,9 +13429,10 @@ namespace osui
         //  on it: rate, feedback, cutoff.
         static constexpr float kHeadH = 13.0f;
 
-        //  `axisHi_` is the drawn right edge in ms - continuous, so the easing
-        //  has something to interpolate - while the *target* is 4/8/16/32/64.
-        float axisHi_ = 16.0f;
+        //  The drawn window, in ms. Continuous, so the easing has something to
+        //  interpolate, while the *targets* are whole octaves.
+        float axisLo_ = 1.0f;
+        float axisHi_ = 32.0f;
 
         //  The last second of each lane's delay, newest first in a ring. It is
         //  what turns a dot into a sweep: at 30 Hz these 18 frames are 0.6 s,
@@ -13426,9 +13445,10 @@ namespace osui
 
         float xForMs (juce::Rectangle<float> r, float ms) const
         {
-            const double hi = (double) juce::jmax (kMinMs * 2.0f, axisHi_);
-            const double t = std::log2 ((double) juce::jlimit (kMinMs, (float) hi, ms) / kMinMs)
-                           / std::log2 (hi / kMinMs);
+            const double lo = (double) juce::jmax (kMinMs, axisLo_);
+            const double hi = (double) juce::jmax (lo * 2.0, (double) axisHi_);
+            const double t = std::log2 ((double) juce::jlimit ((float) lo, (float) hi, ms) / lo)
+                           / std::log2 (hi / lo);
             return r.getX() + r.getWidth() * (float) t;
         }
 
@@ -13544,7 +13564,9 @@ namespace osui
             bool moved = false;
             if (! ax.across.empty())
             {
-                const float octaves = (float) std::log2 ((double) axisHi_ / (double) kMinMs);
+                const double lo = juce::jmax ((double) kMinMs, (double) axisLo_);
+                const double hi = juce::jmax (lo * 2.0, (double) axisHi_);
+                const float octaves = (float) std::log2 (hi / lo);
                 moved = fxview::nudge (proc_, ax.across, (float) delta.x * octaves / w);
             }
             if (! ax.down.empty())
@@ -13593,23 +13615,36 @@ namespace osui
             //  labelled only where a label fits: the same picture is 962px in
             //  this band and 89px on a card.
             const bool labels = r.getWidth() > 200.0f;
-            for (float ms = 1.0f; ms <= axisHi_ * 1.001f; ms *= 2.0f)
+            for (float ms = axisLo_; ms <= axisHi_ * 1.001f; ms *= 2.0f)
             {
                 const float x = xForMs (area, ms);
                 g.setColour (osui::kBody.withAlpha (0.14f));
                 g.drawVerticalLine ((int) x, area.getY(), area.getBottom());
 
-                //  Not 1: that line is the frame's own left edge, and a label
-                //  centred on it is half outside the picture.
                 if (! labels || (ms != 2.0f && ms != 4.0f && ms != 8.0f
                                  && ms != 16.0f && ms != 32.0f))
                     continue;
 
+                //  The two ends of a window that now moves are often carrying a
+                //  label themselves - the default setting puts 8 and 32 exactly
+                //  on the frame - so they are aligned inwards instead of being
+                //  centred off the edge.
+                juce::Rectangle<float> box (x - 12.0f, foot.getY() + 1.0f, 24.0f, 12.0f);
+                auto just = juce::Justification::centred;
+                if (ms <= axisLo_ * 1.001f)
+                {
+                    box.setX (x);
+                    just = juce::Justification::centredLeft;
+                }
+                else if (ms >= axisHi_ * 0.999f)
+                {
+                    box.setX (x - 24.0f);
+                    just = juce::Justification::centredRight;
+                }
+
                 g.setColour (osui::kBody.withAlpha (0.62f));
                 g.setFont (osui::labelFont (9.5f));
-                g.drawText (juce::String ((int) ms),
-                            juce::Rectangle<float> (x - 12.0f, foot.getY() + 1.0f, 24.0f, 12.0f),
-                            juce::Justification::centred, false);
+                g.drawText (juce::String ((int) ms), box, just, false);
             }
 
             // ---- the depth grid ----------------------------------------------
@@ -13893,28 +13928,53 @@ namespace osui
             return d1 + (average - d1) * t;
         }
 
-        //  What the axis should stretch to, in ms: the right end of the longest
-        //  sweep on it, plus a little air, rounded up to a whole octave so the
-        //  grid keeps its 2 / 4 / 8 / 16 / 32 labels.
-        //
-        //  The short end stays pinned at kMinMs - the shortest base delay the
-        //  parameter allows - and the long end keeps a 64 ms ceiling rather than
-        //  "whatever looks nice", because a base of 20 ms with depth 1 really
-        //  does put a line at 65 ms, and a picture that clamps its own drawing
-        //  is a picture that lies about where the line is.
-        float axisTarget (const Settings& s) const
+        //  Where the window starts: the left end of the shortest sweep on the
+        //  line, less a little air, rounded *down* to a whole octave. The left
+        //  end was the bigger half of the problem - the old fixed 1 ms spent the
+        //  first 54% of the band on delays no setting ever enters.
+        float axisLoFor (const Settings& s) const
         {
             const int lanes = juce::jlimit (1, kMaxVoices, s.voices);
             const float swing = s.depth * kMaxDepthSec * 1000.0f;
-            float top = 4.0f;
+            float lo = kMaxMs;
+            for (int i = 0; i < lanes; ++i)
+                lo = juce::jmin (lo, baselineMsIn (s, i, lanes) + 0.5f * swing);
+
+            lo /= 1.06f;
+            float ms = kMinMs;
+            while (ms * 2.0f <= lo && ms < kMaxMs)
+                ms *= 2.0f;
+            return ms;
+        }
+
+        //  ...and where it ends: the right end of the longest sweep, plus air,
+        //  rounded up to a whole octave. Two octaves minimum, so a window is
+        //  never a single line of grid with everything piled on it.
+        //
+        //  The ceiling stays at 64 ms rather than "whatever looks nice", because
+        //  a base of 20 ms with depth 1 really does put a line at 65 ms, and a
+        //  picture that clamps its own drawing is a picture that lies about
+        //  where the line is.
+        float axisHiFor (const Settings& s, float lo) const
+        {
+            const int lanes = juce::jlimit (1, kMaxVoices, s.voices);
+            const float swing = s.depth * kMaxDepthSec * 1000.0f;
+            float top = lo * 4.0f;
             for (int i = 0; i < lanes; ++i)
                 top = juce::jmax (top, baselineMsIn (s, i, lanes) + 1.5f * swing);
 
             top *= 1.06f;
-            float ms = 4.0f;
+            float ms = lo * 2.0f;
             while (ms < top && ms < kMaxMs)
                 ms *= 2.0f;
-            return juce::jmin (ms, kMaxMs);
+            return juce::jmin (juce::jmax (ms, lo * 2.0f), kMaxMs);
+        }
+
+        //  Kept for the one caller that wants the window as a pair.
+        float axisTarget (const Settings& s) const
+        {
+            const float lo = axisLoFor (s);
+            return axisHiFor (s, lo);
         }
 
         //  One frame of the ring the tails are drawn from. Pushed only when the
