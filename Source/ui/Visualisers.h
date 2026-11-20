@@ -15408,6 +15408,8 @@ namespace osui
                             const float tempoWas= engineRawValue (proc_, tempoName);
                             const float atWas   = engineRawValue (proc_, atempoName);
                             const float freqWas = engineRawValue (proc_, freqName);
+                            const std::string styleName = gatePrefix_ + "style";
+                            const float styleWas = engineRawValue (proc_, styleName);
 
                             const auto tapStroke = [&] (const juce::String& what,
                                                         juce::Point<int> step, int n,
@@ -15450,8 +15452,10 @@ namespace osui
                                 return out;
                             };
 
-                            //  Synced, both taps on 1/8: what the chips say on the
-                            //  shipped default and the state the report came from.
+                            //  Synced, both taps on 1/8, STEREO so that the second
+                            //  lane exists: two lanes is the state the report came
+                            //  from, and a MONO delay has no aux dot to prove.
+                            proc_.setControlValue (styleName, 1);
                             proc_.setControlValue (syncName, 1);
                             proc_.setControlValue (asName, 1);
                             proc_.setControlValue (tempoName, 9);
@@ -15461,6 +15465,7 @@ namespace osui
 
                             juce::String tapMain = tapStroke ("time", { 8, 0 }, 5, false, tempoName);
                             juce::String tapAux  = tapStroke ("aux time", { 8, 0 }, 5, true, atempoName);
+                            juce::String tapFb   = tapStroke ("feedback", { 8, 0 }, 5, false, tempoName);
                             juce::String tapBack = tapStroke ("time", { -8, 0 }, 5, false, tempoName);
 
                             //  And the same dot with the tap free, where the old
@@ -15473,6 +15478,7 @@ namespace osui
 
                             moddrag::trace ("dlytaps  sync  main" + tapMain
                                             + "  |  aux" + tapAux
+                                            + "  |  repeat" + tapFb
                                             + "  |  back" + tapBack
                                             + "  |  free" + tapFree);
 
@@ -15481,6 +15487,7 @@ namespace osui
                             proc_.setControlValue (tempoName, tempoWas);
                             proc_.setControlValue (atempoName, atWas);
                             proc_.setControlValue (freqName, freqWas);
+                            proc_.setControlValue (styleName, styleWas);
                             syncFromEngine();
                             rebuildGrabs();
                         }
