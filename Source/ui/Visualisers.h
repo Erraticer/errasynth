@@ -20251,8 +20251,8 @@ namespace osui
         {
             EngineView::setEditable (on);
             setIdleTip (on ? "Drag the dot for the centre frequency and how far the comb"
-                             " sweeps; wheel for feedback, shift + wheel for the stereo"
-                             " phase"
+                             " sweeps, the bar along the top for the stereo phase;"
+                             " wheel for feedback"
                            : "The comb the flanger makes, from its own feedback and delay frequency");
         }
 
@@ -20290,14 +20290,40 @@ namespace osui
             const float y = fxview::yForShaderDb (body(),
                                                   combDbAt (body(), x, (double) shown_.delayMidi));
 
-            setGrabs ({ { { x, y }, { "flanger_center", "flanger_mod_depth" },
-                          "flanger_center", "centre frequency" } });
+            std::vector<Grab> g { { { x, y }, { "flanger_center", "flanger_mod_depth" },
+                                    "flanger_center", "centre frequency" } };
+
+            //  The phase rail's handle, when the picture is big enough to hold
+            //  one. Its `across` axis is the offset itself and `down` is empty -
+            //  a rail has one direction, and naming a second one would make a
+            //  hand that sags a pixel change the phase twice.
+            if (railShown())
+            {
+                const auto t = railTrack();
+                g.push_back ({ { railXFor (engineRawValue (proc_, "flanger_phase_offset")),
+                                 t.getCentreY() },
+                               { "flanger_phase_offset", std::string() },
+                               "flanger_phase_offset", "stereo phase" });
+            }
+
+            setGrabs (std::move (g));
         }
 
         bool moveGrab (int h, juce::Point<int> delta) override
         {
             if (h < 0 || h >= (int) grabs().size())
                 return false;
+
+            //  The rail is the one handle whose travel is measured on a
+            //  rectangle that is not the plot: it is kRailH tall, and the plot's
+            //  width is not its width - the horizontal drag is worth a whole
+            //  offset over the *track*, which is what the hand sees. Going
+            //  through fxdrag::apply would scale by the plot and overshoot by the
+            //  3px the track is inset on each side; small, but the handle would
+            //  not stay under the pointer, and that is the one thing this rail
+            //  exists to do.
+            if (grabs()[(size_t) h].what == "stereo phase")
+                return moveRail (delta);
 
             if (! fxdrag::apply (grabs()[(size_t) h].axes, delta, plot_, proc_))
                 return false;
@@ -20312,6 +20338,52 @@ namespace osui
                                 + "  h " + juce::String ((int) hh)
                                 + "  center " + juce::String (engineRawValue (proc_, "flanger_center"), 2)
                                 + "  depth " + juce::String (engineRawValue (proc_, "flanger_mod_depth"), 4));
+            }
+
+            return true;
+        }
+
+        //  The rail is a strip, not a dot: a press anywhere along it takes it,
+        //  the way the delay's strip does. A dot still wins where the two
+        //  overlap, so a hand reaching for the centre frequency is never
+        //  swallowed by the rail above it.
+        int grabAt (juce::Point<float> p) const override
+        {
+            const int h = EngineView::grabAt (p);      // a dot wins over the strip
+            if (h >= 0 || ! railShown() || grabs().size() < 2)
+                return h;
+
+            return railRect().expanded (0.0f, 3.0f).contains (p) ? 1 : -1;
+        }
+
+        //  The rail's write path: one pixel is 1/trackW of the offset, and the
+        //  track is exactly as wide as the handle travels. The handle is placed
+        //  from the parameter every time it is drawn, so a modulation source
+        //  writing this control and a hand dragging it land on the same pixel for
+        //  the same number - there is no drag state to come out of step with.
+        bool moveRail (juce::Point<int> delta)
+        {
+            const auto t = railTrack();
+            const float w = juce::jmax (1.0f, t.getWidth());
+
+            if (! fxview::nudge (proc_, "flanger_phase_offset", (float) delta.x / w))
+                return false;
+
+            //  The two combs are drawn from the engine's *status* lanes, which
+            //  only change on the next block - so without this the rail would lag
+            //  the hand by a buffer. `rebuildGrabs` reads the control itself,
+            //  which is already the new number.
+            syncFromEngine();
+            rebuildGrabs();
+            repaint();
+
+            if (moddrag::traceEnabled())
+            {
+                const float off = engineRawValue (proc_, "flanger_phase_offset");
+                moddrag::trace ("combphase  dx " + juce::String (delta.x)
+                                + "  w " + juce::String ((int) w)
+                                + "  offset " + juce::String (off, 4)
+                                + "  x " + juce::String (railXFor (off), 1));
             }
 
             return true;
@@ -20334,8 +20406,11 @@ namespace osui
 
         juce::String handleTip (int h) override
         {
-            return h == 0 ? juce::String ("wheel for feedback, shift + wheel for the stereo phase")
-                          : juce::String();
+            if (h == 0)
+                return "wheel for feedback, shift + wheel for the stereo phase";
+            if (h == 1)
+                return "0 = both channels in step, 0.5 = antiphase, 1 = in step again";
+            return {};
         }
 
         //  ---- the stereo phase, on the wheel behind shift --------------------
@@ -20375,6 +20450,7 @@ namespace osui
                 return false;
 
             syncFromEngine();
+            rebuildGrabs();         // the rail's handle, without waiting a block
             repaint();
 
             if (moddrag::traceEnabled())
@@ -20494,6 +20570,34 @@ namespace osui
                                 + juce::String (off1, 3) + " -> "
                                 + juce::String (off2, 3) + "  top "
                                 + juce::String (offTop, 3));
+
+                //  And the rail, which is the new gesture. Two things have to
+                //  hold and neither is visible in a screenshot: a pull of N
+                //  pixels writes N/trackW of the offset (so the handle stays
+                //  under the pointer), and the same offset lands on the same
+                //  pixel coming back - that second one is what a rail with drag
+                //  state would get wrong.
+                const float ph0 = engineRawValue (proc_, "flanger_phase_offset");
+                moveRail (juce::Point<int> (60, 0));
+                const float ph1 = engineRawValue (proc_, "flanger_phase_offset");
+                moveRail (juce::Point<int> (-60, 0));
+                const float ph2 = engineRawValue (proc_, "flanger_phase_offset");
+
+                proc_.setControlValue ("flanger_phase_offset", (vital::mono_float) 1);
+                rebuildGrabs();
+                moveRail (juce::Point<int> (200, 0));
+                const float phTop = engineRawValue (proc_, "flanger_phase_offset");
+
+                proc_.setControlValue ("flanger_phase_offset", (vital::mono_float) ph0);
+                rebuildGrabs();
+
+                moddrag::trace ("combphaseset  " + juce::String (ph0, 3) + " -> "
+                                + juce::String (ph1, 3) + " -> " + juce::String (ph2, 3)
+                                + "  top " + juce::String (phTop, 3)
+                                + "  w " + juce::String ((int) juce::jmax (1.0f, railTrack().getWidth()))
+                                + "  x0 " + juce::String (railXFor (ph0), 1)
+                                + "  x2 " + juce::String (railXFor (ph2), 1)
+                                + "  rail " + railRect().toString());
             }
         }
 
@@ -20668,7 +20772,13 @@ namespace osui
             //  eleven pixels the phaser and the equaliser give, and the same
             //  width gate: 83px of card has no room for a word.
             const bool named = r.getWidth() >= fxview::SpectrumScope::kMinWidth;
-            const auto body = named ? r.withTrimmedBottom (kAxisH) : r;
+            auto body = named ? r.withTrimmedBottom (kAxisH) : r;
+
+            //  The phase rail takes the top thirteen pixels when it is there, so
+            //  the curve is drawn below it rather than through it - the same
+            //  reason the decade names get a strip at the other end.
+            if (railShown())
+                body = body.withTrimmedTop (kRailH);
 
             if (body.getHeight() < 8.0f)
                 return;
@@ -20789,6 +20899,47 @@ namespace osui
 
             if (! header_.isEmpty())
                 drawHeader (g);
+
+            //  Last, over the grid's top edge, because the rail is a control and
+            //  not part of the reading.
+            if (railShown())
+                drawRail (g);
+        }
+
+        //  The stereo phase, drawn as a strip rather than as a landmark on the
+        //  comb - see railRect for why a landmark cannot be one.
+        //
+        //  The tick mark sits at 0.5 because that is the only place on the rail
+        //  that means something without the handle: the two channels are
+        //  antiphase there and the two combs are as far apart as they get. A rail
+        //  with no marks would be a slider; with this one mark it is a phase.
+        void drawRail (juce::Graphics& g)
+        {
+            const auto slot = railTrack();
+            if (slot.getWidth() < 12.0f)
+                return;
+
+            g.setColour (osui::kBody.withAlpha (0.10f));
+            g.fillRoundedRectangle (slot, 2.0f);
+
+            const float cy = slot.getCentreY();
+
+            g.setColour (osui::kOffText.withAlpha (0.28f));
+            for (int i = 0; i <= 4; ++i)
+            {
+                const float x = slot.getX() + slot.getWidth() * (float) i / 4.0f;
+                const float half = i == 2 ? 3.5f : 2.0f;
+                g.drawVerticalLine ((int) x, cy - half, cy + half);
+            }
+
+            const float hx = railXFor (engineRawValue (proc_, "flanger_phase_offset"));
+            const bool hot = hovered() == 1;
+
+            g.setColour (accent_.base.withAlpha (hot ? 1.0f : 0.70f));
+            g.fillRect (juce::Rectangle<float> (hx - 1.0f, cy - 5.5f, 2.0f, 11.0f));
+            g.setColour (accent_.base.withAlpha (hot ? 0.35f : 0.18f));
+            g.fillRoundedRectangle (juce::Rectangle<float> (hx - 3.5f, cy - 6.0f, 7.0f, 12.0f),
+                                    2.0f);
         }
 
     private:
@@ -20796,6 +20947,8 @@ namespace osui
         static constexpr float kAxisH   = 11.0f;    // the decade names
         static constexpr float kHeaderH = 18.0f;    // the two chips
         static constexpr float kChipGap = 5.0f;
+        //  The stereo phase's rail, along the top of the picture (see railRect).
+        static constexpr float kRailH   = 13.0f;
 
         //  The comb, read on the page's axis. `midiCutoff` is 1/delay as a note
         //  (see read()), which is what `combResponseDb` expects in that slot:
@@ -20828,11 +20981,62 @@ namespace osui
         }
 
         //  What the handles stand on: the picture without its axis strip, so a
-        //  dot can never be drawn on top of the word that names its decade.
+        //  dot can never be drawn on top of the word that names its decade - and
+        //  without the phase rail, for the same reason.
         juce::Rectangle<float> body() const
         {
-            return plot_.getWidth() >= fxview::SpectrumScope::kMinWidth
-                 ? plot_.withTrimmedBottom (kAxisH) : plot_;
+            auto b = plot_.getWidth() >= fxview::SpectrumScope::kMinWidth
+                   ? plot_.withTrimmedBottom (kAxisH) : plot_;
+            return railShown() ? b.withTrimmedTop (kRailH) : b;
+        }
+
+        //  ---- the phase rail ------------------------------------------------
+        //
+        //  ★ `flanger_phase_offset` is draggable as of 2026-11-20 (erra: "OFFSET
+        //  就是想要能拖"). The old note here said it could not be - and the
+        //  reason it gave is still true: the offset is a *phase*, the engine
+        //  writes `phase - offset/2` into the left channel and `phase + offset/2`
+        //  into the right (flanger_module.cpp:66-68), so the two combs are at
+        //  their furthest apart at 0.5 and back in step at 0 and 1. A hand
+        //  reaching for the right-hand comb therefore has two pixel answers at
+        //  most values, and a control with two answers is not a control.
+        //
+        //  What fixes it is not a cleverer map, it is a different object to hold.
+        //  The rail is one-dimensional and *linear in the parameter*, not in the
+        //  picture: its left end is offset 0, its right end is offset 1, and
+        //  every pixel in between is one value. Nothing folds, because the rail
+        //  is not saying where the comb is - it is saying which way round the
+        //  pair is, and that is a number the eye can read off a strip.
+        //
+        //  The tick at the halfway mark is the interesting one: 0.5 is where the
+        //  channels are antiphase, and it is the only place on the strip that can
+        //  be recognised without reading the handle. At 0 and 1 the two combs
+        //  coincide and the picture is the same - the rail still says which end
+        //  you are at, which is more than the comb can.
+        bool railShown() const
+        {
+            return editable() && plot_.getHeight() >= kRailH + 44.0f;
+        }
+
+        juce::Rectangle<float> railRect() const
+        {
+            auto r = plot_.getWidth() >= fxview::SpectrumScope::kMinWidth
+                   ? plot_.withTrimmedBottom (kAxisH) : plot_;
+            return r.withHeight (juce::jmin (r.getHeight(), kRailH));
+        }
+
+        //  The rail's live track: the part inside the handle's travel. Both the
+        //  drawing and the drag go through here, so a handle can never be drawn
+        //  somewhere the hand does not map to the same value.
+        juce::Rectangle<float> railTrack() const
+        {
+            return railRect().reduced (1.0f, 3.0f);
+        }
+
+        float railXFor (float offset) const
+        {
+            const auto t = railTrack();
+            return t.getX() + t.getWidth() * juce::jlimit (0.0f, 1.0f, offset);
         }
 
         struct Settings
