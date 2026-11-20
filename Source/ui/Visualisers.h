@@ -21012,6 +21012,50 @@ namespace osui
                                 + "  x2 " + juce::String (railXFor (ph2), 1)
                                 + "  hit " + juce::String (hitRail) + "/" + juce::String (hitBelow)
                                 + "  rail " + railRect().toString());
+
+                //  ---- the corridor ------------------------------------------------
+                //
+                //  Its own axis means nothing on it can be read off the picture
+                //  except "where in the travel", so the check is the two ends and
+                //  the ratio between them: the walls have to be exactly depth's
+                //  two ends, and they have to move when depth moves while the
+                //  track's width does not. 0.2 and 0.8 are chosen because their
+                //  ratios are 1.5 and 9 - numbers no two other settings produce.
+                if (corrShown())
+                {
+                    const auto t = corrTrack();
+                    const auto s0 = corrSpan();
+
+                    const float xLo = corrXFor ((float) (1000.0 / juce::jmax (1.0e-6, s0.x)));
+                    const float xHi = corrXFor ((float) (1000.0 / juce::jmax (1.0e-6, s0.y)));
+                    const float hzNow = fxview::statusValue (proc_, "flanger_delay_frequency");
+
+                    const float dWas = engineRawValue (proc_, "flanger_mod_depth");
+                    proc_.setControlValue ("flanger_mod_depth", 0.2f);
+                    syncFromEngine();
+                    const auto sN = corrSpan();
+                    proc_.setControlValue ("flanger_mod_depth", 0.8f);
+                    syncFromEngine();
+                    const auto sW = corrSpan();
+                    proc_.setControlValue ("flanger_mod_depth", (vital::mono_float) dWas);
+                    syncFromEngine();
+
+                    moddrag::trace ("combcorr  track " + juce::String (t.getWidth(), 1)
+                                    + "  d " + juce::String (shown_.modDepth, 3)
+                                    + "  span " + juce::String (s0.x, 2) + ".."
+                                    + juce::String (s0.y, 2) + "ms"
+                                    + "  ratio " + juce::String (s0.y / juce::jmax (1.0e-6, s0.x), 2)
+                                    + "  ends " + juce::String (xLo, 1) + "/" + juce::String (xHi, 1)
+                                    + "  ball " + juce::String (corrXFor (hzNow), 1)
+                                    + "  body " + juce::String (body().getBottom(), 1)
+                                    + "  corr " + juce::String (corrRect().getY(), 1));
+
+                    moddrag::trace ("combcorr2  depth 0.2 ratio "
+                                    + juce::String (sN.y / juce::jmax (1.0e-6, sN.x), 2)
+                                    + "  0.8 ratio "
+                                    + juce::String (sW.y / juce::jmax (1.0e-6, sW.x), 2)
+                                    + "  track " + juce::String (corrTrack().getWidth(), 1));
+                }
             }
         }
 
@@ -21188,6 +21232,12 @@ namespace osui
             const bool named = r.getWidth() >= fxview::SpectrumScope::kMinWidth;
             auto body = named ? r.withTrimmedBottom (kAxisH) : r;
 
+            //  The corridor takes the strip above the decade names, so the curve
+            //  stops above it. The axis is placed off `r` and not off `body` -
+            //  the names did not move, the curve did.
+            if (corrShown())
+                body = body.withTrimmedBottom (kCorrH);
+
             //  The phase rail takes the top thirteen pixels when it is there, so
             //  the curve is drawn below it rather than through it - the same
             //  reason the decade names get a strip at the other end.
@@ -21198,6 +21248,7 @@ namespace osui
                 return;
 
             const float base = body.getBottom();
+            const float axisTop = named ? r.getBottom() - kAxisH : r.getBottom();
 
             //  The signal first, so the grid and the comb are read on top of it.
             //  A flanger is the second picture on this page whose shape *is* the
@@ -21217,7 +21268,7 @@ namespace osui
                 //  decade grid on this page says it is - see rebuildGrabs.
                 g.setColour (osui::kBody.withAlpha (0.18f));
                 for (double hz = 100.0; hz < fxview::kFMax; hz *= 10.0)
-                    g.drawVerticalLine ((int) fxview::xForHz (body, hz), body.getY(), base);
+                    g.drawVerticalLine ((int) fxview::xForHz (body, hz), body.getY(), axisTop);
 
                 static const char* words[] = { "100", "1k", "10k" };
                 g.setColour (osui::kOffText.withAlpha (0.85f));
@@ -21227,7 +21278,7 @@ namespace osui
                     const double hz = i == 0 ? 100.0 : (i == 1 ? 1000.0 : 10000.0);
                     g.drawText (words[i],
                                 juce::Rectangle<float> (fxview::xForHz (body, hz) - 15.0f,
-                                                        base + 1.0f, 30.0f, kAxisH - 1.0f),
+                                                        axisTop + 1.0f, 30.0f, kAxisH - 1.0f),
                                 juce::Justification::centred, false);
                 }
             }
@@ -21314,10 +21365,91 @@ namespace osui
             if (! header_.isEmpty())
                 drawHeader (g);
 
+            if (corrShown())
+                drawCorridor (g);
+
             //  Last, over the grid's top edge, because the rail is a control and
             //  not part of the reading.
             if (railShown())
                 drawRail (g);
+        }
+
+        //  ---- the corridor, drawn --------------------------------------------
+        //
+        //  Three things and two numbers. The track is the travel, the walls are
+        //  its ends, the ball is the delay now - and the numbers under the two
+        //  walls are what the ball bounces between, because this strip is not on
+        //  the frequency axis and no decade mark can give them.
+        void drawCorridor (juce::Graphics& g)
+        {
+            const auto r = corrRect();
+            if (r.getWidth() < 40.0f)
+                return;
+
+            const auto t = corrTrack();
+            const float cy = t.getCentreY();
+
+            //  A floor line, so the strip reads as its own band and not as the
+            //  bottom of the curve's area.
+            g.setColour (osui::kBody.withAlpha (0.10f));
+            g.drawHorizontalLine ((int) r.getY(), r.getX(), r.getRight());
+
+            g.setColour (osui::kBody.withAlpha (0.13f));
+            g.fillRoundedRectangle (t.reduced (0.0f, 4.0f), 2.0f);
+
+            //  The two ends. Narrow, and taller than the groove, because they are
+            //  the thing the ball stops at rather than a tick beside it.
+            g.setColour (accent_.base.withAlpha (0.50f));
+            g.fillRect (juce::Rectangle<float> (t.getX() - 1.0f, t.getY() + 0.5f, 2.5f, 12.0f));
+            g.fillRect (juce::Rectangle<float> (t.getRight() - 1.5f, t.getY() + 0.5f,
+                                               2.5f, 12.0f));
+
+            //  Filled for the left channel, outline for the right - the same two
+            //  weights the combs above use, so whoever read the curve already
+            //  knows which dot is which.
+            const float xl = corrXFor (shown_.delayHz);
+            const float xr = corrXFor (shown_.delayHzRight);
+            const float lit = shown_.running ? 1.0f : 0.45f;
+
+            if (std::abs (xr - xl) > 1.5f)
+            {
+                g.setColour (accent_.base.withAlpha (0.42f * lit));
+                g.drawEllipse (juce::Rectangle<float> (7.0f, 7.0f).withCentre ({ xr, cy }), 1.2f);
+            }
+
+            g.setColour (accent_.base.withAlpha (0.92f * lit));
+            g.fillEllipse (juce::Rectangle<float> (7.0f, 7.0f).withCentre ({ xl, cy }));
+
+            //  The travel in milliseconds. At depth 0 the two ends are the same
+            //  number on the same pixel, so it is said once, centred.
+            const auto span = corrSpan();
+            g.setColour (osui::kOffText.withAlpha (0.80f));
+            g.setFont (osui::labelFont (8.0f));
+
+            const float wordY = t.getBottom() + 1.0f;
+            const float wordH = juce::jmax (0.0f, r.getBottom() - wordY);
+
+            if (span.y - span.x < 1.0e-3)
+            {
+                g.drawText (msWord (span.x), r.getX(), wordY, r.getWidth(), wordH,
+                            juce::Justification::centred, false);
+            }
+            else
+            {
+                g.drawText (msWord (span.x), r.getX(), wordY, 44.0f, wordH,
+                            juce::Justification::centredLeft, false);
+                g.drawText (msWord (span.y), r.getRight() - 44.0f, wordY, 44.0f, wordH,
+                            juce::Justification::centredRight, false);
+            }
+        }
+
+        static juce::String msWord (double ms)
+        {
+            if (ms < 0.0005 || ms > 2000.0)
+                return {};
+
+            return ms < 10.0 ? juce::String (ms, 1) + "ms"
+                             : juce::String (juce::roundToInt (ms)) + "ms";
         }
 
         //  The stereo phase, drawn as a strip rather than as a landmark on the
@@ -21385,6 +21517,16 @@ namespace osui
         static constexpr float kChipGap = 5.0f;
         //  The stereo phase's rail, along the top of the picture (see railRect).
         static constexpr float kRailH   = 13.0f;
+        //  The corridor: the delay's own travel, drawn as a track with two
+        //  walls. Twenty-two is what is left of the picture's height after the
+        //  curve, the rail and the decade names, and it is the smallest strip
+        //  where a 7px ball, two 12px walls and one line of milliseconds still
+        //  read as three separate things.
+        static constexpr float kCorrH   = 22.0f;
+        //  The tracked part of it, and the numbers under it. Measured from the
+        //  strip's top, not its centre: the ball sits in the track and the
+        //  two delay values sit on the floor.
+        static constexpr float kCorrTrackH = 13.0f;
 
         //  The comb, read on the page's axis. `midiCutoff` is 1/delay as a note
         //  (see read()), which is what `combResponseDb` expects in that slot:
@@ -21418,12 +21560,85 @@ namespace osui
 
         //  What the handles stand on: the picture without its axis strip, so a
         //  dot can never be drawn on top of the word that names its decade - and
-        //  without the phase rail, for the same reason.
+        //  without the phase rail and the corridor, for the same reason.
         juce::Rectangle<float> body() const
         {
             auto b = plot_.getWidth() >= fxview::SpectrumScope::kMinWidth
                    ? plot_.withTrimmedBottom (kAxisH) : plot_;
+            if (corrShown())
+                b = b.withTrimmedBottom (kCorrH);
             return railShown() ? b.withTrimmedTop (kRailH) : b;
+        }
+
+        //  ---- the corridor --------------------------------------------------
+        //
+        //  ★ The one thing this picture could not say (erra, 2026-11-20:
+        //  "有什么优化的图形化方向方案吗"): the comb is drawn at *this
+        //  instant's* delay, so it shows where the teeth are and nothing about
+        //  the fact that they are moving. FEEDBACK deepens them, DEPTH is a
+        //  span drawn on the curve, CENTER is the dot - every knob on the pedal
+        //  except RATE has a place on the picture, and RATE had only the chips'
+        //  word for it.
+        //
+        //  A flanger's delay is `1/f0 · (1 ± depth)` and the LFO drives it with
+        //  a triangle, which is a ball bouncing between two walls. That is the
+        //  whole picture: the walls are the two ends `depth` sets, the ball is
+        //  where the delay is now, and how fast it crosses is the rate.
+        //
+        //  Its own axis, not the frequency axis above it, and the measurement
+        //  is why: the sweep is `f0/(1+d) .. f0/(1-d)`, which on the page's
+        //  five-decade log axis is `log2((1+d)/(1-d))/log2(1000)` of the width
+        //  - 16% at the default depth of 0.5. A corridor drawn on that axis is
+        //  118px of a 744px picture with five sixths of it empty, and the ball
+        //  moving inside it would be a 200th of the width per frame. Here the
+        //  sweep is the whole track and the ends carry their own numbers
+        //  (1.9ms .. 5.8ms), the same trade DELAY's time axis makes.
+        bool corrShown() const
+        {
+            return editable()
+                && plot_.getHeight() >= kAxisH + kCorrH + kRailH + 30.0f;
+        }
+
+        juce::Rectangle<float> corrRect() const
+        {
+            auto r = plot_.getWidth() >= fxview::SpectrumScope::kMinWidth
+                   ? plot_.withTrimmedBottom (kAxisH) : plot_;
+            return r.withTrimmedTop (juce::jmax (0.0f, r.getHeight() - kCorrH));
+        }
+
+        //  Four pixels in from each wall: the ball is seven wide and the wall is
+        //  three, so at delay = either end the two would otherwise be drawn on
+        //  top of each other - and both ends are positions the ball really
+        //  reaches twice every cycle.
+        juce::Rectangle<float> corrTrack() const
+        {
+            return corrRect().withTrimmedLeft (4.0f).withTrimmedRight (4.0f)
+                             .withHeight (kCorrTrackH);
+        }
+
+        //  `mod_depth` scales the delay by 1 ± depth (flanger_module.cpp:70-73),
+        //  so the two ends of the travel are the centre delay times those - in
+        //  milliseconds, linear, because the triangle drives the delay linearly
+        //  and not its log.
+        juce::Point<double> corrSpan() const
+        {
+            const double f0 = juce::jmax (1.0, (double) shown_.delayHz);
+            const double d  = (double) juce::jlimit (0.0f, 0.9f, shown_.modDepth);
+            const double c  = 1000.0 / f0;
+            return { c * (1.0 - d), c * (1.0 + d) };
+        }
+
+        //  A frequency is not a position here - the delay is.
+        float corrXFor (float hz) const
+        {
+            const auto t = corrTrack();
+            const auto span = corrSpan();
+            if (span.y - span.x < 1.0e-3)
+                return t.getCentreX();
+
+            const double ms = 1000.0 / juce::jmax (1.0, (double) hz);
+            return t.getX() + t.getWidth()
+                            * (float) juce::jlimit (0.0, 1.0, (ms - span.x) / (span.y - span.x));
         }
 
         //  ---- the phase rail ------------------------------------------------
@@ -21487,6 +21702,11 @@ namespace osui
             //  The right channel's comb. Same formula, second lane - its
             //  difference from `delayMidi` IS `flanger_phase_offset`.
             float delayMidiRight = 0.0f;
+            //  ★ And in hertz, because the corridor below is measured in
+            //  milliseconds: 1/f is the delay the engine actually uses, and
+            //  going back through `midiMidi` to get it would be a round trip
+            //  through a log for no reason.
+            float delayHzRight = 0.0f;
             //  How far the delay travels either side of the centre: the second
             //  axis now, and the reason the sweep line exists - it is the only
             //  thing on this picture that says the comb is moving rather than
@@ -21500,6 +21720,7 @@ namespace osui
                 return near (feedback, o.feedback) && near (resonance, o.resonance)
                     && near (mix, o.mix) && near (delayMidi, o.delayMidi)
                     && near (delayMidiRight, o.delayMidiRight)
+                    && near (delayHz, o.delayHz) && near (delayHzRight, o.delayHzRight)
                     && near (modDepth, o.modDepth)
                     && running == o.running;
             }
@@ -21538,6 +21759,7 @@ namespace osui
             //  teeth. Fall back to the left channel instead.
             const float hzR = fxview::statusValueLane (proc_, "flanger_delay_frequency", 1);
             s.delayMidiRight = hzR > 1.0f ? midiForHz (hzR) : s.delayMidi;
+            s.delayHzRight = hzR > 1.0f ? hzR : s.delayHz;
             return s;
         }
 
