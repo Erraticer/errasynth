@@ -12963,12 +12963,19 @@ namespace osui
                 return;
             }
 
-            //  Ink, not kBody. kBody is ColorId::body - the panel's own fill - so
-            //  a 1px line in it is tone on tone and cannot be seen in *either*
-            //  skin. Measured on this page's snapshot 2026-11-20: the track came
-            //  out at L231 against a panel of L237, six levels, i.e. nothing.
-            //  Every other hairline in this file is kBodyText.
-            g.setColour (osui::kBodyText.withAlpha (0.16f));
+            //  kHeadingText, not kBody and not kBodyText. Both of those are
+            //  surface colours in a light skin: measured on this page's snapshot
+            //  2026-11-20, the 1px track came out at L231 against a panel of
+            //  L237, and the 0.80 tick at L221 - sixteen levels, a smudge that
+            //  reads as nothing next to the plot's own 0dB line at L217. The
+            //  text in the same picture sits at L68, and FxPedals.h:1461 already
+            //  spells out why: kBodyText lands on #a2aab6 over the plate, so the
+            //  readable slot is kHeadingText (7.4:1).
+            //
+            //  So the rail gets the ink the labels use, at two weights: the track
+            //  at 0.18 (about the visibility of the 0dB grid), the tick at 0.60
+            //  (unmistakable, still quieter than the handle).
+            g.setColour (osui::kHeadingText.withAlpha (0.18f));
             g.fillRect (juce::Rectangle<float> (cx - 0.5f, r.getY(), 1.0f, r.getHeight()));
 
             const float hy = grabs()[0].at.y;
@@ -12985,16 +12992,11 @@ namespace osui
             //  Drawn last, over the fill: at a resonance above unity the fill
             //  covers this height, and the mark it would leave is the one thing
             //  on the rail that must not be lost at the far end of the travel.
-            //
-            //  kBodyText here too, and this was the real reason the tick was
-            //  invisible: in kBody at alpha 0.80 it measured L221 on an L237
-            //  panel - sixteen levels, a smudge indistinguishable from the
-            //  zero-crossing grid. It read as "the mark is only 1px, make it
-            //  thicker"; thickness was never the problem.
+            //  Colour rationale is on the track above.
             if (const double unity = unityResonance(); unity > 0.0 && unity < 1.0)
             {
                 const float uy = railY (r, (float) unity);
-                g.setColour (osui::kBodyText.withAlpha (0.85f));
+                g.setColour (osui::kHeadingText.withAlpha (0.60f));
                 g.fillRect (juce::Rectangle<float> (cx - 5.5f, uy - 0.5f, 11.0f, 2.0f));
             }
         }
