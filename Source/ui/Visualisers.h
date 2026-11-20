@@ -11700,6 +11700,21 @@ namespace osui
             return out != nullptr ? out->value()[0] : 0.0f;
         }
 
+        //  The same readout's right channel. Every status output is a poly_float
+        //  - one lane per channel - and statusValue above takes lane 0, which is
+        //  why nothing on this page could show a stereo difference until now.
+        //
+        //  The chorus is the pedal that has one: the module adds a fixed quarter
+        //  cycle of LFO phase to the right channel (chorus_module.cpp:112-113),
+        //  so the two channels sit at genuinely different delays at every
+        //  instant, and the picture said nothing about it. Reading lane 1 gets
+        //  that delay exactly - no reconstruction from phase, no sign guessing.
+        inline float statusValueRight (ErraSynthAudioProcessor& proc, const std::string& name)
+        {
+            const auto* out = proc.engine().getEngine()->getStatusOutput (name);
+            return out != nullptr ? out->value()[1] : 0.0f;
+        }
+
         // The vertical window the comb and the phaser are drawn in.
         //
         // It used to be the shader's own -30..+20 dB (shaders.cpp:51-52), on
@@ -13290,6 +13305,15 @@ namespace osui
                                 + " " + juce::String (s.live[3] * 1000.0f, 2)
                                 + "  on " + juce::String (s.on ? 1 : 0)
                                 + "  edit " + juce::String (editable() ? 1 : 0)
+                                //  The three numbers that live on the strip
+                                //  above the plot, and the axis the plot is
+                                //  drawn against - all four are invisible to a
+                                //  probe that only reads parameters, and the
+                                //  axis is what makes a pixel mean something.
+                                + "  rate " + juce::String (std::pow (2.0f, s.rate), 3)
+                                + "  fb " + juce::String (s.feedback, 3)
+                                + "  cut " + juce::String (s.cutoff, 1)
+                                + "  axis " + juce::String (axisHi_, 2)
                                 //  The view's own corner in screen pixels. Every
                                 //  attempt to derive this from the band's
                                 //  rectangle has been off by a border or a name
@@ -13312,9 +13336,45 @@ namespace osui
                                                             ? " " + grabs()[1].at.toString()
                                                             : juce::String())));
 
-            if (s.sameAs (shown_))
+            //  ---- the axis, and the frames behind the dots --------------------
+            //  Both of these run before the early return below: the axis eases
+            //  over several frames *after* the values have stopped changing, so
+            //  a window that only repainted when a parameter moved would leave
+            //  it stuck part way between two sizes.
+            //
+            //  Locked while a hand is on it. This is the one feedback path in
+            //  the view - the axis follows the content, the content follows the
+            //  handle - so a stretching axis under a drag would move the dot the
+            //  hand is holding, and the two would chase each other: a pixel of
+            //  travel, a sliver of rescale, forever. Frozen for the gesture,
+            //  eased afterwards, the hand gets one stable frame and the picture
+            //  still ends up framed.
+            bool axisMoved = false;
+            if (grabbed() < 0)
+            {
+                const float want = axisTarget (s);
+                if (std::abs (want - axisHi_) > 0.02f)
+                {
+                    axisHi_ += (want - axisHi_) * 0.22f;
+                    axisMoved = true;
+                }
+                else if (axisHi_ != want)
+                {
+                    axisHi_ = want;
+                    axisMoved = true;
+                }
+            }
+
+            const bool changed = ! s.sameAs (shown_);
+            if (! changed && ! axisMoved)
                 return;
-            shown_ = s;
+
+            if (changed)
+            {
+                shown_ = s;
+                pushTrail (s);
+            }
+
             //  The dots are placed from the numbers, so a new delay or a new
             //  depth moves them: without this the handles stay where the last
             //  layout put them and the picture and the pointer disagree.
@@ -13322,25 +13382,53 @@ namespace osui
             repaint();
         }
 
+
     protected:
-        //  The axis window, 1..64 ms. The short end is the shortest base delay
-        //  the parameter allows (2^-10 s = 0.98 ms), so the bottom of every
-        //  lane's travel is just inside the frame. The long end is the worst
-        //  case the parameters can reach - a 20 ms base with depth 1 puts a line
-        //  at 65 ms - because a chorus sweeps by an absolute 0-30 ms rather than
-        //  by a proportion, so the picture has to survive the depth being turned
-        //  all the way up: at 32 ms every dot in that setting sat against the
-        //  right edge and four lines became one.
+        //  The axis window. The short end is the shortest base delay the
+        //  parameter allows (2^-10 s = 0.98 ms), so the bottom of every lane's
+        //  travel is just inside the frame.
+        //
+        //  The long end used to be a hard 64 ms - the worst case the parameters
+        //  can reach, a 20 ms base with depth 1 putting a line at 65 ms - and
+        //  that was right about the *range* and wrong about the *picture*: six
+        //  and a third octaves of axis, of which a real setting uses the two
+        //  around 4..30 ms. Measured on the shipped build at the defaults, the
+        //  content sat between 54% and 80% of the width, so half the band was
+        //  permanently empty and the other fifth was too. It now stretches to
+        //  what is actually on it (axisTarget below), rounded up to a whole
+        //  octave so the labels stay 2/4/8/16/32, and eases between those
+        //  steps instead of snapping.
         static constexpr float kMinMs = 1.0f;
-        static constexpr float kMaxMs = 64.0f;
+        static constexpr float kMaxMs = 64.0f;   // the hard ceiling, never left
+
+        //  chorus_module.h:27, and chorus_voices is 1..4.
+        static constexpr int kMaxVoices = 4;
 
         //  chorus_module.h:25 - `mod_depth * kMaxChorusModulation`, in seconds.
         static constexpr float kMaxDepthSec = 0.03f;
 
-        static float xForMs (juce::Rectangle<float> r, float ms)
+        //  The line above the plot that carries the three numbers with no place
+        //  on it: rate, feedback, cutoff.
+        static constexpr float kHeadH = 13.0f;
+
+        //  `axisHi_` is the drawn right edge in ms - continuous, so the easing
+        //  has something to interpolate - while the *target* is 4/8/16/32/64.
+        float axisHi_ = 16.0f;
+
+        //  The last second of each lane's delay, newest first in a ring. It is
+        //  what turns a dot into a sweep: at 30 Hz these 18 frames are 0.6 s,
+        //  which is one cycle of a 1.7 Hz LFO and enough to see which way a
+        //  slower one is heading.
+        static constexpr int kTrail = 18;
+        float trail_[kMaxVoices][kTrail] {};
+        int   trailAt_ = 0;
+        int   trailN_  = 0;
+
+        float xForMs (juce::Rectangle<float> r, float ms) const
         {
-            const double t = std::log2 ((double) juce::jlimit (kMinMs, kMaxMs, ms) / kMinMs)
-                           / std::log2 (kMaxMs / kMinMs);
+            const double hi = (double) juce::jmax (kMinMs * 2.0f, axisHi_);
+            const double t = std::log2 ((double) juce::jlimit (kMinMs, (float) hi, ms) / kMinMs)
+                           / std::log2 (hi / kMinMs);
             return r.getX() + r.getWidth() * (float) t;
         }
 
@@ -13355,13 +13443,25 @@ namespace osui
         static juce::Rectangle<float> depthArea (juce::Rectangle<float> r)
         {
             auto a = r;
+            a.removeFromTop (kHeadH);          // the rate / feedback line
             a.removeFromBottom (13.0f);        // the ms scale lives down there
-            return a.reduced (0.0f, 9.0f);     // room for a dot on either edge
+            return a.reduced (0.0f, 8.0f);     // room for a dot on either edge
         }
 
         static float yForDepth (juce::Rectangle<float> r, float depth01)
         {
             return r.getBottom() - juce::jlimit (0.0f, 1.0f, depth01) * r.getHeight();
+        }
+
+        //  Where lane i is drawn. All four lanes share the depth axis - depth is
+        //  one number for the whole effect - so at rest they sat on exactly the
+        //  same y and four bars read as one thick one. A pixel and a half each
+        //  is enough to see four, and small enough that the group still reads as
+        //  a single height.
+        static float laneY (juce::Rectangle<float> r, float depth01, int i, int lanes)
+        {
+            const float spread = (float) (i) - 0.5f * (float) (lanes - 1);
+            return yForDepth (r, depth01) + spread * 1.6f;
         }
 
         //  ---- the two handles ------------------------------------------------
@@ -13387,7 +13487,6 @@ namespace osui
 
             const auto area = depthArea (plot_);
             const int lanes = juce::jlimit (1, kMaxVoices, shown_.voices);
-            const float cy = yForDepth (area, shown_.depth);
             const std::string depth = gatePrefix_ + "mod_depth";
 
             //  The dot rides the *middle* of the sweep, not the base delay.
@@ -13405,7 +13504,8 @@ namespace osui
             std::vector<Grab> out;
 
             const std::string d1 = gatePrefix_ + "delay_1";
-            out.push_back (Grab { { xForMs (area, centreMs (0, lanes)), cy },
+            out.push_back (Grab { { xForMs (area, centreMs (0, lanes)),
+                                    laneY (area, shown_.depth, 0, lanes) },
                                   fxdrag::Axes { d1, depth }, d1, "first delay" });
 
             if (lanes > 1)
@@ -13416,18 +13516,40 @@ namespace osui
                 //  gain, and the reason the dot rides the line instead of being
                 //  parked where the number happens to be.
                 const std::string d2 = gatePrefix_ + "delay_2";
-                out.push_back (Grab { { xForMs (area, centreMs (lanes - 1, lanes)), cy },
+                out.push_back (Grab { { xForMs (area, centreMs (lanes - 1, lanes)),
+                                        laneY (area, shown_.depth, lanes - 1, lanes) },
                                       fxdrag::Axes { d2, depth }, d2, "second delay" });
             }
 
             setGrabs (std::move (out));
         }
 
+        //  Across is written in *octaves of the axis*, not in fractions of the
+        //  parameter's range. The two stopped being the same thing the moment
+        //  the axis began to stretch: fxdrag::apply spreads a parameter's whole
+        //  range over the plot's width, so with the axis on 1..16 ms a 100px
+        //  drag moved delay1 by four octaves while the dot travelled four and a
+        //  bit - the mark ran ahead of the hand. One pixel is now worth exactly
+        //  what one pixel means on screen.
         bool moveGrab (int h, juce::Point<int> delta) override
         {
             if (h < 0 || h >= (int) grabs().size())
                 return false;
-            return fxdrag::apply (grabs()[(size_t) h].axes, delta, depthArea (plot_), proc_);
+
+            const auto& ax = grabs()[(size_t) h].axes;
+            const auto area = depthArea (plot_);
+            const float w = juce::jmax (1.0f, area.getWidth());
+            const float ht = juce::jmax (1.0f, area.getHeight());
+
+            bool moved = false;
+            if (! ax.across.empty())
+            {
+                const float octaves = (float) std::log2 ((double) axisHi_ / (double) kMinMs);
+                moved = fxview::nudge (proc_, ax.across, (float) delta.x * octaves / w);
+            }
+            if (! ax.down.empty())
+                moved = fxview::nudge (proc_, ax.down, -(float) delta.y / ht) || moved;
+            return moved;
         }
 
         //  The wheel on either dot is the LFO's speed. It is the one number on
@@ -13461,15 +13583,17 @@ namespace osui
             //  printed along the top edge, the reserved 13 stayed empty, and the
             //  first of them ("2") landed on the depth note that used to share
             //  that corner. One discarded return, three symptoms.
-            auto strip = r;
-            const auto foot = strip.removeFromBottom (13.0f);
+            auto work = r;
+            const auto head = work.removeFromTop (kHeadH);
+            const auto foot = work.removeFromBottom (13.0f);
             const auto area = depthArea (r);
 
             // ---- the delay grid ----------------------------------------------
-            //  One line per octave, labelled only where a label fits: the same
-            //  picture is 962px in this band and 89px on a card.
+            //  One line per octave up to whatever the axis has stretched to,
+            //  labelled only where a label fits: the same picture is 962px in
+            //  this band and 89px on a card.
             const bool labels = r.getWidth() > 200.0f;
-            for (float ms = 1.0f; ms <= kMaxMs; ms *= 2.0f)
+            for (float ms = 1.0f; ms <= axisHi_ * 1.001f; ms *= 2.0f)
             {
                 const float x = xForMs (area, ms);
                 g.setColour (osui::kBody.withAlpha (0.14f));
@@ -13501,13 +13625,13 @@ namespace osui
 
             // ---- the lines ---------------------------------------------------
             const int lanes = juce::jlimit (1, kMaxVoices, shown_.voices);
-            const float cy = yForDepth (area, shown_.depth);
             const float swing = shown_.depth * kMaxDepthSec;
 
             for (int i = 0; i < lanes; ++i)
             {
                 const bool end = (i == 0 || i == lanes - 1);
                 const float base = baselineSeconds (i, lanes);
+                const float cy = laneY (area, shown_.depth, i, lanes);
 
                 //  The stretch of the axis this pair sweeps. Faint for the pairs
                 //  the engine interpolates, so the two a hand can take are the
@@ -13518,13 +13642,51 @@ namespace osui
                 g.fillRect (juce::Rectangle<float> (x0, cy - 1.0f,
                                                     juce::jmax (1.5f, x1 - x0), 2.0f));
 
+                //  ---- where it has been -------------------------------------
+                //  The dot on its own says where the sweep is and nothing about
+                //  how fast it got there - a 0.1 Hz chorus and an 8 Hz one look
+                //  identical in a single frame. Eighteen frames is 0.6 s, so a
+                //  fast sweep leaves a long tail and a slow one a stub, which is
+                //  the cheapest way to put the rate on a picture of a position.
+                for (int k = 1; k < trailN_; ++k)
+                {
+                    const int idx = (trailAt_ - k + kTrail) % kTrail;
+                    const float tms = trail_[(size_t) i][(size_t) idx];
+                    if (tms <= 0.0f)
+                        continue;
+                    const float a = 0.34f * (1.0f - (float) k / (float) trailN_);
+                    g.setColour (accent_.tip.withAlpha (a * alpha));
+                    const float tx = xForMs (area, tms);
+                    g.fillEllipse (tx - 1.1f, cy - 1.1f, 2.2f, 2.2f);
+                }
+
                 //  Where it is right now: a hairline rather than a second dot,
                 //  because a dot sitting under the hand would be dragged and
                 //  this one cannot be. It is the live value, so it moves.
                 const float live = shown_.live[i] > 0.0f ? shown_.live[i] : base + swing;
                 const float xl = xForMs (area, live * 1000.0f);
                 g.setColour (accent_.tip.withAlpha (0.85f * alpha));
-                g.fillRect (juce::Rectangle<float> (xl - 0.75f, cy - 8.0f, 1.5f, 16.0f));
+                g.fillRect (juce::Rectangle<float> (xl - 0.75f, cy - 6.0f, 1.5f, 12.0f));
+
+                //  ---- the other channel -------------------------------------
+                //  The engine gives the right channel a quarter cycle of extra
+                //  LFO phase (chorus_module.cpp:112-113), so at every instant the
+                //  two ears are at different delays - which is the whole reason a
+                //  chorus sounds wide. Read from lane 1 of the same status output
+                //  rather than reconstructed: the gap *is* the stereo image.
+                const float liveR = shown_.liveR[i] > 0.0f ? shown_.liveR[i] : 0.0f;
+                if (liveR > 0.0f)
+                {
+                    const float xr = xForMs (area, liveR * 1000.0f);
+                    if (std::abs (xr - xl) > 2.0f)
+                    {
+                        g.setColour (accent_.tip.withAlpha (0.24f * alpha));
+                        g.fillRect (juce::Rectangle<float> (juce::jmin (xl, xr), cy - 0.5f,
+                                                            std::abs (xr - xl), 1.0f));
+                        g.setColour (accent_.tip.withAlpha (0.8f * alpha));
+                        g.drawEllipse (xr - 2.4f, cy - 2.4f, 4.8f, 4.8f, 1.2f);
+                    }
+                }
 
                 //  ...and the mark the hand takes: the middle of that stretch,
                 //  which is where the line spends its time (the sine runs
@@ -13543,6 +13705,68 @@ namespace osui
                     g.setColour (accent_.base.withAlpha (0.5f * alpha));
                     g.drawEllipse (xb - 2.5f, cy - 2.5f, 5.0f, 5.0f, 1.2f);
                 }
+            }
+
+            // ---- the three numbers with no place on the plane ----------------
+            //  Rate, feedback and cutoff are global: one value for all four
+            //  lanes, and none of them is a coordinate on a delay-by-depth
+            //  plane. A dot would have to invent an axis for them, and an
+            //  invented axis reads as a measurement. So they are a line of type
+            //  in the strip that was already empty, with the two that have a
+            //  *sign* or a *shape* getting a glyph beside the number - the kind
+            //  of thing before the size of it.
+            const bool badges = r.getWidth() > 260.0f;
+            if (badges)
+            {
+                const float fb = juce::jlimit (-0.95f, 0.95f, shown_.feedback);
+                const auto fbCol = fb >= 0.0f ? accent_.base : osui::kDanger;
+                const float hy = head.getCentreY();
+                float hx = head.getX() + 3.0f;
+
+                //  Filled for a repeat that adds, hollow for one that subtracts:
+                //  the sign of the feedback survives a greyscale screen as well
+                //  as a colour one, which a hue alone would not.
+                const juce::Rectangle<float> chip (hx, hy - 2.4f, 4.8f, 4.8f);
+                g.setColour (fbCol.withAlpha (0.95f * alpha));
+                if (fb >= 0.0f)
+                    g.fillRect (chip);
+                else
+                    g.drawRect (chip, 1.0f);
+
+                g.setFont (osui::labelFont (9.5f));
+                g.setColour (fbCol.withAlpha (0.9f * alpha));
+                g.drawText ((fb >= 0.0f ? "+" : "-") + juce::String (std::abs (fb), 2),
+                            juce::Rectangle<float> (hx + 7.0f, head.getY(), 36.0f, kHeadH),
+                            juce::Justification::centredLeft, false);
+                hx += kHeadH * 4.0f + 12.0f;
+
+                //  The loop's low pass, drawn the way everyone draws one.
+                {
+                    juce::Path lp;
+                    lp.startNewSubPath (hx, hy - 2.0f);
+                    lp.lineTo (hx + 4.0f, hy - 2.0f);
+                    lp.lineTo (hx + 8.0f, hy + 3.0f);
+                    g.setColour (osui::kBody.withAlpha (0.5f * alpha));
+                    g.strokePath (lp, juce::PathStrokeType (1.0f));
+                }
+                g.setColour (osui::kBody.withAlpha (0.62f * alpha));
+                g.drawText (fxview::hzText (fxview::hzForNoteValue (shown_.cutoff)),
+                            juce::Rectangle<float> (hx + 11.0f, head.getY(), 52.0f, kHeadH),
+                            juce::Justification::centredLeft, false);
+            }
+
+            if (labels)
+            {
+                //  The rate in Hz, right-aligned so it does not walk about as
+                //  the digits change width - 0.13 and 8.0 are three characters
+                //  apart and the wheel crosses both.
+                const float hz = std::pow (2.0f, shown_.rate);
+                g.setColour (osui::kBody.withAlpha (0.75f * alpha));
+                g.setFont (osui::labelFont (9.5f));
+                g.drawText (juce::String (hz, hz < 0.995f ? 2 : 1) + " Hz",
+                            juce::Rectangle<float> (head.getRight() - 54.0f, head.getY(),
+                                                    52.0f, kHeadH),
+                            juce::Justification::centredRight, false);
             }
 
             // ---- the unit ----------------------------------------------------
@@ -13566,8 +13790,6 @@ namespace osui
         }
 
     private:
-        static constexpr int kMaxVoices = 4;   // chorus_voices is 1..4
-
         struct Settings
         {
             //  The two base delays as the engine stores them: log2 seconds.
@@ -13577,22 +13799,40 @@ namespace osui
             int   voices = 4;
             bool  on = true;
 
+            //  The three numbers the picture could not say before, all of them
+            //  global to the effect rather than to one lane. `rate` is the LFO's
+            //  speed in octaves of Hz (-6..3), `feedback` is signed - the module
+            //  takes -0.95..0.95 and a negative feedback inverts every repeat,
+            //  which is a different sound and had no way of showing - and
+            //  `cutoff` is the feedback loop's low pass, as a MIDI note, so every
+            //  repeat comes back darker than the one before it.
+            float rate     = -3.0f;
+            float feedback = 0.4f;
+            float cutoff   = 60.0f;
+
             //  Each pair's instantaneous delay, in seconds, from the engine's
             //  own status outputs. 0 where nothing has been published.
             float live[kMaxVoices] { 0.0f, 0.0f, 0.0f, 0.0f };
+
+            //  ...and the same for the right channel. The two differ by a
+            //  quarter of the LFO cycle at every instant.
+            float liveR[kMaxVoices] { 0.0f, 0.0f, 0.0f, 0.0f };
 
             bool sameAs (const Settings& o) const
             {
                 auto near = [] (float a, float b) { return std::abs (a - b) < 1.0e-3f; };
                 if (! near (delay1, o.delay1) || ! near (delay2, o.delay2)
-                    || ! near (depth, o.depth) || voices != o.voices || on != o.on)
+                    || ! near (depth, o.depth) || voices != o.voices || on != o.on
+                    || ! near (rate, o.rate) || ! near (feedback, o.feedback)
+                    || ! near (cutoff, o.cutoff))
                     return false;
 
                 //  Tighter, because these are the animation: a 30 ms sweep
                 //  moves a lane about 0.4 ms per frame, and a 1e-3 tolerance
                 //  would drop most of those steps and stutter.
                 for (int i = 0; i < kMaxVoices; ++i)
-                    if (std::abs (live[i] - o.live[i]) > 2.0e-5f)
+                    if (std::abs (live[i] - o.live[i]) > 2.0e-5f
+                        || std::abs (liveR[i] - o.liveR[i]) > 2.0e-5f)
                         return false;
                 return true;
             }
@@ -13608,18 +13848,23 @@ namespace osui
             //  "knob moves, picture does not" report of 2026-11-20, measured on
             //  this pedal as knob 0.350 -> 0.950 with the lanes still on 1.38 ms.
             //  voices is a count that is picked, not swept, so it stays raw.
-            s.delay1 = fxview::liveValue (proc_, gatePrefix_, gatePrefix_ + "delay_1");
-            s.delay2 = fxview::liveValue (proc_, gatePrefix_, gatePrefix_ + "delay_2");
-            s.depth  = fxview::liveValue (proc_, gatePrefix_, gatePrefix_ + "mod_depth");
-            s.voices = juce::jlimit (1, kMaxVoices,
-                                     juce::roundToInt (engineRawValue (proc_, gatePrefix_ + "voices")));
-            s.on     = fxview::running (proc_, gatePrefix_);
+            s.delay1   = fxview::liveValue (proc_, gatePrefix_, gatePrefix_ + "delay_1");
+            s.delay2   = fxview::liveValue (proc_, gatePrefix_, gatePrefix_ + "delay_2");
+            s.depth    = fxview::liveValue (proc_, gatePrefix_, gatePrefix_ + "mod_depth");
+            s.rate     = fxview::liveValue (proc_, gatePrefix_, gatePrefix_ + "frequency");
+            s.feedback = fxview::liveValue (proc_, gatePrefix_, gatePrefix_ + "feedback");
+            s.cutoff   = fxview::liveValue (proc_, gatePrefix_, gatePrefix_ + "cutoff");
+            s.voices   = juce::jlimit (1, kMaxVoices,
+                                       juce::roundToInt (engineRawValue (proc_, gatePrefix_ + "voices")));
+            s.on       = fxview::running (proc_, gatePrefix_);
 
             for (int i = 0; i < kMaxVoices; ++i)
             {
-                const float hz = fxview::statusValue (
-                    proc_, gatePrefix_ + "delays" + std::to_string (i + 1));
-                s.live[i] = hz > 1.0e-3f ? 1.0f / hz : 0.0f;
+                const std::string name = gatePrefix_ + "delays" + std::to_string (i + 1);
+                const float hzL = fxview::statusValue (proc_, name);
+                const float hzR = fxview::statusValueRight (proc_, name);
+                s.live[i]  = hzL > 1.0e-3f ? 1.0f / hzL : 0.0f;
+                s.liveR[i] = hzR > 1.0e-3f ? 1.0f / hzR : 0.0f;
             }
             return s;
         }
@@ -13629,14 +13874,66 @@ namespace osui
         //  and the ones between are interpolated across that. In seconds.
         float baselineSeconds (int i, int lanes) const
         {
-            const float d1 = std::pow (2.0f, shown_.delay1);
-            const float d2 = std::pow (2.0f, shown_.delay2);
+            return baselineMsIn (shown_, i, lanes) * 0.001f;
+        }
+
+        //  ...and the same in milliseconds, against a Settings that has not
+        //  been committed to `shown_` yet. The axis target has to be worked out
+        //  from the values that are about to be drawn, not from the ones on
+        //  screen, or it would always lag a frame behind the picture.
+        static float baselineMsIn (const Settings& s, int i, int lanes)
+        {
+            const float d1 = std::pow (2.0f, s.delay1) * 1000.0f;
+            const float d2 = std::pow (2.0f, s.delay2) * 1000.0f;
             if (lanes <= 1)
                 return d1;
 
             const float average = (d1 + d2) * 0.5f;
             const float t = (float) i / (float) (lanes - 1);
             return d1 + (average - d1) * t;
+        }
+
+        //  What the axis should stretch to, in ms: the right end of the longest
+        //  sweep on it, plus a little air, rounded up to a whole octave so the
+        //  grid keeps its 2 / 4 / 8 / 16 / 32 labels.
+        //
+        //  The short end stays pinned at kMinMs - the shortest base delay the
+        //  parameter allows - and the long end keeps a 64 ms ceiling rather than
+        //  "whatever looks nice", because a base of 20 ms with depth 1 really
+        //  does put a line at 65 ms, and a picture that clamps its own drawing
+        //  is a picture that lies about where the line is.
+        float axisTarget (const Settings& s) const
+        {
+            const int lanes = juce::jlimit (1, kMaxVoices, s.voices);
+            const float swing = s.depth * kMaxDepthSec * 1000.0f;
+            float top = 4.0f;
+            for (int i = 0; i < lanes; ++i)
+                top = juce::jmax (top, baselineMsIn (s, i, lanes) + 1.5f * swing);
+
+            top *= 1.06f;
+            float ms = 4.0f;
+            while (ms < top && ms < kMaxMs)
+                ms *= 2.0f;
+            return juce::jmin (ms, kMaxMs);
+        }
+
+        //  One frame of the ring the tails are drawn from. Pushed only when the
+        //  values actually moved (the caller has already checked), and reset
+        //  when the engine stops publishing - a tail that kept its last shape
+        //  through a bypass would be a picture of something that is not running.
+        void pushTrail (const Settings& s)
+        {
+            if (s.live[0] <= 0.0f)
+            {
+                trailN_ = 0;
+                trailAt_ = 0;
+                return;
+            }
+
+            for (int i = 0; i < kMaxVoices; ++i)
+                trail_[(size_t) i][(size_t) trailAt_] = s.live[i] * 1000.0f;
+            trailAt_ = (trailAt_ + 1) % kTrail;
+            trailN_ = juce::jmin (kTrail, trailN_ + 1);
         }
 
         std::string gatePrefix_;
