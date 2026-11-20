@@ -21112,19 +21112,27 @@ namespace osui
                 }
             }
 
-            //  Three cursors, because the picture does three things: the head
-            //  row is buttons, the grip is a sideways drag, the curve is a
-            //  one-axis rail. A hand that moves from the rail to the grip and
-            //  keeps the same up-down arrow has been told the wrong thing about
-            //  what the drag will do - and now that the grip only moves sideways
-            //  (erra, 2026-11-18: resonance is the wheel's and the drawer dial's)
-            //  the honest cursor is the left-right one.
+            //  Four cursors, because the picture does four things: the head row
+            //  is buttons, the pane's dot is a point two axes at once, the grip
+            //  is a sideways drag, the curve is a one-axis rail. A hand that
+            //  moves from the rail to the grip and keeps the same up-down arrow
+            //  has been told the wrong thing about what the drag will do - and
+            //  now that the grip only moves sideways (erra, 2026-11-18:
+            //  resonance is the wheel's and the drawer dial's) the honest cursor
+            //  for it is the left-right one.
+            //
+            //  The pane's dot gets the *open hand*, which is what every other
+            //  dot on this page answers with (EngineView::hoverAt) and what erra
+            //  asked for here (2026-11-20: "应该是一个拉手，看一下 eq，filter
+            //  之类的点"). It was the four-way arrow, which is a truthful
+            //  picture of two axes but reads as an object to move, not a value to
+            //  pull.
             if (hot_ != Hot::none)
                 setMouseCursor (juce::MouseCursor::PointingHandCursor);
+            else if (paneGrab_ >= 0 && pane_.contains (e.position.toFloat()))
+                setMouseCursor (juce::MouseCursor::DraggingHandCursor);
             else if (grabs().size() > 1 && gripZone().contains (e.position.toFloat()))
                 setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
-            else if (paneGrab_ >= 0 && pane_.contains (e.position.toFloat()))
-                setMouseCursor (juce::MouseCursor::UpDownLeftRightResizeCursor);
             else
                 setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
         }
@@ -22343,11 +22351,39 @@ namespace osui
 
             //  The corner, as a line rather than a handle - see the note above
             //  about why the grip stays on the picture's foot.
+            //
+            //  Broken where the grip stands. Drawn full height, the line went
+            //  straight through the handle's translucent white core, so the mark
+            //  read as a disc with a bar through it - the "no entry" sign, and
+            //  that is exactly how erra read it (2026-11-20: "为什么是一个禁止🚫
+            //  符号，应该是一个拉手"). The line still says where the corner is; it
+            //  just stops where the hand aims, the same way the peak's chip steps
+            //  aside for it.
             const float cx = xFor (fc);
             if (cx > r.getX() && cx < r.getRight())
             {
                 g.setColour (accent_.tip.withAlpha (0.55f));
-                g.drawVerticalLine ((int) cx, r.getY(), r.getBottom());
+
+                //  On the pixel the old drawVerticalLine(int) used, so nothing
+                //  about the line itself moves - only where it breaks.
+                const float lx = std::floor (cx) + 0.5f;
+                const juce::Point<float> grip = paneGripPoint();
+
+                //  10px of air: drawHandle's halo is r + 3 with r 4 or 5.5, so
+                //  it reaches 8.5 at the widest - one pixel either side.
+                const float gap = 10.0f;
+
+                if (paneGrab_ >= 0 && std::abs (grip.x - lx) < 1.5f)
+                {
+                    g.drawLine (lx, r.getY(),
+                                lx, juce::jmax (r.getY(), grip.y - gap), 1.0f);
+                    g.drawLine (lx, juce::jmin (r.getBottom(), grip.y + gap),
+                                lx, r.getBottom(), 1.0f);
+                }
+                else
+                {
+                    g.drawLine (lx, r.getY(), lx, r.getBottom(), 1.0f);
+                }
             }
 
             //  The peak, always on: 11.5px at the default settings, 36 at full Q,
