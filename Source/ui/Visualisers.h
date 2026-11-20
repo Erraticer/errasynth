@@ -20650,12 +20650,20 @@ namespace osui
                 proc_.setControlValue ("flanger_phase_offset", (vital::mono_float) ph0);
                 rebuildGrabs();
 
+                //  And that the hand lands on the rail rather than on the curve
+                //  below it: `grabAt` is the only thing `mouseDown` asks, so the
+                //  answer here is the answer a press would get.
+                const float ry = railTrack().getCentreY();
+                const int hitRail  = grabAt (juce::Point<float> (railXFor (0.5f), ry));
+                const int hitBelow = grabAt (juce::Point<float> (railXFor (1.0f) - 2.0f, ry + 40.0f));
+
                 moddrag::trace ("combphaseset  " + juce::String (ph0, 3) + " -> "
                                 + juce::String (ph1, 3) + " -> " + juce::String (ph2, 3)
                                 + "  top " + juce::String (phTop, 3)
                                 + "  w " + juce::String ((int) juce::jmax (1.0f, railTrack().getWidth()))
                                 + "  x0 " + juce::String (railXFor (ph0), 1)
                                 + "  x2 " + juce::String (railXFor (ph2), 1)
+                                + "  hit " + juce::String (hitRail) + "/" + juce::String (hitBelow)
                                 + "  rail " + railRect().toString());
             }
         }
@@ -20978,12 +20986,14 @@ namespace osui
             if (slot.getWidth() < 12.0f)
                 return;
 
-            g.setColour (osui::kBody.withAlpha (0.10f));
+            g.setColour (osui::kBody.withAlpha (0.16f));
             g.fillRoundedRectangle (slot, 2.0f);
+            g.setColour (osui::kBody.withAlpha (0.10f));
+            g.drawRoundedRectangle (slot, 2.0f, 1.0f);
 
             const float cy = slot.getCentreY();
 
-            g.setColour (osui::kOffText.withAlpha (0.28f));
+            g.setColour (osui::kOffText.withAlpha (0.45f));
             for (int i = 0; i <= 4; ++i)
             {
                 const float x = slot.getX() + slot.getWidth() * (float) i / 4.0f;
@@ -20994,11 +21004,16 @@ namespace osui
             const float hx = railXFor (engineRawValue (proc_, "flanger_phase_offset"));
             const bool hot = hovered() == 1;
 
-            g.setColour (accent_.base.withAlpha (hot ? 1.0f : 0.70f));
-            g.fillRect (juce::Rectangle<float> (hx - 1.0f, cy - 5.5f, 2.0f, 11.0f));
-            g.setColour (accent_.base.withAlpha (hot ? 0.35f : 0.18f));
-            g.fillRoundedRectangle (juce::Rectangle<float> (hx - 3.5f, cy - 6.0f, 7.0f, 12.0f),
-                                    2.0f);
+            //  A capsule rather than a hairline: this is the one handle on the
+            //  page that slides along a rule instead of standing on a curve, and
+            //  a 2px line at 70% reads as a tick mark - something you look at -
+            //  where a filled body reads as something you take hold of.
+            g.setColour (accent_.base.withAlpha (hot ? 0.30f : 0.16f));
+            g.fillRoundedRectangle (juce::Rectangle<float> (hx - 4.0f, cy - 6.0f, 8.0f, 12.0f),
+                                    3.0f);
+            g.setColour (accent_.base.withAlpha (hot ? 1.0f : 0.82f));
+            g.fillRoundedRectangle (juce::Rectangle<float> (hx - 1.5f, cy - 4.5f, 3.0f, 9.0f),
+                                    1.5f);
         }
 
     private:
