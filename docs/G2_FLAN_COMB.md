@@ -13,7 +13,7 @@ erra 的诉求只有一句：*"看一下 flan，有什么修改方式"*。量完
 
 | 项 | 数值 |
 |---|---|
-| 图（抽屉开 / 关） | 662×131 / 968×131 |
+| 图（抽屉开 / 关） | 662×131 / 968×131（抽屉里那两格删掉后 744×131，见第六节末） |
 | 抽屉 | 7 格：SOURCE / FREQ / TEMPO / CENTER / FEEDBACK / DEPTH / OFFSET |
 | 图上手势 | CENTER（横）、DEPTH（竖）、OFFSET（横尺）、FEEDBACK（滚轮） |
 | 没有手势的旋钮 | `flanger_frequency`（LFO 速率，图上不出现，在头部第一格读数里） |
@@ -182,6 +182,34 @@ combchips  chips 2  live 2  hits 2  free->tempo 0->1
 
 `hits 2` = 两个可点的 chip 各自在自己中心命中自己（`ChipRow::at`）。
 
+### 补：抽屉里那两格删掉了（2026-11-20）
+
+erra 看图就说了一句：*"红框的部分是重复的，不需要右侧那两个了"*。
+
+头部两格和抽屉里的 SOURCE / TEMPO 是同一件事 —— `flanger_sync` 和 `flanger_tempo`
+在 `flangerLayout()` 里还各占一个 cell，抽屉拉开就在图的右边两百多像素处再画一遍
+（`Tempo Dotted` 一格里两行字，`4/1` 一格）。DELAY 的五格和 PHAS 的两格早就是从
+grid 里拿掉的、只留在图上的 chip 行，FLAN 是漏了这一步。
+
+改成 `flangerLayout()` 只留 `frequency` 起头的五格，并且并成一个组（五格铺两行就是
+三列；拆成 1 + 4 会让 free rate 独占一列、脚下一个洞 —— `phaserLayout()` 里同一个
+理由）。量到的差：
+
+```
+改前  detail ... cells 7  cols 4  drawer 1  view 46 0 662 131
+       [0]728 0  [1]728 67   ← SOURCE / TEMPO
+改后  detail ... cells 5  cols 3  drawer 1  view 46 0 744 131
+```
+
+抽屉 306 → 224 宽，图 662 → **744**（+82），抽屉关着时仍是 968 —— 少两格就是把
+它让出来的宽度还给了图。`combchips chips 2 live 2 hits 2` 不变：那两个 chip 现在是
+改 sync / division 的**唯一**入口，所以这条自证比之前更要紧。
+
+![抽屉里那两格](G2_FLAN_DRAWER_DUP.png)
+
+上：抽屉里 SOURCE 和 TEMPO 各一格，说的是图上那两片 chip 已经说过的话；下：五格，
+全是图上没有位置的旋钮，图宽了 82px。
+
 ## 七、坑
 
 1. **`statusValue` 只读第一个 lane。** `out->value()[0]` 看着像"读一个数"，其实是
@@ -213,3 +241,7 @@ combchips  chips 2  live 2  hits 2  free->tempo 0->1
 - **齿密处没做降采样**：370 Hz 的齿在 20 kHz 处还有 10px/齿，没糊。真糊了再照
   `SpectrumScope::minPitch` 那套做。
 - **尺在卡片副本上不出现**（83px 宽，`editable()` 为假）—— 和头部两格同一条规则。
+- **`flanger_sync` / `flanger_tempo` 现在只有图上那一行**：`layoutChips()` 在
+  `header_` 窄于 120px 时不画，那时这两个参数在页面上就没有控件了（引擎里还在，自动化
+  和宿主面板仍能改）。这是 `delayLayout()` 早就接受的同一笔交易 —— 抽屉关着时它也只有
+  图上那一行。
