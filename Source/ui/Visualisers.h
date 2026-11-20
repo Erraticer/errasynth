@@ -20942,8 +20942,23 @@ namespace osui
                 g.drawVerticalLine ((int) x, cy - half, cy + half);
             }
 
-            const float hx = railXFor (engineRawValue (proc_, "flanger_phase_offset"));
+            const float off = engineRawValue (proc_, "flanger_phase_offset");
+            const float hx = railXFor (off);
             const bool hot = hovered() == 1;
+
+            if (moddrag::traceEnabled())
+            {
+                static bool traced = false;
+                if (! traced)
+                {
+                    traced = true;
+                    moddrag::trace ("combdrawrail  slot " + slot.toString()
+                                    + "  off " + juce::String (off, 4)
+                                    + "  hx " + juce::String (hx, 1)
+                                    + "  accent " + accent_.base.toDisplayString (false)
+                                    + "  hot " + juce::String (hot ? 1 : 0));
+                }
+            }
 
             //  A capsule rather than a hairline: this is the one handle on the
             //  page that slides along a rule instead of standing on a curve, and
@@ -21043,9 +21058,15 @@ namespace osui
         //  The rail's live track: the part inside the handle's travel. Both the
         //  drawing and the drag go through here, so a handle can never be drawn
         //  somewhere the hand does not map to the same value.
+        //
+        //  Four pixels of side inset, not one: the handle is eight wide, and at
+        //  offset 0 or 1 a one-pixel inset would leave half of it hanging outside
+        //  the slot - which is exactly the two positions a hand gets to most
+        //  often (the ends are where the picture stops being able to tell you
+        //  anything, so the rail has to).
         juce::Rectangle<float> railTrack() const
         {
-            return railRect().reduced (1.0f, 3.0f);
+            return railRect().reduced (4.0f, 3.0f);
         }
 
         float railXFor (float offset) const
