@@ -13888,7 +13888,7 @@ namespace osui
         //  A *round* wall, which is what an echo wall is: standing inside one,
         //  the wall is nearest at the sides of your view and farthest straight
         //  ahead, so its two edges bow apart at the ends and pinch in the middle.
-        //  Eight vertical seams, spaced by tangent rather than evenly - dense in
+        //  Six vertical seams, spaced by tangent rather than evenly - dense in
         //  the middle where the wall is far, sparse at the edges where it comes
         //  close - and the band stops being a rectangle with something drawn in
         //  it and becomes a place the reader is standing in.
