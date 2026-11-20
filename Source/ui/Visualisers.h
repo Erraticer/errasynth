@@ -12983,8 +12983,8 @@ namespace osui
             if (const double unity = unityResonance(); unity > 0.0 && unity < 1.0)
             {
                 const float uy = railY (r, (float) unity);
-                g.setColour (osui::kBody.withAlpha (0.72f));
-                g.fillRect (juce::Rectangle<float> (cx - 4.5f, uy - 0.5f, 9.0f, 1.0f));
+                g.setColour (osui::kBody.withAlpha (0.80f));
+                g.fillRect (juce::Rectangle<float> (cx - 5.5f, uy - 0.5f, 11.0f, 2.0f));
             }
         }
 
