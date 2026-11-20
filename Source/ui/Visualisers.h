@@ -12963,41 +12963,60 @@ namespace osui
                 return;
             }
 
-            //  kHeadingText, not kBody and not kBodyText. Both of those are
-            //  surface colours in a light skin: measured on this page's snapshot
-            //  2026-11-20, the 1px track came out at L231 against a panel of
-            //  L237, and the 0.80 tick at L221 - sixteen levels, a smudge that
-            //  reads as nothing next to the plot's own 0dB line at L217. The
-            //  text in the same picture sits at L68, and FxPedals.h:1461 already
-            //  spells out why: kBodyText lands on #a2aab6 over the plate, so the
-            //  readable slot is kHeadingText (7.4:1).
+            //  ---- where this model stops being a filter --------------------
             //
-            //  So the rail gets the ink the labels use, at two weights: the track
-            //  at 0.18 (about the visibility of the 0dB grid), the tick at 0.60
-            //  (unmistakable, still quieter than the handle).
-            g.setColour (osui::kHeadingText.withAlpha (0.18f));
-            g.fillRect (juce::Rectangle<float> (cx - 0.5f, r.getY(), 1.0f, r.getHeight()));
+            //  Every filter here self-oscillates at the top of its resonance
+            //  travel (docs/G3_MEASUREMENTS.md §29). The rail marks the point
+            //  where that starts so the knob can be read against it.
+            //
+            //  The mark is a 3px *gap*, and that is not a style choice. In this
+            //  light skin every text/surface slot still resolves to the values
+            //  the dark default skin gave them - measured on this page's own
+            //  snapshot 2026-11-20: kBody landed at L217 on an L237 panel,
+            //  kBodyText at L217 too, and the headingText slot at 223
+            //  (Theme.h:501 hard-codes 0xffdfdfdf). Ink at those levels is a
+            //  16-level smudge; going from 1px to 2px to 11px wide never helped
+            //  because colour, not thickness, was the problem. Only the
+            //  per-slot skin lookups are dark here, and a drawer has no slot.
+            //
+            //  A gap needs no colour at all: it reads on the empty track *and*
+            //  through the accent fill, which is exactly where a drawn mark gets
+            //  lost - at a resonance above unity the fill covers this height.
+            const double unity = unityResonance();
+            const bool hasUnity = unity > 0.0 && unity < 1.0;
+            const float gy = hasUnity ? railY (r, (float) unity) : 0.0f;
+            const float gapTop = gy - 1.5f;
+            const float gapBot = gy + 1.5f;
 
+            //  The track follows headingText only because a hairline needs *some*
+            //  colour; at 0.30 it reads as the same weight as the plot's grid.
+            g.setColour (osui::kHeadingText.withAlpha (0.30f));
+            if (hasUnity)
+            {
+                g.fillRect (juce::Rectangle<float> (cx - 0.5f, r.getY(), 1.0f,
+                                                    juce::jmax (0.0f, gapTop - r.getY())));
+                g.fillRect (juce::Rectangle<float> (cx - 0.5f, gapBot, 1.0f,
+                                                    juce::jmax (0.0f, r.getBottom() - gapBot)));
+            }
+            else
+            {
+                g.fillRect (juce::Rectangle<float> (cx - 0.5f, r.getY(), 1.0f, r.getHeight()));
+            }
+
+            //  The fill, split the same way: same colour, same weight, one break.
             const float hy = grabs()[0].at.y;
             g.setColour (accent_.base.withAlpha (hovered() == 0 ? 0.55f : 0.75f));
-            g.fillRect (juce::Rectangle<float> (cx - 1.5f, hy, 3.0f,
-                                                juce::jmax (0.0f, r.getBottom() - hy)));
-
-            //  The tick is where this model's own feedback reaches unity - above
-            //  it the pedal is an oscillator, not a filter, and that has been
-            //  true of every filter here since it was lifted from vital. Only the
-            //  two models whose unity point has been measured get one: a tick in
-            //  the wrong place is worse than no tick. See unityResonance.
-            //
-            //  Drawn last, over the fill: at a resonance above unity the fill
-            //  covers this height, and the mark it would leave is the one thing
-            //  on the rail that must not be lost at the far end of the travel.
-            //  Colour rationale is on the track above.
-            if (const double unity = unityResonance(); unity > 0.0 && unity < 1.0)
+            if (hasUnity)
             {
-                const float uy = railY (r, (float) unity);
-                g.setColour (osui::kHeadingText.withAlpha (0.60f));
-                g.fillRect (juce::Rectangle<float> (cx - 5.5f, uy - 0.5f, 11.0f, 2.0f));
+                g.fillRect (juce::Rectangle<float> (cx - 1.5f, hy, 3.0f,
+                                                    juce::jmax (0.0f, gapTop - hy)));
+                g.fillRect (juce::Rectangle<float> (cx - 1.5f, gapBot, 3.0f,
+                                                    juce::jmax (0.0f, r.getBottom() - gapBot)));
+            }
+            else
+            {
+                g.fillRect (juce::Rectangle<float> (cx - 1.5f, hy, 3.0f,
+                                                    juce::jmax (0.0f, r.getBottom() - hy)));
             }
         }
 
