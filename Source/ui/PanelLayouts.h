@@ -997,9 +997,24 @@ namespace osui
     inline Layout flangerLayout()
     {
         const std::string p = "flanger_";
+        //  Seven cells became five. The two that left are the *lists* - `sync`
+        //  and `tempo` - and they are the chips in the comb picture's head row
+        //  now (FxCombView, the 18px strip the phase rail sits in). The rate
+        //  itself stays a dial: it is continuous, and the head row reads it out
+        //  while the LFO is free. Same rule delayLayout() and phaserLayout()
+        //  apply to theirs - and the one this pedal was missing: until
+        //  2026-11-20 the drawer said "Tempo Dotted" and "4/1" a few hundred
+        //  pixels to the right of chips saying the same thing.
+        //
+        //  One group rather than RATE + SHAPE, for the reason phaserLayout()
+        //  gives: five cells on two rows is three columns, and as 1 + 4 the free
+        //  rate sits alone at the head of a column with a hole under it - a
+        //  drawer that reads as something missing rather than as spacing. The
+        //  group names were never drawn on this band anyway:
+        //  bandShowsGroupHeaders is the compressor's alone.
         return {
-            { "RATE",  withPrefix (p, { "sync", "tempo", "frequency" }), 3 },
-            { "SHAPE", withPrefix (p, { "center", "mod_depth", "feedback", "phase_offset" }), 4 },
+            { "SHAPE", withPrefix (p, { "frequency", "center", "mod_depth", "feedback",
+                                        "phase_offset" }), 5 },
         };
     }
 
