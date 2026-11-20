@@ -21014,7 +21014,7 @@ namespace osui
                     moddrag::trace ("combdrawrail  slot " + slot.toString()
                                     + "  off " + juce::String (off, 4)
                                     + "  hx " + juce::String (hx, 1)
-                                    + "  accent " + accent_.base.toDisplayString (false)
+                                    + "  accent " + ostheme::hexOf (accent_.base)
                                     + "  hot " + juce::String (hot ? 1 : 0));
                 }
             }
