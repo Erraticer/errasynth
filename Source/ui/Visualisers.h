@@ -21564,19 +21564,13 @@ namespace osui
             setCaptionVisible (false);
             setIdleTip ("The all-pass notches the phaser makes, from its own frequency and feedback");
 
-            //  The signal behind the curve is cut on *this* picture's axis, not
-            //  on the page's. The x of this curve is the shader's own
-            //  position.x, which runs midi 8..137 (filterdraw::cutoffRatio) -
-            //  12.98 Hz to 22.35 kHz - where the EQ's axis is the page's 20 Hz
-            //  .. 20 kHz. Left on the default, the same shape would land most of
-            //  an octave to the left of the curve drawn over it.
-            //
-            //  The reverb was the first picture to need this (its tone curve
-            //  starts at note 0); this is the same move with this axis's own two
-            //  ends, taken from the constants the curve is built from so the two
-            //  cannot drift apart.
-            spectrum_.setAxis (filterdraw::hzForMidiNote (filterdraw::kShaderMinMidiNote),
-                               filterdraw::hzForMidiNote (filterdraw::kShaderMaxMidiNote));
+            //  No spectrum behind this one. The vortex fills the frame the way
+            //  a peak meter fills its own - there is no corner where a column
+            //  could be read as a column any more, so an FFT here would be an
+            //  8192-point transform drawn underneath an opaque picture. The EQ,
+            //  the F.FX pedal, the reverb and the delay keep theirs because
+            //  their drawings leave the floor of the picture empty; this one
+            //  does not.
 
             syncFromEngine();
         }
@@ -21609,15 +21603,97 @@ namespace osui
         //  distortion follow.
         static constexpr float kHeaderH = 18.0f;
 
-        //  This picture's own vertical window. `fxview::kPlotMinDb /
-        //  kPlotMaxDb` (-6..+30) belongs to the comb - see the note there;
-        //  `phaserResponseDb` runs -16.1..+3.5 dB at feedback 0.50 and
-        //  -13.6..+11.6 at 0.85, so against a +30 dB ceiling the 0 dB line sits
-        //  at 0.83 of the height and the curve is confined to the bottom sixth.
-        //  The same 36 dB of span, moved down: all of the curve, 0 dB at 1/3.
-        //  docs/G1_PHAS_WINDOW.png has the three windows side by side.
-        static constexpr double kWindowMinDb = -24.0;
-        static constexpr double kWindowMaxDb = 12.0;
+        //  ---- the vortex's own numbers ---------------------------------------
+        //  Four constants, all of them about the *eye* rather than the DSP: the
+        //  turns decide how many rings the funnel has, the squash how flat each
+        //  ring is drawn, the two perspective numbers how fast it narrows. The
+        //  DSP's numbers reach the picture through the notch marks and nothing
+        //  else (see notchUs()), which is the point - a phaser's phase wraps
+        //  without limit, and a picture of it has to choose a number of turns
+        //  that can be looked at.
+        //
+        //  3.4 turns, not 1.9: at 1.9 the funnel reads as two stacked rings
+        //  rather than as a spiral, because 1.9 turns over the whole height
+        //  leaves the rings far enough apart to be counted one by one. 3.4 is
+        //  the smallest count that reads as continuous here. It is **not** a
+        //  function of `blend` - the notch marks already say how many notches
+        //  there are (2/4/6 at blend 0/1/2), and scaling the turns by the same
+        //  number meant the 4-stage setting showed the *fewest* rings, which is
+        //  backwards from what the reader is being told.
+        static constexpr double kTurns  = 3.4;
+        static constexpr double kSquash = 0.30;     // sin() of the 17° elevation
+        static constexpr double kPerspD = 2.0;      // perspective: f(u) = D/(D+uL)
+        static constexpr double kPerspL = 1.9;
+
+        //  Below this the band's copy draws a reduced funnel: at 83px every ring
+        //  is a hairline and the notch marks are a single pixel each, so the
+        //  card gets 6 segments with no notch marks and no rotation.
+        static constexpr float kMinVortexWidth = 240.0f;
+
+        //  Radians per second of the idle turn: a full revolution in ~31s. Slow
+        //  enough to read as "alive" rather than as an animation, and slow enough
+        //  that 20 repaints a second move the nearest ring by 0.4px a frame.
+        static constexpr double kSpinRate = 0.20;
+
+        //  The axis's two ends - the same notes the shader's position.x spans
+        //  (filterdraw::kShaderMinMidiNote / kShaderMaxMidiNote), as floats
+        //  because `centreNote` is one.
+        static constexpr float kNoteLo =  8.0f;
+        static constexpr float kNoteHi = 137.0f;
+
+        //  The funnel's frame, in one place so the drawing and the handle cannot
+        //  disagree about where the axis is.
+        //
+        //  **Sized by the height, not the width.** A ring of radius r reaches
+        //  r*kSquash above and below the axis, so the whole funnel fits inside
+        //  the picture only when the axis still has height left over:
+        //
+        //      r0 = 0.92*h   ⇒   axis = h - 2*r0*kSquash = 0.45*h
+        //
+        //  At 1064x113 that is r0 = 104px, a funnel 208px wide and 113 tall - one
+        //  fifth of the band's width, centred, complete. Drawing it at the
+        //  width's own 38% instead (r0 = 404) is what the first build did, and
+        //  the top of the funnel and its widest ring both fell outside the
+        //  picture: at 9.4:1 the funnel would need to be 243px tall to fit at
+        //  that radius. docs/G1_PHAS_VORTEX.md §2.2 has the arithmetic and both
+        //  renders.
+        //
+        //  The 0.22*W ceiling is for a narrow canvas (the 83px card), where an
+        //  h-sized funnel would be wider than the picture.
+        struct VortexGeom
+        {
+            float cx = 0.0f, cyB = 0.0f, cyT = 0.0f, r0 = 0.0f;
+
+            double f (double u) const { return kPerspD / (kPerspD + u * kPerspL); }
+            double along (double u) const { return (f (0.0) - f (u)) / (f (0.0) - f (1.0)); }
+
+            float radius (double u) const { return r0 * (float) (f (u) * (1.0 - 0.30 * u)); }
+            float axisY  (double u) const { return cyB - (cyB - cyT) * (float) along (u); }
+        };
+
+        static VortexGeom vortexGeom (juce::Rectangle<float> r)
+        {
+            VortexGeom v;
+            v.r0 = juce::jmin (r.getHeight() * 0.92f,
+                               r.getWidth()  * 0.22f);
+
+            const float axis = juce::jmax (1.0f,
+                                           r.getHeight() - 2.0f * v.r0 * (float) kSquash);
+
+            v.cx  = r.getCentreX();
+            v.cyB = r.getCentreY() + axis * 0.5f;
+            v.cyT = r.getCentreY() - axis * 0.5f;
+            return v;
+        }
+
+        //  Whether this copy of the view animates. The card's does not (a still
+        //  frame of six segments is all 83px can hold) and a bypassed phaser's
+        //  does not (nothing is sweeping), which between them is how this view
+        //  pays for the repaint the other eight never ask for.
+        bool spins() const
+        {
+            return shown_.running && isShowing() && plot_.getWidth() >= kMinVortexWidth;
+        }
 
         void resized() override
         {
@@ -21682,18 +21758,24 @@ namespace osui
                 return;
             }
 
-            const float t = fxview::normOf (proc_, "phaser_center");
-            const float x = plot_.getX() + plot_.getWidth() * t;
+            //  The handle stands on the funnel's *axis*, at the position along it
+            //  the centre frequency draws. That is where `centre` lives in this
+            //  picture - the axis is the frequency axis, bottom/near the lowest
+            //  note and top/far the highest - so the handle and the number it
+            //  writes are the same object.
+            //
+            //  Which is also why the two axes swapped. In the curve's picture
+            //  `centre` was the horizontal axis (the notch moved left and right),
+            //  so the handle was dragged across. Here it is the vertical one, and
+            //  a handle dragged sideways to move a value that travels up and down
+            //  would be the gesture fighting the picture. Down is the centre;
+            //  across is the feedback, which no axis carries.
+            const VortexGeom v = vortexGeom (plot_);
+            const float u = juce::jlimit (0.0f, 1.0f,
+                                          (shown_.centreNote - kNoteLo) / (kNoteHi - kNoteLo));
 
-            //  On the curve, for the same reason the comb's dot is: the notches
-            //  are solved out of these two numbers, and a dot beside them is a
-            //  mark with no relation to the picture it sits on.
-            const double db = filterdraw::phaserResponseDb (
-                2.0 * (double) t - 1.0, shown_.cutoffNote, shown_.resonance, 0.0,
-                shown_.peak1, shown_.peak3, shown_.peak5, shown_.mix);
-            const float y = fxview::yForShaderDb (plot_, db, kWindowMinDb, kWindowMaxDb);
-
-            setGrabs ({ { { x, y }, { "phaser_center", "phaser_feedback" },
+            setGrabs ({ { { v.cx, v.axisY (u) },
+                          { "phaser_feedback", "phaser_center" },
                           "phaser_center", "centre frequency" } });
         }
 
@@ -21767,26 +21849,22 @@ namespace osui
                                 + "  mix " + juce::String (s.mix, 3)
                                 + "  running " + juce::String (s.running ? 1 : 0));
 
-            //  ---- the signal behind the curve --------------------------------
-            //  Whatever is playing, faint, behind the response: the same call the
-            //  EQ, the F.FX pedal and the reverb make, on this picture's axis
-            //  (see the constructor). Asked before the early return below,
-            //  because a spectrum moves on every tick whether a parameter did or
-            //  not.
-            //
-            //  `live` is the picture's width, not the view's. This view exists
-            //  twice on the page - the detail band and the 83px card - and a
-            //  card reporting live would spend an 8192-point transform on a
-            //  rectangle no column is drawn into, and would drive the shared
-            //  FFT<13> from two places at once.
-            if (spectrum_.update (proc_,
-                                  isShowing()
-                                    && plot_.getWidth() >= fxview::SpectrumScope::kMinWidth,
-                                  "phasspec"))
-                repaint();
+            //  ---- nothing to sample -------------------------------------------
+            //  This is the one view on the page with no spectrum behind it (see
+            //  the constructor), so the tick below is the only thing that has to
+            //  happen before the early return.
 
             if (s.sameAs (shown_))
             {
+                //  ...except that the funnel turns whether a parameter moved or
+                //  not, which is a reason to repaint the other eight views do not
+                //  have. Only the band's copy: the card draws a still frame (see
+                //  drawVortex), and repainting it 20 times a second to redraw the
+                //  same six segments is exactly the cost the spectrum's `live`
+                //  argument used to be there to avoid.
+                if (spins())
+                    repaint();
+
                 //  A patch load can change the row's shape without changing
                 //  anything this view draws on the plot, so the early return is
                 //  not allowed to skip the check. See RowKey.
@@ -21823,6 +21901,20 @@ namespace osui
                                 + " R " + juce::String (s.cutoffNoteR, 3)
                                 + "  centre " + juce::String (s.centreNote, 3)
                                 + "  depth " + juce::String (s.depth, 2));
+
+            //  The funnel's own two readings: how many notch marks it drew (2, 4
+            //  or 6 - the thing `blend` actually changes) and the turn it is
+            //  drawing at. Traced here and not in drawVortex() because this is the
+            //  branch that runs when a parameter moved; a trace per repaint would
+            //  be twenty lines a second of the same numbers.
+            if (moddrag::traceEnabled())
+            {
+                const auto marks = notchUs();
+                juce::String line ("fxphasvortex notchmarks " + juce::String ((int) marks.size()));
+                for (const auto& m : marks)
+                    line += " " + juce::String (m.first, 4);
+                moddrag::trace (line);
+            }
 
             if (! header_.isEmpty() && shapeKey() != rowKey_)
                 layoutChips();
@@ -21861,139 +21953,327 @@ namespace osui
                 return;
 
             //  Above `r`, never over it: resized() took the head row out of
-            //  plot_ before the curve was placed, so the two share no pixel.
+            //  plot_ before the picture was placed, so the two share no pixel.
             drawHeader (g);
 
-            // This one needs no solving: vital's line_data_ x is 2t-1 over the
-            // whole width (phaser_section.cpp:50), so the shader's x is just the
-            // plot's own -1..1.
-
-            //  First, so the grid and the curve are read on top of it: the signal
-            //  is context for the shape, not another shape. Same order, and the
-            //  same call, as the EQ's, the F.FX pedal's and the reverb's.
-            spectrum_.draw (g, r, r.getBottom(), accent_.base);
-
-            drawSweepBand (g, r);
-
-            //  Two combs, because the pedal has two. See Settings::cutoffNoteR
-            //  for why the right channel's note is *read* rather than
-            //  reconstructed from the LFO phase. The right channel is drawn
-            //  thinner and at half the alpha and *first*, so the left one still
-            //  reads as the curve and the second reads as the same curve in
-            //  another place - which is what a stereo phase offset is.
-            //
-            //  Skipped when the two lanes sit on the same note (phase_offset at
-            //  0, or the instant two lanes cross): half-alpha under full-alpha
-            //  is not a second curve, only a muddier first one.
-            const auto pathFor = [this, &r] (float note)
-            {
-                juce::Path path;
-                const int steps = juce::jmax (32, (int) r.getWidth());
-                for (int i = 0; i <= steps; ++i)
-                {
-                    const double t = (double) i / (double) steps;
-                    const double db = filterdraw::phaserResponseDb (
-                        2.0 * t - 1.0, note, shown_.resonance, 0.0,
-                        shown_.peak1, shown_.peak3, shown_.peak5, shown_.mix);
-                    const float x = r.getX() + (float) (t * (double) r.getWidth());
-                    const float y = fxview::yForShaderDb (r, db, kWindowMinDb, kWindowMaxDb);
-                    if (i == 0)
-                        path.startNewSubPath (x, y);
-                    else
-                        path.lineTo (x, y);
-                }
-                return path;
-            };
-
-            const float curveAlpha = shown_.running ? 0.95f : 0.45f;
-            if (std::abs (shown_.cutoffNoteR - shown_.cutoffNote) > 0.05f)
-            {
-                g.setColour (accent_.base.withAlpha (curveAlpha * 0.5f));
-                g.strokePath (pathFor (shown_.cutoffNoteR),
-                              juce::PathStrokeType (1.2f, juce::PathStrokeType::curved,
-                                                          juce::PathStrokeType::rounded));
-            }
-
-            g.setColour (accent_.base.withAlpha (curveAlpha));
-            g.strokePath (pathFor (shown_.cutoffNote),
-                          juce::PathStrokeType (1.6f, juce::PathStrokeType::curved,
-                                                      juce::PathStrokeType::rounded));
-
-            fxview::drawShaderGrid (g, r, kWindowMinDb, kWindowMaxDb);
+            //  The whole picture is the funnel now. What used to be here - a
+            //  spectrum, a sweep band, two response curves and a grid - was four
+            //  layers of context stacked on a 36dB window, and the reader still
+            //  had to know that the notches *travel* to read the sweep out of it
+            //  (that is what the band was added for). The vortex says the same
+            //  thing with one shape: the phase winds, the notches are where it
+            //  winds past half a turn, and the whole thing leans with the LFO.
+            drawVortex (g, r);
 
             if (! grabs().empty())
                 fxview::drawHandle (g, grabs()[0].at, accent_.base, hovered() == 0);
 
-            // Last, so it sits over the grid. These two views used to say the
-            // bypass in dimming alone - the curve drops to 45% and the grid
-            // stays - which on a comb's flat line is the same picture as "depth
-            // turned down". The word is the same word the other eight pictures
-            // use, at the same size.
+            // Last, on top of everything, for the reason the comb's is: the word
+            // is the whole difference between "the notches turned down" and
+            // "this pedal is off".
             if (! shown_.running)
                 fxview::drawBypassed (g, r);
         }
 
     private:
-        //  ---- the sweep -------------------------------------------------------
-        //  The one dimension the curve cannot say. `phaserResponseDb` takes a
-        //  cutoff, not a range, so the comb it draws is a snapshot: "the notches
-        //  are here". That they *travel* - and how far - is `phaser_mod_depth`
-        //  (0..48 semitones, default 24), which appeared in this picture
-        //  nowhere at all.
+        //  ---- the funnel ------------------------------------------------------
+        //  What the pedal does, drawn as the thing it is: the all-pass chain's
+        //  phase winding around a frequency axis. The axis runs from the bottom
+        //  of the picture (lowest note, nearest, widest ring) to the top (the
+        //  highest, furthest, narrowest), so the funnel opens towards the player
+        //  and narrows away - which is also how the sweep is read, since the
+        //  rings closest to the eye move the furthest on screen.
         //
-        //  The band is not an estimate. phaser.cpp:78 makes the cutoff
-        //  `centre + modulation * depth` with modulation in [-1, 1] (a folded
-        //  triangle, `folded_phase * (2/INT_MAX) - 1`), so the two edges are
-        //  centre ± depth exactly, and no LFO phase has to be read to know
-        //  where the ends are.
+        //  Two arms, π apart. They are the same winding seen from the other side,
+        //  and a notch is exactly where one arm passes the dry path - which is
+        //  why the two sets of notches belong to one object rather than to two
+        //  curves.
         //
-        //  Drawn over the spectrum but under the grid and the curve, at 7%:
-        //  context for both, not ink of its own. Bypassed, nothing - the same
-        //  rule the handles and the curve follow.
-        void drawSweepBand (juce::Graphics& g, juce::Rectangle<float> r)
+        //  Three things this says that the response curve could not:
+        //   · the winding is endless. `phaserResponseDb` draws a snapshot with a
+        //     hard left and right edge; the funnel has neither, it keeps
+        //     narrowing. That is what the pedal sounds like while the LFO runs.
+        //   · the sweep is a motion, not a band. The sweep band answered "how far
+        //     does it travel" with two dashed edges at centre ± depth; the funnel
+        //     leans by the cutoff the engine publishes (phaser.cpp:95) and by
+        //     nothing else, so the picture moves when the sound does.
+        //   · how many notches there are, without being told. 4, 8 and 12 stages
+        //     put 2, 4 and 6 marks on the arms (notchUs()).
+        //
+        //  Nothing here is GL. The funnel is `juce::Path` fills sorted back to
+        //  front - 2 arms × 20 segments, ~14 points each, once per tick at 20Hz.
+        //  A GL context per panel was ruled out when WavetableEditorOverlay's
+        //  took the app down with it (0xC0000005).
+        struct Vtx
         {
-            if (! shown_.running || shown_.depth < 0.5f)
-                return;
+            float x = 0.0f, y = 0.0f, halfW = 0.0f, nx = 0.0f, ny = 0.0f;
+            double u = 0.0, sn = 0.0;
+        };
 
-            constexpr double lo = (double) filterdraw::kShaderMinMidiNote;
-            constexpr double hi = (double) filterdraw::kShaderMaxMidiNote;
+        struct Seg
+        {
+            std::vector<Vtx> pts;
+            double depth = 0.0;
+        };
 
-            const auto xForNote = [&r] (double note)
+        void drawVortex (juce::Graphics& g, juce::Rectangle<float> r)
+        {
+            constexpr double pi    = juce::MathConstants<double>::pi;
+            constexpr double twoPi = juce::MathConstants<double>::twoPi;
+
+            const bool card = r.getWidth() < kMinVortexWidth;
+            const VortexGeom v = vortexGeom (r);
+
+            const int arms  = 2;
+            const int segs  = card ? 6  : 20;
+            const int steps = card ? 72 : 280;
+
+            //  The rotation is read off the clock, not accumulated per tick: a
+            //  dropped tick then slows nothing down, and the band's copy and the
+            //  card's can never drift apart. `cutoffNote` is added on top, which
+            //  is the one thing that makes this a *sweep* - the funnel turns
+            //  because the LFO moved the notches, not because time passed.
+            //
+            //  A quarter of a turn per 130 notes, so a full sweep of
+            //  `phaser_mod_depth`'s 48 semitones turns the funnel ~17°: visible
+            //  as motion while dragging, not as a jolt.
+            const double spin = (card || ! shown_.running)
+                                  ? 0.35
+                                  : std::fmod (juce::Time::getMillisecondCounterHiRes()
+                                                 * 0.001 * kSpinRate, twoPi)
+                                      + (double) shown_.cutoffNote / (double) kNoteHi * pi * 0.5;
+
+            const auto point = [&] (double u, double ph)
             {
-                const double a = filterdraw::kShaderMinMidiNote;
-                const double b = filterdraw::kShaderMaxMidiNote;
-                const double t = (note - a) / (b - a);
-                return r.getX() + (float) juce::jlimit (0.0, 1.0, t) * r.getWidth();
+                const double th  = twoPi * kTurns * u + ph;
+                const double sn  = std::sin (th);
+                const double rad = (double) v.radius (u);
+
+                Vtx p;
+                p.u     = u;
+                p.sn    = sn;
+                p.x     = v.cx + (float) (rad * std::cos (th));
+                p.y     = v.axisY (u) + (float) (rad * kSquash * sn);
+
+                //  Tapered at both ends: a ribbon cut flat at u = 0 or u = 1
+                //  shows its square section, which reads as a cut-off object
+                //  rather than one continuing out of frame.
+                p.halfW = (float) (5.4 * v.f (u) * juce::jmin (1.0, u / 0.05)
+                                                    * juce::jmin (1.0, (1.0 - u) / 0.06));
+                if (card)
+                    p.halfW = juce::jmax (1.2f, p.halfW * 0.55f);
+                return p;
             };
 
-            const double edgeLo = (double) shown_.centreNote - (double) shown_.depth;
-            const double edgeHi = (double) shown_.centreNote + (double) shown_.depth;
-            const float x0 = xForNote (edgeLo);
-            const float x1 = xForNote (edgeHi);
+            //  Built per segment so each can be depth-sorted on its own. The
+            //  normal at a point comes from its neighbours' positions, which is
+            //  why the ribbon keeps its width as the funnel narrows: the width is
+            //  a screen-space half-width applied along that normal, never a
+            //  fraction of `sin(th)` (which goes to zero twice a turn and turned
+            //  the sides into spikes - docs/G1_PHAS_VORTEX.md).
+            std::vector<Seg> out;
+            out.reserve ((size_t) (arms * segs));
 
-            if (x1 - x0 < 1.5f)
+            for (int k = 0; k < arms; ++k)
+            {
+                const double ph = (double) k * pi + spin;
+
+                for (int c = 0; c < segs; ++c)
+                {
+                    const int i0 = (int) ((double) c * steps / segs);
+                    const int i1 = (int) ((double) (c + 1) * steps / segs);
+                    const int j0 = c == 0 ? 0 : i0;
+                    const int j1 = c == segs - 1 ? steps : i1;
+
+                    Seg sg;
+                    double ds = 0.0;
+
+                    for (int i = j0; i <= j1; ++i)
+                    {
+                        const double u = (double) i / (double) steps;
+                        Vtx p = point (u, ph);
+
+                        const Vtx a = point (juce::jmax (0.0, u - 0.004), ph);
+                        const Vtx b = point (juce::jmin (1.0, u + 0.004), ph);
+                        const float dx = b.x - a.x, dy = b.y - a.y;
+                        const float len = juce::jmax (1.0e-3f, std::sqrt (dx * dx + dy * dy));
+                        p.nx = -dy / len;
+                        p.ny =  dx / len;
+
+                        sg.pts.push_back (p);
+                        ds += u * kPerspL + 0.55 * p.sn;
+                    }
+
+                    if (sg.pts.size() > 1)
+                    {
+                        sg.depth = ds / (double) sg.pts.size();
+                        out.push_back (std::move (sg));
+                    }
+                }
+            }
+
+            std::sort (out.begin(), out.end(),
+                       [] (const Seg& a, const Seg& b) { return a.depth < b.depth; });
+
+            const double dMin  = out.empty() ? 0.0 : out.front().depth;
+            const double dMax  = out.empty() ? 1.0 : out.back().depth;
+            const double dSpan = juce::jmax (1.0e-3, dMax - dMin);
+
+            const auto notches = notchUs();
+            const float dim = shown_.running ? 1.0f : 0.45f;
+
+            const auto fillSeg = [&] (const Seg& sg, float alpha, float widen)
+            {
+                const auto& q = sg.pts;
+                if (q.size() < 2)
+                    return;
+
+                juce::Path path;
+                path.startNewSubPath (q[0].x + q[0].nx * q[0].halfW * widen,
+                                      q[0].y + q[0].ny * q[0].halfW * widen);
+                for (size_t i = 1; i < q.size(); ++i)
+                    path.lineTo (q[i].x + q[i].nx * q[i].halfW * widen,
+                                 q[i].y + q[i].ny * q[i].halfW * widen);
+                for (int i = (int) q.size() - 1; i >= 0; --i)
+                    path.lineTo (q[i].x - q[i].nx * q[i].halfW * widen,
+                                 q[i].y - q[i].ny * q[i].halfW * widen);
+                path.closeSubPath();
+
+                g.setColour (accent_.base.withAlpha (juce::jlimit (0.0f, 1.0f, alpha)));
+                g.fillPath (path);
+            };
+
+            for (const auto& sg : out)
+            {
+                const float dn   = (float) ((sg.depth - dMin) / dSpan);
+                const float base = (0.18f + 0.52f * dn) * dim;
+
+                fillSeg (sg, base, 1.0f);
+
+                //  A notch is drawn as a second pass over the *same* segment, so
+                //  it inherits that segment's place in the depth order. A ring of
+                //  its own - which is what this was first - cut straight across
+                //  every arm in front of it and read as a wire through the
+                //  funnel rather than as a mark on it.
+                if (! card && ! notches.empty())
+                {
+                    float hottest = 0.0f;
+                    for (const auto& p : sg.pts)
+                        hottest = juce::jmax (hottest, hotAt (notches, p.u));
+
+                    if (hottest > 0.04f)
+                        fillSeg (sg, base * (0.70f + 0.95f * hottest),
+                                 juce::jmax (1.0f, 1.0f + 1.05f * hottest));
+                }
+            }
+
+            //  Last, so a reading can never be buried by a ring: the funnel is
+            //  208px wide in a 1064px band, and the two sides it leaves are where
+            //  the numbers go.
+            drawReadouts (g, r, (int) notches.size());
+        }
+
+        //  Two readings, one a side, in the space the funnel leaves: where it
+        //  sits and how many notches it marks.
+        //
+        //  Not four. `feedback` and `depth` were the next two, and four readings
+        //  at this size turn the picture into a caption for itself. These two are
+        //  the ones the *drawing* is about - the funnel's position along the
+        //  axis, and how many marks the tap weights put on it (the only thing
+        //  `blend` really changes).
+        void drawReadouts (juce::Graphics& g, juce::Rectangle<float> r, int notchCount)
+        {
+            if (r.getWidth() < kMinVortexWidth)
                 return;
 
-            g.setColour (accent_.base.withAlpha (0.07f));
-            g.fillRect (x0, r.getY(), x1 - x0, r.getHeight());
+            g.setFont (osui::labelFont (fxview::kChipFont));
 
-            //  An edge that falls outside the picture is not drawn: a dashed
-            //  line sitting on the frame reads as "the sweep stops here", which
-            //  is the one thing it would be wrong about.
-            const bool hasLo = edgeLo > lo + 0.5;
-            const bool hasHi = edgeHi < hi - 0.5;
+            const float pad   = 12.0f;
+            const float lineH = 13.0f;
+            const float colW  = 76.0f;
+            const float top   = r.getCentreY() - lineH;
 
-            //  0.36, not the 0.32 it started at: the band sits over the
-            //  spectrum, whose own bars are the same accent at 20-25%, and at
-            //  0.32 the dash read as one more bar edge in the dense half of the
-            //  picture (measured on the shipped build, tagged `window`).
-            g.setColour (accent_.base.withAlpha (0.36f));
-            for (float y = r.getY() + 2.0f; y < r.getBottom() - 2.0f; y += 8.0f)
+            const auto label = [&] (const juce::String& t, float x)
             {
-                const float y2 = juce::jmin (r.getBottom(), y + 4.0f);
-                if (hasLo)  g.drawLine (x0, y, x0, y2, 1.0f);
-                if (hasHi)  g.drawLine (x1, y, x1, y2, 1.0f);
+                g.setColour (osui::kBodyText.withAlpha (0.42f));
+                g.drawText (t, juce::Rectangle<float> { x, top, colW, lineH },
+                            juce::Justification::centredLeft, false);
+            };
+            const auto value = [&] (const juce::String& t, float x)
+            {
+                g.setColour (osui::kBodyText.withAlpha (0.80f));
+                g.drawText (t, juce::Rectangle<float> { x, top + lineH, colW, lineH },
+                            juce::Justification::centredLeft, false);
+            };
+
+            label ("CENTRE", r.getX() + pad);
+            value (hzText (shown_.centreNote), r.getX() + pad);
+
+            const float rx = r.getRight() - pad - colW;
+            label ("NOTCH", rx);
+            value (juce::String (notchCount), rx);
+        }
+
+        //  A cutoff is a frequency, not a note name - the reader is looking at
+        //  where a filter's corner sits, and "1.24 kHz" says that where "D#6"
+        //  makes them convert.
+        static juce::String hzText (float note)
+        {
+            const float hz = 440.0f * std::pow (2.0f, (note - 69.0f) / 12.0f);
+            return hz >= 1000.0f ? juce::String (hz / 1000.0f, 2) + " kHz"
+                                 : juce::String (juce::roundToInt (hz)) + " Hz";
+        }
+
+        //  Where the notches are, as positions along the funnel's axis.
+        //
+        //  Solved from the response rather than from the phase: `phaserResponseDb`
+        //  is the same function the curve used to be drawn from, so a mark lands
+        //  where a notch *is* instead of where a phase formula says one ought to
+        //  be. 200 points is finer than the closest pair of notches at any blend
+        //  setting; the pair at blend 2 was 0.019 apart on this axis.
+        std::vector<std::pair<double, double>> notchUs() const
+        {
+            std::vector<std::pair<double, double>> out;
+            if (! shown_.running)
+                return out;
+
+            constexpr int M = 200;
+            double prev2 = 0.0, prev = 0.0;
+
+            for (int i = 0; i <= M; ++i)
+            {
+                const double x  = -1.0 + 2.0 * (double) i / (double) M;
+                const double db = filterdraw::phaserResponseDb (
+                    x, shown_.cutoffNote, shown_.resonance, 0.0,
+                    shown_.peak1, shown_.peak3, shown_.peak5, shown_.mix);
+
+                //  A local minimum, and a real one: -3dB keeps the ripple between
+                //  two notches from being counted as a notch of its own.
+                if (i >= 2 && prev < prev2 && prev <= db && prev < -3.0)
+                    out.emplace_back ((-1.0 + 2.0 * (double) (i - 1) / (double) M + 1.0) * 0.5,
+                                      juce::jlimit (0.0, 1.0, -prev / 16.0));
+
+                prev2 = prev;
+                prev  = db;
             }
+            return out;
+        }
+
+        //  How strongly a position on the arm is a notch, 0..1. The window is
+        //  narrow on purpose: at ±0.014 a pair of notches 0.019 apart stays two
+        //  marks, and the six of blend 2 light a fifth of each arm rather than
+        //  all of it.
+        static float hotAt (const std::vector<std::pair<double, double>>& notches, double u)
+        {
+            float best = 0.0f;
+            for (const auto& n : notches)
+            {
+                const double dd = std::abs (u - n.first);
+                if (dd < 0.014)
+                    best = juce::jmax (best, (float) ((1.0 - dd / 0.014)
+                                                        * (0.45 + 0.55 * n.second)));
+            }
+            return best;
         }
 
         //  ---- the head row's chips -------------------------------------------
@@ -22284,7 +22564,6 @@ namespace osui
         int hot_ = -1;
         bool selftest_ = false;
         RowKey rowKey_;                 // the values `chips_` was built from
-        fxview::SpectrumScope spectrum_;    //  the signal behind the curve
     };
 
     // ---- SHIFT: the two channels' offsets -----------------------------------    //
