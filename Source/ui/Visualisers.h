@@ -22047,7 +22047,26 @@ namespace osui
 
             setGrabs ({ { { hx, h.axisY ((double) hx) },
                           { "phaser_center", "phaser_feedback" },
-                          "phaser_center", "centre frequency" } });
+                          "phaser_center", "centre frequency and feedback" } });
+        }
+
+        //  A taller-than-wide reach, for the shape the grip is drawn in
+        //  (drawGrip): 12px is what the base class gives a dot on a curve, and
+        //  here the dot has a track either side of it and a stem hanging under
+        //  it - a circle round its centre covers neither the stem nor the
+        //  dashes, and a hand that arrives on the stem has visibly aimed at the
+        //  handle.
+        int grabAt (juce::Point<float> p) const override
+        {
+            if (grabs().empty())
+                return -1;
+
+            const auto at = grabs()[0].at;
+            const float dx = std::abs (p.x - at.x);
+            const float dy = p.y - at.y;
+
+            //  Above: the grip and its halo. Below: as far as the longest stem.
+            return (dx <= 16.0f && dy >= -14.0f && dy <= 28.0f) ? 0 : -1;
         }
 
         bool moveGrab (int h, juce::Point<int> delta) override
@@ -22253,7 +22272,8 @@ namespace osui
             drawHelix (g, r);
 
             if (! grabs().empty())
-                fxview::drawHandle (g, grabs()[0].at, accent_.base, hovered() == 0);
+                drawGrip (g, r, helixGeom (r), grabs()[0].at,
+                          hovered() == 0 || grabbed() == 0);
 
             // Last, on top of everything, for the reason the comb's is: the word
             // is the whole difference between "the notches turned down" and
@@ -22482,7 +22502,7 @@ namespace osui
                     //  where the axis already is.
                     const float yc = h.axisY ((double) (0.5f * (xa + xb)));
 
-                    g.setColour (accent_.base.withAlpha (0.22f));
+                    g.setColour (accent_.base.withAlpha (0.15f));
                     g.fillRoundedRectangle (xa, yc - 2.0f, xb - xa, 4.0f, 2.0f);
 
                     g.setColour (accent_.base.withAlpha (0.34f));
@@ -22525,6 +22545,117 @@ namespace osui
 
             g.setColour (osui::kBodyText.withAlpha (0.20f));
             g.strokePath (axis, juce::PathStrokeType (1.0f));
+        }
+
+        //  ---- the grip -------------------------------------------------------
+        //  `fxview::drawHandle` is a dot on a curve: one value, one axis, and the
+        //  curve underneath says which number it is. This picture is the other
+        //  case - two numbers on one dot, and the second axis has no object at
+        //  all. `phaser_center` is a position along the frequency axis and the
+        //  dot is it; `phaser_feedback` is how deep the notches cut, and before
+        //  this the picture did not move when the drag went up: the dot stayed
+        //  put on the axis and only the notch marks got a little brighter.
+        //  Measured on the installed build, 2026-11-21 - erra: "在带子上的交互
+        //  感觉图示上不很明显".
+        //
+        //  The dot also had a second problem, which the render showed: it stands
+        //  at the centre of the sweep's own capsule (drawAxis), 18px bands run
+        //  through the same pixels, and a 5px white dot on top of that reads as
+        //  part of the capsule rather than as a thing to grab. The capsule went
+        //  from 0.22 to 0.15 alpha for the same reason.
+        //
+        //  So the grip is drawn here, and it says three things a dot cannot:
+        //
+        //   * it is twice the area and wears a dark rim, so it has an edge on
+        //     top of both the ribbons and the capsule;
+        //   * two dashes on the axis either side say "this slides *along* here"
+        //     - the axis is the one line these pixels are read against;
+        //   * a stem hangs below the axis, as long as feedback, capped: that is
+        //     the up-axis given an object, so an upward drag actually moves
+        //     something. Down, because a deeper cut is further from the surface.
+        //
+        //  While the hand is on it, a hairline through the picture and the centre
+        //  as a frequency - the drag's own number, since the ticks are 500Hz
+        //  apart at the low end and cannot say 237Hz.
+        void drawGrip (juce::Graphics& g, juce::Rectangle<float> r,
+                       const HelixGeom& h, juce::Point<float> at, bool hot)
+        {
+            const float fb = juce::jlimit (0.0f, 1.0f, shown_.resonance);
+
+            //  Behind everything: where the grip stands against the whole
+            //  1064px picture, not just against the two bands under it.
+            if (hot)
+            {
+                g.setColour (accent_.base.withAlpha (0.16f));
+                g.drawVerticalLine (juce::roundToInt (at.x), r.getY(), r.getBottom());
+            }
+
+            //  Feedback's object. A stem, not a second dot: a dot would have to
+            //  be placed somewhere and would then be read as a position, while
+            //  the thing this number is - a depth - is a length.
+            const float stem = 5.0f + 17.0f * fb;
+            g.setColour (accent_.base.withAlpha (hot ? 0.72f : 0.40f));
+            g.drawLine (at.x, at.y + 3.5f, at.x, at.y + 3.5f + stem, 1.4f);
+            g.drawLine (at.x - 4.5f, at.y + 3.5f + stem,
+                        at.x + 4.5f, at.y + 3.5f + stem, 1.6f);
+
+            //  The track: two dashes on the axis at the grip's own height. On
+            //  the axis's own curve rather than on a straight line through the
+            //  grip, because the axis sways and a dash half a pixel off it reads
+            //  as a second line.
+            g.setColour (accent_.base.withAlpha (hot ? 0.55f : 0.30f));
+            {
+                const float xa1 = at.x - 18.0f, xa2 = at.x - 11.0f;
+                const float xb1 = at.x + 11.0f, xb2 = at.x + 18.0f;
+
+                if (xa1 > h.x0)
+                    g.drawLine (xa1, h.axisY ((double) xa1),
+                                xa2, h.axisY ((double) xa2), 1.2f);
+                if (xb2 < h.x1)
+                    g.drawLine (xb1, h.axisY ((double) xb1),
+                                xb2, h.axisY ((double) xb2), 1.2f);
+            }
+
+            const float rr = hot ? 5.8f : 5.0f;
+
+            g.setColour (accent_.base.withAlpha (hot ? 0.22f : 0.11f));
+            g.fillEllipse (at.x - rr - 4.0f, at.y - rr - 4.0f,
+                           (rr + 4.0f) * 2.0f, (rr + 4.0f) * 2.0f);
+
+            //  A dark rim before the white core: at 1k both bands are at full
+            //  width and the sweep's capsule runs through these pixels, so a
+            //  white disc dropped on that wash has no edge of its own.
+            g.setColour (juce::Colours::black.withAlpha (0.20f));
+            g.drawEllipse (at.x - rr - 0.5f, at.y - rr - 0.5f,
+                           (rr + 0.5f) * 2.0f, (rr + 0.5f) * 2.0f, 1.4f);
+
+            g.setColour (juce::Colours::white.withAlpha (hot ? 0.98f : 0.92f));
+            g.fillEllipse (at.x - rr, at.y - rr, rr * 2.0f, rr * 2.0f);
+
+            g.setColour (accent_.base.withAlpha (hot ? 1.0f : 0.88f));
+            g.drawEllipse (at.x - rr, at.y - rr, rr * 2.0f, rr * 2.0f,
+                           hot ? 2.0f : 1.6f);
+
+            if (hot)
+            {
+                //  Both numbers, not just the one on the axis. The stem's
+                //  length is feedback read at a glance, but a glance cannot say
+                //  84 from 88, and the drag that changes it is the one the
+                //  picture used to answer with a brightness change alone.
+                const juce::String txt = hzText (shown_.centreNote)
+                                           + "   fb " + juce::String (juce::roundToInt (fb * 100.0f)) + "%";
+                const juce::Font font = osui::labelFont (fxview::kChipFont);
+                const float w = juce::GlyphArrangement::getStringWidth (font, txt) + 12.0f;
+
+                juce::Rectangle<float> box (at.x - w * 0.5f, r.getY() + 1.0f, w, 13.0f);
+                box.setX (juce::jlimit (r.getX(), juce::jmax (r.getX(), r.getRight() - w),
+                                        box.getX()));
+
+                fxview::drawChipPlate (g, box, accent_.base, true, true);
+                g.setColour (osui::kBodyText);
+                g.setFont (font);
+                g.drawText (txt, box, juce::Justification::centred, false);
+            }
         }
 
         //  A cutoff is a frequency, not a note name - the reader is looking at
