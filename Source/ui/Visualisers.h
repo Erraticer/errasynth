@@ -12984,7 +12984,7 @@ namespace osui
             //  be swallowed when the resonance passes unity and the fill covers
             //  the height - the exact case a centre mark has to survive - and
             //  outside the handle's ring radius, so they still read when the
-            //  handle is parked on the mark at 0.86.
+            //  handle is parked on the mark at unity.
             const double unity = unityResonance();
             const bool hasUnity = unity > 0.0 && unity < 1.0;
             const float gy = hasUnity ? railY (r, (float) unity) : 0.0f;
@@ -13034,6 +13034,17 @@ namespace osui
             if (model == 0)
                 return 4.0 / (2.15 * 2.15);
 
+            //  Dirty is the same topology with a different mapping: resonance_
+            //  interpolates 0.1 .. 2.15 *linearly* (dirty_filter.cpp:127-128)
+            //  instead of through a square root, so the same k = 2 arrives much
+            //  earlier. Measured 2026-11-20, cutoff 60: 0.85 decays by 14 dB
+            //  across the ring window, 0.86 holds flat. Its normalizer
+            //  (1.4/(k^2+1)) costs a few percent of loop gain, which is why it
+            //  lands just under the 0.866 the bare mapping would give.
+            //  Same point at 24dB - the two feedback forms are symmetric.
+            if (model == 1)
+                return 0.855;
+
             //  Ladder: resonance_ = 0.001 + 4.099*r, oscillates at 4.0... except
             //  that from 24dB up the knob bends through a sine
             //  (ladder_filter.cpp:105-109), which puts unity at 0.860 instead.
@@ -13047,6 +13058,19 @@ namespace osui
                      * std::asin (juce::jlimit (0.0, 1.0, (4.0 - kMin) / kMax));
             }
 
+            //  Diode: resonance_ = 0.7 + 16.3*r^3 (diode_filter.cpp:103-105) into
+            //  a saturating four-pole ladder, resonance_ / 2 as the loop gain.
+            //  The cubic means the useful part of the travel is the last 5%:
+            //  at 0.94 it still decays 59 dB, at 0.97 it holds flat. Measured
+            //  0.96 on the edge (4 dB of tilt, below the -2.5 threshold) and
+            //  0.97 clean, so the mark goes at 0.965. Same at 24dB.
+            if (model == 4)
+                return 0.965;
+
+            //  Digital is a real Q rather than a feedback coefficient and does
+            //  not oscillate at all (verified to 1.0); Formant / Comb / Phase
+            //  are different beasts and were never measured. No mark for those:
+            //  a tick in the wrong place is worse than no tick.
             return 0.0;
         }
 
