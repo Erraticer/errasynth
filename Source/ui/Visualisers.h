@@ -12967,56 +12967,46 @@ namespace osui
             //
             //  Every filter here self-oscillates at the top of its resonance
             //  travel (docs/G3_MEASUREMENTS.md §29). The rail marks the point
-            //  where that starts so the knob can be read against it.
+            //  where that starts, so the knob can be read against it instead of
+            //  found by ear at the moment it starts howling.
             //
-            //  The mark is a 3px *gap*, and that is not a style choice. In this
-            //  light skin every text/surface slot still resolves to the values
-            //  the dark default skin gave them - measured on this page's own
-            //  snapshot 2026-11-20: kBody landed at L217 on an L237 panel,
-            //  kBodyText at L217 too, and the headingText slot at 223
-            //  (Theme.h:501 hard-codes 0xffdfdfdf). Ink at those levels is a
-            //  16-level smudge; going from 1px to 2px to 11px wide never helped
-            //  because colour, not thickness, was the problem. Only the
-            //  per-slot skin lookups are dark here, and a drawer has no slot.
+            //  Two attempts at drawing that mark with an *ink* both failed on
+            //  colour, not on thickness. Measured off this page's own snapshot
+            //  (2026-11-20, light skin, panel L237): kBody 217, kBodyText 217,
+            //  and the headingText slot 223 (Theme.h:501 hard-codes 0xffdfdfdf
+            //  for it). A mark at those levels is a 6-16 level smudge, so 1px ->
+            //  2px -> 11px wide changed nothing visible. The dark values in the
+            //  picture all come from per-slot skin lookups, and a drawer has no
+            //  slot of its own.
             //
-            //  A gap needs no colour at all: it reads on the empty track *and*
-            //  through the accent fill, which is exactly where a drawn mark gets
-            //  lost - at a resonance above unity the fill covers this height.
+            //  So the mark uses no ink at all. It is two accent stubs either
+            //  side of the rail: they sit *outside* the 3px fill, so they cannot
+            //  be swallowed when the resonance passes unity and the fill covers
+            //  the height - the exact case a centre mark has to survive - and
+            //  outside the handle's ring radius, so they still read when the
+            //  handle is parked on the mark at 0.86.
             const double unity = unityResonance();
             const bool hasUnity = unity > 0.0 && unity < 1.0;
             const float gy = hasUnity ? railY (r, (float) unity) : 0.0f;
-            const float gapTop = gy - 1.5f;
-            const float gapBot = gy + 1.5f;
 
-            //  The track follows headingText only because a hairline needs *some*
-            //  colour; at 0.30 it reads as the same weight as the plot's grid.
-            g.setColour (osui::kHeadingText.withAlpha (0.30f));
-            if (hasUnity)
-            {
-                g.fillRect (juce::Rectangle<float> (cx - 0.5f, r.getY(), 1.0f,
-                                                    juce::jmax (0.0f, gapTop - r.getY())));
-                g.fillRect (juce::Rectangle<float> (cx - 0.5f, gapBot, 1.0f,
-                                                    juce::jmax (0.0f, r.getBottom() - gapBot)));
-            }
-            else
-            {
-                g.fillRect (juce::Rectangle<float> (cx - 0.5f, r.getY(), 1.0f, r.getHeight()));
-            }
+            //  The track in the pedal's own accent, not in a text slot: it is
+            //  part of this rail, not part of the type. 0.22 measured as a pale
+            //  cream hairline on screen (the accent is light, so a fifth of it
+            //  over the plate is barely there); 0.45 reads as a rail without
+            //  competing with the 0.55-0.75 fill.
+            g.setColour (accent_.base.withAlpha (0.45f));
+            g.fillRect (juce::Rectangle<float> (cx - 0.5f, r.getY(), 1.0f, r.getHeight()));
 
-            //  The fill, split the same way: same colour, same weight, one break.
             const float hy = grabs()[0].at.y;
             g.setColour (accent_.base.withAlpha (hovered() == 0 ? 0.55f : 0.75f));
+            g.fillRect (juce::Rectangle<float> (cx - 1.5f, hy, 3.0f,
+                                                juce::jmax (0.0f, r.getBottom() - hy)));
+
             if (hasUnity)
             {
-                g.fillRect (juce::Rectangle<float> (cx - 1.5f, hy, 3.0f,
-                                                    juce::jmax (0.0f, gapTop - hy)));
-                g.fillRect (juce::Rectangle<float> (cx - 1.5f, gapBot, 3.0f,
-                                                    juce::jmax (0.0f, r.getBottom() - gapBot)));
-            }
-            else
-            {
-                g.fillRect (juce::Rectangle<float> (cx - 1.5f, hy, 3.0f,
-                                                    juce::jmax (0.0f, r.getBottom() - hy)));
+                g.setColour (accent_.base.withAlpha (0.85f));
+                g.fillRect (juce::Rectangle<float> (cx - 8.0f, gy - 1.0f, 4.5f, 2.0f));
+                g.fillRect (juce::Rectangle<float> (cx + 3.5f, gy - 1.0f, 4.5f, 2.0f));
             }
         }
 
