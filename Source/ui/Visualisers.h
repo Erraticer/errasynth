@@ -21774,112 +21774,36 @@ namespace osui
             rebuildGrabs();                 // the picture is shorter now
         }
 
-        //  ★ 60Hz, and only while the strip is on screen and the LFO is running.
-        //  The editor's poll is around 10Hz - measured, nine samples landed in a
-        //  one-second window - which is plenty for a parameter and useless for a
-        //  4Hz sweep: four cycles get two points each, and the wave comes out a
-        //  straight line. Nothing else on this picture needs more than the poll;
-        //  this strip is the one thing whose subject *is* time.
+        //  ★ 60Hz, and only while the curve can move. The editor's poll is about
+        //  10Hz - measured, nine samples in a one-second window - which is
+        //  plenty for a parameter and a staircase for a 4Hz sweep: this curve is
+        //  drawn at the engine's *published* delay, so RATE is read off the
+        //  picture as motion, which is exactly what PHAS does with its cutoff.
         //
-        //  Only the corridor is repainted, and drawPlot returns early when the
-        //  clip misses the curve - so an extra frame costs one polyline rather
-        //  than a spectrum and two 744-point combs.
+        //  This replaces the corridor's timer (2026-11-21). The strip existed to
+        //  give `flanger_frequency` a place on the picture; the curve sweeping at
+        //  that frequency is a better place, and it is the one the phaser next
+        //  to it uses.
+        //
+        //  A timer of its own rather than more ticks from the page, for the
+        //  phaser's reason: a periodic signal sampled at the page's 20Hz is what
+        //  "the animation stutters" looks like.
+        bool spins() const
+        {
+            return shown_.running && isShowing()
+                && plot_.getWidth() >= fxview::SpectrumScope::kMinWidth;
+        }
+
         void timerCallback() override
         {
-            if (corrShown() && shown_.running && isShowing())
-            {
-                //  ★ The engine's own number, read here rather than reused from
-                //  `shown_`. `shown_` is the editor's poll, ~10Hz, so pushing
-                //  it sixty times a second would draw a staircase of nine steps
-                //  and call it 60Hz - the trace would be smooth-looking and
-                //  wrong about the rate, which is the one thing it is for. One
-                //  atomic read of the published delay, sixty times a second, is
-                //  the whole cost.
-                //
-                //  Zero until the engine has run a block, and 1000/0 is not a
-                //  delay - it is a full-height spike on every launch. `shown_`
-                //  has already been through that fallback, so it is the one to
-                //  borrow from while the engine has nothing to say.
-                const float hz = fxview::statusValue (proc_, "flanger_delay_frequency");
-                pushTravel (hz > 20.0f ? hz : shown_.delayHz);
-                repaint (corrRect().toNearestInt());
-
-                //  ★ Once a second, and only under ERRA_FX_SELFTEST: what the
-                //  screenshot cannot say - how many frames actually landed in
-                //  the window, how far the trace swings, and how many times it
-                //  turned round. Flips is the honest reading of "is the rate on
-                //  this picture": at 4Hz a one-second window must turn ~8 times
-                //  (four cycles, two turns each), at 0.25Hz once or not at all.
-                //  A count of samples alone cannot tell 60Hz from a fast poll
-                //  with a stuck value, which is exactly the trap this strip has
-                //  already fallen into twice.
-                if (moddrag::traceEnabled() && ++tickCount_ >= 60)
-                {
-                    tickCount_ = 0;
-                    moddrag::trace ("combtick  n " + juce::String (travelN_)
-                                    + "  span " + juce::String (travelSpan(), 3)
-                                    + "  flips " + juce::String (travelFlips())
-                                    + "  hz " + juce::String (shown_.delayHz, 1)
-                                    + "  centerMs " + juce::String (shown_.centerMs, 2)
-                                    + "  win " + juce::String (kTravelSeconds, 2) + "s");
-                }
-            }
+            //  `syncFromEngine` and not bare `repaint()`: the curve is drawn from
+            //  the engine's published delay, and repainting without re-reading it
+            //  would draw the same frame sixty times a second.
+            if (spins())
+                syncFromEngine();
             else
-            {
                 stopTimer();
-            }
         }
-
-        //  The window's swing, in the same 0..1 the trace is stored in, and the
-        //  number of times it changed direction while travelling through it.
-        //  Both over the samples inside kTravelSeconds, oldest first.
-        float travelSpan() const
-        {
-            const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
-            float lo = 2.0f, hi = -1.0f;
-            for (int i = 0; i < travelN_; ++i)
-            {
-                const int idx = (travelHead_ - 1 - i + 2 * kTravelN) % kTravelN;
-                if (now - travelAt_[idx] > kTravelSeconds)
-                    break;
-                lo = juce::jmin (lo, travelPos_[idx]);
-                hi = juce::jmax (hi, travelPos_[idx]);
-            }
-            return hi >= lo ? hi - lo : 0.0f;
-        }
-
-        int travelFlips() const
-        {
-            const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
-            int flips = 0, dir = 0;
-            float prev = 0.0f;
-            bool have = false;
-            for (int i = 0; i < travelN_; ++i)
-            {
-                const int idx = (travelHead_ - 1 - i + 2 * kTravelN) % kTravelN;
-                if (now - travelAt_[idx] > kTravelSeconds)
-                    break;
-                if (! have) { prev = travelPos_[idx]; have = true; continue; }
-                const float diff = travelPos_[idx] - prev;
-                prev = travelPos_[idx];
-                //  1e-4 of the travel is a fifth of a pixel on a 30px strip:
-                //  below that the direction is noise, not motion.
-                if (std::abs (diff) < 1.0e-4f)
-                    continue;
-                const int d = diff > 0.0f ? 1 : -1;
-                if (dir != 0 && d != dir)
-                    ++flips;
-                dir = d;
-            }
-            return flips;
-        }
-
-        //  Editable so the picture still takes a press for its chips, and for no
-        //  other reason: as of 2026-11-21 there is no handle on this picture.
-        //  Nothing to solve, either - the teeth are evenly spaced, so a pixel is
-        //  an index and the only number it could stand for is the count, which
-        //  is `center` rounded. The idle line says what the picture is instead
-        //  of what it can be dragged.
         void setEditable (bool on) override
         {
             EngineView::setEditable (on);
@@ -21994,25 +21918,27 @@ namespace osui
                                 + "  hits " + juce::String (hits)
                                 + "  free->tempo 0->" + juce::String (syncAfter, 0));
 
-                //  ---- the corridor, and the teeth it is read against ---------
+                //  ---- the picture, proved from inside -----------------------
                 //
-                //  The wheel and the rail checks that stood here are gone with them
-                //  (2026-11-21): there is no hand on this picture, so there is no
-                //  write path to prove. What is still worth proving without a
-                //  screenshot is that the corridor owns the picture's full width
-                //  now the loop bars are gone, and that the travel axis is spanned
-                //  by the two edge lines it is read against.
-                if (corrShown())
+                //  The wheel and the rail checks that stood here are gone with
+                //  the corridor and the teeth; what is still worth proving
+                //  without a screenshot is that the curve has a body to be drawn
+                //  in, that the sweep has two ends, and that the dot has
+                //  somewhere to stand - three numbers a picture can lose
+                //  silently when a layout changes.
                 {
-                    const auto tw = travelRect();
+                    const auto body = pictureFrame();
+                    const Geom k = plotGeom (body);
+                    float xa = 0.0f, xb = 0.0f;
+                    const bool swept = sweepEdges (k, xa, xb);
 
-                    moddrag::trace ("combtravel  w " + juce::String (tw.getWidth(), 1)
-                                    + "  h " + juce::String (tw.getHeight(), 1)
-                                    + "  corr " + juce::String (corrRect().getWidth(), 1)
-                                    + "  top " + juce::String (travelYFor (1.0f), 1)
-                                    + "  bot " + juce::String (travelYFor (0.0f), 1)
-                                    + "  centre " + juce::String (travelYFor (0.5f), 1)
-                                    + "  win " + juce::String (kTravelSeconds, 2));
+                    moddrag::trace ("combframe  body " + juce::String (body.getWidth(), 1)
+                                    + "x" + juce::String (body.getHeight(), 1)
+                                    + "  x " + juce::String (k.x0, 1) + ".." + juce::String (k.x1, 1)
+                                    + "  base " + juce::String (k.baseY(), 1)
+                                    + "  sweep " + juce::String (swept ? 1 : 0)
+                                    + " " + juce::String (xa, 1) + ".." + juce::String (xb, 1)
+                                    + "  grabs " + juce::String ((int) grabs().size()));
                 }
             }
         }
@@ -22151,6 +22077,15 @@ namespace osui
             if (! header_.isEmpty() && shapeKey() != rowKey_)
                 layoutChips();
 
+            //  The spectrum is the one thing here that is not a function of the
+            //  parameters: it changes every block, so the tick runs before any
+            //  early return or the picture would be a photograph of whatever was
+            //  playing when a knob was last touched. PHAS puts its own there.
+            if (spectrum_.update (proc_,
+                                  isShowing() && plot_.getWidth() >= fxview::SpectrumScope::kMinWidth,
+                                  "flanspec"))
+                repaint();
+
             const Settings s = read();
 
             if (moddrag::traceEnabled() && isShowing())
@@ -22166,25 +22101,29 @@ namespace osui
             const bool changed = ! s.sameAs (shown_);
             shown_ = s;
 
-            //  ★ Sampled whether or not a knob moved: the delay sweeps while
-            //  every control sits still, and that motion is the whole point of
-            //  the strip. A bypassed pedal is not sampled - the trace would be a
-            //  flat line at wherever it stopped.
-            if (s.running && corrShown())
+            if (changed)
             {
-                pushTravel (s.delayHz);
+                rebuildGrabs();
+                repaint();
+            }
+
+            //  ★ Repainted whether or not a knob moved: the curve is drawn at the
+            //  engine's published delay, so it sweeps while every control sits
+            //  still, and that motion is where `flanger_frequency` is read off
+            //  this picture. Only while the picture can move - a bypassed pedal,
+            //  the card's copy and a hidden view all stop the timer, and with it
+            //  everything this view costs.
+            if (spins())
+            {
                 if (! isTimerRunning())
                     startTimerHz (60);
+
+                repaint();
             }
             else if (isTimerRunning())
             {
                 stopTimer();
             }
-
-            if (! changed)
-                return;
-            rebuildGrabs();
-            repaint();
         }
 
     protected:
@@ -22193,517 +22132,577 @@ namespace osui
             if (r.getWidth() < 8.0f || r.getHeight() < 8.0f)
                 return;
 
+            //  Above `r`, never over it: resized() took the head row out of
+            //  plot_ before the picture was placed.
+            drawHeader (g);
+
             //  The decade names take a strip of their own along the bottom, so
-            //  the curve is drawn above them rather than through them. Same
-            //  eleven pixels the phaser and the equaliser give, and the same
-            //  width gate: 83px of card has no room for a word.
+            //  the curve is drawn above them rather than through them - the same
+            //  eleven pixels PHAS gives, and the same width gate: 83px of card
+            //  has no room for a word and none for a spectrum either.
             const bool named = r.getWidth() >= fxview::SpectrumScope::kMinWidth;
-            auto body = named ? r.withTrimmedBottom (kAxisH) : r;
+            const auto body = pictureFrame();
 
-            //  The corridor takes the strip above the decade names, so the curve
-            //  stops above it. The axis is placed off `r` and not off `body` -
-            //  the names did not move, the curve did.
-            if (corrShown())
-                body = body.withTrimmedBottom (kCorrH);
-
-            //  The phase rail used to take the top thirteen pixels; it is gone
-            //  (2026-11-21) and the offset is a shift between the two combs now.
-
-            if (body.getHeight() < 8.0f)
+            if (body.getHeight() < 6.0f)
                 return;
 
-            //  A repaint aimed at the corridor must not pay for the teeth: at
-            //  60Hz that is the difference between a timing diagram and a fan.
-            //  The clip starts at or below the corridor's own top edge only when
-            //  the timer asked for that rectangle, so this test is the timer's
-            //  frames and nobody else's.
-            if (corrShown() && g.getClipBounds().getY() >= (int) corrRect().getY() - 1)
-            {
-                drawTravel (g);
-                return;
-            }
+            const Geom k = plotGeom (body);
 
-            const float base = body.getBottom() - 2.0f;
-
-            //  A baseline, and nothing else: the grid went with the axis. A
-            //  tooth's x is its index now, so a decade line would be a ruler
-            //  over a picture that is no longer drawn against it.
-            g.setColour (osui::kBody.withAlpha (0.14f));
-            g.drawHorizontalLine ((int) base, body.getX(), body.getRight());
-
-            //  ---- the right channel, behind the left ---------------------------
-            //
-            //  The two combs are the same shape by definition, so the second one
-            //  is thin and at 42%: the front one is the one being read. Its shift
-            //  is `flanger_phase_offset` itself - a full cycle is exactly one
-            //  tooth - so the offset slides this comb along the front one by that
-            //  fraction of a step. That is what the deleted phase rail used to
-            //  say with a capsule, and it says it on the thing the parameter is
-            //  about.
-            const float phase = juce::jlimit (0.0f, 1.0f,
-                                              engineRawValue (proc_, "flanger_phase_offset"));
-            if (phase > 0.004f && phase < 0.996f)
-            {
-                g.setColour (accent_.base.withAlpha (0.42f));
-                g.strokePath (teethPath (body, phase),
-                              juce::PathStrokeType (1.0f, juce::PathStrokeType::curved,
-                                                    juce::PathStrokeType::rounded));
-            }
-
-            g.setColour (accent_.base.withAlpha (shown_.running ? 0.95f : 0.45f));
-            g.strokePath (teethPath (body, 0.0f),
-                          juce::PathStrokeType (1.6f, juce::PathStrokeType::curved,
-                                                juce::PathStrokeType::rounded));
-
+            //  ---- 1. the signal ------------------------------------------------
+            //  Filled, never stroked: a stroked spectrum draws a sawtooth edge
+            //  that reads as a second curve, and at the same weight the eye
+            //  cannot tell the sound from the response.
             if (named)
-                drawTeethWords (g, r);
+                spectrum_.draw (g, body, body.getBottom(), accent_.base, 2.0f, false);
 
-            //  Once per picture, and only under ERRA_FX_SELFTEST: the numbers a
-            //  screenshot cannot give - how many teeth the count says, how wide
-            //  a step is, how tall the peaks are at this feedback, and which way
-            //  the second channel is shifted.
+            fxview::drawShaderGrid (g, body);
+
+            //  ---- 2. the reach the notches travel over ------------------------
+            //  Two stems, as PHAS draws its own: a stem spans the picture and
+            //  what it bounds is a *place*, not a height. The one under the hand
+            //  grows and brightens, which is also the only cue that the stems can
+            //  be dragged at all.
+            float xa = 0.0f, xb = 0.0f;
+            if (sweepEdges (k, xa, xb))
+            {
+                const bool hotA = hovered() == 1 || grabbed() == 1;
+                const bool hotB = hovered() == 2 || grabbed() == 2;
+
+                g.setColour (accent_.base.withAlpha (hotA || hotB ? 0.36f : 0.26f));
+                g.drawVerticalLine (juce::roundToInt (xa), body.getY(), body.getBottom());
+                g.drawVerticalLine (juce::roundToInt (xb), body.getY(), body.getBottom());
+
+                auto endBlock = [&] (float x, bool hot)
+                {
+                    const float w = hot ? 3.6f : 2.6f;
+                    const float hgt = hot ? 10.0f : 7.0f;
+                    g.setColour (accent_.base.withAlpha (hot ? 0.95f : 0.72f));
+                    g.fillRect (x - w * 0.5f, body.getY(), w, hgt);
+                    g.fillRect (x - w * 0.5f, body.getBottom() - hgt, w, hgt);
+                };
+                endBlock (xa, hotA);
+                endBlock (xb, hotB);
+            }
+
+            //  ---- 3. the combs -------------------------------------------------
+            //
+            //  Both lanes are drawn at the delay the engine *published this
+            //  block*, which is what makes the sweep visible: `flanger_center` is
+            //  where the comb sits with the LFO held still, and the dot on layer
+            //  7 stands there. Bypassed, `read()` has already fallen back to the
+            //  centre for both.
+            const CombCurve mainCurve = curveFor (k, (double) shown_.delayMidi);
+
+            //  ---- 3a. under the curve ------------------------------------------
+            //  Sealed to the 0dB line, so the shape has a body.
+            {
+                const float half = 0.5f * (k.x0 + k.x1);
+                g.setGradientFill (juce::ColourGradient (
+                    accent_.base.withAlpha (0.012f), half, k.baseY(),
+                    accent_.base.withAlpha (0.100f), half, body.getBottom(), false));
+                g.fillPath (mainCurve.fill);
+            }
+
+            //  ---- 4. the right lane --------------------------------------------
+            //
+            //  `flanger_phase_offset` is the L/R LFO phase difference, so at any
+            //  instant the two lanes sit at two different delays: the right comb
+            //  is the same shape somewhere else (flanger.cpp, the stereo split).
+            //  Two lanes whenever the pedal is on, whatever the offset says - at
+            //  zero they coincide and the picture is one line, which is the
+            //  honest way to say "the lanes agree".
+            const bool twoLanes = named && shown_.running;
+            const bool lanesApart = twoLanes
+                && std::abs (shown_.delayMidiRight - shown_.delayMidi) > 0.05f;
+
+            CombCurve right;
+            if (twoLanes)
+                right = curveFor (k, (double) shown_.delayMidiRight);
+
+            //  The space between the lanes, before the lanes themselves: it is
+            //  the distance between them, so its *width* is the offset in both
+            //  directions at once, and at zero it has none and vanishes. Under
+            //  the curve, never over it.
+            if (twoLanes && mainCurve.ys.size() == right.ys.size()
+                && mainCurve.ys.size() > 1)
+            {
+                const int n = (int) mainCurve.ys.size() - 1;
+                juce::Path band;
+
+                for (int i = 0; i <= n; ++i)
+                {
+                    const float x = k.x0 + (k.x1 - k.x0) * (float) i / (float) n;
+                    if (i == 0)
+                        band.startNewSubPath (x, mainCurve.ys[0]);
+                    else
+                        band.lineTo (x, mainCurve.ys[(size_t) i]);
+                }
+                for (int i = n; i >= 0; --i)
+                {
+                    const float x = k.x0 + (k.x1 - k.x0) * (float) i / (float) n;
+                    band.lineTo (x, right.ys[(size_t) i]);
+                }
+                band.closeSubPath();
+
+                g.setColour (accent_.base.withAlpha (0.085f));
+                g.fillPath (band);
+            }
+
+            //  The line itself, dashed: a solid second curve weaves into the
+            //  first and the eye reads one thick curve.
+            if (lanesApart)
+            {
+                juce::Path dashed;
+                const float dashes[] = { 5.0f, 4.0f };
+                juce::PathStrokeType (1.0f).createDashedStroke (dashed, right.line, dashes, 2);
+
+                g.setColour (accent_.base.withAlpha (0.46f));
+                g.fillPath (dashed);
+            }
+
+            //  ---- 5. the line the notches are read against --------------------
+            g.setColour (osui::kBodyText.withAlpha (0.26f));
+            g.drawHorizontalLine (juce::roundToInt (k.baseY()), k.x0, k.x1);
+
+            //  ---- 6. the curve --------------------------------------------------
+            //
+            //  Twice. The thin pass is the curve; the wide, faint pass is what
+            //  keeps the dense end readable - past a few teeth a pixel the thin
+            //  stroke self-overlaps into a hard-edged slab, and the glow turns
+            //  that slab into a band that fades in as the spacing closes up. This
+            //  is the one place the phaser's own drawing needed nothing: its
+            //  notches are never closer than 1.5 octaves.
+            if (shown_.running)
+            {
+                g.setColour (accent_.base.withAlpha (0.10f));
+                g.strokePath (mainCurve.line, juce::PathStrokeType (3.4f, juce::PathStrokeType::curved,
+                                                                            juce::PathStrokeType::rounded));
+            }
+
+            g.setColour (accent_.base.withAlpha (shown_.running ? 0.92f : 0.45f));
+            g.strokePath (mainCurve.line, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved,
+                                                                        juce::PathStrokeType::rounded));
+
+            //  ---- 7. the ruler, the letters, the dot ---------------------------
+            if (named)
+            {
+                g.setColour (osui::kBody.withAlpha (0.16f));
+                for (double hz = 100.0; hz < fxview::kFMax; hz *= 10.0)
+                    g.drawVerticalLine (juce::roundToInt (k.xForHz (hz)), body.getY(), body.getBottom());
+
+                static const char* words[] = { "100", "1k", "10k" };
+                g.setColour (osui::kOffText.withAlpha (0.85f));
+                g.setFont (osui::labelFont (8.0f));
+                for (int i = 0; i < 3; ++i)
+                {
+                    const double hz = i == 0 ? 100.0 : (i == 1 ? 1000.0 : 10000.0);
+                    g.drawText (words[i],
+                                juce::Rectangle<float> (k.xForHz (hz) - 15.0f,
+                                                        r.getBottom() - kAxisH + 1.0f, 30.0f,
+                                                        kAxisH - 1.0f),
+                                juce::Justification::centred, false);
+                }
+            }
+
+            //  Which lane is which. The band in 4 says "there are two of these";
+            //  these say which of the two is the dashed one.
+            if (twoLanes && mainCurve.ys.size() > 1)
+            {
+                auto yAt = [] (const std::vector<float>& ys, float x, const Geom& kk)
+                {
+                    const float t = juce::jlimit (0.0f, 1.0f,
+                                                  (x - kk.x0) / juce::jmax (1.0f, kk.x1 - kk.x0));
+                    return ys[(size_t) juce::jlimit (0, (int) ys.size() - 1,
+                                                     (int) std::round (t * (float) (ys.size() - 1)))];
+                };
+
+                auto letter = [&] (float x, const std::vector<float>& ys,
+                                   const juce::String& t, float alpha)
+                {
+                    const float ly = juce::jlimit (body.getY() + 5.0f,
+                                                   body.getBottom() - 5.0f,
+                                                   yAt (ys, x, k) - 10.0f);
+                    const juce::Rectangle<float> box (x - 7.0f, ly - 5.5f, 14.0f, 11.0f);
+                    g.setColour (juce::Colours::black.withAlpha (0.30f));
+                    g.drawText (t, box.translated (0.6f, 0.6f),
+                                juce::Justification::centred, false);
+                    g.setColour (accent_.base.withAlpha (alpha));
+                    g.drawText (t, box, juce::Justification::centred, false);
+                };
+
+                const float xL = k.xForHz (1000.0 / juce::jmax (0.01, (double) shown_.centerMs));
+                const float xR = k.xForHz ((double) juce::jmax (1.0f, shown_.delayHzRight));
+
+                if (std::abs (xR - xL) >= 16.0f)
+                {
+                    letter (juce::jlimit (k.x0 + 5.0f, k.x1 - 5.0f, xL), mainCurve.ys, "L", 0.90f);
+                    letter (juce::jlimit (k.x0 + 5.0f, k.x1 - 5.0f, xR), right.ys, "R", 0.60f);
+                }
+                else
+                {
+                    letter (juce::jlimit (k.x0 + 8.0f, k.x1 - 8.0f, 0.5f * (xL + xR)),
+                            mainCurve.ys, "LR", 0.62f);
+                }
+            }
+
+            if (! grabs().empty())
+                drawGrip (g, body, k, grabs()[0].at,
+                          hovered() == 0 || grabbed() == 0);
+
+            //  ---- 8. the bypass ------------------------------------------------
+            if (! shown_.running)
+                fxview::drawBypassed (g, body);
+
             if (moddrag::traceEnabled() && isShowing() && body.getWidth() >= 300.0f)
             {
                 static bool traced = false;
                 if (! traced)
                 {
                     traced = true;
-                    const float mag = std::abs (juce::jlimit (-1.0f, 1.0f, shown_.feedback));
-                    moddrag::trace ("combteeth  n " + juce::String (toothCount())
-                                    + "  fits " + juce::String ((int) std::floor (fxview::kFMax
-                                                                    / toothHz() + 0.001f))
-                                    + "  hz " + juce::String (toothHz(), 1)
-                                    + "  step " + juce::String (body.getWidth()
-                                                                / (float) toothCount(), 1)
-                                    + "  peak " + juce::String ((body.getHeight() - 6.0f)
-                                                                * (0.55f + 0.45f * mag), 1)
+                    moddrag::trace ("combcurve  lanes " + juce::String (twoLanes ? 2 : 1)
+                                    + "  apart " + juce::String (lanesApart ? 1 : 0)
+                                    + "  L " + juce::String (shown_.delayMidi, 2)
+                                    + "  R " + juce::String (shown_.delayMidiRight, 2)
+                                    + "  res " + juce::String (shown_.resonance, 3)
+                                    + "  sweep " + juce::String (xa, 1) + ".." + juce::String (xb, 1)
                                     + "  body " + juce::String (body.getWidth(), 0)
                                     + "x" + juce::String (body.getHeight(), 0)
-                                    + "  fb " + juce::String (shown_.feedback, 2)
-                                    + "  phase " + juce::String (phase, 2));
-                }
-            }
-
-            // Last, so it sits over the teeth. These two views used to say the
-            // bypass in dimming alone - which on a comb's flat line is the same
-            // picture as "depth turned down". The word is the one the other
-            // eight pictures use, at the same size.
-            if (! shown_.running)
-                fxview::drawBypassed (g, body);
-
-            if (! header_.isEmpty())
-                drawHeader (g);
-
-            if (corrShown())
-                drawTravel (g);
-        }
-
-        //  ---- the travel, drawn ----------------------------------------------
-        //
-        //  ★ Turned on its side on 2026-11-21. The strip used to be a horizontal
-        //  axis with a ball on it, which said where the delay is and nothing
-        //  about how fast it moves - RATE was the one knob on the pedal with no
-        //  place on its own picture (erra: "把 RATE 画出来").
-        //
-        //  Across is now the last second and down is the delay, so the strip
-        //  answers three questions at once:
-        //    - how far the trace swings up and down is depth,
-        //    - how tightly it packs left to right is the rate,
-        //    - the right-hand end is where it is now.
-        //  Depth therefore stopped being a drawn landmark and became the
-        //  amplitude of the drawing - which is what it always was, once the
-        //  strip stopped pretending the sweep was horizontal. The two edge lines
-        //  are the full travel (100%), so a trace that never reaches them is
-        //  saying "half depth" without a number. At 0.25 Hz the same second is
-        //  one nearly flat segment, which is exactly what "slow" should look
-        //  like.
-        //
-        //  The samples come from syncFromEngine, which the editor already calls
-        //  every frame - the comb's own delay has been moving since this strip
-        //  was written, and every one of those frames was already a repaint - so
-        //  the trace costs one array write per frame and no timer of its own.
-        void drawTravel (juce::Graphics& g)
-        {
-            const auto r = travelRect();
-            if (r.getWidth() < 60.0f)
-                return;
-
-            const float top = travelYFor (1.0f);
-            const float bot = travelYFor (0.0f);
-            const float mid = travelYFor (0.5f);
-            const float lit = shown_.running ? 1.0f : 0.45f;
-
-            //  The full travel, top and bottom. Not depth's ends any more - at
-            //  100% the trace touches these, at 50% it stays between the middle
-            //  and them - so they are the scale the amplitude is read against
-            //  rather than a pair of stops. Thin, because two of them now run
-            //  the full width and 3px of accent across 690 pixels would read as
-            //  a ruled box.
-            g.setColour (accent_.base.withAlpha (0.40f));
-            g.drawHorizontalLine ((int) top, r.getX(), r.getRight());
-            g.drawHorizontalLine ((int) bot, r.getX(), r.getRight());
-
-            //  The centre, dashed - where the delay sits with the LFO held
-            //  still, and the line the trace crosses twice every cycle.
-            {
-                const float dashes[] = { 2.5f, 4.0f };
-                g.setColour (accent_.base.withAlpha (0.16f));
-                g.drawDashedLine (juce::Line<float> (r.getX(), mid, r.getRight(), mid),
-                                  dashes, 2, 1.0f);
-            }
-
-            //  ---- the history, newest on the right ---------------------------
-            const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
-            juce::Path trace;
-            bool started = false;
-
-            for (int i = 0; i < travelN_; ++i)
-            {
-                const int idx = ((travelHead_ - 1 - i) % kTravelN + kTravelN) % kTravelN;
-                const double age = now - travelAt_[idx];
-
-                //  Older samples are further left and further outside the
-                //  window, so the first one past the edge ends the walk: nothing
-                //  after it can be inside.
-                if (age > kTravelSeconds)
-                    break;
-                if (age < 0.0)
-                    continue;
-
-                const float x = r.getRight()
-                              - (float) (age / kTravelSeconds) * r.getWidth();
-                const float y = travelYFor (travelPos_[idx]);
-
-                if (! started) { trace.startNewSubPath (x, y); started = true; }
-                else            trace.lineTo (x, y);
-            }
-
-            if (started)
-            {
-                g.setColour (accent_.base.withAlpha (0.85f * lit));
-                g.strokePath (trace, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved,
-                                                                juce::PathStrokeType::rounded));
-            }
-
-            //  Filled for the left channel, outline for the right - the same two
-            //  weights the combs above use, so whoever read the curve already
-            //  knows which dot is which.
-            const int last = ((travelHead_ - 1) % kTravelN + kTravelN) % kTravelN;
-            const float pl = travelN_ > 0 ? travelPos_[last] : travelPosFor (shown_.delayHz);
-            const float pr = travelPosFor (shown_.delayHzRight);
-            const float xNow = r.getRight() - 1.0f;
-
-            if (std::abs (pr - pl) > 0.02f)
-            {
-                g.setColour (accent_.base.withAlpha (0.55f * lit));
-                g.drawEllipse (juce::Rectangle<float> (7.0f, 7.0f)
-                                 .withCentre ({ xNow, travelYFor (pr) }), 1.2f);
-            }
-
-            g.setColour (accent_.base.withAlpha (0.95f * lit));
-            g.fillEllipse (juce::Rectangle<float> (7.0f, 7.0f)
-                             .withCentre ({ xNow, travelYFor (pl) }));
-
-            //  Once, and only when there is a trace to report: the numbers a
-            //  screenshot cannot give - how many frames landed inside the
-            //  window, and how tall the strip actually is.
-            if (moddrag::traceEnabled() && travelN_ > 8)
-            {
-                static bool traced = false;
-                if (! traced)
-                {
-                    traced = true;
-                    moddrag::trace ("combtraveldraw  w " + juce::String (r.getWidth(), 1)
-                                    + "  h " + juce::String (r.getHeight(), 1)
-                                    + "  top " + juce::String (top, 1)
-                                    + "  bot " + juce::String (bot, 1)
-                                    + "  samples " + juce::String (travelN_)
-                                    + "  pos " + juce::String (pl, 3)
-                                    + "  posR " + juce::String (pr, 3)
-                                    + "  nowY " + juce::String (travelYFor (pl), 1)
-                                    + "  win " + juce::String (kTravelSeconds, 2) + "s");
+                                    + "  grabs " + juce::String ((int) grabs().size()));
                 }
             }
         }
-
-        //  ✘ `drawLoop` and `drawRail` lived here. The loop bars were a decay
-        //  ladder drawn under a log-frequency axis, so they read as "some EQ at
-        //  low frequencies" - gone: feedback is the height of the teeth now (and,
-        //  when negative, a half-tooth shift), which is what it does to the sound.
-        //  The rail is gone for the same reason: the phase offset slides the
-        //  right-hand comb along the left one, on the thing the parameter is
-        //  about. Both went on 2026-11-21 with erra's "东西感觉太多了".
-
     private:
-        //  ---- where the picture is drawn -------------------------------------
-        static constexpr float kAxisH   = 11.0f;    // the teeth count and spacing
+        //  ---- the frame ------------------------------------------------------
+        //
+        //  ★ Rebuilt on the phaser's pattern (erra, 2026-11-21: "不如多抄一下
+        //  phaser 的，那个又简洁又直观"). The equal-teeth drawing that stood here
+        //  for a few hours, and the corridor before it, are gone: six layers, the
+        //  same six PHAS draws.
+        //
+        //    1. the spectrum, filled, on the page's absolute +6..-78 dBFS
+        //    2. the grid, on that window
+        //    3. two stems bounding the sweep (`flanger_mod_depth`), draggable
+        //    4. the area under the curve, sealed to the 0dB line
+        //    5. the right lane: the space between the lanes, then its dashes
+        //    6. the 0dB line, the curve, the decade names, L/R, and one dot
+        //       carrying centre (across) and feedback (down)
+        //
+        //  **Why the curve and not the teeth.** A comb's shape *is* its curve,
+        //  and the teeth were that curve sampled coarsely enough to lose every
+        //  peak between them - feedback went from "how deep is the notch" to
+        //  "how tall is a bar". What the teeth bought was a constant count on
+        //  screen; the count is still on the centre dial.
+        //
+        //  **What does not transfer from PHAS.** A phaser's notches are ~1.5
+        //  octaves apart whatever its knobs say, so its curve always has three or
+        //  four of them on screen. A comb's are 1/delay apart - 1430Hz at 0.7ms,
+        //  50Hz at 20ms - so on this axis the short end is one wide notch on the
+        //  right and the long end is a solid band on the right. That is the
+        //  sound being drawn (docs G2_FLAN_COMB §13.2), not a fault, and the
+        //  wide faint pass under the stroke in layer 6 is what keeps the dense
+        //  end from turning into a slab.
+        static constexpr float kAxisH   = 11.0f;    // where the decade names go
         static constexpr float kHeaderH = 18.0f;    // the two chips
         static constexpr float kChipGap = 5.0f;
-        //  The corridor: the delay's own travel, drawn as a strip across time.
-        //  Thirty rather than the twenty-two it was as a single-row track: a
-        //  trace whose amplitude is its *reading* needs the height, because at
-        //  depth 50% it only uses half of it - 22px of strip is 7px of visible
-        //  swing, which is a line rather than a wave.
-        static constexpr float kCorrH   = 30.0f;
-        //  ★ Equal teeth (2026-11-21). The comb has `20000 / delayHz` teeth
-        //  between 20Hz and 20kHz, and how many of them fit is exactly what
-        //  `center` decides - so the count is a reading, not a layout number.
-        //  The cap is where a tooth stops being a tooth and becomes a hatch:
-        //  past forty-eight the drawing says "many" and the caption carries the
-        //  number that still means something (the spacing, in kHz).
-        static constexpr int   kMaxTeeth = 48;
 
-        //  ---- the comb, as equal teeth ----------------------------------------
-        //
-        //  ★ Rewritten 2026-11-21 (erra: "图形跟直觉也不太一样"). Until today this
-        //  was `combResponseDb` sampled across a logarithmic 20Hz..20kHz axis,
-        //  which is *correct* and reads wrong: teeth sit `n / delay` Hz apart,
-        //  so at delay 0.71ms the first one lands at 1.4kHz - 62% of the way
-        //  across a log axis - and everything below it is one broad lobe while
-        //  the top 38% packs forty-odd teeth into a smear. A flanger is
-        //  recognised by its comb; that axis drew a lumpy filter.
-        //
-        //  Now the teeth are even and the *count* carries `center`: 20000 /
-        //  delayHz teeth fit between 20Hz and 20kHz - 14 at 0.71ms, 200 at 5ms,
-        //  capped at forty-eight. The spacing, which is what the axis used to
-        //  be, is printed under the picture instead, in kHz.
-        //
-        //  What that costs, on purpose: a tooth's x is its *index*, not its
-        //  frequency, so "which note is notched" is no longer readable at a
-        //  glance. That is the trade erra picked over the alternative - the
-        //  correct axis nobody could read.
-        //  ★ From `center`, not from the published delay (2026-11-21, second
-        //  pass). `delayHz` is the delay *after* the LFO moved it, so teeth
-        //  counted from it flap between 30 and 90 while the thing sweeps - at
-        //  4Hz that is a comb that throbs, and the caption reads a different
-        //  number every frame. The count is a property of `center`; the sweep
-        //  is the corridor's job, one strip below.
-        float toothHz() const
+        //  The window the curve is read in: 2dB a pixel, 0dB a third of the way
+        //  down. The same numbers as PHAS's Geom, because the two pictures sit
+        //  one above the other on this page and a reader compares them.
+        static constexpr float kDbTop = 18.0f;
+        static constexpr float kDbBot = -30.0f;
+
+        struct Geom
         {
-            return juce::jmax (1.0f, 1000.0f / juce::jmax (0.01f, shown_.centerMs));
-        }
+            float x0 = 0.0f, x1 = 0.0f, top = 0.0f, bot = 0.0f;
 
-        int toothCount() const
-        {
-            const float fits = fxview::kFMax / toothHz();
-            return juce::jlimit (1, kMaxTeeth, (int) std::floor (fits + 0.001f));
-        }
-
-        //  ★ How many of them are *drawn* (2026-11-21). `toothCount()` is the
-        //  reading and stays as it is; this is what fits. A 6px minimum per
-        //  tooth means the pedal card - 83px of picture - gets thirteen teeth
-        //  instead of a solid orange block, which is what forty-eight teeth in
-        //  83 pixels looked like on the first build.
-        int drawnTeeth (float widthPx) const
-        {
-            const int fits = (int) std::floor (widthPx / 6.0f);
-            return juce::jmax (1, juce::jmin (toothCount(), juce::jmax (3, fits)));
-        }
-
-        //  `phaseCycles` slides the comb sideways by that fraction of one tooth,
-        //  which is what `flanger_phase_offset` does to the right channel's LFO
-        //  (a full cycle is exactly one tooth). Negative feedback swaps peaks
-        //  for troughs, and that is a half-tooth shift - drawing it makes +90%
-        //  and -90% two pictures rather than two numbers.
-        juce::Path teethPath (juce::Rectangle<float> area, float phaseCycles) const
-        {
-            const int   n     = drawnTeeth (area.getWidth());
-            const float step  = area.getWidth() / (float) n;
-            const float mag   = std::abs (juce::jlimit (-1.0f, 1.0f, shown_.feedback));
-
-            //  ★ Negative feedback hangs the teeth off the top instead of
-            //  standing them on the floor (2026-11-21). The first version slid
-            //  the whole comb by half a tooth, which is invisible: an even comb
-            //  is periodic, so half a step looks like no step at all. Mirroring
-            //  is the same fact drawn where the eye can see it - -fb puts the
-            //  peaks where the troughs were, and the picture is upside down.
-            const bool  inv   = shown_.feedback < 0.0f;
-            const float base  = inv ? area.getY() + 2.0f : area.getBottom() - 2.0f;
-            const float tall  = juce::jmax (6.0f, (area.getHeight() - 6.0f)
-                                                   * (0.55f + 0.45f * mag));
-            const float peakY = inv ? base + tall : base - tall;
-            const float half  = step * 0.34f;
-            const float shift = phaseCycles * step;
-
-            juce::Path p;
-            for (int i = -2; i <= n + 1; ++i)
+            float xForHz (double hz) const
             {
-                const float cx = area.getX() + step * ((float) i + 0.5f) + shift;
-                if (cx + half < area.getX() || cx - half > area.getRight())
-                    continue;
-
-                p.startNewSubPath (cx - half, base);
-                p.lineTo (cx, peakY);
-                p.lineTo (cx + half, base);
+                const double t = (std::log10 (juce::jlimit (fxview::kFMin, fxview::kFMax, hz))
+                                  - std::log10 (fxview::kFMin))
+                               / (std::log10 (fxview::kFMax) - std::log10 (fxview::kFMin));
+                return x0 + (float) t * (x1 - x0);
             }
-            return p;
-        }
 
-        //  ⚠ `juce::String (value, 0)` is not "no decimals" - it prints the
-        //  shortest exact form, so 329.63 came out as "329.628 Hz" on the first
-        //  build. Zero decimals has to go through roundToInt.
-        static juce::String spacingText (float hz)
+            float yForDb (double db) const
+            {
+                const float t = (kDbTop - (float) juce::jlimit ((double) kDbBot, (double) kDbTop, db))
+                              / (kDbTop - kDbBot);
+                return top + t * (bot - top);
+            }
+
+            float baseY() const { return yForDb (0.0); }
+        };
+
+        static Geom plotGeom (juce::Rectangle<float> r)
         {
-            if (hz >= 1000.0f)
-                return (hz >= 10000.0f ? juce::String (juce::roundToInt (hz / 1000.0f))
-                                       : juce::String (hz / 1000.0f, 1)) + " kHz";
+            const float inset = juce::jmin (12.0f, r.getWidth() * 0.03f);
 
-            return (hz >= 100.0f ? juce::String (juce::roundToInt (hz))
-                                 : juce::String (hz, 1)) + " Hz";
+            Geom k;
+            k.x0  = r.getX() + inset;
+            k.x1  = r.getRight() - inset;
+            k.top = r.getY();
+            k.bot = r.getBottom();
+            return k;
         }
 
-        //  The strip the decade names used to live in. The count is `center`,
-        //  the spacing is what the axis used to say - the two numbers that
-        //  replace a ruler this picture could not draw honestly.
-        //  `r` is the body: the caption goes in the eleven pixels directly under
-        //  it, which is where the decade names sat. (The corridor is below
-        //  that, and a caption drawn off the plot's own bottom would be
-        //  underneath the trace.)
-        void drawTeethWords (juce::Graphics& g, juce::Rectangle<float> r)
+        //  The rectangle the curve is drawn in: `plot_` less the decade strip,
+        //  less a 3px breath at top and bottom. One function, because the
+        //  drawing, the stems and the dot have to agree to the pixel.
+        juce::Rectangle<float> pictureFrame() const
         {
-            const float hz   = toothHz();
-            const int   fits = (int) std::floor (fxview::kFMax / hz + 0.001f);
-            const juce::String text (juce::String (toothCount())
-                                     + (fits > kMaxTeeth ? "+" : "")
-                                     + " teeth  ·  " + spacingText (hz));
-
-            g.setColour (osui::kOffText.withAlpha (0.85f));
-            g.setFont (osui::labelFont (8.0f));
-            //  The plot's own bottom strip - the corridor sits above it, so this
-            //  is the one place the trace cannot run through the words - and
-            //  inset past the vertical FLANGER label the card draws at the left.
-            g.drawText (text,
-                        juce::Rectangle<float> (r.getX() + 22.0f, r.getBottom() - kAxisH,
-                                                r.getWidth() - 24.0f, kAxisH - 1.0f),
-                        juce::Justification::centredLeft, false);
+            auto body = plot_.getWidth() >= fxview::SpectrumScope::kMinWidth
+                    ? plot_.withTrimmedBottom (kAxisH) : plot_;
+            return body.reduced (0.0f, 3.0f);
         }
 
-        //  What the picture draws in: the plot without its caption strip and
-        //  without the corridor.
-        juce::Rectangle<float> body() const
-        {
-            auto b = plot_.getWidth() >= fxview::SpectrumScope::kMinWidth
-                   ? plot_.withTrimmedBottom (kAxisH) : plot_;
-            return corrShown() ? b.withTrimmedBottom (kCorrH) : b;
-        }
+        //  The engine's own 0.5ms buffer, inside the short end of the sweep
+        //  (flanger_module.cpp:72). The corridor's axis was built on it and so is
+        //  this: the delay only ever gets down to `centre - 0.5ms` before it is
+        //  scaled, so the span is that much either side.
+        static constexpr double kModBufferMs = 0.5;
 
-        //  ---- the corridor --------------------------------------------------
-        //
-        //  ★ The one thing this picture could not say (erra, 2026-11-20:
-        //  "有什么优化的图形化方向方案吗"): the comb is drawn at *this
-        //  instant's* delay, so it shows where the teeth are and nothing about
-        //  the fact that they are moving. FEEDBACK deepens them, DEPTH is a
-        //  span drawn on the curve, CENTER is the dot - every knob on the pedal
-        //  except RATE has a place on the picture, and RATE had only the chips'
-        //  word for it.
-        //
-        //  A flanger's delay is `1/f0 · (1 ± depth)` and the LFO drives it with
-        //  a triangle, which is a ball bouncing between two walls. That is the
-        //  whole picture: the walls are the two ends `depth` sets, the ball is
-        //  where the delay is now, and how fast it crosses is the rate.
-        //
-        //  Its own axis, not the frequency axis above it, and the measurement
-        //  is why: the sweep is `f0/(1+d) .. f0/(1-d)`, which on the page's
-        //  five-decade log axis is `log2((1+d)/(1-d))/log2(1000)` of the width
-        //  - 16% at the default depth of 0.5. A corridor drawn on that axis is
-        //  118px of a 744px picture with five sixths of it empty, and the ball
-        //  moving inside it would be a 200th of the width per frame. Here the
-        //  sweep is the whole track and the ends carry their own numbers
-        //  (1.9ms .. 5.8ms), the same trade DELAY's time axis makes.
-        bool corrShown() const
-        {
-            return editable()
-                && plot_.getHeight() >= kAxisH + kCorrH + 30.0f;
-        }
-
-        juce::Rectangle<float> corrRect() const
-        {
-            auto r = plot_.getWidth() >= fxview::SpectrumScope::kMinWidth
-                   ? plot_.withTrimmedBottom (kAxisH) : plot_;
-            return r.withTrimmedTop (juce::jmax (0.0f, r.getHeight() - kCorrH));
-        }
-
-        //  ★ The strip is no longer one horizontal axis. RATE had nowhere to be
-        //  drawn - the comb is this instant's delay and says nothing about how
-        //  fast it got there (see corrShown) - so the corridor was turned on its
-        //  side: across is the last second, and *down* is the delay. One strip
-        //  now carries three numbers that were carried by one: how far it
-        //  swings (the two edge lines = depth), how fast (how tightly the trace
-        //  is packed = rate), and where it is (the right-hand end).
-        //
-        //  The exact left/right split is fixed rather than proportional: the
-        //  loop bars next door need 20px each to be countable, and a travel that
-        //  shrank with the window would make the trace's own packing - the only
-        //  thing that reads the rate - depend on the window's width.
-        //  The corridor, at the picture's full width now that the loop bars are
-        //  not beside it (2026-11-21).
-        juce::Rectangle<float> travelRect() const
-        {
-            return corrRect().withTrimmedLeft (4.0f).withTrimmedRight (4.0f);
-        }
-
-        //  pos 0 is the short end of the travel, 1 the long one. Up is longer,
-        //  because a delay axis read downwards would put "more" at the bottom of
-        //  a picture that already has a floor.
-        float travelYFor (float pos) const
-        {
-            const auto r = travelRect();
-            return r.getBottom() - 2.0f
-                 - juce::jlimit (0.0f, 1.0f, pos) * (r.getHeight() - 4.0f);
-        }
-
-        static constexpr double kTravelSeconds = 1.0;
-
-        //  `mod_depth` scales the delay by 1 ± depth around the centre
-        //  (flanger_module.cpp:70-73), so the two ends of the travel are that
-        //  centre times those - in milliseconds, linear, because the triangle
-        //  drives the delay linearly and not its log.
-        //
-        //  The centre is `centerMs`, read off `flanger_center`, and NOT
-        //  1000/delayHz - see the note on Settings::centerMs for what asking
-        //  the moving value where it is allowed to move costs.
-        //
-        //  ★ And the engine does not scale the whole delay: flanger_module.cpp
-        //  :72 scales `delay - kModulationDelayBuffer` and adds the buffer back,
-        //  with the buffer at 0.5ms (flanger_module.h:29). So the travel is
-        //  symmetric about the centre but only (c - 0.5ms) wide either side -
-        //  at the default centre of note 64 that is 2.53ms of half-travel
-        //  rather than 3.03. Leaving the half millisecond out would draw every
-        //  trace 20% too shallow, and a trace that is a fifth too shallow is
-        //  exactly as wrong as one that is flat.
-        juce::Point<double> corrSpan() const
+        //  The two ends of the sweep, or false when it has none (`mod_depth` at
+        //  zero, a bypassed pedal, or a band narrower than a pixel). One function
+        //  because the drawing (layer 2) and the handles (rebuildGrabs) have to
+        //  agree to the pixel - a stem drawn 3px from where the hand has to land
+        //  is a control that looks broken.
+        bool sweepEdges (const Geom& k, float& xa, float& xb) const
         {
             const double c  = juce::jmax (0.01, (double) shown_.centerMs);
             const double d  = (double) juce::jlimit (0.0f, 0.9f, shown_.modDepth);
-            const double b  = (double) kModBufferMs;
-            const double hw = juce::jmax (0.0, c - b) * d;
-            return { c - hw, c + hw };
+            const double hw = juce::jmax (0.0, c - kModBufferMs) * d;
+
+            if (! shown_.running || hw <= 0.0)
+                return false;
+
+            //  A longer delay is a lower frequency, so the short end is on the
+            //  right. `xForHz` clamps to the axis by itself.
+            xa = k.xForHz (1000.0 / (c + hw));
+            xb = k.xForHz (1000.0 / juce::jmax (0.01, c - hw));
+            return xb - xa >= 1.5f;
         }
 
-        static constexpr double kModBufferMs = 0.5;
-
-        //  A delay as a fraction of the travel: 0 at the short end, 1 at the
-        //  long one. The trace is stored in this unit rather than in pixels, so
-        //  a resize or a depth sweep does not have to rewrite the history - the
-        //  old samples keep meaning the same thing, because 0.7 of the way
-        //  between the walls is the same fraction at any depth.
-        float travelPosFor (float hz) const
+        struct CombCurve
         {
-            const auto span = corrSpan();
-            if (span.y - span.x < 1.0e-3)
-                return 0.5f;
+            juce::Path line, fill;
+            std::vector<float> ys;      // one per sample, clamped into the window
+        };
 
-            const double ms = 1000.0 / juce::jmax (1.0e-3, (double) hz);
-            return (float) juce::jlimit (0.0, 1.0, (ms - span.x) / (span.y - span.x));
+        //  |H| of the comb at one delay, on the page's axis.
+        //
+        //  `midiCutoff` is 1/delay as a note (filterdraw::combResponseDb's own
+        //  slot for it - the F.FX comb model draws with the same function, so the
+        //  two pictures agree about what a comb looks like). `resonance` is the
+        //  engine's normalised feedback from `read()`, not the raw parameter: the
+        //  sqrt inside it is what makes the drawn notch as deep as the audible
+        //  one.
+        CombCurve curveFor (const Geom& k, double midiCutoff) const
+        {
+            CombCurve c;
+            const float w = k.x1 - k.x0;
+            if (w < 4.0f)
+                return c;
+
+            const int n = juce::jmax (24, (int) w);
+            c.ys.reserve ((size_t) n + 1);
+
+            for (int i = 0; i <= n; ++i)
+            {
+                const double t  = (double) i / (double) n;
+                const double hz = (double) fxview::kFMin
+                                * std::pow ((double) fxview::kFMax / (double) fxview::kFMin, t);
+
+                const double db = filterdraw::combResponseDb (
+                        filterdraw::shaderXForHz (hz), 0.5, midiCutoff,
+                        (double) shown_.resonance, 1.0, (double) shown_.mix,
+                        1.0, 1.0, 0.0, -48.0);
+
+                const float x = k.x0 + w * (float) t;
+                const float y = k.yForDb (db);
+                c.ys.push_back (y);
+
+                if (i == 0) c.line.startNewSubPath (x, y);
+                else        c.line.lineTo (x, y);
+            }
+
+            //  Sealed to the 0dB line. One path, not one per run: a comb's notch
+            //  is the floor of the curve, so the only way out of the window is
+            //  clipped at an edge and comes straight back - there is no second
+            //  branch to take the short way home across the middle.
+            c.fill = c.line;
+            c.fill.lineTo (k.x1, k.baseY());
+            c.fill.lineTo (k.x0, k.baseY());
+            c.fill.closeSubPath();
+            return c;
         }
 
-        //  ✘ `railShown`, `railRect`, `railTrack` and `railXFor` lived here. The
-        //  rail was a 13px strip across the top of the picture holding the stereo
-        //  phase, and it is gone with the drag (2026-11-21): the offset is drawn
-        //  where it acts - as a sideways shift between the two combs - and the
-        //  knob for it is in the drawer. A control that needs its own strip of a
-        //  131px picture has to earn it, and this one was duplicating a row.
+        //  ---- the grip -------------------------------------------------------
+        //  One dot, two numbers, exactly as PHAS has it: `flanger_center` is
+        //  where it stands on the axis (`1/delay`, the first notch) and
+        //  `flanger_feedback` is what the curve does around it - which the curve
+        //  answers in shape, so the dot itself stays on the 0dB line. A white
+        //  core with a dark rim, because a 1.6px curve passes through these
+        //  pixels and a plain dot has no edge on it.
+        void drawGrip (juce::Graphics& g, juce::Rectangle<float> body,
+                       const Geom& k, juce::Point<float> at, bool hot)
+        {
+            if (hot)
+            {
+                g.setColour (accent_.base.withAlpha (0.14f));
+                g.drawVerticalLine (juce::roundToInt (at.x), body.getY(), body.getBottom());
+            }
 
+            //  The dashes sit on the 0dB line rather than following the curve: a
+            //  dash laid on the curve's flank reads as part of the shape.
+            g.setColour (accent_.base.withAlpha (hot ? 0.55f : 0.30f));
+            if (at.x - 18.0f > k.x0)
+                g.drawLine (at.x - 18.0f, at.y, at.x - 11.0f, at.y, 1.2f);
+            if (at.x + 18.0f < k.x1)
+                g.drawLine (at.x + 11.0f, at.y, at.x + 18.0f, at.y, 1.2f);
+
+            const float rr = hot ? 5.8f : 5.0f;
+
+            g.setColour (accent_.base.withAlpha (hot ? 0.20f : 0.10f));
+            g.fillEllipse (at.x - rr - 4.0f, at.y - rr - 4.0f,
+                           (rr + 4.0f) * 2.0f, (rr + 4.0f) * 2.0f);
+
+            g.setColour (juce::Colours::black.withAlpha (0.20f));
+            g.drawEllipse (at.x - rr - 0.5f, at.y - rr - 0.5f,
+                           (rr + 0.5f) * 2.0f, (rr + 0.5f) * 2.0f, 1.4f);
+
+            g.setColour (juce::Colours::white.withAlpha (hot ? 0.98f : 0.92f));
+            g.fillEllipse (at.x - rr, at.y - rr, rr * 2.0f, rr * 2.0f);
+
+            g.setColour (accent_.base.withAlpha (hot ? 1.0f : 0.88f));
+            g.drawEllipse (at.x - rr, at.y - rr, rr * 2.0f, rr * 2.0f,
+                           hot ? 2.0f : 1.6f);
+
+            if (hot)
+            {
+                const juce::String txt = hzText (1000.0 / juce::jmax (0.01, (double) shown_.centerMs))
+                                       + "   fb " + juce::String (juce::roundToInt (
+                                             juce::jlimit (0.0f, 1.0f, shown_.feedback * 0.5f + 0.5f)
+                                             * 100.0f)) + "%";
+                const juce::Font font = osui::labelFont (fxview::kChipFont);
+                const float w = juce::GlyphArrangement::getStringWidth (font, txt) + 12.0f;
+
+                juce::Rectangle<float> box (at.x - w * 0.5f, body.getY() + 1.0f, w, 13.0f);
+                box.setX (juce::jlimit (body.getX(), juce::jmax (body.getX(), body.getRight() - w),
+                                        box.getX()));
+
+                fxview::drawChipPlate (g, box, accent_.base, true, true);
+                g.setColour (osui::kBodyText);
+                g.setFont (font);
+                g.drawText (txt, box, juce::Justification::centred, false);
+            }
+        }
+
+        //  A delay is a frequency, not a note name.
+        static juce::String hzText (float hz)
+        {
+            return hz >= 1000.0f ? juce::String (hz / 1000.0f, 2) + " kHz"
+                                 : juce::String (juce::roundToInt (hz)) + " Hz";
+        }
+
+        //  ---- the handles ----------------------------------------------------
+        void rebuildGrabs() override
+        {
+            //  A bypassed pedal shows no handles: the dot stands on the 0dB line
+            //  and the word `drawBypassed()` writes is centred there too.
+            if (! editable() || ! shown_.running || plot_.getWidth() < 8.0f)
+            {
+                setGrabs ({});
+                return;
+            }
+
+            const Geom k = plotGeom (pictureFrame());
+            const float hx = k.xForHz (1000.0 / juce::jmax (0.01, (double) shown_.centerMs));
+
+            std::vector<Grab> g;
+            g.push_back ({ { hx, k.baseY() },
+                           { "flanger_center", "flanger_feedback" },
+                           "flanger_center", "delay (the comb's spacing) and feedback" });
+
+            //  The stems are `flanger_mod_depth`: `depth` *is* the half-width, so
+            //  pulling one end moves the other one too - anchoring the far end
+            //  would need the centre as well, and would make a drag on a stem
+            //  silently rewrite the dot.
+            float xa = 0.0f, xb = 0.0f;
+            if (sweepEdges (k, xa, xb))
+            {
+                g.push_back ({ { xa, k.baseY() },
+                               { "flanger_mod_depth", {} },
+                               "flanger_mod_depth", "the sweep's short end" });
+                g.push_back ({ { xb, k.baseY() },
+                               { "flanger_mod_depth", {} },
+                               "flanger_mod_depth", "the sweep's long end" });
+            }
+
+            setGrabs (std::move (g));
+        }
+
+        bool moveGrab (int h, juce::Point<int> delta) override
+        {
+            if (h < 0 || h >= (int) grabs().size())
+                return false;
+
+            //  A stem is `flanger_mod_depth`, which is a *fraction of the delay*
+            //  and not a number of semitones - so `fxdrag::apply`'s "plot width
+            //  onto parameter range" would move the edge several times as fast as
+            //  the hand. The unit here is the axis's own: one pixel of travel is
+            //  one pixel of edge, converted through the log axis into a change of
+            //  delay, and the delay back into a depth.
+            if (h >= 1)
+            {
+                const Geom k = plotGeom (pictureFrame());
+                const double c = juce::jmax (0.01, (double) shown_.centerMs);
+                const double b = kModBufferMs;
+                const double w = juce::jmax (1.0f, k.x1 - k.x0);
+                const double d = (double) juce::jlimit (0.0f, 0.9f, shown_.modDepth);
+                const double hw = juce::jmax (0.0, c - b) * d;
+                if (c - b < 0.05)
+                    return false;
+
+                //  Right is higher frequency is *shorter* delay, on both stems.
+                const double ratio = std::pow ((double) fxview::kFMax / (double) fxview::kFMin,
+                                               (double) delta.x / w);
+                const double msNow = (h == 1) ? (c - hw) : (c + hw);
+                const double msNew = juce::jlimit (0.01, c + (c - b), msNow / ratio);
+                const double dNew  = (h == 1) ? (c - msNew) / (c - b)
+                                              : (msNew - c) / (c - b);
+
+                return fxview::nudge (proc_, "flanger_mod_depth",
+                                      (float) (juce::jlimit (0.0, 1.0, dNew) - d));
+            }
+
+            return fxdrag::apply (grabs()[(size_t) h].axes, delta, plot_, proc_);
+        }
+
+        //  The wheel on the dot walks the twin lane away from the one under the
+        //  hand: the same "position" gesture the drag makes, one lane over. It
+        //  cannot be a drag - `flanger_phase_offset` is where the *right* lane's
+        //  LFO sits against the left, not a place on this axis.
+        bool wheelGrab (int h, int steps) override
+        {
+            if (h != 0 || steps == 0)
+                return false;
+
+            if (! fxview::nudge (proc_, "flanger_phase_offset", (float) steps * kOffsetPerNotch))
+                return false;
+
+            syncFromEngine();
+            return true;
+        }
+
+        juce::String handleTip (int h) override
+        {
+            if (h < 0 || h >= (int) grabs().size())
+                return {};
+
+            return h == 0 ? "wheel: stereo offset (the dashed lane's distance)" : juce::String();
+        }
+
+        static constexpr float kOffsetPerNotch = 0.05f;   // 20 notches across 0..1
         struct Settings
         {
             float feedback = 0.0f, resonance = 0.0f, mix = 1.0f, delayHz = 0.0f, delayMidi = 0.0f;
@@ -22807,42 +22806,12 @@ namespace osui
             return s;
         }
 
-        //  One sample of the travel, taken from a frame the editor was going to
-        //  draw anyway. Stored as a fraction of the span plus a wall-clock time,
-        //  so the trace survives a resize and a depth change without a rewrite:
-        //  0.7 of the way between the walls means the same thing at any depth.
-        void pushTravel (float hz)
-        {
-            const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
-
-            travelPos_[travelHead_] = travelPosFor (hz);
-            travelAt_[travelHead_]  = now;
-
-            travelHead_ = (travelHead_ + 1) % kTravelN;
-            travelN_ = juce::jmin (kTravelN, travelN_ + 1);
-
-            //  ★ A gap in the history is the LFO having been bypassed, or the
-            //  view hidden, or the editor asleep: joining the two sides of that
-            //  jump with a straight line would draw a sweep that never happened.
-            //  Dropping back to one sample is cheaper than teaching the path to
-            //  break, and at 60Hz it recovers before the eye does.
-            if (travelN_ > 1
-                && now - travelAt_[(travelHead_ - 2 + kTravelN) % kTravelN] > 0.35)
-                travelN_ = 1;
-        }
-
         fxview::ChipRow chips_;
 
-        //  The travel's own history. 128 frames is just over two seconds at
-        //  60Hz and the window drawn is one, so a single hitch shortens the
-        //  trace rather than emptying it.
-        static constexpr int kTravelN = 128;
-        std::array<float,  kTravelN> travelPos_ {};
-        std::array<double, kTravelN> travelAt_  {};
-        int travelHead_ = 0;
-        int travelN_ = 0;
-        int tickCount_ = 0;            // frames since the last self-test line
-        juce::Rectangle<float> header_;
+        //  The spectrum. Same class, same axis and same +6..-78 dBFS as the
+        //  other four on this page - a spectrum is an absolute level, so it
+        //  cannot take the curve's 48dB window without meaning something else.
+        fxview::SpectrumScope spectrum_;        juce::Rectangle<float> header_;
         int hot_ = -1;
         bool selftest_ = false;        // the chips' check, once
         RowKey rowKey_;
