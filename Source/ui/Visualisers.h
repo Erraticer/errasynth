@@ -22446,6 +22446,17 @@ namespace osui
             return juce::jlimit (1, kMaxTeeth, (int) std::floor (fits + 0.001f));
         }
 
+        //  ★ How many of them are *drawn* (2026-11-21). `toothCount()` is the
+        //  reading and stays as it is; this is what fits. A 6px minimum per
+        //  tooth means the pedal card - 83px of picture - gets thirteen teeth
+        //  instead of a solid orange block, which is what forty-eight teeth in
+        //  83 pixels looked like on the first build.
+        int drawnTeeth (float widthPx) const
+        {
+            const int fits = (int) std::floor (widthPx / 6.0f);
+            return juce::jmax (1, juce::jmin (toothCount(), juce::jmax (3, fits)));
+        }
+
         //  `phaseCycles` slides the comb sideways by that fraction of one tooth,
         //  which is what `flanger_phase_offset` does to the right channel's LFO
         //  (a full cycle is exactly one tooth). Negative feedback swaps peaks
@@ -22453,7 +22464,7 @@ namespace osui
         //  and -90% two pictures rather than two numbers.
         juce::Path teethPath (juce::Rectangle<float> area, float phaseCycles) const
         {
-            const int   n     = toothCount();
+            const int   n     = drawnTeeth (area.getWidth());
             const float step  = area.getWidth() / (float) n;
             const float mag   = std::abs (juce::jlimit (-1.0f, 1.0f, shown_.feedback));
 
