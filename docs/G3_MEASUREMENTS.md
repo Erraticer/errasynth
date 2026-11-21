@@ -2760,4 +2760,58 @@ drawercells placed 8 of 8 drawer 734 0 300 131
 
 - `FREQ` 旋钮在 TEMPO 模式下是死的（`createTempoSyncSwitch` 只读 `chorus_tempo`），
   这次没动 —— 它和 chip 现在摆在一起，反而更显眼。要不要在 TEMPO 时把它压暗，等 erra 定。
-- 抽屉里已无分组缝（一个组：八格一封），四组时代的竖线没有了。
+- 抽屉里已无分组缝（一个组：八格一封，四组时代的竖线没有了）。
+
+### 33.6 装机（§33 版）
+
+构建与提交前后脚的顺序这次是可证的，值得记下判据：
+
+```
+main head     5290da0  提交 13:38:14
+_build3.ps1   start 13:38:20   ≤ 构建比提交晚 6 秒 ⇒ 产物就是这一笔
+              ErraSynth_Standalone exit=0 elapsed=126.2s
+              ErraSynth_VST3     exit=0 elapsed=134.2s
+              ErraSynth_VST      exit=0 elapsed=127.4s
+              done 13:44:48
+              errorC=0 errorLNK=0 (三目标都是)
+```
+
+产物的 mtime 落在 13:40:26 / 13:42:39 / 13:44:47，与上表逐条吻合 ——
+这就是 §32.6 说的"成套"判据：**不看 mtime 是否接近，看编排日志里是不是同一次
+start…done**。三者各差两分钟是 Standalone→VST3→VST 的串行构建，不是半套。
+
+装机走 `sync-build.sh`（main 树里跑，`ERRA_OVERWRITE_FOREIGN=1`）：
+
+| 落点 | md5 |
+|---|---|
+| `D:/errasynth/ErraSynth.vst3` | `0705ce8ae8a5` |
+| `D:/errasynth/ErraSynth.dll` | `0f3b30b6132a` |
+| `D:/errasynth/ErraSynth.exe` | `025f94e4c4c9` |
+| …`/Common/VST3/ErraSynth.vst3/Contents/x86_64-win/ErraSynth.vst3` | `0705ce8ae8a5` |
+| …/Contents/Resources/moduleinfo.json | `a5ea3741a006` |
+
+备份 `D:/errasynth-archive/installed-backups/20261121-134540`（8 个文件 + 两个 Modules 树）。
+`INSTALLED.json`：`head 5290da0`、`dirty false`、`took_over_from null`
+—— 占位者本来就是 main@`d6e7933`，同线替换不算抢槽。
+
+**这批不只带 CHOR**：main 在 §33 之后又进了 fx-g1 的两笔（`1f369d1` PHAS 滚轮
+调 offset/blend），产物从 `5290da0` 出，所以 PHAS 的改动一起装上了。
+装机时如果不看 `main head`，很容易把它误当成"只有 CHOR 变了一点点"。
+
+### 33.7 抽屉抓图：`ERRA_FX_DRAWER=1` 不展开，`=2` 才展开
+
+两条都试了，结果分开：
+
+| 取值 | 结果 |
+|---|---|
+| `1`（构造时 `drawerOpen_ = true`） | **没展开**，带宽仍是 968，右侧只有 `>` 把手 |
+| `2`（2500ms 后调 `setDrawerOpen(true)`） | 正常展开：右侧 4×2 八格，曲线被压到 211 宽 |
+
+差别在构造函数只给成员赋值、`tab_.setOpen()`，走的是 `setDrawerOpen()` 之外的旁路，
+少了两件事：`updateTabHint()` 和显式 `resized()`。产品路径（点 tab）永远走
+`setDrawerOpen()`，所以这不是用户会遇到的 bug —— 但**下次要拍抽屉，用 `=2`**，
+`=1` 拍出来的是一张"看起来没开"的图，而且它和真没开的图一模一样。
+
+顺带一条：`=1` 那次曲线画成了上升斜线、`=2` 那次是平线，两次都没有 `--set` 同一个
+`spread` —— exe 会恢复上次 state，抓图比对参数前先显式 `--set chorus_spread=…`，
+否则"两张图不一样"可能只是上次运行留下的值。
