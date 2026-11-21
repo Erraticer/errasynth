@@ -2184,9 +2184,21 @@ namespace fxpedals
                     //  is the one thing this curve alone cannot show. Keyed on
                     //  the prefix rather than on the view type so a second
                     //  filter picture added later does not silently inherit it.
-                    v = std::make_unique<FilterResponseView> (
-                            proc_, prefix, second,
-                            std::string (spec_.prefix != nullptr ? spec_.prefix : "") == "filter_fx_");
+                    //
+                    //  The same prefix decides the wheel (2026-11-21): on this
+                    //  pedal the dot had two drag axes and a notch that turned
+                    //  the resonance - a number the corner rail already shows -
+                    //  while `blend`, the morph axis that changes the shape of
+                    //  the curve, was reachable only from the drawer one row
+                    //  away. The notch goes to the blend here; the merged FILTER
+                    //  column has no blend and keeps its resonance.
+                    {
+                        const bool isFxFilter =
+                            std::string (spec_.prefix != nullptr ? spec_.prefix : "") == "filter_fx_";
+                        v = std::make_unique<FilterResponseView> (
+                                proc_, prefix, second, isFxFilter,
+                                isFxFilter ? std::string ("blend") : std::string());
+                    }
                     break;
                 case fxpedals::PedalView::chorus:
                     //  Takes the gate, not a view prefix: the chorus view names

@@ -12220,14 +12220,24 @@ namespace osui
         // written to - `"resonance"` under `"filter_fx_"`. A full parameter name
         // here composes one the engine has never heard of, which reads back as a
         // constant and takes no writes.
+        //
+        // `wheelParam` is the **suffix** the wheel turns, when that is not the
+        // vertical axis. The F.FX pedal passes "blend" (erra, 2026-11-21): its
+        // blend is the filter's morph axis - the number Serum calls VAR - so the
+        // one gesture that changes the *shape* rather than a point on it had no
+        // home, while the resonance already has both a drag and the corner rail.
+        // Passing it rather than keying on the prefix keeps the merged FILTER
+        // column on its own arithmetic, where there is no blend to turn.
         FilterResponseView (ErraSynthAudioProcessor& p, const std::string& soloPrefix,
                             const std::string& secondParam = "resonance",
-                            bool withSpectrum = false)
+                            bool withSpectrum = false,
+                            const std::string& wheelParam = {})
             : EngineView (p, kAccentFilter),
               prefix_ (soloPrefix),
               otherPrefix_ (soloPrefix),
               gatePrefix_ (soloPrefix),
               secondParam_ (secondParam),
+              wheelParam_ (wheelParam),
               bar_ (kAccentFilter.base),
               spectrumOn_ (withSpectrum)
         {
@@ -12294,9 +12304,16 @@ namespace osui
             //  "Both at once" is what the gesture now does, so the tooltip says
             //  it, and shift is worth a word: it is the only way to say "one
             //  axis" on a picture that no longer locks by itself.
+            //
+            //  ★ The wheel is named by what it actually turns, and on F.FX that
+            //  stopped being the vertical axis (2026-11-21). A tooltip that goes
+            //  on saying "fine resonance" after the wheel moved to the blend is
+            //  worse than none: it points the hand at a dial the notch does not
+            //  move.
+            const std::string wheelOn = wheelParam_.empty() ? secondParam_ : wheelParam_;
             setIdleTip (on ? "Filter shape - drag to move the cutoff and the "
                              + secondParam_ + " together, shift holds it to one axis,"
-                             " wheel for fine " + secondParam_
+                               " wheel for fine " + wheelOn
                            : "The shape this filter makes, from its own settings");
         }
 
@@ -12336,23 +12353,108 @@ namespace osui
         //  a 12px delay on the axis the hand mostly uses would read as lag.
         int axisDeadband (bool vertical) const override { return vertical ? 12 : 0; }
 
-        //  The wheel, for the axis the picture cannot give a pixel per pixel.
-        //  Resonance moves the peak's height, and the peak has about 22px of a
-        //  125px plot to move in, so a vertical drag is coarse by construction -
-        //  measured: a 40px drag asked for more than the axis could give and
-        //  pinned the parameter at 1.0 after 10px of visible movement. A notch
-        //  is 2% of the range, so twenty notches cover it: fine enough to place
-        //  a peak, coarse enough to cross the range without a sore wrist.
+        //  One notch is 2% of whatever range the parameter has. ★ A *fraction*,
+        //  not the number 0.02: `fxview::nudge` adds its argument as an absolute
+        //  amount, so the constant alone was 2% on a resonance (0..1) and 1% on
+        //  F.FX's blend (0..2) - measured on the first build of this change,
+        //  which stepped 0.0000 -> 0.0200 where the blend's own range says the
+        //  notch should be 0.04. Read from detailsFor rather than written down,
+        //  so a parameter with a different range keeps the same feel.
+        static constexpr float kNotch = 0.02f;
+
+        float notchFor (const std::string& name) const
+        {
+            return kNotch * fxview::rangeOf (prefix_ + name);
+        }
+
+        //  What the notch wrote, and to which parameter. "The wheel did nothing"
+        //  has two causes that look identical from outside - the hand was not on
+        //  the dot, or the parameter was already against that end - and a
+        //  screenshot cannot tell them apart. This edit started from exactly
+        //  that ambiguity, so it leaves a line a probe can read.
+        void traceWheel (const std::string& what)
+        {
+            if (! moddrag::traceEnabled())
+                return;
+            //  The notch the self-check walks is spelled differently, so a probe
+            //  counting real notches does not count the rehearsal.
+            moddrag::trace (juce::String (wheelChecking_ ? "filterwheelcheck-notch"
+                                                         : "filterwheel")
+                            + " " + juce::String (prefix_) + what
+                            + " = " + juce::String (engineRawValue (proc_, prefix_ + what), 4)
+                            + "  notch " + juce::String (notchFor (what), 4));
+        }
+
+        //  The wheel, for the parameter the picture has no pixel for.
+        //
+        //  Until 2026-11-21 that was always the vertical axis: resonance moves
+        //  the peak's height, and the peak has about 22px of a 125px plot to
+        //  move in, so a vertical drag is coarse by construction - measured: a
+        //  40px drag asked for more than the axis could give and pinned the
+        //  parameter at 1.0 after 10px of visible movement. A notch is 2% of the
+        //  range, so twenty notches cover it: fine enough to place a peak,
+        //  coarse enough to cross the range without a sore wrist.
+        //
+        //  On F.FX the wheel turns the **blend** instead (erra, 2026-11-21), and
+        //  that is a better fit than it looks: blend is the filter's morph axis -
+        //  Serum's VAR - so the notch changes the shape of the curve rather than
+        //  a point on it, and the shape is the whole face of this pedal. The
+        //  resonance keeps its drag and its corner rail; one notch, one parameter.
         bool wheelGrab (int h, int steps) override
         {
-            if (h < 0 || h >= (int) grabs().size() || secondParam_.empty())
+            if (h < 0 || h >= (int) grabs().size() || steps == 0)
                 return false;
 
-            return fxview::nudge (proc_, prefix_ + secondParam_, 0.02f * (float) steps);
+            const std::string& what = wheelParam_.empty() ? secondParam_ : wheelParam_;
+            if (what.empty())
+                return false;
+
+            if (! fxview::nudge (proc_, prefix_ + what, notchFor (what) * (float) steps))
+                return false;
+
+            traceWheel (what);
+            return true;
+        }
+
+        //  The notch on F.FX. Everything else on this page keeps the base
+        //  class's rule - the pointer has to be on the handle - and that rule is
+        //  wrong here for the same reason grabsAnywhere() is: this picture has
+        //  *one* dot, so a 12px circle around it is 1.2% of the face answering
+        //  while the other 98.8% looks exactly as editable. Inside the picture
+        //  is close enough for a gesture that can only mean one thing.
+        //
+        //  No modifier: an attempt at alt-for-the-resonance was dropped the same
+        //  day, because a wheel sent while any modifier is held produced no trace
+        //  line at all (measured with ctrl as the control) - a second gesture
+        //  that cannot be exercised is worse than no second gesture. The
+        //  resonance keeps its drag and its corner rail.
+        void mouseWheelMove (const juce::MouseEvent& e,
+                             const juce::MouseWheelDetails& w) override
+        {
+            if (wheelParam_.empty())
+            {
+                EngineView::mouseWheelMove (e, w);   // the merged column: unchanged
+                return;
+            }
+
+            if (! editable() || ! plot_.contains (e.position.toFloat()))
+                return;
+
+            const int steps = w.deltaY > 0.0f ? 1 : (w.deltaY < 0.0f ? -1 : 0);
+            if (steps == 0)
+                return;
+
+            if (fxview::nudge (proc_, prefix_ + wheelParam_, notchFor (wheelParam_) * (float) steps))
+            {
+                traceWheel (wheelParam_);
+                repaint();
+            }
         }
 
         juce::String handleTip (int) override
         {
+            if (! wheelParam_.empty())
+                return "wheel: " + juce::String (wheelParam_);
             return secondParam_ == "resonance" ? "wheel: resonance" : juce::String();
         }
 
@@ -12716,7 +12818,10 @@ namespace osui
                 repaint();
 
             if (s.sameAs (shown_) && ! otherChanged)
+            {
+                runWheelCheck();
                 return;
+            }
             shown_ = s;
 
             setCaption (modelName (s.model) + "  "
@@ -12726,6 +12831,40 @@ namespace osui
                         + (s.on ? juce::String() : juce::String ("   OFF")));
             rebuildGrabs();
             repaint();
+        }
+
+        //  ★ The notch, walked once where a probe can see it (2026-11-21).
+        //  The wheel only answers while the pointer is inside a 12px circle, so a
+        //  test cannot aim it without moving the one desktop cursor - and moving
+        //  that is not something this build does to whoever is sitting in front
+        //  of it. What the notch *does* is decided in wheelGrab, so this calls
+        //  that same function and puts the value back: "which parameter does one
+        //  notch write" is the question a screenshot cannot answer.
+        //
+        //  Called before syncFromEngine's early return, and that placement is the
+        //  whole point: a tick whose settings did not move returns immediately,
+        //  which is every tick after the first - so a check parked below it ran
+        //  only when something else happened to change.
+        void runWheelCheck()
+        {
+            if (wheelCheck_ || ! moddrag::traceEnabled() || wheelParam_.empty()
+                || grabs().empty())
+                return;
+
+            wheelCheck_ = true;
+            const std::string what = prefix_ + wheelParam_;
+            const float before = engineRawValue (proc_, what);
+            wheelChecking_ = true;
+            const bool moved = wheelGrab (0, 1);
+            wheelChecking_ = false;
+            const float after = engineRawValue (proc_, what);
+            moddrag::trace ("filterwheelcheck " + juce::String (what)
+                            + "  " + juce::String (before, 4) + " -> "
+                            + juce::String (after, 4)
+                            + "  step " + juce::String (after - before, 4)
+                            + "  moved " + juce::String (moved ? 1 : 0));
+            if (moved)
+                fxview::nudge (proc_, what, before - after);   // put it back
         }
 
         struct Settings
@@ -13238,6 +13377,12 @@ namespace osui
         //  Set once by the in-app drag check above; a member so the check runs
         //  on the first tick that has both a layout and a gesture, not every one.
         bool selftest_ = false;        // the chips' check, once
+        //  ...and the notch's, once: whether one notch writes the blend. Only
+        //  F.FX sets wheelParam_, so the check never runs on the merged column.
+        bool wheelCheck_ = false;
+        //  True while that check walks the notch, so its own `filterwheel` line
+        //  can be told from a real one.
+        bool wheelChecking_ = false;
         // The merged column draws both filters; the dock tile and any other
         // single-filter home keep the picture to themselves.
         bool otherOnScreen_ = true;
@@ -13255,6 +13400,10 @@ namespace osui
         // prints no warning - it is just a number that is always zero, so the
         // default has to be one the engine knows.
         std::string secondParam_ = "resonance";
+        //  The suffix the wheel turns when that is not the vertical axis. Empty
+        //  everywhere but F.FX, where it is "blend" - see wheelGrab for why the
+        //  blend is the parameter this picture has no pixel for.
+        std::string wheelParam_;
         WavetableBar bar_;
         //  True once the model strip has been handed to a column (see
         //  handOffNameBar): the picture must not reserve a strip line after it.
