@@ -929,10 +929,29 @@ namespace osui
         //  times of the two taps are one column (AUX FREQ / FREQ); the filter
         //  keeps its pair (CUTOFF / SPREAD); and the feedback sits under the
         //  damping that decides how fast it dies (DAMPING / FEEDBACK).
+        //
+        //  ★ Both free times are gated on their own tap's sync (erra, 2026-11-21,
+        //  same defect as the flanger's rate dial one screen up): the factory
+        //  value of `delay_sync` and `delay_aux_sync` is 1, Tempo, and
+        //  TempoChooser::process only reads the Hz when sync is 0. So on a fresh
+        //  instance the drawer used to offer two dials that moved a number
+        //  nothing was reading. Tempo gets four cells - the filter's pair and
+        //  damping/feedback - which is two columns, a 148px drawer and a picture
+        //  76px wider; Free gets all six back.
+        //
+        //  ⚠ The gates are suffix-matched (FxDetail::buildCell), and
+        //  "delay_aux_frequency" *does* end in "_frequency". `aux_frequency`
+        //  therefore has to come first: it is the only one of the two that
+        //  matches the aux name, and the loop stops at the first match. Swapping
+        //  the two lines gates the aux dial on the main tap's sync - invisible
+        //  while both taps are Tempo, and wrong the moment one of them is Free.
         return {
             { "TIME", withPrefix (p, { "aux_frequency", "frequency",
                                        "filter_cutoff", "filter_spread",
-                                       "damping",       "feedback" }), 6 },
+                                       "damping",       "feedback" }), 6,
+              {}, {},
+              { { "aux_frequency", "delay_aux_sync", { 0 } },
+                { "frequency",     "delay_sync",     { 0 } } } },
         };
     }
 
