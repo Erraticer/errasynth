@@ -31,6 +31,7 @@
 #pragma once
 
 #include <atomic>
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -157,6 +158,36 @@ class WasmModuleChain : public vital::UserModuleChain {
   void setHostTempo(float bpm) { host_tempo_.store(bpm, std::memory_order_relaxed); }
   float hostTempo() const { return host_tempo_.load(std::memory_order_relaxed); }
 
+  // ======================= 实时电平轨迹（卡片里的波形）=======================
+  //
+  // ★ 2026-11-21（用户："能不能有实时的波形显示……能看出来是进行了压制，
+  //   就在曲线后方显示就可以"）：
+  //
+  //   音频线程每 kTraceDecim 个**输出**样本往环形缓冲里存一个峰值，UI 只读。
+  //   为什么电平必须由宿主来采：wasm 模块只有"音频进/音频出/参数/表头"四个
+  //   口子，没有"把音频交回宿主"的路（AUTHORING.md §3.1），所以"这段信号
+  //   被压掉了多少"只有链的出口看得见。这里是**整条链的输出**，不是某个
+  //   模块内部的信号。
+  //
+  //   ★ 存峰值而不是 RMS：卡片上画的是"这一瞬间有多响"，峰值对齐相位之后
+  //     就是一条包络；RMS 会在下陷处糊成一片，反而看不出压制。
+  //
+  //   ★ 用 relaxed 原子存 float，不上锁、不开双缓冲：UI 顶多读到"正在被写的
+  //     那一格"，表现为某一列高半个像素，下一帧就过去了。换来的好处是音频
+  //     线程上一个 CAS 都没有。
+  static constexpr int kTraceDecim = 32;      // ≈0.67 ms @48k
+  static constexpr int kTraceBuckets = 32768;  // ≈21.8 s @48k（最长档 1/1@20BPM 是 12 s）
+
+  struct EnvelopeTrace {
+    const std::atomic<float>* data = nullptr;
+    int      size = 0;
+    int      decim = kTraceDecim;
+    uint64_t written = 0;      // 单调递增；**最新一格是 written-1**，还没写的下一格是 written
+    double   sampleRate = 48000.0;
+  };
+
+  EnvelopeTrace envelopeTrace() const;
+
  private:
   enum CmdKind { kCmdAdd, kCmdMove };
 
@@ -193,6 +224,13 @@ class WasmModuleChain : public vital::UserModuleChain {
   // 宿主速度，见 setHostTempo()。0 = 还没有人写过（此时不推，模块用自己的
   // 默认 tempo），所以"未初始化"和"真的 0 BPM"不会混在一起。
   std::atomic<float>           host_tempo_{0.f};
+
+  // ---- 电平轨迹，见 envelopeTrace()。ctor 里清零，prepare() 里换采样率 ----
+  std::array<std::atomic<float>, kTraceBuckets> trace_{};
+  std::atomic<uint64_t>        trace_written_{0};   // 音频线程写、UI 读
+  std::atomic<double>          trace_sr_{48000.0};
+  int   trace_acc_ = 0;      // 音频线程：这一格已经攒了几个样本
+  float trace_peak_ = 0.0f;  // 音频线程：这一格到目前为止的峰值
 
   // Slot -> module, for setParameter().  Audio-thread only, exactly like
   // active_, and for the same reason: both are written in applyCommands() and

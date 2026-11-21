@@ -7,6 +7,7 @@
 #include "../ErraTrace.h"           // which teardown step froze the host
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace errasynth {
@@ -15,6 +16,11 @@ WasmModuleChain::WasmModuleChain() {
   // The audio thread must never realloc, so the chain array gets its full
   // capacity up front and insert/erase stay inside it forever after.
   active_.reserve(kMaxModules);
+
+  // 电平轨迹：std::atomic 的默认构造**不初始化**，不清一遍的话 UI 在第一个
+  // 音出来之前会读到垃圾（可能是个巨大的数，波形被压成一条贴边的线）。
+  for (auto& slot : trace_)
+    slot.store(0.0f, std::memory_order_relaxed);
 }
 
 WasmModuleChain::~WasmModuleChain() {
@@ -49,6 +55,17 @@ void WasmModuleChain::prepare(double sample_rate, int max_block_size, int oversa
   sample_rate_    = sample_rate > 0.0 ? sample_rate : 48000.0;
   max_block_size_ = max_block_size;
   oversample_     = oversample_amount;
+
+  // 电平轨迹跟着采样率走：桶宽是**样本数**，同一块缓冲在 96k 下就是一半的
+  // 时间长度，UI 拿到 sampleRate 才能把"多少桶"折算成时间。
+  // 位置在音频线程之外（prepare 的前置条件就是音频已停），清一遍旧采样率下
+  // 留下的轨迹，免得切采样率后头半屏是上一套时间的形状。
+  trace_sr_.store(sample_rate_, std::memory_order_relaxed);
+  for (auto& slot : trace_)
+    slot.store(0.0f, std::memory_order_relaxed);
+  trace_written_.store(0, std::memory_order_relaxed);
+  trace_acc_  = 0;
+  trace_peak_ = 0.0f;
 
   buf_a_.assign(static_cast<size_t>(kMaxChannels),
                 std::vector<float>(static_cast<size_t>(max_block_size_), 0.f));
@@ -261,6 +278,18 @@ std::vector<int> WasmModuleChain::activeModuleIds() const {
   return ids;
 }
 
+// 电平轨迹的快照。只交指针和计数，不拷贝 - UI 每帧都要读，拷贝 128 KB
+// 是不可接受的开销；原子量本身就保证"读到的是某一格写进去的完整 float"。
+WasmModuleChain::EnvelopeTrace WasmModuleChain::envelopeTrace() const {
+  EnvelopeTrace t;
+  t.data       = trace_.data();
+  t.size       = kTraceBuckets;
+  t.decim      = kTraceDecim;
+  t.written    = trace_written_.load(std::memory_order_acquire);
+  t.sampleRate = trace_sr_.load(std::memory_order_relaxed);
+  return t;
+}
+
 // ---------------------------------------------------------------------------
 // Lock-free SPSC queue
 // ---------------------------------------------------------------------------
@@ -387,6 +416,32 @@ void WasmModuleChain::process(const float* const* audio_in, float* const* audio_
     }
     for (int c = 0; c < channels; ++c)
       std::memcpy(audio_out[c], current[c], bytes);
+  }
+
+  // ---- 2b) 输出电平轨迹：每 kTraceDecim 个样本存一格峰值（给卡片里的波形）----
+  //
+  //   ★ 采的是**输出**而不是输入：卡片要回答的是"这段信号被压成什么样了"，
+  //     输入侧永远是原样，画出来只能说明"有声音"。
+  //   ★ 左右取大：模块的曲线是 2/2 共享相位的（duck_shape.dsp 顶部那条），
+  //     两声道本来就一样，取大只是不让某一声道的特殊情况把包络抹平。
+  if (audio_out[0] != nullptr && audio_out[1] != nullptr) {
+    const float* l = audio_out[0];
+    const float* r = audio_out[1];
+    uint64_t w = trace_written_.load(std::memory_order_relaxed);
+
+    for (int i = 0; i < num_samples; ++i) {
+      const float a = std::max(std::abs(l[i]), std::abs(r[i]));
+      if (a > trace_peak_) trace_peak_ = a;
+
+      if (++trace_acc_ >= kTraceDecim) {
+        trace_[w & (kTraceBuckets - 1)].store(trace_peak_, std::memory_order_relaxed);
+        ++w;
+        trace_acc_  = 0;
+        trace_peak_ = 0.0f;
+      }
+    }
+
+    trace_written_.store(w, std::memory_order_relaxed);
   }
 
   // ---- 3) advance the block counter and detach anything that has faded out ----

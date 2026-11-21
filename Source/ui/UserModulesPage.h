@@ -1331,6 +1331,13 @@ namespace osui
 
                 if (changed)
                     repaint();
+
+                //  ★ 2026-11-21：duck 窗里多了一条**实测电平**，它不跟参数走 ——
+                //    参数一动不动的时候信号还在变，所以这一种样式必须每拍重画。
+                //    代价是每秒 12 次、一块 ~500×90 的窗；bits / fold 没有这条，
+                //    照旧只在参数变化时重画。
+                if (style_ == Style::duck)
+                    repaint();
             }
 
             void paint (juce::Graphics& g) override
@@ -1750,6 +1757,149 @@ namespace osui
                                                          juce::PathStrokeType::rounded));
             }
 
+            // ============ 实测电平：曲线后面那条波形 ============
+            //
+            //  ★★ 2026-11-21（用户："能不能有实时的波形显示，就像这种的，
+            //    能看出来是进行了压制，就在曲线后方显示就可以"）。
+            //
+            //  画的是**最近一个周期**的真实输出电平，按相位摊到横轴上：
+            //  横轴第 x 列对应相位 frac(x + shift)（与曲线同一套映射），再去
+            //  环形缓冲里找"上一次走到这个相位"时的峰值。所以波形和曲线是
+            //  同一张时间表上的两条东西 —— 被压掉的地方，波形也在那儿塌下去。
+            //  这跟"把曲线乘到波形上"是两件事：后者画的是模型，前者画的是
+            //  真的出去的东西（模块坏了、mix=0、bypass 都看得出来）。
+            //
+            //  ★ 相位从**模块自己的 meter** 取（duck_shape.dsp 里的
+            //    vbargraph("phase")），不在 UI 里按 tempo 积分：
+            //    DSP 是 float32 逐样本累加，UI 用 double 乘出来会缓慢漂移
+            //    （2026-11-16 量过 float32 累加与精确乘法的偏差），几十秒就差
+            //    几个像素。meter 是那个数本身，不漂。
+            //  ★ 模块没有 phase 表头（老 .wasm、别的模块）就整块不画 ——
+            //    宁可不画，也不画一条错位的波形。
+            void paintWave (juce::Graphics& g, juce::Rectangle<float> r, float shift)
+            {
+                auto* c = proc_.getUserModuleChain();
+                if (c == nullptr)
+                    return;
+
+                const auto tr = c->envelopeTrace();
+                if (tr.data == nullptr || tr.size < 8 || tr.written == 0)
+                    return;
+
+                //  首次调用时查一次名字（-2 = 没查过）。放到 paint 里而不是
+                //  构造函数里：sidecar 建控件时模块参数表还没解析完。
+                if (phaseMeter_ == -2)
+                {
+                    phaseMeter_ = host_.findMeter ("phase");
+                    tempoParam_ = host_.findParameter ("tempo");
+                    unitParam_  = host_.findParameter ("unit");
+                }
+
+                if (phaseMeter_ < 0 || tempoParam_ < 0 || unitParam_ < 0)
+                    return;
+
+                const float bpm = host_.parameterValue (tempoParam_);
+                const int   u   = juce::jlimit (0, 4, (int) std::round (
+                                                    host_.parameterValue (unitParam_)));
+
+                if (bpm < 1.0f || tr.sampleRate < 1.0)
+                    return;
+
+                //  与 duck_shape.dsp 的 unitMul() 同一张表：1/16=4 … 1/1=0.25
+                //  （值是"每拍走几个周期"的倒数，见 .dsp 里那段注释）
+                static constexpr float mul[5] = { 4.0f, 2.0f, 1.0f, 0.5f, 0.25f };
+                const double inc = (double) bpm / (60.0 * tr.sampleRate) * (double) mul[u];
+                if (inc <= 0.0)
+                    return;
+
+                const double periodBuckets = 1.0 / inc / (double) tr.decim;
+                if (periodBuckets > (double) (tr.size - 2))
+                    return;   // 一个周期比缓冲还长（最长档 12 s vs 21.8 s，不该发生）
+
+                const float phaseNow = host_.meterValue (phaseMeter_);   // 0..1
+
+                const int cols = juce::jlimit (48, 480, (int) std::round (r.getWidth()));
+
+                float amp[480] {};
+                float frameMax = 0.0f;
+
+                const long long newest = (long long) tr.written - 1;   // 最新一格
+                const long long n      = (long long) tr.size;
+
+                auto bucketAt = [&] (long long age)
+                {
+                    long long k = ((newest - age) % n + n) % n;
+                    return tr.data[k].load (std::memory_order_relaxed);
+                };
+
+                for (int i = 0; i < cols; ++i)
+                {
+                    const float x = (float) i / (float) (cols - 1);
+
+                    float q = x + shift;
+                    q -= std::floor (q);
+
+                    //  往回多少（0..1 个周期）：相位差就是时间差，
+                    //  环形缓冲里一格 = decim 个样本。
+                    double back = (double) phaseNow - (double) q;
+                    back -= std::floor (back);
+
+                    //  ★ 线性插值而不是取整：快档下（1/16 @ 300 BPM）一个周期
+                    //    只有 75 格，而窗口有 400 列 —— 取整会画出楼梯，插值之后
+                    //    才是"波形"。慢档时插值也不吃亏（相邻格本来就接近）。
+                    const double age = back * periodBuckets;
+                    const long long i0 = (long long) std::floor (age);
+                    const float     fr = (float) (age - (double) i0);
+
+                    const float a = bucketAt (i0) * (1.0f - fr) + bucketAt (i0 + 1) * fr;
+
+                    amp[i] = a;
+                    if (a > frameMax)
+                        frameMax = a;
+                }
+
+                //  纵向自适应，但**慢**（每帧 10%，12 Hz ⇒ 约 0.8 s）。快追会把
+                //  "被压出来的起伏"一起拉平，而那正是这张图要显示的东西。
+                waveScale_ = juce::jmax (frameMax, waveScale_ * 0.90f);
+
+                //  静音时什么也不画：否则是一条贴中线的直线，看着像坏了。
+                if (frameMax < 1.0e-4f && waveScale_ < 1.0e-3f)
+                    return;
+
+                waveScale_ = juce::jmax (waveScale_, 0.01f);
+
+                const float mid  = 0.5f * (r.getY() + r.getBottom());
+                const float half = 0.5f * r.getHeight() - 1.0f;
+
+                juce::Path top;
+                for (int i = 0; i < cols; ++i)
+                {
+                    const float x = r.getX() + r.getWidth() * (float) i / (float) (cols - 1);
+                    const float y = mid - half * juce::jlimit (0.0f, 1.0f, amp[i] / waveScale_);
+
+                    if (i == 0) top.startNewSubPath (x, y);
+                    else        top.lineTo (x, y);
+                }
+
+                //  上下对称填一块：单边包络读起来像"频谱"，镜像之后才是波形。
+                juce::Path body (top);
+                for (int i = cols - 1; i >= 0; --i)
+                {
+                    const float x = r.getX() + r.getWidth() * (float) i / (float) (cols - 1);
+                    const float y = mid + half * juce::jlimit (0.0f, 1.0f, amp[i] / waveScale_);
+                    body.lineTo (x, y);
+                }
+                body.closeSubPath();
+
+                //  ★ 中性墨色，不给紫：紫色在这套界面里是"可操作"的，
+                //    波形是读数。透明度压到 13% —— 曲线和它的填充在上面，
+                //    波形再亮一点就会变成两条抢着说话的线。
+                g.setColour (inkHi().withAlpha (0.13f));
+                g.fillPath (body);
+                g.setColour (inkHi().withAlpha (0.30f));
+                g.strokePath (top, juce::PathStrokeType (1.0f));
+            }
+
             //  ★ 2026-11-16：`duck` 样式的曲线。
             //
             //  公式逐字抄自 duck_shape.dsp（shapeOf / holdOf / 起音斜坡），
@@ -1820,6 +1970,10 @@ namespace osui
                 //  unity 线：没有 duck 时音量在哪。曲线到它的距离就是被压掉的量。
                 g.setColour (inkHi().withAlpha (0.13f));
                 g.fillRect (juce::Rectangle<float> (x0, top, span, 1.0f));
+
+                //  ★ 实测电平垫在最底下（曲线、填充、把手点都压在它上面）：
+                //    它是**证据**，不是主角 —— 主角是那条要拖的曲线。
+                paintWave (g, { x0, top, span, bot - top }, shift);
 
                 //  采样数跟宽度走：起音斜坡只有周期的 2%，固定 64 个点在
                 //  500 px 的窗口里会把它画成一条斜线，看着像"慢慢压下去"。
@@ -1980,8 +2134,15 @@ namespace osui
                 const float dx = e.position.x - dragFrom_.x;
                 const float dy = e.position.y - dragFrom_.y;
 
-                //  向上拖 = 曲线抬起来 = 压得浅 ⇒ depth 减小；dy 向上为负。
-                writeParam (1, dragDepth0_ - dy / 250.0f);
+                //  向下拖 = 曲线压得更深 = 点往下走 ⇒ depth 增大（dy 向下为正）。
+                //
+                //  ★★ 2026-11-21 修正（用户："这个点的拖动和实际曲线的方向是
+                //    相反的"）：这里原来写的是 `- dy / 250` —— 往上拖反而把
+                //    depth 加大，曲线和点一起往下跑，跟手的方向正好相反。
+                //    代码旁边的注释当时写的就是"向上拖 = 压得浅"，是**实现**
+                //    跟注释反了，不是注释错。把手点在曲线上，手感必须服从它：
+                //    往下拖，点就往下。
+                writeParam (1, dragDepth0_ + dy / 250.0f);
 
                 //  向右拖 = 曲线右移。曲线按 frac(x + shift) 取值，所以 shift
                 //  增大是**左**移 ⇒ 这里取反，否则方向跟手的动作相反。
@@ -2037,6 +2198,13 @@ namespace osui
             juce::Point<float> dragFrom_  { 0.0f, 0.0f };
             float dragDepth0_ = 0.0f;     // 按下时的 depth，拖动只消费差量
             float shift0_     = 0.0f;     // 按下时的 shift
+
+            //  ---- 实测波形（paintWave）----
+            //  -2 = 还没查过（sidecar 建控件时参数表还没解析完），-1 = 模块没有
+            int   phaseMeter_ = -2;
+            int   tempoParam_ = -2;
+            int   unitParam_  = -2;
+            float waveScale_  = 0.05f;    // 纵向自适应，慢释放
         };
 
         // ---- a row of selectable steps (sidecar 的 `chips`) --------------------
