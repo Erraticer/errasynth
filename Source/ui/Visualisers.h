@@ -22729,15 +22729,20 @@ namespace osui
             //  pulling one end moves the other one too - anchoring the far end
             //  would need the centre as well, and would make a drag on a stem
             //  silently rewrite the dot.
+            //
+            //  `xa` is the end at 1/(c+hw), i.e. the *long* delay and the low
+            //  frequency: the left one. The names say so, because `moveGrab`
+            //  decides which end a stem is from this order's geometry (it was
+            //  wrong way round for a build, see there).
             float xa = 0.0f, xb = 0.0f;
             if (sweepEdges (k, xa, xb))
             {
                 g.push_back ({ { xa, k.baseY() },
                                { "flanger_mod_depth", {} },
-                               "flanger_mod_depth", "the sweep's short end" });
+                               "flanger_mod_depth", "the sweep's long end" });
                 g.push_back ({ { xb, k.baseY() },
                                { "flanger_mod_depth", {} },
-                               "flanger_mod_depth", "the sweep's long end" });
+                               "flanger_mod_depth", "the sweep's short end" });
             }
 
             setGrabs (std::move (g));
@@ -22773,15 +22778,27 @@ namespace osui
                           + " off " + juce::String (grabAt ({ x + 18.0f, body.getY() + 2.0f })) + "]";
                 }
 
+                //  ★ Direction, not just "the number moved". The first version
+                //  of this check passed on a build where both stems worked
+                //  backwards: `0.5 -> 0.64` is a moved number. Pulling the left
+                //  stem outward has to *widen*, so the check reads that way.
                 const float d0 = engineRawValue (proc_, "flanger_mod_depth");
-                moveGrab (1, { 30, 0 });                        // short end, pulled in
-                const float d1 = engineRawValue (proc_, "flanger_mod_depth");
-                moveGrab (1, { -30, 0 });                       // ... and put back
-                const float d2 = engineRawValue (proc_, "flanger_mod_depth");
+                moveGrab (1, { -30, 0 });                       // left stem, outward
+                const float dOut = engineRawValue (proc_, "flanger_mod_depth");
+                moveGrab (1, { 30, 0 });                        // ... and put back
+                const float dBack = engineRawValue (proc_, "flanger_mod_depth");
 
-                moddrag::trace (line + "  depth " + juce::String (d0, 4)
-                                + " -> " + juce::String (d1, 4)
-                                + " -> " + juce::String (d2, 4));
+                moveGrab (2, { 30, 0 });                        // right stem, outward
+                const float dOut2 = engineRawValue (proc_, "flanger_mod_depth");
+                moveGrab (2, { -30, 0 });
+
+                moddrag::trace (line + "  depth " + juce::String (d0, 3)
+                                + " out " + juce::String (dOut, 3)
+                                + " back " + juce::String (dBack, 3)
+                                + " out2 " + juce::String (dOut2, 3)
+                                + "  widen " + juce::String ((dOut > d0 ? 1 : 0)
+                                                            + (dOut2 > d0 ? 1 : 0))
+                                + " round " + juce::String (std::abs (dBack - d0) < 0.01f ? 1 : 0));
             }
         }
 
@@ -22802,18 +22819,34 @@ namespace osui
                 const double c = juce::jmax (0.01, (double) shown_.centerMs);
                 const double b = kModBufferMs;
                 const double w = juce::jmax (1.0f, k.x1 - k.x0);
-                const double d = (double) juce::jlimit (0.0f, 0.9f, shown_.modDepth);
-                const double hw = juce::jmax (0.0, c - b) * d;
                 if (c - b < 0.05)
                     return false;
+
+                //  ★ Which end this stem is, read off where it stands - not off
+                //  its index (2026-11-21). `rebuildGrabs` pushes `xa` first and
+                //  `xa` is the *low* frequency end, i.e. the long delay; the
+                //  first version answered `h == 1` with the short end, so a stem
+                //  pulled inward widened the band. It passed the self-test
+                //  because that only asked whether the number moved - it does,
+                //  the wrong way (measured: depth 0.5 -> 0.64 on a +30px drag of
+                //  the left stem).
+                const bool leftEnd = grabs()[(size_t) h].at.x < grabs()[0].at.x;
+
+                //  Read from the control, not from `shown_`: `nudge` adds to the
+                //  raw value, so a drag measured from a *stale* copy (two moves
+                //  inside one `syncFromEngine`) would write the difference
+                //  twice. The self-test's out-and-back is exactly that case.
+                const double d = (double) juce::jlimit (0.0f, 1.0f,
+                                        engineRawValue (proc_, "flanger_mod_depth"));
+                const double hw = juce::jmax (0.0, c - b) * d;
 
                 //  Right is higher frequency is *shorter* delay, on both stems.
                 const double ratio = std::pow ((double) fxview::kFMax / (double) fxview::kFMin,
                                                (double) delta.x / w);
-                const double msNow = (h == 1) ? (c - hw) : (c + hw);
+                const double msNow = leftEnd ? (c + hw) : (c - hw);
                 const double msNew = juce::jlimit (0.01, c + (c - b), msNow / ratio);
-                const double dNew  = (h == 1) ? (c - msNew) / (c - b)
-                                              : (msNew - c) / (c - b);
+                const double dNew  = leftEnd ? (msNew - c) / (c - b)
+                                             : (c - msNew) / (c - b);
 
                 return fxview::nudge (proc_, "flanger_mod_depth",
                                       (float) (juce::jlimit (0.0, 1.0, dNew) - d));
