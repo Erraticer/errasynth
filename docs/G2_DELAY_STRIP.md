@@ -667,3 +667,53 @@ feedback 落到决定它衰减多快的 damping 下面（原来的第 2 个洞�
   凡是格数为奇数的小组，都在自己的列底留一个洞 —— FILTER FX 的 FORMANT 组、
   PHASER、FREQUENCY SHIFTER 都栽过同一次（见它们各自注释里的坐标）。
 - 别用"看起来空"判断有没有洞，读 `drawercells placed`：它把每一格的矩形都印出来。
+
+## 十二、2026-11-21 补：两个 FREQ 在出厂状态下拧了没反应
+
+### 12.1 缺陷
+
+`delay_sync` 与 `delay_aux_sync` 出厂都是 `1`（Tempo），而
+`TempoChooser::process` **只在 `sync == 0` 时**才读 `delay_frequency` /
+`delay_aux_frequency`（operators.cpp:318-344，见 §六里同一条引用）。所以全新实例
+上，十一节排好的第 1 列那两个旋钮（AUX FREQ / FREQ）转起来什么都没发生 ——
+和 FLANGER 那个 free-rate 旋钮是同一个缺陷，那个已经用 `CellGate` 治过了。
+
+### 12.2 改法：跟 FLAN 一样加闸门，不换内容
+
+```cpp
+{ "TIME", withPrefix (p, { "aux_frequency", "frequency",
+                           "filter_cutoff", "filter_spread",
+                           "damping",       "feedback" }), 6,
+  {}, {},
+  { { "aux_frequency", "delay_aux_sync", { 0 } },
+    { "frequency",     "delay_sync",     { 0 } } } },
+```
+
+不给这两格换一格"节奏值读数"：抽屉为这件事已经打过一次架（§十一，
+"抽屉在右边几百像素处说 Tempo Dotted 和 4/1，跟 chip 说的一样"）。
+节奏是 chip，chip 是菜单；旋钮要么活，要么不在。
+
+### 12.3 实测两个态
+
+| sync | traced | 抽屉 | 画面 | 格子 |
+|---|---|---|---|---|
+| Tempo（出厂） | `cells 4 cols 2` | 148 | 820 | CUTOFF/SPREAD、DAMPING/FEEDBACK |
+| Free | `cells 6 cols 3` | 224 | 744 | §11.2 那六格原样回来 |
+
+两个 tap 各自一道闸：一主一辅只切一个会是 4 或 5 格（半闸状态），不是任何一个
+出厂态会走到的形状，所以脚本里两个一起设。
+
+### 12.4 ★ 坑：闸门是**后缀**匹配，`aux_frequency` 必须排在前
+
+`FxDetail::buildCell` 的匹配是 `name.endsWith ("_" + gate.param)`，而
+**`delay_aux_frequency` 也以 `_frequency` 结尾**。两条闸门顺序反了，
+辅助 tap 的旋钮会被主 tap 的 sync 管住 —— 而且两边都是 Tempo 时**完全看不出来**，
+只有一边切 Free 才暴露。
+
+`aux_frequency` 排在前面就对了：它是唯一能匹配辅助名的，循环取首个匹配即 break，
+主名 `delay_frequency` 匹配不上它，落到第二条。这条已写进 `PanelLayouts.h` 的注释。
+
+### 12.5 副产品：画面白赚 76px
+
+Tempo 是出厂态，也就是绝大多数时候的样子：抽屉 224 → 148，画面 744 → 820，
+滤波响应那一半（`262 Hz · 8.0 oct`）从被压着变成完整露出来。旋钮直径不变（仍 72）。
