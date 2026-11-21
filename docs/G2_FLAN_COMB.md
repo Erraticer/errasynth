@@ -498,3 +498,106 @@ CENTER 旋钮和 `14 teeth · 1.4 kHz` 这两处。
 第一版装完，FLANGER 卡片（83px 宽）里 48 根齿 = 每根 1.7px，画出来是一块实心
 橙色方块。`toothCount()` 是读数（不动），另加 `drawnTeeth(width)`：每根至少 6px，
 所以卡片画 13 根、带子画满（962px 够 48 根）。读数仍然只由 band 的标注负责。
+
+## 十三、2026-11-21 补：掉头 —— 照 PHASER 画响应曲线，等距齿全删
+
+### 13.1 为什么掉头
+
+等距齿那一版（§12 之前）装上后 erra 的评价是「很一般」，并指名「不如多抄一下
+phaser 的，那个又简洁又直观」。
+
+对照实拍，PHAS 一共只有 8 层、**3 个可动对象**：
+
+| 层 | 内容 | 管什么 |
+|---|---|---|
+| 1 | 频谱填充（曲线之后） | 上下文：削的是哪一段 |
+| 2 | 格子 | — |
+| 3 | 两条竖 stem + 端块 | `mod_depth`（**可拖**） |
+| 4 | 曲线到 0dB 的渐隐 | 给形状体积 |
+| 5 | 右声道虚线 + 两道之间的淡色 | `phase_offset` 有多远 |
+| 6 | 0dB 基线 | — |
+| 7 | 曲线本体 1.6px | `feedback`（**点上下拖**） |
+| 8 | 两枚 chip + 十进位 100/1k | 速度的列表、刻度 |
+
+而等距齿那版只有：一排竖齿、一行「48+ teeth · 330 Hz」、一条静止的走廊基线、
+两枚 chip —— **图上没有一个可拖的东西**，也不显示形状。
+
+### 13.2 ★ 掉头撞上的第一件事：`combResponseDb` 有 6 周期上限
+
+第一版照 PHAS 结构画完，曲线在 **2kHz 以上变成一条平线**。原因不是画错：
+
+```cpp
+// filterdraw::combResponseDb
+const double kMaxCycles = 6.0;
+const double maxStep = ratio >= kMaxCycles ? 1.0 : 0.0;   // 之后走"退化"分支
+```
+
+它是**滤波器模型**的 shader 近似（F.FX 的梳状模型也用它），只在 cutoff 的
+6 倍以内有效。中心 330Hz ⇒ 2kHz 以上就没有齿了。而 flanger 的梳子一直到最右。
+（旧版 FxCombView 用的就是这个函数，所以那条「右边一片平」的老毛病其实一直在。）
+
+### 13.3 改法：用效果自己的算式
+
+`comb_filter.cpp:37-51` 的 `kComb` 分支（flanger 的状态把 style 写死成 0）：
+
+```
+combine = scale * x + feedback * read        // :41
+memory.push (result)                         // :50
+scale   = 1 - feedback^2 * kInputScale       // :149，kInputScale = 0.5
+```
+
+⇒ `H = scale / (1 - fb·e^{-jθ})`，`θ = 2π·f/delayHz`，再叠 dry/wet：
+
+```cpp
+const double theta = twoPi * hz / dHz;
+const double a = 1.0 - fb * std::cos (theta);
+const double b = fb * std::sin (theta);
+const double re = mix * scale * a / den + (1.0 - mix);
+const double im = mix * scale * (-b) / den;
+db = 20 * log10 (sqrt (re*re + im*im));
+```
+
+**第一根齿正好落在 delay 频率上**，也就是那个点站的位置 —— 这就是「点在凹口上」
+在 flanger 这边的等价物。环内那级 one-pole 倾斜没画：它是固定的低频/高频混合，
+不是这张图要表达的东西。
+
+### 13.4 落地：六层 + 三个可动对象
+
+- 频谱（`SpectrumScope`，+6..−78 dBFS 绝对值）→ 网格 → 两根 stem（`mod_depth`）
+  → 曲线下渐隐 → 右车道（`phase_offset` 的间距 + 虚线）→ 0dB 线 → 曲线
+  → 十进位 / L R → 一个点。
+- 点：`{ "flanger_center", "flanger_feedback" }`，横 = 1/delay，竖 = feedback。
+- stem：`flanger_mod_depth`，但**不能**用 `fxdrag::apply`（那是「图宽 → 参数全量程」，
+  而 depth 是延迟的比例）⇒ 单位取轴自己的：一像素位移 → 对数轴换算成延迟 → 反解
+  depth，再 `nudge` 差值。
+- 滚轮：点上 = `flanger_phase_offset`（20 格跨 0..1）。
+- 60Hz 计时器保留，但只服务「曲线按引擎发布的 delay 扫」这一件事（PHAS 同款）。
+
+### 13.5 轴不抄 —— 退化是物理，不是 bug
+
+PHAS 的凹口间距由引擎的 all-pass 转角决定，永远落在 100Hz–2kHz，画面里总有三四个；
+FLANGER 的齿距是 `1/delay`，固定对数轴上两头都会退化（§12.2 的算术）：
+
+| delay | 齿距 | 画面 |
+|---|---|---|
+| 0.7 ms | 1429 Hz | 左边一路平，齿全挤在右三成 |
+| 5 ms | 200 Hz | 5k 以上开始糊 |
+| 20 ms | 50 Hz | 3k 以上糊成一块 |
+
+缓解手段是两层描边：3.4px / alpha 0.10 的「晕」+ 1.6px / alpha 0.92 的本体。
+密的那端不会变成硬边方块，而是渐隐的带。
+
+### 13.6 删掉的东西
+
+`teethPath` / `toothCount` / `toothHz` / `drawnTeeth` / `spacingText` /
+`drawTeethWords` / `kMaxTeeth`、走廊全部（`drawTravel` / `travel*` / `pushTravel` /
+`corrRect` / `corrShown` / `kCorrH` / `kTravelSeconds`）、`body()`。
+
+### 13.7 自证
+
+- `combframe  body 962x90  x 15..953  base 57.8  sweep …  grabs 3`（运行态）
+- `combcurve  lanes 2  apart 1  L …  R …  res 0.707  …`（`res` 是引擎归一化后的
+  feedback，默认参数 0.5 → 0.707）
+- 截图：频谱 + 齿列 + 两根 stem + 点 + `100 / 1k / 10k` 都对得上。
+- 卡片 83px：`named=false` 不画频谱和刻度，`editable()=false` 不画点，
+  曲线本身仍能看出峰谷（不再是 §12.7 那块实心橙）。
