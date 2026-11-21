@@ -21670,13 +21670,13 @@ namespace osui
                                                 juce::PathStrokeType::rounded));
 
             if (named)
-                drawTeethWords (g, r);
+                drawTeethWords (g, body);
 
             //  Once per picture, and only under ERRA_FX_SELFTEST: the numbers a
             //  screenshot cannot give - how many teeth the count says, how wide
             //  a step is, how tall the peaks are at this feedback, and which way
             //  the second channel is shifted.
-            if (moddrag::traceEnabled() && isShowing())
+            if (moddrag::traceEnabled() && isShowing() && body.getWidth() >= 300.0f)
             {
                 static bool traced = false;
                 if (! traced)
@@ -21689,8 +21689,8 @@ namespace osui
                                     + "  hz " + juce::String (toothHz(), 1)
                                     + "  step " + juce::String (body.getWidth()
                                                                 / (float) toothCount(), 1)
-                                    + "  peak " + juce::String ((body.getHeight() - 8.0f)
-                                                                * (0.45f + 0.50f * mag), 1)
+                                    + "  peak " + juce::String ((body.getHeight() - 6.0f)
+                                                                * (0.55f + 0.45f * mag), 1)
                                     + "  body " + juce::String (body.getWidth(), 0)
                                     + "x" + juce::String (body.getHeight(), 0)
                                     + "  fb " + juce::String (shown_.feedback, 2)
@@ -21908,8 +21908,8 @@ namespace osui
             const float step  = area.getWidth() / (float) n;
             const float base  = area.getBottom() - 2.0f;
             const float mag   = std::abs (juce::jlimit (-1.0f, 1.0f, shown_.feedback));
-            const float tall  = juce::jmax (6.0f, (area.getHeight() - 8.0f)
-                                                   * (0.45f + 0.50f * mag));
+            const float tall  = juce::jmax (6.0f, (area.getHeight() - 6.0f)
+                                                   * (0.55f + 0.45f * mag));
             const float peakY = base - tall;
             const float half  = step * 0.34f;
             const float shift = (phaseCycles + (shown_.feedback < 0.0f ? 0.5f : 0.0f)) * step;
@@ -21938,6 +21938,10 @@ namespace osui
         //  The strip the decade names used to live in. The count is `center`,
         //  the spacing is what the axis used to say - the two numbers that
         //  replace a ruler this picture could not draw honestly.
+        //  `r` is the body: the caption goes in the eleven pixels directly under
+        //  it, which is where the decade names sat. (The corridor is below
+        //  that, and a caption drawn off the plot's own bottom would be
+        //  underneath the trace.)
         void drawTeethWords (juce::Graphics& g, juce::Rectangle<float> r)
         {
             const float hz   = toothHz();
@@ -21949,7 +21953,7 @@ namespace osui
             g.setColour (osui::kOffText.withAlpha (0.85f));
             g.setFont (osui::labelFont (8.0f));
             g.drawText (text,
-                        juce::Rectangle<float> (r.getX() + 1.0f, r.getBottom() - kAxisH,
+                        juce::Rectangle<float> (r.getX() + 1.0f, r.getBottom(),
                                                 r.getWidth() - 2.0f, kAxisH - 1.0f),
                         juce::Justification::centredLeft, false);
         }
