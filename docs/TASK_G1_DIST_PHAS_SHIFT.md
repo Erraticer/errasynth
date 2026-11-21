@@ -1,4 +1,8 @@
-# G1 —— DIST · PHAS · SHIFT
+# G1 —— DIST · PHASER · F.SHIFT
+
+> **短名已改（2026-11-21）**：CHOR→CHORUS、FLAN→FLANGER、PHAS→PHASER、
+> REV→REVERB、SHIFT→F.SHIFT、F.FX→FILTER。文件名不变，正文里的旧名按此表读。
+> 改名为什么安全、探针要同步哪几处，见 `HANDOFF_THREE_WAY_SPLIT.md` 第七节。
 
 > 先读 `docs/HANDOFF_THREE_WAY_SPLIT.md` 的第一、三、四、五、六节（切法 / 公共层锁 /
 > 轮次 / 判据 / 禁令）。本文只写你这三只踏板的现状和待办。
