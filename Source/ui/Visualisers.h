@@ -21221,8 +21221,11 @@ namespace osui
         void setEditable (bool on) override
         {
             EngineView::setEditable (on);
-            setIdleTip (on ? "The comb: one tooth per 1 / delay Hz, so more teeth mean a"
-                             " shorter delay - the spacing is printed under it"
+            //  Rewritten with the picture (2026-11-21): the old line promised
+            //  "one tooth per 1 / delay Hz ... the spacing is printed under it",
+            //  which stopped being true when the teeth went.
+            setIdleTip (on ? "The comb: drag the dot for delay and feedback, a stem for the"
+                             " sweep - wheel on the dot for the stereo offset"
                            : "The comb the flanger makes, from its own feedback and delay frequency");
         }
 
@@ -21471,8 +21474,16 @@ namespace osui
                 repaint (header_.toNearestInt());
             }
 
+            //  Chip first, then the picture's own handle, then nothing. Without
+            //  the two else-branches the hand cursor stayed behind after the
+            //  pointer left a chip, and the stems - newly reachable along their
+            //  whole height - had no cursor of their own.
             if (i >= 0)
                 setMouseCursor (juce::MouseCursor::PointingHandCursor);
+            else if (hovered() >= 0)
+                setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+            else
+                setMouseCursor (juce::MouseCursor::NormalCursor);
         }
 
         void mouseExit (const juce::MouseEvent& e) override
@@ -21569,7 +21580,11 @@ namespace osui
             if (named)
                 spectrum_.draw (g, body, body.getBottom(), accent_.base, 2.0f, false);
 
-            fxview::drawShaderGrid (g, body);
+            //  The grid, on this picture's own window: `drawShaderGrid`'s
+            //  defaults are the F.FX comb model's (-6..+30), and a grid whose
+            //  0dB sits at 83% under a curve whose 0dB sits at 50% is two
+            //  horizontal lines both claiming to be zero.
+            fxview::drawShaderGrid (g, body, (double) kDbBot, (double) kDbTop);
 
             //  ---- 2. the reach the notches travel over ------------------------
             //  Two stems, as PHAS draws its own: a stem spans the picture and
@@ -21609,13 +21624,18 @@ namespace osui
 
             //  ---- 3a. under the curve ------------------------------------------
             //  Sealed to the 0dB line, so the shape has a body.
-            {
-                const float half = 0.5f * (k.x0 + k.x1);
-                g.setGradientFill (juce::ColourGradient (
-                    accent_.base.withAlpha (0.012f), half, k.baseY(),
-                    accent_.base.withAlpha (0.100f), half, body.getBottom(), false));
-                g.fillPath (mainCurve.fill);
-            }
+            //
+            //  ★ A flat wash, not PHAS's downward gradient (2026-11-21). That
+            //  one ran 0.012 at the line to 0.100 at the bottom edge, which is
+            //  where a phaser's ink is. A comb's peaks are on the *other* side
+            //  of the line, up where the gradient had already faded to nothing,
+            //  so the body this layer exists for was invisible at every setting
+            //  and the curve read as a bare hairline over an empty frame. One
+            //  alpha has no direction to be wrong about, and it now covers the
+            //  peak bodies - which is what makes the ripple look like volume
+            //  rather than a wiggle.
+            g.setColour (accent_.base.withAlpha (0.070f));
+            g.fillPath (mainCurve.fill);
 
             //  ---- 4. the right lane --------------------------------------------
             //
@@ -21819,11 +21839,27 @@ namespace osui
         static constexpr float kHeaderH = 18.0f;    // the two chips
         static constexpr float kChipGap = 5.0f;
 
-        //  The window the curve is read in: 2dB a pixel, 0dB a third of the way
-        //  down. The same numbers as PHAS's Geom, because the two pictures sit
-        //  one above the other on this page and a reader compares them.
-        static constexpr float kDbTop = 18.0f;
-        static constexpr float kDbBot = -30.0f;
+        //  The window the curve is read in: 48 dB, 0dB dead centre.
+        //
+        //  ★ Not PHAS's 18..-30 (2026-11-21, erra: "整体上下的位置不是很居中,
+        //  无论是上方小框还是底下的大框"). That window puts 0dB a third of the
+        //  way *down* because a phaser's ink hangs below the line - its notch is
+        //  the shape, and -16dB at the default is what the lower two thirds are
+        //  there for. A comb's ink is the other way round: measured off this
+        //  view's own curve, feedback 0.5 gives +5.0/-2.9 dB and feedback 1.0
+        //  gives +28/-2.4, so the peaks are what grows and 0dB is the *middle*
+        //  of the drawing, not a shelf near its top. Copying the phaser's
+        //  numbers left 62% of the picture under the line and a ripple pinned
+        //  to the upper third - exactly what erra was looking at.
+        //
+        //  The span stays 48 dB, so the two pedals still read at the same
+        //  dB-per-pixel and a shape can be compared across them; only the
+        //  centre moved. `drawShaderGrid` is given the same two numbers, which
+        //  it was not before: the grid was drawing its own 0dB line at the
+        //  default -6..+30 (83% of the way down) while layer 5 drew the curve's
+        //  at 37.5%, i.e. two different "0 dB" on one picture.
+        static constexpr float kDbTop = 24.0f;
+        static constexpr float kDbBot = -24.0f;
 
         struct Geom
         {
@@ -22049,6 +22085,42 @@ namespace osui
         }
 
         //  ---- the handles ----------------------------------------------------
+        //  ★ Where a hand has to land. Without this override the base class's
+        //  12px circle around each grab's own point is the whole target, and for
+        //  a stem that point is `(stemX, baseY)` - the middle of the picture,
+        //  which is the one place on that line where nothing is drawn: the only
+        //  marks on it are the two end blocks, at the ends. erra, 2026-11-21:
+        //  "两边的这个线应该是表示depth的，但是不可拖动" - the stems were drawn,
+        //  hooked up in `rebuildGrabs` and written by `moveGrab`, and ungrabbable
+        //  everywhere a hand would aim.
+        //
+        //  This is PHAS's answer (FxPhaserView::grabAt), and it is the one thing
+        //  the rewrite did not carry over: the dot keeps a box around itself,
+        //  tested first because the stems pass behind it, and a stem's reach is
+        //  the whole height and 10px across.
+        int grabAt (juce::Point<float> p) const override
+        {
+            if (grabs().empty())
+                return -1;
+
+            const auto at = grabs()[0].at;
+            if (std::abs (p.x - at.x) <= 16.0f && std::abs (p.y - at.y) <= 13.0f)
+                return 0;
+
+            int best = -1;
+            float bestDx = 10.0f;
+            for (int i = 1; i < (int) grabs().size(); ++i)
+            {
+                const float dx = std::abs (p.x - grabs()[(size_t) i].at.x);
+                if (dx <= bestDx)
+                {
+                    bestDx = dx;
+                    best = i;
+                }
+            }
+            return best;
+        }
+
         void rebuildGrabs() override
         {
             //  A bypassed pedal shows no handles: the dot stands on the 0dB line
@@ -22083,6 +22155,48 @@ namespace osui
             }
 
             setGrabs (std::move (g));
+
+            //  ---- the stems' reach, proved from inside -------------------------
+            //  One shot, on the first rebuild with three handles. The pointer
+            //  reaches this app's components in about one run in three on this
+            //  machine, so "a hand on the stem widens the band" has to be
+            //  answerable without it: the geometry the drag is tested against
+            //  (grabAt) at three heights on the line, and the number the drag
+            //  writes (moveGrab, out and back).
+            //
+            //  The heights are the point. The base class reaches 12px around the
+            //  grab's own point, so a press at the top of a stem measured -1 and
+            //  the control was dead everywhere it looked grabbable; a check that
+            //  only asked about `hs[i].at` would have passed in that build.
+            if (! stemCheck_ && std::getenv ("ERRA_FX_SELFTEST") != nullptr
+                && grabs().size() >= 3 && ! plot_.isEmpty())
+            {
+                stemCheck_ = true;
+
+                const auto hs = grabs();
+                const auto body = pictureFrame();
+                juce::String line ("combstem  dot " + juce::String (grabAt (hs[0].at)));
+
+                for (int i = 1; i < (int) hs.size(); ++i)
+                {
+                    const float x = hs[(size_t) i].at.x;
+                    line += "  [" + juce::String (i)
+                          + " top " + juce::String (grabAt ({ x, body.getY() + 2.0f }))
+                          + " mid " + juce::String (grabAt ({ x, k.baseY() }))
+                          + " bot " + juce::String (grabAt ({ x, body.getBottom() - 2.0f }))
+                          + " off " + juce::String (grabAt ({ x + 18.0f, body.getY() + 2.0f })) + "]";
+                }
+
+                const float d0 = engineRawValue (proc_, "flanger_mod_depth");
+                moveGrab (1, { 30, 0 });                        // short end, pulled in
+                const float d1 = engineRawValue (proc_, "flanger_mod_depth");
+                moveGrab (1, { -30, 0 });                       // ... and put back
+                const float d2 = engineRawValue (proc_, "flanger_mod_depth");
+
+                moddrag::trace (line + "  depth " + juce::String (d0, 4)
+                                + " -> " + juce::String (d1, 4)
+                                + " -> " + juce::String (d2, 4));
+            }
         }
 
         bool moveGrab (int h, juce::Point<int> delta) override
@@ -22258,6 +22372,7 @@ namespace osui
         fxview::SpectrumScope spectrum_;        juce::Rectangle<float> header_;
         int hot_ = -1;
         bool selftest_ = false;        // the chips' check, once
+        bool stemCheck_ = false;       // the stems' reach, once
         RowKey rowKey_;
         Settings shown_;
     };
