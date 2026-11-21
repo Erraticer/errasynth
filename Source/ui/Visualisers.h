@@ -21618,6 +21618,8 @@ namespace osui
                 }
             }
         }
+            }
+        }
 
         int chipAt (juce::Point<float> p) const { return chips_.at (p); }
 
@@ -22051,6 +22053,27 @@ namespace osui
             g.setColour (accent_.base.withAlpha (0.95f * lit));
             g.fillEllipse (juce::Rectangle<float> (7.0f, 7.0f)
                              .withCentre ({ xNow, travelYFor (pl) }));
+
+            //  Once, and only when there is a trace to report: the numbers a
+            //  screenshot cannot give - how many frames landed inside the
+            //  window, and how tall the strip actually is.
+            if (moddrag::traceEnabled() && travelN_ > 8)
+            {
+                static bool traced = false;
+                if (! traced)
+                {
+                    traced = true;
+                    moddrag::trace ("combtraveldraw  w " + juce::String (r.getWidth(), 1)
+                                    + "  h " + juce::String (r.getHeight(), 1)
+                                    + "  top " + juce::String (top, 1)
+                                    + "  bot " + juce::String (bot, 1)
+                                    + "  samples " + juce::String (travelN_)
+                                    + "  pos " + juce::String (pl, 3)
+                                    + "  posR " + juce::String (pr, 3)
+                                    + "  nowY " + juce::String (travelYFor (pl), 1)
+                                    + "  win " + juce::String (kTravelSeconds, 2) + "s");
+                }
+            }
         }
 
         //  ---- the loop, drawn -------------------------------------------------
@@ -22086,7 +22109,7 @@ namespace osui
 
             for (int i = 0; i < kLoopBars; ++i)
             {
-                const float h = juce::jmax (1.0f, maxH * std::pow (mag, (float) i));
+                const float h = juce::jmax (2.0f, maxH * std::pow (mag, (float) i));
                 const bool flip = fb < 0.0f && (i % 2) == 1;
                 const float x = r.getX() + slot * (float) i + (slot - bw) * 0.5f;
 
@@ -22192,12 +22215,12 @@ namespace osui
         static constexpr float kChipGap = 5.0f;
         //  The stereo phase's rail, along the top of the picture (see railRect).
         static constexpr float kRailH   = 13.0f;
-        //  The corridor: the delay's own travel, drawn as a track with two
-        //  walls. Twenty-two is what is left of the picture's height after the
-        //  curve, the rail and the decade names, and it is the smallest strip
-        //  where a 7px ball, two 12px walls and one line of milliseconds still
-        //  read as three separate things.
-        static constexpr float kCorrH   = 22.0f;
+        //  The corridor: the delay's own travel, drawn as a strip across time.
+        //  Thirty rather than the twenty-two it was as a single-row track: a
+        //  trace whose amplitude is its *reading* needs the height, because at
+        //  depth 50% it only uses half of it - 22px of strip is 7px of visible
+        //  swing, which is a line rather than a wave.
+        static constexpr float kCorrH   = 30.0f;
         //  The feedback loop's own strip, sharing the corridor's line. Twelve
         //  bars at 20px each, plus the 8 on the left that separates the two
         //  readings - 252 is what the right-hand end of a 954px picture costs,
