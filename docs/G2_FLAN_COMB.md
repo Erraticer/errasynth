@@ -423,3 +423,9 @@ combloop        fb 0.500  mag 0.500  barH 25.0  h1 25.0  h4 3.13  h8 0.20  trips
   `header_` 窄于 120px 时不画，那时这两个参数在页面上就没有控件了（引擎里还在，自动化
   和宿主面板仍能改）。这是 `delayLayout()` 早就接受的同一笔交易 —— 抽屉关着时它也只有
   图上那一行。
+- **抽屉里的 RATE 现在按 sync 出现/消失**（2026-11-21，CellGate）：sync=0 有五格
+  带一颗活的 Hz 旋钮，Tempo/Dotted/Triplet 下只有四格 —— 因为 `flanger_frequency`
+  在那三档下根本没人读（`TempoChooser::process` 只在 sync==0 时取它）。不往那格塞
+  一份 division 列表，是因为头行那颗 chip 本身就是控件（`openList()` 用引擎自己的
+  标签表摆出十一档），再摆一份就是 2026-11-20 刚去重掉的东西。
+  代价：抽屉开着且 sync≠0 时，"改速度"要去点图左上角那颗 chip，不是抽屉里的旋钮。
