@@ -1994,6 +1994,43 @@ namespace fxpedals
                 };
             }
 
+            //  And the per-cell gates, one level down (CellGate): the flanger
+            //  declares a Hz dial and a division list in the same slot and the
+            //  source decides which one is the rate. Suffix-matched, like every
+            //  other name comparison in this file, so a gate never has to know
+            //  the pedal's prefix.
+            for (const auto& gate : groupSpec.cellGates)
+            {
+                if (! juce::String (name).endsWith (juce::String ("_") + gate.param))
+                    continue;
+
+                auto* proc = &proc_;
+                const std::string gateName = gate.gateParam;
+                const std::vector<int> gateValues = gate.gateValues;
+                auto asks = [proc, gateName, gateValues]
+                {
+                    const int v = juce::roundToInt (engineRawValue (*proc, gateName));
+                    return std::find (gateValues.begin(), gateValues.end(), v)
+                           != gateValues.end();
+                };
+
+                //  Both a group gate and a cell gate on one cell is not used
+                //  today, but "one of the two says no" is the only answer that
+                //  cannot offer a dead knob, so they are ANDed rather than the
+                //  second quietly overwriting the first.
+                if (cell.visible)
+                {
+                    auto groupGate = cell.visible;
+                    cell.visible = [groupGate, asks] { return groupGate() && asks(); };
+                }
+                else
+                {
+                    cell.visible = asks;
+                }
+
+                break;
+            }
+
             //  The one enum that gets a list instead of a dropdown. Four rows
             //  need room, so the cell also takes the drawer's full height - see
             //  DetailCell::fullRows, which is what buys the rows their 24px.

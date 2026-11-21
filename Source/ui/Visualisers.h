@@ -20991,13 +20991,90 @@ namespace osui
         {
             if (corrShown() && shown_.running && isShowing())
             {
-                pushTravel (shown_);
+                //  ★ The engine's own number, read here rather than reused from
+                //  `shown_`. `shown_` is the editor's poll, ~10Hz, so pushing
+                //  it sixty times a second would draw a staircase of nine steps
+                //  and call it 60Hz - the trace would be smooth-looking and
+                //  wrong about the rate, which is the one thing it is for. One
+                //  atomic read of the published delay, sixty times a second, is
+                //  the whole cost.
+                //
+                //  Zero until the engine has run a block, and 1000/0 is not a
+                //  delay - it is a full-height spike on every launch. `shown_`
+                //  has already been through that fallback, so it is the one to
+                //  borrow from while the engine has nothing to say.
+                const float hz = fxview::statusValue (proc_, "flanger_delay_frequency");
+                pushTravel (hz > 20.0f ? hz : shown_.delayHz);
                 repaint (corrRect().toNearestInt());
+
+                //  ★ Once a second, and only under ERRA_FX_SELFTEST: what the
+                //  screenshot cannot say - how many frames actually landed in
+                //  the window, how far the trace swings, and how many times it
+                //  turned round. Flips is the honest reading of "is the rate on
+                //  this picture": at 4Hz a one-second window must turn ~8 times
+                //  (four cycles, two turns each), at 0.25Hz once or not at all.
+                //  A count of samples alone cannot tell 60Hz from a fast poll
+                //  with a stuck value, which is exactly the trap this strip has
+                //  already fallen into twice.
+                if (moddrag::traceEnabled() && ++tickCount_ >= 60)
+                {
+                    tickCount_ = 0;
+                    moddrag::trace ("combtick  n " + juce::String (travelN_)
+                                    + "  span " + juce::String (travelSpan(), 3)
+                                    + "  flips " + juce::String (travelFlips())
+                                    + "  hz " + juce::String (shown_.delayHz, 1)
+                                    + "  centerMs " + juce::String (shown_.centerMs, 2)
+                                    + "  win " + juce::String (kTravelSeconds, 2) + "s");
+                }
             }
             else
             {
                 stopTimer();
             }
+        }
+
+        //  The window's swing, in the same 0..1 the trace is stored in, and the
+        //  number of times it changed direction while travelling through it.
+        //  Both over the samples inside kTravelSeconds, oldest first.
+        float travelSpan() const
+        {
+            const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
+            float lo = 2.0f, hi = -1.0f;
+            for (int i = 0; i < travelN_; ++i)
+            {
+                const int idx = (travelHead_ - 1 - i + 2 * kTravelN) % kTravelN;
+                if (now - travelAt_[idx] > kTravelSeconds)
+                    break;
+                lo = juce::jmin (lo, travelPos_[idx]);
+                hi = juce::jmax (hi, travelPos_[idx]);
+            }
+            return hi >= lo ? hi - lo : 0.0f;
+        }
+
+        int travelFlips() const
+        {
+            const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
+            int flips = 0, dir = 0;
+            float prev = 0.0f;
+            bool have = false;
+            for (int i = 0; i < travelN_; ++i)
+            {
+                const int idx = (travelHead_ - 1 - i + 2 * kTravelN) % kTravelN;
+                if (now - travelAt_[idx] > kTravelSeconds)
+                    break;
+                if (! have) { prev = travelPos_[idx]; have = true; continue; }
+                const float diff = travelPos_[idx] - prev;
+                prev = travelPos_[idx];
+                //  1e-4 of the travel is a fifth of a pixel on a 30px strip:
+                //  below that the direction is noise, not motion.
+                if (std::abs (diff) < 1.0e-4f)
+                    continue;
+                const int d = diff > 0.0f ? 1 : -1;
+                if (dir != 0 && d != dir)
+                    ++flips;
+                dir = d;
+            }
+            return flips;
         }
 
         //  Editable from the two numbers the comb is solved out of. Across is
@@ -21594,7 +21671,7 @@ namespace osui
             //  flat line at wherever it stopped.
             if (s.running && corrShown())
             {
-                pushTravel (s);
+                pushTravel (s.delayHz);
                 if (! isTimerRunning())
                     startTimerHz (60);
             }
@@ -22174,17 +22251,33 @@ namespace osui
 
         static constexpr double kTravelSeconds = 1.0;
 
-        //  `mod_depth` scales the delay by 1 ± depth (flanger_module.cpp:70-73),
-        //  so the two ends of the travel are the centre delay times those - in
-        //  milliseconds, linear, because the triangle drives the delay linearly
-        //  and not its log.
+        //  `mod_depth` scales the delay by 1 ± depth around the centre
+        //  (flanger_module.cpp:70-73), so the two ends of the travel are that
+        //  centre times those - in milliseconds, linear, because the triangle
+        //  drives the delay linearly and not its log.
+        //
+        //  The centre is `centerMs`, read off `flanger_center`, and NOT
+        //  1000/delayHz - see the note on Settings::centerMs for what asking
+        //  the moving value where it is allowed to move costs.
+        //
+        //  ★ And the engine does not scale the whole delay: flanger_module.cpp
+        //  :72 scales `delay - kModulationDelayBuffer` and adds the buffer back,
+        //  with the buffer at 0.5ms (flanger_module.h:29). So the travel is
+        //  symmetric about the centre but only (c - 0.5ms) wide either side -
+        //  at the default centre of note 64 that is 2.53ms of half-travel
+        //  rather than 3.03. Leaving the half millisecond out would draw every
+        //  trace 20% too shallow, and a trace that is a fifth too shallow is
+        //  exactly as wrong as one that is flat.
         juce::Point<double> corrSpan() const
         {
-            const double f0 = juce::jmax (1.0, (double) shown_.delayHz);
+            const double c  = juce::jmax (0.01, (double) shown_.centerMs);
             const double d  = (double) juce::jlimit (0.0f, 0.9f, shown_.modDepth);
-            const double c  = 1000.0 / f0;
-            return { c * (1.0 - d), c * (1.0 + d) };
+            const double b  = (double) kModBufferMs;
+            const double hw = juce::jmax (0.0, c - b) * d;
+            return { c - hw, c + hw };
         }
+
+        static constexpr double kModBufferMs = 0.5;
 
         //  A delay as a fraction of the travel: 0 at the short end, 1 at the
         //  long one. The trace is stored in this unit rather than in pixels, so
@@ -22272,6 +22365,22 @@ namespace osui
             //  thing on this picture that says the comb is moving rather than
             //  just where it stopped.
             float modDepth = 0.0f;
+            //  ★ The *unmodulated* delay, in milliseconds, solved from
+            //  `flanger_center` - and the corridor's vertical axis is measured
+            //  against this, not against `delayHz`.
+            //
+            //  It took a flat trace to find this one. `delayHz` is the delay
+            //  the engine published *this block*, i.e. after the LFO moved it,
+            //  and `corrSpan()` used to build the two ends of the travel by
+            //  scaling that same moving value: span = [c(1-d), c(1+d)] with
+            //  c = 1/delayHz. Substitute and every sample lands at exactly
+            //  0.5 - the trace is pinned to the middle of its own axis by
+            //  construction, at any rate, any depth, any length of history.
+            //  The self-test said so in a way that was easy to skim past:
+            //  `pos 0.500`, to three decimals, on the first frame and on every
+            //  frame. A fraction of the travel has to be measured against the
+            //  travel, and the travel is what the centre says it is.
+            float centerMs = 0.0f;
             bool running = true;
 
             bool sameAs (const Settings& o) const
@@ -22281,7 +22390,7 @@ namespace osui
                     && near (mix, o.mix) && near (delayMidi, o.delayMidi)
                     && near (delayMidiRight, o.delayMidiRight)
                     && near (delayHz, o.delayHz) && near (delayHzRight, o.delayHzRight)
-                    && near (modDepth, o.modDepth)
+                    && near (modDepth, o.modDepth) && near (centerMs, o.centerMs)
                     && running == o.running;
             }
         };
@@ -22316,6 +22425,14 @@ namespace osui
             s.modDepth = juce::jlimit (0.0f, 1.0f,
                                        fxview::liveValue (proc_, "flanger_", "flanger_mod_depth"));
 
+            //  The centre the travel is measured about: flanger_module.cpp:71
+            //  solves the delay out of the note, so 1000/hzForMidiNote(center)
+            //  is the same number the engine starts from - before its LFO
+            //  touches it, which is the whole point of storing it here.
+            s.centerMs = (float) (1000.0 / juce::jmax (1.0, (double) filterdraw::hzForMidiNote (
+                                       (double) fxview::liveValue (proc_, "flanger_",
+                                                                   "flanger_center"))));
+
             // comb_filter.cpp:144-148 with kMaxFeedback 1. The sqrt is the
             // engine's own normalisation, not a fudge: it is what makes the
             // drawn notch depth match the audible one.
@@ -22339,11 +22456,11 @@ namespace osui
         //  draw anyway. Stored as a fraction of the span plus a wall-clock time,
         //  so the trace survives a resize and a depth change without a rewrite:
         //  0.7 of the way between the walls means the same thing at any depth.
-        void pushTravel (const Settings& s)
+        void pushTravel (float hz)
         {
             const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
 
-            travelPos_[travelHead_] = travelPosFor (s.delayHz);
+            travelPos_[travelHead_] = travelPosFor (hz);
             travelAt_[travelHead_]  = now;
 
             travelHead_ = (travelHead_ + 1) % kTravelN;
@@ -22353,7 +22470,7 @@ namespace osui
             //  view hidden, or the editor asleep: joining the two sides of that
             //  jump with a straight line would draw a sweep that never happened.
             //  Dropping back to one sample is cheaper than teaching the path to
-            //  break, and at 30Hz it recovers before the eye does.
+            //  break, and at 60Hz it recovers before the eye does.
             if (travelN_ > 1
                 && now - travelAt_[(travelHead_ - 2 + kTravelN) % kTravelN] > 0.35)
                 travelN_ = 1;
@@ -22362,14 +22479,15 @@ namespace osui
         fxview::SpectrumScope spectrum_;
         fxview::ChipRow chips_;
 
-        //  The travel's own history. 128 frames is over four seconds at the
-        //  editor's 30Hz poll and the window drawn is one, so a single hitch
-        //  shortens the trace rather than emptying it.
+        //  The travel's own history. 128 frames is just over two seconds at
+        //  60Hz and the window drawn is one, so a single hitch shortens the
+        //  trace rather than emptying it.
         static constexpr int kTravelN = 128;
         std::array<float,  kTravelN> travelPos_ {};
         std::array<double, kTravelN> travelAt_  {};
         int travelHead_ = 0;
         int travelN_ = 0;
+        int tickCount_ = 0;            // frames since the last self-test line
         juce::Rectangle<float> header_;
         int hot_ = -1;
         bool selftest_ = false;        // the chips' check, once
