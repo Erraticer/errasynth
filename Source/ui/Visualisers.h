@@ -22403,6 +22403,7 @@ namespace osui
         {
             EngineView::setEditable (on);
             setIdleTip (on ? "Drag the dot for centre and feedback, either stem for the sweep's width"
+                             " - wheel on the dot for the stereo offset, on a stem for the notch count"
                            : "The all-pass notches the phaser makes, from its own frequency and feedback");
         }
 
@@ -22601,6 +22602,49 @@ namespace osui
                                 + "  back " + juce::String (d2, 2)
                                 + "  (" + (d1 < d0 - 0.2f ? "narrower" : "NOT NARROWER") + ")");
             }
+
+            //  ---- the wheel's self-check ---------------------------------------
+            //  Same argument as the stems': the pointer reaches this app's
+            //  components in about one run in three, so "a wheel on the dot moves
+            //  the offset and a wheel on a stem moves the blend" has to be
+            //  answerable from inside. What could go wrong here is not subtle but
+            //  it is silent - the two handles crossed, or a step that lands on a
+            //  parameter the pedal does not have (nudge returns false and the
+            //  wheel does nothing at all, which on a screenshot looks exactly
+            //  like a wheel nobody turned).
+            //
+            //  Each one is put back to the value it was read at, not nudged back:
+            //  ±3 notches of a float step do not cancel to the bit, and this runs
+            //  on a live patch.
+            if (! wheeled_ && std::getenv ("ERRA_FX_SELFTEST") != nullptr
+                && grabs().size() >= 2)
+            {
+                wheeled_ = true;
+
+                const float off0 = engineRawValue (proc_, "phaser_phase_offset");
+                const float blend0 = engineRawValue (proc_, "phaser_blend");
+
+                wheelGrab (1, 3);                                   // a stem: blend
+                const float blendAfterStem = engineRawValue (proc_, "phaser_blend");
+                const float offAfterStem   = engineRawValue (proc_, "phaser_phase_offset");
+
+                wheelGrab (0, 3);                                   // the dot: offset
+                const float off1 = engineRawValue (proc_, "phaser_phase_offset");
+                const float blendAfterDot = engineRawValue (proc_, "phaser_blend");
+
+                proc_.setControlValue ("phaser_phase_offset", (vital::mono_float) off0);
+                proc_.setControlValue ("phaser_blend", (vital::mono_float) blend0);
+                syncFromEngine();
+
+                moddrag::trace ("fxphaswheel  off " + juce::String (off0, 4)
+                                + " -> " + juce::String (off1, 4)
+                                + "  blend " + juce::String (blend0, 3)
+                                + " -> " + juce::String (blendAfterStem, 3)
+                                + "  (dot left blend at " + juce::String (blendAfterDot, 3)
+                                + ", stem left off at " + juce::String (offAfterStem, 4)
+                                + ")  step " + juce::String (kOffsetPerNotch, 3)
+                                + "/" + juce::String (kBlendPerNotch, 3));
+            }
         }
 
         //  A wider-than-tall reach for the dot, for the shape it is drawn in
@@ -22661,6 +22705,86 @@ namespace osui
 
             return fxdrag::apply (grabs()[(size_t) h].axes, delta, plot_, proc_);
         }
+
+        //  ---- the third number each handle carries: the wheel ----------------
+        //
+        //  `phaser_phase_offset` and `phaser_blend` are both *drawn* here and
+        //  both were unreachable from the picture: the band between the lanes
+        //  (layer 4a) and the L/R pair are the offset, the notch count is the
+        //  blend, and until now the only way to move either was the drawer's
+        //  two dials (phaserLayout()'s SHAPE group). That is the same gap
+        //  `phaser_mod_depth`'s stems closed on 2026-11-21, and the same slot
+        //  the other five pedals fill: `EngineView::wheelGrab`, which the base
+        //  class calls after its own `grabAt` - so one notch over a handle that
+        //  is already there is a second parameter, and the hit box needs no
+        //  second definition.
+        //
+        //  Which handle gets which is not a coin toss:
+        //
+        //    · the dot stands where the *left* lane's notches are, and the
+        //      offset is where the *right* lane's sit against it - the width of
+        //      the band in 4a is exactly that distance, and the L/R letters are
+        //      it again in one dimension. A wheel on the dot walks the twin lane
+        //      away from the one under the hand: the same "position" gesture the
+        //      drag makes, one lane over.
+        //    · the two stems bound the span the notches travel over, and the
+        //      blend is how many teeth the comb has inside that span (4/8/12
+        //      all-pass stages = 2/4/6 notches, phaser_filter.cpp:64-67). A span
+        //      and a count inside it are one thought: the stems say where the
+        //      teeth may be, the wheel says how many there are.
+        //
+        //  The other pairing is worse in a way a reader would feel: the offset
+        //  is a *distance*, so putting it on a stem that already means "width"
+        //  would be two widths on one handle, and the blend is a count with no
+        //  position at all - there is nothing on the axis for a hand to aim at.
+        //
+        //  Why the wheel and not a drag for the offset in particular: the LFO
+        //  is a *folded* triangle (phaser.cpp:76-77), so one lane separation has
+        //  two offsets that produce it, and a grab point would have to answer
+        //  with one of them - the fold §14.3 describes. A step does not read the
+        //  picture, it adds to the number, so it survives the fold; that is also
+        //  why the comb's `flanger_phase_offset` is on the wheel (FxCombView).
+        //
+        //  One notch is one step, 0.05 of the offset's 0..1 (20 across the
+        //  range) and 0.1 of the blend's 0..2 (20 as well). The offset's step is
+        //  sized on the picture: the parameter moves the right lane's phase by a
+        //  whole cycle, and a cycle of the folded triangle crosses its
+        //  2*depth-semitones span twice - so 0.05 is 0.2*depth semitones, 2.4 to
+        //  4.8 at the stock depth 24, which is 19 to 38 pixels on this axis at
+        //  0.1275 semitones a pixel. One notch is visible without being a jump,
+        //  and the wheel repeats. The blend's steps are uneven in effect on
+        //  purpose: the notch count changes at 0.22 and 1.33 (docs §10.5) and
+        //  between those the teeth only shuffle, so a step there is a crossfade
+        //  rather than a switch.
+        bool wheelGrab (int h, int steps) override
+        {
+            if (h < 0 || h >= (int) grabs().size() || steps == 0)
+                return false;
+
+            const bool ok = h == 0
+                ? fxview::nudge (proc_, "phaser_phase_offset", (float) steps * kOffsetPerNotch)
+                : fxview::nudge (proc_, "phaser_blend", (float) steps * kBlendPerNotch);
+
+            if (! ok)
+                return false;
+
+            syncFromEngine();       // the band, the letters and the notch count
+            return true;
+        }
+
+        //  The wheel is the one thing here a pointer cannot find by hovering the
+        //  shape, so the two handles say it - the delay's and the comb's note.
+        juce::String handleTip (int h) override
+        {
+            if (h < 0 || h >= (int) grabs().size())
+                return {};
+
+            return h == 0 ? "wheel: stereo offset (the dashed lane's distance)"
+                          : "wheel: how many notches (blend 4/8/12 stages)";
+        }
+
+        static constexpr float kOffsetPerNotch = 0.05f;   // 20 notches across 0..1
+        static constexpr float kBlendPerNotch  = 0.10f;   // 20 notches across 0..2
 
         //  A press on the head row is the row's. Without this it falls through to
         //  the plot's own grab test and starts a drag on the dot - which is the
@@ -23722,6 +23846,7 @@ namespace osui
         int hot_ = -1;
         bool selftest_ = false;        // the chips' check, once
         bool swept_ = false;           // the stems' check, once
+        bool wheeled_ = false;         // the wheel's check, once
         RowKey rowKey_;                 // the values `chips_` was built from
     };
 

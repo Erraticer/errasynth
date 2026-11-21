@@ -1045,3 +1045,91 @@ box 14×11** 就正常了。判据：**别用「看不见」去猜没画，先�
 - 第 4/4a/7a 层：`twoLanes` / `lanesApart` 拆成两个条件；`Curve::ys`（每列 clamp
   后的 y）；错位带；L/R 或合并 LR。
 - `setEditable` 的 idle tip：`"Drag the dot for centre and feedback, either stem for the sweep's width"`。
+
+## 15. 2026-11-21：`phase_offset` 与 `blend` 上了滚轮 —— 两个把手各带第三个参数
+
+erra 在图上圈了两处（圆把手、右竖线）问：「我们的 offset 和 blend 是不是还没有手势操作，
+是不是可以分别弄到这两个交互上的滚轮操作上」。
+
+**结论：两个都没有手势，而且滚轮现在落在把手上什么都不做。** PHAS 没有 override
+`EngineView::wheelGrab`，基类的 `mouseWheelMove` 在 `grabAt` 命中后调它，返回 false 就
+静默结束——八个画面里已经有五个在用这个口子（CHOR 的 rate、F.FX 的 Q/drive、EQ 的 Q、
+COMB 的 feedback/phase、DELAY 的 damping），PHAS 是唯一一个空着的。所以这不是新架构，
+是补两个 override。
+
+### 15.1 哪个把手给哪个参数（不是随手分的）
+
+| 把手 | 拖动 | 滚轮 | 为什么 |
+|---|---|---|---|
+| 圆点（0dB 线上） | `phaser_center` × `phaser_feedback` | `phaser_phase_offset` | 点站在**左**声道梳齿的锚上，offset 就是**右**声道梳齿离它多远——4a 的错位带宽、`L`/`R` 两个字母的间距，都是这个距离。滚轮在点上 = 把那条虚线车道推远/拉近，和拖动是同一族的「位置」手势，只是作用于第二条车道 |
+| 两根竖线（扫动带两端） | `phaser_mod_depth` | `phaser_blend` | 竖线是齿能走到的**跨度**，blend 是这段跨度里**有几颗齿**（4/8/12 stages = 2/4/6 个坑）。跨度 + 数量是一件事：竖线说齿可以在哪，滚轮说有几颗 |
+
+反过来的配法更差：offset 本身是「距离/宽度」，放到一根已经表示「宽度」的竖线上，
+就是一个把手上两个宽度；blend 是纯计数，轴上没有任何位置可瞄。
+
+### 15.2 为什么 offset 只能是滚轮，不能是拖动
+
+LFO 是**折叠**三角（`phaser.cpp:76-77`），同一个车道间距对应两个 offset 解。一个可拖的
+落点必须二选一，而选哪个都是错的（§14.3 已经把这个现象写过一遍）。滚轮不读画面、只做
+加法，所以它不受折叠影响——COMB 的 `flanger_phase_offset` 也是出于同一个原因放在滚轮上。
+
+### 15.3 步长
+
+- `phaser_phase_offset`（0..1）：**0.05 / 格**，20 格过全程。这个数是按图算的：
+  参数把右车道的相位推整整一个周期，而折叠三角一个周期要穿越 `2*depth` 半音两遍，
+  所以 0.05 是 `0.2*depth` 半音 = 默认 depth 24 时 2.4~4.8 半音 = 图上 **19~38px**
+  （本页轴 0.1275 半音/px）。一格看得见，又不至于跳。
+- `phaser_blend`（0..2）：**0.1 / 格**，同样 20 格。它的效果本来就是不均匀的——
+  齿数在 0.22 和 1.33 处才跳（§10.5），中间只是齿在挪位置，所以一格常常是交叉淡入而不是换挡。
+
+### 15.4 实测
+
+**内部自检**（`ERRA_FX_SELFTEST=1`，`rebuildGrabs` 里一次性，读写后原值写回）：
+
+```
+fxphaswheel  off 0.3333 -> 0.4833  blend 1.000 -> 1.300
+             (dot left blend at 1.300, stem left off at 0.3333)  step 0.050/0.100
+```
+
+三格 = +0.15 / +0.30，且**点不碰 blend、竖线不碰 offset**——两件事一次说清。
+
+**指针实测**（`_ws/_g1_wheel.py`，窗口内坐标由 `fxgrab` 的把手位置与截图里找到的两根
+竖线解仿射，scale 1.502）：
+
+```
+dot +1 notch    offset 0.200 -> 0.250   blend 1.0 -> 1.0
+dot +3 more     offset 0.250 -> 0.400
+stem +1 notch   blend 1.000 -> 1.100    offset 0.150 -> 0.150
+stem +4 more    blend 1.100 -> 1.500
+stem +5 more    blend 1.500 -> 2.000     （6 个坑）
+```
+
+四格图：`_ws/shots_g1/wheel_gallery.png`（offset 0.20/0.60 与 blend 0/2）。
+
+**探针的坑**：`mouse_event` 的滚轮发给**前台**窗口，不是光标下的窗口，所以探针改用
+`PostMessage(WM_MOUSEWHEEL)` 带屏幕坐标直接投递；即便如此，这台机器上**每四到五个投递的
+事件会丢一个**（和它丢点击是同一个毛病）。所以「一格 = 一步」由内部自检证明，指针只证明
+**接线**（这条线上的滚轮写到这个参数上）。第一版探针还踩了一个：`WM_MOUSEWHEEL` 之后
+没有先投 `WM_MOUSEMOVE`，JUCE 还不知道指针在哪，第一条滚轮事件被吞。
+
+### 15.5 没做的 / 已知的边界
+
+- **没法细调**：基类 `mouseWheelMove` 只把 `±1` 传下来，不带 `mods`，所以没有 shift 微调。
+  要微调得像 DELAY 那样自己 override 拿原始 `deltaY`（DELAY 的 `mouseWheelMove` 就是这么做的）。
+  第一版跟 CHOR / F.FX / EQ 保持一致。
+- **depth 小于 0.5 时没有竖线**，也就没有 blend 的入口（此时图上本来也没有扫动带）。
+  旋钮还在抽屉里。
+- **发现性只有 tooltip**：hover 到把手时提示变成
+  `… , wheel: stereo offset (the dashed lane's distance)` /
+  `… , wheel: how many notches (blend 4/8/12 stages)`，idle tip 也补了一句。
+  这和另外五个画面一样，所以也一样难发现——一致性换来的代价，记在这里。
+
+### 15.6 改动清单
+
+- `FxPhaserView::wheelGrab`：`h==0` → `phaser_phase_offset`，`h>=1` → `phaser_blend`，
+  之后 `syncFromEngine()`（错位带回读 `blend` 派生的 `peak1/3/5`）。
+- `FxPhaserView::handleTip`：两个把手的滚轮说明。
+- `setEditable` 的 idle tip 补「wheel on the dot for the stereo offset, on a stem for the notch count」。
+- `kOffsetPerNotch = 0.05f`、`kBlendPerNotch = 0.10f`。
+- `rebuildGrabs` 增一次性自检（`wheeled_`），输出 `fxphaswheel`。
+- 新增 `_ws/_g1_wheel.py`（含 `--gallery`：指针全程不进画面，拍四格用）。
