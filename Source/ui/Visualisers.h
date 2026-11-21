@@ -11493,8 +11493,14 @@ namespace osui
             //  shape at the resolution the strip can actually show.
             //
             //  Default 0 keeps every other caller byte-identical.
+            //  `outline` is on by default, which is what the equaliser, the
+            //  F.FX pedal, the reverb and the comb all want: a level read off a
+            //  fade is a guess, so they draw the top edge. The phaser is the one
+            //  caller that turns it off (2026-11-21): its own curve is a smooth
+            //  1.6px line and 256 outlined columns behind it read as a second,
+            //  noisier curve rather than as the signal underneath.
             void draw (juce::Graphics& g, juce::Rectangle<float> r, float base,
-                       juce::Colour accent, float minPitch = 0.0f) const
+                       juce::Colour accent, float minPitch = 0.0f, bool outline = true) const
             {
                 if (! lit_)
                     return;
@@ -11549,8 +11555,11 @@ namespace osui
                 //  The top edge on its own, because a level read off a fade is a
                 //  guess: the gradient says "energy is somewhere here", the line
                 //  says where.
-                g.setColour (accent.withAlpha (0.42f));
-                g.strokePath (edge, juce::PathStrokeType (1.0f));
+                if (outline)
+                {
+                    g.setColour (accent.withAlpha (0.42f));
+                    g.strokePath (edge, juce::PathStrokeType (1.0f));
+                }
 
                 g.restoreState();
             }
@@ -22233,14 +22242,20 @@ namespace osui
             //  publishing a cutoff the moment the pedal is off and the status
             //  lane reads an empty buffer as 8Hz - a curve pinned to the far
             //  left of the picture.
-            const float drawNote = shown_.running ? shown_.cutoffNote : shown_.centreNote;
+            //  The band follows the engine's published cutoff, so the curve
+            //  sweeps and `phaser_frequency` has something to show. The card
+            //  does not: 83px of a moving picture is a picture of a moment, and
+            //  what the row of pedals is for is "what does this one do" - the
+            //  same reason the card's copy never asks for the 60Hz timer.
+            const float drawNote = (named && shown_.running)
+                    ? shown_.cutoffNote : shown_.centreNote;
 
             //  ---- 1. the signal ------------------------------------------------
             //  Filled, never stroked: a stroked spectrum draws a sawtooth edge
             //  that reads as a second curve, and at the same weight the eye
             //  cannot tell the sound from the response.
             if (named)
-                spectrum_.draw (g, body, body.getBottom(), accent_.base, 2.0f);
+                spectrum_.draw (g, body, body.getBottom(), accent_.base, 2.0f, false);
 
             fxview::drawShaderGrid (g, body);
 
@@ -22293,7 +22308,8 @@ namespace osui
             //  (1,-1)), so the right comb is a second set of notches somewhere
             //  else. Dashed, because at six notches a solid second line weaves
             //  into the first and the eye reads one thick curve.
-            if (shown_.running && std::abs (shown_.cutoffNoteR - shown_.cutoffNote) > 0.05f)
+            if (named && shown_.running
+                && std::abs (shown_.cutoffNoteR - shown_.cutoffNote) > 0.05f)
             {
                 const Curve right = curveFor (k, shown_.cutoffNoteR);
                 juce::Path dashed;
@@ -22414,9 +22430,14 @@ namespace osui
 
         static Geom plotGeom (juce::Rectangle<float> r)
         {
+            //  12px of breathing room on the band, 3% of the width on the card:
+            //  a fixed 12 would take 29% of an 83px picture and leave the curve
+            //  floating in the middle of its own placemat.
+            const float inset = juce::jmin (12.0f, r.getWidth() * 0.03f);
+
             Geom k;
-            k.x0  = r.getX() + 12.0f;
-            k.x1  = r.getRight() - 12.0f;
+            k.x0  = r.getX() + inset;
+            k.x1  = r.getRight() - inset;
             k.top = r.getY();
             k.bot = r.getBottom();
             return k;
