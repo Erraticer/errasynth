@@ -22455,13 +22455,21 @@ namespace osui
         {
             const int   n     = toothCount();
             const float step  = area.getWidth() / (float) n;
-            const float base  = area.getBottom() - 2.0f;
             const float mag   = std::abs (juce::jlimit (-1.0f, 1.0f, shown_.feedback));
+
+            //  ★ Negative feedback hangs the teeth off the top instead of
+            //  standing them on the floor (2026-11-21). The first version slid
+            //  the whole comb by half a tooth, which is invisible: an even comb
+            //  is periodic, so half a step looks like no step at all. Mirroring
+            //  is the same fact drawn where the eye can see it - -fb puts the
+            //  peaks where the troughs were, and the picture is upside down.
+            const bool  inv   = shown_.feedback < 0.0f;
+            const float base  = inv ? area.getY() + 2.0f : area.getBottom() - 2.0f;
             const float tall  = juce::jmax (6.0f, (area.getHeight() - 6.0f)
                                                    * (0.55f + 0.45f * mag));
-            const float peakY = base - tall;
+            const float peakY = inv ? base + tall : base - tall;
             const float half  = step * 0.34f;
-            const float shift = (phaseCycles + (shown_.feedback < 0.0f ? 0.5f : 0.0f)) * step;
+            const float shift = phaseCycles * step;
 
             juce::Path p;
             for (int i = -2; i <= n + 1; ++i)
@@ -22477,11 +22485,17 @@ namespace osui
             return p;
         }
 
+        //  ⚠ `juce::String (value, 0)` is not "no decimals" - it prints the
+        //  shortest exact form, so 329.63 came out as "329.628 Hz" on the first
+        //  build. Zero decimals has to go through roundToInt.
         static juce::String spacingText (float hz)
         {
             if (hz >= 1000.0f)
-                return juce::String (hz / 1000.0f, hz >= 10000.0f ? 0 : 1) + " kHz";
-            return juce::String (hz, hz >= 100.0f ? 0 : 1) + " Hz";
+                return (hz >= 10000.0f ? juce::String (juce::roundToInt (hz / 1000.0f))
+                                       : juce::String (hz / 1000.0f, 1)) + " kHz";
+
+            return (hz >= 100.0f ? juce::String (juce::roundToInt (hz))
+                                 : juce::String (hz, 1)) + " Hz";
         }
 
         //  The strip the decade names used to live in. The count is `center`,
