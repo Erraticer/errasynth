@@ -346,12 +346,18 @@ namespace osui
     //    difference is timbre, not level. (phaser_feedback is 0..100 and has no
     //    such half, so it is not here.)
     //
-    //    The number is a position, not an amount. distortion_filter_blend and
-    //    phaser_blend are the filter's pass-blend (distortion_module.cpp:51
-    //    DigitalSvf::kPassBlend, phaser.cpp:34 PhaserFilter::kPassBlend), a scan
-    //    across low-pass / band-pass / high-pass. They show as bare 0.00 / 1.00 /
-    //    2.00 - no unit, because the engine gives them none - so "1.00" states
-    //    nothing. frequency_shifter_width is a ratio between the channels where
+    //    The number is a position, not an amount. distortion_filter_blend is the
+    //    filter's pass-blend (distortion_module.cpp:51 DigitalSvf::kPassBlend):
+    //    a scan across low-pass / band-pass / high-pass. It shows as a bare
+    //    0.00 / 1.00 / 2.00 - no unit, because the engine gives it none - so
+    //    "1.00" on its own states nothing.
+    //
+    //    phaser_blend feeds PhaserFilter::kPassBlend too (phaser.cpp:34), but
+    //    the phaser reads that number as a *stage count*, not as a filter type:
+    //    phaser_filter.cpp:64-67 sets peak1 = 1-blend and peak5 = blend-1, so
+    //    0 / 1 / 2 are 4 / 8 / 12 all-pass stages - 2, 4 and 6 notches.
+    //    Measured in docs/G1_PHAS_VORTEX.md §10.5: the count steps at blend
+    //    0.22 and 1.33, and between those the notches only shuffle a few pixels. frequency_shifter_width is a ratio between the channels where
     //    50%, not 0%, is the neutral point. reverb_size is the spacing between
     //    echoes, not the length of the tail: turning it up spreads the echoes
     //    until they stop fusing, which reads as "less reverb", while the tail
@@ -379,8 +385,9 @@ namespace osui
               "Negative values flip the comb's polarity instead of weakening it, "
               "which moves the notches rather than lowering them" },
             { "phaser_blend",
-              "Which response each notch is in: 0.00 low-pass, 1.00 band-pass, "
-              "2.00 high-pass - a position between three types, not an amount" },
+              "How many all-pass stages the notches come from: 0 = 4 stages "
+              "(2 notches), 1 = 8 (4 notches), 2 = 12 (6 notches) - a count, "
+              "not a low/band/high sweep" },
             { "delay_feedback",
               "Negative values flip the polarity of the repeats instead of making "
               "them quieter, which changes the comb rather than the decay" },
