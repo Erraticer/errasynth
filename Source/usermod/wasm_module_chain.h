@@ -176,10 +176,28 @@ class WasmModuleChain : public vital::UserModuleChain {
   //     那一格"，表现为某一列高半个像素，下一帧就过去了。换来的好处是音频
   //     线程上一个 CAS 都没有。
   static constexpr int kTraceDecim = 32;      // ≈0.67 ms @48k
-  static constexpr int kTraceBuckets = 32768;  // ≈21.8 s @48k（最长档 1/1@20BPM 是 12 s）
+  //  ★ 2026-11-21：从 32768 加到 65536（≈43.7 s @48k）。卡片取的是"上一个
+  //    **完整**拍长"，最老的读点在 1+phase 个拍长之前 ⇒ 需要 **两个**拍长的
+  //    历史。最长档 1/1 @ 20 BPM 是 12 s，两个就是 24 s，32K 格（21.8 s）不够；
+  //    不够就只能不画，而"某些档位没有波形"是最难解释的一种缺陷。
+  static constexpr int kTraceBuckets = 65536;
 
+  //   ★★ 2026-11-21 第二版：多存一条**干声**（链的入口）。
+  //
+  //   用户："希望能和曲线对应上……而且能看到曲线降低的地方确实波形低了一块"。
+  //   只有湿声的话，"低了一块"这件事**证明不了** —— 真实素材本来就是忽大忽小
+  //   的，某一段矮到底是 duck 压的，还是那里本来就没声音？两条包络一比就有
+  //   答案了：同一时刻干湿之差 = 这段效果真正拿走的量（实测，不是模型）。
+  //   而且这个差值和素材无关（out = in·g ⇒ wet/dry = g），所以拿鼓、拿人声
+  //   都读得出来。
+  //
+  //   ★ 采的是**链的入口**，不是"这个模块的入口" —— 宿主不知道哪个模块拥有
+  //     这张卡片（wasm 模块没有"我是谁"的口子）。链里只有 DuckShape 一个模块
+  //     时两者相同；前面还串了别的模块时，这条"干声"里含着那些模块的痕迹，
+  //     差值仍然对，只是参照系变成了"整条链之前"。
   struct EnvelopeTrace {
-    const std::atomic<float>* data = nullptr;
+    const std::atomic<float>* data = nullptr;      // 湿（链输出）
+    const std::atomic<float>* dryData = nullptr;   // 干（链输入），同一套下标
     int      size = 0;
     int      decim = kTraceDecim;
     uint64_t written = 0;      // 单调递增；**最新一格是 written-1**，还没写的下一格是 written
@@ -227,10 +245,12 @@ class WasmModuleChain : public vital::UserModuleChain {
 
   // ---- 电平轨迹，见 envelopeTrace()。ctor 里清零，prepare() 里换采样率 ----
   std::array<std::atomic<float>, kTraceBuckets> trace_{};
+  std::array<std::atomic<float>, kTraceBuckets> trace_dry_{};
   std::atomic<uint64_t>        trace_written_{0};   // 音频线程写、UI 读
   std::atomic<double>          trace_sr_{48000.0};
   int   trace_acc_ = 0;      // 音频线程：这一格已经攒了几个样本
-  float trace_peak_ = 0.0f;  // 音频线程：这一格到目前为止的峰值
+  float trace_peak_ = 0.0f;  // 音频线程：这一格到目前为止的峰值（湿）
+  float trace_dry_peak_ = 0.0f;   // 同上，链入口（干）
 
   // Slot -> module, for setParameter().  Audio-thread only, exactly like
   // active_, and for the same reason: both are written in applyCommands() and

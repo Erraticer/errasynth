@@ -143,6 +143,20 @@ class UserModuleHost {
   }
   int findMeter(const std::string& address_or_label) const;
 
+  // ★★ 2026-11-21：让表头**每块都更新**（默认是每 kMeterBlockStride 块）。
+  //
+  //   节流是给"看个大概"的电平表用的：8 块 ≈ 43 ms，人眼看着没问题。但
+  //   duck 卡片的波形是**按相位**摆的 —— 拿滞后 43 ms 的相位去摆刚采到的
+  //   波形，整块图会被转过一个角度（1/16 @ 120 BPM 下一个周期才 125 ms）。
+  //   用户看到的"随节奏走但对不上曲线"就是这个。
+  //
+  //   代价是每块多一次跨 wasm 的读数调用，所以只有**被点名的**模块付这笔钱
+  //   （duck 的 VizBlock 解析到相位表头时会调一次）。任意线程可调：只写一个
+  //   原子，音频线程在块边界读。
+  void setMeterUnthrottled(bool on) {
+    meter_stride_.store(on ? 1 : kMeterBlockStride, std::memory_order_relaxed);
+  }
+
   // 按 address（"/user_fx/drive"）或 label（"drive"）或 varname 找参数序号；找不到 -1
   int findParameter(const std::string& address_or_label) const;
 
@@ -322,6 +336,8 @@ class UserModuleHost {
   std::unique_ptr<std::atomic<float>[]> meter_values_;
   static constexpr int kMeterBlockStride = 8;   // ~47 Hz @ 96k/256
   int meter_blocks_ = kMeterBlockStride;        // 初值 = 立刻读第一块
+  //  节流步长。默认 8 块，setMeterUnthrottled(true) 之后是 1（见上面那段）。
+  std::atomic<int> meter_stride_{kMeterBlockStride};
   std::vector<float>                    gain_curve_;      // 仅音频线程访问
   std::vector<int>                      changed_;         // 仅音频线程访问（已 reserve）
   std::vector<const float*>             wet_ptrs_;        // 宿主通道 → 湿信号缓冲

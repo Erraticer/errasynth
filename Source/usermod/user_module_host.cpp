@@ -294,7 +294,7 @@ bool UserModuleHost::loadFromBytes(const uint8_t* wasm, size_t size, const std::
   } else {
     meter_values_.reset();
   }
-  meter_blocks_ = kMeterBlockStride;
+  meter_blocks_ = meter_stride_.load(std::memory_order_relaxed);
 
   return true;
 }
@@ -804,7 +804,7 @@ void UserModuleHost::process(const float* const* in, float* const* out, int num_
   // 位置在 compute 之后：bargraph 的值是这一块算出来的，先读会差一块。
   // 节流见 kMeterBlockStride —— UI 只有 12 Hz，没必要每块都跨一次 wasm 调用。
   if (meter_values_ && --meter_blocks_ <= 0) {
-    meter_blocks_ = kMeterBlockStride;
+    meter_blocks_ = meter_stride_.load(std::memory_order_relaxed);
     updateMeterCache();
   }
 

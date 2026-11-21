@@ -21,6 +21,8 @@ WasmModuleChain::WasmModuleChain() {
   // 音出来之前会读到垃圾（可能是个巨大的数，波形被压成一条贴边的线）。
   for (auto& slot : trace_)
     slot.store(0.0f, std::memory_order_relaxed);
+  for (auto& slot : trace_dry_)
+    slot.store(0.0f, std::memory_order_relaxed);
 }
 
 WasmModuleChain::~WasmModuleChain() {
@@ -63,9 +65,12 @@ void WasmModuleChain::prepare(double sample_rate, int max_block_size, int oversa
   trace_sr_.store(sample_rate_, std::memory_order_relaxed);
   for (auto& slot : trace_)
     slot.store(0.0f, std::memory_order_relaxed);
+  for (auto& slot : trace_dry_)
+    slot.store(0.0f, std::memory_order_relaxed);
   trace_written_.store(0, std::memory_order_relaxed);
   trace_acc_  = 0;
   trace_peak_ = 0.0f;
+  trace_dry_peak_ = 0.0f;
 
   buf_a_.assign(static_cast<size_t>(kMaxChannels),
                 std::vector<float>(static_cast<size_t>(max_block_size_), 0.f));
@@ -283,6 +288,7 @@ std::vector<int> WasmModuleChain::activeModuleIds() const {
 WasmModuleChain::EnvelopeTrace WasmModuleChain::envelopeTrace() const {
   EnvelopeTrace t;
   t.data       = trace_.data();
+  t.dryData    = trace_dry_.data();
   t.size       = kTraceBuckets;
   t.decim      = kTraceDecim;
   t.written    = trace_written_.load(std::memory_order_acquire);
@@ -427,17 +433,33 @@ void WasmModuleChain::process(const float* const* audio_in, float* const* audio_
   if (audio_out[0] != nullptr && audio_out[1] != nullptr) {
     const float* l = audio_out[0];
     const float* r = audio_out[1];
+    //  ★ 干声参照（链入口），见 EnvelopeTrace 的注释：卡片要证明"这一块是
+    //    被压掉的"，只能拿同一条素材的未压版本去比。入口拿不到就整列记 0，
+    //    UI 那边退化成"没有参照、只画湿声"，而不是画一条假的。
+    const bool   have_dry = audio_in != nullptr && audio_in[0] != nullptr && audio_in[1] != nullptr;
+    const float* dl = have_dry ? audio_in[0] : nullptr;
+    const float* dr = have_dry ? audio_in[1] : nullptr;
     uint64_t w = trace_written_.load(std::memory_order_relaxed);
 
     for (int i = 0; i < num_samples; ++i) {
       const float a = std::max(std::abs(l[i]), std::abs(r[i]));
       if (a > trace_peak_) trace_peak_ = a;
 
+      if (have_dry) {
+        const float d = std::max(std::abs(dl[i]), std::abs(dr[i]));
+        if (d > trace_dry_peak_) trace_dry_peak_ = d;
+      }
+
       if (++trace_acc_ >= kTraceDecim) {
-        trace_[w & (kTraceBuckets - 1)].store(trace_peak_, std::memory_order_relaxed);
+        const size_t idx = static_cast<size_t>(w & (kTraceBuckets - 1));
+        //  先干后湿：湿是"已发布"的那一列（written 在两者之后才前进），
+        //  所以先写的那条最不可能是"半新半旧"里孤零零的那一个。
+        trace_dry_[idx].store(trace_dry_peak_, std::memory_order_relaxed);
+        trace_[idx].store(trace_peak_, std::memory_order_relaxed);
         ++w;
         trace_acc_  = 0;
         trace_peak_ = 0.0f;
+        trace_dry_peak_ = 0.0f;
       }
     }
 
