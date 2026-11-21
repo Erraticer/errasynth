@@ -24557,28 +24557,30 @@ namespace osui
             EngineView::setEditable (on);
             setIdleTip (on ? "Drag the upper dot to move both combs (the shift); drag the lower one"
                              " to move only its own (the width). The rings land the width on 0, 50%"
-                             " or 100%; the wheel sets the range. In the right-hand column: the four"
-                             " rows are range, mix, level and the mono sum, and the curve below them is"
-                             " the echo tail - sideways for its spacing, up and down for its level."
+                             " or 100%; the wheel sets the range. In the right-hand column: the row"
+                             " is the output level - drag up and down - and the switch beside it sums"
+                             " the two channels to mono. The curve below them is the echo tail:"
+                             " sideways for its spacing, up and down for its level."
                            : "Two harmonic combs: where this effect puts the left and right channels'"
                              " partials, over the spectrum coming in");
         }
 
-        //  The right-hand column: four small controls over one curve.
+        //  The right-hand column: one row and a switch, then the curve.
         //
-        //  It was 78px and carried two channel readouts plus a chip. Those two
-        //  readouts are gone - a number that repeats itself every frame belongs
-        //  next to the tooth it describes, and the teeth are drawn - and what
-        //  replaced them is the only part of this effect a frequency axis cannot
-        //  express: the delay line over *time*. The four chips above it are the
-        //  knobs that have no place on an axis either (a range is the axis, a
-        //  mix and a level are gains, a mono sum is a switch).
+        //  It carried four rows until erra looked at it - range, mix, level,
+        //  mono - and two of the four were the picture repeating itself: the
+        //  range *is* the axis (its two ends are labelled 2^range, and the knob
+        //  moves those labels), and the mix is the split the teeth are already
+        //  drawn as. Saying them again in 7px type bought nothing and cost the
+        //  only thing in the column that is not type.
         //
-        //  98px rather than 78 because four chips need two columns at 44px to be
-        //  legible at all, and because the axis loses 2% of 884 rather than 10%
-        //  of a readout nobody can read. Both numbers are measured against the
-        //  pedal card's 962x125, which is where this picture is actually looked
-        //  at.
+        //  What is left is the knob with nowhere else to be read - `level` is
+        //  applied after the mix, so it moves no tooth - and the mono sum, which
+        //  is a switch rather than a value. One 16px row holds both, and the
+        //  curve went from 47px to 103 (see curveRect).
+        //
+        //  Still 98 wide: the axis loses 2% of 884, and the row needs a name, a
+        //  number and a switch side by side to be legible at all.
         static constexpr float kReadoutW = 98.0f;
 
         //  Whether the column exists at all. The drawer's 83px copy is narrower
@@ -24599,20 +24601,21 @@ namespace osui
         static constexpr float kRowR = 0.86f;   // row 2's baseline
 
         //  The handle list, in the order grabAt and moveGrab read it: two lanes,
-        //  four column rows, then the curve. Named rather than written as bare
-        //  integers because the self-check, the hit test and the drag all index
-        //  the same vector and one off-by-one is a knob that moves another knob.
+        //  the column's row and its switch, then the curve. Named rather than
+        //  written as bare integers because the self-check, the hit test and the
+        //  drag all index the same vector and one off-by-one is a knob that moves
+        //  another knob.
         //
         //  There are two numberings here and confusing them is exactly that
-        //  off-by-one: `Chip` counts *which row* (0..3, used for rectangles and
-        //  switches) and the handle index counts *where it sits in grabs()*
-        //  (2..5). The first build of this column returned `kChipRange + i` from
-        //  grabAt, which was 0..3 - the two lane handles - and the self-check
-        //  caught it as `shift-only 0/0->0.000/0.000` with the range at its
-        //  ceiling: every drag on a lane had been written to a chip.
+        //  off-by-one: `Chip` counts *which part of the row* (0..1, used for
+        //  rectangles and switches) and the handle index counts *where it sits in
+        //  grabs()* (2..3). The first build of this column returned
+        //  `kChipRange + i` from grabAt, which was 0..3 - the two lane handles -
+        //  and the self-check caught it as `shift-only 0/0->0.000/0.000` with the
+        //  range at its ceiling: every drag on a lane had been written to a chip.
         static constexpr int kRowGrabs  = 2;
         static constexpr int kChipGrab0 = kRowGrabs;
-        static constexpr int kCurveGrab = kChipGrab0 + 4;   // + kChipCount
+        static constexpr int kCurveGrab = kChipGrab0 + 2;   // + kChipCount
 
         void rebuildGrabs() override
         {
@@ -24653,23 +24656,23 @@ namespace osui
                                     leftIsSpan ? gatePrefix_ + "width" : gatePrefix_ + "shift",
                                     leftIsSpan ? "the width" : "the shift" } };
 
-            //  The four rows of the column, then the curve. `feedback` and
+            //  The column's row and switch, then the curve. `feedback` and
             //  `delay` moved out of a chip and into the curve itself: the chip
             //  was a caption with a handle, and the curve is the same two numbers
             //  drawn as the shape they make - spacing and slope.
             //
+            //  `range` and `dry_wet` have no handle here any more. Neither lost a
+            //  control: the wheel still owns the range (and the axis labels say
+            //  what it is), and the mix still has its dial on the pedal. A row
+            //  that is a second, coarser way to a knob that already has a
+            //  pointer on the card is furniture, not access.
+            //
             //  `blur` and `balance` are deliberately *not* handles. They are drawn
-            //  (a dot's softness, the column's lean) but they are not places, and a
+            //  (a dot's softness, the direction arrow) but they are not places, and a
             //  modifier key per extra parameter is a hidden gesture rather than a
             //  graphical one. They stay on their dials and stay legible here.
             if (readoutShown())
             {
-                g.push_back ({ chipRect (kChipRange).getCentre(),
-                               { gatePrefix_ + "range" },
-                               gatePrefix_ + "range", "the range" });
-                g.push_back ({ chipRect (kChipMix).getCentre(),
-                               { gatePrefix_ + "dry_wet" },
-                               gatePrefix_ + "dry_wet", "the mix" });
                 g.push_back ({ chipRect (kChipLevel).getCentre(),
                                { gatePrefix_ + "level" },
                                gatePrefix_ + "level", "the output level" });
@@ -24704,8 +24707,8 @@ namespace osui
             //  The column before the rows, because it lives outside the axis and
             //  the rows refuse everything past their right edge anyway. Rows are
             //  1.5px of air around their rectangle rather than the pixel-exact
-            //  box, for the same reason the rings are: a 15px strip is a target a
-            //  hand finds, and a hit test that needs the exact 15 is one it misses.
+            //  box, for the same reason the rings are: a 16px strip is a target a
+            //  hand finds, and a hit test that needs the exact 16 is one it misses.
             if (readoutShown() && (int) grabs().size() > kCurveGrab)
             {
                 for (int i = 0; i < (int) kChipCount; ++i)
@@ -24850,45 +24853,22 @@ namespace osui
             return true;
         }
 
-        //  ---- the column's four rows -------------------------------------------
+        //  ---- the column's one row ---------------------------------------------
         //
-        //  One knob each, horizontal only: the row is 90px and the whole travel is
-        //  the row, which is coarse on purpose - the number is printed on the row
-        //  while the hand moves, so the reading comes from the caption rather than
-        //  from aiming.
-        //
-        //  `range` is the exception and gets 0.02 log2-octaves per pixel (a little
-        //  over a semitone and a half) rather than the full row: the row is a
-        //  second way to a knob the wheel already owns, and 90px over 17.6 octaves
-        //  would be a fifth of an octave per pixel.
+        //  `level` only, and it takes `delta.y` rather than the row's width: the
+        //  row is 49px of type and a pointer that slides along it would be
+        //  sliding *through* a name and a number to change one of them. Up is
+        //  louder, and the travel is fixed at 120px rather than the row's own
+        //  height - a control whose whole range fits inside its own target can
+        //  never be hit twice the same way.
         bool moveChip (int which, juce::Point<int> delta)
         {
-            const float w = juce::jmax (20.0f, chipRect (which).getWidth());
+            if (which != kChipLevel || delta.y == 0)
+                return false;
 
-            switch (which)
-            {
-                case kChipRange:
-                    proc_.setControlValue (gatePrefix_ + "range",
-                                           (vital::mono_float) juce::jlimit (-3.321928f, 14.287712f,
-                                                   shown_.rangeLog2 + (float) delta.x * 0.02f));
-                    break;
-
-                case kChipMix:
-                    proc_.setControlValue (gatePrefix_ + "dry_wet",
-                                           (vital::mono_float) juce::jlimit (0.0f, 1.0f,
-                                                   shown_.mix + (float) delta.x / w));
-                    break;
-
-                case kChipLevel:
-                    proc_.setControlValue (gatePrefix_ + "level",
-                                           (vital::mono_float) juce::jlimit (0.0f, 1.0f,
-                                                   shown_.level + (float) delta.x / w));
-                    break;
-
-                default:
-                    return false;
-            }
-
+            proc_.setControlValue (gatePrefix_ + "level",
+                                   (vital::mono_float) juce::jlimit (0.0f, 1.0f,
+                                           shown_.level - (float) delta.y / 120.0f));
             syncFromEngine();
             return true;
         }
@@ -24900,14 +24880,21 @@ namespace osui
         void mouseUp (const juce::MouseEvent& e) override
         {
             if (grabbed_ == kChipGrab0 + kChipMono && pressPos_.getDistanceFrom (e.getPosition()) < 3)
-            {
-                proc_.setControlValue (gatePrefix_ + "mono_input",
-                                       (vital::mono_float) (shown_.monoInput > 0.5f ? 0.0f : 1.0f));
-                syncFromEngine();
-                repaint();
-            }
+                toggleMono();
 
             EngineView::mouseUp (e);
+        }
+
+        //  The switch's whole behaviour, in one place, because the self-check has
+        //  to be able to flick it without a mouse: a check that only proves the
+        //  rectangle answers its own index would pass on a switch that writes
+        //  nothing at all.
+        void toggleMono()
+        {
+            proc_.setControlValue (gatePrefix_ + "mono_input",
+                                   (vital::mono_float) (shown_.monoInput > 0.5f ? 0.0f : 1.0f));
+            syncFromEngine();
+            repaint();
         }
 
 
@@ -24950,14 +24937,10 @@ namespace osui
 
             switch (h - kChipGrab0)
             {
-                //  The tips carry the values because the rows cannot: 90px holds a
-                //  name and a number, not a name and a unit and a direction.
-                case kChipRange: return "full scale " + hzLabel (shown_.fullHz)
-                                        + " - drag sideways, and the axis follows it";
-                case kChipMix:   return "dry " + pctText (1.0f - shown_.mix)
-                                        + " / shifted " + pctText (shown_.mix) + " - drag sideways";
+                //  The tips carry the values because the row cannot: 49px holds a
+                //  name and a number, not a unit and a direction too.
                 case kChipLevel: return "output " + pctText (shown_.level)
-                                        + "% of full gain, after the mix - drag sideways";
+                                        + "% of full gain, after the mix - drag up and down";
                 case kChipMono:  return juce::String (shown_.monoInput > 0.5f ? "on" : "off")
                                         + " - click: sums the two channels before the shifter, so the"
                                           " width has one source to mirror instead of two";
@@ -25330,31 +25313,25 @@ namespace osui
             }
         }
 
-        //  ---- the column: four knobs over one curve ----------------------------
+        //  ---- the column: one row, a switch, and the curve ---------------------
         //
-        //  The four here are the parameters that have no place on a frequency
-        //  axis, and the reason they are here rather than on a strip across the
-        //  top of the picture is measured: the card is 125px tall, and a strip
-        //  costs 20 of them - 16% of the only dimension the teeth use - to draw
-        //  four one-dimensional knobs. In the column they cost nothing the teeth
-        //  wanted: 98px of width is 2% of the axis.
+        //  Two of the four rows went because the picture already said them: the
+        //  range is the axis (its ends are 2^range, and the wheel moves them) and
+        //  the mix is the split the two combs are drawn as. What is left is
+        //  `level` - applied after the mix, so no tooth can show it - and the
+        //  mono sum, which is a switch and has no number to print.
         //
-        //  Each row is name on the left, value on the right, position underneath,
-        //  so a knob can be read without hovering it and grabbed anywhere along
-        //  90x12 of strip rather than at a dot.
+        //  They share one 16px row: the name on the left, the number on the
+        //  right, the switch at the end. No position bar under the type. A bar in
+        //  a 16px row is a scale drawn at the size of its own tick, and erra said
+        //  what it was for - "no scale, dragging up and down is enough".
         void drawReadout (juce::Graphics& g, float alpha)
         {
             if (! readoutShown())
                 return;
 
-            const float r0 = (shown_.rangeLog2 + 3.321928f) / (14.287712f + 3.321928f);
-
-            drawChip (g, kChipRange, "RANGE", tickLabel (shown_.fullHz) + "Hz", r0, alpha);
-            drawChip (g, kChipMix,   "MIX",   pctText (shown_.mix),   shown_.mix,   alpha);
-            drawChip (g, kChipLevel, "LEVEL", pctText (shown_.level), shown_.level, alpha);
-            drawChip (g, kChipMono,  "MONO",  shown_.monoInput > 0.5f ? "on" : "off",
-                      shown_.monoInput, alpha);
-
+            drawLevelRow (g, alpha);
+            drawSwitch (g, alpha);
             drawCurve (g, alpha);
         }
 
@@ -25363,45 +25340,69 @@ namespace osui
             return juce::String (juce::roundToInt (v * 100.0f));
         }
 
-        void drawChip (juce::Graphics& g, int which, const juce::String& name,
-                       const juce::String& value, float at01, float alpha)
+        void drawLevelRow (juce::Graphics& g, float alpha)
         {
-            const auto chip = chipRect (which);
-            const bool hot  = hovered() == kChipGrab0 + which;
+            const auto row = levelRect();
+            const bool hot = hovered() == kChipGrab0 + kChipLevel;
 
             g.setColour (juce::Colour::fromRGB (251, 252, 254)
-                             .withAlpha ((hot ? 0.96f : 0.66f) * alpha));
-            g.fillRoundedRectangle (chip, 3.0f);
+                             .withAlpha ((hot ? 0.96f : 0.62f) * alpha));
+            g.fillRoundedRectangle (row, 3.0f);
 
             g.setColour ((hot ? accent_.base : osui::kBody)
-                             .withAlpha ((hot ? 0.95f : 0.26f) * alpha));
-            g.drawRoundedRectangle (chip, 3.0f, hot ? 1.5f : 1.0f);
+                             .withAlpha ((hot ? 0.95f : 0.24f) * alpha));
+            g.drawRoundedRectangle (row, 3.0f, hot ? 1.5f : 1.0f);
 
-            //  The bar is the position, so the number can be read at a glance
-            //  without reading it: 2px at the bottom edge, inset from the corners
-            //  so it does not fill them.
-            const auto bar = juce::Rectangle<float> (chip.getX() + 3.0f,
-                                                     chip.getBottom() - 4.0f,
-                                                     chip.getWidth() - 6.0f, 2.0f);
-            g.setColour (osui::kBody.withAlpha (0.10f * alpha));
-            g.fillRoundedRectangle (bar, 1.0f);
-            if (at01 > 0.004f)
-            {
-                g.setColour (accent_.base.withAlpha ((hot ? 0.90f : 0.55f) * alpha));
-                g.fillRoundedRectangle (bar.withWidth (bar.getWidth() * juce::jlimit (0.0f, 1.0f, at01)),
-                                        1.0f);
-            }
-
-            const auto text = chip.withTrimmedBottom (4.0f);
             g.setFont (osui::labelFont (7.0f));
 
+            //  Two boxes rather than one string, because the name is grey and the
+            //  number is ink. 26px for the word and the rest for the number is
+            //  what "LEVEL" and "100" measure at 7px: 22 and 14 plus 4px of
+            //  padding each. `drawFittedText` in both, because at 0.98 of full
+            //  size a 1px overflow costs nothing and a clipped "0" reads as 10.
+            const float nameW   = juce::jmin (26.0f, row.getWidth() * 0.6f);
+            const auto  nameBox  = row.withWidth (nameW);
+            const auto  valueBox = row.withTrimmedLeft (nameW);
+
             g.setColour (osui::kOffText.withAlpha (0.80f * alpha));
-            g.drawText (name, text.withTrimmedLeft (4.0f).toNearestInt(),
-                        juce::Justification::centredLeft, false);
+            g.drawFittedText ("LEVEL", nameBox.withTrimmedLeft (4.0f).toNearestInt(),
+                              juce::Justification::centredLeft, 1, 0.80f);
 
             g.setColour (osui::kBodyText.withAlpha ((hot ? 1.0f : 0.88f) * alpha));
-            g.drawText (value, text.withTrimmedRight (4.0f).toNearestInt(),
-                        juce::Justification::centredRight, false);
+            g.drawFittedText (pctText (shown_.level), valueBox.withTrimmedRight (4.0f).toNearestInt(),
+                              juce::Justification::centredRight, 1, 0.80f);
+        }
+
+        //  The mono sum as a switch rather than a row: it has two states, so a
+        //  number and a bar would both be lies about a knob that has none. The
+        //  track fills with the accent when it is on, and the knob sits at the
+        //  end the state is, which is the one convention a 18x10 control can
+        //  carry without a caption.
+        void drawSwitch (juce::Graphics& g, float alpha)
+        {
+            const auto track = switchRect();
+            const bool on  = shown_.monoInput > 0.5f;
+            const bool hot = hovered() == kChipGrab0 + kChipMono;
+
+            g.setFont (osui::labelFont (6.5f));
+            g.setColour (osui::kOffText.withAlpha ((hot ? 0.95f : 0.62f) * alpha));
+            g.drawFittedText ("MONO", monoLabelRect().toNearestInt(),
+                              juce::Justification::centredRight, 1, 0.80f);
+
+            const float r = track.getHeight() * 0.5f;
+            g.setColour ((on ? accent_.base : osui::kBody).withAlpha ((on ? 0.80f : 0.22f) * alpha));
+            g.fillRoundedRectangle (track, r);
+
+            if (hot)
+            {
+                g.setColour (accent_.base.withAlpha (0.95f * alpha));
+                g.drawRoundedRectangle (track, r, 1.2f);
+            }
+
+            const float d = track.getHeight() - 3.0f;
+            const float x = on ? track.getRight() - d - 1.5f : track.getX() + 1.5f;
+            g.setColour (juce::Colours::white.withAlpha ((hot ? 0.99f : 0.92f) * alpha));
+            g.fillEllipse (x, track.getY() + 1.5f, d, d);
         }
 
         //  The delay line over time: the one thing this effect does that a
@@ -25570,16 +25571,13 @@ namespace osui
         //  One rectangle per part, derived here and nowhere else, because the
         //  drawing, the hit test and the drag conversion all need them and the
         //  last two have to agree to the pixel. The column is 98 wide and the
-        //  card's is 121 tall: four chips of 12 with 2 between them take 56, one
-        //  line of air 2, and the curve has the rest - 63px, which is seven
-        //  repeats at 9px spacing and reads without any axis furniture.
+        //  card's is 121 tall: one row of 16, one line of air 2, and the curve
+        //  has the rest - 103px. It had 47 when the column was four rows of type.
         //
-        //  They were 15 with 3 between them, and the comment here used to call
-        //  the leftover 48px "five repeats". Looked at in the card, that was the
-        //  wrong split: four rows of furniture were taking 60% of the column and
-        //  the one part that is a picture had 39%. 12px still holds a 7px label,
-        //  a number and the 2px position bar - the bar is the row, the type
-        //  never grew - so the 16px came out of padding, not out of reading.
+        //  The row is split rather than stacked: `level` on the left, then the
+        //  word MONO and its switch at the right end. That split is why the row
+        //  is 16 and not 12 - two targets side by side need a height a hand can
+        //  land in, since neither can borrow the other's.
         juce::Rectangle<float> readoutRect() const
         {
             if (! readoutShown())
@@ -25587,27 +25585,68 @@ namespace osui
             return plot_.withTrimmedLeft (plot_.getWidth() - kReadoutW).reduced (4.0f, 2.0f);
         }
 
-        enum Chip { kChipRange = 0, kChipMix, kChipLevel, kChipMono, kChipCount };
-        static constexpr float kChipH = 12.0f;
-        static constexpr float kChipGap = 2.0f;
+        enum Chip { kChipLevel = 0, kChipMono, kChipCount };
+
+        static constexpr float kRowH      = 16.0f;
+        //  The row's four numbers, measured against the widest strings they ever
+        //  hold: "LEVEL" 22 and "100" 14 at 7px, "MONO" 22 at 6.5, and 16px of
+        //  track with a 7px knob. 47 + 3 + 40 = 90, which is the column's inside
+        //  width. Two of these were wrong once each ("MO…" and "1…"): a fitted
+        //  string does not shrink below 0.8, it ellipsises, so the boxes have to
+        //  be wide enough on their own and `drawFittedText` is only the guard
+        //  rail.
+        static constexpr float kSwitchW   = 16.0f;
+        static constexpr float kSwitchH   = 10.0f;
+        static constexpr float kMonoWordW = 22.0f;
+        static constexpr float kMonoGap   = 2.0f;
+
+        juce::Rectangle<float> rowRect() const
+        {
+            const auto r = readoutRect();
+            return { r.getX(), r.getY(), r.getWidth(), kRowH };
+        }
+
+        //  The switch's target is the word *and* the track: 18x10 on its own is a
+        //  target a hand misses, and the word is what says what the switch does.
+        juce::Rectangle<float> monoRect() const
+        {
+            const auto row = rowRect();
+            return { row.getRight() - (kSwitchW + kMonoWordW + kMonoGap), row.getY(),
+                     kSwitchW + kMonoWordW + kMonoGap, kRowH };
+        }
+
+        //  Everything left of it, with 3px of air before the mono zone so a press
+        //  that means the switch does not land on the number.
+        juce::Rectangle<float> levelRect() const
+        {
+            const auto row = rowRect();
+            return row.withWidth (row.getWidth() - monoRect().getWidth() - 3.0f);
+        }
+
+        juce::Rectangle<float> switchRect() const
+        {
+            const auto row = rowRect();
+            return { row.getRight() - kSwitchW, row.getY() + (kRowH - kSwitchH) * 0.5f,
+                     kSwitchW, kSwitchH };
+        }
+
+        juce::Rectangle<float> monoLabelRect() const
+        {
+            return monoRect().withWidth (kMonoWordW);
+        }
 
         juce::Rectangle<float> chipRect (int i) const
         {
-            const auto r = readoutRect();
-            return { r.getX(), r.getY() + (float) i * (kChipH + kChipGap),
-                     r.getWidth(), kChipH };
+            return i == kChipLevel ? levelRect() : monoRect();
         }
 
-        //  Four full-width rows rather than a 2x2 grid: 43px is enough for a
-        //  word or a number but not both, and "the knob's name next to the value
-        //  it is at" is the whole reason these four are drawn instead of left on
-        //  their dials. A row is also the target: 90x12 is grabbed as a strip,
-        //  the same way the two lanes are, so a hand does not have to find a
-        //  6px dot to move a mix.
+        //  The curve takes everything the row did not. Two rectangles' worth of
+        //  air above it - one line, because the row is a control and the curve is
+        //  a picture, and pictures do not start flush against type.
         juce::Rectangle<float> curveRect() const
         {
             const auto r = readoutRect();
-            const float top = r.getY() + (float) kChipCount * (kChipH + kChipGap) + 2.0f;
+            const float top = r.getY() + kRowH + 2.0f;
             return { r.getX(), top, r.getWidth(), juce::jmax (0.0f, r.getBottom() - top) };
         }
 
@@ -25771,8 +25810,8 @@ namespace osui
             const std::string dn = gatePrefix_ + "delay";
             const std::string fn = gatePrefix_ + "feedback";
             const std::string rn = gatePrefix_ + "range";
-            const std::string mxn = gatePrefix_ + "dry_wet";
             const std::string lvn = gatePrefix_ + "level";
+            const std::string monon = gatePrefix_ + "mono_input";
             const float span0  = engineRawValue (proc_, sn);
             const float width0 = engineRawValue (proc_, wn);
             const float range0 = engineRawValue (proc_, rn);
@@ -25781,8 +25820,8 @@ namespace osui
             //  ends of the column, which must answer their own indices; and one
             //  point outside the picture, which must answer nothing. The third
             //  used to be "30px into the readout column", which was true only
-            //  while that column was a readout - it is now four handles and a
-            //  curve, so the negative case had to move out of it.
+            //  while that column was a readout - it is now two handles, a switch
+            //  and a curve, so the negative case had to move out of it.
             const auto axis = axisRect();
             const float laneLy = axis.getY() + axis.getHeight() * kRowL;
             const float laneRy = axis.getY() + axis.getHeight() * kRowR;
@@ -25790,6 +25829,7 @@ namespace osui
             const int hitR    = grabAt ({ axis.getX() + 3.0f, laneRy });
             const int hitCurve = hitL >= 0 ? grabAt (curveRect().getCentre()) : -1;
             const int hitMono  = grabAt (chipRect (kChipMono).getCentre());
+            const int hitLevel = grabAt (chipRect (kChipLevel).getCentre());
             const int hitOut   = grabAt ({ plot_.getRight() + 8.0f, laneLy });
 
             proc_.setControlValue (sn, (vital::mono_float) 0.0f);
@@ -25824,34 +25864,37 @@ namespace osui
             wheelGrab (0, 4);                                   // four quarter-octaves
             const float rangeWheel = engineRawValue (proc_, rn);
 
-            //  The column's four rows, one at a time. New, and the silent kind of
-            //  wrong: a row that writes its neighbour's parameter would still move
-            //  a number on screen, and only the sound would be wrong. `range` is
-            //  checked too even though the wheel also owns it, because the row is
-            //  a different path (log2, 0.02/px) into the same knob.
+            //  The row and the switch, the silent kind of wrong: a row that wrote
+            //  its neighbour's parameter would still move a number on screen, and
+            //  only the sound would be wrong.
+            //
+            //  `level` is checked on both axes on purpose. It takes `delta.y`
+            //  now, so a sideways drag must do *nothing* - when the rows were
+            //  four horizontal strips the axis was the other way round, and a
+            //  build that kept reading `delta.x` would still look like it worked.
             juce::String col ("--");
-            float mix0 = engineRawValue (proc_, mxn);   // kept for the restore below
-            float lvl0 = engineRawValue (proc_, lvn);
+            float lvl0  = engineRawValue (proc_, lvn);   // kept for the restore below
+            float mono0 = engineRawValue (proc_, monon);
             if ((int) grabs().size() > kCurveGrab)
             {
-                //  From the middle, not from wherever the patch left them: at the
+                //  From the middle, not from wherever the patch left it: at the
                 //  default 1.0 a row that works and a row that does nothing both
-                //  read "1.00->1.00" after a drag to the right, and the first run
-                //  of this check passed on exactly that non-answer.
-                proc_.setControlValue (mxn, (vital::mono_float) 0.5f);
+                //  read "1.00->1.00" after a drag, and the first run of this check
+                //  passed on exactly that non-answer.
                 proc_.setControlValue (lvn, (vital::mono_float) 0.5f);
                 syncFromEngine();
 
-                moveGrab (kChipGrab0 + kChipMix,   { 30, 0 });
-                const float mixX = engineRawValue (proc_, mxn);
-                const float lvlX = engineRawValue (proc_, lvn);   // must not have moved
+                moveGrab (kChipGrab0 + kChipLevel, { 40, 0 });    // sideways: no move
+                const float lvlX = engineRawValue (proc_, lvn);
 
-                moveGrab (kChipGrab0 + kChipLevel, { -30, 0 });
+                moveGrab (kChipGrab0 + kChipLevel, { 0, -36 });   // up: louder
                 const float lvlY = engineRawValue (proc_, lvn);
 
-                col = juce::String (0.5f, 2) + "/" + juce::String (0.5f, 2)
-                    + "->" + juce::String (mixX, 2) + "/" + juce::String (lvlX, 2)
-                    + "->" + juce::String (mixX, 2) + "/" + juce::String (lvlY, 2);
+                col = juce::String (0.5f, 2) + "->" + juce::String (lvlX, 2)
+                    + "->" + juce::String (lvlY, 2)
+                    + "  mono " + juce::String (mono0, 0);
+                toggleMono();
+                col += "->" + juce::String (engineRawValue (proc_, monon), 0);
             }
 
             //  The curve, same sentence as the two rows: one axis at a time, one
@@ -25884,8 +25927,8 @@ namespace osui
             proc_.setControlValue (sn, (vital::mono_float) span0);
             proc_.setControlValue (wn, (vital::mono_float) width0);
             proc_.setControlValue (rn, (vital::mono_float) range0);
-            proc_.setControlValue (mxn, (vital::mono_float) mix0);
             proc_.setControlValue (lvn, (vital::mono_float) lvl0);
+            proc_.setControlValue (monon, (vital::mono_float) mono0);
             syncFromEngine();
             rebuildGrabs();      // the handles back on the values that were there
 
@@ -25893,6 +25936,7 @@ namespace osui
                             + "  f0 " + juce::String (shown_.f0, 1)
                             + "  hits " + juce::String (hitL) + juce::String (hitR)
                             + " col " + juce::String (hitCurve) + juce::String (hitMono)
+                            + juce::String (hitLevel)
                             + " out " + juce::String (hitOut)
                             + "  shift-only 0/0->" + juce::String (spanMoved, 3)
                             + "/" + juce::String (widthAfter, 3)
@@ -25936,14 +25980,13 @@ namespace osui
             float balance = 1.0f;        // 0..1, dry against the delay's return
             float mix = 1.0f;            // 0..1, dry_wet
 
-            //  The readout column's two knobs, and the one number the axis
-            //  cannot show because it *is* the axis. `rangeLog2` is `range` as
-            //  stored (-3.32..14.29), kept so the chip can print and drag the
-            //  knob without taking log2 of a hertz value that was already
-            //  exponentiated a line earlier.
+            //  The one knob the column still prints. `range` used to live here
+            //  too, as `rangeLog2`, because a RANGE row printed and dragged it -
+            //  that row is gone, the axis labels say the range and the wheel is
+            //  the handle, so the copy went with it rather than staying behind as
+            //  a number nothing read.
             float level = 1.0f;          // 0..1, linear output gain
             float monoInput = 0.0f;      // 0..1, the sum-to-mono switch
-            float rangeLog2 = 10.0f;
 
             bool swapped = false;
             bool running = true;
@@ -25957,7 +26000,7 @@ namespace osui
                     && near (feedback, o.feedback) && near (delaySec, o.delaySec)
                     && near (blur, o.blur) && near (balance, o.balance)
                     && near (mix, o.mix) && near (level, o.level)
-                    && near (monoInput, o.monoInput) && near (rangeLog2, o.rangeLog2);
+                    && near (monoInput, o.monoInput);
             }
         };
 
@@ -25975,7 +26018,6 @@ namespace osui
                                               fxview::liveValue (proc_, gatePrefix_,
                                                                  gatePrefix_ + "range"));
             s.fullHz = std::pow (2.0f, range);
-            s.rangeLog2 = range;
 
             //  Six octaves, centred on the partials: 16 of them from f0 to 16f0
             //  fill the middle four, and one octave is left bare at each end for
