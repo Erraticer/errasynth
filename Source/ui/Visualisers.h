@@ -25193,7 +25193,7 @@ namespace osui
         //
         //  Each row is name on the left, value on the right, position underneath,
         //  so a knob can be read without hovering it and grabbed anywhere along
-        //  90x15 of strip rather than at a dot.
+        //  90x12 of strip rather than at a dot.
         void drawReadout (juce::Graphics& g, float alpha)
         {
             if (! readoutShown())
@@ -25244,8 +25244,8 @@ namespace osui
                                         1.0f);
             }
 
-            const auto text = chip.withTrimmedBottom (4.5f);
-            g.setFont (osui::labelFont (7.5f));
+            const auto text = chip.withTrimmedBottom (4.0f);
+            g.setFont (osui::labelFont (7.0f));
 
             g.setColour (osui::kOffText.withAlpha (0.80f * alpha));
             g.drawText (name, text.withTrimmedLeft (4.0f).toNearestInt(),
@@ -25422,9 +25422,16 @@ namespace osui
         //  One rectangle per part, derived here and nowhere else, because the
         //  drawing, the hit test and the drag conversion all need them and the
         //  last two have to agree to the pixel. The column is 98 wide and the
-        //  card's is 121 tall: four chips of 15 with 3 between them take 69, one
-        //  line of air 4, and the curve has the rest - 48px, which is five
+        //  card's is 121 tall: four chips of 12 with 2 between them take 56, one
+        //  line of air 2, and the curve has the rest - 63px, which is seven
         //  repeats at 9px spacing and reads without any axis furniture.
+        //
+        //  They were 15 with 3 between them, and the comment here used to call
+        //  the leftover 48px "five repeats". Looked at in the card, that was the
+        //  wrong split: four rows of furniture were taking 60% of the column and
+        //  the one part that is a picture had 39%. 12px still holds a 7px label,
+        //  a number and the 2px position bar - the bar is the row, the type
+        //  never grew - so the 16px came out of padding, not out of reading.
         juce::Rectangle<float> readoutRect() const
         {
             if (! readoutShown())
@@ -25433,8 +25440,8 @@ namespace osui
         }
 
         enum Chip { kChipRange = 0, kChipMix, kChipLevel, kChipMono, kChipCount };
-        static constexpr float kChipH = 15.0f;
-        static constexpr float kChipGap = 3.0f;
+        static constexpr float kChipH = 12.0f;
+        static constexpr float kChipGap = 2.0f;
 
         juce::Rectangle<float> chipRect (int i) const
         {
@@ -25446,7 +25453,7 @@ namespace osui
         //  Four full-width rows rather than a 2x2 grid: 43px is enough for a
         //  word or a number but not both, and "the knob's name next to the value
         //  it is at" is the whole reason these four are drawn instead of left on
-        //  their dials. A row is also the target: 90x15 is grabbed as a strip,
+        //  their dials. A row is also the target: 90x12 is grabbed as a strip,
         //  the same way the two lanes are, so a hand does not have to find a
         //  6px dot to move a mix.
         juce::Rectangle<float> curveRect() const
