@@ -13228,7 +13228,7 @@ namespace osui
         Settings other_;
         //  Set once by the in-app drag check above; a member so the check runs
         //  on the first tick that has both a layout and a gesture, not every one.
-        bool selftest_ = false;
+        bool selftest_ = false;        // the chips' check, once
         // The merged column draws both filters; the dock tile and any other
         // single-filter home keep the picture to themselves.
         bool otherOnScreen_ = true;
@@ -14452,7 +14452,7 @@ namespace osui
 
         std::string gatePrefix_;
         Settings shown_;
-        bool selftest_ = false;
+        bool selftest_ = false;        // the chips' check, once
     };
 
     // ---- an equaliser's worth of corners ------------------------------------
@@ -17883,7 +17883,7 @@ namespace osui
 
         std::vector<Chip> chips_;
         int hot_ = -1;
-        bool selftest_ = false;
+        bool selftest_ = false;        // the chips' check, once
         bool curveTested_ = false;      // the strip's own proof, once per view
         RowKey rowKey_;                 // the values `chips_` was built from
         Settings shown_;
@@ -22021,7 +22021,7 @@ namespace osui
         fxview::ChipRow chips_;
         juce::Rectangle<float> header_;
         int hot_ = -1;
-        bool selftest_ = false;
+        bool selftest_ = false;        // the chips' check, once
         RowKey rowKey_;
         Settings shown_;
     };
@@ -22058,18 +22058,19 @@ namespace osui
             syncFromEngine();
         }
 
-        //  Draggable from the same two numbers the curve is drawn from, and no
-        //  third: `phaser_center` is where the notches sit across (the engine's
-        //  cutoff status is a midi note, and center is the parameter that writes
-        //  it), `phaser_feedback` is what the notches do - deepen into teeth at
-        //  one end and rise into peaks at the other (§11.3). The rate is not a
-        //  drag: it is the head row's reading, and it is visible as *motion* -
-        //  the curve is drawn at the engine's live cutoff, so it sweeps at
-        //  whatever `phaser_frequency` says.
+        //  Three handles, from three numbers: `phaser_center` is where the
+        //  notches sit across (the engine's cutoff status is a midi note, and
+        //  center is the parameter that writes it), `phaser_feedback` is what
+        //  the notches do - deepen into teeth at one end and rise into peaks at
+        //  the other (§11.3) - and `phaser_mod_depth` is the width of the sweep,
+        //  which the two stems either side of the dot are the two ends of. The
+        //  rate is not a drag: it is the head row's reading, and it is visible
+        //  as *motion* - the curve is drawn at the engine's live cutoff, so it
+        //  sweeps at whatever `phaser_frequency` says.
         void setEditable (bool on) override
         {
             EngineView::setEditable (on);
-            setIdleTip (on ? "Drag the dot for the centre frequency and the feedback"
+            setIdleTip (on ? "Drag the dot for centre and feedback, either stem for the sweep's width"
                            : "The all-pass notches the phaser makes, from its own frequency and feedback");
         }
 
@@ -22194,33 +22195,138 @@ namespace osui
             const Geom k = plotGeom (pictureFrame());
             const float hx = k.xForHz (filterdraw::hzForMidiNote ((double) shown_.centreNote));
 
-            setGrabs ({ { { hx, k.baseY() },
-                          { "phaser_center", "phaser_feedback" },
-                          "phaser_center", "centre frequency and feedback" } });
+            float xa = 0.0f, xb = 0.0f;     // the sweep's ends, when it has them
+            std::vector<Grab> g;
+            g.push_back ({ { hx, k.baseY() },
+                           { "phaser_center", "phaser_feedback" },
+                           "phaser_center", "centre frequency and feedback" });
+
+            //  ---- and the two ends of the sweep -------------------------------
+            //  `phaser_mod_depth` had no handle. It was drawn - two stems, since
+            //  2026-11-21 - and the stems were a picture of a parameter that
+            //  could only be reached from the drawer, which is the one thing a
+            //  picture is for on this page. Now they are the handle: a hand on
+            //  either end widens or narrows the band.
+            //
+            //  Both ends write the same number, and it is symmetric on purpose.
+            //  `depth` *is* the half-width (phaser.cpp:78: cutoff = centre +
+            //  modulation * depth), so pulling one end out moves the other one
+            //  too - the alternative, anchoring the far end, would need a second
+            //  parameter (the centre) and would make a drag on a stem silently
+            //  rewrite the dot's position as well.
+            if (sweepEdges (k, xa, xb))
+            {
+                g.push_back ({ { xa, k.baseY() },
+                               { "phaser_mod_depth", {} },
+                               "phaser_mod_depth", "the sweep's lower edge" });
+                g.push_back ({ { xb, k.baseY() },
+                               { "phaser_mod_depth", {} },
+                               "phaser_mod_depth", "the sweep's upper edge" });
+            }
+
+            setGrabs (std::move (g));
+
+            //  ---- the stems' self-check ----------------------------------------
+            //  Here and not in `resized()`: the first layout happens before the
+            //  handles exist (and, on a run that turns editing on afterwards,
+            //  before `editable()`'s block has ever been entered), so a check
+            //  placed there waits for a resize that never comes and reads as
+            //  dead code - which is what the first version of this one did, in
+            //  a run where the stems had been dragged by hand and worked.
+            //
+            //  One shot: the first rebuild with three handles on the picture.
+            //  The same argument as the chips' check, for the same machine - the
+            //  pointer reaches this app's components in about one run in three
+            //  (measured 2026-11-21), so "a hand on the stem widens the band"
+            //  has to be answerable from inside: the geometry the drag is tested
+            //  against (grabAt) and the write it makes (moveGrab).
+            //
+            //  The sign is why this is worth a line at all: a stem pulled inward
+            //  narrows the band on the left and widens it on the right, and if
+            //  that came out mirrored the control would work backwards in
+            //  silence.
+            if (! swept_ && std::getenv ("ERRA_FX_SELFTEST") != nullptr
+                && grabs().size() >= 2)
+            {
+                swept_ = true;
+
+                const auto hs = grabs();
+                const int hitDot = grabAt (hs[0].at);
+                const int hitA   = grabAt (hs[1].at);
+                const int hitB   = hs.size() > 2 ? grabAt (hs[2].at) : -1;
+
+                const float d0 = engineRawValue (proc_, "phaser_mod_depth");
+                moveGrab (1, { 40, 0 });        // left stem, pulled inward
+                const float d1 = engineRawValue (proc_, "phaser_mod_depth");
+                moveGrab (1, { -40, 0 });       // ... and put back
+                const float d2 = engineRawValue (proc_, "phaser_mod_depth");
+
+                moddrag::trace ("fxphassweep n " + juce::String ((int) hs.size())
+                                + " depth " + juce::String (shown_.depth, 2)
+                                + " hits " + juce::String (hitDot)
+                                + " " + juce::String (hitA) + " " + juce::String (hitB)
+                                + "  in +40 " + juce::String (d0, 2) + "->" + juce::String (d1, 2)
+                                + "  back " + juce::String (d2, 2)
+                                + "  (" + (d1 < d0 - 0.2f ? "narrower" : "NOT NARROWER") + ")");
+            }
         }
 
-        //  A wider-than-tall reach, for the shape the grip is drawn in
+        //  A wider-than-tall reach for the dot, for the shape it is drawn in
         //  (drawGrip): 12px is what the base class gives a dot on a curve, and
         //  here the dot has a track either side of it - a circle round its
         //  centre covers neither the dashes nor the halo, and a hand that
         //  arrives on the track has visibly aimed at the handle.
+        //
+        //  The two stems are the other way round: they are vertical lines
+        //  through the whole picture, so their reach is the whole height and
+        //  only 10px across. The dot is tested first, because the stems pass
+        //  behind it and a press on the dot has to mean the dot.
         int grabAt (juce::Point<float> p) const override
         {
             if (grabs().empty())
                 return -1;
 
             const auto at = grabs()[0].at;
-            const float dx = std::abs (p.x - at.x);
-            const float dy = p.y - at.y;
+            if (std::abs (p.x - at.x) <= 16.0f && std::abs (p.y - at.y) <= 13.0f)
+                return 0;
 
-            //  The grip, its halo and the two dashes on either side.
-            return (dx <= 16.0f && dy >= -13.0f && dy <= 13.0f) ? 0 : -1;
+            int best = -1;
+            float bestDx = 10.0f;
+            for (int i = 1; i < (int) grabs().size(); ++i)
+            {
+                const float dx = std::abs (p.x - grabs()[(size_t) i].at.x);
+                if (dx <= bestDx)
+                {
+                    bestDx = dx;
+                    best = i;
+                }
+            }
+            return best;
         }
 
         bool moveGrab (int h, juce::Point<int> delta) override
         {
             if (h < 0 || h >= (int) grabs().size())
                 return false;
+
+            //  A stem is `phaser_mod_depth`, and it is not a plain
+            //  fxdrag::apply: that maps travel over the *plot's* width onto the
+            //  parameter's range, which here would be 48 semitones over 1064px
+            //  while the axis is 119.6 semitones over the same pixels. A stem
+            //  dragged a pixel has to move the edge a pixel, so the unit is the
+            //  axis's own - and the direction is the side the hand is on: the
+            //  left end widens by moving *left*, the right end by moving right.
+            if (h >= 1)
+            {
+                const Geom k = plotGeom (pictureFrame());
+                const float width = juce::jmax (1.0f, k.x1 - k.x0);
+                const float semitonesPerPx = (float) (12.0 * std::log2 (fxview::kFMax / fxview::kFMin))
+                                           / width;
+                return fxview::nudge (proc_, "phaser_mod_depth",
+                                      (h == 1 ? -1.0f : 1.0f) * (float) delta.x
+                                          * semitonesPerPx);
+            }
+
             return fxdrag::apply (grabs()[(size_t) h].axes, delta, plot_, proc_);
         }
 
@@ -22457,26 +22563,34 @@ namespace osui
             //  axis and was read as part of it (erra, 2026-11-21: the band "not
             //  obvious"); a stem spans the picture, and what it bounds is a
             //  place, not a height.
-            if (shown_.running && shown_.depth >= 0.5f)
+            float xa = 0.0f, xb = 0.0f;
+            if (sweepEdges (k, xa, xb))
             {
-                const float xa = k.xForHz (filterdraw::hzForMidiNote ((double) shown_.centreNote
-                                                                     - (double) shown_.depth));
-                const float xb = k.xForHz (filterdraw::hzForMidiNote ((double) shown_.centreNote
-                                                                     + (double) shown_.depth));
-                if (xb - xa >= 1.5f)
-                {
-                    g.setColour (accent_.base.withAlpha (0.22f));
-                    g.drawVerticalLine (juce::roundToInt (xa), body.getY(), body.getBottom());
-                    g.drawVerticalLine (juce::roundToInt (xb), body.getY(), body.getBottom());
+                //  Which stem has the hand. The reach below is 10px on the x
+                //  only, so the stems have to say which one it is - otherwise
+                //  two identical hairlines and a drag that widens the band
+                //  either way is a control with no feedback at all.
+                const bool hotA = hovered() == 1 || grabbed() == 1;
+                const bool hotB = hovered() == 2 || grabbed() == 2;
 
-                    //  The ends are what says "this is a span": two bare
-                    //  hairlines read as leaks off the grid.
-                    g.setColour (accent_.base.withAlpha (0.58f));
-                    g.fillRect (xa - 1.0f, body.getY(), 2.0f, 5.0f);
-                    g.fillRect (xa - 1.0f, body.getBottom() - 5.0f, 2.0f, 5.0f);
-                    g.fillRect (xb - 1.0f, body.getY(), 2.0f, 5.0f);
-                    g.fillRect (xb - 1.0f, body.getBottom() - 5.0f, 2.0f, 5.0f);
-                }
+                g.setColour (accent_.base.withAlpha (hotA || hotB ? 0.36f : 0.26f));
+                g.drawVerticalLine (juce::roundToInt (xa), body.getY(), body.getBottom());
+                g.drawVerticalLine (juce::roundToInt (xb), body.getY(), body.getBottom());
+
+                //  The ends are what says "this is a span": two bare hairlines
+                //  read as leaks off the grid. The one under the hand grows and
+                //  brightens, which is also the only cue that the stems are
+                //  grabbable at all.
+                auto endBlock = [&] (float x, bool hot)
+                {
+                    const float w = hot ? 3.6f : 2.6f;
+                    const float hgt = hot ? 10.0f : 7.0f;
+                    g.setColour (accent_.base.withAlpha (hot ? 0.95f : 0.72f));
+                    g.fillRect (x - w * 0.5f, body.getY(), w, hgt);
+                    g.fillRect (x - w * 0.5f, body.getBottom() - hgt, w, hgt);
+                };
+                endBlock (xa, hotA);
+                endBlock (xb, hotB);
             }
 
             //  ---- 3. under the curve -------------------------------------------
@@ -22499,12 +22613,71 @@ namespace osui
             //  and the only thing on the picture that can show it: the two lanes
             //  sit 2*offset cycles apart (phaser.cpp:58-61, kStereoSplit is
             //  (1,-1)), so the right comb is a second set of notches somewhere
-            //  else. Dashed, because at six notches a solid second line weaves
-            //  into the first and the eye reads one thick curve.
-            if (named && shown_.running
-                && std::abs (shown_.cutoffNoteR - shown_.cutoffNote) > 0.05f)
+            //  else.
+            //  Two lanes whenever the pedal is on, *whatever* `phase_offset`
+            //  says. Gating this on the two cutoffs differing was the first
+            //  version, and it made `phase_offset = 0` and "this picture cannot
+            //  draw the second lane" the same picture - the one thing §12.5
+            //  complained about. At zero the band has no width and the dashes
+            //  sit exactly under the stroke, so the picture is one line; the
+            //  merged `LR` in 7a is what says why.
+            const bool twoLanes = named && shown_.running;
+            const bool lanesApart = twoLanes
+                && std::abs (shown_.cutoffNoteR - shown_.cutoffNote) > 0.05f;
+
+            Curve right;
+            if (twoLanes)
+                right = curveFor (k, shown_.cutoffNoteR);
+
+            //  ---- 4a. the space between the lanes ------------------------------
+            //  erra, 2026-11-21: "phase_offset 只能算弱提示". A second dashed
+            //  line is a weak prompt because the thing it *is* - a distance -
+            //  had nowhere to be seen: at two notches the pair sit 40px apart and
+            //  read as one thick curve, and at zero they coincide, so "no
+            //  offset" and "not drawn" were the same picture.
+            //
+            //  This is that distance drawn. Both curves run left to right; fill
+            //  the area between them and the *width* of that area is the offset,
+            //  in both directions at once. At offset 0 it has no width and
+            //  vanishes, which is the one honest way to say "the lanes agree".
+            //  It breathes as the sweep moves, because 2*offset cycles of a
+            //  folded triangle is not a constant separation (the two lanes cross
+            //  where the fold does) - that motion is the parameter.
+            //
+            //  Under the curve, never over it: the depth of the notches is read
+            //  off the stroke in layer 6, and a wash across the picture would
+            //  dim the one thing it is there to explain.
+            if (twoLanes && mainCurve.ys.size() == right.ys.size()
+                && mainCurve.ys.size() > 1)
             {
-                const Curve right = curveFor (k, shown_.cutoffNoteR);
+                const int n = (int) mainCurve.ys.size() - 1;
+                juce::Path band;
+
+                for (int i = 0; i <= n; ++i)
+                {
+                    const float x = k.x0 + (k.x1 - k.x0) * (float) i / (float) n;
+                    if (i == 0)
+                        band.startNewSubPath (x, mainCurve.ys[0]);
+                    else
+                        band.lineTo (x, mainCurve.ys[(size_t) i]);
+                }
+                for (int i = n; i >= 0; --i)
+                {
+                    const float x = k.x0 + (k.x1 - k.x0) * (float) i / (float) n;
+                    band.lineTo (x, right.ys[(size_t) i]);
+                }
+                band.closeSubPath();
+
+                g.setColour (accent_.base.withAlpha (0.085f));
+                g.fillPath (band);
+            }
+
+            //  The line itself, dashed: at six notches a solid second line weaves
+            //  into the first and the eye reads one thick curve. Now that the
+            //  space above says "two lanes", the dash says which of them is the
+            //  one you are not hearing in the left ear.
+            if (lanesApart)
+            {
                 juce::Path dashed;
                 const float dashes[] = { 5.0f, 4.0f };
                 juce::PathStrokeType (1.0f).createDashedStroke (dashed, right.line, dashes, 2);
@@ -22565,11 +22738,78 @@ namespace osui
                 }
             }
 
+            //  ---- 7a. which lane is which ---------------------------------------
+            //  Two letters, one per lane, standing at that lane's own cutoff. The
+            //  band in 4a says "there are two of these"; these say which of the
+            //  two is the dashed one, which the picture had no answer for - the
+            //  dashes are a *style*, and a style is not a name.
+            //
+            //  They are also the offset drawn a second time, in one dimension:
+            //  the gap between the letters is the gap between the lanes. Below
+            //  16px (the width one letter needs) the two would print on top of
+            //  each other, and there the pair becomes one `LR` - which is the
+            //  answer to "are the lanes together, or is the second one simply
+            //  not drawn?"
+            if (twoLanes)
+            {
+                const float xL = k.xForHz (filterdraw::hzForMidiNote ((double) shown_.cutoffNote));
+                const float xR = k.xForHz (filterdraw::hzForMidiNote ((double) shown_.cutoffNoteR));
+
+                {
+                    const juce::Font lf = osui::labelFont (9.0f);
+                    g.setFont (lf);
+
+                    //  On its own curve, not on the top edge. Floating at the
+                    //  top of the picture they read as labels for the stems -
+                    //  measured on the first installed build, where the curve
+                    //  at the same x was 90px below the letter. Sitting 10px
+                    //  above the curve they belong to, they say which line they
+                    //  name.
+                    const auto yOf = [&k] (const std::vector<float>& ys, float x)
+                    {
+                        const int n = (int) ys.size() - 1;
+                        const float t = juce::jlimit (0.0f, 1.0f,
+                                                      (x - k.x0) / juce::jmax (1.0f, k.x1 - k.x0));
+                        return ys[(size_t) juce::jlimit (0, n, juce::roundToInt (t * (float) n))];
+                    };
+
+                    auto letter = [&] (float x, const std::vector<float>& ys,
+                                       const char* t, float alpha)
+                    {
+                        const float ly = juce::jlimit (body.getY() + 5.0f,
+                                                       body.getBottom() - 5.0f,
+                                                       yOf (ys, x) - 10.0f);
+                        const juce::Rectangle<float> box (x - 7.0f, ly - 5.5f, 14.0f, 11.0f);
+                        g.setColour (juce::Colours::black.withAlpha (0.30f));
+                        g.drawText (t, box.translated (0.6f, 0.6f),
+                                    juce::Justification::centred, false);
+                        g.setColour (accent_.base.withAlpha (alpha));
+                        g.drawText (t, box, juce::Justification::centred, false);
+                    };
+
+                    if (std::abs (xR - xL) >= 16.0f)
+                    {
+                        letter (juce::jlimit (k.x0 + 5.0f, k.x1 - 5.0f, xL), mainCurve.ys, "L", 0.90f);
+                        letter (juce::jlimit (k.x0 + 5.0f, k.x1 - 5.0f, xR), right.ys, "R", 0.60f);
+                    }
+                    else
+                    {
+                        //  Together: one mark, on the one curve, saying that the
+                        //  second lane is *here* rather than missing.
+                        const float xm = juce::jlimit (k.x0 + 8.0f, k.x1 - 8.0f,
+                                                       0.5f * (xL + xR));
+                        letter (xm, mainCurve.ys, "LR", 0.62f);
+                    }
+                }
+            }
+
             if (moddrag::traceEnabled())
                 moddrag::trace ("fxphasdraw L " + juce::String (drawNote, 2)
                                 + " R " + juce::String (shown_.cutoffNoteR, 2)
                                 + "  xL " + juce::String (k.xForHz (filterdraw::hzForMidiNote ((double) drawNote)), 1)
-                                + " xR " + juce::String (k.xForHz (filterdraw::hzForMidiNote ((double) shown_.cutoffNoteR)), 1));
+                                + " xR " + juce::String (k.xForHz (filterdraw::hzForMidiNote ((double) shown_.cutoffNoteR)), 1)
+                                + "  sweep " + juce::String (xa, 1) + ".." + juce::String (xb, 1)
+                                + " depth " + juce::String (shown_.depth, 2));
 
             if (! grabs().empty())
                 drawGrip (g, body, k, grabs()[0].at,
@@ -22647,6 +22887,23 @@ namespace osui
             return body.reduced (0.0f, 3.0f);
         }
 
+        //  The two ends of the sweep, or false when it has none (depth below
+        //  half a semitone, or a band narrower than a pixel). One function
+        //  because the drawing (layer 2) and the handles (rebuildGrabs) have to
+        //  agree to the pixel - a stem that is drawn 3px from where the hand
+        //  has to land is a control that looks broken.
+        bool sweepEdges (const Geom& k, float& xa, float& xb) const
+        {
+            if (! shown_.running || shown_.depth < 0.5f)
+                return false;
+
+            xa = k.xForHz (filterdraw::hzForMidiNote ((double) shown_.centreNote
+                                                      - (double) shown_.depth));
+            xb = k.xForHz (filterdraw::hzForMidiNote ((double) shown_.centreNote
+                                                      + (double) shown_.depth));
+            return xb - xa >= 1.5f;
+        }
+
         //  Where the curve left the window. Collected while the path is built
         //  rather than scanned afterwards: the samples are already in hand, and
         //  a second pass would ask the engine twice.
@@ -22660,6 +22917,14 @@ namespace osui
         {
             juce::Path line, fill;
             OutMarks out;
+
+            //  One y per sample, already clamped into the window. Kept because
+            //  the two lanes have to be compared column by column, and that
+            //  comparison is the only way to draw the *space* between them
+            //  (`phaser_phase_offset`, layer 3.5). Clamped rather than
+            //  NaN-filled: a notch that leaves the window is pinned to the edge,
+            //  which is what the tick in layer 6 spells out in words.
+            std::vector<float> ys;
         };
 
         Curve curveFor (const Geom& k, float midiNote) const
@@ -22686,6 +22951,8 @@ namespace osui
             juce::Path run;             //  the current unbroken stretch
             float runStart = 0.0f, lastX = 0.0f;
             bool pen = false;
+
+            c.ys.reserve ((size_t) N + 1);
 
             auto flush = [&]
             {
@@ -22723,10 +22990,16 @@ namespace osui
                     if (! c.out.any || c.out.marks.back().first < x - 26.0f)
                         c.out.marks.push_back ({ x, db > 0.0 ? +1 : -1 });
                     c.out.any = true;
+
+                    //  The edge, not the value: the space between two lanes is
+                    //  drawn inside this window, and a column that ran off the
+                    //  top of it would put that space outside its own picture.
+                    c.ys.push_back (db > 0.0 ? k.top : k.bot);
                     continue;
                 }
 
                 const float y = k.yForDb (db);
+                c.ys.push_back (y);
                 if (! pen)
                 {
                     run.startNewSubPath (x, y);
@@ -23115,7 +23388,8 @@ namespace osui
         juce::Rectangle<float> header_;
         std::vector<Chip> chips_;
         int hot_ = -1;
-        bool selftest_ = false;
+        bool selftest_ = false;        // the chips' check, once
+        bool swept_ = false;           // the stems' check, once
         RowKey rowKey_;                 // the values `chips_` was built from
     };
 
@@ -25437,7 +25711,7 @@ namespace osui
         bool pointerIn_ = false;            //  the ticks only exist while the pointer is
         float railTop_ = 0.0f;
         float railBottom_ = 0.0f;
-        bool selftest_ = false;
+        bool selftest_ = false;        // the chips' check, once
         bool selftestCorner_ = false;
         bool selftestPane_ = false;
         juce::String modSig_;
