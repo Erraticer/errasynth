@@ -22204,12 +22204,19 @@ namespace osui
 
         static HelixGeom helixGeom (juce::Rectangle<float> r)
         {
+            //  The two numbers that decide how heavy the picture looks, and both
+            //  came down on 2026-11-21 (erra: "感觉这个带子太大了"). Measured:
+            //  the shipped frame drew a 14.2px ribbon at +-26px, so the two arms
+            //  filled 66 of the 95px the plot has. Now 8.6px at +-20, i.e. 52 of
+            //  95 - the winding still fills the frame across, but it stops being
+            //  a wall, and the empty rows above and below are where the reading
+            //  plate and the ticks can breathe.
             HelixGeom h;
             h.x0     = r.getX() + 12.0f;
             h.x1     = r.getRight() - 12.0f;
             h.midY   = r.getY() + r.getHeight() * 0.44f;
-            h.radius = juce::jmin (r.getHeight() * 0.275f, 36.0f);
-            h.halfW  = juce::jlimit (3.5f, 9.0f, r.getHeight() * 0.075f);
+            h.radius = juce::jmin (r.getHeight() * 0.210f, 28.0f);
+            h.halfW  = juce::jlimit (2.6f, 6.0f, r.getHeight() * 0.045f);
             return h;
         }
 
@@ -22574,6 +22581,12 @@ namespace osui
         {
             float x = 0.0f, y = 0.0f, halfW = 0.0f;
             double u = 0.0;
+
+            //  How much of a notch this point is sitting in, 0..1. Carried per
+            //  point rather than per segment because the ribbon has to *pinch*
+            //  across it: a notch is a cancellation, so the band thins where one
+            //  is, and a per-segment number would move a whole 40px stretch.
+            float hot = 0.0f;
         };
 
         struct Seg
@@ -22590,18 +22603,31 @@ namespace osui
             const bool card = r.getWidth() < kMinHelixWidth;
             const HelixGeom h = helixGeom (r);
 
+            //  **How far the winding opens is `feedback`.** This is the one
+            //  change a hand can see from across the page: at 0 the arms hug the
+            //  axis, at 1 they swing to the frame's full half-height. It is also
+            //  the honest one - resonance is what steepens the phase step at the
+            //  notch, and a steeper step is a bigger swing - so the vertical
+            //  drag finally has an object that is not a 0.3-alpha difference in
+            //  a few pixels (erra, 2026-11-21: "希望是带子能有变化的，目前看不出来").
+            const float fb   = juce::jlimit (0.0f, 1.0f, shown_.resonance);
+            const float R    = h.radius * (0.62f + 0.38f * fb);
+
             const int arms  = 2;
 
             //  Read off the clock rather than accumulated per tick, so a dropped
             //  tick slows nothing down and the band's copy and the card's can
             //  never drift apart. `cutoffNote` is added on top: that is the one
             //  thing that makes this a *sweep* - the bands travel because the LFO
-            //  moved the notches, not because time passed.
+            //  moved the notches, not because time passed. The travel was 0.5*pi
+            //  over the whole note range, i.e. 36px at the default centre - a
+            //  quarter of one winding, which read as "nothing moves" (measured
+            //  2026-11-21). 0.9*pi is 65px here and still under half a turn.
             const double spin = (card || ! shown_.running)
                                   ? 0.55
                                   : std::fmod (juce::Time::getMillisecondCounterHiRes()
                                                  * 0.001 * kSpinRate, twoPi)
-                                      + (double) shown_.cutoffNote / (double) kNoteHi * pi * 0.5;
+                                      + (double) shown_.cutoffNote / (double) kNoteHi * pi * 0.9;
 
             const auto notches = notchUs();
 
@@ -22630,15 +22656,23 @@ namespace osui
                     if (xc > (double) h.x0 + 2.0)
                         cuts.push_back ((xc - (double) h.x0) / ((double) h.x1 - (double) h.x0));
                 }
-                //  The notches get their own boundaries as well, so a mark can be
-                //  a short *stretch* of the ribbon rather than a line across it: a
-                //  full-height tick was tried on the installed build and read as a
-                //  crack, because it cut every band it crossed.
+                //  A notch used to get boundaries of its own here, so it could be
+                //  a short *stretch* of the ribbon drawn thicker and brighter.
+                //  That was the wrong sign: a notch is a cancellation, so the band
+                //  has no energy there - and drawing it brighter made the
+                //  ribbon's own change invisible, which is exactly what erra
+                //  reported on 2026-11-21 ("希望是带子能有变化的，目前看不出来").
+                //
+                //  Four cuts per notch, not two: the band *fades out* across one
+                //  and comes back, and a single cut gave that fade one step - a
+                //  hole with hard edges. Between the outer pair the alpha is
+                //  multiplied by (1 - hottest), which at the centre of a deep
+                //  notch is a 0.12 fill: the band is cut, briefly, and the cut
+                //  widens with `feedback`.
+                constexpr double wOut = 0.013, wIn = 0.005;
                 for (const auto& n : notches)
-                {
-                    cuts.push_back (juce::jlimit (0.0, 1.0, n.first - 0.012));
-                    cuts.push_back (juce::jlimit (0.0, 1.0, n.first + 0.012));
-                }
+                    for (const double d : { -wOut, -wIn, wIn, wOut })
+                        cuts.push_back (juce::jlimit (0.0, 1.0, n.first + d));
 
                 std::sort (cuts.begin(), cuts.end());
                 cuts.erase (std::unique (cuts.begin(), cuts.end()), cuts.end());
@@ -22647,7 +22681,18 @@ namespace osui
                 for (size_t s = 0; s + 1 < cuts.size(); ++s)
                 {
                     const double u0 = cuts[s], u1 = cuts[s + 1];
-                    const int n = card ? 8 : juce::jlimit (6, 40, (int) ((u1 - u0) * 380.0));
+                    const double span = u1 - u0;
+
+                    //  Points per segment. The wide ones are 125px of a sine
+                    //  that is 40px tall - 32 of them is 4px a step and the
+                    //  curvature error is invisible; the notch stretches are
+                    //  7px and get 10, which is the difference between a waist
+                    //  and a nick. Both numbers are about the spin tick: the
+                    //  band draws ~60 paths a frame at 60Hz, and this is where
+                    //  that count comes from.
+                    int n = card ? 8 : juce::jlimit (6, 32, (int) (span * 300.0));
+                    if (! card && span < 0.02)
+                        n = juce::jmax (n, 10);
 
                     Seg sg;
                     double ds = 0.0;
@@ -22663,13 +22708,20 @@ namespace osui
                         Vtx p;
                         p.u     = u;
                         p.x     = (float) x;
-                        p.y     = h.axisY (x) + h.radius * (float) sn;
+                        p.y     = h.axisY (x) + R * (float) sn;
+                        p.hot   = hotAt (notches, u, fb);
 
                         //  The band's screen width is the projection of its face:
                         //  full when the face turns towards the eye, a hairline
                         //  when it is edge-on. Never zero - a band that vanishes
                         //  twice a turn reads as a dashed line, not as a ribbon.
-                        p.halfW = juce::jmax (1.1f, h.halfW * (float) std::abs (cs) + 1.0f);
+                        //
+                        //  A notch also narrows it, but only by half: the
+                        //  cancellation is said by the fade below, and a band
+                        //  that closed to a hairline read as a kink in the edge
+                        //  rather than as a waist (installed build, 2026-11-21).
+                        p.halfW = juce::jmax (0.9f, h.halfW * (float) std::abs (cs)
+                                                        * (1.0f - 0.45f * p.hot) + 0.6f);
 
                         sg.pts.push_back (p);
                         ds += sn;
@@ -22728,22 +22780,27 @@ namespace osui
                                                   (float) juce::jmin (uMid / 0.035,
                                                                       (1.0 - uMid) / 0.035));
 
-                g.setColour (accent_.base.withAlpha ((0.14f + 0.30f * near) * dim * edge));
-                g.fillPath (fill);
-
                 float hottest = 0.0f;
                 if (! card)
-                    for (const auto& n : notches)
-                    {
-                        const double dd = std::abs (uMid - n.first);
-                        if (dd < 0.012)
-                            hottest = juce::jmax (hottest, (float) (1.0 - dd / 0.012)
-                                                             * (float) n.second);
-                    }
+                    for (const auto& p : q)
+                        hottest = juce::jmax (hottest, p.hot);
 
-                g.setColour (accent_.base.withAlpha ((0.48f + 0.34f * near
-                                                      + 0.34f * hottest) * dim * edge));
-                g.strokePath (edges, juce::PathStrokeType (1.1f + 1.3f * hottest,
+                //  The segment that sits *inside* a notch is not drawn at all.
+                //  A fade alone was tried on the installed build the same
+                //  evening: three alpha steps across a 15px stretch left a pale
+                //  rectangle, which read as a damaged band rather than as a
+                //  cancelled frequency. A hole with soft shoulders reads as a
+                //  cut, and a cut is what a notch is.
+                if (hottest > 0.88f)
+                    continue;
+
+                g.setColour (accent_.base.withAlpha ((0.12f + 0.26f * near) * dim * edge
+                                                     * (1.0f - 0.62f * hottest)));
+                g.fillPath (fill);
+
+                g.setColour (accent_.base.withAlpha ((0.44f + 0.30f * near) * dim * edge
+                                                     * (1.0f - 0.55f * hottest)));
+                g.strokePath (edges, juce::PathStrokeType (0.9f,
                                                            juce::PathStrokeType::curved,
                                                            juce::PathStrokeType::rounded));
             }
@@ -22973,19 +23030,39 @@ namespace osui
             return out;
         }
 
-        //  How strongly a position on the arm is a notch, 0..1. The window is
-        //  narrow on purpose: at ±0.014 a pair of notches 0.019 apart stays two
-        //  marks, and the six of blend 2 light a fifth of each arm rather than
-        //  all of it.
-        static float hotAt (const std::vector<std::pair<double, double>>& notches, double u)
+        //  How strongly a position on the arm is a notch, 0..1.
+        //
+        //  **Depth comes from `feedback`, not from the sampled gain.** The
+        //  obvious version - `-db / 16` at the sampled minimum, which is what
+        //  `notchUs()` returns - is monotone in the *wrong direction*: a
+        //  high-feedback notch is narrow, the 300-point grid steps over its
+        //  floor, and the sampled minimum comes out shallower than a wide
+        //  low-feedback one. Measured 2026-11-21 with the python twin: strength
+        //  1.00 at feedback 0.05 and 0.77 at 0.95, which cut the band into
+        //  pieces at *low* feedback and left it continuous at high - the exact
+        //  opposite of what the drag says.
+        //
+        //  The window is 0.006 of the width, about 6px either side, and the bell
+        //  is a raised cosine: a ramp has a corner at each edge of the window,
+        //  and those corners read as a zigzag in the ribbon's edge rather than as
+        //  a waist (installed build, same evening).
+        static float hotAt (const std::vector<std::pair<double, double>>& notches,
+                            double u, float feedback)
         {
+            constexpr double win = 0.006;
+
+            const double depth = 0.30 + 0.70 * (double) juce::jlimit (0.0f, 1.0f, feedback);
+
             float best = 0.0f;
             for (const auto& n : notches)
             {
                 const double dd = std::abs (u - n.first);
-                if (dd < 0.014)
-                    best = juce::jmax (best, (float) ((1.0 - dd / 0.014)
-                                                        * (0.45 + 0.55 * n.second)));
+                if (dd < win)
+                {
+                    const double bell = 0.5 * (1.0 + std::cos (juce::MathConstants<double>::pi
+                                                                * dd / win));
+                    best = juce::jmax (best, (float) (bell * depth));
+                }
             }
             return best;
         }
