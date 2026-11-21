@@ -209,7 +209,20 @@ if [ -d "$USER_MODULES" ]; then
   for m in "$MODULES_SRC"/*/; do
     name="$(basename "$m")"
     [ -f "$USER_MODULES/$name/$name.wasm" ] || continue
-    cmp -s "$m$name.wasm" "$USER_MODULES/$name/$name.wasm" && continue
+    #  ★ 比较**整个模块目录**，不是只有 .wasm。
+    #    2026-11-21 踩到：这一轮只改了侧车（`duck_shape.ui.json` 加 `reads`），
+    #    wasm 一个字节没变 ⇒ 只比 wasm 就判定"一样"，用户目录里那份旧侧车
+    #    继续生效，卡片底部那根读数条照样在那儿。装出来的和想让用户看到的是
+    #    两回事，而脚本一路 OK。
+    stale=0
+    for f in "$m"*; do
+      base="$(basename "$f")"
+      if ! cmp -s "$f" "$USER_MODULES/$name/$base"; then
+        stale=1
+        break
+      fi
+    done
+    [ "$stale" -eq 0 ] && continue
     if [ "${ERRA_SYNC_USER_MODULES:-0}" = "1" ] && [ -d "$BACKUP" ]; then
       mkdir -p "$BACKUP/shadow-$name"
       cp -f "$USER_MODULES/$name/"* "$BACKUP/shadow-$name/" 2>/dev/null
