@@ -13683,15 +13683,23 @@ namespace osui
             return k;
         }
 
-        //  Where stone `slot` stands, as an angle. Eight stones at 45 degrees
-        //  starting up-left, so none sits exactly in front of the middle - which
-        //  is where the depth post is, and a stone drawn over it would read as a
-        //  stone with a stick in it.
-        static float slotAngle (int slot, int count)
+        //  Where a stone stands, as an angle: the *pair* is evenly spaced and
+        //  the pair's two channels stand either side of it, 11 degrees out.
+        //
+        //  It used to space all the stones evenly instead, 360/2n apart, which
+        //  reads the same at four lines and is wrong at one: with a single pair
+        //  the two channels landed on opposite sides of the ring, and at two
+        //  lines they were 90 degrees apart, so the one relationship this
+        //  picture exists to show - these two stones are the same delay line -
+        //  was the only one it did not draw. The cost is an uneven ring; the
+        //  gain is that a pair looks like a pair at every voice count.
+        static float stoneAngle (int pair, int lanes, bool left)
         {
-            return -juce::MathConstants<float>::pi * 0.75f
-                   + juce::MathConstants<float>::twoPi * (float) slot
-                         / (float) juce::jmax (1, count);
+            const float base = -juce::MathConstants<float>::pi * 0.75f
+                               + juce::MathConstants<float>::twoPi
+                                     * (float) pair / (float) juce::jmax (1, lanes);
+            const float gap = juce::MathConstants<float>::pi * (11.0f / 180.0f);
+            return base + (left ? -gap : gap);
         }
 
         //  How tall the depth post is: `mod_depth` and nothing else. It is the
@@ -13718,7 +13726,6 @@ namespace osui
         std::vector<Stone> buildStones (const Ring& k) const
         {
             const int lanes = juce::jlimit (1, kMaxVoices, shown_.voices);
-            const int count = lanes * 2;
             const float depth01 = juce::jlimit (0.0f, 1.0f, shown_.depth);
 
             const float d1 = std::pow (2.0f, shown_.delay1) * 1000.0f;
@@ -13726,7 +13733,7 @@ namespace osui
             const float mean = (d1 + d2) * 0.5f;
 
             std::vector<Stone> out;
-            out.reserve ((size_t) count);
+            out.reserve ((size_t) (lanes * 2));
 
             for (int i = 0; i < lanes; ++i)
             {
@@ -13743,7 +13750,7 @@ namespace osui
                 {
                     const bool left = (side == 0);
                     const float ms = left ? baseL : baseR;
-                    const float th = slotAngle (i * 2 + side, count);
+                    const float th = stoneAngle (i, lanes, left);
                     const float rr = radiusFor (ms);
 
                     Stone s;
