@@ -817,8 +817,52 @@ dump 还是旧的 —— 我据此说「色板没跟着变」，其实变了。�
 
 - **DOCK 页**：standalone 里 `dock_` 尺寸是 0 × 0，快照出来是 0×0 图 —— 这一页在独立版里点不动，
   只有被宿主 dock 起来才有内容。
-- **TRANSCRIBE 页**：hit 表 **0 条**。`TranscribePage` 里没有一个组件带颜色槽记录，所以除了
-  继承来的 `pageBg`，这一页的图片取不到任何槽（色板也因此是空的）。
+- ~~**TRANSCRIBE 页**：hit 表 **0 条**~~ → 已修，见 7.16。
+
+---
+
+### 7.16 TRANSCRIBE 挂槽，以及「图片和 hit 表不是一个布局」（11-22 深夜）
+
+**症状**：TRANSCRIBE 的 hit 表 0 条。空态下页面没有可见子组件（按钮全 `setVisible(false)`），
+而它画的每一样东西——拖放框、波形、文件名行、选区行、结果行——都是 `paint()` 里画的，
+没有组件，也就没有 `erraSkin.*` 记录。点这一页任何地方都只得到 `pageBg`。
+
+**做法**：`TranscribePage::Zone` —— 一个空组件，构造时按顺序记若干槽（第一个是底色，
+也就是点击默认选中的那个），`placeZones()` 里贴着 `paint()` 用的同一批矩形摆位。
+`setInterceptsMouseClicks (false, false)`：页面自己管拖动、试听、文件拖放，区块只做记录。
+
+| 区块 | 矩形 | 槽（首个为点击默认） |
+|---|---|---|
+| 标题 + 分隔线 | `content().removeFromTop (kHeaderH)` | headingText, border |
+| 拖放框（仅无文件） | `dropArea()` | plotBg, cardBg, border, bodyText |
+| 文件名行 | `fileRow()` | headingText, offText |
+| 波形 | `waveArea()` | plotBg, bodyText, headingText, filter（播放头） |
+| 选区行 | `selectionRow()` | bodyText, offText |
+| 结果行（仅运行/完成/拒绝） | `statusRow()` | headingText, offText, danger, minor |
+
+结果行**只在 `paintStatus()` 真会画字的状态**才记：`running` / `done` / `failed`。
+刚加载文件时那一行是空的（`State::loaded` 没有任何绘制分支），记着它就是在报一个屏幕上看不见的颜色。
+
+**顺手挖出的真 bug（影响所有高页面，不只是这一页）**：`shoot()` 在**把借来的高度还原之后**
+才 `collect()`，而图片是在借高**期间**拍的。于是 hit 表描述的是另一个布局：
+
+- TRANSCRIBE 在本窗口里 567 px，用户平常看到的是 311 px（下面有 dock + 键盘）；
+  图片 311 高、hit 表 567 高；
+- 实测：点画面上那行 `Selection 0.00 - 2.00 s`，选中了它上方 250 px 的**波形**；
+  点可见的 `Transcribe to roll` 按钮，选中波形。
+- 修法：`collect()` 挪到还原之前（借高还在生效时）。tab 条之外的页面本来就要自己的高度，
+  对它们是同一行代码、同一个位置。
+
+**验收**（`_ws/_transcribe_slots_probe.py`，两态 + 一次不变量）：
+
+- 空态 6 条 own-slot：headingText/border + plotBg/cardBg/border/bodyText；点拖放框 →
+  `picked=[plotBg, bodyText, border, cardBg]`，active `plotBg`；点标题 → `[headingText, border]`。
+- 经端口 `page TRANSCRIBE file=…` 装载后 22 条：多出 filter / headingBg / widgetBg / offText，
+  **没有** danger / minor（结果行空着时不记）。点波形 / 文件名行 / 选区行分别得到
+  `[plotBg, bodyText, headingText, filter]` / `[headingText, offText]` / `[bodyText, offText]`。
+- 按画面上**看得见**的位置点 `Transcribe to roll` → `[headingBg, headingText]`（修前是波形）。
+- 不开设计器、拖选波形：302821 像素变化 —— 区块没吃掉鼠标。
+- `_palette_probe.py` 全 14 页仍全 OK；TRANSCRIBE 的空态色板从 0 条变成 5 条。
 
 ---
 

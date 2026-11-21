@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cmath>
 #include <functional>
+#include <initializer_list>
 #include <memory>
 #include <string>
 #include <vector>
@@ -232,6 +233,35 @@ private:
 
     void dress (juce::TextButton&, bool on);
 
+    //  ---- painted regions ---------------------------------------------------
+    //
+    //  Everything this page shows above the buttons is drawn by paint(): the
+    //  drop box, the waveform, the file line, the selection line, the result
+    //  line. A drawn block carries no colour record, so the skin designer's hit
+    //  table found *zero* slots here - TRANSCRIBE was the one page that could
+    //  not be recoloured at all, and a click anywhere on it answered `pageBg`.
+    //
+    //  These zones are that record. One empty component per drawn block, sized
+    //  to it in resized(), naming the slots the block paints in the order it
+    //  paints them - the first is the fill, which is what a click picks, and the
+    //  rest become chips beside it.
+    //
+    //  No paint and no press: the page owns the drag, the audition and the file
+    //  drop, so a zone that took the mouse would break the waveform it describes.
+    struct Zone : juce::Component
+    {
+        Zone (std::initializer_list<ostheme::ThemeColour> slots)
+        {
+            setInterceptsMouseClicks (false, false);
+
+            int which = 0;
+            for (const auto& s : slots)
+                ostheme::skinSlot (*this, s, which++);
+        }
+    };
+
+    void placeZones();
+
     //  juce::Timer::timerCallback is pure virtual, so this is not optional.
     void timerCallback() override;
 
@@ -255,6 +285,15 @@ private:
     //  the other refusals (no transients at all, every piece too short) are not
     //  opinions that a second press could overrule.
     juce::TextButton cutAnyway_;
+
+    //  The colour records for the drawn blocks above. Declared here rather than
+    //  in ErraSynthEditor because the geometry is this page's own - see Zone.
+    Zone headerZone_ { kHeadingText, kBorder };
+    Zone fileZone_   { kHeadingText, kOffText };
+    Zone dropZone_   { kPlotBg, kCardBg, kBorder, kBodyText };
+    Zone waveZone_   { kPlotBg, kBodyText, kHeadingText, kAccentFilter.base };
+    Zone selZone_    { kBodyText, kOffText };
+    Zone statusZone_ { kHeadingText, kOffText, kDanger, kMinor };
 
     juce::File file_;
     std::vector<float> pcm_;          // mono, at the file's own rate

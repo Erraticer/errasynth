@@ -1677,6 +1677,20 @@ namespace osui
             p.comp->setLookAndFeel (lafBeforePtr == &juce::LookAndFeel::getDefaultLookAndFeel()
                                         ? nullptr : lafBeforePtr);
 
+            //  Hits are collected *while the borrowed height is still in force*,
+            //  not after it is put back.
+            //
+            //  The picture above was taken at that height, so the child tree that
+            //  painted it is the tree a click has to be matched against. Run this
+            //  one line lower and the hit table describes a layout that is not on
+            //  screen - measured on TRANSCRIBE, whose page is 567 px in this
+            //  window and 311 px as the user normally sees it: the picture came
+            //  back at 311 while the table said 567, and clicking the line that
+            //  reads "Selection 0.00 - 2.00 s" selected the waveform 250 px above
+            //  it. Pages that are not in the tab strip ask for their own height,
+            //  so for them this is the same call in the same place.
+            collect (*p.comp, { 0, 0 }, 0, p.hits, (int) ostheme::ColorId::pageBg);
+
             if (p.comp->getBounds() != wasBounds)
                 p.comp->setBounds (wasBounds);
 
@@ -1714,8 +1728,6 @@ namespace osui
                                         .createOutputStream())
                     png.writeImageToStream (p.image, *stream);
             }
-
-            collect (*p.comp, { 0, 0 }, 0, p.hits, (int) ostheme::ColorId::pageBg);
 
             if (p.crop > 0)
                 p.hits.erase (std::remove_if (p.hits.begin(), p.hits.end(),
