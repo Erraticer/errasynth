@@ -1005,7 +1005,13 @@ namespace osui
                 auto box = getLocalBounds().reduced (4, 2);
                 auto nameRow = box.removeFromTop (10);
 
-                g.setColour (osui::kBodyText.withAlpha (0.85f));
+                //  Full alpha on purpose. On this ground a mid grey at 0.80
+                //  tops out near 3:1 whatever the token is - 0.80 of the
+                //  darkest ink still composites to ~4.0 against #d9dfea - so
+                //  the rank has to come from the slot (bodyText < headingText)
+                //  rather than from transparency. See the note in
+                //  NeuLight.erratheme.
+                g.setColour (osui::kBodyText);
                 g.setFont (osui::labelFont (6.5f));
                 g.drawText (compactLabel_.isNotEmpty() ? compactLabel_ : caption_.getText(),
                             nameRow, juce::Justification::centred, false);
@@ -1039,7 +1045,7 @@ namespace osui
                 //  was cut to "CE".
                 auto labelPart = inner.removeFromLeft (inner.getWidth() * 5 / 12);
 
-                g.setColour (osui::kBodyText.withAlpha (0.80f));
+                g.setColour (osui::kBodyText);
                 g.setFont (osui::labelFont (7.0f));
                 g.drawText (compactLabel_.isNotEmpty() ? compactLabel_ : caption_.getText(),
                             labelPart, juce::Justification::centredLeft, false);
@@ -1060,7 +1066,7 @@ namespace osui
 
                 if (unitW > 0)
                 {
-                    g.setColour (osui::kBodyText.withAlpha (0.75f));
+                    g.setColour (osui::kBodyText);
                     g.setFont (osui::labelFont (6.0f));
                     g.drawText (unit_, unitPart, juce::Justification::centredRight, false);
                 }
@@ -2103,7 +2109,7 @@ namespace osui
             auto box = getLocalBounds().reduced (4, 2);
             auto nameRow = box.removeFromTop (11);
 
-            g.setColour (osui::kBodyText.withAlpha (0.85f));
+            g.setColour (osui::kBodyText);
             g.setFont (osui::labelFont (6.5f));
             g.drawText (caption_.getText(), nameRow, juce::Justification::centred, false);
 
@@ -2891,12 +2897,15 @@ namespace osui
             auto box = getLocalBounds().reduced (4, 2);
             auto nameRow = box.removeFromTop (11);
 
-            g.setColour (osui::kBodyText.withAlpha (0.85f));
+            g.setColour (osui::kBodyText);
             g.setFont (osui::labelFont (6.5f));
             g.drawText (caption_.getText(), nameRow, juce::Justification::centred, false);
 
             const bool on = sw_.getToggleState();
-            g.setColour (on ? accent_.brighter (0.10f) : osui::kBodyText.withAlpha (0.55f));
+            //  "OFF" is a reading, not a disabled label - at 0.55 of bodyText it
+            //  was the least legible word on any page that has one (2.1:1 on
+            //  kWidgetBg). kOffText is the slot that means exactly this.
+            g.setColour (on ? accent_.brighter (0.10f) : osui::kOffText);
             g.setFont (osui::valueFont (9.5f));
             g.drawText (stateWord (on), box, juce::Justification::centred, false);
         }
