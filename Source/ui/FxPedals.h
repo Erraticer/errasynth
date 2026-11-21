@@ -89,24 +89,24 @@ namespace fxpedals
 
     // Which picture a pedal brings into the detail band, if any. A picture is
     // for a pedal whose subject is a shape rather than a row of numbers: its
-    // knobs are the whole of it otherwise. Four kinds are the ways vital draws
-    // one under an editor of its own - an idealised filter section, the pass
-    // band a delay's filter makes out of two corners, a stack of bands summed
-    // into one line, and a shaper's transfer curve; two more are the same
-    // curve-of-a-shape idea applied to feedback - the comb a flanger makes and
-    // the notches a phaser makes; the compressor's own editor is three of the
-    // same curve down a narrow rectangle; and the frequency shifter's subject is
-    // not a curve at all but a *pair* of offsets, which is what it gets.
+    // knobs are the whole of it otherwise. Three kinds are the ways vital draws
+    // one under an editor of its own - an idealised filter section, a stack of
+    // bands summed into one line, and a shaper's transfer curve; three more are
+    // the same curve-of-a-shape idea applied to feedback - the comb a flanger
+    // makes, the notches a phaser makes, and the stone circle a chorus makes;
+    // the compressor's own editor is three of the same curve down a narrow
+    // rectangle; and the frequency shifter's subject is not a curve at all but
+    // a *pair* of offsets, which is what it gets.
     enum class PedalView
     {
         none,
         response,   // FilterResponseView: the shape a filter section makes
-        band,       // FxBandResponseView: the pass band a chorus filter makes
         sections,   // FxSectionStackView: an EQ's three bands
         // FxDelayView: the timeline - a tap per delay line, a stem per repeat,
-        // and the tail they make. It used to borrow `band`, which drew the
-        // one-pole filter inside its feedback path: a picture of the tone on the
-        // way into the repeats, with every time and the style invisible.
+        // and the tail they make. It used to borrow the band picture, which
+        // drew the one-pole filter inside its feedback path: a picture of the
+        // tone on the way into the repeats, with every time and the style
+        // invisible.
         delay,
         // FxReverbView: the decay envelope with the network's echoes standing on
         // it. It used to borrow `sections` and draw the two shelf filters, which
@@ -121,11 +121,11 @@ namespace fxpedals
         // see the comment on the view itself - `width` pulls one channel from
         // +shift through zero to -shift, so at width 0.5 the two channels agree.
         shift,
-        // FxChorusView: the delay lines, one lane per voice pair. It used to
-        // borrow `band`, which drew the one-pole filter inside the chorus's
-        // feedback path - and `chorus_spread` is that filter's band *half width*
-        // (spread * 8 octaves, delay.h:35-37), neither a stereo quantity nor the
-        // width of the chorus. See the view's own comment.
+        // FxChorusView: eight read heads on a ring of floor. It used to borrow
+        // the band picture, which drew the one-pole filter inside the chorus's
+        // feedback path - and `chorus_spread` is that filter's band *half
+        // width* (spread * 8 octaves, delay.h:35-37), neither a stereo quantity
+        // nor the width of the chorus. See the view's own comment.
         chorus
     };
 
@@ -397,6 +397,12 @@ namespace fxpedals
         //  Making the list full-height is also what lets its neighbours pair up:
         //  ATTACK over RELEASE in one column instead of one knob over a hole.
         bool fullRows = false;
+        //  Whether the engine is reading this cell's parameter right now, as of
+        //  the last alpha pass (see FxDetail::applyDeadAlpha). Kept so the tick
+        //  can tell a cell that *went* dead from one that was already dimmed -
+        //  flipping a chip changes no value and no gate, only which dial the
+        //  engine reads.
+        bool dead = false;
     };
 
     // ---- the LED ------------------------------------------------------------
@@ -2145,10 +2151,6 @@ namespace fxpedals
                             proc_, prefix, second,
                             std::string (spec_.prefix != nullptr ? spec_.prefix : "") == "filter_fx_");
                     break;
-                case fxpedals::PedalView::band:
-                    v = std::make_unique<FxBandResponseView> (proc_, spec_.accent, prefix,
-                                                              gate, second);
-                    break;
                 case fxpedals::PedalView::chorus:
                     //  Takes the gate, not a view prefix: the chorus view names
                     //  its own parameters (`delay_1`, `voices`, `delays1..4`) and
@@ -2418,7 +2420,7 @@ namespace fxpedals
     class FxDetail : public juce::Component
     {
     public:
-        FxDetail()
+        FxDetail (ErraSynthAudioProcessor& proc) : proc_ (proc)
         {
             // The band itself never reacts to the mouse, but the controls it
             // hosts must: the second argument is "children still get clicks".
@@ -2704,9 +2706,78 @@ namespace fxpedals
             if (headers_)
                 shortenCaptions();
 
+            applyDeadAlpha();
             updateTabHint();
             resized();
             repaint();
+        }
+
+        //  A dial whose parameter nothing is reading right now gets half alpha
+        //  - the same language ParamPanel::applyAlpha uses for the same fact,
+        //  and the reason both call osui::controlIsDead rather than each
+        //  carrying a list. On this page the case that matters is the chorus's
+        //  FREQ: `createTempoSyncSwitch` reads `chorus_frequency` only while
+        //  `chorus_sync` is 0 (Seconds), and the chip at the top-left of the
+        //  ring sits one row above the dial it retires. Measured 2026-11-21:
+        //  the shipped default is sync = 1, so FREQ is dead until that chip is
+        //  switched - which is why it looked like a knob that did nothing.
+        //
+        //  Dimmed, not disabled: the dial still turns, still takes a modulation
+        //  drop, still writes its value, and switching the chip back makes the
+        //  number mean something again. Only the claim that it *is* meaningful
+        //  is withdrawn.
+        //
+        //  Walks `all_`, not `cells_`. `cells_` is a *copy* of the cells that
+        //  passed their gate (applyGates pushes it), so a flag written there is
+        //  invisible to syncGates - which reads the cell it kept in `all_` and
+        //  would compare against a flag that never moves. Measured: with the
+        //  copy updated, TEMPO (dead) was detected but switching back to
+        //  Seconds was not, and the dial stayed dim until something else
+        //  relaid the band.
+        void applyDeadAlpha()
+        {
+            for (auto& c : all_)
+            {
+                if (c.comp == nullptr)
+                    continue;
+
+                const bool dead = controlIsDead (proc_, c.param);
+                if (dead == c.dead)
+                    continue;
+
+                c.dead = dead;
+                c.comp->setAlpha (dead ? 0.5f : 1.0f);
+            }
+
+            //  Which cells were retired, and for which parameter. The alpha is
+            //  the only visible trace of this and a screenshot cannot say
+            //  *why* a dial is dimmer, so the reason is published where a probe
+            //  can read it - the same argument as `detail drawer` above. The
+            //  driver and its value are printed too: "dead" without the number
+            //  the rule read is a claim with nothing behind it.
+            if (moddrag::traceEnabled() && isShowing())
+            {
+                juce::String line ("detaildead  ");
+                line << title_ << "  cells " << juce::String ((int) cells_.size());
+                for (const auto& c : all_)
+                {
+                    if (c.comp == nullptr || ! c.comp->isVisible())
+                        continue;
+
+                    line << "  " << c.param << "=" << (c.dead ? "DEAD" : "live");
+                    if (const auto* rule = deadRuleFor (c.param))
+                    {
+                        const juce::String suffix (rule->cellSuffix);
+                        const auto drv = c.param.substr (0, c.param.size()
+                                                            - (size_t) suffix.length())
+                                       + rule->driverSuffix;
+                        line << "(" << drv << " " << juce::String (engineRawValue (proc_, drv), 2)
+                             << " mask " << juce::String ((int) rule->deadWhen) << ")";
+                    }
+                }
+
+                moddrag::trace (line);
+            }
         }
 
         //  What the tab says about itself. Counted from `cells_` rather than
@@ -2742,6 +2813,22 @@ namespace fxpedals
                     break;
                 }
             }
+
+            //  The other way the engine can change a cell behind the band's
+            //  back without moving a gate: switching a chip makes a dial stop
+            //  being read. Same re-ask, same cheapness - one control read per
+            //  visible cell, and only until the first one disagrees.
+            if (! changed)
+                for (const auto& c : all_)
+                {
+                    if (c.comp == nullptr || ! c.comp->isVisible())
+                        continue;
+                    if (controlIsDead (proc_, c.param) != c.dead)
+                    {
+                        changed = true;
+                        break;
+                    }
+                }
 
             if (changed)
                 applyGates();
@@ -3253,6 +3340,7 @@ namespace fxpedals
         juce::Rectangle<int> plate_;
         juce::String title_;
         ostheme::ThemeColour accent_;
+        ErraSynthAudioProcessor& proc_;     // for controlIsDead: which dials are read
         int rows_ = kRows;                  // 1 for the pedal whose grid shrank
         bool chips_ = false;                // the pilot's one-row chip layout
         bool usesDrawer_ = false;           // the grid lives behind a tab
@@ -3291,7 +3379,7 @@ namespace fxpedals
                 addAndMakeVisible (*ped);
                 pedals_.push_back (std::move (ped));
             }
-            detail_ = std::make_unique<FxDetail>();
+            detail_ = std::make_unique<FxDetail> (proc_);
             addAndMakeVisible (*detail_);
             syncFromEngine();
             refreshSelection();

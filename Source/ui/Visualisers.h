@@ -13278,218 +13278,6 @@ namespace osui
         bool spectrumOn_ = false;
     };
 
-    // ---- the filter inside a delay or a chorus ------------------------------
-    //
-    //  Vital draws this one on different terms from its filter sections
-    //  (delay_section.h:64-93): a delay's filter is two first-order corners a
-    //  fixed distance apart, and `spread` *is* that distance. So the picture is
-    //  a pass band whose width is the knob - not a peak whose sharpness is - and
-    //  drawing it with the resonance curve beside it would answer a question the
-    //  engine does not ask. Its own class, its own maths, taken from that
-    //  function line for line:
-    //
-    //    radius   = max(spread * 8 * 12, 0)                    (delay.h:35-37)
-    //    high     = cutoff - radius, low = cutoff + radius
-    //    response = gain / sqrt(1 + low_ratio^2)
-    //                    * high_ratio / sqrt(1 + high_ratio^2)
-    //
-    //  where each ratio is how far the point is from that corner in octaves and
-    //  gain is what puts the middle of the band back on the 0dB line whatever
-    //  its width. Two pedals use it - DELAY and CHOR share vital's viewer and
-    //  differ only in prefix - so the prefix, the gate and the second axis are
-    //  arguments rather than conventions.
-    class FxBandResponseView : public EngineView
-    {
-    public:
-        // `secondParam` is a **suffix** of `prefix`, exactly as FilterResponseView
-        // takes one: `"spread"` under `"delay_filter_"`. Handing either of these
-        // its full parameter name composes a name the engine does not have, and
-        // the axis then reads a constant and refuses every write.
-        FxBandResponseView (ErraSynthAudioProcessor& proc, Accent accent,
-                            const std::string& prefix, const std::string& gatePrefix,
-                            const std::string& secondParam)
-            : EngineView (proc, accent),
-              prefix_ (prefix),
-              gatePrefix_ (gatePrefix),
-              secondParam_ (secondParam)
-        {
-            // The band's own plate already names the pedal, and this filter has
-            // no pair to compare against.
-            setCaptionVisible (false);
-            setIdleTip ("This filter's pass band, from its own settings");
-            syncFromEngine();
-        }
-
-        // The gesture vital puts on this picture too (delay_section.h:137-141):
-        // across for the centre, up and down for the width. Interception is the
-        // whole switch - EngineView starts with mouse clicks off - so a band on
-        // a read-only home lets the press through instead of swallowing it.
-        void setEditable (bool on) override
-        {
-            EngineView::setEditable (on);
-            setIdleTip (on ? "Band shape - drag the dot sideways to move the centre,"
-                             " up and down for the width"
-                           : "This filter's pass band, from its own settings");
-        }
-
-        //  The dot sits on the band's own centre, at unity. Its height does not
-        //  move with the width, because the width is what it *changes*: a dot
-        //  that slid down the curve as the band widened would be reading the
-        //  number back at the hand instead of stating where the band is.
-        void rebuildGrabs() override
-        {
-            if (! editable() || plot_.getWidth() < 8.0f)
-            {
-                setGrabs ({});
-                return;
-            }
-
-            const auto window = fxview::DbWindow::filterMagnitude();
-            const float x = fxview::xForHz (plot_, (double) shown_.hz());
-            const float y = fxview::yForDb (plot_, 0.0, window);
-
-            const std::string across = prefix_ + "cutoff";
-            setGrabs ({ { { x, y }, { across, prefix_ + secondParam_ },
-                          across, "centre frequency" } });
-        }
-
-        bool moveGrab (int h, juce::Point<int> delta) override
-        {
-            if (h < 0 || h >= (int) grabs().size())
-                return false;
-
-            if (! fxdrag::apply (grabs()[(size_t) h].axes, delta, plot_, proc_))
-                return false;
-
-            if (moddrag::traceEnabled())
-            {
-                const float w = juce::jmax (1.0f, plot_.getWidth());
-                const float hh = juce::jmax (1.0f, plot_.getHeight());
-                moddrag::trace ("banddrag  " + juce::String (prefix_)
-                                + " dx " + juce::String (delta.x)
-                                + " dy " + juce::String (delta.y)
-                                + " w " + juce::String ((int) w)
-                                + " h " + juce::String ((int) hh)
-                                + " cutoff " + juce::String (engineRawValue (proc_, prefix_ + "cutoff"), 2)
-                                + " second " + juce::String (engineRawValue (proc_, prefix_ + secondParam_), 4));
-            }
-
-            return true;
-        }
-
-        void syncFromEngine() override
-        {
-            const Settings s = read();
-
-            // Published before the early return so a test can read the numbers
-            // the band is actually drawn from on every tick, the way the filter
-            // curve publishes its own.
-            if (moddrag::traceEnabled() && isShowing())
-                moddrag::trace ("filterband  " + juce::String (prefix_)
-                                + "  hz " + juce::String (s.hz(), 2)
-                                + "  spread " + juce::String (s.spread, 4)
-                                + "  on " + juce::String (s.on ? 1 : 0));
-
-            if (s.sameAs (shown_))
-                return;
-            shown_ = s;
-            rebuildGrabs();
-            repaint();
-        }
-
-    protected:
-        void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
-        {
-            if (r.getWidth() < 8.0f || r.getHeight() < 8.0f)
-                return;
-
-            // The same decade grid and 0dB line the filter curves are read
-            // against, so both families of picture sit on one scale.
-            const auto window = fxview::DbWindow::filterMagnitude();
-            g.setColour (osui::kBody.withAlpha (0.18f));
-            for (double hz = 100.0; hz < fxview::kFMax; hz *= 10.0)
-                g.drawVerticalLine ((int) fxview::xForHz (r, hz), r.getY(), r.getBottom());
-            g.setColour (osui::kBody.withAlpha (0.35f));
-            g.drawHorizontalLine ((int) fxview::yForDb (r, 0.0, window), r.getX(), r.getRight());
-
-            // The band itself is fxview::bandPath - one implementation shared
-            // with the chorus, which draws the same filter inside its card.
-            const juce::Path p = fxview::bandPath (r, (double) shown_.note,
-                                                   (double) shown_.spread, window);
-
-            // Off, drawn the way a switched-out filter curve is: a thin line,
-            // the word, no fill. The pedal's LED is the switch; this says which
-            // way it is thrown.
-            if (! shown_.on)
-            {
-                fxview::drawBypassed (g, r);
-                g.setColour (accent_.base.withAlpha (0.75f));
-                g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved,
-                                                            juce::PathStrokeType::rounded));
-
-                if (! grabs().empty())
-                    fxview::drawHandle (g, grabs()[0].at, accent_.base, hovered() == 0);
-                return;
-            }
-
-            juce::Path filled (p);
-            filled.lineTo (r.getRight(), fxview::yForDb (r, window.bottom, window));
-            filled.lineTo (r.getX(), fxview::yForDb (r, window.bottom, window));
-            filled.closeSubPath();
-
-            g.setColour (accent_.base.withAlpha (neu::areaAlpha (0.14f)));
-            g.fillPath (filled);
-            g.setColour (accent_.base.withAlpha (0.28f));
-            g.strokePath (p, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved,
-                                                        juce::PathStrokeType::rounded));
-            g.setColour (accent_.base);
-            g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved,
-                                                        juce::PathStrokeType::rounded));
-
-            if (! grabs().empty())
-                fxview::drawHandle (g, grabs()[0].at, accent_.base, hovered() == 0);
-        }
-
-    private:
-        struct Settings
-        {
-            float note = 60.0f;      // the corner, as the MIDI note the engine uses
-            float spread = 1.0f;
-            bool on = true;
-
-            // What the caption and the trace print: the same note the drawing
-            // uses, turned back into the frequency a reader thinks in.
-            float hz() const
-            {
-                return (float) (8.175798915643707 * std::pow (2.0, (double) note / 12.0));
-            }
-
-            bool sameAs (const Settings& o) const
-            {
-                auto near = [] (float a, float b) { return std::abs (a - b) < 1.0e-3f; };
-                return near (note, o.note) && near (spread, o.spread) && on == o.on;
-            }
-        };
-
-        Settings read() const
-        {
-            Settings s;
-            // Driven while the pedal runs, so an LFO on either moves the band
-            // the way it moves the sound; the knob's own value while it does not
-            // - fxview::liveValue's reasoning, and the reason gatePrefix_ exists
-            // at all. Built as a picture of a filter the effects chain can stop.
-            s.note   = fxview::liveValue (proc_, gatePrefix_, prefix_ + "cutoff");
-            s.spread = fxview::liveValue (proc_, gatePrefix_, prefix_ + secondParam_);
-            s.on     = fxview::running (proc_, gatePrefix_);
-            return s;
-        }
-
-        std::string prefix_;
-        std::string gatePrefix_;
-        std::string secondParam_;
-        Settings shown_;
-    };
-
     // ---- the chorus, drawn as the stone circle it actually is ---------------
     //
     //  The engine is 1-4 delay lines, each read once per channel, every read
@@ -16217,10 +16005,11 @@ namespace osui
             //  vertical on this picture is the response, which is not a
             //  parameter. The peak's second axis is the *band's width* all the
             //  same, which is what a delay's filter curve does everywhere else
-            //  on this page (FxBandResponseView, and Vital's own delay_section,
-            //  which this picture is a portrait of): across for the centre, up
-            //  and down for how wide. So only the peak names a `down`, and only
-            //  the peak is allowed to move it - see axisDeadband.
+            //  on this page (the chorus's band curve, and Vital's own
+            //  delay_section, which this picture is a portrait of): across for
+            //  the centre, up and down for how wide. So only the peak names a
+            //  `down`, and only the peak is allowed to move it - see
+            //  axisDeadband.
             if (curveShown_)
             {
                 const auto clampX = [&] (float x)
@@ -16445,8 +16234,8 @@ namespace osui
                 bool moved = false;
 
                 //  Up widens, down narrows - the knob's own direction, and the
-                //  one FxBandResponseView already answers to. A hair of travel
-                //  per pixel: the whole range is 96px of picture.
+                //  one the chorus's band curve already answers to. A hair of
+                //  travel per pixel: the whole range is 96px of picture.
                 if (delta.y != 0)
                     moved = fxview::nudge (proc_, gatePrefix_ + "filter_spread",
                                            -(float) delta.y / juce::jmax (1.0f, curve_.getHeight()));
@@ -21616,8 +21405,6 @@ namespace osui
                                                                  / std::log (juce::jmax (1.0e-3f, mag)))
                                               : 999));
                 }
-            }
-        }
             }
         }
 

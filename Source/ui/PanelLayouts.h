@@ -418,7 +418,7 @@ namespace osui
     // FORMANT sits between TYPE and TONE, not at the end. Two things point at
     // it: the five belong to the model, so they read next to MODEL; and TONE's
     // cutoff and resonance are exactly what the picture to the right draws
-    // (FxBandResponseView, viewSuffix "resonance"), so under the Formant model
+    // (FilterResponseView, viewSuffix "resonance"), so under the Formant model
     // a trailing FORMANT group would put three columns between the curve and
     // the two knobs it is a curve of.
     //
