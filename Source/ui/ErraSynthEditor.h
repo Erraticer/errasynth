@@ -1080,6 +1080,35 @@ namespace osui
         void paint (juce::Graphics&) override;
 
     private:
+        // The header strip's height, shared by resized() and paint(): the rule
+        // under it is painted by the page and the labels are placed by resized(),
+        // and a page whose rule sits at a different y from its own labels is a
+        // page with a crack across it.
+        static constexpr int kHeaderHeight = 24;
+
+        // The scrolling part of the table, and the only thing in this page that
+        // paints a line under its own content.
+        //
+        //  A rule between rows was the one piece of table furniture missing, and
+        //  it cannot be drawn by MatrixPage: the rows live in a viewport, so a
+        //  line painted by the page is a line that stays where it was while the
+        //  rows scroll under it. It has to be painted by the component that
+        //  scrolls, which is this one. Before it existed content_ was a bare
+        //  juce::Component, whose paint() does nothing - which is why an empty
+        //  matrix was a header and then several hundred pixels of nothing.
+        //
+        //  The geometry is written by MatrixPage::resized() rather than computed
+        //  here, so there is still exactly one place that decides where a row
+        //  starts: the same column walk the cells are placed with.
+        struct TableContent : juce::Component
+        {
+            int rows    = 0;   // rows to rule
+            int rowH    = 0;
+            int firstY  = 0;   // top of row 1, in content coordinates
+
+            void paint (juce::Graphics& g) override;
+        };
+
         struct Row
         {
             // The row number, and with it the row's one way into its remap
@@ -1169,7 +1198,21 @@ namespace osui
         int curveRow_ = -1;
         juce::OwnedArray<juce::Label> columnHeaders_;
         juce::Viewport viewport_;
-        juce::Component content_;
+        TableContent content_;
+        // Where the switch cluster's two separators fall, in page coordinates.
+        // Written by resized(), read by paint() - the header strip is not inside
+        // the viewport, so those two lines are drawn by the page while the ones
+        // under them are drawn by content_.
+        int flagLeftX_ = 0;
+        int flagRightX_ = 0;
+        // The strip under the table, in page coordinates, kept for the empty
+        // state. A matrix with nothing in it is one 36px row and 240px of blank
+        // page, which reads as "this page did not load" rather than as "nothing
+        // is routed yet" - so the blank part is where the sentence goes.
+        juce::Rectangle<int> spareArea_;
+        // Whether that sentence is due: true when the table holds no connection
+        // at all. Set in refreshCaptions(), used by paint().
+        bool tableEmpty_ = true;
         // Controls are put into content_ for display but owned here, so the
         // teardown order is explicit instead of relying on parent ownership.
         // Rows are held by pointer because juce::Label cannot be copied.
