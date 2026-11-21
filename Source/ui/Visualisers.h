@@ -13509,8 +13509,10 @@ namespace osui
             setIdleTip (on ? "Drag a stone out along its ray for its delay; the post"
                              " in the middle is the depth and how many voices"
                              " (sideways, or the wheel on it); the dot on the"
-                             " feedback curve is its centre and its width; the"
-                             " wheel anywhere else is the rate"
+                             " feedback curve is its centre and its width; the two"
+                             " numbers in its box are the feedback and the rate -"
+                             " pull one up or down; the wheel anywhere else is"
+                             " the rate"
                            : "One stone per delay read head - eight of them - and the"
                              " bead on each is where that head is right now");
         }
@@ -13521,7 +13523,8 @@ namespace osui
             layoutChips();              // ...and the two lists, which live in it
         }
 
-        //  A press on a chip is the chip's; anything else is the picture's.
+        //  A press on a chip is the chip's, a press on a plate inside the curve
+        //  box is that plate's, and anything else is the picture's.
         void mouseDown (const juce::MouseEvent& e) override
         {
             const int i = chipAt (e.position.toFloat());
@@ -13531,8 +13534,77 @@ namespace osui
                 return;
             }
 
+            auto area = plot_;
+            area.removeFromTop (kHeadH);
+            const auto st = stripeFor (area);
+            const auto p = e.position.toFloat();
+
+            if (editable_ && st.valid())
+            {
+                const int which = st.fb.contains (p) ? 1
+                                : (st.rate.contains (p) && ! rateDead() ? 2 : 0);
+                if (which != 0)
+                {
+                    headDrag_ = which;
+                    headFrom_ = engineRawValue (proc_, gatePrefix_
+                                                     + (which == 1 ? "feedback" : "frequency"));
+                    return;                     // the plate owns this gesture
+                }
+            }
+
             voiceAccum_ = 0.0f;         // a new drag, a new count
             EngineView::mouseDown (e);
+        }
+
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            if (headDrag_ != 0)
+            {
+                if (e.mods.isLeftButtonDown()
+                    && dragCurveHead (headDrag_, e.getDistanceFromDragStartY()))
+                {
+                    syncFromEngine();
+                    repaint();
+                }
+                return;
+            }
+
+            EngineView::mouseDrag (e);
+        }
+
+        void mouseUp (const juce::MouseEvent& e) override
+        {
+            headDrag_ = 0;
+            EngineView::mouseUp (e);
+        }
+
+        //  The wheel on a plate is 2.5% of its range. A notch is a sign, not a
+        //  magnitude, for the reason the base class gives: a trackpad's
+        //  fractional deltas would otherwise make the step depend on how fast
+        //  the hand moved.
+        void mouseWheelMove (const juce::MouseEvent& e,
+                             const juce::MouseWheelDetails& w) override
+        {
+            auto area = plot_;
+            area.removeFromTop (kHeadH);
+            const auto st = stripeFor (area);
+
+            if (editable_ && st.valid())
+            {
+                const auto p = e.position.toFloat();
+                const int which = st.fb.contains (p) ? 1
+                                : (st.rate.contains (p) && ! rateDead() ? 2 : 0);
+                const int steps = w.deltaY > 0.0f ? 1 : (w.deltaY < 0.0f ? -1 : 0);
+
+                if (which != 0 && steps != 0 && wheelCurveHead (which, steps))
+                {
+                    syncFromEngine();
+                    repaint();
+                    return;
+                }
+            }
+
+            EngineView::mouseWheelMove (e, w);
         }
 
         void mouseMove (const juce::MouseEvent& e) override
@@ -13547,13 +13619,42 @@ namespace osui
                                                juce::roundToInt (kHeadH) + 6));
             }
 
+            //  The two plates are the only things on this picture that answer a
+            //  vertical pull, so the pointer has to say so before the hand
+            //  arrives - the same reason every dot on this page is drawn.
+            auto area = plot_;
+            area.removeFromTop (kHeadH);
+            const auto st = stripeFor (area);
+            const auto p = e.position.toFloat();
+            const int over = ! st.valid() ? 0
+                           : st.fb.contains (p) ? 1
+                           : (st.rate.contains (p) && ! rateDead() ? 2 : 0);
+
+            if (over != headHot_)
+            {
+                headHot_ = over;
+                repaint();
+            }
+
             if (i >= 0)
                 setMouseCursor (juce::MouseCursor::PointingHandCursor);
+            else if (over != 0)
+                setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
+            else if (grabAt (p) >= 0)
+                setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+            else
+                setMouseCursor (juce::MouseCursor::NormalCursor);
         }
 
         void mouseExit (const juce::MouseEvent& e) override
         {
             EngineView::mouseExit (e);
+
+            if (headHot_ != 0)
+            {
+                headHot_ = 0;
+                repaint();
+            }
 
             if (hot_ >= 0)
             {
@@ -13674,6 +13775,48 @@ namespace osui
                     stepVoices (juce::roundToInt (v0) - afterDrag);
                 if (stoneMoved)
                     fxview::nudge (proc_, frq, f0 - engineRawValue (proc_, frq));
+
+                //  ...and the two plates inside the curve's box, which no probe
+                //  on this machine can reach: a vertical pull on a *number*.
+                //  Driven through the same two functions the pointer calls, so a
+                //  plate drawn where the hand is not would show up here as a
+                //  write that did not happen. The rate is gated: in TEMPO the
+                //  engine does not read `chorus_frequency` at all, and a test
+                //  that reported "stays" there would be describing the design,
+                //  not a bug.
+                const std::string fbk = gatePrefix_ + "feedback";
+                const float fb0 = engineRawValue (proc_, fbk);
+                headFrom_ = fb0;
+                const bool fbDrag = dragCurveHead (1, -12);
+                const float fb1 = engineRawValue (proc_, fbk);
+
+                //  The rate plate only exists while the LFO is free, so the test
+                //  puts it there for the length of the check and puts it back -
+                //  the same trick the chip row's self-test uses for "pick a
+                //  division while free". Without this the only thing this line
+                //  could ever report is the TEMPO branch, which is the branch
+                //  that does nothing.
+                const std::string syn = gatePrefix_ + "sync";
+                const float syncWas = engineRawValue (proc_, syn);
+                proc_.setControlValue (syn, (vital::mono_float) 0);
+                const bool deadNow = rateDead();
+                const float fr2 = engineRawValue (proc_, frq);
+                const bool rateWheel = ! deadNow && wheelCurveHead (2, 1);
+                const float fr3 = engineRawValue (proc_, frq);
+                proc_.setControlValue (syn, (vital::mono_float) syncWas);
+
+                moddrag::trace ("selftest  stripe fb " + juce::String (fb0, 3)
+                                + (fbDrag ? " -> " : " stays ") + juce::String (fb1, 3)
+                                + "  rate " + juce::String (fr2, 3)
+                                + (deadNow ? juce::String (" still dead when free")
+                                           : (rateWheel ? " -> " : " stays ")
+                                             + juce::String (fr3, 3))
+                                + "  sync " + juce::String (syncWas, 0) + " back");
+
+                if (fbDrag)
+                    fxview::nudge (proc_, fbk, fb0 - fb1);
+                if (rateWheel)
+                    fxview::nudge (proc_, frq, fr2 - fr3);
             }
 
             if (moddrag::traceEnabled() && isShowing())
@@ -13842,6 +13985,19 @@ namespace osui
         //  floor, which is why `ringFor` is bottom-anchored and recomputes `ry`
         //  from whatever the area gives it - the ring does not assume 118.
         static constexpr float kHeadH = 18.0f;
+
+        //  The band *inside* the curve's box: its name on the left and the two
+        //  numbers the curve has no shape for on the right (erra, 2026-11-21:
+        //  "头部A"). 15 is the height that holds a 10px word with 2px of air
+        //  above and below it - the plate is not a chip, so it does not need
+        //  the 18 a chip's 11.5px word does.
+        //
+        //  ★ It comes out of the shelf, not out of the curve. `scene` already
+        //  leaves 16px of air above the panel (`panel.y = area.y + 16`), and
+        //  the box now grows *up* into it: the plot keeps every pixel it had,
+        //  and the strip stands where nothing was drawn (erra, 2026-11-21:
+        //  "曲线其实上方有空间 ... 而不是在那里压这个曲线的空间").
+        static constexpr float kCurveHeadH = 15.0f;
 
         //  ---- the ring's geometry --------------------------------------------
         //
@@ -14126,6 +14282,9 @@ namespace osui
             //  view already carries (delay_section.h:137-141). It is on this
             //  picture for the same reason the post is: cutoff and spread are
             //  global to all eight stones and have no place on the ring.
+            //  ...on the curve's own box: the strip that now holds the box's name
+            //  stands in the shelf *above* this rectangle, so the dot's mapping
+            //  is the one it always had.
             const auto panel = bandPanel (area);
             if (! panel.isEmpty())
             {
@@ -14285,6 +14444,166 @@ namespace osui
             if (! grabs()[(size_t) h].axes.down.empty())
                 return "wheel for voices, drag sideways for the count";
             return "wheel for rate";
+        }
+
+        //  ---- the band inside the curve's box --------------------------------
+        //
+        //  Where the box's name and its two numbers live, in one rectangle. It
+        //  is a function rather than three fields laid out in paint, because
+        //  the *hit test* needs the same three rectangles: the plates are what
+        //  the hand presses, and a plate drawn where the hand is not is the
+        //  class of bug this file has paid for twice (see `bandPanel`'s old
+        //  780 and the `cells_` copy).
+        //
+        //  `head` is inside `box`, and `panel` - the thing the curve is mapped
+        //  onto - is what is left under it. Everything that reads a frequency
+        //  or a dB uses `panel`, so the strip takes nothing away from the axis.
+        struct Stripe
+        {
+            juce::Rectangle<float> panel, box, head, fb, rate;
+
+            bool valid() const { return ! head.isEmpty(); }
+        };
+
+        static Stripe stripeFor (juce::Rectangle<float> area)
+        {
+            Stripe s;
+            const auto panel = bandPanel (area);
+
+            //  The same width rule the readings already use: a box under 200 is
+            //  the card's, and the card has no room for a caption and two
+            //  plates. The height test is the shelf's: a band with no 15px of
+            //  air above its curve has nowhere to put a strip without eating
+            //  the curve, and this one does not eat curves.
+            if (panel.getWidth() < 200.0f
+                || panel.getHeight() < 12.0f
+                || panel.getY() - kCurveHeadH < area.getY() + 1.0f)
+                return s;
+
+            s.panel = panel;
+            s.box = panel.withTop (panel.getY() - kCurveHeadH);
+            s.head = s.box.withHeight (kCurveHeadH);
+
+            const float pad = 5.0f;
+            s.rate = { s.head.getRight() - pad - 42.0f, s.head.getY(),
+                       42.0f, s.head.getHeight() };
+            s.fb   = { s.rate.getX() - 4.0f - 44.0f, s.head.getY(),
+                       44.0f, s.head.getHeight() };
+            return s;
+        }
+
+        //  `chorus_frequency` is log2(Hz) over -6..3, and in TEMPO the engine
+        //  does not read it at all (chorus_module.cpp:46-47). Dimming the
+        //  reading is the same sentence the FREQ knob's dead state says, and
+        //  the gesture goes with it: a value nothing reads must not take a drag.
+        bool rateDead() const
+        {
+            return osui::controlIsDead (proc_, gatePrefix_ + "frequency");
+        }
+
+        //  The strip itself. Right-aligned plates, so neither number walks about
+        //  as its digits change width - 0.12 and 8.00 are three characters
+        //  apart and the wheel crosses both.
+        void drawCurveHead (juce::Graphics& g, const Stripe& st, float alpha) const
+        {
+            if (! st.valid())
+                return;
+
+            g.setFont (osui::labelFont (10.0f));
+
+            //  A hairline under the strip: the box's own plate is too faint to
+            //  say "this row is not the plot".
+            g.setColour (osui::kBody.withAlpha (0.14f * alpha));
+            g.drawHorizontalLine ((int) st.head.getBottom(),
+                                  st.head.getX() + 1.0f, st.head.getRight() - 1.0f);
+
+            const float nameRight = st.fb.getX() - 4.0f;
+            g.setColour (osui::kBody.withAlpha (0.82f * alpha));
+            g.drawText ("feedback filter",
+                        juce::Rectangle<float> (st.head.getX() + 6.0f, st.head.getY(),
+                                                juce::jmax (0.0f, nameRight - st.head.getX() - 10.0f),
+                                                st.head.getHeight()),
+                        juce::Justification::centredLeft, false);
+
+            // ---- feedback ----------------------------------------------------
+            //  Filled square for a repeat that adds, hollow for one that
+            //  subtracts: the sign survives a greyscale screen as well as a
+            //  colour one.
+            const float fb = juce::jlimit (-0.95f, 0.95f, shown_.feedback);
+            const auto fbCol = fb >= 0.0f ? accent_.base : osui::kDanger;
+
+            g.setColour (accent_.base.withAlpha ((headHot_ == 1 ? 0.16f : 0.08f) * alpha));
+            g.fillRoundedRectangle (st.fb.reduced (0.0f, 1.0f), 3.0f);
+            g.setColour (accent_.base.withAlpha ((headHot_ == 1 ? 0.55f : 0.28f) * alpha));
+            g.drawRoundedRectangle (st.fb.reduced (0.5f, 1.5f), 2.5f, 0.8f);
+
+            const juce::String word = (fb >= 0.0f ? "+" : "-")
+                                      + juce::String (std::abs (fb), 2);
+            const float wordW = juce::GlyphArrangement::getStringWidth (
+                                    g.getCurrentFont(), word);
+            const float bx = st.fb.getCentreX() - (wordW + 10.0f) * 0.5f;
+
+            const juce::Rectangle<float> chip (bx, st.fb.getCentreY() - 2.4f, 4.8f, 4.8f);
+            g.setColour (fbCol.withAlpha (0.95f * alpha));
+            if (fb >= 0.0f)
+                g.fillRect (chip);
+            else
+                g.drawRect (chip, 1.0f);
+
+            g.setColour (fbCol.withAlpha (0.92f * alpha));
+            g.drawText (word, juce::Rectangle<float> (bx + 7.0f, st.fb.getY(),
+                                                      wordW + 1.0f, st.fb.getHeight()),
+                        juce::Justification::centredLeft, false);
+
+            // ---- the rate -----------------------------------------------------
+            const float hz = std::pow (2.0f, shown_.rate);
+            const juce::String hzWord = hz >= 1000.0f
+                                            ? juce::String (hz / 1000.0f, 2) + " kHz"
+                                            : juce::String (hz, hz < 0.995f ? 2 : 1) + " Hz";
+
+            if (rateDead())
+            {
+                //  No plate: a plate is the promise of a gesture, and in TEMPO
+                //  there is no gesture to promise (erra, 2026-11-21: "① 跟着
+                //  变灰、不响应拖动"). Dimmed rather than hidden - the number is
+                //  still the one the loop is running at, and 0.45 is the same
+                //  "out of circuit" strength the FREQ knob beside it uses.
+                g.setColour (osui::kBody.withAlpha (0.45f * alpha));
+                g.drawText (hzWord, st.rate, juce::Justification::centred, false);
+            }
+            else
+            {
+                g.setColour (accent_.base.withAlpha ((headHot_ == 2 ? 0.16f : 0.08f) * alpha));
+                g.fillRoundedRectangle (st.rate.reduced (0.0f, 1.0f), 3.0f);
+                g.setColour (accent_.base.withAlpha ((headHot_ == 2 ? 0.55f : 0.28f) * alpha));
+                g.drawRoundedRectangle (st.rate.reduced (0.5f, 1.5f), 2.5f, 0.8f);
+                g.setColour (osui::kBody.withAlpha (0.80f * alpha));
+                g.drawText (hzWord, st.rate, juce::Justification::centred, false);
+            }
+        }
+
+        //  One gesture for both plates: 120px of travel is the parameter's whole
+        //  range, upward is more. Vertical rather than sideways because these
+        //  are numbers, not a place along an axis (erra, 2026-11-21: "上下拖连续改").
+        bool dragCurveHead (int which, int dy)
+        {
+            const std::string name = gatePrefix_ + (which == 1 ? "feedback" : "frequency");
+            if (which == 2 && rateDead())
+                return false;
+
+            const float range = fxview::rangeOf (name);
+            const float want = headFrom_ - (float) dy * range / 120.0f;
+            const float now = engineRawValue (proc_, name);
+            return fxview::nudge (proc_, name, want - now);
+        }
+
+        bool wheelCurveHead (int which, int steps)
+        {
+            const std::string name = gatePrefix_ + (which == 1 ? "feedback" : "frequency");
+            if (which == 2 && rateDead())
+                return false;
+            return fxview::nudge (proc_, name,
+                                  0.025f * fxview::rangeOf (name) * (float) steps);
         }
 
         //  ---- the head row ---------------------------------------------------
@@ -14549,6 +14868,53 @@ namespace osui
                                mr * k.rx * 2.0f, mr * k.ry * 2.0f, 1.0f);
             }
 
+            // ---- the card's copy: a ring with one dot per delay line ----------
+            //  (erra, 2026-11-21: "缩略图乙"). At 89x84 `ringFor` gives a 25x18
+            //  ellipse while `buildStones` still builds 22..46px stones in
+            //  *absolute* pixels - eight of them on a 36px floor overlap into a
+            //  smudge, which is what the card looked like. The card is a map,
+            //  not an editor: it gets the ring and one dot per read head, which
+            //  is what the ring means and the only thing that survives the
+            //  shrink.
+            if (! labels)
+            {
+                const int lanes = juce::jlimit (1, kMaxVoices, shown_.voices);
+                const float d1 = std::pow (2.0f, shown_.delay1) * 1000.0f;
+                const float d2 = std::pow (2.0f, shown_.delay2) * 1000.0f;
+                const float mean = (d1 + d2) * 0.5f;
+
+                for (int i = 0; i < lanes; ++i)
+                {
+                    const float t = lanes > 1 ? (float) i / (float) (lanes - 1) : 0.0f;
+
+                    //  The pair's bisector: its two channels stand 11 degrees
+                    //  either side of it, and at this size they are one mark.
+                    const float th = 0.5f * (stoneAngle (i, lanes, true)
+                                             + stoneAngle (i, lanes, false));
+                    const float rr = 0.5f * (radiusFor (d1 + (mean - d1) * t)
+                                             + radiusFor (d2 + (mean - d2) * t));
+                    const float x = k.cx + rr * k.rx * std::cos (th);
+                    const float y = k.cy + rr * k.ry * std::sin (th);
+
+                    //  A near dot is a bigger dot: the depth cue the stones get
+                    //  from their height, spent in the one dimension there is.
+                    const float front = 0.5f + 0.5f * std::sin (th);
+                    const float r0 = 2.2f + 1.6f * front;
+
+                    g.setColour (accent_.base.withAlpha (0.18f * alpha));
+                    g.fillEllipse (x - r0 - 1.4f, y - r0 - 1.4f,
+                                   (r0 + 1.4f) * 2.0f, (r0 + 1.4f) * 2.0f);
+                    g.setColour (accent_.base.withAlpha ((0.55f + 0.35f * front) * alpha));
+                    g.fillEllipse (x - r0, y - r0, r0 * 2.0f, r0 * 2.0f);
+                }
+
+                //  The post, as the one mark every dot shares. Depth is its
+                //  height, and 18px of floor buys a 4px stub - enough to say
+                //  "there is a middle here", which is all the card needs.
+                g.setColour (accent_.base.withAlpha (0.55f * alpha));
+                g.fillEllipse (k.cx - 2.0f, k.cy - 2.0f, 4.0f, 4.0f);
+            }
+
             // ---- the post in the middle ---------------------------------------
             //  The two numbers every stone shares get the one place that belongs
             //  to none of them: its *height* is the swing the beads travel over
@@ -14557,6 +14923,7 @@ namespace osui
             //  on its cap, which is also what a horizontal drag and the wheel
             //  move (erra, 2026-11-21: "voices 是一个挺重要的参数，希望也可以
             //  加上图形交互 ... 中心圆点滚轮希望是可以控制 voices 的").
+            if (labels)
             {
                 const float hd = depthPostHeight (depth01);
                 g.setColour (accent_.base.withAlpha (0.12f * alpha));
@@ -14603,7 +14970,10 @@ namespace osui
             //  the near ones have to cover the far ones. That is the whole painter
             //  problem this view has, and it is why the sort is here rather than
             //  in buildStones: the hit test wants them in a stable order.
-            auto stones = buildStones (k);
+            //  Nothing to build when the card is the one drawing: its copy is the
+            //  dot ring above, and eight absolute-pixel stones on a 36px floor
+            //  are the smudge this replaced.
+            auto stones = labels ? buildStones (k) : std::vector<Stone>();
             std::sort (stones.begin(), stones.end(),
                        [] (const Stone& a, const Stone& b) { return a.y < b.y; });
 
@@ -14672,16 +15042,23 @@ namespace osui
             //  spectrum and the loop is open. That is what a fresh chorus sounds
             //  like, and it is why the old "LP 262 Hz" caption was the opposite of
             //  the truth rather than merely incomplete.
-            const auto panel = bandPanel (area);
+            //  The box's strip stands in the shelf `scene` leaves above the
+            //  panel, so `panel` here is the same rectangle the curve has always
+            //  been mapped onto - the dB window, the grid and the dot are all
+            //  where they were.
+            const auto stripe = stripeFor (area);
+            const auto panel = stripe.panel;
             if (! panel.isEmpty())
             {
                 const auto window = fxview::DbWindow::filterMagnitude();
 
                 //  A plate, because on this light skin a hair line cannot draw a
                 //  box: kBody sits six steps from the panel, so the fill carries
-                //  it here exactly as it does under the floor.
+                //  it here exactly as it does under the floor. The plate covers
+                //  the whole box, strip included - the strip is part of the box,
+                //  not a label stuck above it.
                 g.setColour (accent_.base.withAlpha (0.035f * alpha));
-                g.fillRoundedRectangle (panel.expanded (1.0f), 3.0f);
+                g.fillRoundedRectangle (stripe.box.expanded (1.0f), 3.0f);
 
                 //  The signal, on top of the plate and under everything else:
                 //  context for the shape, not a second shape. Same axis as
@@ -14752,15 +15129,16 @@ namespace osui
                     fxview::drawHandle (g, grabs().back().at, accent_.base,
                                         hovered() == (int) grabs().size() - 1);
 
-                g.setFont (osui::labelFont (9.5f));
-                g.setColour (osui::kBody.withAlpha (0.50f * alpha));
-                g.drawText ("feedback filter",
-                            juce::Rectangle<float> (panel.getX(), panel.getY() - 13.0f,
-                                                    panel.getWidth(), 11.0f),
-                            juce::Justification::centredLeft, false);
+                //  The box's own strip, last so it sits on top of the curve's
+                //  fill: its name on the left and the two numbers the curve has
+                //  no shape for on the right, all inside the box they describe
+                //  (erra, 2026-11-21: "头部A"). Drawn from `stripeFor`, the same
+                //  call the hit test makes - a plate painted where the hand is
+                //  not is how this file has lost a gesture twice.
+                drawCurveHead (g, stripe, alpha);
             }
 
-            // ---- the strip: two lists on the left, two readings on the right ---
+            // ---- the band's own strip: the two lists, on the left --------------
             //
             //  The block of six rows that used to stand between the floor and the
             //  curve is gone (erra, 2026-11-21: "这个不需要"). It was a second
@@ -14770,62 +15148,12 @@ namespace osui
             //  width is the curve's own shoulders. A list beside a picture stops
             //  being a caption and becomes the thing people read instead.
             //
-            //  What is left on the strip is the four things with no place on the
-            //  ring: the two *lists* on the left (source and division, moved here
-            //  from a column of the drawer) and the two readings on the right -
-            //  feedback and rate - which keep the glyphs they had.
+            //  What is left up here is the two *lists* (source and division),
+            //  which belong to the band rather than to the curve. The two
+            //  readings that used to sit at this strip's right end - feedback and
+            //  rate - moved down into the curve's box on 2026-11-21, because they
+            //  describe that box and were a whole line of type away from it.
             drawChips (g, head, alpha);
-
-            const bool badges = r.getWidth() > 260.0f;
-            const float rateW = labels ? 52.0f : 0.0f;
-            const float fbRight = head.getRight() - rateW - (labels ? 8.0f : 0.0f);
-
-            if (badges)
-            {
-                const float fb = juce::jlimit (-0.95f, 0.95f, shown_.feedback);
-                const auto fbCol = fb >= 0.0f ? accent_.base : osui::kDanger;
-                const float hy = head.getCentreY();
-                const juce::String word = (fb >= 0.0f ? "+" : "-")
-                                          + juce::String (std::abs (fb), 2);
-
-                g.setFont (osui::labelFont (9.5f));
-                const float wordW = juce::GlyphArrangement::getStringWidth (
-                                        g.getCurrentFont(), word);
-
-                //  Right-aligned against the rate, so the two readings neither
-                //  walk about as the digits change width nor run under a chip
-                //  when a drawer narrows the band.
-                const float hx = fbRight - (7.0f + wordW);
-
-                //  Filled for a repeat that adds, hollow for one that subtracts:
-                //  the sign of the feedback survives a greyscale screen as well as
-                //  a colour one, which a hue alone would not.
-                const juce::Rectangle<float> chip (hx, hy - 2.4f, 4.8f, 4.8f);
-                g.setColour (fbCol.withAlpha (0.95f * alpha));
-                if (fb >= 0.0f)
-                    g.fillRect (chip);
-                else
-                    g.drawRect (chip, 1.0f);
-
-                g.setColour (fbCol.withAlpha (0.9f * alpha));
-                g.drawText (word, juce::Rectangle<float> (hx + 7.0f, head.getY(),
-                                                          wordW + 1.0f, kHeadH),
-                            juce::Justification::centredLeft, false);
-            }
-
-            if (labels)
-            {
-                //  The rate in Hz, right-aligned so it does not walk about as the
-                //  digits change width - 0.13 and 8.0 are three characters apart
-                //  and the wheel crosses both.
-                const float hz = std::pow (2.0f, shown_.rate);
-                g.setColour (osui::kBody.withAlpha (0.75f * alpha));
-                g.setFont (osui::labelFont (9.5f));
-                g.drawText (juce::String (hz, hz < 0.995f ? 2 : 1) + " Hz",
-                            juce::Rectangle<float> (head.getRight() - 54.0f, head.getY(),
-                                                    52.0f, kHeadH),
-                            juce::Justification::centredRight, false);
-            }
 
             if (! shown_.on)
                 fxview::drawBypassed (g, r);
@@ -14935,6 +15263,15 @@ namespace osui
         fxview::ChipRow chips_;
         RowKey rowKey_;
         int hot_ = -1;
+
+        //  The two plates inside the curve's box: which one the pointer is over
+        //  (0 none, 1 feedback, 2 rate) and which one a drag is holding. The
+        //  value a drag started from is kept here rather than derived from
+        //  `last_`, because a plate's drag never goes through `grabbed_` - the
+        //  base class would then map the pull onto whichever handle it had.
+        int headHot_ = 0;
+        int headDrag_ = 0;
+        float headFrom_ = 0.0f;
 
         bool selftest_ = false;        // the drag chain, once
         bool chipsChecked_ = false;    // ...and the head row's, once
