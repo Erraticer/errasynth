@@ -24409,13 +24409,39 @@ namespace osui
             EngineView::setEditable (on);
             setIdleTip (on ? "Drag the upper dot to move both combs (the shift); drag the lower one"
                              " to move only its own (the width). The rings land the width on 0, 50%"
-                             " or 100%; the wheel sets the range; the chip at the bottom right is"
+                             " or 100%; the wheel sets the range. In the right-hand column: the four"
+                             " rows are range, mix, level and the mono sum, and the curve below them is"
                              " the echo tail - sideways for its spacing, up and down for its level."
                            : "Two harmonic combs: where this effect puts the left and right channels'"
                              " partials, over the spectrum coming in");
         }
 
-        static constexpr float kReadoutW = 78.0f;   // the drawing's own column
+        //  The right-hand column: four small controls over one curve.
+        //
+        //  It was 78px and carried two channel readouts plus a chip. Those two
+        //  readouts are gone - a number that repeats itself every frame belongs
+        //  next to the tooth it describes, and the teeth are drawn - and what
+        //  replaced them is the only part of this effect a frequency axis cannot
+        //  express: the delay line over *time*. The four chips above it are the
+        //  knobs that have no place on an axis either (a range is the axis, a
+        //  mix and a level are gains, a mono sum is a switch).
+        //
+        //  98px rather than 78 because four chips need two columns at 44px to be
+        //  legible at all, and because the axis loses 2% of 884 rather than 10%
+        //  of a readout nobody can read. Both numbers are measured against the
+        //  pedal card's 962x125, which is where this picture is actually looked
+        //  at.
+        static constexpr float kReadoutW = 98.0f;
+
+        //  Whether the column exists at all. The drawer's 83px copy is narrower
+        //  than the column, so there the picture is the teeth and nothing else -
+        //  the same rule tailChipShown() used to carry, but applied before the
+        //  axis is carved rather than after, because a negative-width axis is
+        //  not a small axis.
+        bool readoutShown() const
+        {
+            return plot_.getWidth() >= kReadoutW + 120.0f && plot_.getHeight() >= 96.0f;
+        }
 
         //  The two lanes' heights as fractions of the picture, named once
         //  because the drawing and the handles have to agree about them: a drag
@@ -24423,6 +24449,22 @@ namespace osui
         //  the wrong lane.
         static constexpr float kRowL = 0.38f;   // row 1's baseline
         static constexpr float kRowR = 0.86f;   // row 2's baseline
+
+        //  The handle list, in the order grabAt and moveGrab read it: two lanes,
+        //  four column rows, then the curve. Named rather than written as bare
+        //  integers because the self-check, the hit test and the drag all index
+        //  the same vector and one off-by-one is a knob that moves another knob.
+        //
+        //  There are two numberings here and confusing them is exactly that
+        //  off-by-one: `Chip` counts *which row* (0..3, used for rectangles and
+        //  switches) and the handle index counts *where it sits in grabs()*
+        //  (2..5). The first build of this column returned `kChipRange + i` from
+        //  grabAt, which was 0..3 - the two lane handles - and the self-check
+        //  caught it as `shift-only 0/0->0.000/0.000` with the range at its
+        //  ceiling: every drag on a lane had been written to a chip.
+        static constexpr int kRowGrabs  = 2;
+        static constexpr int kChipGrab0 = kRowGrabs;
+        static constexpr int kCurveGrab = kChipGrab0 + 4;   // + kChipCount
 
         void rebuildGrabs() override
         {
@@ -24463,28 +24505,37 @@ namespace osui
                                     leftIsSpan ? gatePrefix_ + "width" : gatePrefix_ + "shift",
                                     leftIsSpan ? "the width" : "the shift" } };
 
-            //  The third handle (§28, erra: "can the other parameters go into the
-            //  gesture too"). `feedback` and `delay` are the two that build the
-            //  ladder the picture draws, so they get the ladder's own chip, and
-            //  only they do:
+            //  The four rows of the column, then the curve. `feedback` and
+            //  `delay` moved out of a chip and into the curve itself: the chip
+            //  was a caption with a handle, and the curve is the same two numbers
+            //  drawn as the shape they make - spacing and slope.
             //
-            //    · `feedback` is the loudness of the repeats, `delay` the spacing
-            //      in time. Neither is a place on a frequency axis, which is why
-            //      this handle is a chip in the readout column instead of a dot
-            //      on the axis - a dot there would say "this frequency", and be
-            //      lying.
-            //    · `blur`, `balance`, `mix`, `level` and `mono_input` change how
-            //      the teeth look, not where they are; folding them in would mean
-            //      a modifier key for each, which is a hidden gesture, not a
-            //      graphical one. They stay on their dials and stay *visible*
-            //      here (blur tints the ladder's tilt, mix its brightness).
-            //
-            //  No `reset`: a double click restores one parameter, and this handle
-            //  is two. Saying nothing beats restoring half of it.
-            if (tailChipOn())
-                g.push_back ({ tailChip().getCentre(), { gatePrefix_ + "delay",
-                                                        gatePrefix_ + "feedback" },
+            //  `blur` and `balance` are deliberately *not* handles. They are drawn
+            //  (a dot's softness, the column's lean) but they are not places, and a
+            //  modifier key per extra parameter is a hidden gesture rather than a
+            //  graphical one. They stay on their dials and stay legible here.
+            if (readoutShown())
+            {
+                g.push_back ({ chipRect (kChipRange).getCentre(),
+                               { gatePrefix_ + "range" },
+                               gatePrefix_ + "range", "the range" });
+                g.push_back ({ chipRect (kChipMix).getCentre(),
+                               { gatePrefix_ + "dry_wet" },
+                               gatePrefix_ + "dry_wet", "the mix" });
+                g.push_back ({ chipRect (kChipLevel).getCentre(),
+                               { gatePrefix_ + "level" },
+                               gatePrefix_ + "level", "the output level" });
+
+                //  A switch, so it has no axis: the press toggles it (mouseUp) and
+                //  a drag that starts here does nothing. Empty Axes rather than a
+                //  fake one, so `nudge` cannot quietly write it from a stray pixel.
+                g.push_back ({ chipRect (kChipMono).getCentre(), {},
+                               gatePrefix_ + "mono_input", "mono input" });
+
+                g.push_back ({ curveRect().getCentre(),
+                               { gatePrefix_ + "delay", gatePrefix_ + "feedback" },
                                std::string(), "the echo tail" });
+            }
 
             setGrabs (std::move (g));
 
@@ -24502,11 +24553,20 @@ namespace osui
             if (grabs().empty())
                 return -1;
 
-            //  The chip before the rows, because it lives in the column they
-            //  refuse - the only pixels the two can argue over are the 4px of air
-            //  between the axis and the readout, and there the chip wins.
-            if ((int) grabs().size() > kTailGrab && tailChip().expanded (3.0f).contains (p))
-                return kTailGrab;
+            //  The column before the rows, because it lives outside the axis and
+            //  the rows refuse everything past their right edge anyway. Rows are
+            //  1.5px of air around their rectangle rather than the pixel-exact
+            //  box, for the same reason the rings are: a 15px strip is a target a
+            //  hand finds, and a hit test that needs the exact 15 is one it misses.
+            if (readoutShown() && (int) grabs().size() > kCurveGrab)
+            {
+                for (int i = 0; i < (int) kChipCount; ++i)
+                    if (chipRect (i).expanded (1.5f).contains (p))
+                        return kChipGrab0 + i;
+
+                if (curveRect().expanded (2.0f).contains (p))
+                    return kCurveGrab;
+            }
 
             const auto axis = axisRect();
             if (p.x < axis.getX() - 4.0f || p.x > axis.getRight() + 4.0f)
@@ -24542,10 +24602,13 @@ namespace osui
             if (h < 0 || h >= (int) grabs().size() || delta.isOrigin())
                 return false;
 
-            if (h == kTailGrab)
+            if (h == kCurveGrab)
                 return moveTail (delta);
 
-            if (delta.x == 0)
+            if (h >= kChipGrab0 && h < kChipGrab0 + (int) kChipCount)
+                return moveChip (h - kChipGrab0, delta);
+
+            if (h >= kRowGrabs || delta.x == 0)
                 return false;
 
             //  From "how far the hand went" to "how far this channel's first
@@ -24599,19 +24662,19 @@ namespace osui
             return true;
         }
 
-        //  The chip: sideways is `delay`, up and down is `feedback`.
+        //  The curve: sideways is `delay`, up and down is `feedback`.
         //
         //  Not a place on the axis - see rebuildGrabs - so it is the one handle
-        //  here that is allowed both axes at once. 68px of sideways travel is the
+        //  here that is allowed both axes at once. 90px of sideways travel is the
         //  whole 0..2s of the delay line, which is coarse on purpose: the number
-        //  is printed on the chip while the hand moves, so the reading comes from
-        //  the caption rather than from aiming. The 96px of vertical travel for
-        //  feedback is longer than the chip is tall on purpose too - a handle
-        //  whose whole range fits inside a 15px target is a handle you cannot
-        //  hit twice the same way.
+        //  is printed beside the dots while the hand moves, so the reading comes
+        //  from the caption rather than from aiming. The 96px of vertical travel
+        //  for feedback is far longer than the 45px the dots occupy on purpose too
+        //  - a handle whose whole range fits inside its own target is a handle you
+        //  cannot hit twice the same way.
         bool moveTail (juce::Point<int> delta)
         {
-            const float perPx = 2.0f / juce::jmax (20.0f, tailChip().getWidth());
+            const float perPx = 2.0f / juce::jmax (20.0f, curveRect().getWidth());
             bool wrote = false;
 
             if (delta.x != 0)
@@ -24634,9 +24697,69 @@ namespace osui
                 return false;
 
             //  Same reason as the rows': the next delta is applied to `shown_`,
-            //  so without re-reading, the chip's caption would trail the hand.
+            //  so without re-reading, the curve's caption would trail the hand.
             syncFromEngine();
             return true;
+        }
+
+        //  ---- the column's four rows -------------------------------------------
+        //
+        //  One knob each, horizontal only: the row is 90px and the whole travel is
+        //  the row, which is coarse on purpose - the number is printed on the row
+        //  while the hand moves, so the reading comes from the caption rather than
+        //  from aiming.
+        //
+        //  `range` is the exception and gets 0.02 log2-octaves per pixel (a little
+        //  over a semitone and a half) rather than the full row: the row is a
+        //  second way to a knob the wheel already owns, and 90px over 17.6 octaves
+        //  would be a fifth of an octave per pixel.
+        bool moveChip (int which, juce::Point<int> delta)
+        {
+            const float w = juce::jmax (20.0f, chipRect (which).getWidth());
+
+            switch (which)
+            {
+                case kChipRange:
+                    proc_.setControlValue (gatePrefix_ + "range",
+                                           (vital::mono_float) juce::jlimit (-3.321928f, 14.287712f,
+                                                   shown_.rangeLog2 + (float) delta.x * 0.02f));
+                    break;
+
+                case kChipMix:
+                    proc_.setControlValue (gatePrefix_ + "dry_wet",
+                                           (vital::mono_float) juce::jlimit (0.0f, 1.0f,
+                                                   shown_.mix + (float) delta.x / w));
+                    break;
+
+                case kChipLevel:
+                    proc_.setControlValue (gatePrefix_ + "level",
+                                           (vital::mono_float) juce::jlimit (0.0f, 1.0f,
+                                                   shown_.level + (float) delta.x / w));
+                    break;
+
+                default:
+                    return false;
+            }
+
+            syncFromEngine();
+            return true;
+        }
+
+        //  `MONO` is a switch, so it is a press and not a drag. The decision has to
+        //  happen here rather than in noteUp, because noteUp clears `grabbed_`
+        //  before a subclass can look at it - and the 3px test is what separates a
+        //  press from the tail of a drag that began on another handle.
+        void mouseUp (const juce::MouseEvent& e) override
+        {
+            if (grabbed_ == kChipGrab0 + kChipMono && pressPos_.getDistanceFrom (e.getPosition()) < 3)
+            {
+                proc_.setControlValue (gatePrefix_ + "mono_input",
+                                       (vital::mono_float) (shown_.monoInput > 0.5f ? 0.0f : 1.0f));
+                syncFromEngine();
+                repaint();
+            }
+
+            EngineView::mouseUp (e);
         }
 
 
@@ -24673,12 +24796,31 @@ namespace osui
 
         juce::String handleTip (int h) override
         {
-            if (h == kTailGrab)
-                return "sideways moves the repeats apart, up and down makes them louder";
+            if (h == kCurveGrab)
+                return "sideways moves the repeats apart, up and down makes them louder -"
+                       " the dots are the repeats, their spacing and slope are those two";
+
+            switch (h - kChipGrab0)
+            {
+                //  The tips carry the values because the rows cannot: 90px holds a
+                //  name and a number, not a name and a unit and a direction.
+                case kChipRange: return "full scale " + hzLabel (shown_.fullHz)
+                                        + " - drag sideways, and the axis follows it";
+                case kChipMix:   return "dry " + pctText (1.0f - shown_.mix)
+                                        + " / shifted " + pctText (shown_.mix) + " - drag sideways";
+                case kChipLevel: return "output " + pctText (shown_.level)
+                                        + "% of full gain, after the mix - drag sideways";
+                case kChipMono:  return juce::String (shown_.monoInput > 0.5f ? "on" : "off")
+                                        + " - click: sums the two channels before the shifter, so the"
+                                          " width has one source to mirror instead of two";
+            }
 
             //  Two handles, two jobs (§28). Naming the job rather than the axis
             //  is the fix for §27's "the tooltip says left channel and the
             //  gesture moves both".
+            if (h < 0 || h >= kRowGrabs)
+                return {};
+
             const bool isSpan = ((h == 0) == ! shown_.swapped);
             return isSpan ? "drag sideways: moves both combs - this is the shift"
                           : "drag sideways: moves only this comb - this is the width";
@@ -24827,11 +24969,10 @@ namespace osui
             //  Before anything is carved off. `with*` returns a new rectangle but
             //  `removeFrom*` eats the one it is called on, and drawBypassed() has
             //  to be handed the whole picture: the axis left after the readout
-            //  column is 78px narrower and its word no longer fits.
+            //  column is 98px narrower and its word no longer fits.
             const auto whole = r;
 
-            auto axis    = r.withTrimmedRight (kReadoutW);
-            auto readout = r.removeFromRight (kReadoutW).reduced (5.0f, 0.0f);
+            const auto axis = axisRect();
 
             const float alpha = shown_.running ? 1.0f : 0.42f;
 
@@ -24846,9 +24987,9 @@ namespace osui
 
             //  ---- 3. the two combs -----------------------------------------------
             const float top1  = axis.getY() + axis.getHeight() * 0.04f;
-            const float base1 = axis.getY() + axis.getHeight() * 0.38f;
+            const float base1 = axis.getY() + axis.getHeight() * kRowL;
             const float top2  = axis.getY() + axis.getHeight() * 0.52f;
-            const float base2 = axis.getY() + axis.getHeight() * 0.86f;
+            const float base2 = axis.getY() + axis.getHeight() * kRowR;
 
             drawComb (g, axis, top1, base1, true,  alpha);
             drawComb (g, axis, top2, base2, false, alpha);
@@ -24857,35 +24998,22 @@ namespace osui
             if (stopsShown())
                 drawStops (g, axis, alpha);
 
-            //  ---- 5. the two numbers ---------------------------------------------
-            g.setFont (osui::labelFont (9.5f));
-            g.setColour (osui::kBodyText.withAlpha (0.88f * alpha));
-            g.drawText ("L " + hzLabel (leftHz (shown_)),
-                        juce::Rectangle<float> (readout.getX(), base1 - 14.0f,
-                                                readout.getWidth(), 13.0f).toNearestInt(),
-                        juce::Justification::centredLeft, false);
-            g.drawText ("R " + hzLabel (rightHz (shown_)),
-                        juce::Rectangle<float> (readout.getX(), base2 - 14.0f,
-                                                readout.getWidth(), 13.0f).toNearestInt(),
-                        juce::Justification::centredLeft, false);
-
-            //  The half the A+B picture could not draw: how many extra times the
-            //  signal goes round the delay line, and how far apart they are. It is
-            //  a caption to the ladder rather than a third reading, so it is
-            //  smaller and quieter than the two above - and since §28 it is also
-            //  the third handle, which is why it is a chip with an edge rather
-            //  than a line of text (a line of text does not look like something
-            //  to grab, and this one is).
-            drawTailChip (g, alpha);
+            //  ---- 5. the column: four knobs and the delay line over time --------
+            //  This replaced two channel readouts that repeated the same numbers
+            //  every frame, and a chip that repeated them a third time. A value
+            //  belongs next to the thing it moves; the column belongs to the
+            //  parameters a frequency axis cannot place - and the one of those
+            //  that is genuinely a shape rather than a number is the echo tail.
+            drawReadout (g, alpha);
 
             if (! shown_.running)
                 fxview::drawBypassed (g, whole);
 
             //  ---- 6. the handles -------------------------------------------------
-            //  The two lane grips. The chip draws itself (drawTailChip), because
-            //  a grip is the wrong mark for it: a grip is a thing that slides
-            //  along one line, and this one has a number in it.
-            for (int i = 0; i < juce::jmin (kTailGrab, (int) grabs().size()); ++i)
+            //  The two lane grips, and only those: the column's parts draw
+            //  themselves, because a grip is the wrong mark for them - a grip
+            //  slides along one line, and these are rows and a curve.
+            for (int i = 0; i < juce::jmin (kRowGrabs, (int) grabs().size()); ++i)
                 drawSlider (g, grabs()[(size_t) i].at,
                             i == 0 ? accent_.base : accent_.tip, hovered() == i);
         }
@@ -25054,37 +25182,199 @@ namespace osui
             }
         }
 
-        //  The echo tail, as a chip you can take hold of. It reads
-        //  "3x  0.35 s" - how many times the signal is heard and how far apart
-        //  they are - and both of those numbers are the same two the drag writes.
+        //  ---- the column: four knobs over one curve ----------------------------
         //
-        //  Drawn whenever the readout column has the room, grab-able only when the
-        //  picture is editable and the pedal is running (rebuildGrabs decides
-        //  that). A chip that vanishes at feedback 0 would be a handle you could
-        //  only find after you had already used it, which is why the zero case
-        //  still draws - dimmed, saying "1x  0.00 s".
-        void drawTailChip (juce::Graphics& g, float alpha)
+        //  The four here are the parameters that have no place on a frequency
+        //  axis, and the reason they are here rather than on a strip across the
+        //  top of the picture is measured: the card is 125px tall, and a strip
+        //  costs 20 of them - 16% of the only dimension the teeth use - to draw
+        //  four one-dimensional knobs. In the column they cost nothing the teeth
+        //  wanted: 98px of width is 2% of the axis.
+        //
+        //  Each row is name on the left, value on the right, position underneath,
+        //  so a knob can be read without hovering it and grabbed anywhere along
+        //  90x15 of strip rather than at a dot.
+        void drawReadout (juce::Graphics& g, float alpha)
         {
-            if (! tailChipShown())
+            if (! readoutShown())
                 return;
 
-            const auto chip = tailChip();
-            const bool hot  = hovered() == kTailGrab;
-            const int  passes = echoPasses();
+            const float r0 = (shown_.rangeLog2 + 3.321928f) / (14.287712f + 3.321928f);
+
+            drawChip (g, kChipRange, "RANGE", tickLabel (shown_.fullHz) + "Hz", r0, alpha);
+            drawChip (g, kChipMix,   "MIX",   pctText (shown_.mix),   shown_.mix,   alpha);
+            drawChip (g, kChipLevel, "LEVEL", pctText (shown_.level), shown_.level, alpha);
+            drawChip (g, kChipMono,  "MONO",  shown_.monoInput > 0.5f ? "on" : "off",
+                      shown_.monoInput, alpha);
+
+            drawCurve (g, alpha);
+        }
+
+        static juce::String pctText (float v)
+        {
+            return juce::String (juce::roundToInt (v * 100.0f));
+        }
+
+        void drawChip (juce::Graphics& g, int which, const juce::String& name,
+                       const juce::String& value, float at01, float alpha)
+        {
+            const auto chip = chipRect (which);
+            const bool hot  = hovered() == kChipGrab0 + which;
 
             g.setColour (juce::Colour::fromRGB (251, 252, 254)
-                             .withAlpha ((hot ? 0.96f : 0.70f) * alpha));
-            g.fillRoundedRectangle (chip, 4.0f);
+                             .withAlpha ((hot ? 0.96f : 0.66f) * alpha));
+            g.fillRoundedRectangle (chip, 3.0f);
 
             g.setColour ((hot ? accent_.base : osui::kBody)
-                             .withAlpha ((hot ? 0.95f : 0.30f) * alpha));
-            g.drawRoundedRectangle (chip, 4.0f, hot ? 1.6f : 1.0f);
+                             .withAlpha ((hot ? 0.95f : 0.26f) * alpha));
+            g.drawRoundedRectangle (chip, 3.0f, hot ? 1.5f : 1.0f);
 
-            g.setFont (osui::labelFont (8.0f));
-            g.setColour (osui::kOffText.withAlpha ((passes > 1 ? 0.95f : 0.55f) * alpha));
-            g.drawText (juce::String (passes) + "x  "
-                            + juce::String (shown_.delaySec, 2) + " s",
-                        chip.toNearestInt(), juce::Justification::centred, false);
+            //  The bar is the position, so the number can be read at a glance
+            //  without reading it: 2px at the bottom edge, inset from the corners
+            //  so it does not fill them.
+            const auto bar = juce::Rectangle<float> (chip.getX() + 3.0f,
+                                                     chip.getBottom() - 4.0f,
+                                                     chip.getWidth() - 6.0f, 2.0f);
+            g.setColour (osui::kBody.withAlpha (0.10f * alpha));
+            g.fillRoundedRectangle (bar, 1.0f);
+            if (at01 > 0.004f)
+            {
+                g.setColour (accent_.base.withAlpha ((hot ? 0.90f : 0.55f) * alpha));
+                g.fillRoundedRectangle (bar.withWidth (bar.getWidth() * juce::jlimit (0.0f, 1.0f, at01)),
+                                        1.0f);
+            }
+
+            const auto text = chip.withTrimmedBottom (4.5f);
+            g.setFont (osui::labelFont (7.5f));
+
+            g.setColour (osui::kOffText.withAlpha (0.80f * alpha));
+            g.drawText (name, text.withTrimmedLeft (4.0f).toNearestInt(),
+                        juce::Justification::centredLeft, false);
+
+            g.setColour (osui::kBodyText.withAlpha ((hot ? 1.0f : 0.88f) * alpha));
+            g.drawText (value, text.withTrimmedRight (4.0f).toNearestInt(),
+                        juce::Justification::centredRight, false);
+        }
+
+        //  The delay line over time: the one thing this effect does that a
+        //  frequency axis cannot say. A repeat is the same sound again, `delay`
+        //  seconds later and `feedback` quieter, so the honest picture is a row of
+        //  dots whose spacing is the first knob and whose slope is the second.
+        //
+        //  `blur` is drawn as the dots' own softness - it is a slow modulation of
+        //  where the tap is read, so each repeat is a little smeared rather than a
+        //  clean point - and `balance` as an arrow beside the caption, because it
+        //  is what the delay line's input *is*: the up-shifted side or the
+        //  down-shifted one.
+        void drawCurve (juce::Graphics& g, float alpha)
+        {
+            const auto r = curveRect();
+            if (r.getHeight() < 16.0f || r.getWidth() < 40.0f)
+                return;
+
+            const bool hot = hovered() == kCurveGrab;
+            const int  passes = echoPasses();
+
+            if (hot)
+            {
+                g.setColour (accent_.base.withAlpha (0.07f));
+                g.fillRoundedRectangle (r.expanded (1.0f, 1.0f), 3.0f);
+            }
+
+            //  Floor and the two numbers, in 8px type: how many times it is heard,
+            //  and how far apart.
+            g.setColour (osui::kBody.withAlpha (0.12f * alpha));
+            g.drawHorizontalLine ((int) r.getBottom() - 1, r.getX(), r.getRight());
+
+            g.setFont (osui::labelFont (7.5f));
+            g.setColour (osui::kOffText.withAlpha ((hot ? 0.95f : 0.72f) * alpha));
+            g.drawText (juce::String (passes) + "x",
+                        juce::Rectangle<float> (r.getX(), r.getY(), r.getWidth() * 0.5f, 10.0f)
+                            .toNearestInt(),
+                        juce::Justification::centredLeft, false);
+            g.drawText (juce::String (shown_.delaySec, 2) + " s",
+                        juce::Rectangle<float> (r.getX() + r.getWidth() * 0.5f, r.getY(),
+                                                r.getWidth() * 0.5f, 10.0f).toNearestInt(),
+                        juce::Justification::centredRight, false);
+
+            //  `balance` as an arrow rather than a lean. It selects which side of
+            //  the shifter feeds the delay line, so it says "each repeat is
+            //  shifted up" or "...down" - a direction, not an amount. Drawn as a
+            //  triangle rather than a character because an arrow glyph in a 7.5px
+            //  label font is a promise the font does not always keep, and because
+            //  a lean would be indistinguishable from a small feedback: both send
+            //  the dots towards the floor.
+            {
+                const bool up  = shown_.balance > 0.5f;
+                const float tx = r.getX() + 22.0f;
+                const float ty = r.getY() + 4.5f;
+
+                juce::Path tri;
+                if (up) tri.addTriangle (tx, ty + 3.0f, tx + 6.5f, ty + 3.0f, tx + 3.25f, ty - 2.0f);
+                else    tri.addTriangle (tx, ty - 2.0f, tx + 6.5f, ty - 2.0f, tx + 3.25f, ty + 3.0f);
+
+                g.setColour (accent_.base.withAlpha ((hot ? 0.95f : 0.70f) * alpha));
+                g.fillPath (tri);
+            }
+
+            //  The dots live below the caption, above the floor, inset 3px on each
+            //  side so the first and last discs are drawn whole rather than half
+            //  outside the column.
+            const juce::Rectangle<float> plot (r.getX() + 3.0f,
+                                               r.getY() + 11.0f,
+                                               juce::jmax (4.0f, r.getWidth() - 6.0f),
+                                               juce::jmax (4.0f, r.getHeight() - 13.0f));
+
+            //  The window is the tail's own length, so the dots always fill it:
+            //  a fixed 2s window would put a 0.1s echo in the first pixel column.
+            //  Four repeats minimum, because one dot is not a shape.
+            const float span = juce::jlimit (0.20f, 2.0f,
+                                             juce::jmax (4.0f, (float) passes) * shown_.delaySec);
+            const float soft  = 1.2f + 2.6f * shown_.blur;
+            for (int k = 0; k < juce::jmax (passes, 5); ++k)
+            {
+                //  No delay line, no repeats: one dot on the floor and nothing to
+                //  the right of it is the honest picture, and five dots stacked on
+                //  the same pixel is not.
+                if (k > 0 && shown_.delaySec < 0.005f)
+                    break;
+
+                const float t = (float) k * shown_.delaySec;
+                if (k > 0 && t > span * 1.02f)
+                    break;
+
+                const float amp = k == 0 ? 1.0f : std::pow (shown_.feedback, (float) k);
+                if (k > 0 && amp < 0.03f)
+                    break;
+
+                const float x = plot.getX() + (span > 1.0e-4f ? (t / span) : 0.0f) * plot.getWidth();
+
+                //  Every dot is lifted by its own amplitude, the dry pass
+                //  included: it is the loudest thing in the picture (amp 1), so
+                //  the shape reads left-high to right-low - what the tail of a
+                //  feedback loop actually sounds like.
+                //
+                //  The square root is the compromise between two readings that
+                //  are both wrong: linear amplitude makes a 0.2-feedback tail sit
+                //  on the floor (three dots in a line, which says "nothing" rather
+                //  than "a short tail"), and dB compresses a 0.6 tail into a flat
+                //  row. Half-way keeps a 0.6 tail a slope and a 0.2 tail a drop.
+                const float lift = plot.getHeight() * (0.05f + 0.76f * std::sqrt (amp));
+
+                const float y = juce::jlimit (plot.getY() + 1.0f, plot.getBottom() - 1.0f,
+                                              plot.getBottom() - lift);
+
+                //  One size for every dot, the dry one a little larger: a 1.6px
+                //  disc rasterises as a square, and the loudest pass read as a
+                //  stray cell rather than as the head of a tail.
+                const float rad = soft * (k == 0 ? 1.45f : 1.0f) * (hot ? 1.15f : 1.0f);
+
+                g.setColour (accent_.base.withAlpha ((k == 0 ? 0.92f
+                                                            : juce::jlimit (0.22f, 0.80f,
+                                                                            0.20f + 0.70f * amp))
+                                                     * alpha));
+                g.fillEllipse (x - rad, y - rad, rad * 2.0f, rad * 2.0f);
+            }
         }
 
         //  A tick on a frequency axis has no sign: "+512 Hz" is a tick, "512" is
@@ -25117,45 +25407,53 @@ namespace osui
     private:
         //  ---- the ruler, in one place -----------------------------------------
         //
-        //  `plot_` is the whole picture; the right 78px of it is the readout
+        //  `plot_` is the whole picture; the right 98px of it is the readout
         //  column and not part of the axis. Three call sites need that carve -
         //  the drawing, the handles, and the drag conversion - and the last of
         //  them used to forget it, which is the 8.1% lag §26 measured. Named
         //  once, so there is nothing left to forget.
         juce::Rectangle<float> axisRect() const
         {
-            return plot_.withTrimmedRight (kReadoutW);
+            return plot_.withTrimmedRight (readoutShown() ? kReadoutW : 0.0f);
         }
 
-        //  ---- the echo tail's chip ---------------------------------------------
+        //  ---- the readout column's parts ----------------------------------------
         //
-        //  The readout column, bottom-aligned: the same 78px the two channel
-        //  numbers live in, and the space that was already carrying this caption
-        //  as plain text. One rectangle, because the drawing, the hit test and the
-        //  drag conversion all need it and the last two must agree to the pixel.
-        static constexpr int kTailGrab = 2;         // index in grabs(); 0 and 1 are the rows
-
-        juce::Rectangle<float> tailChip() const
+        //  One rectangle per part, derived here and nowhere else, because the
+        //  drawing, the hit test and the drag conversion all need them and the
+        //  last two have to agree to the pixel. The column is 98 wide and the
+        //  card's is 121 tall: four chips of 15 with 3 between them take 69, one
+        //  line of air 4, and the curve has the rest - 48px, which is five
+        //  repeats at 9px spacing and reads without any axis furniture.
+        juce::Rectangle<float> readoutRect() const
         {
-            const auto readout = plot_.withTrimmedLeft (plot_.getWidth() - kReadoutW)
-                                      .reduced (5.0f, 0.0f);
-            return { readout.getX(), readout.getBottom() - 17.0f,
-                     readout.getWidth(), 15.0f };
+            if (! readoutShown())
+                return {};
+            return plot_.withTrimmedLeft (plot_.getWidth() - kReadoutW).reduced (4.0f, 2.0f);
         }
 
-        //  Room to draw it. The drawer's copy is 83px wide and the horizontal
-        //  strip a few tens of pixels tall; both are below these and neither
-        //  loses a reading it had.
-        bool tailChipShown() const
+        enum Chip { kChipRange = 0, kChipMix, kChipLevel, kChipMono, kChipCount };
+        static constexpr float kChipH = 15.0f;
+        static constexpr float kChipGap = 3.0f;
+
+        juce::Rectangle<float> chipRect (int i) const
         {
-            return plot_.getWidth() > 200.0f && plot_.getHeight() > 96.0f;
+            const auto r = readoutRect();
+            return { r.getX(), r.getY() + (float) i * (kChipH + kChipGap),
+                     r.getWidth(), kChipH };
         }
 
-        //  ...and room to grab it, which is the same rule the rows use: a
-        //  bypassed pedal shows no handles.
-        bool tailChipOn() const
+        //  Four full-width rows rather than a 2x2 grid: 43px is enough for a
+        //  word or a number but not both, and "the knob's name next to the value
+        //  it is at" is the whole reason these four are drawn instead of left on
+        //  their dials. A row is also the target: 90x15 is grabbed as a strip,
+        //  the same way the two lanes are, so a hand does not have to find a
+        //  6px dot to move a mix.
+        juce::Rectangle<float> curveRect() const
         {
-            return tailChipShown() && editable() && shown_.running;
+            const auto r = readoutRect();
+            const float top = r.getY() + (float) kChipCount * (kChipH + kChipGap) + 2.0f;
+            return { r.getX(), top, r.getWidth(), juce::jmax (0.0f, r.getBottom() - top) };
         }
 
         //  ---- the axis, which as of §28 is a frequency axis ---------------------
@@ -25318,18 +25616,26 @@ namespace osui
             const std::string dn = gatePrefix_ + "delay";
             const std::string fn = gatePrefix_ + "feedback";
             const std::string rn = gatePrefix_ + "range";
+            const std::string mxn = gatePrefix_ + "dry_wet";
+            const std::string lvn = gatePrefix_ + "level";
             const float span0  = engineRawValue (proc_, sn);
             const float width0 = engineRawValue (proc_, wn);
             const float range0 = engineRawValue (proc_, rn);
 
-            //  A press 3px into each row's band, nowhere near a handle, and one
-            //  30px into the readout column, which must answer nothing.
+            //  A press 3px into each row's band, nowhere near a handle; the two
+            //  ends of the column, which must answer their own indices; and one
+            //  point outside the picture, which must answer nothing. The third
+            //  used to be "30px into the readout column", which was true only
+            //  while that column was a readout - it is now four handles and a
+            //  curve, so the negative case had to move out of it.
             const auto axis = axisRect();
             const float laneLy = axis.getY() + axis.getHeight() * kRowL;
             const float laneRy = axis.getY() + axis.getHeight() * kRowR;
-            const int hitL   = grabAt ({ axis.getX() + 3.0f, laneLy });
-            const int hitR   = grabAt ({ axis.getX() + 3.0f, laneRy });
-            const int hitOut = grabAt ({ axis.getRight() + 30.0f, laneLy });
+            const int hitL    = grabAt ({ axis.getX() + 3.0f, laneLy });
+            const int hitR    = grabAt ({ axis.getX() + 3.0f, laneRy });
+            const int hitCurve = hitL >= 0 ? grabAt (curveRect().getCentre()) : -1;
+            const int hitMono  = grabAt (chipRect (kChipMono).getCentre());
+            const int hitOut   = grabAt ({ plot_.getRight() + 8.0f, laneLy });
 
             proc_.setControlValue (sn, (vital::mono_float) 0.0f);
             proc_.setControlValue (wn, (vital::mono_float) 0.0f);
@@ -25363,22 +25669,52 @@ namespace osui
             wheelGrab (0, 4);                                   // four quarter-octaves
             const float rangeWheel = engineRawValue (proc_, rn);
 
-            //  The third handle, same sentence as the two rows: one axis at a
-            //  time, one parameter each. It is checked after the rows rather than
-            //  with them because it only exists where the readout column is tall
-            //  enough - on the drawer's 83px copy there is no chip, and a check
-            //  that silently compared two unchanged numbers would read as a pass.
+            //  The column's four rows, one at a time. New, and the silent kind of
+            //  wrong: a row that writes its neighbour's parameter would still move
+            //  a number on screen, and only the sound would be wrong. `range` is
+            //  checked too even though the wheel also owns it, because the row is
+            //  a different path (log2, 0.02/px) into the same knob.
+            juce::String col ("--");
+            float mix0 = engineRawValue (proc_, mxn);   // kept for the restore below
+            float lvl0 = engineRawValue (proc_, lvn);
+            if ((int) grabs().size() > kCurveGrab)
+            {
+                //  From the middle, not from wherever the patch left them: at the
+                //  default 1.0 a row that works and a row that does nothing both
+                //  read "1.00->1.00" after a drag to the right, and the first run
+                //  of this check passed on exactly that non-answer.
+                proc_.setControlValue (mxn, (vital::mono_float) 0.5f);
+                proc_.setControlValue (lvn, (vital::mono_float) 0.5f);
+                syncFromEngine();
+
+                moveGrab (kChipGrab0 + kChipMix,   { 30, 0 });
+                const float mixX = engineRawValue (proc_, mxn);
+                const float lvlX = engineRawValue (proc_, lvn);   // must not have moved
+
+                moveGrab (kChipGrab0 + kChipLevel, { -30, 0 });
+                const float lvlY = engineRawValue (proc_, lvn);
+
+                col = juce::String (0.5f, 2) + "/" + juce::String (0.5f, 2)
+                    + "->" + juce::String (mixX, 2) + "/" + juce::String (lvlX, 2)
+                    + "->" + juce::String (mixX, 2) + "/" + juce::String (lvlY, 2);
+            }
+
+            //  The curve, same sentence as the two rows: one axis at a time, one
+            //  parameter each. It is checked after the rows rather than with them
+            //  because it only exists where the readout column has room - on the
+            //  drawer's 83px copy there is no column at all, and a check that
+            //  silently compared two unchanged numbers would read as a pass.
             juce::String tail ("--");
-            if ((int) grabs().size() > kTailGrab)
+            if ((int) grabs().size() > kCurveGrab)
             {
                 const float delay0 = engineRawValue (proc_, dn);
                 const float fb0    = engineRawValue (proc_, fn);
 
-                moveGrab (kTailGrab, { 20, 0 });                // sideways = the spacing
+                moveGrab (kCurveGrab, { 20, 0 });                // sideways = the spacing
                 const float delayX = engineRawValue (proc_, dn);
                 const float fbX    = engineRawValue (proc_, fn);
 
-                moveGrab (kTailGrab, { 0, -20 });               // up = louder repeats
+                moveGrab (kCurveGrab, { 0, -20 });               // up = louder repeats
                 const float delayY = engineRawValue (proc_, dn);
                 const float fbY    = engineRawValue (proc_, fn);
 
@@ -25393,12 +25729,15 @@ namespace osui
             proc_.setControlValue (sn, (vital::mono_float) span0);
             proc_.setControlValue (wn, (vital::mono_float) width0);
             proc_.setControlValue (rn, (vital::mono_float) range0);
+            proc_.setControlValue (mxn, (vital::mono_float) mix0);
+            proc_.setControlValue (lvn, (vital::mono_float) lvl0);
             syncFromEngine();
             rebuildGrabs();      // the handles back on the values that were there
 
             moddrag::trace ("fxshiftself  axis " + juce::String (axis.getWidth(), 0)
                             + "  f0 " + juce::String (shown_.f0, 1)
                             + "  hits " + juce::String (hitL) + juce::String (hitR)
+                            + " col " + juce::String (hitCurve) + juce::String (hitMono)
                             + " out " + juce::String (hitOut)
                             + "  shift-only 0/0->" + juce::String (spanMoved, 3)
                             + "/" + juce::String (widthAfter, 3)
@@ -25407,6 +25746,7 @@ namespace osui
                             + juce::String (spanAfter, 3) + "/"
                             + juce::String (widthMoved, 3)
                             + "  rings " + juce::String (armHere) + juce::String (armAway)
+                            + "  chips " + col
                             + "  tail " + tail
                             + "  wheel " + juce::String (range0, 3) + "->"
                             + juce::String (rangeWheel, 3)
@@ -25441,6 +25781,15 @@ namespace osui
             float balance = 1.0f;        // 0..1, dry against the delay's return
             float mix = 1.0f;            // 0..1, dry_wet
 
+            //  The readout column's two knobs, and the one number the axis
+            //  cannot show because it *is* the axis. `rangeLog2` is `range` as
+            //  stored (-3.32..14.29), kept so the chip can print and drag the
+            //  knob without taking log2 of a hertz value that was already
+            //  exponentiated a line earlier.
+            float level = 1.0f;          // 0..1, linear output gain
+            float monoInput = 0.0f;      // 0..1, the sum-to-mono switch
+            float rangeLog2 = 10.0f;
+
             bool swapped = false;
             bool running = true;
 
@@ -25452,7 +25801,8 @@ namespace osui
                     && running == o.running
                     && near (feedback, o.feedback) && near (delaySec, o.delaySec)
                     && near (blur, o.blur) && near (balance, o.balance)
-                    && near (mix, o.mix);
+                    && near (mix, o.mix) && near (level, o.level)
+                    && near (monoInput, o.monoInput) && near (rangeLog2, o.rangeLog2);
             }
         };
 
@@ -25470,6 +25820,7 @@ namespace osui
                                               fxview::liveValue (proc_, gatePrefix_,
                                                                  gatePrefix_ + "range"));
             s.fullHz = std::pow (2.0f, range);
+            s.rangeLog2 = range;
 
             //  Six octaves, centred on the partials: 16 of them from f0 to 16f0
             //  fill the middle four, and one octave is left bare at each end for
@@ -25489,6 +25840,11 @@ namespace osui
                                                            gatePrefix_ + "delay_balance"));
             s.mix       = juce::jlimit (0.0f, 1.0f,
                                         fxview::liveValue (proc_, gatePrefix_, gatePrefix_ + "dry_wet"));
+            s.level     = juce::jlimit (0.0f, 1.0f,
+                                        fxview::liveValue (proc_, gatePrefix_, gatePrefix_ + "level"));
+            s.monoInput = juce::jlimit (0.0f, 1.0f,
+                                        fxview::liveValue (proc_, gatePrefix_,
+                                                           gatePrefix_ + "mono_input"));
 
             s.swapped = fxview::liveValue (proc_, gatePrefix_,
                                            gatePrefix_ + "direction") > 0.5f;
