@@ -283,6 +283,11 @@ namespace osui
         static constexpr int kChipW = 212;
         static constexpr int kChipH = 44;
 
+        //  The palette under the chips: one heading line, then rows of
+        //  "swatch + slot name".
+        static constexpr int kPalHeadH = 16;
+        static constexpr int kPalRowH  = 20;
+
         // --------------------------------------------------------------------
         //  Type scale
         //
@@ -853,7 +858,11 @@ namespace osui
                 {
                     auto row = text.removeFromTop (17);
                     g.setColour (bodyT);
-                    g.setFont (osui::valueFont (kFontMeta));
+                    //  The body step, as the note above says. It was left on the
+                    //  caption step when the sizes were re-plumbed, so the one
+                    //  line that names the colour stayed the smallest text on
+                    //  the card while the hex above it grew.
+                    g.setFont (osui::valueFont (kFontBody));
                     const int nw = juce::roundToInt (g.getCurrentFont().getStringWidthFloat (nm)) + 1;
                     g.drawText (nm, row.removeFromLeft (juce::jmin (row.getWidth(), nw)),
                                 juce::Justification::centredLeft, false);
@@ -861,6 +870,7 @@ namespace osui
                     {
                         row.removeFromLeft (5);
                         g.setColour (offT);
+                        g.setFont (osui::valueFont (kFontMeta));
                         g.drawFittedText (dot() + " " + use, row,
                                           juce::Justification::centredLeft, 1, 0.85f);
                     }
@@ -897,6 +907,74 @@ namespace osui
                             juce::Justification::centredLeft, false);
             }
 
+            // ---- this page's palette ----
+            if (! palRects_.empty())
+            {
+                g.setColour (offT);
+                g.setFont (osui::labelFont (kFontMeta).withExtraKerningFactor (0.10f));
+                g.drawText ("PALETTE", juce::Rectangle<int> (palBlock_.getX(), palBlock_.getY(),
+                                                             palBlock_.getWidth(), kPalHeadH),
+                            juce::Justification::centredLeft, false);
+
+                //  The count says how many colours the page wears, which is the
+                //  number that decides whether a skin is one palette or five.
+                {
+                    const auto f = osui::labelFont (kFontMeta).withExtraKerningFactor (0.10f);
+                    const int hw = juce::roundToInt (f.getStringWidthFloat ("PALETTE")) + 10;
+                    g.setColour (offT.withAlpha (0.75f));
+                    g.setFont (osui::valueFont (kFontMeta));
+                    g.drawText (juce::String (palCount_) + " on this page",
+                                juce::Rectangle<int> (palBlock_.getX() + hw, palBlock_.getY(),
+                                                      palBlock_.getWidth() - hw, kPalHeadH),
+                                juce::Justification::centredLeft, false);
+                }
+
+                for (const auto& e : palRects_)
+                {
+                    const int slot = e.second;
+                    const bool on  = slot == activeSlot();
+                    auto r = e.first;
+
+                    if (slot == hotPal_ && ! on)
+                    {
+                        g.setColour ((juce::Colour) osui::kBorder.withAlpha (0.16f));
+                        g.fillRoundedRectangle (r.toFloat(), 4.0f);
+                    }
+
+                    //  The live entry is washed as well as ringed. A ring alone
+                    //  is not enough here: the swatch beside it is an arbitrary
+                    //  colour, so on a green slot an accent ring reads as part
+                    //  of the swatch rather than as a mark on it.
+                    if (on)
+                    {
+                        g.setColour (((juce::Colour) osui::kAccentOsc.base).withAlpha (0.13f));
+                        g.fillRoundedRectangle (r.toFloat(), 4.0f);
+                    }
+
+                    juce::Rectangle<int> sw (r.getX() + 1, r.getCentreY() - 5, 11, 11);
+                    g.setColour (valueOf (slot));
+                    g.fillRoundedRectangle (sw.toFloat(), 2.5f);
+                    g.setColour (on ? (juce::Colour) osui::kAccentOsc.base
+                                    : (juce::Colour) osui::kBorder.withAlpha (0.8f));
+                    g.drawRoundedRectangle (sw.toFloat().reduced (0.5f), 2.5f, on ? 1.4f : 0.7f);
+
+                    g.setColour (on ? headT : bodyT);
+                    g.setFont (osui::valueFont (kFontMeta));
+                    g.drawText (skinSlotName (slot),
+                                r.withTrimmedLeft (20), juce::Justification::centredLeft, false);
+                }
+
+                if (palHidden_ > 0)
+                {
+                    const auto last = palRects_.back().first;
+                    g.setColour (offT);
+                    g.setFont (osui::valueFont (kFontMeta));
+                    g.drawText ("+" + juce::String (palHidden_),
+                                last.getRight() + 6, last.getY(), 30, last.getHeight(),
+                                juce::Justification::centredLeft, false);
+                }
+            }
+
             // ---- the change list ----
             //
             //  Vertical, one row per change, was -> now. It used to be a single
@@ -918,21 +996,29 @@ namespace osui
                     g.drawText ("nothing yet - every colour is the one the skin was loaded with",
                                 r.removeFromTop (18), juce::Justification::centredLeft, false);
 
-                    //  What the two scope buttons above the floor mean, sat
-                    //  right over them. It only shows while nothing has been
-                    //  changed: the first thing a person does with a skin is
-                    //  wonder whether a click repaints the window or the region,
-                    //  and by the time the list has rows in it they have worked
-                    //  it out and the space belongs to the rows.
-                    auto help = juce::Rectangle<int> (changeStrip_.getX(),
-                                                      dockLeft_.getBottom() - 66,
-                                                      changeStrip_.getWidth(), 32);
-                    g.setColour (offT.withAlpha (0.9f));
-                    g.setFont (osui::valueFont (kFontMeta));
-                    g.drawText ("WHOLE paints it everywhere the window uses it; SECTION only on this region.",
-                                help.removeFromTop (16), juce::Justification::centredLeft, false);
-                    g.drawText ("Edits stay live while the panel is open; nothing reaches disk without SAVE.",
-                                help, juce::Justification::centredLeft, false);
+                    //  What the two scope buttons above the floor mean, in the
+                    //  flow under the answer. It used to be pinned 66 px above
+                    //  the dock's floor, which read as a caption floating in the
+                    //  middle of the column - and it was a position that moved
+                    //  the moment anything above it changed height. Only drawn
+                    //  while nothing has been changed: the first thing a person
+                    //  does with a skin is wonder whether a click repaints the
+                    //  window or the region, and by the time the list has rows
+                    //  in it that space belongs to the rows.
+                    const char* help[] =
+                    {
+                        "WHOLE paints it everywhere the window uses it; SECTION only on this region.",
+                        "Edits stay live while the panel is open; nothing reaches disk without SAVE."
+                    };
+                    for (const auto* line : help)
+                    {
+                        if (r.getHeight() < 16)
+                            break;
+                        g.setColour (offT.withAlpha (0.9f));
+                        g.setFont (osui::valueFont (kFontMeta));
+                        g.drawFittedText (line, r.removeFromTop (16),
+                                          juce::Justification::centredLeft, 1, 0.85f);
+                    }
                 }
                 else
                 {
@@ -989,18 +1075,39 @@ namespace osui
                         g.drawText (ch.now.toDisplayString (ch.now.getAlpha() != 255).toUpperCase(),
                                     text.removeFromLeft (juce::jmin (text.getWidth(), 64)),
                                     juce::Justification::centredLeft, false);
+
+                        //  Which region the edit went to. The list said what
+                        //  changed but not where, and a section edit and a whole
+                        //  edit can produce two rows that read identically - the
+                        //  one place the difference matters is the one place it
+                        //  was not written down.
+                        if (ch.section != ostheme::SectionId::none && text.getWidth() > 44)
+                        {
+                            g.setColour (offT.withAlpha (0.85f));
+                            g.setFont (osui::labelFont (kFontMeta).withExtraKerningFactor (0.08f));
+                            g.drawText (sectionKey (ch.section).toUpperCase(), text,
+                                        juce::Justification::centredRight, false);
+                        }
                     }
 
                     const int hidden = (int) changes_.size() - (int) changeRects_.size();
                     if (hidden > 0)
                     {
-                        g.setColour (offT);
-                        g.setFont (osui::valueFont (kFontMeta));
-                        g.drawText ("+" + juce::String (hidden) + " more",
-                                    juce::Rectangle<int> (changeStrip_.getX(),
-                                                          changeRects_.back().first.getBottom(),
-                                                          changeStrip_.getWidth(), 18),
-                                    juce::Justification::centredLeft, false);
+                        //  Below the last row when there is room, under the
+                        //  heading when there is not; never at a guessed offset.
+                        const int top = changeRects_.empty()
+                                            ? changeStrip_.getY() + 18
+                                            : changeRects_.back().first.getBottom();
+
+                        if (top + 18 <= changeStrip_.getBottom())
+                        {
+                            g.setColour (offT);
+                            g.setFont (osui::valueFont (kFontMeta));
+                            g.drawFittedText ("+" + juce::String (hidden) + " more",
+                                              juce::Rectangle<int> (changeStrip_.getX(), top,
+                                                                    changeStrip_.getWidth(), 18),
+                                              juce::Justification::centredLeft, 1, 0.85f);
+                        }
                     }
                 }
             }
@@ -1141,22 +1248,128 @@ namespace osui
                                                 picked_[(std::size_t) i] });
             }
 
-            //  The list owns everything between the chips and the verbs row, so
-            //  its height is whatever the dock has left - the dock's height is
-            //  set by the colour picker beside it (see above), not by how many
-            //  colours happen to be picked, and letting the list take the slack
-            //  is what stops a one-colour page from showing an empty band.
-            changeStrip_ = left.withTrimmedBottom (34);
+            //  The list owns everything between the chips and the verbs row.
+            //
+            //  Between the chips and the list sits the page's palette - every
+            //  slot the picture actually wears, as a swatch and a name. The
+            //  dock is 250 tall because the picker beside it is 218 tall, not
+            //  because the left column has that much to say: with one slot
+            //  picked, the column used 74 px of its 230 and left a band of
+            //  nothing above the verbs. The palette gives that band a job.
+            //
+            //  It is also the only way to reach a slot that is one pixel wide
+            //  on the picture - the ruler line, a plot's hairline - and the
+            //  only place that answers "how many colours does this page wear"
+            //  at a glance.
+            auto lower = left.withTrimmedBottom (38);   // verbs row + air above it
+            palBlock_ = {};
+            palRects_.clear();
+            palHidden_ = 0;
+            palCount_  = 0;
+
+            //  The change list goes in two columns when the strip is wide enough
+            //  for it - it is as wide as the dock's left half, some 700 px, and
+            //  one row of "was -> now, name, hex" uses 226 of them.
+            const int chgCols = lower.getWidth() >= 470 ? 2 : 1;
+            int       chgRows = 0;    // rows the change list ends up with
+
+            {
+                std::vector<int> onPage;
+                if (! allMode_)
+                {
+                    for (const auto& item : skinSlotItems())
+                        if (countOnPage (item.slot) > 0)
+                            onPage.push_back (item.slot);
+                    palCount_ = (int) onPage.size();
+                }
+
+                //  Columns are sized from the longest name on this page rather
+                //  than from a fixed slot: "pageBg" and "rotaryBorder" differ by
+                //  a factor of three, and a fixed width either clips the long
+                //  one or wastes a column on the short ones.
+                const auto f = osui::valueFont (kFontMeta);
+                int nameW = 0;
+                for (int s : onPage)
+                    nameW = juce::jmax (nameW, juce::roundToInt (f.getStringWidthFloat (skinSlotName (s))));
+
+                const int swatchW = 11, swatchGap = 5, colGap = 14;
+                const int colW = swatchW + swatchGap + nameW + colGap;
+                const int cols = juce::jmax (1, lower.getWidth() / juce::jmax (1, colW));
+
+                //  The two blocks split what the column has left, and the order
+                //  is: the change list is a decision, the palette is a reference.
+                //  So the list asks for what it needs first - two rows of two,
+                //  plus one line if there is overflow - and the palette takes the
+                //  rest. If that leaves the palette a single row (nine of the
+                //  twenty-three colours on FX), the list gives a row back: a
+                //  reference that shows a third of itself is worse than a list
+                //  that shows four changes instead of six.
+                const int needPalRows = (int) ((onPage.size() + (std::size_t) cols - 1) / (std::size_t) cols);
+                const int wantPalRows = juce::jmin (4, needPalRows);
+                const int chgNeedRows = (int) ((changes_.size() + (std::size_t) chgCols - 1) / (std::size_t) chgCols);
+
+                auto changeHeight = [this, chgNeedRows] (int shownRows)
+                {
+                    return 18 + shownRows * 20 + (chgNeedRows > shownRows ? 18 : 0);
+                };
+
+                chgRows = juce::jlimit (0, 2, chgNeedRows);
+
+                auto palRowsFor = [&] (int changeRows)
+                {
+                    const int room = lower.getHeight() - changeHeight (changeRows) - 6;
+                    return juce::jlimit (0, wantPalRows, juce::jmax (0, (room - kPalHeadH) / kPalRowH));
+                };
+
+                int palRows = palRowsFor (chgRows);
+                if (palRows < juce::jmin (wantPalRows, 2) && chgRows > 0)
+                {
+                    --chgRows;
+                    palRows = palRowsFor (chgRows);
+                }
+
+                if (palRows > 0 && ! onPage.empty())
+                {
+                    palBlock_ = lower.removeFromTop (kPalHeadH + palRows * kPalRowH);
+
+                    int i = 0;
+                    for (int r = 0; r < palRows; ++r)
+                        for (int c = 0; c < cols && i < (int) onPage.size(); ++c, ++i)
+                            palRects_.push_back ({ { palBlock_.getX() + c * colW,
+                                                     palBlock_.getY() + kPalHeadH + r * kPalRowH,
+                                                     colW - 2, kPalRowH },
+                                                   onPage[(std::size_t) i] });
+
+                    palHidden_ = (int) onPage.size() - i;
+                    lower.removeFromTop (6);
+                }
+            }
+
+            changeStrip_ = lower;
             changeRects_.clear();
             {
-                const int rowH  = 20;
-                const int avail = juce::jmax (0, (changeStrip_.getHeight() - 18) / rowH);
-                const int n     = juce::jmin (avail, (int) changes_.size());
-                const int w     = juce::jmin (changeStrip_.getWidth(), 226);
+                const int rowH = 20;
+                const int cols = chgCols;
+                const int colW = (changeStrip_.getWidth() - (cols - 1) * 16) / cols;
+
+                int n = juce::jmin (chgRows * cols, (int) changes_.size());
+
+                //  If rows are left over, slide them out one row at a time until
+                //  the "+N more" line has a row of its own inside the strip -
+                //  otherwise the line hangs below it and the verbs are painted
+                //  over the top. That is what it did: "+4 more" sat on WHOLE.
+                while (n > 0 && n < (int) changes_.size())
+                {
+                    const int rows = (n + cols - 1) / cols;
+                    if (18 + rows * rowH + 18 <= changeStrip_.getHeight())
+                        break;
+                    n = juce::jmax (0, n - cols);
+                }
+
                 for (int i = 0; i < n; ++i)
-                    changeRects_.push_back ({ { changeStrip_.getX(),
-                                                changeStrip_.getY() + 18 + i * rowH,
-                                                w, rowH }, i });
+                    changeRects_.push_back ({ { changeStrip_.getX() + (i % cols) * (colW + 16),
+                                                changeStrip_.getY() + 18 + (i / cols) * rowH,
+                                                colW, rowH }, i });
             }
 
             // verbs along the bottom of the left column
@@ -1189,6 +1402,14 @@ namespace osui
             name_.setBounds   (f.removeFromRight (168));
             f.removeFromRight (10);
             status_.setBounds (f);
+
+            //  The rect dump is supposed to describe the layout that is on
+            //  screen, and this is the only place the layout is decided. Without
+            //  it the dump kept describing whatever was true when the page was
+            //  last photographed, which read as "the palette did not move when
+            //  the change list grew" when it had. No-op unless the debug flag is
+            //  set (see dumpTestRects).
+            dumpTestRects();
         }
 
         // --------------------------------------------------------------------
@@ -1226,6 +1447,9 @@ namespace osui
             for (const auto& c : chipRects_)
                 if (c.first.contains (p)) { selectSlot (c.second); return; }
 
+            for (const auto& c : palRects_)
+                if (c.first.contains (p)) { pickPaletteSlot (c.second); return; }
+
             for (const auto& c : changeRects_)
                 if (c.first.contains (p)) { jumpToChange (c.second); return; }
 
@@ -1242,11 +1466,17 @@ namespace osui
             for (const auto& t : tabRects_)
                 if (t.first.contains (p)) h = t.second;
             if (h != hotTab_) { hotTab_ = h; repaint (tabBar_); }
+
+            int hp = -1;
+            for (const auto& e : palRects_)
+                if (e.first.contains (p)) hp = e.second;
+            if (hp != hotPal_) { hotPal_ = hp; repaint (palBlock_); }
         }
 
         void mouseExit (const juce::MouseEvent&) override
         {
             if (hotTab_ >= 0) { hotTab_ = -1; repaint (tabBar_); }
+            if (hotPal_ >= 0) { hotPal_ = -1; repaint (palBlock_); }
         }
 
         void changeListenerCallback (juce::ChangeBroadcaster* src) override
@@ -1792,6 +2022,25 @@ namespace osui
             dumpTestState();
         }
 
+        //  A palette entry names one slot and nothing else, so it replaces the
+        //  picked set instead of joining it: the chips answer "what does this
+        //  spot wear", and adding an unrelated slot to them would make that
+        //  answer false. The spot highlight goes with it.
+        void pickPaletteSlot (int slot)
+        {
+            if (slot < 0)
+                return;
+            picked_.assign (1, slot);
+            active_ = slot;
+            pickedInherited_ = false;
+            selectedRect_ = {};
+            picker_.setCurrentColour (valueOf (slot), juce::dontSendNotification);
+            resized();
+            refreshSkinColours();
+            repaint();
+            dumpTestState();
+        }
+
         int activeSlot() const
         {
             if (! picked_.empty())
@@ -1954,6 +2203,15 @@ namespace osui
 
             refreshChanges();
             refreshSkinColours();
+
+            //  The list's row rects come from resized(), and how many rows fit
+            //  depends on how many changes there are - so an edit made here has
+            //  to re-lay out, or the first colour picked on a fresh skin lands
+            //  in `changes_` with no rectangle to draw in and the list stays
+            //  empty until something else happens to resize the panel. (External
+            //  writes went through the watch tick, which does call resized(),
+            //  which is why this only ever showed up on in-panel edits.)
+            resized();
             repaint();
             dumpTestState();
         }
@@ -2311,6 +2569,16 @@ namespace osui
                   << ",\"slot\":" << chipRects_[i].second << "}";
             j << "],\n";
 
+            j << "  \"palette\": [";
+            for (std::size_t i = 0; i < palRects_.size(); ++i)
+                j << (i ? "," : "") << "{\"r\":" << rect (palRects_[i].first)
+                  << ",\"slot\":" << palRects_[i].second
+                  << ",\"name\":\"" << skinSlotName (palRects_[i].second) << "\"}";
+            j << "],\n";
+            j << "  \"paletteCount\": " << palCount_ << ",\n";
+            j << "  \"paletteHidden\": " << palHidden_ << ",\n";
+            j << "  \"changeStrip\": " << rect (changeStrip_) << ",\n";
+
             if (! allMode_ && page_ >= 0 && page_ < (int) pages_.size())
             {
                 const auto& p = pages_[(std::size_t) page_];
@@ -2351,7 +2619,7 @@ namespace osui
         static constexpr int kWatchMs = 400;
 
         juce::Rectangle<int> head_, tabBar_, picture_, dock_, foot_, dockLeft_,
-                             pickedRow_, changeStrip_, allButton_;
+                             pickedRow_, changeStrip_, allButton_, palBlock_;
 
         std::vector<Page> pages_;
         int   page_ = 0;
@@ -2361,6 +2629,10 @@ namespace osui
         std::vector<std::pair<juce::Rectangle<int>, int>> chipRects_;  // rect -> slot
         std::vector<std::pair<juce::Rectangle<int>, int>> changeRects_;
         std::vector<std::pair<juce::Rectangle<int>, int>> cells_;      // ALL grid: rect -> slot
+        std::vector<std::pair<juce::Rectangle<int>, int>> palRects_;   // page palette: rect -> slot
+        int  palCount_  = 0;   // slots worn by the page being shown
+        int  palHidden_ = 0;   // of those, how many did not fit
+        int  hotPal_    = -1;
 
         std::vector<int>      picked_;
         int                   active_ = 0;
