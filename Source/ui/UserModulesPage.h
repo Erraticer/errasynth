@@ -1774,8 +1774,19 @@ namespace osui
             //    DSP 是 float32 逐样本累加，UI 用 double 乘出来会缓慢漂移
             //    （2026-11-16 量过 float32 累加与精确乘法的偏差），几十秒就差
             //    几个像素。meter 是那个数本身，不漂。
-            //  ★ 模块没有 phase 表头（老 .wasm、别的模块）就整块不画 ——
+            //  ★ 模块没有这条表头（老 .wasm、别的模块）就整块不画 ——
             //    宁可不画，也不画一条错位的波形。
+            //
+            //  ★★ 2026-11-21 第二版（用户："那个波形显示其实是随着节奏走，
+            //    能看到音头少一块的，能和曲线对上"）。第一版画出来了但看不见，
+            //    两个原因都是真问题：
+            //    · **被压在紫色面积下面**：paintDuck 先画波形、再填"被压掉的
+            //      面积"，那层紫（最多 0.23 alpha）正好盖在波形上，13% 的近白
+            //      直接糊没了。现在换成"面积在下、波形在上、曲线再压一层"。
+            //    · **周期对不上就整块不画**：原来 `tempo` / `unit` 两条参数
+            //      查不到就 return。现在 bpm 读不到退回链里的 host tempo
+            //      （那本来就是喂给模块的同一个数），unit 读不到按 1/4 算。
+            //      一条读数不该因为查名字失败而整块消失。
             void paintWave (juce::Graphics& g, juce::Rectangle<float> r, float shift)
             {
                 auto* c = proc_.getUserModuleChain();
@@ -1790,17 +1801,24 @@ namespace osui
                 //  构造函数里：sidecar 建控件时模块参数表还没解析完。
                 if (phaseMeter_ == -2)
                 {
-                    phaseMeter_ = host_.findMeter ("phase");
+                    phaseMeter_ = host_.findMeter (meterName_.toStdString());
                     tempoParam_ = host_.findParameter ("tempo");
                     unitParam_  = host_.findParameter ("unit");
                 }
 
-                if (phaseMeter_ < 0 || tempoParam_ < 0 || unitParam_ < 0)
+                if (phaseMeter_ < 0)
                     return;
 
-                const float bpm = host_.parameterValue (tempoParam_);
-                const int   u   = juce::jlimit (0, 4, (int) std::round (
-                                                    host_.parameterValue (unitParam_)));
+                float bpm = tempoParam_ >= 0 ? host_.parameterValue (tempoParam_) : 0.0f;
+                if (bpm < 1.0f)
+                    bpm = c->hostTempo();     // 宿主还没写过参数时的同一个数
+
+                //  unit 读不到就按 1/4 算 —— 那是这个模块的默认档，也是老工程
+                //  里钉死过的周期，猜它比不画靠谱。
+                const int   u   = unitParam_ >= 0
+                                      ? juce::jlimit (0, 4, (int) std::round (
+                                            host_.parameterValue (unitParam_)))
+                                      : 2;
 
                 if (bpm < 1.0f || tr.sampleRate < 1.0)
                     return;
@@ -1871,14 +1889,19 @@ namespace osui
                 const float mid  = 0.5f * (r.getY() + r.getBottom());
                 const float half = 0.5f * r.getHeight() - 1.0f;
 
-                juce::Path top;
+                juce::Path top, botPath;
                 for (int i = 0; i < cols; ++i)
                 {
                     const float x = r.getX() + r.getWidth() * (float) i / (float) (cols - 1);
-                    const float y = mid - half * juce::jlimit (0.0f, 1.0f, amp[i] / waveScale_);
+                    const float a = juce::jlimit (0.0f, 1.0f, amp[i] / waveScale_);
+                    const float y = mid - half * a;
 
                     if (i == 0) top.startNewSubPath (x, y);
                     else        top.lineTo (x, y);
+
+                    const float yb = mid + half * a;
+                    if (i == 0) botPath.startNewSubPath (x, yb);
+                    else        botPath.lineTo (x, yb);
                 }
 
                 //  上下对称填一块：单边包络读起来像"频谱"，镜像之后才是波形。
@@ -1886,18 +1909,20 @@ namespace osui
                 for (int i = cols - 1; i >= 0; --i)
                 {
                     const float x = r.getX() + r.getWidth() * (float) i / (float) (cols - 1);
-                    const float y = mid + half * juce::jlimit (0.0f, 1.0f, amp[i] / waveScale_);
-                    body.lineTo (x, y);
+                    const float a = juce::jlimit (0.0f, 1.0f, amp[i] / waveScale_);
+                    body.lineTo (x, mid + half * a);
                 }
                 body.closeSubPath();
 
-                //  ★ 中性墨色，不给紫：紫色在这套界面里是"可操作"的，
-                //    波形是读数。透明度压到 13% —— 曲线和它的填充在上面，
-                //    波形再亮一点就会变成两条抢着说话的线。
-                g.setColour (inkHi().withAlpha (0.13f));
+                //  ★ 中性墨色，不给紫：紫色在这套界面里是"可操作"的，波形是读数。
+                //    2026-11-21 提亮一档（0.13 → 0.17 填充 / 0.30 → 0.40 描边）：
+                //    它现在画在紫色面积上面，不再是"垫在最底下"，太暗反而读不出来。
+                //    仍然明显低于曲线的 0.92 —— 两条线抢读数比看不见更糟。
+                g.setColour (inkHi().withAlpha (0.17f));
                 g.fillPath (body);
-                g.setColour (inkHi().withAlpha (0.30f));
+                g.setColour (inkHi().withAlpha (0.40f));
                 g.strokePath (top, juce::PathStrokeType (1.0f));
+                g.strokePath (botPath, juce::PathStrokeType (1.0f));
             }
 
             //  ★ 2026-11-16：`duck` 样式的曲线。
@@ -1971,9 +1996,13 @@ namespace osui
                 g.setColour (inkHi().withAlpha (0.13f));
                 g.fillRect (juce::Rectangle<float> (x0, top, span, 1.0f));
 
-                //  ★ 实测电平垫在最底下（曲线、填充、把手点都压在它上面）：
-                //    它是**证据**，不是主角 —— 主角是那条要拖的曲线。
-                paintWave (g, { x0, top, span, bot - top }, shift);
+                //  ★★ 2026-11-21：实测波形**不再**画在这里。
+                //
+                //    第一版把它垫在最底下（"证据不该抢主角"），结果被下一段
+                //    "被压掉的面积"那层紫整个盖住 —— 13% 的近白压在 20% 的紫
+                //    底下等于没有。用户看不到波形是必然的，不是信号没进来。
+                //    现在顺序是：面积（紫）→ 波形（白）→ 曲线（白，压在最上），
+                //    波形仍然是配角（比曲线暗），但不再是"被埋掉的那一个"。
 
                 //  采样数跟宽度走：起音斜坡只有周期的 2%，固定 64 个点在
                 //  500 px 的窗口里会把它画成一条斜线，看着像"慢慢压下去"。
@@ -2003,6 +2032,22 @@ namespace osui
 
                 const juce::Path heardCurve = envelope (heard);
 
+                //  填充 = 被压掉的面积。透明度跟 heard 走，所以"压了多少"在
+                //  看清曲线形状之前就能估出来。
+                juce::Path area;
+                area.addPath (heardCurve);
+                area.lineTo (x0 + span, bot);
+                area.lineTo (x0, bot);
+                area.closeSubPath();
+
+                g.setColour (juce::Colour (0xffc686e6).withAlpha (0.07f + 0.16f * heard));
+                g.fillPath (area);
+
+                //  ★ 实测波形画在这层面积的**上面**、曲线的**下面** ——
+                //    它读的是刚刚过去那一个周期的真实输出，所以压到哪儿，
+                //    它的包络就在哪儿收窄（"音头少一块"），而且和曲线同一横轴。
+                paintWave (g, { x0, top, span, bot - top }, shift);
+
                 //  ★ 虚影：mix < 1 时另画一条 depth 本身的包络。
                 //
                 //    depth 在这块窗里是**上下拖**的那条数；mix 拉小之后实心曲线
@@ -2015,17 +2060,6 @@ namespace osui
                     g.setColour (inkHi().withAlpha (0.22f));
                     g.strokePath (envelope (depth), juce::PathStrokeType (1.0f));
                 }
-
-                //  填充 = 被压掉的面积。透明度跟 heard 走，所以"压了多少"在
-                //  看清曲线形状之前就能估出来。
-                juce::Path area;
-                area.addPath (heardCurve);
-                area.lineTo (x0 + span, bot);
-                area.lineTo (x0, bot);
-                area.closeSubPath();
-
-                g.setColour (juce::Colour (0xffc686e6).withAlpha (0.07f + 0.16f * heard));
-                g.fillPath (area);
 
                 g.setColour (inkHi().withAlpha (0.92f));
                 g.strokePath (heardCurve, juce::PathStrokeType (1.6f,
@@ -2205,6 +2239,20 @@ namespace osui
             int   tempoParam_ = -2;
             int   unitParam_  = -2;
             float waveScale_  = 0.05f;    // 纵向自适应，慢释放
+
+            //  sidecar 的 `meter`：这块窗读哪一条表头。缺省 `phase`
+            //  （duck 的约定，见 UI_GUIDE §4.2.6）。★ 声明了它的表头不再单独
+            //  摆一根读数条 —— 那个数已经画在窗里了，再摆一根是同一件事说两遍。
+            juce::String meterName_ { "phase" };
+        public:
+            void setMeterName (const juce::String& name)
+            {
+                if (name.isEmpty() || name == meterName_)
+                    return;
+
+                meterName_ = name;
+                phaseMeter_ = -2;      // 名字变了，缓存的那条下标作废
+            }
         };
 
         // ---- a row of selectable steps (sidecar 的 `chips`) --------------------
@@ -2972,11 +3020,30 @@ namespace osui
                 //  no sidecar must still show them - otherwise adding a
                 //  `vbargraph` to a .dsp would change nothing on screen, which
                 //  is exactly the surprise this feature exists to remove.
+                //
+                //  ★★ 2026-11-21（用户看截图："这个不需要" —— 卡片底部一根
+                //    PHASE 读数条）。这条表头是**给窗用的**，不是给人读的：
+                //    duck 窗拿它把实测波形摊到横轴上，那个数已经变成图上的
+                //    一条线了，再在卡上摆一根 0..1 的条是同一件事说两遍。
+                //    所以 sidecar 里 `viz` 条目写了 `"meter": "phase"` 以后，
+                //    这条表头就不再有自己的控件（槽位留 nullptr，下标仍等于
+                //    表头序号 —— sidecar 按名字摆位的映射一位不动）。
                 {
                     const int meterCount = (int) host_.meters().size();
+                    const auto taken = vizMeterNames();
+
                     meterWidgets_.reserve ((size_t) meterCount);
                     for (int i = 0; i < meterCount; ++i)
                     {
+                        const auto& m = host_.meters()[(size_t) i];
+
+                        if (taken.contains (juce::String (m.label))
+                            || taken.contains (juce::String (m.address)))
+                        {
+                            meterWidgets_.push_back (nullptr);
+                            continue;
+                        }
+
                         auto w = std::make_unique<MeterWidget> (host_, i);
                         addAndMakeVisible (*w);
                         meterWidgets_.push_back (std::move (w));
@@ -2984,7 +3051,7 @@ namespace osui
                     //  One slot per meter, empty until a sidecar fills it in.
                     //  Assigning rather than push_back keeps the vector indexed
                     //  by meter number, which is how the sidecar names them.
-                    canvasMeterRects_.assign (meterWidgets_.size(), {});
+                    canvasMeterRects_.assign ((size_t) meterCount, {});
                 }
 
                 // Last, and only when the module ships one: a canvas maps
@@ -3242,6 +3309,16 @@ namespace osui
                 if (meterWidgets_.empty())
                     return;
 
+                //  ★ 被 viz 接管的表头没有控件（槽位是 nullptr）—— 先剔掉，
+                //    后面所有 setBounds / setVisible 只碰活着的那些。
+                std::vector<int> live;
+                for (size_t i = 0; i < meterWidgets_.size(); ++i)
+                    if (meterWidgets_[i] != nullptr)
+                        live.push_back ((int) i);
+
+                if (live.empty())
+                    return;
+
                 auto isPlaced = [this] (size_t i)
                 {
                     //  No sidecar at all leaves every slot empty, so this needs
@@ -3251,17 +3328,17 @@ namespace osui
                 };
 
                 std::vector<int> onBand;
-                for (size_t i = 0; i < meterWidgets_.size(); ++i)
+                for (int i : live)
                 {
-                    if (isPlaced (i))
+                    if (isPlaced ((size_t) i))
                     {
-                        meterWidgets_[i]->setVisible (true);
-                        meterWidgets_[i]->setBounds (
-                            canvasRectOf (contentArea, canvasMeterRects_[i]));
+                        meterWidgets_[(size_t) i]->setVisible (true);
+                        meterWidgets_[(size_t) i]->setBounds (
+                            canvasRectOf (contentArea, canvasMeterRects_[(size_t) i]));
                     }
                     else
                     {
-                        onBand.push_back ((int) i);
+                        onBand.push_back (i);
                     }
                 }
 
@@ -3551,7 +3628,7 @@ namespace osui
                 // updates at a different rate from the knob it sits beside
                 // reads as lag, even when both are correct.
                 for (auto& m : meterWidgets_)
-                    if (m->isVisible())
+                    if (m != nullptr && m->isVisible())
                         m->sync();
 
                 // The live blocks read the same pendingValue() the dials above
@@ -3748,7 +3825,7 @@ namespace osui
                         line += "  img" + juce::String ((int) i) + " "
                                   + canvasImages_[i]->getBounds().toString();
                     for (size_t i = 0; i < meterWidgets_.size(); ++i)
-                        if (meterWidgets_[i]->isVisible())
+                        if (meterWidgets_[i] != nullptr && meterWidgets_[i]->isVisible())
                             line += "  m" + juce::String ((int) i) + " "
                                       + meterWidgets_[i]->getBounds().toString();
                     moddrag::trace (line);
@@ -3763,7 +3840,7 @@ namespace osui
                                           + "  band " + juce::String (meterBandRows())
                                           + "  h " + juce::String (getCardHeight());
                     for (size_t i = 0; i < meterWidgets_.size(); ++i)
-                        if (meterWidgets_[i]->isVisible())
+                        if (meterWidgets_[i] != nullptr && meterWidgets_[i]->isVisible())
                             line += "  m" + juce::String ((int) i) + " "
                                       + meterWidgets_[i]->getBounds().toString();
                     moddrag::trace (line);
@@ -5278,6 +5355,41 @@ namespace osui
             //    根本不会被创建（cellForParam 找不到，静默丢弃），而 sidecar 里
             //    明明写着它们。现在"显式声明"赢过"默认摘除" —— 这也让"图上拖 + 旋钮
             //    精调"和"只有图上拖"两种模块用同一套规则，不必再分叉。
+            //  sidecar 里被 `viz` 接管的表头名字（`"meter": "phase"`）。
+            //
+            //  ★ 为什么要在建 meter 控件**之前**读一遍：控件是先建的，canvas
+            //    布局是后读的（loadCanvasLayout 要按格位摆旋钮，所以必须等
+            //    旋钮都存在）。而"这条表头不该有控件"这件事只写在 sidecar 里，
+            //    所以只能在这里单独扫一次。一次文件读，卡片重建时才发生。
+            juce::StringArray vizMeterNames() const
+            {
+                juce::StringArray names;
+
+                const juce::File file = juce::File (juce::String (host_.sourcePath()))
+                                            .withFileExtension ("ui.json");
+                if (! file.existsAsFile())
+                    return names;
+
+                juce::var root;
+                if (juce::JSON::parse (file.loadFileAsString(), root).failed())
+                    return names;
+
+                const auto itemsVar = root.getProperty ("canvas", juce::var())
+                                          .getProperty ("items", juce::var());
+                if (! itemsVar.isArray())
+                    return names;
+
+                for (const auto& itemVar : *itemsVar.getArray())
+                {
+                    const auto name = itemVar.getProperty ("meter", juce::var())
+                                          .toString().trim();
+                    if (name.isNotEmpty())
+                        names.addIfNotAlreadyThere (name);
+                }
+
+                return names;
+            }
+
             void preScanWidgets()
             {
                 widgetParams_.clear();
@@ -5764,6 +5876,13 @@ namespace osui
                         addChildComponent (*viz);
                         viz->setVisible (true);
 
+                        //  `meter`：这块窗读哪一条表头（duck 缺省 `phase`）。
+                        //  声明过它的表头不再单独摆一根读数条 —— 见 vizMeterNames()。
+                        if (const auto mn = itemVar.getProperty ("meter", juce::var())
+                                                .toString().trim();
+                            mn.isNotEmpty())
+                            viz->setMeterName (mn);
+
                         canvasVizRects_.push_back (frac);
                         continue;
                     }
@@ -6039,8 +6158,13 @@ namespace osui
             {
                 int undeclared = 0;
                 for (size_t i = 0; i < meterWidgets_.size(); ++i)
+                {
+                    if (meterWidgets_[i] == nullptr)
+                        continue;      // 被 viz 接管了，没有条也就不占行
+
                     if (i >= canvasMeterRects_.size() || canvasMeterRects_[i].isEmpty())
                         ++undeclared;
+                }
 
                 if (undeclared == 0)
                     return 0;
