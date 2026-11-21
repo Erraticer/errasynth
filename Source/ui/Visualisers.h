@@ -1,6 +1,7 @@
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <cstdint>
@@ -21572,52 +21573,48 @@ namespace osui
                                 + "  hit " + juce::String (hitRail) + "/" + juce::String (hitBelow)
                                 + "  rail " + railRect().toString());
 
-                //  ---- the corridor ------------------------------------------------
+                //  ---- the travel and the loop ------------------------------------
                 //
-                //  Its own axis means nothing on it can be read off the picture
-                //  except "where in the travel", so the check is the two ends and
-                //  the ratio between them: the walls have to be exactly depth's
-                //  two ends, and they have to move when depth moves while the
-                //  track's width does not. 0.2 and 0.8 are chosen because their
-                //  ratios are 1.5 and 9 - numbers no two other settings produce.
+                //  ✘ The old check here proved that depth moved two x values and
+                //  left the strip's width alone. Both halves of that are gone:
+                //  the strip is time across and delay down now, so depth is the
+                //  *amplitude of the trace* and owns no pixel of its own - the
+                //  full-travel edge lines sit at span 0 and 1 by construction,
+                //  whatever depth is.
+                //
+                //  What can still be checked without a screenshot:
+                //    - the two strips split where they claim to (travel + gap +
+                //      loop + insets = the corridor's width), and
+                //    - the loop's bars fall by |feedback| per trip, which is the
+                //      one number the bars are claiming.
                 if (corrShown())
                 {
-                    const auto t = corrTrack();
-                    const auto s0 = corrSpan();
+                    const auto tw = travelRect();
+                    const auto lw = loopRect();
+                    const float mag  = std::abs (juce::jlimit (-1.0f, 1.0f, shown_.feedback));
+                    const float barH = juce::jmax (4.0f, corrRect().getHeight() - 5.0f);
 
-                    const float xLo = corrXFor ((float) (1000.0 / juce::jmax (1.0e-6, s0.x)));
-                    const float xHi = corrXFor ((float) (1000.0 / juce::jmax (1.0e-6, s0.y)));
-                    //  `shown_.delayHz`, not another status read: read() is where
-                    //  the "0 until the first block" fallback lives, and asking
-                    //  the port again here got the raw 0 - which put the ball on
-                    //  the right-hand wall and looked like a range of 1e6 ms.
-                    const float hzNow = shown_.delayHz;
+                    moddrag::trace ("combtravel  w " + juce::String (tw.getWidth(), 1)
+                                    + "  h " + juce::String (tw.getHeight(), 1)
+                                    + "  loop " + juce::String (lw.getWidth(), 1)
+                                    + "  corr " + juce::String (corrRect().getWidth(), 1)
+                                    + "  gap " + juce::String (lw.getX() - tw.getRight(), 1)
+                                    + "  top " + juce::String (travelYFor (1.0f), 1)
+                                    + "  bot " + juce::String (travelYFor (0.0f), 1)
+                                    + "  samples " + juce::String (travelN_)
+                                    + "  win " + juce::String (kTravelSeconds, 2));
 
-                    const float dWas = engineRawValue (proc_, "flanger_mod_depth");
-                    proc_.setControlValue ("flanger_mod_depth", 0.2f);
-                    syncFromEngine();
-                    const auto sN = corrSpan();
-                    proc_.setControlValue ("flanger_mod_depth", 0.8f);
-                    syncFromEngine();
-                    const auto sW = corrSpan();
-                    proc_.setControlValue ("flanger_mod_depth", (vital::mono_float) dWas);
-                    syncFromEngine();
-
-                    moddrag::trace ("combcorr  track " + juce::String (t.getWidth(), 1)
-                                    + "  d " + juce::String (shown_.modDepth, 3)
-                                    + "  span " + juce::String (s0.x, 2) + ".."
-                                    + juce::String (s0.y, 2) + "ms"
-                                    + "  ratio " + juce::String (s0.y / juce::jmax (1.0e-6, s0.x), 2)
-                                    + "  ends " + juce::String (xLo, 1) + "/" + juce::String (xHi, 1)
-                                    + "  ball " + juce::String (corrXFor (hzNow), 1)
-                                    + "  body " + juce::String (body().getBottom(), 1)
-                                    + "  corr " + juce::String (corrRect().getY(), 1));
-
-                    moddrag::trace ("combcorr2  depth 0.2 ratio "
-                                    + juce::String (sN.y / juce::jmax (1.0e-6, sN.x), 2)
-                                    + "  0.8 ratio "
-                                    + juce::String (sW.y / juce::jmax (1.0e-6, sW.x), 2)
-                                    + "  track " + juce::String (corrTrack().getWidth(), 1));
+                    moddrag::trace ("combloop  fb " + juce::String (shown_.feedback, 3)
+                                    + "  mag " + juce::String (mag, 3)
+                                    + "  barH " + juce::String (barH, 1)
+                                    + "  h1 " + juce::String (barH, 1)
+                                    + "  h4 " + juce::String (barH * std::pow (mag, 3.0f), 2)
+                                    + "  h8 " + juce::String (barH * std::pow (mag, 7.0f), 2)
+                                    + "  trips " + juce::String (
+                                          mag < 0.999f
+                                              ? (int) std::ceil (std::log (0.01)
+                                                                 / std::log (juce::jmax (1.0e-3f, mag)))
+                                              : 999));
                 }
             }
         }
@@ -21775,9 +21772,18 @@ namespace osui
                                 + "  midi_r " + juce::String (s.delayMidiRight, 3)
                                 + "  running " + juce::String (s.running ? 1 : 0));
 
-            if (s.sameAs (shown_))
-                return;
+            const bool changed = ! s.sameAs (shown_);
             shown_ = s;
+
+            //  ★ Sampled whether or not a knob moved: the delay sweeps while
+            //  every control sits still, and that motion is the whole point of
+            //  the strip. A bypassed pedal is not sampled - the trace would be a
+            //  flat line at wherever it stopped.
+            if (s.running && corrShown())
+                pushTravel (s);
+
+            if (! changed)
+                return;
             rebuildGrabs();
             repaint();
         }
@@ -21929,7 +21935,10 @@ namespace osui
                 drawHeader (g);
 
             if (corrShown())
-                drawCorridor (g);
+            {
+                drawTravel (g);
+                drawLoop (g);
+            }
 
             //  Last, over the grid's top edge, because the rail is a control and
             //  not part of the reading.
@@ -21937,94 +21946,186 @@ namespace osui
                 drawRail (g);
         }
 
-        //  ---- the corridor, drawn --------------------------------------------
+        //  ---- the travel, drawn ----------------------------------------------
         //
-        //  Three things and two numbers. The track is the travel, the walls are
-        //  its ends, the ball is the delay now - and the numbers under the two
-        //  walls are what the ball bounces between, because this strip is not on
-        //  the frequency axis and no decade mark can give them.
-        void drawCorridor (juce::Graphics& g)
+        //  ★ Turned on its side on 2026-11-21. The strip used to be a horizontal
+        //  axis with a ball on it, which said where the delay is and nothing
+        //  about how fast it moves - RATE was the one knob on the pedal with no
+        //  place on its own picture (erra: "把 RATE 画出来").
+        //
+        //  Across is now the last second and down is the delay, so the strip
+        //  answers three questions at once:
+        //    - how far the trace swings up and down is depth,
+        //    - how tightly it packs left to right is the rate,
+        //    - the right-hand end is where it is now.
+        //  Depth therefore stopped being a drawn landmark and became the
+        //  amplitude of the drawing - which is what it always was, once the
+        //  strip stopped pretending the sweep was horizontal. The two edge lines
+        //  are the full travel (100%), so a trace that never reaches them is
+        //  saying "half depth" without a number. At 0.25 Hz the same second is
+        //  one nearly flat segment, which is exactly what "slow" should look
+        //  like.
+        //
+        //  The samples come from syncFromEngine, which the editor already calls
+        //  every frame - the comb's own delay has been moving since this strip
+        //  was written, and every one of those frames was already a repaint - so
+        //  the trace costs one array write per frame and no timer of its own.
+        void drawTravel (juce::Graphics& g)
         {
-            const auto r = corrRect();
-            if (r.getWidth() < 40.0f)
+            const auto r = travelRect();
+            if (r.getWidth() < 60.0f)
                 return;
 
-            const auto t = corrTrack();
-            const float cy = t.getCentreY();
+            const float top = travelYFor (1.0f);
+            const float bot = travelYFor (0.0f);
+            const float mid = travelYFor (0.5f);
+            const float lit = shown_.running ? 1.0f : 0.45f;
 
-            //  A floor line and a travelled band, all in the accent and none of
-            //  them in `kBody`: kBody is the panel's own colour, so on the light
-            //  skin those would be drawn in the background's colour and the
-            //  strip would look like one ball floating under the curve. That
-            //  mistake has been made twice on this page already (the F.FX rail,
-            //  2026-11-20) and once more here before this line was written.
-            g.setColour (accent_.base.withAlpha (0.16f));
-            g.drawHorizontalLine ((int) r.getY(), r.getX(), r.getRight());
+            //  The full travel, top and bottom. Not depth's ends any more - at
+            //  100% the trace touches these, at 50% it stays between the middle
+            //  and them - so they are the scale the amplitude is read against
+            //  rather than a pair of stops. Thin, because two of them now run
+            //  the full width and 3px of accent across 690 pixels would read as
+            //  a ruled box.
+            g.setColour (accent_.base.withAlpha (0.40f));
+            g.drawHorizontalLine ((int) top, r.getX(), r.getRight());
+            g.drawHorizontalLine ((int) bot, r.getX(), r.getRight());
 
-            //  The band *is* the travel: filling it wall to wall is what makes
-            //  the strip read as a distance rather than as a line with a ball
-            //  on it. Without the fill there is nothing for "how far does it
-            //  sweep" to look like.
-            const auto band = t.reduced (0.0f, 3.0f);
-            g.setColour (accent_.base.withAlpha (0.13f));
-            g.fillRoundedRectangle (band, 3.0f);
-            g.setColour (accent_.base.withAlpha (0.34f));
-            g.drawRoundedRectangle (band, 3.0f, 1.0f);
+            //  The centre, dashed - where the delay sits with the LFO held
+            //  still, and the line the trace crosses twice every cycle.
+            {
+                const float dashes[] = { 2.5f, 4.0f };
+                g.setColour (accent_.base.withAlpha (0.16f));
+                g.drawDashedLine (juce::Line<float> (r.getX(), mid, r.getRight(), mid),
+                                  dashes, 2, 1.0f);
+            }
 
-            //  The two ends. Narrow, and taller than the band, because they are
-            //  the thing the ball stops at rather than a tick beside it.
-            g.setColour (accent_.base.withAlpha (0.85f));
-            g.fillRect (juce::Rectangle<float> (t.getX() - 1.5f, t.getY() + 0.5f, 3.0f, 12.0f));
-            g.fillRect (juce::Rectangle<float> (t.getRight() - 1.5f, t.getY() + 0.5f,
-                                               3.0f, 12.0f));
+            //  ---- the history, newest on the right ---------------------------
+            const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
+            juce::Path trace;
+            bool started = false;
+
+            for (int i = 0; i < travelN_; ++i)
+            {
+                const int idx = ((travelHead_ - 1 - i) % kTravelN + kTravelN) % kTravelN;
+                const double age = now - travelAt_[idx];
+
+                //  Older samples are further left and further outside the
+                //  window, so the first one past the edge ends the walk: nothing
+                //  after it can be inside.
+                if (age > kTravelSeconds)
+                    break;
+                if (age < 0.0)
+                    continue;
+
+                const float x = r.getRight()
+                              - (float) (age / kTravelSeconds) * r.getWidth();
+                const float y = travelYFor (travelPos_[idx]);
+
+                if (! started) { trace.startNewSubPath (x, y); started = true; }
+                else            trace.lineTo (x, y);
+            }
+
+            if (started)
+            {
+                g.setColour (accent_.base.withAlpha (0.85f * lit));
+                g.strokePath (trace, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved,
+                                                                juce::PathStrokeType::rounded));
+            }
 
             //  Filled for the left channel, outline for the right - the same two
             //  weights the combs above use, so whoever read the curve already
             //  knows which dot is which.
-            const float xl = corrXFor (shown_.delayHz);
-            const float xr = corrXFor (shown_.delayHzRight);
-            const float lit = shown_.running ? 1.0f : 0.45f;
+            const int last = ((travelHead_ - 1) % kTravelN + kTravelN) % kTravelN;
+            const float pl = travelN_ > 0 ? travelPos_[last] : travelPosFor (shown_.delayHz);
+            const float pr = travelPosFor (shown_.delayHzRight);
+            const float xNow = r.getRight() - 1.0f;
 
-            if (std::abs (xr - xl) > 1.5f)
+            if (std::abs (pr - pl) > 0.02f)
             {
                 g.setColour (accent_.base.withAlpha (0.55f * lit));
-                g.drawEllipse (juce::Rectangle<float> (8.0f, 8.0f).withCentre ({ xr, cy }), 1.3f);
+                g.drawEllipse (juce::Rectangle<float> (7.0f, 7.0f)
+                                 .withCentre ({ xNow, travelYFor (pr) }), 1.2f);
             }
 
             g.setColour (accent_.base.withAlpha (0.95f * lit));
-            g.fillEllipse (juce::Rectangle<float> (8.0f, 8.0f).withCentre ({ xl, cy }));
-
-            //  The travel in milliseconds. At depth 0 the two ends are the same
-            //  number on the same pixel, so it is said once, centred.
-            const auto span = corrSpan();
-            g.setColour (osui::kOffText.withAlpha (0.80f));
-            g.setFont (osui::labelFont (8.0f));
-
-            const float wordY = t.getBottom() + 1.0f;
-            const float wordH = juce::jmax (0.0f, r.getBottom() - wordY);
-
-            if (span.y - span.x < 1.0e-3)
-            {
-                g.drawText (msWord (span.x), r.getX(), wordY, r.getWidth(), wordH,
-                            juce::Justification::centred, false);
-            }
-            else
-            {
-                g.drawText (msWord (span.x), r.getX(), wordY, 44.0f, wordH,
-                            juce::Justification::centredLeft, false);
-                g.drawText (msWord (span.y), r.getRight() - 44.0f, wordY, 44.0f, wordH,
-                            juce::Justification::centredRight, false);
-            }
+            g.fillEllipse (juce::Rectangle<float> (7.0f, 7.0f)
+                             .withCentre ({ xNow, travelYFor (pl) }));
         }
 
-        static juce::String msWord (double ms)
+        //  ---- the loop, drawn -------------------------------------------------
+        //
+        //  What feedback actually decides is whether the thing stops: every
+        //  round trip multiplies what is left by it. The bars are that number
+        //  raised to the trip count, so +50% is seven trips to -40 dB and the
+        //  bars are gone by the fifth, while +92% is fifty-five trips and the
+        //  bars barely fall - which is the picture of "this will ring".
+        //
+        //  Negative feedback alternates sign every trip, so its bars alternate
+        //  sides, and that is the same fact that flips the combs' peaks and
+        //  troughs - the reason -100% does not sound like +100%.
+        //
+        //  Bars rather than a curve: the count is the reading (how many trips
+        //  before it is inaudible) and a count is countable at twelve samples
+        //  where an exponential is not readable in sixteen pixels of height.
+        void drawLoop (juce::Graphics& g)
         {
-            if (ms < 0.0005 || ms > 2000.0)
-                return {};
+            const auto r = loopRect();
+            if (r.getWidth() < 80.0f)
+                return;
 
-            return ms < 10.0 ? juce::String (ms, 1) + "ms"
-                             : juce::String (juce::roundToInt (ms)) + "ms";
+            const float fb   = juce::jlimit (-1.0f, 1.0f, shown_.feedback);
+            const float mag  = std::abs (fb);
+            const float base = r.getBottom() - 1.0f;
+            const float maxH = juce::jmax (4.0f, r.getHeight() - 5.0f);
+            const float slot = r.getWidth() / (float) kLoopBars;
+            const float bw   = juce::jmax (2.0f, slot * 0.56f);
+
+            g.setColour (osui::kOffText.withAlpha (0.30f));
+            g.drawHorizontalLine ((int) base, r.getX(), r.getRight());
+
+            for (int i = 0; i < kLoopBars; ++i)
+            {
+                const float h = juce::jmax (1.0f, maxH * std::pow (mag, (float) i));
+                const bool flip = fb < 0.0f && (i % 2) == 1;
+                const float x = r.getX() + slot * (float) i + (slot - bw) * 0.5f;
+
+                //  Fading to the right is the decay itself: the far bars are the
+                //  trips that are nearly gone, so they are nearly not drawn.
+                g.setColour (accent_.base.withAlpha (0.20f + 0.70f / (1.0f + (float) i * 0.30f)));
+
+                if (flip)
+                    g.fillRect (juce::Rectangle<float> (x, base, bw, h));
+                else
+                    g.fillRect (juce::Rectangle<float> (x, base - h, bw, h));
+            }
+
+            if (moddrag::traceEnabled() && isShowing())
+            {
+                static bool traced = false;
+                if (! traced)
+                {
+                    traced = true;
+                    moddrag::trace ("combloop  w " + juce::String (r.getWidth(), 1)
+                                    + "  fb " + juce::String (fb, 3)
+                                    + "  bars " + juce::String (kLoopBars)
+                                    + "  h1 " + juce::String (maxH, 1)
+                                    + "  h4 " + juce::String (maxH * std::pow (mag, 3.0f), 2)
+                                    + "  h8 " + juce::String (maxH * std::pow (mag, 7.0f), 2)
+                                    + "  trips40 " + juce::String (
+                                          mag < 0.999f
+                                              ? (int) std::ceil (std::log (0.01) / std::log (juce::jmax (1.0e-3f, mag)))
+                                              : 999));
+                }
+            }
         }
+
+        //  ✘ `msWord` lived here and printed the two ends of the travel under
+        //  the walls. The strip has no walls to print under any more, and the
+        //  number it carried is now a shape: depth is the trace's amplitude
+        //  against the full-travel edges. The drawer's CENTER dial still prints
+        //  the centre delay in milliseconds, which is the absolute reference a
+        //  percentage cannot give.
 
         //  The stereo phase, drawn as a strip rather than as a landmark on the
         //  comb - see railRect for why a landmark cannot be one.
@@ -22097,10 +22198,12 @@ namespace osui
         //  where a 7px ball, two 12px walls and one line of milliseconds still
         //  read as three separate things.
         static constexpr float kCorrH   = 22.0f;
-        //  The tracked part of it, and the numbers under it. Measured from the
-        //  strip's top, not its centre: the ball sits in the track and the
-        //  two delay values sit on the floor.
-        static constexpr float kCorrTrackH = 13.0f;
+        //  The feedback loop's own strip, sharing the corridor's line. Twelve
+        //  bars at 20px each, plus the 8 on the left that separates the two
+        //  readings - 252 is what the right-hand end of a 954px picture costs,
+        //  and the travel keeps the other 690.
+        static constexpr float kLoopW = 252.0f;
+        static constexpr int   kLoopBars = 12;
 
         //  The comb, read on the page's axis. `midiCutoff` is 1/delay as a note
         //  (see read()), which is what `combResponseDb` expects in that slot:
@@ -22180,15 +22283,42 @@ namespace osui
             return r.withTrimmedTop (juce::jmax (0.0f, r.getHeight() - kCorrH));
         }
 
-        //  Four pixels in from each wall: the ball is seven wide and the wall is
-        //  three, so at delay = either end the two would otherwise be drawn on
-        //  top of each other - and both ends are positions the ball really
-        //  reaches twice every cycle.
-        juce::Rectangle<float> corrTrack() const
+        //  ★ The strip is no longer one horizontal axis. RATE had nowhere to be
+        //  drawn - the comb is this instant's delay and says nothing about how
+        //  fast it got there (see corrShown) - so the corridor was turned on its
+        //  side: across is the last second, and *down* is the delay. One strip
+        //  now carries three numbers that were carried by one: how far it
+        //  swings (the two edge lines = depth), how fast (how tightly the trace
+        //  is packed = rate), and where it is (the right-hand end).
+        //
+        //  The exact left/right split is fixed rather than proportional: the
+        //  loop bars next door need 20px each to be countable, and a travel that
+        //  shrank with the window would make the trace's own packing - the only
+        //  thing that reads the rate - depend on the window's width.
+        juce::Rectangle<float> travelRect() const
         {
-            return corrRect().withTrimmedLeft (4.0f).withTrimmedRight (4.0f)
-                             .withHeight (kCorrTrackH);
+            auto r = corrRect();
+            return r.withWidth (juce::jmax (60.0f, r.getWidth() - kLoopW - 10.0f))
+                    .withTrimmedLeft (4.0f);
         }
+
+        juce::Rectangle<float> loopRect() const
+        {
+            auto r = corrRect();
+            return r.removeFromRight (kLoopW).withTrimmedLeft (10.0f).withTrimmedRight (4.0f);
+        }
+
+        //  pos 0 is the short end of the travel, 1 the long one. Up is longer,
+        //  because a delay axis read downwards would put "more" at the bottom of
+        //  a picture that already has a floor.
+        float travelYFor (float pos) const
+        {
+            const auto r = travelRect();
+            return r.getBottom() - 2.0f
+                 - juce::jlimit (0.0f, 1.0f, pos) * (r.getHeight() - 4.0f);
+        }
+
+        static constexpr double kTravelSeconds = 1.0;
 
         //  `mod_depth` scales the delay by 1 ± depth (flanger_module.cpp:70-73),
         //  so the two ends of the travel are the centre delay times those - in
@@ -22202,17 +22332,19 @@ namespace osui
             return { c * (1.0 - d), c * (1.0 + d) };
         }
 
-        //  A frequency is not a position here - the delay is.
-        float corrXFor (float hz) const
+        //  A delay as a fraction of the travel: 0 at the short end, 1 at the
+        //  long one. The trace is stored in this unit rather than in pixels, so
+        //  a resize or a depth sweep does not have to rewrite the history - the
+        //  old samples keep meaning the same thing, because 0.7 of the way
+        //  between the walls is the same fraction at any depth.
+        float travelPosFor (float hz) const
         {
-            const auto t = corrTrack();
             const auto span = corrSpan();
             if (span.y - span.x < 1.0e-3)
-                return t.getCentreX();
+                return 0.5f;
 
             const double ms = 1000.0 / juce::jmax (1.0e-3, (double) hz);
-            return t.getX() + t.getWidth()
-                            * (float) juce::jlimit (0.0, 1.0, (ms - span.x) / (span.y - span.x));
+            return (float) juce::jlimit (0.0, 1.0, (ms - span.x) / (span.y - span.x));
         }
 
         //  ---- the phase rail ------------------------------------------------
@@ -22349,8 +22481,41 @@ namespace osui
             return s;
         }
 
+        //  One sample of the travel, taken from a frame the editor was going to
+        //  draw anyway. Stored as a fraction of the span plus a wall-clock time,
+        //  so the trace survives a resize and a depth change without a rewrite:
+        //  0.7 of the way between the walls means the same thing at any depth.
+        void pushTravel (const Settings& s)
+        {
+            const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
+
+            travelPos_[travelHead_] = travelPosFor (s.delayHz);
+            travelAt_[travelHead_]  = now;
+
+            travelHead_ = (travelHead_ + 1) % kTravelN;
+            travelN_ = juce::jmin (kTravelN, travelN_ + 1);
+
+            //  ★ A gap in the history is the LFO having been bypassed, or the
+            //  view hidden, or the editor asleep: joining the two sides of that
+            //  jump with a straight line would draw a sweep that never happened.
+            //  Dropping back to one sample is cheaper than teaching the path to
+            //  break, and at 30Hz it recovers before the eye does.
+            if (travelN_ > 1
+                && now - travelAt_[(travelHead_ - 2 + kTravelN) % kTravelN] > 0.35)
+                travelN_ = 1;
+        }
+
         fxview::SpectrumScope spectrum_;
         fxview::ChipRow chips_;
+
+        //  The travel's own history. 128 frames is over four seconds at the
+        //  editor's 30Hz poll and the window drawn is one, so a single hitch
+        //  shortens the trace rather than emptying it.
+        static constexpr int kTravelN = 128;
+        std::array<float,  kTravelN> travelPos_ {};
+        std::array<double, kTravelN> travelAt_  {};
+        int travelHead_ = 0;
+        int travelN_ = 0;
         juce::Rectangle<float> header_;
         int hot_ = -1;
         bool selftest_ = false;        // the chips' check, once
