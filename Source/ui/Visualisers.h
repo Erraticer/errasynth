@@ -13450,48 +13450,46 @@ namespace osui
         Settings shown_;
     };
 
-    // ---- the chorus, drawn as the thing it is -------------------------------
+    // ---- the chorus, drawn as the stone circle it actually is ---------------
     //
-    //  What this pedal drew until now: FxBandResponseView on `chorus_cutoff` and
-    //  `chorus_spread`. That is the one-pole filter Vital hangs inside the
-    //  chorus's feedback path (chorus_module.cpp builds it through MultiDelay's
-    //  kFilterSpread), and it was wrong twice over: it is a picture of the tone
-    //  entering the delay rather than of the delay, and it drew `chorus_spread`
-    //  as a stereo quantity, which it is not - it is the band's half width,
-    //  spread * 8 octaves of notes either side of the cutoff (delay.h:35-37,
-    //  delay.cpp:100-111), and both channels get the same one. Nine of the ten
-    //  parameters were invisible, and the two the dot could reach were the two
-    //  that say least about what a chorus does.
+    //  The engine is 1-4 delay lines, each read once per channel, every read
+    //  head swinging around its own base delay on one shared LFO
+    //  (chorus_module.cpp:104-121):
     //
-    //  What it draws now is a hall with the delay lines standing in it. A chorus
-    //  is 1-4 pairs of delay lines, each swinging around its own base delay at a
-    //  phase offset of 0.25/voices per pair (chorus_module.cpp:113-118):
+    //      phase  = phase_ + pair_offset + (right ? 0.75 : 0)
+    //      base   = lerp (delay_1, mean, i / (n - 1))      // left channel
+    //               lerp (delay_2, mean, i / (n - 1))      // right channel
+    //      delay  = base + mod_depth * 0.03 * (sin(phase) * 0.5 + 1)
     //
-    //      delay_i = (sin(phase_i) * 0.5 + 1) * mod_depth
-    //                + interpolate(delay_1, (delay_1 + delay_2) / 2, i / (n - 1))
+    //  so the effect has exactly 2n read heads - eight at the shipped default -
+    //  and that is the whole picture: eight standing stones on a ring of floor
+    //  seen from a little above.
     //
-    //  Across is that pair's delay in ms, up is the modulation depth, and each
-    //  pair is a *source* that throws rings: three of them, born at the LFO's own
-    //  rate, growing to the depth and fading as they go. That buys the one thing
-    //  a row of dots cannot say - a chorus is several things sounding at once -
-    //  and rings from four sources at four phase offsets read as exactly that.
+    //      radius of a stone   its *base* delay (log, 0.98..20 ms)
+    //      its neighbour       the other channel of the same delay line
+    //      angle               which stone - a label, not a measurement
+    //      bead on the stone   that head's *measured* live delay
+    //      height of a stone   mod_depth, shared by all eight
+    //      post at the middle  the same depth, and its handle
     //
-    //  The rings are drawn, not measured: what they encode is the rate (how
-    //  often one is born) and the depth (how far it gets). The *measured*
-    //  quantity is the small bright dot, which is where the line is right now,
-    //  read from `chorus_delays1..4`, which the engine publishes as 1/delay
-    //  (sound_engine.cpp:99-101). Both are on the picture on purpose: the rings
-    //  are the effect, the dot is the reading.
+    //  Why this and not a row of dots: the delay axis cannot separate the
+    //  voices. At the shipped default the four pairs sit 5.9 ms apart and the
+    //  modulation swings 15 ms, so on a delay axis every head covers every
+    //  other head's range. On a ring that stops mattering - the ring is a
+    //  *place*, the stones keep their identity by standing somewhere, and the
+    //  thing that moves is the bead, which is the measurement.
     //
-    //  Behind them, a room: a far wall with the near walls drawn to its corners,
-    //  floorboards, and a shade under the sources. Every line of it sits at an
-    //  alpha the sources can beat - the room is there to put the sound in a
-    //  place, not to be looked at.
+    //  The angle carries no data on purpose. Four pairs at 45 degrees a stone
+    //  is a layout, not a reading: the LFO phases are 0/22.5/45/67.5 for the
+    //  left channel and +270 for the right, which fills two quadrants and not
+    //  the circle, so drawing the ring *by phase* would put six stones in a
+    //  heap. The phase is drawn where it is unambiguous instead - as the
+    //  bead's height, which is the delay it causes.
     //
-    //  Log axis, like the delay's timeline and for the same reason: the two
-    //  delay parameters are log2 seconds (-10..-5.64, synth_parameters.cpp:314),
-    //  i.e. 1 ms to 20 ms, and a linear axis would put both taps in the leftmost
-    //  20 pixels of a 968px band.
+    //  Log radius, for the same reason the delay timeline is log: the two
+    //  delay parameters *are* log2 seconds (-10..-5.64, synth_parameters.cpp
+    //  :314), i.e. 0.98..20 ms, and a linear radius would stack seven of the
+    //  eight stones in the middle.
     class FxChorusView : public EngineView
     {
     public:
@@ -13499,20 +13497,20 @@ namespace osui
             : EngineView (proc, accent), gatePrefix_ (gatePrefix)
         {
             setCaptionVisible (false);
-            setIdleTip ("Each delay line is a source in the hall; the rings it throws"
-                        " are its modulation, the bright dot is where it is right now");
+            setIdleTip ("One stone per delay read head - eight of them - and the bead"
+                        " on each is where that head is right now");
             syncFromEngine();
         }
 
-        //  The two axes are the two things a hand can write, so the sentence a
-        //  reader gets before touching anything had better say which is which.
+        //  Two gestures, and they are on different objects, so the sentence a
+        //  reader gets before touching anything has to name both.
         void setEditable (bool on) override
         {
-            EngineView::            setEditable (on);
-            setIdleTip (on ? "Drag a source sideways for its delay, up and down for the"
-                             " depth; the wheel is the rate"
-                           : "Each delay line is a source in the hall; the rings it throws"
-                             " are its modulation, the bright dot is where it is right now");
+            EngineView::setEditable (on);
+            setIdleTip (on ? "Drag a stone out along its ray for its delay; the post"
+                             " in the middle is the depth; the wheel is the rate"
+                           : "One stone per delay read head - eight of them - and the"
+                             " bead on each is where that head is right now");
         }
 
         void syncFromEngine() override
@@ -13537,8 +13535,8 @@ namespace osui
                 const float b1 = engineRawValue (proc_, d1);
                 const float bd = engineRawValue (proc_, dep);
 
-                moveGrab (0, { 60, 0 });      // across, to the right
-                moveGrab (0, { 0, -40 });     // up: more depth
+                moveGrab (0, { 60, 0 });                            // a stone, along its ray
+                moveGrab ((int) grabs().size() - 1, { 0, -40 });    // the post: more depth
 
                 moddrag::trace ("selftest  delay_1 " + juce::String (b1, 3) + " -> "
                                 + juce::String (engineRawValue (proc_, d1), 3)
@@ -13566,8 +13564,13 @@ namespace osui
                                 + "  fb " + juce::String (s.feedback, 3)
                                 + "  cut " + juce::String (s.cutoff, 1)
                                 + "  sp " + juce::String (s.spread, 3)
-                                + "  axis " + juce::String (axisLo_, 2) + ".."
-                                + juce::String (axisHi_, 2)
+                                //  The ring has no axis to print any more - the
+                                //  radius is log over the parameter's own reach
+                                //  and never moves - so what a probe needs to
+                                //  know instead is how many stones it should be
+                                //  seeing, which is the one thing the picture
+                                //  can get wrong silently.
+                                + "  stones " + juce::String (juce::jlimit (1, kMaxVoices, s.voices) * 2)
                                 //  The view's own corner in screen pixels. Every
                                 //  attempt to derive this from the band's
                                 //  rectangle has been off by a border or a name
@@ -13590,90 +13593,26 @@ namespace osui
                                                             ? " " + grabs()[1].at.toString()
                                                             : juce::String())));
 
-            //  ---- the axis, and the frames behind the dots --------------------
-            //  Both of these run before the early return below: the axis eases
-            //  over several frames *after* the values have stopped changing, so
-            //  a window that only repainted when a parameter moved would leave
-            //  it stuck part way between two sizes.
-            //
-            //  Locked while a hand is on it. This is the one feedback path in
-            //  the view - the axis follows the content, the content follows the
-            //  handle - so a stretching axis under a drag would move the dot the
-            //  hand is holding, and the two would chase each other: a pixel of
-            //  travel, a sliver of rescale, forever. Frozen for the gesture,
-            //  eased afterwards, the hand gets one stable frame and the picture
-            //  still ends up framed.
-            bool axisMoved = false;
-            if (grabbed() < 0)
-            {
-                //  34% a frame, not the 22% this started at. This runs on the
-                //  editor's timer, which is 30 Hz on paper and about 10 Hz with
-                //  a drawer open - measured, 8 ms down to 1 ms took 2.5 s at
-                //  0.22. At 0.34 the same move settles in 1.1 s, which is the
-                //  difference between "the picture follows the hand" and
-                //  "something happened a moment ago".
-                const float lo = axisLoFor (s);
-                const float hi = axisHiFor (s, lo);
-                if (std::abs (lo - axisLo_) > 0.02f)
-                {
-                    axisLo_ += (lo - axisLo_) * 0.34f;
-                    axisMoved = true;
-                }
-                else if (axisLo_ != lo)
-                {
-                    axisLo_ = lo;
-                    axisMoved = true;
-                }
+            //  Nothing on this picture has a window that follows the content any
+            //  more. The ring's radius is log over the *parameter's* whole reach
+            //  (0.98..20 ms), so it never rescales: two stones at the same delay
+            //  stand in the same place at every setting, which is what makes them
+            //  comparable - and it also removes the one feedback path the view
+            //  used to have (a stretching axis under a hand holding a dot).
 
-                if (std::abs (hi - axisHi_) > 0.02f)
-                {
-                    axisHi_ += (hi - axisHi_) * 0.34f;
-                    axisMoved = true;
-                }
-                else if (axisHi_ != hi)
-                {
-                    axisHi_ = hi;
-                    axisMoved = true;
-                }
-            }
-
-            //  ---- the rings' own clock --------------------------------------
-            //  Everything else on this picture is placed from a parameter and
-            //  only needs a repaint when one moves. The rings move on their own:
-            //  they are born at the LFO's rate and travel for one cycle, so the
-            //  view has to keep painting while the effect is running even when
-            //  no number has changed - otherwise a slow chorus would freeze
-            //  between the frames where a value happens to cross the tolerance.
-            //
-            //  The phase is advanced here from the wall clock rather than read
-            //  off the engine, because the engine publishes the delay (a
-            //  position) and not the phase, and a position folds twice per cycle
-            //  - asin() cannot tell a rising sweep from a falling one. Rate is
-            //  the one thing that is published, and phase = integral of rate is
-            //  exact as long as the rate is constant between two frames.
-            const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
-            const float dt = lastClock_ > 0.0
-                                 ? (float) juce::jlimit (0.0, 0.25, now - lastClock_)
-                                 : 0.0f;
-            lastClock_ = now;
-
-            const bool animating = s.on && s.depth > 1.0e-4f && s.live[0] > 0.0f;
-            if (animating && dt > 0.0f)
-            {
-                phase_ += dt * std::pow (2.0f, s.rate);
-                phase_ -= std::floor (phase_);
-            }
-
-            const bool changed = ! s.sameAs (shown_);
-            if (! changed && ! axisMoved && ! animating)
+            //  Everything that moves here is a *measurement* the engine
+            //  publishes: the beads are `chorus_delays1..4` (1/delay, per
+            //  channel), and `sameAs` compares them at 2e-5 precisely so that a
+            //  sweep repaints. Nothing is animated from a wall clock any more -
+            //  the rings that used to be could only ever encode the rate, and a
+            //  drawn rate beside a measured delay is the kind of mixture that
+            //  made this view unreadable in the first place.
+            if (s.sameAs (shown_))
                 return;
 
-            if (changed)
-            {
-                shown_ = s;
-            }
+            shown_ = s;
 
-            //  The dots are placed from the numbers, so a new delay or a new
+            //  The stones are placed from the numbers, so a new delay or a new
             //  depth moves them: without this the handles stay where the last
             //  layout put them and the picture and the pointer disagree.
             rebuildGrabs();
@@ -13682,28 +13621,6 @@ namespace osui
 
 
     protected:
-        //  ---- the axis window ------------------------------------------------
-        //
-        //  The window used to be pinned at 1..64 ms. That was right about the
-        //  *range* the parameters can reach - the shortest base delay is 2^-10 s
-        //  = 0.98 ms, and a 20 ms base with depth 1 puts a line at 65 ms - and
-        //  wrong about the *picture*: six and a third octaves of axis, of which
-        //  a real setting uses roughly two, around 4..30 ms.
-        //
-        //  Measured on the shipped build at the defaults: the content sat
-        //  between 54% and 80% of the width. Half the band was permanently
-        //  empty, plus another fifth after it. Both ends now follow what is on
-        //  the line (axisLoFor / axisHiFor below), each rounded to a whole octave
-        //  so the labels stay 2/4/8/16/32, and each eased between those steps
-        //  rather than snapping.
-        //
-        //  Both ends and not just the right one: with only the ceiling moving,
-        //  the default setting would have filled 65%..95% - still 65% of the band
-        //  spent on delays nothing is playing at, because the *left* end was the
-        //  real offender (1..9 ms, never entered).
-        static constexpr float kMinMs = 1.0f;
-        static constexpr float kMaxMs = 64.0f;   // the hard ceiling, never left
-
         //  chorus_module.h:27, and chorus_voices is 1..4.
         static constexpr int kMaxVoices = 4;
 
@@ -13714,77 +13631,168 @@ namespace osui
         //  on it: rate, feedback, cutoff.
         static constexpr float kHeadH = 13.0f;
 
-        //  The drawn window, in ms. Continuous, so the easing has something to
-        //  interpolate, while the *targets* are whole octaves.
-        float axisLo_ = 1.0f;
-        float axisHi_ = 32.0f;
-
-        //  How many rings a source has in the air at once. Three is the smallest
-        //  count that reads as a *train* rather than as a pulse, and it is what
-        //  the band's height can hold at the default depth: a fourth ring would
-        //  sit under the second and be invisible.
-        static constexpr int kRings = 3;
-
-        //  The rings' phase, 0..1, advanced from the wall clock at the LFO's own
-        //  rate (see syncFromEngine - the engine publishes a position, not a
-        //  phase, and a position folds twice per cycle).
-        float phase_ = 0.0f;
-        double lastClock_ = 0.0;
-
-        float xForMs (juce::Rectangle<float> r, float ms) const
-        {
-            const double lo = (double) juce::jmax (kMinMs, axisLo_);
-            const double hi = (double) juce::jmax (lo * 2.0, (double) axisHi_);
-            const double t = std::log2 ((double) juce::jlimit ((float) lo, (float) hi, ms) / lo)
-                           / std::log2 (hi / lo);
-            return r.getX() + r.getWidth() * (float) t;
-        }
-
-        //  ---- the plane ------------------------------------------------------
+        //  ---- the ring's geometry --------------------------------------------
         //
-        //  Across is delay, up is modulation depth. That is the half of this
-        //  redesign that matters: the first draft stacked four lanes down the
-        //  height and kept the delay alone on the axes, so three quarters of the
-        //  picture was a list of rows rather than a quantity. Depth is the number
-        //  that makes a chorus a chorus, and now it has an axis: pulling a dot up
-        //  lengthens every sweep at once, which is exactly what the sound does.
-        static juce::Rectangle<float> depthArea (juce::Rectangle<float> r)
+        //  synth_parameters.cpp:314 gives both delays as log2 seconds, -10..-5.64,
+        //  so the reach is 0.98 .. 20 ms and the radius is drawn on exactly that
+        //  scale. Log, not linear: linearly, seven of the eight stones would sit
+        //  inside a third of the ring, because the four pairs differ by 0.98 ms
+        //  steps out of twenty.
+        static constexpr float kMinDelayMs = 0.98f;
+        static constexpr float kMaxDelayMs = 20.0f;
+        static constexpr float kDelayOctaves = 4.351f;      // log2 (20 / 0.98)
+
+        //  0.36 leaves a hole at the middle for the depth post; 0.94 keeps the
+        //  furthest stone off the floor's own edge, where its shadow would
+        //  otherwise fall outside the ring.
+        static constexpr float kRadiusMin = 0.36f;
+        static constexpr float kRadiusSpan = 0.58f;
+
+        static float radiusFor (float ms)
         {
-            auto a = r;
-            a.removeFromTop (kHeadH);          // the rate / feedback line
-            a.removeFromBottom (13.0f);        // the ms scale lives down there
-            return a.reduced (0.0f, 8.0f);     // room for a dot on either edge
+            const float octaves = std::log2 (juce::jmax (kMinDelayMs, ms) / kMinDelayMs);
+            return kRadiusMin + kRadiusSpan * juce::jlimit (0.0f, 1.0f, octaves / kDelayOctaves);
         }
 
-        static float yForDepth (juce::Rectangle<float> r, float depth01)
+        struct Ring
         {
-            return r.getBottom() - juce::jlimit (0.0f, 1.0f, depth01) * r.getHeight();
-        }
+            float cx = 0.0f, cy = 0.0f, rx = 1.0f, ry = 1.0f;
+        };
 
-        //  Where lane i is drawn. All four lanes share the depth axis - depth is
-        //  one number for the whole effect - so at rest they sat on exactly the
-        //  same y and four bars read as one thick one. A pixel and a half each
-        //  is enough to see four, and small enough that the group still reads as
-        //  a single height.
-        static float laneY (juce::Rectangle<float> r, float depth01, int i, int lanes)
-        {
-            const float spread = (float) (i) - 0.5f * (float) (lanes - 1);
-            return yForDepth (r, depth01) + spread * 1.6f;
-        }
-
-        //  ---- the two handles ------------------------------------------------
+        //  The floor: an ellipse, and the only thing whose size comes from the
+        //  view rather than from the engine.
         //
-        //  Two, not four. `delay_1` and `delay_2` are the only delays a hand can
-        //  write - the engine interpolates the pairs between them
-        //  (chorus_module.cpp:117-118) - so the ends of the stack are the two
-        //  handles and the middle pairs stay hollow: "these exist, they are not
-        //  yours to move". The first draft drew four identical lanes with no way
-        //  to tell which two of them a hand could take, which is most of why it
-        //  did not read as something to operate.
+        //  Bottom-anchored, and small on purpose. A standing stone needs head
+        //  room above its feet, and the whole band is 118px of floor: the tallest
+        //  stone is 44px at depth 1, so the ellipse's own depth has to leave that
+        //  much clear above it. That is what sets `ry`, and `ry` is what sets
+        //  `rx` - the ratio cannot go under 0.20 without the floor turning into a
+        //  stripe, so the ring ends up 366px wide in a 968px band. The rest is
+        //  where the feedback curve goes.
         //
-        //  Both axes on each: across is that end's delay, up and down is the
-        //  depth. Depth is shared rather than per handle, because it is one
-        //  number for the whole effect.
+        //  Wide views put the ring left of centre for that reason; a card keeps
+        //  it in the middle, because there is nothing to make room for.
+        static Ring ringFor (juce::Rectangle<float> area)
+        {
+            Ring k;
+            k.ry = juce::jmax (16.0f, juce::jmin (area.getHeight() * 0.31f, 40.0f));
+            k.rx = juce::jmin (area.getWidth() * 0.44f, k.ry * 5.6f);
+            k.cx = area.getX() + area.getWidth()
+                                 * (area.getWidth() > 420.0f ? 0.25f : 0.5f);
+            k.cy = area.getBottom() - k.ry - 3.0f;
+            return k;
+        }
+
+        //  Where stone `slot` stands, as an angle. Eight stones at 45 degrees
+        //  starting up-left, so none sits exactly in front of the middle - which
+        //  is where the depth post is, and a stone drawn over it would read as a
+        //  stone with a stick in it.
+        static float slotAngle (int slot, int count)
+        {
+            return -juce::MathConstants<float>::pi * 0.75f
+                   + juce::MathConstants<float>::twoPi * (float) slot
+                         / (float) juce::jmax (1, count);
+        }
+
+        //  How tall the depth post is: `mod_depth` and nothing else. It is the
+        //  one number shared by all eight stones, so it gets the one place that
+        //  belongs to none of them.
+        static float depthPostHeight (float depth01)
+        {
+            return 9.0f + 27.0f * juce::jlimit (0.0f, 1.0f, depth01);
+        }
+
+        //  One standing stone. Built from `shown_` on demand by both the painter
+        //  and the hit test, so the two cannot disagree about where a stone is -
+        //  which they did in every earlier draft that cached the positions.
+        struct Stone
+        {
+            float x = 0.0f, y = 0.0f;    // the foot, on the floor
+            float h = 0.0f;              // how tall: perspective x depth
+            float hw = 0.0f;             // half width at the foot
+            float bead = 0.0f;           // 0..1 up the stone: the measured delay
+            float th = 0.0f;             // its angle, for the drag's ray
+            bool  left = true;           // left channel or right
+        };
+
+        std::vector<Stone> buildStones (const Ring& k) const
+        {
+            const int lanes = juce::jlimit (1, kMaxVoices, shown_.voices);
+            const int count = lanes * 2;
+            const float depth01 = juce::jlimit (0.0f, 1.0f, shown_.depth);
+
+            const float d1 = std::pow (2.0f, shown_.delay1) * 1000.0f;
+            const float d2 = std::pow (2.0f, shown_.delay2) * 1000.0f;
+            const float mean = (d1 + d2) * 0.5f;
+
+            std::vector<Stone> out;
+            out.reserve ((size_t) count);
+
+            for (int i = 0; i < lanes; ++i)
+            {
+                //  chorus_module.cpp:117-118: the left channel walks from
+                //  delay_1 to the mean, the right one from delay_2 to the same
+                //  mean, both linear in i. So the innermost pair always meets on
+                //  the mean and the outer pair is the wide one - which is why
+                //  the ring looks like a fan and not like a circle.
+                const float t = lanes > 1 ? (float) i / (float) (lanes - 1) : 0.0f;
+                const float baseL = d1 + (mean - d1) * t;
+                const float baseR = d2 + (mean - d2) * t;
+
+                for (int side = 0; side < 2; ++side)
+                {
+                    const bool left = (side == 0);
+                    const float ms = left ? baseL : baseR;
+                    const float th = slotAngle (i * 2 + side, count);
+                    const float rr = radiusFor (ms);
+
+                    Stone s;
+                    s.left = left;
+                    s.th = th;
+                    s.x = k.cx + rr * k.rx * std::cos (th);
+                    s.y = k.cy + rr * k.ry * std::sin (th);
+
+                    //  Nearer the viewer is taller and wider - the only cue that
+                    //  says the ellipses are a floor. Depth multiplies it, because
+                    //  a stone's height is the swing of the head that owns it and
+                    //  that swing is depth.
+                    const float front = 0.5f + 0.5f * std::sin (th);
+                    s.h  = (22.0f + 24.0f * front) * (0.52f + 0.48f * depth01);
+                    s.hw = 3.0f + 3.2f * front;
+
+                    //  The bead is the *measured* delay, on one fixed scale for
+                    //  every stone, so two heads at the same delay stand at the
+                    //  same height. 34 ms is the top of what the settings can
+                    //  reach (20 ms base plus 15 ms of depth at depth 1); a scale
+                    //  that rescaled itself would put every setting in the same
+                    //  place and make the beads incomparable.
+                    const float liveMs = (left ? shown_.live[i] : shown_.liveR[i]) * 1000.0f;
+                    s.bead = juce::jlimit (0.0f, 1.0f, liveMs / 34.0f);
+                    out.push_back (s);
+                }
+            }
+            return out;
+        }
+
+        //  ---- the nine things a hand can take --------------------------------
+        //
+        //  Eight stones and the post. A stone is grabbed *along its own ray*:
+        //  pull it away from the middle and its delay grows, which is both the
+        //  direction it moves on screen and the direction the number moves. That
+        //  is the whole reason a ring is worth drawing - on an axis the hand and
+        //  the mark agreed only because both were horizontal.
+        //
+        //  A stone writes the delay of its own channel: the four left stones
+        //  write `delay_1`, the four right ones `delay_2`. They do not travel
+        //  equally - the engine interpolates them onto the mean
+        //  (chorus_module.cpp:117), so the inner stones move half as far as the
+        //  outer ones and the ring opens like a fan. That inequality is the
+        //  engine, not the drawing: moving all four by the same number of pixels
+        //  would be a picture of a different effect.
+        //
+        //  The post is the only vertical axis here. Depth is the only number on
+        //  this picture that is not a distance along a ray, so it is the only
+        //  one that gets a thing standing up rather than a thing standing out.
         void rebuildGrabs() override
         {
             if (! editable() || plot_.getWidth() < 60.0f)
@@ -13793,79 +13801,80 @@ namespace osui
                 return;
             }
 
-            const auto area = depthArea (plot_);
-            const int lanes = juce::jlimit (1, kMaxVoices, shown_.voices);
-            const std::string depth = gatePrefix_ + "mod_depth";
-
-            //  The dot rides the *middle* of the sweep, not the base delay.
-            //  Those are a depth apart - at the default 0.5 that is 15 ms, four
-            //  octaves to the right of a 2 ms base - and a dot parked on the base
-            //  reads as an unrelated mark sitting half a picture away from the
-            //  line it belongs to. Centred, the dot and its bar are one object,
-            //  which is also what the hand expects to grab: pull it right and the
-            //  whole bar travels.
-            const auto centreMs = [this] (int lane, int count)
-            {
-                return baselineMsIn (shown_, lane, count)
-                       + shown_.depth * kMaxDepthSec * 1000.0f;
-            };
-
-            std::vector<Grab> out;
+            auto area = plot_;
+            area.removeFromTop (kHeadH);
+            const Ring k = ringFor (area);
 
             const std::string d1 = gatePrefix_ + "delay_1";
-            out.push_back (Grab { { xForMs (area, centreMs (0, lanes)),
-                                    laneY (area, shown_.depth, 0, lanes) },
-                                  fxdrag::Axes { d1, depth }, d1, "first delay" });
+            const std::string d2 = gatePrefix_ + "delay_2";
 
-            if (lanes > 1)
-            {
-                //  The last pair sits on the *average* of the two delays, so
-                //  pulling this dot writes delay 2 at half the distance the hand
-                //  travels - the same relationship an EQ shelf's dot has to its
-                //  gain, and the reason the dot rides the line instead of being
-                //  parked where the number happens to be.
-                const std::string d2 = gatePrefix_ + "delay_2";
-                out.push_back (Grab { { xForMs (area, centreMs (lanes - 1, lanes)),
-                                        laneY (area, shown_.depth, lanes - 1, lanes) },
-                                      fxdrag::Axes { d2, depth }, d2, "second delay" });
-            }
+            std::vector<Grab> out;
+            for (const auto& s : buildStones (k))
+                out.push_back (Grab { { s.x, s.y - s.h * 0.5f },
+                                      fxdrag::Axes { s.left ? d1 : d2, "" },
+                                      s.left ? d1 : d2,
+                                      s.left ? "left channel delay"
+                                             : "right channel delay" });
+
+            const std::string dep = gatePrefix_ + "mod_depth";
+            out.push_back (Grab { { k.cx, k.cy - depthPostHeight (shown_.depth) },
+                                  fxdrag::Axes { "", dep }, dep, "modulation depth" });
 
             setGrabs (std::move (out));
         }
 
-        //  Across is written in *octaves of the axis*, not in fractions of the
-        //  parameter's range. The two stopped being the same thing the moment
-        //  the axis began to stretch: fxdrag::apply spreads a parameter's whole
-        //  range over the plot's width, so with the axis on 1..16 ms a 100px
-        //  drag moved delay1 by four octaves while the dot travelled four and a
-        //  bit - the mark ran ahead of the hand. One pixel is now worth exactly
-        //  what one pixel means on screen.
+        //  One pixel of hand is one pixel of stone. The radius runs 0.36..0.94
+        //  of the ring over 4.351 octaves, so one octave is
+        //  kRadiusSpan / kDelayOctaves of the *ray's* pixel length - and the
+        //  ray is not the ring's radius, because the ellipse is squashed: a
+        //  stone at the front has a shorter ray than one at the side. Dividing
+        //  by the stone's own ray is what keeps the stone under the finger.
         bool moveGrab (int h, juce::Point<int> delta) override
         {
             if (h < 0 || h >= (int) grabs().size())
                 return false;
 
-            const auto& ax = grabs()[(size_t) h].axes;
-            const auto area = depthArea (plot_);
-            const float w = juce::jmax (1.0f, area.getWidth());
-            const float ht = juce::jmax (1.0f, area.getHeight());
+            auto area = plot_;
+            area.removeFromTop (kHeadH);
 
-            bool moved = false;
-            if (! ax.across.empty())
-            {
-                const double lo = juce::jmax ((double) kMinMs, (double) axisLo_);
-                const double hi = juce::jmax (lo * 2.0, (double) axisHi_);
-                const float octaves = (float) std::log2 (hi / lo);
-                moved = fxview::nudge (proc_, ax.across, (float) delta.x * octaves / w);
-            }
+            const auto& ax = grabs()[(size_t) h].axes;
+
             if (! ax.down.empty())
-                moved = fxview::nudge (proc_, ax.down, -(float) delta.y / ht) || moved;
-            return moved;
+            {
+                //  The post: the parameter's whole travel over 80% of the band,
+                //  so the full range is one pull away and a slip does not take
+                //  it to zero.
+                const float ht = juce::jmax (1.0f, area.getHeight() * 0.8f);
+                return fxview::nudge (proc_, ax.down, -(float) delta.y / ht);
+            }
+
+            if (ax.across.empty())
+                return false;
+
+            const Ring k = ringFor (area);
+            const auto stones = buildStones (k);
+            if (stones.empty())
+                return false;
+
+            const auto& s = stones[(size_t) juce::jlimit (0, (int) stones.size() - 1, h)];
+
+            const float dx = k.rx * std::cos (s.th);
+            const float dy = k.ry * std::sin (s.th);
+            const float rayLen = juce::jmax (1.0f, std::sqrt (dx * dx + dy * dy));
+
+            //  The hand's travel measured along this stone's ray, in pixels...
+            const float alongPx = ((float) delta.x * dx + (float) delta.y * dy) / rayLen;
+
+            //  ...and the ray is rr * rayLen long, so a pixel along it is
+            //  1 / rayLen of the radius, which is one octave every
+            //  kRadiusSpan / kDelayOctaves of the same.
+            const float octaves = alongPx / rayLen * (kDelayOctaves / kRadiusSpan);
+            return fxview::nudge (proc_, ax.across, octaves);
         }
 
-        //  The wheel on either dot is the LFO's speed. It is the one number on
-        //  this pedal with no place on the plane: delay and depth are positions,
-        //  rate is how fast a dot travels, and a picture of a position cannot
+        //  The wheel on any stone is the LFO's speed. It is the one number on
+        //  this pedal with no place on the ring: delay and depth are distances,
+        //  rate is how fast the beads climb, and a picture of a position cannot
         //  carry a velocity. 0.08 per step is roughly 6% of the parameter's
         //  9-octave range - fine enough to tune a chorus, coarse enough to cross
         //  it in a single flick.
@@ -13879,125 +13888,14 @@ namespace osui
             return true;
         }
 
-        //  ---- the room --------------------------------------------------------
+        //  ---- the ring --------------------------------------------------------
         //
-        //  A hall with a round wall, a floor and a ceiling. It exists to give
-        //  the sources somewhere to be - a chorus is a room full of copies of
-        //  itself, and a picture of that should not be a grid on graph paper.
-        //
-        //  A *round* wall, which is what an echo wall is: standing inside one,
-        //  the wall is nearest at the sides of your view and farthest straight
-        //  ahead, so its two edges bow apart at the ends and pinch in the middle.
-        //  Six vertical seams, spaced by tangent rather than evenly - dense in
-        //  the middle where the wall is far, sparse at the edges where it comes
-        //  close - and the band stops being a rectangle with something drawn in
-        //  it and becomes a place the reader is standing in.
-        //
-        //  The first draft was a one-point perspective *box*: a far rectangle
-        //  with four lines to the corners. It failed for a reason worth keeping:
-        //  the sources spread across the whole axis, so a 60%-wide box in the
-        //  middle left two of the four standing outside the room, and the box
-        //  read as a rectangle someone had drawn on a chart. A wall that spans
-        //  the band cannot do that.
-        static void drawRoom (juce::Graphics& g, juce::Rectangle<float> r,
-                              juce::Colour accent, float alpha)
-        {
-            if (r.getWidth() < 200.0f || r.getHeight() < 40.0f)
-                return;
-
-            const float h = r.getHeight();
-            const float w = r.getWidth();
-
-            //  The wall proper: from 8% down to 86% of the height, leaving a
-            //  floor to stand on and a strip of ceiling. `bow` is how much the
-            //  two edges pinch toward each other in the middle of the band.
-            const float top0 = r.getY() + h * 0.08f;
-            const float bot0 = r.getBottom() - h * 0.14f;
-            const float bow  = h * 0.14f;
-
-            //  d = -1 at the left edge, 0 in the middle, +1 at the right.
-            const auto pinch = [&] (float u)
-            {
-                const float d = 2.0f * u - 1.0f;
-                return bow * (1.0f - d * d);
-            };
-            const auto seamX = [&] (float u) { return r.getX() + w * u; };
-
-            juce::Path wall;
-            const int steps = 32;
-            wall.startNewSubPath (seamX (0.0f), top0 + pinch (0.0f));
-            for (int i = 1; i <= steps; ++i)
-            {
-                const float u = (float) i / (float) steps;
-                wall.lineTo (seamX (u), top0 + pinch (u));
-            }
-            for (int i = steps; i >= 0; --i)
-            {
-                const float u = (float) i / (float) steps;
-                wall.lineTo (seamX (u), bot0 - pinch (u));
-            }
-            wall.closeSubPath();
-
-            //  The floor: everything under that wall, lit from the near edge so
-            //  the band has a surface to stand on rather than paper.
-            juce::Path floorPath (wall);
-            floorPath.lineTo (r.getRight(), r.getBottom());
-            floorPath.lineTo (r.getX(), r.getBottom());
-            floorPath.closeSubPath();
-            g.setGradientFill (juce::ColourGradient (accent.withAlpha (0.10f * alpha),
-                                                     r.getCentreX(), r.getBottom(),
-                                                     accent.withAlpha (0.0f),
-                                                     r.getCentreX(), bot0 - bow, false));
-            g.fillPath (floorPath);
-
-            //  ...and the ceiling gets the same, a third as strong: two lit
-            //  surfaces above and below is what closes a room.
-            juce::Path ceilPath (wall);
-            ceilPath.lineTo (r.getX(), r.getY());
-            ceilPath.lineTo (r.getRight(), r.getY());
-            ceilPath.closeSubPath();
-            g.setGradientFill (juce::ColourGradient (accent.withAlpha (0.028f * alpha),
-                                                     r.getCentreX(), r.getY(),
-                                                     accent.withAlpha (0.0f),
-                                                     r.getCentreX(), top0 + bow, false));
-            g.fillPath (ceilPath);
-
-            //  The wall: a vertical gradient rather than a flat fill, lit from
-            //  the floor up. A flat 0.05 over a band this size is not a surface,
-            //  it is a tint; a gradient gives the eye something to read as
-            //  distance even though every one of its pixels is nearly white.
-            g.setGradientFill (juce::ColourGradient (
-                accent.withAlpha (0.012f * alpha), r.getCentreX(), top0,
-                accent.withAlpha (0.075f * alpha), r.getCentreX(), bot0, false));
-            g.fillPath (wall);
-
-            //  ...and its boundary as a soft edge rather than a hairline: a
-            //  3.5px stroke at 0.07 with a 1.4px one at 0.20 on top of it. On
-            //  this light skin a single 1px line at any alpha the panel can
-            //  afford is invisible - kBody sits six steps from the paper - so
-            //  the edge has to be wide enough to be a shading, not a border.
-            g.setColour (accent.withAlpha (0.07f * alpha));
-            g.strokePath (wall, juce::PathStrokeType (3.5f));
-            g.setColour (accent.withAlpha (0.20f * alpha));
-            g.strokePath (wall, juce::PathStrokeType (1.4f));
-
-            //  The seams, spaced by tangent: u = 0.5 + 0.5 * tan(t)/tan(tMax).
-            //  Evenly spaced they would be a fence; by tangent they are the
-            //  joints of a curved wall, and the eye reads the curvature off them
-            //  without being told.
-            g.setColour (accent.withAlpha (0.13f * alpha));
-            const float tMax = 0.95f;
-            for (int i = -3; i <= 3; ++i)
-            {
-                if (i == 0)
-                    continue;
-                const float t = (float) i / 3.4f * tMax;
-                const float u = 0.5f + 0.5f * std::tan (t) / std::tan (tMax);
-                const float x = seamX (u);
-                g.drawLine (x, top0 + pinch (u), x, bot0 - pinch (u), 1.0f);
-            }
-        }
-
+        //  A floor seen from a little above, and eight stones standing on it.
+        //  Every mark is the projection of one number: a stone's distance from
+        //  the middle is its base delay, the bead on it is that head's measured
+        //  delay. The ellipse is what makes the second one readable - a dot on a
+        //  flat page is a value, a dot on a stone standing on a floor is a thing
+        //  happening somewhere.
         void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
         {
             if (r.getWidth() < 60.0f || r.getHeight() < 30.0f)
@@ -14005,300 +13903,156 @@ namespace osui
 
             const float alpha = shown_.on ? 1.0f : 0.5f;
 
-            //  The ms scale's own strip: the *bottom* 13, which is exactly what
-            //  depthArea() takes off, so the numbers land in the band the plot
-            //  was already not using. This used to be `auto foot = r;
-            //  foot.removeFromBottom (13.0f);` with the returned strip thrown
-            //  away - so `foot` meant "everything above the scale", the numbers
-            //  printed along the top edge, the reserved 13 stayed empty, and the
-            //  first of them ("2") landed on the depth note that used to share
-            //  that corner. One discarded return, three symptoms.
             auto work = r;
             const auto head = work.removeFromTop (kHeadH);
-            const auto foot = work.removeFromBottom (13.0f);
-            const auto area = depthArea (r);
+            const auto area = work;
 
-            // ---- the delay ruler ---------------------------------------------
-            //  Ticks every quarter octave, a line and a label wherever a whole
-            //  octave falls inside, and both ends printed with their own value.
-            //  The ends are not powers of two any more (see snapOctave), so they
-            //  carry the reading themselves: "12 ... 17 ms" is a perfectly good
-            //  scale for a chorus and it spends the band on sound instead of on
-            //  the two empty octaves the old 8..32 window reserved.
-            const bool labels = r.getWidth() > 200.0f;
-            {
-                const int q0 = (int) std::floor (std::log2 ((double) axisLo_) * 4.0);
-                const int q1 = (int) std::ceil (std::log2 ((double) axisHi_) * 4.0);
-
-                for (int q = q0; q <= q1; ++q)
-                {
-                    const float ms = (float) std::pow (2.0, (double) q / 4.0);
-                    if (ms < axisLo_ * 1.002f || ms > axisHi_ * 0.998f)
-                        continue;
-
-                    const float x = xForMs (area, ms);
-                    const bool whole = (q % 4) == 0;
-
-                    if (whole)
-                    {
-                        g.setColour (osui::kBody.withAlpha (0.12f));
-                        g.drawVerticalLine ((int) x, area.getY(), area.getBottom());
-                        g.setColour (osui::kBody.withAlpha (0.30f));
-                        g.fillRect (juce::Rectangle<float> (x - 0.5f, foot.getY() + 1.0f,
-                                                            1.0f, 4.0f));
-                    }
-                    else
-                    {
-                        g.setColour (osui::kBody.withAlpha (0.15f));
-                        g.fillRect (juce::Rectangle<float> (x - 0.5f, foot.getY() + 1.0f,
-                                                            1.0f, 2.5f));
-                    }
-
-                    //  A label needs room on both sides of it; the ends have
-                    //  their own, and printing an octave next to one of those is
-                    //  how two numbers end up on top of each other.
-                    if (! labels || ! whole
-                        || x < area.getX() + 26.0f || x > area.getRight() - 40.0f)
-                        continue;
-
-                    g.setColour (osui::kBody.withAlpha (0.62f));
-                    g.setFont (osui::labelFont (9.5f));
-                    g.drawText (juce::String ((int) ms),
-                                juce::Rectangle<float> (x - 12.0f, foot.getY() + 1.0f,
-                                                        24.0f, 12.0f),
-                                juce::Justification::centred, false);
-                }
-
-                if (labels)
-                {
-                    g.setColour (osui::kBody.withAlpha (0.62f));
-                    g.setFont (osui::labelFont (9.5f));
-                    g.drawText (juce::String (juce::roundToInt (axisLo_)),
-                                juce::Rectangle<float> (foot.getX(), foot.getY() + 1.0f,
-                                                        26.0f, 12.0f),
-                                juce::Justification::centredLeft, false);
-
-                    //  Stops 24px short of the edge: the "ms" unit sits in that
-                    //  corner and the two printed on top of each other every
-                    //  single time before it was moved.
-                    g.drawText (juce::String (juce::roundToInt (axisHi_)),
-                                juce::Rectangle<float> (foot.getRight() - 48.0f,
-                                                        foot.getY() + 1.0f, 24.0f, 12.0f),
-                                juce::Justification::centredRight, false);
-                }
-            }
-
-            // ---- the depth grid ----------------------------------------------
-            //  One line, at depth zero, and it doubles as the floor: the top of
-            //  the depth axis is the wall's own ceiling edge now, so the two
-            //  rules that used to sit at 0.5 and 1 would be a pair of shelves
-            //  drawn across a curved wall for no reading they could add.
-            g.setColour (osui::kBody.withAlpha (0.22f));
-            g.drawHorizontalLine ((int) yForDepth (area, 0.0f),
-                                  area.getX(), area.getRight());
-
-            // ---- the room ----------------------------------------------------
-            //  Under everything, and at alphas the sources will beat: the band
-            //  should read as a place the sound is in rather than as a chart
-            //  with a grid on it.
-            drawRoom (g, area, accent_.base, alpha);
-
-            // ---- the sources -------------------------------------------------
-            const int lanes = juce::jlimit (1, kMaxVoices, shown_.voices);
-            const float swing = shown_.depth * kMaxDepthSec;
+            const Ring k = ringFor (area);
             const float depth01 = juce::jlimit (0.0f, 1.0f, shown_.depth);
+            const bool labels = r.getWidth() > 200.0f;
 
-            //  (reach is measured per source, from its own sweep, further down.)
-
-            for (int i = 0; i < lanes; ++i)
+            // ---- the floor ----------------------------------------------------
             {
-                const bool end = (i == 0 || i == lanes - 1);
-                const float baseMs = baselineMsIn (shown_, i, lanes);
-                const float meanMs = baseMs + swing * 1000.0f;
-                const float cy = laneY (area, shown_.depth, i, lanes);
+                //  Lit from the near edge, so the band has a surface to stand on
+                //  instead of paper. On this light skin a line alone cannot draw
+                //  a floor - kBody sits six steps from the panel - so the fill
+                //  carries it and the stroke only closes the edge.
+                g.setGradientFill (juce::ColourGradient (
+                    accent_.base.withAlpha (0.105f * alpha), k.cx, k.cy + k.ry,
+                    accent_.base.withAlpha (0.010f * alpha), k.cx, k.cy - k.ry, false));
+                g.fillEllipse (k.cx - k.rx, k.cy - k.ry, k.rx * 2.0f, k.ry * 2.0f);
 
-                //  Where the rings are thrown from: the *live* delay, not the
-                //  middle of the sweep. The mean is the number the handle writes
-                //  and it never moves; the live delay is the one that travels,
-                //  and a field of rings pinned to a stationary mark is a picture
-                //  of nothing happening. Ridden on the live value the whole
-                //  field sweeps along the wall at the LFO's rate - which is what
-                //  the reader is supposed to see.
-                const float liveMs = shown_.live[i] > 0.0f ? shown_.live[i] * 1000.0f : meanMs;
-                const float cx = xForMs (area, liveMs);
+                g.setColour (accent_.base.withAlpha (0.26f * alpha));
+                g.drawEllipse (k.cx - k.rx, k.cy - k.ry, k.rx * 2.0f, k.ry * 2.0f, 1.0f);
 
-                //  A shadow on the floor under the source: the one cue that says
-                //  how far off the ground it is, and the cheapest way to put a
-                //  mark *in* a room rather than on a chart.
-                {
-                    const float sw = 6.0f + 9.0f * depth01;
-                    g.setColour (osui::kBody.withAlpha ((0.05f + 0.10f * depth01) * alpha));
-                    g.fillEllipse (cx - sw, area.getBottom() - 3.0f, sw * 2.0f, 5.0f);
-                }
+                //  The mean of the two delays: where the two channels of the
+                //  innermost pair meet, so the fan has a visible pivot. A real
+                //  radius - (delay_1 + delay_2) / 2 - and not a decoration.
+                const float meanMs = (std::pow (2.0f, shown_.delay1)
+                                      + std::pow (2.0f, shown_.delay2)) * 500.0f;
+                const float mr = radiusFor (meanMs);
+                g.setColour (accent_.base.withAlpha (0.12f * alpha));
+                g.drawEllipse (k.cx - mr * k.rx, k.cy - mr * k.ry,
+                               mr * k.rx * 2.0f, mr * k.ry * 2.0f, 1.0f);
+            }
 
-                //  The stretch of the axis this pair sweeps: the *parameter*,
-                //  where the rings are the effect. Faint for the pairs the
-                //  engine interpolates, so the two a hand can take read first.
-                const float x0 = xForMs (area, baseMs + 0.5f * swing * 1000.0f);
-                const float x1 = xForMs (area, baseMs + 1.5f * swing * 1000.0f);
-                g.setColour (accent_.base.withAlpha ((end ? 0.16f : 0.08f) * alpha));
-                g.fillRect (juce::Rectangle<float> (x0, cy - 0.5f,
-                                                    juce::jmax (1.0f, x1 - x0), 1.0f));
+            // ---- the post in the middle ---------------------------------------
+            //  mod_depth is the one number every stone shares, so it gets the one
+            //  place that belongs to none of them. Its height is the swing the
+            //  beads travel over, and it is the only vertical handle on the view:
+            //  depth is the only number here that is not a distance along a ray.
+            {
+                const float hd = depthPostHeight (depth01);
+                g.setColour (accent_.base.withAlpha (0.12f * alpha));
+                g.fillEllipse (k.cx - 6.0f, k.cy - 2.4f, 12.0f, 4.8f);
+                g.setColour (accent_.base.withAlpha (0.42f * alpha));
+                g.fillRect (juce::Rectangle<float> (k.cx - 0.8f, k.cy - hd, 1.6f, hd));
+                g.setColour (accent_.base.withAlpha (0.90f * alpha));
+                g.fillEllipse (k.cx - 2.6f, k.cy - hd - 2.6f, 5.2f, 5.2f);
+            }
 
-                //  How far the rings get: half the stretch this pair sweeps, in
-                //  pixels, and no further than the band can show. The first two
-                //  drafts both failed this way and in opposite directions - caps
-                //  of 0.46h left four rings in a clump, and 1.5h ran every ring
-                //  off the top and the bottom, so what the reader saw was a pile
-                //  of C-shapes cut by the clip. Rings only read as rings when the
-                //  whole ellipse is inside the room.
-                const float reach = juce::jmin (area.getHeight() * 0.54f,
-                                                juce::jmax (0.0f, (x1 - x0) * 0.5f));
+            // ---- the stones ----------------------------------------------------
+            //  Painted back to front, because they are standing on a floor and
+            //  the near ones have to cover the far ones. That is the whole painter
+            //  problem this view has, and it is why the sort is here rather than
+            //  in buildStones: the hit test wants them in a stable order.
+            auto stones = buildStones (k);
+            std::sort (stones.begin(), stones.end(),
+                       [] (const Stone& a, const Stone& b) { return a.y < b.y; });
 
-                //  A pool of light around the source, so the rings have something
-                //  to sit in. One radial gradient each is cheap, and without it
-                //  the rings float on bare paper and the room is lit by nothing.
-                if (alpha > 0.05f && reach > 2.0f)
-                {
-                    const float gr = reach * 1.6f;
-                    g.setGradientFill (juce::ColourGradient (
-                        accent_.base.withAlpha (0.08f * alpha), cx, cy,
-                        accent_.base.withAlpha (0.0f), cx + gr, cy, true));
-                    g.fillEllipse (cx - gr, cy - gr * 0.72f, gr * 2.0f, gr * 1.44f);
-                }
+            for (const auto& s : stones)
+            {
+                //  The shadow is the only cue that says the bead is *above* the
+                //  floor rather than painted on it.
+                g.setColour (osui::kBody.withAlpha (0.15f * alpha));
+                g.fillEllipse (s.x - s.hw * 1.9f, s.y - s.hw * 0.55f,
+                               s.hw * 3.8f, s.hw * 1.1f);
 
-                //  ---- the rings ---------------------------------------------
+                juce::Path body;
+                body.startNewSubPath (s.x - s.hw, s.y);
+                body.lineTo (s.x - s.hw * 0.74f, s.y - s.h);
+                body.lineTo (s.x + s.hw * 0.74f, s.y - s.h);
+                body.lineTo (s.x + s.hw, s.y);
+                body.closeSubPath();
+
+                //  Left filled, right hollow: the two channels of one delay line
+                //  are the only genuine pair on this picture, and a fill is the
+                //  cheapest way to say "same object, other side" without a
+                //  legend taking up the band.
+                g.setColour (accent_.base.withAlpha ((s.left ? 0.44f : 0.10f) * alpha));
+                g.fillPath (body);
+                g.setColour (accent_.base.withAlpha ((s.left ? 0.85f : 0.62f) * alpha));
+                g.strokePath (body, juce::PathStrokeType (0.9f));
+
+                //  The cap: an ellipse rather than a line. A line makes a
+                //  rectangle with a lid; the ellipse is the one stroke that says
+                //  the stone is round and you are looking down at it - the same
+                //  trick the reverb's cylinder survives on.
+                g.setColour (accent_.base.withAlpha ((s.left ? 0.55f : 0.40f) * alpha));
+                g.fillEllipse (s.x - s.hw * 0.74f, s.y - s.h - s.hw * 0.30f,
+                               s.hw * 1.48f, s.hw * 0.60f);
+
+                //  ---- the bead --------------------------------------------------
+                //  The one measured mark on the view: this head's live delay, read
+                //  from `chorus_delays1..4` as 1/delay, one value per channel.
+                //  Everything else is a parameter; this is the sound.
                 //
-                //  Three per source, a third of a cycle apart, so the train stays
-                //  evenly spaced however fast the LFO runs. A ring is born at the
-                //  source (age 0) and dies at `reach` (age 1); the fade curve
-                //  keeps the newest one the brightest, so the eye follows the
-                //  front outwards instead of trying to read all three at once.
-                //
-                //  This is the half of the picture that makes it a chorus rather
-                //  than a plot: with four pairs the band carries twelve rings at
-                //  four phase offsets, all moving at once, none of them in step -
-                //  which is what the effect *is*.
-                if (shown_.on && reach > 1.5f && alpha > 0.05f)
+                //  The track under it is what turns a dot into a travel: without
+                //  it the bead is a speck on a stone and there is nothing to say
+                //  where on the stone it is allowed to go.
+                g.setColour (accent_.base.withAlpha (0.16f * alpha));
+                g.drawLine (s.x, s.y - 1.0f, s.x, s.y - s.h + 1.0f, 0.8f);
+
+                if (shown_.on && s.bead > 0.0f)
                 {
-                    juce::Graphics::ScopedSaveState clip (g);
-                    g.reduceClipRegion (area.toNearestInt());
-
-                    //  Each pair's own offset into the LFO
-                    //  (chorus_module.cpp:113), so the sources do not fire
-                    //  together.
-                    const float ph = phase_
-                                   + (lanes > 1 ? 0.25f * (float) i / (float) lanes : 0.0f);
-
-                    for (int k = 0; k < kRings; ++k)
-                    {
-                        const float age = std::fmod (ph + (float) k / (float) kRings, 1.0f);
-                        const float rr = reach * age;
-                        //  Square-root-ish rather than power-of-two: the first
-                        //  draft used (1-age)^1.7 and only the youngest ring was
-                        //  ever visible - twelve rings became four and the whole
-                        //  point of the picture went with them.
-                        const float a = (1.0f - age) * 0.46f * alpha;
-                        if (rr < 1.0f || a < 0.012f)
-                            continue;
-                        g.setColour (accent_.base.withAlpha (a));
-                        //  0.72 of the height: the ellipses are a wall seen from
-                        //  slightly above, not circles on a page.
-                        g.drawEllipse (cx - rr, cy - rr * 0.72f, rr * 2.0f, rr * 1.44f,
-                                       k == 0 ? 1.4f : 1.1f);
-                    }
-
-                    //  ...and the right ear, a quarter cycle ahead of the left
-                    //  (chorus_module.cpp:114). Drawn as the far half of the ring
-                    //  only: one full train per source times two channels is six
-                    //  rings in a hundred-pixel band and the eye stops reading
-                    //  any of them. Half a ring a side keeps the count and still
-                    //  says the two ears are not in step.
-                    for (int k = 0; k < kRings; ++k)
-                    {
-                        const float age = std::fmod (ph + 0.25f
-                                                     + (float) k / (float) kRings, 1.0f);
-                        const float rr = reach * age;
-                        const float a = (1.0f - age) * 0.26f * alpha;
-                        if (rr < 1.0f || a < 0.012f)
-                            continue;
-                        juce::Path arc;
-                        arc.addCentredArc (cx, cy, rr, rr * 0.72f, 0.0f, 0.0f,
-                                           juce::MathConstants<float>::pi, true);
-                        g.setColour (accent_.tip.withAlpha (a));
-                        g.strokePath (arc, juce::PathStrokeType (1.0f));
-                    }
-                }
-
-                //  ---- the mark the hand takes ---------------------------------
-                //  At the middle of the sweep, which is where the line spends its
-                //  time (the sine runs 0.5..1.5 around a mean of 1.0) and where
-                //  `delay_1` / `delay_2` actually point - so it is the one place
-                //  a drag can be anchored, and it is the one mark on the picture
-                //  that does *not* move while the sound does. The ends of the
-                //  stack take a drag; the pairs the engine interpolates stay
-                //  hollow - "these exist, they are not yours to move".
-                //
-                //  The halo is what keeps the core legible with rings crossing
-                //  it: without it the dot and the newest ring merge into one
-                //  smudge at low depth, which is where both are smallest.
-                const float meanX = xForMs (area, meanMs);
-                if (end)
-                {
-                    g.setColour (osui::kTextBg.withAlpha (0.75f * alpha));
-                    g.fillEllipse (meanX - 6.2f, cy - 6.2f, 12.4f, 12.4f);
-                    g.setColour (accent_.base.withAlpha (0.8f * alpha));
-                    g.fillEllipse (meanX - 3.6f, cy - 3.6f, 7.2f, 7.2f);
-                }
-                else
-                {
-                    g.setColour (accent_.base.withAlpha (0.5f * alpha));
-                    g.drawEllipse (meanX - 2.6f, cy - 2.6f, 5.2f, 5.2f, 1.2f);
-                }
-
-                //  ---- where it is right now ---------------------------------
-                //  The one *measured* mark, drawn last because it is the star of
-                //  the picture: read from the engine's status output (`1/delay`),
-                //  L filled and R hollow with a hairline between them while the
-                //  two are apart. That gap is the stereo image, and it is a gap
-                //  in time, which is the only thing the width of a chorus is.
-                const float liveL = shown_.live[i] > 0.0f ? shown_.live[i] * 1000.0f : 0.0f;
-                const float liveRms = shown_.liveR[i] > 0.0f ? shown_.liveR[i] * 1000.0f : 0.0f;
-                if (liveL > 0.0f)
-                {
-                    const float xl = cx;
-
-                    if (liveRms > 0.0f)
-                    {
-                        const float xr = xForMs (area, liveRms);
-                        if (std::abs (xr - xl) > 1.5f)
-                        {
-                            g.setColour (accent_.tip.withAlpha (0.22f * alpha));
-                            g.fillRect (juce::Rectangle<float> (juce::jmin (xl, xr), cy - 0.5f,
-                                                                std::abs (xr - xl), 1.0f));
-                            g.setColour (accent_.tip.withAlpha (0.6f * alpha));
-                            g.drawEllipse (xr - 2.4f, cy - 2.4f, 4.8f, 4.8f, 1.0f);
-                        }
-                    }
-
-                    //  A soft halo under a 4px core: enough weight to hold the
-                    //  eye while it travels, without becoming a second handle
-                    //  that a hand would try to grab.
+                    const float by = s.y - s.bead * s.h;
                     g.setColour (accent_.tip.withAlpha (0.18f * alpha));
-                    g.fillEllipse (xl - 5.5f, cy - 5.5f, 11.0f, 11.0f);
-                    g.setColour (accent_.tip.withAlpha (0.98f * alpha));
-                    g.fillEllipse (xl - 2.0f, cy - 2.0f, 4.0f, 4.0f);
+                    g.fillEllipse (s.x - 3.6f, by - 3.6f, 7.2f, 7.2f);
+                    g.setColour (accent_.tip.withAlpha (0.95f * alpha));
+                    g.fillEllipse (s.x - 1.8f, by - 1.8f, 3.6f, 3.6f);
                 }
             }
 
-            // ---- the three numbers with no place on the plane ----------------
-            //  Rate, feedback and cutoff are global: one value for all four
-            //  lanes, and none of them is a coordinate on a delay-by-depth
-            //  plane. A dot would have to invent an axis for them, and an
-            //  invented axis reads as a measurement. So they are a line of type
-            //  in the strip that was already empty, with the two that have a
-            //  *sign* or a *shape* getting a glyph beside the number - the kind
-            //  of thing before the size of it.
+            // ---- the numbers with no place on the ring --------------------------
+            //  There is no ms scale any more - that is what a ring costs - so the
+            //  two numbers a hand writes are printed in the space the feedback
+            //  curve is going to take. Hovering a stone is the per-stone readout;
+            //  these are the ones a hand needs *before* touching anything.
+            if (r.getWidth() > 560.0f)
+            {
+                const float d1 = std::pow (2.0f, shown_.delay1) * 1000.0f;
+                const float d2 = std::pow (2.0f, shown_.delay2) * 1000.0f;
+                const float x = area.getX() + area.getWidth() * 0.60f;
+                const float y0 = area.getY() + 4.0f;
+                const int lines = juce::jlimit (1, kMaxVoices, shown_.voices);
+
+                const auto row = [&] (int i, const juce::String& label,
+                                      const juce::String& value, juce::Colour c)
+                {
+                    const float y = y0 + 16.0f * (float) i;
+                    g.setFont (osui::labelFont (9.5f));
+                    g.setColour (osui::kBody.withAlpha (0.55f * alpha));
+                    g.drawText (label, juce::Rectangle<float> (x, y, 66.0f, 12.0f),
+                                juce::Justification::centredLeft, false);
+                    g.setColour (c.withAlpha (0.85f * alpha));
+                    g.drawText (value, juce::Rectangle<float> (x + 68.0f, y, 122.0f, 12.0f),
+                                juce::Justification::centredLeft, false);
+                };
+
+                row (0, "delay 1", juce::String (d1, d1 < 10.0f ? 2 : 1) + " ms", accent_.base);
+                row (1, "delay 2", juce::String (d2, d2 < 10.0f ? 2 : 1) + " ms", accent_.base);
+                row (2, "channels", juce::String (std::abs (d2 - d1), 2) + " ms apart", accent_.tip);
+                row (3, "ring", juce::String (lines) + " lines, "
+                                   + juce::String (lines * 2) + " stones", osui::kBody);
+            }
+
+            // ---- the three numbers with no place on the ring --------------------
+            //  Rate, feedback and cutoff are global: one value for all eight
+            //  stones, and none of them is a coordinate on this floor. A stone
+            //  would have to invent a place for them, and an invented place reads
+            //  as a measurement. So they are a line of type in the strip that was
+            //  already empty, with the two that have a *sign* or a *shape* getting
+            //  a glyph beside the number - the kind of thing before the size of it.
             const bool badges = r.getWidth() > 260.0f;
             if (badges)
             {
@@ -14308,8 +14062,8 @@ namespace osui
                 float hx = head.getX() + 3.0f;
 
                 //  Filled for a repeat that adds, hollow for one that subtracts:
-                //  the sign of the feedback survives a greyscale screen as well
-                //  as a colour one, which a hue alone would not.
+                //  the sign of the feedback survives a greyscale screen as well as
+                //  a colour one, which a hue alone would not.
                 const juce::Rectangle<float> chip (hx, hy - 2.4f, 4.8f, 4.8f);
                 g.setColour (fbCol.withAlpha (0.95f * alpha));
                 if (fb >= 0.0f)
@@ -14324,10 +14078,10 @@ namespace osui
                             juce::Justification::centredLeft, false);
                 hx += kHeadH * 4.0f + 12.0f;
 
-                //  ---- the band, not a low pass --------------------------------
+                //  ---- the band, not a low pass ----------------------------------
                 //
-                //  This used to be a low-pass corner and the cutoff in Hz, and
-                //  it was wrong twice over.
+                //  This used to be a low-pass corner and the cutoff in Hz, and it
+                //  was wrong twice over.
                 //
                 //  The filter in the feedback path is a *band*: delay.cpp:100-111
                 //  takes one low pass at `cutoff + radius` and one high pass at
@@ -14367,8 +14121,8 @@ namespace osui
                                                     track.getHeight() - 2.0f));
 
                 //  The centre, and the value the dial is on: the two edges move
-                //  with spread, this one moves with cutoff, so the mark says
-                //  which of the two knobs a hand has just turned.
+                //  with spread, this one moves with cutoff, so the mark says which
+                //  of the two knobs a hand has just turned.
                 g.setColour (accent_.base.withAlpha (0.9f * alpha));
                 g.fillRect (juce::Rectangle<float> (noteX (shown_.cutoff) - 0.5f,
                                                     track.getY() - 1.0f, 1.0f,
@@ -14382,9 +14136,9 @@ namespace osui
 
             if (labels)
             {
-                //  The rate in Hz, right-aligned so it does not walk about as
-                //  the digits change width - 0.13 and 8.0 are three characters
-                //  apart and the wheel crosses both.
+                //  The rate in Hz, right-aligned so it does not walk about as the
+                //  digits change width - 0.13 and 8.0 are three characters apart
+                //  and the wheel crosses both.
                 const float hz = std::pow (2.0f, shown_.rate);
                 g.setColour (osui::kBody.withAlpha (0.75f * alpha));
                 g.setFont (osui::labelFont (9.5f));
@@ -14392,22 +14146,6 @@ namespace osui
                             juce::Rectangle<float> (head.getRight() - 54.0f, head.getY(),
                                                     52.0f, kHeadH),
                             juce::Justification::centredRight, false);
-            }
-
-            // ---- the unit ----------------------------------------------------
-            //  Only where the numbers are. The note that used to sit on the top
-            //  edge ("depth 0-30 ms") is gone: it was pinned to r.getY(), so on
-            //  a card it was cut in half by the rounded frame and read as a
-            //  smudge, and on the big plot it just repeated what the three
-            //  horizontal rules already say. The same rule the numbers follow
-            //  applies to their unit - a label only where one fits.
-            if (labels)
-            {
-                g.setColour (osui::kBody.withAlpha (0.62f * alpha));
-                g.setFont (osui::labelFont (9.5f));
-                g.drawText ("ms", juce::Rectangle<float> (foot.getRight() - 22.0f,
-                                                          foot.getY() + 1.0f, 20.0f, 12.0f),
-                            juce::Justification::right, false);
             }
 
             if (! shown_.on)
@@ -14501,89 +14239,6 @@ namespace osui
                 s.liveR[i] = hzR > 1.0e-3f ? 1.0f / hzR : 0.0f;
             }
             return s;
-        }
-
-        //  ...and the same in milliseconds, against a Settings that has not
-        //  been committed to `shown_` yet. The axis target has to be worked out
-        //  from the values that are about to be drawn, not from the ones on
-        //  screen, or it would always lag a frame behind the picture.
-        static float baselineMsIn (const Settings& s, int i, int lanes)
-        {
-            const float d1 = std::pow (2.0f, s.delay1) * 1000.0f;
-            const float d2 = std::pow (2.0f, s.delay2) * 1000.0f;
-            if (lanes <= 1)
-                return d1;
-
-            const float average = (d1 + d2) * 0.5f;
-            const float t = (float) i / (float) (lanes - 1);
-            return d1 + (average - d1) * t;
-        }
-
-        //  Where the window starts: the left end of the shortest sweep on the
-        //  line, rounded *down* to a whole octave. The left end was the bigger
-        //  half of the problem - the old fixed 1 ms spent the first 54% of the
-        //  band on delays no setting ever enters.
-        //
-        //  No air taken off this end, unlike the right one: the octave rounding
-        //  already leaves up to a factor of two, and subtracting 6% more here
-        //  pushed 16.95 ms down from an octave of 16 to one of 8 - a whole
-        //  octave of empty axis, bought with a rounding error.
-        float axisLoFor (const Settings& s) const
-        {
-            const int lanes = juce::jlimit (1, kMaxVoices, s.voices);
-            const float swing = s.depth * kMaxDepthSec * 1000.0f;
-            float lo = kMaxMs;
-            for (int i = 0; i < lanes; ++i)
-                lo = juce::jmin (lo, baselineMsIn (s, i, lanes) + 0.5f * swing);
-
-            return juce::jmax (kMinMs, snapOctave (lo * 0.97f, false));
-        }
-
-        //  ...and where it ends: the right end of the longest sweep, plus air,
-        //  snapped up. One octave minimum, so a window is never a single line of
-        //  grid with everything piled on it.
-        //
-        //  The ceiling stays at 64 ms rather than "whatever looks nice", because
-        //  a base of 20 ms with depth 1 really does put a line at 65 ms, and a
-        //  picture that clamps its own drawing is a picture that lies about
-        //  where the line is.
-        float axisHiFor (const Settings& s, float lo) const
-        {
-            const int lanes = juce::jlimit (1, kMaxVoices, s.voices);
-            const float swing = s.depth * kMaxDepthSec * 1000.0f;
-
-            float content = 0.0f;
-            for (int i = 0; i < lanes; ++i)
-                content = juce::jmax (content, baselineMsIn (s, i, lanes) + 1.5f * swing);
-
-            const float hi = snapOctave (content * 1.03f, true);
-            return juce::jmin (juce::jmax (hi, snapOctave (lo * 2.0f, true)), kMaxMs);
-        }
-
-        //  A window end, snapped to a quarter of an octave. It used to snap to
-        //  whole octaves, which is one label per doubling and a ruler anyone can
-        //  read - and it cost up to a whole octave of empty band at *each* end.
-        //  Measured on the shipped default (11.7..16.3 ms of content): the window
-        //  came out 8..32, so half an octave of sound sat in the middle of two
-        //  octaves of band, four sources 15px apart in a strip 1050 wide. Quarter
-        //  octaves waste at most 19% of a doubling, and the 4x the sources gain
-        //  in spread is the difference between a clump and a field.
-        //
-        //  The ends are no longer powers of two, so the ruler labels them with
-        //  their own value ("12 ... 17 ms") and prints the octaves wherever one
-        //  falls inside. A chorus does not care that its axis begins on 16.
-        static float snapOctave (float ms, bool up)
-        {
-            const double q = std::log2 ((double) juce::jmax (1.0e-3f, ms)) * 4.0;
-            const double snapped = (up ? std::ceil (q) : std::floor (q)) / 4.0;
-            return (float) std::pow (2.0, snapped);
-        }
-
-        //  Kept for the one caller that wants the window as a pair.
-        float axisTarget (const Settings& s) const
-        {
-            const float lo = axisLoFor (s);
-            return axisHiFor (s, lo);
         }
 
         std::string gatePrefix_;
