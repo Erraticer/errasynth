@@ -21618,8 +21618,6 @@ namespace osui
                 }
             }
         }
-            }
-        }
 
         int chipAt (juce::Point<float> p) const { return chips_.at (p); }
 
