@@ -1994,11 +1994,11 @@ namespace fxpedals
                 };
             }
 
-            //  And the per-cell gates, one level down (CellGate): the flanger
-            //  declares a Hz dial and a division list in the same slot and the
-            //  source decides which one is the rate. Suffix-matched, like every
-            //  other name comparison in this file, so a gate never has to know
-            //  the pedal's prefix.
+            //  And the per-cell gates, one level down (CellGate): the flanger's
+            //  free-rate dial is drawn only while the source is Seconds, and
+            //  taken away under Tempo, where nothing reads it. Suffix-matched,
+            //  like every other name comparison in this file, so a gate never
+            //  has to know the pedal's prefix.
             for (const auto& gate : groupSpec.cellGates)
             {
                 if (! juce::String (name).endsWith (juce::String ("_") + gate.param))

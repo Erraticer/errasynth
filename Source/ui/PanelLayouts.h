@@ -37,13 +37,15 @@ namespace osui
     //  (TempoChooser::process, vital-src/src/synthesis/framework/operators.cpp
     //  :316-344): the Hz dial while the source is Seconds, the beat division
     //  while it is Tempo / Dotted / Triplets. Until 2026-11-21 the drawer
-    //  offered only the Hz dial, so on the engine's *default* setting - sync is
-    //  1, Tempo - the RATE knob turned and nothing happened, and the division
-    //  it was actually reading existed only in the picture's head row.
+    //  offered the Hz dial unconditionally, so on the engine's *default*
+    //  setting - sync is 1, Tempo - the RATE knob turned and nothing happened,
+    //  and the division it was actually reading existed only in the picture's
+    //  head row.
     //
-    //  So both are declared here and exactly one is drawn, in the same slot:
-    //  a dial in free mode, a list of divisions otherwise. Both are captioned
-    //  RATE, because whichever one is in the cell *is* the rate.
+    //  So the dial is gated on the source being Seconds. The division does not
+    //  move into the drawer beside it: the head-row chip already opens all
+    //  eleven, and a list of them a few hundred pixels from a chip saying the
+    //  same word is the duplication this page spent 2026-11-20 undoing.
     //
     //  `param` is the cell's own tail, matched the way every other name in this
     //  file is (suffix, underscore-anchored); `gateParam` is a FULL control name,
@@ -81,10 +83,10 @@ namespace osui
 
         //  Per-cell gates, applied on top of the group's - see CellGate above.
         //  A group gate answers "is this row of dials offered at all"; these
-        //  answer "which of these two dials is the one the engine reads". The
-        //  count of *drawn* cells stays fixed, which is the point: the drawer
-        //  reflows every time a gate flips (FxDetail::applyGates), so a cell
-        //  that swapped out for another in the same slot costs no geometry.
+        //  answer "does the engine read this one parameter right now". Cells
+        //  that leave are not replaced: the drawer reflows (FxDetail::
+        //  applyGates), so four cells are two columns and five are three -
+        //  both look deliberate, which is the whole reason not to leave a hole.
         std::vector<CellGate> cellGates;
     };
 
@@ -1056,39 +1058,38 @@ namespace osui
     inline Layout flangerLayout()
     {
         const std::string p = "flanger_";
-        //  Six cells are declared and five are drawn. `sync` left the drawer on
-        //  2026-11-20 - it is the SOURCE chip in the comb picture's head row now
-        //  (FxCombView, the strip the phase rail sits in) - but `tempo` did not
-        //  come back with it, and that was the mistake: the head row can *read*
-        //  the division off a chip, it cannot offer eleven of them under a
-        //  pointer, so the one control that decides the flanger's speed on the
-        //  engine's default setting had no knob anywhere.
+        //  Five cells, and on Tempo / Dotted / Triplets it is four.
         //
-        //  So the rate is two cells in one slot, gated on `flanger_sync`:
-        //      sync 0 (Seconds / FREE)        -> `frequency`, a Hz dial
-        //      sync 1..3 (Tempo/Dotted/Triplet) -> `tempo`, the division list
-        //  Exactly one is drawn, so the row is five cells in five columns either
-        //  way and the swap costs no geometry (CellGate; FxDetail::applyGates
-        //  reflows on every flip). Both are captioned RATE, because whichever
-        //  one is in the cell is the rate - same rule the LFO dock follows.
+        //  `sync` and `tempo` both left the drawer for the comb picture's head
+        //  row on 2026-11-20 (FxCombView, the strip the phase rail sits in), and
+        //  both were read as read-outs only - which was half right. A head-row
+        //  chip is a control: `openList()` gives it the engine's own label table
+        //  and a click puts all eleven divisions under the pointer. So the
+        //  division was never unreachable.
         //
-        //  This is where the RATE knob stopped being dead. On a fresh instance
-        //  the engine is Tempo at 1/4, so the old drawer showed a dial whose
-        //  parameter nothing read, a few hundred pixels from a head row that
-        //  said so.
+        //  What *was* unreachable is the other half of the same parameter: the
+        //  free-running Hz. `flanger_frequency` kept its dial, and that dial was
+        //  dead on the engine's own default (sync = 1, Tempo) because
+        //  TempoChooser::process only reads it when sync is 0. So the drawer
+        //  showed a knob that did nothing, next to a chip that said why.
+        //
+        //  The fix is to hide it, not to swap a division list into its place:
+        //  the drawer already had that fight once (2026-11-20, "the drawer said
+        //  Tempo Dotted and 4/1 a few hundred pixels to the right of chips
+        //  saying the same thing"). Free mode gets five cells and a live RATE
+        //  dial; Tempo gets four and no rate cell at all, which is honest - the
+        //  rate is the chip, and the chip is a menu.
         //
         //  One group rather than RATE + SHAPE, for the reason phaserLayout()
-        //  gives: five cells on two rows is three columns, and as 1 + 4 the free
-        //  rate sits alone at the head of a column with a hole under it - a
-        //  drawer that reads as something missing rather than as spacing. The
-        //  group names were never drawn on this band anyway:
+        //  gives: as 1 + 4 the rate sits alone at the head of a column with a
+        //  hole under it - a drawer that reads as something missing rather than
+        //  as spacing. The group names were never drawn on this band anyway:
         //  bandShowsGroupHeaders is the compressor's alone.
         return {
-            { "SHAPE", withPrefix (p, { "frequency", "tempo", "center", "mod_depth",
-                                        "feedback", "phase_offset" }), 5,
+            { "SHAPE", withPrefix (p, { "frequency", "center", "mod_depth", "feedback",
+                                        "phase_offset" }), 5,
               {}, {},
-              { { "frequency", "flanger_sync", { 0 } },
-                { "tempo",     "flanger_sync", { 1, 2, 3 } } } },
+              { { "frequency", "flanger_sync", { 0 } } } },
         };
     }
 
