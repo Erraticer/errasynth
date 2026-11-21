@@ -1953,10 +1953,16 @@ namespace osui
                 //    "峰值"就是波形本身 —— 直接画是一串锯齿（用户截图里那串 V），
                 //    压制根本看不出来。改成滑窗内的**均方根**：正弦的每格峰值²
                 //    在整周期上的均值是常数，所以持续音变成一条平线，压制的起伏
-                //    原样留着。窗宽取周期的 5%（上限 40 ms），相对模糊量恒定。
+                //    原样留着。
+                //
+                //    窗宽 = 周期的 5%，上限 80 ms。★ 上限是给慢档留的：1/1 一个
+                //    周期两三秒，5% 就是 150 ms，而窗口总共才 480 列 —— 一列
+                //    6 ms 还不到一个低音周期，不糊一下全是纹理。80 ms 在 1/1 上
+                //    只占 3% 宽，下陷本身（周期的 2%~75%）照样看得见；
+                //    1/16（125 ms）那边 5% 才 6 ms，根本碰不到上限。
                 const double periodSec  = periodBuckets * (double) tr.decim
                                             / juce::jmax (1.0, tr.sampleRate);
-                const double winSec     = juce::jmin (0.040, 0.05 * periodSec);
+                const double winSec     = juce::jmin (0.080, 0.05 * periodSec);
                 const double colsPerSec = (double) (cols - 1) / juce::jmax (1.0e-6, periodSec);
                 const int    rad        = juce::jlimit (1, juce::jmax (1, cols / 6),
                                                        (int) std::round (winSec * colsPerSec * 0.5));
