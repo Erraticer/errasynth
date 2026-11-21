@@ -13507,8 +13507,10 @@ namespace osui
         {
             EngineView::setEditable (on);
             setIdleTip (on ? "Drag a stone out along its ray for its delay; the post"
-                             " in the middle is the depth; the dot on the feedback"
-                             " curve is its centre and its width; the wheel is the rate"
+                             " in the middle is the depth and how many voices"
+                             " (sideways, or the wheel on it); the dot on the"
+                             " feedback curve is its centre and its width; the"
+                             " wheel anywhere else is the rate"
                            : "One stone per delay read head - eight of them - and the"
                              " bead on each is where that head is right now");
         }
@@ -13529,6 +13531,7 @@ namespace osui
                 return;
             }
 
+            voiceAccum_ = 0.0f;         // a new drag, a new count
             EngineView::mouseDown (e);
         }
 
@@ -13616,6 +13619,61 @@ namespace osui
                                              + "  spread " + juce::String (bs, 3) + " -> "
                                              + juce::String (engineRawValue (proc_, spr), 3)
                                        : juce::String ("  band none")));
+
+                //  ...and the post's two count gestures, which are the ones a
+                //  hand has no way to test on this machine: the wheel picks a
+                //  whole voice, a sideways drag picks another, and a stone's
+                //  wheel still turns the rate. Driven from the floor, because at
+                //  four voices both count gestures have nowhere to go and the
+                //  trace would read "stays" for a picture that works.
+                const std::string voi = gatePrefix_ + "voices";
+                const std::string frq = gatePrefix_ + "frequency";
+                const float v0 = engineRawValue (proc_, voi);
+                const float f0 = engineRawValue (proc_, frq);
+
+                //  The post cannot be found by the index `post` above: dropping
+                //  the count one voice rebuilds the grab list (two stones, not
+                //  eight), so that index now names a stone - or nothing at all.
+                //  It is looked up by what it *is* instead: the only mark here
+                //  with a down axis. First written with the stale index, and the
+                //  trace read "wheel stays 1" for a picture that works.
+                auto postIndex = [this]
+                {
+                    for (int i = 0; i < (int) grabs().size(); ++i)
+                        if (! grabs()[(size_t) i].axes.down.empty())
+                            return i;
+                    return -1;
+                };
+
+                stepVoices (-kMaxVoices);
+                const int low = juce::roundToInt (engineRawValue (proc_, voi));
+
+                const int p0 = postIndex();
+                const bool wheelUp = p0 >= 0 && wheelGrab (p0, 1);
+                const int  afterWheel = juce::roundToInt (engineRawValue (proc_, voi));
+
+                voiceAccum_ = 0.0f;
+                const int p1 = postIndex();
+                const bool dragUp = p1 >= 0 && moveGrab (p1, { 24, 0 });
+                const int  afterDrag = juce::roundToInt (engineRawValue (proc_, voi));
+
+                const bool stoneMoved = wheelGrab (0, -1);
+
+                moddrag::trace ("selftest  voices " + juce::String (low)
+                                + " wheel " + (wheelUp ? "-> " : "stays ")
+                                + juce::String (afterWheel)
+                                + " drag " + (dragUp ? "-> " : "stays ")
+                                + juce::String (afterDrag)
+                                + "  rate " + juce::String (f0, 3) + " -> "
+                                + juce::String (engineRawValue (proc_, frq), 3)
+                                + (stoneMoved ? " (stone)" : " (stone stuck)"));
+
+                //  And back to the patch's own numbers before anything else
+                //  reads them: this block runs inside syncFromEngine.
+                if ((int) juce::roundToInt (v0) != afterDrag)
+                    stepVoices (juce::roundToInt (v0) - afterDrag);
+                if (stoneMoved)
+                    fxview::nudge (proc_, frq, f0 - engineRawValue (proc_, frq));
             }
 
             if (moddrag::traceEnabled() && isShowing())
@@ -13727,6 +13785,34 @@ namespace osui
             //  the rings that used to be could only ever encode the rate, and a
             //  drawn rate beside a measured delay is the kind of mixture that
             //  made this view unreadable in the first place.
+
+            //  ---- the signal behind the curve --------------------------------
+            //
+            //  The same faint FFT the EQ and the F.FX pedal draw, and for the
+            //  same reason: cutoff and spread are one shape on screen and one
+            //  tone in the room, and a player setting a feedback filter is
+            //  listening for where the repeats lose their top. The transform is
+            //  fxview::SpectrumScope - one implementation, three callers.
+            //
+            //  Asked here, before the early return, because the signal moves on
+            //  every tick whether or not a parameter did; `live` is the caller's
+            //  "on screen and big enough", so the chain card's 89px copy and a
+            //  band too narrow for the curve both report false and never spend a
+            //  transform. The pedal's own on/off is deliberately not in it: a
+            //  bypassed chorus is exactly when the spectrum says whether the
+            //  pedal is worth switching in.
+            {
+                auto specArea = plot_;
+                specArea.removeFromTop (kHeadH);
+                const auto panel = bandPanel (specArea);
+                if (spectrum_.update (proc_,
+                                      isShowing()
+                                          && panel.getWidth()
+                                                 >= fxview::SpectrumScope::kMinWidth,
+                                      "chorcurve"))
+                    repaint();
+            }
+
             if (s.sameAs (shown_))
                 return;
 
@@ -13854,11 +13940,18 @@ namespace osui
             k.rx = juce::jmin (k.rx, juce::jmax (8.0f, area.getWidth() * 0.5f - margin));
             k.cy = area.getBottom() - k.ry - 3.0f;
 
-            //  0.32 of the band is what keeps the box's own aspect when the band
-            //  is narrower than 668 - the drawer's width - and 214 is the size
-            //  the curve was drawn at before the ring moved. 130 is where the
+            //  ★ 0.34, and the cap raised 214 -> 340 (erra, 2026-11-21: "抽屉
+            //  不展开的情况下感觉空的地方太大了，是不是可以给一部分给我们的
+            //  曲线").  At the closed drawer's 968 the old cap held the box at
+            //  214 and left 191px of air between the last stone and it - air the
+            //  ring could not use either, because `rx` is already against its
+            //  5.6:1 cap. The extra 115px go to the curve, which is also where
+            //  the signal behind it is drawn now (SpectrumScope wants 200).
+            //
+            //  0.34 of the band keeps the box's own aspect when the band is
+            //  narrower than 668 - the drawer's width - and 130 is where the
             //  decade grid plus a readable curve stops being a scribble.
-            float curveW = juce::jmin (214.0f, area.getWidth() * 0.32f);
+            float curveW = juce::jmin (340.0f, area.getWidth() * 0.34f);
             const bool withCurve = curveW >= 130.0f
                                    && 2.0f * k.rx + 2.0f * margin + curveW + 12.0f
                                           <= area.getWidth();
@@ -14074,13 +14167,37 @@ namespace osui
             if (! ax.across.empty() && ! ax.down.empty())
                 return fxdrag::apply (ax, delta, bandPanel (area), proc_);
 
+            //  The post is the one grab with a single axis *and* a count: up and
+            //  down is the depth, left and right picks how many voices swing on
+            //  it. Stepped, not swept - one voice per 10px - because the count is
+            //  an integer (chorus_module.h:27) and a swept write would leave the
+            //  dial and the ring agreeing on 2.4 of something there are four of.
+            //  The remainder is kept in `voiceAccum_`, so a slow hand that moves
+            //  three pixels at a time still reaches the next voice.
             if (! ax.down.empty())
             {
-                //  The post: the parameter's whole travel over 80% of the band,
-                //  so the full range is one pull away and a slip does not take
-                //  it to zero.
-                const float ht = juce::jmax (1.0f, area.getHeight() * 0.8f);
-                return fxview::nudge (proc_, ax.down, -(float) delta.y / ht);
+                bool moved = false;
+
+                if (delta.x != 0)
+                {
+                    voiceAccum_ += (float) delta.x;
+                    const int whole = (int) (voiceAccum_ / 10.0f);
+                    if (whole != 0)
+                    {
+                        voiceAccum_ -= 10.0f * (float) whole;
+                        moved = stepVoices (whole) || moved;
+                    }
+                }
+
+                //  The parameter's whole travel over 80% of the band, so the full
+                //  range is one pull away and a slip does not take it to zero.
+                if (delta.y != 0)
+                {
+                    const float ht = juce::jmax (1.0f, area.getHeight() * 0.8f);
+                    moved = fxview::nudge (proc_, ax.down, -(float) delta.y / ht) || moved;
+                }
+
+                return moved;
             }
 
             if (ax.across.empty())
@@ -14107,20 +14224,67 @@ namespace osui
             return fxview::nudge (proc_, ax.across, octaves);
         }
 
-        //  The wheel on any stone is the LFO's speed. It is the one number on
+        //  The wheel on a stone is the LFO's speed. It is the one number on
         //  this pedal with no place on the ring: delay and depth are distances,
         //  rate is how fast the beads climb, and a picture of a position cannot
         //  carry a velocity. 0.08 per step is roughly 6% of the parameter's
         //  9-octave range - fine enough to tune a chorus, coarse enough to cross
         //  it in a single flick.
+        //
+        //  The post is the exception, and it is the one erra asked for
+        //  (2026-11-21): "中心圆点滚轮希望是可以控制 voices 的". Voices is a
+        //  *number of things* - eight stones are four voices twice - so the mark
+        //  that stands at the middle of them picks it, one notch per voice.
         bool wheelGrab (int h, int steps) override
         {
             if (h < 0 || h >= (int) grabs().size())
                 return false;
+
+            if (! grabs()[(size_t) h].axes.down.empty())
+                return stepVoices (steps);
+
             if (! fxview::nudge (proc_, gatePrefix_ + "frequency", (float) steps * 0.08f))
                 return false;
             syncFromEngine();
             return true;
+        }
+
+        //  One voice per call, clamped to what the parameter holds and rounded
+        //  before it is written: `chorus_voices` is a count, and a control that
+        //  is handed 2.4 will read back 2 but *store* 2.4 until something else
+        //  writes it - which the ring, the dial and the trace would then all
+        //  disagree about.
+        bool stepVoices (int steps)
+        {
+            if (steps == 0)
+                return false;
+
+            const std::string name = gatePrefix_ + "voices";
+            const auto* d = detailsFor (name);
+            if (d == nullptr)
+                return false;
+
+            const int now = juce::roundToInt (engineRawValue (proc_, name));
+            const int next = juce::jlimit (juce::roundToInt (d->min),
+                                           juce::roundToInt (d->max), now + steps);
+            if (next == now)
+                return false;
+
+            proc_.setControlValue (name, (vital::mono_float) next);
+            syncFromEngine();
+            return true;
+        }
+
+        //  What the wheel does on each mark, for the tooltip the base class
+        //  builds ("drag to move X, ..."). Every other picture on this page
+        //  says it here rather than in a caption.
+        juce::String handleTip (int h) override
+        {
+            if (h < 0 || h >= (int) grabs().size())
+                return {};
+            if (! grabs()[(size_t) h].axes.down.empty())
+                return "wheel for voices, drag sideways for the count";
+            return "wheel for rate";
         }
 
         //  ---- the head row ---------------------------------------------------
@@ -14386,10 +14550,13 @@ namespace osui
             }
 
             // ---- the post in the middle ---------------------------------------
-            //  mod_depth is the one number every stone shares, so it gets the one
-            //  place that belongs to none of them. Its height is the swing the
-            //  beads travel over, and it is the only vertical handle on the view:
-            //  depth is the only number here that is not a distance along a ray.
+            //  The two numbers every stone shares get the one place that belongs
+            //  to none of them: its *height* is the swing the beads travel over
+            //  (mod_depth, the only vertical axis here that is not a distance
+            //  along a ray), and its *count* is the number of voices - the pips
+            //  on its cap, which is also what a horizontal drag and the wheel
+            //  move (erra, 2026-11-21: "voices 是一个挺重要的参数，希望也可以
+            //  加上图形交互 ... 中心圆点滚轮希望是可以控制 voices 的").
             {
                 const float hd = depthPostHeight (depth01);
                 g.setColour (accent_.base.withAlpha (0.12f * alpha));
@@ -14398,6 +14565,37 @@ namespace osui
                 g.fillRect (juce::Rectangle<float> (k.cx - 0.8f, k.cy - hd, 1.6f, hd));
                 g.setColour (accent_.base.withAlpha (0.90f * alpha));
                 g.fillEllipse (k.cx - 2.6f, k.cy - hd - 2.6f, 5.2f, 5.2f);
+
+                //  The pips. One per voice that *could* be there, filled up to
+                //  the count: filled/hollow reads as "three of four" without a
+                //  number, and the row is wide enough to be a handle but narrow
+                //  enough to stay inside the dot's own hit radius (12px), so the
+                //  wheel and the drag land on the same mark.
+                if (labels)
+                {
+                    const int n = juce::jlimit (1, kMaxVoices, shown_.voices);
+                    const float pipW = 3.4f, pipGap = 2.2f;
+                    const float totalW = (float) kMaxVoices * pipW
+                                         + (float) (kMaxVoices - 1) * pipGap;
+                    float px = k.cx - totalW * 0.5f;
+                    const float py = k.cy - hd - 8.6f;
+
+                    for (int i = 0; i < kMaxVoices; ++i)
+                    {
+                        const juce::Rectangle<float> pip (px, py, pipW, 2.4f);
+                        if (i < n)
+                        {
+                            g.setColour (accent_.tip.withAlpha (0.92f * alpha));
+                            g.fillRect (pip);
+                        }
+                        else
+                        {
+                            g.setColour (accent_.base.withAlpha (0.34f * alpha));
+                            g.drawRect (pip, 0.8f);
+                        }
+                        px += pipW + pipGap;
+                    }
+                }
             }
 
             // ---- the stones ----------------------------------------------------
@@ -14484,6 +14682,23 @@ namespace osui
                 //  it here exactly as it does under the floor.
                 g.setColour (accent_.base.withAlpha (0.035f * alpha));
                 g.fillRoundedRectangle (panel.expanded (1.0f), 3.0f);
+
+                //  The signal, on top of the plate and under everything else:
+                //  context for the shape, not a second shape. Same axis as
+                //  bandPath (the page's 20Hz..20kHz), same +6..-78 dBFS window
+                //  as every other spectrum on the page - see SpectrumScope.
+                //
+                //  2.6, the delay strip's number: 256 columns over 327px is
+                //  1.3px a column, and there each column can only reach a single
+                //  FFT bin, so the drawing reads as a comb of one-pixel spikes
+                //  rather than as a spectrum (measured here 2026-11-21 on a held
+                //  C3/G3/C4). Asking for 2.6px makes the draw take the loudest
+                //  of each pair.
+                //
+                //  And no outline, the phaser's choice: this curve is a smooth
+                //  1.2px line, and 128 outlined columns behind it read as a
+                //  second, noisier curve rather than as the signal underneath.
+                spectrum_.draw (g, panel, panel.getBottom(), accent_.base, 2.6f, false);
 
                 //  The decade grid and the 0dB line every other frequency picture
                 //  on this page draws, so the curve is read on a scale the eye
@@ -14723,6 +14938,17 @@ namespace osui
 
         bool selftest_ = false;        // the drag chain, once
         bool chipsChecked_ = false;    // ...and the head row's, once
+
+        //  The signal behind the feedback filter's curve. Geometry and numbers
+        //  are fxview::SpectrumScope's; this object only remembers the columns
+        //  between frames. Off by width, not by a flag: see syncFromEngine.
+        fxview::SpectrumScope spectrum_;
+
+        //  Leftover pixels of a horizontal drag on the post, so a slow hand that
+        //  moves 3px at a time still reaches the next voice. Reset on every
+        //  press (mouseDown) - a drag that starts over must not inherit the last
+        //  one's remainder.
+        float voiceAccum_ = 0.0f;
     };
 
     // ---- an equaliser's worth of corners ------------------------------------

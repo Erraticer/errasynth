@@ -875,19 +875,27 @@ namespace osui
     //
     //  The order is the pairs. Three of the four columns are the pairs the
     //  engine actually has - (delay_1, delay_2) is one line's two arms,
-    //  (feedback, cutoff) is the loop's amount and its darkness,
-    //  (voices, mod_depth) is how many voices and how far they travel - and the
-    //  fourth is the two numbers that have no partner, `frequency` and
-    //  `spread`. Written in this order because the packing is column-major:
-    //  entries 2k and 2k+1 land one above the other, so this list *is* the two
-    //  rows, interleaved.
+    //  (voices, mod_depth) is how many voices and how far they travel, and
+    //  (cutoff, spread) is the feedback filter's centre and its width, which
+    //  is one band and is drawn as one curve on the picture. The fourth is
+    //  `feedback` and `frequency`, the loop's amount and the rate it runs at.
+    //  Written in this order because the packing is column-major: entries 2k
+    //  and 2k+1 land one above the other, so this list *is* the two rows,
+    //  interleaved.
+    //
+    //  ★ cutoff and frequency swapped places (erra, 2026-11-21: "cutoff 和
+    //  spread 上面的旋钮换个位置，希望这俩在竖直方向挨着，因为这两个功能很
+    //  相关"). The two red boxes in his screenshot were the band's centre and
+    //  its width, and they stood a column apart with DELAY 2 between them;
+    //  `frequency` is the one dial here with no partner at all, so it is the
+    //  one that moves up to sit under `feedback`.
     inline Layout chorusLayout()
     {
         const std::string p = "chorus_";
         return {
-            { "CHORUS", withPrefix (p, { "frequency", "spread",
+            { "CHORUS", withPrefix (p, { "cutoff",    "spread",
                                          "delay_1",   "delay_2",
-                                         "feedback",  "cutoff",
+                                         "feedback",  "frequency",
                                          "voices",    "mod_depth" }), 8 },
         };
     }

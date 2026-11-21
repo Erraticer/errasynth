@@ -3013,3 +3013,102 @@ filterwheel        filter_fx_blend = 0.0800  notch 0.0400      ← 一次真滚�
 filterwheelcheck-notch filter_fx_blend = 0.0400  notch 0.0400  ← 自检那一格
 filterwheelcheck   filter_fx_blend  0.0000 -> 0.0400  step 0.0400  moved 1
 ```
+
+## §36 CHOR：cutoff 挪到 spread 头上、曲线变宽并带频谱、中心点滚轮调 voices
+
+erra 2026-11-21 的四条，一条一条对：
+
+| 说了什么 | 改了什么 |
+|---|---|
+| 「这两个标红框的应该在同一竖列」→ 追问后：「cutoff 和 spread 上面的旋钮换个位置，希望这俩在竖直方向挨着」 | `chorusLayout` 里 `cutoff` 与 `frequency` 互换：第 1 列变成 CUTOFF/SPREAD，`frequency` 落到 FEEDBACK 下面（36.1） |
+| 「曲线那边能不能有波形显示（之前 eq、filter 都做过的那种）」 | 曲线盒里叠 `fxview::SpectrumScope`，主总线 FFT（36.2） |
+| 「抽屉不展开时空的地方太大，给一部分给曲线」 | 曲线宽度 214 → 0.34·带宽（968 时 327），多出来的宽度全给曲线（36.3） |
+| 「voices 挺重要，希望加图形交互；中心圆点滚轮控制 voices」 | 立柱顶上四个 pip = voices，横向拖 10px 一个、滚轮一格一个（36.4） |
+
+### 36.1 旋钮：一列必须是**一对**
+
+抽屉按列填充（`drawercells` 实测 4×2、8 格零空格），所以 8 个参数 = 4 列 × 2 行，
+**每列天然是一对**。改前是
+
+```
+FREQ / SPREAD     DELAY 1 / DELAY 2     FEEDBACK / CUTOFF     VOICES / DEPTH
+```
+
+`cutoff` 与 `spread` 是同一个带（中心 + 宽度，图上就是那一条曲线），却隔着一列
+DELAY 2。交换 `cutoff` 与 `frequency` 之后：
+
+```
+CUTOFF / SPREAD   DELAY 1 / DELAY 2     FEEDBACK / FREQ       VOICES / DEPTH
+```
+
+`frequency` 是这里唯一**没有搭档**的数（LFO 速率），所以它是唯一该让位的那个。
+代价写在明处：FREQ 从左上角（抽屉最显眼的位置）挪到 FEEDBACK 下面；TEMPO 下压暗
+的规则不受影响（按参数名，不按格子）。
+
+### 36.2 频谱：一条曲线盒里的第三份 FFT
+
+`fxview::SpectrumScope` 的第三个 caller（EQ、F.FX 之后）。位置在底板之后、网格之前，
+所以曲线与 0dB 线仍然读在最上面。三个决定：
+
+- `live = isShowing() && panel.width >= kMinWidth(200)`：链上小卡（89px）与"放不下曲线"
+  的窄带都报 false，不去花一次 8192 点变换。踏板 on/off **不进**这个条件——bypass 时
+  正是要看信号的时候（EQ 的同一条理由）。
+- **minPitch 2.6**：327px 上 256 列是 1.3px 一列，一列只够一个 FFT bin，画出来是一排
+  一像素的刺（实测，和弦 C3/G3/C4）。按延迟条的先例传 2.6，取每组最响的那个。
+- **outline=false**：这条曲线本身是 1.2px 的平滑线，128 根带轮廓的柱子在其背后读起来
+  像第二条更毛的曲线；关掉之后是纯填充，才回到"背景波形"的位置。PHAS 是同一个取舍。
+
+### 36.3 空白：给曲线，不给环
+
+§33.3 把环居中在"曲线之外那块地"里，968 上得到 `左 179 / 环–曲线 191 / 右 8`。
+环已经吃不下更多（`rx` 卡在 5.6:1），那 191px 只能给曲线：
+
+| 视口 | 环 | 曲线 | 左 / 环–曲线 / 右 |
+|---|---|---|---|
+| 968（抽屉关）改前 | 367±185（182..552） | 214×83 at 743 | 179 / 191 / 8 |
+| 968 改后 | **310±185（125..495）** | **327×83 at 629** | **125 / 134 / 12** |
+| 668（抽屉开）改前 | 218±185（33..403） | 211×83 at 445 | 33 / 42 / 9 |
+| 668 改后 | **211±185（26..396）** | **225×83 at 431** | **26 / 35 / 12** |
+
+曲线从"右边一条小条"变成与环同量级的一块，左侧留白从 179 降到 125。上限 340 是防
+"宽屏变成一张曲线旁边挂个环"，下限仍是 130。
+
+### 36.4 voices：pip + 横向拖 + 滚轮，都在中心立柱上
+
+`chorus_voices` 是 1..4 的**计数**，原来只能靠旋钮改；图上只有"石头数量"这一个被动
+表示（一块石头 = 一个声道的一次读取，`stones = voices × 2`）。现在立柱是三合一的：
+
+| 手势 | 写什么 |
+|---|---|
+| 上下拖 | `mod_depth`（原有，高度 = 摆动幅度） |
+| 左右拖（10px/声部） | `chorus_voices`，取整后写入 |
+| 滚轮（一格/声部） | 同上 |
+| 石头上的滚轮 | 仍是 `frequency`（速率） |
+
+- **pip**：立柱顶端 `kMaxVoices` 个 3.4×2.4 短横，实心 = 已用。4 个一共 20.2px 宽，
+  落在 dot 自身 12px 命中半径内，所以"滚轮"和"拖"打的是同一个记号。
+- **必须取整**：写 2.4 给 `setControlValue` 也能被引擎读成 2，但控制里留着 2.4，
+  旋钮/环/trace 三处会各自说话。`stepVoices` 先 `roundToInt` 再 `jlimit(min,max)`。
+- **`voiceAccum_`**：慢手一次只动 3px 也要能到下一个声部，余数留在成员里，按下的
+  那一下（`mouseDown`）清零，免得上一拖的余数算到下一拖。
+
+自检（`ERRA_FX_SELFTEST=1`，走真 `wheelGrab`/`moveGrab`）：
+
+```
+selftest  voices 1 wheel -> 2 drag -> 4  rate -3.000 -> -3.080 (stone)
+```
+
+⚠ **坑**：自检里不能沿用上面算好的 `post` 下标。把声部数从 4 降到 1 会重建抓取表
+（8 块石头变 2 块），那个下标此刻指向石头或越界 ⇒ 读出来是"wheel stays 1"，
+看着像滚轮坏了。改成按"唯一一个 down 轴"去找（`postIndex()`），第二次跑就对了。
+
+顺带：`handleTip` 补上"wheel for voices, drag sideways for the count" / "wheel for rate"，
+`setIdleTip` 的可编辑版本也提到立柱的两个手势。
+
+### 36.5 抓图脚本补了 `--note`
+
+频谱在静音时是空的，而"空背景"与"坏掉的背景"在截图上长得一样。`_ws/_pedal_shot.py`
+加了可重复的 `--note 48 --note 55 --note 60`（`ControlServer_Note.cpp:83` 的 `note on`），
+按下之后等 `--wait` 再抓。三张验收图都是这样拍的：
+`_ws/shots_g3/chk_spec4.png`（默认）、`chk_open2.png`（抽屉开）、`chk_v2.png`
+（voices=2 + cutoff 72 + spread 0.45：4 块石头、2 实 2 空 pip、窄带圆顶）。
