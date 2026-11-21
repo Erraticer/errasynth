@@ -2928,3 +2928,88 @@ detaildead  CHOR  cells 8  chorus_frequency=DEAD(chorus_sync 2.00 mask 30)  …
 **教训**：第一版采样算出两张图"完全相同"，是因为我按屏幕显示尺寸（1080 宽）取了
 坐标，而 PNG 是 1560 宽 —— 差 1.44 倍，框落在了左边的琴键上。抓图比对先确认
 `Image.size` 与肉眼坐标的倍率。
+
+## §35 F.FX 曲线上的滚轮：一格 = blend 的 2%
+
+### 35.1 为什么是 blend
+
+原先这颗点和别处一样，滚轮调的是**纵向轴**（`resonance`），一档 0.02。那是有理由的：
+共振只把峰抬高约 22px（125px 的图里），纵向拖拽天然粗，滚轮是唯一的细调。
+
+但 F.FX 的 blend 是**形态轴**（Serum 的 VAR）：改它，曲线**形状**变，而不是曲线上某个点变。
+而这台踏板整张脸就是那条曲线 ⇒ 滚轮落在形状上，比落在高度上更对。共振仍可拖拽，
+角上的 rail 照样一格一格地指示它。
+
+FILTER 页的合并列没有 blend，`wheelParam` 传空 ⇒ 仍然调 resonance，行为不变。
+
+### 35.2 命中区域：12px → 整张图
+
+基类的滚轮要和抓手共用一个命中测试（`grabAt`，12px 半径）。这张图**只有一个点**，
+12px 圆占整张脸 1.2%，其余 98.8% 看起来一样可编辑却什么都不响应 —— 这正是
+`grabsAnywhere()` 为拖拽解决过的问题。滚轮沿用同一个理由：图内任意位置都算命中。
+
+实测（`_ws/_ffx_wheel.py`，真鼠标注入）：
+
+```
+real wheel: sent 5, filterwheel lines 5
+    ('filter_fx_blend', '0.0400')   ← 0.00 起，每格 +0.04
+    ('filter_fx_blend', '0.0800')
+    ('filter_fx_blend', '0.1200')
+    ('filter_fx_blend', '0.1600')
+    ('filter_fx_blend', '0.2000')
+blend 0.0000 -> 0.2000   reso 0.5000 -> 0.5000
+```
+
+### 35.3 坑：`nudge` 加的是绝对值，不是范围的百分比
+
+第一版写 `nudge (…, 0.02f * steps)`，自检报 `0.0000 -> 0.0200`。
+`0.02` 对 `resonance`（0..1）是 2%，对 `filter_fx_blend`（0..2）只有 1%。
+改成按参数自身范围算：
+
+```cpp
+float notchFor (const std::string& name) const
+{ return kNotch * fxview::rangeOf (prefix_ + name); }   // kNotch = 0.02
+```
+
+复测 `0.0000 -> 0.0400`，与 blend 的 0..2 一致。
+
+### 35.4 自检：`filterwheelcheck`
+
+滚轮只在指针位于图上时响应，测试要瞄准就得移动桌面光标，而这不是这版该对使用者做的事。
+所以视图里放了一次性自检（与 chips 的 `selftest_` 同款）：第一次拿到 handle 时调
+**同一个** `wheelGrab(0, 1)`，把值写回，并输出
+
+```
+filterwheelcheck filter_fx_blend  0.0000 -> 0.0400  step 0.0400  moved 1
+```
+
+`wheelChecking_` 让它自己那行 `filterwheel` 写成 `filterwheelcheck-notch`，
+这样统计"真滚轮"的探针不会把排练算进去。
+
+★ 自检必须放在 `syncFromEngine` 的 **early return 之前**：设置没变的那一 tick 会直接
+return，而那是第一次之后的每一个 tick —— 放后面只在别的什么碰巧变化时才跑（实测漏跑）。
+
+### 35.5 放弃的一条路：alt + 滚轮调共振
+
+本来给共振留了 `alt` 修饰键。实测**按住任何修饰键时滚轮完全不产生 trace 行**
+（用 ctrl 做对照，同样 0 行），无法验证的第二个手势比没有更糟，删掉。
+
+### 35.6 抓图测试的两个坐标坑
+
+- trace 里 `detail ... view` 的矩形**不能**和 `detail screen` 相加当桌面坐标：
+  实测报出 `view 46 0 968 131` 落在 `detail screen 777x99` 里，组合出来的点离截图上
+  能看见的那个点差约 300px。
+- 判断"图在哪"靠截图：`ffx_wheel.png` 里曲线带在客户区 y≈440–606，dot 在 (614, 498)。
+  按客户区 50%/46.5% 瞄准可稳定命中；按 trace 算出来的点会落在踏板卡片上，
+  单击还会**改选中**、让 band 重排——表现为"坐标对了却还是滚不动"。
+- 真滚轮要窗口前台（`SetForegroundWindow` 对测试进程常被拒；先 `ShowWindow(SW_RESTORE)`
+  + ALT 轻拍 + `AttachThreadInput` 三连可拿到）。前台为 false 时同一坐标、同一代码，
+  trace 一行都没有。
+
+### 35.7 探针格式
+
+```
+filterwheel        filter_fx_blend = 0.0800  notch 0.0400      ← 一次真滚轮
+filterwheelcheck-notch filter_fx_blend = 0.0400  notch 0.0400  ← 自检那一格
+filterwheelcheck   filter_fx_blend  0.0000 -> 0.0400  step 0.0400  moved 1
+```
