@@ -2615,3 +2615,59 @@ selftest  delay_1 -9.000 -> -10.000   depth 0.500 -> 0.946
 修法在 `_ws/_pedal_shot.py::editor_window()`：等一个 client ≥ 600×400 的窗口，
 并且**resize 之后再取一次 handle**。同一条命令连跑两次就成 —— 这也是为什么它看起来
 是"偶发"。
+
+### 32.6 装机（13:06），以及一次"半套产物"
+
+12:57 erra 说装机，但先看到的是一套**拼出来的产物**：
+
+```
+12:54:12  Standalone
+12:56:13  VST3
+12:58:23  VST        ← 三条命令，三次 ninja，不是一次构建
+```
+
+中间还有一个 `ninja -j 8 -C C:/osb ErraSynth_VST` 在跑（pid 31468，12:56:17 起）——
+另一条线在共享树里分目标编。这就是 `C:/osb` 会出现"exe 新、dll 旧"的原因：
+它按目标各编各的，谁赶上哪个目标就更新哪个。**判据**：三个时间戳不是一次
+`_build3.ps1` 出来的（脚本会在 `_ws/_orch.log` 里留 `start` / 三条 `exit=` / `done`）。
+
+做法回到老规矩：等 ninja 清空 → `_ws\_build3.ps1 -BuildTree C:/osb` 自己重跑三目标。
+
+```
+start 12:58:41
+ErraSynth_Standalone exit=0 elapsed=143.7s
+ErraSynth_VST3       exit=0 elapsed=136.2s
+ErraSynth_VST        exit=0 elapsed=131.0s
+done 13:05:32          errorC=0  errorLNK=0
+```
+
+**注意**：源码同为 `d6e7933`，但重编出来的 md5 与 12:54–12:58 那批不同
+（`852d2383c6fc` → `0cccd4597b03` 等）。这是构建时间戳进二进制，不是源码差异；
+判"是不是同一版"要看 `head`，不要看 md5。
+
+装机走 `bash sync-build.sh`（main 树），`all destinations match the build output`：
+
+| 落点 | md5 前 12 位 |
+|---|---|
+| `D:/errasynth/ErraSynth.exe` | `0cccd4597b03` |
+| `D:/errasynth/ErraSynth.vst3` | `d06bc3224a73` |
+| `%LOCALAPPDATA%\…\Common\VST3\ErraSynth.vst3\…\ErraSynth.vst3` | `d06bc3224a73` |
+| `D:/errasynth/ErraSynth.dll` | `b66ff9cc7bd0` |
+
+备份 `.bak-1306`（四二进制 + `INSTALLED.json`）。`INSTALLED.json`：`head d6e7933`、
+`dirty false`、`build_tree C:/osb`、`installed_at 13:06:11`，`took_over_from` 补回 `ws/fx-g1`
+（脚本写 `null`；12:59 那次是 main 自己从 fx-g1 手里拿回来的，13:06 我覆盖的是 main，
+但真正被顶掉的外来者是 fx-g1）。
+
+**踩到的一个假警报**：拿 `md5sum <path>` 比对 `%LOCALAPPDATA%` 那条时报 `DIFF`，
+两个值一个带前导 `\`（`\d06bc3224a7`）。那是 `md5sum` 对含反斜杠路径加转义前缀，
+不是哈希不同。改 `md5sum < file` 复核，两个都是 `d06bc3224a73…`。
+
+**验收**：用已装 `D:/errasynth/ErraSynth.exe` 抓三张（`_ws/shots_g3/inst_*.png`）：
+
+- CHOR 默认：八块石头 + 右侧平线与点，读 `262 Hz / 8.0 oct each way`；
+- CHOR 窄带（`spread 0.22`, `cutoff 76`）：圆顶，`659 Hz / 1.8 oct each way`；
+- PHAS：紫色扫动带、`R`/`L` 标、端点竖线、`100 / 1k / 10k` 轴。
+
+后一张是顺带的正事：**fx-g1 的 PHAS 与我的 CHOR 落在同一个已装二进制里**，
+即 `d6e7933` 这次 merge 是好的。
