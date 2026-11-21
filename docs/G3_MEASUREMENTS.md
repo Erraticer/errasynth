@@ -3259,3 +3259,52 @@ selftest  voices 1 wheel -> 2 drag -> 4  rate -3.000 -> -3.080 (stone)
 
 ★ 没动 dB 窗口：0dB 在盒内的**相对**位置仍是 +24…−48 的 33%，所以 EQ / F.FX 那两张图
 的窗口一致性不受影响。改的是盒子本身（变高、上沿齐带区）。
+
+## §39 装机（§37/§38 版）：构建比装机早了 6 分钟，main 在这中间又长了两笔
+
+### 39.1 构建
+
+主树的编排日志 `main/_ws/_orch.log`：
+
+```
+main head     a0b147d   提交 19:48:11（= 6a8beea 的 merge）
+_build3.ps1   start 19:56:49
+              ErraSynth_Standalone exit=0 elapsed=155.9s
+              ErraSynth_VST3     exit=0 elapsed=158.3s
+              ErraSynth_VST      exit=0 elapsed=139.5s
+              done 20:04:23
+              errorC=0 errorLNK=0 (三目标都是)
+```
+
+产物 mtime `19:59:24 / 20:02:02 / 20:04:22`，与上表逐条吻合，同一次 start…done ⇒ 成套。
+`main` 树 clean，`Source/ui/Visualisers.h` mtime 19:48 ⇒ 构建启动晚于该提交 8 分钟 ⇒
+**产物就是 a0b147d 的**（§33.6 那套判据原样复用）。
+
+### 39.2 装机
+
+20:06:23 从主树跑 `ERRA_OVERWRITE_FOREIGN=1 bash sync-build.sh`，末行
+`all destinations match the build output`：
+
+| 落点 | md5 前 12 位 |
+|---|---|
+| `D:/errasynth/ErraSynth.exe` | `6f4515908ef1` |
+| `D:/errasynth/ErraSynth.vst3` | `d2b1a30ed155` |
+| `…/Common/VST3/ErraSynth.vst3/Contents/x86_64-win/ErraSynth.vst3` | `d2b1a30ed155` |
+| `D:/errasynth/ErraSynth.dll` | `1548866a7193` |
+| …/Contents/Resources/moduleinfo.json | `a5ea3741a006` |
+
+备份 `D:/errasynth-archive/installed-backups/20261121-200600`（四二进制 + 清单 + 两个
+Modules 树）。装完抓两张已装 exe 的实图：`_ws/shots_g3/fin_install.png`（抽屉开，
+`225` 宽的曲线盒顶齐 chips 行、频谱在）、`fin_install_closed.png`（关抽屉，`327` 宽，
+小卡缩略图居中）。
+
+### 39.3 ★ 坑：清单里的 `head` 是"装机那一刻的 main"，不是"构建那一刻的"
+
+第一次装完 `INSTALLED.json` 写的是 `head 50781d8` —— 因为 fx-g2 在 **20:05:42**
+又并了一笔（`ae5d54c` FLAN 齿高 + merge），比构建结束（20:04:23）晚 79 秒。
+二进制里没有那两笔，清单却声称有：**下次谁按这个清单回滚/对比，都会得到互相矛盾的结论**
+（§32.6 那类"拼出来的产物"事故的记账版）。
+
+判据只有一条：**看构建 `start` 与那次提交的先后**，不是看装机时间。处理：把 `head`
+改回 `a0b147d`，并补 `built_head` / `installed_head` / `head_note` 三个字段把这段偏差
+写在文件里。以后要么"构建完立刻装"，要么装完核对 `git log -1 --format=%ci`。
