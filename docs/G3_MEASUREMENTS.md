@@ -2815,3 +2815,116 @@ start…done**。三者各差两分钟是 Standalone→VST3→VST 的串行构�
 顺带一条：`=1` 那次曲线画成了上升斜线、`=2` 那次是平线，两次都没有 `--set` 同一个
 `spread` —— exe 会恢复上次 state，抓图比对参数前先显式 `--set chorus_spread=…`，
 否则"两张图不一样"可能只是上次运行留下的值。
+
+## §34 TEMPO 下压暗 FREQ，以及 FxBandResponseView 确实是死代码
+
+### 34.1 判据：`PedalView::band` 没有任何 pedal 使用
+
+不是"看起来没人用"。`FxBandResponseView` 的唯一构造点在
+`FxDetail::buildView` 的 `case PedalView::band:` 里，而 `pedalSpecs()` 十条
+spec 的 `view` 字段里 **没有一条是 `band`**：
+
+| pedal | view |
+|---|---|
+| CHOR | `chorus`（FxChorusView） |
+| DELAY | `delay`（FxDelayView） |
+| FLAN | `comb`（FxCombView） |
+
+`band` 是两条线搬走之后留下的枚举值：DELAY 换了时间线（§30）、CHOR 换了石阵
+（§31-33），但枚举项和 switch 分支都还在。⇒ case 不可达 ⇒ 类永远不被实例化。
+判据是"构造点是否可达"，不是"grep 到几次"。
+
+删掉的东西：`FxBandResponseView` 整个类连同它上面的注释（`Visualisers.h` 212 行）、
+枚举项 `band`、switch 分支，以及三处仍指向它的注释。
+
+**留下的**：`fxview::bandPath`（`Visualisers.h:11309`）—— 那是 CHOR 曲线和
+（曾经的）DELAY 共用的唯一一份公式，注释里带 `radius = spread * 8 octaves`、
+`gain` 与 `response` 的推导，删了就会让"公式只有一处"这件事失效。它上面的
+"Two pictures read this shape now: DELAY's own band view, and CHOR's" 是 §30
+之前的说法，已改成只提 CHOR。
+
+顺带修的三处注释：`PanelLayouts.h` 里把 FILTER 页的图当成了 `FxBandResponseView`
+（那页画的是 `FilterResponseView`，本来就写错了）；两处 drag 注释改成"the chorus's
+band curve"。
+
+### 34.2 顺手修了并发线带进 main 的两个 `}`
+
+`f2494ab`（fx-g2 的 FLAN 走廊）把 `FxCombView` 的一段收尾写成 5 个连续 `}`，
+而原本是 3 个：
+
+```
+                }
+            }
+        }            ← 到这里函数已经结束
+            }        ← 多
+        }            ← 多
+
+        int chipAt (...)
+```
+
+MSVC 报的是 `Visualisers.h(21431): fatal error C1003: 括号不匹配超过 100 层`，
+读起来像类结构崩了，其实就是多两个闭括号。判据是"与 b3ec803 的同位置比对"：
+上一版 3 个收尾、这一版 5 个，多的那两个缩进还各自不同（12 / 8），不是刻意的分层。
+
+**这不是本线的改动**，但 main 上不修谁都编不过，所以就地删掉那两个孤立的 `}`，
+在提交信息里写明。
+
+### 34.3 TEMPO 压暗：机制本来就有，只是没接到这张图上
+
+`osui::controlIsDead`（`ControlCells.h:476`）早就有一条规则：
+
+```cpp
+{ "frequency", "sync", 0b11110u },   // live only on Seconds
+```
+
+driver 由"把参数的最后一个词换成 `sync`"算出来，`deadWhen` 是一位一值：
+bit1/2/3 置位 ⇒ `chorus_sync` 为 1/2/3 时这格是死的。而 chorus 的 sync 正好是
+`0 Seconds / 1 Tempo / 2 Tempo Dotted / 3 Tempo Triplets`（`SerumTables.h:1327`，
+默认 **1**）⇒ 出厂状态下 FREQ 就是死的，这正是它看起来"转了没用"的原因。
+
+`controlIsDead` 当时只接在 `ModuleTrain` 和 `ParamPanel` 上，**FX 抽屉从没调过**。
+这次把它接进 `FxDetail`：加 `proc_` 引用、`DetailCell::dead`、`applyDeadAlpha()`，
+在 `applyGates()` 末尾调用，并在 `syncGates()` 里每 tick 比较一次（翻 chip 不改值
+也不改 gate，只有"哪个旋钮被读"变了）。
+
+语义沿用 ParamPanel 的说法：**压暗不是禁用**。旋钮照转、照收调制、照写值，
+chip 切回 Seconds 立刻恢复全亮 —— 只是撤回"这个数字有意义"的声明。
+
+### 34.4 坑：`cells_` 是 `all_` 的拷贝
+
+第一版把 `dead` 存在 `cells_` 上（`applyGates` 里 `cells_.push_back (c)` 的拷贝），
+`syncGates` 比较的却是 `all_` 里的原件 ⇒ 原件的 `dead` 永远是 false。
+后果是不对称的：
+
+| 切换 | `controlIsDead` | `all_.dead` | 判定 |
+|---|---|---|---|
+| Seconds → Tempo | true | false | 不等 ⇒ 检测到，压暗 |
+| Tempo → Seconds | false | false | 相等 ⇒ **检测不到**，一直是暗的 |
+
+实测就是这样：`sync` 从 1 改到 2 有 trace，从 2 改回 0 没有。`applyDeadAlpha`
+改成遍历 `all_` 之后两边才对齐。
+
+### 34.5 实测数字
+
+探针（`ERRA_SYNTH_TRACE_DRAG=1`，日志在 `%APPDATA%\ErraSynth\drag_trace_<pid>.log`）：
+
+```
+detaildead  CHOR  cells 8  chorus_frequency=live(chorus_sync 0.00 mask 30)  …
+detaildead  CHOR  cells 8  chorus_frequency=DEAD(chorus_sync 2.00 mask 30)  …
+```
+
+只有 2 行 —— 状态真变化时才打印，`applyGates` 不再每 tick 空转。
+
+像素判据（同一张图里拿同列的 SPREAD 当对照，`S = 1560/1080` 的缩放先乘回去）：
+
+| 截图 | FREQ 暗部 2% | SPREAD 暗部 2% |
+|---|---|---|
+| `chor34c_tempo.png`（TEMPO / 4/1） | **166.7** | 96.4 |
+| `chor34c_free.png`（FREE / 8.00 s） | **99.4** | 96.4 |
+
+对照组的 96.4 两张完全一致 ⇒ 差异只来自 FREQ 那一格的 alpha；166.7 对 96.4 是
+0.5 alpha 混到浅底上的量级（FREE 时 99.4 与对照差 3，是旋钮自身颜色略有不同）。
+
+**教训**：第一版采样算出两张图"完全相同"，是因为我按屏幕显示尺寸（1080 宽）取了
+坐标，而 PNG 是 1560 宽 —— 差 1.44 倍，框落在了左边的琴键上。抓图比对先确认
+`Image.size` 与肉眼坐标的倍率。
