@@ -1138,8 +1138,31 @@ stem +5 more    blend 1.500 -> 2.000     （6 个坑）
 
 erra 问「phase 有一个暗着的旋钮，那个为啥是暗的」。
 
-**先结论：抽屉里六格没有一格被降过透明度。** 这一条是量出来的，不是读代码猜的 ——
-装机的 main 产物（`D:/errasynth/ErraSynth.exe`）开抽屉、指针停到屏幕左上角，逐格取像素：
+> ### 更正（同日 14:56）：它现在是**真的**灰了
+>
+> 这一节 14:10 写完时，结论是"六格 alpha 一模一样，暗的是墨量"。那个结论对**当时的
+> 产物**成立，但对**现在装着的**不成立：14:35 另一个 worktree 的 `76449dc`
+> （"TEMPO 下压暗 FREQ"）把 `osui::controlIsDead` 接进了 `FxDetail::applyDeadAlpha`
+> （`FxPedals.h:2737-2750`），死格 `setAlpha (0.5f)`；`D:/errasynth/` 与 `C:/osb/`
+> 两个 exe 分别在 14:45 / 14:55 重装、重建，都带这个改动。
+>
+> 用现在的产物重测 FREQ 那一格（同步切三档，同一位置取像素）：
+>
+> | `phaser_sync` | 弧平均色 | 指针最暗色 | `detaildead` 自证 |
+> |---|---|---|---|
+> | 1 Tempo（出厂） | (201, 178, 223) | (110, 120, 136) | 死 |
+> | 3 Keytrack | (201, 178, 223) | (110, 120, 136) | `phaser_frequency=DEAD(phaser_sync 3.00 mask 30)` |
+> | 0 Seconds | (174, 124, 204) | (74, 87, 109) | `phaser_frequency=live(phaser_sync 0.00 mask 30)` |
+>
+> 0.5 的模块色压在面板上正好是 (200,168,219) —— 与实测的 (201,178,223) 对得上。
+> 所以**灰 = `controlIsDead` 说的那件事：引擎此刻没在读这个旋钮**，不是禁用、不是坏。
+> 图：`_ws/shots_g1/freq_dead_vs_live.png`（Tempo vs Seconds 同一格并排）。
+>
+> 下面 16.1 的"短弧吃不到渐变深端"仍然成立，但那是**次要**原因——它解释的是"为什么
+> 没变灰的时候它也偏浅"，不是这次的红框。
+
+**（14:10 的原始测量，留作对照）** 装机的 main 产物（`D:/errasynth/ErraSynth.exe`，
+当时是 `76449dc` 之前的版本）开抽屉、指针停到屏幕左上角，逐格取像素：
 
 | 格 | 指针最暗像素 | 弧的紫像素 | 弧的平均色 |
 |---|---|---|---|
@@ -1192,15 +1215,16 @@ frequency +2.0 s          purple  948 px
 `ModuleTrain::applyAlpha`（`ModuleTrain.h:3082-3088`）会把它乘 0.5，所以 **LFO 面板里
 选 Tempo，RATE 会真的变灰**。`ParamPanel` 也一样（`:713-718`）。
 唯独 FX 抽屉从来没问过这个函数 —— 于是同一件事在 LFO 面板上灰、在 PHAS 抽屉里亮。
+（**14:35 之后不再是"从来没问过"**：`76449dc` 补上了这一段，见本节开头的更正。）
 
-### 16.3 要不要修，这是设计决定（待 erra 定）
+### 16.3 要不要修（A 已被别人落地，剩下 B）
 
-- **A. 让抽屉守同一条规矩**：`FxDetail` 刷格子时对 `controlIsDead` 的格乘 0.5
-  （约五行）。代价：四个 FX 的 free rate 默认都是 Tempo（`delay_sync`/`phaser_sync`/
-  `flanger_sync`/`chorus_sync` 全是 1），所以一出厂 **DELAY 的 TIME、PHAS 的 FREQ、
-  FLAN 的 RATE、CHOR 的 RATE 会一起变灰**。这是一致的，但也是"默认界面上先暗一个旋钮"。
+- **A. 让抽屉守同一条规矩** —— ✅ **已做**，不是本分支做的：`76449dc`
+  （`FxDetail::applyDeadAlpha`，`FxPedals.h:2737`）。四个 FX 的 free rate 默认都是 Tempo
+  （`delay_sync` / `phaser_sync` / `flanger_sync` / `chorus_sync` 全是 1），所以出厂时
+  DELAY 的 TIME、PHAS 的 FREQ、FLAN / CHOR 的 RATE 一起变灰——一致的代价。
 - **B. 只修观感**：把弧的渐变改成从**这条弧自己的起点**起算（而不是从 12 点），
-  短弧也拿到深色端。这条对所有踏板都生效，且不改变任何语义。
-- **C. 两个都做**，A 管"它现在有没有用"，B 管"它看起来像不像有用"。
-
-还没动代码 —— A 会改四个踏板出厂时的观感，等 erra 拍。
+  短弧也拿到深色端。这条对所有踏板都生效，且不改变任何语义。**仍未做** —— 现在有
+  A 之后它更值得做：出厂时 FREQ 是 0.5 alpha **又**只画 0.29 行程，两个"浅"叠在一起，
+  比别的灰旋钮更弱。
+- **C. 两个都做** —— 只剩 B。
