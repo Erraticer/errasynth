@@ -2502,3 +2502,46 @@ UI 侧对应 `fxview::statusValue`（lane 0）与 `statusValueRight`（lane 1）
    但没在 depth=1 下实测。
 3. 8 块石头里 4 块实心 4 块空心（左/右声道）。在 12 px 宽度上这个差别偏弱，
    要不要改成"只给最外一对画实心"未定。
+
+### 31.8 装机（11:51），以及槽位被抢的那三分钟
+
+装的是 `C:/osb` 在 `2308607` 树上 11:21 / 11:24 / 11:28 建出的三目标。四落点 md5：
+
+| 落点 | md5 前 12 位 |
+|---|---|
+| `D:/errasynth/ErraSynth.exe` | `2853ea5e0e9b` |
+| `D:/errasynth/ErraSynth.vst3` | `c00a34e0ae57` |
+| `%LOCALAPPDATA%\…\Common\VST3\ErraSynth.vst3\…\ErraSynth.vst3` | `c00a34e0ae57` |
+| `D:/errasynth/ErraSynth.dll` | `a1afc1fa4fa3` |
+
+备份后缀 `.bak-1151`；`INSTALLED.json` 另存 `.bak-1150`。
+
+**踩到的事**：先用 `_ws/_install_main.py` 直装，11:51:11 写完（四个 md5 当场全对），
+**11:51:15 就被 `ws/fx-g1` 全线覆盖** —— 它把 `INSTALLED.json` 改成
+`line: ws/fx-g1 / head 33a6f7e / dirty: true / build_tree D:/osb-ws_fx-g1`，
+`took_over_from` 写的是 `main`，即它是"知道槽被 main 占着"还抢的。
+`_install_main.py` 不做占用检查，这正是 `sync-build.sh` 头注释里说的那件事
+（2026-10-02 坑过 Muse 线）：**它只校验自己刚写的那几个落点，所以两边都会打印"全部对齐"。**
+
+改用 `bash sync-build.sh`（main 树里跑），一次通过：
+
+```
+ERRA_OVERWRITE_FOREIGN=1 bash sync-build.sh
+  → all destinations match the build output
+  → slot 'shared' now holds: main (main @ b153652)
+```
+
+它比 `_install_main.py` 多做了三件事：查占用者、带 `Modules/` 四个工厂模块、
+带 bundle 里的 `moduleinfo.json`，并且逐条打印 build output vs installed。
+
+**`head` 记账**：`INSTALLED.json` 写 `b153652`（装机那一刻的 main），
+而产物建于 `2308607` —— 中间 6 笔全是 `docs/G2_DELAY_STRIP.md`，零源码差异，
+所以不重建。`took_over_from` 补回 `755fb21`（这笔脚本写的是 `null`）。
+
+**验收**：用**已装**的 `D:/errasynth/ErraSynth.exe`（脚本 `FXSHOT_EXE` 默认值）抓图，
+CHOR 卡片画的是八石头的环，右侧读出 `delay 1 1.95 ms / delay 2 7.81 ms /
+channels 5.86 ms apart / ring 4 lines, 8 stones` —— 与 §31.3 的算值一致。
+
+**注意**：`ws/fx-g1` 的 worktree 里还有 `M Source/ui/Visualisers.h`，它在迭代 PHASER
+并会再装。共享槽只有一套，谁后装谁占；要两条线同时可见，得给它或我
+`ERRA_INSTALL_SLOT=<name>` 分槽（`D:/errasynth-<name>` + `ErraSynth-<name>.vst3`）。
