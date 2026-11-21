@@ -22191,7 +22191,7 @@ namespace osui
             //  where the comb sits with the LFO held still, and the dot on layer
             //  7 stands there. Bypassed, `read()` has already fallen back to the
             //  centre for both.
-            const CombCurve mainCurve = curveFor (k, (double) shown_.delayMidi);
+            const CombCurve mainCurve = curveFor (k, (double) juce::jmax (1.0f, shown_.delayHz));
 
             //  ---- 3a. under the curve ------------------------------------------
             //  Sealed to the 0dB line, so the shape has a body.
@@ -22217,7 +22217,7 @@ namespace osui
 
             CombCurve right;
             if (twoLanes)
-                right = curveFor (k, (double) shown_.delayMidiRight);
+                right = curveFor (k, (double) juce::jmax (1.0f, shown_.delayHzRight));
 
             //  The space between the lanes, before the lanes themselves: it is
             //  the distance between them, so its *width* is the offset in both
@@ -22488,20 +22488,45 @@ namespace osui
             std::vector<float> ys;      // one per sample, clamped into the window
         };
 
-        //  |H| of the comb at one delay, on the page's axis.
+        //  |H| of the flanger at one delay, on the page's axis.
         //
-        //  `midiCutoff` is 1/delay as a note (filterdraw::combResponseDb's own
-        //  slot for it - the F.FX comb model draws with the same function, so the
-        //  two pictures agree about what a comb looks like). `resonance` is the
-        //  engine's normalised feedback from `read()`, not the raw parameter: the
-        //  sqrt inside it is what makes the drawn notch as deep as the audible
-        //  one.
-        CombCurve curveFor (const Geom& k, double midiCutoff) const
+        //  ★ Not `filterdraw::combResponseDb` (2026-11-21). That function is the
+        //  *filter model*'s shader, and it stops oscillating past six times its
+        //  own cutoff (its `kMaxCycles`, shaders.cpp:239-270). On this axis with
+        //  the centre at 330Hz that drew a flat line above 2kHz - measured on
+        //  the first build of this view - and the flanger's comb has teeth all
+        //  the way up.
+        //
+        //  This is the effect's own arithmetic instead, from comb_filter.cpp:37-51
+        //  (the `kComb` branch, style 0 - the style the flanger's own state
+        //  hardcodes) with the two numbers comb_filter.cpp:143-149 derives from
+        //  the feedback parameter:
+        //
+        //      combine = scale * x + feedback * read       // :41
+        //      memory.push (result)                        // :50
+        //      scale   = 1 - feedback^2 * kInputScale      // :149, kInputScale 0.5
+        //
+        //  so H = scale / (1 - feedback e^-j*theta), theta = 2*pi*f*delay, and the
+        //  dry/wet mix on top. `feedback` is `resonance` from `read()`, which is
+        //  the engine's own normalised value (-1..1 with the sqrt), not the raw
+        //  parameter - that sqrt is what makes the drawn notch as deep as the
+        //  audible one. Only the in-loop one-pole tilt is left out: it is a fixed
+        //  low/high blend, not a frequency-dependent stage the picture is about.
+        //
+        //  `delayHz` is the engine's published 1/delay, so theta = 2*pi*hz/delayHz
+        //  and the first tooth lands exactly on the delay frequency - which is
+        //  where the dot stands.
+        CombCurve curveFor (const Geom& k, double delayHz) const
         {
             CombCurve c;
             const float w = k.x1 - k.x0;
             if (w < 4.0f)
                 return c;
+
+            const double fb    = juce::jlimit (-0.99, 0.99, (double) shown_.resonance);
+            const double scale = 1.0 - fb * fb * 0.5;
+            const double mix   = (double) juce::jlimit (0.0f, 1.0f, shown_.mix);
+            const double dHz   = juce::jmax (1.0, delayHz);
 
             const int n = juce::jmax (24, (int) w);
             c.ys.reserve ((size_t) n + 1);
@@ -22512,10 +22537,15 @@ namespace osui
                 const double hz = (double) fxview::kFMin
                                 * std::pow ((double) fxview::kFMax / (double) fxview::kFMin, t);
 
-                const double db = filterdraw::combResponseDb (
-                        filterdraw::shaderXForHz (hz), 0.5, midiCutoff,
-                        (double) shown_.resonance, 1.0, (double) shown_.mix,
-                        1.0, 1.0, 0.0, -48.0);
+                const double theta = juce::MathConstants<double>::twoPi * hz / dHz;
+                const double a = 1.0 - fb * std::cos (theta);
+                const double b = fb * std::sin (theta);
+                const double den = juce::jmax (1.0e-9, a * a + b * b);
+
+                //  1/(a+jb) = (a-jb)/den, then the dry path.
+                const double re = mix * scale * a / den + (1.0 - mix);
+                const double im = mix * scale * (-b) / den;
+                const double db = 20.0 * std::log10 (juce::jmax (1.0e-6, std::sqrt (re * re + im * im)));
 
                 const float x = k.x0 + w * (float) t;
                 const float y = k.yForDb (db);
