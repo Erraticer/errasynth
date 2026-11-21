@@ -20931,7 +20931,8 @@ namespace osui
     // only thing that moves the comb's shape and the delay frequency is the
     // only thing that moves it sideways - which is exactly what the two knobs
     // beside the picture would suggest.
-    class FxCombView : public EngineView
+    class FxCombView : public EngineView,
+                       private juce::Timer
     {
     public:
         FxCombView (ErraSynthAudioProcessor& proc, Accent accent)
@@ -20974,6 +20975,29 @@ namespace osui
 
             layoutChips();
             rebuildGrabs();                 // the picture is shorter now
+        }
+
+        //  ★ 60Hz, and only while the strip is on screen and the LFO is running.
+        //  The editor's poll is around 10Hz - measured, nine samples landed in a
+        //  one-second window - which is plenty for a parameter and useless for a
+        //  4Hz sweep: four cycles get two points each, and the wave comes out a
+        //  straight line. Nothing else on this picture needs more than the poll;
+        //  this strip is the one thing whose subject *is* time.
+        //
+        //  Only the corridor is repainted, and drawPlot returns early when the
+        //  clip misses the curve - so an extra frame costs one polyline rather
+        //  than a spectrum and two 744-point combs.
+        void timerCallback() override
+        {
+            if (corrShown() && shown_.running && isShowing())
+            {
+                pushTravel (shown_);
+                repaint (corrRect().toNearestInt());
+            }
+            else
+            {
+                stopTimer();
+            }
         }
 
         //  Editable from the two numbers the comb is solved out of. Across is
@@ -21569,7 +21593,15 @@ namespace osui
             //  the strip. A bypassed pedal is not sampled - the trace would be a
             //  flat line at wherever it stopped.
             if (s.running && corrShown())
+            {
                 pushTravel (s);
+                if (! isTimerRunning())
+                    startTimerHz (60);
+            }
+            else if (isTimerRunning())
+            {
+                stopTimer();
+            }
 
             if (! changed)
                 return;
@@ -21604,6 +21636,18 @@ namespace osui
 
             if (body.getHeight() < 8.0f)
                 return;
+
+            //  A repaint aimed at the corridor must not pay for the spectrum and
+            //  two 744-point combs: at 60Hz that is the difference between a
+            //  timing diagram and a fan. The clip starts at or below the
+            //  corridor's own top edge only when the timer asked for that
+            //  rectangle, so this test is the timer's frames and nobody else's.
+            if (corrShown() && g.getClipBounds().getY() >= (int) corrRect().getY() - 1)
+            {
+                drawTravel (g);
+                drawLoop (g);
+                return;
+            }
 
             const float base = body.getBottom();
             const float axisTop = named ? r.getBottom() - kAxisH : r.getBottom();
