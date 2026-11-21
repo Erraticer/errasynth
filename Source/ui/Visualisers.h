@@ -16350,6 +16350,26 @@ namespace osui
             if (moddrag::traceEnabled() && isShowing())
                 moddrag::trace (tapTrace (tracks (s)));
 
+            //  Where the lanes actually land, and how much height the ruler took.
+            //  "The card's copy is centred" is a comparison of these numbers - the
+            //  midpoint of the two lanes against the middle of the picture - not
+            //  something a photograph can settle.
+            if (moddrag::traceEnabled() && isShowing())
+            {
+                const Tracks tr = tracks (s);
+                const float  ax = axisHeight (plot_);
+                const auto   ln = plot_.withTrimmedBottom (ax);
+
+                moddrag::trace ("fxdelayout  plot " + juce::String ((int) plot_.getWidth())
+                                + "x" + juce::String ((int) plot_.getHeight())
+                                + "  axis " + juce::String (ax, 1)
+                                + "  lane0 " + juce::String (laneY (ln, 0, true), 1)
+                                + "  lane1 " + juce::String (laneY (ln, 1, true), 1)
+                                + "  mid " + juce::String (plot_.getCentreY(), 1)
+                                + "  win " + juce::String (drawWindow (plot_, tr), 3)
+                                + "  rounded " + juce::String (tr.window, 3));
+            }
+
             //  The strip's numbers, in the units the curve was drawn from: the
             //  two parameters, the two frequencies the band is made of, what one
             //  pass does at 1k and at 8k, and how many laps the dashed line is.
@@ -16528,6 +16548,7 @@ namespace osui
             std::vector<std::vector<Tap>> paths;
             bool twoLanes = false;
             float window = 1.0f;
+            float last = 0.0f;      //  when the last repeat lands, in seconds
         };
 
         Tracks tracks() const { return tracks (shown_); }
@@ -16651,6 +16672,7 @@ namespace osui
             //  At least four repeats' worth of room, and always a little past
             //  the last one: a dot on the frame edge is a dot half cut off. The
             //  upper bound is the widest a dot can march and still read as a dot.
+            out.last = last;
             out.window = niceCeil (juce::jlimit (0.005f, kMaxSpan,
                                                  juce::jmax (last * 1.06f,
                                                              juce::jmax (main, aux) * 4.2f)));
@@ -16691,9 +16713,31 @@ namespace osui
 
         //  A ruler worth 12 of the band's 107 pixels, and nothing at all when
         //  there is no room for labels under it.
+        //
+        //  ★ The labels are the *only* thing this strip is for - the ticks are
+        //  grid lines and cost no height. So the reservation has to be gated on
+        //  the same width test the labels are (kAxisLabelMinW), or the card's
+        //  copy pays 12px for a ruler it never draws: `lanes` comes up 12 short,
+        //  both lanes ride 6px above the middle and the picture reads as sitting
+        //  too high with an empty band under it (erra, 2026-11-21: "感觉不是很
+        //  居中"). One test, used by both, and the two cannot disagree.
+        static constexpr float kAxisLabelMinW = 220.0f;
+
         static float axisHeight (juce::Rectangle<float> r)
         {
-            return r.getHeight() > 70.0f ? 12.0f : 0.0f;
+            return (r.getHeight() > 70.0f && r.getWidth() > kAxisLabelMinW) ? 12.0f : 0.0f;
+        }
+
+        //  The window this copy of the picture is drawn in: `tracks()`'s rounded
+        //  one where the ruler prints it, and the bare "a little past the last
+        //  repeat" where it does not. One function, because the number the trace
+        //  reports and the number xFor() divides by have to be the same one.
+        static float drawWindow (juce::Rectangle<float> r, const Tracks& tr)
+        {
+            if (axisHeight (r) <= 0.0f && tr.last > 0.0f)
+                return juce::jlimit (0.005f, kMaxSpan, tr.last * 1.06f);
+
+            return tr.window;
         }
 
         //  Two lanes, or one in the middle for the mono delay. A shade over a
@@ -17045,13 +17089,27 @@ namespace osui
             if (r.getWidth() < 60.0f || r.getHeight() < 30.0f)
                 return;
 
-            const Tracks tr = tracks();
+            Tracks tr = tracks();
             const float alpha = shown_.running ? 1.0f : 0.45f;
 
             const juce::Colour leftCol  = accent_.base;
             const juce::Colour rightCol = accent_.tip;
 
             const float axisH = axisHeight (r);
+
+            //  ---- the window, when nothing is going to be written on it --------
+            //
+            //  `tracks()` rounds its window up to a number a reader can divide
+            //  (1.25, 1.5, 2...) because the ruler prints it. The card's copy has
+            //  no ruler - no room for three labels on 83px - so that rounding
+            //  buys nothing there and costs the picture its right-hand end:
+            //  measured on erra's 2026-11-21 crop, the last dot of a 0.25 s /
+            //  50% train landed at 75% of the width (10% empty on the left, 25%
+            //  on the right) because 1.59 s had been rounded to 2.0. Draw to the
+            //  tail the same expression already asked for instead; the axis is a
+            //  picture there, not a scale, so no number has to divide.
+            tr.window = drawWindow (r, tr);
+
             auto lanes = r.withTrimmedBottom (axisH);
 
             // ---- the two lanes -----------------------------------------------
@@ -17112,7 +17170,11 @@ namespace osui
             //  copy of this picture is 83px wide, and three 52px label boxes on
             //  83 pixels is one word on top of another. The grid lines stay;
             //  they are what carries the scale when the numbers cannot.
-            if (axisH > 0.0f && r.getWidth() > 220.0f)
+            //
+            //  `axisH > 0` is the same test as the room for the labels
+            //  (axisHeight, above) - the strip and the words are one decision,
+            //  not two.
+            if (axisH > 0.0f)
             {
                 g.setFont (osui::labelFont (8.5f));
                 g.setColour (osui::kOffText.withAlpha (0.78f * alpha));
