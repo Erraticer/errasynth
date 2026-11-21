@@ -173,6 +173,12 @@ private:
 TranscribePage::TranscribePage (ErraSynthAudioProcessor& p)
     : proc_ (p)
 {
+    //  The drawn blocks first, so they sit under the buttons in z-order: a zone
+    //  is a colour record, not a surface, and the widgets below must stay the
+    //  things that are drawn last.
+    for (auto* z : { &headerZone_, &fileZone_, &dropZone_, &waveZone_, &selZone_, &statusZone_ })
+        addChildComponent (z);
+
     choose_.setButtonText ("Choose...");
     dress (choose_, false);
     choose_.onClick = [this] { openChooser(); };
@@ -440,6 +446,46 @@ juce::Rectangle<int> TranscribePage::statusRow() const
 }
 
 
+//  Places the colour records over the blocks paint() draws. Kept next to
+//  resized() because it answers to the same rectangles: if a block moves, the
+//  zone has to move with it or the designer points at yesterday's pixels.
+void TranscribePage::placeZones()
+{
+    const bool haveFile = state_ != State::empty;
+
+    //  The title and the rule under it are on screen in every state.
+    headerZone_.setBounds (content().removeFromTop (kHeaderH));
+    headerZone_.setVisible (true);
+
+    //  One body or the other: the drop box exists only while there is no file,
+    //  and the three rows under the header only once there is one. A zone left
+    //  standing over a block that is not painted is worse than no zone at all -
+    //  it answers the click with a colour the page is not showing.
+    dropZone_.setVisible (! haveFile);
+    fileZone_.setVisible (haveFile);
+    waveZone_.setVisible (haveFile);
+    selZone_.setVisible (haveFile);
+
+    //  paintStatus() draws nothing at all for a file that has just been loaded -
+    //  the row is reserved for a progress line, a result or a refusal - so the
+    //  record is held back with it. The narrow rule is `state_` and not the row's
+    //  height: a zone that names `danger` over an empty band would offer a colour
+    //  the page is not showing, which is the same class of lie as no zone at all.
+    statusZone_.setVisible (haveFile && statusRow().getHeight() > 2
+                            && state_ != State::loaded);
+
+    if (! haveFile)
+    {
+        dropZone_.setBounds (dropArea());
+        return;
+    }
+
+    fileZone_.setBounds (fileRow());
+    waveZone_.setBounds (waveArea());
+    selZone_.setBounds (selectionRow());
+    statusZone_.setBounds (statusRow());
+}
+
 void TranscribePage::resized()
 {
     osui::moddrag::trace ("transcribe resize h " + juce::String (getHeight())
@@ -449,6 +495,8 @@ void TranscribePage::resized()
 
     const bool haveFile = state_ != State::empty;
     const bool running  = state_ == State::running;
+
+    placeZones();
 
     choose_.setVisible (haveFile);
     clear_.setVisible (haveFile && ! running);
