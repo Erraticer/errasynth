@@ -1,3 +1,6 @@
+> **短名已改（2026-11-21）**：正文里的 CHOR/FLAN/PHAS/REV/SHIFT/F.FX 现为
+> CHORUS/FLANGER/PHASER/REVERB/F.SHIFT/FILTER。见 `HANDOFF_THREE_WAY_SPLIT.md` 第七节。
+
 # 公共层改动请求
 
 三组共用。规则见 `docs/HANDOFF_THREE_WAY_SPLIT.md` 第三节：`EngineView` / `fxview::*` /
@@ -18,7 +21,7 @@
 
 ---
 
-## G1（DIST · PHAS · SHIFT）
+## G1（DIST · PHASER · F.SHIFT）
 
 - [ ] `claimedParams()` 要收下搬到图上的列表参数（DELAY 五个 + PHAS 两个）
       为什么：`FxPedals.h:315` 的 `claimedParams()` 只遍历 layout 里的参数 + 每个踏板的
@@ -32,11 +35,11 @@
       让 chip 行自己报一遍（`FxDetail` 已经知道它挂了哪些视图）。前一种改动小。
       状态：待处理
 
-## G2（DELAY · COMP · FLAN）
+## G2（DELAY · COMP · FLANGER）
 
 _（空）_
 
-## G3（F.FX · REV · CHOR · EQ）
+## G3（FILTER · REVERB · CHORUS · EQ）
 
 - [ ] REV 要组标题行：`bandShowsGroupHeaders` 加 `"reverb"`（现在只认 `"compressor"`）
       为什么：REV 抽屉开着时，最右两格的题注 `LOW SHELF CUTOFF` / `HIGH SHELF CUTOFF`

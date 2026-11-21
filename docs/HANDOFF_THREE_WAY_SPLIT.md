@@ -3,6 +3,14 @@
 > erra 2026-11-17：把 FX 页的十只踏板分成三份，三个任务各自从头优化自己那几只。
 > 本文三个会话都要读；各自的具体活在自己那份任务单里。
 > 行号是 `main @ c6468f9` 的参考，**按类名搜，别按行号跳**。
+>
+> **★ 短名已改（2026-11-21，提交随 `UI: 踏板名全称`）**：CHOR→**CHORUS**、
+> FLAN→**FLANGER**、PHAS→**PHASER**、REV→**REVERB**、SHIFT→**F.SHIFT**、
+> F.FX→**FILTER**（DIST / COMP / EQ / DELAY 不动）。任务单的**文件名不变**，
+> 正文里出现的旧名按这张表读。
+>
+> ⚠ `pedal slot N idx <title> screen …` 这条 trace 带的是**界面名**。改名后按旧名
+> 匹配的探针会打印 `no such slot` 然后**静默少测**，不会报错。见第七节。
 
 ---
 
@@ -10,11 +18,11 @@
 
 | 组 | 踏板 | 任务单 |
 |---|---|---|
-| G1 | DIST · PHAS · SHIFT | `docs/TASK_G1_DIST_PHAS_SHIFT.md` |
-| G2 | DELAY · COMP · FLAN | `docs/TASK_G2_DELAY_COMP_FLAN.md` |
-| G3 | F.FX · REV · CHOR · EQ | `docs/TASK_G3_FFX_REV_CHOR_EQ.md` |
+| G1 | DIST · PHASER · F.SHIFT | `docs/TASK_G1_DIST_PHAS_SHIFT.md` |
+| G2 | DELAY · COMP · FLANGER | `docs/TASK_G2_DELAY_COMP_FLAN.md` |
+| G3 | FILTER · REVERB · CHORUS · EQ | `docs/TASK_G3_FFX_REV_CHOR_EQ.md` |
 
-三组代码量都在 1800–1900 行，每组都有一块硬骨头（DIST 1378 / DELAY 782 / F.FX 927）。
+三组代码量都在 1800–1900 行，每组都有一块硬骨头（DIST 1378 / DELAY 782 / FILTER 927）。
 
 开场白（贴给每个会话的第一条消息）：
 
@@ -42,14 +50,14 @@
 | 组 | 能改的类 | 能改的布局 |
 |---|---|---|
 | G1 | `FxDistortionView`、`FxPhaserView`、`FxShiftView` | `distortionLayout`、`phaserLayout`、`shiftLayout` |
-| G2 | `FxDelayView`、`FxCompressorView`、`FxCombView`（= FLAN） | `delayLayout`、`compressorLayout`、`flangerLayout` |
-| G3 | `FilterResponseView`（**仅 F.FX 的用法**）、`FxReverbView`、`FxChorusView`、`FxBandResponseView`（EQ） | `filterFxLayout`、`reverbLayout`、`chorusLayout`、`eqLayout` |
+| G2 | `FxDelayView`、`FxCompressorView`、`FxCombView`（= FLANGER） | `delayLayout`、`compressorLayout`、`flangerLayout` |
+| G3 | `FilterResponseView`（**仅 FILTER 的用法**）、`FxReverbView`、`FxChorusView`、`FxBandResponseView`（EQ） | `filterFxLayout`、`reverbLayout`、`chorusLayout`、`eqLayout` |
 
 ★ `FxBandResponseView` 是 EQ 的视图，但 `FxCompressorView` 里也复用它画压缩曲线。
 **G3 改它之前先问 G2**（G2 的 COMP 会受影响）。
 
-★ `FilterResponseView` 同时是 OSC 页 FILTER 列的视图（不归任何组）。G3 改 F.FX 时只许动
-"F.FX 那一路"的行为，**改动必须两边都验**（OSC 页的滤波器曲线也要看一眼）。
+★ `FilterResponseView` 同时是 OSC 页 FILTER 列的视图（不归任何组）。G3 改 FILTER 时只许动
+"FILTER 那一路"的行为，**改动必须两边都验**（OSC 页的滤波器曲线也要看一眼）。
 
 ---
 
@@ -146,7 +154,7 @@ md5sum D:/errasynth/ErraSynth.dll        # 必须等于新产物
 | `fxhead row … type … order …` | DIST 头行三个区的矩形 | `type 3 3 142 18` |
 | `fxdelyhead row … [param 'text'] box…` | DELAY 的 chip 与命中框 | `[delay_tempo '1/8'] 62.7 4 30.7 16` |
 | `delychips chips N live M hits M` | 每个 chip 能否为自己的中心命中 | `hits` 必须等于 `live` |
-| `ffxbar bar … plot …` | F.FX 的名称条（**现在不该出现**，条已删） | — |
+| `ffxbar bar … plot …` | FILTER 的名称条（**现在不该出现**，条已删） | — |
 | `selftest cut … -> … (moved …)` | 拖动位移是否 1:1 | `moved 60.0 for dx 60` |
 
 抓图：`python _ws/_fx_chip_shot.py --only dist,delay,ffx`（3x 单只踏板）。
@@ -163,3 +171,42 @@ phaser 7 / reverb 8 / frequency_shifter 9。
 2. 没合 main 就往 `D:/errasynth` 装（装的二进制不含别人的改动，验收会得出矛盾结论）。
 3. 改公共层而不写 `docs/SHARED_REQUESTS.md`（另外两组不知道基线变了）。
 4. 拿"截图看起来对"当验收（`labelFont` 的吸附、0.75 缩放的取整都骗过眼睛一次了）。
+
+
+---
+
+## 七、改了界面名之后（2026-11-21）
+
+十只踏板的名字是 `PedalSpec::title`（`FxPedals.h` 的 `pedalSpecs()`），它同时是：
+
+| 去处 | 形式 | 改名后 |
+|---|---|---|
+| 卡片上的 24px 名牌 | `name_` 这个 `Label`，16px 横排 | 自动跟随 |
+| 详情带 44×125 的竖排名牌 | `title_` 逐字符，一行一个字母 | 自动跟随 |
+| 卡片 tooltip | `pedalGloss(vitalName)` + 操作提示 | 自动跟随（gloss 按**引擎名**索引，不按标签） |
+| trace `pedal slot N idx <title>` | 带标题，第 3 列 | **探针必须同步** |
+| trace `caption key <title>` | `moddrag::traceFit` 的 key | 同上 |
+| trace `detail … pedal <title>` | 抽屉行 | 同上 |
+
+**`title` 不参与任何持久化**：信号链顺序是 `effect_chain_order` 的 Lehmer code，
+参数是 `prefix` 拼出来的（`chorus_` / `filter_fx_`），皮肤配色按 vital 名
+（`.erratheme` 的 `accents.chorus`），FXP 导入导出走 `serum_tables::kVitalEffects`。
+所以改名**不会动任何已存工程或预设**，只会让按名字匹配的探针失效。
+
+### 这次同步了哪些（改名时的清单模板）
+
+1. `Source/ui/FxPedals.h` — `pedalSpecs()` 的六个字符串 + `pedalGloss()` + tooltip
+2. `_ws/_fx_all_cards_bypass.py` — `ONS` 字典键（不改会 `KeyError`）
+3. `_ws/_fx_audit_shot.py` — `PEDALS` 默认列表（不改会**静默 skip**）
+4. `_ws/_fx_bands_mine.py` — `ORDER`
+5. `_ws/_fx_band_view.py` — `PEDALS` 的 `title` 字段
+6. 本文 + 三份任务单 + `SHARED_REQUESTS.md` 的组名
+
+`_fx_chip_shot.py` 不用改：它的 `dist`/`ffx` 是**引擎名**的简称，不是界面名。
+
+### 两个视觉后果，不是 bug
+
+- 卡片名牌宽度差从 2.3× 变成 3.3×（`FLANGER` 72px vs `EQ` 22px，16px 实测）。
+  统一缩字号**不解决**（比值由字母数决定），要么接受长短不齐，要么不用全称。
+- `F.SHIFT` 在详情带竖排是 7 行，`.` 单独占一行（11.5px 的一个小点）。
+  行距 15、总高 105 < 125，不裁字。

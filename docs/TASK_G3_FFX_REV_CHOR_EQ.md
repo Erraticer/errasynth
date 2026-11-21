@@ -1,4 +1,8 @@
-# G3 —— F.FX · REV · CHOR · EQ
+# G3 —— FILTER · REVERB · CHORUS · EQ
+
+> **短名已改（2026-11-21）**：CHOR→CHORUS、FLAN→FLANGER、PHAS→PHASER、
+> REV→REVERB、SHIFT→F.SHIFT、F.FX→FILTER。文件名不变，正文里的旧名按此表读。
+> 改名为什么安全、探针要同步哪几处，见 `HANDOFF_THREE_WAY_SPLIT.md` 第七节。
 
 > 先读 `docs/HANDOFF_THREE_WAY_SPLIT.md` 的第一、三、四、五、六节。
 > 行号是 `main @ c6468f9` 的参考，**按类名搜**。

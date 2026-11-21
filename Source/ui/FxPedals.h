@@ -274,19 +274,19 @@ namespace fxpedals
     inline const std::vector<PedalSpec>& pedalSpecs()
     {
         static const std::vector<PedalSpec> specs = {
-            { "DIST",  "distortion",        "distortion_",        kAccentDistort, distortionLayout,
+            { "DIST",    "distortion",        "distortion_",        kAccentDistort,  distortionLayout,
               "distortion_mix",
               PedalView::shape },
-            { "CHOR",  "chorus",            "chorus_",            kAccentChorus,  chorusLayout,
+            { "CHORUS",  "chorus",            "chorus_",            kAccentChorus,   chorusLayout,
               "chorus_dry_wet",
               PedalView::chorus },
-            { "FLAN",  "flanger",           "flanger_",           kAccentFx,      flangerLayout,
+            { "FLANGER", "flanger",           "flanger_",           kAccentFx,       flangerLayout,
               "flanger_dry_wet",
               PedalView::comb },
-            { "PHAS",  "phaser",            "phaser_",            kAccentPhaser,  phaserLayout,
+            { "PHASER",  "phaser",            "phaser_",            kAccentPhaser,   phaserLayout,
               "phaser_dry_wet",
               PedalView::phaser },
-            { "COMP",  "compressor",        "compressor_",        kAccentComp,    compressorLayout,
+            { "COMP",    "compressor",        "compressor_",        kAccentComp,     compressorLayout,
               "compressor_mix",
               PedalView::compressor },
             //  The equalizer's mix was fixed at 100% for as long as the engine
@@ -297,23 +297,63 @@ namespace fxpedals
             //  so this bar is a control like the other nine rather than a
             //  reading. See FxMixBar's fixed constructor for what "no mix"
             //  looks like if another pedal ever needs it.
-            { "EQ",    "eq",                "eq_",                kAccentEq,      equalizerLayout,
+            { "EQ",      "eq",                "eq_",                kAccentEq,       equalizerLayout,
               "eq_mix",
               PedalView::sections },
-            { "DELAY", "delay",             "delay_",             kAccentDelay,   delayLayout,
+            { "DELAY",   "delay",             "delay_",             kAccentDelay,    delayLayout,
               "delay_dry_wet",
               PedalView::delay },
-            { "REV",   "reverb",            "reverb_",            kAccentReverb,  reverbLayout,
+            { "REVERB",  "reverb",            "reverb_",            kAccentReverb,   reverbLayout,
               "reverb_dry_wet",
               PedalView::reverb },
-            { "SHIFT", "frequency_shifter", "frequency_shifter_", kAccentShift,  frequencyShifterLayout,
+            { "F.SHIFT", "frequency_shifter", "frequency_shifter_", kAccentShift,    frequencyShifterLayout,
               "frequency_shifter_dry_wet",
               PedalView::shift },
-            { "F.FX",  "filter_fx",         "filter_fx_",         kAccentFilter,  filterFxLayout,
+            { "FILTER",  "filter_fx",         "filter_fx_",         kAccentFilter,   filterFxLayout,
               "filter_fx_mix",
               PedalView::response, "filter_fx_", "resonance" },
         };
         return specs;
+    }
+
+    // ---- what a pedal calls itself on hover --------------------------------
+    //
+    //  The ten names on the cards are abbreviations, and until 2026-11-21 one
+    //  of them was actively misleading: SHIFT read as pitch shift, while the
+    //  engine does frequency shift - which multiplies nothing, adds a constant
+    //  Hz, and does not preserve the harmonic series. erra's call was to spell
+    //  the six abbreviated names out (CHORUS / FLANGER / PHASER / REVERB /
+    //  F.SHIFT / FILTER) and put the full story in the tooltip, so a hand that
+    //  has never met a flanger can read what it is before dragging it.
+    //
+    //  Keyed by the engine name rather than by the label. The label is the
+    //  thing this function exists to explain; a second copy of it here would be
+    //  one more place to forget when the label changes - which is exactly the
+    //  bug this file just had.
+    //
+    //  English, because every other tooltip on this page is: "click to select,
+    //  drag to reorder" on the cards, the parameter's display name on the mix
+    //  bar. A Chinese gloss in that row would be the odd one out.
+    inline const char* pedalGloss (const char* vitalName)
+    {
+        const juce::String name (vitalName);
+
+        if (name == "distortion")        return "Distortion: six waveshapers, with an optional filter before or after";
+        if (name == "chorus")            return "Chorus: up to four modulated delay pairs";
+        if (name == "flanger")           return "Flanger: a very short modulated delay with heavy feedback (comb sweep)";
+        if (name == "phaser")            return "Phaser: a swept all-pass chain - swirl, not comb";
+        if (name == "compressor")        return "Compressor: three bands, a threshold and ratio each";
+        if (name == "eq")                return "Equalizer: three parametric bands";
+        if (name == "delay")             return "Delay: two lines, four routings, filtered feedback";
+        if (name == "reverb")            return "Reverb: body, internal chorus, pre-filter, two shelves";
+        if (name == "frequency_shifter") return "Frequency shifter: shifts Hz, not pitch - harmonics are not preserved";
+        //  The one name that needs a disambiguator rather than a definition:
+        //  this pedal and the OSC page's merged FILTER column run the same
+        //  FilterModule, and both are now labelled FILTER. Saying so here is
+        //  cheaper than renaming one of them and having the other look wrong.
+        if (name == "filter_fx")         return "Filter FX: a full filter inside the effect chain, the same module as the OSC page's FILTER column";
+
+        return vitalName;
     }
 
     // Everything this page can reach - for the editor's claim ledger, so the
@@ -1565,7 +1605,9 @@ namespace fxpedals
             // knows it.
             detailView_ = buildView (true);
 
-            setTooltip (juce::String (spec.title)
+            //  The label is an abbreviation; the gloss is what it stands for.
+            //  See pedalGloss for why it is keyed by the engine name.
+            setTooltip (juce::String (fxpedals::pedalGloss (spec.vitalName))
                         + " - click to select, drag to reorder");
 
             // The full grid starts hidden; the detail band turns on the cells of
