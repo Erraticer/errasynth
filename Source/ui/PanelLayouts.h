@@ -905,10 +905,26 @@ namespace osui
         //  What stays has no place on an amplitude-over-time axis: the two free
         //  times (a number the taps already carry horizontally), the feedback,
         //  the filter's own cutoff/spread/damping, and the aux tap's free time.
+        //
+        //  ★ One group, not three (erra, 2026-11-21). Three groups of 2 / 1 / 3
+        //  cells cost 1 + 1 + 2 = four columns for six cells, because the fill
+        //  runs *down* each column two rows at a time: the group of one leaves
+        //  its column's bottom empty and the group of three leaves the bottom of
+        //  its second column empty. Those were the two holes erra boxed on the
+        //  shipped build - (AUX FREQ, hole) and (DAMPING, hole) - 25% of the
+        //  drawer's area earning nothing.
+        //
+        //  Six cells in one group is 3 columns x 2 rows and nothing left over,
+        //  so every cell is a third of the width instead of a quarter and the
+        //  drawer is one column narrower. The order below is the one erra asked
+        //  for: the aux tap's free time rises over the main tap's, so the two
+        //  times of the two taps are one column (AUX FREQ / FREQ); the filter
+        //  keeps its pair (CUTOFF / SPREAD); and the feedback sits under the
+        //  damping that decides how fast it dies (DAMPING / FEEDBACK).
         return {
-            { "TIME",   withPrefix (p, { "frequency", "feedback" }), 2 },
-            { "AUX",    withPrefix (p, { "aux_frequency" }), 1 },
-            { "FILTER", withPrefix (p, { "filter_cutoff", "filter_spread", "damping" }), 3 },
+            { "TIME", withPrefix (p, { "aux_frequency", "frequency",
+                                       "filter_cutoff", "filter_spread",
+                                       "damping",       "feedback" }), 6 },
         };
     }
 
