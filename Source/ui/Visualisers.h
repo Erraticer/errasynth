@@ -24388,6 +24388,30 @@ namespace osui
     //  One horizontal axis, two lanes: aligned at width 0, the lower bar at zero
     //  at width 0.5, and mirrored at width 1. The mirror is a tick, because
     //  nothing is ever *at* it unless width is 1 - it is there to be read towards.
+    //
+    //  ---- what was wrong with it, and what this became (2026-11-21) ----------
+    //
+    //  The drawing was right and the *interaction* was not, which §26 of
+    //  docs/G1_MEASURED.md turns into numbers rather than an opinion:
+    //
+    //    · only a 4px dot could be pressed, so 99.25% of a 962x125 picture did
+    //      nothing at all when pressed;
+    //    · a drag was converted with the *plot's* width (962) while the bars are
+    //      drawn on an axis that ends 78px earlier (884) - the readout column is
+    //      not part of the ruler - so the end of a bar ran 8.1% behind the hand
+    //      and fell further behind the longer the drag;
+    //    · both handles were named "shift", so the tooltip promised a horizontal
+    //      gesture and said nothing about the vertical one that was also there;
+    //    · the wheel arrived nowhere, and a double click always put back the
+    //      same parameter whichever lane it was on;
+    //    · `width` has three values that *mean* something - 0 puts the mirrored
+    //      channel where the other one is, 0.5 puts it on zero, 1 puts it on the
+    //      mirror - and none of them was on the picture.
+    //
+    //  So the lane is the handle now, the conversion uses the axis, the two
+    //  lanes name their own numbers, the wheel sets the full scale, and three
+    //  rings on the mirrored lane are the three landings of the width. The
+    //  picture is unchanged: it was a ruler that could not be used as one.
     class FxShiftView : public EngineView
     {
     public:
@@ -24398,64 +24422,222 @@ namespace osui
             syncFromEngine();
         }
 
-        // Across is the shift, because the horizontal axis *is* the shift
-        // parameter: a bar moves exactly as far as one unit of the knob. Down is
-        // the width - the only other knob this picture is about, and the one
-        // whose effect the vertical gap between the lanes shows.
+        //  Across is the shift, because the horizontal axis *is* the shift
+        //  parameter: a bar moves exactly as far as one unit of the knob. Down is
+        //  the width - the only other knob this picture is about, and the one
+        //  whose effect the vertical gap between the lanes shows.
         void setEditable (bool on) override
         {
             EngineView::setEditable (on);
-            setIdleTip (on ? "Drag across for the shift, up and down for the width"
+            setIdleTip (on ? "Drag a lane: across for the shift, up and down for the width."
+                             " The rings on the mirrored lane land it on the other channel, on"
+                             " zero or on the mirror; the wheel sets the full scale"
                            : "The two channels' shift offsets, against a common zero and the "
                              "mirror the width pulls towards");
         }
 
-        //  Two dots, one at the end of each lane, because the two bars are the
-        //  two channels and both are caught by the same pair: the lanes differ by
-        //  what `width` does, so either one is a fair place to take hold of it.
         static constexpr float kReadoutW = 78.0f;   // the drawing's own column
+
+        //  The two lanes' heights as fractions of the picture, named once
+        //  because the drawing and the handles have to agree about them: a drag
+        //  that starts 12px from where the bar is drawn is a drag that starts in
+        //  the wrong lane.
+        static constexpr float kLaneL = 0.30f;
+        static constexpr float kLaneR = 0.72f;
 
         void rebuildGrabs() override
         {
             //  Same rule as FxDistortionView's: a bypassed pedal shows no
-            //  handles. Both dots sit on the same line through the middle of the
-            //  picture, and `drawBypassed()` writes its word there.
+            //  handles. The two handles sit on the two lanes, and
+            //  `drawBypassed()` writes its word through the middle of the
+            //  picture, between them.
             if (! editable() || ! shown_.running || plot_.getWidth() < 60.0f)
             {
                 setGrabs ({});
                 return;
             }
 
-            //  The same carve the drawing makes - the right-hand column is the
-            //  readout, not the axis - so a dot lands on the end of its own bar.
-            const auto axis = plot_.withTrimmedRight (kReadoutW);
+            const auto axis = axisRect();
             const float zeroX = axis.getCentreX();
-            const float halfW = juce::jmax (1.0f, axis.getWidth() * 0.5f - 2.0f);
+            const float halfW = halfWidth (axis);
             auto xFor = [&] (float n)
             {
                 return zeroX + juce::jlimit (-1.0f, 1.0f, n) * halfW;
             };
 
             const float value = shown_.span;
-            const float pulled = value * (1.0f - 2.0f * shown_.width);
+            const float pulled = pulledOf (shown_);
             const float leftN = shown_.swapped ? pulled : value;
             const float rightN = shown_.swapped ? value : pulled;
 
-            const float laneL = axis.getY() + axis.getHeight() * 0.30f;
-            const float laneR = axis.getY() + axis.getHeight() * 0.72f;
+            const float laneL = axis.getY() + axis.getHeight() * kLaneL;
+            const float laneR = axis.getY() + axis.getHeight() * kLaneR;
 
+            //  Which lane carries which number. `direction` swaps the two, so a
+            //  fixed "the left lane is the shift" would make a double click on
+            //  the right-hand lane put back a parameter its position does not
+            //  come from. Naming the owner per lane keeps the promise the
+            //  gesture makes: put *this* lane back.
+            const bool leftIsSpan = ! shown_.swapped;
             const fxdrag::Axes ax { gatePrefix_ + "shift", gatePrefix_ + "width" };
-            const std::string reset = gatePrefix_ + "shift";
 
-            setGrabs ({ { { xFor (leftN), laneL }, ax, reset, "shift" },
-                        { { xFor (rightN), laneR }, ax, reset, "shift" } });
+            setGrabs ({ { { xFor (leftN),  laneL }, ax,
+                          leftIsSpan ? gatePrefix_ + "shift" : gatePrefix_ + "width",
+                          "the left channel" },
+                        { { xFor (rightN), laneR }, ax,
+                          leftIsSpan ? gatePrefix_ + "width" : gatePrefix_ + "shift",
+                          "the right channel" } });
+
+            selfCheck();
         }
+
+        //  The whole lane, not a 12px circle round the end of the bar: the bar's
+        //  length is the reading, and a hand that lands anywhere on a lane has
+        //  aimed at that lane. The picture is divided in two at the midpoint
+        //  between the lanes and each half grown by a little air, so a press just
+        //  above or below a bar still means that bar. Nothing outside the axis
+        //  answers at all, which is what keeps the readout column a readout.
+        int grabAt (juce::Point<float> p) const override
+        {
+            if (grabs().empty())
+                return -1;
+
+            const auto axis = axisRect();
+            if (p.x < axis.getX() - 4.0f || p.x > axis.getRight() + 4.0f)
+                return -1;
+
+            const float laneL = axis.getY() + axis.getHeight() * kLaneL;
+            const float laneR = axis.getY() + axis.getHeight() * kLaneR;
+            const float mid = (laneL + laneR) * 0.5f;
+            const float reach = (laneR - laneL) * 0.5f
+                              + juce::jmin (12.0f, axis.getHeight() * 0.09f);
+
+            if (p.y < mid - reach || p.y > mid + reach)
+                return -1;
+
+            return p.y < mid ? 0 : 1;
+        }
+
+        //  One axis per gesture. A diagonal drag would mean "move it a bit and
+        //  widen it a bit", which are a place and a distance on two knobs - and
+        //  the width moves the mirrored lane *sideways*, so a free drag would
+        //  slide the bar along while the hand went down and the two would fight
+        //  for the same pixels.
+        bool locksAxis() const override { return true; }
 
         bool moveGrab (int h, juce::Point<int> delta) override
         {
             if (h < 0 || h >= (int) grabs().size())
                 return false;
-            return fxdrag::apply (grabs()[(size_t) h].axes, delta, plot_, proc_);
+
+            //  The axis, not the plot: `fxdrag::apply` maps travel over the
+            //  rectangle it is handed onto the parameter's range, and the shift's
+            //  range is the 884px ruler's, not the 962px that includes the
+            //  readout column. With this rectangle one pixel of hand is one pixel
+            //  of bar - the 8.1% lag §26 measured is exactly the 78px it was
+            //  dividing by that are not there.
+            return fxdrag::apply (grabs()[(size_t) h].axes, delta, axisRect(), proc_);
+        }
+
+        //  The wheel: the full scale. `range` is the one number in this picture
+        //  that changes the ruler itself - the two ends are labelled 2^range -
+        //  and the one with no handle, because the bars are drawn as fractions of
+        //  it (which is what makes a bar's length readable at all). One notch is
+        //  a quarter of an octave, so four notches double the scale: the ends'
+        //  labels move by a factor at a time, which is what "zoom this picture"
+        //  looks like when the bars themselves cannot move.
+        bool wheelGrab (int h, int steps) override
+        {
+            if (h < 0 || h >= (int) grabs().size() || steps == 0)
+                return false;
+
+            const float before = engineRawValue (proc_, gatePrefix_ + "range");
+            if (! fxview::nudge (proc_, gatePrefix_ + "range", (float) steps * kRangePerNotch))
+                return false;
+
+            //  The labels are read from `range` and the base class only repaints
+            //  after this returns, so without this the numbers would lag a notch
+            //  behind the wheel.
+            syncFromEngine();
+
+            if (moddrag::traceEnabled() && isShowing())
+                moddrag::trace ("fxshiftwheel  range " + juce::String (before, 4)
+                                + " -> " + juce::String (engineRawValue (proc_,
+                                                                        gatePrefix_ + "range"), 4)
+                                + "  full " + juce::String (shown_.fullHz, 2)
+                                + "  step " + juce::String (kRangePerNotch, 3));
+
+            return true;
+        }
+
+        juce::String handleTip (int) override
+        {
+            return "across for the shift, up and down for the width, wheel for the full scale";
+        }
+
+        //  ---- the three landings, and the click that reaches them -------------
+        //
+        //  `width` is not a continuous quantity that happens to have numbers. It
+        //  has three values that mean something: 0 leaves the mirrored channel
+        //  where the other one already is, 0.5 lands it exactly on zero, 1 lands
+        //  it on the mirror. The mirror tick showed where 1 would put it and the
+        //  centre line is where 0.5 would, but nothing said that those were
+        //  *places one knob can be in*, so the middle of the range read as an
+        //  arbitrary in-between.
+        //
+        //  A press on a ring is therefore a jump rather than a drag start: the
+        //  drag is continuous and awkward to aim at an exact number, the ring is
+        //  discrete and exact. `armedStopAt` skips the ring the lane is already
+        //  in - it is under the slider anyway, and a press there has to mean the
+        //  slider.
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            const int stop = e.mods.isPopupMenu() ? -1 : armedStopAt (e.position.toFloat());
+            if (stop >= 0)
+            {
+                landOn (stop);
+                return;
+            }
+            EngineView::mouseDown (e);
+        }
+
+        void mouseMove (const juce::MouseEvent& e) override
+        {
+            const int stop = armedStopAt (e.position.toFloat());
+
+            if (moddrag::traceEnabled() && isShowing() && stop != stopHover_)
+                moddrag::trace ("fxshifthover  armed " + juce::String (stop)
+                                + "  at " + e.getPosition().toString()
+                                + "  stops " + juce::String (stopsShown() ? 1 : 0)
+                                + "  drawn width " + juce::String (shown_.width, 3)
+                                + "  read width "
+                                + juce::String (engineRawValue (proc_, gatePrefix_ + "width"), 3));
+
+            if (stop >= 0)
+            {
+                if (stop == stopHover_)
+                    return;
+
+                //  Dropped first, because `hoverAt` early-returns when the handle
+                //  under the hand is the one it already had - so without this the
+                //  stop's tip would stay standing after the hand had left it.
+                clearHover();
+                stopHover_ = stop;
+                setTooltip (juce::String ("Click: swing this channel onto ")
+                            + kLandings[stop].word);
+                setMouseCursor (juce::MouseCursor::PointingHandCursor);
+                repaint();
+                return;
+            }
+
+            stopHover_ = -1;
+            EngineView::mouseMove (e);
+        }
+
+        void mouseExit (const juce::MouseEvent& e) override
+        {
+            stopHover_ = -1;
+            EngineView::mouseExit (e);
         }
 
         void syncFromEngine() override
@@ -24506,14 +24688,14 @@ namespace osui
             auto readout = r.removeFromRight (kReadoutW).reduced (5.0f, 0.0f);
 
             const float zeroX = axis.getCentreX();
-            const float halfW = juce::jmax (1.0f, axis.getWidth() * 0.5f - 2.0f);
+            const float halfW = halfWidth (axis);
             auto xFor = [&] (float n)
             {
                 return zeroX + juce::jlimit (-1.0f, 1.0f, n) * halfW;
             };
 
-            const float laneL = axis.getY() + axis.getHeight() * 0.30f;
-            const float laneR = axis.getY() + axis.getHeight() * 0.72f;
+            const float laneL = axis.getY() + axis.getHeight() * kLaneL;
+            const float laneR = axis.getY() + axis.getHeight() * kLaneR;
             const float barH = juce::jlimit (4.0f, 13.0f, axis.getHeight() * 0.17f);
             const float alpha = shown_.running ? 1.0f : 0.42f;
 
@@ -24526,6 +24708,17 @@ namespace osui
             //  (232,236,244) ground - five levels, the same "a line nobody sees"
             //  the lane's own track had. The labels below are the other half of
             //  the fix: a scale with no numbers on it is a picture of a scale.
+            //
+            //  The quarters, as of 2026-11-21. Without them a bar ending a third
+            //  of the way across was "somewhere between 0 and the end", which on
+            //  the default scale is a range 340Hz wide. Inset top and bottom so
+            //  they read as ticks rather than as seven frames.
+            g.setColour (juce::Colour::fromRGB (206, 215, 229));
+            for (int q = -3; q <= 3; ++q)
+                if (q != 0)
+                    g.drawVerticalLine ((int) xFor ((float) q * 0.25f),
+                                        axis.getY() + 4.0f, axis.getBottom() - 4.0f);
+
             g.setColour (juce::Colour::fromRGB (194, 205, 222));
             g.drawVerticalLine ((int) xFor (-1.0f), axis.getY(), axis.getBottom());
             g.drawVerticalLine ((int) xFor ( 1.0f), axis.getY(), axis.getBottom());
@@ -24535,16 +24728,24 @@ namespace osui
             // The mirror, and what the width pulls towards. Drawn even at width 0
             // - it is the destination, not the current value - but only when
             // there is a shift to mirror, since at zero it is the zero line.
+            //  Dashed: with quarters on the ruler a solid line here is one of
+            //  eight, and the eye reads it as another tick - while it is the one
+            //  line that is not part of the scale.
             if (std::abs (shown_.span) > 1.0e-3f)
             {
-                g.setColour (juce::Colour::fromRGB (186, 194, 208));
-                g.drawVerticalLine ((int) xFor (-shown_.span), axis.getY(), axis.getBottom());
+                const float dashes[] = { 2.0f, 3.0f };
+                g.setColour (juce::Colour::fromRGB (176, 185, 202));
+                g.drawDashedLine (juce::Line<float> (xFor (-shown_.span), axis.getY(),
+                                                     xFor (-shown_.span), axis.getBottom()),
+                                  dashes, 2, 1.0f);
             }
 
-            //  What the three lines mean. `fullHz` is 2^range (default 1024), so
-            //  the ends move with the RANGE knob and a fixed caption would lie.
+            //  What the lines mean. `fullHz` is 2^range (default 1024), so the
+            //  ends move with the RANGE knob and a fixed caption would lie.
             //  Between the lanes, not at the bottom: the bottom-right corner
-            //  belongs to the R readout.
+            //  belongs to the R readout. The halves are labelled as well now -
+            //  without a number the quarter ticks would be decoration, and the
+            //  halves are what a hand aims at when it is not aiming at an end.
             if (axis.getWidth() > 220.0f)
             {
                 const float ty = (laneL + laneR) * 0.5f - 5.5f;
@@ -24563,10 +24764,16 @@ namespace osui
                             juce::Rectangle<float> (zeroX + 4.0f, ty, 20.0f, 11.0f)
                                 .toNearestInt(),
                             juce::Justification::centredLeft, false);
+
+                for (int s = -1; s <= 1; s += 2)
+                    g.drawText (hzLabel (shown_.fullHz * 0.5f * (float) s),
+                                juce::Rectangle<float> (xFor (0.5f * (float) s) - 32.0f, ty,
+                                                        64.0f, 11.0f).toNearestInt(),
+                                juce::Justification::centred, false);
             }
 
             const float value = shown_.span;                        // one channel, before the swap
-            const float pulled = value * (1.0f - 2.0f * shown_.width);
+            const float pulled = pulledOf (shown_);
             const float leftN = shown_.swapped ? pulled : value;
             const float rightN = shown_.swapped ? value : pulled;
 
@@ -24574,6 +24781,85 @@ namespace osui
                       "L", readout, readout.getY(), leftHz (shown_));
             drawLane (g, axis, zeroX, laneR, barH, xFor (rightN), accent_.tip, alpha,
                       "R", readout, readout.getBottom() - 13, rightHz (shown_));
+
+            //  Which row is which channel, on the row itself. The readout column
+            //  has said "L +460.8 Hz" all along, but it is 900px away from the
+            //  bars it names and at width 0 the two lanes are the same shape in
+            //  the same place. White where a bar has run under the letter, since
+            //  accent-on-accent is not a label.
+            if (axis.getWidth() > 220.0f)
+            {
+                g.setFont (osui::labelFont (9.5f));
+                for (int i = 0; i < 2; ++i)
+                {
+                    const float x  = i == 0 ? xFor (leftN) : xFor (rightN);
+                    const float ly = i == 0 ? laneL : laneR;
+                    const bool under = juce::jmin (zeroX, x) <= axis.getX() + 11.0f;
+
+                    g.setColour (under ? juce::Colours::white.withAlpha (0.90f * alpha)
+                                       : (i == 0 ? accent_.base : accent_.tip)
+                                             .withAlpha (0.62f * alpha));
+                    g.drawText (i == 0 ? "L" : "R",
+                                juce::Rectangle<float> (axis.getX() + 4.0f, ly - 6.0f,
+                                                        12.0f, 12.0f).toNearestInt(),
+                                juce::Justification::centredLeft, false);
+                }
+            }
+
+            //  The three landings of the width, on the lane the width moves.
+            //  Drawn after the bars so a ring sits *on* the bar it is a place on;
+            //  the one the lane is already in disappears under the slider, which
+            //  is also the answer to "which of these am I at".
+            if (stopsShown())
+            {
+                for (int i = 0; i < 3; ++i)
+                {
+                    const auto at = stopPoint (i);
+                    const bool hot = stopHover_ == i;
+                    const float rr = hot ? kStopR + 1.0f : kStopR;
+
+                    if (hot)
+                    {
+                        g.setColour (accent_.base.withAlpha (0.16f));
+                        g.fillEllipse (at.x - rr - 3.0f, at.y - rr - 3.0f,
+                                       (rr + 3.0f) * 2.0f, (rr + 3.0f) * 2.0f);
+                    }
+
+                    g.setColour ((i == 0 ? accent_.base : accent_.tip)
+                                     .withAlpha ((hot ? 0.95f : 0.50f) * alpha));
+                    g.drawEllipse (at.x - rr, at.y - rr, rr * 2.0f, rr * 2.0f,
+                                   hot ? 1.8f : 1.2f);
+                }
+
+                //  The number, said next to the ring instead of in a tooltip.
+                //  A tooltip is one string per *component*, and JUCE does not
+                //  rewrite one that is already standing: moving from a lane onto
+                //  a ring left the lane's line up, measured here. So the caption
+                //  is drawn - it is also where the reader is looking.
+                //
+                //  On the outside of the lane, not above it: the halves and the
+                //  zero are written between the lanes, and the first version of
+                //  this caption landed on the "0" (screenshot: `width 50%` glued
+                //  to it). A pill behind it, because the quarters run through
+                //  here and a number on a line is a number with a strike through
+                //  it.
+                if (stopHover_ >= 0)
+                {
+                    const auto at = stopPoint (stopHover_);
+                    static const char* const kPct[3] = { "width 0", "width 50%", "width 100%" };
+                    const juce::String word (kPct[stopHover_]);
+
+                    auto tag = juce::Rectangle<float> (58.0f, 13.0f)
+                                   .withCentre ({ at.x, at.y + (shown_.swapped ? -17.0f : 17.0f) })
+                                   .constrainedWithin (axis.reduced (0.0f, 1.0f));
+
+                    g.setColour (juce::Colour::fromRGB (251, 252, 254).withAlpha (0.88f * alpha));
+                    g.fillRoundedRectangle (tag, 4.0f);
+                    g.setColour (osui::kBodyText.withAlpha (0.86f * alpha));
+                    g.setFont (osui::labelFont (8.5f));
+                    g.drawText (word, tag.toNearestInt(), juce::Justification::centred, false);
+                }
+            }
 
             // What "the two channels are the same" looks like. With width 0 the
             // bars are one bar, and saying so beats leaving the reader to notice
@@ -24595,11 +24881,211 @@ namespace osui
             if (! shown_.running)
                 fxview::drawBypassed (g, whole);
 
+            //  A slider, not a dot: this handle has two axes and is meant to be
+            //  pushed, and a 4px bead said neither. It also has to be findable
+            //  without aiming - the lane around it is grabbable, but only the
+            //  slider says so before the hand arrives.
             for (int i = 0; i < (int) grabs().size(); ++i)
-                fxview::drawHandle (g, grabs()[(size_t) i].at, accent_.base, hovered() == i);
+                drawSlider (g, grabs()[(size_t) i].at,
+                            i == 0 ? accent_.base : accent_.tip, hovered() == i);
         }
 
     private:
+        //  ---- the ruler, in one place -----------------------------------------
+        //
+        //  `plot_` is the whole picture; the right 78px of it is the readout
+        //  column and not part of the axis. Three call sites need that carve -
+        //  the drawing, the handles, and the drag conversion - and the last of
+        //  them used to forget it, which is the 8.1% lag §26 measured. Named
+        //  once, so there is nothing left to forget.
+        juce::Rectangle<float> axisRect() const
+        {
+            return plot_.withTrimmedRight (kReadoutW);
+        }
+
+        //  Two pixels in from each end, so a bar at full scale has its cap
+        //  inside the frame rather than on it.
+        static float halfWidth (juce::Rectangle<float> axis)
+        {
+            return juce::jmax (1.0f, axis.getWidth() * 0.5f - 2.0f);
+        }
+
+        //  ---- the three landings ----------------------------------------------
+        static constexpr float kStopR = 6.5f;
+        static constexpr float kRangePerNotch = 0.25f;   // a quarter octave
+
+        struct Landing
+        {
+            float width;
+            const char* word;
+        };
+
+        static constexpr Landing kLandings[3] = { { 0.0f, "the other channel" },
+                                                  { 0.5f, "zero" },
+                                                  { 1.0f, "the mirror" } };
+
+        //  Only where there is something to land on: at no shift all three rings
+        //  are the same ring at zero, and on the card's 89px copy there is no
+        //  room for either the rings or the two lanes they belong to.
+        bool stopsShown() const
+        {
+            return editable() && shown_.running && std::abs (shown_.span) > 0.02f
+                && plot_.getWidth() > 200.0f && plot_.getHeight() > 60.0f;
+        }
+
+        juce::Point<float> stopPoint (int i) const
+        {
+            const auto axis = axisRect();
+            const float frac = i == 0 ? 1.0f : (i == 1 ? 0.0f : -1.0f);
+
+            return { axis.getCentreX()
+                         + juce::jlimit (-1.0f, 1.0f, shown_.span * frac) * halfWidth (axis),
+                     axis.getY() + axis.getHeight()
+                         * (shown_.swapped ? kLaneL : kLaneR) };
+        }
+
+        int stopAt (juce::Point<float> p) const
+        {
+            if (! stopsShown())
+                return -1;
+
+            for (int i = 0; i < 3; ++i)
+                if (stopPoint (i).getDistanceFrom (p) <= kStopR + 2.0f)
+                    return i;
+
+            return -1;
+        }
+
+        //  The ring that would actually move the lane. The one it is already in
+        //  is not a target: it sits under the slider, so a press there is the
+        //  slider's.
+        int armedStopAt (juce::Point<float> p) const
+        {
+            const int i = stopAt (p);
+            if (i < 0 || std::abs (shown_.width - kLandings[i].width) < 0.02f)
+                return -1;
+            return i;
+        }
+
+        void landOn (int i)
+        {
+            const float before = shown_.width;
+            proc_.setControlValue (gatePrefix_ + "width",
+                                   (vital::mono_float) kLandings[i].width);
+            syncFromEngine();
+            rebuildGrabs();
+            repaint();
+
+            if (moddrag::traceEnabled() && isShowing())
+                moddrag::trace ("fxshiftstop  " + juce::String (i) + "  width "
+                                + juce::String (before, 3) + " -> "
+                                + juce::String (kLandings[i].width, 2)
+                                + "  (" + juce::String (kLandings[i].word) + ")");
+        }
+
+        //  ---- the handle ------------------------------------------------------
+        //
+        //  A grip, not a bead: 10x18 with two hairlines across the middle reads as
+        //  something to push in both directions, which is what this one is - the
+        //  horizontal is the shift, the vertical the width. A dot said neither,
+        //  and at 4px it was also a target a hand misses.
+        static void drawSlider (juce::Graphics& g, juce::Point<float> at,
+                                juce::Colour accent, bool hovered)
+        {
+            const float w = hovered ? 12.0f : 10.0f;
+            const float h = hovered ? 20.0f : 18.0f;
+            const auto box = juce::Rectangle<float> (w, h).withCentre (at);
+
+            g.setColour (accent.withAlpha (hovered ? 0.22f : 0.12f));
+            g.fillRoundedRectangle (box.expanded (2.5f), 5.0f);
+            g.setColour (juce::Colours::white.withAlpha (hovered ? 0.97f : 0.86f));
+            g.fillRoundedRectangle (box, 3.0f);
+            g.setColour (accent.withAlpha (hovered ? 1.0f : 0.85f));
+            g.drawRoundedRectangle (box, 3.0f, hovered ? 1.8f : 1.3f);
+
+            g.setColour (accent.withAlpha (hovered ? 0.70f : 0.45f));
+            for (int k = -1; k <= 1; ++k)
+                g.drawHorizontalLine ((int) (at.y + (float) k * 3.5f),
+                                      at.x - w * 0.20f, at.x + w * 0.20f);
+        }
+
+        //  ---- the self-check --------------------------------------------------
+        //
+        //  What this picture promises is arithmetic, and a hand is the worst way
+        //  to test arithmetic: §26 could measure the drag lagging 8.1% only by
+        //  comparing a screenshot with the pointer. All of it is checkable from
+        //  inside, and the ways it can be wrong are silent - the two lanes
+        //  crossed, the readout column counted as axis, a parameter name this
+        //  pedal does not have (where `nudge` returns false and the gesture does
+        //  nothing at all).
+        //
+        //  Every value written here is put back explicitly rather than nudged
+        //  back: a float step does not cancel to the bit, and this runs on a live
+        //  patch.
+        void selfCheck()
+        {
+            if (selfTested_ || std::getenv ("ERRA_FX_SELFTEST") == nullptr)
+                return;
+            selfTested_ = true;
+
+            const std::string sn = gatePrefix_ + "shift";
+            const std::string wn = gatePrefix_ + "width";
+            const std::string rn = gatePrefix_ + "range";
+            const float span0  = engineRawValue (proc_, sn);
+            const float width0 = engineRawValue (proc_, wn);
+            const float range0 = engineRawValue (proc_, rn);
+
+            //  A press 3px into each lane's band, nowhere near a handle, and one
+            //  30px into the readout column, which must answer nothing.
+            const auto axis = axisRect();
+            const float laneLy = axis.getY() + axis.getHeight() * kLaneL;
+            const float laneRy = axis.getY() + axis.getHeight() * kLaneR;
+            const int hitL   = grabAt ({ axis.getX() + 3.0f, laneLy });
+            const int hitR   = grabAt ({ axis.getX() + 3.0f, laneRy });
+            const int hitOut = grabAt ({ axis.getRight() + 30.0f, laneLy });
+
+            proc_.setControlValue (sn, (vital::mono_float) 0.0f);
+            proc_.setControlValue (wn, (vital::mono_float) 0.0f);
+            syncFromEngine();
+
+            //  Half the ruler's width is half the range: one pixel of hand is one
+            //  pixel of bar, which is the claim the 8.1% lag broke.
+            moveGrab (0, { (int) (axis.getWidth() * 0.5f), 0 });
+            const float spanAcross = engineRawValue (proc_, sn);
+
+            //  The whole height is the whole width.
+            moveGrab (0, { 0, -(int) axis.getHeight() });
+            const float widthDown = engineRawValue (proc_, wn);
+
+            //  ...and the rings: at width 0 and half shift the lane is already on
+            //  the first landing, so that one takes no press and the middle one
+            //  does.
+            proc_.setControlValue (sn, (vital::mono_float) 0.5f);
+            proc_.setControlValue (wn, (vital::mono_float) 0.0f);
+            syncFromEngine();
+            const int armHere = armedStopAt (stopPoint (0));
+            const int armAway = armedStopAt (stopPoint (1));
+
+            wheelGrab (0, 4);                                   // four quarter-octaves
+            const float rangeWheel = engineRawValue (proc_, rn);
+
+            proc_.setControlValue (sn, (vital::mono_float) span0);
+            proc_.setControlValue (wn, (vital::mono_float) width0);
+            proc_.setControlValue (rn, (vital::mono_float) range0);
+            syncFromEngine();
+            rebuildGrabs();      // the handles back on the values that were there
+
+            moddrag::trace ("fxshiftself  axis " + juce::String (axis.getWidth(), 0)
+                            + "  hits " + juce::String (hitL) + juce::String (hitR)
+                            + " out " + juce::String (hitOut)
+                            + "  across 0->" + juce::String (spanAcross, 3)
+                            + "  down 0->" + juce::String (widthDown, 3)
+                            + "  rings " + juce::String (armHere) + juce::String (armAway)
+                            + "  wheel " + juce::String (range0, 3) + "->"
+                            + juce::String (rangeWheel, 3)
+                            + "  back " + juce::String (engineRawValue (proc_, sn), 4));
+        }
+
         struct Settings
         {
             // The shift parameter itself, -1..1. It is also the full-scale
@@ -24638,25 +25124,42 @@ namespace osui
             return s;
         }
 
+        //  The mirrored channel's offset, in the same -1..1 units as `span`.
+        //  Named once because five places want it - the two lanes, the handles,
+        //  the rings and the two readouts - and it is the engine's own line
+        //  (frequency_shifter.cpp:248-259): amount * (1 - 2 * width).
+        static float pulledOf (const Settings& s)
+        {
+            return s.span * (1.0f - 2.0f * s.width);
+        }
+
         static float leftHz (const Settings& s)
         {
-            return (s.swapped ? s.span * (1.0f - 2.0f * s.width) : s.span) * s.fullHz;
+            return (s.swapped ? pulledOf (s) : s.span) * s.fullHz;
         }
 
         static float rightHz (const Settings& s)
         {
-            return (s.swapped ? s.span : s.span * (1.0f - 2.0f * s.width)) * s.fullHz;
+            return (s.swapped ? s.span : pulledOf (s)) * s.fullHz;
         }
 
         // Hz to a short string. Not fxview::hzText(): that one rounds to whole
         // hertz, and this effect's range starts at a tenth of one - so a knob
         // turned to the bottom would read "0 Hz" rather than "0.1 Hz".
+        //
+        //  `String (a, 0)` does *not* round: it prints the shortest form of the
+        //  float, so a shift of 0.381 read "+390.139 Hz" beside a tick that says
+        //  "+512 Hz" - six significant digits from a number whose own resolution
+        //  is 1/884 of the range, and one more decimal than the ruler it sits
+        //  next to. Measured on the A+B acceptance screenshots (§26A). Whole
+        //  hertz from 100 up, one decimal below that, because 16.4 Hz read as
+        //  "16" is a sixth of the value.
         static juce::String hzLabel (float hz)
         {
             const float a = std::abs (hz);
             const juce::String sign = hz < -5.0e-3f ? "-" : (hz > 5.0e-3f ? "+" : " ");
             if (a >= 1000.0f)  return sign + juce::String (a / 1000.0f, 2) + " kHz";
-            if (a >= 10.0f)    return sign + juce::String (a, 0) + " Hz";
+            if (a >= 100.0f)   return sign + juce::String (juce::roundToInt (a)) + " Hz";
             if (a >= 0.5f)     return sign + juce::String (a, 1) + " Hz";
             return sign + juce::String (a, 2) + " Hz";
         }
@@ -24694,6 +25197,8 @@ namespace osui
 
         std::string gatePrefix_;
         Settings shown_;
+        int stopHover_ = -1;        // the ring under the hand, or -1
+        bool selfTested_ = false;   // the arithmetic's check, once
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (FxShiftView)
     };
