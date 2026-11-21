@@ -1266,7 +1266,7 @@ namespace osui
             }
         };
 
-        class VizBlock : public juce::Component
+        class VizBlock : public juce::Component, private juce::Timer
         {
         public:
             //  ★ 三种样式各对应一件**看得见的物理量**，不是为了好看：
@@ -1306,6 +1306,25 @@ namespace osui
 
                 if (interactive_)
                     setMouseCursor (juce::MouseCursor::UpDownLeftRightResizeCursor);
+
+                //  ★★ 2026-11-21 第四版（用户："重绘率直接给到 60 Hz 吧"）：
+                //     duck 窗是**扫掠**的 —— head 按真实时间从左往右走，一拍
+                //     走完清空重来。1/16 @ 120 BPM 一个拍长才 125 ms，12 Hz
+                //     一屏只有 1.5 帧，看到的是闪烁而不是"在长"。60 Hz 下
+                //     4.5 帧/拍，能读出方向。
+                //
+                //     只有 duck 起这个定时器：bits / fold 不跟信号走，仍由页面
+                //     的 12 Hz tick 在参数变化时重画（见 sync()）。
+                if (style_ == Style::duck)
+                    startTimerHz (60);
+            }
+
+            //  ★ 60 Hz 只负责这一个窗。`isShowing()` 挡住"卡片被滚到看不见"
+            //    或页面切走的情况 —— 否则后台每秒 60 次矢量重绘，白烧 CPU。
+            void timerCallback() override
+            {
+                if (isShowing())
+                    repaint();
             }
 
             //  Page tick.  Threshold rather than "repaint every 83 ms": a block
@@ -1332,12 +1351,10 @@ namespace osui
                 if (changed)
                     repaint();
 
-                //  ★ 2026-11-21：duck 窗里多了一条**实测电平**，它不跟参数走 ——
-                //    参数一动不动的时候信号还在变，所以这一种样式必须每拍重画。
-                //    代价是每秒 12 次、一块 ~500×90 的窗；bits / fold 没有这条，
-                //    照旧只在参数变化时重画。
-                if (style_ == Style::duck)
-                    repaint();
+                //  ★ 2026-11-21：duck 窗里的实测波形**不跟参数走** —— 参数一动不动
+                //    时信号还在变。它现在由自己那条 60 Hz 定时器刷（见构造函数），
+                //    所以这里不再无条件 repaint：页面这一拍只处理参数变化。
+                //    bits / fold 没有波形，行为和以前完全一样。
             }
 
             void paint (juce::Graphics& g) override
@@ -1762,42 +1779,44 @@ namespace osui
             //  ★★ 2026-11-21（用户："能不能有实时的波形显示，就像这种的，
             //    能看出来是进行了压制，就在曲线后方显示就可以"）。
             //
-            //  画的是**上一个完整拍长**的真实电平，按相位摊到横轴上：第 x 列就是
-            //  那个拍长里相位 frac(x + shift) 的那一刻（与曲线同一套映射）。所以
-            //  波形和曲线是同一张时间表上的两条东西 —— 被压掉的地方，波形也在
-            //  那儿塌下去。
+            //  ★★★ 2026-11-21 第四版（用户："我们不是有设定好的节拍之类的吗，进了
+            //    一个范围之后，整个轴是不动的，只不过从左往右填波形，填完了以后
+            //    再从头"）。这是**扫掠窗**，不是滑动窗：
             //
-            //  ★ 相位从**模块自己的 meter** 取（duck_shape.dsp 里的
+            //        ├──────────────────────────────┤
+            //        0          ▲ head              1
+            //          本拍已填（实测峰值）    还没发生，空着
+            //
+            //    head 按真实时间从左往右走（= DSP 的原始相位），走到头整条清空、
+            //    从 0 重填。于是横轴**永远不动**，一屏就是"当前这一拍"的全部
+            //    内容，干湿两条包络按列对位 —— 它要回答的就是这一拍处理掉了多少。
+            //
+            //  ★ 相位从**模块自己的 meter** 取（duck_shape.dsp 的
             //    vbargraph("phase")），不在 UI 里按 tempo 积分：DSP 是 float32
-            //    逐样本累加，UI 用 double 乘出来会缓慢漂移（2026-11-16 量过），
-            //    几十秒就差几个像素。模块没有这条表头（老 .wasm、别的模块）就
-            //    整块不画 —— 宁可不画，也不画一条错位的波形。
+            //    逐样本累加，UI 用 double 乘出来会漂（2026-11-16 量过），几十秒
+            //    就差几个像素。模块没有这条表头（老 .wasm、别的模块）就整块不画
+            //    —— 宁可不画，也不画一条错位的波形。
             //
-            //  ★★★ 2026-11-21 第三版（用户："是随节奏走但是没有对齐，希望是能和
-            //    曲线对应上的，就是一个单位一个单位的取，而且能看到曲线降低的
-            //    地方确实波形低了一块"）。上一版能画，但对不齐，三个原因：
+            //  ★ 这条读数必须**不节流**（setMeterUnthrottled）：表头默认每 8 块
+            //    （≈43 ms）才更新一次，拿它摆波形整块图会被转过一个角度 ——
+            //    1/16 @ 120 BPM 一个周期才 125 ms。只有这张卡片付这笔钱。
             //
-            //    1. **窗口是从"现在"切开的**。上一版用 `frac(phaseNow − q)` 找
-            //       "上一次走到这个相位"，于是窗口的两端都是"现在"，中间夹着
-            //       **两个不同拍长的碎片**，而接缝随相位一路移动。验收时喂的是
-            //       直流（稳态），看不出接缝；真素材上就是一道会走的断口 ——
-            //       这就是"随节奏走，但对不上"。
-            //       ⇒ 现在固定取**上一个完整拍长**（`1 + phaseNow − q`）：全程
-            //         连续、时间从左往右走、拍长边界正好落在曲线自己的断点上。
+            //  ★★ 前几版为什么错，留在这里免得再走一遍：
+            //    · 滑动窗（`frac(phaseNow − q)`）：窗口两端都是"现在"，中间夹着
+            //      两个拍长的碎片，接缝随相位一路移动 —— 用户说的"随节奏走，
+            //      但对不上"。
+            //    · 改成"取上一个完整拍长"（`1 + phaseNow − q`）消掉了接缝，但
+            //      整屏内容仍在横向平移，读不出"这一拍"的边界。
+            //    · 用 `frac(x + shift)` 取历史：那是**加了 shift 的相位**，而列
+            //      坐标是**原始相位**。等于把波形整体横移一个 shift —— shift=0
+            //      时完全看不出来，一拖 shift 就和曲线错开。
+            //      （曲线里的 `frac(x + shift)` 是对的：DSP 在 ph=x 时施加的增益
+            //        正是 gain(frac(x+shift))，两处必须用同一个变量。）
             //
-            //    2. **表头是节流的**（UserModuleHost::kMeterBlockStride = 8 块
-            //       ≈ 43 ms），而轨迹每块都在长。拿滞后 43 ms 的相位去摆刚采到
-            //       的波形，整块图被转过一个角度：1/16 @ 120 BPM（125 ms 一个
-            //       周期）下那就是三分之一屏。
-            //       ⇒ 解析到相位表头时调 `setMeterUnthrottled(true)`，这条读数
-            //         改成每块更新。代价是每块多一次跨 wasm 的读数调用，只有
-            //         按相位画图的卡片付这笔钱。
-            //
-            //    3. **只有湿声证明不了"低了一块"**。素材本来就忽大忽小，某一段
-            //       矮到底是被压的，还是那儿本来就没声音？
-            //       ⇒ 新增**干声参照**（EnvelopeTrace::dryData，链入口），把两者
-            //         之差画成一层淡色：曲线下陷的地方这一层就厚，湿声那一块就
-            //         缺。这个差值和素材无关（out = in·g），拿鼓、拿人声都一样。
+            //  ★ 只有湿声证明不了"低了一块"：素材本来就忽大忽小，某段矮到底是被
+            //    压的还是那儿本来就没声音？⇒ 干声参照（EnvelopeTrace::dryData，
+            //    链入口），干湿共用同一个纵向 scale，两者之差画成一层淡色 ——
+            //    差值 = 1 − g，与素材无关（out = in·g）。
             void paintWave (juce::Graphics& g, juce::Rectangle<float> r, float shift)
             {
                 auto* c = proc_.getUserModuleChain();
@@ -1847,21 +1866,27 @@ namespace osui
 
                 const double periodBuckets = 1.0 / inc / (double) tr.decim;
 
-                //  要回看**两个**拍长（上一个完整拍长的起点在 1+phase 之前），
-                //  缓冲不够就整块不画 —— 画半截比不画更误导。
-                if (periodBuckets * 2.0 > (double) (tr.size - 2))
+                //  只要**一个**拍长的历史：本拍从起点到现在。缓冲不够就整块
+                //  不画 —— 画半截比不画更误导。
+                if (periodBuckets > (double) (tr.size - 2))
                     return;
 
-                //  ---- 相位 ----
+                //  ---- 扫掠头 ----
                 //
-                //  ★ 这条读数必须**不节流**：表头默认每 8 块（≈43 ms）才更新
-                //    一次，拿它摆刚采到的波形，整块图会被转过一个角度 ——
-                //    1/16 @ 120 BPM 一个周期才 125 ms，43 ms 就是三分之一屏。
-                //    这就是用户说的"随节奏走但是没有对齐"。解析到相位表头时
-                //    把它调到每块更新（只有这张卡片付这笔钱）。
-                const float phaseNow = host_.meterValue (phaseMeter_);   // 0..1
+                //  meter 报的是 phS = frac(ph + shift)，而列坐标是**原始相位**
+                //  ph（曲线里的 `frac(x + shift)` 也是从 ph 出发的，见函数头
+                //  第 3 条）。所以先把 shift 减回去，得到"本拍拍到了第几列"。
+                const float meterPhase = host_.meterValue (phaseMeter_);   // 0..1
+                float head = meterPhase - shift;
+                head -= std::floor (head);                                 // 0..1
 
                 const int cols = juce::jlimit (48, 480, (int) std::round (r.getWidth()));
+
+                //  head 右边是"还没发生"：一列都不填（用户："右侧空着就行，因为
+                //  会随着时间出现填满"）。列号连续，所以已填的永远是前面一段
+                //  0 .. filled-1，画出波浪线不会出现空洞。
+                const int filled = juce::jlimit (1, cols,
+                                                 (int) std::floor (head * (float) (cols - 1)) + 1);
 
                 float wet[480] {};
                 float dry[480] {};
@@ -1876,18 +1901,22 @@ namespace osui
                     return buf[k].load (std::memory_order_relaxed);
                 };
 
-                for (int i = 0; i < cols; ++i)
+                for (int i = 0; i < filled; ++i)
                 {
                     const float x = (float) i / (float) (cols - 1);
 
-                    float q = x + shift;
-                    q -= std::floor (q);
-
-                    //  ★ 往回 1..2 个拍长：整个窗口取自**同一个完整拍长**，不从
-                    //    "现在"切开。`frac(phaseNow − q)` 看着等价，其实把两个拍长
-                    //    的碎片拼在一起，接缝还会随相位一路移动（= 用户说的
-                    //    "随节奏走但是没有对齐"）。
-                    const double age = (1.0 + phaseNow - (double) q) * periodBuckets;
+                    //  往回多少：head − x，落在本拍内部（0..1）。**不取 frac**
+                    //  —— 整条轴不动就是这一句话。head 与 x 都是 float，边界那
+                    //  一列可能算出 −1e-9，floor 成 −1 会取到缓冲最老的一格
+                    //  （读数是一拍的峰值），所以这里夹一次 0。
+                    //
+                    //  ★ 再减 0.5 格：一格存的是 32 个样本的**峰值**，它的时间
+                    //    标签是那一格的**中心**，不是左缘。不减这半格，整条波形
+                    //    会系统性地晚半格 —— 1/16（一格 = 2 列）最陡的那段实测
+                    //    差到 2e-2 / 满幅，减掉之后是 4e-3（脚本
+                    //    .workbuddy/scratch/wave-sweep-check.py）。
+                    const double age = juce::jmax (0.0,
+                                                   (double) (head - x) * periodBuckets - 0.5);
 
                     //  ★ 线性插值而不是取整：快档下（1/16 @ 300 BPM）一个拍长只有
                     //    75 格，而窗口有 400 列 —— 取整会画出楼梯。
@@ -1908,11 +1937,22 @@ namespace osui
                     }
                 }
 
-                //  纵向自适应，但**慢**（每帧 10%，12 Hz ⇒ 约 0.8 s）。快追会把
-                //  "被压出来的起伏"一起拉平，而那正是这张图要显示的东西。
+                //  纵向自适应，慢释放。快追会把"被压出来的起伏"一起拉平，而
+                //  那正是这张图要显示的东西；完全不放又会一直停在历史最大值。
+                //
+                //  ★ 按**时间**算，不按帧：这张窗从 12 Hz 提到 60 Hz（见
+                //    VizBlock 的 timerCallback），按帧写 0.90 会让释放快五倍
+                //    （0.16 s），一拍之内就把孔型抹平了。0.35 s 与 12 Hz 那版
+                //    （0.90/帧 ≈ 0.8 s）手感接近，但和刷新率彻底解耦。
                 //  ★ 干湿共用同一个 scale：要读的是两条包络的**高度差**，各归各的
                 //    归一化会把差值抹平。
-                waveScale_ = juce::jmax (frameMax, waveScale_ * 0.90f);
+                const double nowMs = juce::Time::getMillisecondCounterHiRes();
+                const float  dt    = lastPaintMs_ > 0.0
+                                         ? (float) juce::jlimit (1.0, 200.0, nowMs - lastPaintMs_) * 0.001f
+                                         : 1.0f / 60.0f;
+                lastPaintMs_ = nowMs;
+
+                waveScale_ = juce::jmax (frameMax, waveScale_ * std::exp (-dt / 0.35f));
 
                 //  静音时什么也不画：否则是一条贴中线的直线，看着像坏了。
                 if (frameMax < 1.0e-4f && waveScale_ < 1.0e-3f)
@@ -1935,27 +1975,28 @@ namespace osui
                 //  干湿之差 = 这段效果真正拿走的量（见函数头第 3 条）。画在紫色
                 //  面积**上面**、湿声填充**下面**：曲线下陷的地方这一层就厚，
                 //  湿声那一块就缺 —— "曲线掉下去"和"波形少一块"变成同一件事。
+                //  ★ 只画到 head 为止：右边那截这一拍还没发生。
                 if (tr.dryData != nullptr)
                 {
                     bool anyGap = false;
-                    for (int i = 0; i < cols && ! anyGap; ++i)
+                    for (int i = 0; i < filled && ! anyGap; ++i)
                         anyGap = dry[i] - wet[i] > 1.0e-4f;
 
-                    if (anyGap)
+                    if (anyGap && filled > 1)
                     {
                         juce::Path gap;
 
                         gap.startNewSubPath (xAt (0), mid - half * ampAt (dry, 0));
-                        for (int i = 1; i < cols; ++i)
+                        for (int i = 1; i < filled; ++i)
                             gap.lineTo (xAt (i), mid - half * ampAt (dry, i));
-                        for (int i = cols - 1; i >= 0; --i)
+                        for (int i = filled - 1; i >= 0; --i)
                             gap.lineTo (xAt (i), mid - half * ampAt (wet, i));
                         gap.closeSubPath();
 
                         gap.startNewSubPath (xAt (0), mid + half * ampAt (dry, 0));
-                        for (int i = 1; i < cols; ++i)
+                        for (int i = 1; i < filled; ++i)
                             gap.lineTo (xAt (i), mid + half * ampAt (dry, i));
-                        for (int i = cols - 1; i >= 0; --i)
+                        for (int i = filled - 1; i >= 0; --i)
                             gap.lineTo (xAt (i), mid + half * ampAt (wet, i));
                         gap.closeSubPath();
 
@@ -1964,8 +2005,13 @@ namespace osui
                     }
                 }
 
+                //  刚绕回 0 的那一两帧：只有一列，画不出线（也读不出什么），
+                //  等下一帧 head 走开再说。整条清空就是这么发生的。
+                if (filled < 2)
+                    return;
+
                 juce::Path top, botPath;
-                for (int i = 0; i < cols; ++i)
+                for (int i = 0; i < filled; ++i)
                 {
                     const float x  = xAt (i);
                     const float a  = ampAt (wet, i);
@@ -1981,7 +2027,7 @@ namespace osui
 
                 //  上下对称填一块：单边包络读起来像"频谱"，镜像之后才是波形。
                 juce::Path body (top);
-                for (int i = cols - 1; i >= 0; --i)
+                for (int i = filled - 1; i >= 0; --i)
                     body.lineTo (xAt (i), mid + half * ampAt (wet, i));
                 body.closeSubPath();
 
@@ -2310,7 +2356,8 @@ namespace osui
             int   phaseMeter_ = -2;
             int   tempoParam_ = -2;
             int   unitParam_  = -2;
-            float waveScale_  = 0.05f;    // 纵向自适应，慢释放
+            float waveScale_  = 0.05f;    // 纵向自适应，按时间慢释放（见 paintWave）
+            double lastPaintMs_ = 0.0;    // 上一帧的时刻，用来算 AGC 的 dt
 
             //  sidecar 的 `meter`：这块窗读哪一条表头。缺省 `phase`
             //  （duck 的约定，见 UI_GUIDE §4.2.6）。★ 声明了它的表头不再单独
