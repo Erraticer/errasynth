@@ -339,6 +339,25 @@ namespace fxpedals
             if (spec.mix != nullptr)
                 out.push_back (spec.mix);
 
+            //  ...and the lists that live on a face rather than in its drawer.
+            //  Same argument: `chorus_sync` / `chorus_tempo` are the two chips
+            //  at the top-left of the ring (FxChorusView), not Layout entries,
+            //  so nothing above claims them. A chip is a control - it opens the
+            //  parameter's own list and writes it - which is exactly what makes
+            //  it a duplicate if the catch-all offers a dial for it too.
+            //
+            //  DELAY has five of these (two taps' sync and tempo, and the
+            //  style) and they have been unclaimed since they moved onto the
+            //  timeline. Not repaired here: each pedal's chip set is its own
+            //  list, and guessing it from the prefix would claim parameters
+            //  that pedal does not have. The general fix is a chip list on
+            //  PedalSpec; until then this is written out where it is true.
+            if (juce::String (spec.vitalName) == "chorus")
+            {
+                out.push_back (std::string (spec.prefix) + "sync");
+                out.push_back (std::string (spec.prefix) + "tempo");
+            }
+
             out.push_back (std::string (spec.prefix) + "on");
         }
         return out;

@@ -820,14 +820,36 @@ namespace osui
     //  group, and the band's grid is `2 rows deep`, so a pedal whose only
     //  column was the mix now draws its remaining knobs wider.
 
+    //  CHOR is the second pedal to move its lists onto the picture (DELAY was
+    //  the first): `sync` and `tempo` are the two chips at the top-left of the
+    //  ring now, because a picture that already moves at the LFO's speed can say
+    //  "TEMPO 1/4" better than a 72px cell can - and the cell was costing a
+    //  whole column of the drawer, which is width the ring does not get.
+    //
+    //  What is left is eight dials, and eight is 4x2 with nothing over. That is
+    //  the other half of the change: as four groups (3/2/2/3) they needed six
+    //  columns and left two holes - one under FREQ, one under SPREAD - because
+    //  the drawer fills **down** each column, so a group of three costs two
+    //  columns whether or not the last one is full. One group of eight packs
+    //  into four full columns, and the drawer goes from 470 to 300px: 170 more
+    //  for the ring, and no dial sits over a hole.
+    //
+    //  The order is the pairs. Three of the four columns are the pairs the
+    //  engine actually has - (delay_1, delay_2) is one line's two arms,
+    //  (feedback, cutoff) is the loop's amount and its darkness,
+    //  (voices, mod_depth) is how many voices and how far they travel - and the
+    //  fourth is the two numbers that have no partner, `frequency` and
+    //  `spread`. Written in this order because the packing is column-major:
+    //  entries 2k and 2k+1 land one above the other, so this list *is* the two
+    //  rows, interleaved.
     inline Layout chorusLayout()
     {
         const std::string p = "chorus_";
         return {
-            { "RATE",     withPrefix (p, { "sync", "tempo", "frequency" }), 3 },
-            { "DELAY",    withPrefix (p, { "delay_1", "delay_2" }), 2 },
-            { "FEEDBACK", withPrefix (p, { "feedback", "cutoff" }), 2 },
-            { "VOICES",   withPrefix (p, { "voices", "mod_depth", "spread" }), 3 },
+            { "CHORUS", withPrefix (p, { "frequency", "spread",
+                                         "delay_1",   "delay_2",
+                                         "feedback",  "cutoff",
+                                         "voices",    "mod_depth" }), 8 },
         };
     }
 
