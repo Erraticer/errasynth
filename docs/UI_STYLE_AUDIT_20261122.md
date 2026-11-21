@@ -1,5 +1,9 @@
 # UI 整体样式评估 2026-11-22（main @ d38126b / 装机版 b2633d0）
 
+> **续篇：`docs/UI_STYLE_AUDIT_20261122_b.md`**（亮色定为主 + 字体/文字层 D8）。那一份更正了本文两处：
+> 暗色并非"默认皮肤"（`UiSettings.h:952` 初始值就是 `"NeuLight"`），以及本文 §2 的对比度是令牌级、
+> 未含 `withAlpha` 的稀释。两文一起看才完整。
+>
 > 按 `docs/UI_STYLE_AUDIT_PLAN.md` §7 模板写。范围与方法见那份文件 §3 §5，本文不复制。
 > 评的是 `D:/errasynth/INSTALLED.json` 记录的 `b2633d0`（装机时间 2026-11-22T00:08），
 > 与当时 HEAD `d38126b` 只差一个「docs + tools」提交，**UI 代码同一份**。
