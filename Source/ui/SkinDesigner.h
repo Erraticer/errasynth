@@ -281,7 +281,40 @@ namespace osui
         static constexpr int kFootH = 42;
 
         static constexpr int kChipW = 212;
-        static constexpr int kChipH = 42;
+        static constexpr int kChipH = 44;
+
+        // --------------------------------------------------------------------
+        //  Type scale
+        //
+        //  Three steps, and they are three of the five osui steps rather than
+        //  numbers of their own. That distinction is the whole point: this panel
+        //  used to call `labelFont().withHeight (8.5f)` in six places, and
+        //  withHeight() sets the point size *after* snapFontSize() has run, so
+        //  it bypassed the project's scale and produced a size below its own
+        //  floor of 9.0. Slot names - the one thing the panel exists to show -
+        //  were the smallest text in the whole window.
+        //
+        //    10.0  secondary: uses, counts, the change list, tab labels
+        //    11.5  primary:   slot names, hex values, chip headings
+        //    13.0  the picked slot's name, once, at the top of the dock
+        // --------------------------------------------------------------------
+        static constexpr float kFontMeta = osui::metrics::kFontCaption;   // 10.0
+        static constexpr float kFontBody = osui::metrics::kFontTitle;     // 11.5
+        static constexpr float kFontHead = osui::metrics::kFontEmphasis;  // 13.0
+
+        //  The separator between name, use and count.
+        //
+        //  Built from a code point, not from a string literal, because a
+        //  literal reaches a String through two different decoders depending on
+        //  how it is combined: `s << "  ·  "` decodes the two UTF-8 bytes as one
+        //  character, while `"  ·  " + someString` goes through the char* ->
+        //  String constructor, which read them as two and drew "Â·" on the chip.
+        //  A code point has no encoding to get wrong.
+        static const juce::String& dot()
+        {
+            static const juce::String d (juce::String::charToString ((juce::juce_wchar) 0x00B7));
+            return d;
+        }
 
         // --------------------------------------------------------------------
         explicit SkinDesigner (const juce::File& dir)
@@ -392,12 +425,53 @@ namespace osui
                 startTimer (kShotDelayMs);
         }
 
+        //  ColourSelector builds its own children and none of them answer to the
+        //  selector's colour ids: a ColourSpace, one hue strip per mode, and
+        //  four Slider + Label pairs whose labels JUCE deliberately paints red,
+        //  green, blue and black. Dressing the picker therefore means walking
+        //  into it.
+        //
+        //  Worth doing because a skin is a palette: four fixed hues inside it
+        //  are four colours the user cannot recolour, which is the one thing
+        //  this whole panel exists to prevent. The same walk fixes the sliders,
+        //  which were drawing as the stock black bar with a cyan handle.
+        static void dressPickerTree (juce::Component& c)
+        {
+            for (auto* child : c.getChildren())
+            {
+                if (child == nullptr)
+                    continue;
+
+                if (auto* l = dynamic_cast<juce::Label*> (child))
+                {
+                    ostheme::skinColour (*l, juce::Label::textColourId,       osui::kBodyText);
+                    ostheme::skinColour (*l, juce::Label::backgroundColourId, osui::kFieldBg);
+                    ostheme::skinColour (*l, juce::Label::outlineColourId,    osui::kFieldBg);
+                }
+                else if (auto* s = dynamic_cast<juce::Slider*> (child))
+                {
+                    ostheme::skinColour (*s, juce::Slider::thumbColourId,    osui::kAccentOsc.base);
+                    ostheme::skinColour (*s, juce::Slider::trackColourId,    osui::kHeadingText);
+                    ostheme::skinColour (*s, juce::Slider::backgroundColourId, osui::kBorder);
+                    ostheme::skinColour (*s, juce::Slider::textBoxTextColourId, osui::kHeadingText);
+                    ostheme::skinColour (*s, juce::Slider::textBoxBackgroundColourId, osui::kFieldBg);
+                    ostheme::skinColour (*s, juce::Slider::textBoxOutlineColourId, osui::kBorder);
+                }
+
+                dressPickerTree (*child);
+            }
+        }
+
         //  Re-dress this overlay itself whenever the skin moves, so the designer
         //  is not the one window that ignores its own edit.
         void refreshSkinColours()
         {
             ostheme::skinColour (picker_, juce::ColourSelector::backgroundColourId, osui::kFieldBg);
             ostheme::skinColour (picker_, juce::ColourSelector::labelTextColourId,  osui::kBodyText);
+
+            //  The selector's own ids stop at its own paint(); everything the
+            //  user actually clicks is a child.
+            dressPickerTree (picker_);
 
             auto dress = [this] (juce::TextButton& b, bool primary)
             {
@@ -451,16 +525,21 @@ namespace osui
                 g.fillRect (head_);
 
                 g.setColour (headT);
-                g.setFont (osui::labelFont().withHeight (10.0f).withExtraKerningFactor (0.16f));
+                g.setFont (osui::labelFont (kFontHead).withExtraKerningFactor (0.08f));
                 g.drawText ("SKIN DESIGNER",
-                            head_.reduced (14, 0).removeFromLeft (140),
+                            head_.reduced (14, 0).removeFromLeft (168),
                             juce::Justification::centredLeft, false);
 
                 // the skin being edited, as a chip rather than a sentence
                 const auto& nm = currentName();
-                juce::Rectangle<int> chip (head_.getX() + 158, head_.getY() + 9, 0, 20);
-                const auto f = osui::valueFont().withHeight (10.0f);
-                chip.setWidth (juce::roundToInt (f.getStringWidthFloat (nm)) + 18);
+                juce::Rectangle<int> chip (head_.getX() + 186, head_.getY() + 8, 0, 22);
+                const auto f = osui::valueFont (kFontBody);
+                //  Clamped to the view switch: a long name ("My Dark Skin v2
+                //  final") would otherwise run under ALL 59, and at 11.5 the
+                //  chip is wide enough for that to happen with a name of about
+                //  thirty characters.
+                chip.setWidth (juce::jmin (allButton_.getX() - chip.getX() - 12,
+                                           juce::roundToInt (f.getStringWidthFloat (nm)) + 20));
                 g.setColour (field);
                 g.fillRoundedRectangle (chip.toFloat(), 5.0f);
                 g.setColour (bodyT);
@@ -473,7 +552,7 @@ namespace osui
                                       : (juce::Colour) osui::kFieldBg);
                 g.fillRoundedRectangle (allBtn.toFloat(), 5.0f);
                 g.setColour (allMode_ ? (juce::Colour) osui::kHeadingText : bodyT);
-                g.setFont (osui::labelFont().withHeight (9.5f).withExtraKerningFactor (0.10f));
+                g.setFont (osui::labelFont (kFontMeta).withExtraKerningFactor (0.04f));
                 g.drawText ("ALL 59", allBtn, juce::Justification::centred, false);
 
                 g.setColour (line.withAlpha (0.6f));
@@ -501,8 +580,14 @@ namespace osui
                         g.fillRect (t.first);
                     }
 
-                    g.setColour (on ? headT : offT);
-                    g.setFont (osui::labelFont().withHeight (9.0f).withExtraKerningFactor (0.10f));
+                    //  offText for an unselected tab put thirteen labels at the
+                    //  disabled tone - the same one a module wears when it has
+                    //  been switched off. bodyText at 0.72 keeps them quieter
+                    //  than the selected one (which also owns the pageBg fill
+                    //  and the accent rule) without dimming navigation to the
+                    //  point of having to lean in.
+                    g.setColour (on ? headT : bodyT.withAlpha (0.72f));
+                    g.setFont (osui::labelFont (kFontMeta).withExtraKerningFactor (0.04f));
                     g.drawText (p.name, t.first, juce::Justification::centred, false);
                 }
 
@@ -633,13 +718,13 @@ namespace osui
 
             if (tag.isNotEmpty())
             {
-                const auto f = osui::valueFont().withHeight (9.0f);
-                const int tw = juce::roundToInt (f.getStringWidthFloat (tag)) + 12;
+                const auto f = osui::valueFont (kFontMeta);
+                const int tw = juce::roundToInt (f.getStringWidthFloat (tag)) + 14;
                 //  Below a short picture, inside a full one: at 24 px tall there
                 //  is no "inside the corner" that is not on top of the labels.
                 const int by = (ih < 60.0f) ? p.drew.getBottom() + 2
-                                            : p.drew.getBottom() - 20;
-                juce::Rectangle<int> box (p.drew.getRight() - tw - 6, by, tw, 14);
+                                            : p.drew.getBottom() - 22;
+                juce::Rectangle<int> box (p.drew.getRight() - tw - 6, by, tw, 18);
                 g.setColour ((juce::Colour) osui::kFieldBg.withAlpha (0.9f));
                 g.fillRoundedRectangle (box.toFloat(), 3.0f);
                 g.setColour ((juce::Colour) osui::kOffText);
@@ -654,12 +739,16 @@ namespace osui
         void paintAllGrid (juce::Graphics& g)
         {
             const auto headT = (juce::Colour) osui::kHeadingText;
-            const auto offT  = (juce::Colour) osui::kOffText;
+            const auto bodyT = (juce::Colour) osui::kBodyText;
 
             for (const auto& c : cells_)
             {
                 const auto base = valueOf (c.second);
-                juce::Rectangle<int> sw (c.first.getX(), c.first.getY(), c.first.getWidth(), 22);
+                //  20 of swatch over 15 of name, in the 36 a cell has: the old
+                //  pair was 22 + 13 = 35 in the same 36, which left the name
+                //  touching the bottom edge of its own cell and made the grid
+                //  read as one dense block instead of eight rows.
+                juce::Rectangle<int> sw (c.first.getX(), c.first.getY(), c.first.getWidth(), 20);
 
                 g.setColour (base);
                 g.fillRoundedRectangle (sw.toFloat(), 3.0f);
@@ -674,11 +763,17 @@ namespace osui
                     g.fillRect (sw.getRight() - 4, sw.getY(), 4, 4);
                 }
 
-                g.setColour (c.second == activeSlot() ? headT : offT);
-                g.setFont (osui::labelFont().withHeight (8.5f));
+                //  The name is the reason this grid exists, so it is drawn in
+                //  bodyText, not offText. offText is the "disabled module" tone:
+                //  on the light skin it lands at 3.2:1 against pageBg, which is
+                //  under the 4.5:1 floor for text this size and reads as a grey
+                //  smudge at a glance - exactly the wrong tone for the one thing
+                //  a person is scanning for.
+                g.setColour (c.second == activeSlot() ? headT : bodyT);
+                g.setFont (osui::labelFont (kFontMeta));
                 g.drawFittedText (skinSlotName (c.second),
-                                  c.first.withY (c.first.getY() + 24).withHeight (13),
-                                  juce::Justification::centredLeft, 1, 0.75f);
+                                  c.first.withY (c.first.getY() + 21).withHeight (15),
+                                  juce::Justification::centredLeft, 1, 0.85f);
             }
         }
 
@@ -688,6 +783,7 @@ namespace osui
             const auto bodyT = (juce::Colour) osui::kBodyText;
             const auto offT  = (juce::Colour) osui::kOffText;
             const auto line  = (juce::Colour) osui::kBorder;
+            const auto field = (juce::Colour) osui::kFieldBg;
 
             g.setColour ((juce::Colour) osui::kCardBg);
             g.fillRect (dock_);
@@ -699,18 +795,18 @@ namespace osui
                 auto r = pickedRow_;
                 const auto title = pickedTitle();
                 g.setColour (headT);
-                g.setFont (osui::labelFont().withHeight (11.0f).withExtraKerningFactor (0.04f));
+                g.setFont (osui::labelFont (kFontHead).withExtraKerningFactor (0.02f));
                 const int tw = juce::roundToInt (
-                                   osui::labelFont().withHeight (11.0f).getStringWidthFloat (title)) + 2;
+                                   osui::labelFont (kFontHead).getStringWidthFloat (title)) + 2;
                 g.drawText (title, r.removeFromLeft (std::min (r.getWidth(), tw)),
                             juce::Justification::centredLeft, false);
 
                 const auto sub = pickedSubtitle();
                 if (sub.isNotEmpty())
                 {
-                    r.removeFromLeft (8);
+                    r.removeFromLeft (10);
                     g.setColour (offT);
-                    g.setFont (osui::valueFont().withHeight (9.5f));
+                    g.setFont (osui::valueFont (kFontBody));
                     g.drawText (sub, r, juce::Justification::centredLeft, false);
                 }
             }
@@ -731,26 +827,44 @@ namespace osui
                 }
 
                 auto r = chip.first.reduced (6, 0);
-                juce::Rectangle<int> sw (r.getX(), r.getCentreY() - 13, 26, 26);
+                juce::Rectangle<int> sw (r.getX(), r.getCentreY() - 16, 32, 32);
                 g.setColour (c);
                 g.fillRoundedRectangle (sw.toFloat(), 4.0f);
                 g.setColour ((juce::Colour) osui::kBorder.withAlpha (0.8f));
                 g.drawRoundedRectangle (sw.toFloat().reduced (0.5f), 4.0f, 0.8f);
 
-                r.removeFromLeft (34);
-                auto text = r.withTrimmedRight (30);
+                r.removeFromLeft (42);
+                //  Two lines, centred as a block rather than stacked from the
+                //  top: at 44 tall the old stack (14 + 13 from y=0) left 17 px
+                //  of dead space under the name, which is what made every chip
+                //  look like it had slipped upwards.
+                auto text = r.withTrimmedRight (34).withSizeKeepingCentre (r.getWidth() - 34, 34);
 
+                //  The hex is the value; the name is the key. Sizing them the
+                //  same made the card read as one run of small text, so the hex
+                //  takes the emphasis step and the name the body step.
                 g.setColour (headT);
-                g.setFont (osui::valueFont().withHeight (10.5f));
+                g.setFont (osui::valueFont (kFontHead));
                 g.drawText (c.toDisplayString (c.getAlpha() != 255).toUpperCase(),
-                            text.removeFromTop (14), juce::Justification::centredLeft, false);
+                            text.removeFromTop (17), juce::Justification::centredLeft, false);
 
-                g.setColour (offT);
-                g.setFont (osui::valueFont().withHeight (8.5f));
-                const auto nm = skinSlotName (slot);
+                const auto nm  = skinSlotName (slot);
                 const auto use = skinSlotUse (slot);
-                g.drawFittedText (nm + (use.isNotEmpty() ? "  ·  " + use : juce::String()),
-                                  text.removeFromTop (13), juce::Justification::centredLeft, 1, 0.7f);
+                {
+                    auto row = text.removeFromTop (17);
+                    g.setColour (bodyT);
+                    g.setFont (osui::valueFont (kFontMeta));
+                    const int nw = juce::roundToInt (g.getCurrentFont().getStringWidthFloat (nm)) + 1;
+                    g.drawText (nm, row.removeFromLeft (juce::jmin (row.getWidth(), nw)),
+                                juce::Justification::centredLeft, false);
+                    if (use.isNotEmpty() && row.getWidth() > 24)
+                    {
+                        row.removeFromLeft (5);
+                        g.setColour (offT);
+                        g.drawFittedText (dot() + " " + use, row,
+                                          juce::Justification::centredLeft, 1, 0.85f);
+                    }
+                }
 
                 // how many components on *this* region wear it - the number that
                 // turns "I changed one colour" into "I changed twenty places"
@@ -758,13 +872,17 @@ namespace osui
                 if (n > 0)
                 {
                     const juce::String cnt (n);
-                    const auto f = osui::valueFont().withHeight (8.5f);
-                    const int cw = juce::roundToInt (f.getStringWidthFloat (cnt)) + 10;
+                    const auto f = osui::valueFont (kFontMeta);
+                    const int cw = juce::roundToInt (f.getStringWidthFloat (cnt)) + 12;
                     juce::Rectangle<int> badge (chip.first.getRight() - cw - 6,
-                                                chip.first.getCentreY() - 7, cw, 14);
-                    g.setColour ((juce::Colour) osui::kBorder.withAlpha (0.35f));
-                    g.fillRoundedRectangle (badge.toFloat(), 7.0f);
-                    g.setColour (offT);
+                                                chip.first.getCentreY() - 9, cw, 18);
+                    //  A solid field behind the number, not a 35% wash of the
+                    //  border: on the pale skin that wash and the offText digit
+                    //  came out within a few values of each other and the badge
+                    //  read as a plain grey ball with nothing in it.
+                    g.setColour (field);
+                    g.fillRoundedRectangle (badge.toFloat(), 9.0f);
+                    g.setColour (bodyT);
                     g.setFont (f);
                     g.drawText (cnt, badge, juce::Justification::centred, false);
                 }
@@ -773,41 +891,115 @@ namespace osui
             if (chipRects_.empty())
             {
                 g.setColour (offT);
-                g.setFont (osui::valueFont().withHeight (10.5f));
+                g.setFont (osui::valueFont (kFontBody));
                 g.drawText ("click anywhere on the picture above",
-                            dockLeft_.withTrimmedTop (28).withHeight (20),
+                            dockLeft_.withTrimmedTop (32).withHeight (24),
                             juce::Justification::centredLeft, false);
             }
 
-            // ---- the change strip ----
+            // ---- the change list ----
+            //
+            //  Vertical, one row per change, was -> now. It used to be a single
+            //  horizontal strip of "the new colour" chips, which said what a
+            //  slot became but never what it had been - the one thing an undo
+            //  decision turns on - and it left the lower half of the dock empty
+            //  because a row of chips is 20 px tall however many changes there
+            //  are. A stack grows into that space instead of beside it.
             {
                 auto r = changeStrip_;
                 g.setColour (offT);
-                g.setFont (osui::labelFont().withHeight (8.5f).withExtraKerningFactor (0.14f));
-                g.drawText ("CHANGES", r.removeFromLeft (48), juce::Justification::centredLeft, false);
+                g.setFont (osui::labelFont (kFontMeta).withExtraKerningFactor (0.10f));
+                g.drawText ("CHANGES", r.removeFromTop (18), juce::Justification::centredLeft, false);
 
                 if (changes_.empty())
                 {
                     g.setColour (offT);
-                    g.setFont (osui::valueFont().withHeight (9.0f));
-                    g.drawText ("nothing yet", r, juce::Justification::centredLeft, false);
+                    g.setFont (osui::valueFont (kFontMeta));
+                    g.drawText ("nothing yet - every colour is the one the skin was loaded with",
+                                r.removeFromTop (18), juce::Justification::centredLeft, false);
+
+                    //  What the two scope buttons above the floor mean, sat
+                    //  right over them. It only shows while nothing has been
+                    //  changed: the first thing a person does with a skin is
+                    //  wonder whether a click repaints the window or the region,
+                    //  and by the time the list has rows in it they have worked
+                    //  it out and the space belongs to the rows.
+                    auto help = juce::Rectangle<int> (changeStrip_.getX(),
+                                                      dockLeft_.getBottom() - 66,
+                                                      changeStrip_.getWidth(), 32);
+                    g.setColour (offT.withAlpha (0.9f));
+                    g.setFont (osui::valueFont (kFontMeta));
+                    g.drawText ("WHOLE paints it everywhere the window uses it; SECTION only on this region.",
+                                help.removeFromTop (16), juce::Justification::centredLeft, false);
+                    g.drawText ("Edits stay live while the panel is open; nothing reaches disk without SAVE.",
+                                help, juce::Justification::centredLeft, false);
                 }
                 else
                 {
                     for (const auto& cr : changeRects_)
                     {
                         const auto& ch = changes_[(std::size_t) cr.second];
-                        g.setColour ((juce::Colour) osui::kFieldBg.withAlpha (0.8f));
-                        g.fillRoundedRectangle (cr.first.toFloat(), 3.0f);
+                        auto row = cr.first;
 
-                        juce::Rectangle<int> sw (cr.first.getX() + 3, cr.first.getCentreY() - 4, 8, 8);
+                        //  was -> now, as two swatches rather than two hex
+                        //  strings: the question these rows answer is "is that
+                        //  better than it was", and that is a comparison of
+                        //  areas, not of digits.
+                        juce::Rectangle<int> was (row.getX(), row.getCentreY() - 6, 12, 12);
+                        g.setColour (ch.was);
+                        g.fillRoundedRectangle (was.toFloat(), 2.0f);
+                        g.setColour ((juce::Colour) osui::kBorder.withAlpha (0.55f));
+                        g.drawRoundedRectangle (was.toFloat().reduced (0.5f), 2.0f, 0.7f);
+
+                        juce::Rectangle<int> arrow (was.getRight() + 3, row.getCentreY() - 5, 13, 10);
+                        {
+                            //  A drawn arrow, not a ">" or a "→": the first is
+                            //  punctuation pretending to be an icon and the
+                            //  second is a code point the Latin face may not
+                            //  carry.
+                            g.setColour (offT.withAlpha (0.75f));
+                            g.drawHorizontalLine (arrow.getCentreY(),
+                                                  (float) arrow.getX(), (float) arrow.getRight() - 3.0f);
+                            juce::Path head;
+                            head.addTriangle ((float) arrow.getRight() - 3.0f, (float) arrow.getCentreY() - 2.5f,
+                                              (float) arrow.getRight(),       (float) arrow.getCentreY(),
+                                              (float) arrow.getRight() - 3.0f, (float) arrow.getCentreY() + 2.5f);
+                            g.fillPath (head);
+                        }
+
+                        juce::Rectangle<int> now (arrow.getRight() + 3, row.getCentreY() - 6, 12, 12);
                         g.setColour (ch.now);
-                        g.fillRoundedRectangle (sw.toFloat(), 2.0f);
+                        g.fillRoundedRectangle (now.toFloat(), 2.0f);
+                        g.setColour ((juce::Colour) osui::kBorder.withAlpha (0.55f));
+                        g.drawRoundedRectangle (now.toFloat().reduced (0.5f), 2.0f, 0.7f);
 
+                        //  Name then value as two fixed columns rather than
+                        //  name on the left and value pinned to the row's right
+                        //  edge: at 470 wide that put 300 px of nothing between
+                        //  a slot and its own hex, and the eye read them as two
+                        //  unrelated lists.
+                        auto text = row.withTrimmedLeft (now.getRight() - row.getX() + 8);
                         g.setColour (bodyT);
-                        g.setFont (osui::valueFont().withHeight (8.5f));
-                        g.drawText (skinSlotName (ch.slot),
-                                    cr.first.withTrimmedLeft (15).withTrimmedRight (3),
+                        g.setFont (osui::valueFont (kFontMeta));
+                        g.drawFittedText (skinSlotName (ch.slot),
+                                          text.removeFromLeft (juce::jmin (text.getWidth(), 86)),
+                                          juce::Justification::centredLeft, 1, 0.85f);
+                        text.removeFromLeft (6);
+                        g.setColour (offT);
+                        g.drawText (ch.now.toDisplayString (ch.now.getAlpha() != 255).toUpperCase(),
+                                    text.removeFromLeft (juce::jmin (text.getWidth(), 64)),
+                                    juce::Justification::centredLeft, false);
+                    }
+
+                    const int hidden = (int) changes_.size() - (int) changeRects_.size();
+                    if (hidden > 0)
+                    {
+                        g.setColour (offT);
+                        g.setFont (osui::valueFont (kFontMeta));
+                        g.drawText ("+" + juce::String (hidden) + " more",
+                                    juce::Rectangle<int> (changeStrip_.getX(),
+                                                          changeRects_.back().first.getBottom(),
+                                                          changeStrip_.getWidth(), 18),
                                     juce::Justification::centredLeft, false);
                     }
                 }
@@ -829,7 +1021,7 @@ namespace osui
                     g.setColour (acc);
                     g.fillRoundedRectangle (r, 5.0f);
                     g.setColour (on);
-                    g.setFont (osui::labelFont().withHeight (9.5f));
+                    g.setFont (osui::labelFont (kFontBody));
                     g.drawText (b.getButtonText(), b.getBounds(), juce::Justification::centred, false);
                     g.fillRect (r.getX() + 4, r.getBottom() - 2, r.getWidth() - 8, 2.0f);
                 }
@@ -854,19 +1046,40 @@ namespace osui
             allButton_ = { head_.getRight() - 88 - 14, head_.getY() + 9, 88, 20 };
 
             // ---- tabs ----
-            //  One per region the editor lays out. Sized from the count rather
-            //  than fixed, because the AI page only exists when a control
-            //  server does and a fixed pitch would leave a hole where it was.
+            //  Every tab is as wide as its own label plus one shared padding,
+            //  and the strip is centred as a whole.
+            //
+            //  The old rule was `each = (width - 24) / n` clamped to 46..96 -
+            //  one width for all of them, chosen without looking at any label.
+            //  With thirteen regions that gave every tab 79 px: "BAR" sat in 79
+            //  px of air and "TRANSCRIBE" filled 78 of them, so the strip read
+            //  as a scattered row of words rather than as one control. Sizing
+            //  from the text is what makes the gaps between words equal, and
+            //  equal gaps are what makes it read as a strip.
             tabRects_.clear();
             if (! pages_.empty())
             {
+                const auto f = osui::labelFont (kFontMeta).withExtraKerningFactor (0.04f);
                 const int n = (int) pages_.size();
-                const int each = juce::jlimit (46, 96, (tabBar_.getWidth() - 24) / juce::jmax (1, n));
-                int x = tabBar_.getX() + 12;
+                juce::Array<int> need;
+                int sum = 0;
+                for (const auto& p : pages_)
+                {
+                    const int w = juce::roundToInt (f.getStringWidthFloat (p.name)) + 2;
+                    need.add (w);
+                    sum += w;
+                }
+
+                const int avail = tabBar_.getWidth() - 24;
+                const int pad   = juce::jlimit (8, 48, (avail - sum) / juce::jmax (1, n));
+                const int total = sum + pad * n;
+
+                int x = tabBar_.getX() + juce::jmax (12, (tabBar_.getWidth() - total) / 2);
                 for (int i = 0; i < n; ++i)
                 {
-                    tabRects_.push_back ({ { x, tabBar_.getY(), each, tabBar_.getHeight() }, i });
-                    x += each;
+                    const int w = need[i] + pad;
+                    tabRects_.push_back ({ { x, tabBar_.getY(), w, tabBar_.getHeight() }, i });
+                    x += w;
                 }
             }
 
@@ -877,13 +1090,18 @@ namespace osui
                 const int n = (int) skinSlotItems().size();
                 const int cols = 8;
                 const int rows = juce::jmax (1, (n + cols - 1) / cols);
-                const int cw = picture_.getWidth() / cols;
-                const int chs = juce::jmax (26, picture_.getHeight() / rows);
+                //  Inside a 10 px margin rather than flush against the window
+                //  edge: at column 0 the name used to start 2 px from the frame,
+                //  so the first letter of the first slot sat against the border
+                //  and the whole grid read as if it had been pasted on.
+                const auto area = picture_.reduced (10, 6);
+                const int cw = area.getWidth() / cols;
+                const int chs = juce::jmax (26, area.getHeight() / rows);
                 int i = 0;
                 for (int row = 0; row < rows && i < n; ++row)
                     for (int col = 0; col < cols && i < n; ++col, ++i)
-                        cells_.push_back ({ { picture_.getX() + col * cw + 2,
-                                              picture_.getY() + row * chs + 3,
+                        cells_.push_back ({ { area.getX() + col * cw + 2,
+                                              area.getY() + row * chs + 3,
                                               cw - 4, chs - 6 }, i });
             }
 
@@ -892,12 +1110,25 @@ namespace osui
             auto right = d.removeFromRight (392);
             dockLeft_ = d.withTrimmedRight (12);
 
-            picker_.setBounds (right.getX(), dock_.getY() + 14, 196, 196);
+            //  218 rather than 196, and 236 rather than 196: the selector lays
+            //  out a colour space plus a space-mode box plus four slider rows,
+            //  and at 196 the last row (alpha) was clipped off the bottom - the
+            //  one row a skin with any transparency in it needs. The extra
+            //  width comes out of the 392-wide column it already had and never
+            //  used.
+            picker_.setBounds (right.getCentreX() - 118, dock_.getY() + 12, 236, 218);
 
             auto left = dockLeft_;
-            pickedRow_   = left.removeFromTop (18);
-            const int rows = juce::jlimit (1, 3, ((int) picked_.size() + 1) / 2);
-            auto grid    = left.removeFromTop (juce::jmin (left.getHeight() - 42, rows * (kChipH + 6)));
+            pickedRow_   = left.removeFromTop (24);
+            //  Reserve room for the change list and the verbs before the chips
+            //  take what they want: a spot can wear six slots, and six chips
+            //  eat the whole column - which used to push the list that says
+            //  what changed off the bottom of the dock, the one panel that has
+            //  to stay visible while you are changing things.
+            const int wantRows = juce::jlimit (1, 3, ((int) picked_.size() + 1) / 2);
+            const int gridMax  = juce::jmax (kChipH + 6, left.getHeight() - 92);
+            const int rows     = juce::jlimit (1, wantRows, juce::jmax (1, gridMax / (kChipH + 6)));
+            auto grid          = left.removeFromTop (rows * (kChipH + 6));
 
             chipRects_.clear();
             {
@@ -910,20 +1141,22 @@ namespace osui
                                                 picked_[(std::size_t) i] });
             }
 
-            changeStrip_ = left.removeFromTop (16);
+            //  The list owns everything between the chips and the verbs row, so
+            //  its height is whatever the dock has left - the dock's height is
+            //  set by the colour picker beside it (see above), not by how many
+            //  colours happen to be picked, and letting the list take the slack
+            //  is what stops a one-colour page from showing an empty band.
+            changeStrip_ = left.withTrimmedBottom (34);
             changeRects_.clear();
             {
-                int x = changeStrip_.getX() + 52;
-                for (int i = 0; i < (int) changes_.size(); ++i)
-                {
-                    const auto nm = skinSlotName (changes_[(std::size_t) i].slot);
-                    const auto f = osui::valueFont().withHeight (8.5f);
-                    const int w = juce::roundToInt (f.getStringWidthFloat (nm)) + 22;
-                    if (x + w > changeStrip_.getRight())
-                        break;
-                    changeRects_.push_back ({ { x, changeStrip_.getY() + 1, w, 14 }, i });
-                    x += w + 5;
-                }
+                const int rowH  = 20;
+                const int avail = juce::jmax (0, (changeStrip_.getHeight() - 18) / rowH);
+                const int n     = juce::jmin (avail, (int) changes_.size());
+                const int w     = juce::jmin (changeStrip_.getWidth(), 226);
+                for (int i = 0; i < n; ++i)
+                    changeRects_.push_back ({ { changeStrip_.getX(),
+                                                changeStrip_.getY() + 18 + i * rowH,
+                                                w, rowH }, i });
             }
 
             // verbs along the bottom of the left column
@@ -1597,19 +1830,20 @@ namespace osui
             const auto use = skinSlotUse (active_);
             const int n = countOnPage (active_);
             juce::String s;
+            const auto sep = juce::String ("  ") + dot() + "  ";
             if (pickedInherited_)
                 s << (active_ == (int) ostheme::ColorId::pageBg
                           // Most plots and cards draw no floor of their own - they
                           // show the page through a groove. Saying "page
                           // background" flat sounds like a miss; saying this
                           // makes it the answer.
-                          ? "this spot shows the page through  ·  "
-                          : "this spot has no colour of its own  ·  inherits ");
+                          ? juce::String ("this spot shows the page through") + sep
+                          : juce::String ("this spot has no colour of its own") + sep + "inherits ");
             s << use;
             if (n > 0)
-                s << "  ·  " << n << (n == 1 ? " place here" : " places here");
+                s << sep << n << (n == 1 ? " place here" : " places here");
             if (range_ != ostheme::SectionId::none)
-                s << "  ·  " << sectionKey (range_);
+                s << sep << sectionKey (range_);
             return s;
         }
 
@@ -1768,6 +2002,31 @@ namespace osui
         //  pages: if the count or any bounds moved, the picture is stale.
         void watchShape()
         {
+            //  The colour table can move without this panel being touched: the
+            //  AI writes through the skin port and the window repaints live, so
+            //  the list that says what changed has to re-read the table on its
+            //  own or it sits there saying "nothing yet" over a skin it just
+            //  watched change. Same timer as the shape watch, for the same
+            //  reason: neither half of the skin belongs to this panel alone.
+            if (ostheme::table() != lastSeen_)
+            {
+                lastSeen_ = ostheme::table();
+                refreshChanges();
+
+                //  A colour that moved outside this panel moves the preview too.
+                //  Without this the snapshot kept the old pixels while the real
+                //  window painted the new ones - the panel showing a skin it was
+                //  no longer describing.
+                for (auto& pg : pages_)
+                    pg.dirty = true;
+                pendingShot_ = true;
+
+                picker_.setCurrentColour (valueOf (activeSlot()), juce::dontSendNotification);
+                refreshSkinColours();
+                resized();
+                repaint();
+            }
+
             if (allMode_ || page_ < 0 || page_ >= (int) pages_.size() || ! isShowing())
                 return;
 
@@ -1823,6 +2082,11 @@ namespace osui
                         changes_.push_back ({ i, (ostheme::SectionId) s,
                                               juce::Colour (base_.sections[(std::size_t) s].colours[(std::size_t) i]),
                                               juce::Colour (ostheme::sections()[(std::size_t) s].colours[(std::size_t) i]) });
+
+            //  This is also the watcher's bookmark: whatever was read here is
+            //  what the next tick compares against, so a table that stops
+            //  moving stops waking the panel.
+            lastSeen_ = ostheme::table();
         }
 
         void jumpToChange (int i)
@@ -2115,6 +2379,9 @@ namespace osui
 
         Baseline      base_ {};
         std::vector<Change> changes_;
+        //  The table as of the last watch tick, so a change made from outside
+        //  (the skin port, the AI) can be noticed without a notification path.
+        std::array<juce::Colour, ostheme::kColorCount> lastSeen_ {};
 
         juce::ColourSelector picker_ { juce::ColourSelector::showAlphaChannel
                                      | juce::ColourSelector::showColourspace
