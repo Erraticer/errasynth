@@ -3025,7 +3025,7 @@ namespace osui
                 //    PHASE 读数条）。这条表头是**给窗用的**，不是给人读的：
                 //    duck 窗拿它把实测波形摊到横轴上，那个数已经变成图上的
                 //    一条线了，再在卡上摆一根 0..1 的条是同一件事说两遍。
-                //    所以 sidecar 里 `viz` 条目写了 `"meter": "phase"` 以后，
+                //    所以 sidecar 里 `viz` 条目写了 `"reads": "phase"` 以后，
                 //    这条表头就不再有自己的控件（槽位留 nullptr，下标仍等于
                 //    表头序号 —— sidecar 按名字摆位的映射一位不动）。
                 {
@@ -5355,12 +5355,16 @@ namespace osui
             //    根本不会被创建（cellForParam 找不到，静默丢弃），而 sidecar 里
             //    明明写着它们。现在"显式声明"赢过"默认摘除" —— 这也让"图上拖 + 旋钮
             //    精调"和"只有图上拖"两种模块用同一套规则，不必再分叉。
-            //  sidecar 里被 `viz` 接管的表头名字（`"meter": "phase"`）。
+            //  sidecar 里被 `viz` 接管的表头名字（`"reads": "phase"`）。
             //
             //  ★ 为什么要在建 meter 控件**之前**读一遍：控件是先建的，canvas
             //    布局是后读的（loadCanvasLayout 要按格位摆旋钮，所以必须等
             //    旋钮都存在）。而"这条表头不该有控件"这件事只写在 sidecar 里，
             //    所以只能在这里单独扫一次。一次文件读，卡片重建时才发生。
+            //
+            //  ★ 键叫 `reads` 而不是 `meter`：`meter` 在 canvas 里已经是
+            //    "把某条表头摆到某个矩形"（见 loadCanvasLayout 里那段），
+            //    一个名字两种含义迟早出事。
             juce::StringArray vizMeterNames() const
             {
                 juce::StringArray names;
@@ -5381,7 +5385,7 @@ namespace osui
 
                 for (const auto& itemVar : *itemsVar.getArray())
                 {
-                    const auto name = itemVar.getProperty ("meter", juce::var())
+                    const auto name = itemVar.getProperty ("reads", juce::var())
                                           .toString().trim();
                     if (name.isNotEmpty())
                         names.addIfNotAlreadyThere (name);
@@ -5876,9 +5880,9 @@ namespace osui
                         addChildComponent (*viz);
                         viz->setVisible (true);
 
-                        //  `meter`：这块窗读哪一条表头（duck 缺省 `phase`）。
+                        //  `reads`：这块窗读哪一条表头（duck 缺省 `phase`）。
                         //  声明过它的表头不再单独摆一根读数条 —— 见 vizMeterNames()。
-                        if (const auto mn = itemVar.getProperty ("meter", juce::var())
+                        if (const auto mn = itemVar.getProperty ("reads", juce::var())
                                                 .toString().trim();
                             mn.isNotEmpty())
                             viz->setMeterName (mn);

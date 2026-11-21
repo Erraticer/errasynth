@@ -11,7 +11,7 @@
       {
         "viz": "shape",
         "style": "duck",
-        "meter": "phase",
+        "reads": "phase",
         "owns": ["depth", "shift"],
         "rect": [0.008, 0.170, 0.800, 0.529]
       },
