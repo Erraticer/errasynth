@@ -1133,3 +1133,74 @@ stem +5 more    blend 1.500 -> 2.000     （6 个坑）
 - `kOffsetPerNotch = 0.05f`、`kBlendPerNotch = 0.10f`。
 - `rebuildGrabs` 增一次性自检（`wheeled_`），输出 `fxphaswheel`。
 - 新增 `_ws/_g1_wheel.py`（含 `--gallery`：指针全程不进画面，拍四格用）。
+
+## 16. 2026-11-21：抽屉里"看着暗"的那个旋钮是 FREQ —— 但暗的不是状态，是墨量
+
+erra 问「phase 有一个暗着的旋钮，那个为啥是暗的」。
+
+**先结论：抽屉里六格没有一格被降过透明度。** 这一条是量出来的，不是读代码猜的 ——
+装机的 main 产物（`D:/errasynth/ErraSynth.exe`）开抽屉、指针停到屏幕左上角，逐格取像素：
+
+| 格 | 指针最暗像素 | 弧的紫像素 | 弧的平均色 |
+|---|---|---|---|
+| FREQ | (85, 96, 114) | **343** | (163, 120, 193) |
+| OFFSET | 同上 | 395 | (165, 121, 195) |
+| FEEDBACK | 同上 | 521 | (163, 116, 194) |
+| DEPTH | 同上 | 535 | (163, 116, 194) |
+| BLEND | 同上 | 541 | (164, 117, 194) |
+| CENTER | 同上 | 584 | (162, 114, 193) |
+
+指针色一格不差、弧色也一格不差，差的是**弧有多长**。再把 `phaser_sync` 从 Tempo 切到
+Seconds 再切到 Keytrack，整块格子**逐像素相同**（两图 diff 的包围盒只有左上角
+`TEMPO 8/1` 那个 chip，`(105,404)-(230,429)`）。`FxDetail` 建格子时是裸的
+`KnobCell`（`FxPedals.h:2035`），从头到尾没有一处 `setAlpha`。
+
+### 16.1 那为什么 FREQ 看起来暗
+
+两件事叠在一起，都不是状态：
+
+1. **它的弧最短**。`phaser_frequency` 范围 −5..2、默认 −3.0 ⇒ 只走 `2/7 = 0.29`
+   的行程，弧停在十点半方向。六格里其余五个默认都在中点附近（0.33~0.5）。
+2. **弧是竖着渐变的**（`ErraSynthLookAndFeel.h:231-236`）：12 点方向是模块色，
+   6 点方向是 `thumbColourId` 那个更浅的色。所以一条只到十点半的弧**永远吃不到深的那半**，
+   整条都停在浅色段。加上未 hover 时指针是灰的（`:253`，`kHand`），"短 + 浅 + 灰手"
+   三件事一起，就读成了"这个旋钮是关着的"。
+
+同一个旋钮推到三个值，只有墨量变，颜色与指针一动不动：
+
+```
+frequency -3.0 s (默认)   purple  303 px
+frequency -1.5 s          purple  507 px
+frequency +2.0 s          purple  948 px
+```
+
+图：`_ws/shots_g1/freq_arc_three.png`（同参数的三态并排）。
+
+### 16.2 但底下压着一个真问题：这个旋钮出厂时就是死的
+
+`phaser_sync` 的默认值是 **1 = Tempo**（`synth_parameters.cpp:264`），而
+`PhaserModule::init` 把 `phaser_frequency` 插进 `createTempoSyncSwitch`
+（`phaser_module.cpp:35-36`）→ `TempoChooser::process` 只在 `sync == kFrequencyMode(0)`
+那一支才把它放行，其余分支用的是 `phaser_tempo × beats_per_second`
+（`operators.cpp:316-344`，`:344` 那行 `maskLoad(tempo_adjusted, input(kFrequency)…)`）。
+
+⇒ 出厂状态下 **FREQ 这个"秒数"旋钮转它没有任何效果**，真正决定扫速的是图上
+`TEMPO` + `8/1` 那两个 chip。
+
+这件事编辑器本来有语言：`ControlCells.h:449-500` 的 `deadRuleFor` 里
+`{ "frequency", "sync", 0b11110 }` —— sync 在 1..4 时 frequency 是死的；
+`ModuleTrain::applyAlpha`（`ModuleTrain.h:3082-3088`）会把它乘 0.5，所以 **LFO 面板里
+选 Tempo，RATE 会真的变灰**。`ParamPanel` 也一样（`:713-718`）。
+唯独 FX 抽屉从来没问过这个函数 —— 于是同一件事在 LFO 面板上灰、在 PHAS 抽屉里亮。
+
+### 16.3 要不要修，这是设计决定（待 erra 定）
+
+- **A. 让抽屉守同一条规矩**：`FxDetail` 刷格子时对 `controlIsDead` 的格乘 0.5
+  （约五行）。代价：四个 FX 的 free rate 默认都是 Tempo（`delay_sync`/`phaser_sync`/
+  `flanger_sync`/`chorus_sync` 全是 1），所以一出厂 **DELAY 的 TIME、PHAS 的 FREQ、
+  FLAN 的 RATE、CHOR 的 RATE 会一起变灰**。这是一致的，但也是"默认界面上先暗一个旋钮"。
+- **B. 只修观感**：把弧的渐变改成从**这条弧自己的起点**起算（而不是从 12 点），
+  短弧也拿到深色端。这条对所有踏板都生效，且不改变任何语义。
+- **C. 两个都做**，A 管"它现在有没有用"，B 管"它看起来像不像有用"。
+
+还没动代码 —— A 会改四个踏板出厂时的观感，等 erra 拍。
