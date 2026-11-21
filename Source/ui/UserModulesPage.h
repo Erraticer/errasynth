@@ -321,12 +321,12 @@ namespace osui
             //  row's empty half with nothing to anchor it to, which read as a
             //  fragment rather than as a status.
             status_.setFont (osui::labelFont (10.5f));
-            ostheme::skinColour (status_, juce::Label::textColourId, osui::kBodyText, 0.75f);
+            ostheme::skinColour (status_, juce::Label::textColourId, osui::kBodyText);
             status_.setJustificationType (juce::Justification::centredRight);
             addAndMakeVisible (status_);
 
             empty_.setFont (osui::labelFont (12.0f));
-            ostheme::skinColour (empty_, juce::Label::textColourId, osui::kBodyText, 0.5f);
+            ostheme::skinColour (empty_, juce::Label::textColourId, osui::kOffText);
             empty_.setJustificationType (juce::Justification::centred);
             empty_.setText ("No user modules loaded.  Use LOAD .WASM to add one.", juce::dontSendNotification);
             content_.addAndMakeVisible (empty_);
@@ -2991,7 +2991,7 @@ namespace osui
 
                 meta_.setText (meta, juce::dontSendNotification);
                 meta_.setFont (osui::labelFont (9.5f));
-                ostheme::skinColour (meta_, juce::Label::textColourId, osui::kBodyText, 0.55f);
+                ostheme::skinColour (meta_, juce::Label::textColourId, osui::kOffText);
                 meta_.setJustificationType (juce::Justification::centredRight);
                 addAndMakeVisible (meta_);
 
@@ -3099,7 +3099,7 @@ namespace osui
                     // tooltip nobody hovers.
                     bypassLabel_.setText ("BYPASS", juce::dontSendNotification);
                     bypassLabel_.setFont (osui::labelFont (9.0f));
-                    ostheme::skinColour (bypassLabel_, juce::Label::textColourId, osui::kBodyText, 0.75f);
+                    ostheme::skinColour (bypassLabel_, juce::Label::textColourId, osui::kBodyText);
                     bypassLabel_.setJustificationType (juce::Justification::centredRight);
                     bypassLabel_.setInterceptsMouseClicks (false, false);
                     addAndMakeVisible (bypassLabel_);
@@ -6484,7 +6484,7 @@ namespace osui
                                                  + (info_.params.size() == 1 ? "" : "s") + " kept"),
                                 juce::dontSendNotification);
                 title_.setFont (osui::valueFont (11.0f));
-                ostheme::skinColour (title_, juce::Label::textColourId, osui::kHeadingText, 0.75f);
+                ostheme::skinColour (title_, juce::Label::textColourId, osui::kBodyText);
                 title_.setJustificationType (juce::Justification::centredLeft);
                 addAndMakeVisible (title_);
 
@@ -6494,7 +6494,7 @@ namespace osui
                 // label runs out of room.
                 detail_.setText (info_.reason + "   " + info_.path, juce::dontSendNotification);
                 detail_.setFont (osui::labelFont (9.5f));
-                ostheme::skinColour (detail_, juce::Label::textColourId, osui::kBodyText, 0.65f);
+                ostheme::skinColour (detail_, juce::Label::textColourId, osui::kOffText);
                 detail_.setJustificationType (juce::Justification::centredLeft);
                 detail_.setTooltip (info_.reason + "\n" + info_.path);
                 addAndMakeVisible (detail_);

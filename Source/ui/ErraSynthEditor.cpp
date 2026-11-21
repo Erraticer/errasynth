@@ -2826,7 +2826,7 @@ namespace osui
         //  while the note telling you what turning a switch off costs was at the
         //  top of it.
         libTitle_.setFont (osui::valueFont (osui::metrics::kFontTitle));
-        ostheme::skinColour (libTitle_, juce::Label::textColourId, osui::kHeadingText, 0.9f);
+        ostheme::skinColour (libTitle_, juce::Label::textColourId, osui::kHeadingText);
         libTitle_.setJustificationType (juce::Justification::centredRight);
         addAndMakeVisible (libTitle_);
         for (auto* tag : { &vitalTag_, &serumTag_, &serum2Tag_, &contentTag_, &generatedTag_ })
@@ -2902,7 +2902,7 @@ namespace osui
         addAndMakeVisible (aiAudition_);
 
         aiAuditionNote_.setFont (osui::labelFont (10.5f));
-        ostheme::skinColour (aiAuditionNote_, juce::Label::textColourId, osui::kBodyText, 0.5f);
+        ostheme::skinColour (aiAuditionNote_, juce::Label::textColourId, osui::kOffText);
         aiAuditionNote_.setJustificationType (juce::Justification::centredLeft);
         aiAuditionNote_.setInterceptsMouseClicks (false, false);
         aiAuditionNote_.setText ("off = it keeps measure, which renders offline and plays nothing",
@@ -2929,7 +2929,7 @@ namespace osui
         addAndMakeVisible (aiDeepThink_);
 
         aiDeepThinkNote_.setFont (osui::labelFont (10.5f));
-        ostheme::skinColour (aiDeepThinkNote_, juce::Label::textColourId, osui::kBodyText, 0.5f);
+        ostheme::skinColour (aiDeepThinkNote_, juce::Label::textColourId, osui::kOffText);
         aiDeepThinkNote_.setJustificationType (juce::Justification::centredLeft);
         aiDeepThinkNote_.setInterceptsMouseClicks (false, false);
         aiDeepThinkNote_.setText ("on = slower, and it can reason while it uses a tool",
@@ -2973,7 +2973,7 @@ namespace osui
         // half of the same problem, because a report that cannot say which build
         // it came from cannot be acted on.
         diagTitle_.setFont (osui::valueFont (osui::metrics::kFontTitle));
-        ostheme::skinColour (diagTitle_, juce::Label::textColourId, osui::kHeadingText, 0.9f);
+        ostheme::skinColour (diagTitle_, juce::Label::textColourId, osui::kHeadingText);
         diagTitle_.setJustificationType (juce::Justification::centredRight);
         addAndMakeVisible (diagTitle_);
 
@@ -2995,7 +2995,7 @@ namespace osui
 
         diagState_.setFont (osui::labelFont (10.0f));
         diagState_.setJustificationType (juce::Justification::centredLeft);
-        ostheme::skinColour (diagState_, juce::Label::textColourId, osui::kBodyText, 0.5f);
+        ostheme::skinColour (diagState_, juce::Label::textColourId, osui::kOffText);
         diagState_.setText (osui::diagnostics::buildLine() + "   ·   "
                                 + osui::diagnostics::scalingLine(),
                             juce::dontSendNotification);
@@ -3024,7 +3024,7 @@ namespace osui
         //  script that hard-codes 9765 talks to whichever instance got there
         //  first - which is the bug this sentence exists to prevent.
         controlPortNote_.setFont (osui::labelFont (10.5f));
-        ostheme::skinColour (controlPortNote_, juce::Label::textColourId, osui::kBodyText, 0.5f);
+        ostheme::skinColour (controlPortNote_, juce::Label::textColourId, osui::kOffText);
         controlPortNote_.setJustificationType (juce::Justification::centredLeft);
         controlPortNote_.setInterceptsMouseClicks (false, false);
         //  Built as a concatenation rather than one literal, and that is not
@@ -3093,11 +3093,11 @@ namespace osui
 
         bundleSummary_.setFont (osui::labelFont (10.0f));
         bundleSummary_.setJustificationType (juce::Justification::centredLeft);
-        ostheme::skinColour (bundleSummary_, juce::Label::textColourId, osui::kBodyText, 0.6f);
+        ostheme::skinColour (bundleSummary_, juce::Label::textColourId, osui::kOffText);
         addChildComponent (bundleSummary_);
 
         logCountTag_.setFont (osui::labelFont (10.5f));
-        ostheme::skinColour (logCountTag_, juce::Label::textColourId, osui::kBodyText, 0.6f);
+        ostheme::skinColour (logCountTag_, juce::Label::textColourId, osui::kOffText);
         logCountTag_.setJustificationType (juce::Justification::centredLeft);
         addChildComponent (logCountTag_);
 
@@ -3240,7 +3240,7 @@ namespace osui
         field_.setTextToShowWhenEmpty (
             "What this patch is for, and how to dial it in.", osui::kOffText.withAlpha (0.55f));
 
-        ostheme::skinColour (loaded_, juce::Label::textColourId, osui::kOffText, 0.75f);
+        ostheme::skinColour (loaded_, juce::Label::textColourId, osui::kOffText);
 
         for (auto* b : { &save_, &cancel_ })
             b->setColour (juce::TextButton::buttonColourId, barButtonFace());
@@ -3442,7 +3442,7 @@ namespace osui
                 // different states: the first folder resolves and is empty.
                 label.setText (juce::String (n) + (n == 1 ? " preset" : " presets"),
                                juce::dontSendNotification);
-                ostheme::skinColour (label, juce::Label::textColourId, osui::kBodyText, 0.55f);
+                ostheme::skinColour (label, juce::Label::textColourId, osui::kOffText);
                 label.setTooltip ({});
                 return;
             }
@@ -3497,7 +3497,7 @@ namespace osui
                 const int n = found.size();
                 contentState_.setText (juce::String (n) + (n == 1 ? " table" : " tables"),
                                        juce::dontSendNotification);
-                ostheme::skinColour (contentState_, juce::Label::textColourId, osui::kBodyText, 0.55f);
+                ostheme::skinColour (contentState_, juce::Label::textColourId, osui::kOffText);
                 contentState_.setTooltip (root.getFullPathName());
             }
         }
@@ -3531,7 +3531,7 @@ namespace osui
             else if (typed.isEmpty())
             {
                 generatedState_.setText ("default", juce::dontSendNotification);
-                ostheme::skinColour (generatedState_, juce::Label::textColourId, osui::kBodyText, 0.55f);
+                ostheme::skinColour (generatedState_, juce::Label::textColourId, osui::kOffText);
                 generatedState_.setTooltip ("inside the content folder: " + inUse.getFullPathName());
             }
             else
@@ -3541,7 +3541,7 @@ namespace osui
                 const int n = found.size();
                 generatedState_.setText (juce::String (n) + (n == 1 ? " file" : " files"),
                                          juce::dontSendNotification);
-                ostheme::skinColour (generatedState_, juce::Label::textColourId, osui::kBodyText, 0.55f);
+                ostheme::skinColour (generatedState_, juce::Label::textColourId, osui::kOffText);
                 generatedState_.setTooltip (inUse.getFullPathName());
             }
         }
@@ -4003,7 +4003,7 @@ namespace osui
         }
         else
         {
-            ostheme::skinColour (bundleSummary_, juce::Label::textColourId, osui::kBodyText, 0.6f);
+            ostheme::skinColour (bundleSummary_, juce::Label::textColourId, osui::kOffText);
         }
 
         bundleSummary_.setText (summary, juce::dontSendNotification);
@@ -4035,7 +4035,7 @@ namespace osui
         diagState_.setText ("saved " + osui::diagnostics::humanBytes (target.getSize())
                                 + " - " + target.getFileName(),
                             juce::dontSendNotification);
-        ostheme::skinColour (diagState_, juce::Label::textColourId, osui::kBodyText, 0.5f);
+        ostheme::skinColour (diagState_, juce::Label::textColourId, osui::kOffText);
         target.revealToUser();
     }
 

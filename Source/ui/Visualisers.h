@@ -2277,7 +2277,7 @@ namespace osui
             hint_.setText ("return builds the table      esc closes",
                            juce::dontSendNotification);
             hint_.setFont (osui::labelFont (9.5f));
-            ostheme::skinColour (hint_, juce::Label::textColourId, osui::kBodyText, 0.45f);
+            ostheme::skinColour (hint_, juce::Label::textColourId, osui::kOffText);
             hint_.setJustificationType (juce::Justification::centredLeft);
             hint_.setInterceptsMouseClicks (false, false);
             addAndMakeVisible (hint_);
