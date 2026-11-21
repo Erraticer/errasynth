@@ -11283,6 +11283,60 @@ namespace osui
             return window.top - t * (window.top - window.bottom);
         }
 
+        //  ---- the feedback band, drawn once ---------------------------------
+        //
+        //  The filter a delay repeats through is a *band*, not a low pass:
+        //  delay.cpp:100-111 takes one low pass at `cutoff + radius` and one high
+        //  pass at `cutoff - radius` and keeps the difference, and delay.h:35-37
+        //  makes `radius = spread * 8 octaves` of notes. So `spread` is not a
+        //  second, unrelated knob - it is the half-width of the very filter the
+        //  number beside it centres.
+        //
+        //  Two pictures read this shape now: DELAY's own band view, and CHOR's,
+        //  where it sits inside a card next to a stone circle. A curve written
+        //  out twice is a curve that drifts apart - one call site gets a gain
+        //  fix, the other keeps the old one - so the formula lives here and both
+        //  of them sample it.
+        //
+        //  `gain` puts the middle back on 0dB. Each first-order response is 3dB
+        //  down at its own corner, so the product of the two would leave a
+        //  narrow band sitting 6dB quiet - and the band's whole story is that
+        //  inside it nothing happens. At the shipped `spread` of 1.0 the radius
+        //  is eight octaves either way and the curve comes out flat, which is
+        //  the truth about a fresh chorus and the reason the old "LP 262 Hz"
+        //  caption was not merely incomplete but inverted.
+        inline juce::Path bandPath (juce::Rectangle<float> r, double centreNote,
+                                    double spread, DbWindow window)
+        {
+            const double radius = juce::jmax (0.0, spread) * 8.0 * 12.0;   // semitones
+            const double high = centreNote - radius;    // the low corner
+            const double low  = centreNote + radius;    // the high one
+            const double gain = std::pow (2.0, (high - low) / 12.0) + 1.0;
+
+            juce::Path p;
+            const int steps = juce::jmax (32, (int) r.getWidth());
+            for (int i = 0; i <= steps; ++i)
+            {
+                const double t = (double) i / (double) steps;
+                const double hz = kFMin * std::pow (kFMax / kFMin, t);
+                const double note = 12.0 * std::log2 (hz / 8.175798915643707);
+                const double hiRatio = std::pow (2.0, (note - high) / 12.0);
+                const double loRatio = std::pow (2.0, (note - low) / 12.0);
+                const double response = gain
+                    * (1.0 / std::sqrt (1.0 + loRatio * loRatio))
+                    * (hiRatio / std::sqrt (1.0 + hiRatio * hiRatio));
+                const double db = 20.0 * std::log10 (juce::jmax (1.0e-6, response));
+
+                const float x = xForHz (r, hz);
+                const float y = yForDb (r, db, window);
+                if (i == 0)
+                    p.startNewSubPath (x, y);
+                else
+                    p.lineTo (x, y);
+            }
+            return p;
+        }
+
         //  ---- the signal behind a frequency picture --------------------------
         //
         //  A faint FFT of what is actually playing, drawn behind a response
@@ -13349,7 +13403,10 @@ namespace osui
             g.setColour (osui::kBody.withAlpha (0.35f));
             g.drawHorizontalLine ((int) fxview::yForDb (r, 0.0, window), r.getX(), r.getRight());
 
-            const juce::Path p = buildBand (r, shown_, window);
+            // The band itself is fxview::bandPath - one implementation shared
+            // with the chorus, which draws the same filter inside its card.
+            const juce::Path p = fxview::bandPath (r, (double) shown_.note,
+                                                   (double) shown_.spread, window);
 
             // Off, drawn the way a switched-out filter curve is: a thin line,
             // the word, no fill. The pedal's LED is the switch; this says which
@@ -13418,41 +13475,6 @@ namespace osui
             return s;
         }
 
-        // Vital's band, sampled on this page's axes.
-        static juce::Path buildBand (juce::Rectangle<float> r, const Settings& s,
-                                     fxview::DbWindow window)
-        {
-            const double radius = juce::jmax (0.0, (double) s.spread) * 8.0 * 12.0;
-            const double high = (double) s.note - radius;    // the low corner
-            const double low  = (double) s.note + radius;    // the high one
-            // Each first-order response is 3dB down at its own corner, so this
-            // is what lifts the middle back onto 0dB whatever the band's width.
-            const double gain = std::pow (2.0, (high - low) / 12.0) + 1.0;
-
-            juce::Path p;
-            const int steps = juce::jmax (32, (int) r.getWidth());
-            for (int i = 0; i <= steps; ++i)
-            {
-                const double t = (double) i / (double) steps;
-                const double hz = fxview::kFMin * std::pow (fxview::kFMax / fxview::kFMin, t);
-                const double note = 12.0 * std::log2 (hz / 8.175798915643707);
-                const double hiRatio = std::pow (2.0, (note - high) / 12.0);
-                const double loRatio = std::pow (2.0, (note - low) / 12.0);
-                const double response = gain
-                    * (1.0 / std::sqrt (1.0 + loRatio * loRatio))
-                    * (hiRatio / std::sqrt (1.0 + hiRatio * hiRatio));
-                const double db = 20.0 * std::log10 (juce::jmax (1.0e-6, response));
-
-                const float x = fxview::xForHz (r, hz);
-                const float y = fxview::yForDb (r, db, window);
-                if (i == 0)
-                    p.startNewSubPath (x, y);
-                else
-                    p.lineTo (x, y);
-            }
-            return p;
-        }
-
         std::string prefix_;
         std::string gatePrefix_;
         std::string secondParam_;
@@ -13499,6 +13521,14 @@ namespace osui
     //  delay parameters *are* log2 seconds (-10..-5.64, synth_parameters.cpp
     //  :314), i.e. 0.98..20 ms, and a linear radius would stack seven of the
     //  eight stones in the middle.
+    //
+    //  Two numbers this floor cannot hold - the feedback loop's `cutoff` and
+    //  `spread` - get a picture of their own at the right-hand end: the band
+    //  each repeat comes back through, from the same formula DELAY's band view
+    //  samples (fxview::bandPath). It is not decoration. At the shipped
+    //  `spread` of 1.0 that curve comes out flat, which is what "the loop is
+    //  wide open" looks like, and that is the one true picture of two parameters
+    //  that shape the sound rather than the position of a stone.
     class FxChorusView : public EngineView
     {
     public:
@@ -13517,7 +13547,8 @@ namespace osui
         {
             EngineView::setEditable (on);
             setIdleTip (on ? "Drag a stone out along its ray for its delay; the post"
-                             " in the middle is the depth; the wheel is the rate"
+                             " in the middle is the depth; the dot on the feedback"
+                             " curve is its centre and its width; the wheel is the rate"
                            : "One stone per delay read head - eight of them - and the"
                              " bead on each is where that head is right now");
         }
@@ -13541,19 +13572,56 @@ namespace osui
                 selftest_ = true;
                 const std::string d1 = gatePrefix_ + "delay_1";
                 const std::string dep = gatePrefix_ + "mod_depth";
+                const std::string cut = gatePrefix_ + "cutoff";
+                const std::string spr = gatePrefix_ + "spread";
                 const float b1 = engineRawValue (proc_, d1);
                 const float bd = engineRawValue (proc_, dep);
+                const float bc = engineRawValue (proc_, cut);
+                const float bs = engineRawValue (proc_, spr);
+
+                //  The post is the grab just before the feedback dot, and the dot
+                //  only exists on a band wide enough to hold the curve - so the
+                //  index is derived from the layout rather than "the last one",
+                //  which would now be the dot and would quietly stop proving
+                //  that a vertical pull writes mod_depth.
+                auto area = plot_;
+                area.removeFromTop (kHeadH);
+                const bool hasBand = ! bandPanel (area).isEmpty();
+                const int post = (int) grabs().size() - (hasBand ? 2 : 1);
 
                 moveGrab (0, { 60, 0 });                            // a stone, along its ray
-                moveGrab ((int) grabs().size() - 1, { 0, -40 });    // the post: more depth
+                moveGrab (post, { 0, -40 });                        // the post: more depth
+
+                //  The dot last, because it is the only grab with two axes and
+                //  the one place the band's own write path is exercised: both of
+                //  its parameters have to move, by an amount each of them is
+                //  measured against the curve's box rather than the whole band.
+                if (hasBand)
+                    moveGrab ((int) grabs().size() - 1, { 40, 24 });
 
                 moddrag::trace ("selftest  delay_1 " + juce::String (b1, 3) + " -> "
                                 + juce::String (engineRawValue (proc_, d1), 3)
                                 + "  depth " + juce::String (bd, 3) + " -> "
-                                + juce::String (engineRawValue (proc_, dep), 3));
+                                + juce::String (engineRawValue (proc_, dep), 3)
+                                + (hasBand
+                                       ? "  cutoff " + juce::String (bc, 2) + " -> "
+                                             + juce::String (engineRawValue (proc_, cut), 2)
+                                             + "  spread " + juce::String (bs, 3) + " -> "
+                                             + juce::String (engineRawValue (proc_, spr), 3)
+                                       : juce::String ("  band none")));
             }
 
             if (moddrag::traceEnabled() && isShowing())
+            {
+                //  The curve's own box, in the view's coordinates, for the same
+                //  reason the dot positions are printed: a probe that wants to
+                //  press it cannot derive a 214px box inside a band whose width
+                //  depends on the drawer, and a press 3px outside reads exactly
+                //  like a view with no handle at all.
+                auto bandArea = plot_;
+                bandArea.removeFromTop (kHeadH);
+                const auto curve = bandPanel (bandArea);
+
                 moddrag::trace ("fxchorus  voices " + juce::String (s.voices)
                                 + "  d1 " + juce::String (std::pow (2.0f, s.delay1) * 1000.0f, 2)
                                 + " ms  d2 " + juce::String (std::pow (2.0f, s.delay2) * 1000.0f, 2)
@@ -13600,7 +13668,20 @@ namespace osui
                                                    : "  dot " + grabs()[0].at.toString()
                                                      + (grabs().size() > 1
                                                             ? " " + grabs()[1].at.toString()
-                                                            : juce::String())));
+                                                            : juce::String()))
+                                //  ...and the curve's tenth, which is the only one
+                                //  that lives at the far end of the view.
+                                + (curve.isEmpty()
+                                       ? juce::String ("  curve none")
+                                       : "  curve " + juce::String ((int) curve.getWidth())
+                                             + "x" + juce::String ((int) curve.getHeight())
+                                             + " at " + juce::String ((int) curve.getX())
+                                             + "," + juce::String ((int) curve.getY())
+                                             + (grabs().empty()
+                                                    ? juce::String()
+                                                    : "  curve dot "
+                                                          + grabs().back().at.toString())));
+            }
 
             //  Nothing on this picture has a window that follows the content any
             //  more. The ring's radius is log over the *parameter's* whole reach
@@ -13690,6 +13771,34 @@ namespace osui
                                  * (area.getWidth() > 420.0f ? 0.25f : 0.5f);
             k.cy = area.getBottom() - k.ry - 3.0f;
             return k;
+        }
+
+        //  Where the feedback curve stands: the right-hand end of the band.
+        //
+        //  The ring is anchored at 25% and stops near 45%, so the last quarter
+        //  of a wide view is free - and it is free for this, not for padding.
+        //  The two numbers that shape the *sound* rather than the position of a
+        //  stone (the loop's centre and its width) need a scale, and a delay
+        //  ring has none to give them.
+        //
+        //  Empty on a card, where there is no room for a second picture; the
+        //  caller then draws no curve and no dot, and the strip of numbers above
+        //  still says what the two knobs hold.
+        //
+        //  780 is where the three things stop fitting side by side: the ring's
+        //  own reach (0.25 + rx, about 45% of the band), a 150px number block,
+        //  and this. Measured down from 968: at 780 the block still clears the
+        //  last stone by 27px, and below that the block would sit on a stone.
+        static juce::Rectangle<float> bandPanel (juce::Rectangle<float> area)
+        {
+            if (area.getWidth() < 780.0f)
+                return {};
+
+            const float w = juce::jmin (214.0f, area.getWidth() * 0.24f);
+            return { area.getRight() - w - 8.0f,
+                     area.getY() + 16.0f,
+                     w,
+                     juce::jmax (40.0f, area.getHeight() - 24.0f) };
         }
 
         //  Where a stone stands, as an angle: the *pair* is evenly spaced and
@@ -13836,6 +13945,25 @@ namespace osui
             out.push_back (Grab { { k.cx, k.cy - depthPostHeight (shown_.depth) },
                                   fxdrag::Axes { "", dep }, dep, "modulation depth" });
 
+            //  The tenth thing: the dot on the feedback curve, and the only grab
+            //  here that moves two parameters at once - across for the centre,
+            //  up and down for the width, which is the gesture DELAY's own band
+            //  view already carries (delay_section.h:137-141). It is on this
+            //  picture for the same reason the post is: cutoff and spread are
+            //  global to all eight stones and have no place on the ring.
+            const auto panel = bandPanel (area);
+            if (! panel.isEmpty())
+            {
+                const std::string cut = gatePrefix_ + "cutoff";
+                const std::string spr = gatePrefix_ + "spread";
+                out.push_back (Grab { { fxview::xForHz (panel,
+                                                        (double) fxview::hzForNoteValue (shown_.cutoff)),
+                                       fxview::yForDb (panel, 0.0,
+                                                       fxview::DbWindow::filterMagnitude()) },
+                                      fxdrag::Axes { cut, spr }, cut,
+                                      "feedback filter centre and width" });
+            }
+
             setGrabs (std::move (out));
         }
 
@@ -13854,6 +13982,15 @@ namespace osui
             area.removeFromTop (kHeadH);
 
             const auto& ax = grabs()[(size_t) h].axes;
+
+            //  The feedback dot is the one grab with both axes filled, so it is
+            //  the one grab that cannot go through either branch below: it moves
+            //  two parameters, and fxdrag::apply is this page's read-modify-write
+            //  for exactly that. Its travel is measured against the curve's own
+            //  box, not the band's - a hand on a 214px curve is not dragging
+            //  across a 968px picture.
+            if (! ax.across.empty() && ! ax.down.empty())
+                return fxdrag::apply (ax, delta, bandPanel (area), proc_);
 
             if (! ax.down.empty())
             {
@@ -14029,29 +14166,118 @@ namespace osui
                 }
             }
 
+            // ---- the feedback path, drawn beside the floor ---------------------
+            //
+            //  The one filter in this pedal. `cutoff` and `spread` decide what
+            //  every repeat comes back through (delay.cpp:100-111), and they are
+            //  the two numbers here with no ray to travel along and no height to
+            //  stand at: they are a *shape*, so they get a curve.
+            //
+            //  Read at the shipped default - cutoff 60, spread 1.0, eight octaves
+            //  either way - it comes out flat, because that band is the whole
+            //  spectrum and the loop is open. That is what a fresh chorus sounds
+            //  like, and it is why the old "LP 262 Hz" caption was the opposite of
+            //  the truth rather than merely incomplete.
+            const auto panel = bandPanel (area);
+            if (! panel.isEmpty())
+            {
+                const auto window = fxview::DbWindow::filterMagnitude();
+
+                //  A plate, because on this light skin a hair line cannot draw a
+                //  box: kBody sits six steps from the panel, so the fill carries
+                //  it here exactly as it does under the floor.
+                g.setColour (accent_.base.withAlpha (0.035f * alpha));
+                g.fillRoundedRectangle (panel.expanded (1.0f), 3.0f);
+
+                //  The decade grid and the 0dB line every other frequency picture
+                //  on this page draws, so the curve is read on a scale the eye
+                //  already has rather than one invented for a 214px box.
+                g.setColour (osui::kBody.withAlpha (0.14f * alpha));
+                for (double hz = 100.0; hz < fxview::kFMax; hz *= 10.0)
+                    g.drawVerticalLine ((int) fxview::xForHz (panel, hz),
+                                        panel.getY(), panel.getBottom());
+                g.setColour (osui::kBody.withAlpha (0.30f * alpha));
+                g.drawHorizontalLine ((int) fxview::yForDb (panel, 0.0, window),
+                                      panel.getX(), panel.getRight());
+
+                const juce::Path p = fxview::bandPath (panel, (double) shown_.cutoff,
+                                                       (double) shown_.spread, window);
+
+                if (shown_.on)
+                {
+                    juce::Path filled (p);
+                    filled.lineTo (panel.getRight(),
+                                   fxview::yForDb (panel, window.bottom, window));
+                    filled.lineTo (panel.getX(),
+                                   fxview::yForDb (panel, window.bottom, window));
+                    filled.closeSubPath();
+                    g.setColour (accent_.base.withAlpha (0.12f * alpha));
+                    g.fillPath (filled);
+
+                    //  A switch-off curve keeps the thin line and no fill, the
+                    //  same way a switched-out filter curve does.
+                    g.setColour (accent_.base.withAlpha (0.26f * alpha));
+                    g.strokePath (p, juce::PathStrokeType (2.6f, juce::PathStrokeType::curved,
+                                                               juce::PathStrokeType::rounded));
+                }
+
+                g.setColour (accent_.base.withAlpha ((shown_.on ? 0.95f : 0.60f) * alpha));
+                g.strokePath (p, juce::PathStrokeType (1.2f, juce::PathStrokeType::curved,
+                                                           juce::PathStrokeType::rounded));
+
+                //  The centre, and the dot a hand can take. The dot is on 0dB by
+                //  construction - `gain` inside bandPath exists to put the middle
+                //  of a narrow band back on unity - so its height is not a second
+                //  reading, it is the line it sits on.
+                const float cx = fxview::xForHz (panel,
+                                                 (double) fxview::hzForNoteValue (shown_.cutoff));
+                g.setColour (accent_.base.withAlpha (0.22f * alpha));
+                g.drawLine (cx, panel.getY(), cx, panel.getBottom(), 1.0f);
+
+                //  Last in the grab list, and drawn only where there is one: no
+                //  dot when the pedal is not open for editing, which is the rule
+                //  every other curve on this page follows.
+                if (! grabs().empty())
+                    fxview::drawHandle (g, grabs().back().at, accent_.base,
+                                        hovered() == (int) grabs().size() - 1);
+
+                g.setFont (osui::labelFont (9.5f));
+                g.setColour (osui::kBody.withAlpha (0.50f * alpha));
+                g.drawText ("feedback filter",
+                            juce::Rectangle<float> (panel.getX(), panel.getY() - 13.0f,
+                                                    panel.getWidth(), 11.0f),
+                            juce::Justification::centredLeft, false);
+            }
+
             // ---- the numbers with no place on the ring --------------------------
             //  There is no ms scale any more - that is what a ring costs - so the
-            //  two numbers a hand writes are printed in the space the feedback
-            //  curve is going to take. Hovering a stone is the per-stone readout;
-            //  these are the ones a hand needs *before* touching anything.
+            //  numbers a hand needs *before* touching anything are printed in the
+            //  gap between the floor and the curve. Hovering a stone is the
+            //  per-stone readout; these are the ones that are true for all eight.
             if (r.getWidth() > 560.0f)
             {
                 const float d1 = std::pow (2.0f, shown_.delay1) * 1000.0f;
                 const float d2 = std::pow (2.0f, shown_.delay2) * 1000.0f;
-                const float x = area.getX() + area.getWidth() * 0.60f;
+                //  The block moves left when the curve takes the right end, so the
+                //  two never overlap at any width the band can have; with no
+                //  curve it keeps the 60% it has always used.
+                const float x = panel.isEmpty()
+                                ? area.getX() + area.getWidth() * 0.60f
+                                : juce::jmin (area.getX() + area.getWidth() * 0.60f,
+                                              panel.getX() - 158.0f);
                 const float y0 = area.getY() + 4.0f;
                 const int lines = juce::jlimit (1, kMaxVoices, shown_.voices);
 
                 const auto row = [&] (int i, const juce::String& label,
                                       const juce::String& value, juce::Colour c)
                 {
-                    const float y = y0 + 16.0f * (float) i;
+                    const float y = y0 + 15.0f * (float) i;
                     g.setFont (osui::labelFont (9.5f));
                     g.setColour (osui::kBody.withAlpha (0.55f * alpha));
-                    g.drawText (label, juce::Rectangle<float> (x, y, 66.0f, 12.0f),
+                    g.drawText (label, juce::Rectangle<float> (x, y, 54.0f, 12.0f),
                                 juce::Justification::centredLeft, false);
                     g.setColour (c.withAlpha (0.85f * alpha));
-                    g.drawText (value, juce::Rectangle<float> (x + 68.0f, y, 122.0f, 12.0f),
+                    g.drawText (value, juce::Rectangle<float> (x + 56.0f, y, 96.0f, 12.0f),
                                 juce::Justification::centredLeft, false);
                 };
 
@@ -14060,6 +14286,22 @@ namespace osui
                 row (2, "channels", juce::String (std::abs (d2 - d1), 2) + " ms apart", accent_.tip);
                 row (3, "ring", juce::String (lines) + " lines, "
                                    + juce::String (lines * 2) + " stones", osui::kBody);
+                //  The band's own two numbers, next to the curve they shape: the
+                //  centre in Hz (a reader thinks in Hz, the parameter is a note)
+                //  and the half-width in octaves, which is what makes a flat curve
+                //  readable as "wide open" rather than as "no filter".
+                //
+                //  Whole Hz below a kilohertz, because the note grid is 12 to the
+                //  octave and the fraction is noise: cutoff 60 is 261.6 Hz, and a
+                //  readout that says 261.626 invites the reader to look for a
+                //  precision the knob does not have.
+                const float cutHz = fxview::hzForNoteValue (shown_.cutoff);
+                row (4, "cutoff", cutHz >= 1000.0f
+                                       ? juce::String (cutHz / 1000.0f, 2) + " kHz"
+                                       : juce::String (juce::roundToInt (cutHz)) + " Hz",
+                    accent_.base);
+                row (5, "band", juce::String (shown_.spread * 8.0f, 1) + " oct each way",
+                    osui::kBody);
             }
 
             // ---- the three numbers with no place on the ring --------------------
@@ -14092,62 +14334,13 @@ namespace osui
                 g.drawText ((fb >= 0.0f ? "+" : "-") + juce::String (std::abs (fb), 2),
                             juce::Rectangle<float> (hx + 7.0f, head.getY(), 36.0f, kHeadH),
                             juce::Justification::centredLeft, false);
-                hx += kHeadH * 4.0f + 12.0f;
 
-                //  ---- the band, not a low pass ----------------------------------
-                //
-                //  This used to be a low-pass corner and the cutoff in Hz, and it
-                //  was wrong twice over.
-                //
-                //  The filter in the feedback path is a *band*: delay.cpp:100-111
-                //  takes one low pass at `cutoff + radius` and one high pass at
-                //  `cutoff - radius` and keeps the difference, and delay.h:35-37
-                //  makes `radius = spread * 8 octaves` of notes. So
-                //  `chorus_spread` is not a second, unrelated knob - it is the
-                //  half-width of the very filter the number beside it centres.
-                //  One mark carries the pair.
-                //
-                //  The old reading was not merely incomplete, it was inverted. At
-                //  the shipped default (cutoff 60, spread 1 - synth_parameters.cpp
-                //  :300-302) the radius is eight octaves either way, so the band
-                //  covers the whole spectrum and the filter is effectively open;
-                //  "LP 262 Hz" said every repeat comes back muffled above middle
-                //  C, which is the opposite of what a fresh chorus sounds like.
-                const float bandW = 30.0f;
-                const auto track = juce::Rectangle<float> (hx, hy - 4.0f, bandW, 8.0f);
-
-                //  The cutoff's own range, 8..136 notes, is the frame: it is what
-                //  the knob can reach, so the band is never drawn past an edge it
-                //  could not have reached anyway.
-                const auto noteX = [&track] (float n)
-                {
-                    return track.getX() + track.getWidth()
-                           * juce::jlimit (0.0f, 1.0f, (n - 8.0f) / 128.0f);
-                };
-
-                g.setColour (osui::kBody.withAlpha (0.16f * alpha));
-                g.drawRect (track, 1.0f);
-
-                const float radius = shown_.spread * 96.0f;      // 8 octaves of notes
-                const float bx0 = noteX (shown_.cutoff - radius);
-                const float bx1 = noteX (shown_.cutoff + radius);
-                g.setColour (accent_.base.withAlpha (0.22f * alpha));
-                g.fillRect (juce::Rectangle<float> (bx0, track.getY() + 1.0f,
-                                                    juce::jmax (1.0f, bx1 - bx0),
-                                                    track.getHeight() - 2.0f));
-
-                //  The centre, and the value the dial is on: the two edges move
-                //  with spread, this one moves with cutoff, so the mark says which
-                //  of the two knobs a hand has just turned.
-                g.setColour (accent_.base.withAlpha (0.9f * alpha));
-                g.fillRect (juce::Rectangle<float> (noteX (shown_.cutoff) - 0.5f,
-                                                    track.getY() - 1.0f, 1.0f,
-                                                    track.getHeight() + 2.0f));
-
-                g.setColour (osui::kBody.withAlpha (0.62f * alpha));
-                g.drawText (fxview::hzText (fxview::hzForNoteValue (shown_.cutoff)),
-                            juce::Rectangle<float> (hx + bandW + 5.0f, head.getY(), 52.0f, kHeadH),
-                            juce::Justification::centredLeft, false);
+                //  The band's 30px track used to stand here, with the cutoff in
+                //  Hz beside it. It is gone: the curve at the right end of the
+                //  band says the same thing with a shape instead of a stripe, and
+                //  says it on the page's own frequency scale. The strip keeps the
+                //  two numbers that are signs rather than shapes - feedback, and
+                //  the rate on the far right.
             }
 
             if (labels)

@@ -2545,3 +2545,73 @@ channels 5.86 ms apart / ring 4 lines, 8 stones` —— 与 §31.3 的算值一�
 **注意**：`ws/fx-g1` 的 worktree 里还有 `M Source/ui/Visualisers.h`，它在迭代 PHASER
 并会再装。共享槽只有一套，谁后装谁占；要两条线同时可见，得给它或我
 `ERRA_INSTALL_SLOT=<name>` 分槽（`D:/errasynth-<name>` + `ErraSynth-<name>.vst3`）。
+
+## 三十二、CHOR：把右边那条滤波曲线补上（2026-11-21 12:2x）
+
+§31.7 遗留 1 说的就是这块：环占左侧 45%，右边那 300 px 一直是空的。现在它是
+`cutoff`/`spread` 的响应带。
+
+### 32.1 位置与尺寸（实测，不是估的）
+
+轨迹里新加一行 `curve WxH at X,Y`，从**已装视图**读回：
+
+```
+design 968x131   curve 214x88 at 743,32   curve dot 865.468, 61.3333
+design 89x84     curve none                      ← 网格里的卡片
+```
+
+- 曲线盒 **214×88**，右边距 8、上边距 16（`bandPanel()`）。
+- 盒内 0 dB 线在 `y = 32 + 88·(24/72) = 61.33` —— 与 `yForDb(0)` 一致，点就落在那里。
+- **宽 < 780 就不画**（卡片 89 px 直接 `curve none`）。780 是三者并排的下限：环的
+  `0.25 + rx`、150 px 数字块、214 px 曲线；780 时数字块离最外那块石头还有 27 px。
+- 数字块 x 改成 `min(0.60·w, 曲线左 - 158)`，所以 968 上它仍在 60%（581 px），
+  窄下来才左移，不会压到曲线上。
+
+### 32.2 公式只有一份
+
+`FxBandResponseView::buildBand` 提成 `fxview::bandPath (r, centreNote, spread, window)`，
+两处都调它。理由不是整洁：这是一条"改一处、忘另一处"就会得到两张互相矛盾的图的公式
+（`gain = 2^((high-low)/12) + 1` 那个增益修过一次）。
+
+- `radius = spread · 8 八度`（`delay.h:35-37`），低角 `centre - r`、高角 `centre + r`。
+- 默认 `spread 1.0` ⇒ ±8 八度 ⇒ 曲线**是平的**。那不是没画出来，是"环路全开"的真相，
+  也正是 §28 推翻 "LP 262 Hz" 的理由。
+- ⚠ 顺带发现：`PedalView::band` 这个枚举值**现在没有任何踏板在用**
+  （`pedalSpecs()` 里 DELAY 走 `PedalView::delay`），也就是说 `FxBandResponseView`
+  目前是死代码 —— 这张带通图现在**只有 CHOR 在画**。要不要删那个类和枚举值，等 erra 定。
+
+### 32.3 头带少了一样东西
+
+原来 strip 上有个 30 px 的小横条（带中心 + 两边）和它右边的 Hz 字样，现在删了：
+曲线取代它，而且曲线用的是整页共用的 20 Hz–20 kHz 对数轴，比那条按音符 8..136
+线性映射的横条更对。strip 只剩 feedback（带符号小方块）和右端 rate。
+
+### 32.4 抓手：第 10 个，也是唯一双轴的
+
+`Grab { at, Axes{cutoff, spread} }`，`moveGrab` 里**最先分流**（只有它两个轴都非空），
+走 `fxdrag::apply`，并且是拿**曲线盒**算步长、不是整条 968：
+
+- 横：40 px ⇒ `40 × 128/214 = 23.9` 个音符
+- 竖：24 px ⇒ `24/88 = 0.273` 个 spread
+
+自检（`ERRA_FX_SELFTEST=1`，走的是真 `moveGrab`）：
+
+```
+selftest  delay_1 -9.000 -> -10.000   depth 0.500 -> 0.946
+          cutoff 60.00 -> 83.93       spread 1.000 -> 0.727
+```
+
+**坑**：自检原来用 `grabs().size() - 1` 抓"中间那根柱子"，加了曲线点之后那个下标指向曲线，
+于是 depth 那条自检会静默变成改 cutoff。改成按布局减 1 或 2（`bandPanel` 空不空），
+并把曲线点放最后单独测。
+
+### 32.5 抓图：`cap.window()` 会挑到一个 0×0 的窗口
+
+补曲线时截图上全是 `ValueError: cannot write empty image`，报在 `shot.save()`，
+离病因三步远。真相是 `cap.window()` 按"面积最大的同名窗口"选，而**启动后头两秒
+每个候选都是 0×0** ⇒ 选中的是某个隐藏框架 ⇒ `MoveWindow` 落空 ⇒ 拿一个没有客户区的
+窗口去 `PrintWindow`。
+
+修法在 `_ws/_pedal_shot.py::editor_window()`：等一个 client ≥ 600×400 的窗口，
+并且**resize 之后再取一次 handle**。同一条命令连跑两次就成 —— 这也是为什么它看起来
+是"偶发"。
