@@ -354,23 +354,50 @@ erra 看过三个方案后选了「合体版」：*"把 RATE 画出来、把回�
 
 绝对毫秒没丢：抽屉里 CENTER 旋钮印的就是中心延迟（默认 64 → 3.03 ms）。
 
-### 10.5 采样：不加 timer
+### 10.5 采样：走廊自己开 60Hz（第一版想省掉，没省成）
 
-`syncFromEngine()` 编辑器本来就每帧调（`delayHz` 一直在动，`sameAs` 一直
-为假，所以一直在重绘）。轨迹只是在同一帧里多存一个 `(pos, t)`：
+第一版的想法是搭 `syncFromEngine()` 的便车：编辑器本来就每帧调它（`delayHz` 一直
+在动，`sameAs` 一直为假，所以一直在重绘），轨迹只是在同一帧里多存一个 `(pos, t)`。
+
+**这条路上撞了墙**：那个 poll 实测是 ~10Hz 不是 60。一秒只落 9 个样本 ——
+`combtraveldraw` 里就是这么写的：
+
+```
+samples 9   win 1.00s
+```
+
+对参数够用（旋钮走一格，10Hz 跟得上），对**时间**完全不够：4Hz 的扫频一个周期
+只分到两个点，画出来是一根平线。而"疏密＝rate"正是这条带子的核心读数，抹平了
+它就只剩一个上下抖的红点。所以第一版截图里轨迹是直的，不是代码没跑，是采样率
+把信号吃了。
+
+改成 `FxCombView` 自己继承 `juce::Timer`：
+
+- 只在 `corrShown() && shown_.running && isShowing()` 时 `startTimerHz(60)`，
+  否则 `stopTimer()` —— 面板收起、效果 bypass、这个 view 不在屏上，都不烧定时器。
+- `timerCallback()` 只 `repaint(corrRect())`，不重绘整块。
+- `drawPlot()` 加了一条**走廊专用早退**：`g.getClipBounds()` 从走廊上沿或更低
+  开始，就只画 `drawTravel`/`drawLoop` 然后 return。定时帧因此不付频谱和三遍
+  744 点梳状曲线的代价 —— 60Hz 下这是"能看"和"风扇"的区别。
+- 仍然只在 `syncFromEngine` 里做全书重绘（抽屉开合、参数变化）。
+
+存的东西没变：
 
 - 存**行程的百分比**而不是像素 —— 改深度、改窗口宽度都不用重写历史。
 - 断档超过 0.35 s（bypass、隐藏、编辑器睡着）就丢回一个点，免得把跳变连成
   一次没发生过的扫频。
-- `kTravelN = 128` ≈ 4 秒 @30Hz，画 1 秒。
+- `kTravelN = 128` ≈ 2.1 秒 @60Hz，画 1 秒。
 
 ### 10.6 自证
 
 ```
-combtraveldraw  w 388.0  h 30.0  top ..  bot ..  samples ..  pos ..  posR ..  win 1.00s
+combtravel      w 472.0  h 30.0  loop 238.0  corr 738.0  gap 20.0  top 89.0  bot 115.0  win 1.00
+combtraveldraw  w 472.0  h 30.0  top 89.0  bot 115.0  samples 9  pos 0.500  posR 0.462  nowY 102.0  win 1.00s
 combloop        fb 0.500  mag 0.500  barH 25.0  h1 25.0  h4 3.13  h8 0.20  trips 7
 ```
 
+- `samples 9` 是加定时器**之前**的数，也正是加定时器的理由；60Hz 版这一行应该
+  在 55–60（重拍后核对）。
 - `h1/h4 = 25/3.13 = 8.0`，正好 `0.5^-3` —— 柱子确实按 |feedback| 每趟乘一次。
 - `trips 7` 与 `0.5^7 = 0.78% < 1%` 对得上。
 
