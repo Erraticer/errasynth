@@ -224,6 +224,17 @@ namespace osui
         if (full.startsWith ("lfo_") && full.endsWith ("sync_type"))
             return "TRIGGER";
 
+        //  The flanger's rate is the same either-or the LFO's is (see CellGate
+        //  and flangerLayout): a Hz dial while the source is Seconds, a list of
+        //  divisions under Tempo / Dotted / Triplets, both in the same cell of
+        //  the drawer. Whichever one is in the cell is the rate, so it says
+        //  RATE rather than naming the parameter that happens to be behind it -
+        //  otherwise the drawer's first cell reads RATE on one setting and
+        //  DIVISION on the next, which is two controls swapping places rather
+        //  than one control changing its mind.
+        if (full.endsWith ("flanger_frequency") || full.endsWith ("flanger_tempo"))
+            return "RATE";
+
         for (const auto& e : kFitOverrides)
             if (full.endsWith (e.first))
                 return juce::String (e.second);

@@ -26,6 +26,35 @@
 // ============================================================================
 namespace osui
 {
+    // ---- a cell that only exists under some other control's value ----------
+    //  The group gate below takes out a whole group; this takes out one cell.
+    //  Same rule, same shape of answer, one level down - and it exists for the
+    //  same reason: a cell whose parameter the engine is not reading is a dead
+    //  knob, and the drawer has no room to spend on a knob it can prove is dead.
+    //
+    //  The case it exists for is the flanger's RATE. That pedal has three rate
+    //  parameters and reads exactly one of them, chosen by `flanger_sync`
+    //  (TempoChooser::process, vital-src/src/synthesis/framework/operators.cpp
+    //  :316-344): the Hz dial while the source is Seconds, the beat division
+    //  while it is Tempo / Dotted / Triplets. Until 2026-11-21 the drawer
+    //  offered only the Hz dial, so on the engine's *default* setting - sync is
+    //  1, Tempo - the RATE knob turned and nothing happened, and the division
+    //  it was actually reading existed only in the picture's head row.
+    //
+    //  So both are declared here and exactly one is drawn, in the same slot:
+    //  a dial in free mode, a list of divisions otherwise. Both are captioned
+    //  RATE, because whichever one is in the cell *is* the rate.
+    //
+    //  `param` is the cell's own tail, matched the way every other name in this
+    //  file is (suffix, underscore-anchored); `gateParam` is a FULL control name,
+    //  same as GroupSpec's.
+    struct CellGate
+    {
+        std::string param;
+        std::string gateParam;
+        std::vector<int> gateValues;
+    };
+
     struct GroupSpec
     {
         juce::String title;                 // caption above the row; may be empty
@@ -49,6 +78,14 @@ namespace osui
         //  picture, one column at a time.
         std::string gateParam;
         std::vector<int> gateValues;
+
+        //  Per-cell gates, applied on top of the group's - see CellGate above.
+        //  A group gate answers "is this row of dials offered at all"; these
+        //  answer "which of these two dials is the one the engine reads". The
+        //  count of *drawn* cells stays fixed, which is the point: the drawer
+        //  reflows every time a gate flips (FxDetail::applyGates), so a cell
+        //  that swapped out for another in the same slot costs no geometry.
+        std::vector<CellGate> cellGates;
     };
 
     using Layout = std::vector<GroupSpec>;
@@ -1019,14 +1056,26 @@ namespace osui
     inline Layout flangerLayout()
     {
         const std::string p = "flanger_";
-        //  Seven cells became five. The two that left are the *lists* - `sync`
-        //  and `tempo` - and they are the chips in the comb picture's head row
-        //  now (FxCombView, the 18px strip the phase rail sits in). The rate
-        //  itself stays a dial: it is continuous, and the head row reads it out
-        //  while the LFO is free. Same rule delayLayout() and phaserLayout()
-        //  apply to theirs - and the one this pedal was missing: until
-        //  2026-11-20 the drawer said "Tempo Dotted" and "4/1" a few hundred
-        //  pixels to the right of chips saying the same thing.
+        //  Six cells are declared and five are drawn. `sync` left the drawer on
+        //  2026-11-20 - it is the SOURCE chip in the comb picture's head row now
+        //  (FxCombView, the strip the phase rail sits in) - but `tempo` did not
+        //  come back with it, and that was the mistake: the head row can *read*
+        //  the division off a chip, it cannot offer eleven of them under a
+        //  pointer, so the one control that decides the flanger's speed on the
+        //  engine's default setting had no knob anywhere.
+        //
+        //  So the rate is two cells in one slot, gated on `flanger_sync`:
+        //      sync 0 (Seconds / FREE)        -> `frequency`, a Hz dial
+        //      sync 1..3 (Tempo/Dotted/Triplet) -> `tempo`, the division list
+        //  Exactly one is drawn, so the row is five cells in five columns either
+        //  way and the swap costs no geometry (CellGate; FxDetail::applyGates
+        //  reflows on every flip). Both are captioned RATE, because whichever
+        //  one is in the cell is the rate - same rule the LFO dock follows.
+        //
+        //  This is where the RATE knob stopped being dead. On a fresh instance
+        //  the engine is Tempo at 1/4, so the old drawer showed a dial whose
+        //  parameter nothing read, a few hundred pixels from a head row that
+        //  said so.
         //
         //  One group rather than RATE + SHAPE, for the reason phaserLayout()
         //  gives: five cells on two rows is three columns, and as 1 + 4 the free
@@ -1035,8 +1084,11 @@ namespace osui
         //  group names were never drawn on this band anyway:
         //  bandShowsGroupHeaders is the compressor's alone.
         return {
-            { "SHAPE", withPrefix (p, { "frequency", "center", "mod_depth", "feedback",
-                                        "phase_offset" }), 5 },
+            { "SHAPE", withPrefix (p, { "frequency", "tempo", "center", "mod_depth",
+                                        "feedback", "phase_offset" }), 5,
+              {}, {},
+              { { "frequency", "flanger_sync", { 0 } },
+                { "tempo",     "flanger_sync", { 1, 2, 3 } } } },
         };
     }
 
