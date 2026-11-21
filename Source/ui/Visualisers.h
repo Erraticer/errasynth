@@ -22213,7 +22213,7 @@ namespace osui
                                                 juce::PathStrokeType::rounded));
 
             if (named)
-                drawTeethWords (g, body);
+                drawTeethWords (g, r);
 
             //  Once per picture, and only under ERRA_FX_SELFTEST: the numbers a
             //  screenshot cannot give - how many teeth the count says, how wide
@@ -22429,9 +22429,15 @@ namespace osui
         //  frequency, so "which note is notched" is no longer readable at a
         //  glance. That is the trade erra picked over the alternative - the
         //  correct axis nobody could read.
+        //  ★ From `center`, not from the published delay (2026-11-21, second
+        //  pass). `delayHz` is the delay *after* the LFO moved it, so teeth
+        //  counted from it flap between 30 and 90 while the thing sweeps - at
+        //  4Hz that is a comb that throbs, and the caption reads a different
+        //  number every frame. The count is a property of `center`; the sweep
+        //  is the corridor's job, one strip below.
         float toothHz() const
         {
-            return juce::jmax (1.0f, shown_.delayHz);
+            return juce::jmax (1.0f, 1000.0f / juce::jmax (0.01f, shown_.centerMs));
         }
 
         int toothCount() const
@@ -22495,9 +22501,12 @@ namespace osui
 
             g.setColour (osui::kOffText.withAlpha (0.85f));
             g.setFont (osui::labelFont (8.0f));
+            //  The plot's own bottom strip - the corridor sits above it, so this
+            //  is the one place the trace cannot run through the words - and
+            //  inset past the vertical FLANGER label the card draws at the left.
             g.drawText (text,
-                        juce::Rectangle<float> (r.getX() + 1.0f, r.getBottom(),
-                                                r.getWidth() - 2.0f, kAxisH - 1.0f),
+                        juce::Rectangle<float> (r.getX() + 22.0f, r.getBottom() - kAxisH,
+                                                r.getWidth() - 24.0f, kAxisH - 1.0f),
                         juce::Justification::centredLeft, false);
         }
 
