@@ -13534,9 +13534,7 @@ namespace osui
                 return;
             }
 
-            auto area = plot_;
-            area.removeFromTop (kHeadH);
-            const auto st = stripeFor (area);
+            const auto st = stripe();
             const auto p = e.position.toFloat();
 
             if (editable_ && st.valid())
@@ -13585,9 +13583,7 @@ namespace osui
         void mouseWheelMove (const juce::MouseEvent& e,
                              const juce::MouseWheelDetails& w) override
         {
-            auto area = plot_;
-            area.removeFromTop (kHeadH);
-            const auto st = stripeFor (area);
+            const auto st = stripe();
 
             if (editable_ && st.valid())
             {
@@ -13622,9 +13618,7 @@ namespace osui
             //  The two plates are the only things on this picture that answer a
             //  vertical pull, so the pointer has to say so before the hand
             //  arrives - the same reason every dot on this page is drawn.
-            auto area = plot_;
-            area.removeFromTop (kHeadH);
-            const auto st = stripeFor (area);
+            const auto st = stripe();
             const auto p = e.position.toFloat();
             const int over = ! st.valid() ? 0
                            : st.fb.contains (p) ? 1
@@ -13695,9 +13689,7 @@ namespace osui
                 //  index is derived from the layout rather than "the last one",
                 //  which would now be the dot and would quietly stop proving
                 //  that a vertical pull writes mod_depth.
-                auto area = plot_;
-                area.removeFromTop (kHeadH);
-                const bool hasBand = ! bandPanel (area).isEmpty();
+                const bool hasBand = ! stripe().panel.isEmpty();
                 const int post = (int) grabs().size() - (hasBand ? 2 : 1);
 
                 moveGrab (0, { 60, 0 });                            // a stone, along its ray
@@ -13826,10 +13818,9 @@ namespace osui
                 //  press it cannot derive a 214px box inside a band whose width
                 //  depends on the drawer, and a press 3px outside reads exactly
                 //  like a view with no handle at all.
-                auto bandArea = plot_;
-                bandArea.removeFromTop (kHeadH);
-                const auto curve = bandPanel (bandArea);
-                const Ring ring = ringFor (bandArea);
+                const auto bandArea = ringArea (plot_);
+                const auto curve = stripe().panel;
+                const Ring ring = ringFor (bandArea, cardMode());
 
                 moddrag::trace ("fxchorus  voices " + juce::String (s.voices)
                                 + "  d1 " + juce::String (std::pow (2.0f, s.delay1) * 1000.0f, 2)
@@ -13986,6 +13977,29 @@ namespace osui
         //  from whatever the area gives it - the ring does not assume 118.
         static constexpr float kHeadH = 18.0f;
 
+        //  One question, asked from four places - the paint, the hit test, the
+        //  drag and the probe. A width, not a flag, because the card *is* the
+        //  small copy: everything the drawer draws under 200px is the card, so
+        //  the only way to get a card that disagrees with itself is to test
+        //  the width twice with two different rectangles.
+        bool cardMode() const { return plot_.getWidth() <= 200.0f; }
+
+        //  The rectangle the ring is laid out in: the band under the chips row
+        //  - except on the card, where the chips row is not drawn at all. There
+        //  the 18px head is dead space, so laying the ring out in it would put
+        //  the ellipse 9px low in the one picture that has to look centred in
+        //  its own canvas (erra, 2026-11-21: "这个图看起来好像不是很居中").
+        //  Same height, moved down to the canvas's own middle, so the ring keeps
+        //  the size the band gives it and only its anchor changes.
+        juce::Rectangle<float> ringArea (juce::Rectangle<float> full) const
+        {
+            auto a = full;
+            a.removeFromTop (kHeadH);
+            if (cardMode())
+                a.setY (full.getCentreY() - a.getHeight() * 0.5f);
+            return a;
+        }
+
         //  The band *inside* the curve's box: its name on the left and the two
         //  numbers the curve has no shape for on the right (erra, 2026-11-21:
         //  "头部A"). 15 is the height that holds a 10px word with 2px of air
@@ -14057,9 +14071,9 @@ namespace osui
         //  nearest stone's shadow, 1.9 x hw at hw 6.2 = about 12, plus the 1px
         //  stroke. `rx` is capped at half the width minus that margin first, so
         //  the two limits can never cross (lo == hi is the degenerate card).
-        static Ring ringFor (juce::Rectangle<float> area)
+        static Ring ringFor (juce::Rectangle<float> area, bool card = false)
         {
-            return scene (area).ring;
+            return scene (area, card).ring;
         }
 
         //  Where the feedback curve stands: the right-hand end, 214px wide where
@@ -14086,7 +14100,7 @@ namespace osui
             juce::Rectangle<float> panel;
         };
 
-        static Scene scene (juce::Rectangle<float> area)
+        static Scene scene (juce::Rectangle<float> area, bool card = false)
         {
             const float margin = 16.0f;
 
@@ -14094,7 +14108,19 @@ namespace osui
             k.ry = juce::jmax (16.0f, juce::jmin (area.getHeight() * 0.31f, 40.0f));
             k.rx = juce::jmin (area.getWidth() * 0.44f, k.ry * 5.6f);
             k.rx = juce::jmin (k.rx, juce::jmax (8.0f, area.getWidth() * 0.5f - margin));
-            k.cy = area.getBottom() - k.ry - 3.0f;
+
+            //  ★ Bottom-anchored on the big picture, centred on the card
+            //  (erra, 2026-11-21: "这个图看起来好像不是很居中？能不能更居中").
+            //  The two are not the same wish. In the drawer the ring is a
+            //  *floor*: stones stand on it and rise, so the composition is the
+            //  stones plus the floor and sitting the floor near the bottom edge
+            //  is what leaves them their head room. On the card there are no
+            //  stones - only the ring and its dots (see "the card's copy" in
+            //  `drawPlot`) - so the ellipse *is* the picture, and §37.4's
+            //  bottom anchor left it 9.5px low in an 89x66 canvas: 42.5 against
+            //  a centre of 33, measured off the card on 2026-11-21.
+            k.cy = card ? area.getCentreY()
+                        : area.getBottom() - k.ry - 3.0f;
 
             //  ★ 0.34, and the cap raised 214 -> 340 (erra, 2026-11-21: "抽屉
             //  不展开的情况下感觉空的地方太大了，是不是可以给一部分给我们的
@@ -14257,9 +14283,8 @@ namespace osui
                 return;
             }
 
-            auto area = plot_;
-            area.removeFromTop (kHeadH);
-            const Ring k = ringFor (area);
+            const auto area = ringArea (plot_);
+            const Ring k = ringFor (area, cardMode());
 
             const std::string d1 = gatePrefix_ + "delay_1";
             const std::string d2 = gatePrefix_ + "delay_2";
@@ -14282,10 +14307,11 @@ namespace osui
             //  view already carries (delay_section.h:137-141). It is on this
             //  picture for the same reason the post is: cutoff and spread are
             //  global to all eight stones and have no place on the ring.
-            //  ...on the curve's own box: the strip that now holds the box's name
-            //  stands in the shelf *above* this rectangle, so the dot's mapping
-            //  is the one it always had.
-            const auto panel = bandPanel (area);
+            //  ...on the curve's own box as the paint draws it: since the box
+            //  grew up into the chips row the plot is taller than the shelf
+            //  (`stripeFor`), so this has to ask the same function the pencil
+            //  does or the dot floats off its own line.
+            const auto panel = stripe().panel;
             if (! panel.isEmpty())
             {
                 const std::string cut = gatePrefix_ + "cutoff";
@@ -14312,8 +14338,7 @@ namespace osui
             if (h < 0 || h >= (int) grabs().size())
                 return false;
 
-            auto area = plot_;
-            area.removeFromTop (kHeadH);
+            const auto area = ringArea (plot_);
 
             const auto& ax = grabs()[(size_t) h].axes;
 
@@ -14324,7 +14349,7 @@ namespace osui
             //  box, not the band's - a hand on a 214px curve is not dragging
             //  across a 968px picture.
             if (! ax.across.empty() && ! ax.down.empty())
-                return fxdrag::apply (ax, delta, bandPanel (area), proc_);
+                return fxdrag::apply (ax, delta, stripe().panel, proc_);
 
             //  The post is the one grab with a single axis *and* a count: up and
             //  down is the depth, left and right picks how many voices swing on
@@ -14362,7 +14387,7 @@ namespace osui
             if (ax.across.empty())
                 return false;
 
-            const Ring k = ringFor (area);
+            const Ring k = ringFor (area, cardMode());
             const auto stones = buildStones (k);
             if (stones.empty())
                 return false;
@@ -14465,24 +14490,28 @@ namespace osui
             bool valid() const { return ! head.isEmpty(); }
         };
 
-        static Stripe stripeFor (juce::Rectangle<float> area)
+        //  `ceil` is the highest the box is allowed to stand, and it is a
+        //  parameter because the answer is no longer the shelf (erra,
+        //  2026-11-21: "看上去上面还空了一部分？能不能到上面去"). The band's first
+        //  18px are the chips row, and only its left end is used - "TEMPO | 4/1"
+        //  stops well short of the curve - so the whole row above the box was
+        //  empty on this side. The box grows up into it: top 22 -> 4, and since
+        //  the plot is what is left under the strip, the curve takes the same
+        //  19px back (83 -> 101) instead of the strip eating it.
+        static Stripe stripeFor (juce::Rectangle<float> area, float ceil)
         {
             Stripe s;
             const auto panel = bandPanel (area);
 
             //  The same width rule the readings already use: a box under 200 is
             //  the card's, and the card has no room for a caption and two
-            //  plates. The height test is the shelf's: a band with no 15px of
-            //  air above its curve has nowhere to put a strip without eating
-            //  the curve, and this one does not eat curves.
-            if (panel.getWidth() < 200.0f
-                || panel.getHeight() < 12.0f
-                || panel.getY() - kCurveHeadH < area.getY() + 1.0f)
+            //  plates.
+            if (panel.getWidth() < 200.0f || panel.getHeight() < 12.0f)
                 return s;
 
-            s.panel = panel;
-            s.box = panel.withTop (panel.getY() - kCurveHeadH);
-            s.head = s.box.withHeight (kCurveHeadH);
+            s.box   = panel.withTop (juce::jmin (panel.getY() - kCurveHeadH, ceil));
+            s.panel = s.box.withTrimmedTop (kCurveHeadH);
+            s.head  = s.box.withHeight (kCurveHeadH);
 
             const float pad = 5.0f;
             s.rate = { s.head.getRight() - pad - 42.0f, s.head.getY(),
@@ -14490,6 +14519,20 @@ namespace osui
             s.fb   = { s.rate.getX() - 4.0f - 44.0f, s.head.getY(),
                        44.0f, s.head.getHeight() };
             return s;
+        }
+
+        //  The box as the view sees it: the paint, both plates' hit test, the
+        //  wheel and the dot's own mapping all come through here, so the box
+        //  that is drawn is the box that answers - the rule this file keeps
+        //  re-learning (see `bandPanel`'s old 780 and the `cells_` copy).
+        //
+        //  One pixel inside `plot_`'s own top: the box may reach the band's
+        //  edge but not past it.
+        Stripe stripe() const
+        {
+            auto a = plot_;
+            a.removeFromTop (kHeadH);
+            return stripeFor (a, plot_.getY() + 1.0f);
         }
 
         //  `chorus_frequency` is log2(Hz) over -6..3, and in TEMPO the engine
@@ -14837,11 +14880,10 @@ namespace osui
 
             auto work = r;
             const auto head = work.removeFromTop (kHeadH);
-            const auto area = work;
 
-            const Ring k = ringFor (area);
-            const float depth01 = juce::jlimit (0.0f, 1.0f, shown_.depth);
             const bool labels = r.getWidth() > 200.0f;
+            const Ring k = ringFor (ringArea (r), ! labels);
+            const float depth01 = juce::jlimit (0.0f, 1.0f, shown_.depth);
 
             // ---- the floor ----------------------------------------------------
             {
@@ -15042,11 +15084,11 @@ namespace osui
             //  spectrum and the loop is open. That is what a fresh chorus sounds
             //  like, and it is why the old "LP 262 Hz" caption was the opposite of
             //  the truth rather than merely incomplete.
-            //  The box's strip stands in the shelf `scene` leaves above the
-            //  panel, so `panel` here is the same rectangle the curve has always
-            //  been mapped onto - the dB window, the grid and the dot are all
-            //  where they were.
-            const auto stripe = stripeFor (area);
+            //  The box is stacked *upwards* out of `scene`'s panel: the strip
+            //  takes the 15px above it and the box's top goes to the band's own
+            //  edge, so `panel` here is 19px taller than the shelf `scene`
+            //  leaves and the curve is drawn on the rectangle the hand gets.
+            const auto stripe = this->stripe();
             const auto panel = stripe.panel;
             if (! panel.isEmpty())
             {
