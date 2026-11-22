@@ -553,6 +553,28 @@ foreach(d ${VITAL_COMMON_DIRS} ${VITAL_SYNTH_DIRS})
     endif()
 endforeach()
 
+# ---- which of the two sound_engine.h a bare include lands on ----------------
+# Two directories hold a file called sound_engine.h and the two classes are not
+# the same size: the synth copy owns one extra pointer (output_total_).
+#
+#   src/synthesis/synth_engine/sound_engine.h     the engine the synth product links
+#   src/synthesis/effects_engine/sound_engine.h   the engine the FX product links
+#
+# The GLOB above hands them to us in alphabetical order, so effects_engine comes
+# first and *every* bare `#include "sound_engine.h"` resolved to the effects one -
+# including the twelve inside common/ and Source/, which is exactly the opposite
+# of what the synth product links.  Measured consequence: synth_base.obj asked
+# operator new for 0x1C0 (448) bytes while the object it constructs needs 456.
+# An 8-byte overflow per VoiceHandler-owning SoundEngine, invisible so far only
+# because malloc rounds up to 16.
+#
+# The fix is not to reorder the GLOB (that would break the FX product the same
+# way) but to let each target name the engine it links.  These two directories go
+# at the *front* of that target's include list; the layer list above stays as the
+# fallback for everything that does not care which copy it sees.
+set(ERRA_SYNTH_ENGINE_HEADER   "${VITAL_SRC}/src/synthesis/synth_engine")
+set(ERRA_FX_ENGINE_HEADER      "${VITAL_SRC}/src/synthesis/effects_engine")
+
 # ---- shared compile definitions ----
 # Same reasoning as the includes: the data layer's objects must be compiled with
 # the identical ABI-affecting macros as the main target, or the linker sees
@@ -699,8 +721,21 @@ endforeach()
 list(APPEND JUCE_MODULE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/../JUCE/modules")
 
 function(erra_add_engine_library name link_with)
-    add_library(${name} STATIC ${ARGN})
+    # ENGINE_HEADER <dir> picks which sound_engine.h this archive's translation
+    # units see when they write a bare `#include "sound_engine.h"`.  Omitted, the
+    # synth copy wins - the safe default, because common/ only builds a
+    # SoundEngine for the synth product.  See the note where the two directories
+    # are defined.
+    cmake_parse_arguments(ARG "" "ENGINE_HEADER" "" ${ARGN})
+    if(ARG_ENGINE_HEADER)
+        set(_engine_header "${ARG_ENGINE_HEADER}")
+    else()
+        set(_engine_header "${ERRA_SYNTH_ENGINE_HEADER}")
+    endif()
+
+    add_library(${name} STATIC ${ARG_UNPARSED_ARGUMENTS})
     target_include_directories(${name} PRIVATE
+        ${_engine_header}
         ${ERRA_SYNTH_LAYER_INCLUDES}
         ${JUCE_CORE_INCLUDES}
         ${JUCE_MODULE_DIRS}
@@ -820,7 +855,11 @@ if(ERRA_FX_PROBE)
         "ErraSynthEngine"
         ${ERRA_SYNTH_COMMON_SOURCES}
         ${ERRA_SYNTH_EFFECTS_ENGINE_SOURCES}
-        Source/fx/FxEngineShim.cpp)
+        Source/fx/FxEngineShim.cpp
+        # This archive's common/ must construct *this* engine, so the effects
+        # header has to be the one a bare include finds.  The synth archive above
+        # gets the opposite default.
+        ENGINE_HEADER "${ERRA_FX_ENGINE_HEADER}")
 
     add_executable(ErraFxProbe Source/fx/FxProbe.cpp)
     # common/synth_gui_interface.cpp (inside ErraFxEngine) builds FullInterface,
@@ -840,6 +879,7 @@ if(ERRA_FX_PROBE)
     # juce_add_console_app: that would hand this target a different module
     # configuration than the archives it links against.
     target_include_directories(ErraFxProbe PRIVATE
+        ${ERRA_FX_ENGINE_HEADER}
         ${ERRA_SYNTH_LAYER_INCLUDES}
         ${JUCE_CORE_INCLUDES}
         ${JUCE_MODULE_DIRS}
@@ -885,7 +925,13 @@ if(ERRA_FX_PROBE)
     add_dependencies(ErraFxProbe ErraSynthBinaryData)
 endif()
 
-target_include_directories(ErraSynth PRIVATE ${ERRA_SYNTH_LAYER_INCLUDES})
+# Source/PluginProcessor.cpp, Source/ControlServer*.cpp, Source/ui/Visualisers.h
+# and three interface unity TUs all write a bare `#include "sound_engine.h"`, and
+# this target links the synth archive - so the synth header has to come first
+# here too, or the host wrapper would be compiled against the other class layout.
+target_include_directories(ErraSynth PRIVATE
+    ${ERRA_SYNTH_ENGINE_HEADER}
+    ${ERRA_SYNTH_LAYER_INCLUDES})
 
 # Same /utf-8 as the engine archives -- this target is where Source/*.cpp and
 # Source/ui/*.h compile, and those carry non-ASCII comments too.  See the long

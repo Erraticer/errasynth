@@ -391,17 +391,37 @@ synth 版走 `voice_handler_`。**不要拿 `getLfoSource` 当判据**——effe
    vital 那 5 个 `unity_build/interface_*.cpp`，并且要带 `JUCE_MODAL_LOOPS_PERMITTED=1`
    （主目标是 PUBLIC 带的，探针得手动加，否则 `AlertWindow::showNativeDialogBox` 找不到）。
 
-### 10-4 既有 bug（与 FX 无关，但 P1 之前要说清）
+### 10-4 既有 bug（2026-11-22 已修）
 
-`synth_base.cpp` 编译时看到的是 **`effects_engine/sound_engine.h`**（`ninja -t deps` 实测，
-因为 `VITAL_SYNTH_DIRS` 是字母序，`effects_engine` 排在 `synth_engine` 前面），
-而产品链的是 **synth 版** `SoundEngine`。两个类的成员差一个指针（synth 多 `output_total_`）。
-也就是说合成器产品里 `std::make_unique<vital::SoundEngine>()` 申请的是 effects 版的字节数，
-构造的却是 synth 版的布局。**按两个类的成员表推算差 8 字节（synth 多一个 `output_total_` 指针），
-也就是越界写；`sizeof` 只在探针侧量到了 effects 那份（448），synth 那份还没直接量过，
-所以这一条目前是「按成员推算 + 未炸的原因（malloc 16 字节对齐）」，不是实测结论。**
-修法只有一条：让 synth 那侧编译 `common/` 时把 `synth_engine` 排在前面。
-**这是合成器侧的改动，不在 FX 的作业范围内，等 erra 拍板。**
+`synth_base.cpp` 编译时看到的是 **`effects_engine/sound_engine.h`**（因为 `VITAL_SYNTH_DIRS`
+是字母序，`effects_engine` 排在 `synth_engine` 前面），而产品链的是 **synth 版** `SoundEngine`。
+两个类的成员差一个指针（synth 多 `output_total_`）。
+
+**实测数字**（`dumpbin /disasm` 抓 `operator new` 前的立即数，不是按成员推算）：
+
+| 档案 | 修前 | 修后 |
+|---|---|---|
+| `ErraSynthEngine/common/synth_base.obj` | `1C0h` = **448** | `1C8h` = **456** |
+| `ErraFxEngine/common/synth_base.obj` | `1C0h` = 448 | `1C0h` = 448 |
+
+⇒ 合成器产品里每个 `SoundEngine` 少申请 8 字节、按 456 的布局写，属实是越界写；
+至今没炸只是 malloc 的 16 字节对齐兜住了。差 8 字节与推算一致。
+
+**修法**（已落地，`CMakeLists.txt`）：
+
+- 新增 `ERRA_SYNTH_ENGINE_HEADER` / `ERRA_FX_ENGINE_HEADER` 两个变量；
+- `erra_add_engine_library()` 增加可选参数 `ENGINE_HEADER <dir>`，该目录排在 include 列表**最前**，
+  决定裸 `#include "sound_engine.h"` 落到哪一份；不传默认 synth 版（安全侧）；
+- `ErraFxEngine` 显式传 effects 目录，`ErraSynth` 主目标与 `ErraSynthEngine` 走默认；
+- **不改 GLOB 顺序** —— 改了会把 FX 产品弄坏，方向正好相反。
+
+覆盖的 19 个裸 `#include "sound_engine.h"`：`common/` 4 个（`load_save` / `midi_manager` /
+`synth_base` / `synth_gui_interface`）、`interface/editor_sections/` 3 个
+（`bend_section` / `equalizer_section` / `full_interface`）、`Source/` 12 个
+（`PluginProcessor`、10 个 `ControlServer_*`、`ui/Visualisers.h`）。
+
+验证：`ErraSynth_All` 258/258 `exit=0`；`ErraFxProbe` 重跑 P0 五条判据全绿
+（控制 685 / 效果 128、混响尾巴 2.078e-2、串音 0、直通增益 1.9996、链序差 1.007）。
 
 ### 10-5 已拍板（2026-11-22）
 
