@@ -100,6 +100,32 @@ Two of these are worth knowing before you touch them:
   behaviour. Most only run in the vital-panel build
   (`ERRA_SYNTH_OFFICIAL_UI=ON`), but the render-anchor patch does not.
 
+## `juce-errasynth.patch` — the JUCE side of the fork
+
+Different file, same idea. `serum-synth/JUCE` is an ordinary clone of
+`juce-framework/JUCE` on branch `opensynth-fork` (tag `8.0.6` plus 5 commits,
+one of which reverts another), and its **net** difference from the tag is:
+
+| file | change |
+|---|---|
+| `modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp` | answer every MIDI controller (`kResultFalse` makes hosts stop asking); VST3 MIDI CC whitelist instead of all-or-nothing |
+| `modules/juce_gui_basics/native/accessibility/juce_Accessibility_windows.cpp` | do not walk an element that has already been torn down |
+
+2 files, +126 −16. That is small enough that the tree does not need to be
+shipped: clone the tag and apply this patch.
+
+```bash
+git clone --depth 1 --branch 8.0.6 https://github.com/juce-framework/JUCE.git JUCE
+cd JUCE && git apply --check ../opensynth/patches/juce-errasynth.patch \
+         && git apply ../opensynth/patches/juce-errasynth.patch
+```
+
+Regenerate with `git -C serum-synth/JUCE diff 8.0.6..HEAD`. Keep the label
+prefixes (`a/modules/...`) so `git apply -p1` works from a JUCE root. Verified
+by applying to a clean `8.0.6` worktree and comparing both files byte-for-byte
+with the fork — that check is the only reason to trust it, so redo it if the
+patch is ever regenerated.
+
 ## Notes
 
 - Every patch is marked in-place with a `// OpenSynth fork patch` comment, so
