@@ -1,0 +1,83 @@
+ErraSynth FX - installed
+========================
+
+The installer has already put everything in place. There is nothing left to
+copy by hand - just restart your DAW and rescan plug-ins.
+
+This is the effect, not the synth. ErraSynth (the synthesizer) is a separate
+product with its own installer and its own entry in Add/Remove Programs.
+Installing or removing either one leaves the other completely alone.
+
+Where things went
+-----------------
+  Standalone app    this folder (ErraSynth FX.exe). Keep the folder together:
+                    it looks for Modules\ and mascots\ beside itself.
+
+  VST3 plug-in      the VST3 folder belonging to the install mode you chose:
+                      installed for yourself   ->  %LOCALAPPDATA%\Programs\Common\VST3\
+                      installed for all users  ->  C:\Program Files\Common Files\VST3\
+                    "ErraSynth FX.vst3" is a bundle *folder*. Leave it whole -
+                    it needs its Contents\, and Contents\x86_64-win\Modules\ has
+                    to stay beside the binary or the factory modules vanish.
+
+  VST2 plug-in      only if you gave the installer a folder. It went into an
+                    "ErraSynth FX\" subfolder of that folder, together with its
+                    Modules\. (FL Studio: Options > File settings - make sure
+                    that folder is in the VST search path, then rescan.)
+
+  MSVC runtime      MSVCP140.dll, VCRUNTIME140.dll and VCRUNTIME140_1.dll sit
+                    beside each binary - all three formats carry their own.
+
+What the four pages are
+-----------------------
+  FX        the effect chain - the same ten effects as the synth's FX page, in
+            a chain whose order you set: compressor, filter, distortion, phaser,
+            chorus, flanger, delay, reverb, EQ and frequency shifter. Each one
+            has its own on/off switch.
+  MODULES   your own DSP effects (wasm), one folder per module.
+  MATRIX    the modulation sources and how they are routed to effect
+            parameters - this is what turns a static effect into a moving one.
+  PRESETS   the preset browser. Presets live in Documents\ErraSynth\Presets\,
+            the same library the synth reads.
+
+It has no TRANSCRIBE page (that analyses audio into notes - a sound-source
+feature), so this install carries no ONNX runtime and no model file. That is
+also why it is the smaller download.
+
+Your own files
+--------------
+Nothing of yours is in the install folders, and this folder only holds the
+program. First launch creates your content folder:
+
+  %APPDATA%\ErraSynth\      machine state: settings, logs. Nothing worth
+                            keeping if you move to another machine.
+
+  Documents\ErraSynth\      your content - shared with the synth if you have it.
+                            Presets\, Wavetables\, Modules\, Mascots\, Skins\,
+                            Agent\skills\, Generated\.
+
+Deleting or reinstalling this product never touches either of those.
+
+Updating
+--------
+Run a newer installer over the old one and let it replace the files. Do not
+remove the old version first - there is no uninstall-then-install step. Close
+your DAW before running it, or Windows will not let go of a plug-in that is
+currently loaded. Then rescan in the host.
+
+Uninstalling
+------------
+"Uninstall ErraSynth FX" removes the program and the plug-ins it installed. It
+does not touch Documents\ErraSynth or %APPDATA%\ErraSynth, and it does not touch
+the synth.
+
+Licensing
+---------
+ErraSynth FX is free software under the GNU GPL version 3. It embeds JUCE 8
+(AGPLv3) and is built on a fork of vital (GPLv3), plus the fonts and libraries
+listed in licences\. See:
+  licences\GPLv3.txt      ErraSynth itself
+  licences\NOTICE.md      everything else, component by component
+  SOURCE.md               where the source for this exact build comes from
+Distributing this folder means distributing those licences with it - leave the
+licences\ folder where it is.

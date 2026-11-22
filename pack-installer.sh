@@ -4,8 +4,10 @@
 # pack-release.sh produces the payload; this turns it into ErraSynth_Setup_*.exe
 # with Inno Setup's compiler. Run it after pack-release.sh.
 #
-#   bash pack-installer.sh                  # newest release folder
+#   bash pack-installer.sh                  # newest release folder, both wizards
 #   bash pack-installer.sh <release-dir>    # a specific one
+#   bash pack-installer.sh --synth-only     # the synth's wizard only
+#   bash pack-installer.sh --fx-only        # the FX wizard only (fails if absent)
 #   ISCC=/path/to/ISCC.exe bash pack-installer.sh    # non-default compiler
 set -euo pipefail
 
@@ -30,18 +32,42 @@ if [ -z "$ISCC" ] || [ ! -x "$ISCC" ]; then
 fi
 
 # ---- which release -----------------------------------------------------------
-REL="${1:-}"
+# Options first, then at most one positional arg (the release folder). Parsed by
+# hand rather than with getopts because one of them is a product selector, not a
+# flag, and getopts cannot say "either".
+WANT_SYNTH=1
+WANT_FX=1
+REL=""
+for arg in "$@"; do
+  case "$arg" in
+    --synth-only) WANT_SYNTH=1; WANT_FX=0 ;;
+    --fx-only|--fx) WANT_SYNTH=0; WANT_FX=1 ;;
+    -h|--help)
+      sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
+      exit 0 ;;
+    -*) echo "unknown option: $arg"; exit 2 ;;
+    *)  REL="$arg" ;;
+  esac
+done
+
 if [ -z "$REL" ]; then
   REL=$(ls -dt "$ROOT"/releases/ErraSynth_v* 2>/dev/null | head -1 || true)
 fi
 [ -n "$REL" ] || { echo "No release folder found. Run pack-release.sh first."; exit 1; }
 [ -d "$REL" ] || { echo "Not a directory: $REL"; exit 1; }
+# Absolute, because ISCC resolves a relative Source path against the .iss file's
+# own directory, not against the working directory this was run from - so
+# `bash pack-installer.sh releases/ErraSynth_v...` used to look for the payload
+# inside installer/. Only surfaced on the FX wizard, whose Sources are named one
+# file at a time; the synth's `Standalone\*` glob hid it by matching nothing.
+REL="$(cd "$REL" && pwd)"
 
 # Refuse a payload that predates the bundle change. An older release shipped
 # VST3 as a bare file, and installing that would drop the factory Modules/ into
 # Common Files\VST3 - a folder shared with every other vendor on the machine.
 # Better to stop than to ship that quietly.
 MISSING=""
+if [ "$WANT_SYNTH" = 1 ]; then
 for f in "VST3/ErraSynth.vst3/Contents/x86_64-win/ErraSynth.vst3" \
          "VST3/ErraSynth.vst3/Contents/Resources/moduleinfo.json" \
          "VST/ErraSynth.dll" \
@@ -55,7 +81,6 @@ for f in "VST3/ErraSynth.vst3/Contents/x86_64-win/ErraSynth.vst3" \
          "VST3/ErraSynth.vst3/Contents/x86_64-win/msvcp140.dll" \
          "VST3/ErraSynth.vst3/Contents/x86_64-win/vcruntime140.dll" \
          "VST3/ErraSynth.vst3/Contents/x86_64-win/vcruntime140_1.dll" \
-         "VST/msvcp140.dll" \
          "VST/vcruntime140.dll" \
          "VST/vcruntime140_1.dll"; do
   [ -e "$REL/$f" ] || MISSING="$MISSING\n  $f"
@@ -71,6 +96,50 @@ if [ -n "$MISSING" ]; then
   echo "  Re-run pack-release.sh and package the folder it prints."
   exit 1
 fi
+fi
+
+# ---- the FX product's shape ---------------------------------------------------
+# Checked separately from the synth's, because the two wizards read different
+# files out of the same folder and neither may borrow the other's guarantee.
+# The FX entry names its files one by one (it has to - Standalone\ holds both
+# exes), so every one of them has to be here or the wizard compiles into one
+# that installs a broken product.
+FX_OK=0
+if [ "$WANT_FX" = 1 ]; then
+  if [ -e "$REL/Standalone/ErraSynth FX.exe" ]; then
+    FX_MISSING=""
+    for f in "Standalone/ErraSynth FX.exe" \
+             "VST3/ErraSynth FX.vst3/Contents/x86_64-win/ErraSynth FX.vst3" \
+             "VST3/ErraSynth FX.vst3/Contents/Resources/moduleinfo.json" \
+             "VST/ErraSynth FX.dll" \
+             "Standalone/Modules" \
+             "Standalone/mascots" \
+             "Standalone/vcruntime140.dll" \
+             "VST3/ErraSynth FX.vst3/Contents/x86_64-win/msvcp140.dll" \
+             "VST3/ErraSynth FX.vst3/Contents/x86_64-win/vcruntime140.dll" \
+             "VST/vcruntime140.dll"; do
+      [ -e "$REL/$f" ] || FX_MISSING="$FX_MISSING\n  $f"
+    done
+    if [ -n "$FX_MISSING" ]; then
+      echo "REFUSING to build the FX installer: the FX exe is here but the rest is not."
+      printf '  missing:%b\n' "$FX_MISSING"
+      echo
+      echo "  pack-release.sh puts the shared CRT/Modules/mascots into Standalone\\ and"
+      echo "  VST\\, and each VST3 bundle carries its own. One of those steps was skipped,"
+      echo "  which means this folder was assembled by hand or by an older pack-release.sh."
+      exit 1
+    fi
+    FX_OK=1
+  elif [ "$WANT_SYNTH" = 0 ]; then
+    echo "REFUSING: --fx-only was asked for, but this release folder has no FX payload."
+    echo "  missing: $REL/Standalone/ErraSynth FX.exe"
+    echo "  Build the FX (-Target ErraSynthFX_All) and pack it in, or drop --fx-only."
+    exit 1
+  else
+    echo "NOTE: no FX payload in $REL - building the synth installer only."
+    WANT_FX=0
+  fi
+fi
 
 # The wizard's own text files live beside the .iss, not in the release: the
 # licence page is a short notice rather than the 35 KB GPLv3 text, and the README
@@ -80,10 +149,16 @@ fi
 # per language: shipping only the English pair builds fine and then hands a
 # Chinese user English text, which is the failure this guard exists to catch.
 ASSETS_MISSING=""
-for f in "installer/LICENCE-NOTICE.txt" "installer/README-installed.txt" \
-         "installer/LICENCE-NOTICE.zh-CN.txt" "installer/README-installed.zh-CN.txt" \
-         "installer/ChineseSimplified.isl" \
-         "resources/branding/ErraSynth.ico" "resources/branding/ErraSynth.png"; do
+ASSETS=("installer/LICENCE-NOTICE.txt" "installer/README-installed.txt" \
+        "installer/LICENCE-NOTICE.zh-CN.txt" "installer/README-installed.zh-CN.txt" \
+        "installer/ChineseSimplified.isl" \
+        "resources/branding/ErraSynth.ico" "resources/branding/ErraSynth.png")
+if [ "$WANT_FX" = 1 ]; then
+  ASSETS+=("installer/ErraSynthFX.iss" \
+           "installer/README-installed-fx.txt" \
+           "installer/README-installed-fx.zh-CN.txt")
+fi
+for f in "${ASSETS[@]}"; do
   [ -e "$ROOT/$f" ] || ASSETS_MISSING="$ASSETS_MISSING\n  $f"
 done
 if [ -n "$ASSETS_MISSING" ]; then
@@ -112,25 +187,37 @@ OUT_DIR="$ROOT/releases"
 # been sent to. Name the file after the tree it came from and the history keeps
 # itself.
 OUT_NAME="ErraSynth_Setup_v${VERSION}_${HASH}${SUFFIX}"
+FX_OUT_NAME="ErraSynth_FX_Setup_v${VERSION}_${HASH}${SUFFIX}"
 
 echo "release:  $BASE"
 echo "version:  $VERSION   commit: $HASH"
 echo "compiler: $ISCC"
-echo "output:   $OUT_DIR/$OUT_NAME.exe"
-echo
+if [ "$WANT_SYNTH" = 1 ]; then echo "output:   $OUT_DIR/$OUT_NAME.exe"; fi
+if [ "$WANT_FX" = 1 ];    then echo "output:   $OUT_DIR/$FX_OUT_NAME.exe"; fi
 
 # Git Bash rewrites anything that looks like a Unix path, including the /D and
-# /O switches below. Opt out for this one call.
+# /O switches below. Opt out for both calls.
 export MSYS2_ARG_CONV_EXCL='*'
-"$ISCC" "/DReleaseDir=$(cygpath -w "$REL")" \
-        "/DAppVersion=$VERSION" \
-        "/DAppHash=$HASH" \
-        "/O$(cygpath -w "$OUT_DIR")" \
-        "/F$OUT_NAME" \
-        "$(cygpath -w "$ROOT/installer/ErraSynth.iss")"
+
+build_iss() { # <iss file name> <output base name>
+  "$ISCC" "/DReleaseDir=$(cygpath -w "$REL")" \
+          "/DAppVersion=$VERSION" \
+          "/DAppHash=$HASH" \
+          "/O$(cygpath -w "$OUT_DIR")" \
+          "/F$2" \
+          "$(cygpath -w "$ROOT/installer/$1")"
+  ls -la "$OUT_DIR/$2.exe" | awk '{printf "built: %.1f MB  %s\n", $5/1048576, $9}'
+}
+
+if [ "$WANT_SYNTH" = 1 ]; then
+  echo
+  build_iss "ErraSynth.iss" "$OUT_NAME"
+fi
+if [ "$WANT_FX" = 1 ]; then
+  echo
+  build_iss "ErraSynthFX.iss" "$FX_OUT_NAME"
+fi
 
 echo
-ls -la "$OUT_DIR/$OUT_NAME.exe" | awk '{printf "built: %.1f MB  %s\n", $5/1048576, $9}'
-echo
-echo "Note: the installer is not code-signed, so Windows SmartScreen will warn"
-echo "whoever runs it. Tell them to use 'More info' > 'Run anyway'."
+echo "Note: the installers are not code-signed, so Windows SmartScreen will warn"
+echo "whoever runs them. Tell them to use 'More info' > 'Run anyway'."

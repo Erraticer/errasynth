@@ -37,6 +37,19 @@
 #   bash scripts/install-vst.sh --who      # report what is installed, copy nothing
 #   ERRA_BUILD_TREE=D:/osb-ws_fx-ui bash scripts/install-vst.sh
 #
+# Two products, since 2026-11-22:
+#   ERRA_PRODUCTS=synth,fx   default - install whatever has artefacts
+#   ERRA_PRODUCTS=synth      the synth only (exactly what this script did before)
+#   ERRA_PRODUCTS=fx         the FX product only
+#
+# The two are two release lines and never share a file (docs/FX_PLUGIN_PLAN.md
+# §2.5, acceptance criterion 1: installing FX must not uninstall the synth).
+# So the FX goes to D:/errasynth-fx with its own INSTALLED.json, and nothing in
+# the FX section below ever writes D:/errasynth. The FX binary is also dropped
+# into D:/Plugins, which is the one folder FL Studio actually loads a VST2 from
+# (every plugclass=0 entry on its search list is on a user-writable drive -
+# measured 2026-11-22, see _ws/_install_fx.py).
+#
 # Ownership: a successful run writes INSTALLED.json into D:/errasynth naming the
 # line that put it there, exactly like sync-build.sh. The shared slot is taken
 # over silently from `main` (that is the normal case - main is what everybody
@@ -111,6 +124,193 @@ BUNDLE_DIR="C:/Users/weixi/AppData/Local/Programs/Common/VST3/$PLUGIN_NAME.vst3/
 BUNDLE_RES="$(dirname "$BUNDLE_DIR")/Resources"
 MANIFEST="$FLAT_DIR/INSTALLED.json"
 MODULES_SRC="$REPO/faust/out"
+MASCOTS_SRC="$REPO/resources/mascots"
+
+# --- which products ----------------------------------------------------------
+PRODUCTS="${ERRA_PRODUCTS:-synth,fx}"
+want_product() {
+  case ",$PRODUCTS," in
+    *",$1,"*) return 0 ;;
+    *)        return 1 ;;
+  esac
+}
+
+# --- the FX product's own addresses -----------------------------------------
+# Never D:/errasynth: see the header. The slot suffix means the same thing here
+# (a per-line pair of files nothing else writes), only with the product name in
+# front so a host listing both lines shows which is which.
+FX_REL="$BUILD_TREE/ErraSynthFX_artefacts/Release"
+FX_EXE_SRC="$FX_REL/Standalone/ErraSynth FX.exe"
+FX_VST3_SRC="$FX_REL/VST3/ErraSynth FX.vst3/Contents/x86_64-win/ErraSynth FX.vst3"
+FX_INFO_SRC="$FX_REL/VST3/ErraSynth FX.vst3/Contents/Resources/moduleinfo.json"
+FX_VST2_SRC="$FX_REL/VST/ErraSynth FX.dll"
+
+if [ -z "$SLOT" ]; then
+  FX_DIR="D:/errasynth-fx"
+  FX_NAME="ErraSynth FX"
+else
+  FX_DIR="D:/errasynth-fx-$SLOT"
+  FX_NAME="ErraSynth-$SLOT FX"
+fi
+FX_BUNDLE_DIR="C:/Users/weixi/AppData/Local/Programs/Common/VST3/$FX_NAME.vst3/Contents/x86_64-win"
+FX_BUNDLE_RES="$(dirname "$FX_BUNDLE_DIR")/Resources"
+FX_MANIFEST="$FX_DIR/INSTALLED.json"
+FX_VST2_HOST_DIR="${ERRA_FX_VST2_HOST_DIR:-D:/Plugins}"
+
+# ============================================================================
+#  The FX product
+# ============================================================================
+#  A function rather than a block at the bottom, because `ERRA_PRODUCTS=fx` has
+#  to skip the synth section that follows - and a shell reads top to bottom.
+#
+#  What it deliberately does NOT install, and why (both measured, not assumed):
+#
+#    * onnxruntime.dll + models/basic_pitch.onnx - the transcribe engine. The
+#      FX build has four pages (FX / MODULES / MATRIX / PRESETS); TRANSCRIBE is
+#      behind `#if !ERRA_FX_ONLY` in ErraSynthEditor.cpp. 19 MB nothing loads.
+#    * CRT DLLs - this script has never installed them for the synth either
+#      (only pack-release.sh does). The machine has them; a release package
+#      does not get to assume that.
+#
+#  It DOES install Modules/ and mascots/, for the same two reasons as the synth:
+#  MODULES is one of the four FX pages, and toggleMascot() has no FX guard
+#  (ErraSynthEditor.cpp:6819), so the FX window can show a character too.
+install_fx() {
+  if [ ! -f "$FX_VST3_SRC" ]; then
+    echo
+    echo "=== $FX_NAME: no artefacts in $FX_REL - skipped ==="
+    echo "    build it: powershell -File scripts/build-line.ps1 -Target ErraSynthFX_All"
+    return 0
+  fi
+
+  # Its own per-run backup folder when the synth section did not run, so
+  # `ERRA_PRODUCTS=fx` never lands on an unset $BACKUP.
+  if [ -z "${BACKUP:-}" ]; then
+    BACKUP="D:/errasynth-archive/installed-backups/$(date +%Y%m%d-%H%M%S)-fx"
+    mkdir -p "$BACKUP"
+  fi
+
+  echo
+  echo "=== $FX_NAME (own install tree: $FX_DIR) ==="
+
+  local nfx=0 f
+  for f in "$FX_DIR/$FX_NAME.vst3" "$FX_DIR/$FX_NAME.dll" "$FX_DIR/$FX_NAME.exe" \
+           "$FX_MANIFEST" "$FX_BUNDLE_DIR/$FX_NAME.vst3" \
+           "$FX_BUNDLE_RES/moduleinfo.json" "$FX_VST2_HOST_DIR/$FX_NAME.dll"; do
+    [ -f "$f" ] || continue
+    cp -f "$f" "$BACKUP/fx-$(echo "${f#*/}" | tr '/' '_')" 2>/dev/null && nfx=$((nfx+1))
+  done
+  echo "backup -> $BACKUP ($nfx FX file(s))"
+
+  local fxfail=0
+  fxput() { # src dst label
+    if cp -f "$1" "$2" 2>/dev/null; then
+      printf '  %-28s -> %s\n' "$3" "$2"
+    else
+      printf '  %-28s LOCKED (%s)\n' "$3" "$2"
+      fxfail=1
+    fi
+  }
+
+  mkdir -p "$FX_DIR" "$FX_BUNDLE_DIR" "$FX_BUNDLE_RES" "$FX_VST2_HOST_DIR"
+  fxput "$FX_VST3_SRC" "$FX_BUNDLE_DIR/$FX_NAME.vst3"     "VST3 (host bundle)"
+  [ -f "$FX_INFO_SRC" ] && fxput "$FX_INFO_SRC" "$FX_BUNDLE_RES/moduleinfo.json" "moduleinfo.json"
+  fxput "$FX_VST3_SRC" "$FX_DIR/$FX_NAME.vst3"           "VST3 (flat copy)"
+  if [ -f "$FX_VST2_SRC" ]; then
+    fxput "$FX_VST2_SRC" "$FX_DIR/$FX_NAME.dll"          "VST2 (archive)"
+    # The copy FL actually loads: D:/Plugins is a plugclass=0 entry on its own
+    # search list, and a bare dll there needs no elevation.
+    fxput "$FX_VST2_SRC" "$FX_VST2_HOST_DIR/$FX_NAME.dll" "VST2 (host folder)"
+  fi
+  [ -f "$FX_EXE_SRC" ] && fxput "$FX_EXE_SRC" "$FX_DIR/$FX_NAME.exe" "Standalone"
+
+  # Factory modules + characters: three places, because each binary looks beside
+  # itself. $FX_DIR covers the exe and the flat VST3 at once (same folder).
+  local dest m name
+  if ls -d "$MODULES_SRC"/*/ >/dev/null 2>&1; then
+    for dest in "$FX_DIR/Modules" "$FX_VST2_HOST_DIR/Modules" "$FX_BUNDLE_DIR/Modules"; do
+      mkdir -p "$dest"
+      for m in "$dest"/*/; do
+        [ -d "$m" ] || continue
+        [ -f "$m$(basename "$m").wasm" ] && rm -rf "$m"
+      done
+      for m in "$MODULES_SRC"/*/; do cp -r "$m" "$dest/"; done
+      printf '  %-28s -> %s (%s modules)\n' "factory modules" "$dest" \
+             "$(ls -d "$dest"/*/ 2>/dev/null | wc -l | tr -d ' ')"
+    done
+  fi
+  if ls -d "$MASCOTS_SRC"/*/ >/dev/null 2>&1; then
+    for dest in "$FX_DIR/mascots" "$FX_VST2_HOST_DIR/mascots" "$FX_BUNDLE_DIR/mascots"; do
+      mkdir -p "$dest"
+      for m in "$MASCOTS_SRC"/*/; do
+        [ -f "$m/mascot.json" ] || continue
+        name="$(basename "$m")"
+        [ -d "$dest/$name" ] && rm -rf "$dest/$name"
+        cp -r "$m" "$dest/"
+      done
+      printf '  %-28s -> %s (%s characters)\n' "factory mascots" "$dest" \
+             "$(ls -d "$dest"/*/ 2>/dev/null | wc -l | tr -d ' ')"
+    done
+  fi
+
+  if [ "$fxfail" -ne 0 ]; then
+    echo
+    echo "FX incomplete: a host has the plug-in loaded. Close it and re-run." >&2
+    return 4
+  fi
+
+  # Same handover as the synth, but its own file in its own tree: the two
+  # products are two release lines, and one rewriting the other's manifest is
+  # the bug that makes "which build is installed" unanswerable.
+  {
+    printf '{\n'
+    printf '  "line": "fx",\n'
+    printf '  "product": "fx",\n'
+    printf '  "branch": "%s",\n'      "$BRANCH"
+    printf '  "head": "%s",\n'        "$HEAD_SHA"
+    printf '  "dirty": %s,\n'         "$DIRTY"
+    printf '  "slot": "%s",\n'        "$SLOT_LABEL"
+    printf '  "source_tree": "%s",\n' "$REPO"
+    printf '  "build_tree": "%s",\n'  "$BUILD_TREE"
+    printf '  "exe_md5": "%s",\n'     "$(md5sum "$FX_EXE_SRC" 2>/dev/null | cut -d' ' -f1)"
+    printf '  "vst3_md5": "%s",\n'    "$(md5sum "$FX_VST3_SRC" | cut -d' ' -f1)"
+    printf '  "vst2_md5": "%s",\n'    "$(md5sum "$FX_VST2_SRC" 2>/dev/null | cut -d' ' -f1)"
+    printf '  "host_loaded_vst2": "%s",\n' "$FX_VST2_HOST_DIR/$FX_NAME.dll"
+    printf '  "factory_modules": %s,\n' "$(ls -d "$FX_DIR/Modules"/*/ 2>/dev/null | wc -l | tr -d ' ')"
+    printf '  "factory_mascots": %s,\n' "$(ls -d "$FX_DIR/mascots"/*/ 2>/dev/null | wc -l | tr -d ' ')"
+    printf '  "installed_at": "%s"\n' "$(date +%Y-%m-%dT%H:%M:%S%z)"
+    printf '}\n'
+  } > "$FX_MANIFEST"
+  echo "  -> $FX_MANIFEST"
+
+  echo
+  echo "verify $FX_NAME (build output vs every copy):"
+  local want got mism=0
+  fxcheck() {
+    want="$(md5sum "$1" | cut -d' ' -f1)"
+    got="$(md5sum "$2" 2>/dev/null | cut -d' ' -f1)"
+    if [ "$want" = "$got" ]; then
+      printf '  OK   %s  %s\n' "${want:0:12}" "$2"
+    else
+      printf '  FAIL %s != %s  %s\n' "${want:0:12}" "${got:0:12}" "$2"
+      mism=1
+    fi
+  }
+  fxcheck "$FX_VST3_SRC" "$FX_BUNDLE_DIR/$FX_NAME.vst3"
+  fxcheck "$FX_VST3_SRC" "$FX_DIR/$FX_NAME.vst3"
+  [ -f "$FX_VST2_SRC" ] && {
+    fxcheck "$FX_VST2_SRC" "$FX_DIR/$FX_NAME.dll"
+    fxcheck "$FX_VST2_SRC" "$FX_VST2_HOST_DIR/$FX_NAME.dll"
+  }
+  if [ "$mism" -ne 0 ]; then
+    echo
+    echo "FX MISMATCH: something else wrote these files. Re-run, or give this"
+    echo "line its own slot: ERRA_INSTALL_SLOT=$BRANCH"
+    return 5
+  fi
+  echo "Installed as '$FX_NAME' (own tree, synth untouched)."
+  return 0
+}
 
 occupant() {
   [ -f "$MANIFEST" ] || return 0
@@ -120,10 +320,34 @@ occupant() {
 if [ "${1:-}" = "--who" ] || [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
   echo "this line : $BRANCH @ $HEAD_SHA$([ "$DIRTY" = true ] && echo ' + uncommitted')"
   echo "build tree: $BUILD_TREE"
+  echo "products  : $PRODUCTS"
   echo "plugin    : $PLUGIN_NAME   (slot: $SLOT_LABEL)"
   echo "installed : $(occupant || echo '(none)')"
   [ -f "$MANIFEST" ] && sed 's/^/            /' "$MANIFEST"
   echo "host dirs : $FLAT_DIR  +  $(dirname "$BUNDLE_DIR")"
+  echo
+  echo "FX        : $FX_NAME   (slot: $SLOT_LABEL)"
+  if [ -f "$FX_MANIFEST" ]; then
+    sed -n 's/.*"head"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/  installed : \1/p' "$FX_MANIFEST" | head -1
+    # _install_fx.py writes its JSON without a trailing newline, so without this
+    # echo the next line joins the closing brace.
+    sed 's/^/              /' "$FX_MANIFEST"
+    echo
+  else
+    echo "  installed : (none)"
+  fi
+  echo "  host dirs : $FX_DIR  +  $FX_VST2_HOST_DIR  +  $(dirname "$FX_BUNDLE_DIR")"
+  exit 0
+fi
+
+# `ERRA_PRODUCTS=fx` skips the synth section entirely - including its shared-slot
+# ownership check, which is about D:/errasynth and says nothing about the FX.
+# Installing the FX must never be able to touch, or be blocked by, the synth.
+if ! want_product synth; then
+  if want_product fx; then install_fx; fi
+  echo
+  echo "A host that already has the plugin loaded keeps the old code until the"
+  echo "plugin is re-instantiated (FL Studio: close the project or restart)."
   exit 0
 fi
 
@@ -187,6 +411,26 @@ if ls -d "$MODULES_SRC"/*/ >/dev/null 2>&1; then
     done
     for m in "$MODULES_SRC"/*/; do cp -r "$m" "$dest/"; done
     printf '  %-28s -> %s (%s modules)\n' "factory modules" "$dest" \
+           "$(ls -d "$dest"/*/ 2>/dev/null | wc -l | tr -d ' ')"
+  done
+fi
+
+# Factory characters, same two folders and the same reasoning. This used to be
+# absent here, so the only place a machine ever got the seed characters from was
+# the release package - a machine that was built and installed from source drew
+# the built-in Default instead, and "Bobo is missing" looked like a plugin bug.
+# Only folders this script owns are replaced: a character that exists here but
+# not in resources/mascots is somebody's own and is left alone.
+if ls -d "$MASCOTS_SRC"/*/ >/dev/null 2>&1; then
+  for dest in "$FLAT_DIR/mascots" "$BUNDLE_DIR/mascots"; do
+    mkdir -p "$dest"
+    for m in "$MASCOTS_SRC"/*/; do
+      [ -f "$m/mascot.json" ] || continue
+      name="$(basename "$m")"
+      [ -d "$dest/$name" ] && rm -rf "$dest/$name"
+      cp -r "$m" "$dest/"
+    done
+    printf '  %-28s -> %s (%s characters)\n' "factory mascots" "$dest" \
            "$(ls -d "$dest"/*/ 2>/dev/null | wc -l | tr -d ' ')"
   done
 fi
@@ -299,9 +543,22 @@ if [ -z "$SLOT" ] && [ "$BRANCH" != "main" ]; then
   LINE_SLOT="$(printf '%s' "$BRANCH" | sed 's#^ws/##; s#[^A-Za-z0-9_-]#-#g')"
   echo
   echo "also installing this build as '$PLUGIN_NAME-$LINE_SLOT' (its own slot, cannot be overwritten)..."
-  ERRA_INSTALL_SLOT="$LINE_SLOT" ERRA_BUILD_TREE="$BUILD_TREE" bash "$0" | sed 's/^/  /'
+  # ERRA_PRODUCTS=synth: the recursion exists to give the *synth* a private pair
+  # of files. Letting it inherit the default would install the FX a second time.
+  ERRA_INSTALL_SLOT="$LINE_SLOT" ERRA_BUILD_TREE="$BUILD_TREE" ERRA_PRODUCTS=synth \
+    bash "$0" | sed 's/^/  /'
+fi
+
+# --- the FX product ----------------------------------------------------------
+# Last, and only once: the recursion above is pinned to synth, so this cannot be
+# reached twice. It has no own-slot step - the FX is one release line today, and
+# an extra copy nothing writes is an extra copy that goes stale.
+fx_rc=0
+if want_product fx; then
+  install_fx || fx_rc=$?
 fi
 
 echo
 echo "A host that already has the plugin loaded keeps the old code until the"
 echo "plugin is re-instantiated (FL Studio: close the project or restart)."
+exit "$fx_rc"

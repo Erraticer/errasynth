@@ -1,0 +1,75 @@
+ErraSynth FX — 已安装
+====================
+
+安装程序已经把文件都放到位了，不需要再手动拷贝任何东西。重启宿主、重新扫描
+插件即可。
+
+这是效果器，不是合成器。合成器 ErraSynth 是另一个独立产品，有自己的安装程序和
+自己的卸载条目。装或卸其中任何一个，都不会动另一个。
+
+文件都放到了哪里
+----------------
+  独立版程序        就是本目录（ErraSynth FX.exe）。整个目录一起留着：
+                    它会在自己旁边找 Modules\ 和 mascots\。
+
+  VST3 插件         取决于你选的安装模式：
+                      只为我安装（当前用户）   ->  %LOCALAPPDATA%\Programs\Common\VST3\
+                      为所有用户安装           ->  C:\Program Files\Common Files\VST3\
+                    "ErraSynth FX.vst3" 是一个 bundle *目录*，必须整体保留 ——
+                    它需要自己的 Contents\，而 Contents\x86_64-win\Modules\ 必须
+                    待在二进制旁边，否则出厂模块会消失。
+
+  VST2 插件         只有你在安装向导里填了目录才会装。它被放进那个目录下的
+                    "ErraSynth FX\" 子目录，连同它的 Modules\ 一起。
+                    （FL Studio：选项 > 文件设置，确认该目录在 VST 搜索路径里，
+                    然后重新扫描。）
+
+  MSVC 运行库       MSVCP140.dll、VCRUNTIME140.dll、VCRUNTIME140_1.dll 就在每个
+                    二进制旁边，三种格式各自带一份。
+
+四个页面分别是什么
+------------------
+  FX        效果链 —— 与合成器的 FX 页是同样十个效果器，链条顺序由你决定：
+            压缩、滤波、失真、移相、合唱、镶边、延迟、混响、EQ、移频。
+            每一个都有自己的开关。
+  MODULES   你自己的 DSP 效果（wasm），一个模块一个目录。
+  MATRIX    调制源，以及它们到效果参数的走线 —— 静态效果变成会动的效果，靠的
+            就是这一页。
+  PRESETS   预设浏览器。预设存在 Documents\ErraSynth\Presets\，与合成器是同一个
+            库。
+
+它没有 TRANSCRIBE 页（那是把音频分析成音符的功能，属于音源侧的活），所以这个
+安装包里不带 ONNX 运行库和模型文件 —— 这也是它比合成器那个包小的原因。
+
+你自己的文件
+------------
+安装目录里没有你的任何东西，那个目录只放程序。第一次加载时会自动创建内容目录：
+
+  %APPDATA%\ErraSynth\      机器状态：设置、日志。换机器时这里没有值得带走的
+                            东西。
+
+  Documents\ErraSynth\      你的内容 —— 如果你也装了合成器，这个目录是共用的。
+                            Presets\、Wavetables\、Modules\、Mascots\、Skins\、
+                            Agent\skills\、Generated\。
+
+卸载或重装本产品，永远不会碰这两个目录。
+
+升级
+----
+直接跑新版本的安装程序覆盖旧的，让它替换文件即可。不要先卸载再安装 —— 没有
+这个步骤。跑之前先关掉宿主，否则 Windows 不会松开正在加载的插件。装完在宿主里
+重新扫描。
+
+卸载
+----
+"卸载 ErraSynth FX" 会删除程序和它装的插件，不会碰 Documents\ErraSynth、
+%APPDATA%\ErraSynth，也不会碰合成器。
+
+授权
+----
+ErraSynth FX 是 GNU GPL 第 3 版下的自由软件。它内嵌 JUCE 8（AGPLv3），并建立在
+vital 的一个分支（GPLv3）之上，另含 licences\ 里列出的字体与库。详见：
+  licences\GPLv3.txt      ErraSynth 本体
+  licences\NOTICE.md      其余全部，按组件列出
+  SOURCE.md               这个具体构建对应的源码从哪里取
+分发本目录就等于要连同这些授权文本一起分发 —— licences\ 目录请留在原处。

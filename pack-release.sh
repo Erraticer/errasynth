@@ -117,6 +117,87 @@ fi
 cp "$ART/VST/ErraSynth.dll"       "$DIR/VST/"
 cp "$ART/Standalone/ErraSynth.exe" "$DIR/Standalone/"
 
+# ---- the FX product ----------------------------------------------------------
+#  One release package, two products, and deliberately two installers: the FX
+#  .iss carries its own AppId (docs/FX_PLUGIN_PLAN.md §2.5, acceptance criterion
+#  1 - installing FX must not uninstall the synth). Those are orthogonal: this
+#  folder is the payload for both wizards.
+#
+#  They share the format folders here for a measured reason. The CRT runtime, the
+#  factory Modules/ and the mascots/ are byte-identical between the two binaries
+#  (both link the same static engine, both read the same faust/out and
+#  resources/mascots), so one copy of each serves both - shipping a second set
+#  would be ~120 MB that then goes stale independently.
+#
+#    Standalone/ErraSynth FX.exe   beside the synth's exe, sharing Modules/ mascots/ CRT
+#    VST3/ErraSynth FX.vst3/       its own bundle - a bundle cannot share Contents/
+#    VST/ErraSynth FX.dll          beside the synth's dll, same reasoning
+#
+#  FX carries no models/ and no onnxruntime.dll: TRANSCRIBE is behind
+#  `#if !ERRA_FX_ONLY` in ErraSynthEditor.cpp, so the page does not exist in this
+#  product and the 19 MB runtime would be loaded by nothing.
+FX_ART="${ERRA_BUILD_TREE:-C:/osb}/ErraSynthFX_artefacts/Release"
+FX_EXE_SRC="$FX_ART/Standalone/ErraSynth FX.exe"
+FX_VST3_SRC="$FX_ART/VST3/ErraSynth FX.vst3"
+FX_VST3_BIN="$FX_VST3_SRC/Contents/x86_64-win/ErraSynth FX.vst3"
+FX_VST2_SRC="$FX_ART/VST/ErraSynth FX.dll"
+
+# auto (default) packs whatever was built. Stated rather than guessed, because a
+# package that silently grows a second product the day a build tree happens to
+# hold one is not a release decision this script gets to make on its own.
+PACK_FX="${ERRA_PACK_FX:-auto}"
+case "$PACK_FX" in
+  auto)
+    if [ -f "$FX_VST3_BIN" ]; then
+      PACK_FX=1
+    else
+      PACK_FX=0
+      echo "NOTE: no FX artefacts in $FX_ART - packing the synth alone."
+      echo "      (build with -Target ErraSynthFX_All, or pass ERRA_PACK_FX=0 to say so)"
+    fi ;;
+  0|off|OFF|false|no) PACK_FX=0 ;;
+  *)                  PACK_FX=1 ;;
+esac
+
+# Which format folders receive the shared payload (CRT, Modules, mascots). The
+# synth's three stay first and in the same order as before, so ERRA_PACK_FX=0
+# produces byte-for-byte the package this script has always produced.
+FORMAT_DIRS=("VST3/ErraSynth.vst3/Contents/x86_64-win" "VST" "Standalone")
+
+if [ "$PACK_FX" = "1" ]; then
+  for f in "$FX_EXE_SRC" "$FX_VST3_BIN" "$FX_VST2_SRC"; do
+    [ -f "$f" ] || { echo "MISSING FX artefact: $f"; \
+      echo "  build it: powershell -File scripts/build-line.ps1 -Target ErraSynthFX_All"; exit 1; }
+  done
+
+  # A stale FX beside a fresh synth is the failure worth naming out loud: the two
+  # are configured together, so one configure stamp covers both, and an FX binary
+  # older than that stamp means this build tree's FX was not rebuilt after the
+  # last commit. Warned rather than refused, because the two mtimes are minutes
+  # apart on a normal full build and a hard stop there would train everyone to
+  # pass a flag.
+  if [ -f "$STAMP_HEADER" ] && [ "$FX_VST3_BIN" -ot "$STAMP_HEADER" ]; then
+    echo "WARNING: the FX binary is older than the build stamp"
+    echo "         fx:    $(date -r "$FX_VST3_BIN" '+%Y-%m-%d %H:%M')  ($(basename "$FX_VST3_BIN"))"
+    echo "         stamp: $(date -r "$STAMP_HEADER" '+%Y-%m-%d %H:%M')  (erra_build_stamp.h)"
+    echo "         Usually means ErraSynthFX_All was not rebuilt. The package still"
+    echo "         packs - check the FX before shipping it."
+  fi
+
+  FX_VST3_DST="$DIR/VST3/ErraSynth FX.vst3"
+  mkdir -p "$FX_VST3_DST/Contents/x86_64-win" "$FX_VST3_DST/Contents/Resources"
+  cp "$FX_VST3_BIN" "$FX_VST3_DST/Contents/x86_64-win/"
+  if [ -f "$FX_VST3_SRC/Contents/Resources/moduleinfo.json" ]; then
+    cp "$FX_VST3_SRC/Contents/Resources/moduleinfo.json" "$FX_VST3_DST/Contents/Resources/"
+  else
+    echo "WARNING: no moduleinfo.json in $FX_VST3_SRC"
+  fi
+  cp "$FX_EXE_SRC"  "$DIR/Standalone/ErraSynth FX.exe"
+  cp "$FX_VST2_SRC" "$DIR/VST/ErraSynth FX.dll"
+  FORMAT_DIRS+=("VST3/ErraSynth FX.vst3/Contents/x86_64-win")
+  echo "FX product: ErraSynth FX.exe + ErraSynth FX.vst3 + ErraSynth FX.dll"
+fi
+
 # ---- the MSVC runtime, travelling with the binaries --------------------------
 # The three binaries link the CRT dynamically (/MD), so their import tables name
 # MSVCP140.dll, VCRUNTIME140.dll and VCRUNTIME140_1.dll. A redistributable
@@ -164,7 +245,7 @@ CRT_DLLS="msvcp140.dll vcruntime140.dll vcruntime140_1.dll"
 for dll in $CRT_DLLS; do
   [ -f "$CRT_SRC/$dll" ] || { echo "FATAL: $dll missing from $CRT_SRC"; exit 1; }
 done
-for d in "VST3/ErraSynth.vst3/Contents/x86_64-win" "VST" "Standalone"; do
+for d in "${FORMAT_DIRS[@]}"; do
   for dll in $CRT_DLLS; do
     cp "$CRT_SRC/$dll" "$DIR/$d/$dll"
   done
@@ -184,7 +265,7 @@ MODULE_COUNT=0
 if ls -d "$MODULES_SRC"/*/ >/dev/null 2>&1; then
   # VST3's copy goes *inside* the bundle, one level under Contents/ - that is
   # where the binary sits, and the lookup follows the binary.
-  for d in "VST3/ErraSynth.vst3/Contents/x86_64-win" "VST" "Standalone"; do
+  for d in "${FORMAT_DIRS[@]}"; do
     mkdir -p "$DIR/$d/Modules"
     # One folder per module, copied whole: the .wasm, its .json and its .png
     # are one thing that travels together, so a new kind of sidecar file needs
@@ -261,7 +342,7 @@ if ls -d "$MASCOTS_SRC"/*/ >/dev/null 2>&1; then
     fi
   done
 
-  for d in "VST3/ErraSynth.vst3/Contents/x86_64-win" "VST" "Standalone"; do
+  for d in "${FORMAT_DIRS[@]}"; do
     mkdir -p "$DIR/$d/mascots"
     for m in "$MASCOTS_SRC"/*/; do
       [ -f "$m/mascot.json" ] || continue
@@ -327,12 +408,23 @@ else
   echo "WARNING: no mascot tools in $TOOLS_SRC"
 fi
 
+# Which products this folder holds. Said in VERSION.txt rather than inferred
+# from which files exist, because the two installers are separate downloads of
+# the same payload and someone unpacking this a month later needs to know at a
+# glance whether the FX folder they are missing was ever here.
+if [ "$PACK_FX" = "1" ]; then
+  PRODUCT_LINE="synth + fx  (two products, two installers - see README)"
+else
+  PRODUCT_LINE="synth only"
+fi
+
 BUILD_TIME=$(date "+%Y-%m-%d %H:%M")
 cat > "$DIR/VERSION.txt" <<EOF
 ErraSynth release
 version:    $VERSION
 git commit: $HASH ($BRANCH)${DIRTY:+  [working tree had uncommitted changes]}
 built:      $BUILD_TIME
+products:   $PRODUCT_LINE
 interface:  $UI_NAME  (ERRA_SYNTH_OFFICIAL_UI=${UI_RAW:-OFF})
 config:     ${BUILD_TYPE:-unknown}
 source:     see SOURCE.md in this folder
@@ -381,6 +473,23 @@ ErraSynth - installation
    Putting a format folder somewhere on its own - the dll without them, or a
    VST3 bundle with its Contents\x86_64-win\ emptied out - is the one way to
    break a copy that otherwise just works.
+
+The second product: ErraSynth FX
+--------------------------------
+This folder also carries ErraSynth FX - the same effects engine as a standalone
+effect: no oscillators, no voices, and four pages (FX, MODULES, MATRIX,
+PRESETS). It is a separate plug-in with its own installer and its own Add/Remove
+entry, so uninstalling one leaves the other alone. By hand, the destinations are
+the same three, under its own name:
+
+  VST3\ErraSynth FX.vst3\      ->  C:\Program Files\Common Files\VST3\
+  VST\ErraSynth FX.dll         ->  the folder your host scans for VST2
+  Standalone\ErraSynth FX.exe  ->  keep the folder together, double-click it
+
+It reads Modules\ and mascots\ beside its own binary, exactly like the synth, and
+it has no TRANSCRIBE page, so it needs neither models\ nor onnxruntime.dll.
+Install only what you want to use; skipping ErraSynth FX costs you nothing in the
+synth, and the FX installer is the smaller download if that is all you need.
 
 Updating from an earlier version
 --------------------------------
