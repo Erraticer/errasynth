@@ -1012,7 +1012,7 @@ namespace osui
                 //  rather than from transparency. See the note in
                 //  NeuLight.erratheme.
                 g.setColour (osui::kBodyText);
-                g.setFont (osui::labelFont (6.5f));
+                g.setFont (osui::labelFont (7.0f));
                 g.drawText (compactLabel_.isNotEmpty() ? compactLabel_ : caption_.getText(),
                             nameRow, juce::Justification::centred, false);
 
@@ -1038,11 +1038,20 @@ namespace osui
             }
             else
             {
-                //  Five twelfths for the label, seven for the number. Measured, not
-                //  guessed: "CEN" is 18px at 7pt and "-100" is 26px at 8.5pt bold,
-                //  while `inner` is 50px - so 5/12 (20.8) and 7/12 (29.2) are the
-                //  smallest pair that holds both. At 4/12 the label had 16.7px and
-                //  was cut to "CE".
+                //  Five twelfths for the label, seven for the number. Measured,
+                //  not guessed, with the faces the interface draws with and at
+                //  the sizes the scale now gives these two halves (7pt and 9pt -
+                //  kFontMicro and kFontTiny): "FREQ" is 16.1px, "-1.00" is
+                //  19.3px, and `inner` is 50px - so 5/12 (20.8) and 7/12 (29.2)
+                //  hold both. At 4/12 the label had 16.7px and "FREQ" was
+                //  squeezed by minimumHorizontalScale.
+                //
+                //  Between the size fold and kFontMicro both halves ran at 9pt,
+                //  which is where this arithmetic was wrong: the label measured
+                //  20.6px against its 20.8, and the widest unit ("ms", 10.9px)
+                //  took the number's share down to 18.3 - so "-1.00" with "ms"
+                //  needed 31.2 in a 29.2 box. The split below was right all
+                //  along; the scale could not express it.
                 auto labelPart = inner.removeFromLeft (inner.getWidth() * 5 / 12);
 
                 g.setColour (osui::kBodyText);
@@ -1053,9 +1062,11 @@ namespace osui
                 const auto value = formattedReadout();
 
                 //  The unit rides at a smaller size and in body ink, so it reads as
-                //  a suffix rather than part of the number.
+                //  a suffix rather than part of the number. That sentence was not
+                //  true between the fold and kFontMicro: both came out at 9pt, and
+                //  a suffix the size of the number it follows is not a suffix.
                 const int unitW = unit_.isNotEmpty()
-                                ? (int) std::ceil (osui::labelFont (6.0f).getStringWidthFloat (unit_)) + 1
+                                ? (int) std::ceil (osui::labelFont (7.0f).getStringWidthFloat (unit_)) + 1
                                 : 0;
                 auto valuePart = inner;
                 auto unitPart  = valuePart.removeFromRight (unitW);
@@ -1067,7 +1078,7 @@ namespace osui
                 if (unitW > 0)
                 {
                     g.setColour (osui::kBodyText);
-                    g.setFont (osui::labelFont (6.0f));
+                    g.setFont (osui::labelFont (7.0f));
                     g.drawText (unit_, unitPart, juce::Justification::centredRight, false);
                 }
             }   // ! stacked_
@@ -2110,7 +2121,7 @@ namespace osui
             auto nameRow = box.removeFromTop (11);
 
             g.setColour (osui::kBodyText);
-            g.setFont (osui::labelFont (6.5f));
+            g.setFont (osui::labelFont (7.0f));
             g.drawText (caption_.getText(), nameRow, juce::Justification::centred, false);
 
             g.setColour (osui::kHeadingText);
@@ -2898,7 +2909,7 @@ namespace osui
             auto nameRow = box.removeFromTop (11);
 
             g.setColour (osui::kBodyText);
-            g.setFont (osui::labelFont (6.5f));
+            g.setFont (osui::labelFont (7.0f));
             g.drawText (caption_.getText(), nameRow, juce::Justification::centred, false);
 
             const bool on = sw_.getToggleState();
