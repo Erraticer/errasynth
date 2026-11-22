@@ -611,3 +611,68 @@ PostMessage，JUCE 忽略合成 WM_*MOUSE；坐标按 `客户区宽/1060` 现算
 
 **还有**：默认页不是 OSC 而是 AI 页 ⇒ 不带 `--page OSC` 去滚 OSC 旋钮，`--all` 报
 `changed: 0 of 852`，看起来像"滚轮坏了"。
+
+## 19. 一棵构建树现在装两个产品 —— 两个 `_All` 互不依赖，危险在别处
+
+`C:\osb` 这类共享主树从 2026-11-22 起可能同时配置了合成器与 FX：
+
+```
+$ grep -E '^ERRA_FX_' C:/osb/CMakeCache.txt
+ERRA_FX_PLUGIN:BOOL=ON
+ERRA_FX_PROBE:BOOL=ON
+```
+
+**分开的东西**（可以放心）：
+
+| 维度 | 合成器 | FX |
+|---|---|---|
+| ninja 聚合目标 | `ErraSynth_All` | `ErraSynthFX_All` |
+| 产物目录 | `ErraSynth_artefacts` | `ErraSynthFX_artefacts` |
+| 引擎静态档案 | `ErraSynthEngine` | `ErraFxEngine`（靠 `ENGINE_HEADER` 分开） |
+| 二进制名 | `ErraSynth.exe` / `ErraSynth.vst3` / `ErraSynth.dll` | `ErraSynth FX.exe` / `ErraSynth FX.vst3`（**无 VST2**） |
+
+两个 `_All` 是各自独立的 `phony`，依赖链可自查：
+
+```
+$ grep -A1 -E '^build ErraSynth_All:' C:/osb/build.ninja
+build ErraSynth_All: phony ErraSynth_artefacts\Release\Standalone\ErraSynth.exe ...
+```
+
+⇒ `-Target ErraSynth_All` 永远不会顺手编 FX，反之亦然。
+
+**没分开的是源码**：`Source/PluginProcessor.*`、`Source/ui/ErraSynthEditor.cpp`、
+`CMakeLists.txt` 全是一份。于是 **`Source/` 每改一处，两个目标各编一遍** —— 这是双产品树
+的真实代价（构建时间约翻倍，不是"多一个产物目录"）。FX 专属逻辑一律用
+`#if ERRA_FX_ONLY` / `#if !ERRA_FX_ONLY` 隔开，合成器走原文本，行为不变。
+
+### 三个容易说错/做错的点
+
+**① 翻 `ERRA_FX_*` 不会重编合成器。** 这两个变量在 CMakeLists 里只出现 5 次
+（`:861` `:862` 声明，`:865` `:877` `:1177` 建目标），**全是 target 级，没有
+`add_compile_definitions` 这类全局开关**。所以 `OFF→ON` 只往图里加目标，合成器的
+object 不受影响。OFF 期间 FX 自己的 object 是否被复用取决于 `.ninja_log`/`ninja_deps`
+是否还在——**这一条没实测过，别当数字引用**。
+
+**② 大面积重编来自另外两处。** 改 `ERRA_SYNTH_ENGINE_HEADER` 的取值，或改
+`VITAL_SYNTH_DIRS` 的 GLOB 字母序 ⇒ 引擎档案的裸 `#include "sound_engine.h"` 命中另一份
+头文件、整个档案重编。`84f963a` 就是这一类：实测合成器侧 `operator new` 从 `1C0h`(448)
+变 `1C8h`(456)。**动这两个变量前，先确认你要的就是全树重编。**
+
+**③ 真正的危险是「别人在编的时候 reconfigure」。** `-Configure` 会让 cmake 重写
+`build.ninja`；撞上正在跑的 ninja 就是 `.ninja_log premature end` / 目标消失，
+对方构建会以看不懂的方式失败。**判据**：动手前 `Get-Process ninja,cl,link` 必须为空。
+
+### 动手前的三步自查
+
+```
+grep -E '^ERRA_FX_' <buildtree>/CMakeCache.txt        # 这棵树编几个产品
+grep -oE '^build (ErraSynth|ErraSynthFX)_All:' build.ninja   # 目标还在不在
+Get-Process ninja,cl,link                              # 有没有人在编
+```
+
+`scripts/build-line.ps1` 现在会把 cache 里的 `ERRA_FX_*` 与本次 `target` 一起写进日志头，
+所以**每个构建日志自己就交代了它编的是哪几个产品**，不用再猜。
+
+**装机/打包端**：`install-vst.sh` 与 `pack-release.sh` 目前只认 `ErraSynth_artefacts`，
+FX 产物不会被误装或误打（`pack-release.sh:11` 的 `ART`）。要发 FX 必须先扩这两处，
+见 `docs/FX_PLUGIN_PLAN.md`。

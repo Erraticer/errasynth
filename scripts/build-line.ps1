@@ -54,6 +54,24 @@ $env:PATH    = "$tools;$env:PATH"
 "=== build-line ==="    | Out-File -Encoding ascii $Log
 "repo      = $repo"     | Out-File -Append -Encoding ascii $Log
 "buildtree = $BuildTree" | Out-File -Append -Encoding ascii $Log
+"target    = $Target"   | Out-File -Append -Encoding ascii $Log
+# A build tree can be configured for two products (docs/AGENT_PITFALLS.md §19):
+# ErraSynth_All and ErraSynthFX_All are independent, so the log has to say which
+# cache switches were in force or a later reader cannot tell what this build
+# contained. Read before configure on purpose - this is the state the build runs
+# with, and a fresh tree simply has no cache yet.
+$cacheFile = Join-Path $BuildTree "CMakeCache.txt"
+if (Test-Path $cacheFile) {
+  $fxLines = @(Select-String -LiteralPath $cacheFile -Pattern '^ERRA_FX_(PLUGIN|PROBE):BOOL=' |
+               ForEach-Object { $_.Line })
+  if ($fxLines.Count -eq 0) {
+    "fxoptions = (absent - synth only)" | Out-File -Append -Encoding ascii $Log
+  } else {
+    foreach ($l in $fxLines) { "fxoptions = $l" | Out-File -Append -Encoding ascii $Log }
+  }
+} else {
+  "fxoptions = (no cache yet - first configure)" | Out-File -Append -Encoding ascii $Log
+}
 "cl=" + (Get-Command cl.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source) | Out-File -Append -Encoding ascii $Log
 ""                      | Out-File -Append -Encoding ascii $Log
 

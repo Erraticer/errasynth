@@ -860,6 +860,13 @@ erra_add_engine_library(ErraSynthEngine
 # linking the wrong engine, which is the failure mode we want.
 option(ERRA_FX_PROBE "Build the standalone-FX audio probe (P0 evidence, not a product)" OFF)
 option(ERRA_FX_PLUGIN "Build the ErraSynth FX product (P1, in progress)" OFF)
+# These two switches are ADDITIVE: they only create targets (ErraFxEngine,
+# ErraFxProbe, ErraSynthFX) and touch nothing the synth target compiles with.
+# Flipping them never recompiles the synth - the expensive rebuilds come from
+# changing ERRA_SYNTH_ENGINE_HEADER or the VITAL_SYNTH_DIRS glob order, and the
+# real hazard of flipping them in a shared tree is reconfiguring while somebody
+# else's ninja is running.  Before you touch either, read
+# docs/AGENT_PITFALLS.md §19 (one build tree, two products).
 # Both the probe and the product need the effects engine under a distinct archive;
 # the archive is defined once so the two cannot drift apart.
 if(ERRA_FX_PROBE OR ERRA_FX_PLUGIN)
