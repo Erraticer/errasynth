@@ -815,8 +815,9 @@ dump 还是旧的 —— 我据此说「色板没跟着变」，其实变了。�
 
 **发现但没修的两个口子**（不在本次范围，先记着）
 
-- **DOCK 页**：standalone 里 `dock_` 尺寸是 0 × 0，快照出来是 0×0 图 —— 这一页在独立版里点不动，
-  只有被宿主 dock 起来才有内容。
+- ~~**DOCK 页**：`dock_` 尺寸 0 × 0，快照 0×0，点不动~~ → 已修，见 7.17。
+  （当时的判断「只有被宿主 dock 起来才有内容」是错的：坞在独立版里天天可见，
+  0×0 只是启动页恰好是 AI 时的布局残留。）
 - ~~**TRANSCRIBE 页**：hit 表 **0 条**~~ → 已修，见 7.16。
 
 ---
@@ -863,6 +864,62 @@ dump 还是旧的 —— 我据此说「色板没跟着变」，其实变了。�
 - 按画面上**看得见**的位置点 `Transcribe to roll` → `[headingBg, headingText]`（修前是波形）。
 - 不开设计器、拖选波形：302821 像素变化 —— 区块没吃掉鼠标。
 - `_palette_probe.py` 全 14 页仍全 OK；TRANSCRIBE 的空态色板从 0 条变成 5 条。
+
+---
+
+### 7.17 坞和键盘的尺寸不再跟「这一页显不显示」绑在一起（11-22 深夜）
+
+**症状**：全新启动，直接看设计器的 **DOCK** 页——图 0×0、hit 表 0 条、色板空。
+但同一份产物，从 OSC 或 SAMPLE 页进去看，同一个 DOCK 是 **1590×384、214 个命中框、12 个槽**。
+
+**根因**在 `ErraSynthEditor::resized()`：
+
+```cpp
+dock_.setVisible (dockHere);
+if (dockHere)                                    // ← 尺寸也在这道门里面
+    dock_.setBounds (r.removeFromBottom (osui::metrics::kDockHeight));
+```
+
+隐藏一条带是**可见性**决定，但尺寸一起被藏了。边带只在这几页出现：坞不在
+AI / ROLL / PRESETS / TRANSCRIBE（让出 256px），键盘不在 ROLL（让出 76px）。
+而编辑器**默认开在 AI**（源码注释：「it is also the page the editor opens on」），
+AI 恰好是隐藏坞的页面之一 ⇒ 全新启动时 `dock_` 一次尺寸都没拿到过，停在构造时的 0×0。
+
+0 宽的 `juce::Image` 在 JUCE 里 `isValid()==false`，`shoot()` 直接 return，于是没图、
+没命中框、色板空白——看起来就像「这一页不可点」。
+
+**改法**（A 方案：尺寸与可见性分开）：先把两条带按「所有页都显示它们」的几何算出来、
+无条件 `setBounds`，再把**页面**的高度按条件去减：
+
+```cpp
+auto bands = r;                                   // bar 之下
+const auto keysRect = bands.removeFromBottom (kKeyboardHeight);   // 最底一条
+const auto dockRect = bands.removeFromBottom (kDockHeight);       // 键盘之上
+
+keyboard_.setVisible (keysHere);  keyboard_.setBounds (keysRect);
+dock_.setVisible (dockHere);      dock_.setBounds (dockRect);
+
+if (keysHere) r.removeFromBottom (kKeyboardHeight);   // 只有页面高度是条件式的
+if (dockHere) r.removeFromBottom (kDockHeight);
+```
+
+页面几何**一像素没动**（栏目高度、每页槽数全不变），只是两条带始终有真实矩形。
+
+**同类**：KEYS 一模一样的写法。启动落 ROLL（隐藏键盘）时 `keyboard_` 也是 0×0，
+先看 KEYS 页同样空白。
+
+**验收**（`_ws/_band_bounds_probe.py`，专挑「最坏启动页」）：
+
+| 启动页 | 设计器页 | 修前 | 修后 |
+|---|---|---|---|
+| AI（默认） | DOCK | 0 × 0，0 条 | **1590×384，214 条，12 槽** |
+| ROLL | KEYS | 0 × 0，0 条 | **1590×114，10 条，6 槽** |
+
+点 DOCK 的波形 → `[widgetBg, env]`、chip 行 → `[bodyText]`。`_palette_probe.py` 全 14 页
+OK 且**每页槽数与修前完全一致**（BAR 4 / TABS 3 / AI 8 / OSC 7 / SAMPLE 5 / FX 23 /
+MODULES 2 / MATRIX 2 / ROLL 5 / REC 6 / TRANSCRIBE 5 / PRESETS 6 / DOCK 12 / KEYS 6）——
+DOCK 与 KEYS 从「只有 pageBg」变成各自 12 和 6 个槽。AI 页截图确认页面直接顶到键盘，
+没有被多出来的坞带顶开。
 
 ---
 

@@ -7636,29 +7636,47 @@ void ErraSynthEditor::resized()
     auto r = body_.getLocalBounds();
     bar_.setBounds (r.removeFromTop (osui::metrics::kBarHeight));
 
-    // The keyboard comes off the bottom only on the pages that want it - see
-    // keyboardAppliesToCurrentPage() - and on the pages that do not the band is
-    // not taken at all, so the page gets the height instead of a hole.
+    // Both bands at the bottom - the dock above the keyboard - are given a
+    // rectangle whether or not they are showing, and only the page's height is
+    // conditional.
+    //
+    // Hiding a band is a visibility decision, not a layout one: setVisible
+    // (false) already takes it off the screen, and the `if` below already gives
+    // its height back to the page. Sizing only the visible one is what left
+    // these two at 0 x 0 for as long as the launch tab did not ask for them -
+    // the editor opens on AI, and AI is one of the pages that hides the dock,
+    // so a fresh launch had never once given the dock a rectangle. Nothing
+    // showed it until the skin designer was asked for the DOCK page: it
+    // photographs the component, a 0 x 0 component makes a 0 x 0 image, an
+    // invalid image paints nothing, and the region read as "there is nothing
+    // here to click". Measured on one build: DOCK came back as 0 hits and an
+    // empty palette when the editor had opened on AI, and as 214 hits with 12
+    // slots when it had opened on OSC. KEYS is the same story with ROLL.
+    //
+    // The rectangles are the ones the bands have when every page shows them,
+    // taken from the bottom up: the keyboard is the strip that never has
+    // anything under it, and the dock is part of the instrument rather than
+    // part of the input, so it sits above the keys and everything you edit is
+    // above it.
+    auto bands = r;
+    const auto keysRect = bands.removeFromBottom (osui::metrics::kKeyboardHeight);
+    const auto dockRect = bands.removeFromBottom (osui::metrics::kDockHeight);
+
+    // The page keeps its height only on the pages that want each band - see
+    // keyboardAppliesToCurrentPage() and dockAppliesToCurrentPage() - so the
+    // page that wants neither (ROLL) gets 76 + 256 px of grid instead of a hole.
     const bool keysHere = keyboardAppliesToCurrentPage();
     keyboard_.setVisible (keysHere);
-    if (keysHere)
-        keyboard_.setBounds (r.removeFromBottom (osui::metrics::kKeyboardHeight));
+    keyboard_.setBounds (keysRect);
 
-    // The dock sits between the pages and the keyboard. Above the keyboard
-    // rather than below it because it is part of the instrument, not part of
-    // the input: everything that is edited is above the keys, and the keys are
-    // the one strip that never has anything under it.
-    //
-    // Not every page wants it - see dockAppliesToCurrentPage() - and the band
-    // is only taken on the pages that do, so the page that does not want it
-    // gets the height rather than a hole the height of the dock. The keyboard
-    // under it follows the same rule now; it used to be unconditional, and the
-    // ROLL page - which grows a playable keyboard of its own - is the reason.
     const bool dockHere = dockAppliesToCurrentPage();
     dock_.setVisible (dockHere);
+    dock_.setBounds (dockRect);
 
+    if (keysHere)
+        r.removeFromBottom (osui::metrics::kKeyboardHeight);
     if (dockHere)
-        dock_.setBounds (r.removeFromBottom (osui::metrics::kDockHeight));
+        r.removeFromBottom (osui::metrics::kDockHeight);
 
     r.setHeight (juce::jmax (120, r.getHeight()));
     tabs_.setBounds (r);
