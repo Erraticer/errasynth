@@ -2801,7 +2801,14 @@ namespace osui
                     //  A meter is read at a glance, and its label is what says
                     //  which meter. 0.55 of kBodyText put it at 2.5:1, so the row
                     //  of strips read as bars with grey noise above them.
-                    g.setColour (osui::kOffText);
+                    //
+                    //  ★ The plate decides the ink, and this plate is the deepest
+                    //    one in the page: kFieldBgDeep #d0d7e4. On it kOffText is
+                    //    3.90:1 - the "quiet" token is under the floor here, so
+                    //    the label takes kBodyText (5.11) and the *rank* is said
+                    //    by type instead: upper case, 9.5 Regular, above a heavy
+                    //    number. Same rule as the AI page's three inks.
+                    g.setColour (osui::kBodyText);
                     g.setFont (osui::labelFont (9.5f));
                     g.drawText (juce::String (m.label).toUpperCase(), nameArea.toNearestInt(),
                                 juce::Justification::centredLeft, false);
@@ -2820,10 +2827,16 @@ namespace osui
 
                 if (numArea.getWidth() > 24.0f)
                 {
-                    g.setColour (osui::kBodyText.withAlpha (0.7f));
-                    g.setFont (osui::valueFont (10.0f));
-                    g.drawText (readoutText (m), numArea.toNearestInt(),
-                                juce::Justification::centredRight, false);
+                    //  The reading in the value ink, at one advance per figure:
+                    //  this number is rewritten twelve times a second, and
+                    //  MiSans's digits are proportional, so a left edge that
+                    //  moves with every tick is a number that shivers. Same
+                    //  treatment as a dial's readout (ControlCells) - and the
+                    //  same split: label in bodyText, value in headingText.
+                    g.setColour (osui::kHeadingText);
+                    const auto font = osui::valueFont (10.0f);
+                    osui::drawTabular (g, readoutText (m), numArea.toNearestInt(), font,
+                                       juce::Justification::centredRight);
                 }
             }
 
@@ -2841,7 +2854,7 @@ namespace osui
                     auto nameRow = bar.removeFromTop (11.0f);
                     //  The narrow variant of the label above: same word, same
                     //  job, so it takes the same ink rather than a third weight.
-                    g.setColour (osui::kOffText);
+                    g.setColour (osui::kBodyText);
                     g.setFont (osui::labelFont (8.5f));
                     g.drawText (juce::String (m.label).toUpperCase(), nameRow.toNearestInt(),
                                 juce::Justification::centred, false);
@@ -2858,10 +2871,10 @@ namespace osui
                 if (bar.getHeight() > 18.0f && bar.getWidth() > 30.0f)
                 {
                     auto numRow = bar.removeFromBottom (12.0f);
-                    g.setColour (osui::kBodyText.withAlpha (0.7f));
-                    g.setFont (osui::valueFont (9.0f));
-                    g.drawText (readoutText (m), numRow.toNearestInt(),
-                                juce::Justification::centred, false);
+                    g.setColour (osui::kHeadingText);
+                    osui::drawTabular (g, readoutText (m), numRow.toNearestInt(),
+                                       osui::valueFont (9.0f),
+                                       juce::Justification::centred);
                 }
 
                 if (bar.getWidth() < 2.0f || bar.getHeight() < 4.0f)
