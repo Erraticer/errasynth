@@ -1180,8 +1180,23 @@ endforeach ()
 # Standalone and VST3 first.  The standalone is the fastest smoke test (no host
 # to install into); VST3 is what the P1 acceptance criteria actually need - a
 # plugin with an input bus has to be loaded by something that can feed it.
-# VST2 waits until then: it is the same code path and one more artefact.
+#
+# VST2 followed, and for a host-side reason rather than an audio one: FL Studio
+# only searches for .vst3 inside the paths it has registered as VST3 paths
+# (plugclass=7 in HKCU\Software\Image-Line\Shared\Plugin search paths\List), and
+# all three of those live under C:\Program Files, which needs elevation to write
+# to.  Its plugclass=0 folders are on the user's own drives, and a plain .dll
+# dropped in one loads with no privileges at all - so this build is also the
+# only one that can be installed on this machine without a UAC prompt.
 if(ERRA_FX_PLUGIN)
+    # macOS stays VST3-only for the reason given at the top of the file: the
+    # vendored VST2 SDK is registered under `if(NOT APPLE)`, so asking for VST
+    # there would fail the configure instead of producing an artefact.
+    set(ERRA_FX_FORMATS Standalone VST3)
+    if(NOT APPLE)
+        list(APPEND ERRA_FX_FORMATS VST)
+    endif()
+
     juce_add_plugin(ErraSynthFX
         PRODUCT_NAME                "ErraSynth FX"
         COMPANY_NAME                "Erraticer"
@@ -1194,7 +1209,7 @@ if(ERRA_FX_PLUGIN)
         COPY_PLUGIN_AFTER_BUILD     FALSE
         PLUGIN_MANUFACTURER_CODE    Erra
         PLUGIN_CODE                 Opfx
-        FORMATS                     Standalone VST3
+        FORMATS                     ${ERRA_FX_FORMATS}
         VST2_CATEGORY               kPlugCategEffect
         AU_MAIN_TYPE                kAudioUnitType_Effect
         ICON_BIG                    "${CMAKE_CURRENT_SOURCE_DIR}/resources/branding/ErraSynth.png")
