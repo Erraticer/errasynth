@@ -2646,10 +2646,10 @@ namespace osui
                                               ? labels_[index]
                                               : juce::String (index);
 
-                //  选中格是实心紫，字就得用**深**色：紫底浅字在 9.5 px 上读不清。
+                //  选中格是实心紫，字就得用**深**色：紫底浅字在 9 px 上读不清。
                 g.setColour (selected ? juce::Colour (0xff1a1220)
                                       : ink.withAlpha (0.74f));
-                g.setFont (juce::Font (juce::FontOptions (9.5f)));
+                g.setFont (osui::labelFont (9.5f));
                 g.drawText (text, r, juce::Justification::centred, false);
             }
 

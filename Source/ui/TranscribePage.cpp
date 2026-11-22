@@ -1564,7 +1564,7 @@ void TranscribePage::paint (juce::Graphics& g)
         if (message_.isNotEmpty())
         {
             g.setColour (kDanger);
-            g.setFont (juce::Font (juce::FontOptions (12.0f)));
+            g.setFont (osui::labelFont (12.0f));
             g.drawFittedText (message_,
                               dropArea().translated (0, 12).withTrimmedTop (dropArea().getHeight())
                                           .withHeight (36),
@@ -1585,7 +1585,7 @@ void TranscribePage::paintHeader (juce::Graphics& g)
     auto r = content();
 
     g.setColour (kHeadingText);
-    g.setFont (juce::Font (juce::FontOptions (16.0f)));
+    g.setFont (osui::labelFont (16.0f));
     g.drawText ("TRANSCRIBE", r.removeFromTop (24), juce::Justification::centredLeft);
 
     g.setColour (kBorder.withAlpha (0.35f));
@@ -1615,13 +1615,13 @@ void TranscribePage::paintDropArea (juce::Graphics& g)
     const float midY = r.getCentreY();
 
     g.setColour (kBodyText);
-    g.setFont (juce::Font (juce::FontOptions (14.0f)));
+    g.setFont (osui::labelFont (14.0f));
     g.drawText ("Drop audio here, or click to choose",
                 r.withY (midY - 22.0f).withHeight (20.0f),
                 juce::Justification::centred);
 
     g.setColour (kOffText);
-    g.setFont (juce::Font (juce::FontOptions (11.0f)));
+    g.setFont (osui::labelFont (11.0f));
     g.drawText ("wav  mp3  flac  ogg  aiff  m4a",
                 r.withY (midY + 2.0f).withHeight (16.0f),
                 juce::Justification::centred);
@@ -1637,7 +1637,7 @@ void TranscribePage::paintFileRow (juce::Graphics& g)
     auto r = fileRow();
 
     g.setColour (kHeadingText);
-    g.setFont (juce::Font (juce::FontOptions (13.0f)));
+    g.setFont (osui::labelFont (13.0f));
     g.drawText (file_.getFileName(), r.withTrimmedRight (160),
                 juce::Justification::centredLeft, true);
 
@@ -1648,7 +1648,7 @@ void TranscribePage::paintFileRow (juce::Graphics& g)
                             + juce::String (seconds_, 2) + " s";
 
     g.setColour (kOffText);
-    g.setFont (juce::Font (juce::FontOptions (11.0f)));
+    g.setFont (osui::labelFont (11.0f));
     g.drawText (info, r.withTrimmedRight (160), juce::Justification::centredRight);
 }
 
@@ -1741,7 +1741,7 @@ void TranscribePage::paintSelectionRow (juce::Graphics& g)
     auto r = selectionRow();
 
     g.setColour (kBodyText);
-    g.setFont (juce::Font (juce::FontOptions (12.0f)));
+    g.setFont (osui::labelFont (12.0f));
 
     const juce::String text = "Selection  " + juce::String (selStart_, 2)
                             + " - " + juce::String (selEnd_, 2) + " s   ("
@@ -1756,7 +1756,7 @@ void TranscribePage::paintSelectionRow (juce::Graphics& g)
     if (auditioning_)
     {
         g.setColour (kOffText.withAlpha (0.85f));
-        g.setFont (juce::Font (juce::FontOptions (11.0f)));
+        g.setFont (osui::labelFont (11.0f));
         g.drawText ("playing the selection", r, juce::Justification::centredRight);
     }
 }
@@ -1777,7 +1777,7 @@ void TranscribePage::paintStatus (juce::Graphics& g)
         //  a cut over a whole file is the only thing on this page that is slow
         //  enough for the word to matter.
         g.setColour (kBodyText);
-        g.setFont (juce::Font (juce::FontOptions (13.0f)));
+        g.setFont (osui::labelFont (13.0f));
         g.drawText ((kind_ == Kind::kit ? "Cutting " : "Analysing ")
                         + juce::String (elapsed / 1000.0, 2) + " s",
                     r.removeFromTop (20), juce::Justification::centredLeft);
@@ -1810,7 +1810,7 @@ void TranscribePage::paintStatus (juce::Graphics& g)
             //  The numbers, then the way out. The hand-over button shares this
             //  line, so the text stops short of it rather than running under it.
             g.setColour (kHeadingText);
-            g.setFont (juce::Font (juce::FontOptions (14.0f)));
+            g.setFont (osui::labelFont (14.0f));
 
             //  "Sounds" when the grouping ran, "hits" when every key is a hit:
             //  the number is the keyboard either way, and the noun is what makes
@@ -1874,7 +1874,7 @@ void TranscribePage::paintStatus (juce::Graphics& g)
             if (dim.isNotEmpty())
             {
                 g.setColour (kOffText.withAlpha (0.85f));
-                g.setFont (juce::Font (juce::FontOptions (11.0f)));
+                g.setFont (osui::labelFont (11.0f));
                 g.drawFittedText (dim, r.withTrimmedTop (2).withTrimmedRight (kKitKnobsW + 10),
                                   juce::Justification::centredLeft, 1);
             }
@@ -1885,7 +1885,7 @@ void TranscribePage::paintStatus (juce::Graphics& g)
         if (state_ == State::failed)
         {
             g.setColour (kDanger);
-            g.setFont (juce::Font (juce::FontOptions (12.0f)));
+            g.setFont (osui::labelFont (12.0f));
             g.drawFittedText (message_, r.removeFromTop (26), juce::Justification::topLeft, 2);
 
             //  The evidence, or the reassurance - whichever this refusal has.
@@ -1896,7 +1896,7 @@ void TranscribePage::paintStatus (juce::Graphics& g)
             //  in 25.6 s" is what the offer's 64 is being measured against, so
             //  the two have to be readable together.
             g.setColour (kOffText.withAlpha (0.85f));
-            g.setFont (juce::Font (juce::FontOptions (11.0f)));
+            g.setFont (osui::labelFont (11.0f));
 
             auto evidence = r.removeFromTop (16);
 
@@ -1916,7 +1916,7 @@ void TranscribePage::paintStatus (juce::Graphics& g)
     if (state_ == State::done)
     {
         g.setColour (kHeadingText);
-        g.setFont (juce::Font (juce::FontOptions (14.0f)));
+        g.setFont (osui::labelFont (14.0f));
         g.drawText (juce::String (notesPlaced_) + " notes   " + rangeText_
                         + "   " + juce::String (juce::roundToInt (elapsedMs_)) + " ms",
                     r.removeFromTop (20), juce::Justification::centredLeft);
@@ -1924,14 +1924,14 @@ void TranscribePage::paintStatus (juce::Graphics& g)
         if (notesDropped_ > 0)
         {
             g.setColour (kMinor);
-            g.setFont (juce::Font (juce::FontOptions (11.0f)));
+            g.setFont (osui::labelFont (11.0f));
             g.drawText (juce::String (notesDropped_)
                             + " note(s) fell past the end of the roll and were dropped",
                         r.removeFromTop (16), juce::Justification::centredLeft);
         }
 
         g.setColour (kOffText.withAlpha (0.8f));
-        g.setFont (juce::Font (juce::FontOptions (11.0f)));
+        g.setFont (osui::labelFont (11.0f));
         g.drawText ("On the piano roll now. Switch to ROLL to edit or play it.",
                     r.removeFromTop (16), juce::Justification::centredLeft);
 
@@ -1941,7 +1941,7 @@ void TranscribePage::paintStatus (juce::Graphics& g)
     if (state_ == State::failed)
     {
         g.setColour (kDanger);
-        g.setFont (juce::Font (juce::FontOptions (12.0f)));
+        g.setFont (osui::labelFont (12.0f));
         g.drawFittedText (message_, r.removeFromTop (34), juce::Justification::topLeft, 2);
     }
 }
