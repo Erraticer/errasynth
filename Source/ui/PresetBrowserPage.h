@@ -306,14 +306,10 @@ namespace osui
                                  float tracking, bool rightAligned = false);
 
         //  Figures at one advance each, so a column of dates has a straight
-        //  edge.  MiSans Latin's digits are proportional - "1" is 40/1000 em
-        //  and "0" is 63 - so "2026-11-04" and "2026-11-11" differ by a couple
-        //  of pixels and twenty-five dates read as a ragged column even though
-        //  all of them are right-aligned.  The advance is the widest digit in
-        //  the face, which is the same trade a tabular-figure cut makes.
-        static void drawTabular (juce::Graphics&, const juce::String& text,
-                                 juce::Rectangle<int> area, const juce::Font&,
-                                 bool rightAligned);
+        //  edge. It moved to osui::drawTabular (UiFont.h) when the readouts
+        //  needed it too - a dial being dragged slides a centred number by the
+        //  same few pixels this column was ragged by, and two copies of the
+        //  measurement would be one copy too many.
 
         //  Cuts a path in the middle rather than at the end.  The rail is 180px
         //  and a folder can be 122 characters, so something has to go - but the
@@ -983,63 +979,6 @@ namespace osui
         }
     }
 
-    inline void PresetBrowserPage::drawTabular (juce::Graphics& g, const juce::String& text,
-                                                juce::Rectangle<int> area, const juce::Font& font,
-                                                bool rightAligned)
-    {
-        if (text.isEmpty())
-            return;
-
-        //  The widest digit in the face, asked once.  Everything the date column
-        //  holds is "%Y-%m-%d", so ten characters of which two are hyphens and
-        //  the rest digits - a fixed advance for those eight is all it takes for
-        //  every date to come out the same width.
-        float digitW = 0.0f;
-        for (auto c = (juce::juce_wchar) '0'; c <= (juce::juce_wchar) '9'; ++c)
-            digitW = juce::jmax (digitW, font.getStringWidthFloat (juce::String::charToString (c)));
-
-        const auto advanceOf = [digitW, &font] (const juce::String& ch) -> float
-        {
-            const auto c = ch[0];
-            return (c >= '0' && c <= '9') ? digitW : font.getStringWidthFloat (ch);
-        };
-
-        float total = 0.0f;
-
-        for (auto p = text.getCharPointer(); ! p.isEmpty(); )
-            total += advanceOf (juce::String::charToString (p.getAndAdvance()));
-
-        //  Wider than the cell: a date that cannot fit at the tabular advance is
-        //  a date that will not fit at all, so let drawText clip it rather than
-        //  drawing past the column.
-        if (total > (float) area.getWidth())
-        {
-            g.setFont (font);
-            g.drawText (text, area, rightAligned ? juce::Justification::centredRight
-                                                 : juce::Justification::centredLeft, false);
-            return;
-        }
-
-        float x = (float) area.getX() + (rightAligned ? (float) area.getWidth() - total : 0.0f);
-        const float y = (float) area.getY();
-        const float h = (float) area.getHeight();
-
-        g.setFont (font);
-
-        for (auto p = text.getCharPointer(); ! p.isEmpty(); )
-        {
-            const auto ch = juce::String::charToString (p.getAndAdvance());
-            const float w = advanceOf (ch);
-
-            //  Two pixels of slack, for the reason drawTracked gives: a box
-            //  measured exactly to the advance clips the right-hand curve of a
-            //  glyph on some faces.
-            g.drawText (ch, juce::Rectangle<float> (x, y, w + 2.0f, h).toNearestInt(),
-                        juce::Justification::centredLeft, false);
-
-            x += w;
-        }
-    }
 
     inline juce::String PresetBrowserPage::elideMiddle (const juce::Font& font,
                                                         const juce::String& text,
@@ -1650,7 +1589,7 @@ namespace osui
             //  A fixed advance for the eight digits of "%Y-%m-%d" makes every
             //  date the same width, which is what a straight column is.
             if (const auto dt = dateText (e.modifiedMs); dt.isNotEmpty())
-                PresetBrowserPage::drawTabular (g, dt, dateCell, fieldFont, true);
+                osui::drawTabular (g, dt, dateCell, fieldFont, juce::Justification::centredRight);
 
             //  Three states, three weights, and the tilde is what carries the
             //  difference: a style the file states is a fact, a style read off

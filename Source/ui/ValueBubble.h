@@ -218,7 +218,10 @@ namespace osui
 
             g.setColour ((juce::Colour) accent_);
             g.setFont (valueFont (11.0f));
-            g.drawText (value_, r, juce::Justification::centredRight, false);
+            //  The same advance measure() sized the plate with, so the number
+            //  cannot outgrow the box it was measured into.
+            osui::drawTabular (g, value_, r, valueFont (11.0f),
+                               juce::Justification::centredRight);
         }
 
     private:
@@ -232,7 +235,13 @@ namespace osui
         void measure()
         {
             const int nameW  = (int) std::ceil (labelFont (10.0f).getStringWidthFloat (name_));
-            const int valueW = (int) std::ceil (valueFont (11.0f).getStringWidthFloat (value_));
+            //  At one advance per figure, which is what paint() draws it with.
+            //  Measured proportionally, the plate grew when the number happened to
+            //  contain wide digits - "0.111" is 3px narrower than "0.888" at 11pt -
+            //  so a drag stepped the whole bubble wider on some values and not on
+            //  others.
+            const int valueW = (int) std::ceil (osui::tabularWidth (value_,
+                                                                    valueFont (11.0f)));
 
             nameW_ = nameW;
 

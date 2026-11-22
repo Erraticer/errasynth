@@ -1018,8 +1018,10 @@ namespace osui
 
                 g.setColour (osui::kHeadingText);
                 g.setFont (osui::valueFont (9.5f));
-                g.drawText (formattedReadout(), box.withTrimmedBottom (4),
-                            juce::Justification::centred, false);
+                //  Centred and live: a chip being dragged redraws this every few
+                //  pixels, so proportional figures read as the number wobbling.
+                osui::drawTabular (g, formattedReadout(), box.withTrimmedBottom (4),
+                                   osui::valueFont (9.5f), juce::Justification::centred);
 
                 //  Where the value sits, as a bar along the chip's foot. A dial
                 //  answers "how far" with its angle and a chip would answer only
@@ -1073,7 +1075,13 @@ namespace osui
 
                 g.setColour (osui::kHeadingText);
                 g.setFont (osui::labelFont (8.0f));
-                g.drawText (value, valuePart, juce::Justification::centredRight, false);
+                //  Right-aligned, so the jitter is at the left edge rather than
+                //  in the middle - but twelve chips in a grid are read down the
+                //  column, and a column of numbers that start at twelve different
+                //  x positions is not a column. (PresetBrowserPage's date column
+                //  made the same argument for the same reason.)
+                osui::drawTabular (g, value, valuePart, osui::labelFont (8.0f),
+                                   juce::Justification::centredRight);
 
                 if (unitW > 0)
                 {
