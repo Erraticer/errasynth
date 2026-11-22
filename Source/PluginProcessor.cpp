@@ -1605,11 +1605,30 @@ void ErraSynthAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBl
     // Idempotent, and not the first branch's job alone: a host calls
     // prepareToPlay() again after releaseResources(), and the chain has to be
     // re-attached then too.  setChain() re-prepares only on an actual change.
-#if ! ERRA_FX_ONLY
-    //  Synth-only: the effects SoundEngine has no oscillators, so it has no
-    //  UserModuleRack to hand over.  See releaseResources.
-    attachUserModuleChain();
+#if ERRA_FX_ONLY
+    //  The effect build's rack is a submodule of its engine rather than a routed
+    //  processor (effects_engine/sound_engine.cpp), so nothing propagates the
+    //  block rate to it - and getSampleRate() is what setChain() prepares every
+    //  module at.  Oversample is 1 because this chain runs after the engine's
+    //  oversampling has been decimated away; the oversampled rate here would run
+    //  every LFO and delay inside a module at the wrong speed.
+    //
+    //  Cached here rather than looked up per block: findUserModuleRack() takes a
+    //  mutex, which has no business on the audio thread.
+    slotsRack_ = vital::findUserModuleRack (vital->getEngine());
+    if (slotsRack_ != nullptr)
+    {
+        slotsRack_->setSampleRate (juce::roundToInt (sampleRate));
+        slotsRack_->setOversampleAmount (1);
+    }
 #endif
+
+    //  Both products: the synth's rack lives inside its engine, the effect
+    //  build's is the submodule created just above.  This used to be
+    //  synth-only because the effects engine had no rack at all - which is
+    //  exactly why the FX product's MODULES page had 64 parameters that no
+    //  control answered to.
+    attachUserModuleChain();
 
 #if ERRA_FX_ONLY
     //  The chain's measured latency is 2 samples (§2.7 of the plan).  Report the
@@ -6143,6 +6162,19 @@ void ErraSynthAudioProcessor::processBlockFx (juce::AudioBuffer<float>& buffer,
         vital->getEngine()->correctToTime (lastSecondsTime);
         vital->processMidi (midi, offset, offset + numSamples);
         vital->processAudioWithInput (&buffer, fxInput_.data(), numChannels, numSamples, offset);
+
+        //  Push the slot table before the chain runs, and after the engine has
+        //  processed: the modulation handler lives inside
+        //  processAudioWithInput, so this is the first moment a slot's
+        //  base+modulation sum is this block's rather than last block's.
+        //
+        //  In the synth the rack does this from its own process(), because there
+        //  it sits on the audio path.  Here it is a submodule with no audio, so
+        //  nobody ticks it unless we do - and a slot that is never pushed is a
+        //  MODULES knob whose LFO and DAW automation stop at the control table:
+        //  the dial moves, the module never hears it.
+        if (slotsRack_ != nullptr)
+            slotsRack_->processSlotsOnly (numSamples);
 
         //  User modules, after the effect chain - the same place the rack has in
         //  the synth (sound_engine.cpp, position B2, downstream of

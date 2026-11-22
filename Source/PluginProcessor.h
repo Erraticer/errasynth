@@ -35,6 +35,10 @@ class ControlServer;
 #include "NoteSequencer.h"       // errasynth::NoteSequencer — the piano roll's scheduler
 #include "ai/AiSession.h"        // osai::AiSession — the AI page's conversation and undo
 
+// The user module slot table.  The full definition is in user_module_rack.h
+// (vital's), which only the .cpp needs; the header only carries a pointer.
+namespace vital { class UserModuleRack; }
+
 // ================= engine wrapper =================
 class VitalEngine : public HeadlessSynth
 {
@@ -1313,6 +1317,14 @@ private:
     // so the grid's playhead and the sequencer agree about "playing".
     std::atomic<bool> hostPlaying_ { false };
     std::unique_ptr<errasynth::WasmModuleChain> userChain;
+#if ERRA_FX_ONLY
+    //  The effect engine's rack. Cached in prepareToPlay because
+    //  findUserModuleRack() takes a mutex and this pointer is read on the audio
+    //  thread every block.  It owns no audio path here: the only thing it does
+    //  is turn user_mod_* control values (base + modulation) into wasm
+    //  parameters - see UserModuleRack::processSlotsOnly.
+    vital::UserModuleRack* slotsRack_ = nullptr;
+#endif
     // Written by userModulesFromJson (which the host may call off the message
     // thread) and read by the rack UI's timer, so it gets a lock of its own.
     mutable juce::CriticalSection missingModulesLock;

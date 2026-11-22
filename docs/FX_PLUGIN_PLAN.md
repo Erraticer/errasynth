@@ -579,10 +579,49 @@ erra 在 2026-11-22 拍了页面白名单：**FX / MODULES / MATRIX / PRESETS**�
 - 宿主速度：`getPlayHead()` 拿到 bpm 时同时 `setHostTempo()`，模块的 tempo 参数没有别的来路。
 - `releaseResources`（FX 分支）：`userChain->reset()`，不是 detach。
 
-**已知缺口（L2）**：`user_mod_*` 这 64 个控制是 rack 的 `buildParameterSlots()` 创建的，
-FX 版没有 rack ⇒ 这 64 个控制**不在** FX 引擎里。后果：模块卡片的拨杆能用
-（走 `UserModuleHost::setParameter`），但 **DAW 自动化和调制矩阵驱动不了模块参数**。
-补法是在 FX 版显式创建这 64 个控制并每块推值（`UserModuleRack::pushSlotValues` 那套状态机）。
+### 12-3b L2 已补：FX 引擎里的「无音频 rack」
+
+原缺口（§12-3 末）：那 64 个控制是 rack 的 `buildParameterSlots()` 建的，而
+effects_engine 没有 rack ⇒ 控制不存在。两个症状从同一个洞出来，erra 在 FL 里
+都撞上了：
+
+- MODULES 页的旋钮**拖完回弹** —— 写进一个没人读的 control；
+- LFO 拖到它上面**没有连线** —— `isModulationDestination` 返回 false，没有目标。
+
+补法不是照抄状态机，而是把 rack 本身挂进去、只砍掉它的音频：
+
+| 改动 | 位置 |
+|---|---|
+| `processSlotsOnly(n)` = `SynthModule::process(n)` + `pushSlotValues(chain)` | `/d/vital/src/synthesis/modules/user_module_rack.h`（public inline） |
+| init 里 `new UserModuleRack()` → `addSubmodule()` → `registerUserModuleRack()`，**不 `addProcessor()`** | `/d/vital/src/synthesis/effects_engine/sound_engine.cpp` |
+| 成员 `UserModuleRack* slots_rack_`、析构 `unregisterUserModuleRack(this)` | 同上 + `sound_engine.h` |
+| `attachUserModuleChain()` 不再被 `#if !ERRA_FX_ONLY` 排除；FX 分支设 `setSampleRate` / `setOversampleAmount(1)` | `Source/PluginProcessor.cpp` |
+| 每块 `slotsRack_->processSlotsOnly(numSamples)`，位置在 `processAudioWithInput` 之后、驱动 chain 之前 | 同上 |
+
+**为什么不 `addProcessor`**：rack 的 `process()` 会把（不存在的）音频输入写成静音，
+而 `processWithInput` 会**再处理一次同一条 wasm 链** —— 链里每个模块的 LFO 和延时
+就会跑双倍速。所以它只做「control → wasm 参数」，音频仍由 processor 在效果链之后
+驱动，§12-3 与 §12-4 的实测全部不受影响。
+
+**为什么必须在 `init()` 里建**：`SynthBase` 在**自己的构造函数里**缓存一次
+`engine_->getControls()`（`synth_base.cpp:59`），运行期再挂 submodule 宿主看不见。
+而 `getControls()` / `getMonoModulationDestination()` / `getMonoModulationDestinations()`
+三个都递归 `sub_modules` —— 这是让名字同时对宿主、调制系统和编辑器可见的那一半。
+
+**推值要放在 `processAudioWithInput` 之后**：调制 handler 活在那次调用里面，
+早于它就是上一块的 base+调制和。
+
+★ **vital 不在 git 里**（`VITAL_SRC=D:/vital`，刻意用短路径避 MAX_PATH）。
+上面两处 vital 改动**只存在于本机磁盘**，没有任何版本记录；重装或覆盖 vital 就丢了。
+
+实测（`_ws/_fx_slots_verify.py`，控制口 9971）：
+
+| 检查 | 改前 | 改后 |
+|---|---|---|
+| `get user_mod_1_param_1` | `unknown control` | `ok, value 0.0` |
+| `set 0.42` → `get` | — | `0.41999998`，常驻 |
+| `mod connect lfo_1 → user_mod_1_param_1` | 拒绝 | `created: true, active: true` |
+
 
 ### 12-4 实测数字
 
