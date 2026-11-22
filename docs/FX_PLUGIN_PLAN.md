@@ -452,3 +452,79 @@ synth 版走 `voice_handler_`。**不要拿 `getLfoSource` 当判据**——effe
 | §2.1 | 「32 处 `vital->getEngine()`」 | **41 处**：`PluginProcessor.cpp` 33、`ControlServer_Mod.cpp` 6、`ui/Visualisers.h` 2 |
 | §2.7 | 「0 采样，不需要 PDC」 | 2 采样 + IIR 色散，见 §10-2 |
 | §4.2 | 「必须把 `common/` 和两个 `sound_engine.cpp` 搬出去各编一份」 | 不必；薄档案 + 2 个符号的 shim（§4.2 已改） |
+
+---
+
+## 11 P1 实测（2026-11-22）：插件壳已经能挂、能直通
+
+**P1 第一刀完成**：`ErraSynthFX` 目标能出 Standalone + VST3，headless 宿主能实例化、
+喂音频、测直通。**还没有界面**（`hasEditor() == false`），那是 P2。
+
+### 11-1 目标定义
+
+| 项 | 值 |
+|---|---|
+| 目标名 | `ErraSynthFX`（产物 `ErraSynth FX.exe` / `ErraSynth FX.vst3`） |
+| `PLUGIN_CODE` | `Opfx`（合成器是 `Opsn`） |
+| `IS_SYNTH` | `FALSE` ⇒ VST2 `kPlugCategEffect`、AU `kAudioUnitType_Effect` |
+| `NEEDS_MIDI_INPUT` | `TRUE`（只吃 CC / 弯音 / aftertouch，不吃音符） |
+| `FORMATS` | `Standalone VST3`（VST2 等 P3） |
+| 开关 | `-DERRA_FX_PLUGIN=ON`，默认 OFF |
+
+`ErraFxEngine` 从 `ERRA_FX_PROBE` 的块里提出来，两个开关共用一份定义，避免漂移。
+
+### 11-2 `Source/` 侧改了什么（全部在 `#if ERRA_FX_ONLY` 里）
+
+| 文件 | 改动 |
+|---|---|
+| `PluginProcessor.h` | `releaseResources()` 不调 `detachUserModuleChain()`（effects 版没有 `findUserModuleRack`）；`createEditor()` 声明为 out-of-line、`hasEditor()` 返回 false；`getName()` 返回 `"ErraSynth FX"`；`VitalEngine` 暴露 `processAudioWithInput`；新增 `fxInput_` 与 `fxBypassTail_[2][2]` |
+| `PluginProcessor.cpp` | 构造函数加 `withInput("Input", stereo, true)`；`prepareToPlay` 设 `setLatencySamples(2)` 并预分配 `fxInput_`、跳过 `attachUserModuleChain()`；`processBlock` 开头分叉到 `processBlockFx`；`createEditor()` 返回 nullptr |
+| `processBlockFx`（新） | 按 `poly_float` 布局打包（lane 0/1 = L/R，**lane 2/3 清零**）→ `processAudioWithInput` → 写回；保留 bpm 同步与 `correctToTime` |
+
+**bypass 是手写的**，不是 `processBlockBypassed`：后者直接拷贝、不带延迟，而宿主会按
+`getLatencySamples()==2` 做补偿，结果 bypass 音频被提前 2 采样。`fxBypassTail_` 就是这个
+2 采样环。
+
+### 11-3 headless 宿主实测（`_zt_scratch/fxhost`，VST3）
+
+```
+plugin types found: 1
+  name=ErraSynth FX  vendor=Erraticer  version=0.4.0  uid=112480705  instrument=0
+instantiated OK: in=2  out=2  latency=2  tail=3.00  acceptsMidi=1  hasEditor=0
+parameter count: 830     (P0 的 685 控制 + MIDI CC 参数)
+  OK   no osc_ / filter_ / sub_ / sample_ / voice_ / wavetable_ families
+
+[3] dry path   L gain 1.000013 lag -2 residual 0.005 rel
+               R gain 0.999849 lag -2 residual 0.008 rel
+               left only: right channel rms 0.000 (crosstalk)
+  OK   both channels come back as a delayed, equally scaled copy
+[4] wet path   混响 100% wet，输入停后 0.30-0.90 s 的 rms = 0.036
+  OK   the reverb leaves a tail
+[5] bypass     L gain 1.000000 lag -2 residual 0.000 rel
+  OK   bypass passes the input through at unity
+
+P1 PASS
+```
+
+三条注意：
+
+1. **参数名是 `display_name`，不是引擎名**：`reverb_on` 在宿主里叫 `Reverb Switch`，
+   `reverb_dry_wet` 叫 `Reverb Mix`。按引擎名找参数会一个都找不到（第一轮就是这么
+   测出「没有尾巴」的假阴性）。
+2. **`setValueNotifyingHost` 收 0..1**（`ValueBridge::convertToEngineValue` 线性换算），
+   不是引擎值。`Volume` 的 unity 是 `6400.2 / 7399.4404 ≈ 0.8650`。
+3. `lag = -2` 是探针的定义（`out[i]` 对 `in[i+lag]`），等价于「输出延迟 2 采样」，
+   与 `getLatencySamples()==2` 一致。
+
+### 11-4 P1 还没做的（P2 / P3 的事）
+
+- **界面**：`hasEditor()==false`，FX 页白名单未定（等 erra）。
+- **VST2**：`FORMATS` 里还没加，P3 一起。
+- **控制口**：`ensureControlServer()` 仍在 `prepareToPlay` 里调用，但 `instances/<pid>.json`
+  的 `app` 字段还是 `ErraSynth`，两个产品同时跑会分不清。
+- **预设**：共用 `.errapreset` 未实测（读完整合成器预设应只生效效果部分）。
+- **`getTailLengthSeconds()`** 仍是 3.0。
+- **构建代价**：FX 目标编 `ERRA_APP_SOURCES` + 5 个 vital unity TU（约 278 个 TU），
+  因为 `common/synth_gui_interface.cpp` 的 `FullInterface` 被 `SynthBase` 的 RTTI 咬住。
+  P2 用上界面后这份开销才有回报；若要在 P2 之前瘦身，得给 FX 写一个 `SynthGuiInterface`
+  的 stub 替掉那 5 个 unity TU。

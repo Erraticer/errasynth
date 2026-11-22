@@ -12,6 +12,12 @@
 #include "synth_base.h"
 #include "value_bridge.h"
 
+#if ERRA_FX_ONLY
+// poly_float is the layout the engine reads its input in; the synth build never
+// needs the type here, the effect build keeps a scratch buffer of it.
+#include "poly_values.h"
+#endif
+
 class ErraSynthAudioProcessor;
 
 class ControlServer;
@@ -34,6 +40,10 @@ class VitalEngine : public HeadlessSynth
 {
 public:
     using SynthBase::processAudio;
+#if ERRA_FX_ONLY
+    // the effect build's one audio entry point
+    using SynthBase::processAudioWithInput;
+#endif
     using SynthBase::processMidi;
     using SynthBase::processKeyboardEvents;
     using SynthBase::processModulationChanges;
@@ -91,11 +101,39 @@ public:
     // saying "rolling" with nobody filling it would hold the REC button down for
     // ever. stop() is what lets the page finish the take off; the samples already
     // captured are kept, because they are real audio.
-    void releaseResources() override { recorder_.stop(); detachUserModuleChain(); }
+    void releaseResources() override
+    {
+        recorder_.stop();
+#if ! ERRA_FX_ONLY
+        // The rack is a synth-side wire: the effects SoundEngine has no
+        // oscillators and therefore no UserModuleRack to hand back.
+        detachUserModuleChain();
+#endif
+    }
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+#if ERRA_FX_ONLY
+    // The effect's audio path: input -> chain -> output, with none of the
+    // synth's note handling around it.  Called from processBlock so there is one
+    // host-facing entry point either way.
+    void processBlockFx (juce::AudioBuffer<float>&, juce::MidiBuffer&);
+#endif
+#if ERRA_FX_ONLY
+    // P1 ships without a window: the shell is being proven first, and an empty
+    // editor would only add a frame that does nothing.  P2 brings the FX page.
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return false; }
+#else
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
-    const juce::String getName() const override { return "ErraSynth"; }
+#endif
+    const juce::String getName() const override
+    {
+#if ERRA_FX_ONLY
+        return "ErraSynth FX";
+#else
+        return "ErraSynth";
+#endif
+    }
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return false; }
     bool supportsMPE() const override { return true; }
@@ -1198,6 +1236,20 @@ private:
     void handleAsyncUpdate() override;         // flush pending host notifications
 
     std::unique_ptr<VitalEngine> vital;
+
+#if ERRA_FX_ONLY
+    //  The host's block repacked into the engine's poly_float layout.  Sized in
+    //  prepareToPlay - the audio thread must not allocate - and owned here so it
+    //  survives a device change.  See processBlockFx for the lane layout.
+    std::vector<vital::poly_float> fxInput_;
+
+    //  Two samples of history per channel, used only while bypassed.  A host
+    //  compensates the latency reported in prepareToPlay, so a bypassed signal
+    //  that arrives undelayed would be pulled two samples early.  JUCE's own
+    //  processBypassed copies straight through, which is why this exists.
+    float fxBypassTail_[2][2] = {};
+    int   fxBypassPos_ = 0;
+#endif
 
     // The REC page's capture buffer. Sized in prepareToPlay; written by the
     // audio thread and read by the page. Declaration order matters here as

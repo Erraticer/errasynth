@@ -363,7 +363,16 @@ static unsigned int erraBootMxcsr() { static const unsigned int v = _mm_getcsr()
 #endif
 
 ErraSynthAudioProcessor::ErraSynthAudioProcessor()
+#if ERRA_FX_ONLY
+    // The effect has to be fed, so the input bus is declared rather than hoped
+    // for - and CMake says IS_SYNTH FALSE, which is what makes a host offer one.
+    // The engine reaches it through SynthBase::processAudioWithInput.
+    : AudioProcessor (BusesProperties()
+                          .withInput  ("Input",  juce::AudioChannelSet::stereo(), true)
+                          .withOutput ("Output", juce::AudioChannelSet::stereo(), true))
+#else
     : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true))
+#endif
 {
 #if ERRA_HAVE_MXCSR
     erraBootMxcsr();
@@ -1562,7 +1571,7 @@ void ErraSynthAudioProcessor::ensureVitalReady (double sampleRate)
     lastRate = sampleRate;
 }
 
-void ErraSynthAudioProcessor::prepareToPlay (double sampleRate, int)
+void ErraSynthAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     if (vital == nullptr)
         return;
@@ -1596,7 +1605,24 @@ void ErraSynthAudioProcessor::prepareToPlay (double sampleRate, int)
     // Idempotent, and not the first branch's job alone: a host calls
     // prepareToPlay() again after releaseResources(), and the chain has to be
     // re-attached then too.  setChain() re-prepares only on an actual change.
+#if ! ERRA_FX_ONLY
+    //  Synth-only: the effects SoundEngine has no oscillators, so it has no
+    //  UserModuleRack to hand over.  See releaseResources.
     attachUserModuleChain();
+#endif
+
+#if ERRA_FX_ONLY
+    //  The chain's measured latency is 2 samples (§2.7 of the plan).  Report the
+    //  integer part so a host can compensate; the rest is the decimator's IIR
+    //  dispersion, which PDC cannot express anyway.
+    setLatencySamples (2);
+
+    //  One chunk's worth of input, allocated here rather than on the audio
+    //  thread.  kMaxBufferSize is the engine's own block size, so the common
+    //  case never grows this again.
+    fxInput_.assign ((size_t) juce::jmax (samplesPerBlock, (int) vital::kMaxBufferSize),
+                     vital::poly_float());
+#endif
 
     // The REC page's buffer, sized here because this is the message thread and
     // the size depends on the rate. Two channels at most: the page records what
@@ -5784,6 +5810,11 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
     // "the audio thread is alive and the message thread is still waiting".
     erratrace::countAudioBlock();
 
+#if ERRA_FX_ONLY
+    processBlockFx (buffer, midi);
+    return;
+#endif
+
     if (vital == nullptr || ! vitalInitialised)
     {
         buffer.clear();
@@ -5982,6 +6013,109 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
                      juce::jmin (numChannels, buffer.getNumChannels()),
                      totalSamples);
 }
+
+#if ERRA_FX_ONLY
+//  The effect's whole audio path, and deliberately only that.
+//
+//  Three things: read the host's block into the engine's input layout, let the
+//  chain run, write the result back.  Everything the synth does around that -
+//  notes, the on-screen keyboard, the piano roll, the sample preview, the REC
+//  tap - is gone because there is no oscillator here for it to play.  MIDI is
+//  still consumed, but only for CC / pitch bend / aftertouch: they reach the
+//  matrix, so a mod wheel can sweep a cutoff, and note-ons simply find no voice.
+//
+//  The input layout is the one place this can go silently wrong.  `poly_float(l,
+//  r)` copies L and R into all four lanes, so the chain sees two stereo pairs:
+//  measured as gain 1.98 with crosstalk between the channels, and nothing about
+//  the build warns (docs/FX_PLUGIN_PLAN.md §10-3).  Lanes 2 and 3 must be zeroed
+//  explicitly, which is what frame.set(2/3, 0) below is for.
+void ErraSynthAudioProcessor::processBlockFx (juce::AudioBuffer<float>& buffer,
+                                             juce::MidiBuffer& midi)
+{
+    if (vital == nullptr || ! vitalInitialised)
+    {
+        buffer.clear();
+        return;
+    }
+
+    const int totalSamples = buffer.getNumSamples();
+    const int numChannels  = juce::jmin (2, buffer.getNumChannels());
+    if (totalSamples <= 0 || numChannels <= 0)
+    {
+        buffer.clear();
+        return;
+    }
+
+    if (bypassParameter != nullptr && bypassParameter->getValue() > 0.5f)
+    {
+        //  Delay by the same 2 samples the chain costs, or the host's latency
+        //  compensation pulls the bypassed audio early.  JUCE's own
+        //  processBypassed copies straight through and jasserts on non-zero
+        //  latency, so this is written out instead of delegated.
+        int pos = fxBypassPos_;
+        for (int ch = 0; ch < numChannels; ++ch)
+        {
+            const float* in  = buffer.getReadPointer (ch);
+            float*       dst = buffer.getWritePointer (ch);
+            for (int i = 0; i < totalSamples; ++i)
+            {
+                const float x = in[i];
+                dst[i] = fxBypassTail_[ch][pos];
+                fxBypassTail_[ch][pos] = x;
+                pos = (pos + 1) & 1;
+            }
+        }
+        fxBypassPos_ = pos;
+
+        for (int ch = numChannels; ch < buffer.getNumChannels(); ++ch)
+            buffer.clear (ch, 0, totalSamples);
+        return;
+    }
+
+    audioSampleClock_.fetch_add ((std::uint64_t) totalSamples, std::memory_order_relaxed);
+
+    //  Host transport -> engine bpm.  The tempo-synced delays and the LFOs read
+    //  this; with no transport (standalone) the engine keeps its own value.
+    if (auto* head = getPlayHead())
+        if (auto position = head->getPosition())
+            if (auto bpm = position->getBpm())
+                if (*bpm > 0.0)
+                    vital->getEngine()->setBpm ((vital::mono_float) *bpm);
+
+    vital->processModulationChanges();
+
+    const double sampleTime = 1.0 / juce::jmax (1.0, AudioProcessor::getSampleRate());
+
+    for (int offset = 0; offset < totalSamples; )
+    {
+        // the engine renders fixed 128-sample blocks; chunk the host block to match
+        const int numSamples = juce::jmin (totalSamples - offset, (int) vital::kMaxBufferSize);
+
+        // Sized in prepareToPlay; this only grows if the host sends a bigger
+        // block than it promised, and even then it grows once.
+        if ((int) fxInput_.size() < numSamples)
+            fxInput_.resize ((size_t) numSamples);
+
+        for (int i = 0; i < numSamples; ++i)
+        {
+            const int s = offset + i;
+            vital::poly_float frame;
+            frame.set (0, buffer.getSample (0, s));
+            frame.set (1, numChannels > 1 ? buffer.getSample (1, s) : buffer.getSample (0, s));
+            frame.set (2, 0.0f);
+            frame.set (3, 0.0f);
+            fxInput_[(size_t) i] = frame;
+        }
+
+        vital->getEngine()->correctToTime (lastSecondsTime);
+        vital->processMidi (midi, offset, offset + numSamples);
+        vital->processAudioWithInput (&buffer, fxInput_.data(), numChannels, numSamples, offset);
+
+        lastSecondsTime += numSamples * sampleTime;
+        offset += numSamples;
+    }
+}
+#endif
 
 // ================= host state =================
 //
@@ -6452,6 +6586,11 @@ const juce::String ErraSynthAudioProcessor::getProgramName (int)
 
 juce::AudioProcessorEditor* ErraSynthAudioProcessor::createEditor()
 {
+#if ERRA_FX_ONLY
+    // hasEditor() says false in this build, so a host never asks.  Returning
+    // null rather than an empty frame keeps that promise honest.
+    return nullptr;
+#else
     ensureVitalReady();
     ensureControlServer();
 
@@ -6474,6 +6613,7 @@ juce::AudioProcessorEditor* ErraSynthAudioProcessor::createEditor()
 #else
     return new ErraSynthEditor (*this);
 #endif
+#endif  // ERRA_FX_ONLY
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new ErraSynthAudioProcessor(); }

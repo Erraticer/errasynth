@@ -79,7 +79,12 @@ juce_add_plugin(ErraSynth
     ICON_BIG                    "${CMAKE_CURRENT_SOURCE_DIR}/resources/branding/ErraSynth.png"
 )
 
-target_sources(ErraSynth PRIVATE
+# ---- the application layer, as a list ----------------------------------------
+# Written as a variable because there are two products sharing it now: ErraSynth
+# (the synth) and ErraSynthFX (P1, behind ERRA_FX_PLUGIN).  Both compile the same
+# translation units with different engine headers and archives; a copy of this
+# list per target would drift the first time a file is added.
+set(ERRA_APP_SOURCES
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
     # loopback TCP interface so an external program / AI agent can drive every
@@ -180,18 +185,22 @@ target_sources(ErraSynth PRIVATE
     Source/usermod/user_module_host.cpp
     Source/usermod/wasm_module_chain.cpp)
 
+target_sources(ErraSynth PRIVATE ${ERRA_APP_SOURCES})
+
 # ---- Vital's own editor (GPLv3, (c) Matt Tytel) ----
 # Reused verbatim instead of hand-rolling a GUI: it already covers all 794 engine
 # controls (wavetable editor, 8 LFO shape editors, 64-slot modulation matrix,
 # 20 filter types, 3 FX racks, preset browser, drag-to-modulate).
 # Vital ships these as unity translation units precisely so all 203 interface
 # files compile without a build system; we just add the 5 entry points.
-target_sources(ErraSynth PRIVATE
+set(ERRA_VITAL_UI_SOURCES
     "${VITAL_SRC}/src/unity_build/interface_look_and_feel.cpp"
     "${VITAL_SRC}/src/unity_build/interface_editor_components.cpp"
     "${VITAL_SRC}/src/unity_build/interface_editor_sections.cpp"
     "${VITAL_SRC}/src/unity_build/interface_editor_sections2.cpp"
     "${VITAL_SRC}/src/unity_build/interface_wavetable.cpp")
+
+target_sources(ErraSynth PRIVATE ${ERRA_VITAL_UI_SOURCES})
 
 # ---- Vital synthesis engine (GPLv3, (c) Matt Tytel) ----
 # everything in common/ and synthesis/ is compiled, including
@@ -850,7 +859,10 @@ erra_add_engine_library(ErraSynthEngine
 # If a third ever appears the FX link fails loudly (LNK2005) instead of quietly
 # linking the wrong engine, which is the failure mode we want.
 option(ERRA_FX_PROBE "Build the standalone-FX audio probe (P0 evidence, not a product)" OFF)
-if(ERRA_FX_PROBE)
+option(ERRA_FX_PLUGIN "Build the ErraSynth FX product (P1, in progress)" OFF)
+# Both the probe and the product need the effects engine under a distinct archive;
+# the archive is defined once so the two cannot drift apart.
+if(ERRA_FX_PROBE OR ERRA_FX_PLUGIN)
     erra_add_engine_library(ErraFxEngine
         "ErraSynthEngine"
         ${ERRA_SYNTH_COMMON_SOURCES}
@@ -860,7 +872,9 @@ if(ERRA_FX_PROBE)
         # header has to be the one a bare include finds.  The synth archive above
         # gets the opposite default.
         ENGINE_HEADER "${ERRA_FX_ENGINE_HEADER}")
+endif()
 
+if(ERRA_FX_PROBE)
     add_executable(ErraFxProbe Source/fx/FxProbe.cpp)
     # common/synth_gui_interface.cpp (inside ErraFxEngine) builds FullInterface,
     # and synth_base.cpp calls SynthGuiInterface, so the probe needs the same five
@@ -1136,3 +1150,129 @@ foreach (erra_format_target ErraSynth_Standalone ErraSynth_VST3 ErraSynth_VST)
         endif ()
     endif ()
 endforeach ()
+
+# ---- ErraSynth FX: the effect-only product (P1) ------------------------------
+# The second product shares Source/ with the synth: same processor, same editor,
+# same control server.  What changes is the engine it links (ErraFxEngine, whose
+# SoundEngine has no oscillators), the bus layout (an input appears) and the
+# ERRA_FX_ONLY branches that switch off everything that only makes sense when the
+# plugin is generating sound.
+#
+# Two build-level facts worth keeping in view:
+#
+#   * PLUGIN_CODE must be unique among installed plugins or hosts merge the two
+#     entries.  "Opfx" - the synth's is "Opsn".
+#   * IS_SYNTH FALSE changes the categories a host files it under (VST2
+#     kPlugCategEffect, AU kAudioUnitType_Effect) and makes the input bus
+#     mandatory rather than optional, which is what the BusesProperties change in
+#     PluginProcessor.cpp pairs with.
+#
+# Standalone only for now.  VST3/VST come once the shell is known to load and
+# pass audio; building three formats to discover a compile error three times is
+# the wrong order.
+# Standalone and VST3 first.  The standalone is the fastest smoke test (no host
+# to install into); VST3 is what the P1 acceptance criteria actually need - a
+# plugin with an input bus has to be loaded by something that can feed it.
+# VST2 waits until then: it is the same code path and one more artefact.
+if(ERRA_FX_PLUGIN)
+    juce_add_plugin(ErraSynthFX
+        PRODUCT_NAME                "ErraSynth FX"
+        COMPANY_NAME                "Erraticer"
+        BUNDLE_ID                   "com.erraticer.errasynthfx"
+        IS_SYNTH                    FALSE
+        NEEDS_MIDI_INPUT            TRUE
+        NEEDS_MIDI_OUTPUT           FALSE
+        IS_MIDI_EFFECT              FALSE
+        EDITOR_WANTS_KEYBOARD_FOCUS FALSE
+        COPY_PLUGIN_AFTER_BUILD     FALSE
+        PLUGIN_MANUFACTURER_CODE    Erra
+        PLUGIN_CODE                 Opfx
+        FORMATS                     Standalone VST3
+        VST2_CATEGORY               kPlugCategEffect
+        AU_MAIN_TYPE                kAudioUnitType_Effect
+        ICON_BIG                    "${CMAKE_CURRENT_SOURCE_DIR}/resources/branding/ErraSynth.png")
+
+    target_sources(ErraSynthFX PRIVATE
+        ${ERRA_APP_SOURCES}
+        # common/synth_gui_interface.cpp (inside ErraFxEngine) builds
+        # FullInterface, and SynthBase's RTTI needs SynthGuiInterface's vtable,
+        # so the effect pays for vital's interface even before it has a window.
+        # P2 reuses those same objects for the FX page.
+        ${ERRA_VITAL_UI_SOURCES}
+        # Serum 2's .SerumPreset container is a zstd frame, and the importer is
+        # part of the processor (it is what a preset drop lands in), so the
+        # decoder travels with this product too.  Same 10 .c / 21 .h as the synth.
+        ${ZSTD_DECOMPRESS_SOURCES})
+
+    # The engine header has to come first: this target links the effects
+    # SoundEngine, so a bare `#include "sound_engine.h"` must land on that copy
+    # or every TU would be compiled against the synth layout.  Everything else
+    # is the same list the synth target uses.
+    target_include_directories(ErraSynthFX PRIVATE
+        ${ERRA_FX_ENGINE_HEADER}
+        ${ERRA_SYNTH_LAYER_INCLUDES}
+        ${JUCE_CORE_INCLUDES}
+        ${JUCE_MODULE_DIRS}
+        "$<TARGET_PROPERTY:ErraSynthBinaryData,INTERFACE_INCLUDE_DIRECTORIES>"
+        "${ERRA_WASMTIME_DIR}/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/onnxruntime/include"
+        # erra_build_stamp.h - written at configure time, read by the SETUP
+        # page's diagnostics and by nothing else the compiler needs.
+        "${CMAKE_CURRENT_BINARY_DIR}/generated"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Source/third_party/zstd"
+        Source/usermod)
+
+    target_compile_options(ErraSynthFX PRIVATE ${ERRA_SYNTH_LAYER_OPTIONS})
+
+    target_compile_definitions(ErraSynthFX PRIVATE
+        # the one switch every #if in Source/ keys off
+        ERRA_FX_ONLY=1
+        ${ERRA_SYNTH_LAYER_DEFS}
+        ${JUCE_CORE_DEFS}
+        ZSTD_DISABLE_ASM=1
+        WASM_API_EXTERN= WASI_API_EXTERN=
+        JUCE_MODULE_AVAILABLE_juce_animation=1
+        JUCE_MODULE_AVAILABLE_juce_audio_basics=1
+        JUCE_MODULE_AVAILABLE_juce_audio_devices=1
+        JUCE_MODULE_AVAILABLE_juce_audio_formats=1
+        JUCE_MODULE_AVAILABLE_juce_audio_processors=1
+        JUCE_MODULE_AVAILABLE_juce_audio_utils=1
+        JUCE_MODULE_AVAILABLE_juce_core=1
+        JUCE_MODULE_AVAILABLE_juce_data_structures=1
+        JUCE_MODULE_AVAILABLE_juce_dsp=1
+        JUCE_MODULE_AVAILABLE_juce_events=1
+        JUCE_MODULE_AVAILABLE_juce_graphics=1
+        JUCE_MODULE_AVAILABLE_juce_gui_basics=1
+        JUCE_MODULE_AVAILABLE_juce_gui_extra=1
+        JUCE_MODULE_AVAILABLE_juce_opengl=1
+        JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1
+        JUCE_WEB_BROWSER=0
+        JUCE_USE_CURL=0
+        JUCE_VST3_CAN_REPLACE_VST2=0
+        JUCE_MODAL_LOOPS_PERMITTED=1
+        JUCE_VST3_EMULATE_MIDI_CC_WITH_PARAMETERS=1
+        JUCE_VST3_EMULATE_MIDI_CC_WHITELIST=129,128,74,64,65,1,7,11,123)
+
+    # ErraFxEngine first: its SoundEngine is the one the linker must pull.  See
+    # the note at the archive's definition for why order is load-bearing.
+    target_link_libraries(ErraSynthFX
+        PRIVATE ErraFxEngine
+                ErraSynthData
+                ErraSynthFilters ErraSynthProducers ErraSynthModulators ErraSynthDsp
+                juce::juce_audio_utils juce::juce_audio_formats juce::juce_dsp
+                juce::juce_gui_basics juce::juce_gui_extra juce::juce_opengl
+                juce::juce_audio_devices juce::juce_animation
+                ErraSynthBinaryData
+                ${ERRA_WASMTIME_LIB}
+        PUBLIC juce::juce_recommended_config_flags)
+
+    # Same set the synth target needs (see the note there): wasmtime's Rust std
+    # calls GetUserProfileDirectoryW / NtCreateNamedPipeFile / BCryptGenRandom,
+    # and SapiSpeech.cpp names CLSID_SpVoice.  A target does not inherit another
+    # target's PRIVATE link line, so this is written out rather than shared.
+    if(WIN32)
+        target_link_libraries(ErraSynthFX PRIVATE
+            ws2_32 advapi32 userenv ntdll shell32 ole32 bcrypt
+            sapi)
+    endif()
+endif()
