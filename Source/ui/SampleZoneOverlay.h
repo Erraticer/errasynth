@@ -2813,7 +2813,10 @@ namespace osui
             g.drawText ("ZONE MAP", band.withTrimmedLeft (kPad + 17),
                         juce::Justification::centredLeft, false);
 
-            g.setColour (kBodyText.withAlpha (0.5f));
+            //  How many zones there are, and how to leave the overlay. Both are
+            //  instructions; at 0.5 of kBodyText (2.2:1) they were the faintest
+            //  words in a header that is otherwise all headings.
+            g.setColour (kOffText);
             g.setFont (labelFont (10.0f));
             g.drawText (juce::String (table_.count()) + (table_.count() == 1 ? " zone" : " zones")
                             + "   ESC / x closes",
@@ -2939,7 +2942,9 @@ namespace osui
 
             if (hint.isNotEmpty())
             {
-                g.setColour (kBodyText.withAlpha (0.5f));
+                //  The same floor as the band's count: this is a sentence the
+                //  overlay says to the user, not a shadow of the title.
+                g.setColour (kOffText);
                 g.setFont (labelFont (9.5f));
                 g.drawText (hint, strip.withTrimmedRight (kPad),
                             juce::Justification::centredRight, false);
@@ -2966,7 +2971,10 @@ namespace osui
             auto head = band.removeFromTop (kHeadH);
             g.setColour (kHeadingBg.withAlpha (0.45f));
             g.fillRect (head);
-            g.setColour (kBodyText.withAlpha (0.55f));
+            //  Column headings over a table of numbers. A heading names its
+            //  column or the column is a guess; 0.55 of kBodyText (2.5:1) named
+            //  nothing.
+            g.setColour (kOffText);
             g.setFont (labelFont (9.5f));
             drawCell (g, head, cols[0], "NAME");
             drawCell (g, head, cols[1], "ROOT",  juce::Justification::centred, kSpinW);
@@ -3070,7 +3078,11 @@ namespace osui
                 //  The length is the one of the three that no other part of the
                 //  page shows, and it is the unit the bar is drawn in, so the
                 //  number and the bar say the same thing rather than two.
-                g.setColour (r.hasSample ? textCol : kBodyText.withAlpha (0.35f));
+                //  "no audio" is the cell's whole reading when a zone has no
+                //  sample - the row's other columns say nothing either, so this
+                //  word is the only thing that explains the empty row. 0.35 of
+                //  kBodyText was 1.9:1.
+                g.setColour (r.hasSample ? textCol : kOffText);
                 drawCell (g, row, cols[5], (r.hasSample && r.pcmRate > 0)
                                             ? juce::String (audioSecs (r), 2) + " s"
                                             : juce::String ("no audio"));

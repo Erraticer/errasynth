@@ -2,6 +2,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "Menu.h"                  // osui::menu: one way to open a popup
 #include <algorithm>
+#include <cmath>
 #include <functional>
 #include <memory>
 #include <string>
@@ -1066,7 +1067,11 @@ namespace osui
 
                 if (! picture_.isValid() && r.getWidth() > 110.0f && r.getHeight() > 34.0f)
                 {
-                    g.setColour (osui::kBodyText.withAlpha (0.30f));
+                    //  A word, not a watermark. At kBodyText 0.30 this composited
+                    //  to 1.6:1 - the corner of an empty frame carrying the only
+                    //  sentence that says why it is empty, at the threshold where
+                    //  you have to already know it is there to find it.
+                    g.setColour (osui::kOffText);
                     g.setFont (osui::labelFont (9.0f));
                     g.drawText ("no artwork", r.reduced (7.0f).toNearestInt(),
                                 juce::Justification::bottomRight, false);
@@ -2783,6 +2788,45 @@ namespace osui
             void paintHorizontal (juce::Graphics& g, juce::Rectangle<float> r,
                                   const errasynth::UserMeterInfo& m, float t)
             {
+                //  ★ Narrow column (a band of five or more meters): the three
+                //    zones do not fit, so the same three things are stacked -
+                //    name and number on one line, bar full width underneath.
+                //    Nothing is dropped: a bar with no number is a coloured
+                //    sliver, which is the very thing the old two-column band
+                //    existed to avoid.  See kStackBelow.
+                if (r.getWidth() < kStackBelow)
+                {
+                    auto area = r.reduced (7.0f, 5.0f);
+                    auto head = area.removeFromTop (12.0f);
+
+                    const auto numFont = osui::valueFont (10.0f);
+                    const auto text    = readoutText (m);
+                    const int  numW    = (int) std::ceil (osui::tabularWidth (text, numFont));
+
+                    //  Placed from the right first: if only one of the two fits,
+                    //  the reading stays.  The number is what makes a strip a
+                    //  readout; the name can be looked up in the module.
+                    if (numW > 0 && numW + 6 < head.getWidth())
+                    {
+                        g.setColour (osui::kHeadingText);
+                        osui::drawTabular (g, text, head.removeFromRight (numW).toNearestInt(),
+                                           numFont, juce::Justification::centredRight);
+                    }
+
+                    if (head.getWidth() > 12.0f)
+                    {
+                        //  Same ink and case as the wide layout's name zone -
+                        //  the column got narrower, the rank did not change.
+                        g.setColour (osui::kBodyText);
+                        g.setFont (osui::labelFont (9.5f));
+                        g.drawText (juce::String (m.label).toUpperCase(), head.toNearestInt(),
+                                    juce::Justification::centredLeft, false);
+                    }
+
+                    fillBar (g, area.reduced (0.0f, 4.0f), t);
+                    return;
+                }
+
                 const float nameW = juce::jmin (r.getWidth() * 0.34f,
                                                 juce::jmax (44.0f, 92.0f));
                 const float numW  = juce::jmin (r.getWidth() * 0.22f, 68.0f);
@@ -2794,30 +2838,54 @@ namespace osui
 
                 if (nameArea.getWidth() > 12.0f)
                 {
-                    g.setColour (osui::kBodyText.withAlpha (0.55f));
+                    //  A meter is read at a glance, and its label is what says
+                    //  which meter. 0.55 of kBodyText put it at 2.5:1, so the row
+                    //  of strips read as bars with grey noise above them.
+                    //
+                    //  ★ The plate decides the ink, and this plate is the deepest
+                    //    one in the page: kFieldBgDeep #d0d7e4. On it kOffText is
+                    //    3.90:1 - the "quiet" token is under the floor here, so
+                    //    the label takes kBodyText (5.11) and the *rank* is said
+                    //    by type instead: upper case, 9.5 Regular, above a heavy
+                    //    number. Same rule as the AI page's three inks.
+                    g.setColour (osui::kBodyText);
                     g.setFont (osui::labelFont (9.5f));
                     g.drawText (juce::String (m.label).toUpperCase(), nameArea.toNearestInt(),
                                 juce::Justification::centredLeft, false);
                 }
 
-                if (bar.getWidth() > 3.0f)
-                {
-                    const auto fill = bar.withWidth (juce::jmax (2.0f, bar.getWidth() * t));
-                    const auto base = (juce::Colour) osui::kAccentVoice.base;
-                    const auto tip  = (juce::Colour) osui::kAccentVoice.tip;
-                    g.setGradientFill (juce::ColourGradient (base, bar.getX(), bar.getCentreY(),
-                                                             tip, bar.getRight(), bar.getCentreY(),
-                                                             false));
-                    g.fillRoundedRectangle (fill, 2.0f);
-                }
+                fillBar (g, bar, t);
 
                 if (numArea.getWidth() > 24.0f)
                 {
-                    g.setColour (osui::kBodyText.withAlpha (0.7f));
-                    g.setFont (osui::valueFont (10.0f));
-                    g.drawText (readoutText (m), numArea.toNearestInt(),
-                                juce::Justification::centredRight, false);
+                    //  The reading in the value ink, at one advance per figure:
+                    //  this number is rewritten twelve times a second, and
+                    //  MiSans's digits are proportional, so a left edge that
+                    //  moves with every tick is a number that shivers. Same
+                    //  treatment as a dial's readout (ControlCells) - and the
+                    //  same split: label in bodyText, value in headingText.
+                    g.setColour (osui::kHeadingText);
+                    const auto font = osui::valueFont (10.0f);
+                    osui::drawTabular (g, readoutText (m), numArea.toNearestInt(), font,
+                                       juce::Justification::centredRight);
                 }
+            }
+
+            //  The bar itself, in both layouts: a left-to-right gradient from
+            //  the accent to its tip, filled to `t`.  One implementation, so the
+            //  two layouts cannot drift into two different-looking meters.
+            void fillBar (juce::Graphics& g, juce::Rectangle<float> bar, float t)
+            {
+                if (bar.getWidth() <= 3.0f || bar.getHeight() <= 3.0f)
+                    return;
+
+                const auto fill = bar.withWidth (juce::jmax (2.0f, bar.getWidth() * t));
+                const auto base = (juce::Colour) osui::kAccentVoice.base;
+                const auto tip  = (juce::Colour) osui::kAccentVoice.tip;
+                g.setGradientFill (juce::ColourGradient (base, bar.getX(), bar.getCentreY(),
+                                                         tip, bar.getRight(), bar.getCentreY(),
+                                                         false));
+                g.fillRoundedRectangle (fill, 2.0f);
             }
 
             // Vertical meters fill from the bottom up.  The name goes on top and
@@ -2832,7 +2900,9 @@ namespace osui
                 if (bar.getHeight() > 40.0f && bar.getWidth() > 26.0f)
                 {
                     auto nameRow = bar.removeFromTop (11.0f);
-                    g.setColour (osui::kBodyText.withAlpha (0.55f));
+                    //  The narrow variant of the label above: same word, same
+                    //  job, so it takes the same ink rather than a third weight.
+                    g.setColour (osui::kBodyText);
                     g.setFont (osui::labelFont (8.5f));
                     g.drawText (juce::String (m.label).toUpperCase(), nameRow.toNearestInt(),
                                 juce::Justification::centred, false);
@@ -2849,10 +2919,10 @@ namespace osui
                 if (bar.getHeight() > 18.0f && bar.getWidth() > 30.0f)
                 {
                     auto numRow = bar.removeFromBottom (12.0f);
-                    g.setColour (osui::kBodyText.withAlpha (0.7f));
-                    g.setFont (osui::valueFont (9.0f));
-                    g.drawText (readoutText (m), numRow.toNearestInt(),
-                                juce::Justification::centred, false);
+                    g.setColour (osui::kHeadingText);
+                    osui::drawTabular (g, readoutText (m), numRow.toNearestInt(),
+                                       osui::valueFont (9.0f),
+                                       juce::Justification::centred);
                 }
 
                 if (bar.getWidth() < 2.0f || bar.getHeight() < 4.0f)
@@ -2886,6 +2956,15 @@ namespace osui
             //  Per tick of the 12 Hz timer: ~4 ticks to fall two thirds of the
             //  way, which reads as a decay rather than as a snap.
             static constexpr float kRelease = 0.32f;
+
+            //  ★ Below this width a horizontal meter stacks its three parts
+            //    instead of placing them in three zones (see paintHorizontal).
+            //    The number that forced it: a band of nine meters across a
+            //    1032px card leaves each cell ~114px, where side by side leaves
+            //    the name 20px and the number 24px - the sliver the old
+            //    two-column band was invented to avoid.  At 170 the zones still
+            //    clear their own minimums and the bar keeps over half the cell.
+            static constexpr float kStackBelow = 170.0f;
 
             static constexpr int kTraceBudget = 6;
             int   traced_      = 0;
@@ -3446,10 +3525,17 @@ namespace osui
             }
 
             //  Meters: the ones the sidecar placed go exactly where it said, the
-            //  rest share the band two to a row.  Both paths end in setBounds on
-            //  the same component, so a meter moved by editing the sidecar and a
-            //  meter left on the band are the same widget with a different
-            //  rectangle - there is no second implementation to keep in step.
+            //  rest share one band row, one column each.  Both paths end in
+            //  setBounds on the same component, so a meter moved by editing the
+            //  sidecar and a meter left on the band are the same widget with a
+            //  different rectangle - there is no second implementation to keep
+            //  in step.
+            //
+            //  ★ The band is divided by the count rather than by a fixed number
+            //    of columns: nine meters are nine columns of ~114px, not five
+            //    rows of two.  Height stays kCellH for any count (see
+            //    meterBandRows()), and a narrow column is the meter's problem to
+            //    draw well, not the card's to grow for.
             void placeMeters (juce::Rectangle<int> contentArea, juce::Rectangle<int> band)
             {
                 if (meterWidgets_.empty())
@@ -3495,16 +3581,14 @@ namespace osui
                     return;
                 }
 
-                const int cols = juce::jmin (kMeterCols, (int) onBand.size());
-                const int rows = ((int) onBand.size() + cols - 1) / cols;
-                const int cellW = band.getWidth() / juce::jmax (1, cols);
-                const int cellH = band.getHeight() / juce::jmax (1, rows);
+                const int cols = juce::jmax (1, (int) onBand.size());
+                const int cellW = band.getWidth() / cols;
 
                 for (int k = 0; k < (int) onBand.size(); ++k)
                 {
-                    auto cell = juce::Rectangle<int> (band.getX() + (k % cols) * cellW,
-                                                      band.getY() + (k / cols) * cellH,
-                                                      cellW, cellH)
+                    auto cell = juce::Rectangle<int> (band.getX() + k * cellW,
+                                                      band.getY(),
+                                                      cellW, band.getHeight())
                                     .reduced (3, 2);
                     meterWidgets_[(size_t) onBand[(size_t) k]]->setVisible (true);
                     meterWidgets_[(size_t) onBand[(size_t) k]]->setBounds (cell);
@@ -4036,11 +4120,15 @@ namespace osui
             static constexpr int kWarnGap    = 2;
             static constexpr int kArtGap     = 10;   // grid | artwork slot
 
-            //  Meters that the sidecar did not place go on a band at the bottom
-            //  of the card, two to a row.  Two rather than eight (which is how
-            //  many dials fit) because a meter carries a name and a number, and
-            //  at a ninth of 1032px it would be a coloured sliver with neither.
-            static constexpr int kMeterCols  = 2;
+            //  ★ There is no kMeterCols any more (2026-11-22).  The band used to
+            //    be a fixed two columns, and the reason written here was sound at
+            //    the time: a meter carries a name and a number, and at a ninth of
+            //    1032px the three zones leave the name a sliver.  The conclusion
+            //    drawn from it - wrap into rows - was the wrong half: nine rows
+            //    of two is 340px of card.  The response was to teach the meter a
+            //    second layout for the narrow column (MeterWidget::
+            //    kStackBelow), where the name and the number share one line and
+            //    the bar keeps the full width.
 
             //  How much of the page colour lies between a card's backdrop and
             //  everything drawn on it.  See paint(): a readable dial and a
@@ -6302,24 +6390,29 @@ namespace osui
             //  positioned already has its rectangle, so it costs the card no
             //  height at all.
             //
+            //  ★ One row, whatever the count.  The band used to run two to a
+            //    row, so `spectral_morph`'s nine headers cost the card five
+            //    rows = 340px - the band taller than the card it hangs under.
+            //    A meter is a glance, not a panel: more of them now narrow the
+            //    columns instead of growing the card.  Read together with
+            //    placeMeters() (which divides the band by the count) and
+            //    MeterWidget::paintHorizontal() (which has a layout for the
+            //    narrow column this creates).
+            //
             //  ★ Still arithmetic, still the only source of height - a band of
             //    rows on top of cardRows(), never a rectangle read back.
             int meterBandRows() const
             {
-                int undeclared = 0;
                 for (size_t i = 0; i < meterWidgets_.size(); ++i)
                 {
                     if (meterWidgets_[i] == nullptr)
                         continue;      // 被 viz 接管了，没有条也就不占行
 
                     if (i >= canvasMeterRects_.size() || canvasMeterRects_[i].isEmpty())
-                        ++undeclared;
+                        return 1;
                 }
 
-                if (undeclared == 0)
-                    return 0;
-
-                return (undeclared + kMeterCols - 1) / kMeterCols;
+                return 0;
             }
 
             // Arithmetic rather than a constant, read from cardRows() so one

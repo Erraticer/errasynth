@@ -46,6 +46,42 @@ namespace osui
 // behind it are one "process" toggle away, so the how is available without
 // crowding out the what.
 
+// ---- the page's three inks --------------------------------------------------
+//
+//  The transcript used to rank its text by diluting one ink: ten steps of
+//  kBodyText between 0.25 and 0.92. That is not a hierarchy, because kBodyText
+//  is already the lightest rank that clears 4.5:1 on the log's own field
+//  (#d9dfea, 5.52) - every step down is a step out of legibility rather than a
+//  rank down. Measured on a card's white: 0.62 is 2.84:1, 0.48 is 2.16, 0.30 is
+//  1.57. So the pale levels were not quieter than the loud one, they were
+//  unreadable - and the ranks they were meant to express came out *inverted*:
+//  a tool's result at 0.48 sat under its own "result" label at 0.80, and a
+//  card's headline at 0.80 under its cost at 0.34's neighbour 0.92.
+//
+//  Three inks at full strength, then, and rank below that is carried by type -
+//  size, face, case, position - which is what the ranks actually differ in. A
+//  tool's cost is a number at the end of a line; it never needed to be pale to
+//  sit behind the tool's name.
+//
+//      inkPrimary  headingText   8.05 on the log's field, 9.75 on a card
+//      inkBody     bodyText      5.52 / 6.69
+//      inkMuted    offText       4.22 / 5.11
+//
+//  The same three ranks ControlCells uses (label bodyText, value headingText,
+//  unit bodyText), so a card's headline and a chip's number are one decision.
+//
+//  inkMuted is a real floor, not a "quiet" colour: it clears 4.5 on a card and
+//  on the log's own field, and it is never put on a deeper plate than kFieldBg -
+//  a surface darker than that takes inkBody. The one place alpha still says
+//  something honest is a *disabled* control, which the contrast rules exempt.
+//  The return type is the slot handle rather than a resolved Colour on purpose:
+//  `ostheme::skinColour` records *which* slot a widget took, so the skin
+//  designer can put a new value back into a live window. A juce::Colour here
+//  would have looked identical and silently dropped that record.
+inline ostheme::ThemeColour inkPrimary() { return kHeadingText; }   // a block's own name
+inline ostheme::ThemeColour inkBody()    { return kBodyText;    }   // what it says
+inline ostheme::ThemeColour inkMuted()   { return kOffText;     }   // what it cost, what it is called
+
 // ---- the frosted backdrop ---------------------------------------------------
 //
 // The message area is not a flat fill any more, and the reason is not decoration.
@@ -309,7 +345,7 @@ public:
         const float cy = r.getCentreY();
         juce::Path arrow;
         arrow.addTriangle (cx - 4.0f, cy - 1.5f, cx + 4.0f, cy - 1.5f, cx, cy + 3.0f);
-        g.setColour (kBodyText.withAlpha (highlighted ? 0.9f : 0.6f));
+        g.setColour (highlighted ? inkBody() : inkMuted());
         g.fillPath (arrow);
     }
 
@@ -1190,16 +1226,19 @@ private:
             }
             s.setColour (colourOf (kind, failed));
 
-            // The thought, in two grays: the header carries the verb and has to
+            // The thought, in two inks: the header carries the verb and has to
             // be readable enough to click, the body is reference material and
-            // stays dim enough to see past. Applied by range and only after the
-            // line above, for the reason the chevron explains underneath.
+            // sits one rank down. Two ranks and not four, and the sizes do the
+            // rest - the header is the line you see when the block is folded,
+            // the body only exists while it is open. Applied by range and only
+            // after the line above, for the reason the chevron explains
+            // underneath.
             if (thinkHeadLen > 0)
                 s.setColour (juce::Range<int> (thinkHeadStart, thinkHeadStart + thinkHeadLen),
-                             kBodyText.withAlpha (thinkingOpen ? 0.62f : 0.50f));
+                             inkBody());
             if (thinkBodyLen > 0)
                 s.setColour (juce::Range<int> (thinkBodyStart, thinkBodyStart + thinkBodyLen),
-                             kBodyText.withAlpha (0.40f));
+                             inkMuted());
 
             //  The chevron carries the accent and the sentence carries the ink.
             //
@@ -1222,7 +1261,7 @@ private:
             {
                 const int chevron = youChevron().length();
                 s.setColour (juce::Range<int> (0, chevron), kAccentVoice.base);
-                s.setColour (juce::Range<int> (chevron, s.getText().length()), kHeadingText);
+                s.setColour (juce::Range<int> (chevron, s.getText().length()), inkPrimary());
             }
             s.setLineSpacing (kind == Kind::ai ? 4.0f : 2.0f);
 
@@ -1291,10 +1330,16 @@ private:
                                 const juce::String& body, float width, bool failed)
         {
             juce::AttributedString a;
-            a.append (juce::String (label) + "   ", osui::uifont::font (osui::metrics::kFontCaption),
-                      kBodyText.withAlpha (0.30f));
+
+            // The label is a column key, so it is set as one: upper case at the
+            // caption size, in the muted ink. It used to be the same lower-case
+            // word at 0.30 - 1.57:1, which is a key nobody could find, on the
+            // one line that says which of the two blocks below is the arguments
+            // and which is the result.
+            a.append (juce::String (label).toUpperCase() + "   ",
+                      osui::uifont::font (osui::metrics::kFontCaption), inkMuted());
             a.append (body.isEmpty() ? juce::String ("-") : body, osui::uifont::font (osui::metrics::kFontTitle),
-                      failed ? kDanger.withAlpha (0.85f) : kBodyText.withAlpha (0.50f));
+                      failed ? kDanger : inkBody());
             a.setLineSpacing (2.0f);
             tl.createLayout (a, juce::jmax (40.0f, width - (float) kCardIndent - 8.0f));
             return layoutHeight (tl);
@@ -1313,12 +1358,15 @@ private:
                 return;
             }
 
+            // The card's headline: the tool's name, in the primary ink. It is
+            // the one word that says which receipt this is, and it was at 0.80
+            // (4.15:1) - below the floor, on the line a reader looks for first.
             s.append (toolName, osui::uifont::font (osui::metrics::kFontTitle),
-                      failed ? kDanger.withAlpha (0.92f) : kBodyText.withAlpha (0.80f));
+                      failed ? kDanger : inkPrimary());
 
             if (millis >= 0)
                 s.append ("   " + juce::String (millis) + " ms",
-                          osui::uifont::font (osui::metrics::kFontCaption), kBodyText.withAlpha (0.34f));
+                          osui::uifont::font (osui::metrics::kFontCaption), inkMuted());
 
             // Nothing to say and nothing happening: no arrow either. An arrow
             // with an empty brief on the other side of it is worse than the
@@ -1328,9 +1376,9 @@ private:
                 s.append (juce::String::fromUTF8 ("   \xE2\x86\x92   ")   // arrow
                               + (running ? juce::String ("running") : toolBrief),
                           osui::uifont::font (osui::metrics::kFontTitle),
-                          failed ? kDanger
-                                 : (running ? kAccentVoice.base.withAlpha (0.85f)
-                                            : kBodyText.withAlpha (0.48f)));
+                          failed  ? kDanger
+                          : running ? kAccentVoice.base
+                                    : inkBody());
         }
 
         // ---- a message's surface --------------------------------------------
@@ -1664,18 +1712,23 @@ private:
                                      }));
         }
 
+        // The two marks that say which line this is, in the same three inks as
+        // the words: a finished card's dot and caret are furniture (muted), an
+        // open one is being pointed at (body). No alpha, because these are the
+        // only affordances a closed card has and "quiet" had made them 1.69:1 -
+        // a caret you cannot see is a card that cannot be opened.
         juce::Colour stateColour() const
         {
             if (failed)  return kDanger;
-            if (running) return kAccentVoice.base.withAlpha (0.90f);
-            return kBodyText.withAlpha (0.34f);
+            if (running) return kAccentVoice.base;
+            return inkMuted();
         }
 
         juce::Colour caretColour() const
         {
-            if (failed)  return kDanger.withAlpha (0.90f);
-            if (running) return kAccentVoice.base.withAlpha (0.75f);
-            return kBodyText.withAlpha (hover ? 0.62f : 0.40f);
+            if (failed)  return kDanger;
+            if (running) return kAccentVoice.base;
+            return hover ? inkBody() : inkMuted();
         }
 
         // The raw text is what goes to the clipboard, not the rendered runs:
@@ -1783,12 +1836,12 @@ private:
         switch (kind)
         {
             case Kind::you:   return kAccentVoice.base;
-            case Kind::ai:    return kBodyText;
-            case Kind::step:  return kBodyText.withAlpha (0.42f);
-            case Kind::note:  return kBodyText.withAlpha (0.55f);
+            case Kind::ai:    return inkBody();
+            case Kind::step:  return inkMuted();      // the machinery talking
+            case Kind::note:  return inkBody();       // the page talking
             case Kind::error: return kDanger;
         }
-        return kBodyText;
+        return inkBody();
     }
 
     // Takes ownership, wires the click and the resize, and lays out - the things
@@ -2111,7 +2164,7 @@ private:
             juce::AttributedString s;
             s.append ("ErraSynth Agent",
                       osui::uifont::font (osui::metrics::kFontDisplay, true),
-                      kHeadingText);
+                      inkPrimary());
             s.setJustification (juce::Justification::centred);
 
             juce::TextLayout tl;
@@ -2124,7 +2177,7 @@ private:
                 Row::paintSurface (g, c.toFloat(), kCardBg, kBorder.withAlpha (0.45f), 8.0f);
 
             g.setFont (osui::labelFont (osui::metrics::kFontTitle));
-            g.setColour (kBodyText.withAlpha (0.78f));
+            g.setColour (inkBody());
             for (int i = 0; i < kChipCount; ++i)
                 g.drawText (chipText (i), chips[(size_t) i], juce::Justification::centred, false);
         }
@@ -2194,11 +2247,13 @@ public:
         auto r = getLocalBounds().toFloat();
 
         // Only the triangle is painted, so the button has no chrome of its own
-        // and the row keeps its flat look. Hover and press brighten it instead
-        // of boxing it.
-        auto col = kBodyText.withAlpha (isEnabled() ? 0.55f : 0.25f);
-        if (down)             col = kHeadingText;
-        else if (highlighted) col = kBodyText;
+        // and the row keeps its flat look. Hover and press move it up the ink
+        // ranks instead of boxing it - and the one alpha left on a glyph is the
+        // disabled one, which the contrast rules exempt and which says "off"
+        // rather than "less important".
+        auto col = isEnabled() ? inkMuted() : inkMuted().withAlpha (0.40f);
+        if (down)             col = inkPrimary();
+        else if (highlighted) col = inkBody();
 
         const float cx = r.getCentreX();
         const float cy = r.getCentreY();
@@ -2251,7 +2306,7 @@ public:
 
         r = r.reduced (10.0f, 8.0f);
 
-        g.setColour (kHeadingText.withAlpha (0.92f));
+        g.setColour (inkPrimary());
         g.setFont (valueFont (12.5f));
         g.drawText (juce::String (hint_.title), r.removeFromTop (17.0f),
                     juce::Justification::centredLeft, true);
@@ -2259,7 +2314,7 @@ public:
         // The body is fixed text and is laid out line by line rather than
         // wrapped: it contains a command, and a command that reflows with the
         // window width stops being copyable.
-        g.setColour (kBodyText.withAlpha (0.72f));
+        g.setColour (inkBody());
         g.setFont (labelFont (11.5f));
         const juce::String body (hint_.body);
         int y = r.getY();
@@ -2267,12 +2322,18 @@ public:
         {
             // Anything indented is the command; the same string, told apart by
             // its own leading spaces, needs no second field to say which it is.
+            //
             // It is drawn in the value face rather than a monospace one because
             // the theme has no monospace and inventing a second font family for
             // one line would be the only place in the plugin that used it.
+            //
+            // And in the primary ink rather than the accent's violet, which was
+            // the third thing saying "command" and the only one that cost
+            // something: #8f6fd8 is 3.08:1 on this panel, on the one line a
+            // first-run reader has to copy correctly. Indent and weight already
+            // say it.
             const bool isCommand = line.startsWith ("    ") && line.trim().isNotEmpty();
-            g.setColour (isCommand ? kAccentVoice.base.withAlpha (0.95f)
-                                   : kBodyText.withAlpha (0.72f));
+            g.setColour (inkPrimary());
             g.setFont (isCommand ? valueFont (11.5f) : labelFont (11.5f));
             g.drawText (line, r.getX(), y, r.getWidth(), 15, juce::Justification::centredLeft, true);
             y += 15;
@@ -2612,7 +2673,10 @@ public:
         // one thing the folded line exists to report.
         const bool configured = chatUrl_.isNotEmpty();
         auto dot = row.removeFromLeft (17).withSizeKeepingCentre (8, 8);
-        g.setColour (configured ? kAccentVoice.base : kOffText.withAlpha (0.4f));
+        // The accent stays: this is a mark, not a word, and 3.08:1 clears the
+        // 3:1 a graphic needs. What it must not be is 0.4 of the muted ink -
+        // "nothing configured" is the one thing this line exists to report.
+        g.setColour (configured ? kAccentVoice.base : inkMuted());
         g.fillEllipse (dot.toFloat());
 
         // The chevron is what is left of the affordance. "edit" was forty-two
@@ -2630,12 +2694,12 @@ public:
         const juce::String name = chatName_.isEmpty() ? juce::String ("not set") : chatName_;
         const int nameW = juce::jmin (row.getWidth(),
                                       (int) std::ceil (g.getCurrentFont().getStringWidthFloat (name)) + 4);
-        g.setColour (configured ? kHeadingText : kOffText);
+        g.setColour (configured ? inkPrimary() : inkMuted());
         g.drawText (name, row.removeFromLeft (nameW), juce::Justification::centredLeft, false);
         row.removeFromLeft (10);
 
         g.setFont (labelFont (11.5f));
-        g.setColour (kOffText.withAlpha (0.92f));
+        g.setColour (inkMuted());
         // The host without its scheme: a scheme is traffic between programs,
         // and this line is read by a person.
         juce::String host = chatUrl_;
@@ -2652,7 +2716,7 @@ public:
         const float cy = (float) chevron.getCentreY();
         juce::Path caret;
         caret.addTriangle (cx - 4.0f, cy - 1.5f, cx + 4.0f, cy - 1.5f, cx, cy + 3.0f);
-        g.setColour (kBodyText.withAlpha (hover ? 0.85f : 0.5f));
+        g.setColour (hover ? inkBody() : inkMuted());
         g.fillPath (caret);
     }
 
@@ -2707,9 +2771,9 @@ public:
         // page's main surface, so it lives in the fold with the other
         // preferences - see resized().
         process_.setButtonText ("show tool steps");
-        ostheme::skinColour (process_, juce::ToggleButton::textColourId, kBodyText, 0.8f);
+        ostheme::skinColour (process_, juce::ToggleButton::textColourId, inkBody());
         ostheme::skinColour (process_, juce::ToggleButton::tickColourId, kAccentVoice.base);
-        ostheme::skinColour (process_, juce::ToggleButton::tickDisabledColourId, kBodyText, 0.3f);
+        ostheme::skinColour (process_, juce::ToggleButton::tickDisabledColourId, inkMuted());
         process_.setToggleState (UiSettings::get().aiShowProcess(), juce::dontSendNotification);
         process_.onClick = [this]
         {

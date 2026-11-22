@@ -1776,8 +1776,13 @@ namespace osui
             //  side.
             g.setColour (osui::kHeadingText);
             g.setFont (osui::valueFont (11.0f));
-            g.drawText (formatNumber (value_), numArea_,
-                        juce::Justification::centred, false);
+            //  At one advance per figure. Centred in 44px, "-0.250" and "-0.750"
+            //  are two different widths in MiSans (the 2 is narrower than the 7),
+            //  so dragging an amount slid the whole number sideways by a pixel or
+            //  two per step - which at 11pt reads as the readout vibrating rather
+            //  than as the value changing. See osui::drawTabular (UiFont.h).
+            osui::drawTabular (g, formatNumber (value_), numArea_,
+                               osui::valueFont (11.0f), juce::Justification::centred);
         }
 
     private:

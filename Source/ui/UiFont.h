@@ -377,3 +377,116 @@ namespace osui::uifont
     /** The multiplier font() is applying, for anything that has to report it. */
     inline float currentScale() { return detail::faces().scale; }
 }
+
+namespace osui
+{
+    // ========================================================================
+    //  Figures at one advance.
+    //
+    //  MiSans Latin's digits are proportional - "1" is 40/1000 em and "0" is 63 -
+    //  so a readout that goes from 0.111 to 0.888 is a different width even
+    //  though the string is the same length. Centred, the whole number slides
+    //  sideways while a dial is dragged; right-aligned, it grows leftwards, which
+    //  is also what makes a bubble that measures itself from its text change
+    //  size mid-drag.
+    //
+    //  A tabular figure would fix this at the face, and the face cannot: JUCE
+    //  8.0.6 hard-codes hb_shape's feature list to the ligature kill-switches
+    //  (juce_Typeface.cpp:608-620), so there is no way to ask for `tnum` without
+    //  forking it. MiSans does carry the table; nothing can turn it on.
+    //
+    //  So the advance is imposed here instead: every digit is given the widest
+    //  digit's width, which is the same trade a tabular cut makes, and the
+    //  punctuation keeps its own. One character per drawText call - fine at the
+    //  eight or nine characters a readout holds, and it is already what the
+    //  preset browser's date column has been doing since 2026-11-19.
+    // ========================================================================
+    //  The widest digit in the face. Everything drawn at one advance asks this
+    //  once and reuses it: a readout is eight characters, and a digit printed
+    //  narrower than the widest would shift the ones after it.
+    inline float tabularDigitWidth (const juce::Font& font)
+    {
+        float w = 0.0f;
+        for (auto c = (juce::juce_wchar) '0'; c <= (juce::juce_wchar) '9'; ++c)
+            w = juce::jmax (w, font.getStringWidthFloat (juce::String::charToString (c)));
+        return w;
+    }
+
+    //  What drawTabular will need for this string, without drawing it - for the
+    //  callers that size a box around the number (ValueBubble::measure) and
+    //  would otherwise size it to the proportional width and watch it grow.
+    inline float tabularWidth (const juce::String& text, const juce::Font& font)
+    {
+        const float digitW = tabularDigitWidth (font);
+        float total = 0.0f;
+        for (auto p = text.getCharPointer(); ! p.isEmpty();)
+        {
+            const auto c = p.getAndAdvance();
+            total += (c >= (juce::juce_wchar) '0' && c <= (juce::juce_wchar) '9')
+                       ? digitW
+                       : font.getStringWidthFloat (juce::String::charToString (c));
+        }
+        return total;
+    }
+
+    inline void drawTabular (juce::Graphics& g, const juce::String& text,
+                             juce::Rectangle<int> area, const juce::Font& font,
+                             juce::Justification just = juce::Justification::centredLeft)
+    {
+        if (text.isEmpty())
+            return;
+
+        const float digitW = tabularDigitWidth (font);
+
+        const auto advanceOf = [digitW, &font] (juce::juce_wchar c) -> float
+        {
+            return (c >= (juce::juce_wchar) '0' && c <= (juce::juce_wchar) '9')
+                     ? digitW
+                     : font.getStringWidthFloat (juce::String::charToString (c));
+        };
+
+        float total = 0.0f;
+        for (auto p = text.getCharPointer(); ! p.isEmpty();)
+            total += advanceOf (p.getAndAdvance());
+
+        g.setFont (font);
+
+        //  Wider than the box: it would not fit at any advance, so hand it to
+        //  drawText and let the justification clip it rather than draw past the
+        //  column. (3 is the centre flag - both horizontal bits - so it is tested
+        //  before `right`, which would otherwise claim it.)
+        if (total > (float) area.getWidth())
+        {
+            g.drawText (text, area, just, false);
+            return;
+        }
+
+        float x = (float) area.getX();
+        if (just.testFlags (juce::Justification::horizontallyCentred))
+            x += ((float) area.getWidth() - total) * 0.5f;
+        else if (just.testFlags (juce::Justification::right))
+            x += (float) area.getWidth() - total;
+
+        for (auto p = text.getCharPointer(); ! p.isEmpty();)
+        {
+            const auto c = p.getAndAdvance();
+            const float w = advanceOf (c);
+
+            //  Each glyph centred in its own advance, which is what a tabular cut
+            //  does - "1" is narrower than "0" and a tabular face puts the space
+            //  on both sides of it. Left-aligning in a wide box instead leaves
+            //  "0.125" reading as "0.1 25", and the eye takes that gap for a
+            //  space rather than for a figure.
+            //
+            //  The box is one pixel wider than the advance on each side: a box
+            //  measured exactly to the advance clips the right-hand curve of a
+            //  glyph on some faces (the reason the tracked labels carry the same
+            //  slack).
+            g.drawText (juce::String::charToString (c),
+                        juce::Rectangle<float> (x - 1.0f, (float) area.getY(), w + 2.0f,
+                                                (float) area.getHeight()).toNearestInt(),
+                        juce::Justification::centred, false);
+            x += w;
+        }
+    }
+}

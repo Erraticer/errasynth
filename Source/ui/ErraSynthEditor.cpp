@@ -2832,7 +2832,12 @@ namespace osui
         for (auto* tag : { &vitalTag_, &serumTag_, &serum2Tag_, &contentTag_, &generatedTag_ })
         {
             tag->setFont (osui::labelFont (10.5f));
-            tag->setColour (juce::Label::textColourId, osui::kBodyText.withAlpha (0.62f));
+            //  These five words name the row they sit on, so they are read, not
+            //  decorative - and 0.62 of kBodyText was 3.0:1. Recorded through
+            //  skinColour rather than setColour for the reason
+            //  ControlWidgets.h's MenuCell says: a frozen colour survives a skin
+            //  change and leaves old ink under the new skin's glyphs.
+            ostheme::skinColour (*tag, juce::Label::textColourId, osui::kOffText);
             tag->setJustificationType (juce::Justification::centredRight);
             addAndMakeVisible (tag);
         }
@@ -2854,22 +2859,25 @@ namespace osui
             ed->setColour (juce::TextEditor::highlightColourId, osui::kAccentVoice.base.withAlpha (0.22f));
             ed->setColour (juce::TextEditor::highlightedTextColourId, osui::kHeadingText);
         }
-        //  0.42 rather than 0.30. The hint inside an empty path box is the only
-        //  thing naming the default location, and at 0.30 on this card's
-        //  background it measured as a smudge rather than as text - the page's
-        //  readable-text floor is 0.45, and a placeholder is allowed under it by
-        //  exactly as much as it is allowed to be secondary.
-        vitalDir_.setTextToShowWhenEmpty ("(default: Documents/Vital)", osui::kBodyText.withAlpha (0.42f));
-        serumDir_.setTextToShowWhenEmpty ("(default: Documents/Xfer/Serum Presets)", osui::kBodyText.withAlpha (0.42f));
-        serum2Dir_.setTextToShowWhenEmpty ("(default: Documents/Xfer/Serum 2 Presets)", osui::kBodyText.withAlpha (0.42f));
+        //  The hint inside an empty path box is the only thing naming where the
+        //  default lives, and it used to sit at 0.30, then at 0.42 - both under
+        //  the readable floor, on the argument that a placeholder is allowed to
+        //  be secondary. It is secondary by *disappearing* once something is
+        //  typed, not by being unreadable while it is the only text in the box.
+        //  The floor tier is the lightest ink that can be read, so that is what a
+        //  placeholder takes: 4.5:1 against the field, against the entered
+        //  value's 5.5 - a difference the eye reads as greyed, not as broken.
+        vitalDir_.setTextToShowWhenEmpty ("(default: Documents/Vital)", osui::kOffText);
+        serumDir_.setTextToShowWhenEmpty ("(default: Documents/Xfer/Serum Presets)", osui::kOffText);
+        serum2Dir_.setTextToShowWhenEmpty ("(default: Documents/Xfer/Serum 2 Presets)", osui::kOffText);
         // No "Documents/ErraSynth" in the placeholder text: on the one platform
         // where this row matters the resolved folder is not that, and a hint
         // that names the wrong folder is worse than no hint.
-        contentDir_.setTextToShowWhenEmpty ("(default: your Documents folder)", osui::kBodyText.withAlpha (0.42f));
+        contentDir_.setTextToShowWhenEmpty ("(default: your Documents folder)", osui::kOffText);
         // No path in this hint: the default is inside a tree whose location is
         // itself settable, so naming one would be wrong on the machine where the
         // row above was filled in.
-        generatedDir_.setTextToShowWhenEmpty ("(default: Generated inside the content folder)", osui::kBodyText.withAlpha (0.42f));
+        generatedDir_.setTextToShowWhenEmpty ("(default: Generated inside the content folder)", osui::kOffText);
         vitalDir_.setText (osui::UiSettings::get().vitalDir(), juce::dontSendNotification);
         serumDir_.setText (osui::UiSettings::get().serumDir(), juce::dontSendNotification);
         serum2Dir_.setText (osui::UiSettings::get().serum2Dir(), juce::dontSendNotification);
@@ -3238,7 +3246,7 @@ namespace osui
         ostheme::skinColour (field_, juce::TextEditor::highlightColourId,
                              osui::kAccentVoice.base, 0.35f);
         field_.setTextToShowWhenEmpty (
-            "What this patch is for, and how to dial it in.", osui::kOffText.withAlpha (0.55f));
+            "What this patch is for, and how to dial it in.", osui::kOffText);
 
         ostheme::skinColour (loaded_, juce::Label::textColourId, osui::kOffText);
 
@@ -3281,7 +3289,11 @@ namespace osui
         //  wider than the row, and drawText's ellipsis cut it at "first line ..."
         //  - a hint that trails off before its point is worse than none.
         g.setFont (osui::labelFont (10.0f));
-        g.setColour (osui::kOffText.withAlpha (0.62f));
+        //  A two-line hint, already wrapped because it is too long for the row -
+        //  and then drawn at 0.62 of kOffText, which is 2.9:1. A sentence that
+        //  has been made to fit has to be legible once it does; the floor tier is
+        //  what "secondary" means here, not a fraction of it.
+        g.setColour (osui::kOffText);
         g.drawFittedText ("SAVE on the bar writes this into the preset. "
                           "A Serum .fxp keeps the first line only.",
                           hint_, juce::Justification::centredLeft, 2, 1.0f);
@@ -3301,7 +3313,10 @@ namespace osui
 
             const bool over = used > kBudget;
             g.setFont (osui::labelFont (10.0f));
-            g.setColour (over ? osui::kAccentVoice.base : osui::kOffText.withAlpha (0.62f));
+            //  A byte count: a number the user is meant to act on before SAVE.
+            //  Under budget it is secondary ink, over budget the accent - and
+            //  "secondary" is kOffText, not 0.62 of it.
+            g.setColour (over ? osui::kAccentVoice.base : osui::kOffText);
             g.drawText (juce::String (used) + " / " + juce::String (kBudget)
                           + " bytes in line 1" + (over ? "  (clipped)" : ""),
                         counter_, juce::Justification::centredRight, false);
@@ -3605,7 +3620,9 @@ namespace osui
         if (bundleMode_)
         {
             g.setFont (osui::labelFont (10.5f));
-            g.setColour (osui::kBodyText.withAlpha (0.62f));
+            //  The one line on the card that says nothing is saved yet. It is an
+            //  instruction, so it takes the floor tier whole.
+            g.setColour (osui::kOffText);
             g.drawText ("nothing is written until SAVE - read the list first",
                         header_, juce::Justification::centredRight, false);
         }

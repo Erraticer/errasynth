@@ -2244,7 +2244,7 @@ namespace osui
             field_.setMultiLine (false, false);
             field_.setReturnKeyStartsNewLine (false);
             field_.setTextToShowWhenEmpty ("type a sentence, then return",
-                                           osui::kBodyText.withAlpha (0.42f));
+                                           osui::kOffText);
             field_.setFont (osui::labelFont (12.0f));
             field_.setJustification (juce::Justification::centredLeft);
             ostheme::skinColour (field_, juce::TextEditor::backgroundColourId, osui::kFieldBg);
@@ -8805,7 +8805,10 @@ namespace osui
                 g.drawText (text, area, juce::Justification::centred, false);
             }
 
-            g.setColour (osui::kBodyText.withAlpha (0.5f));
+            //  The axis's unit, and information rather than decoration: "ms"
+            //  is what tells a reader the ticks are milliseconds. It sat at 0.5
+            //  of kBodyText (2.2:1) - lighter than the ticks it explains.
+            g.setColour (osui::kOffText);
             g.drawText ("ms", strip.withTrimmedLeft (strip.getWidth() - kUnitW),
                         juce::Justification::centredRight, false);
         }
@@ -11749,7 +11752,11 @@ namespace osui
             if (r.getWidth() < size * 3.8f)
                 return;
 
-            g.setColour (osui::kOffText.withAlpha (0.60f));
+            //  Six capitals that state the pedal is off. This is the one word on
+            //  the whole picture that explains a flat plot, and it was drawn at
+            //  0.60 of kOffText - i.e. a dilution of the tier that already exists
+            //  for "this is the dimmest thing allowed to be read".
+            g.setColour (osui::kOffText);
             g.setFont (label);
             g.drawText ("BYPASS", r, juce::Justification::centred, false);
         }
@@ -12006,8 +12013,13 @@ namespace osui
                     const bool live = ! c.param.empty();
 
                     drawChipPlate (g, c.box, accent, live, i == hot, alpha);
-                    g.setColour ((live ? osui::kBodyText
-                                       : osui::kBodyText.withAlpha (0.55f))
+                    //  A reading is told from a control by its plate - the live
+                    //  one has a wash and an edge, the reading has neither - and
+                    //  the ink only has to stop shouting "press me". It does not
+                    //  have to disappear: 0.55 of kBodyText put "FREE" and "AUX"
+                    //  at 2.5:1, which is under the floor for any word at all.
+                    //  (withMultipliedAlpha stays: that is the page swap's fade.)
+                    g.setColour ((live ? osui::kBodyText : osui::kOffText)
                                      .withMultipliedAlpha (alpha));
                     g.drawText (c.text, c.box.reduced (5.0f, 0.0f),
                                 juce::Justification::centredLeft, false);
@@ -18658,8 +18670,11 @@ namespace osui
                 //  be pressed and must not look as if they can.
                 fxview::drawChipPlate (g, c.box, accent_.base, live, hot);
 
+                //  Reading versus control: the plate carries "pressable", the ink
+                //  carries "readable" - so a reading drops to the floor tier
+                //  rather than to 0.55 of body (2.5:1, under the floor).
                 g.setColour (live ? osui::kBodyText
-                                  : osui::kBodyText.withAlpha (0.55f));
+                                  : osui::kOffText);
                 g.drawText (c.text, c.box.reduced (5.0f, 0.0f),
                             juce::Justification::centredLeft, false);
             }
@@ -24388,8 +24403,11 @@ namespace osui
                 //  if it can.
                 fxview::drawChipPlate (g, c.box, accent_.base, live, hot);
 
+                //  Reading versus control: the plate carries "pressable", the ink
+                //  carries "readable" - so a reading drops to the floor tier
+                //  rather than to 0.55 of body (2.5:1, under the floor).
                 g.setColour (live ? osui::kBodyText
-                                  : osui::kBodyText.withAlpha (0.55f));
+                                  : osui::kOffText);
                 g.drawText (c.text, c.box.reduced (5.0f, 0.0f),
                             juce::Justification::centredLeft, false);
             }
@@ -27747,8 +27765,10 @@ namespace osui
 
                         //  The word sits to the right of its tick and above the
                         //  grip's own band, so the two never fight for the same
-                        //  pixels.
-                        g.setColour (osui::kBodyText.withAlpha (0.52f));
+                        //  pixels. It names the tick, so it is a label and not a
+                        //  mark: 0.52 of kBodyText (2.4:1) made four of them read
+                        //  as part of the grip's texture.
+                        g.setColour (osui::kOffText);
                         g.drawText (kTickNames[i],
                                     juce::Rectangle<float> (x + 3.0f, r.getBottom() - 18.0f,
                                                             30.0f, 12.0f),
@@ -27875,7 +27895,10 @@ namespace osui
                 static const char* const kNames[] = { "100", "1k", "10k" };
 
                 g.setFont (osui::labelFont (9.0f));
-                g.setColour (osui::kBodyText.withAlpha (0.46f));
+                //  The axis's own labels. Smaller and secondary, but a frequency
+                //  axis with unreadable numbers is an unlabelled axis: 0.46 was
+                //  2.1:1.
+                g.setColour (osui::kOffText);
 
                 for (int i = 0; i < 3; ++i)
                 {
@@ -27905,7 +27928,10 @@ namespace osui
                                 yFor (0.0), 1.0f);
 
                 g.setFont (osui::labelFont (10.0f));
-                g.setColour (osui::kBodyText.withAlpha (0.34f));
+                //  The two words that explain the dashed line under them. 0.34
+                //  of kBodyText is 1.8:1 - the pane's only sentence, drawn in the
+                //  only ink on the page that nobody could read.
+                g.setColour (osui::kOffText);
                 g.drawText (shown_.on ? "FILTER OFF" : "BYPASS", r,
                             juce::Justification::centred, false);
                 return;
