@@ -235,7 +235,13 @@ Name: "desktopicon"; Description: "{cm:DesktopIconTask}"; GroupDescription: "{cm
 ; The standalone app, with its factory modules in the Modules\ folder it looks
 ; for beside itself. The MSVC runtime DLLs come along unasked: this entry
 ; recurses into the release's Standalone\ folder, where they sit next to the exe.
+;
+; ErraSynth FX.exe is excluded. Since 2026-11-22 the shared payload carries both
+; products, so a bare Standalone\* would install the FX standalone app inside the
+; synth's {app} - an exe the user did not ask for, with no FX plug-ins beside it,
+; removed again when they uninstall the synth. The FX has its own wizard.
 Source: "{#ReleaseDir}\Standalone\*"; DestDir: "{app}"; \
+    Excludes: "ErraSynth FX.exe"; \
     Flags: ignoreversion recursesubdirs createallsubdirs
 
 ; The VST3 bundle. DestDir names the bundle folder itself, so Contents\ and
@@ -270,8 +276,13 @@ Source: "{#ReleaseDir}\VST\mascots\*"; DestDir: "{code:Vst2BaseDir}\ErraSynth\ma
 ; sits beside the build", and a hand-written list of three names would quietly
 ; ship an incomplete set the day a fourth one appears - a break that only shows
 ; up on a stranger's machine, which is the expensive kind.
+;
+; ErraSynth FX.dll is excluded too, and for a different reason: it is the other
+; product's plug-in, and VST\ now holds both. Copying it here would put an FX
+; plug-in inside the synth's VST2 folder, where uninstalling the synth would
+; take it away again.
 Source: "{#ReleaseDir}\VST\*.dll"; DestDir: "{code:Vst2BaseDir}\ErraSynth"; \
-    Excludes: "ErraSynth.dll"; Flags: ignoreversion; Check: WantVst2
+    Excludes: "ErraSynth.dll,ErraSynth FX.dll"; Flags: ignoreversion; Check: WantVst2
 
 ; The transcribe engine's model, for the VST2 build only. Standalone and VST3 get
 ; theirs from the recursive entries above; this format names its files one by
