@@ -225,6 +225,25 @@
  void SynthBase::processAudio(AudioSampleBuffer* buffer, int channels, int samples, int offset) {
    if (expired_)
      return;
+@@ -743,6 +749,18 @@
+   return nullptr;
+ }
+ 
++const vital::StereoMemory* SynthBase::getFrequencyShifterMemory() {
++  if (engine_)
++    return engine_->getFrequencyShifterMemory();
++  return nullptr;
++}
++
++int SynthBase::getFrequencyShifterMemoryRate() {
++  if (engine_)
++    return engine_->getFrequencyShifterMemoryRate();
++  return 0;
++}
++
+ vital::ModulationConnectionBank& SynthBase::getModulationBank() {
+   return engine_->getModulationBank();
+ }
 --- a/src/common/synth_base.h
 +++ b/src/common/synth_base.h
 @@ -91,6 +91,12 @@
@@ -240,6 +259,15 @@
      virtual void beginChangeGesture(const std::string& name) { }
      virtual void endChangeGesture(const std::string& name) { }
      virtual void setValueNotifyHost(const std::string& name, vital::mono_float value) { }
+@@ -117,6 +123,8 @@
+     const vital::poly_float* getOscilloscopeMemory() { return oscilloscope_memory_; }
+     const vital::StereoMemory* getAudioMemory() { return audio_memory_.get(); }
+     const vital::StereoMemory* getEqualizerMemory();
++    const vital::StereoMemory* getFrequencyShifterMemory();
++    int getFrequencyShifterMemoryRate();
+     vital::ModulationConnectionBank& getModulationBank();
+     void notifyOversamplingChanged();
+     void checkOversampling();
 --- a/src/common/synth_constants.h
 +++ b/src/common/synth_constants.h
 @@ -40,7 +40,15 @@
@@ -2896,6 +2924,281 @@
      return;
  
    background_.setColor(findColour(Skin::kBody, true));
+--- a/src/synthesis/effects/delay.cpp
++++ b/src/synthesis/effects/delay.cpp
+@@ -40,6 +40,10 @@
+     filter_gain_ = 0.0f;
+     low_pass_.reset(constants::kFullMask);
+     high_pass_.reset(constants::kFullMask);
++    damping_pass_.reset(constants::kFullMask);
++    //  Wide open, so the first block after a reset does not interpolate from
++    //  whatever the member happened to hold.
++    damping_coefficient_ = 1.0f;
+   }
+   
+   template<class MemoryType>
+@@ -65,6 +69,7 @@
+     poly_float current_filter_gain = filter_gain_;
+     poly_float current_low_coefficient = low_coefficient_;
+     poly_float current_high_coefficient = high_coefficient_;
++    poly_float current_damping_coefficient = damping_coefficient_;
+ 
+     poly_float target_frequency = input(kFrequency)->at(0);
+ 
+@@ -104,26 +109,46 @@
+     high_coefficient_ = OnePoleFilter<>::computeCoefficient(high_frequency, getSampleRate());
+ 
+     filter_gain_ = high_frequency / low_frequency + 1.0f;
++    //  Damping, on the write path now rather than only on style 5's arm.
++    //
++    //  It was dead on the four styles this module actually uses: kDamping was
++    //  read by `case kClampedDampened` and by nothing else, and no module ever
++    //  set the style that far (delay_module.cpp plugs 0..3). The knob moved, the
++    //  import carried it, and the repeats never lost a hertz.
++    //
++    //  Now every pass goes through a one-pole of its own on the way into the
++    //  ring, which is what the parameter is for: the further a repeat travels,
++    //  the darker it comes back. `kMaxDampNote` is the bright end and
++    //  `kMinDampNote` the dark one - Serum's own direction, where more damping
++    //  means less top. Vital interpolates the other way, and reversing it is
++    //  free at the middle of the knob: 0.5 lands on note 98 either way, so a
++    //  patch at the default reads the same as before.
+     poly_float damping = utils::clamp(input(kDamping)->at(0), 0.0f, 1.0f);
+-    poly_float damping_note = utils::interpolate(kMinDampNote, kMaxDampNote, damping);
++    poly_float damping_note = utils::interpolate(kMaxDampNote, kMinDampNote, damping);
+     poly_float damping_frequency = utils::midiNoteToFrequency(damping_note);
++    damping_frequency = utils::clamp(damping_frequency, 1.0f, min_nyquist);
++    damping_coefficient_ = OnePoleFilter<>::computeCoefficient(damping_frequency, getSampleRate());
+ 
+     switch (style) {
+       case kMono:
+       case kStereo:
+         process(audio_in, num_samples, current_period, current_feedback, current_filter_gain,
+-                current_low_coefficient, current_high_coefficient, current_wet, current_dry);
++                current_low_coefficient, current_high_coefficient, current_damping_coefficient,
++                current_wet, current_dry);
+         break;
+       case kPingPong:
+         processMonoPingPong(audio_in, num_samples, current_period, current_feedback, current_filter_gain,
+-                            current_low_coefficient, current_high_coefficient, current_wet, current_dry);
++                            current_low_coefficient, current_high_coefficient, current_damping_coefficient,
++                            current_wet, current_dry);
+         break;
+       case kMidPingPong:
+         processPingPong(audio_in, num_samples, current_period, current_feedback, current_filter_gain,
+-                        current_low_coefficient, current_high_coefficient, current_wet, current_dry);
++                        current_low_coefficient, current_high_coefficient, current_damping_coefficient,
++                        current_wet, current_dry);
+         break;
+       case kClampedDampened:
+-        damping_frequency = utils::clamp(damping_frequency, 1.0f, min_nyquist);
++        //  Already a one-pole of its own (low_pass_), so this arm keeps its old
++        //  shape: damping *is* the filter here rather than a loss after it.
+         low_coefficient_ = OnePoleFilter<>::computeCoefficient(damping_frequency, getSampleRate());
+         processDamped(audio_in, num_samples, current_period, current_feedback,
+                       current_low_coefficient, current_wet, current_dry);
+@@ -186,6 +211,7 @@
+                                   poly_float current_period, poly_float current_feedback,
+                                   poly_float current_filter_gain,
+                                   poly_float current_low_coefficient, poly_float current_high_coefficient,
++                                  poly_float current_damping_coefficient,
+                                   poly_float current_wet, poly_float current_dry) {
+     mono_float tick_increment = 1.0f / num_samples;
+     poly_float delta_wet = (wet_ - current_wet) * tick_increment;
+@@ -195,6 +221,7 @@
+     poly_float delta_filter_gain = (filter_gain_ - current_filter_gain) * tick_increment;
+     poly_float delta_low_coefficient = (low_coefficient_ - current_low_coefficient) * tick_increment;
+     poly_float delta_high_coefficient = (high_coefficient_ - current_high_coefficient) * tick_increment;
++    poly_float delta_damping_coefficient = (damping_coefficient_ - current_damping_coefficient) * tick_increment;
+ 
+     poly_float* dest = output()->buffer;
+ 
+@@ -205,9 +232,11 @@
+       current_filter_gain += delta_filter_gain;
+       current_low_coefficient += delta_low_coefficient;
+       current_high_coefficient += delta_high_coefficient;
++      current_damping_coefficient += delta_damping_coefficient;
+ 
+       dest[i] = tick(audio_in[i], current_period, current_feedback, current_filter_gain,
+-                     current_low_coefficient, current_high_coefficient, current_wet, current_dry);
++                     current_low_coefficient, current_high_coefficient, current_damping_coefficient,
++                     current_wet, current_dry);
+ 
+       current_period += delta_period;
+     }
+@@ -245,6 +274,7 @@
+                                           poly_float current_period, poly_float current_feedback,
+                                           poly_float current_filter_gain,
+                                           poly_float current_low_coefficient, poly_float current_high_coefficient,
++                                          poly_float current_damping_coefficient,
+                                           poly_float current_wet, poly_float current_dry) {
+     mono_float tick_increment = 1.0f / num_samples;
+     poly_float delta_wet = (wet_ - current_wet) * tick_increment;
+@@ -254,6 +284,7 @@
+     poly_float delta_filter_gain = (filter_gain_ - current_filter_gain) * tick_increment;
+     poly_float delta_low_coefficient = (low_coefficient_ - current_low_coefficient) * tick_increment;
+     poly_float delta_high_coefficient = (high_coefficient_ - current_high_coefficient) * tick_increment;
++    poly_float delta_damping_coefficient = (damping_coefficient_ - current_damping_coefficient) * tick_increment;
+ 
+     poly_float* dest = output()->buffer;
+ 
+@@ -264,9 +295,11 @@
+       current_filter_gain += delta_filter_gain;
+       current_low_coefficient += delta_low_coefficient;
+       current_high_coefficient += delta_high_coefficient;
++      current_damping_coefficient += delta_damping_coefficient;
+ 
+       dest[i] = tickPingPong(audio_in[i], current_period, current_feedback, current_filter_gain,
+-                             current_low_coefficient, current_high_coefficient, current_wet, current_dry);
++                             current_low_coefficient, current_high_coefficient, current_damping_coefficient,
++                             current_wet, current_dry);
+     
+       current_period += delta_period;
+     }
+@@ -277,6 +310,7 @@
+                                               poly_float current_period, poly_float current_feedback,
+                                               poly_float current_filter_gain,
+                                               poly_float current_low_coefficient, poly_float current_high_coefficient,
++                                              poly_float current_damping_coefficient,
+                                               poly_float current_wet, poly_float current_dry) {
+     mono_float tick_increment = 1.0f / num_samples;
+     poly_float delta_wet = (wet_ - current_wet) * tick_increment;
+@@ -286,6 +320,7 @@
+     poly_float delta_filter_gain = (filter_gain_ - current_filter_gain) * tick_increment;
+     poly_float delta_low_coefficient = (low_coefficient_ - current_low_coefficient) * tick_increment;
+     poly_float delta_high_coefficient = (high_coefficient_ - current_high_coefficient) * tick_increment;
++    poly_float delta_damping_coefficient = (damping_coefficient_ - current_damping_coefficient) * tick_increment;
+ 
+     poly_float* dest = output()->buffer;
+ 
+@@ -296,9 +331,11 @@
+       current_filter_gain += delta_filter_gain;
+       current_low_coefficient += delta_low_coefficient;
+       current_high_coefficient += delta_high_coefficient;
++      current_damping_coefficient += delta_damping_coefficient;
+ 
+       dest[i] = tickMonoPingPong(audio_in[i], current_period, current_feedback, current_filter_gain,
+-                                 current_low_coefficient, current_high_coefficient, current_wet, current_dry);
++                                 current_low_coefficient, current_high_coefficient, current_damping_coefficient,
++                                 current_wet, current_dry);
+ 
+       current_period += delta_period;
+     }
+@@ -326,12 +363,17 @@
+   force_inline poly_float Delay<MemoryType>::tick(poly_float audio_in, poly_float period, poly_float feedback,
+                                                   poly_float filter_gain, poly_float low_coefficient,
+                                                   poly_float high_coefficient,
++                                                  poly_float damping_coefficient,
+                                                   poly_float wet, poly_float dry) {
+     poly_float read = memory_->get(period);
+     poly_float write_raw_value = saturateLarge(audio_in + read * feedback);
+     poly_float low_pass_result = low_pass_.tickBasic(write_raw_value * filter_gain, low_coefficient);
+     poly_float second_pass_result = high_pass_.tickBasic(low_pass_result, high_coefficient);
+-    memory_->push(low_pass_result - second_pass_result);
++    poly_float band = low_pass_result - second_pass_result;
++    //  What goes back into the ring, not what comes out of it: a repeat is
++    //  filtered once per lap, which is why the picture can draw the nth repeat
++    //  as this response raised to n.
++    memory_->push(damping_pass_.tickBasic(band, damping_coefficient));
+     return dry * audio_in + wet * read;
+   }
+ 
+@@ -350,12 +392,14 @@
+   force_inline poly_float Delay<MemoryType>::tickPingPong(poly_float audio_in, poly_float period, poly_float feedback,
+                                                           poly_float filter_gain, poly_float low_coefficient,
+                                                           poly_float high_coefficient,
++                                                          poly_float damping_coefficient,
+                                                           poly_float wet, poly_float dry) {
+     poly_float read = memory_->get(period);
+     poly_float write_raw_value = utils::swapStereo(saturateLarge(audio_in + read * feedback));
+     poly_float low_pass_result = low_pass_.tickBasic(write_raw_value * filter_gain, low_coefficient);
+     poly_float second_pass_result = high_pass_.tickBasic(low_pass_result, high_coefficient);
+-    memory_->push(low_pass_result - second_pass_result);
++    poly_float band = low_pass_result - second_pass_result;
++    memory_->push(damping_pass_.tickBasic(band, damping_coefficient));
+     return dry * audio_in + wet * read;
+   }
+ 
+@@ -364,13 +408,15 @@
+                                                               poly_float feedback,
+                                                               poly_float filter_gain, poly_float low_coefficient,
+                                                               poly_float high_coefficient,
++                                                              poly_float damping_coefficient,
+                                                               poly_float wet, poly_float dry) {
+     poly_float read = memory_->get(period);
+     poly_float mono_in = (audio_in + utils::swapStereo(audio_in)) * (1.0f / kSqrt2) & constants::kLeftMask;
+     poly_float write_raw_value = utils::swapStereo(saturateLarge(mono_in + read * feedback));
+     poly_float low_pass_result = low_pass_.tickBasic(write_raw_value * filter_gain, low_coefficient);
+     poly_float second_pass_result = high_pass_.tickBasic(low_pass_result, high_coefficient);
+-    memory_->push(low_pass_result - second_pass_result);
++    poly_float band = low_pass_result - second_pass_result;
++    memory_->push(damping_pass_.tickBasic(band, damping_coefficient));
+     return dry * audio_in + wet * read;
+   }
+ 
+--- a/src/synthesis/effects/delay.h
++++ b/src/synthesis/effects/delay.h
+@@ -95,6 +95,7 @@
+       void process(const poly_float* audio_in, int num_samples,
+                    poly_float current_period, poly_float current_feedback, poly_float current_filter_gain,
+                    poly_float current_low_coefficient, poly_float current_high_coefficient,
++                   poly_float current_damping_coefficient,
+                    poly_float current_wet, poly_float current_dry);
+ 
+       void processDamped(const poly_float* audio_in, int num_samples,
+@@ -105,11 +106,13 @@
+       void processPingPong(const poly_float* audio_in, int num_samples,
+                            poly_float current_period, poly_float current_feedback, poly_float current_filter_gain,
+                            poly_float current_low_coefficient, poly_float current_high_coefficient,
++                           poly_float current_damping_coefficient,
+                            poly_float current_wet, poly_float current_dry);
+ 
+       void processMonoPingPong(const poly_float* audio_in, int num_samples,
+                                poly_float current_period, poly_float current_feedback, poly_float current_filter_gain,
+                                poly_float current_low_coefficient, poly_float current_high_coefficient,
++                               poly_float current_damping_coefficient,
+                                poly_float current_wet, poly_float current_dry);
+ 
+       poly_float tickCleanUnfiltered(poly_float audio_in, poly_float period, poly_float feedback,
+@@ -120,6 +123,7 @@
+ 
+       poly_float tick(poly_float audio_in, poly_float period, poly_float feedback,
+                       poly_float filter_gain, poly_float low_coefficient, poly_float high_coefficient,
++                      poly_float damping_coefficient,
+                       poly_float wet, poly_float dry);
+ 
+       poly_float tickDamped(poly_float audio_in, poly_float period,
+@@ -128,10 +132,12 @@
+ 
+       poly_float tickPingPong(poly_float audio_in, poly_float period, poly_float feedback,
+                               poly_float filter_gain, poly_float low_coefficient, poly_float high_coefficient,
++                              poly_float damping_coefficient,
+                               poly_float wet, poly_float dry);
+ 
+       poly_float tickMonoPingPong(poly_float audio_in, poly_float period, poly_float feedback,
+                                   poly_float filter_gain, poly_float low_coefficient, poly_float high_coefficient,
++                                  poly_float damping_coefficient,
+                                   poly_float wet, poly_float dry);
+ 
+     protected:
+@@ -147,10 +153,17 @@
+       poly_float low_coefficient_;
+       poly_float high_coefficient_;
+       poly_float filter_gain_;
++      poly_float damping_coefficient_;
+ 
+       OnePoleFilter<> low_pass_;
+       OnePoleFilter<> high_pass_;
+ 
++      //  The damping's own state. Separate from low_pass_ because that one is
++      //  the band's upper edge: sharing it would make the damping coefficient
++      //  and the filter coefficient the same filter's two settings, and every
++      //  cutoff change would step the damping (and the other way round).
++      OnePoleFilter<> damping_pass_;
++
+       JUCE_LEAK_DETECTOR(Delay)
+   };
+ 
 --- /dev/null
 +++ b/src/synthesis/effects/frequency_shifter.cpp
 @@ -0,0 +1,325 @@
@@ -3499,7 +3802,66 @@
  #include "compressor_module.h"
  #include "flanger_module.h"
  #include "phaser_module.h"
-@@ -256,8 +260,12 @@
+@@ -27,17 +31,25 @@
+ #include "operators.h"
+ #include "reorderable_effect_chain.h"
+ #include "value_switch.h"
++// OpenSynth fork patch: the slot table the FX product needs to make its MODULES
++// page work.  See the note where it is created in init().
++#include "user_module_rack.h"
+ 
+ namespace vital {
+ 
+   SoundEngine::SoundEngine() : SynthModule(0, 1), modulation_handler_(nullptr), 
+-                               last_oversampling_amount_(-1), last_sample_rate_(-1), peak_meter_(nullptr) {
++                               last_oversampling_amount_(-1), last_sample_rate_(-1),
++                               peak_meter_(nullptr), slots_rack_(nullptr) {
+     init();
+     bps_ = data_->controls["beats_per_minute"];
+     modulation_processors_.reserve(kMaxModulationConnections);
+   }
+ 
+   SoundEngine::~SoundEngine() {
++    // OpenSynth fork patch: drop the lookup entry before the router destroys the
++    // rack, so no host can be handed a rack that is mid-destruction.  Same order
++    // as the synth engine's destructor.
++    unregisterUserModuleRack(this);
+     modulation_handler_->prepareDestroy();
+   }
+ 
+@@ -130,6 +142,31 @@
+     addProcessor(clamp);
+     clamp->useOutput(output());
+ 
++    // OpenSynth fork patch -- user module slot table (FX product).
++    //
++    // This engine has no audio path for a rack to sit on: the FX processor drives
++    // the wasm chain itself, after the effect chain (Source/PluginProcessor.cpp,
++    // processBlockFx).  What it does NOT have is the 64 user_mod_<k>_param_<j>
++    // destinations, and those are created by UserModuleRack's constructor -
++    // without them the MODULES page is inert: a knob writes a control that does
++    // not exist and snaps back, a dragged LFO finds no destination and draws no
++    // line.
++    //
++    // A rack with no chain and no audio input is exactly that table, so it is
++    // parented as a submodule here.  Deliberately NOT addProcessor()'d: its
++    // process() would take the (absent) audio input and write silence to an
++    // output nobody reads, and its processWithInput is what the FX build must
++    // not run - the same chain must not be processed twice, or every module LFO
++    // and delay in it would run at double speed.  The processor ticks it with
++    // processSlotsOnly() instead.
++    //
++    // Placement matters twice over: it has to happen inside init() because
++    // SynthBase caches engine_->getControls() once, in its own constructor -
++    // a rack added later would never reach the editor's control map.
++    slots_rack_ = new UserModuleRack();
++    addSubmodule(slots_rack_);
++    registerUserModuleRack(this, slots_rack_);
++
+     SynthModule::init();
+     disableUnnecessaryModSources();
+     setOversamplingAmount(kDefaultOversamplingAmount, kDefaultSampleRate);
+@@ -256,8 +293,12 @@
      modulation_handler_->allNotesOff(sample);
    }
  
@@ -3513,7 +3875,7 @@
    }
  
    void SoundEngine::allNotesOffRange(int sample, int from_channel, int to_channel) {
-@@ -288,6 +296,16 @@
+@@ -288,6 +329,16 @@
      modulation_handler_->setZonedPitchWheel(value, from_channel, to_channel);
    }
  
@@ -3532,7 +3894,15 @@
    }
 --- a/src/synthesis/effects_engine/sound_engine.h
 +++ b/src/synthesis/effects_engine/sound_engine.h
-@@ -68,6 +68,12 @@
+@@ -31,6 +31,7 @@
+   class StereoMemory;
+   class SynthLfo;
+   class Upsampler;
++  class UserModuleRack;
+   class Value;
+   class ValueSwitch;
+   class Wavetable;
+@@ -68,12 +69,26 @@
        void setModWheelAllChannels(mono_float value);
        void setPitchWheel(mono_float value, int channel);
        void setZonedPitchWheel(mono_float value, int from_channel, int to_channel);
@@ -3545,6 +3915,33 @@
        void disableUnnecessaryModSources();
        void enableModSource(const std::string& source);
        void disableModSource(const std::string& source);
+       bool isModSourceEnabled(const std::string& source);
+       const StereoMemory* getEqualizerMemory();
+ 
++      //  OpenSynth fork patch.  Declared in both SoundEngine headers, defined
++      //  only in synth_engine/sound_engine.cpp - the implementation the binary
++      //  actually links (see the note there). synth_base.cpp sees *this* header,
++      //  so a declaration only in the other one fails to compile, and an
++      //  out-of-line definition here would collide with it at link time.
++      const StereoMemory* getFrequencyShifterMemory();
++      int getFrequencyShifterMemoryRate();
++
+       void setBpm(mono_float bpm);
+       void setAftertouch(mono_float note, mono_float value, int sample, int channel);
+       void setChannelAftertouch(int channel, mono_float value, int sample);
+@@ -109,6 +124,12 @@
+       Value* legato_;
+       PeakMeter* peak_meter_;
+ 
++      //  OpenSynth fork patch (FX product): the user module slot table, without
++      //  the audio path the synth's rack has.  Owned by the router as a
++      //  submodule, so it dies with it; unregistered in ~SoundEngine() first so
++      //  no host is ever handed a rack that is mid-destruction.
++      UserModuleRack* slots_rack_;
++
+       CircularQueue<Processor*> modulation_processors_;
+ 
+       JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SoundEngine)
 --- a/src/synthesis/framework/voice_handler.cpp
 +++ b/src/synthesis/framework/voice_handler.cpp
 @@ -213,7 +213,8 @@
@@ -3826,7 +4223,7 @@
  } // namespace vital
 --- /dev/null
 +++ b/src/synthesis/modules/frequency_shifter_module.cpp
-@@ -0,0 +1,157 @@
+@@ -0,0 +1,166 @@
 +/* Copyright 2013-2019 Matt Tytel
 + *
 + * vital is free software: you can redistribute it and/or modify
@@ -3893,7 +4290,8 @@
 +    }
 +  } // namespace
 +
-+  FrequencyShifterModule::FrequencyShifterModule() : SynthModule(0, 1), shifter_(nullptr) { }
++  FrequencyShifterModule::FrequencyShifterModule() : SynthModule(0, 1), shifter_(nullptr),
++                                                     audio_memory_(std::make_shared<StereoMemory>(kAudioMemorySamples)) { }
 +
 +  FrequencyShifterModule::~FrequencyShifterModule() { }
 +
@@ -3943,6 +4341,7 @@
 +  void FrequencyShifterModule::setSampleRate(int sample_rate) {
 +    SynthModule::setSampleRate(sample_rate);
 +    shifter_->setSampleRate(sample_rate);
++    memory_rate_ = shifter_->getSampleRate();
 +    fxTrace("setSampleRate(" + std::to_string(sample_rate) +
 +            ")  module_rate=" + std::to_string(getSampleRate()) +
 +            " oversample=" + std::to_string(getOversampleAmount()) +
@@ -3963,6 +4362,7 @@
 +    // at 192000 while the chain handed it 96 kHz audio, and every shift came out
 +    // exactly half (a +700 Hz request measured +350 Hz).
 +    SynthModule::setOversampleAmount(oversample);
++    memory_rate_ = shifter_->getSampleRate();
 +    fxTrace("setOversampleAmount(" + std::to_string(oversample) +
 +            ")  module_rate=" + std::to_string(getSampleRate()) +
 +            " shifter_rate=" + std::to_string(shifter_->getSampleRate()));
@@ -3980,13 +4380,19 @@
 +      ++traced_calls;
 +    }
 +
++    //  The picture's background: this block before the shifter has moved it.
++    //  Pushed first, because everything below is what the picture is supposed
++    //  to be an answer about.
++    for (int i = 0; i < num_samples; ++i)
++      audio_memory_->push(audio_in[i]);
++
 +    SynthModule::process(num_samples);
 +    shifter_->processWithInput(audio_in, num_samples);
 +  }
 +} // namespace vital
 --- /dev/null
 +++ b/src/synthesis/modules/frequency_shifter_module.h
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,72 @@
 +/* Copyright 2013-2019 Matt Tytel
 + *
 + * vital is free software: you can redistribute it and/or modify
@@ -4005,6 +4411,7 @@
 +
 +#pragma once
 +
++#include "memory.h"
 +#include "synth_constants.h"
 +#include "synth_module.h"
 +
@@ -4030,8 +4437,30 @@
 +      void processWithInput(const poly_float* audio_in, int num_samples) override;
 +      Processor* clone() const override { return new FrequencyShifterModule(*this); }
 +
++      /// OpenSynth fork patch.  The signal arriving at this effect, kept for
++      /// the page's picture.
++      ///
++      /// It has to be the *input* and not the chain's output: a frequency
++      /// shifter moves every partial by the same number of hertz, so the
++      /// output spectrum is the input spectrum displaced.  Drawn behind the
++      /// teeth it would say the same thing twice, and the one question the
++      /// picture exists to answer - "where was my sound before this moved it"
++      /// - would be the only one it could not.
++      ///
++      /// Same shape as EqualizerModule's: a StereoMemory the chain hands up to
++      /// the editor, written once per block on the audio thread, read by the
++      /// FFT on the message thread.  The rate is published with it because the
++      /// module runs oversampled - labelling this buffer with the engine's rate
++      /// puts every bin an octave out, which is the mistake equalizer_module.h
++      /// documents at length.
++      const StereoMemory* getAudioMemory() const { return audio_memory_.get(); }
++      int getMemoryRate() const { return memory_rate_; }
++
 +    protected:
 +      FrequencyShifter* shifter_;
++
++      std::shared_ptr<StereoMemory> audio_memory_;
++      int memory_rate_ = 0;
 +
 +      JUCE_LEAK_DETECTOR(FrequencyShifterModule)
 +  };
@@ -4072,7 +4501,117 @@
  #include "phaser_module.h"
  #include "reverb_module.h"
  #include "synth_strings.h"
-@@ -103,6 +104,14 @@
+@@ -37,7 +38,8 @@
+         kNumInputs
+       };
+ 
+-      FilterFxModule(const Output* keytrack) : SynthModule(kNumInputs, 1) {
++      FilterFxModule(const Output* keytrack) : SynthModule(kNumInputs, 1),
++                                               silent_samples_(0), ring_gain_(1.0f) {
+         filter_ = new FilterModule("filter_fx");
+         filter_->setCreateOnValue(false);
+         filter_->setMono(true);
+@@ -50,7 +52,69 @@
+ 
+       void processWithInput(const poly_float* audio_in, int num_samples) override {
+         utils::copyBuffer(input_.buffer, audio_in, num_samples);
++
++        //  ---- the pedal's own ring, retired when the music stops -----------
++        //
++        //  Every filter in this engine self-oscillates at the top of its
++        //  resonance travel, and that is the filter working as designed: a
++        //  voltage-controlled filter with enough feedback *is* an oscillator.
++        //  Inside a voice it costs nothing, because the voice's envelope ends
++        //  and the filter is reset with it.
++        //
++        //  This pedal is not inside a voice. It sits on the sum, downstream of
++        //  every envelope, so nothing ever damps it again. Measured on the
++        //  installed build 2026-11-20 (docs/G3_MEASUREMENTS.md §29): with the
++        //  amp envelope set to silence itself, F.FX at resonance 1.0 leaves a
++        //  tone at the cutoff that is *as loud as the note* - tail -20.3dBFS
++        //  against a peak of -20.1dBFS - unchanged over two seconds; at cutoff
++        //  midi 136 it sings at 19.9kHz. That is what "the sound will not
++        //  stop" was.
++        //
++        //  So the pedal may sing while it is being played, and it may not keep
++        //  singing a third of a second after its input went quiet: by then
++        //  everything coming out of it is its own oscillator and not music.
++        //  That threshold is not a matter of taste - the longest linear ring
++        //  this filter can make is Q/(pi*f), and at 260Hz even Q=50 is over in
++        //  60ms. 300ms of silence can only be an oscillator.
++        //
++        //  Not applied to the filter *sections* (filter_1/2): those are
++        //  FilterModule, not this wrapper, and there the voice's own reset is
++        //  the envelope. This class is the F.FX pedal and nothing else.
++        const mono_float level = peakLevel (audio_in, num_samples);
++
++        if (level > kSilentLevel) {
++          silent_samples_ = 0;
++          ring_gain_ = 1.0f;      // the state was reset, so its output is silence
++        }
++        else
++          //  Capped: the count only ever has to reach kSilentSeconds, and a
++          //  pedal left silent for a day should not be able to overflow it.
++          silent_samples_ = utils::imin(silent_samples_ + num_samples, 1 << 24);
++
++        //  Nothing to multiply once the fade has landed: skipping the filter is
++        //  both cheaper and the only way to guarantee a silent buffer when the
++        //  filter would otherwise restart its oscillation from rounding noise.
++        if (ring_gain_ <= 0.0f) {
++          utils::zeroBuffer(output()->buffer, num_samples);
++          return;
++        }
++
+         filter_->process(num_samples);
++
++        const int rate = getSampleRate() * utils::imax (1, getOversampleAmount());
++        if (silent_samples_ < (int) (rate * kSilentSeconds))
++          return;
++
++        const mono_float step = 1.0f / (mono_float) utils::imax (1, (int) (rate * kFadeSeconds));
++        poly_float* audio_out = output()->buffer;
++
++        for (int i = 0; i < num_samples; ++i) {
++          ring_gain_ = utils::max(0.0f, ring_gain_ - step);
++          audio_out[i] *= ring_gain_;
++        }
++
++        if (ring_gain_ <= 0.0f)
++          filter_->hardReset();
+       }
+ 
+       void setOversampleAmount(int oversampling) override {
+@@ -59,12 +123,29 @@
+       }
+ 
+     private:
++      //  -80dBFS: a level no note reaches, and no ring survives at, while a
++      //  self-oscillator sits at -20.
++      static constexpr mono_float kSilentLevel = 1.0e-4f;
++      static constexpr mono_float kSilentSeconds = 0.30f;
++      static constexpr mono_float kFadeSeconds = 0.03f;
++
++      static mono_float peakLevel(const poly_float* audio, int num_samples) {
++        poly_float peak = 0.0f;
++        for (int i = 0; i < num_samples; ++i)
++          peak = utils::max(peak, poly_float::abs(audio[i]));
++        return utils::max(peak[0], peak[1]);
++      }
++
+       FilterModule* filter_;
+       Output input_;
++
++      int silent_samples_;
++      mono_float ring_gain_;
+   };
+ 
+   ReorderableEffectChain::ReorderableEffectChain(const Output* beats_per_second, const Output* keytrack) :
+       vital::SynthModule(kNumInputs, 1), equalizer_memory_(nullptr),
++      frequency_shifter_module_(nullptr),
+       beats_per_second_(beats_per_second), keytrack_(keytrack), last_order_(0.0f) {
+     for (int i = 0; i < constants::kNumEffects; ++i) {
+       SynthModule* effect_module = createEffectModule(i);
+@@ -103,6 +184,15 @@
          return new PhaserModule(beats_per_second_);
        case constants::kReverb:
          return new ReverbModule();
@@ -4083,10 +4622,57 @@
 +      // needs that encoding revisited first.  See load_save.cpp for the
 +      // 9 -> 10 migration that the new count needs.
 +      case constants::kFrequencyShifter:
-+        return new FrequencyShifterModule();
++        frequency_shifter_module_ = new FrequencyShifterModule();
++        return frequency_shifter_module_;
        default:
          return nullptr;
      }
+@@ -147,4 +237,12 @@
+     for (int i = 0; i < constants::kNumEffects; ++i)
+       effects_[i]->correctToTime(seconds);
+   }
++
++  const StereoMemory* ReorderableEffectChain::getFrequencyShifterMemory() {
++    return frequency_shifter_module_ ? frequency_shifter_module_->getAudioMemory() : nullptr;
++  }
++
++  int ReorderableEffectChain::getFrequencyShifterMemoryRate() {
++    return frequency_shifter_module_ ? frequency_shifter_module_->getMemoryRate() : 0;
++  }
+ } // namespace vital
+--- a/src/synthesis/modules/reorderable_effect_chain.h
++++ b/src/synthesis/modules/reorderable_effect_chain.h
+@@ -22,6 +22,7 @@
+ 
+ namespace vital {
+ 
++  class FrequencyShifterModule;
+   class StereoMemory;
+ 
+   class ReorderableEffectChain : public SynthModule {
+@@ -44,10 +45,22 @@
+       SynthModule* getEffect(constants::Effect effect) { return effects_[effect]; }
+       const StereoMemory* getEqualizerMemory() { return equalizer_memory_; }
+ 
++      /// OpenSynth fork patch.  The block arriving at the frequency shifter,
++      /// before this chain moved it (see FrequencyShifterModule::getAudioMemory).
++      /// Null until the shifter's slot has been created - callers treat null as
++      /// "nothing to draw".
++      ///
++      /// Out of line, and holding the module rather than the buffer: the rate
++      /// the buffer has to be labelled with is only known once setSampleRate
++      /// has reached the module, which is after createEffectModule returns.
++      const StereoMemory* getFrequencyShifterMemory();
++      int getFrequencyShifterMemoryRate();
++
+     protected:
+       SynthModule* createEffectModule(int index);
+ 
+       const StereoMemory* equalizer_memory_;
++      FrequencyShifterModule* frequency_shifter_module_;
+       const Output* beats_per_second_;
+       const Output* keytrack_;
+       SynthModule* effects_[constants::kNumEffects];
 --- a/src/synthesis/modules/reverb_module.cpp
 +++ b/src/synthesis/modules/reverb_module.cpp
 @@ -40,6 +40,9 @@
@@ -4151,7 +4737,7 @@
      addSubmodule(producers_);
 --- /dev/null
 +++ b/src/synthesis/modules/user_module_rack.cpp
-@@ -0,0 +1,335 @@
+@@ -0,0 +1,397 @@
 +/* Copyright 2013-2019 Matt Tytel
 + *
 + * vital is free software: you can redistribute it and/or modify
@@ -4172,6 +4758,7 @@
 +
 +#include "common.h"
 +#include "poly_utils.h"
++#include "synth_parameters.h"
 +#include "value_switch.h"
 +
 +#include <mutex>
@@ -4210,6 +4797,12 @@
 +                                 "_param_" + std::to_string(p + 1);
 +        createBaseModControl(name);
 +
++        // The number that control was just born with.  Kept so pushSlotValues()
++        // can tell "nobody has ever written this slot" (still at the default)
++        // from "somebody wrote it" on the very first block it sees - see the
++        // slot_default_ note in the header.
++        slot_default_[m][p] = Parameters::getDetails(name).default_value;
++
 +        // Taken from the map createBaseModControl() just filled rather than cast
 +        // down from its return value: the map is already typed ValueSwitch*, so
 +        // this needs no dynamic_cast and therefore no RTTI.  A name that somehow
@@ -4225,18 +4818,73 @@
 +    for (int m = 0; m < kSlotModuleCount; ++m) {
 +      for (int p = 0; p < kSlotParamCount; ++p) {
 +        ValueSwitch* slot = slot_switch_[m][p];
-+        // 0 means "showing the base value", i.e. no modulator attached: skip.
-+        // See the table note in the header for why this is the whole design and
-+        // not a shortcut.
-+        if (slot == nullptr || slot->value() <= 0.5f)
++        if (slot == nullptr)
 +          continue;
 +
-+        // The switch's output buffer aliases whichever Source is live, so this
-+        // read is base + sum(modulation) without a second processor to tick.
++        // Which branch is live is the switch's own value, NOT "does a
++        // connection exist".  That distinction is the whole bug this fixes:
++        // an LFO that gets disabled (or a modulator wired up but idle) leaves
++        // its ModulationConnection in the list while the switch has already
++        // flipped back to 0, so anything asking getNumModulations() still sees
++        // "modulated" and nothing ever pushes the base value back.
++        const bool modulated = slot->value() > 0.5f;
++
 +        const Output* out = slot->output(ValueSwitch::kSwitch);
-+        if (out == nullptr)
++        if (out == nullptr) {
++          slot_was_modulated_[m][p] = modulated;
 +          continue;
-+        chain->setParameter(m, p, out->buffer[0][0]);
++        }
++
++        // On 1 this is base + sum(modulation); on 0 it IS the base control's own
++        // buffer.  One read covers both, which is why the branches below never
++        // reach for the base separately.
++        const float value = out->buffer[0][0];
++
++        if (modulated) {
++          chain->setParameter(m, p, value);
++        }
++        else if (slot_was_modulated_[m][p]) {
++          // ★ Falling edge: the modulator stopped.  Pushing the base once, here,
++          //   is what keeps the wasm parameter from freezing at whatever value
++          //   the LFO happened to be at when it died.  It has to happen on the
++          //   audio thread and immediately - the UI only ticks at 12 Hz, and a
++          //   module left screaming at the last LFO value for 80 ms is a click
++          //   the player hears, while the 12 Hz path is only there to repaint
++          //   the dial.
++          chain->setParameter(m, p, value);
++        }
++        else if (! slot_base_seen_[m][p]) {
++          // ★ First sighting of an idle slot.  Push only when the control has
++          //   left the number it was created with: a slot nobody has written is
++          //   still at the table's default (0 for every user_mod_*), and
++          //   pushing that would bend a correctly loaded module down to its
++          //   minimum before the editor ever opens.  A control that is anywhere
++          //   else has been written by somebody - a host replaying a lane before
++          //   the editor exists, a restored project, the control port - and that
++          //   intent has to reach the module.
++          if (value != slot_default_[m][p])
++            chain->setParameter(m, p, value);
++        }
++        else if (value != slot_last_base_[m][p]) {
++          // ★ The base moved with no modulator attached.  This is the only path
++          //   DAW automation has into a module: a host writes the control, never
++          //   the wasm parameter.  The editor's own knob is the one writer that
++          //   also calls host_.setParameter directly, and every other one
++          //   (automation lane, recorded lane, a project replayed into the
++          //   plugin, the control port) used to change nothing audible - the
++          //   dial moved, the block moved with it, the sound stood still.
++          //
++          //   Exact inequality, on purpose: the value comes from a control
++          //   buffer that is either rewritten or left alone, so "different" is a
++          //   real edit and not float drift.  A control that smooths moves a
++          //   little every block, and being pushed a little every block is
++          //   exactly the ramp it was written to produce.
++          chain->setParameter(m, p, value);
++        }
++
++        slot_last_base_[m][p] = value;
++        slot_base_seen_[m][p] = true;
++        slot_was_modulated_[m][p] = modulated;
 +      }
 +    }
 +  }
@@ -4489,7 +5137,7 @@
 +} // namespace vital
 --- /dev/null
 +++ b/src/synthesis/modules/user_module_rack.h
-@@ -0,0 +1,266 @@
+@@ -0,0 +1,333 @@
 +/* Copyright 2013-2019 Matt Tytel
 + *
 + * vital is free software: you can redistribute it and/or modify
@@ -4677,6 +5325,33 @@
 +      void setOversampleAmount(int oversampling) override;
 +      void reset(poly_mask reset_mask) override;
 +
++      //  ErraSynth FX: the slot table without the audio.
++      //
++      //  The effect build links effects_engine, which has no rack, and its
++      //  processor drives the wasm chain itself after the effect chain.  But the
++      //  64 user_mod_<k>_param_<j> destinations are created by this rack, and
++      //  without them the MODULES page is inert in that product: its knobs write
++      //  a control nobody reads (the value snaps back on the next paint) and a
++      //  dragged LFO has no destination to connect to (no line, no connection).
++      //
++      //  So effects_engine parents a rack as a submodule - getControls(),
++      //  getMonoModulationDestination() and getMonoModulationDestinations() all
++      //  recurse into sub_modules, which is what makes the names visible to the
++      //  host, the mod system and the editor - but does NOT addProcessor() it:
++      //  process() would write silence over audio it was never given.  The host
++      //  ticks it instead, once per block, right before it drives the chain.
++      //
++      //  SynthModule::process is the walk over the control-rate processors the
++      //  slots are built from (the qualified name resolves to
++      //  ProcessorRouter::process, since SynthModule declares no process of its
++      //  own - same reason processWithInput() spells it that way).  pushSlotValues
++      //  is what turns those into wasm parameters.
++      void processSlotsOnly(int num_samples) {
++        SynthModule::process(num_samples);
++        if (UserModuleChain* chain = chain_.load(std::memory_order_acquire))
++          pushSlotValues(chain);
++      }
++
 +    private:
 +      // Sized once in setOversampleAmount(); the audio thread only indexes it.
 +      void ensureBuffers(int samples_per_channel);
@@ -4688,9 +5363,13 @@
 +      // editor's drag) accept it as a destination at all.
 +      void buildParameterSlots();
 +
-+      // Audio thread, once per block, before the chain runs.  Pushes every slot
-+      // that currently has a modulator attached; see the table note above for
-+      // why the idle ones are skipped.
++      // Audio thread, once per block, before the chain runs.  Pushes a slot when
++      // something is driving it: a modulator attached (base + modulation), the
++      // falling edge of one (the base, once), or the base having moved since the
++      // last block (DAW automation and every other path that never touches the
++      // wasm host directly).  A slot whose base has not moved is still skipped,
++      // which is what keeps a module loaded with no editor open at its own init
++      // values instead of at the control table's defaults.
 +      void pushSlotValues(UserModuleChain* chain);
 +
 +      // Written by the audio thread in setOversampleAmount() and read by the
@@ -4708,6 +5387,42 @@
 +      // is base + modulation once a modulator is attached, and its own value()
 +      // reports which branch is live (0 = base, 1 = base + modulation).
 +      ValueSwitch* slot_switch_[kSlotModuleCount][kSlotParamCount];
++
++      // Audio thread only.  Remembers whether a slot was modulated on the
++      // previous block, so pushSlotValues() can spot the falling edge and push
++      // the base value back exactly once when a modulator stops.  Without it
++      // the idle-slot skip would leave the wasm parameter frozen at the last
++      // modulated value forever (an LFO switched off mid-swing would hold the
++      // pitch / distortion where it died).
++      bool slot_was_modulated_[kSlotModuleCount][kSlotParamCount] = {};
++
++      // Audio thread only.  Last base value this block saw, and whether it has
++      // ever seen one.  These are what make an *unmodulated* slot follow its
++      // control instead of being skipped.
++      //
++      //  Why this exists: the base is normally written straight into the wasm
++      //  host by the editor's knob (UserModulesPage sets host_.setParameter on
++      //  every drag), so the control itself never had to be read back.  Every
++      //  path without that shortcut — DAW automation, a recorded lane, a saved
++      //  project replayed into the plugin, the control port — moved the control
++      //  and changed nothing you could hear.  The knob turned, the dial's ring
++      //  moved, the sound stood still.
++      //
++      //  `seen` and `default_` are the part that keeps the old behaviour safe.
++      //  A module loaded with no editor open still has its control sitting at
++      //  the parameter table's default, and pushing that would pin a correctly
++      //  loaded module to its minimum.  So the first block a slot is observed
++      //  pushes only when the control has LEFT that default - which is evidence
++      //  that somebody wrote it (a host replaying a lane before the editor ever
++      //  opens, a restored project, the control port) rather than a control
++      //  that was never touched.  From then on a change is a change.
++      float slot_last_base_[kSlotModuleCount][kSlotParamCount] = {};
++      bool  slot_base_seen_[kSlotModuleCount][kSlotParamCount] = {};
++
++      // Constructor only, from Parameters::getDetails(name).default_value -
++      // the exact number createBaseControl() seeds each slot with.  Read on the
++      // audio thread, written once on the message thread before any block runs.
++      float slot_default_[kSlotModuleCount][kSlotParamCount] = {};
 +
 +      // planar[channel * stride_ + i]; one allocation, channel-major.
 +      std::vector<float> planar_in_;
@@ -6401,6 +7116,30 @@
    void SoundEngine::disableUnnecessaryModSources() {
      voice_handler_->disableUnnecessaryModSources();
    }
+@@ -325,6 +399,23 @@
+     return effect_chain_->getEqualizerMemory();
+   }
+ 
++  //  OpenSynth fork patch.  The block arriving at the frequency shifter, for the
++  //  SHIFT page's picture.  This has to be the *input* tap: the output of a
++  //  frequency shifter is its input displaced, so a spectrum drawn from the
++  //  output would repeat what the teeth already say (§28).
++  //
++  //  Added here and not in the other SoundEngine (effects_engine/sound_engine.cpp)
++  //  because that one is not the implementation the binary links: a new symbol
++  //  only it defines drags its whole object file out of the archive, and that
++  //  file's constructors collide with this one's (measured today - 46x LNK2005).
++  const StereoMemory* SoundEngine::getFrequencyShifterMemory() {
++    return effect_chain_->getFrequencyShifterMemory();
++  }
++
++  int SoundEngine::getFrequencyShifterMemoryRate() {
++    return effect_chain_->getFrequencyShifterMemoryRate();
++  }
++
+   void SoundEngine::setAftertouch(mono_float note, mono_float value, int sample, int channel) {
+     voice_handler_->setAftertouch(note, value, sample, channel);
+   }
 --- a/src/synthesis/synth_engine/sound_engine.h
 +++ b/src/synthesis/synth_engine/sound_engine.h
 @@ -31,6 +31,7 @@
@@ -6411,7 +7150,7 @@
    class Value;
    class ValueSwitch;
    class WaveFrame;
-@@ -68,6 +69,10 @@
+@@ -68,11 +69,17 @@
        void setModWheelAllChannels(mono_float value);
        void setPitchWheel(mono_float value, int channel);
        void setZonedPitchWheel(mono_float value, int from_channel, int to_channel);
@@ -6422,7 +7161,14 @@
        void disableUnnecessaryModSources();
        void enableModSource(const std::string& source);
        void disableModSource(const std::string& source);
-@@ -97,6 +102,31 @@
+       bool isModSourceEnabled(const std::string& source);
+       const StereoMemory* getEqualizerMemory();
++      const StereoMemory* getFrequencyShifterMemory();
++      int getFrequencyShifterMemoryRate();
+ 
+       void setBpm(mono_float bpm);
+       void setAftertouch(mono_float note, mono_float value, int sample, int channel);
+@@ -97,6 +104,31 @@
  
        void checkOversampling();
  
