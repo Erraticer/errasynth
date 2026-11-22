@@ -1661,7 +1661,17 @@ namespace osui
             //  The three no longer lean on two colours from opposite ends of the
             //  palette: a stated style is the one field in the row allowed to
             //  reach full strength, an inferred one sits with its neighbours,
-            //  and the dash stays a hole.
+            //  and the dash sits at the floor.
+            //
+            //  "The dash stays a hole" used to mean kBodyText at 0.30, which
+            //  composites to 1.6:1 on the page - not a hole, a smudge. A hole
+            //  has to be *drawn*: 2160 rows carry no style, and the only thing
+            //  telling them apart from 76 stated ones is this mark. At 1.6:1 it
+            //  was a grey fog that read as a rendering fault, and the three
+            //  weights were 5.9 / 4.9 / 1.6 - a cliff, not a scale. kOffText is
+            //  the tier that exists for "allowed to be the lightest thing in the
+            //  row", so the scale is now 5.9 / 4.9 / 4.5 and the tilde still
+            //  carries the stated-versus-inferred distinction.
             {
                 const auto style = e.styleFrom == Entry::styleNone ? juce::String (juce::String::charToString ((juce::juce_wchar) 0x2014))
                                  : e.styleFrom == Entry::styleFromPath ? "~" + e.style
@@ -1669,7 +1679,7 @@ namespace osui
 
                 g.setColour (e.styleFrom == Entry::styleInFile ? kBodyText
                           : e.styleFrom == Entry::styleFromPath ? fieldInk
-                          : kBodyText.withAlpha (0.3f));
+                          : kOffText);
                 g.drawText (style, styleCell, juce::Justification::centredLeft, true);
             }
 

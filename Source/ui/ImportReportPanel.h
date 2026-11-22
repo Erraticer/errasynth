@@ -305,7 +305,10 @@ namespace osui
             auto sub = card_.reduced (osui::metrics::kPageEdgeX, 0)
                            .withHeight (16).translated (0, 34);
             g.setFont (osui::labelFont (10.5f));
-            g.setColour (osui::kBodyText.withAlpha (0.6f));
+            //  Which preset this report is about - the one fact a report cannot
+            //  be understood without, and it was drawn at 0.6 of kBodyText
+            //  (3.0:1) under a heading that names the file.
+            g.setColour (osui::kOffText);
             g.drawText (preset_, sub, juce::Justification::centredLeft, true);
         }
 

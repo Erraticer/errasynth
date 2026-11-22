@@ -1066,7 +1066,11 @@ namespace osui
 
                 if (! picture_.isValid() && r.getWidth() > 110.0f && r.getHeight() > 34.0f)
                 {
-                    g.setColour (osui::kBodyText.withAlpha (0.30f));
+                    //  A word, not a watermark. At kBodyText 0.30 this composited
+                    //  to 1.6:1 - the corner of an empty frame carrying the only
+                    //  sentence that says why it is empty, at the threshold where
+                    //  you have to already know it is there to find it.
+                    g.setColour (osui::kOffText);
                     g.setFont (osui::labelFont (9.0f));
                     g.drawText ("no artwork", r.reduced (7.0f).toNearestInt(),
                                 juce::Justification::bottomRight, false);
@@ -2794,7 +2798,10 @@ namespace osui
 
                 if (nameArea.getWidth() > 12.0f)
                 {
-                    g.setColour (osui::kBodyText.withAlpha (0.55f));
+                    //  A meter is read at a glance, and its label is what says
+                    //  which meter. 0.55 of kBodyText put it at 2.5:1, so the row
+                    //  of strips read as bars with grey noise above them.
+                    g.setColour (osui::kOffText);
                     g.setFont (osui::labelFont (9.5f));
                     g.drawText (juce::String (m.label).toUpperCase(), nameArea.toNearestInt(),
                                 juce::Justification::centredLeft, false);
@@ -2832,7 +2839,9 @@ namespace osui
                 if (bar.getHeight() > 40.0f && bar.getWidth() > 26.0f)
                 {
                     auto nameRow = bar.removeFromTop (11.0f);
-                    g.setColour (osui::kBodyText.withAlpha (0.55f));
+                    //  The narrow variant of the label above: same word, same
+                    //  job, so it takes the same ink rather than a third weight.
+                    g.setColour (osui::kOffText);
                     g.setFont (osui::labelFont (8.5f));
                     g.drawText (juce::String (m.label).toUpperCase(), nameRow.toNearestInt(),
                                 juce::Justification::centred, false);

@@ -887,7 +887,12 @@ namespace osui
                                                     seg.getHeight() * 0.5f);
                         }
                     }
-                    g.setColour (lit ? osui::kHeadingText : osui::kBodyText.withAlpha (0.60f));
+                    //  The group's name, whether or not it is the one showing.
+                    //  An unlit tab is still a tab you have to be able to read to
+                    //  know there is anything to switch to; 0.60 of kBodyText put
+                    //  it at 3.0:1, i.e. below the floor the tier system exists
+                    //  to hold.
+                    g.setColour (lit ? osui::kHeadingText : osui::kOffText);
                     g.setFont (f);
                     g.drawText (groups_[i], seg, juce::Justification::centred, true);
                 }
