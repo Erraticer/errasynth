@@ -472,13 +472,20 @@ namespace osui
             const auto c = p.getAndAdvance();
             const float w = advanceOf (c);
 
-            //  Two pixels of slack, for the reason the tracked labels give: a box
+            //  Each glyph centred in its own advance, which is what a tabular cut
+            //  does - "1" is narrower than "0" and a tabular face puts the space
+            //  on both sides of it. Left-aligning in a wide box instead leaves
+            //  "0.125" reading as "0.1 25", and the eye takes that gap for a
+            //  space rather than for a figure.
+            //
+            //  The box is one pixel wider than the advance on each side: a box
             //  measured exactly to the advance clips the right-hand curve of a
-            //  glyph on some faces.
+            //  glyph on some faces (the reason the tracked labels carry the same
+            //  slack).
             g.drawText (juce::String::charToString (c),
-                        juce::Rectangle<float> (x, (float) area.getY(), w + 2.0f,
+                        juce::Rectangle<float> (x - 1.0f, (float) area.getY(), w + 2.0f,
                                                 (float) area.getHeight()).toNearestInt(),
-                        juce::Justification::centredLeft, false);
+                        juce::Justification::centred, false);
             x += w;
         }
     }
