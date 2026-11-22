@@ -173,6 +173,29 @@ namespace osui
         constexpr int kBarHeight     = 34;   // top toolbar
         constexpr int kTabHeight     = 24;   // main tab strip (matches the sub strips)
         constexpr int kKeyboardHeight = 76;
+
+        //  How much height the keyboard band takes *in this build*. The FX build
+        //  has no keyboard on any page - keyboardAppliesToCurrentPage() returns
+        //  false there for every page - so the band does not exist and its
+        //  height is 0: not "76 that never gets used", which is the same number
+        //  spent twice.
+        //
+        //  This is not bookkeeping. The editor lays the bands out from the
+        //  bottom up and gives the page whatever is left over, so a band that is
+        //  reserved but never shown is charged to the page *and* to the dock's
+        //  distance from the bottom:
+        //      dock sits 76 above the bottom  -> a hole under the dock
+        //      page keeps the same 76         -> page 387 instead of 311
+        //  Measured on the FX build before this constant existed: strip 381
+        //  instead of 305, pedal cards 244 tall instead of 168, the page's
+        //  bottom edge 76 below the dock's top edge, and the dock's first row of
+        //  knobs painted over by the page. One number, three symptoms.
+        #if ERRA_FX_ONLY
+        constexpr int kKeyboardBandHeight = 0;
+        #else
+        constexpr int kKeyboardBandHeight = kKeyboardHeight;
+        #endif
+
         constexpr int kPanelHeader   = 22;   // module title strip
         constexpr int kPanelGap      = 6;
         constexpr int kCellPad       = 4;
@@ -447,6 +470,8 @@ namespace osui
         //
         // Arithmetic, so a change here can be checked rather than tried:
         //   height = bar 34 + tabs 24 + page 311 + dock 256 + keyboard 76 = 701
+        //            (the FX build has no keyboard band - kKeyboardBandHeight is
+        //             0 there - so its window is 34+24+311+256 = 625)
         //   page   = kPageHeight (see above)
         //   dock   = pad 4 + block 218 + gap 4 + chips 26 + pad 4
         //   block  = pad 4 + header 18 + gap 3 + curve 93 + gap 4
@@ -474,7 +499,7 @@ namespace osui
         // and 34 is a caption plus a 19px dial with the readout gone.
         constexpr int kWidth         = 1060;
         constexpr int kHeight        = kBarHeight + kTabHeight + kPageHeight
-                                     + kDockHeight + kKeyboardHeight;
+                                     + kDockHeight + kKeyboardBandHeight;
 
         // ---- one type scale ---------------------------------------------------
         //  Fifteen sizes were in use (8.0 through 16.0, most of them half a pixel

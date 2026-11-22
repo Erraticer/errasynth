@@ -199,8 +199,18 @@ namespace osui
         // the gaps, which is 118) have to fit inside the timeline with the two
         // panels' own margins. Below this the list is one row and the grid is
         // unreadable, so it is a floor rather than a preference.
+        //
+        // Checked only in the builds that have this page. It is the oscillator's
+        // editor, and the FX product has no oscillators - so its metrics::kHeight
+        // is 625 (no keyboard band) rather than 701, and the remainder would be
+        // 61 of arithmetic that never becomes a window there. The class is still
+        // compiled into that target because ErraSynthEditor.cpp includes this
+        // header, which is why the floor has to say where it applies rather than
+        // be deleted.
+        #if ! ERRA_FX_ONLY
         static_assert (kTimelineH >= 132,
                        "the wavetable editor's timeline has no room left");
+        #endif
 
         static constexpr int kSideMargin  = 10;   // content inset, both sides
         static constexpr int kGridCols    = 16;

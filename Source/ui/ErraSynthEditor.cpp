@@ -6609,8 +6609,15 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
     // click, and a launch flag makes the page testable without one - which is
     // what a screenshot probe wants, and what the GL overlay's own
     // ERRA_SYNTH_WT_EDIT has always done.
+    //
+    // Not on the FX build. That page is the oscillator's editor and this product
+    // has no oscillators: there is no tab here that can reach it, and its layout
+    // is a remainder of a 701-tall editor against a 625-tall one. Opening it
+    // would leave a 61px timeline - see the floor at WavetableEditorPage.h.
+#if ! ERRA_FX_ONLY
     if (const char* wtPage = std::getenv ("ERRA_SYNTH_WT_PAGE"))
         openWavetablePage (juce::jlimit (0, 3, std::atoi (wtPage) - 1));
+#endif
 
     // ERRA_SYNTH_ZONE_EDIT=1 lands with the zone map open. Same reason as the
     // two above: the overlay has no tab to select and a screenshot test cannot
@@ -7269,8 +7276,8 @@ void ErraSynthEditor::buildPages()
             return osui::metrics::kHeight
                  - osui::metrics::kBarHeight
                  - osui::metrics::kTabHeight
-                 - (dockHere ? osui::metrics::kDockHeight     : 0)
-                 - (keysHere ? osui::metrics::kKeyboardHeight : 0);
+                 - (dockHere ? osui::metrics::kDockHeight        : 0)
+                 - (keysHere ? osui::metrics::kKeyboardBandHeight : 0);
         };
         body_.addChildComponent (*skinDesigner_);
     }
@@ -7874,12 +7881,19 @@ void ErraSynthEditor::resized()
     // part of the input, so it sits above the keys and everything you edit is
     // above it.
     auto bands = r;
-    const auto keysRect = bands.removeFromBottom (osui::metrics::kKeyboardHeight);
+    const auto keysRect = bands.removeFromBottom (osui::metrics::kKeyboardBandHeight);
     const auto dockRect = bands.removeFromBottom (osui::metrics::kDockHeight);
 
     // The page keeps its height only on the pages that want each band - see
     // keyboardAppliesToCurrentPage() and dockAppliesToCurrentPage() - so the
     // page that wants neither (ROLL) gets 76 + 256 px of grid instead of a hole.
+    //
+    // kKeyboardBandHeight, not kKeyboardHeight: in the FX build there is no
+    // keyboard band in the arithmetic at all (the constant is 0 there and
+    // metrics::kHeight is 625 rather than 701). Reserving 76 for a band that
+    // build can never show is what put the page 76px over the dock and left a
+    // hole under it - the two halves of "the top is too tall, the bottom is
+    // covered".
     const bool keysHere = keyboardAppliesToCurrentPage();
     keyboard_.setVisible (keysHere);
     keyboard_.setBounds (keysRect);
@@ -7889,7 +7903,7 @@ void ErraSynthEditor::resized()
     dock_.setBounds (dockRect);
 
     if (keysHere)
-        r.removeFromBottom (osui::metrics::kKeyboardHeight);
+        r.removeFromBottom (osui::metrics::kKeyboardBandHeight);
     if (dockHere)
         r.removeFromBottom (osui::metrics::kDockHeight);
 
