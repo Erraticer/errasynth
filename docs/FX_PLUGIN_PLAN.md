@@ -611,8 +611,19 @@ effects_engine 没有 rack ⇒ 控制不存在。两个症状从同一个洞出�
 **推值要放在 `processAudioWithInput` 之后**：调制 handler 活在那次调用里面，
 早于它就是上一块的 base+调制和。
 
-★ **vital 不在 git 里**（`VITAL_SRC=D:/vital`，刻意用短路径避 MAX_PATH）。
-上面两处 vital 改动**只存在于本机磁盘**，没有任何版本记录；重装或覆盖 vital 就丢了。
+★ **vital 不在 git 里**（`VITAL_SRC=D:/vital`，刻意用短路径避 MAX_PATH），
+所以上面的 vital 改动必须走 `patches/vital-errasynth.patch`。这一轮差点漏掉：
+`185352c` 提交了 `processSlotsOnly` 的调用方却没重生成 patch，那份 main 自洽但
+**不可重建** —— 照旧 patch 重建出来的树没有 `processSlotsOnly`，`PluginProcessor.cpp`
+第一行就编译失败。`93b218e` 补上了，用 `scripts/regen-vital-patch.sh` 生成。
+
+判据不能只看 `setup-vital.sh --check`：那只验证 patch 能干净应用。要证明「能重建」
+得比结果 —— 把 `vital-src/src` 复制到临时目录、`patch -p1` 打上、再和 `D:/vital/src`
+做 `diff -rq --strip-trailing-cr`。本轮结果是 **0 条差异**。
+
+⚠ 剩下的洞：`serum-synth/vital-src`（未修改快照，185 MB）**不在任何版本控制里，
+也没有版本号** —— 没有 `.git`、没有 version 文件。别人 clone 后不知道该用
+mtytel/vital 的哪个 commit，patch 的上下文就对不上。见 §上传与分发的第 3 条。
 
 实测（`_ws/_fx_slots_verify.py`，控制口 9971）：
 
@@ -621,6 +632,19 @@ effects_engine 没有 rack ⇒ 控制不存在。两个症状从同一个洞出�
 | `get user_mod_1_param_1` | `unknown control` | `ok, value 0.0` |
 | `set 0.42` → `get` | — | `0.41999998`，常驻 |
 | `mod connect lfo_1 → user_mod_1_param_1` | 拒绝 | `created: true, active: true` |
+
+### 12-3c LFO 卡片拖拽仍不通 —— 定案为已知限制
+
+`185352c` 之后 erra 在 FL 里复测：**MODULES 页能用了**（旋钮值常驻），
+但 **LFO 卡片拖到旋钮上仍然不产生连线**。控制口那条 `mod connect` 是通的，
+所以缺的不是调制系统，是 **UI 拖拽这一层**（命中判定 / 放下时的目标解析）。
+
+erra 对照了 Serum FX：**同样拖不动**，判定这是效果器形态的共性，不再追。
+按已知限制收口，不修。
+
+下次别再把它当 L2 查一遍 —— L2 是「控制不存在」，那个已经修完了
+（`unknown control` → `ok`）。现在是「目标存在、矩阵能连、UI 拖不起来」，
+三个事实并存，测法也不一样：验证 L2 看控制口 `get`，验证这个看拖完有没有线。
 
 
 ### 12-4 实测数字
@@ -640,3 +664,67 @@ effects_engine 没有 rack ⇒ 控制不存在。两个症状从同一个洞出�
 实测状态行是空的）、窗口被遮挡（置顶后 `GetForegroundWindow` 就是插件窗口）、
 坐标偏移（tab 用同一换算命中）。
 ⇒ 需要人工点一次确认是自动化盲区还是真 bug；**在确认之前不要把这页当作已验证**。
+
+## 13 上传与分发：三层，三个落点
+
+「上传」不是一个动作。这个仓库里有三类东西要出门，去向完全不同，混在一起想
+就会得出「推了 GitHub 就算发布」这种错的结论。
+
+### 第 1 层 源码 —— git push，只有 main 一条线
+
+| 项 | 现状（2026-11-22 21:30） |
+|---|---|
+| 远程 | `git@github.com:Erraticer/errasynth.git`，**只有 `main`**，没有推过任何 `ws/*` |
+| 版本控制范围 | **720 个文件 / 376 KB** —— 只有源码、文档、`patches/`、`installer/`、`scripts/` |
+| 本地分支 | 38 个；**未 merge 进 main 的只有 2 个**：`backup/agent-preset-before-sync`、`ws/mascot-bot-phase2`（都是中间态，本来就不该合） |
+| 本地 tag | 5 个，**一个都没推到远程** |
+| worktree | 24 个：C 盘 2 个（主树 `main` + `opensynth-vst3cc`）、D 盘 22 个（`D:/errasynth-ws/*`，合计 6.6 GB） |
+
+规矩：**只有主树推**。每条特性线在 `D:/errasynth-ws/<线>` 上做完 → merge 进 main
+→ 从 main 全量重建 → 主树 `git push origin main`。`ws/*` 分支留在本地当历史，
+不推；推上去只是把 38 条一次性分支塞进远程让人挑花眼。
+
+### 第 2 层 发布包 —— GitHub Releases，不进 git
+
+`releases/` 是 **9.8 GB**（历次安装包），已经在 `.gitignore` 里。安装包永不入库，
+理由和 `_ws/` 里那些构建日志一样：它们是产物，不是源码。
+
+⚠ **现有的两个包都不含 `185352c`**。最新的是 `*_aeddba6.exe`（21:08 打的），
+而 rack 修复是 21:1x 才提交的 —— 也就是说：**现在发给任何人的 FX 安装包，
+MODULES 页还是坏的**。要发版必须重打。
+
+打包走 `installer/ErraSynth.iss` + `installer/ErraSynthFX.iss`（两个 AppId，互不覆盖）。
+上传形态还没定：Release 附件（需要先有 tag）、还是自己的下载页。
+
+### 第 3 层 外部依赖 vital —— patch 入库，**快照没版本号**
+
+这是三层里唯一还有洞的：
+
+| 项 | 现状 |
+|---|---|
+| 补丁 | `patches/vital-errasynth.patch`，**75 个文件 / 7212 行**，已入库（`93b218e`） |
+| 重建脚本 | `scripts/setup-vital.sh`（快照 + patch → `D:/vital`）、`scripts/regen-vital-patch.sh`（反方向） |
+| 快照 | `serum-synth/vital-src`，**185 MB，426 个 src 文件 / 3.2 MB**，**没有 `.git`、没有 version 文件、不在版本控制里** |
+
+也就是说，别人 clone 这个仓库，拿到的是「一份 patch + 一个指向不存在目录的
+`setup-vital.sh`」。他得自己有 mtytel/vital，而且得是**同一个 commit**，否则
+patch 的上下文对不上，`--check` 会报 hunk 失败。
+
+补法（还没做）：把 upstream 的 commit 记下来，并给快照一个可断言的指纹 ——
+本机这份 `vital-src/src` 现在的指纹是
+
+```
+find src -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum
+15c2bb7b160cc41e3edd0173c64eeb49d8ad1e259ebb901146cd2b00ac18181b
+```
+
+把这一行和 upstream commit 一起写进 `patches/README.md`，`setup-vital.sh` 里加一个
+`--verify-snapshot`，跑完对指纹 —— 这样「快照对不对」从口头约定变成一条命令。
+（没直接做，是因为我还不知道这个快照对应 upstream 的哪个 commit；猜一个比不写更糟。）
+
+### 待办，按该做的顺序
+
+1. **vital 快照的版本号**（第 3 层唯一的洞，影响「别人能不能编」）
+2. **重打 FX 安装包**（现有包不含 rack 修复）
+3. 推 tag、建 Release（第一次真正意义上的「发布」）
+4. 清 worktree：22 个 D 盘树 6.6 GB，多数分支已 merge；清之前先 `git branch --merged main` 复核
