@@ -158,8 +158,11 @@ namespace osui
             if (text.isNotEmpty())
             {
                 const float fontHeight = juce::jmin (12.0f, getKeyWidth() * 0.9f);
-                g.setColour (juce::Colour (textColour)
-                                 .withAlpha (isDown ? 1.0f : 0.85f));
+                //  Full alpha in both states. keyLabel at 0.85 was 2.5:1 on a
+                //  white key even after the slot itself was solved to 4.5:1 -
+                //  the note names were the least readable text on the screen,
+                //  and they are the one thing on the keyboard a player reads.
+                g.setColour (juce::Colour (textColour));
                 // Set through a named Font rather than a temporary: this fork's
                 // withHorizontalScale returns a reference, and chaining it off a
                 // temporary is the kind of thing that compiles until the day it

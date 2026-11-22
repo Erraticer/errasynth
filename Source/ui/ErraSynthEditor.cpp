@@ -2826,7 +2826,7 @@ namespace osui
         //  while the note telling you what turning a switch off costs was at the
         //  top of it.
         libTitle_.setFont (osui::valueFont (osui::metrics::kFontTitle));
-        ostheme::skinColour (libTitle_, juce::Label::textColourId, osui::kHeadingText, 0.9f);
+        ostheme::skinColour (libTitle_, juce::Label::textColourId, osui::kHeadingText);
         libTitle_.setJustificationType (juce::Justification::centredRight);
         addAndMakeVisible (libTitle_);
         for (auto* tag : { &vitalTag_, &serumTag_, &serum2Tag_, &contentTag_, &generatedTag_ })
@@ -2902,7 +2902,7 @@ namespace osui
         addAndMakeVisible (aiAudition_);
 
         aiAuditionNote_.setFont (osui::labelFont (10.5f));
-        ostheme::skinColour (aiAuditionNote_, juce::Label::textColourId, osui::kBodyText, 0.5f);
+        ostheme::skinColour (aiAuditionNote_, juce::Label::textColourId, osui::kOffText);
         aiAuditionNote_.setJustificationType (juce::Justification::centredLeft);
         aiAuditionNote_.setInterceptsMouseClicks (false, false);
         aiAuditionNote_.setText ("off = it keeps measure, which renders offline and plays nothing",
@@ -2929,7 +2929,7 @@ namespace osui
         addAndMakeVisible (aiDeepThink_);
 
         aiDeepThinkNote_.setFont (osui::labelFont (10.5f));
-        ostheme::skinColour (aiDeepThinkNote_, juce::Label::textColourId, osui::kBodyText, 0.5f);
+        ostheme::skinColour (aiDeepThinkNote_, juce::Label::textColourId, osui::kOffText);
         aiDeepThinkNote_.setJustificationType (juce::Justification::centredLeft);
         aiDeepThinkNote_.setInterceptsMouseClicks (false, false);
         aiDeepThinkNote_.setText ("on = slower, and it can reason while it uses a tool",
@@ -2973,7 +2973,7 @@ namespace osui
         // half of the same problem, because a report that cannot say which build
         // it came from cannot be acted on.
         diagTitle_.setFont (osui::valueFont (osui::metrics::kFontTitle));
-        ostheme::skinColour (diagTitle_, juce::Label::textColourId, osui::kHeadingText, 0.9f);
+        ostheme::skinColour (diagTitle_, juce::Label::textColourId, osui::kHeadingText);
         diagTitle_.setJustificationType (juce::Justification::centredRight);
         addAndMakeVisible (diagTitle_);
 
@@ -2995,7 +2995,7 @@ namespace osui
 
         diagState_.setFont (osui::labelFont (10.0f));
         diagState_.setJustificationType (juce::Justification::centredLeft);
-        ostheme::skinColour (diagState_, juce::Label::textColourId, osui::kBodyText, 0.5f);
+        ostheme::skinColour (diagState_, juce::Label::textColourId, osui::kOffText);
         diagState_.setText (osui::diagnostics::buildLine() + "   ·   "
                                 + osui::diagnostics::scalingLine(),
                             juce::dontSendNotification);
@@ -3024,7 +3024,7 @@ namespace osui
         //  script that hard-codes 9765 talks to whichever instance got there
         //  first - which is the bug this sentence exists to prevent.
         controlPortNote_.setFont (osui::labelFont (10.5f));
-        ostheme::skinColour (controlPortNote_, juce::Label::textColourId, osui::kBodyText, 0.5f);
+        ostheme::skinColour (controlPortNote_, juce::Label::textColourId, osui::kOffText);
         controlPortNote_.setJustificationType (juce::Justification::centredLeft);
         controlPortNote_.setInterceptsMouseClicks (false, false);
         //  Built as a concatenation rather than one literal, and that is not
@@ -3093,11 +3093,11 @@ namespace osui
 
         bundleSummary_.setFont (osui::labelFont (10.0f));
         bundleSummary_.setJustificationType (juce::Justification::centredLeft);
-        ostheme::skinColour (bundleSummary_, juce::Label::textColourId, osui::kBodyText, 0.6f);
+        ostheme::skinColour (bundleSummary_, juce::Label::textColourId, osui::kOffText);
         addChildComponent (bundleSummary_);
 
         logCountTag_.setFont (osui::labelFont (10.5f));
-        ostheme::skinColour (logCountTag_, juce::Label::textColourId, osui::kBodyText, 0.6f);
+        ostheme::skinColour (logCountTag_, juce::Label::textColourId, osui::kOffText);
         logCountTag_.setJustificationType (juce::Justification::centredLeft);
         addChildComponent (logCountTag_);
 
@@ -3240,7 +3240,7 @@ namespace osui
         field_.setTextToShowWhenEmpty (
             "What this patch is for, and how to dial it in.", osui::kOffText.withAlpha (0.55f));
 
-        ostheme::skinColour (loaded_, juce::Label::textColourId, osui::kOffText, 0.75f);
+        ostheme::skinColour (loaded_, juce::Label::textColourId, osui::kOffText);
 
         for (auto* b : { &save_, &cancel_ })
             b->setColour (juce::TextButton::buttonColourId, barButtonFace());
@@ -3442,7 +3442,7 @@ namespace osui
                 // different states: the first folder resolves and is empty.
                 label.setText (juce::String (n) + (n == 1 ? " preset" : " presets"),
                                juce::dontSendNotification);
-                ostheme::skinColour (label, juce::Label::textColourId, osui::kBodyText, 0.55f);
+                ostheme::skinColour (label, juce::Label::textColourId, osui::kOffText);
                 label.setTooltip ({});
                 return;
             }
@@ -3497,7 +3497,7 @@ namespace osui
                 const int n = found.size();
                 contentState_.setText (juce::String (n) + (n == 1 ? " table" : " tables"),
                                        juce::dontSendNotification);
-                ostheme::skinColour (contentState_, juce::Label::textColourId, osui::kBodyText, 0.55f);
+                ostheme::skinColour (contentState_, juce::Label::textColourId, osui::kOffText);
                 contentState_.setTooltip (root.getFullPathName());
             }
         }
@@ -3531,7 +3531,7 @@ namespace osui
             else if (typed.isEmpty())
             {
                 generatedState_.setText ("default", juce::dontSendNotification);
-                ostheme::skinColour (generatedState_, juce::Label::textColourId, osui::kBodyText, 0.55f);
+                ostheme::skinColour (generatedState_, juce::Label::textColourId, osui::kOffText);
                 generatedState_.setTooltip ("inside the content folder: " + inUse.getFullPathName());
             }
             else
@@ -3541,7 +3541,7 @@ namespace osui
                 const int n = found.size();
                 generatedState_.setText (juce::String (n) + (n == 1 ? " file" : " files"),
                                          juce::dontSendNotification);
-                ostheme::skinColour (generatedState_, juce::Label::textColourId, osui::kBodyText, 0.55f);
+                ostheme::skinColour (generatedState_, juce::Label::textColourId, osui::kOffText);
                 generatedState_.setTooltip (inUse.getFullPathName());
             }
         }
@@ -4003,7 +4003,7 @@ namespace osui
         }
         else
         {
-            ostheme::skinColour (bundleSummary_, juce::Label::textColourId, osui::kBodyText, 0.6f);
+            ostheme::skinColour (bundleSummary_, juce::Label::textColourId, osui::kOffText);
         }
 
         bundleSummary_.setText (summary, juce::dontSendNotification);
@@ -4035,7 +4035,7 @@ namespace osui
         diagState_.setText ("saved " + osui::diagnostics::humanBytes (target.getSize())
                                 + " - " + target.getFileName(),
                             juce::dontSendNotification);
-        ostheme::skinColour (diagState_, juce::Label::textColourId, osui::kBodyText, 0.5f);
+        ostheme::skinColour (diagState_, juce::Label::textColourId, osui::kOffText);
         target.revealToUser();
     }
 
@@ -4215,13 +4215,25 @@ namespace osui
         // Vital's order is the same with its bypass folded into the leading
         // index cell (modulation_matrix.cpp:379-414); ours has a real bypass
         // switch, so it sits with the other two flags.
-        const char* columns[] = { "#", "SOURCE", "BIPOLAR", "STEREO", "BYPASS",
-                                  "POWER", "AMOUNT", "DESTINATION" };
+        //
+        //  Four of these were spelled out in full - BIPOLAR, STEREO, BYPASS,
+        //  POWER - in columns 28 to 40px wide. At 9pt every one of them was
+        //  wider than its own column, so setMinimumHorizontalScale (0.6) below
+        //  squeezed them to roughly half width: a header nobody could read, over
+        //  controls whose whole job is to be told apart at a glance. The names
+        //  are now short enough to be drawn at their own width - BIP, STEREO,
+        //  BYP, PWR - which is also how the dock already labels its members
+        //  (ENV/LFO/RND/TRIG). The full names live in the tooltips.
+        const char* columns[] = { "#", "SOURCE", "BIP", "STEREO", "BYP",
+                                  "PWR", "AMOUNT", "DESTINATION" };
         constexpr int kNumColumns = 8;
         for (int i = 0; i < kNumColumns; ++i)
         {
             auto* l = columnHeaders_.add (new juce::Label (juce::String(), columns[i]));
-            l->setFont (osui::labelFont (9.0f));
+            //  Tracked out slightly: these are eight isolated words, not a
+            //  sentence, and at 9pt the default spacing makes STEREO read as one
+            //  blob against the tint behind it.
+            l->setFont (osui::labelFont (9.0f).withExtraKerningFactor (0.06f));
             //  Recorded, not just set. This row is eight labels whose only colour
             //  is their text, so a frozen one is eight frozen words - and they
             //  were: 1 846 px on MATRIX after a NeuLight -> stock switch, spread
@@ -4229,7 +4241,12 @@ namespace osui
             //  kOffText still under the new skin's glyphs. It read as a subpixel
             //  shift until the fragments were counted, because a wrong grey at
             //  9pt is a wrong grey everywhere in the word at once.
-            ostheme::skinColour (*l, juce::Label::textColourId, osui::kOffText);
+            //
+            //  kBodyText rather than kOffText since 2026-11-22: this is the one
+            //  row of the page that has to be read before anything else is
+            //  legible, and kOffText is the rank that is *allowed* to sit at the
+            //  4.5:1 floor. A header is not off-text.
+            ostheme::skinColour (*l, juce::Label::textColourId, osui::kBodyText);
             l->setJustificationType (juce::Justification::centredLeft);
             l->setMinimumHorizontalScale (0.6f);
             addAndMakeVisible (l);
@@ -4489,23 +4506,28 @@ namespace osui
             // one place instead of one per caller.
             const juce::String source = has
                 ? moddrag::sourceLabel (pairs[(size_t) i].first)
-                : juce::String ("--  empty");
+                //  "pick a source", not "--  empty". The empty row is the only
+                //  way into the table, and it was labelled as a system message
+                //  about a row rather than as the verb that fills it - in a grey
+                //  light enough (kOffText at 0.55) that the one clickable thing
+                //  on the page was also the least legible thing on it.
+                : juce::String ("pick a source");
             const juce::String destination = has
                 ? juce::String (proc_.modulationDestinationLabel (pairs[(size_t) i].second))
                 : juce::String();
 
             row.src->setText (source);
-            // Slot and alpha separately, because that is what MenuCell can put
-            // right again: `kBodyText.withAlpha (0.92f)` resolves here and would
-            // leave the cell's two states pinned to this skin.
-            row.src->setTextColour (has ? osui::kBodyText : osui::kOffText,
-                                    has ? 0.92f : 0.55f);
+            // Slot only, no alpha: setTextColour's second argument multiplies the
+            // token, so `kOffText` at 0.55 came out at 2.5:1 - below the floor
+            // the token itself was chosen to clear. The skin's alpha argument is
+            // for fills and strokes; text takes the rank as it is.
+            row.src->setTextColour (has ? osui::kBodyText : osui::kOffText);
             // An empty row's source cell is the table's only way in, so on hover
             // it says so rather than reading as a placeholder nobody can use.
             row.src->setTooltip (has ? "Source:  " + source
                                      : juce::String ("Click to choose a source"));
             row.dst->setText (destination);
-            row.dst->setTextColour (osui::kBodyText, 0.92f);
+            row.dst->setTextColour (osui::kBodyText);
             // A 209px cell can only show part of "Filter 1 Resonance"; the
             // tooltip is where the whole name always is.
             row.dst->setTooltip (has ? "Destination:  " + destination : juce::String());
@@ -4516,6 +4538,23 @@ namespace osui
         // read. Doing it in one pass would leave the tail of the table holding
         // whatever the last connection happened to make it.
         const int numShow = visibleRowCount();
+
+        //  Whether the page has anything routed at all, which decides whether
+        //  the blank tail carries the empty-state sentence (see paint()). Counted
+        //  over every slot rather than over the shown ones: a table that shows
+        //  one empty row because slot 40 is seated is not empty.
+        {
+            bool any = false;
+            for (int i = 0; i < (int) connected_.size() && ! any; ++i)
+                any = connected_[(size_t) i];
+
+            if ((! any) != tableEmpty_)
+            {
+                tableEmpty_ = ! any;
+                repaint();
+            }
+        }
+
         for (int i = 0; i < (int) rows_.size(); ++i)
         {
             Row& row = *rows_[(size_t) i];
@@ -4875,15 +4914,24 @@ namespace osui
         //  columns did not claim, which was about half the row, and left the
         //  amount a 64px dial that could not fit the row it was in.
         constexpr int kPad     = 6;
-        constexpr int kHeaderH = 20;
-        constexpr int kNumW    = 34;
-        constexpr int kRowH    = 34;      // Vital: size_ratio * 34
+        //  A header row is 24 rather than 20 since 2026-11-22. At 20 the 9pt
+        //  words sat hard against the rule below them and read as clipped; the
+        //  four pixels come off the table's own blank tail, not off a row.
+        constexpr int kHeaderH = kHeaderHeight;
+        constexpr int kNumW    = 40;
+        constexpr int kRowH    = 36;      // Vital: size_ratio * 34; +2 for the rule
         constexpr int kFlagSide = 28;     // Vital's component_height = height - 2*y_padding
-        constexpr int kBipW    = kFlagSide + 6;
-        constexpr int kLRW     = kFlagSide + 12;   // "L/R" needs more width than height
-        constexpr int kBypassW = kFlagSide + 12;
-        constexpr int kPowerW  = kFlagSide + 8;
-        constexpr float kEndFraction = 0.20f;
+        //  Wide enough for the word that heads them. The four were 34/40/40/36
+        //  with BIPOLAR/STEREO/BYPASS/POWER over them; the words are now short
+        //  enough to be drawn at their natural width, and the columns are sized
+        //  from the words rather than the words squeezed into the columns.
+        constexpr int kBipW    = 44;      // "BIP"
+        constexpr int kLRW     = 58;      // "STEREO"
+        constexpr int kBypassW = 46;      // "BYP"
+        constexpr int kPowerW  = 46;      // "PWR"
+        //  0.21 rather than 0.20: the pair is what a row is read for, and the
+        //  amount was taking every pixel the fixed columns did not claim.
+        constexpr float kEndFraction = 0.21f;
 
         auto area = getLocalBounds();
         auto header = area.removeFromTop (kHeaderH);
@@ -4917,6 +4965,16 @@ namespace osui
         for (int i = 0; i < numShow; ++i)
             contentH += kRowH;
         content_.setSize (width, contentH + 8);
+        content_.rows   = numShow;
+        content_.rowH   = kRowH;
+        content_.firstY = 4;
+
+        // The part of the viewport the rows do not reach. Kept for paint(): the
+        // empty-state sentence sits in it. Measured from the content and not
+        // from the page, because the viewport fills everything the header left -
+        // there is no "below the table" rectangle to take, the rows simply stop
+        // 240px short of the bottom and the page shows through.
+        spareArea_ = viewport_.getBounds().withTop (viewport_.getY() + content_.getHeight());
 
         struct Columns
         {
@@ -4953,6 +5011,23 @@ namespace osui
             for (int i = 0; i < 8; ++i)
                 if (heads[i] != nullptr)
                     heads[i]->setBounds (cells[i].reduced (1));
+
+            //  AMOUNT heads the rail, not the rail plus its readout. The number
+            //  at the right-hand end is a readout of the rail and needs no
+            //  header of its own, and a title centred over both sat 24px right
+            //  of the thing it names - visible on every row, since the rail's
+            //  centre is where the fill starts.
+            if (heads[6] != nullptr)
+                heads[6]->setBounds (cells[6].withTrimmedRight (AmountBar::kReadoutWidth)
+                                             .reduced (1));
+
+            //  The four switch cells are one cluster and read as four unrelated
+            //  columns without a rule on either side of them. Published in page
+            //  coordinates for paint(): a column boundary does not move when the
+            //  rows scroll, so these are the one part of the table's furniture
+            //  the viewport does not have to draw.
+            flagLeftX_  = c.source.getRight();
+            flagRightX_ = c.power.getRight();
         }
 
         int y = 4;
@@ -4965,7 +5040,7 @@ namespace osui
             row.src->setBounds (c.source.reduced (1));
             row.dst->setBounds (c.destination.reduced (1));
             if (row.amount != nullptr)
-                row.amount->setBounds (c.amount.reduced (2));
+                row.amount->setBounds (c.amount.reduced (4, 2));
             // Each of the four right-hand controls is a glyph or a dial whose
             // shape decides its size, so each is given a square of the row's own
             // height - the size vital gives its bipolar and its power knob.
@@ -5041,14 +5116,106 @@ namespace osui
         }
     }
 
+    // The rule between two routed rows.
+    //
+    //  Drawn by the component that scrolls rather than by the page, because a
+    //  line painted by the page stays where it was while the rows move under it.
+    //  No line above the first row and none under the last: the header already
+    //  draws the one above, and a rule under a single row would be a box.
+    void MatrixPage::TableContent::paint (juce::Graphics& g)
+    {
+        ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
+
+        if (rows <= 1 || rowH <= 0)
+            return;
+
+        //  Faint enough to be a rule and not a border: this skin draws no
+        //  borders, and a row is told from its neighbour by one hairline, not by
+        //  a striped band. 0.16 of kBodyText lands near #c6ccd8 on this page -
+        //  about 1.5:1, which is a line you see when you look for it and never
+        //  one you notice in passing. It was 0.10 for one build, which measured
+        //  15/255 above the page: present in the pixel dump and invisible in the
+        //  screenshot, i.e. the worst of both.
+        g.setColour (osui::kBodyText.withAlpha (0.16f));
+        for (int i = 1; i < rows; ++i)
+            g.fillRect (6, firstY + i * rowH, getWidth() - 12, 1);
+    }
+
     void MatrixPage::paint (juce::Graphics& g)
     {
         ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
         g.fillAll (osui::kPageBg);
 
+        const int w = getWidth();
+        const int headerBottom = kHeaderHeight;
+
         // the rule under the column strip: the one line the table needs
-        g.setColour (osui::kBodyText.withAlpha (0.14f));
-        g.fillRect (6, 19, getWidth() - 12, 1);
+        //
+        //  kBodyText at 0.22 rather than 0.14: at 0.14 the line was there and
+        //  nobody could see it, so the header read as eight words floating over
+        //  the first row rather than as a caption over a table.
+        g.setColour (osui::kBodyText.withAlpha (0.22f));
+        g.fillRect (6, headerBottom - 1, w - 12, 1);
+
+        //  The four switch columns are one cluster, and four evenly spaced
+        //  glyphs with no rule between them read as four unrelated things. Two
+        //  hairlines say "these belong together" without boxing them: the top
+        //  four pixels of each line run up into the header so the grouping
+        //  covers the words as well as the controls.
+        //
+        //  They stop where the rows stop, not at the bottom of the viewport. The
+        //  viewport fills the page, so a line drawn to its bottom crossed the
+        //  whole empty state - two rules running through the sentence that says
+        //  there is nothing here yet.
+        //
+        //  And they are not drawn at all while the table is empty. With one row
+        //  to their name they came out as two 48px stubs hanging off the column
+        //  strip, which read as lines that had been cut off rather than as a
+        //  column boundary. There is nothing on those four columns to group yet.
+        const int rowsBottom = viewport_.getY() + content_.getHeight();
+        if (! tableEmpty_ && flagLeftX_ > 6 && flagRightX_ > flagLeftX_
+            && rowsBottom > headerBottom)
+        {
+            g.setColour (osui::kBodyText.withAlpha (0.11f));
+            const int top = headerBottom - 6;
+            g.fillRect (flagLeftX_,  top, 1, rowsBottom - top);
+            g.fillRect (flagRightX_, top, 1, rowsBottom - top);
+        }
+
+        // ---- the empty state -----------------------------------------------
+        //
+        //  A matrix with nothing in it is one 36px row and two hundred pixels of
+        //  page. That blank was the loudest thing on the tab: it does not say
+        //  "nothing is routed", it says the page failed to load. So the blank
+        //  part carries the sentence, in the two ranks this page already uses -
+        //  a heading in headingText and the instruction in offText - with one
+        //  accent tick above it so the block has a top edge to hang from.
+        //
+        //  Only when nothing at all is seated. With a single connection the
+        //  table is a table again, and a hint under it would be a caption for
+        //  nothing.
+        if (tableEmpty_ && spareArea_.getHeight() >= 96)
+        {
+            const int cx = w / 2;
+            const int cy = spareArea_.getCentreY() - 6;
+
+            g.setColour (osui::kAccentMatrix.base.withAlpha (0.70f));
+            g.fillRoundedRectangle (juce::Rectangle<float> ((float) cx - 16.0f,
+                                                            (float) (cy - 36), 32.0f, 3.0f),
+                                    1.5f);
+
+            g.setColour (osui::kHeadingText);
+            g.setFont (osui::labelFont (13.0f));
+            g.drawText ("Nothing routed yet",
+                        juce::Rectangle<int> (0, cy - 22, w, 20),
+                        juce::Justification::centred, false);
+
+            g.setColour (osui::kOffText);
+            g.setFont (osui::labelFont (10.0f));
+            g.drawText ("Click a SOURCE cell, or drag a modulator out of the dock below",
+                        juce::Rectangle<int> (0, cy + 2, w, 18),
+                        juce::Justification::centred, false);
+        }
     }
 
     // ========================================================================

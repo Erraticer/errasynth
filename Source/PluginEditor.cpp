@@ -34,12 +34,15 @@ ErraSynthToolbar::ErraSynthToolbar (ErraSynthAudioProcessor& p) : proc_ (p)
     importButton_.onClick = [this] { choosePreset(); };
     addAndMakeVisible (importButton_);
 
-    presetLabel_.setFont (juce::FontOptions (15.0f, juce::Font::bold));
+    //  15px folds onto the display layer (16) - the strip's one title. valueFont
+    //  rather than labelFont because it was set bold and the preset name is the
+    //  strip's readout, not a caption beside a control.
+    presetLabel_.setFont (osui::valueFont (15.0f));
     presetLabel_.setColour (juce::Label::textColourId, kBarText);
     presetLabel_.setJustificationType (juce::Justification::centredLeft);
     addAndMakeVisible (presetLabel_);
 
-    statusLabel_.setFont (juce::FontOptions (13.0f));
+    statusLabel_.setFont (osui::labelFont (13.0f));
     statusLabel_.setColour (juce::Label::textColourId, kBarText.withAlpha (0.7f));
     statusLabel_.setJustificationType (juce::Justification::centredRight);
     addAndMakeVisible (statusLabel_);

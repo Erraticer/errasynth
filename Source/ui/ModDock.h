@@ -254,7 +254,7 @@ namespace osui
                                                         neuOn ? juce::Colours::white
                                                               : juce::Colours::black,
                                                         neuOn ? 0.96f : 0.85f)
-                                       : osui::kBodyText.withAlpha (used ? 1.0f : 0.62f));
+                                       : (used ? osui::kBodyText : osui::kOffText));
                 g.setFont (osui::uifont::font (osui::metrics::kFontCaption, ((int) (selected_ ? juce::Font::bold : juce::Font::plain) != 0)));
                 g.drawText (label_, getLocalBounds(), juce::Justification::centred, false);
 
@@ -337,7 +337,7 @@ namespace osui
                     g.fillEllipse (r.getX() + 4.0f, r.getCentreY() - 2.5f, 5.0f, 5.0f);
                 }
 
-                g.setColour (osui::kBodyText.withAlpha (used ? 1.0f : 0.7f));
+                g.setColour (used ? osui::kBodyText : osui::kOffText);
                 g.setFont (osui::uifont::font (osui::metrics::kFontTiny, true));
                 auto text = getLocalBounds().withTrimmedLeft (neuOn ? 12 : 6);
                 if (knob_ != nullptr)

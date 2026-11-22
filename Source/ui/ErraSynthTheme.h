@@ -480,8 +480,9 @@ namespace osui
         //  Fifteen sizes were in use (8.0 through 16.0, most of them half a pixel
         //  apart) which is not a scale, it is fifteen separate decisions - and it
         //  is why two controls of the same rank could read as different ranks.
-        //  These five are the layers those fifteen actually fell into, judged by
+        //  These six are the layers those fifteen actually fell into, judged by
         //  what each size is *used for* rather than by rounding:
+        //      7.0   micro - the second line inside a chip (its name, its unit)
         //      9.0   tiny / small print - card names, bracket captions, view captions
         //     10.0   labels - every cell caption, chip names, group headings
         //     11.5   titles and readouts - panel titles, strip titles, value bubbles
@@ -489,8 +490,19 @@ namespace osui
         //     16.0   display - the AI input, FX module names
         //  snapFontSize() below folds every old size onto these, so the ~150 call
         //  sites keep working unchanged while the scale is what the eye sees.
-        //  10.0 is deliberately one of the five: it is the cell caption's own size
+        //  10.0 is deliberately one of the six: it is the cell caption's own size
         //  and moving it re-fits every caption (see docs/UI_GAP_BACKLOG.md).
+        //
+        //  7.0 was added 2026-11-22 and is the only layer that came from a
+        //  measurement rather than from the eye. A chip is 50px of inner width
+        //  carrying a 3-character name and a 4-character value side by side, and
+        //  that pair was fitted at 7pt and 8.5pt (ControlCells.h, "measured, not
+        //  guessed"). Without this layer the fold sent 6.0-7.5 to 9.0 - up to 50%
+        //  larger than the size the two halves were fitted to - so the name was
+        //  squeezed by minimumHorizontalScale and the unit came out the same size
+        //  as the number it is supposed to sit behind. A scale that cannot say
+        //  7pt cannot hold a chip.
+        constexpr float kFontMicro     = 7.0f;
         constexpr float kFontTiny      = 9.0f;
         constexpr float kFontCaption   = 10.0f;
         constexpr float kFontTitle     = 11.5f;
@@ -498,12 +510,13 @@ namespace osui
         constexpr float kFontDisplay   = 16.0f;
     }
 
-    // ---- folding the old sizes onto the five --------------------------------
+    // ---- folding the old sizes onto the six ---------------------------------
     //  The bands are drawn around the *semantic* layer, not by distance: 12.0 is
     //  nearer 11.5 than 13.0 but belongs with the emphasis layer, so it goes up.
     //  Every size the interface actually uses lands in exactly one band.
     inline float snapFontSize (float size)
     {
+        if (size <  7.75f) return metrics::kFontMicro;      // 6.0 6.5 7.0 7.5
         if (size <  9.75f) return metrics::kFontTiny;       // 8.0 8.5 9.0 9.5
         if (size < 10.75f) return metrics::kFontCaption;    // 10.0 10.5
         if (size < 11.75f) return metrics::kFontTitle;      // 11.0 11.5

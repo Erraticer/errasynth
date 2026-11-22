@@ -2277,7 +2277,7 @@ namespace osui
             hint_.setText ("return builds the table      esc closes",
                            juce::dontSendNotification);
             hint_.setFont (osui::labelFont (9.5f));
-            ostheme::skinColour (hint_, juce::Label::textColourId, osui::kBodyText, 0.45f);
+            ostheme::skinColour (hint_, juce::Label::textColourId, osui::kOffText);
             hint_.setJustificationType (juce::Justification::centredLeft);
             hint_.setInterceptsMouseClicks (false, false);
             addAndMakeVisible (hint_);
@@ -25384,7 +25384,7 @@ namespace osui
             const bool on  = shown_.monoInput > 0.5f;
             const bool hot = hovered() == kChipGrab0 + kChipMono;
 
-            g.setFont (osui::labelFont (6.5f));
+            g.setFont (osui::labelFont (7.0f));
             g.setColour (osui::kOffText.withAlpha ((hot ? 0.95f : 0.62f) * alpha));
             g.drawFittedText ("MONO", monoLabelRect().toNearestInt(),
                               juce::Justification::centredRight, 1, 0.80f);
@@ -25435,7 +25435,7 @@ namespace osui
             g.setColour (osui::kBody.withAlpha (0.12f * alpha));
             g.drawHorizontalLine ((int) r.getBottom() - 1, r.getX(), r.getRight());
 
-            g.setFont (osui::labelFont (7.5f));
+            g.setFont (osui::labelFont (7.0f));
             g.setColour (osui::kOffText.withAlpha ((hot ? 0.95f : 0.72f) * alpha));
             g.drawText (juce::String (passes) + "x",
                         juce::Rectangle<float> (r.getX(), r.getY(), r.getWidth() * 0.5f, 10.0f)

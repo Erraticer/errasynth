@@ -1495,14 +1495,36 @@ namespace osui
         ostheme::ThemeColour accent() const { return accent_; }
 
     private:
-        // The three marked kinds. Each draws in a square of side `s` centred in
-        // `r`, because they are all glyphs whose proportions are what makes them
-        // readable and stretching them to a wide cell would not.
+        // The three marked kinds, and the one rule that holds them together:
+        // equal ink, not equal boxes. All three draw with the same stroke (0.12
+        // of the cell) and all three say "on" the same way - the ink turns
+        // accent - but their boxes differ on purpose, by optical size.
+        //
+        // Until 2026-11-22 they were three different kinds of thing: the bipolar
+        // arrows filled the cell, the bypass ring was 0.62 of it, and stereo was
+        // three glyphs of 9pt type. The row read as "a big arrow, some small
+        // text, a ring" - three unrelated marks rather than three switches of one
+        // rank, and stereo in particular was the lightest thing on the line and
+        // the only mark that needed its header to be identifiable at all.
+        //
+        // The first attempt at fixing that drew all three in one 0.62 box, and
+        // the screenshot said what the arithmetic did not: it made the bipolar
+        // glyph the *lightest* thing in the row instead of the heaviest. A filled
+        // arrowhead and a small dot carry less ink than a closed ring of the same
+        // box, and a ring reads heavier than a pair of straight lines because it
+        // encloses where they point. So the boxes stay a step apart - 1.00 for
+        // the arrows, 0.72 for the rails, 0.62 for the ring - which is the
+        // optical sizing an icon set does; the stroke is what the eye actually
+        // compares across a column, and that is now the same in all three.
+        //
+        // Stretching any of them to a wide cell would still not work: these are
+        // glyphs whose proportions are what makes them readable.
         void paintMark (juce::Graphics& g, juce::Rectangle<float> r, bool on, bool hot)
         {
             const float s = juce::jmin (r.getWidth(), r.getHeight());
             const juce::Colour ink = on ? accent_ : osui::kOffText;
             const juce::Colour lit = hot ? ink.brighter (0.25f) : ink;
+            const float stroke = s * 0.12f;
             const float x = r.getCentreX() - s * 0.5f;
             const float y = r.getCentreY() - s * 0.5f;
 
@@ -1515,7 +1537,6 @@ namespace osui
                 // order cannot be recovered from the one call site (a JUCE fork
                 // can change it and nothing at the call site says which).
                 const float cy = y + s * 0.5f;
-                const float stroke = s * 0.12f;
 
                 g.setColour (lit);
                 g.fillEllipse (juce::Rectangle<float> (x + s * 0.4f, y + s * 0.4f,
@@ -1538,40 +1559,41 @@ namespace osui
                 return;
             }
 
-            if (mark_ == SwitchMark::bypass)
+            if (mark_ == SwitchMark::stereo)
             {
-                // Drawn as a stroked circle and slash rather than set as the
-                // U+2298 character. Measured on the first build: the character
-                // rasterises at this size to 6 accent pixels when on, against
-                // 112 for the bipolar arrows - so the on state of this one
-                // switch was the faintest thing in the row, which is the
-                // opposite of what a mark is for. A stroke of the same weight
-                // as the arrows gives all three the same ink.
-                const float d = s * 0.62f;
-                const float stroke = s * 0.12f;
-                const auto circle = juce::Rectangle<float> (r.getCentreX() - d * 0.5f,
-                                                            r.getCentreY() - d * 0.5f, d, d);
-                if (on)
-                {
-                    g.setColour (accent_.withAlpha (0.22f));
-                    g.fillEllipse (circle);
-                }
+                //  Two rails, not two glyphs: L and R separated, which is what the
+                //  switch does. They span 0.72 rather than the ring's 0.62 because
+                //  two straight lines of the same box hold less ink than a closed
+                //  ring - the same optical rule, in the other direction. Without
+                //  this mark the column could only be told apart by reading its
+                //  header, which is what "L/R" at 9pt amounted to.
+                const float b  = s * 0.72f;
+                const float bx = r.getCentreX() - b * 0.5f;
+                const float by = r.getCentreY() - b * 0.5f;
+                const float x0 = bx + b * 0.06f;
+                const float x1 = bx + b * 0.94f;
+
                 g.setColour (lit);
-                g.drawEllipse (circle, stroke);
-                const float k = d * 0.5f * 0.70710678f;    // the rim, at 45 degrees
-                g.drawLine (r.getCentreX() - k, r.getCentreY() + k,
-                            r.getCentreX() + k, r.getCentreY() - k, stroke);
+                g.drawLine (x0, by + b * 0.30f, x1, by + b * 0.30f, stroke);
+                g.drawLine (x0, by + b * 0.70f, x1, by + b * 0.70f, stroke);
                 return;
             }
 
-            // "L/R" says what it means in either state, and the state is carried
-            // by the colour alone - the same way vital's text buttons do it. A
-            // mark that vanished when the switch was off would leave the column
-            // unidentifiable without its header, which is the problem this whole
-            // mark is here to fix.
-            g.setFont (osui::valueFont (s * 0.34f));
+            // Bypass: a stroked circle and slash rather than the U+2298
+            // character. Measured on the first build: the character rasterises
+            // at this size to 6 accent pixels when on, against 112 for the
+            // bipolar arrows - so the on state of this one switch was the
+            // faintest thing in the row, which is the opposite of what a mark is
+            // for. A stroke of the same weight as the arrows gives all three the
+            // same ink.
+            const float d = s * 0.62f;
+            const auto circle = juce::Rectangle<float> (r.getCentreX() - d * 0.5f,
+                                                        r.getCentreY() - d * 0.5f, d, d);
             g.setColour (lit);
-            g.drawText (juce::String ("L/R"), r, juce::Justification::centred, false);
+            g.drawEllipse (circle, stroke);
+            const float k = d * 0.5f * 0.70710678f;    // the rim, at 45 degrees
+            g.drawLine (r.getCentreX() - k, r.getCentreY() + k,
+                        r.getCentreX() + k, r.getCentreY() - k, stroke);
         }
 
         ErraSynthAudioProcessor& proc_;
@@ -1609,6 +1631,12 @@ namespace osui
                       public juce::SettableTooltipClient
     {
     public:
+        //  How much of the cell is the readout rather than the rail. Public
+        //  because the matrix's column header has to be centred over the rail
+        //  and not over the rail plus its number, and that is a piece of
+        //  geometry the header has no way to derive on its own.
+        static constexpr int kReadoutWidth = 44;
+
         AmountBar (ErraSynthAudioProcessor& p, const std::string& name, ostheme::ThemeColour accent)
             : proc_ (p), name_ (name), accent_ (accent)
         {
@@ -1644,8 +1672,27 @@ namespace osui
             }
         }
 
+        void resized() override
+        {
+            //  The readout takes a fixed 44px at the right-hand end and the rail
+            //  takes the rest. Fixed rather than measured from the current text,
+            //  because the text changes with the value ("0.250" -> "-0.9375")
+            //  and a rail that changes length as the value is dragged is a rail
+            //  that moves under the pointer.
+            auto r = getLocalBounds().reduced (2);
+            numArea_  = r.removeFromRight (kReadoutWidth);
+            railArea_ = r;
+        }
+
         void mouseDown (const juce::MouseEvent& e) override
         {
+            //  The readout is a label, not the right-hand end of the rail.
+            //  Without this a click on the number sets the amount to +1: the
+            //  last 44px of a slider and "past the end of the track" were the
+            //  same rectangle.
+            if (numArea_.contains (e.getPosition()))
+                return;
+
             dragging_ = true;
             // The event's own screen position beside the bar's rectangle: a
             // click that lands on a *neighbour* looks exactly like a click that
@@ -1659,7 +1706,11 @@ namespace osui
             setFromX (e.position.x);
         }
 
-        void mouseDrag (const juce::MouseEvent& e) override { setFromX (e.position.x); }
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            if (dragging_)
+                setFromX (e.position.x);
+        }
 
         void mouseUp (const juce::MouseEvent&) override
         {
@@ -1672,10 +1723,10 @@ namespace osui
         void paint (juce::Graphics& g) override
         {
             ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
-            const auto r = getLocalBounds().toFloat().reduced (2.0f);
-            const float h = juce::jlimit (8.0f, 14.0f, r.getHeight() * 0.5f);
-            const auto track = juce::Rectangle<float> (r.getX(), r.getCentreY() - h * 0.5f,
-                                                       r.getWidth(), h);
+            const auto rail = railArea_.toFloat();
+            const float h = juce::jlimit (8.0f, 14.0f, rail.getHeight() * 0.5f);
+            const auto track = juce::Rectangle<float> (rail.getX(), rail.getCentreY() - h * 0.5f,
+                                                       rail.getWidth(), h);
             const float mid = track.getCentreX();
 
             if (neu::on())
@@ -1717,27 +1768,35 @@ namespace osui
                 g.fillRect (xFor ((float) base_) - 0.5f, track.getY() - 2.0f, 1.0f, h + 4.0f);
             }
 
+            //  The number sits beside the rail, not on it. It used to be centred
+            //  over the whole cell, which put it exactly where the zero line is:
+            //  a 1px tick through the middle of "0.250", on every seated row,
+            //  reading as a rendering fault. The rail says how much and the
+            //  number says exactly how much, so they are two objects side by
+            //  side.
             g.setColour (osui::kHeadingText);
             g.setFont (osui::valueFont (11.0f));
-            g.drawText (formatNumber (value_), getLocalBounds(),
+            g.drawText (formatNumber (value_), numArea_,
                         juce::Justification::centred, false);
         }
 
     private:
-        // 2px of inset on each side, so the fill's end never sits on the track's
-        // rounded edge and looks like it overshot.
         float xFor (float v) const
         {
+            const auto rail = railArea_.toFloat();
             if (max_ - min_ < 1.0e-9)
-                return (float) getWidth() * 0.5f;
+                return rail.getCentreX();
+
             const double t = ((double) v - min_) / (max_ - min_);
-            return 2.0f + (float) juce::jlimit (0.0, 1.0, t) * (float) (getWidth() - 4);
+            return rail.getX() + (float) juce::jlimit (0.0, 1.0, t) * rail.getWidth();
         }
 
         void setFromX (float px)
         {
-            const double span = (double) juce::jmax (1, getWidth() - 4);
-            const double t = juce::jlimit (0.0, 1.0, ((double) px - 2.0) / span);
+            const auto rail = railArea_.toFloat();
+            const double t = juce::jlimit (0.0, 1.0,
+                                           ((double) px - (double) rail.getX())
+                                               / (double) juce::jmax (1.0f, rail.getWidth()));
             apply (min_ + t * (max_ - min_));
         }
 
@@ -1756,6 +1815,10 @@ namespace osui
         double min_ = -1.0, max_ = 1.0, default_ = 0.0;
         double value_ = 0.0, base_ = 0.0;
         bool live_ = false, dragging_ = false;
+        //  Written by resized(), read by paint() and by both mouse handlers, so
+        //  the picture and the hit test cannot disagree about where the rail
+        //  ends and the readout begins.
+        juce::Rectangle<int> railArea_, numArea_;
     };
 
     // ---- a cell whose text you can click to change --------------------------

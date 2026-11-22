@@ -1,17 +1,18 @@
 {
   "format": "erratheme",
   "version": 1,
+  "revision": 2,
   "name": "NeuLight",
   "author": "erra",
-  "description": "Neumorphic light. Surfaces carry the page's own colour and are read by soft shading rather than by borders; the accent palette is the stock one, lifted so it sits on a light ground without glowing.",
+  "description": "Neumorphic light. Surfaces carry the page's own colour and are read by soft shading rather than by borders. The three text ranks are solved against the darkest surface each one lands on (headingText 8.1:1, bodyText 5.5:1, offText 4.5:1 on fieldBg/pageBg) and are meant to be drawn at full alpha - a mid grey at 0.80 alpha tops out near 3:1 on this ground no matter how dark the token is.",
 
   "palette": {
     "background":   "#e0e6ef",
     "widgetBg":     "#e8ecf4",
     "headingBg":    "#d7dde9",
     "body":         "#bcc6d6",
-    "bodyText":     "#556072",
-    "headingText":  "#384253",
+    "bodyText":     "#4d5667",
+    "headingText":  "#353e4e",
     "border":       "#33000000",
     "textBg":       "#dce2ec",
     "rotaryBody":   "#edf1f8",
@@ -22,18 +23,18 @@
 
   "editor": {
     "pageBg":      "#e0e6ef",
-    "offText":     "#939dae",
-    "danger":      "#e05b5b",
+    "offText":     "#5c687b",
+    "danger":      "#c72626",
     "fieldBg":     "#d9dfea",
     "fieldBgDeep": "#d0d7e4",
     "plotBg":      "#e2e7f0",
     "cardBg":      "#f0f4fa",
-    "minor":       "#c98a2e",
-    "warning":     "#b8811f",
-    "remove":      "#d0483f",
+    "minor":       "#8a5f20",
+    "warning":     "#a94b1c",
+    "remove":      "#c72626",
     "keyWhite":    "#f6f9fd",
     "keyBlack":    "#3a4353",
-    "keyLabel":    "#8892a2"
+    "keyLabel":    "#687486"
   },
 
   "accents": {

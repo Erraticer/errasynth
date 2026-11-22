@@ -679,6 +679,19 @@ namespace ostheme
     //  A colour that is *computed* - style-dependent (`neu::on() ? a : b`) or
     //  state-dependent (`bad ? kDanger : kOffText`) - cannot be written down as a
     //  slot at all. Those components implement SkinAware and recompute instead.
+    //
+    //  ★ TEXT IS NOT A PLACE FOR THIS ALPHA. The `alpha` argument is fine on a
+    //  fill, a stroke, a grid line or a glow - things that sit on top of
+    //  something and are meant to show it through. On text it does not thin the
+    //  glyph, it thins the ink: the slot may be solved to 4.5:1 against its own
+    //  ground and the composite still lands at 2:1. On the light page
+    //  (#e0e6ef~#f6f9fd) even *black* at 0.80 alpha only reaches ~4.0:1, so
+    //  "less important" cannot be expressed here at all.
+    //  Two tiers exist for that: kBodyText (5.5:1) and kOffText (4.5:1). Pick
+    //  one and pass no alpha. The 22 `Label::textColourId` sites that used to
+    //  pass 0.45f..0.75f were composite-unsafe and have been folded back into
+    //  those two slots; the worst of them (the MODULES empty state) measured
+    //  2.15:1 on screen before.
     // ------------------------------------------------------------------------
     inline const char* kSkinColourPropPrefix = "erraSkin.";
 
