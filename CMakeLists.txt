@@ -1189,10 +1189,22 @@ endforeach ()
 # dropped in one loads with no privileges at all - so this build is also the
 # only one that can be installed on this machine without a UAC prompt.
 if(ERRA_FX_PLUGIN)
-    # macOS stays VST3-only for the reason given at the top of the file: the
-    # vendored VST2 SDK is registered under `if(NOT APPLE)`, so asking for VST
-    # there would fail the configure instead of producing an artefact.
+    # Same three formats as the synth on each platform: VST3 + VST2 + standalone
+    # on Windows, VST3 + AU + standalone on macOS.
+    #
+    # VST2 stays Windows-only for the reason given at the top of the file: the
+    # vendored VST2 SDK is registered under `if(NOT APPLE)`, so asking for VST on
+    # a Mac would fail the configure instead of producing an artefact.
+    #
+    # AU is not optional on macOS.  Logic Pro and GarageBand read Audio Units and
+    # nothing else, so without it the FX product simply does not exist for them -
+    # and because AU_MAIN_TYPE below was already declared, nothing looked wrong:
+    # the build succeeded, it just never made the one bundle those two hosts look
+    # at.  Same reasoning as ERRA_PLUGIN_FORMATS near the top of this file.
     set(ERRA_FX_FORMATS Standalone VST3)
+    if(APPLE)
+        list(APPEND ERRA_FX_FORMATS AU)
+    endif()
     if(NOT APPLE)
         list(APPEND ERRA_FX_FORMATS VST)
     endif()
