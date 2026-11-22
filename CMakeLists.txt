@@ -790,6 +790,101 @@ erra_add_engine_library(ErraSynthEngine
     ${ERRA_SYNTH_EFFECTS_ENGINE_SOURCES}  # effects_engine/  2 files - one of the
     ${ERRA_SYNTH_SYNTH_ENGINE_SOURCES})   # synth_engine/    1 file  - two SoundEngines
 
+# ---- ErraSynth FX: the P0 audio probe (opt-in, not a product) --------------
+# See docs/FX_PLUGIN_PLAN.md §4.  Two targets are added here and nothing that
+# already exists is modified - the synth target's sources, archives and link line
+# are exactly what they were, which is what the "the synth must not get worse"
+# rule asks for.
+#
+#   ErraFxEngine  a thin archive holding the *effects* SoundEngine, bundled with
+#                 its own compilation of common/.  common/ has to be rebuilt
+#                 against this engine: it is the only directory that constructs a
+#                 SoundEngine, and `sizeof(SoundEngine)` differs between the two
+#                 copies (the synth one owns an extra pointer).  Sharing one
+#                 object between the two products would mean one of them asks for
+#                 the wrong number of bytes.
+#
+#   ErraFxProbe   a console program that feeds audio through
+#                 SynthBase::processAudioWithInput() and measures what comes out.
+#
+# The link order is the actual experiment.  ErraSynthEngine still contains the
+# synth SoundEngine, and a linker pulls an archive member only to satisfy a
+# symbol it does not have yet - so listing ErraFxEngine first makes its members
+# the definitions that win, provided nothing needs a symbol only the synth copy
+# defines.  Source/fx/FxEngineShim.cpp supplies the two that were exactly that.
+# If a third ever appears the FX link fails loudly (LNK2005) instead of quietly
+# linking the wrong engine, which is the failure mode we want.
+option(ERRA_FX_PROBE "Build the standalone-FX audio probe (P0 evidence, not a product)" OFF)
+if(ERRA_FX_PROBE)
+    erra_add_engine_library(ErraFxEngine
+        "ErraSynthEngine"
+        ${ERRA_SYNTH_COMMON_SOURCES}
+        ${ERRA_SYNTH_EFFECTS_ENGINE_SOURCES}
+        Source/fx/FxEngineShim.cpp)
+
+    add_executable(ErraFxProbe Source/fx/FxProbe.cpp)
+    # common/synth_gui_interface.cpp (inside ErraFxEngine) builds FullInterface,
+    # and synth_base.cpp calls SynthGuiInterface, so the probe needs the same five
+    # unity translation units the main target compiles at :189.  This is not probe
+    # bloat for its own sake: the FX product is a juce_add_plugin target sharing
+    # this source tree, so it pays for them too and the probe should be built out
+    # of the same objects the product will be.
+    target_sources(ErraFxProbe PRIVATE
+        "${VITAL_SRC}/src/unity_build/interface_look_and_feel.cpp"
+        "${VITAL_SRC}/src/unity_build/interface_editor_components.cpp"
+        "${VITAL_SRC}/src/unity_build/interface_editor_sections.cpp"
+        "${VITAL_SRC}/src/unity_build/interface_editor_sections2.cpp"
+        "${VITAL_SRC}/src/unity_build/interface_wavetable.cpp")
+    # Same include paths, ABI macros and /utf-8 as the engine archives, so the
+    # probe's translation unit is built the way its neighbours were.  Not
+    # juce_add_console_app: that would hand this target a different module
+    # configuration than the archives it links against.
+    target_include_directories(ErraFxProbe PRIVATE
+        ${ERRA_SYNTH_LAYER_INCLUDES}
+        ${JUCE_CORE_INCLUDES}
+        ${JUCE_MODULE_DIRS}
+        "$<TARGET_PROPERTY:ErraSynthBinaryData,INTERFACE_INCLUDE_DIRECTORIES>")
+    target_compile_definitions(ErraFxProbe PRIVATE
+        ${ERRA_SYNTH_LAYER_DEFS}
+        ${JUCE_CORE_DEFS}
+        JUCE_MODULE_AVAILABLE_juce_audio_basics=1
+        JUCE_MODULE_AVAILABLE_juce_audio_devices=1
+        JUCE_MODULE_AVAILABLE_juce_audio_formats=1
+        JUCE_MODULE_AVAILABLE_juce_audio_processors=1
+        JUCE_MODULE_AVAILABLE_juce_audio_utils=1
+        JUCE_MODULE_AVAILABLE_juce_core=1
+        JUCE_MODULE_AVAILABLE_juce_data_structures=1
+        JUCE_MODULE_AVAILABLE_juce_dsp=1
+        JUCE_MODULE_AVAILABLE_juce_events=1
+        JUCE_MODULE_AVAILABLE_juce_graphics=1
+        JUCE_MODULE_AVAILABLE_juce_gui_basics=1
+        JUCE_MODULE_AVAILABLE_juce_gui_extra=1
+        JUCE_MODULE_AVAILABLE_juce_opengl=1
+        JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1
+        JUCE_STANDALONE_APPLICATION=1
+        # vital's interface (the unity TUs below) uses AlertWindow's and
+        # FileChooser's modal helpers, which JUCE only declares when this is on.
+        # The main target carries it PUBLIC at :826 for the same reason.
+        JUCE_MODAL_LOOPS_PERMITTED=1
+        JUCE_WEB_BROWSER=0
+        JUCE_USE_CURL=0)
+    target_compile_options(ErraFxProbe PRIVATE ${ERRA_SYNTH_LAYER_OPTIONS})
+    set_target_properties(ErraFxProbe PROPERTIES
+        CXX_STANDARD 17
+        CXX_STANDARD_REQUIRED ON
+        MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+    # ErraFxEngine before ErraSynthEngine is the whole experiment - see above.
+    target_link_libraries(ErraFxProbe PRIVATE
+        ErraFxEngine
+        ErraSynthEngine
+        ErraSynthDsp ErraSynthFilters ErraSynthProducers ErraSynthModulators ErraSynthData
+        juce::juce_audio_utils juce::juce_audio_formats juce::juce_dsp
+        juce::juce_gui_basics juce::juce_gui_extra juce::juce_opengl
+        juce::juce_audio_devices
+        ErraSynthBinaryData)
+    add_dependencies(ErraFxProbe ErraSynthBinaryData)
+endif()
+
 target_include_directories(ErraSynth PRIVATE ${ERRA_SYNTH_LAYER_INCLUDES})
 
 # Same /utf-8 as the engine archives -- this target is where Source/*.cpp and

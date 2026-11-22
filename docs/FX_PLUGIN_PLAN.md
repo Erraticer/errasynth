@@ -159,7 +159,10 @@ FX 版不是多一个 exe，是多一条**发布链**：
 | `Decimator` | 级联 IIR 半带（`filters/decimator.cpp`） | 无固定延迟（有相位失真，不是 PDC 问题） |
 | 全工程 | `grep -rn getLatency /d/vital/src` **零命中** | 合成器从来没报过延迟，也没人需要 |
 
-⇒ FX 版插进宿主不需要 `setLatencySamples`，JUCE bypass 的 `jassert` 也不会响。
+⇒ 当时的结论是「FX 版插进宿主不需要 `setLatencySamples`」。**P0 实测把这个结论推翻了一半**，
+见 §10-3：空链直通实测 **2 采样**（48 kHz 下 0.042 ms），而且不是纯延迟——冲激的拖尾能量
+占早段 4.6%，是 `Decimator` 级联 IIR 的色散。2 采样不报给宿主不会造成可听的相位错位，
+但「0 延迟」这个说法不能再写进文档。
 
 **但要顺手记一笔质量事**：ZOH 上采样 + IIR 下采样是很便宜的 2× 过采样，谐波镜像会漏。
 在合成器里被音符掩蔽，**在 FX 版处理整条混音时会更容易听出来**（尤其 distortion / frequency_shifter 前面）。
@@ -192,16 +195,25 @@ FX 版不是多一个 exe，是多一条**发布链**：
 做法（最小闭环，先不要界面）：
 
 1. CMake 里加第二个目标 `ErraSynthFX`（`IS_SYNTH FALSE`、新 `PLUGIN_CODE`、`FORMATS Standalone` 先只出 standalone）；
-2. 拆薄档案：
-   - `ErraSynthEngineSynth` = `synthesis/synth_engine/sound_engine.cpp` **+ `common/synth_base.cpp`**
-   - `ErraSynthEngineFx` = `synthesis/effects_engine/sound_engine.cpp` **+ `common/synth_base.cpp`**
-   - 共享档案 `ErraSynthEngine` 里把这两个文件**移出去**（其余 95 个 vital `.cpp` 不动）
-   - 两个插件目标各链一个薄档案；`target_include_directories` 里让 `sound_engine.h` 解析到各自那份
-   （`common/synth_base.cpp` 编两遍是这个方案的关键：它是唯一碰 `SoundEngine` 构造和 `process` 的地方，
-   编两遍就不用给 `vital` 打 `#if` 补丁）
-3. FX 版 `processBlock` 只做三件事：把输入读成 `poly_float` 布局 → `vital->processAudioWithInput(...)`
-   → 写回。注意 `SynthBase::writeAudio`（`synth_base.cpp:603`，布局 `poly_float::kSize * i + channel`，见 :609）的输出布局是
-   `poly_float::kSize * i + channel`，读入必须按同一个布局摊开，不能按 JUCE 的交错直接喂。
+2. **薄档案（P0 已按这个做，比原方案小一档）**：
+   - `ErraFxEngine` = `effects_engine/*.cpp` + `common/*.cpp` + `Source/fx/FxEngineShim.cpp`，
+     **排在 `ErraSynthEngine` 之前**链接；`ErraSynthEngine` **一个字节都不用动**。
+   - 原来估计要把 `common/` 和两个 `sound_engine.cpp` 一起搬出去、再各编一份。实测发现：
+     `lib.exe` 里两个 `sound_engine.obj` 本来就在互相覆盖（打包时刷 46 条 `LNK4006`，
+     这是既有现象），所以「换个档案 + 排前面」就够，不必重排现有档案。
+   - 唯一真正缺的符号只有两个：`getFrequencyShifterMemory` /
+     `getFrequencyShifterMemoryRate`（`effects_engine/sound_engine.h` 里声明、只有
+     `synth_engine` 那份定义，fork 注释自己也写了这点）。**不补这两个，链接器会去
+     `ErraSynthEngine` 里把 synth 版 `SoundEngine` 拉进来，而这两个对象没开 `/Gy`，
+     撞车是 `LNK2005` 而不是「忽略第二个」。** shim 就是为此存在的。
+   - `common/` 在 `ErraFxEngine` 里再编一份目前**是冗余的**（两侧看到的 `sound_engine.h`
+     都是 effects 那份，目标码字面相同）。它变得必要，是在 §10-4 那个既有 bug 被修掉之后。
+
+   FX 版 `processBlock` 只做三件事：把输入读成 `poly_float` 布局 → `vital->processAudioWithInput(...)`
+   → 写回。**输入布局：lane 0 = L、lane 1 = R、lane 2/3 必须清零**。
+   注意 `SynthBase::writeAudio`（`synth_base.cpp:603`）的输出布局是
+   `poly_float::kSize * i + channel`；`poly_float(l, r)` 会把 L/R 复制进 lane 2/3，
+   实测直通增益变 1.98 且带串音（§10-3），别用那个构造函数。
 
 **判据（缺一不可）**：
 
@@ -334,3 +346,89 @@ powershell -File scripts/build-line.ps1 -BuildTree C:\osb -Target ErraSynthFX_Al
 **合成器不许因此变差。** 本方案里合成器目标的编译单元、链接的档案内容、参数表、界面都没有变化——
 唯一被动过的是 CMake 里「`sound_engine.cpp` 归哪个档案管」这一件事，而它被两个目标分别验证（P0 判据 + 合成器回归）。
 P3 之后两套产品共用一份 `Source/`，但发布、安装、`INSTALLED.json` 三条路径各自独立。
+
+---
+
+## 10 P0 实测结果（2026-11-22）
+
+做法与本文 §4 略有调整，理由见 §4.2：没有动 `ErraSynthEngine`，只加了一个薄档案
+`ErraFxEngine`（`effects_engine/*.cpp` + `common/*.cpp` + `Source/fx/FxEngineShim.cpp`）
+排在它前面，再配一个控制台探针 `Source/fx/FxProbe.cpp`（`-DERRA_FX_PROBE=ON` 才编，
+不是产品）。探针走的是产品将来要走的同一条路：`SynthBase::processAudioWithInput`。
+
+### 10-1 判据全过
+
+| # | 判据 | 实测 | 结果 |
+|---|---|---|---|
+| 1 | 控制口里只有效果参数 | 685 个控制，其中效果参数 128；非效果部分是 `modulation` 320 / `lfo` 96 / `env` 54 / `filter` 32 / `random` 32 / `macro` 4 …；`osc_*`/`sample_*`/`sub_*` **零** | ✅ |
+| 2 | 数量级不是 852 | 685（不是 852，也不是 786）。**这个数字对得上 CMakeLists 里「排除 synth_engine 后掉到 684」那条记录** | ✅ |
+| 3 | 音频真的过了链 | 100% wet 混响，输入停后 0.25–0.65 s 窗口 rms 2.08e-2；同一窗口关掉混响是 **0.000** | ✅ |
+| 4 | 直通干净 | 单驱左：增益 1.9996、串音 **0.000e+00**、残差 1.5%（440 Hz）；单驱右对称 | ✅ |
+| 5 | 链序生效 | `effect_chain_order` 0 vs 3628799，输出平均差 1.007（rms 1.333 vs 1.470） | ✅ |
+
+引擎身份怎么认：`getWavetable(0)` / `getSample()` 在 effects 版里是 `return nullptr`，
+synth 版走 `voice_handler_`。**不要拿 `getLfoSource` 当判据**——effects 版同样实现它
+（`modulation_handler_->getLfoSource()`），返回的是真实对象。
+
+### 10-2 三条必须记住的数字
+
+| 事 | 数 |
+|---|---|
+| 空链直通时延 | **2 采样**（48 kHz 下 0.042 ms），100 Hz / 1 kHz 都稳定在 2 |
+| 直通残差 vs 频率 | 100 Hz 1.7e-3 → 1 kHz 1.7e-2 → 5 kHz 2.0e-2（随频率涨 ⇒ IIR 相位，不是延迟） |
+| 冲激响应 | 峰值在第 3 个样本，15 样本之后仍有 2.25e-3 的能量（早段 4.9e-2 的 4.6%） |
+
+`volume` 也不是 dB：最大 7399.44 实测 **+6 dB（增益 2.0000）**，默认 5473.04 正好 **−6 dB（0.5000）**，
+**unity 在 6400.2**（二分实测）。FX 版的默认音量要用这个值，不要用 `max`。
+
+### 10-3 踩到的坑（都会写进技能库）
+
+1. **`poly_float(l, r)` 不能用来打包输入**：它把 L/R 复制进 lane 2/3，链路当第二对立体声处理，
+   直通增益变 1.98 并带串音。必须 lane 0=L、lane 1=R、lane 2/3=0。
+2. **测量要丢掉第一轮**：`allEffectsOff` 是一次参数变更，模块的平滑器在头几十毫秒还在爬，
+   不丢掉这一轮会把 1.5% 的斜坡算成布局错误。
+3. 探针链接 `SynthBase` 会拖进 `SynthGuiInterface` → `FullInterface`，所以探针必须也编
+   vital 那 5 个 `unity_build/interface_*.cpp`，并且要带 `JUCE_MODAL_LOOPS_PERMITTED=1`
+   （主目标是 PUBLIC 带的，探针得手动加，否则 `AlertWindow::showNativeDialogBox` 找不到）。
+
+### 10-4 既有 bug（与 FX 无关，但 P1 之前要说清）
+
+`synth_base.cpp` 编译时看到的是 **`effects_engine/sound_engine.h`**（`ninja -t deps` 实测，
+因为 `VITAL_SYNTH_DIRS` 是字母序，`effects_engine` 排在 `synth_engine` 前面），
+而产品链的是 **synth 版** `SoundEngine`。两个类的成员差一个指针（synth 多 `output_total_`）。
+也就是说合成器产品里 `std::make_unique<vital::SoundEngine>()` 申请的是 effects 版的字节数，
+构造的却是 synth 版的布局。**按两个类的成员表推算差 8 字节（synth 多一个 `output_total_` 指针），
+也就是越界写；`sizeof` 只在探针侧量到了 effects 那份（448），synth 那份还没直接量过，
+所以这一条目前是「按成员推算 + 未炸的原因（malloc 16 字节对齐）」，不是实测结论。**
+修法只有一条：让 synth 那侧编译 `common/` 时把 `synth_engine` 排在前面。
+**这是合成器侧的改动，不在 FX 的作业范围内，等 erra 拍板。**
+
+### 10-5 已拍板（2026-11-22）
+
+| # | 问题 | 结论 |
+|---|---|---|
+| 1 | 产品名 | **ErraSynth FX** |
+| 4 | MIDI | **保留** `NEEDS_MIDI_INPUT TRUE`，只吃 CC / 弯音轮，不吃音符 |
+| 5 | 预设格式 | **共用 `.errapreset`**，读合成器预设只吃效果部分（此行为要写进用户文档） |
+| 2 | 页面 | 待定——参考 Serum 2 FX 后重新评估（见 §10-6） |
+| 3 | MATRIX | **建议改判为必带**（Serum 2 FX 把 LFO/ENV/macro 全套留在界面上） |
+| 6 | 过采样默认 | 待定，但 1× 下干路已有 2 采样时延 + IIR 色散，2× 只会更明显 |
+| 7 | VST2 | 待定 |
+
+### 10-6 Serum 2 FX 观察（2026-11-22，界面截图）
+
+- 它**保留整壳**：OSC / MIX / FX / MATRIX / GLOBAL 五个 tab 全在，只是振荡器不发声。
+- 预设条带 **ARTIST / DESC**，工厂预设直接可用 ⇒ 吃同一套预设库，印证 §10-5-5。
+- 底部调制条常驻：MACROS 1–8 + ENV 1–4 + LFO 1–6 + VELO，带波形编辑器与 BPM/RETRIG/FREE/ENVELOPE。
+- 左侧效果浏览器按 **MAIN / BUS 1 / BUS 2** 三条总分组，每行一对按钮（bypass / 删除）。
+- **不能照搬的一条**：Serum 2 的振荡器还在跑，只是静音；我们的 FX 引擎里 `osc_*` 参数
+  根本不存在，全留 page 会得到一屏死旋钮。页面要按「134 参数下这页有没有东西可显示」来定。
+- **BUS 1 / BUS 2 是 v2 的事**：那是三条链的路由，要写 DSP，不是 UI 活。
+
+### 10-7 本文的数字勘误
+
+| 位置 | 原文 | 实测 |
+|---|---|---|
+| §2.1 | 「32 处 `vital->getEngine()`」 | **41 处**：`PluginProcessor.cpp` 33、`ControlServer_Mod.cpp` 6、`ui/Visualisers.h` 2 |
+| §2.7 | 「0 采样，不需要 PDC」 | 2 采样 + IIR 色散，见 §10-2 |
+| §4.2 | 「必须把 `common/` 和两个 `sound_engine.cpp` 搬出去各编一份」 | 不必；薄档案 + 2 个符号的 shim（§4.2 已改） |
