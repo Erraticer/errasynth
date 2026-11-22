@@ -3,10 +3,16 @@
 # Build ErraSynth for macOS, from a tree that has never been built.
 #
 #   ./build-macos.sh                # build for this Mac's own architecture, then package
+#   ./build-macos.sh --fx           # also build the ErraSynth FX product (see below)
 #   ./build-macos.sh --universal    # build a universal (arm64 + x86_64) package
 #   ./build-macos.sh --build-only   # stop once the compile finishes
 #   ./build-macos.sh --clean        # throw the build tree away first
 #   ./build-macos.sh --help
+#
+# --fx is opt-in on purpose.  The synth is the thing being proved to compile on
+# macOS at all; the FX product is the same engine with the synth half cut off,
+# so it adds a second full target and a second set of bundles to whatever
+# already went wrong.  Get the synth through first, then come back for FX.
 #
 # What it expects to find, laid out by whoever handed you this tree:
 #
@@ -42,6 +48,7 @@ OUT_DIR="$ROOT/out"
 UNIVERSAL=0
 DO_PACKAGE=1
 CLEAN=0
+WITH_FX=0
 WT_VERSION="49.0.1"
 MIRROR="${ERRA_WASMTIME_MIRROR:-}"
 
@@ -51,7 +58,9 @@ bad()  { printf '    \033[31mFAIL\033[0m %s\n' "$*"; }
 die()  { printf '\n\033[1;31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }
 
 usage() {
-    sed -n '3,26p' "${BASH_SOURCE[0]}" | sed 's/^#\{1,2\} \{0,1\}//'
+    # Every leading comment line, whatever the header's length happens to be.
+    # A hardcoded range silently drops options the next time one is added.
+    awk 'NR>2 && /^#/ { sub(/^# ?/, ""); print; next } NR>2 { exit }' "${BASH_SOURCE[0]}"
     exit 0
 }
 
@@ -60,6 +69,7 @@ for arg in "$@"; do
         --universal)  UNIVERSAL=1 ;;
         --build-only) DO_PACKAGE=0 ;;
         --clean)      CLEAN=1 ;;
+        --fx|--with-fx) WITH_FX=1 ;;
         -h|--help)    usage ;;
         *) die "unknown option: $arg  (try --help)" ;;
     esac
@@ -201,26 +211,38 @@ fi
 
 say "Configuring ($ARCHS, Release)"
 export JUCE_PATH="$ROOT/JUCE"
+# ERRA_FX_PLUGIN is passed both ways, never left to the cache.  A tree that was
+# once configured with it ON would otherwise keep building the FX target (and
+# keep expecting its bundles at packaging time) on a run that never asked for it.
+if [ "$WITH_FX" = "1" ]; then FX_OPT="ON"; else FX_OPT="OFF"; fi
 cmake -S "$HERE" -B "$BUILD_DIR" -G Ninja \
       -DCMAKE_BUILD_TYPE=Release \
       -DCMAKE_OSX_ARCHITECTURES="$ARCHS" \
       -DVITAL_SRC="$ROOT/vital" \
+      -DERRA_FX_PLUGIN="$FX_OPT" \
     || die "the configure step failed. Nothing has been compiled yet, and the
 output above says why - usually a missing dependency or a path that moved.
 Send it back as it is."
-ok "configured in $BUILD_DIR"
+ok "configured in $BUILD_DIR (ERRA_FX_PLUGIN=$FX_OPT)"
 
 # ----------------------------------------------------------------- 6. build
 say "Compiling"
 printf '    this takes 20-40 minutes the first time: JUCE, vital and the plugin\n'
 printf '    are all compiled from scratch. Later runs reuse the build tree.\n\n'
-cmake --build "$BUILD_DIR" --config Release \
+# Explicit targets, not the default `all`: with the FX product configured, `all`
+# also builds the probe tools, and the point here is one known artefact set.
+if [ "$WITH_FX" = "1" ]; then
+    BUILD_TARGETS=(ErraSynth_All ErraSynthFX_All)
+else
+    BUILD_TARGETS=(ErraSynth_All)
+fi
+cmake --build "$BUILD_DIR" --config Release --target "${BUILD_TARGETS[@]}" \
     || die "the compile failed. That is expected to happen at least once on the
 first attempt - the macOS port is new and untested on real hardware.
 
 Please send back the last 100 lines above, or the whole log. Nothing else in
 this tree has been touched, and re-running is safe once it is fixed."
-ok "built"
+ok "built: ${BUILD_TARGETS[*]}"
 
 if [ "$DO_PACKAGE" = "0" ]; then
     say "Done (--build-only)"
@@ -235,16 +257,56 @@ PKG="$OUT_DIR/ErraSynth-macOS-$ARCH_TAG"
 rm -rf "$PKG"
 mkdir -p "$PKG"
 
-copy_bundle() {   # <source bundle> <name>
-    [ -e "$1" ] || die "the build did not produce $1 - check the artefact names
-in $ART and tell whoever asked for this build what is actually there."
-    cp -R "$1" "$PKG/$2"
-    ok "$2"
+copy_bundle() {   # <source bundle> <destination directory> <name>
+    local src="$1" dest="$2" name="$3" alt=""
+    if [ ! -e "$src" ]; then
+        # Bundle names come from PRODUCT_NAME, which for the FX product contains
+        # a space.  If that ever changes, take the only other bundle of the same
+        # kind in that folder rather than failing a run that already compiled.
+        alt="$(ls -d "$(dirname "$src")"/*."${src##*.}" 2>/dev/null | head -1 || true)"
+        [ -n "$alt" ] && [ -e "$alt" ] && {
+            printf '    note: no %s, using %s\n' "$(basename "$src")" "$(basename "$alt")"
+            src="$alt"
+        }
+    fi
+    [ -e "$src" ] || die "the build did not produce $1 - check the artefact names
+in $(dirname "$1") and tell whoever asked for this build what is actually there."
+    mkdir -p "$dest"
+    cp -R "$src" "$dest/$name"
+    ok "$name"
 }
 
-copy_bundle "$ART/VST3/ErraSynth.vst3"       "ErraSynth.vst3"
-copy_bundle "$ART/AU/ErraSynth.component"    "ErraSynth.component"
-copy_bundle "$ART/Standalone/ErraSynth.app"  "ErraSynth.app"
+# The synth sits at the root of the package because that is what every earlier
+# build of this script produced; FX goes in its own folder beside it, so nothing
+# that was already there moves.  Listing four formats in one folder with two
+# "ErraSynth" names in it is how people install the wrong thing.
+copy_bundle "$ART/VST3/ErraSynth.vst3"       "$PKG" "ErraSynth.vst3"
+copy_bundle "$ART/AU/ErraSynth.component"    "$PKG" "ErraSynth.component"
+copy_bundle "$ART/Standalone/ErraSynth.app"  "$PKG" "ErraSynth.app"
+
+BUNDLES=("$PKG/ErraSynth.vst3" "$PKG/ErraSynth.component" "$PKG/ErraSynth.app")
+
+FX_ART="$BUILD_DIR/ErraSynthFX_artefacts/Release"
+FX_FOLDER="ErraSynth FX"
+FX_BUNDLES=()
+if [ "$WITH_FX" = "1" ]; then
+    [ -d "$FX_ART" ] || die "--fx was asked for but the build produced no
+$FX_ART.  Check the compile actually built ErraSynthFX_All, then send back what
+is under $BUILD_DIR/*_artefacts/."
+    copy_bundle "$FX_ART/VST3/ErraSynth FX.vst3"      "$PKG/$FX_FOLDER" "ErraSynth FX.vst3"
+    # AU is only there when CMakeLists' ERRA_FX_FORMATS carries AU; the FX
+    # product shipped VST3-only on the first pass, so its absence is a fact to
+    # report, not a reason to fail the whole build.
+    if [ -e "$FX_ART/AU/ErraSynth FX.component" ]; then
+        copy_bundle "$FX_ART/AU/ErraSynth FX.component"  "$PKG/$FX_FOLDER" "ErraSynth FX.component"
+        FX_BUNDLES+=("$PKG/$FX_FOLDER/ErraSynth FX.component")
+    else
+        bad "no AU for the FX product - Logic and GarageBand will not see it"
+    fi
+    copy_bundle "$FX_ART/Standalone/ErraSynth FX.app" "$PKG/$FX_FOLDER" "ErraSynth FX.app"
+    FX_BUNDLES+=("$PKG/$FX_FOLDER/ErraSynth FX.vst3" "$PKG/$FX_FOLDER/ErraSynth FX.app")
+    BUNDLES+=("${FX_BUNDLES[@]}")
+fi
 
 # The factory modules go beside each binary, not in the package root: the plugin
 # asks the OS which file it was loaded from and looks for Modules/ next to it.
@@ -252,15 +314,14 @@ copy_bundle "$ART/Standalone/ErraSynth.app"  "ErraSynth.app"
 # copied whole, so a new kind of sidecar file needs no change here.
 MODULE_COUNT=0
 if ls -d "$HERE/faust/out/"*/ >/dev/null 2>&1; then
-    for bin_dir in "$PKG/ErraSynth.vst3/Contents/MacOS" \
-                   "$PKG/ErraSynth.component/Contents/MacOS" \
-                   "$PKG/ErraSynth.app/Contents/MacOS"; do
+    for bundle in "${BUNDLES[@]}"; do
+        bin_dir="$bundle/Contents/MacOS"
         [ -d "$bin_dir" ] || continue
         mkdir -p "$bin_dir/Modules"
         cp -R "$HERE/faust/out/"*/ "$bin_dir/Modules/"
     done
     MODULE_COUNT="$(ls -d "$HERE/faust/out/"*/ 2>/dev/null | wc -l | tr -d ' ')"
-    ok "$MODULE_COUNT factory module(s) into all three bundles"
+    ok "$MODULE_COUNT factory module(s) into all ${#BUNDLES[@]} bundle(s)"
 else
     printf '    note: no factory modules in faust/out/ - the build still works\n'
 fi
@@ -295,12 +356,19 @@ VERSION="$(awk '/^project\(ErraSynth VERSION/ {
                     sub(/\).*$/, ""); print; exit }' "$HERE/CMakeLists.txt")"
 [ -n "$VERSION" ] || VERSION="unknown"
 
+if [ "$WITH_FX" = "1" ]; then
+    PRODUCTS_LINE="ErraSynth + ErraSynth FX  (the FX bundles are in \"$FX_FOLDER/\")"
+else
+    PRODUCTS_LINE="ErraSynth only  (this build was made without --fx)"
+fi
+
 cat > "$PKG/VERSION.txt" <<EOF
 ErraSynth - macOS test build
 version:      $VERSION
 git commit:   $HASH
 built:        $(date '+%Y-%m-%d %H:%M')
 architecture: $ARCH_TAG  ($(lipo -archs "$PKG/ErraSynth.vst3/Contents/MacOS/ErraSynth" 2>/dev/null || echo '?'))
+products:     $PRODUCTS_LINE
 signed:       NO - unsigned, unnotarised test build (see README.txt)
 modules:      $MODULE_COUNT factory module(s), inside each bundle as
               Contents/MacOS/Modules/ - keep them there
@@ -379,6 +447,52 @@ binary out of it, and that you used the folder for the right format - a .vst3 in
 the Components folder will never be seen, and neither will a .component in the
 VST3 folder.
 
+EOF
+
+# The FX product gets its own section, and only when it is actually in the zip.
+# Unquoted heredoc so the AU lines can follow whether that bundle was built; the
+# text has no other $ or ` in it on purpose.
+if [ "$WITH_FX" = "1" ]; then
+    if [ -e "$PKG/$FX_FOLDER/ErraSynth FX.component" ]; then
+        FX_AU_WHERE='ErraSynth FX/ErraSynth FX.component   for Logic Pro and GarageBand.
+                                       Copy to ~/Library/Audio/Plug-Ins/Components/
+                                       (or /Library/Audio/Plug-Ins/Components/)'
+        FX_AU_CMD='    xattr -dr com.apple.quarantine "$HOME/Library/Audio/Plug-Ins/Components/ErraSynth FX.component"'
+    else
+        FX_AU_WHERE='(no .component in this build - the FX product has no AU yet, so
+                      Logic and GarageBand cannot load it; use the VST3)'
+        FX_AU_CMD=''
+    fi
+
+cat >> "$PKG/README.txt" <<EOF
+
+--------------------------------------------------------------------------
+THIS PACKAGE ALSO CONTAINS THE FX PRODUCT
+--------------------------------------------------------------------------
+"$FX_FOLDER/" is the effect version: the same engine with the synth half cut
+off, meant for an effect slot instead of an instrument slot. It is a separate
+plug-in under its own name, so it sits beside the synth and does not replace it.
+Install both, or only the one you want - they do not depend on each other.
+
+  $FX_FOLDER/ErraSynth FX.vst3        for Live, Reaper, Cubase, Studio One,
+                                      Bitwig, FL Studio. Copy to
+                                      ~/Library/Audio/Plug-Ins/VST3/
+                                      (or /Library/Audio/Plug-Ins/VST3/)
+
+  $FX_AU_WHERE
+
+  $FX_FOLDER/ErraSynth FX.app         the standalone effect - double-click it.
+
+Then clear quarantine on it, same reasoning as above. Quoting matters here: both
+paths have a space in them.
+
+    xattr -dr com.apple.quarantine "\$HOME/Library/Audio/Plug-Ins/VST3/ErraSynth FX.vst3"
+$FX_AU_CMD
+
+EOF
+fi
+
+cat >> "$PKG/README.txt" <<'EOF'
 WHERE YOUR OWN CONTENT LIVES
 ----------------------------
 

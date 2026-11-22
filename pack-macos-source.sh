@@ -357,6 +357,16 @@ Unpack this archive somewhere with room to spare (about 3 GB free), then:
 That is the whole build. It compiles JUCE, the vital engine and the plugin from
 scratch, then packs the result into out/.
 
+WHEN YOU ARE ASKED FOR THE FX PRODUCT TOO, add the flag on a later run:
+
+  ./build-macos.sh --fx
+
+That builds both products from the same tree in one pass and puts the effect
+version in an "ErraSynth FX/" folder inside the same zip. Do NOT start with it:
+the synth alone is the thing being proved to compile here, and a second target's
+worth of errors on top of that helps nobody. The second run reuses the build
+tree, so it is minutes, not the full 20-40.
+
 RUN IT AGAIN IF IT STOPS. The macOS port is new and this is the first time it
 has been built outside the machine it was written on, so it may stop with a
 compiler error. Please send back:
@@ -377,7 +387,8 @@ That is the build. If you want to try it yourself, out/ also has a folder with
 the .vst3, the .component and the .app in it - README.txt inside explains where
 each one goes and the one-line command macOS needs before it will load them
 (it refuses unsigned plug-ins until you clear a flag; that is normal and the
-command is in the file).
+command is in the file). If this run was the --fx one, the effect version is in
+the "ErraSynth FX/" folder of that same zip, and the README covers it too.
 
 --------------------------------------------------------------------------
 WHY IT NEEDS THE NETWORK ONCE
