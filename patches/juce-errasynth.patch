@@ -1,0 +1,184 @@
+diff --git a/modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp b/modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp
+index c095690..3a8b9a7 100644
+--- a/modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp
++++ b/modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp
+@@ -1271,8 +1271,21 @@ public:
+                                                     [[maybe_unused]] Vst::ParamID& resultID) override
+     {
+        #if JUCE_VST3_EMULATE_MIDI_CC_WITH_PARAMETERS
+-        resultID = midiControllerToParameter[channel][midiControllerNumber];
+-        return kResultTrue; // Returning false makes some hosts stop asking for further MIDI Controller Assignments
++        // Every controller answers kResultTrue, see initialiseMidiControllerMappings:
++        // a single kResultFalse can make a host stop asking altogether.
++        if (isPositiveAndBelow ((int) channel, (int) numMIDIChannels)
++             && isPositiveAndBelow ((int) midiControllerNumber, (int) Vst::kCountCtrlNumber))
++        {
++            const auto paramID = midiControllerToParameter[channel][midiControllerNumber];
++
++            if (paramID != Vst::kNoParamId)
++            {
++                resultID = paramID;
++                return kResultTrue; // Returning false makes some hosts stop asking for further MIDI Controller Assignments
++            }
++        }
++
++        return kResultFalse;
+        #else
+         return kResultFalse;
+        #endif
+@@ -1769,21 +1782,86 @@ private:
+         }
+     }
+ 
++    /*  Which MIDI controllers get an emulated VST3 parameter.
++     *
++     *  All 130 of them is JUCE's default and it is where 16 x 130 = 2080
++     *  automation entries come from - a list nobody can use. None of them (the
++     *  macro switched off) is worse: VST3 has no "pitch bend" event at all, so
++     *  without these parameters the wheel, the pedal and every CC are dropped
++     *  before they ever reach the processor.
++     *
++     *  JUCE_VST3_EMULATE_MIDI_CC_WHITELIST names the handful an expressive /
++     *  MPE-capable synth needs. Undefined means "all", i.e. stock behaviour.
++     */
++    static bool isEmulatedMidiController (int ctrlNumber) noexcept
++    {
++       #if defined (JUCE_VST3_EMULATE_MIDI_CC_WHITELIST)
++        constexpr int whitelist[] = { JUCE_VST3_EMULATE_MIDI_CC_WHITELIST };
++
++        for (auto listed : whitelist)
++            if (listed == ctrlNumber)
++                return true;
++
++        return false;
++       #else
++        ignoreUnused (ctrlNumber);
++        return true;
++       #endif
++    }
++
+     void initialiseMidiControllerMappings()
+     {
+-        for (int c = 0, p = 0; c < numMIDIChannels; ++c)
++        // kNoParamId marks "no parameter", so a host asking for a controller
++        // outside the whitelist is told the truth instead of being handed an
++        // index that serialises but resolves to nothing.
++        for (auto& perChannel : midiControllerToParameter)
++            for (auto& paramID : perChannel)
++                paramID = Vst::kNoParamId;
++
++        int p = 0;
++
++        for (int c = 0; c < numMIDIChannels; ++c)
+         {
+-            for (int i = 0; i < Vst::kCountCtrlNumber; ++i, ++p)
++            for (int i = 0; i < Vst::kCountCtrlNumber; ++i)
+             {
+-                midiControllerToParameter[c][i] = static_cast<Vst::ParamID> (p) + parameterToMidiControllerOffset;
++                if (! isEmulatedMidiController (i))
++                    continue;
++
++                const auto paramID = static_cast<Vst::ParamID> (p) + parameterToMidiControllerOffset;
++
++                midiControllerToParameter[c][i] = paramID;
+                 parameterToMidiController[p].channel = c;
+                 parameterToMidiController[p].ctrlNumber = i;
+ 
+                 parameters.addParameter (new Vst::Parameter (toString ("MIDI CC " + String (c) + "|" + String (i)),
+-                                         static_cast<Vst::ParamID> (p) + parameterToMidiControllerOffset, nullptr, 0, 0,
+-                                         0, Vst::kRootUnitId));
++                                         paramID, nullptr, 0, 0, 0, Vst::kRootUnitId));
++                ++p;
+             }
+         }
++
++       #if defined (JUCE_VST3_EMULATE_MIDI_CC_WHITELIST)
++        // Never answer kResultFalse. A host is allowed to stop asking at the
++        // first refusal - JUCE's own warning in getMidiControllerAssignment says
++        // so - and Live does exactly that: it walks controllers in order, so the
++        // first "no" (CC2) hides everything after it, pitch bend included. That
++        // is why the whitelist version looked perfect in a JUCE host (which
++        // keeps asking) and dead in Live.
++        //
++        // So the 121 controllers we do not care about all resolve to one shared
++        // sink parameter. Its index lands outside the mapping table, so
++        // getMidiControllerForParameter() rejects it and nothing is ever turned
++        // into a MIDI message: the host is told "yes, I take CC3", and the value
++        // stops there.
++        const auto sink = static_cast<Vst::ParamID> (p) + parameterToMidiControllerOffset;
++
++        parameters.addParameter (new Vst::Parameter (toString (String ("MIDI CC (unused)")),
++                                                     sink, nullptr, 0, 0, 0, Vst::kRootUnitId));
++
++        for (auto& perChannel : midiControllerToParameter)
++            for (auto& paramID : perChannel)
++                if (paramID == Vst::kNoParamId)
++                    paramID = sink;
++       #endif
+     }
+ 
+     void sendIntMessage (const char* idTag, const Steinberg::int64 value)
+diff --git a/modules/juce_gui_basics/native/accessibility/juce_Accessibility_windows.cpp b/modules/juce_gui_basics/native/accessibility/juce_Accessibility_windows.cpp
+index 9fa451f..2df95e7 100644
+--- a/modules/juce_gui_basics/native/accessibility/juce_Accessibility_windows.cpp
++++ b/modules/juce_gui_basics/native/accessibility/juce_Accessibility_windows.cpp
+@@ -129,18 +129,50 @@ public:
+ 
+     ~AccessibilityNativeImpl()
+     {
+-        ComSmartPtr<IRawElementProviderSimple> provider;
+-        accessibilityElement->QueryInterface (IID_PPV_ARGS (provider.resetAndGetPointerAddress()));
++        // OpenSynth fork patch: do not walk a dead element.
++        //
++        // accessibilityElement is a ComSmartPtr<AccessibilityNativeHandle>, and
++        // ComSmartPtr::operator-> is just "return p;" with no check, so
++        //
++        //     accessibilityElement->QueryInterface (...)
++        //
++        // dereferences the raw pointer to read its vtable before the call can
++        // do anything graceful.  The handle can be released before this
++        // destructor runs, which leaves p non-null pointing at storage whose
++        // vtable slot reads as 0, and the dereference then faults.  A crash
++        // captured in FL Studio on minimise faulted on exactly that
++        // instruction - it sits one step into this destructor, after the
++        // owning unique_ptr has already passed its own non-null test, which is
++        // why a null check on the pointer cannot catch it:
++        //
++        //   mov rdi,[rcx]   ; rdi = nativeImpl      (unique_ptr's payload)
++        //   test rdi,rdi
++        //   jz ...          ; unique_ptr's own null test - passes
++        //   mov rcx,[rdi]   ; rcx = accessibilityElement.p
++        //   mov rax,[rcx]   ; <-- fault: reads the handle's vtable
++        //
++        // isElementValid() is the right gate: it is non-virtual and noexcept,
++        // so it only reads a bool member and touches no vtable.  It is
++        // currently unused anywhere else in the module, which fits - an
++        // invalidated element should not be driven through UIA at all.  With
++        // nothing valid to unregister there is no provider to disconnect, and
++        // invalidateElement()/the provider count are left untouched so a later
++        // legitimate teardown still balances its own bookkeeping.
++        if (accessibilityElement.get() != nullptr && accessibilityElement->isElementValid())
++        {
++            ComSmartPtr<IRawElementProviderSimple> provider;
++            accessibilityElement->QueryInterface (IID_PPV_ARGS (provider.resetAndGetPointerAddress()));
+ 
+-        accessibilityElement->invalidateElement();
+-        --providerCount;
++            accessibilityElement->invalidateElement();
++            --providerCount;
+ 
+-        if (auto* uiaWrapper = WindowsUIAWrapper::getInstanceWithoutCreating())
+-        {
+-            uiaWrapper->disconnectProvider (provider);
++            if (auto* uiaWrapper = WindowsUIAWrapper::getInstanceWithoutCreating())
++            {
++                uiaWrapper->disconnectProvider (provider);
+ 
+-            if (providerCount == 0 && JUCEApplicationBase::isStandaloneApp())
+-                uiaWrapper->disconnectAllProviders();
++                if (providerCount == 0 && JUCEApplicationBase::isStandaloneApp())
++                    uiaWrapper->disconnectAllProviders();
++            }
+         }
+     }
+ 
