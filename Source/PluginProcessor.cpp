@@ -1622,6 +1622,31 @@ void ErraSynthAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBl
     //  case never grows this again.
     fxInput_.assign ((size_t) juce::jmax (samplesPerBlock, (int) vital::kMaxBufferSize),
                      vital::poly_float());
+
+    //  The wasm module chain.  Created here because nothing else in this build
+    //  does it: in the synth the rack lives inside the engine and its setChain()
+    //  is what brings the chain up, while the effects SoundEngine has no rack to
+    //  hand it to.  So the processor owns it and drives it directly, after the
+    //  effect chain - see processBlockFx.
+    //
+    //  prepare() takes the base rate.  The engine's oversampling happens inside
+    //  processAudioWithInput, so samples are back at the host's rate by the time
+    //  this chain sees them; passing the oversampled rate here would run every
+    //  LFO and delay in a module at the wrong speed.
+    {
+        const int modBlock = juce::jmax (samplesPerBlock, (int) vital::kMaxBufferSize);
+
+        if (userChain == nullptr)
+            userChain = std::make_unique<errasynth::WasmModuleChain>();
+
+        userChain->prepare (sampleRate, modBlock, 1);
+        userChain->reset();
+
+        //  Two buffers, not one: process(in, out, n) is allowed to memcpy
+        //  out <- in, and the empty-chain path does exactly that.
+        fxModuleIn_.setSize (2, modBlock, false, false, true);
+        fxModuleOut_.setSize (2, modBlock, false, false, true);
+    }
 #endif
 
     // The REC page's buffer, sized here because this is the message thread and
@@ -6080,7 +6105,15 @@ void ErraSynthAudioProcessor::processBlockFx (juce::AudioBuffer<float>& buffer,
         if (auto position = head->getPosition())
             if (auto bpm = position->getBpm())
                 if (*bpm > 0.0)
+                {
                     vital->getEngine()->setBpm ((vital::mono_float) *bpm);
+
+                    //  A module with a tempo parameter has no other way to learn
+                    //  the host's speed: in the synth the rack pushes it, and
+                    //  there is no rack here.
+                    if (userChain != nullptr)
+                        userChain->setHostTempo ((float) *bpm);
+                }
 
     vital->processModulationChanges();
 
@@ -6110,6 +6143,32 @@ void ErraSynthAudioProcessor::processBlockFx (juce::AudioBuffer<float>& buffer,
         vital->getEngine()->correctToTime (lastSecondsTime);
         vital->processMidi (midi, offset, offset + numSamples);
         vital->processAudioWithInput (&buffer, fxInput_.data(), numChannels, numSamples, offset);
+
+        //  User modules, after the effect chain - the same place the rack has in
+        //  the synth (sound_engine.cpp, position B2, downstream of
+        //  output_total_), so a module hears what the pedals did to the signal
+        //  rather than the raw input.
+        //
+        //  An empty chain is not special-cased on purpose: process() copies
+        //  in -> out and returns, which is two memcpys of at most 128 samples -
+        //  cheaper than an atomic the audio thread would have to poll to learn
+        //  the same thing.
+        if (userChain != nullptr && fxModuleIn_.getNumSamples() >= numSamples)
+        {
+            for (int ch = 0; ch < 2; ++ch)
+                fxModuleIn_.copyFrom (ch, 0, buffer, juce::jmin (ch, numChannels - 1),
+                                      offset, numSamples);
+
+            const float* inPtrs[2]  = { fxModuleIn_.getReadPointer (0),
+                                        fxModuleIn_.getReadPointer (1) };
+            float*       outPtrs[2] = { fxModuleOut_.getWritePointer (0),
+                                        fxModuleOut_.getWritePointer (1) };
+
+            userChain->process (inPtrs, outPtrs, numSamples);
+
+            for (int ch = 0; ch < numChannels; ++ch)
+                buffer.copyFrom (ch, offset, fxModuleOut_, ch, 0, numSamples);
+        }
 
         lastSecondsTime += numSamples * sampleTime;
         offset += numSamples;
@@ -6587,9 +6646,19 @@ const juce::String ErraSynthAudioProcessor::getProgramName (int)
 juce::AudioProcessorEditor* ErraSynthAudioProcessor::createEditor()
 {
 #if ERRA_FX_ONLY
-    // hasEditor() says false in this build, so a host never asks.  Returning
-    // null rather than an empty frame keeps that promise honest.
-    return nullptr;
+    ensureVitalReady();
+
+#if JUCE_STANDALONE_APPLICATION
+    //  Same reason as the synth build: the standalone has to be listening for
+    //  CC before the window is usable, because the wheel is how an effect gets
+    //  driven from a controller.
+    enableMidiInputsWeHaveNotSeenBefore();
+#endif
+
+    //  No control server here on purpose: it is a second listener on a fixed
+    //  port, and an effect is loaded many times per project.  Everything the
+    //  window needs is on the processor.
+    return new ErraSynthEditor (*this);
 #else
     ensureVitalReady();
     ensureControlServer();

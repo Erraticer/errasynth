@@ -6867,12 +6867,15 @@ void ErraSynthEditor::buildPages()
     //  tab is simply absent. Being first is what makes this harmless rather
     //  than awkward: with no control server the first tab is OSC again, not a
     //  blank space where AI would have been.
+#if !ERRA_FX_ONLY
     if (auto* server = proc_.getControlServer())
     {
         aiPage_ = new osui::AiPage (proc_, *server);
         ostheme::tagSection (*aiPage_,    ostheme::SectionId::ai);
     }
+#endif
 
+#if !ERRA_FX_ONLY
     // ---- OSC ---------------------------------------------------------------
     //  The train: four columns - OSC 1..3 and the merged FILTER pair - all on
     //  screen at once, each with its own picture, a fixed row of primary knobs
@@ -7034,6 +7037,8 @@ void ErraSynthEditor::buildPages()
             for (const auto& name : group.params)
                 claimed.insert (name);
     }
+
+#endif  // !ERRA_FX_ONLY -- no oscillators, no sampler: the engine has neither
 
     // ---- FX ----------------------------------------------------------------
     //  The pedalboard. The chain across the top is the real signal order -
@@ -7280,6 +7285,7 @@ void ErraSynthEditor::buildPages()
     modulesPage_ = new osui::UserModulesPage (proc_);
     ostheme::tagSection ((*modulesPage_), ostheme::SectionId::modules);
 
+#if !ERRA_FX_ONLY
     // ---- REC ----------------------------------------------------------------
     //  About what came out of the instrument rather than about the instrument:
     //  record the synth playing, trim the result, then either drag it into the
@@ -7295,6 +7301,8 @@ void ErraSynthEditor::buildPages()
     rollPage_ = new osui::PianoRollPage (proc_);
     ostheme::tagSection ((*rollPage_), ostheme::SectionId::roll);
 
+#endif  // !ERRA_FX_ONLY -- nothing to record or sequence in an effect
+
     // ---- PRESETS ------------------------------------------------------------
     //  About finding what to load rather than about the loaded sound - the same
     //  "not the instrument" footing REC and ROLL stand on - so it closes the
@@ -7307,6 +7315,7 @@ void ErraSynthEditor::buildPages()
     presetsPage_ = new osui::PresetBrowserPage (proc_);
     ostheme::tagSection ((*presetsPage_), ostheme::SectionId::presets);
 
+#if !ERRA_FX_ONLY
     // ---- TRANSCRIBE ---------------------------------------------------------
     //  Audio in, notes out. This slot used to hold MATCH, which made a patch out
     //  of a recording by cutting one period of it into a wavetable; the engine
@@ -7339,6 +7348,8 @@ void ErraSynthEditor::buildPages()
                 safe->openZoneView();
         };
     }
+
+#endif  // !ERRA_FX_ONLY -- transcription is a sound-source feature
 
     // ---- the strip -----------------------------------------------------------
     //  The order the pages appear in, written out in one place. It used to be
@@ -7375,6 +7386,17 @@ void ErraSynthEditor::buildPages()
                 tabs_.addTab (name, osui::kPageBg, page, true);
         };
 
+#if ERRA_FX_ONLY
+        //  Four tabs, and the order is the reading order for an effect: what it
+        //  does (FX), what it does it with (MODULES), what drives it (MATRIX),
+        //  and what it was saved as (PRESETS).  FX first, because it is the page
+        //  a new instance should open on - the synth opens on AI for the same
+        //  reason, and that page is not built here.
+        place ("FX",      fxPage);
+        place ("MODULES", modulesPage_);
+        place ("MATRIX",  matrixPage_);
+        place ("PRESETS", presetsPage_);
+#else
         place ("AI",      aiPage_);        // absent without a control server
         place ("OSC",     oscPage);
         place ("SAMPLE",  samplePage_);
@@ -7385,6 +7407,7 @@ void ErraSynthEditor::buildPages()
         place ("REC",     recPage_);
         place ("TRANSCRIBE", transcribePage_);
         place ("PRESETS", presetsPage_);
+#endif
     }
 
     //  The tab labels, one colour record per button.
@@ -7650,7 +7673,15 @@ bool ErraSynthEditor::keyboardAppliesToCurrentPage() const
     // instrument, and the AI page in particular is one you read while you play:
     // the model's changes arrive as parameter moves, and the way to hear one is
     // a key under your finger.
+    //  The keyboard is not shown in the FX build at all: the processor keeps
+    //  MIDI in for CC and the pitch wheel, but nothing it receives makes a note
+    //  (there are no voices), so a strip of keys would be the one control on
+    //  screen that provably does nothing.  erra's call, 2026-11-22.
+#if ERRA_FX_ONLY
+    return false;
+#else
     return tabs_.getCurrentContentComponent() != rollPage_;
+#endif
 }
 
 void ErraSynthEditor::changeListenerCallback (juce::ChangeBroadcaster* source)

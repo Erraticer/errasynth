@@ -528,3 +528,76 @@ P1 PASS
   因为 `common/synth_gui_interface.cpp` 的 `FullInterface` 被 `SynthBase` 的 RTTI 咬住。
   P2 用上界面后这份开销才有回报；若要在 P2 之前瘦身，得给 FX 写一个 `SynthGuiInterface`
   的 stub 替掉那 5 个 unity TU。
+
+## 12 P2 实测（2026-11-22）：界面四页 + 预设共用 + 模块链路
+
+erra 在 2026-11-22 拍了页面白名单：**FX / MODULES / MATRIX / PRESETS**，调制条留、键盘藏。
+
+### 12-1 页面白名单为什么是这四页
+
+判据不是「Serum 2 留了什么」，是**这一页在 FX 引擎的 685 个控制里有没有东西可显示**。
+
+| 页 | FX 引擎里有什么 | 判定 |
+|---|---|---|
+| FX | 10 个效果 128 个参数（`filter_fx_*` 也在，它是效果不是振荡器） | 必留，本体 |
+| MATRIX | `modulation_` 320 + 源 LFO 96 / ENV 54 / macro 4 | 可留 |
+| PRESETS | 列表与 `importPreset`，共用同一套预设库（4401 条实测） | 可留 |
+| MODULES | 页只查 `getControls().count(slot)`，wasm 链是产品侧的 | 可留（链路见 12-3） |
+| OSC | `osc_*` / `wavetable_*` / `sub_*` / `filter_N_cutoff` **零** | 摘 |
+| SAMPLE | `sample_*` 零 | 摘 |
+| ROLL | 引擎里没有音符概念 | 摘 |
+| REC / TRANSCRIBE / AI | 与效果无关，且各带一条线程或网络面 | 摘 |
+
+`ErraSynthEditor::buildPages()` 里这六块整块进 `#if !ERRA_FX_ONLY`，strip 的 `place()`
+在 `#if ERRA_FX_ONLY` 下只列四页，**FX 排第一**，所以新实例打开就是 FX 页。
+`keyboardAppliesToCurrentPage()` 在 FX 版直接 `return false`；
+`dockAppliesToCurrentPage()` 不动 —— 它本来就只对 PRESETS 隐藏 dock，
+于是 PRESETS 页把高度让给列表，其余三页保留调制条。
+
+### 12-2 预设共用：实测通过
+
+拿 `Cat Meow.errasynth`（合成器预设，`compressor_on=1`、`reverb_on=1`、
+`reverb_dry_wet=0.18`）在 FX 版加载：
+
+- `import_trace.log`：`start Cat Meow.errasynth` → `engine loadFile end ok=1` → `done ok=1`；
+- 界面：**COMP 与 REVERB 两张卡片从 BYPASS 变成启用**，REVERB 的 MIX 显示 **18%**；
+- 文件里同时有 `osc_1_on` / `sample_on` / `filter_1_on`，FX 引擎没有这些控制，
+  `setControlValue` 对未知名字返回 false —— **安静丢弃，没有崩溃、没有弹窗**。
+
+⇒ 「共用 `.errapreset`、只吃效果部分」这条成立，不需要新格式。
+
+### 12-3 wasm 模块链路
+
+合成器里 rack 活在引擎内（`sound_engine.cpp` position B2），effects 版**没有 rack**，
+所以 FX 版由 processor 直接驱动链，位置在效果链之后、输出之前：
+
+- `prepareToPlay`（FX 分支）：建 `WasmModuleChain` → `prepare(sampleRate, block, 1)` → `reset()`，
+  并分配两块 scratch。**oversample 传 1**：引擎的超采样在 `processAudioWithInput` 内部，
+  样本到达这条链时已经回到宿主采样率，传超采样倍数会让模块里的 LFO/延时跑错速度。
+- `processBlockFx`：每个 chunk 处理完调用 `userChain->process(in, out, n)`。
+  **in 与 out 必须是两块不同缓冲** —— 空链分支会 `memcpy(out, in, n)`，`memcpy(a, a, n)` 是 UB。
+- 宿主速度：`getPlayHead()` 拿到 bpm 时同时 `setHostTempo()`，模块的 tempo 参数没有别的来路。
+- `releaseResources`（FX 分支）：`userChain->reset()`，不是 detach。
+
+**已知缺口（L2）**：`user_mod_*` 这 64 个控制是 rack 的 `buildParameterSlots()` 创建的，
+FX 版没有 rack ⇒ 这 64 个控制**不在** FX 引擎里。后果：模块卡片的拨杆能用
+（走 `UserModuleHost::setParameter`），但 **DAW 自动化和调制矩阵驱动不了模块参数**。
+补法是在 FX 版显式创建这 64 个控制并每块推值（`UserModuleRack::pushSlotValues` 那套状态机）。
+
+### 12-4 实测数字
+
+| 项 | 结果 |
+|---|---|
+| 宿主识别 | `in=2 out=2 latency=2 acceptsMidi=1 hasEditor=1`，830 参数，无 `osc_/filter_/sub_/sample_/voice_/wavetable_` 家族 |
+| 直通（空链） | L 1.000013 / R 0.999849，lag 2，串音 0.000 —— **接入 wasm 链后没有退化** |
+| 混响尾巴 | 0.036 |
+| bypass | 1.000000 |
+| 合成器回归 | `ErraSynth_All` 全量，`exit=0`，零错误 |
+
+### 12-5 一条没验完的
+
+**MODULES 页的加载按钮（LOAD .WASM / Available）在自动化点击下没有响应**，
+而同一窗口的 tab 点击有效。已排除：链为空（空链会让状态行常驻 "audio engine not ready"，
+实测状态行是空的）、窗口被遮挡（置顶后 `GetForegroundWindow` 就是插件窗口）、
+坐标偏移（tab 用同一换算命中）。
+⇒ 需要人工点一次确认是自动化盲区还是真 bug；**在确认之前不要把这页当作已验证**。

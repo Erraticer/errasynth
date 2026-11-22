@@ -108,6 +108,13 @@ public:
         // The rack is a synth-side wire: the effects SoundEngine has no
         // oscillators and therefore no UserModuleRack to hand back.
         detachUserModuleChain();
+#else
+        //  There is no rack to detach, but a device change still has to drop
+        //  delay lines and filter memories - prepareToPlay() will be called
+        //  again, and a chain that kept state across a rate change would ring
+        //  at the old speed for as long as it takes to decay.
+        if (userChain != nullptr)
+            userChain->reset();
 #endif
     }
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
@@ -118,10 +125,12 @@ public:
     void processBlockFx (juce::AudioBuffer<float>&, juce::MidiBuffer&);
 #endif
 #if ERRA_FX_ONLY
-    // P1 ships without a window: the shell is being proven first, and an empty
-    // editor would only add a frame that does nothing.  P2 brings the FX page.
+    // The FX build has a window: four tabs (FX / MODULES / MATRIX / PRESETS), the
+    // modulation dock underneath and no keyboard.  Same editor class - the page
+    // whitelist lives in ErraSynthEditor::buildPages, under the same switch, so
+    // there is one window implementation rather than two that drift.
     juce::AudioProcessorEditor* createEditor() override;
-    bool hasEditor() const override { return false; }
+    bool hasEditor() const override { return true; }
 #else
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
@@ -1249,6 +1258,18 @@ private:
     //  processBypassed copies straight through, which is why this exists.
     float fxBypassTail_[2][2] = {};
     int   fxBypassPos_ = 0;
+
+    //  The wasm module chain's scratch pair.  UserModuleChain::process takes
+    //  planar float, and audio_in and audio_out must not be the same pointer:
+    //  the empty-chain branch memcpys out <- in, and memcpy(a, a, n) is
+    //  undefined even when every real build survives it.  Sized in
+    //  prepareToPlay, so the audio thread only ever writes into them.
+    //
+    //  In the synth build the rack owns this job inside the engine; here there
+    //  is no rack to hand the chain to (see the note by attachUserModuleChain),
+    //  so the processor drives it directly, after the effect chain.
+    juce::AudioBuffer<float> fxModuleIn_ { 2, 0 };
+    juce::AudioBuffer<float> fxModuleOut_ { 2, 0 };
 #endif
 
     // The REC page's capture buffer. Sized in prepareToPlay; written by the
