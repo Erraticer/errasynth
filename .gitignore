@@ -173,6 +173,12 @@ faust/node_modules/
 # `*.lib` rule above already covers it.  Drop wasmtime.lib into
 # third_party/wasmtime/lib/ from the wasmtime release this tree was built
 # against before configuring.
+#
+# On macOS/Linux the fetched body is libwasmtime.a instead, which no rule above
+# matches: build-macos.sh writes it into that same directory, so without the
+# next line every Mac build leaves an 86 MB untracked binary behind and the
+# tree looks dirty for no reason -- and the first `git add -A` commits it.
+third_party/wasmtime/lib/*.a
 
 # ---- site staging ----
 # `site/deploy.py` writes site/_dist/ -- the directory that actually gets
