@@ -3789,6 +3789,211 @@
        int write_index_;
  
        int max_allpass_size_;
+--- a/src/synthesis/effects_engine/effects_modulation_handler.cpp
++++ b/src/synthesis/effects_engine/effects_modulation_handler.cpp
+@@ -67,7 +67,7 @@
+       Value* modulation_power = createBaseControl("modulation_" + number + "_power");
+       processor->plug(modulation_power, ModulationConnectionProcessor::kModulationPower);
+ 
+-      addProcessor(processor);
++      addGlobalProcessor(processor);
+       addSubmodule(processor);
+       processor->enable(false);
+     }
+@@ -108,18 +108,33 @@
+   void EffectsModulationHandler::prepareDestroy() {
+     for (int i = 0; i < vital::kMaxModulationConnections; ++i) {
+       ModulationConnectionProcessor* processor = modulation_bank_.atIndex(i)->modulation_processor.get();
+-      removeProcessor(processor);
++      removeGlobalProcessor(processor);
+     }
+   }
+ 
+   void EffectsModulationHandler::createModulators() {
++    //  OpenSynth fork patch -- every modulator below is a *global* processor.
++    //
++    //  VoiceHandler::addProcessor() files a processor into voice_router_, which
++    //  is the graph each voice runs.  This engine never creates a voice, so that
++    //  router is never processed: measured on the FX build with an env-guarded
++    //  trace in LfoModule::process, the LFO module was entered exactly once in a
++    //  600-block run - by the probe calling it directly - and never by the router.
++    //  A frozen LFO then reads as "the modulation layer is empty": the connection
++    //  is in the bank, the matrix lists it, and nothing moves.
++    //
++    //  global_router_ is the router VoiceHandler::process() runs unconditionally,
++    //  voices or not (voice_handler.cpp:276-286), which is the one this engine
++    //  needs.  See also the note on isPolyphonic(): a processor whose router is
++    //  global_router_ is *not* polyphonic, so a connection from it lands on the
++    //  mono destination - the right answer for a parameter that exists once.
+     for (int i = 0; i < kNumLfos; ++i) {
+       lfo_sources_[i].setLoop(false);
+       lfo_sources_[i].initTriangle();
+       std::string prefix = std::string("lfo_") + std::to_string(i + 1);
+       LfoModule* lfo = new LfoModule(prefix, &lfo_sources_[i], beats_per_second_);
+       addSubmodule(lfo);
+-      addProcessor(lfo);
++      addGlobalProcessor(lfo);
+       lfos_[i] = lfo;
+       lfo->plug(retrigger(), LfoModule::kNoteTrigger);
+       lfo->plug(note_count(), LfoModule::kNoteCount);
+@@ -136,7 +151,7 @@
+       EnvelopeModule* envelope = new EnvelopeModule(prefix);
+       envelope->plug(retrigger(), EnvelopeModule::kTrigger);
+       addSubmodule(envelope);
+-      addProcessor(envelope);
++      addGlobalProcessor(envelope);
+       envelopes_[i] = envelope;
+ 
+       data_->mod_sources[prefix] = envelope->output();
+@@ -146,7 +161,7 @@
+ 
+     random_ = new TriggerRandom();
+     random_->plug(retrigger());
+-    addProcessor(random_);
++    addGlobalProcessor(random_);
+ 
+     for (int i = 0; i < kNumRandomLfos; ++i) {
+       std::string name = "random_" + std::to_string(i + 1);
+@@ -154,7 +169,7 @@
+       random_lfos_[i]->plug(retrigger(), RandomLfoModule::kNoteTrigger);
+       random_lfos_[i]->plug(bent_midi_, RandomLfoModule::kMidi);
+       addSubmodule(random_lfos_[i]);
+-      addProcessor(random_lfos_[i]);
++      addGlobalProcessor(random_lfos_[i]);
+     }
+ 
+     stereo_ = new cr::Value(constants::kLeftOne);
+@@ -182,7 +197,7 @@
+   void EffectsModulationHandler::createFilters(Output* keytrack) {
+     filters_module_ = new FiltersModule();
+     addSubmodule(filters_module_);
+-    addProcessor(filters_module_);
++    addGlobalProcessor(filters_module_);
+ 
+     filters_module_->plug(reset(), FiltersModule::kReset);
+     filters_module_->plug(keytrack, FiltersModule::kKeytrack);
+@@ -195,7 +210,7 @@
+     velocity_track_mult->plug(&constants::kValueOne, Interpolate::kFrom);
+     velocity_track_mult->plug(velocity(), Interpolate::kTo);
+     velocity_track_mult->plug(velocity_track_amount, Interpolate::kFractional);
+-    addProcessor(velocity_track_mult);
++    addGlobalProcessor(velocity_track_mult);
+ 
+     Output* portamento = createPolyModControl("portamento_time");
+     Output* portamento_slope = createPolyModControl("portamento_slope");
+@@ -212,7 +227,7 @@
+     current_midi_note_->plug(voice_event(), PortamentoSlope::kReset);
+     current_midi_note_->plug(note_pressed(), PortamentoSlope::kNumNotesPressed);
+     setVoiceMidi(current_midi_note_->output());
+-    addProcessor(current_midi_note_);
++    addGlobalProcessor(current_midi_note_);
+ 
+     Output* pitch_bend_range = createPolyModControl("pitch_bend_range");
+     Output* voice_tune = createPolyModControl("voice_tune");
+@@ -229,15 +244,15 @@
+     note_percentage_ = new cr::Multiply();
+     note_percentage_->plug(&max_midi_invert, 0);
+     note_percentage_->plug(bent_midi_, 1);
+-    addProcessor(note_percentage_);
++    addGlobalProcessor(note_percentage_);
+ 
+     static const cr::Value reference_adjust(-kMidiTrackCenter);
+     note_from_reference_->plug(&reference_adjust, 0);
+     note_from_reference_->plug(bent_midi_, 1);
+-    addProcessor(note_from_reference_);
++    addGlobalProcessor(note_from_reference_);
+ 
+-    addProcessor(pitch_bend);
+-    addProcessor(bent_midi_);
++    addGlobalProcessor(pitch_bend);
++    addGlobalProcessor(bent_midi_);
+   }
+ 
+   void EffectsModulationHandler::process(int num_samples) {
+@@ -248,23 +263,39 @@
+     VoiceHandler::process(num_samples);
+     note_retriggered_.clearTrigger();
+ 
++    //  OpenSynth fork patch -- with no voice, publish the values instead of
++    //  reporting them as clear.
++    //
++    //  The inherited behaviour comes from a synth: when nothing is playing, a
++    //  stale LFO reading in the UI would be a lie, so every status output is
++    //  cleared.  In this engine there is *never* a voice - the LFOs, envelopes
++    //  and random sources are the whole point - so that branch fires on every
++    //  block, forever, and every modulation source reads as "not computed"
++    //  (kClearValue).  Measured on the FX build: modulation_source_1 always
++    //  clear, `readout` of a modulated parameter always equal to its raw value,
++    //  and the matrix looking connected while nothing moved.
++    //
++    //  A StatusOutput carries its own copy (synth_module.h:29-47), so clearing
++    //  it does not disturb the source buffer; the fix is to update it without a
++    //  voice mask rather than to clear it.  Nothing is lost by not masking:
++    //  with no voice there is no mask to apply.
+     if (getNumActiveVoices() == 0) {
+       for (auto& status_source : data_->status_outputs)
+-        status_source.second->clear();
++        status_source.second->update();
++      return;
+     }
+-    else {
+-      poly_mask voice_mask = getCurrentVoiceMask();
+-      for (int i = 0; i < vital::kMaxModulationConnections; ++i) {
+-        ModulationConnectionProcessor* processor = modulation_bank_.atIndex(i)->modulation_processor.get();
+-        if (processor->enabled()) {
+-          poly_float* buffer = processor->output()->buffer;
+-          poly_float masked_value = buffer[0] & voice_mask;
+-          buffer[0] = masked_value + utils::swapVoices(masked_value);
+-        }
++
++    poly_mask voice_mask = getCurrentVoiceMask();
++    for (int i = 0; i < vital::kMaxModulationConnections; ++i) {
++      ModulationConnectionProcessor* processor = modulation_bank_.atIndex(i)->modulation_processor.get();
++      if (processor->enabled()) {
++        poly_float* buffer = processor->output()->buffer;
++        poly_float masked_value = buffer[0] & voice_mask;
++        buffer[0] = masked_value + utils::swapVoices(masked_value);
+       }
+-      for (auto& status_source : data_->status_outputs)
+-        status_source.second->update(voice_mask);
+     }
++    for (auto& status_source : data_->status_outputs)
++      status_source.second->update(voice_mask);
+   }
+ 
+   void EffectsModulationHandler::noteOn(int note, mono_float velocity, int sample, int channel) {
+@@ -286,13 +317,28 @@
+   }
+ 
+   void EffectsModulationHandler::disableUnnecessaryModSources() {
++    //  OpenSynth fork patch -- deliberately empty.
++    //
++    //  The inherited idea is "a patch that has nothing connected does not need
++    //  its LFOs", which pays off in a synth that runs one of these per voice.
++    //  This engine has no voices and no patch: its LFO / ENV / RND panels are
++    //  on screen, the source dock offers all of them, and the only thing
++    //  switching them off achieves is a frozen readout that reads as "the
++    //  modulation layer does not work".
++    //
++    //  Left as a function rather than deleted because two callers exist -
++    //  SoundEngine::init() (now commented out there) and SynthBase::
++    //  clearModulations() - and the second one fires every time the user clears
++    //  the matrix.  "Undo that and the LFO dies" is not a state anyone can
++    //  diagnose.  Per-source disable (disableModSource, below) is untouched: it
++    //  is reversible and is what connect/disconnect actually drives.
+     for (int i = 0; i < kNumLfos; ++i)
+-      lfos_[i]->enable(false);
++      lfos_[i]->enable(true);
+ 
+     for (int i = 1; i < kNumEnvelopes; ++i)
+-      envelopes_[i]->enable(false);
++      envelopes_[i]->enable(true);
+ 
+-    random_->enable(false);
++    random_->enable(true);
+   }
+ 
+   void EffectsModulationHandler::disableModSource(const std::string& source) {
 --- a/src/synthesis/effects_engine/sound_engine.cpp
 +++ b/src/synthesis/effects_engine/sound_engine.cpp
 @@ -16,6 +16,10 @@
@@ -3829,7 +4034,7 @@
      modulation_handler_->prepareDestroy();
    }
  
-@@ -130,6 +142,31 @@
+@@ -130,8 +142,55 @@
      addProcessor(clamp);
      clamp->useOutput(output());
  
@@ -3859,9 +4064,34 @@
 +    registerUserModuleRack(this, slots_rack_);
 +
      SynthModule::init();
-     disableUnnecessaryModSources();
+-    disableUnnecessaryModSources();
++
++    //  OpenSynth fork patch -- do NOT switch the modulators off.
++    //
++    //  disableUnnecessaryModSources() belongs to the synth, where a fresh patch
++    //  has no LFO connected and skipping two spare LFOs per voice is worth the
++    //  bookkeeping.  It is wrong twice over here:
++    //
++    //   * There are no voices to skip.  The cost it saves is one triangle at
++    //     control rate and one envelope, and what it buys is a UI whose LFO /
++    //     ENV / RND panels and source dock are frozen until the user happens to
++    //     connect that exact source - `readout` of a modulated parameter then
++    //     equals its raw value, which is indistinguishable from modulation that
++    //     does not work at all (and was reported as exactly that).
++    //
++    //   * Nothing puts them back except a connection.  connectModulation()
++    //     re-enables the source it was given, so an LFO revives at the moment it
++    //     is wired to a knob - which is why the defect reads as "modulation only
++    //     works after you connect it" rather than as "the LFO is off".  A
++    //     modulator being watched in its own panel, or dragged from the dock
++    //     before the drop lands, is still frozen.
++    //
++    //  Per-source disabling (SynthBase::forceShowModulation -> disableModSource)
++    //  is still honoured: that one is reversible and is about a single source.
      setOversamplingAmount(kDefaultOversamplingAmount, kDefaultSampleRate);
-@@ -256,8 +293,12 @@
+   }
+ 
+@@ -256,8 +315,12 @@
      modulation_handler_->allNotesOff(sample);
    }
  
@@ -3875,7 +4105,7 @@
    }
  
    void SoundEngine::allNotesOffRange(int sample, int from_channel, int to_channel) {
-@@ -288,6 +329,16 @@
+@@ -288,6 +351,16 @@
      modulation_handler_->setZonedPitchWheel(value, from_channel, to_channel);
    }
  
@@ -3942,6 +4172,53 @@
        CircularQueue<Processor*> modulation_processors_;
  
        JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SoundEngine)
+--- a/src/synthesis/framework/synth_module.cpp
++++ b/src/synthesis/framework/synth_module.cpp
+@@ -243,7 +243,8 @@
+   }
+ 
+   Output* SynthModule::createTempoSyncSwitch(std::string name, Processor* frequency,
+-                                             const Output* beats_per_second, bool poly, Input* midi) {
++                                             const Output* beats_per_second, bool poly, Input* midi,
++                                             TempoChooser** chooser_out) {
+     Output* tempo = nullptr;
+     if (poly)
+       tempo = createPolyModControl(name + "_tempo");
+@@ -282,6 +283,9 @@
+     else
+       addMonoProcessor(tempo_chooser);
+ 
++    if (chooser_out != nullptr)
++      *chooser_out = tempo_chooser;   // OpenSynth fork patch, see synth_module.h
++
+     return tempo_chooser->output();
+   }
+ 
+--- a/src/synthesis/framework/synth_module.h
++++ b/src/synthesis/framework/synth_module.h
+@@ -25,6 +25,7 @@
+ namespace vital {
+   class ValueSwitch;
+   class SynthModule;
++  class TempoChooser;
+ 
+   class StatusOutput {
+     public:
+@@ -124,8 +125,13 @@
+                                    Output* internal_modulation = nullptr, Input* reset = nullptr);
+ 
+       // Creates a switch from free running frequencies to tempo synced frequencies.
++      // OpenSynth fork patch -- chooser_out, when given, receives the TempoChooser that
++      // produces the rate.  A module needs it because that chooser is added to this
++      // module's router *after* whatever the constructor added, and the router runs
++      // processors in insertion order.  See LfoModule::process().
+       Output* createTempoSyncSwitch(std::string name, Processor* frequency,
+-                                    const Output* beats_per_second, bool poly, Input* midi = nullptr);
++                                    const Output* beats_per_second, bool poly, Input* midi = nullptr,
++                                    TempoChooser** chooser_out = nullptr);
+ 
+       void createStatusOutput(std::string name, Output* source);
+ 
 --- a/src/synthesis/framework/voice_handler.cpp
 +++ b/src/synthesis/framework/voice_handler.cpp
 @@ -213,7 +213,8 @@
@@ -4465,6 +4742,84 @@
 +      JUCE_LEAK_DETECTOR(FrequencyShifterModule)
 +  };
 +} // namespace vital
+--- a/src/synthesis/modules/lfo_module.cpp
++++ b/src/synthesis/modules/lfo_module.cpp
+@@ -17,12 +17,14 @@
+ #include "lfo_module.h"
+ 
+ #include "line_generator.h"
++#include "operators.h"
+ #include "synth_lfo.h"
+ 
+ namespace vital {
+ 
+   LfoModule::LfoModule(const std::string& prefix, LineGenerator* line_generator, const Output* beats_per_second) :
+-      SynthModule(kNumInputs, kNumOutputs), prefix_(prefix), beats_per_second_(beats_per_second) {
++      SynthModule(kNumInputs, kNumOutputs), prefix_(prefix), lfo_(nullptr), tempo_chooser_(nullptr),
++      beats_per_second_(beats_per_second) {
+     lfo_ = new SynthLfo(line_generator);
+     addProcessor(lfo_);
+ 
+@@ -39,7 +41,8 @@
+     Value* smooth_mode = createBaseControl(prefix_ + "_smooth_mode");
+     Output* smooth_time = createPolyModControl(prefix_ + "_smooth_time");
+ 
+-    Output* frequency = createTempoSyncSwitch(prefix_, free_frequency->owner, beats_per_second_, true, input(kMidi));
++    Output* frequency = createTempoSyncSwitch(prefix_, free_frequency->owner, beats_per_second_, true,
++                                              input(kMidi), &tempo_chooser_);
+     lfo_->useInput(input(kNoteTrigger), SynthLfo::kNoteTrigger);
+     lfo_->useInput(input(kNoteCount), SynthLfo::kNoteCount);
+ 
+@@ -60,6 +63,20 @@
+     lfo_->correctToTime(seconds);
+   }
+ 
++  void LfoModule::process(int num_samples) {
++    //  OpenSynth fork patch -- run the rate chooser first.
++    //  tempo_chooser_ is added to this module's router during init(), i.e. after
++    //  lfo_ was added in the constructor, and ProcessorRouter runs local_order_ in
++    //  insertion order.  So without this, SynthLfo reads kFrequency one block stale.
++    //  In the synth that is invisible because voices keep feeding blocks; in the
++    //  FX-only build no voice ever exists, the first block's 0 is the only value it
++    //  ever sees, and every LFO sits at 0 Hz with a frozen output.
++    if (tempo_chooser_ != nullptr)
++      tempo_chooser_->process(num_samples);
++
++    SynthModule::process(num_samples);
++  }
++
+   void LfoModule::setControlRate(bool control_rate) {
+     Processor::setControlRate(control_rate);
+     lfo_->setControlRate(control_rate);
+--- a/src/synthesis/modules/lfo_module.h
++++ b/src/synthesis/modules/lfo_module.h
+@@ -22,6 +22,7 @@
+ 
+ namespace vital {
+   class SynthLfo;
++  class TempoChooser;
+ 
+   class LfoModule : public SynthModule {
+     public:
+@@ -46,10 +47,18 @@
+       virtual Processor* clone() const override { return new LfoModule(*this); }
+       void correctToTime(double seconds) override;
+       void setControlRate(bool control_rate) override;
++      void process(int num_samples) override;
+ 
+     protected:
+       std::string prefix_;
+       SynthLfo* lfo_;
++      //  OpenSynth fork patch -- the thing that turns (sync mode, tempo slot, bps)
++      //  into a rate.  Held so process() can run it *before* the router does: it
++      //  is added to this module's router after lfo_ (init() order), and
++      //  ProcessorRouter runs processors in insertion order, so lfo_ used to read
++      //  the previous block's rate - 0 on the first block, and on a build with no
++      //  voices to warm it up, 0 forever.
++      TempoChooser* tempo_chooser_;
+       const Output* beats_per_second_;
+ 
+       JUCE_LEAK_DETECTOR(LfoModule)
 --- a/src/synthesis/modules/producers_module.cpp
 +++ b/src/synthesis/modules/producers_module.cpp
 @@ -50,6 +50,10 @@
@@ -4491,6 +4846,72 @@
          kNumInputs
        };
  
+--- a/src/synthesis/modules/random_lfo_module.cpp
++++ b/src/synthesis/modules/random_lfo_module.cpp
+@@ -21,7 +21,8 @@
+ namespace vital {
+ 
+   RandomLfoModule::RandomLfoModule(const std::string& prefix, const Output* beats_per_second) :
+-      SynthModule(kNumInputs, 1), prefix_(prefix), beats_per_second_(beats_per_second) {
++      SynthModule(kNumInputs, 1), prefix_(prefix), lfo_(nullptr), tempo_chooser_(nullptr),
++      beats_per_second_(beats_per_second) {
+     lfo_ = new RandomLfo();
+     addProcessor(lfo_);
+   }
+@@ -32,7 +33,8 @@
+     Value* stereo = createBaseControl(prefix_ + "_stereo");
+     Value* sync_type = createBaseControl(prefix_ + "_sync_type");
+ 
+-    Output* frequency = createTempoSyncSwitch(prefix_, free_frequency->owner, beats_per_second_, true, input(kMidi));
++    Output* frequency = createTempoSyncSwitch(prefix_, free_frequency->owner, beats_per_second_, true,
++                                              input(kMidi), &tempo_chooser_);
+     lfo_->useInput(input(kNoteTrigger), RandomLfo::kReset);
+     lfo_->useOutput(output());
+     lfo_->plug(frequency, RandomLfo::kFrequency);
+@@ -41,6 +43,16 @@
+     lfo_->plug(sync_type, RandomLfo::kSync);
+   }
+ 
++  void RandomLfoModule::process(int num_samples) {
++    //  OpenSynth fork patch -- same fix as LfoModule::process(): the rate chooser has
++    //  to run before the router walks lfo_, or the random LFO stays frozen at 0 Hz in
++    //  the FX-only build.
++    if (tempo_chooser_ != nullptr)
++      tempo_chooser_->process(num_samples);
++
++    SynthModule::process(num_samples);
++  }
++
+   void RandomLfoModule::correctToTime(double seconds) {
+     lfo_->correctToTime(seconds);
+   }
+--- a/src/synthesis/modules/random_lfo_module.h
++++ b/src/synthesis/modules/random_lfo_module.h
+@@ -20,6 +20,7 @@
+ 
+ namespace vital {
+   class RandomLfo;
++  class TempoChooser;
+ 
+   class RandomLfoModule : public SynthModule {
+     public:
+@@ -35,10 +36,16 @@
+       void init() override;
+       virtual Processor* clone() const override { return new RandomLfoModule(*this); }
+       void correctToTime(double seconds) override;
++      void process(int num_samples) override;
+ 
+     protected:
+       std::string prefix_;
+       RandomLfo* lfo_;
++      //  OpenSynth fork patch -- same reason as LfoModule::tempo_chooser_: it is
++      //  added to this module's router in init(), i.e. after lfo_, so without
++      //  process() running it first the random LFO reads a stale (0) rate forever
++      //  in the FX-only build, where no voice ever churns the graph.
++      TempoChooser* tempo_chooser_;
+       const Output* beats_per_second_;
+ 
+       JUCE_LEAK_DETECTOR(RandomLfoModule)
 --- a/src/synthesis/modules/reorderable_effect_chain.cpp
 +++ b/src/synthesis/modules/reorderable_effect_chain.cpp
 @@ -23,6 +23,7 @@

@@ -642,6 +642,11 @@ mtytel/vital 的哪个 commit，patch 的上下文就对不上。见 §上传与
 erra 对照了 Serum FX：**同样拖不动**，判定这是效果器形态的共性，不再追。
 按已知限制收口，不修。
 
+> **2026-11-23 更正：这条结论错了，见 §12-6。** 拖拽本身一直是通的；当时那份
+> 二进制里整层调制没有处理器在跑（`voice_router_` 无音符永不处理），所以连上了
+> 也什么都不动，看着就是「没连上」。现在引擎修好了，同一条拖动轨迹记到了
+> `dropped lfo_1 -> chorus_dry_wet slot 1`，放完立刻出调制带。
+
 下次别再把它当 L2 查一遍 —— L2 是「控制不存在」，那个已经修完了
 （`unknown control` → `ok`）。现在是「目标存在、矩阵能连、UI 拖不起来」，
 三个事实并存，测法也不一样：验证 L2 看控制口 `get`，验证这个看拖完有没有线。
@@ -664,6 +669,56 @@ erra 对照了 Serum FX：**同样拖不动**，判定这是效果器形态的�
 实测状态行是空的）、窗口被遮挡（置顶后 `GetForegroundWindow` 就是插件窗口）、
 坐标偏移（tab 用同一换算命中）。
 ⇒ 需要人工点一次确认是自动化盲区还是真 bug；**在确认之前不要把这页当作已验证**。
+
+### 12-6 12-3c 的「已知限制」结错了 —— 真正的断点在引擎，拖拽本来就是通的
+
+`EffectsModulationHandler` 继承 `VoiceHandler`，而 `VoiceHandler::addProcessor()`
+把处理器放进 **`voice_router_`（每音符一份的图）**，不是 `global_router_`。
+`VoiceHandler::process()` 只无条件跑 `global_router_`（voice_handler.cpp:276-286）。
+FX 引擎从不创建音符 ⇒ `voice_router_` 一次都不处理 ⇒ **两个 LFO、两个 ENV、
+`random`、滤波器模块、64 条连接处理器全部没被调用过**。
+
+实测（`ErraFxProbe` 的 `[P0-6]`，探针里带 env 开关的 `LfoModule::process` 打点，
+600 块）：`LfoModule::process` 全程只进过 **1 次**，来自探针自己直接调用；
+`lfo_1 frequency = 0.000000 Hz`，输出 0.0000..0.0000。
+
+所以「调制层是空的」不是一个笼统的推断，是这一行：**没人跑它**。
+
+同一轮里查清的三层，按被误判的顺序记下来：
+
+| 层 | 现象 | 实际原因 |
+|---|---|---|
+| 1 | `modulation_source_N` 永远是 `kClearValue` | 无音符时对每个 status 输出调 `clear()` —— 已改 `update()`，但**不是**根因 |
+| 2 | LFO 速率 0 | `TempoChooser` 由 `createTempoSyncSwitch()` 在 `init()` 里才加进本模块 router，排在 `lfo_` 之后；改成 `LfoModule::process()` 先跑它 |
+| 3 | 上面两条都修完，LFO 仍然不动 | **`voice_router_` 没有音符就永不处理** —— 换成 `addGlobalProcessor()` 才通 |
+
+改法：`src/synthesis/effects_engine/effects_modulation_handler.cpp` 里所有调制层
+处理器（lfos_ / envelopes_ / random_ / random_lfos_ / filters_module_ /
+velocity_track_mult / current_midi_note_ / note_percentage_ / note_from_reference_ /
+pitch_bend / bent_midi_ / 64 个连接处理器）从 `addProcessor` 改 `addGlobalProcessor`；
+`disableUnnecessaryModSources()` 改成「保持全开」（12-3c 里那条 UI 面板冻结的观感，
+一半来自这个函数在 init 时关掉了 LFO/ENV/RND，而只有 `connectModulation` 会把
+被连的那一个打开）。
+
+顺带一个副作用，方向是对的：`VoiceHandler::isPolyphonic()` 只认 `&voice_router_`，
+所以 modulator 进了 global 之后 `connectModulation` 走**单声部**目标是正确的那条。
+
+**12-3c 那条「UI 拖拽不通」不成立。** 在 FX standalone（`C:\osb\ErraSynthFX_artefacts`）
+开 `ERRA_SYNTH_TRACE_DRAG=1`，用真鼠标把 LFO 1 的 tab 从 dock 拖到 CHORUS 的 MIX 条，
+轨迹记录：
+
+```
+  enter      chorus_dry_wet (hot)
+  dropped    lfo_1 -> chorus_dry_wet  slot 1  amount 0.325  base 0.500 ...
+```
+
+放完后 MIX 条下面立刻长出青色调制带（`paintModBands`）。所以拖拽 → 建连接 → 画带
+这条链是完整的。12-3c 当时看到的「拖完没有线」，是在调制层整层不跑的那份二进制上看的。
+
+⚠ **仍然没验的一格**：MODULES 页的 slot 旋钮（`SlotKnob`）需要先 `LOAD .WASM`
+装一个用户模块才有旋钮可拖，本轮没装，所以**那一格没有复测**。`SlotKnob` 的
+`ModDropTarget` 接线和 `isModulationDestination` 已经读通（`getMonoModulations()`
+会合并子模块，rack 的 64 个目标可见），但「读通」不等于「拖得动」。
 
 ## 13 上传与分发：三层，三个落点
 

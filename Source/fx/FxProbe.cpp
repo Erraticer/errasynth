@@ -28,6 +28,8 @@
 //  has to be looking at the effects copy or its very premise is wrong.
 #include "effects_engine/sound_engine.h"
 
+#include "line_generator.h"
+#include "modulation_connection_processor.h"
 #include "poly_values.h"
 #include "synth_base.h"
 #include "synth_parameters.h"
@@ -72,6 +74,12 @@ class ProbeSynth : public SynthBase {
                    int channels, int samples, int offset) {
       processAudioWithInput(buffer, input, channels, samples, offset);
     }
+
+    //  Modulation is connected through a queue and applied once per block by the
+    //  host wrapper (PluginProcessor calls this in its processBlock).  The probe
+    //  has no host wrapper, so it has to do the same thing itself - and it is
+    //  protected, which is the other reason the probe is a subclass.
+    void applyModulationChanges() { processModulationChanges(); }
 
   protected:
     SynthGuiInterface* getGuiInterface() override { return nullptr; }
@@ -512,6 +520,275 @@ int main() {
 
   check(rms(a_l, order_skip, order_end) > 0.001f, "ordered chain still makes sound");
   check(diff > 1e-4, "a different effect_chain_order produces different audio");
+
+  // ---- P0-6 modulation without a voice --------------------------------------
+  //  The LFO is the one thing in an effect that has nothing to do with notes, so
+  //  it must work with no voice alive.  Three numbers are read per block, from
+  //  the bottom of the chain up:
+  //    source  - the LFO's own output
+  //    link    - the connection processor's output (source x curve x amount)
+  //    dest    - the destination's mono readout, i.e. what the knob reads
+  //  If `source` moves and `link` does not, the connection is not ticking; if
+  //  `link` moves and `dest` does not, the destination is not consuming it.  A
+  //  single "driven == raw" number cannot tell those two apart, which is how the
+  //  FX build shipped with a working-looking matrix and no modulation.
+  std::printf("\n[P0-6] modulation with no voice (lfo_1 -> distortion_drive)\n");
+  allEffectsOff(synth);
+  maxControl(synth, "volume");
+  setControl(synth, "distortion_on", 1.0f);
+  setControl(synth, "distortion_mix", 1.0f);
+  setControl(synth, "distortion_drive", 0.0f);
+  setControl(synth, "lfo_1_sync", 1.0f);      // 1 = Tempo
+  setControl(synth, "lfo_1_tempo", 10.0f);    // 10 = 1/16, so 8 Hz at 120 bpm
+  setControl(synth, "beats_per_minute", 2.0f);
+
+  //  The reference render, taken *before* anything is connected.  Same tone, same
+  //  settings; the only difference in the second render is the link.
+  std::vector<float> heard_in_l, heard_in_r, dry_l, dry_r, wet_l, wet_r;
+  makeTone(220.0f, 0.25f, 330.0f, 0.25f, 0.4, heard_in_l, heard_in_r);
+  render(synth, heard_in_l, heard_in_r, dry_l, dry_r);
+
+  const bool created = synth.connectModulation("lfo_1", "distortion_drive");
+  check(created, "connect lfo_1 -> distortion_drive");
+  synth.applyModulationChanges();
+
+  //  A fresh connection starts at amount 0 (the same as dragging a modulator onto
+  //  a knob and not moving the amount ring).  The probe wants the full swing.
+  check(setControl(synth, "modulation_1_amount", 1.0f),
+        "connection amount can be written");
+
+  vital::Output* lfo_source = nullptr;
+  {
+    vital::output_map& sources = engine->getModulationSources();
+    auto it = sources.find("lfo_1");
+    if (it != sources.end())
+      lfo_source = it->second;
+  }
+  vital::ModulationConnection* slot_one = engine->getModulationBank().atIndex(0);
+  vital::ModulationConnectionProcessor* link =
+      slot_one != nullptr ? slot_one->modulation_processor.get() : nullptr;
+  check(link != nullptr && slot_one->source_name == "lfo_1",
+        "slot 1 carries the connection that was just made");
+
+  float src_lo = 1e9f, src_hi = -1e9f, link_lo = 1e9f, link_hi = -1e9f;
+  float ph_lo = 1e9f, ph_hi = -1e9f;
+
+  const vital::StatusOutput* phase_out = engine->getStatusOutput("lfo_1_phase");
+  const vital::StatusOutput* freq_out = engine->getStatusOutput("lfo_1_frequency");
+  check(lfo_source != nullptr && lfo_source->owner != nullptr,
+        "the engine publishes lfo_1 as a modulation source");
+  if (lfo_source != nullptr)
+    std::printf("         lfo_1 output is %s\n",
+                lfo_source->isControlRate() ? "control rate" : "audio rate");
+  if (lfo_source != nullptr && lfo_source->owner != nullptr)
+    std::printf("         lfo_1 module enabled = %s\n",
+                lfo_source->owner->enabled() ? "yes" : "NO (disabled at init)");
+
+  std::vector<vital::poly_float> silence(kBlock, vital::poly_float(0.0f));
+  juce::AudioBuffer<float> mod_buffer(kChannels, kBlock);
+  for (int b = 0; b < 600; ++b) {
+    mod_buffer.clear();
+    synth.pushAudio(&mod_buffer, silence.data(), kChannels, kBlock, 0);
+
+    if (lfo_source != nullptr) {
+      const float s = lfo_source->buffer[0][0];
+      src_lo = std::min(src_lo, s);
+      src_hi = std::max(src_hi, s);
+    }
+    if (phase_out != nullptr) {
+      const float p = phase_out->value()[0];
+      if (!phase_out->isClearValue(p)) {
+        ph_lo = std::min(ph_lo, p);
+        ph_hi = std::max(ph_hi, p);
+      }
+    }
+    if (link != nullptr) {
+      const float m = link->output()->buffer[0][0];
+      link_lo = std::min(link_lo, m);
+      link_hi = std::max(link_hi, m);
+    }
+  }
+
+  const float src_spread = src_hi - src_lo;
+  const float link_spread = link_hi - link_lo;
+  const float ph_spread = ph_hi - ph_lo;
+  std::printf("         lfo_1 output   %.4f .. %.4f  (spread %.4f)\n", src_lo, src_hi, src_spread);
+  std::printf("         lfo_1 phase    %.4f .. %.4f  (spread %.4f)\n", ph_lo, ph_hi, ph_spread);
+  if (freq_out != nullptr) {
+    const float f = freq_out->value()[0];
+    std::printf("         lfo_1 frequency %.6f Hz%s\n", f,
+                freq_out->isClearValue(f) ? "  (clear)" : "");
+  }
+  std::printf("         link output    %.4f .. %.4f  (spread %.4f)\n", link_lo, link_hi, link_spread);
+
+  //  The LFO's frequency is `kSyncedFrequencyRatios[slot] * beats_per_second`,
+  //  so a frequency 0 is either a bad slot or a zero bps.  Read the bps the
+  //  engine actually computes (the Output buffer, not the control Value the
+  //  port reports) - those two diverge when the mod control's processor is not
+  //  in the router, and that is invisible from the control port.
+  {
+    vital::output_map& mono = engine->getMonoModulations();
+    auto it = mono.find("beats_per_minute");
+    const float bps_buf = it != mono.end() ? it->second->buffer[0][0] : -1.0f;
+    vital::Value* bps_ctl = findControl(synth, "beats_per_minute");
+    vital::Value* sync_ctl = findControl(synth, "lfo_1_sync");
+    vital::Value* tempo_ctl = findControl(synth, "lfo_1_tempo");
+    std::printf("         beats_per_minute: control %.3f / output buffer %.3f\n",
+                bps_ctl ? bps_ctl->value() : -1.0f, bps_buf);
+    std::printf("         lfo_1_sync %.1f   lfo_1_tempo %.1f\n",
+                sync_ctl ? sync_ctl->value() : -1.0f, tempo_ctl ? tempo_ctl->value() : -1.0f);
+
+    //  Every control the module actually publishes for lfo_1.  A name that is
+    //  missing here is a name setControl() silently ignores (findControl returns
+    //  null and the helper returns false), which is how a probe can "set" a
+    //  parameter that does not exist and then conclude the engine ignores it.
+    std::printf("         lfo_1 controls:");
+    for (auto& entry : synth.getControls())
+      if (entry.first.rfind("lfo_1_", 0) == 0)
+        std::printf(" %s=%.2f", entry.first.c_str() + 6, entry.second->value());
+    std::printf("\n");
+
+    //  The LFO's shape comes from a LineGenerator that createModulators() fills
+    //  with initTriangle().  If that buffer is empty, every phase maps to 0 and
+    //  the LFO looks dead no matter how healthy its clock is.
+    LineGenerator* line = engine->getLfoSource(0);
+    if (line == nullptr)
+      std::printf("         lfo_1 line generator: null\n");
+    else {
+      std::printf("         lfo_1 line generator: %s  linear=%d\n",
+                  line->getName().c_str(), (int)line->linear());
+      std::printf("         shape:");
+      for (float ph : { 0.0f, 0.125f, 0.25f, 0.5f, 0.75f, 1.0f })
+        std::printf("  f(%.3f)=%.3f", ph, line->valueAtPhase(ph));
+      std::printf("\n");
+    }
+
+    const vital::StatusOutput* ms1 = engine->getStatusOutput("modulation_source_1");
+    if (ms1 != nullptr)
+      std::printf("         modulation_source_1 status %s (%.4f)\n",
+                  ms1->isClearValue(ms1->value()[0]) ? "CLEAR" : "updated",
+                  ms1->value()[0]);
+
+    //  The LFO's rate controls (`lfo_N_tempo`, `lfo_N_frequency`, `lfo_N_phase`)
+    //  are *poly* mod controls, because in a synth they can differ per voice.
+    //  TempoChooser divides by them, so a zero here is a zero frequency no
+    //  matter what bps says.  This engine has no voice, which is exactly the
+    //  case where a poly control might never be written.
+    vital::output_map& poly = engine->getPolyModulations();
+    for (const char* name : { "lfo_1_tempo", "lfo_1_phase", "lfo_1_frequency" }) {
+      auto it = poly.find(name);
+      if (it == poly.end()) {
+        std::printf("         poly %-16s missing\n", name);
+        continue;
+      }
+      std::printf("         poly %-16s %.4f %.4f %.4f %.4f\n", name,
+                  it->second->buffer[0][0], it->second->buffer[0][1],
+                  it->second->buffer[0][2], it->second->buffer[0][3]);
+    }
+  }
+
+  //  Direct call: does the module compute at all when it is asked to?  If this
+  //  produces a non-zero value and the 600-block loop above did not, the module
+  //  is fine and the router is not running it.
+  if (lfo_source != nullptr && lfo_source->owner != nullptr) {
+    lfo_source->owner->process(kBlock);
+    std::printf("         after a direct process(%d): lfo_1 = %.4f\n",
+                kBlock, lfo_source->buffer[0][0]);
+  }
+
+  //  Bisect: tempo mode vs free-running mode.  Both reach SynthLfo through the
+  //  same kFrequency input, but only the tempo path goes through TempoChooser.
+  //  If free-running works, the LFO is alive and the tempo path is what is
+  //  broken; if neither moves, the LFO is not being processed at all.
+  {
+    setControl(synth, "lfo_1_sync", 0.0f);          // 0 = Seconds
+    setControl(synth, "lfo_1_frequency", 4.0f);     // 4 Hz
+    float lo = 1e9f, hi = -1e9f, plo = 1e9f, phi = -1e9f;
+    for (int b = 0; b < 300; ++b) {
+      mod_buffer.clear();
+      synth.pushAudio(&mod_buffer, silence.data(), kChannels, kBlock, 0);
+      if (lfo_source != nullptr) {
+        const float s = lfo_source->buffer[0][0];
+        lo = std::min(lo, s);
+        hi = std::max(hi, s);
+      }
+      if (phase_out != nullptr) {
+        const float p = phase_out->value()[0];
+        if (!phase_out->isClearValue(p)) {
+          plo = std::min(plo, p);
+          phi = std::max(phi, p);
+        }
+      }
+    }
+    std::printf("         free-run (Seconds, 4 Hz): output %.4f .. %.4f  phase %.4f .. %.4f\n",
+                lo, hi, plo, phi);
+  }
+
+  //  Third bisect: is SynthLfo computing at all?  Phase offset 0.5 on a triangle
+  //  is the peak, so a working LFO with a stuck clock still reports 1.0 here.
+  //  Zero means the module never ran, and the frequency question is moot.
+  {
+    setControl(synth, "lfo_1_sync_type", 2.0f);
+    setControl(synth, "lfo_1_phase", 0.5f);
+    float lo = 1e9f, hi = -1e9f;
+    for (int b = 0; b < 200; ++b) {
+      mod_buffer.clear();
+      synth.pushAudio(&mod_buffer, silence.data(), kChannels, kBlock, 0);
+      if (lfo_source != nullptr) {
+        const float s = lfo_source->buffer[0][0];
+        lo = std::min(lo, s);
+        hi = std::max(hi, s);
+      }
+    }
+    std::printf("         phase offset 0.5:         output %.4f .. %.4f (expect ~1.0 if computing)\n",
+                lo, hi);
+  }
+  {
+    setControl(synth, "lfo_1_sync_type", 2.0f);
+    float lo = 1e9f, hi = -1e9f, plo = 1e9f, phi = -1e9f;
+    for (int b = 0; b < 600; ++b) {
+      mod_buffer.clear();
+      synth.pushAudio(&mod_buffer, silence.data(), kChannels, kBlock, 0);
+      if (lfo_source != nullptr) {
+        const float s = lfo_source->buffer[0][0];
+        lo = std::min(lo, s);
+        hi = std::max(hi, s);
+      }
+      if (phase_out != nullptr) {
+        const float p = phase_out->value()[0];
+        if (!phase_out->isClearValue(p)) {
+          plo = std::min(plo, p);
+          phi = std::max(phi, p);
+        }
+      }
+    }
+    std::printf("         looping (sync_type=2):    output %.4f .. %.4f  phase %.4f .. %.4f\n",
+                lo, hi, plo, phi);
+  }
+
+  check(src_spread > 0.2f, "the LFO runs with no voice alive");
+  check(link_spread > 0.1f, "the connection carries the LFO with no voice alive");
+
+  //  What the user actually hears: the same tone rendered twice, once with the
+  //  LFO connected and once without.  A readout can be stale or unreadable; the
+  //  samples cannot.  Drive modulation of 0..1 on a distortion is a large,
+  //  audible change, so a non-zero difference here is the only proof that
+  //  matters.
+  render(synth, heard_in_l, heard_in_r, wet_l, wet_r);
+
+  const int heard_skip = samples(0.05);
+  const int heard_end = (int)heard_in_l.size();
+  double heard_diff = 0.0;
+  for (int i = heard_skip; i < heard_end; ++i)
+    heard_diff += std::fabs(dry_l[i] - wet_l[i]);
+  heard_diff /= std::max(1, heard_end - heard_skip);
+  std::printf("         mean |unmodulated - modulated| = %.3e  (rms %.3e vs %.3e)\n",
+              heard_diff, rms(dry_l, heard_skip, heard_end), rms(wet_l, heard_skip, heard_end));
+
+  check(heard_diff > 1e-4, "connecting the LFO changes what comes out of the effect");
+
+  synth.disconnectModulation("lfo_1", "distortion_drive");
+  synth.applyModulationChanges();
 
   // ---- verdict --------------------------------------------------------------
   if (gFailures == 0)
