@@ -283,6 +283,12 @@ namespace osui
         static constexpr int kChipW = 212;
         static constexpr int kChipH = 44;
 
+        //  Room the footer's three close answers take on the right, so the
+        //  sentence beside them knows where it has to stop. Wider than the
+        //  buttons are: "CLOSE WITHOUT SAVING" is 168 of the 378, and a button
+        //  whose label touches its own edge reads as clipped rather than tight.
+        static constexpr int kCloseAskW = 392;
+
         //  The palette under the chips: one heading line, then rows of
         //  "swatch + slot name".
         static constexpr int kPalHeadH = 16;
@@ -321,6 +327,32 @@ namespace osui
             return d;
         }
 
+        //  The view switch's caption. "ALL 59" was typed into the paint call,
+        //  so the count lived in two places - the button and the slot table -
+        //  and would have disagreed with itself the first time a slot was added.
+        static juce::String allLabel()
+        {
+            return "ALL " + juce::String ((int) skinSlotItems().size());
+        }
+
+        //  The one spelling of a colour on screen: "FFE0E6EF", always eight
+        //  digits.
+        //
+        //  It used to drop the "FF" when the colour was opaque, which made the
+        //  panel speak two dialects: the chip said E0E6EF and the selector
+        //  beside it said FFE0E6EF, about the same colour, four lines apart.
+        //  Eight always, because that is what ostheme::hexOf writes into the
+        //  file, what the selector draws, and the only form in which the alpha
+        //  of `border` (#33000000) is visible at all - and alpha is the one
+        //  channel a skin author has to reason about without being able to see
+        //  it in the swatch.
+        static juce::String displayHexOf (juce::Colour c)
+        {
+            //  toDisplayString takes "include the alpha", not "include it when
+            //  it is interesting" - so the argument is a constant true.
+            return c.toDisplayString (true).toUpperCase();
+        }
+
         // --------------------------------------------------------------------
         explicit SkinDesigner (const juce::File& dir)
         {
@@ -349,7 +381,20 @@ namespace osui
             button (saveAs_,   "SAVE AS",      [this] { saveAs(); });
             button (revert_,   "REVERT",       [this] { revert(); });
             button (folder_,   "OPEN FOLDER",  [this] { openFolder(); });
-            button (close_,    "CLOSE",        [this] { if (onClose) onClose(); });
+            //  Closing is the one verb that can throw away work, so it asks
+            //  first when there is anything to throw away. See requestClose().
+            button (close_,    "CLOSE",        [this] { requestClose(); });
+
+            //  The confirmation lives in the footer band rather than in an
+            //  AlertWindow. Every popup in this editor is a desktop window at
+            //  100% over a body that carries a scale transform (the known,
+            //  accepted failure recorded at the top of this file) - and the
+            //  question "save this skin?" appearing in the wrong place, at the
+            //  wrong size, over the panel that is asking it, is not a question
+            //  anyone should have to answer twice.
+            button (closeSave_,    "SAVE & CLOSE",         [this] { if (save()) doClose(); });
+            button (closeDiscard_, "CLOSE WITHOUT SAVING", [this] { doClose(); });
+            button (closeCancel_,  "CANCEL",               [this] { cancelClose(); });
 
             name_.setTextToShowWhenEmpty ("name for SAVE AS", (juce::Colour) osui::kOffText);
             name_.setJustification (juce::Justification::centredLeft);
@@ -501,6 +546,15 @@ namespace osui
             dress (save_, true);   dress (saveAs_, false); dress (revert_, false);
             dress (folder_, false); dress (close_, false);
 
+            //  The close answers. SAVE & CLOSE is the primary because it keeps
+            //  the work; discarding is drawn in the danger ink rather than in
+            //  the neutral one, because it is the only button in this panel
+            //  whose consequence cannot be undone.
+            dress (closeSave_, true);
+            dress (closeDiscard_, false);
+            dress (closeCancel_, false);
+            ostheme::skinColour (closeDiscard_, juce::TextButton::textColourOffId, osui::kDanger);
+
             name_.setColour (juce::TextEditor::backgroundColourId,   (juce::Colour) osui::kFieldBg);
             name_.setColour (juce::TextEditor::textColourId,         (juce::Colour) osui::kBodyText);
             name_.setColour (juce::TextEditor::outlineColourId,      (juce::Colour) osui::kBorder);
@@ -557,8 +611,8 @@ namespace osui
                                       : (juce::Colour) osui::kFieldBg);
                 g.fillRoundedRectangle (allBtn.toFloat(), 5.0f);
                 g.setColour (allMode_ ? (juce::Colour) osui::kHeadingText : bodyT);
-                g.setFont (osui::labelFont (kFontMeta).withExtraKerningFactor (0.04f));
-                g.drawText ("ALL 59", allBtn, juce::Justification::centred, false);
+                g.setFont (osui::labelFont (kFontBody).withExtraKerningFactor (0.04f));
+                g.drawText (allLabel(), allBtn, juce::Justification::centred, false);
 
                 g.setColour (line.withAlpha (0.6f));
                 g.drawHorizontalLine (head_.getBottom() - 1, (float) head_.getX(), (float) head_.getRight());
@@ -585,14 +639,23 @@ namespace osui
                         g.fillRect (t.first);
                     }
 
-                    //  offText for an unselected tab put thirteen labels at the
-                    //  disabled tone - the same one a module wears when it has
-                    //  been switched off. bodyText at 0.72 keeps them quieter
-                    //  than the selected one (which also owns the pageBg fill
-                    //  and the accent rule) without dimming navigation to the
-                    //  point of having to lean in.
-                    g.setColour (on ? headT : bodyT.withAlpha (0.72f));
-                    g.setFont (osui::labelFont (kFontMeta).withExtraKerningFactor (0.04f));
+                    //  Two ranks, both drawn at full alpha: the tab you are on
+                    //  takes headingText and owns a pageBg fill plus the accent
+                    //  rule; the rest take bodyText. The distinction does not
+                    //  need to be made by ink - the fill and the rule already
+                    //  make it - so there is no third tone between them.
+                    //
+                    //  This used to be bodyText at 0.72, which is 3.26:1 here,
+                    //  and before that offText, which is the tone a switched-off
+                    //  module wears: thirteen navigation labels reading as
+                    //  disabled is the one thing a tab strip must never say.
+                    //
+                    //  The caption step became the body step in the same pass.
+                    //  Fourteen labels fitted at 10 because the strip had 47 px
+                    //  of air between each of them; at 11.5 it has 44, which is
+                    //  the same strip reading as words rather than as marks.
+                    g.setColour (on ? headT : bodyT);
+                    g.setFont (osui::labelFont (kFontBody).withExtraKerningFactor (0.04f));
                     g.drawText (p.name, t.first, juce::Justification::centred, false);
                 }
 
@@ -616,6 +679,38 @@ namespace osui
                 g.fillRect (foot_);
                 g.setColour (line.withAlpha (0.6f));
                 g.drawHorizontalLine (foot_.getY(), (float) foot_.getX(), (float) foot_.getRight());
+
+                //  The question, in the band the verbs came from. It says what
+                //  is actually at stake rather than "unsaved changes": closing
+                //  does not revert the window, because the table was never a
+                //  copy - it only leaves the palette with no file to write it
+                //  to, and that is a different sentence.
+                if (closeConfirm_)
+                {
+                    const int n = (int) changes_.size();
+                    g.setColour (headT);
+                    g.setFont (osui::valueFont (kFontBody));
+                    g.drawText (juce::String (n) + (n == 1 ? " change is" : " changes are")
+                                    + " only in memory",
+                                foot_.reduced (14, 0).withTrimmedRight (kCloseAskW),
+                                juce::Justification::centredLeft, false);
+
+                    g.setColour (offT);
+                    g.setFont (osui::labelFont (kFontMeta));
+                    //  The middle dot, not a hyphen standing in for a dash: this
+                    //  panel already separates its facts with a dot in the chip
+                    //  line, the subtitle and the palette count, and one more
+                    //  improvised dash is how a panel ends up with four kinds of
+                    //  punctuation that all mean "and".
+                    g.drawText ("  " + dot() + "  the window keeps them; the file does not",
+                                foot_.reduced (14, 0).withTrimmedRight (kCloseAskW)
+                                     .withTrimmedLeft (juce::roundToInt (
+                                         osui::valueFont (kFontBody)
+                                             .getStringWidthFloat (juce::String (n)
+                                                 + (n == 1 ? " change is" : " changes are")
+                                                 + " only in memory")) + 10),
+                                juce::Justification::centredLeft, false);
+                }
             }
         }
 
@@ -627,6 +722,9 @@ namespace osui
         {
             if (pages_.empty() || page_ < 0 || page_ >= (int) pages_.size())
                 return;
+
+            const auto headT = (juce::Colour) osui::kHeadingText;
+            const auto bodyT = (juce::Colour) osui::kBodyText;
 
             auto& p = pages_[(std::size_t) page_];
 
@@ -700,6 +798,70 @@ namespace osui
             g.setOpacity (1.0f);
             g.drawImage (p.image, rf, juce::RectanglePlacement::stretchToFit);
 
+            // ---- what is under the cursor ----
+            //
+            //  The picture was the one surface in this panel with no hover
+            //  state: the tabs lit up, palette rows lit up, and the page -
+            //  the thing the panel exists to let you aim at - stayed inert
+            //  until you committed a click. On a page of forty knobs that
+            //  means aiming is guesswork, and a wrong guess moves the picker
+            //  and the whole dock to another slot.
+            //
+            //  Two marks, because they answer two questions. The box says
+            //  *which rectangle* the click would take (it is the hit table's
+            //  own rectangle, so the two cannot disagree); the label says what
+            //  it is, beside the cursor rather than in a corner, because the
+            //  eye is already there.
+            if (hotSlot_ >= 0 && ! hotRect_.isEmpty() && hotRect_ != selectedRect_)
+            {
+                juce::Rectangle<int> s ((hotRect_.toFloat() * p.scale).getSmallestIntegerContainer());
+                s.translate (p.drew.getX(), p.drew.getY());
+                const auto acc = (juce::Colour) osui::kAccentOsc.base;
+                g.setColour (acc.withAlpha (0.10f));
+                g.fillRect (s);
+                g.setColour (acc.withAlpha (0.80f));
+                g.drawRect (s, 1);
+            }
+
+            //  The label sits over the box it names, not beside the cursor.
+            //  Following the pointer would re-draw a 1060x337 composite on
+            //  every mouse move for a 120 px pill; anchored, the picture only
+            //  repaints when the box under the cursor changes.
+            if (hotSlot_ >= 0 && ! hotRect_.isEmpty() && ! closeConfirm_)
+            {
+                auto label = skinSlotName (hotSlot_);
+                const int nh = countOnPage (hotSlot_);
+                if (nh > 1)
+                    label << "  " << dot() << "  " << nh << " places";
+
+                const auto f = osui::valueFont (kFontMeta);
+                const int tw = juce::roundToInt (f.getStringWidthFloat (label)) + 14;
+
+                juce::Rectangle<int> hb;
+                if (! hotRect_.isEmpty())
+                {
+                    hb = (hotRect_.toFloat() * p.scale).getSmallestIntegerContainer();
+                    hb.translate (p.drew.getX(), p.drew.getY());
+                }
+
+                const int bx = hb.isEmpty()
+                                   ? picture_.getCentreX() - tw / 2
+                                   : juce::jlimit (p.drew.getX() + 4, picture_.getRight() - tw - 4,
+                                                   hb.getX() + hb.getWidth() / 2 - tw / 2);
+                int by = hb.isEmpty() ? picture_.getBottom() - 24 : hb.getY() - 22;
+                if (! hb.isEmpty() && by < picture_.getY() + 4)
+                    by = hb.getBottom() + 4;
+
+                const juce::Rectangle<int> box (bx, by, tw, 18);
+                g.setColour (((juce::Colour) osui::kFieldBg).withAlpha (0.95f));
+                g.fillRoundedRectangle (box.toFloat(), 3.0f);
+                g.setColour ((juce::Colour) osui::kBorder.withAlpha (0.6f));
+                g.drawRoundedRectangle (box.toFloat().reduced (0.5f), 3.0f, 0.7f);
+                g.setColour (hotSlot_ == activeSlot() ? headT : bodyT);
+                g.setFont (f);
+                g.drawText (label, box, juce::Justification::centred, false);
+            }
+
             // the crop mark, when a click has landed somewhere
             if (selectedRect_.getWidth() > 0)
             {
@@ -745,27 +907,41 @@ namespace osui
         {
             const auto headT = (juce::Colour) osui::kHeadingText;
             const auto bodyT = (juce::Colour) osui::kBodyText;
+            const auto offT  = (juce::Colour) osui::kOffText;
 
             for (const auto& c : cells_)
             {
                 const auto base = valueOf (c.second);
-                //  20 of swatch over 15 of name, in the 36 a cell has: the old
-                //  pair was 22 + 13 = 35 in the same 36, which left the name
-                //  touching the bottom edge of its own cell and made the grid
-                //  read as one dense block instead of eight rows.
+                //  20 of swatch over 15 of name, then the hex when the cell is
+                //  tall enough to hold a third line. The grid is 10 across and
+                //  6 down in a 325 px band, so a cell is 54 and has the room;
+                //  the test is there so a shorter panel drops the hex instead of
+                //  drawing it through the bottom edge.
                 juce::Rectangle<int> sw (c.first.getX(), c.first.getY(), c.first.getWidth(), 20);
 
                 g.setColour (base);
                 g.fillRoundedRectangle (sw.toFloat(), 3.0f);
-                g.setColour ((juce::Colour) osui::kBorder.withAlpha (0.7f));
+
+                //  The same two-ring rule as the dock palette: a light slot on a
+                //  light surface needs a dark edge to read as filled.
+                g.setColour (base.getPerceivedBrightness() > 0.62f
+                                 ? juce::Colour (0x4D000000)
+                                 : juce::Colour (0x55FFFFFF));
                 g.drawRoundedRectangle (sw.toFloat().reduced (0.5f), 3.0f, 0.8f);
 
-                // a section override wears a corner mark: it means "this value
-                // is not the one the whole window would give you"
+                //  A section override wears a corner mark: it means "this value
+                //  is not the one the whole window would give you". A slot pinned
+                //  somewhere else gets a hollow one - visible in WHOLE, where the
+                //  solid mark can never appear.
                 if (isOverridden (c.second))
                 {
                     g.setColour ((juce::Colour) osui::kAccentOsc.base);
                     g.fillRect (sw.getRight() - 4, sw.getY(), 4, 4);
+                }
+                else if (pinnedCount (c.second) > 0)
+                {
+                    g.setColour (((juce::Colour) osui::kAccentOsc.base).withAlpha (0.9f));
+                    g.drawRect (sw.getRight() - 5, sw.getY() + 1, 5, 5, 1);
                 }
 
                 //  The name is the reason this grid exists, so it is drawn in
@@ -779,6 +955,20 @@ namespace osui
                 g.drawFittedText (skinSlotName (c.second),
                                   c.first.withY (c.first.getY() + 21).withHeight (15),
                                   juce::Justification::centredLeft, 1, 0.85f);
+
+                //  The value, under the key. The ALL view is the one place that
+                //  answers "are these fifty-nine colours one family", and every
+                //  other view already shows the hex - so without it here the one
+                //  view meant for comparison was the one you could not compare
+                //  against the file.
+                if (c.first.getHeight() >= 44)
+                {
+                    g.setColour (offT);
+                    g.setFont (osui::labelFont (kFontMeta));
+                    g.drawText (displayHexOf (base),
+                                c.first.withY (c.first.getY() + 36).withHeight (13),
+                                juce::Justification::centredLeft, false);
+                }
             }
         }
 
@@ -850,7 +1040,7 @@ namespace osui
                 //  takes the emphasis step and the name the body step.
                 g.setColour (headT);
                 g.setFont (osui::valueFont (kFontHead));
-                g.drawText (c.toDisplayString (c.getAlpha() != 255).toUpperCase(),
+                g.drawText (displayHexOf (c),
                             text.removeFromTop (17), juce::Justification::centredLeft, false);
 
                 const auto nm  = skinSlotName (slot);
@@ -918,10 +1108,14 @@ namespace osui
 
                 //  The count says how many colours the page wears, which is the
                 //  number that decides whether a skin is one palette or five.
+                //
+                //  It sat at 0.75 of offText, which is 3.12:1 on this card - the
+                //  one number on the row a person is meant to read at a glance,
+                //  drawn under the floor. Full offText is 5.11:1.
                 {
                     const auto f = osui::labelFont (kFontMeta).withExtraKerningFactor (0.10f);
                     const int hw = juce::roundToInt (f.getStringWidthFloat ("PALETTE")) + 10;
-                    g.setColour (offT.withAlpha (0.75f));
+                    g.setColour (offT);
                     g.setFont (osui::valueFont (kFontMeta));
                     g.drawText (juce::String (palCount_) + " on this page",
                                 juce::Rectangle<int> (palBlock_.getX() + hw, palBlock_.getY(),
@@ -952,26 +1146,91 @@ namespace osui
                     }
 
                     juce::Rectangle<int> sw (r.getX() + 1, r.getCentreY() - 5, 11, 11);
-                    g.setColour (valueOf (slot));
+                    const auto sc = valueOf (slot);
+                    g.setColour (sc);
                     g.fillRoundedRectangle (sw.toFloat(), 2.5f);
-                    g.setColour (on ? (juce::Colour) osui::kAccentOsc.base
-                                    : (juce::Colour) osui::kBorder.withAlpha (0.8f));
-                    g.drawRoundedRectangle (sw.toFloat().reduced (0.5f), 2.5f, on ? 1.4f : 0.7f);
 
+                    //  A ring that works on both ends of the palette. kBorder is
+                    //  20% black, so a pale slot (keyWhite, rotaryBorder) on the
+                    //  card was a white square with a nearly invisible edge - it
+                    //  read as an empty checkbox, i.e. as "this colour is not
+                    //  set", which is the opposite of what a solid fill means.
+                    g.setColour (sc.getPerceivedBrightness() > 0.62f
+                                     ? juce::Colour (0x4D000000)
+                                     : juce::Colour (0x55FFFFFF));
+                    g.drawRoundedRectangle (sw.toFloat().reduced (0.5f), 2.5f, 0.8f);
+                    if (on)
+                    {
+                        g.setColour ((juce::Colour) osui::kAccentOsc.base);
+                        g.drawRoundedRectangle (sw.toFloat().reduced (0.5f), 2.5f, 1.4f);
+                    }
+
+                    //  This slot carries a value in a region other than the one
+                    //  being edited. In WHOLE the old mark said nothing at all
+                    //  here, so a pinned colour and an inherited one looked
+                    //  identical and the only way to find the difference was to
+                    //  walk thirteen tabs.
+                    //
+                    //  It follows the name rather than sitting at the cell's
+                    //  right edge: 30 px of air between a word and a mark makes
+                    //  the mark look like it belongs to whatever comes next.
+                    const auto nm = skinSlotName (slot);
+                    const auto nameFont = osui::valueFont (kFontBody);
+                    const int nameW = juce::roundToInt (nameFont.getStringWidthFloat (nm));
+                    const int nameAvail = r.getWidth() - 18 - 8;
+
+                    auto markRect = [&] { return juce::Rectangle<int> (
+                        r.getX() + 18 + juce::jmin (nameW, nameAvail) + 5,
+                        r.getCentreY() - 2, 5, 5); };
+
+                    if (pinnedCount (slot) > 0 && markRect().getRight() < r.getRight() - 2)
+                    {
+                        g.setColour (((juce::Colour) osui::kAccentOsc.base).withAlpha (0.9f));
+                        g.drawRect (markRect(), 1);
+                    }
+
+                    //  The slot name is the body of this panel - the thing the
+                    //  palette exists to say - so it takes the body step, not
+                    //  the caption step it shared with the heading above it.
+                    //
+                    //  Fitted rather than drawn: the column is measured from the
+                    //  longest name at this same font, but 4 px of rounding and
+                    //  a family with a wider fit can still push the last glyph
+                    //  out - and "headingTex" is worse than a name set a tenth
+                    //  smaller.
                     g.setColour (on ? headT : bodyT);
-                    g.setFont (osui::valueFont (kFontMeta));
-                    g.drawText (skinSlotName (slot),
-                                r.withTrimmedLeft (20), juce::Justification::centredLeft, false);
+                    g.setFont (nameFont);
+                    g.drawFittedText (nm,
+                                      r.withTrimmedLeft (18).withTrimmedRight (8),
+                                      juce::Justification::centredLeft, 1, 0.92f);
                 }
 
-                if (palHidden_ > 0)
+                //  "+N" used to be a label. It is the only indication that the
+                //  palette is holding more than it shows, so it is a button:
+                //  clicking it pages the block, and the wheel does the same.
+                palMore_ = {};
+                if (palHidden_ > 0 && ! palRects_.empty())
                 {
                     const auto last = palRects_.back().first;
-                    g.setColour (offT);
-                    g.setFont (osui::valueFont (kFontMeta));
-                    g.drawText ("+" + juce::String (palHidden_),
-                                last.getRight() + 6, last.getY(), 30, last.getHeight(),
-                                juce::Justification::centredLeft, false);
+                    const auto f = osui::valueFont (kFontMeta);
+                    const auto label = "+" + juce::String (palHidden_);
+                    const int w = juce::roundToInt (f.getStringWidthFloat (label)) + 14;
+
+                    palMore_ = { last.getRight() + 6, last.getCentreY() - 9,
+                                 juce::jmin (w, juce::jmax (0, palBlock_.getRight() - last.getRight() - 6)),
+                                 18 };
+
+                    if (palMore_.getWidth() > 12)
+                    {
+                        g.setColour (palMore_.contains (mousePos_)
+                                         ? (juce::Colour) osui::kAccentOsc.base
+                                         : (juce::Colour) osui::kFieldBg);
+                        g.fillRoundedRectangle (palMore_.toFloat(), 9.0f);
+                        g.setColour (palMore_.contains (mousePos_) ? (juce::Colour) osui::kHeadingText
+                                                                  : offT);
+                        g.setFont (f);
+                        g.drawText (label, palMore_, juce::Justification::centred, false);
+                    }
                 }
             }
 
@@ -1014,7 +1273,10 @@ namespace osui
                     {
                         if (r.getHeight() < 16)
                             break;
-                        g.setColour (offT.withAlpha (0.9f));
+                        //  Was 0.90 of offText (4.16:1). A hint that has been
+                        //  written out to explain the two buttons above it is
+                        //  not decoration; it takes the floor tier whole.
+                        g.setColour (offT);
                         g.setFont (osui::valueFont (kFontMeta));
                         g.drawFittedText (line, r.removeFromTop (16),
                                           juce::Justification::centredLeft, 1, 0.85f);
@@ -1072,7 +1334,7 @@ namespace osui
                                           juce::Justification::centredLeft, 1, 0.85f);
                         text.removeFromLeft (6);
                         g.setColour (offT);
-                        g.drawText (ch.now.toDisplayString (ch.now.getAlpha() != 255).toUpperCase(),
+                        g.drawText (displayHexOf (ch.now),
                                     text.removeFromLeft (juce::jmin (text.getWidth(), 64)),
                                     juce::Justification::centredLeft, false);
 
@@ -1083,7 +1345,11 @@ namespace osui
                         //  was not written down.
                         if (ch.section != ostheme::SectionId::none && text.getWidth() > 44)
                         {
-                            g.setColour (offT.withAlpha (0.85f));
+                            //  Was 0.85 of offText - 3.78:1 - for the one word
+                            //  that distinguishes a section edit from a whole
+                            //  edit, in a list where two rows can otherwise read
+                            //  identically.
+                            g.setColour (offT);
                             g.setFont (osui::labelFont (kFontMeta).withExtraKerningFactor (0.08f));
                             g.drawText (sectionKey (ch.section).toUpperCase(), text,
                                         juce::Justification::centredRight, false);
@@ -1166,7 +1432,10 @@ namespace osui
             tabRects_.clear();
             if (! pages_.empty())
             {
-                const auto f = osui::labelFont (kFontMeta).withExtraKerningFactor (0.04f);
+                //  Measured with the same font the labels are drawn in. The two
+                //  used to differ by a step, which is how a strip gets tabs whose
+                //  text is bigger than the box it was measured for.
+                const auto f = osui::labelFont (kFontBody).withExtraKerningFactor (0.04f);
                 const int n = (int) pages_.size();
                 juce::Array<int> need;
                 int sum = 0;
@@ -1190,13 +1459,19 @@ namespace osui
                 }
             }
 
-            // ---- the all-59 grid: eight across, which is what 59 fits in
-            //      without a row of four orphans ----
+            // ---- the all-59 grid ----
+            //
+            //  Ten across rather than eight. Eight filled the band in eight
+            //  rows of 36 and had no vertical room left for the value; ten
+            //  gives six rows of 54, which is enough for swatch, name and hex -
+            //  and the hex is what makes the ALL view useful, because every
+            //  other view already shows one.
             cells_.clear();
             {
                 const int n = (int) skinSlotItems().size();
-                const int cols = 8;
+                const int cols = 10;
                 const int rows = juce::jmax (1, (n + cols - 1) / cols);
+                allCols_ = cols;
                 //  Inside a 10 px margin rather than flush against the window
                 //  edge: at column 0 the name used to start 2 px from the frame,
                 //  so the first letter of the first slot sat against the border
@@ -1287,7 +1562,12 @@ namespace osui
                 //  than from a fixed slot: "pageBg" and "rotaryBorder" differ by
                 //  a factor of three, and a fixed width either clips the long
                 //  one or wastes a column on the short ones.
-                const auto f = osui::valueFont (kFontMeta);
+                //
+                //  Measured with the body step, which is the step the names are
+                //  drawn in - measuring at the caption step and drawing at the
+                //  body step is how a column ends up 15% too narrow and clips
+                //  "rotaryBorder".
+                const auto f = osui::valueFont (kFontBody);
                 int nameW = 0;
                 for (int s : onPage)
                     nameW = juce::jmax (nameW, juce::roundToInt (f.getStringWidthFloat (skinSlotName (s))));
@@ -1295,6 +1575,7 @@ namespace osui
                 const int swatchW = 11, swatchGap = 5, colGap = 14;
                 const int colW = swatchW + swatchGap + nameW + colGap;
                 const int cols = juce::jmax (1, lower.getWidth() / juce::jmax (1, colW));
+                palCols_ = cols;
 
                 //  The two blocks split what the column has left, and the order
                 //  is: the change list is a decision, the palette is a reference.
@@ -1332,16 +1613,32 @@ namespace osui
                 {
                     palBlock_ = lower.removeFromTop (kPalHeadH + palRows * kPalRowH);
 
+                    //  What the wheel pages through. The clamp lives here rather
+                    //  than in the wheel handler because how many entries fit is
+                    //  only known once the rows are decided - and a page change
+                    //  can carry a perfectly valid scroll offset into a page that
+                    //  has fewer colours than the last one (FX has 23, BAR 4).
+                    const int perPage = juce::jmax (1, cols * palRows);
+                    palScroll_ = juce::jlimit (0, juce::jmax (0, (int) onPage.size() - perPage),
+                                               palScroll_);
+
                     int i = 0;
                     for (int r = 0; r < palRows; ++r)
-                        for (int c = 0; c < cols && i < (int) onPage.size(); ++c, ++i)
+                        for (int c = 0; c < cols && i < perPage
+                                           && palScroll_ + i < (int) onPage.size(); ++c, ++i)
                             palRects_.push_back ({ { palBlock_.getX() + c * colW,
                                                      palBlock_.getY() + kPalHeadH + r * kPalRowH,
                                                      colW - 2, kPalRowH },
-                                                   onPage[(std::size_t) i] });
+                                                   onPage[(std::size_t) (palScroll_ + i)] });
 
-                    palHidden_ = (int) onPage.size() - i;
+                    palVisibleCount_ = i;
+                    palHidden_ = (int) onPage.size() - palScroll_ - i;
                     lower.removeFromTop (6);
+                }
+                else
+                {
+                    palVisibleCount_ = 0;
+                    palScroll_ = 0;
                 }
             }
 
@@ -1388,20 +1685,56 @@ namespace osui
             }
 
             // ---- foot ----
-            auto f = foot_.reduced (14, 6);
-            close_.setBounds  (f.removeFromRight (64));
-            f.removeFromRight (6);
-            folder_.setBounds (f.removeFromRight (94));
-            f.removeFromRight (6);
-            save_.setBounds   (f.removeFromRight (56));
-            f.removeFromRight (4);
-            saveAs_.setBounds (f.removeFromRight (70));
-            f.removeFromRight (4);
-            revert_.setBounds (f.removeFromRight (64));
-            f.removeFromRight (10);
-            name_.setBounds   (f.removeFromRight (168));
-            f.removeFromRight (10);
-            status_.setBounds (f);
+            //
+            //  Two layouts for one band, swapped rather than stacked. Normally
+            //  the verbs; when something is unsaved and CLOSE was pressed, the
+            //  three answers and the sentence they answer. Replacing the band
+            //  instead of adding a row keeps the picture at a fixed height, so
+            //  nothing the user was looking at moves while they decide.
+            {
+                auto fb = foot_.reduced (14, 6);
+
+                const bool confirm = closeConfirm_;
+                for (auto* b : { &save_, &saveAs_, &revert_, &folder_, &close_ })
+                    b->setVisible (! confirm);
+                name_.setVisible (! confirm);
+                status_.setVisible (! confirm);
+
+                closeSave_.setVisible (confirm);
+                closeDiscard_.setVisible (confirm);
+                closeCancel_.setVisible (confirm);
+
+                if (confirm)
+                {
+                    //  removeFromRight *returns* the piece it took: the buttons
+                    //  are that piece, not what is left behind it. (Writing this
+                    //  the other way round put all three of them against the left
+                    //  edge, on top of the sentence they answer.)
+                    auto ask = foot_.reduced (14, 6).removeFromRight (kCloseAskW);
+
+                    closeCancel_.setBounds  (ask.removeFromRight (76));
+                    ask.removeFromRight (8);
+                    closeDiscard_.setBounds (ask.removeFromRight (168));
+                    ask.removeFromRight (8);
+                    closeSave_.setBounds    (ask.removeFromRight (118));
+                }
+                else
+                {
+                    close_.setBounds  (fb.removeFromRight (64));
+                    fb.removeFromRight (6);
+                    folder_.setBounds (fb.removeFromRight (94));
+                    fb.removeFromRight (6);
+                    save_.setBounds   (fb.removeFromRight (56));
+                    fb.removeFromRight (4);
+                    saveAs_.setBounds (fb.removeFromRight (70));
+                    fb.removeFromRight (4);
+                    revert_.setBounds (fb.removeFromRight (64));
+                    fb.removeFromRight (10);
+                    name_.setBounds   (fb.removeFromRight (168));
+                    fb.removeFromRight (10);
+                    status_.setBounds (fb);
+                }
+            }
 
             //  The rect dump is supposed to describe the layout that is on
             //  screen, and this is the only place the layout is decided. Without
@@ -1417,6 +1750,12 @@ namespace osui
         // --------------------------------------------------------------------
         void mouseDown (const juce::MouseEvent& e) override
         {
+            //  setWantsKeyboardFocus alone does not give the panel the focus: a
+            //  click on a painted area has to take it, or the shortcut set below
+            //  only works until the first click into the name box. Clicks on a
+            //  child (the buttons, the picker, the editor) never reach here.
+            grabKeyboardFocus();
+
             const auto p = e.getPosition();
 
             if (allButton_.contains (p))
@@ -1450,6 +1789,18 @@ namespace osui
             for (const auto& c : palRects_)
                 if (c.first.contains (p)) { pickPaletteSlot (c.second); return; }
 
+            //  The "+N" chip pages the palette. It used to be a label that looked
+            //  like a count, so the colours it was counting had no gesture that
+            //  reached them.
+            if (palMore_.contains (p))
+            {
+                palScroll_ += juce::jmax (1, palVisibleCount_);
+                resized();
+                repaint (picture_);
+                dumpTestState();
+                return;
+            }
+
             for (const auto& c : changeRects_)
                 if (c.first.contains (p)) { jumpToChange (c.second); return; }
 
@@ -1467,16 +1818,137 @@ namespace osui
                 if (t.first.contains (p)) h = t.second;
             if (h != hotTab_) { hotTab_ = h; repaint (tabBar_); }
 
+            //  Shadowing the event `e` here used to be harmless and is now
+            //  renamed: a hover in the palette and a hover in the picture are
+            //  two different states that both wanted that name.
             int hp = -1;
-            for (const auto& e : palRects_)
-                if (e.first.contains (p)) hp = e.second;
+            for (const auto& pr : palRects_)
+                if (pr.first.contains (p)) hp = pr.second;
             if (hp != hotPal_) { hotPal_ = hp; repaint (palBlock_); }
+
+            //  "+N" is a button, so it has to answer the cursor like one. It sits
+            //  outside every palette row, which is why it needs its own flag -
+            //  otherwise hovering it moved nothing and it read as a label again.
+            const bool overMore = palMore_.contains (p);
+            if (overMore != hotMore_) { hotMore_ = overMore; repaint (palBlock_); }
+
+            //  Same two passes as the click, through the same function, so the
+            //  box the cursor promises is the box the click delivers.
+            int hs = -1;
+            juce::Rectangle<int> hr;
+            if (! allMode_ && picture_.contains (p))
+            {
+                if (const Hit* hit = hitAt (p))
+                {
+                    hs = hit->slot;
+                    hr = hit->r;
+                }
+                else
+                {
+                    //  Inside the band but outside the photograph - the margin
+                    //  around a short region. A click there answers pageBg, so
+                    //  the hover does too, without a box: there is no control
+                    //  under the pointer, only paper.
+                    hs = (int) ostheme::ColorId::pageBg;
+                }
+            }
+
+            if (hs != hotSlot_ || hr != hotRect_)
+            {
+                hotSlot_ = hs;
+                hotRect_ = hr;
+                repaint (picture_);
+            }
         }
 
         void mouseExit (const juce::MouseEvent&) override
         {
-            if (hotTab_ >= 0) { hotTab_ = -1; repaint (tabBar_); }
-            if (hotPal_ >= 0) { hotPal_ = -1; repaint (palBlock_); }
+            bool repaintTabs = false, repaintPal = false;
+            if (hotTab_ >= 0) { hotTab_ = -1; repaintTabs = true; }
+            if (hotPal_ >= 0) { hotPal_ = -1; repaintPal = true; }
+
+            if (hotSlot_ >= 0)
+            {
+                hotSlot_ = -1;
+                hotRect_ = {};
+                repaint (picture_);
+            }
+
+            if (repaintTabs) repaint (tabBar_);
+            if (repaintPal)  repaint (palBlock_);
+        }
+
+        //  The wheel scrolls the page's palette. It exists because the palette
+        //  shows four rows at most and FX wears twenty-three colours - so nine
+        //  of them were reachable by no gesture at all, and "+9" was a label
+        //  that looked like a count and behaved like a wall.
+        void mouseWheelMove (const juce::MouseEvent& e,
+                             const juce::MouseWheelDetails& w) override
+        {
+            juce::ignoreUnused (e);
+
+            if (palRects_.empty() || closeConfirm_)
+                return;
+
+            const int step = (w.deltaY < 0.0f) ? 1 : -1;
+            const int next = juce::jlimit (0, juce::jmax (0, palCount_ - palVisibleCount_),
+                                           palScroll_ + step);
+            if (next == palScroll_)
+                return;
+
+            palScroll_ = next;
+            resized();
+            repaint (picture_);
+            dumpTestState();
+        }
+
+        //  The constructor called setWantsKeyboardFocus and then no key was ever
+        //  answered, which is worse than not taking focus at all: Tab landed in
+        //  the panel and Escape did nothing, so the only way out of a
+        //  full-window overlay was the mouse.
+        bool keyPressed (const juce::KeyPress& k) override
+        {
+            //  Escape means "back out of whatever is in front of me". With the
+            //  close question showing that is CANCEL; otherwise it is CLOSE,
+            //  which asks the same question.
+            if (k == juce::KeyPress::escapeKey)
+            {
+                if (closeConfirm_)
+                    cancelClose();
+                else
+                    requestClose();
+                return true;
+            }
+
+            const auto mods = k.getModifiers();
+            const auto key  = k.getKeyCode();
+
+            if (mods.isCommandDown())
+            {
+                switch (key)
+                {
+                    case 'S': case 's':
+                        if (mods.isShiftDown())
+                            saveAs();
+                        else
+                            save();
+                        return true;
+                    case 'C': case 'c': copyCurrent();       return true;
+                    case 'V': case 'v': pasteIntoCurrent();  return true;
+                    default: break;
+                }
+            }
+
+            //  Arrows walk whichever list is on screen, in its own reading
+            //  order. This is the one keyboard verb that replaces a click
+            //  rather than a hover, which is why it is the one worth having.
+            const int cols = allMode_ ? allCols_ : palCols_;
+            if (key == juce::KeyPress::leftKey)   return stepList (-1);
+            if (key == juce::KeyPress::rightKey)  return stepList (1);
+            if (key == juce::KeyPress::upKey)     return stepList (-juce::jmax (1, cols));
+            if (key == juce::KeyPress::downKey)   return stepList (juce::jmax (1, cols));
+
+            return false;
         }
 
         void changeListenerCallback (juce::ChangeBroadcaster* src) override
@@ -1869,6 +2341,14 @@ namespace osui
             pickedInherited_ = false;
             picked_.push_back ((int) ostheme::ColorId::pageBg);
             active_ = (int) ostheme::ColorId::pageBg;
+
+            //  The palette belongs to the page that is open, so a scroll offset
+            //  from the last one means nothing here: FX shows 23 colours and BAR
+            //  four, and carrying "+18" into BAR would have asked for entry 19
+            //  of a list of 4.
+            palScroll_ = 0;
+            hotSlot_ = -1;
+            hotRect_ = {};
             picker_.setCurrentColour (valueOf (active_), juce::dontSendNotification);
             resized();
             refreshSkinColours();
@@ -1892,6 +2372,9 @@ namespace osui
             picked_.clear();
             selectedRect_ = {};
             pickedInherited_ = false;
+            palScroll_ = 0;
+            hotSlot_ = -1;
+            hotRect_ = {};
             resized();
             repaint();
             dumpTestState();
@@ -1900,51 +2383,31 @@ namespace osui
         // --------------------------------------------------------------------
         //  Picking
         // --------------------------------------------------------------------
+        //  The innermost box under a point in the picture, or nullptr.
+        //
+        //  One function for two callers on purpose: the hover mark and the click
+        //  answer have to resolve to the same box, or hovering a control and
+        //  clicking it select different colours - which reads as a panel that is
+        //  off by a pixel, the same failure the `drew`/`scale` pair exists to
+        //  prevent.
+        //
         //  Innermost wins: `collect` walks down, so a knob's slot sits at a
-        //  deeper depth than the panel it is on. Ties (a component dressed with
-        //  two slots) all come back - that is exactly the list the dock shows.
-        void pickPicture (juce::Point<int> p)
+        //  deeper depth than the panel it is on. Two passes, because a control
+        //  that names its own colour always beats a gap that merely belongs to
+        //  the panel behind it, even when the gap's box is deeper - otherwise
+        //  the empty strip between two knobs would answer for the neighbour.
+        const Hit* hitAt (juce::Point<int> p) const
         {
-            if (pages_.empty() || page_ < 0 || page_ >= (int) pages_.size())
-                return;
+            if (allMode_ || pages_.empty() || page_ < 0 || page_ >= (int) pages_.size())
+                return nullptr;
 
             const auto& page = pages_[(std::size_t) page_];
-            if (! page.image.isValid() || page.scale <= 0.0f)
-                return;
-
-            //  The picture's own rectangle, not the image's pixel size: the
-            //  snapshot is taken at p.px pixels per logical pixel, and a hit
-            //  test against the pixel size would accept clicks in the margin
-            //  beside a scaled-down page.
-            //  A click in the band but outside the picture - the margin above and
-            //  below a short region like the keyboard, which is 76 px in a 337 px
-            //  band - used to return silently, and silence is what "cannot be
-            //  clicked" feels like. It is not the picture, so there is no control
-            //  under it; answering pageBg at least says "I heard you, this is
-            //  paper".
-            if (! page.drew.contains (p))
-            {
-                picked_.assign (1, (int) ostheme::ColorId::pageBg);
-                active_ = (int) ostheme::ColorId::pageBg;
-                pickedInherited_ = false;
-                selectedRect_ = {};
-                picker_.setCurrentColour (valueOf (active_), juce::dontSendNotification);
-                refreshSkinColours();
-                resized();
-                repaint();
-                dumpTestState();
-                return;
-            }
+            if (! page.image.isValid() || page.scale <= 0.0f || ! page.drew.contains (p))
+                return nullptr;
 
             const auto pt = juce::Point<int> (juce::roundToInt ((p.getX() - page.drew.getX()) / page.scale),
                                               juce::roundToInt ((p.getY() - page.drew.getY()) / page.scale));
 
-            //  Two passes on purpose. A control that names its own colour always
-            //  wins over a gap that merely belongs to the panel behind it,
-            //  even when the gap's box is deeper - otherwise the empty strip
-            //  between two knobs would answer for the knob's neighbour. Only
-            //  when nothing own-slot contains the point does inheritance answer,
-            //  and then the innermost gap wins.
             const Hit* best = nullptr;
             for (int pass = 0; pass < 2 && best == nullptr; ++pass)
                 for (const auto& h : page.hits)
@@ -1957,6 +2420,24 @@ namespace osui
                                                       < best->r.getWidth() * best->r.getHeight()))
                         best = &h;
                 }
+
+            return best;
+        }
+
+        void pickPicture (juce::Point<int> p)
+        {
+            if (pages_.empty() || page_ < 0 || page_ >= (int) pages_.size())
+                return;
+
+            const auto& page = pages_[(std::size_t) page_];
+
+            //  A click in the band but outside the picture - the margin above and
+            //  below a short region like the keyboard, which is 76 px in a 337 px
+            //  band - used to return silently, and silence is what "cannot be
+            //  clicked" feels like. hitAt answers nullptr there, which is the same
+            //  answer it gives for a gap, and a gap is pageBg: "I heard you, this
+            //  is paper".
+            const Hit* best = hitAt (p);
 
             picked_.clear();
             selectedRect_ = {};
@@ -1997,8 +2478,6 @@ namespace osui
 
             picker_.setCurrentColour (valueOf (active_), juce::dontSendNotification);
             resized();
-            if (auto* c = pages_[(std::size_t) page_].comp)
-                (void) c;
             refreshSkinColours();
             repaint();
             dumpTestState();
@@ -2019,6 +2498,37 @@ namespace osui
                     dumpTestState();
                     return;
                 }
+        }
+
+        //  Move the selection one entry along whichever list is showing. `delta`
+        //  arrives in entries, so the caller decides what "one row" means for
+        //  the list in front (the palette and the ALL grid have different
+        //  column counts).
+        bool stepList (int delta)
+        {
+            const auto& list = allMode_ ? cells_ : palRects_;
+            if (list.empty())
+                return false;
+
+            int at = -1;
+            for (int i = 0; i < (int) list.size(); ++i)
+                if (list[(std::size_t) i].second == activeSlot())
+                    at = i;
+
+            const int next = juce::jlimit (0, (int) list.size() - 1,
+                                           at < 0 ? 0 : at + delta);
+
+            //  Consumed either way: an arrow at the end of the list is a key the
+            //  panel understood, not one it dropped - returning false there would
+            //  hand the key to the window behind the overlay.
+            if (next == at)
+                return true;
+
+            if (allMode_)
+                pickAllCell (list[(std::size_t) next].first.getCentre());
+            else
+                pickPaletteSlot (list[(std::size_t) next].second);
+            return true;
         }
 
         void selectSlot (int slot)
@@ -2089,7 +2599,6 @@ namespace osui
             if (picked_.empty())
                 return "click anywhere on the picture above";
             const auto use = skinSlotUse (active_);
-            const int n = countOnPage (active_);
             juce::String s;
             const auto sep = juce::String ("  ") + dot() + "  ";
             if (pickedInherited_)
@@ -2101,8 +2610,22 @@ namespace osui
                           ? juce::String ("this spot shows the page through") + sep
                           : juce::String ("this spot has no colour of its own") + sep + "inherits ");
             s << use;
-            if (n > 0)
-                s << sep << n << (n == 1 ? " place here" : " places here");
+
+            //  The per-slot count used to be written here as well as on the
+            //  badge of every chip, so one click said "11" twice, in two
+            //  places, four lines apart. The badge stays - it is the number
+            //  attached to the card it belongs to - and this line is left for
+            //  things the badge cannot say.
+            //
+            //  A pin is one of them: the mark on the palette and the grid is a
+            //  5 px ring, which says "somewhere" but not "how many". In WHOLE
+            //  this is the only sentence that reports a region's override at
+            //  all, because no single region is being edited.
+            if (const int pin = pinnedCount (active_); pin > 0)
+                s << sep << (pin == 1 ? juce::String ("pinned in 1 section")
+                                      : juce::String ("pinned in ") + juce::String (pin)
+                                            + " sections");
+
             if (range_ != ostheme::SectionId::none)
                 s << sep << sectionKey (range_);
             return s;
@@ -2130,6 +2653,32 @@ namespace osui
         {
             return range_ != ostheme::SectionId::none
                 && ostheme::sections()[(std::size_t) range_].colours[(std::size_t) slot] != 0;
+        }
+
+        //  How many regions pin this slot to a value of their own - counting
+        //  every region except the one currently being written to, whose
+        //  override is already answered by isOverridden().
+        //
+        //  The hole this fills: in WHOLE, range_ is none, so isOverridden() is
+        //  false for every slot on the panel. A colour that a region had pinned
+        //  therefore looked exactly like one that inherits - same swatch, no
+        //  mark - and the only way to find it was to visit thirteen tabs and
+        //  watch the SECTION button. The information was in the table the whole
+        //  time; nothing was reading it.
+        int pinnedCount (int slot) const
+        {
+            if (slot < 0 || slot >= (int) ostheme::ColorId::count)
+                return 0;
+
+            int n = 0;
+            for (int s = 0; s < (int) ostheme::kSectionCount; ++s)
+            {
+                if (range_ != ostheme::SectionId::none && s == (int) range_)
+                    continue;
+                if (ostheme::sections()[(std::size_t) s].colours[(std::size_t) slot] != 0)
+                    ++n;
+            }
+            return n;
         }
 
         // The one place a picked colour lands. A section writes into its
@@ -2403,7 +2952,12 @@ namespace osui
         //  wearing when the box is empty. SAVE AS is the same verb - the box is
         //  how you say "a different one", and a separate mode would only be a
         //  second way to type the same string.
-        void save()
+        //
+        //  Returns whether anything reached disk, because the close confirmation
+        //  is a chain: SAVE & CLOSE has to stop on the footer with the reason
+        //  ("name it in the box first") instead of closing over an unwritten
+        //  skin.
+        bool save()
         {
             juce::String nm = name_.getText().trim();
             if (nm.isEmpty())
@@ -2411,7 +2965,7 @@ namespace osui
             if (nm.isEmpty())
             {
                 status_.setText ("name it in the box first", juce::dontSendNotification);
-                return;
+                return false;
             }
 
             nm = juce::File::createLegalFileName (nm);
@@ -2421,7 +2975,7 @@ namespace osui
             if (! ostheme::writeFile (file, nm, {}, {}, detail))
             {
                 status_.setText (detail, juce::dontSendNotification);
-                return;
+                return false;
             }
 
             // The window is now wearing this file, so the loader's own name for
@@ -2435,7 +2989,19 @@ namespace osui
             refreshChanges();
             status_.setText ("saved " + file.getFileName() + "   (" + detail + ")",
                              juce::dontSendNotification);
+
+            //  Ctrl+S while the close question is up answers it: nothing is
+            //  pending any more, so the footer goes back to the verbs. (The
+            //  SAVE & CLOSE button reaches doClose() from its own callback.)
+            if (closeConfirm_)
+            {
+                closeConfirm_ = false;
+                resized();
+            }
+
             repaint();
+            dumpTestState();
+            return true;
         }
 
         void saveAs() { save(); }
@@ -2471,6 +3037,50 @@ namespace osui
         {
             skinsDir.createDirectory();
             skinsDir.revealToUser();
+        }
+
+        // --------------------------------------------------------------------
+        //  Closing
+        //
+        //  The panel edits the live table, so closing it does not discard
+        //  anything - the window keeps wearing the new colours either way. What
+        //  closing loses is the *record*: the change list, and the ability to
+        //  write the result to a file. That is still worth a question, because
+        //  the alternative is a person re-deriving an hour of decisions from
+        //  memory, and the one thing this panel cannot offer is undo.
+        //
+        //  So: nothing changed -> close. Something changed -> the footer turns
+        //  into the question. Never a modal, never a second window.
+        // --------------------------------------------------------------------
+        bool changesPending() const { return ! changes_.empty(); }
+
+        void requestClose()
+        {
+            if (! changesPending())
+            {
+                doClose();
+                return;
+            }
+
+            closeConfirm_ = true;
+            resized();
+            repaint();
+            dumpTestState();
+        }
+
+        void doClose()
+        {
+            closeConfirm_ = false;
+            if (onClose != nullptr)
+                onClose();
+        }
+
+        void cancelClose()
+        {
+            closeConfirm_ = false;
+            resized();
+            repaint();
+            dumpTestState();
         }
 
         // --------------------------------------------------------------------
@@ -2644,7 +3254,13 @@ namespace osui
         std::vector<std::pair<juce::Rectangle<int>, int>> palRects_;   // page palette: rect -> slot
         int  palCount_  = 0;   // slots worn by the page being shown
         int  palHidden_ = 0;   // of those, how many did not fit
+        int  palVisibleCount_ = 0;   // how many the block is showing right now
+        int  palScroll_ = 0;         // first entry shown, for the wheel and "+N"
+        int  palCols_   = 1;         // entries per palette row, for the arrow keys
+        int  allCols_   = 1;         // the same for the ALL grid
         int  hotPal_    = -1;
+        bool hotMore_   = false;   // the "+N" chip is under the cursor
+        juce::Rectangle<int> palMore_;   // the "+N" chip, when there is one
 
         std::vector<int>      picked_;
         int                   active_ = 0;
@@ -2657,6 +3273,16 @@ namespace osui
         ostheme::SectionId    range_ = ostheme::SectionId::none;
         int                   hotTab_ = -1;
         juce::Point<int>      mousePos_ { -1, -1 };
+
+        //  What the pointer is over in the picture: the slot, and the hit
+        //  table's own rectangle for it (empty when the pointer is over the
+        //  band but outside the photograph, where the answer is pageBg and
+        //  there is no box to draw).
+        int                   hotSlot_ = -1;
+        juce::Rectangle<int>  hotRect_;
+
+        //  The footer is showing the save question instead of the verbs.
+        bool                  closeConfirm_ = false;
 
         juce::Colour  clip_ {};
         bool          hasClip_ = false;
@@ -2674,6 +3300,11 @@ namespace osui
 
         juce::TextButton scopeAll_, scopeSec_, copy_, paste_, reset_,
                          save_, saveAs_, revert_, folder_, close_;
+
+        //  The three answers to "save this skin before closing?", shown in the
+        //  footer band in place of the verbs when closeConfirm_ is set.
+        juce::TextButton closeSave_, closeDiscard_, closeCancel_;
+
         juce::TextEditor name_;
         juce::Label      status_;
 
