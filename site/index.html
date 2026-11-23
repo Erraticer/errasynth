@@ -2,6 +2,13 @@
 <!-- ===========================================================================
      ErraSynth landing page.
 
+     COPY RULES (the reason this file was rewritten on 2026-11-23):
+     the prose is a spec sheet, not an essay. Section titles name their content
+     ("Specs", "Ten pages"), they are not aphorisms. No "not X but Y", no
+     "this page is about to show you", no metaphor standing in for a number.
+     If a sentence cannot be checked against the build or the source, it does
+     not belong here.
+
      THE MARK IS THE PRODUCT'S OWN ICON — the hand-drawn cat head from
      `resources/branding/ErraSynth.png`, cropped to its ink and served as PNG.
      An SVG trace used to live here; it is gone because redrawing someone's
@@ -40,12 +47,12 @@
      without a `data-zh` (the CLI --help block, file names, the commit hash) is
      deliberately left alone -- it is tool output, not prose.
      =========================================================================== -->
-<html lang="en" data-title-zh="ErraSynth — 一台 AI agent 能演奏的免费合成器">
+<html lang="en" data-title-zh="ErraSynth — 免费开源的合成器（GPLv3）">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ErraSynth — a free synthesizer an AI agent can play</title>
-<meta name="description" content="ErraSynth is a free, open-source (GPLv3) synthesizer built on a fork of vital's engine. All 852 of its controls are addressable over a local socket, so a script or an agent can set parameters, wire modulation, load presets, draw a piano roll and play notes over JSON." data-zh-content="ErraSynth 是一款免费开源的合成器（GPLv3），基于 vital 引擎的一个 fork。它的 852 个控制项全部可以通过本地 socket 寻址，所以脚本或 agent 能用 JSON 设置参数、连接调制、加载 preset、画钢琴卷帘、演奏音符。">
+<title>ErraSynth — a free, open-source synthesizer</title>
+<meta name="description" content="ErraSynth is a free, open-source (GPLv3) synthesizer built on a fork of vital's engine: ten pages, 852 controls addressable over a local socket, local audio-to-MIDI, and a wasm module rack." data-zh-content="ErraSynth 是免费开源的合成器（GPLv3），基于 vital 引擎的一个 fork：十个页面，852 个控制项可从本地 socket 寻址，本地音频转 MIDI，带 wasm 模块机架。">
 <meta name="color-scheme" content="light">
 <!-- .ico 先给旧浏览器 / Windows 快捷方式 / QQ，PNG 给现代浏览器各自挑最合适的 -->
 <link rel="icon" href="assets/favicon.ico" sizes="16x16 32x32 48x48">
@@ -60,13 +67,13 @@
      leading with. -->
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="ErraSynth">
-<meta property="og:title" content="ErraSynth — AI 能演奏的合成器">
-<meta property="og:description" content="免费开源（GPLv3）的合成器，852 个控制项全在本地 socket 上，脚本和 agent 都能直接演奏它。">
+<meta property="og:title" content="ErraSynth — 免费开源的合成器">
+<meta property="og:description" content="十个页面，852 个控制项可从本地 socket 寻址，本地音频转 MIDI，wasm 模块机架。GPLv3，Windows 与 macOS。">
 <meta property="og:url" content="https://errasynth.pages.dev/">
 <meta property="og:image" content="https://errasynth.pages.dev/assets/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="ErraSynth 分享卡：AI 能演奏的合成器">
+<meta property="og:image:alt" content="ErraSynth 分享卡：免费开源的合成器">
 <meta name="twitter:card" content="summary_large_image">
 <style>
 :root{
@@ -134,9 +141,9 @@ nav a:hover{color:var(--ink);text-decoration:none}
 .hero{padding-top:clamp(56px,7vw,92px);padding-bottom:clamp(48px,6vw,84px)}
 .eyebrow{font-family:var(--mono);font-size:12.5px;letter-spacing:.07em;color:var(--ink-3);
   text-transform:uppercase;margin:0 0 24px}
-h1{font-size:clamp(32px,6vw,64px);line-height:1.07;letter-spacing:-.035em;margin:0 0 26px;
+h1{font-size:clamp(31px,5.4vw,58px);line-height:1.1;letter-spacing:-.032em;margin:0 0 24px;
   font-weight:600}
-.sub{font-size:19px;color:var(--ink-2);max-width:61ch;margin:0 0 40px;line-height:1.72}
+.sub{font-size:19px;color:var(--ink-2);max-width:62ch;margin:0 0 34px;line-height:1.72}
 .cta-row{display:flex;flex-wrap:wrap;gap:16px;align-items:center}
 
 /* ---- buttons ----------------------------------------------------------- */
@@ -149,6 +156,17 @@ h1{font-size:clamp(32px,6vw,64px);line-height:1.07;letter-spacing:-.035em;margin
 .btn.primary{background:var(--accent-ink);color:#fff;
   box-shadow:5px 6px 14px rgba(43,95,192,.34),-5px -5px 13px rgba(255,255,255,.9)}
 .btn.primary:hover{box-shadow:7px 8px 18px rgba(43,95,192,.4),-6px -6px 15px rgba(255,255,255,.95)}
+
+/* ---- the number strip -------------------------------------------------
+   Four facts a visitor can read in one pass, before any paragraph. Each cell
+   is a value and its label, nothing else: this is the block that answers
+   "what is it" for someone who will not read the sub-paragraph. */
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));
+  gap:12px;margin:0 0 clamp(34px,4vw,48px)}
+.stat{background:var(--surface);border-radius:9px;padding:15px 17px 13px;box-shadow:var(--sh-raise)}
+.stat .n{display:block;font-family:var(--mono);font-size:22px;letter-spacing:-.02em;
+  color:var(--ink);line-height:1.15}
+.stat .l{display:block;font-size:12.5px;color:var(--ink-3);margin-top:5px;line-height:1.45}
 
 /* ---- screenshots ------------------------------------------------------- */
 .shot{margin:clamp(38px,5.2vw,62px) 0 0}
@@ -174,6 +192,8 @@ h3{font-size:18.5px;margin:0 0 10px;letter-spacing:-.012em;font-weight:600}
    and a flat 300px minimum would overflow it by 8px. */
 .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));
   gap:clamp(18px,2.6vw,28px)}
+.grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(268px,100%),1fr));
+  gap:clamp(16px,2.2vw,22px)}
 .card{background:var(--surface);border-radius:var(--rad);padding:clamp(22px,2.6vw,30px);
   box-shadow:var(--sh-raise)}
 .card p{margin:0;color:var(--ink-2);font-size:15.8px;line-height:1.72}
@@ -200,7 +220,7 @@ h3{font-size:18.5px;margin:0 0 10px;letter-spacing:-.012em;font-weight:600}
   color:var(--accent-ink);margin-bottom:8px}
 .pg h3{font-size:15.5px;margin:0 0 6px}
 .pg p{margin:0;font-size:14px;color:var(--ink-3);line-height:1.6}
-/* The first tile is the one the whole page is about; give it the treatment.
+/* The first tile is the one the page leads with; give it the treatment.
    Named `pick`, not `lead`: `.lead` is the section-intro paragraph class and
    borrowing it here would drag a max-width and a 34px margin into a tile. */
 .pg.pick{background:linear-gradient(150deg,#eef2f9,#e2e8f2);
@@ -255,6 +275,12 @@ th,td{text-align:left;vertical-align:top;padding:13px 0;border-bottom:1px solid 
 th{color:var(--ink-3);font-weight:500;width:38%}
 td{color:var(--ink)}
 td code{word-break:break-all;font-size:12.5px}
+/* The specs table has longer, prose-shaped values than the download table, so
+   it gets a narrower label column and looser row rhythm. */
+table.spec{font-size:15px}
+table.spec th{width:26%;padding:15px 18px 15px 0;color:var(--ink);font-weight:600}
+table.spec td{padding:15px 0;color:var(--ink-2)}
+table.spec tr:last-child th,table.spec tr:last-child td{border-bottom:0}
 .note{background:var(--surface);border-radius:var(--rad);padding:18px 22px;color:var(--ink-2);
   font-size:15px;margin:26px 0 0;box-shadow:var(--sh-raise)}
 .note b{color:var(--ink)}
@@ -281,11 +307,11 @@ footer a:hover{color:var(--ink)}
       ErraSynth
     </a>
     <nav>
-      <a href="#pages" data-zh="十个页面">Pages</a>
+      <a href="#what" data-zh="能力">Features</a>
+      <a href="#pages" data-zh="十页">Pages</a>
       <a href="#fx" data-zh="FX 版">FX</a>
       <a href="#control" data-zh="控制接口">Control</a>
-      <a href="#inside" data-zh="内部">Inside</a>
-      <a href="#licence" data-zh="许可证">Licence</a>
+      <a href="#inside" data-zh="规格">Specs</a>
       <a href="#download" data-zh="内测">Beta</a>
     </nav>
     <div class="lang" role="group" aria-label="Language / 语言">
@@ -300,16 +326,24 @@ footer a:hover{color:var(--ink)}
 <!-- ============================ HERO ============================ -->
 <div class="wrap hero">
   <p class="eyebrow" data-zh="免费 · 开源 · GPLv3 · Windows 10 / 11 · macOS (Intel / Apple Silicon)">Free · open source · GPLv3 · Windows 10 / 11 · macOS (Intel / Apple Silicon)</p>
-  <h1 data-zh="一台 AI agent 能演奏的合成器。">A synthesizer an AI agent can play.</h1>
-  <p class="sub" data-zh="ErraSynth 免费且开源，基于 vital 合成引擎的一个 fork。它的全部 852 个控制项都挂在本地 socket 上 —— 于是脚本或 agent 可以设置参数、接上调制、加载 preset、画钢琴卷帘、演奏音符，全程走纯 JSON，不用碰鼠标。">
-    ErraSynth is free and open source, built on a fork of vital's synthesis engine. All
-    852 of its controls sit on a local socket — so a script or an agent can set
-    parameters, wire up modulation, load presets, draw a piano roll and play notes over plain
-    JSON, without touching a mouse.
+  <h1 data-zh="免费开源的合成器，852 个参数都能从外部改。">A free, open-source synthesizer. All 852 of its parameters are addressable from outside.</h1>
+  <p class="sub" data-zh="基于 vital 合成引擎的一个 fork：三个振荡器、两个滤波器、六个包络、八个 LFO、一个采样层、十块效果踏板，分布在十个页面里。Windows 和 macOS 都有独立版和插件版。全部 852 个控制项挂在本地 socket 上，脚本或 agent 可以按名字读和写。">
+    Built on a fork of vital's synthesis engine: three oscillators, two filters, six envelopes, eight
+    LFOs, a sample layer and ten effect pedals, laid out over ten pages. Standalone and plugin builds
+    for Windows and macOS. All 852 controls sit on a local socket, so a script or an agent can
+    read and write them by name.
   </p>
+
+  <div class="stats">
+    <div class="stat"><span class="n">852</span><span class="l" data-zh="控制项，全部可从外部寻址">controls, all addressable</span></div>
+    <div class="stat"><span class="n">10</span><span class="l" data-zh="标签页，每页一件功能">pages, one job each</span></div>
+    <div class="stat"><span class="n">4</span><span class="l" data-zh="出厂 wasm 模块，另有 64 个槽">factory modules, 64 slots</span></div>
+    <div class="stat"><span class="n">GPLv3</span><span class="l" data-zh="免费，无账号、无订阅">free, no account, no subscription</span></div>
+  </div>
+
   <div class="cta-row">
     <a class="btn primary" href="#download" data-zh="加入内测 · QQ 群 1098376974">Join the beta · QQ 1098376974</a>
-    <a class="btn" href="#control" data-zh="控制接口">The control interface</a>
+    <a class="btn" href="#control" data-zh="看控制接口">See the control interface</a>
   </div>
 
   <div class="shot">
@@ -318,109 +352,164 @@ footer a:hover{color:var(--ink)}
            this page is wearing. Regenerate with tools/shoot_tabs.py; see
            site/README.md. -->
       <img src="assets/shot-osc.png"
-           data-zh-alt="ErraSynth 编辑器在 OSC 页面：三个振荡器带 wavetable 显示、双滤波器、六个包络、八个 LFO、四个随机源、调制槽和一个 MIDI 键盘。"
+           data-zh-alt="ErraSynth 编辑器在 OSC 页：三个振荡器带 wavetable 显示、两个滤波器、六个包络、八个 LFO、四个随机源、调制槽和 MIDI 键盘。"
            alt="ErraSynth's editor on the OSC page: three oscillators with wavetable displays, two filters, six envelopes, eight LFOs, four random sources, modulation slots and a MIDI keyboard.">
     </div>
     <!-- Do NOT hard-code a port number here. The server binds the first free port
          from kDefaultPort (9765) upwards, so the number depends on how many
          instances are already running. -->
-    <p class="cap" data-zh="编辑器。右上角显示的端口就是控制 socket —— 下一节讲的正是它。">The editor. The port shown top right is the control socket — which is what the
-      next section is about.</p>
+    <p class="cap" data-zh="OSC 页。窗口右上角显示的端口号就是控制接口。">The OSC page. The port shown at the top right of the window is the control interface.</p>
   </div>
 </div>
 
+<!-- ============================ FEATURES ============================ -->
+<section id="what"><div class="wrap">
+  <h2 data-zh="能做什么">What it does</h2>
+
+  <div class="grid3" style="margin-top:clamp(26px,3.4vw,38px)">
+    <div class="card">
+      <span class="tag">transcribe</span>
+      <h3 data-zh="音频转 MIDI，在本地跑">Audio to MIDI, locally</h3>
+      <p data-zh="把 wav 拖进 TRANSCRIBE，在波形上框出要的段落，按一下，音符写进钢琴卷帘的当前两小节。复音，推理在本地，不联网。">
+        Drop a wav into TRANSCRIBE, frame the part you want on the waveform and press transcribe. Its
+        notes land in the current two bars of the piano roll. Polyphonic, and the model runs locally.
+      </p>
+    </div>
+    <div class="card">
+      <span class="tag">control</span>
+      <h3 data-zh="全部参数可从外部改">Every parameter from outside</h3>
+      <p data-zh="852 个控制项按名字寻址，走本地 socket。附一个只用标准库的 Python 客户端和一个 MCP 封装；编辑器能改的，脚本都能改。">
+        852 controls addressed by name over a local socket, with a standard-library Python
+        client and an MCP wrapper. Anything the editor can change, a script can change.
+      </p>
+    </div>
+    <div class="card">
+      <span class="tag">modules</span>
+      <h3 data-zh="自己写 DSP 模块">Write your own DSP module</h3>
+      <p data-zh="把 DSP 编成 .wasm 放进 <code>Modules\</code>，它出现在机架的 64 个槽里，和出厂模块并排。出厂四个：color_machine、duck_shape、glitch_crush、lofi_tape。">
+        Compile a DSP module to .wasm, drop it in <code>Modules\</code>, and it appears in one of the
+        rack's 64 slots next to the factory four: color_machine, duck_shape, glitch_crush, lofi_tape.
+      </p>
+    </div>
+    <div class="card">
+      <span class="tag">presets</span>
+      <h3 data-zh="读 Serum 和 vital 的预设">Reads Serum and vital presets</h3>
+      <p data-zh="Serum 1、Serum 2 和 vital 的 preset 解析成引擎状态，不是采样近似。存出来是 <code>.errapreset</code>；往返检查 22 项全过。">
+        Serum 1, Serum 2 and vital presets are parsed into engine state, not sampled and interpolated.
+        Saved back out as <code>.errapreset</code>; all 22 round-trip checks pass.
+      </p>
+    </div>
+    <div class="card">
+      <span class="tag">ai</span>
+      <h3 data-zh="页面里的 AI 助手">An AI page that edits the synth</h3>
+      <p data-zh="填自己的 OpenAI 兼容端点和 key，它按名字读参数、改参数、连调制矩阵、改皮肤配色。请求直接发到你的端点，不经过我们。">
+        Point it at an OpenAI-compatible endpoint with your own key. It reads and writes parameters by
+        name, wires the modulation matrix, and repaints the skin. Requests go to your endpoint, not ours.
+      </p>
+    </div>
+    <div class="card">
+      <span class="tag">licence</span>
+      <h3 data-zh="免费，GPLv3">Free, GPLv3</h3>
+      <p data-zh="没有付费版、没有订阅、不需要登录。插件链接了 GPLv3 的 vital 引擎，所以整个作品都是 GPLv3，源码随每个发布包附带。">
+        No paid tier, no subscription, no login. The plugin links a GPLv3 engine, so the whole work is
+        GPLv3, and the source ships with every release package.
+      </p>
+    </div>
+  </div>
+</div></section>
+
 <!-- ============================ PAGES ============================ -->
 <section id="pages"><div class="wrap">
-  <h2 data-zh="十页，各管一摊功能">Ten pages, ten jobs</h2>
-  <p class="lead" data-zh="标签栏里一共十页，每一页都是一件能用的功能，而不是一堆参数堆在那儿。下面按页过一遍。">
-    Ten tabs in the bar, and each one is a job the instrument can actually do — not a pile of
-    parameters parked in a grid. Here is what each of them does.
+  <h2 data-zh="标签栏里的十个页面">The ten pages in the tab bar</h2>
+  <p class="lead" data-zh="按标签顺序排列。每页做一件事，页内没有第二层导航。">
+    In tab order. One job per page, and no second level of navigation inside a page.
   </p>
 
   <div class="pages">
     <div class="pg pick">
       <span class="k">01 · AI</span>
-      <h3 data-zh="说人话，它改参数">Say it in words</h3>
-      <p data-zh="接上你自己的模型，它就能读参数、改参数、连调制、改皮肤配色。">Point it at your own model: it reads and changes parameters, wires the matrix, and repaints the skin.</p>
+      <h3 data-zh="用话改音色">Edit by description</h3>
+      <p data-zh="对话式改参数：它读当前值、写新值、连调制，用的是你自己的 key。">Reads the current value, writes a new one, wires modulation. Uses your own key.</p>
     </div>
     <div class="pg">
       <span class="k">02 · OSC</span>
       <h3 data-zh="三个振荡器">Three oscillators</h3>
-      <p data-zh="各自带 wavetable 显示、morph、unison 与自己的滤波器路由。">Each with its own wavetable display, morph, unison and filter routing.</p>
+      <p data-zh="各自带 wavetable 显示、morph、unison 和滤波器路由。">Each with a wavetable display, morph, unison and filter routing.</p>
     </div>
     <div class="pg">
       <span class="k">03 · SAMPLE</span>
-      <h3 data-zh="采样回放">Sample playback</h3>
-      <p data-zh="带波形视图的采样层，和三个振荡器并列。">A sample layer with a waveform view, sitting alongside the oscillators.</p>
+      <h3 data-zh="采样层">Sample layer</h3>
+      <p data-zh="载入 wav 按音高回放，带波形视图，和三个振荡器并列。">Loads a wav and plays it back pitched, with a waveform view, alongside the oscillators.</p>
     </div>
     <div class="pg">
       <span class="k">04 · FX</span>
-      <h3 data-zh="十块踏板">Ten pedals</h3>
-      <p data-zh="chorus、compressor、delay、distortion、EQ、filter、flanger、phaser、reverb、shift。">Chorus, compressor, delay, distortion, EQ, filter, flanger, phaser, reverb, shift.</p>
+      <h3 data-zh="十块效果踏板">Ten pedals</h3>
+      <p data-zh="chorus、compressor、delay、distortion、EQ、filter、flanger、phaser、reverb、shift，点开一块调它的参数。">Chorus, compressor, delay, distortion, EQ, filter, flanger, phaser, reverb, shift — click one to open its parameters.</p>
     </div>
     <div class="pg">
       <span class="k">05 · MODULES</span>
-      <h3 data-zh="自己写的模块">Modules you write</h3>
-      <p data-zh="把 DSP 写成一个 wasm 文件，它就会出现在模块机架的 64 个槽里。">Write a DSP module as a wasm file and it appears in one of the rack's 64 slots.</p>
+      <h3 data-zh="模块机架">Module rack</h3>
+      <p data-zh="64 个槽，出厂四个模块，其余留给你自己的 .wasm 文件。">64 slots: four are filled by factory modules, the rest take your own .wasm files.</p>
     </div>
     <div class="pg">
       <span class="k">06 · MATRIX</span>
       <h3 data-zh="调制矩阵">Modulation matrix</h3>
-      <p data-zh="按名字连接，每条都带曲线与深度。">Wire by name, each connection with its own curve and depth.</p>
+      <p data-zh="源和目标都按名字连，每条有自己的曲线和深度。">Source and target are wired by name, each connection with its own curve and depth.</p>
     </div>
     <div class="pg">
       <span class="k">07 · ROLL</span>
       <h3 data-zh="钢琴卷帘">Piano roll</h3>
-      <p data-zh="GRID、SNAP、STAMP、SCALE —— 音符也能从控制口整段读写。">Grid, snap, stamp and scale — and the whole pattern reads and writes over the control port.</p>
+      <p data-zh="画音符、调力度；整段 pattern 也能从控制口读出来、写回去。">Draw notes and edit velocity; the whole pattern also reads and writes over the control port.</p>
     </div>
     <div class="pg">
       <span class="k">08 · REC</span>
-      <h3 data-zh="录下正在发声的东西">Capture what it plays</h3>
-      <p data-zh="录一段、裁好、拖进 SAMPLE。">Record a phrase, trim it, drop it into SAMPLE.</p>
+      <h3 data-zh="内录">Record the output</h3>
+      <p data-zh="录下合成器当前的输出，裁好长度，拖进 SAMPLE 当采样用。">Captures the synth's own output, trims it, and drops it into SAMPLE as a sample.</p>
     </div>
     <div class="pg">
       <span class="k">09 · TRANSCRIBE</span>
-      <h3 data-zh="录音进来，音符出来">A wav in, notes out</h3>
-      <p data-zh="在波形上框出要的那一段，按一下，里面的音符就写进钢琴卷帘的当前两小节。复音，本地跑。">Frame the part you want on the waveform, press transcribe, and its notes land in the piano roll — polyphonic, and it runs locally.</p>
+      <h3 data-zh="音频转 MIDI">Audio to MIDI</h3>
+      <p data-zh="框选一段波形，音符写进卷帘的当前两小节。复音，本地推理。">Frame a stretch of waveform and its notes land in the current two bars. Polyphonic, local inference.</p>
     </div>
     <div class="pg">
       <span class="k">10 · PRESETS</span>
-      <h3 data-zh="预设浏览">Presets</h3>
-      <p data-zh="浏览 —— 可读 Serum 1、Serum 2 和 vital 的 preset 文件，解析成真实的引擎状态。">Browse — and read Serum 1, Serum 2 and vital preset files, parsed into real engine state.</p>
+      <h3 data-zh="预设浏览">Preset browser</h3>
+      <p data-zh="浏览、搜索、加载；也读 Serum 1、Serum 2 和 vital 的文件。">Browse, search and load — including Serum 1, Serum 2 and vital files.</p>
     </div>
   </div>
 
-  <p class="cap" data-zh="十页就是标签栏的全部，没有别的入口。AI 排第一，因为把乐器交给 agent 是这件事的起点。今天这十页上的每一项，也都能从控制口调到。">Those ten are the whole tab bar — there is no other door in. AI sits first because handing the
-    instrument to an agent is where this started. And every one of them is also reachable from
-    the control port today.</p>
+  <p class="cap" data-zh="十页就是标签栏的全部。每一页上的控制项也都能从控制口调到，例外只有画布、卷帘这类需要鼠标拖拽的操作（它们有对应的 pattern 命令）。">
+    Those ten are the whole tab bar. Every control on them is also reachable from the control port; the
+    only exceptions are the drag interactions, and those have matching <code>pattern</code> commands.
+  </p>
 </div></section>
 
 <!-- ====================== SECOND PRODUCT: FX ====================== -->
 <section id="fx"><div class="wrap">
-  <h2 data-zh="同一台引擎，没有振荡器">The same engine, without the oscillators</h2>
-  <p class="lead" data-zh="ErraSynth FX 是同一份源码长出来的第二个产品：挂在宿主的插入槽上，处理<b>别人</b>发出的声音。没有振荡器、没有 voice、没有 SAMPLE / ROLL / REC，标签栏只剩四页 —— 但背后是同一套效果链和同一个模块机架。">
-    ErraSynth FX is the second product built from the same source: put it on an insert and it
-    processes sound something else is making. No oscillators, no voices, no SAMPLE, ROLL or REC —
-    four pages left in the tab bar, and behind them the same effect chain and the same module rack.
+  <h2 data-zh="ErraSynth FX（效果器版本）">ErraSynth FX, the effect build</h2>
+  <p class="lead" data-zh="效果器版本，挂在宿主的插入槽上处理别的乐器的声音。没有振荡器、没有复音声部，标签栏剩四页，背后是同一套效果链和同一个模块机架。">
+    An effect build that sits on an insert and processes sound another instrument is making. No
+    oscillators, no voices — four pages left in the tab bar, and behind them the same effect chain and
+    the same module rack.
   </p>
 
   <div class="grid2">
     <div class="card">
-      <h3 data-zh="留下的四页">Four pages, and why those</h3>
+      <h3 data-zh="留下的四页">The four pages that remain</h3>
       <ul class="ticks">
-        <li data-zh="<b>FX</b> —— 十块踏板原样都在：chorus、compressor、delay、distortion、EQ、filter、flanger、phaser、reverb、shift"><b>FX</b> — the same ten pedals, unchanged: chorus, compressor, delay, distortion, EQ, filter, flanger, phaser, reverb, shift</li>
-        <li data-zh="<b>MODULES</b> —— 四个出厂模块和你自己写的 wasm 模块，照样进机架"><b>MODULES</b> — the four factory modules and your own wasm ones still go in the rack</li>
-        <li data-zh="<b>MATRIX</b> —— LFO、包络、随机源改为调制别人的音频：滤波扫、颤音、跟着节拍的失真"><b>MATRIX</b> — LFOs, envelopes and random sources now move someone else's audio: filter sweeps, tremolo, distortion that follows the beat</li>
-        <li data-zh="<b>PRESETS</b> —— 与合成器共用同一个预设库。读一个完整合成器预设时，只有效果那部分生效"><b>PRESETS</b> — the same preset library as the synth. Load a full synth preset and only its effect half takes</li>
+        <li data-zh="<b>FX</b> —— 十块踏板都在，参数与合成器版一致"> <b>FX</b> — all ten pedals, with the same parameters as the synth build</li>
+        <li data-zh="<b>MODULES</b> —— 四个出厂模块和你的 .wasm 模块照常加载"> <b>MODULES</b> — the four factory modules and your .wasm files still load</li>
+        <li data-zh="<b>MATRIX</b> —— LFO、包络、随机源改为调制输入音频：滤波扫描、颤音、跟拍失真"> <b>MATRIX</b> — LFOs, envelopes and random sources now move the incoming audio: filter sweeps, tremolo, beat-synced distortion</li>
+        <li data-zh="<b>PRESETS</b> —— 和合成器共用预设库；载入一个完整合成器预设时只取效果部分"> <b>PRESETS</b> — same library as the synth; load a full synth preset and only its effect half takes</li>
       </ul>
     </div>
     <div class="card">
-      <h3 data-zh="两个安装包，两个产品">Two installers, two products</h3>
+      <h3 data-zh="安装、格式、文件">Install, formats, files</h3>
       <ul class="ticks">
-        <li data-zh="FX 有自己的安装器和自己的 Add/Remove 条目 —— 卸掉一个，另一个毫发无损"><b>FX has its own installer and its own Add/Remove entry</b> — removing one leaves the other untouched</li>
-        <li data-zh="格式与合成器一致：Standalone、VST3、VST2；macOS 是 Standalone、VST3、AU"><b>The same formats as the synth</b>: standalone, VST3 and VST2 — and standalone, VST3 and AU on macOS</li>
-        <li data-zh="<code>Modules\</code> 与 <code>mascots\</code> 仍然待在程序旁边。FX 不需要 <code>models\</code>，也不需要 ONNX runtime —— 它没有 TRANSCRIBE 页"><b><code>Modules\</code> and <code>mascots\</code> still sit beside the binary.</b> FX needs neither <code>models\</code> nor the ONNX runtime — it has no TRANSCRIBE page</li>
-        <li data-zh="存出来的是同一个 <code>.errapreset</code>，里面天然只有效果参数：FX 里存的东西，合成器打开就是接上了那条效果链"><b>It saves the same <code>.errapreset</code></b>, which naturally holds only effect parameters — open one in the synth and you get that same chain, plugged in</li>
+        <li data-zh="独立安装器、独立的 Add/Remove 条目，卸一个不影响另一个">Its own installer and its own Add/Remove entry; removing one leaves the other alone</li>
+        <li data-zh="Windows 是 Standalone / VST3 / VST2，macOS 是 Standalone / VST3 / AU">Standalone, VST3 and VST2 on Windows; standalone, VST3 and AU on macOS</li>
+        <li data-zh="<code>Modules\</code> 和 <code>mascots\</code> 仍在程序旁边；不需要 <code>models\</code>，也不需要 ONNX 运行时"> <code>Modules\</code> and <code>mascots\</code> still sit beside the binary; no <code>models\</code> and no ONNX runtime needed</li>
+        <li data-zh="存出来的 <code>.errapreset</code> 只含效果参数，在合成器里打开就是接上了这条链">Saves the same <code>.errapreset</code>, holding only effect parameters — open it in the synth and that chain is wired up</li>
       </ul>
     </div>
   </div>
@@ -431,18 +520,17 @@ footer a:hover{color:var(--ink)}
            data-zh-alt="ErraSynth FX 的独立版界面：只有 FX、MODULES、MATRIX、PRESETS 四页，十块踏板排在同一块板上。"
            alt="ErraSynth FX running on its own: four tabs — FX, MODULES, MATRIX, PRESETS — with the ten pedals on one board.">
     </div>
-    <p class="cap" data-zh="独立版 ErraSynth FX。标签栏只有四页，因为它不需要弹音符 —— 它要的是输入。">
-      ErraSynth FX on its own. Four tabs, because it does not play notes — it needs input.</p>
+    <p class="cap" data-zh="ErraSynth FX 独立版。四页，因为它不发声，只处理输入。">
+      ErraSynth FX on its own. Four pages, because it does not make sound — it processes input.</p>
   </div>
 </div></section>
 
 <!-- ======================= DRIVE IT FROM CODE ======================= -->
 <section id="control"><div class="wrap">
-  <h2 data-zh="用代码驱动它">Drive it from code</h2>
-  <p class="lead" data-zh="大多数合成器可以自动化。ErraSynth 则是可<b>寻址</b>的 —— 每个控制项都在本地 socket 上，背后是一套有文档的命令集，脚本或 agent 可以打开 preset、调整平衡、接上 LFO、弹一个音并听到结果，全程不用碰鼠标。">
-    Most synthesizers can be automated. ErraSynth can be <b>addressed</b> — every control sits
-    on a local socket behind a documented command set, so a script or an agent can open a preset,
-    balance it, wire an LFO, play a note and hear the result, without touching a mouse.
+  <h2 data-zh="控制接口">The control interface</h2>
+  <p class="lead" data-zh="本地 TCP socket，文本协议，命令是 JSON。独立版和装在 DAW 里的插件版用同一个接口，任何能开 TCP 连接的语言都能用。">
+    A local TCP socket with a JSON command set. The standalone and the plugin use the same interface,
+    and any language that can open a TCP connection can drive it.
   </p>
 
   <div class="shot" style="margin-top:0">
@@ -451,12 +539,11 @@ footer a:hover{color:var(--ink)}
            data-zh-alt="ErraSynth 的 AI 页面：provider、base URL、模型与 API key 的配置行，下面是对话区和输入框。"
            alt="ErraSynth's AI page: configuration rows for provider, base URL, model and API key, above a conversation area and a prompt box.">
     </div>
-    <p class="cap" data-zh="AI 页面。填你自己的 OpenAI 兼容端点与 key —— 没有内置账号，也没有中间服务。">
-      The AI page. You point it at an OpenAI-compatible endpoint with your own key — there is no
-      bundled account and no service in the middle.</p>
+    <p class="cap" data-zh="AI 页：provider、base URL、model、key 四行配置，下面是对话区。">
+      The AI page: four configuration rows — provider, base URL, model, key — above a conversation area.</p>
   </div>
 
-  <blockquote class="quote" data-zh="我可以读取并修改任意参数，并连接调制矩阵。<cite>ErraSynth 的 AI 页面，打开时的那行字</cite>">
+  <blockquote class="quote" data-zh="我可以读取并修改任意参数，并连接调制矩阵。<cite>ErraSynth 的 AI 页打开时显示的第一句</cite>">
     I can read and change any parameter, and wire the modulation matrix.
     <cite>ErraSynth's AI page, the line it opens with</cite>
   </blockquote>
@@ -464,7 +551,9 @@ footer a:hover{color:var(--ink)}
   <pre style="margin-top:clamp(30px,4vw,44px)"><span class="c">$ errasynth.py --help</span>
 usage: errasynth.py [-h] [--port PORT] [--pid PID] [--index INDEX] [--human]
                     [--timeout TIMEOUT]
-                    {instances,info,preset,help,list,get,set,setmany,reset,mod,import,settings,note,allnotesoff,pattern,diagnostics,watch,raw} ...
+                    {instances,info,preset,help,list,get,set,setmany,reset,mod,
+                    import,settings,note,allnotesoff,pattern,diagnostics,watch,
+                    raw} ...
 
 Control a running ErraSynth from the command line.
 
@@ -492,120 +581,94 @@ positional arguments:
   <div class="grid2" style="margin-top:clamp(26px,3.4vw,38px)">
     <div class="card">
       <span class="tag">cli</span>
-      <h3 data-zh="零依赖的客户端">A client with no dependencies</h3>
-      <p data-zh="<code>tools/errasynth.py</code> 只靠 Python 标准库就能和 socket 通信。它同时也是这套协议能力的参考实现：控制项按<b>名字</b>寻址，而不是按编译进去的索引，所以编辑器能改的，客户端都能改。">
-        <code>tools/errasynth.py</code> talks to the socket using nothing but the Python
-        standard library. It is also the reference for what the protocol can do: controls are
-        addressed by name rather than by a compiled-in index, so anything the editor can change,
-        the client can change too.
+      <h3 data-zh="命令行客户端">A command-line client</h3>
+      <p data-zh="<code>tools/errasynth.py</code> 只用 Python 标准库。控制项按名字寻址，不用记编译进去的索引号，所以控制项增减不会让脚本失效。">
+        <code>tools/errasynth.py</code> uses nothing but the Python standard library. Controls are
+        addressed by name rather than by a compiled-in index, so adding or removing one does not break
+        a script.
       </p>
     </div>
     <div class="card">
       <span class="tag">mcp</span>
-      <h3 data-zh="同一套命令，作为 agent 工具">The same commands as agent tools</h3>
-      <p data-zh="<code>tools/errasynth_mcp.py</code> 把这套命令集暴露成 MCP 工具，助手像调用任何其他工具那样调用它们 —— 不需要 plugin SDK、不需要胶水代码、不需要针对每个宿主的集成。">
-        <code>tools/errasynth_mcp.py</code> exposes that command set as MCP tools, so an
-        assistant calls them the way it calls any other tool — no plugin SDK, no glue code,
-        no per-host integration.
+      <h3 data-zh="MCP 封装">An MCP wrapper</h3>
+      <p data-zh="<code>tools/errasynth_mcp.py</code> 把同一套命令注册成工具，助手按普通工具调用。不需要 plugin SDK，不需要为每个宿主写胶水代码。">
+        <code>tools/errasynth_mcp.py</code> registers the same commands as tools, so an assistant calls
+        them like any other tool. No plugin SDK, no per-host glue code.
       </p>
     </div>
   </div>
 
-  <div class="note" data-zh="<b>为什么用 socket 而不是 plugin API。</b>无论 ErraSynth 是独立运行还是作为 DAW 里的插件运行，它都一样工作；不需要 SDK，任何能开 TCP 连接的语言都能用它。<code>errasynth_mcp.py</code> 只是一层薄封装 —— 协议本身就是接口。">
-    <b>Why a socket and not a plugin API.</b> It works the same whether ErraSynth is running
-    standalone or as a plugin inside a DAW, it needs no SDK, and any language that can open a TCP
-    connection can use it. <code>errasynth_mcp.py</code> is a thin wrapper — the protocol is the
-    interface.
+  <div class="note" data-zh="<b>为什么是 socket。</b>独立版和插件版走同一条路；不需要 SDK；换语言也不用重写。MCP 那层只是一百来行的封装，协议本身就是接口。">
+    <b>Why a socket.</b> One path for the standalone and the plugin, no SDK, and no rewrite when the
+    language changes. The MCP layer is a thin wrapper — the protocol is the interface.
   </div>
 </div></section>
 
-<!-- ============================ INSIDE ============================ -->
+<!-- ============================ SPECS ============================ -->
 <section id="inside"><div class="wrap">
-  <h2 data-zh="里面有什么">What's inside</h2>
-  <p class="lead" data-zh="一套完整的合成引擎、十页能用的编辑器、能换的皮肤，还有一个用来放你自己写的模块的机架。">
-    A full synthesis engine, ten pages that each do a job, swappable skins, and a rack for modules
-    you write yourself.
-  </p>
+  <h2 data-zh="规格">Specs</h2>
 
-  <div class="grid2">
-    <div class="card">
-      <h3 data-zh="合成">Synthesis</h3>
-      <ul class="ticks">
-        <li data-zh="三个振荡器，各自带 wavetable 显示与 morph">Three oscillators, each with its own wavetable display and morph</li>
-        <li data-zh="采样回放，带波形视图">Sample playback with a waveform view</li>
-        <li data-zh="两个滤波器、六个包络、八个 LFO、四个随机源">Two filters, six envelopes, eight LFOs, four random sources</li>
-        <li data-zh="一个调制矩阵，外加 per-voice 来源：aftertouch、mod wheel、力度、音高">A modulation matrix, plus per-voice sources: aftertouch, mod wheel, velocity, note</li>
-        <li data-zh="一块踏板上的效果器链 —— chorus、phaser、flanger、delay、reverb、EQ、compressor、distortion、filter">An effect chain on a pedal board — chorus, phaser, flanger, delay, reverb, EQ, compressor, distortion, filter</li>
-      </ul>
-    </div>
-    <div class="card">
-      <h3 data-zh="周边">Around it</h3>
-      <ul class="ticks">
-        <li data-zh="<b>十页都在标签栏里</b> —— AI、OSC、SAMPLE、FX、MODULES、MATRIX、ROLL、REC、TRANSCRIBE、PRESETS，点一下就到"><b>Ten pages in the tab bar</b> — AI, OSC, SAMPLE, FX, MODULES, MATRIX, ROLL, REC, TRANSCRIBE and PRESETS, one click apart</li>
-        <li data-zh="<b>AI 页面</b> —— 填自己的 key 指向任意 OpenAI 兼容端点，它会读取并修改任意参数、连接调制矩阵"><b>An AI page</b> — point it at an OpenAI-compatible endpoint with your own key, and it reads and changes any parameter and wires the modulation matrix</li>
-        <li data-zh="<b>ROLL</b> —— 钢琴卷帘，整个 pattern 也能从控制口读写"><b>ROLL</b> — a piano roll, and the whole pattern reads and writes over the control port</li>
-        <li data-zh="<b>TRANSCRIBE</b> —— 拖一个 wav 进来，框出要的那一段，它把里面的音符写进钢琴卷帘"><b>TRANSCRIBE</b> — drop in a wav, frame the part you want, and its notes land in the piano roll</li>
-        <li data-zh="<b>REC</b> —— 录下合成器正在播放的声音，裁剪后把片段拖进 SAMPLE"><b>REC</b> — capture what the synth is playing, trim the clip, drag it into SAMPLE</li>
-        <li data-zh="<b>四个出厂模块</b> —— color_machine、duck_shape、glitch_crush、lofi_tape，装上就在模块机架里"><b>Four factory modules</b> — color_machine, duck_shape, glitch_crush and lofi_tape are in the rack on install</li>
-        <li data-zh="<b>用户模块</b> —— 把自己写的 DSP 编成 wasm 文件放进去，它出现在同一个机架里；那四个出厂模块走的也是这条口"><b>User modules</b> — compile your own DSP to a wasm file and it lands in that same rack; the four factory ones come through the same door</li>
-        <li data-zh="<b>两个角色</b> —— Bobo 和 Pip 随包带着，首次运行复制到 <code>Documents\ErraSynth\Mascots</code>，是能改也能删的普通文件：一个 <code>mascot.json</code> 加逐帧 png"><b>Two characters</b> — Bobo and Pip ship with it and are copied into <code>Documents\ErraSynth\Mascots</code> on first run as ordinary files you can edit or delete: a <code>mascot.json</code> and a folder of frame pngs</li>
-        <li data-zh="<b>界面缩放</b> —— 五档，100% 到 200%，整个窗口生效"><b>UI scaling</b> — five steps from 100% to 200%, applied to the whole window</li>
-        <li data-zh="<b>运行时 852 个控制项</b>，每一个都能从外部寻址"><b>852 controls at runtime</b>, every one of them addressable from outside</li>
-        <li data-zh="可读 <b>Serum 1、Serum 2 和 vital preset</b> —— 解析成真实的引擎状态，不采样、不近似">Reads <b>Serum 1, Serum 2 and vital presets</b> — parsed into real engine state, not sampled and not approximated</li>
-      </ul>
-    </div>
+  <table class="spec">
+    <tr><th data-zh="引擎">Engine</th><td data-zh="vital 引擎的一个 fork">A fork of vital's engine</td></tr>
+    <tr><th data-zh="发声">Voices</th><td data-zh="3 个振荡器、2 个滤波器、6 个包络、8 个 LFO、4 个随机源、1 个采样层">
+      3 oscillators, 2 filters, 6 envelopes, 8 LFOs, 4 random sources, 1 sample layer</td></tr>
+    <tr><th data-zh="效果">Effects</th><td data-zh="10 块踏板：chorus、compressor、delay、distortion、EQ、filter、flanger、phaser、reverb、shift">
+      10 pedals: chorus, compressor, delay, distortion, EQ, filter, flanger, phaser, reverb, shift</td></tr>
+    <tr><th data-zh="模块">Modules</th><td data-zh="机架 64 个槽，跑 wasm；出厂 4 个（color_machine、duck_shape、glitch_crush、lofi_tape）">
+      64 slots running wasm; 4 ship with it (color_machine, duck_shape, glitch_crush, lofi_tape)</td></tr>
+    <tr><th data-zh="调制">Modulation</th><td data-zh="矩阵；另有 per-voice 来源：aftertouch、mod wheel、力度、音高">
+      A matrix, plus per-voice sources: aftertouch, mod wheel, velocity, note</td></tr>
+    <tr><th data-zh="音序">Sequencing</th><td data-zh="钢琴卷帘，画音符与力度；整段 pattern 可从控制口读写">
+      A piano roll for notes and velocity; the whole pattern reads and writes over the control port</td></tr>
+    <tr><th data-zh="音频转 MIDI">Audio to MIDI</th><td data-zh="TRANSCRIBE 页，本地模型，复音">
+      The TRANSCRIBE page: local model, polyphonic</td></tr>
+    <tr><th data-zh="预设">Presets</th><td data-zh="<code>.errapreset</code>；可读 <code>.fxp</code> / <code>.SerumPreset</code> / <code>.vital</code>；往返检查 22/22">
+      <code>.errapreset</code>; reads <code>.fxp</code> / <code>.SerumPreset</code> / <code>.vital</code>; round-trip 22/22</td></tr>
+    <tr><th data-zh="控制">Control</th><td data-zh="852 个运行期控制项（786 引擎 + 64 模块槽 + 2 零散），本地 socket，JSON">
+      852 at runtime (786 engine + 64 module slots + 2 loose), over a local socket in JSON</td></tr>
+    <tr><th data-zh="界面">Interface</th><td data-zh="10 页；5 档缩放（100%–200%）；皮肤是纯文本 <code>.erratheme</code>，59 个颜色槽">
+      10 pages; 5 zoom steps (100%–200%); skins are plain-text <code>.erratheme</code> files with 59 colour slots</td></tr>
+    <tr><th data-zh="角色">Characters</th><td data-zh="Bobo 和 Pip，在 <code>Documents\ErraSynth\Mascots</code>，一个 <code>mascot.json</code> 加逐帧 png">
+      Bobo and Pip, in <code>Documents\ErraSynth\Mascots</code> — a <code>mascot.json</code> and a folder of frame pngs</td></tr>
+    <tr><th data-zh="平台与格式">Platforms</th><td data-zh="Windows 10 / 11：Standalone / VST3 / VST2。macOS（Intel / Apple Silicon）：Standalone / VST3 / AU">
+      Windows 10 / 11: standalone, VST3, VST2. macOS (Intel / Apple Silicon): standalone, VST3, AU</td></tr>
+    <tr><th data-zh="许可">Licence</th><td>GPLv3</td></tr>
+  </table>
+
+  <div class="note" style="margin-top:clamp(30px,4vw,42px)" data-zh="<b>皮肤也开在控制口上。</b><code>skin</code> 命令族可以列出、修改、保存、载入配色，AI 页拿到的是 <code>skin_list</code>、<code>skin_set</code>、<code>skin_save</code>、<code>skin_load</code> 四个工具。改坏了可以撤销。">
+    <b>Skins are on the control port too.</b> The <code>skin</code> command family lists, edits, saves
+    and loads palettes, and the AI page gets four tools — <code>skin_list</code>, <code>skin_set</code>,
+    <code>skin_save</code>, <code>skin_load</code>. Edits can be undone.
   </div>
 
   <div class="shot" style="margin-top:clamp(32px,4vw,52px)">
     <div class="frame">
       <img src="assets/shot-fx.png"
-           data-zh-alt="ErraSynth 编辑器在 FX 页面：十块踏板，distortion 展开成详情面板，下面是包络、LFO、随机源和键盘。"
+           data-zh-alt="ErraSynth 编辑器在 FX 页：十块踏板，distortion 展开成详情面板，下面是包络、LFO、随机源和键盘。"
            alt="ErraSynth's editor on the FX page: ten pedals, distortion expanded into a detail panel, with envelopes, LFOs, random sources and the keyboard below.">
     </div>
-    <p class="cap" data-zh="FX 页面 —— 十块踏板，点任意一块展开它自己的面板：chorus、compressor、delay、distortion、EQ、filter、flanger、phaser、reverb、shift。">
-      The FX page — ten pedals, any one of them expanding into its own panel: chorus, compressor,
-      delay, distortion, EQ, filter, flanger, phaser, reverb, shift.</p>
-  </div>
-
-  <h3 class="sect" style="margin-top:clamp(40px,5vw,60px)" data-zh="皮肤，也可以交给 AI 改">Skins, and an AI can repaint them</h3>
-  <p class="lede" data-zh="ErraSynth 随装带一套浅色的新拟态皮肤 —— 本页用的就是它的配色；原始深色外观作为内置款保留。一份皮肤是纯文本的 <code>.erratheme</code> 文件，覆盖 <b>59 个颜色槽</b>。">
-    ErraSynth ships with a light neumorphic skin — this page is wearing its palette — and keeps
-    the original dark look as the stock one. A skin is a plain-text
-    <code>.erratheme</code> file covering <b>59 colour slots</b>.
-  </p>
-  <div class="note" style="margin-top:22px" data-zh="<b>这 59 个槽也开给了 AI。</b>控制口有 <code>skin</code> 命令族，AI 页面拿到了四个工具 —— <code>skin_list</code>、<code>skin_set</code>、<code>skin_save</code>、<code>skin_load</code>。所以「把它改成暖一点」是一句可执行的话，不是一句愿望；改坏了还有 undo。">
-    <b>Those 59 slots are open to the AI too.</b> The control port carries a <code>skin</code>
-    command family, and the AI page gets four tools — <code>skin_list</code>,
-    <code>skin_set</code>, <code>skin_save</code> and <code>skin_load</code>. So "make it
-    warmer" is something it can actually do, not a wish; and there is an undo when it goes
-    wrong.
+    <p class="cap" data-zh="FX 页：十块踏板，点开任意一块展开它自己的参数面板。">
+      The FX page: ten pedals, any one of them opening into its own parameter panel.</p>
   </div>
 </div></section>
 
 <!-- ============================ LICENCE ============================ -->
 <section id="licence"><div class="wrap">
-  <h2 data-zh="免费，而且必须一直免费">Free, and it has to stay free</h2>
-  <p class="lead" data-zh="ErraSynth 是遵循 GNU 通用公共许可证第 3 版的自由软件。这不是市场选择 —— 而是继承来的。">
-    ErraSynth is free software under the GNU General Public License, version 3. That is not a
-    marketing choice — it is inherited.
+  <h2 data-zh="许可：GPLv3">Licence: GPLv3</h2>
+  <p class="lead" data-zh="插件把 vital 引擎的一个 fork 编译进去（© Matt Tytel 及 vital 贡献者），vital 本身是 GPLv3。GPLv3 代码链接进同一个分发产品，整个作品就都得是 GPLv3 —— ErraSynth 自己的代码也一样。">
+    The plugin compiles in a fork of vital's engine (© Matt Tytel and the vital contributors), which is
+    GPLv3. Link GPLv3 code into one distributed product and the whole work has to be GPLv3, including
+    ErraSynth's own code.
   </p>
   <div class="card">
-    <p data-zh="这个插件编译进的是 <b>vital</b> 合成引擎的一个 fork（© Matt Tytel 及 vital 贡献者），它本身是 GPLv3。把 GPLv3 代码链接进同一个分发产品，整个作品就都必须是 GPLv3，所以这里的一切 —— ErraSynth 自己的代码加上内嵌引擎 —— 都在同一许可证下。本项目没有任何部分以其他或许可更宽松的条款提供。">
-      The plugin compiles in a fork of <b>vital</b>'s synthesis engine (© Matt Tytel and the vital
-      contributors), which is GPLv3. A work that links GPLv3 code into one distributed product has
-      to be GPLv3 as a whole, so everything here — ErraSynth's own code plus the embedded engine —
-      is under the same licence. Nothing in this project is offered under a different or more
-      permissive term.
-    </p>
-    <p data-zh="实际效果是：你可以使用、研究、修改并再分发它，而任何把二进制交到你手上的人，都欠你对应的源码。每个发布包都带有其中第三方组件的完整许可证文本。">
-      In practice that means you can use it, study it, modify it and redistribute it, and that
-      anyone who ships you a binary owes you the corresponding source. Every release package
-      carries the full licence texts for the third-party components it contains.
+    <p data-zh="你可以使用、研究、修改、再分发，也可以用它的代码做自己的产品（同样按 GPLv3 发布）。任何把二进制交到你手上的人，都欠你对应的源码。">
+      You can use it, study it, modify it and redistribute it, and build your own product on it — under
+      the same licence. Anyone who hands you a binary owes you the corresponding source.
     </p>
     <ul class="ticks">
-      <li data-zh="界面和引擎<b>归我们改</b>，也归你改">The interface and engine are <b>ours to change</b>, and yours to change too</li>
-      <li data-zh="引擎及每个捆绑组件的署名都在 <code>NOTICE.md</code> 里">Attribution for the engine and every bundled component is in <code>NOTICE.md</code></li>
-      <li data-zh="每次发布都随包附带源码，符合 GPLv3 §6 的要求">The source for each release ships with it, as GPLv3 §6 requires</li>
+      <li data-zh="引擎和每个捆绑组件的署名在 <code>NOTICE.md</code> 里">Attribution for the engine and every bundled component is in <code>NOTICE.md</code></li>
+      <li data-zh="每个发布包附带其中第三方组件的完整许可文本">Every release package carries the full licence texts for its third-party components</li>
+      <li data-zh="源码随每个发布包附带（GPLv3 §6）">The source ships with each release, as GPLv3 §6 requires</li>
     </ul>
   </div>
 </div></section>
@@ -613,21 +676,19 @@ positional arguments:
 <!-- ============================ DOWNLOAD ============================ -->
 <section id="download"><div class="wrap">
   <h2 data-zh="内测">Beta</h2>
-  <p class="lead" data-zh="安装包现在还没挂在这一页上 —— 合成器和 FX 两个安装器都发在 QQ 群里。macOS 版已经在真机上编出来跑过（Standalone / VST3 / AU），包同样在群里。公开发布之后这一块才会换成直链。">
-    The packages are not served from this page yet — both installers, the synth and FX, go out in
-    the QQ group. The macOS build has been compiled and run on real hardware (standalone, VST3 and
-    AU), and that package lives in the group too. This block becomes a direct link once the public
-    release happens.
+  <p class="lead" data-zh="安装包不挂在这一页上，发在 QQ 群里：合成器和 FX 两个安装器都在群文件，附安装说明。macOS 版也在群里（Standalone / VST3 / AU）。公开发布之后这一块换成直链。">
+    The packages are not served from this page. Both installers — synth and FX — are in the QQ group's
+    file list, with install notes. The macOS build (standalone, VST3, AU) is there too. This block
+    becomes a direct link at public release.
   </p>
 
   <div class="dl">
     <div class="qq">
       <span class="tag" data-zh="内测渠道">closed beta</span>
-      <h3 style="margin:0 0 6px" data-zh="加 QQ 群取包">Join the group to get the build</h3>
+      <h3 style="margin:0 0 6px" data-zh="加群取包">Join the group</h3>
       <p class="num">1098376974</p>
-      <p class="cap" style="margin-top:0" data-zh="在 QQ 里搜这个号码加入。群文件里有合成器与 FX 两个安装器，还有安装说明；macOS 的包也在里面。">
-        Search that number in QQ. The files carry both installers — synth and FX — with install
-        notes, and the macOS package too.</p>
+      <p class="cap" style="margin-top:0" data-zh="在 QQ 里搜这个号码。群文件里有合成器与 FX 两个安装器、安装说明，以及 macOS 的包。">
+        Search that number in QQ. The files carry both installers, install notes, and the macOS package.</p>
       <div class="row">
         <button type="button" class="btn primary" data-copy="1098376974"
                 data-zh="复制群号">Copy group number</button>
@@ -638,34 +699,34 @@ positional arguments:
     <div>
       <table>
         <tr><th data-zh="版本">Version</th><td>0.4.0 <span style="color:var(--ink-3)">(f870fa2)</span></td></tr>
-        <tr><th data-zh="合成器 · Windows 包">Synth · Windows build</th><td><code>ErraSynth_Setup_v0.4.0_f870fa2.exe</code><br>36.1 MB · md5 <code>cc65ccc81f1dc124d1d4662c2dfea892</code></td></tr>
-        <tr><th data-zh="FX · Windows 包">FX · Windows build</th><td><code>ErraSynth_FX_Setup_v0.4.0_f870fa2.exe</code><br>22.7 MB · md5 <code>c4f92788ed4c95fe5ea3d3286b55fb94</code></td></tr>
+        <tr><th data-zh="合成器 · Windows">Synth · Windows</th><td><code>ErraSynth_Setup_v0.4.0_f870fa2.exe</code><br>36.1 MB · md5 <code>cc65ccc81f1dc124d1d4662c2dfea892</code></td></tr>
+        <tr><th data-zh="FX · Windows">FX · Windows</th><td><code>ErraSynth_FX_Setup_v0.4.0_f870fa2.exe</code><br>22.7 MB · md5 <code>c4f92788ed4c95fe5ea3d3286b55fb94</code></td></tr>
         <tr><th data-zh="Windows 格式">Windows formats</th><td>Standalone / VST3 / VST2</td></tr>
-        <tr><th data-zh="macOS 包">macOS build</th><td>Standalone / VST3 / AU <span data-zh="（在 QQ 群里）" style="color:var(--ink-3)">(in the QQ group)</span></td></tr>
+        <tr><th data-zh="macOS">macOS</th><td>Standalone / VST3 / AU <span data-zh="（在 QQ 群里）" style="color:var(--ink-3)">(in the QQ group)</span></td></tr>
         <tr><th data-zh="平台">Platforms</th><td>Windows 10 / 11 · macOS (Intel / Apple Silicon)</td></tr>
         <tr><th data-zh="许可证">Licence</th><td>GPLv3</td></tr>
         <tr><th data-zh="控制项">Controls</th><td>852 <span data-zh="个（运行时）">at runtime</span><br>
-            <span style="color:var(--ink-3)">786 <span data-zh="个引擎控制项 + 64 个模块槽 + 2 个独立控制项">engine controls + 64 module slots + 2 standalone</span></span></td></tr>
+            <span style="color:var(--ink-3)">786 <span data-zh="引擎 + 64 模块槽 + 2 零散">engine + 64 module slots + 2 loose</span></span></td></tr>
         <tr><th data-zh="Preset 往返">Preset round-trip</th><td>22/22 <span data-zh="项检查通过">checks pass</span></td></tr>
       </table>
     </div>
   </div>
 
-  <div class="note" data-zh="<b>两个平台都会警告你，因为包没有签名。</b>Windows：SmartScreen 会显示“Windows protected your PC”，选 <b>More info → Run anyway</b>。macOS：第一次打开会被 Gatekeeper 拦下，到<b>系统设置 → 隐私与安全性</b>里点“仍要打开”。签名在计划里、还没做；做好之后这两条说明会消失。">
-    <b>Both platforms will warn you, because neither build is signed.</b> Windows: SmartScreen
-    shows "Windows protected your PC" — choose <b>More info → Run anyway</b>. macOS: Gatekeeper
-    blocks the first launch — allow it under <b>System Settings → Privacy &amp; Security</b> and
-    open anyway. Signing is planned, not done; both notes go away when it lands.
+  <div class="note" data-zh="<b>两个平台的包都没签名，系统会拦。</b>Windows：SmartScreen 显示“Windows protected your PC”，选 <b>More info → Run anyway</b>。macOS：首次打开被 Gatekeeper 拦下，到<b>系统设置 → 隐私与安全性</b>点“仍要打开”。签名在计划里，做好后这两条会删掉。">
+    <b>Neither build is signed, so both platforms warn.</b> Windows: SmartScreen shows "Windows
+    protected your PC" — choose <b>More info → Run anyway</b>. macOS: Gatekeeper blocks the first
+    launch — allow it under <b>System Settings → Privacy &amp; Security</b> and open anyway. Signing is
+    planned; both notes go away when it lands.
   </div>
-  <div class="note" data-zh="<b>群里拿到的包，对一下 md5。</b>上面那两串分别是合成器和 FX 这一版的值 —— 对不上说明文件没传完整，或者不是我们发的。Linux 目前没有构建。">
-    <b>Check the md5 of whatever the group hands you.</b> The two strings above are this
-    build's synth and FX values — if one does not match, the file was truncated or did not come
-    from us. Linux has no build yet.
+  <div class="note" data-zh="<b>拿到包先对 md5。</b>上面两串分别是合成器和 FX 这一版的值，对不上说明文件没传完整，或者不是我们发的。Linux 目前没有构建。">
+    <b>Check the md5 before installing.</b> The two strings above are this build's values for the synth
+    and for FX — a mismatch means the file was truncated or did not come from us.
+    Linux has no build yet.
   </div>
-  <div class="note" data-zh="<b>Serum 是 Xfer Records 的商标。</b>ErraSynth 与 Xfer Records 没有关联，也未获其背书，且不附带任何 Xfer 的代码或内容。Preset 导入是一项独立的互操作性功能；preset 仍归其作者所有。">
-    <b>Serum is a trademark of Xfer Records.</b> ErraSynth is not affiliated with or endorsed by
-    Xfer Records, and ships no Xfer code or content. Preset import is an independent
-    interoperability feature; presets remain the property of their authors.
+  <div class="note" data-zh="<b>Serum 是 Xfer Records 的商标。</b>ErraSynth 与 Xfer Records 没有关联，也未获其背书，不附带任何 Xfer 的代码或内容。预设导入是独立的互操作性功能；预设仍归其作者所有。">
+    <b>Serum is a trademark of Xfer Records.</b> ErraSynth is not affiliated with or endorsed by Xfer
+    Records, and ships no Xfer code or content. Preset import is an independent interoperability
+    feature; presets remain the property of their authors.
   </div>
 </div></section>
 

@@ -230,10 +230,10 @@ footer a:hover{color:var(--ink)}
       {{PRODUCT}}
     </a>
     <nav>
+      <a href="#what" data-zh="能做什么">Features</a>
+      <a href="#status" data-zh="进度">Status</a>
       <a href="#beta" data-zh="内测">Beta</a>
-      <a href="#what" data-zh="已经能跑的部分">What works</a>
-      <a href="#status" data-zh="状态">Status</a>
-      <a href="#licence" data-zh="许可证">Licence</a>
+      <a href="#licence" data-zh="许可">Licence</a>
     </nav>
     <div class="lang" role="group" aria-label="Language / 语言">
       <button type="button" data-lang="en" aria-pressed="true">EN</button>
@@ -247,13 +247,12 @@ footer a:hover{color:var(--ink)}
 <!-- ============================ HERO ============================ -->
 <div class="wrap hero">
   <p class="chip"><i></i><span data-zh="内测中 · {{PLATFORMS}} · {{LICENCE}}">Closed beta · {{PLATFORMS}} · {{LICENCE}}</span></p>
-  <h1 data-zh="{{PRODUCT}} 正在小范围内测。">{{PRODUCT}} is in closed beta.</h1>
-  <p class="sub" data-zh="一台免费开源的合成器：三个振荡器、采样回放、十块踏板、一个调制矩阵、钢琴卷帘，还有 {{MODULE_SLOTS}} 个槽位可以放你自己写的 wasm 模块。全部 {{CONTROLS}} 个控制项挂在本地 socket 上，所以脚本或 agent 也能直接演奏它。包里还带一个纯效果器版 ErraSynth FX。Windows 与 macOS 的包都在 QQ 群里，公开发布还没开始。">
-    A free, open-source synthesizer: three oscillators, sample playback, ten pedals, a modulation
-    matrix, a piano roll, and {{MODULE_SLOTS}} slots for wasm modules you write yourself. All
-    {{CONTROLS}} of its controls sit on a local socket, so a script or an agent can play it too.
-    The same folder carries ErraSynth FX, the effects-only build. Windows and macOS packages are
-    both going out in the QQ group right now, and the public release has not happened yet.
+  <h1 data-zh="免费开源的合成器，正在内测。">A free, open-source synthesizer, in closed beta.</h1>
+  <p class="sub" data-zh="三个振荡器、采样回放、十块效果踏板、一个调制矩阵、一个钢琴卷帘，另有 {{MODULE_SLOTS}} 个槽位放你自己写的 wasm 模块。{{CONTROLS}} 个控制项都能从本地 socket 改。同一份源码还有一个纯效果器版 {{PRODUCT}} FX。Windows 和 macOS 的包都在 QQ 群里，公开版还没发。">
+    Three oscillators, sample playback, ten effect pedals, a modulation matrix and a piano roll, plus
+    {{MODULE_SLOTS}} slots for wasm modules you write yourself. All {{CONTROLS}} controls are
+    addressable over a local socket. The same source also builds {{PRODUCT}} FX, the effects-only
+    version. Windows and macOS packages are in the QQ group; the public release has not happened yet.
   </p>
   <div class="cta-row">
     <a class="btn primary" href="#beta" data-zh="加入内测 · QQ 群 {{QQ_GROUP}}">Join the beta · QQ {{QQ_GROUP}}</a>
@@ -270,62 +269,104 @@ footer a:hover{color:var(--ink)}
            data-zh-alt="{{PRODUCT}} 编辑器当前状态的真实抓图，OSC 页面：三个振荡器带 wavetable 显示、滤波器、包络、LFO、随机源、调制槽和一个 MIDI 键盘。"
            alt="{{PRODUCT}}'s editor as it stands today, on the OSC page: three oscillators with wavetable displays, filters, envelopes, LFOs, random sources, modulation slots and a MIDI keyboard.">
     </div>
-    <p class="cap" data-zh="编辑器当前的样子。这一页上没有一张图是示意图 —— 每一张都是正在跑的构建的真实抓图。">
-      The editor as it stands. Nothing on this page is a mock-up — every image is a real capture
-      of a running build.</p>
+    <p class="cap" data-zh="编辑器当前的样子。这一页的截图都来自正在跑的构建，没有示意图。">
+      The editor as it stands. Every screenshot on this page is a capture of a running build.</p>
   </div>
 </div>
 
-<!-- ============================ BETA ============================ -->
-<section id="beta"><div class="wrap">
-  <h2 data-zh="内测在 QQ 群里">The beta lives in a QQ group</h2>
-  <p class="lead" data-zh="两个安装器（合成器与 FX）都发在群里 —— 人少、能直接对话、出问题当场能问。macOS 版已经在真机上编出来跑过（Standalone / VST3 / AU），包也在群里。">
-    Both installers — the synth and FX — go out in a group, because a small group can talk back.
-    The macOS build has been compiled and run on real hardware (standalone, VST3, AU), and that
-    package is in the group too.
-  </p>
+<!-- ============================ WHAT WORKS ============================ -->
+<section id="what"><div class="wrap">
+  <h2 data-zh="能做什么">What it does</h2>
 
-  <div class="beta-grid">
-    <div class="qq">
-      <span class="tag" data-zh="内测渠道">closed beta</span>
-      <h3 style="margin:0" data-zh="QQ 群号">QQ group</h3>
-      <p class="num">{{QQ_GROUP}}</p>
-      <p class="cap" style="margin-top:0" data-zh="在 QQ 里搜这个号码加入。群文件里有合成器与 FX 两个安装器、安装说明，还有 macOS 的包，装之前先看群公告。">
-        Search that number in QQ. The group's files carry both installers — synth and FX — with
-        install notes and the macOS package. Read the pinned notice before installing.</p>
-      <div class="row">
-        <button type="button" class="btn primary" data-copy="{{QQ_GROUP}}"
-                data-zh="复制群号">Copy group number</button>
-        <span class="copied" aria-live="polite" data-zh="已复制">Copied</span>
-      </div>
-    </div>
-
+  <div class="grid3">
     <div class="card">
-      <h3 data-zh="回来告诉我们这些就够了">What is worth reporting</h3>
-      <ul class="ticks">
-        <li data-zh="装不上、闪退、打开后没有声音">It will not install, it crashes, or it opens and stays silent</li>
-        <li data-zh="DAW 里扫不到插件，或者扫到了但加载失败">The host does not see the plugin, or sees it and fails to load it</li>
-        <li data-zh="某个 preset 导入后听起来不对（附上文件名）">A preset imports and sounds wrong — say which file</li>
-        <li data-zh="AI 页面接自己的端点报错（附上端点与模型名，key 不要发）">The AI page errors against your endpoint — endpoint and model name, never the key</li>
-        <li data-zh="macOS：构建卡住、Gatekeeper 不让打开，或者 Intel 机器上起不来">macOS: the build stops, Gatekeeper will not let it through, or it will not start on Intel</li>
-      </ul>
+      <span class="tag">control</span>
+      <h3 data-zh="用代码驱动它">Driven from code</h3>
+      <p data-zh="全部 {{CONTROLS}} 个控制项都在本地 socket 上，背后是一套有文档的命令集。脚本、或者通过 MCP 接入的 agent，可以打开 preset、调整平衡、接上 LFO、弹一个音并听到结果 —— 全程不用碰鼠标。">
+        All {{CONTROLS}} controls are addressable over a local socket behind a documented command
+        set. A script — or an agent through MCP — can open a preset, balance it, wire an LFO, play
+        a note and hear the result, without touching a mouse.
+      </p>
+    </div>
+    <div class="card">
+      <span class="tag">sound</span>
+      <h3 data-zh="音色与调制">Sound and modulation</h3>
+      <p data-zh="三个振荡器、采样回放、两个滤波器、六个包络、八个 LFO、四个随机源、一个调制矩阵，外加十块踏板的效果器链。噪声、波表、unison、音高微调都在页面上直接可调。">
+        Three oscillators, sample playback, two filters, six envelopes, eight LFOs, four random
+        sources, a modulation matrix and a ten-pedal effect chain — noise, wavetables, unison and
+        fine tuning all reachable on the page rather than buried.
+      </p>
+    </div>
+    <div class="card">
+      <span class="tag">workflow</span>
+      <h3 data-zh="录音、转录、预设">Recording, transcription, presets</h3>
+      <p data-zh="REC 录下正在响的声音、裁好直接进 SAMPLE；TRANSCRIBE 拖一个 wav 进来，框出要的那一段，按一下就把里面的音符写进钢琴卷帘；ROLL 里写 pattern，整段也能从控制口读写；PRESETS 能读 Serum 1、Serum 2 和 vital 的文件。">
+        REC captures what is sounding and drops the trimmed clip into SAMPLE; TRANSCRIBE takes a wav,
+        you frame the part you want, and its notes go into the piano roll; ROLL writes patterns that
+        also read and write over the control port; PRESETS reads Serum 1, Serum 2 and vital files.
+      </p>
     </div>
   </div>
 
-  <div class="note" data-zh="<b>两个平台都会警告你，因为包没有签名。</b>Windows：SmartScreen 会显示“Windows protected your PC”，选 <b>More info → Run anyway</b>。macOS：第一次打开会被 Gatekeeper 拦下，到<b>系统设置 → 隐私与安全性</b>里点“仍要打开”。签名在计划里、还没做。">
-    <b>Both platforms will warn you, because neither build is signed.</b> Windows: SmartScreen
-    shows "Windows protected your PC" — choose <b>More info → Run anyway</b>. macOS: Gatekeeper
-    blocks the first launch — allow it under <b>System Settings → Privacy &amp; Security</b> and
-    open anyway. Signing is planned, not done.
+  <div class="note" data-zh="<b>四个出厂模块。</b>color_machine、duck_shape、glitch_crush、lofi_tape 已经在机架里 —— 它们和你自己写的 wasm 走同一条口，没有“官方特供”的第二套。<b>两个角色。</b>Bobo 和 Pip 第一次运行时被复制到 <code>Documents\ErraSynth\Mascots</code>，一个 <code>mascot.json</code> 加逐帧 png；改一帧，它当场就换。">
+    <b>Four factory modules.</b> color_machine, duck_shape, glitch_crush and lofi_tape are already in
+    the rack — they come through the same door as your own wasm, with no second "official" path.
+    <b>Two characters.</b> On first run Bobo and Pip are copied into
+    <code>Documents\ErraSynth\Mascots</code> as a <code>mascot.json</code> plus frame pngs; change a
+    frame and it changes on the spot.
   </div>
-</div></section>
 
+  <div class="note" data-zh="<b>同一个包里还有第二个产品。</b>{{PRODUCT}} FX 是同一台引擎的纯效果器：没有振荡器、没有 voice，四个页面（FX / MODULES / MATRIX / PRESETS），自己的安装器和自己的 Add/Remove 条目。">
+    <b>A second product rides in the same folder.</b> {{PRODUCT}} FX is the same engine as an effect:
+    no oscillators, no voices, four pages (FX, MODULES, MATRIX, PRESETS), its own installer and its
+    own Add/Remove entry.
+  </div>
+
+  <figure style="margin:clamp(28px,3.4vw,40px) 0 0">
+    <div class="frame">
+      <img src="assets/shot-fx-product.png"
+           data-zh-alt="{{PRODUCT}} FX 的独立版界面：标签栏只有 FX、MODULES、MATRIX、PRESETS 四页，十块踏板排在同一块板上，下面是选中踏板的详情、包络、LFO 与随机源。"
+           alt="{{PRODUCT}} FX on its own: four tabs — FX, MODULES, MATRIX, PRESETS — the ten pedals on one board, with the selected pedal's detail, envelopes, LFOs and random sources below.">
+    </div>
+    <figcaption data-zh="{{PRODUCT}} FX 独立版 —— 四页，因为它不弹音符，它要的是输入。">
+      {{PRODUCT}} FX on its own — four pages, because it does not play notes; it needs input.
+    </figcaption>
+  </figure>
+
+  <div class="ab">
+    <figure>
+      <div class="frame">
+        <img src="assets/shot-ai.png"
+             data-zh-alt="{{PRODUCT}} 的 AI 页面：provider、base URL、模型与 API key 的配置行，下面是对话区和输入框。"
+             alt="{{PRODUCT}}'s AI page: configuration rows for provider, base URL, model and API key, above a conversation area and a prompt box.">
+      </div>
+      <figcaption data-zh="AI 页面 —— 打开时的那行字是「我可以读取并修改任意参数，并连接调制矩阵。」">
+        The AI page — it opens by saying it can read and change any parameter and wire the modulation matrix.
+      </figcaption>
+    </figure>
+    <figure>
+      <div class="frame">
+        <img src="assets/shot-presets.png"
+             data-zh-alt="{{PRODUCT}} 的 PRESETS 页面：左边是文件夹树，中间是预设表（名称、风格、文件夹、作者、日期、来源库），下面一行显示已加载的预设，总计 3,775 / 4,401 条。"
+             alt="{{PRODUCT}}'s PRESETS page: a folder tree on the left, a preset table in the middle with name, style, folder, author, date and source library, and the loaded preset below — 3,775 of 4,401.">
+      </div>
+      <figcaption data-zh="PRESETS 页面 —— 一次列到底，标着每条来自哪个库。ErraSynth、vital、Serum 的文件在同一个列表里。">
+        The PRESETS page — one list, each entry marked with the library it came from. ErraSynth,
+        vital and Serum files sit in the same table.
+      </figcaption>
+    </figure>
+  </div>
+
+  <p class="cap" data-zh="AI 页面用你自己的 OpenAI 兼容端点与 key —— 没有内置账号，也没有中间服务。">
+    The AI page takes your own OpenAI-compatible endpoint and key — there is no bundled account
+    and no service in the middle.</p>
+</div></section>
 <!-- ============================ STATUS ============================ -->
 <section id="status"><div class="wrap">
-  <h2 data-zh="当前状态">Where it stands</h2>
-  <p class="lead" data-zh="下面每一项都在我们每天用的那个构建里跑着。这不是路线图 —— 是已经写在代码里的东西，而且仍然在密集改动。">
-    Every line below runs in the build we use every day. This is not a roadmap — it is what is
-    already in the source, which is still changing most days.
+  <h2 data-zh="进度">Status</h2>
+  <p class="lead" data-zh="每一条都在我们每天用的构建里跑着，标「还没做」的确实还没做。代码仍在密集改动。">
+    Every line below runs in the build we use every day; the ones marked "not yet" genuinely are not
+    done. The code is still changing most days.
   </p>
 
   <table>
@@ -391,11 +432,54 @@ footer a:hover{color:var(--ink)}
     </tr>
   </table>
 
-  <div class="note" data-zh="<b>为什么包在群里而不在这一页。</b>内测阶段要的是有人当场说“这里不对”，不是下载量。所以这一页只告诉你群号；等公开发布了，安装包会带着体积和校验值出现在这里，源码按 GPLv3 §6 一并发出。">
-    <b>Why the build is in a group and not on this page.</b> A beta is for people who will say
-    "this is wrong" while you can still answer, not for download counts. So this page carries the
-    group number only. On public release the installer lands here with its size and its checksum,
-    and the source goes out beside it, as GPLv3 §6 requires.
+
+</div></section>
+<!-- ============================ BETA ============================ -->
+<section id="beta"><div class="wrap">
+  <h2 data-zh="内测在 QQ 群里">The beta lives in a QQ group</h2>
+  <p class="lead" data-zh="两个安装器（合成器与 FX）都发在群里，附安装说明。macOS 版已经在真机上编出来跑过（Standalone / VST3 / AU），包也在群里。">
+    Both installers — synth and FX — go out in the group, with install notes. The macOS build has
+    been compiled and run on real hardware (standalone, VST3, AU) and is in the group too.
+  </p>
+
+  <div class="beta-grid">
+    <div class="qq">
+      <span class="tag" data-zh="内测渠道">closed beta</span>
+      <h3 style="margin:0" data-zh="QQ 群号">QQ group</h3>
+      <p class="num">{{QQ_GROUP}}</p>
+      <p class="cap" style="margin-top:0" data-zh="在 QQ 里搜这个号码加入。群文件里有合成器与 FX 两个安装器、安装说明，还有 macOS 的包，装之前先看群公告。">
+        Search that number in QQ. The group's files carry both installers — synth and FX — with
+        install notes and the macOS package. Read the pinned notice before installing.</p>
+      <div class="row">
+        <button type="button" class="btn primary" data-copy="{{QQ_GROUP}}"
+                data-zh="复制群号">Copy group number</button>
+        <span class="copied" aria-live="polite" data-zh="已复制">Copied</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3 data-zh="回来告诉我们这些就够了">What is worth reporting</h3>
+      <ul class="ticks">
+        <li data-zh="装不上、闪退、打开后没有声音">It will not install, it crashes, or it opens and stays silent</li>
+        <li data-zh="DAW 里扫不到插件，或者扫到了但加载失败">The host does not see the plugin, or sees it and fails to load it</li>
+        <li data-zh="某个 preset 导入后听起来不对（附上文件名）">A preset imports and sounds wrong — say which file</li>
+        <li data-zh="AI 页面接自己的端点报错（附上端点与模型名，key 不要发）">The AI page errors against your endpoint — endpoint and model name, never the key</li>
+        <li data-zh="macOS：构建卡住、Gatekeeper 不让打开，或者 Intel 机器上起不来">macOS: the build stops, Gatekeeper will not let it through, or it will not start on Intel</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="note" data-zh="<b>两个平台都会警告你，因为包没有签名。</b>Windows：SmartScreen 会显示“Windows protected your PC”，选 <b>More info → Run anyway</b>。macOS：第一次打开会被 Gatekeeper 拦下，到<b>系统设置 → 隐私与安全性</b>里点“仍要打开”。签名在计划里、还没做。">
+    <b>Both platforms will warn you, because neither build is signed.</b> Windows: SmartScreen
+    shows "Windows protected your PC" — choose <b>More info → Run anyway</b>. macOS: Gatekeeper
+    blocks the first launch — allow it under <b>System Settings → Privacy &amp; Security</b> and
+    open anyway. Signing is planned, not done.
+  </div>
+
+  <div class="note" data-zh="<b>为什么包在群里。</b>内测要的是能当场反馈的人，不是下载量，所以这一页只放群号。公开发布后安装包会带着体积和校验值出现在这里，源码按 GPLv3 §6 一起发。">
+    <b>Why the build is in a group.</b> A beta needs people who will report back, not download
+    counts, so this page carries the group number only. At public release the installer appears
+    here with its size and checksum, with the source beside it as GPLv3 §6 requires.
   </div>
 
   <div class="note" data-zh="<b>别处没有我们的包。</b>除了上面这个群，我们没在任何地方发布过 {{PRODUCT}}。任何声称提供它的下载站都不是我们。">
@@ -403,105 +487,12 @@ footer a:hover{color:var(--ink)}
     nowhere. Any download site claiming to carry it is not us.
   </div>
 </div></section>
-
-<!-- ============================ WHAT WORKS ============================ -->
-<section id="what"><div class="wrap">
-  <h2 data-zh="功能，现在就能用">What it does today</h2>
-  <p class="lead" data-zh="按功能过一遍已经能用的部分。还没做的会写在上面那张状态表里，不混在这里。">
-    The parts that work, by what they do. What is not done lives in the status table above rather
-    than being blurred into this list.
-  </p>
-
-  <div class="grid3">
-    <div class="card">
-      <span class="tag">control</span>
-      <h3 data-zh="用代码驱动它">Driven from code</h3>
-      <p data-zh="全部 {{CONTROLS}} 个控制项都在本地 socket 上，背后是一套有文档的命令集。脚本、或者通过 MCP 接入的 agent，可以打开 preset、调整平衡、接上 LFO、弹一个音并听到结果 —— 全程不用碰鼠标。">
-        All {{CONTROLS}} controls are addressable over a local socket behind a documented command
-        set. A script — or an agent through MCP — can open a preset, balance it, wire an LFO, play
-        a note and hear the result, without touching a mouse.
-      </p>
-    </div>
-    <div class="card">
-      <span class="tag">sound</span>
-      <h3 data-zh="做音色的那套东西">The sound-shaping kit</h3>
-      <p data-zh="三个振荡器、采样回放、两个滤波器、六个包络、八个 LFO、四个随机源、一个调制矩阵，外加十块踏板的效果器链。噪声、波表、unison、音高微调都在页面上直接可调。">
-        Three oscillators, sample playback, two filters, six envelopes, eight LFOs, four random
-        sources, a modulation matrix and a ten-pedal effect chain — noise, wavetables, unison and
-        fine tuning all reachable on the page rather than buried.
-      </p>
-    </div>
-    <div class="card">
-      <span class="tag">workflow</span>
-      <h3 data-zh="把声音搬来搬去">Moving sound around</h3>
-      <p data-zh="REC 录下正在响的声音、裁好直接进 SAMPLE；TRANSCRIBE 拖一个 wav 进来，框出要的那一段，按一下就把里面的音符写进钢琴卷帘；ROLL 里写 pattern，整段也能从控制口读写；PRESETS 能读 Serum 1、Serum 2 和 vital 的文件。">
-        REC captures what is sounding and drops the trimmed clip into SAMPLE; TRANSCRIBE takes a wav,
-        you frame the part you want, and its notes go into the piano roll; ROLL writes patterns that
-        also read and write over the control port; PRESETS reads Serum 1, Serum 2 and vital files.
-      </p>
-    </div>
-  </div>
-
-  <div class="note" data-zh="<b>四个出厂模块。</b>color_machine、duck_shape、glitch_crush、lofi_tape 已经在机架里 —— 它们和你自己写的 wasm 走同一条口，没有“官方特供”的第二套。<b>两个角色。</b>Bobo 和 Pip 第一次运行时被复制到 <code>Documents\ErraSynth\Mascots</code>，一个 <code>mascot.json</code> 加逐帧 png；改一帧，它当场就换。">
-    <b>Four factory modules.</b> color_machine, duck_shape, glitch_crush and lofi_tape are already in
-    the rack — they come through the same door as your own wasm, with no second "official" path.
-    <b>Two characters.</b> On first run Bobo and Pip are copied into
-    <code>Documents\ErraSynth\Mascots</code> as a <code>mascot.json</code> plus frame pngs; change a
-    frame and it changes on the spot.
-  </div>
-
-  <div class="note" data-zh="<b>同一个包里还有第二个产品。</b>{{PRODUCT}} FX 是同一台引擎的纯效果器：没有振荡器、没有 voice，四个页面（FX / MODULES / MATRIX / PRESETS），自己的安装器和自己的 Add/Remove 条目。">
-    <b>A second product rides in the same folder.</b> {{PRODUCT}} FX is the same engine as an effect:
-    no oscillators, no voices, four pages (FX, MODULES, MATRIX, PRESETS), its own installer and its
-    own Add/Remove entry.
-  </div>
-
-  <figure style="margin:clamp(28px,3.4vw,40px) 0 0">
-    <div class="frame">
-      <img src="assets/shot-fx-product.png"
-           data-zh-alt="{{PRODUCT}} FX 的独立版界面：标签栏只有 FX、MODULES、MATRIX、PRESETS 四页，十块踏板排在同一块板上，下面是选中踏板的详情、包络、LFO 与随机源。"
-           alt="{{PRODUCT}} FX on its own: four tabs — FX, MODULES, MATRIX, PRESETS — the ten pedals on one board, with the selected pedal's detail, envelopes, LFOs and random sources below.">
-    </div>
-    <figcaption data-zh="{{PRODUCT}} FX 独立版 —— 四页，因为它不弹音符，它要的是输入。">
-      {{PRODUCT}} FX on its own — four pages, because it does not play notes; it needs input.
-    </figcaption>
-  </figure>
-
-  <div class="ab">
-    <figure>
-      <div class="frame">
-        <img src="assets/shot-ai.png"
-             data-zh-alt="{{PRODUCT}} 的 AI 页面：provider、base URL、模型与 API key 的配置行，下面是对话区和输入框。"
-             alt="{{PRODUCT}}'s AI page: configuration rows for provider, base URL, model and API key, above a conversation area and a prompt box.">
-      </div>
-      <figcaption data-zh="AI 页面 —— 打开时的那行字是「我可以读取并修改任意参数，并连接调制矩阵。」">
-        The AI page — it opens by saying it can read and change any parameter and wire the modulation matrix.
-      </figcaption>
-    </figure>
-    <figure>
-      <div class="frame">
-        <img src="assets/shot-presets.png"
-             data-zh-alt="{{PRODUCT}} 的 PRESETS 页面：左边是文件夹树，中间是预设表（名称、风格、文件夹、作者、日期、来源库），下面一行显示已加载的预设，总计 3,775 / 4,401 条。"
-             alt="{{PRODUCT}}'s PRESETS page: a folder tree on the left, a preset table in the middle with name, style, folder, author, date and source library, and the loaded preset below — 3,775 of 4,401.">
-      </div>
-      <figcaption data-zh="PRESETS 页面 —— 一次列到底，标着每条来自哪个库。ErraSynth、vital、Serum 的文件在同一个列表里。">
-        The PRESETS page — one list, each entry marked with the library it came from. ErraSynth,
-        vital and Serum files sit in the same table.
-      </figcaption>
-    </figure>
-  </div>
-
-  <p class="cap" data-zh="AI 页面用你自己的 OpenAI 兼容端点与 key —— 没有内置账号，也没有中间服务。">
-    The AI page takes your own OpenAI-compatible endpoint and key — there is no bundled account
-    and no service in the middle.</p>
-</div></section>
-
 <!-- ============================ LICENCE ============================ -->
 <section id="licence"><div class="wrap">
-  <h2 data-zh="免费，而且会一直免费">Free, and staying free</h2>
-  <p class="lead" data-zh="{{PRODUCT}} 将以 GNU 通用公共许可证第 3 版的自由软件形式发布 —— 这是从它内嵌的引擎继承来的，不是一种策略选择。">
-    {{PRODUCT}} will be released as free software under the GNU General Public License, version 3
-    — inherited from the engine it embeds, not chosen as a strategy.
+  <h2 data-zh="许可：GPLv3">Licence: GPLv3</h2>
+  <p class="lead" data-zh="发布时按 GNU 通用公共许可证第 3 版提供。这不是我们选的条款：插件把 vital 引擎的一个 fork 编译进去，vital 本身是 GPLv3。">
+    Released under the GNU General Public License, version 3. Not a choice of ours: the plugin
+    compiles in a fork of vital's engine, and vital is GPLv3.
   </p>
   <div class="card">
     <ul class="ticks">
@@ -522,14 +513,12 @@ footer a:hover{color:var(--ink)}
     </ul>
   </div>
 
-  <div class="note" data-zh="<b>两个平台，都不是从商店来的。</b>Windows 的包在群里；macOS 版由仓库里的脚本构建，已经在真机上编出来跑过（VST3 + AU + standalone）。两边都还没签名 —— 页面照实说，而不是含糊地暗示相反。{{PLATFORMS_UNAVAILABLE}} 还没有构建。">
-    <b>Two platforms, neither from a store.</b> The Windows build comes from the group; the macOS
+  <div class="note" data-zh="<b>两个平台都不从商店分发。</b>Windows 包在群里；macOS 包由仓库里的脚本构建，已经在真机上编出来跑过（VST3 + AU + Standalone）。两边都没有签名。{{PLATFORMS_UNAVAILABLE}} 还没有构建。">
+    <b>Neither platform goes through a store.</b> The Windows build comes from the group; the macOS
     one is produced by the script in the repo and has been compiled and run on real hardware
-    (VST3 + AU + standalone). Neither is signed — this page says so rather than quietly implying
-    otherwise. {{PLATFORMS_UNAVAILABLE}} has no build yet.
+    (VST3, AU, standalone). Neither is signed. {{PLATFORMS_UNAVAILABLE}} has no build yet.
   </div>
 </div></section>
-
 <!-- ============================ NEXT ============================ -->
 <section id="next"><div class="wrap">
   <h2 data-zh="接下来">What happens next</h2>
