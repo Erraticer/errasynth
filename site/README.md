@@ -1,5 +1,24 @@
 # site/ — 产品网站
 
+> **2026-11-23 第三轮**（站点停在 10-24 09:02，main 上已过去 1021 笔提交）：
+> - **`MATCH` 全站清掉，换成 `TRANSCRIBE`**。MATCH 10-24 晚就下架了（回退点 tag
+>   `match-final-20261024`），同一页改成采样转 MIDI：拖 wav → 框选区 → 音符进钢琴卷帘当前两小节，
+>   Basic Pitch ONNX（226 KB，复音，2s 窗口 CPU 约 13ms）。改的是 `#pages` 的 09 卡、`#inside`
+>   的"十页"列举与 MATCH 条目、`wip` 的状态表与 what 段。
+> - **新增第二个产品 `#fx` 一节**（11-22 落地）：同一份源码的纯效果器，四页
+>   FX / MODULES / MATRIX / PRESETS，自己的安装器与 Add/Remove 条目，`Modules\` 与 `mascots\`
+>   仍在程序旁、不需要 `models\` 与 ONNX runtime。导航加 `FX`。
+> - **出厂内容写进 `#inside`**：四个出厂模块（color_machine / duck_shape / glitch_crush /
+>   lofi_tape）、两个角色（Bobo / Pip，首次运行复制到 `Documents\ErraSynth\Mascots`，一个
+>   `mascot.json` 加逐帧 png）。这两个是"用文件扩展这台乐器"的具体证据，比"支持 wasm"有说服力。
+> - **两个安装器各自一行**：`build.py` 新增 `FX_INSTALLER_*`（`ErraSynth_FX_Setup_v*` 单独匹配），
+>   缺 FX 包直接 `FAIL` —— 页面不能只报合成器的数字去讲一个装不上的产品。
+> - **macOS 措辞升级**：从"仓库里的一键脚本构建"改成"**已在真机上编出来跑过**"（Standalone /
+>   VST3 / AU，包在群里）。erra 2026-11-23 确认过真机编译。签名仍未做，Gatekeeper 那段保留。
+> - **截图重抓五张**，并裁掉 FX 独立版顶部的"输入已静音"黄条。方法见「2026-11-23 这一轮怎么抓的」。
+> - **修了 `ERRA_SYNTH_TAB` 的错位**（`Source/PluginEditor.cpp`）：`PRESETS` 还指向 index 8
+>   （那是 TRANSCRIBE），`TRANSCRIBE` 根本不在表里。**下一次构建才生效**，届时才能直接抓 TRANSCRIBE 页。
+
 > **2026-10-23 第二轮**（erra 定：**不强调"重画了 UI"，要凸显功能**；改走 QQ 群内测）：
 > - **主张从"UI 是我们自己画的"改成"它能做什么"**。`#pages` 标题由
 >   「十个页面，都是自己画的」→「十页，各管一摊功能」，导语里那句"不是 vital 的界面 /
@@ -97,7 +116,7 @@ python site/build.py --check    # 只校验不落盘
 | `build.py` | 渲染 + 校验。**加一个不带 `_` 前缀的模板就会被自动构建，不用改脚本** |
 | `deploy.py` | 把 `site/` 整理成可上传的 `_dist/`（选根页、只带被引用的图、写 `_headers`）。见 `DEPLOY.md` |
 | `DEPLOY.md` | 怎么发出去：托管 / 域名 / 备案 / 成本 / 分享卡 |
-| `assets/shot-*.png` | 被两页共用的真机截图（`shot-osc` / `shot-ai` / `shot-fx` / `shot-rec`） |
+| `assets/shot-*.png` | 被页面引用的真机截图（`shot-osc` / `shot-ai` / `shot-fx` / `shot-presets` / `shot-fx-product`） |
 | `assets/logo.png` | 页头 / 页脚的猫头，从 `ErraSynth_alpha.png` 裁到墨迹（977×518，1.89:1） |
 | `assets/icon.png` | 方形 favicon 512×512，与 `resources/branding/ErraSynth.png` 同源 |
 | `assets/icon-16/32/48.png`、`apple-touch-icon.png`、`favicon.ico` | favicon 全家桶，**全部由 `make_icons.py` 生成**，别手改。见下面「图标」一节 |
@@ -312,12 +331,34 @@ REC 那张是同一天 20:09 补抓的）。
 
 | 站点素材 | 取自 | 备注 |
 |---|---|---|
-| `shot-osc.png` | `tab_OSC.png` | 首屏。预设 `SEQ - Fifth Dmension` |
-| `shot-fx.png` | `tab_FX.png` | 十块踏板 + DIST 展开详情 |
-| `shot-ai.png` | `tab_AI.png` | AI 页；**密钥字段全星号遮掩，已逐字放大核过**。⚠️ 端点名可见（`api.deepseek.com` / `openspeech.bytedance.com`），等于公开说用什么供应商 |
-| `shot-rec.png` | `tab_REC.png`（10-23 重抓） | REC 页：`REC / OUT / IN` 源选择、`3s / 5s / 10s`、`TO SAMPLE`，下面一段已录到的白噪声波形。**原来是 10-09 的七页签旧 UI，和"十页"直接打架，已换掉** |
+| `shot-osc.png` | `tab_OSC.png` | 首屏。预设 `Cat Meow` |
+| `shot-fx.png` | `tab_FX.png` | 十块踏板 + DIST 展开详情；chorus/delay/dist/eq/flanger/phaser 六块**在抓图前用控制口打开**，否则整板都是 BYPASS |
+| `shot-ai.png` | `tab_AI.png` | AI 页；**密钥字段全星号遮掩，已逐字放大核过**。⚠️ 端点名可见（`api.deepseek.com`），等于公开说用什么供应商 |
+| `shot-presets.png` | `tab_PRESETS.png` | PRESETS 页：3,775 / 4,401 条，带 ErraSynth / Vital / Serum / Serum 2 分库标签。**替代了原来的 REC 图**（REC 抓出来只有一条静音剪辑，看着像没做完） |
+| `shot-fx-product.png` | `tab_FXPRODUCT.png` | FX 独立版（`ErraSynthFX_artefacts` 那个 exe）。**裁掉了顶部黄条**「Audio input is muted to avoid feedback loop」—— 那是独立版没有输入设备时的运行时提示，不是产品界面。裁剪只去掉 39–84 行，其余未动 |
 
-⚠️ **ROLL 和 MATCH 抓出来是空的**（没音符、没加载 wav），所以没上页 —— 空的界面看起来像没做完。
+⚠️ **FX 独立版窗口比内容矮**：100% 缩放下窗口 1593×1024，dock 最下面一行旋钮标签被窗口边切掉
+（75% 下同样比例）。截图里能看出来，属产品侧的版面问题，未在站点侧修图掩盖。
+
+⚠️ **ROLL 和 TRANSCRIBE 抓出来是空的**（没音符、没加载 wav），所以没上页 —— 空的界面看起来像没做完。
+
+### 2026-11-23 这一轮怎么抓的
+
+`tools/shoot_tabs.py` 只做「设 `ERRA_SYNTH_TAB` → 起进程 → 拍」，这一轮另写了一个
+仓库外的 `shots_custom.py` 补三件事：
+
+1. **临时把 `%APPDATA%\ErraSynth\settings.json` 的 `uiScale` 设成 1.0**（ERA 日常是 0.75，
+   75% 抓出来是 1196×831，站上的图要 1593×1094 那一档），跑完拷回原文件 —— 用户的缩放设置
+   不该被截图脚本留下痕迹。
+2. **通过控制口把预设换成 `Cat Meow`**（`Client.import_preset`）。否则标题栏会留着上一次测试
+   留下的 `_rt_save`，放在首页上像没收拾。
+3. **打开六块踏板**（`chorus_on` / `delay_on` / `distortion_on` / `eq_on` / `flanger_on` /
+   `phaser_on`）。出厂预设默认全 BYPASS，整板空框拍出来什么都看不见。
+
+**★ 句柄坑**：JUCE 在应用 `uiScale` 时会重建 peer，**第一把 HWND 之后永远 `visible=0`** ——
+`findWindow` 在 2 秒时就能返回一个句柄，然后 `waitForWindow` 等 20 秒报
+`no window frame ... (visible=0 iconic=0)`，看起来像桌面被锁，其实是拿错了句柄。
+做法：每秒**重新枚举**，直到某个句柄 `IsWindowVisible` 且 `windowRect` 非零再拍。
 要用它们得先准备好素材（预设里带 pattern / 一个测试 wav）。
 
 ⚠️ 抓图工具**要求桌面处于解锁可见状态** —— 锁屏/切走时 DWM 不给窗口帧，会失败并报

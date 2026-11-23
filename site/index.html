@@ -282,6 +282,7 @@ footer a:hover{color:var(--ink)}
     </a>
     <nav>
       <a href="#pages" data-zh="十个页面">Pages</a>
+      <a href="#fx" data-zh="FX 版">FX</a>
       <a href="#control" data-zh="控制接口">Control</a>
       <a href="#inside" data-zh="内部">Inside</a>
       <a href="#licence" data-zh="许可证">Licence</a>
@@ -378,9 +379,9 @@ footer a:hover{color:var(--ink)}
       <p data-zh="录一段、裁好、拖进 SAMPLE。">Record a phrase, trim it, drop it into SAMPLE.</p>
     </div>
     <div class="pg">
-      <span class="k">09 · MATCH</span>
-      <h3 data-zh="拖一个 wav 进来">Drop a wav in</h3>
-      <p data-zh="分析一个音频文件，反推出一套能靠近它的合成器设置。">Analyse an audio file and work back toward a patch that approaches it.</p>
+      <span class="k">09 · TRANSCRIBE</span>
+      <h3 data-zh="录音进来，音符出来">A wav in, notes out</h3>
+      <p data-zh="在波形上框出要的那一段，按一下，里面的音符就写进钢琴卷帘的当前两小节。复音，本地跑。">Frame the part you want on the waveform, press transcribe, and its notes land in the piano roll — polyphonic, and it runs locally.</p>
     </div>
     <div class="pg">
       <span class="k">10 · PRESETS</span>
@@ -392,6 +393,47 @@ footer a:hover{color:var(--ink)}
   <p class="cap" data-zh="十页就是标签栏的全部，没有别的入口。AI 排第一，因为把乐器交给 agent 是这件事的起点。今天这十页上的每一项，也都能从控制口调到。">Those ten are the whole tab bar — there is no other door in. AI sits first because handing the
     instrument to an agent is where this started. And every one of them is also reachable from
     the control port today.</p>
+</div></section>
+
+<!-- ====================== SECOND PRODUCT: FX ====================== -->
+<section id="fx"><div class="wrap">
+  <h2 data-zh="同一台引擎，没有振荡器">The same engine, without the oscillators</h2>
+  <p class="lead" data-zh="ErraSynth FX 是同一份源码长出来的第二个产品：挂在宿主的插入槽上，处理<b>别人</b>发出的声音。没有振荡器、没有 voice、没有 SAMPLE / ROLL / REC，标签栏只剩四页 —— 但背后是同一套效果链和同一个模块机架。">
+    ErraSynth FX is the second product built from the same source: put it on an insert and it
+    processes sound something else is making. No oscillators, no voices, no SAMPLE, ROLL or REC —
+    four pages left in the tab bar, and behind them the same effect chain and the same module rack.
+  </p>
+
+  <div class="grid2">
+    <div class="card">
+      <h3 data-zh="留下的四页">Four pages, and why those</h3>
+      <ul class="ticks">
+        <li data-zh="<b>FX</b> —— 十块踏板原样都在：chorus、compressor、delay、distortion、EQ、filter、flanger、phaser、reverb、shift"><b>FX</b> — the same ten pedals, unchanged: chorus, compressor, delay, distortion, EQ, filter, flanger, phaser, reverb, shift</li>
+        <li data-zh="<b>MODULES</b> —— 四个出厂模块和你自己写的 wasm 模块，照样进机架"><b>MODULES</b> — the four factory modules and your own wasm ones still go in the rack</li>
+        <li data-zh="<b>MATRIX</b> —— LFO、包络、随机源改为调制别人的音频：滤波扫、颤音、跟着节拍的失真"><b>MATRIX</b> — LFOs, envelopes and random sources now move someone else's audio: filter sweeps, tremolo, distortion that follows the beat</li>
+        <li data-zh="<b>PRESETS</b> —— 与合成器共用同一个预设库。读一个完整合成器预设时，只有效果那部分生效"><b>PRESETS</b> — the same preset library as the synth. Load a full synth preset and only its effect half takes</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 data-zh="两个安装包，两个产品">Two installers, two products</h3>
+      <ul class="ticks">
+        <li data-zh="FX 有自己的安装器和自己的 Add/Remove 条目 —— 卸掉一个，另一个毫发无损"><b>FX has its own installer and its own Add/Remove entry</b> — removing one leaves the other untouched</li>
+        <li data-zh="格式与合成器一致：Standalone、VST3、VST2；macOS 是 Standalone、VST3、AU"><b>The same formats as the synth</b>: standalone, VST3 and VST2 — and standalone, VST3 and AU on macOS</li>
+        <li data-zh="<code>Modules\</code> 与 <code>mascots\</code> 仍然待在程序旁边。FX 不需要 <code>models\</code>，也不需要 ONNX runtime —— 它没有 TRANSCRIBE 页"><b><code>Modules\</code> and <code>mascots\</code> still sit beside the binary.</b> FX needs neither <code>models\</code> nor the ONNX runtime — it has no TRANSCRIBE page</li>
+        <li data-zh="存出来的是同一个 <code>.errapreset</code>，里面天然只有效果参数：FX 里存的东西，合成器打开就是接上了那条效果链"><b>It saves the same <code>.errapreset</code></b>, which naturally holds only effect parameters — open one in the synth and you get that same chain, plugged in</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="shot" style="margin-top:clamp(32px,4vw,52px)">
+    <div class="frame">
+      <img src="assets/shot-fx-product.png"
+           data-zh-alt="ErraSynth FX 的独立版界面：只有 FX、MODULES、MATRIX、PRESETS 四页，十块踏板排在同一块板上。"
+           alt="ErraSynth FX running on its own: four tabs — FX, MODULES, MATRIX, PRESETS — with the ten pedals on one board.">
+    </div>
+    <p class="cap" data-zh="独立版 ErraSynth FX。标签栏只有四页，因为它不需要弹音符 —— 它要的是输入。">
+      ErraSynth FX on its own. Four tabs, because it does not play notes — it needs input.</p>
+  </div>
 </div></section>
 
 <!-- ======================= DRIVE IT FROM CODE ======================= -->
@@ -499,12 +541,14 @@ positional arguments:
     <div class="card">
       <h3 data-zh="周边">Around it</h3>
       <ul class="ticks">
-        <li data-zh="<b>十页都在标签栏里</b> —— AI、OSC、SAMPLE、FX、MODULES、MATRIX、ROLL、REC、MATCH、PRESETS，点一下就到"><b>Ten pages in the tab bar</b> — AI, OSC, SAMPLE, FX, MODULES, MATRIX, ROLL, REC, MATCH and PRESETS, one click apart</li>
+        <li data-zh="<b>十页都在标签栏里</b> —— AI、OSC、SAMPLE、FX、MODULES、MATRIX、ROLL、REC、TRANSCRIBE、PRESETS，点一下就到"><b>Ten pages in the tab bar</b> — AI, OSC, SAMPLE, FX, MODULES, MATRIX, ROLL, REC, TRANSCRIBE and PRESETS, one click apart</li>
         <li data-zh="<b>AI 页面</b> —— 填自己的 key 指向任意 OpenAI 兼容端点，它会读取并修改任意参数、连接调制矩阵"><b>An AI page</b> — point it at an OpenAI-compatible endpoint with your own key, and it reads and changes any parameter and wires the modulation matrix</li>
         <li data-zh="<b>ROLL</b> —— 钢琴卷帘，整个 pattern 也能从控制口读写"><b>ROLL</b> — a piano roll, and the whole pattern reads and writes over the control port</li>
-        <li data-zh="<b>MATCH</b> —— 拖入一个 wav，分析后反推一套靠近它的设置"><b>MATCH</b> — drop in a wav, and work back toward a patch that approaches it</li>
+        <li data-zh="<b>TRANSCRIBE</b> —— 拖一个 wav 进来，框出要的那一段，它把里面的音符写进钢琴卷帘"><b>TRANSCRIBE</b> — drop in a wav, frame the part you want, and its notes land in the piano roll</li>
         <li data-zh="<b>REC</b> —— 录下合成器正在播放的声音，裁剪后把片段拖进 SAMPLE"><b>REC</b> — capture what the synth is playing, trim the clip, drag it into SAMPLE</li>
-        <li data-zh="<b>用户模块</b> —— 把 DSP 模块写成一个 wasm 文件，它就会出现在模块机架里"><b>User modules</b> — write a DSP module as a wasm file and it appears in the module rack</li>
+        <li data-zh="<b>四个出厂模块</b> —— color_machine、duck_shape、glitch_crush、lofi_tape，装上就在模块机架里"><b>Four factory modules</b> — color_machine, duck_shape, glitch_crush and lofi_tape are in the rack on install</li>
+        <li data-zh="<b>用户模块</b> —— 把自己写的 DSP 编成 wasm 文件放进去，它出现在同一个机架里；那四个出厂模块走的也是这条口"><b>User modules</b> — compile your own DSP to a wasm file and it lands in that same rack; the four factory ones come through the same door</li>
+        <li data-zh="<b>两个角色</b> —— Bobo 和 Pip 随包带着，首次运行复制到 <code>Documents\ErraSynth\Mascots</code>，是能改也能删的普通文件：一个 <code>mascot.json</code> 加逐帧 png"><b>Two characters</b> — Bobo and Pip ship with it and are copied into <code>Documents\ErraSynth\Mascots</code> on first run as ordinary files you can edit or delete: a <code>mascot.json</code> and a folder of frame pngs</li>
         <li data-zh="<b>界面缩放</b> —— 五档，100% 到 200%，整个窗口生效"><b>UI scaling</b> — five steps from 100% to 200%, applied to the whole window</li>
         <li data-zh="<b>运行时 852 个控制项</b>，每一个都能从外部寻址"><b>852 controls at runtime</b>, every one of them addressable from outside</li>
         <li data-zh="可读 <b>Serum 1、Serum 2 和 vital preset</b> —— 解析成真实的引擎状态，不采样、不近似">Reads <b>Serum 1, Serum 2 and vital presets</b> — parsed into real engine state, not sampled and not approximated</li>
@@ -569,10 +613,11 @@ positional arguments:
 <!-- ============================ DOWNLOAD ============================ -->
 <section id="download"><div class="wrap">
   <h2 data-zh="内测">Beta</h2>
-  <p class="lead" data-zh="安装包现在还没挂在这一页上 —— Windows 的包发在 QQ 群里，macOS 由仓库里的一键脚本构建。公开发布之后这一块才会换成直链。">
-    The package is not served from this page yet — the Windows build goes out in a QQ group, and
-    macOS comes from the one-command script in the repo. This block becomes a direct link once the
-    public release happens.
+  <p class="lead" data-zh="安装包现在还没挂在这一页上 —— 合成器和 FX 两个安装器都发在 QQ 群里。macOS 版已经在真机上编出来跑过（Standalone / VST3 / AU），包同样在群里。公开发布之后这一块才会换成直链。">
+    The packages are not served from this page yet — both installers, the synth and FX, go out in
+    the QQ group. The macOS build has been compiled and run on real hardware (standalone, VST3 and
+    AU), and that package lives in the group too. This block becomes a direct link once the public
+    release happens.
   </p>
 
   <div class="dl">
@@ -580,9 +625,9 @@ positional arguments:
       <span class="tag" data-zh="内测渠道">closed beta</span>
       <h3 style="margin:0 0 6px" data-zh="加 QQ 群取包">Join the group to get the build</h3>
       <p class="num">1098376974</p>
-      <p class="cap" style="margin-top:0" data-zh="在 QQ 里搜这个号码加入。群文件里有 Windows 包和安装说明；macOS 的构建步骤也在群里。">
-        Search that number in QQ. The files carry the Windows build and how to install it; the
-        macOS build steps are in there too.</p>
+      <p class="cap" style="margin-top:0" data-zh="在 QQ 里搜这个号码加入。群文件里有合成器与 FX 两个安装器，还有安装说明；macOS 的包也在里面。">
+        Search that number in QQ. The files carry both installers — synth and FX — with install
+        notes, and the macOS package too.</p>
       <div class="row">
         <button type="button" class="btn primary" data-copy="1098376974"
                 data-zh="复制群号">Copy group number</button>
@@ -592,11 +637,11 @@ positional arguments:
 
     <div>
       <table>
-        <tr><th data-zh="版本">Version</th><td>0.4.0 <span style="color:var(--ink-3)">(b33fad9)</span></td></tr>
-        <tr><th data-zh="Windows 包">Windows build</th><td><code>ErraSynth_Setup_v0.4.0_b33fad9.exe</code></td></tr>
-        <tr><th data-zh="体积 · md5">Size · md5</th><td>22.7 MB<br><code>md5 0a5ec8eb2743c9943a07af2ab925d2fd</code></td></tr>
+        <tr><th data-zh="版本">Version</th><td>0.4.0 <span style="color:var(--ink-3)">(f870fa2)</span></td></tr>
+        <tr><th data-zh="合成器 · Windows 包">Synth · Windows build</th><td><code>ErraSynth_Setup_v0.4.0_f870fa2.exe</code><br>36.1 MB · md5 <code>cc65ccc81f1dc124d1d4662c2dfea892</code></td></tr>
+        <tr><th data-zh="FX · Windows 包">FX · Windows build</th><td><code>ErraSynth_FX_Setup_v0.4.0_f870fa2.exe</code><br>22.7 MB · md5 <code>c4f92788ed4c95fe5ea3d3286b55fb94</code></td></tr>
         <tr><th data-zh="Windows 格式">Windows formats</th><td>Standalone / VST3 / VST2</td></tr>
-        <tr><th data-zh="macOS 格式">macOS formats</th><td>Standalone / VST3 / AU</td></tr>
+        <tr><th data-zh="macOS 包">macOS build</th><td>Standalone / VST3 / AU <span data-zh="（在 QQ 群里）" style="color:var(--ink-3)">(in the QQ group)</span></td></tr>
         <tr><th data-zh="平台">Platforms</th><td>Windows 10 / 11 · macOS (Intel / Apple Silicon)</td></tr>
         <tr><th data-zh="许可证">Licence</th><td>GPLv3</td></tr>
         <tr><th data-zh="控制项">Controls</th><td>852 <span data-zh="个（运行时）">at runtime</span><br>
@@ -612,10 +657,10 @@ positional arguments:
     blocks the first launch — allow it under <b>System Settings → Privacy &amp; Security</b> and
     open anyway. Signing is planned, not done; both notes go away when it lands.
   </div>
-  <div class="note" data-zh="<b>群里拿到的包，对一下 md5。</b>上面那串就是当前这一版的值 —— 对不上说明文件没传完整，或者不是我们发的。Linux 目前没有构建。">
-    <b>Check the md5 of whatever the group hands you.</b> The string above is this build's value —
-    if it does not match, the file was truncated or did not come from us.
-    Linux has no build yet.
+  <div class="note" data-zh="<b>群里拿到的包，对一下 md5。</b>上面那两串分别是合成器和 FX 这一版的值 —— 对不上说明文件没传完整，或者不是我们发的。Linux 目前没有构建。">
+    <b>Check the md5 of whatever the group hands you.</b> The two strings above are this
+    build's synth and FX values — if one does not match, the file was truncated or did not come
+    from us. Linux has no build yet.
   </div>
   <div class="note" data-zh="<b>Serum 是 Xfer Records 的商标。</b>ErraSynth 与 Xfer Records 没有关联，也未获其背书，且不附带任何 Xfer 的代码或内容。Preset 导入是一项独立的互操作性功能；preset 仍归其作者所有。">
     <b>Serum is a trademark of Xfer Records.</b> ErraSynth is not affiliated with or endorsed by
@@ -629,7 +674,7 @@ positional arguments:
 <footer><div class="wrap">
   <div class="row">
     <img class="footmark" src="assets/logo.png" width="57" height="30" alt="">
-    <span data-zh="ErraSynth 0.4.0 · 构建于 2026-10-24 · b33fad9">ErraSynth 0.4.0 · built 2026-10-24 · b33fad9</span>
+    <span data-zh="ErraSynth 0.4.0 · 构建于 2026-11-23 · f870fa2">ErraSynth 0.4.0 · built 2026-11-23 · f870fa2</span>
     <a href="#licence" data-zh="许可证">Licence</a>
     <a href="#control" data-zh="控制接口">Control interface</a>
     <a href="#download" data-zh="内测">Beta</a>

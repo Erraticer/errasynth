@@ -76,9 +76,14 @@ def parse_acceptance():
 
 
 INSTALLER_RE = re.compile(r"^ErraSynth_Setup_v(.+?)_([0-9a-f]{7,40})\.exe$")
+#  The FX product has its own installer with its own Add/Remove entry, built from
+#  the same commit but packaged separately (pack-release: two products, two
+#  installers).  It is matched separately so a missing FX package can never be
+#  papered over with the synth's numbers.
+FX_INSTALLER_RE = re.compile(r"^ErraSynth_FX_Setup_v(.+?)_([0-9a-f]{7,40})\.exe$")
 
 
-def newest_installer():
+def newest_installer(pattern=INSTALLER_RE):
     """The newest package in `releases/`, with the version and commit in its name.
 
     Anchored to the artefact rather than to HEAD, because a download page has to
@@ -91,7 +96,7 @@ def newest_installer():
         return None
     found = []
     for name in os.listdir(rel):
-        m = INSTALLER_RE.match(name)
+        m = pattern.match(name)
         if m and "_dirty" not in name:
             path = os.path.join(rel, name)
             found.append((os.path.getmtime(path), path, m.group(1), m.group(2)))
@@ -194,6 +199,25 @@ def build(check_only):
               f"{head}. The page describes the package, since that is what a "
               f"visitor downloads.", file=sys.stderr)
 
+    fx_pkg = newest_installer(FX_INSTALLER_RE)
+    if fx_pkg is None:
+        print("FAIL: no ErraSynth_FX_Setup_*.exe in releases/ -- the FX section "
+              "would advertise a product nobody can install", file=sys.stderr)
+        return 1
+    fx_exe, fx_version, fx_commit = fx_pkg
+    if fx_version != facts["version"]:
+        print(f"FAIL: {os.path.basename(fx_exe)} is v{fx_version} but facts.json "
+              f"says {facts['version']}", file=sys.stderr)
+        return 1
+    fx_nbytes = os.path.getsize(fx_exe)
+    fx_inst = {"name": os.path.basename(fx_exe), "size": human(fx_nbytes),
+               "bytes": f"{fx_nbytes:,}",
+               "md5": hashlib.md5(open(fx_exe, "rb").read()).hexdigest()}
+    if fx_commit != commit:
+        print(f"note: the FX package is {fx_version} @ {fx_commit} while the synth "
+              f"package is @ {commit}; the page lists both names as they are.",
+              file=sys.stderr)
+
     vals = {
         "PRODUCT": facts["product"],
         "SITE_URL": site_url,
@@ -218,6 +242,10 @@ def build(check_only):
         "INSTALLER_SIZE": inst["size"],
         "INSTALLER_BYTES": inst["bytes"],
         "INSTALLER_MD5": inst["md5"],
+        "FX_INSTALLER_NAME": fx_inst["name"],
+        "FX_INSTALLER_SIZE": fx_inst["size"],
+        "FX_INSTALLER_BYTES": fx_inst["bytes"],
+        "FX_INSTALLER_MD5": fx_inst["md5"],
     }
 
     # Every *.template.html in site/ renders to the matching *.html, and all of

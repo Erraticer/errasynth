@@ -62,7 +62,7 @@ python site/deploy.py --root release   # 根页 = 落地页（index.html）
 
 它做四件事：跑一遍 `build.py`、把选中的页面复制成 `_dist/index.html`、
 **只**复制被引用的图片（孤儿截图不传）、写 `_headers` 与 `robots.txt`。
-产出 `_dist/` ≈ **0.74 MB / 11 个文件**，外加一个 `_dist.zip`（733 KB）供拖拽上传。
+产出 `_dist/` ≈ **1.0 MB / 14 个文件**（11-23 起多了一张 FX 独立版截图），外加一个 `_dist.zip`（约 1.0 MB）供拖拽上传。
 
 ### 方式 A：控制台拖拽（不需要 Node、不需要 token）
 
@@ -83,7 +83,7 @@ python site/deploy.py --root release   # 根页 = 落地页（index.html）
 4. **Get started** 页两张卡，选下面那张 **Drag and drop your files** →
    点它右边的 **Get started**（上面那张 Import an existing Git repository 别点，仓库是私有的）
 5. 项目名填 `errasynth`（决定子域：`errasynth.pages.dev`）
-6. 拖 **`site/_dist.zip`**（`deploy.py` 自动打的包，733 KB）—— zip 里面
+6. 拖 **`site/_dist.zip`**（`deploy.py` 自动打的包，约 1.0 MB）—— zip 里面
    `index.html` 就在根，不会踩到路径坑
 7. **Deploy site** → `https://errasynth.pages.dev`
 

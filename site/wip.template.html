@@ -248,12 +248,12 @@ footer a:hover{color:var(--ink)}
 <div class="wrap hero">
   <p class="chip"><i></i><span data-zh="内测中 · {{PLATFORMS}} · {{LICENCE}}">Closed beta · {{PLATFORMS}} · {{LICENCE}}</span></p>
   <h1 data-zh="{{PRODUCT}} 正在小范围内测。">{{PRODUCT}} is in closed beta.</h1>
-  <p class="sub" data-zh="一台免费开源的合成器：三个振荡器、采样回放、十块踏板、一个调制矩阵、钢琴卷帘，还有 {{MODULE_SLOTS}} 个槽位可以放你自己写的 wasm 模块。全部 {{CONTROLS}} 个控制项挂在本地 socket 上，所以脚本或 agent 也能直接演奏它。Windows 的包已经在 QQ 群里发，macOS 用仓库里的一键脚本构建，公开发布还没开始。">
+  <p class="sub" data-zh="一台免费开源的合成器：三个振荡器、采样回放、十块踏板、一个调制矩阵、钢琴卷帘，还有 {{MODULE_SLOTS}} 个槽位可以放你自己写的 wasm 模块。全部 {{CONTROLS}} 个控制项挂在本地 socket 上，所以脚本或 agent 也能直接演奏它。包里还带一个纯效果器版 ErraSynth FX。Windows 与 macOS 的包都在 QQ 群里，公开发布还没开始。">
     A free, open-source synthesizer: three oscillators, sample playback, ten pedals, a modulation
     matrix, a piano roll, and {{MODULE_SLOTS}} slots for wasm modules you write yourself. All
     {{CONTROLS}} of its controls sit on a local socket, so a script or an agent can play it too.
-    The Windows build is going out in a QQ group right now, macOS comes from a one-command script
-    in the repo, and the public release has not happened yet.
+    The same folder carries ErraSynth FX, the effects-only build. Windows and macOS packages are
+    both going out in the QQ group right now, and the public release has not happened yet.
   </p>
   <div class="cta-row">
     <a class="btn primary" href="#beta" data-zh="加入内测 · QQ 群 {{QQ_GROUP}}">Join the beta · QQ {{QQ_GROUP}}</a>
@@ -279,9 +279,10 @@ footer a:hover{color:var(--ink)}
 <!-- ============================ BETA ============================ -->
 <section id="beta"><div class="wrap">
   <h2 data-zh="内测在 QQ 群里">The beta lives in a QQ group</h2>
-  <p class="lead" data-zh="Windows 的包发在群里 —— 人少、能直接对话、出问题当场能问。macOS 走仓库里的一键构建脚本，要试的在群里说一声。">
-    The Windows build goes out in a group, because a small group can talk back. macOS is built
-    from one script in the repo — say so in the group if you want to try that path.
+  <p class="lead" data-zh="两个安装器（合成器与 FX）都发在群里 —— 人少、能直接对话、出问题当场能问。macOS 版已经在真机上编出来跑过（Standalone / VST3 / AU），包也在群里。">
+    Both installers — the synth and FX — go out in a group, because a small group can talk back.
+    The macOS build has been compiled and run on real hardware (standalone, VST3, AU), and that
+    package is in the group too.
   </p>
 
   <div class="beta-grid">
@@ -289,9 +290,9 @@ footer a:hover{color:var(--ink)}
       <span class="tag" data-zh="内测渠道">closed beta</span>
       <h3 style="margin:0" data-zh="QQ 群号">QQ group</h3>
       <p class="num">{{QQ_GROUP}}</p>
-      <p class="cap" style="margin-top:0" data-zh="在 QQ 里搜这个号码加入。群文件里有 Windows 包和安装说明，macOS 的构建步骤也在群里，装之前先看群公告。">
-        Search that number in QQ. The group's files carry the Windows build and how to install it;
-        the macOS build steps are in there too. Read the pinned notice before installing.</p>
+      <p class="cap" style="margin-top:0" data-zh="在 QQ 里搜这个号码加入。群文件里有合成器与 FX 两个安装器、安装说明，还有 macOS 的包，装之前先看群公告。">
+        Search that number in QQ. The group's files carry both installers — synth and FX — with
+        install notes and the macOS package. Read the pinned notice before installing.</p>
       <div class="row">
         <button type="button" class="btn primary" data-copy="{{QQ_GROUP}}"
                 data-zh="复制群号">Copy group number</button>
@@ -333,7 +334,7 @@ footer a:hover{color:var(--ink)}
       <td><span class="pill on" data-zh="已能跑">working</span></td>
     </tr>
     <tr>
-      <th data-zh="十个页面 —— AI、OSC、SAMPLE、FX、MODULES、MATRIX、ROLL、REC、MATCH、PRESETS">Ten pages — AI, OSC, SAMPLE, FX, MODULES, MATRIX, ROLL, REC, MATCH, PRESETS</th>
+      <th data-zh="十个页面 —— AI、OSC、SAMPLE、FX、MODULES、MATRIX、ROLL、REC、TRANSCRIBE、PRESETS">Ten pages — AI, OSC, SAMPLE, FX, MODULES, MATRIX, ROLL, REC, TRANSCRIBE, PRESETS</th>
       <td><span class="pill on" data-zh="已能跑">working</span></td>
     </tr>
     <tr>
@@ -353,6 +354,14 @@ footer a:hover{color:var(--ink)}
       <td><span class="pill on" data-zh="已能跑">working</span></td>
     </tr>
     <tr>
+      <th data-zh="出厂模块 —— 四个随包，和用户自己写的 wasm 走同一条口">Factory modules — four ship in the box, through the same door as your own wasm</th>
+      <td><span class="pill on" data-zh="已能跑">working</span></td>
+    </tr>
+    <tr>
+      <th data-zh="角色系统 —— Bobo 和 Pip 随包，落在 Documents 里，是能改的普通文件">Characters — Bobo and Pip land in Documents as ordinary, editable files</th>
+      <td><span class="pill on" data-zh="已能跑">working</span></td>
+    </tr>
+    <tr>
       <th data-zh="Preset 导入 —— Serum 1 / Serum 2 / vital">Preset import — Serum 1, Serum 2, vital</th>
       <td><span class="pill on" data-zh="已能跑">working</span></td>
     </tr>
@@ -361,8 +370,12 @@ footer a:hover{color:var(--ink)}
       <td><span class="pill on" data-zh="内测可装">in the beta</span></td>
     </tr>
     <tr>
+      <th data-zh="{{PRODUCT}} FX —— 同一引擎的独立效果器，四个页面，自己的安装器">ErraSynth FX — the same engine as an effect, four pages, its own installer</th>
+      <td><span class="pill on" data-zh="内测可装">in the beta</span></td>
+    </tr>
+    <tr>
       <th data-zh="macOS 构建（Standalone / VST3 / AU）">macOS build — standalone, VST3, AU</th>
-      <td><span class="pill mid" data-zh="一键脚本">one script</span></td>
+      <td><span class="pill on" data-zh="真机编过">built on a Mac</span></td>
     </tr>
     <tr>
       <th data-zh="代码签名 / 公证">Code signing and notarisation</th>
@@ -421,13 +434,38 @@ footer a:hover{color:var(--ink)}
     <div class="card">
       <span class="tag">workflow</span>
       <h3 data-zh="把声音搬来搬去">Moving sound around</h3>
-      <p data-zh="REC 录下正在响的声音、裁好直接进 SAMPLE；MATCH 拖一个 wav 进来，反推一套靠近它的设置；ROLL 里写 pattern，整段也能从控制口读写；PRESETS 能读 Serum 1、Serum 2 和 vital 的文件。">
-        REC captures what is sounding and drops the trimmed clip into SAMPLE; MATCH takes a wav and
-        works back toward a patch that approaches it; ROLL writes patterns that also read and
-        write over the control port; PRESETS reads Serum 1, Serum 2 and vital files.
+      <p data-zh="REC 录下正在响的声音、裁好直接进 SAMPLE；TRANSCRIBE 拖一个 wav 进来，框出要的那一段，按一下就把里面的音符写进钢琴卷帘；ROLL 里写 pattern，整段也能从控制口读写；PRESETS 能读 Serum 1、Serum 2 和 vital 的文件。">
+        REC captures what is sounding and drops the trimmed clip into SAMPLE; TRANSCRIBE takes a wav,
+        you frame the part you want, and its notes go into the piano roll; ROLL writes patterns that
+        also read and write over the control port; PRESETS reads Serum 1, Serum 2 and vital files.
       </p>
     </div>
   </div>
+
+  <div class="note" data-zh="<b>四个出厂模块。</b>color_machine、duck_shape、glitch_crush、lofi_tape 已经在机架里 —— 它们和你自己写的 wasm 走同一条口，没有“官方特供”的第二套。<b>两个角色。</b>Bobo 和 Pip 第一次运行时被复制到 <code>Documents\ErraSynth\Mascots</code>，一个 <code>mascot.json</code> 加逐帧 png；改一帧，它当场就换。">
+    <b>Four factory modules.</b> color_machine, duck_shape, glitch_crush and lofi_tape are already in
+    the rack — they come through the same door as your own wasm, with no second "official" path.
+    <b>Two characters.</b> On first run Bobo and Pip are copied into
+    <code>Documents\ErraSynth\Mascots</code> as a <code>mascot.json</code> plus frame pngs; change a
+    frame and it changes on the spot.
+  </div>
+
+  <div class="note" data-zh="<b>同一个包里还有第二个产品。</b>{{PRODUCT}} FX 是同一台引擎的纯效果器：没有振荡器、没有 voice，四个页面（FX / MODULES / MATRIX / PRESETS），自己的安装器和自己的 Add/Remove 条目。">
+    <b>A second product rides in the same folder.</b> {{PRODUCT}} FX is the same engine as an effect:
+    no oscillators, no voices, four pages (FX, MODULES, MATRIX, PRESETS), its own installer and its
+    own Add/Remove entry.
+  </div>
+
+  <figure style="margin:clamp(28px,3.4vw,40px) 0 0">
+    <div class="frame">
+      <img src="assets/shot-fx-product.png"
+           data-zh-alt="{{PRODUCT}} FX 的独立版界面：标签栏只有 FX、MODULES、MATRIX、PRESETS 四页，十块踏板排在同一块板上，下面是选中踏板的详情、包络、LFO 与随机源。"
+           alt="{{PRODUCT}} FX on its own: four tabs — FX, MODULES, MATRIX, PRESETS — the ten pedals on one board, with the selected pedal's detail, envelopes, LFOs and random sources below.">
+    </div>
+    <figcaption data-zh="{{PRODUCT}} FX 独立版 —— 四页，因为它不弹音符，它要的是输入。">
+      {{PRODUCT}} FX on its own — four pages, because it does not play notes; it needs input.
+    </figcaption>
+  </figure>
 
   <div class="ab">
     <figure>
@@ -442,13 +480,13 @@ footer a:hover{color:var(--ink)}
     </figure>
     <figure>
       <div class="frame">
-        <img src="assets/shot-rec.png"
-             data-zh-alt="{{PRODUCT}} 编辑器在 REC 页面：REC / OUT / IN 的源选择、3s / 5s / 10s 长度档、TO SAMPLE 按钮，下面是已录到的一段波形。"
-             alt="{{PRODUCT}}'s editor on the REC page: source buttons for REC, OUT and IN, length picks of 3s, 5s and 10s, a TO SAMPLE button, and a captured waveform below.">
+        <img src="assets/shot-presets.png"
+             data-zh-alt="{{PRODUCT}} 的 PRESETS 页面：左边是文件夹树，中间是预设表（名称、风格、文件夹、作者、日期、来源库），下面一行显示已加载的预设，总计 3,775 / 4,401 条。"
+             alt="{{PRODUCT}}'s PRESETS page: a folder tree on the left, a preset table in the middle with name, style, folder, author, date and source library, and the loaded preset below — 3,775 of 4,401.">
       </div>
-      <figcaption data-zh="REC 页面 —— 录 OUT（它正在响的声音）或 IN（外部输入），选好长度，裁完直接 TO SAMPLE。">
-        The REC page — record OUT, what the synth is playing, or IN, an external source; pick a
-        length, trim it, and send it straight to SAMPLE.
+      <figcaption data-zh="PRESETS 页面 —— 一次列到底，标着每条来自哪个库。ErraSynth、vital、Serum 的文件在同一个列表里。">
+        The PRESETS page — one list, each entry marked with the library it came from. ErraSynth,
+        vital and Serum files sit in the same table.
       </figcaption>
     </figure>
   </div>
@@ -484,10 +522,11 @@ footer a:hover{color:var(--ink)}
     </ul>
   </div>
 
-  <div class="note" data-zh="<b>两个平台，都不是从商店来的。</b>Windows 的包在群里，macOS 由仓库里的一键脚本产 VST3 + AU + standalone；两边都还没签名 —— 页面照实说，而不是含糊地暗示相反。{{PLATFORMS_UNAVAILABLE}} 还没有构建。">
-    <b>Two platforms, neither from a store.</b> The Windows build comes from the group; macOS is
-    produced by the one script in the repo (VST3 + AU + standalone). Neither is signed — this page
-    says so rather than quietly implying otherwise. {{PLATFORMS_UNAVAILABLE}} has no build yet.
+  <div class="note" data-zh="<b>两个平台，都不是从商店来的。</b>Windows 的包在群里；macOS 版由仓库里的脚本构建，已经在真机上编出来跑过（VST3 + AU + standalone）。两边都还没签名 —— 页面照实说，而不是含糊地暗示相反。{{PLATFORMS_UNAVAILABLE}} 还没有构建。">
+    <b>Two platforms, neither from a store.</b> The Windows build comes from the group; the macOS
+    one is produced by the script in the repo and has been compiled and run on real hardware
+    (VST3 + AU + standalone). Neither is signed — this page says so rather than quietly implying
+    otherwise. {{PLATFORMS_UNAVAILABLE}} has no build yet.
   </div>
 </div></section>
 
