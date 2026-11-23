@@ -720,6 +720,47 @@ pitch_bend / bent_midi_ / 64 个连接处理器）从 `addProcessor` 改 `addGlo
 `ModDropTarget` 接线和 `isModulationDestination` 已经读通（`getMonoModulations()`
 会合并子模块，rack 的 64 个目标可见），但「读通」不等于「拖得动」。
 
+### 12-7 旋钮读数不跟 LFO —— `drivenControlValue()` 的「无音符回退」在 FX 里永远成立
+
+12-6 修完之后 LFO 真的在扫了（面板在动、调制带在画、声音在变），但 **旋钮上的数字
+一动不动**。这不是调制没生效，是**读数函数把结果扔掉了**。
+
+根因是一行，在 `Source/PluginProcessor.cpp` 的 `drivenControlValue()`：
+
+```cpp
+if (voices <= 0.0f)          // "没有音符 ⇒ mono 链不再重算 ⇒ 读数是陈的"
+    return fallback;         //  ⇒ 返回拨盘值
+```
+
+这道门是给合成器写的：最后一个音符松手之后，mono 链停止重算那个槽，buffer 里永远
+留着 LFO 最后的值（实测 `distortion_drive` 在松键 8 秒后还读 32.77，而拨盘是 12）。
+但 **FX 引擎从不创建音符**，`num_voices` 恒为 0 ⇒ 这道门在 FX 里**每一帧**都成立，
+于是每帧都返回 `fallback`（= 拨盘值）。
+
+而 `drivenControlValue()` 正是每个旋钮每帧调用的那一个函数
+（`ui/ControlWidgets.h:49` `engineDrivenValue` ← `KnobCell::syncFromEngine`），
+所以「旋钮不跟」= 这一行，不是引擎、不是拖拽、也不是绘制。
+
+改法：这条门加 `#if !ERRA_FX_ONLY`（`Source/PluginProcessor.cpp`，注释写在原地）。
+FX 里没有「最后一个音符松手」这个事件，mono 链每个块都在跑，读数永远是新的，
+陈化前提不成立。
+
+实测（`_ws/_fx_driven_probe.py`，读的就是 `drivenControlValue` 的返回值）：
+
+| 组 | 目标 | 改前 | 改后 |
+|---|---|---|---|
+| A 音频率 | `distortion_drive`（接了 lfo_1） | 恒等于 raw（0.300） | **-6.913 .. 7.343，spread 14.256，15 个不同值** |
+| B 控制率 | `chorus_dry_wet`（接了 lfo_2） | 恒等于 raw（0.500） | **0.382 .. 0.592，spread 0.210** |
+| C 未调制 | reverb / compressor_attack / delay / flanger / phaser 的 dry_wet | — | **driven == raw，五条全等**（防「关掉门之后控制率读成 0」的回归） |
+
+UI 层同样有证据（`_ws/_fx_driven_ui.py`，同一连接、慢速 LFO、逐帧截图）：
+CHORUS 的 MIX 数字从接上前的 **50%** 变成 **77% → 53% → 33% → 9% → 11%**，
+条下同时长出青色调制带。
+
+⚠ **这一条以前查不到，是因为 FX 没有控制口**（12-6 提到的「故意不开」）。`driven`
+是这个问题唯一的可读出口，所以 FX standalone 加了一个 env 门：
+`ERRA_FX_CONTROL_PORT=1` 时才 `ensureControlServer()`，正常加载（工程里）仍然不开端口。
+
 ## 13 上传与分发：三层，三个落点
 
 「上传」不是一个动作。这个仓库里有三类东西要出门，去向完全不同，混在一起想

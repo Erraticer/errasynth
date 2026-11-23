@@ -1059,15 +1059,20 @@ float ErraSynthAudioProcessor::drivenControlValue (const std::string& name, floa
     // lane 0; nothing here asks for one.
     const float mono = output->buffer[0][0];
 
+#if !ERRA_FX_ONLY
     // Vital publishes the active voice count as a status output and its own
     // pictures check it before trusting the polyphonic half. With no voice
     // playing those per-voice sums are not being computed, and adding them would
     // report the base value twice.
+    //
+    //  FX build: this whole block is compiled out, and that is not an
+    //  optimisation - it is the fix. See the note on the gate below.
     float voices = 0.0f;
     if (vital != nullptr)
         if (auto* engine = vital->getEngine())
             if (auto* status = engine->getStatusOutput ("num_voices"))
                 voices = status->value()[0];
+#endif
 
     // Nothing is playing, so the readout has to hand back the value the user
     // dialled rather than whatever the readout happens to hold.
@@ -1088,8 +1093,33 @@ float ErraSynthAudioProcessor::drivenControlValue (const std::string& name, floa
     //
     // `fallback` is that dialled value (see the gate above), so returning it
     // here is the same answer the no-modulator case gives.
+    //
+    //  OpenSynth fork patch -- the gate is SYNTH-ONLY, because its premise is
+    //  false in an effect.
+    //
+    //  The premise is "no voice ⇒ the mono chain stopped recomputing and the
+    //  buffer is stale". An effect has no voices at all, and its whole audio
+    //  chain is mono: `EffectsModulationHandler` lives in the global router and
+    //  every effect parameter is summed by a `mono_total` that runs every block,
+    //  notes or no notes. So in the FX build the mono readout is the *only*
+    //  correct reading, and this gate threw it away on every single frame.
+    //
+    //  What that looked like (measured after the modulation layer itself was
+    //  fixed): the LFO panel sweeps, the connection processor carries it, the
+    //  effect audibly moves - and the knob beside it sits still, because the one
+    //  function the dials call returned `fallback` (= the dialled value) before
+    //  ever reading `mono`. "The LFO looks alive but the knob does not follow"
+    //  is exactly this line, not the engine.
+    //
+    //  The staleness it guards against cannot happen here: there is no last
+    //  voice to release, so there is no moment when the mono chain stops
+    //  recomputing. Keeping the polyphonic half out is still right - per-voice
+    //  sums are not computed without voices, and the owner-enabled check above
+    //  plus the zero check below already drop them.
+#if !ERRA_FX_ONLY
     if (voices <= 0.0f)
         return fallback;
+#endif
 
     auto poly = polyModulationReadouts.find (name);
     float driven = mono;
@@ -6690,6 +6720,19 @@ juce::AudioProcessorEditor* ErraSynthAudioProcessor::createEditor()
     //  No control server here on purpose: it is a second listener on a fixed
     //  port, and an effect is loaded many times per project.  Everything the
     //  window needs is on the processor.
+    //
+    //  ERRA_FX_CONTROL_PORT=1 is the one exception, and it exists because the
+    //  window is not the only thing that needs to know a value. `readout`'s
+    //  `driven` field is the only readable answer to "is the knob following the
+    //  modulation", and without a door into the processor that question can only
+    //  be settled by photographing the dial twice - which cannot tell a value
+    //  that is stuck from one that happened to be sampled at the same place.
+    //  Off unless the variable is set, so a loaded-in-a-project effect still
+    //  opens no port.
+#if JUCE_STANDALONE_APPLICATION
+    if (std::getenv ("ERRA_FX_CONTROL_PORT") != nullptr)
+        ensureControlServer();
+#endif
     return new ErraSynthEditor (*this);
 #else
     ensureVitalReady();
