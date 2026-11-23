@@ -18,7 +18,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import shoot_ui as S
 import erra_procs as ep
 
-TABS = sys.argv[1:] or ["OSC", "FILTER", "ENV", "MOD", "MATRIX", "FX", "VOICE"]
+TABS = sys.argv[1:] or ["AI", "OSC", "SAMPLE", "FX", "MODULES", "MATRIX",
+                        "ROLL", "REC", "PRESETS"]
 
 
 def kill():

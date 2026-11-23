@@ -184,19 +184,24 @@ ErraSynthAudioProcessorEditor::ErraSynthAudioProcessorEditor (ErraSynthAudioProc
     if (const char* wanted = std::getenv ("ERRA_SYNTH_TAB"))
     {
         //  Current tab strip: AI | OSC | SAMPLE | FX | MODULES | MATRIX | ROLL |
-        //  REC | PRESETS. The old names (VOICE/SAMPLE/EFFECTS/MATRIX/ADVANCED)
-        //  were five tabs and matched by index, so every name in this list
-        //  pointed at the wrong page after the strip grew - and "OSC", the one
-        //  name a test actually asks for, was not in the list at all, which made
-        //  ERRA_SYNTH_TAB=OSC silently do nothing.
+        //  REC | TRANSCRIBE | PRESETS. The old names (VOICE/SAMPLE/EFFECTS/
+        //  MATRIX/ADVANCED) were five tabs and matched by index, so every name
+        //  in this list pointed at the wrong page after the strip grew - and
+        //  "OSC", the one name a test actually asks for, was not in the list at
+        //  all, which made ERRA_SYNTH_TAB=OSC silently do nothing. The same
+        //  thing then happened again when MATCH became TRANSCRIBE: PRESETS was
+        //  left pointing at index 8, which is TRANSCRIBE, so asking for PRESETS
+        //  opened the wrong page and TRANSCRIBE could not be reached at all.
         static const char* const kTabNames[] = {
-            "AI", "OSC", "SAMPLE", "FX", "MODULES", "MATRIX", "ROLL", "REC", "PRESETS",
+            "AI", "OSC", "SAMPLE", "FX", "MODULES", "MATRIX", "ROLL", "REC",
+            "TRANSCRIBE", "PRESETS",
             //  Old spellings, kept so existing scripts keep working.
-            "VOICE", "EFFECTS", "ADVANCED"
+            "VOICE", "EFFECTS", "ADVANCED", "MATCH"
         };
         static const int kTabIndex[] = {
-            0, 1, 2, 3, 4, 5, 6, 7, 8,
-            0, 3, 5
+            0, 1, 2, 3, 4, 5, 6, 7,
+            8, 9,
+            0, 3, 5, 8
         };
         const int count = (int) (sizeof (kTabNames) / sizeof (kTabNames[0]));
         for (int i = 0; i < count; ++i)
