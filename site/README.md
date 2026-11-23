@@ -117,6 +117,7 @@ python site/build.py --check    # 只校验不落盘
 | `deploy.py` | 把 `site/` 整理成可上传的 `_dist/`（选根页、只带被引用的图、写 `_headers`）。见 `DEPLOY.md` |
 | `DEPLOY.md` | 怎么发出去：托管 / 域名 / 备案 / 成本 / 分享卡 |
 | `assets/shot-*.png` | 被页面引用的真机截图（`shot-osc` / `shot-ai` / `shot-fx` / `shot-presets` / `shot-fx-product`） |
+| `assets/pages/*.webp` | 十页各一张，960×640（原 1593×1062，裁掉 OS 标题栏）。由 `_shots/shots_tabs3.py` 抓、下面「十页画廊」一节有流程 |
 | `assets/logo.png` | 页头 / 页脚的猫头，从 `ErraSynth_alpha.png` 裁到墨迹（977×518，1.89:1） |
 | `assets/icon.png` | 方形 favicon 512×512，与 `resources/branding/ErraSynth.png` 同源 |
 | `assets/icon-16/32/48.png`、`apple-touch-icon.png`、`favicon.ico` | favicon 全家桶，**全部由 `make_icons.py` 生成**，别手改。见下面「图标」一节 |
@@ -340,7 +341,9 @@ REC 那张是同一天 20:09 补抓的）。
 ⚠️ **FX 独立版窗口比内容矮**：100% 缩放下窗口 1593×1024，dock 最下面一行旋钮标签被窗口边切掉
 （75% 下同样比例）。截图里能看出来，属产品侧的版面问题，未在站点侧修图掩盖。
 
-⚠️ **ROLL 和 TRANSCRIBE 抓出来是空的**（没音符、没加载 wav），所以没上页 —— 空的界面看起来像没做完。
+⚠️ **空的页面要靠控制口先填内容**，否则拍出来像没做完：ROLL 没音符、MATRIX 写
+"nothing routed yet"、TRANSCRIBE 只有一个 drop 区。2026-11-23 已用 `pattern_set` /
+`mod connect` / `page {"file":...}` 填好，见下面「十页画廊」。
 
 ### 2026-11-23 这一轮怎么抓的
 
@@ -365,6 +368,30 @@ REC 那张是同一天 20:09 补抓的）。
 `no window frame after 20s (visible=0 iconic=0)`。动手前先确认没有别的东西正在用这个 exe
 （工具会按路径 kill，不是 `taskkill /IM`）。**这条不是理论**：这轮第一次抓 REC 就是这个错，
 同一分钟内重跑一次就成功了 —— 所以失败先重试一次，别急着改代码。
+
+### 十页画廊（2026-11-23）
+
+首页「标签栏里的十个页面」改成两列图卡，每页一张 960×640 的 webp，共 10 张、305 KB。
+
+抓法（`_shots/shots_tabs3.py`，仓库外）：
+
+| 页 | 抓到「有内容」靠什么 |
+|---|---|
+| ROLL | `pattern_set(notes=[...], length=128)`。**1 小节 = 300px 宽**，图案短了右边三格全是空白；8 小节能把网格铺满窗口 |
+| MATRIX | `mod connect lfo_1→filter_1_cutoff` 等四条。刚连上的行是 bypass 的，要再发一次 `mod set … bypass false`。`destinations` 返回的是 `{mono, poly}` 两个数组，不是一个扁平列表 |
+| TRANSCRIBE | `{"cmd":"page","name":"TRANSCRIBE","file":"<wav>"}` —— 环境变量只能把页翻到前面，文件必须交给页面控件 |
+| SAMPLE / PRESETS / FX / AI / OSC | 预设 `Cat Meow` 自带的就有；FX 另开六块踏板 |
+
+两条实测的坑：
+
+* **注入的鼠标点击到不了这个编辑器**（`ControlServer_Page.cpp` 顶部注释里已记过）。
+  所以 REC 无法先录一段（点不到 "3 s" 按钮），MODULES 也无法点开模块列表 —— 这两页只能
+  拍空状态：REC 一条直线、MODULES 显示 "No user modules loaded"。要拍好只能人手动点一次。
+* **`page … snapshot` 不能用**：它渲染 `page->getLocalBounds()`，OSC 页只有 1060×311，
+  第二排旋钮直接被裁掉。窗口截图 1593×1094 才含 tab 条 + ENV/LFO/RND dock + 键盘。
+
+导出：PIL 裁掉顶部 32px 的 OS 标题栏（深色条在 470px 宽的卡片上最抢眼），缩到 960 宽，
+`WEBP quality=82 method=6`。**别用 PNG**：同一张 960 宽 PNG 是 120–180 KB，十张就 1.5 MB。
 
 **页头那个标记是产品自己的 PNG，不是描出来的 SVG。**
 `resources/branding/ErraSynth_alpha.png` 是 10-22 换上的**手绘猫头**（1 MiB 原稿

@@ -208,24 +208,28 @@ h3{font-size:18.5px;margin:0 0 10px;letter-spacing:-.012em;font-weight:600}
   border-radius:2px;background:var(--accent);opacity:.85}
 .ticks b{color:var(--ink);font-weight:600}
 
-/* ---- the ten pages ----------------------------------------------------- */
-/* Ten tiles, and ten only divides evenly at five and two. `auto-fit` at 168px
-   lands on five across the 964px content width, so the grid is 5 + 5 -- even,
-   and no orphan row of two. Narrower viewports fall back to fewer columns,
-   where the ragged last row is the right answer instead of a squeeze. */
-.pages{display:grid;grid-template-columns:repeat(auto-fit,minmax(168px,1fr));
-  gap:13px;margin-top:clamp(24px,3.2vw,36px)}
-.pg{background:var(--surface);border-radius:9px;padding:17px 18px;box-shadow:var(--sh-raise)}
+/* ---- the ten pages -----------------------------------------------------
+   Two across, not five. 470px is the smallest width at which the screenshot
+   still reads as an interface rather than as texture, and "ten pages" is the
+   one claim on this page that is worth 2200px of scroll to prove. Each card
+   is a picture with a caption, so the grid is also the outline: a reader who
+   only skims still sees ten distinct panels. */
+.pages{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(400px,100%),1fr));
+  gap:clamp(16px,2.2vw,22px);margin-top:clamp(26px,3.4vw,38px)}
+.pg{background:var(--surface);border-radius:12px;padding:8px;box-shadow:var(--sh-raise)}
+/* line-height:0 kills the inline-block gap under the image, which otherwise
+   leaves a 4px sliver of --well showing at the bottom of every card. */
+.pg .shotbox{border-radius:8px;overflow:hidden;background:var(--well);line-height:0;
+  box-shadow:inset 0 0 0 1px rgba(56,66,83,.07)}
+.pg .shotbox img{width:100%;height:auto;display:block}
+.pg .body{padding:15px 12px 12px}
 .pg .k{display:block;font-family:var(--mono);font-size:11.5px;letter-spacing:.1em;
-  color:var(--accent-ink);margin-bottom:8px}
-.pg h3{font-size:15.5px;margin:0 0 6px}
-.pg p{margin:0;font-size:14px;color:var(--ink-3);line-height:1.6}
-/* The first tile is the one the page leads with; give it the treatment.
-   Named `pick`, not `lead`: `.lead` is the section-intro paragraph class and
-   borrowing it here would drag a max-width and a 34px margin into a tile. */
-.pg.pick{background:linear-gradient(150deg,#eef2f9,#e2e8f2);
-  box-shadow:var(--sh-raise),inset 0 0 0 1.5px rgba(76,141,246,.34)}
-.pg.pick .k{color:var(--accent-ink)}
+  color:var(--accent-ink);margin-bottom:7px}
+.pg h3{font-size:16.5px;margin:0 0 6px}
+.pg p{margin:0;font-size:14.5px;color:var(--ink-3);line-height:1.62}
+/* The page the rest of this site leads with gets a ring rather than a gradient
+   fill: a tinted background behind a screenshot reads as a hover state. */
+.pg.pick{box-shadow:var(--sh-raise),inset 0 0 0 1.6px rgba(76,141,246,.45)}
 
 /* ---- code -------------------------------------------------------------- */
 pre{background:var(--well);border-radius:10px;padding:20px 22px;overflow-x:auto;
@@ -426,55 +430,105 @@ footer a:hover{color:var(--ink)}
   </p>
 
   <div class="pages">
+    <div class="pg">
+      <div class="shotbox"><img src="assets/pages/ai.webp" width="960" height="640" loading="lazy"
+        data-zh-alt="AI 页：provider、base URL、模型与 key 四行配置，下面是对话区。"
+        alt="The AI page: provider, base URL, model and key rows above a conversation area."></div>
+      <div class="body">
+        <span class="k">01 · AI</span>
+        <h3 data-zh="用话改音色">Edit by description</h3>
+        <p data-zh="对话式改参数：它读当前值、写新值、连调制，用的是你自己的 key。">Reads the current value, writes a new one, wires modulation. Uses your own key.</p>
+      </div>
+    </div>
+    <div class="pg">
+      <div class="shotbox"><img src="assets/pages/osc.webp" width="960" height="640" loading="lazy"
+        data-zh-alt="OSC 页：三个振荡器的波表显示与旋钮，右边是两个滤波器。"
+        alt="OSC page: three wavetable displays and their controls, with the two filters on the right."></div>
+      <div class="body">
+        <span class="k">02 · OSC</span>
+        <h3 data-zh="三个振荡器">Three oscillators</h3>
+        <p data-zh="各自带 wavetable 显示、morph、unison 和滤波器路由。">Each with a wavetable display, morph, unison and filter routing.</p>
+      </div>
+    </div>
+    <div class="pg">
+      <div class="shotbox"><img src="assets/pages/sample.webp" width="960" height="640" loading="lazy"
+        data-zh-alt="SAMPLE 页：采样波形占上半页，右边是播放、音高与输出控制。"
+        alt="SAMPLE page: the sample waveform across the top, with playback, pitch and output controls beside it."></div>
+      <div class="body">
+        <span class="k">03 · SAMPLE</span>
+        <h3 data-zh="采样层">Sample layer</h3>
+        <p data-zh="载入 wav 按音高回放，带波形视图，和三个振荡器并列。">Loads a wav and plays it back pitched, with a waveform view, alongside the oscillators.</p>
+      </div>
+    </div>
+    <div class="pg">
+      <div class="shotbox"><img src="assets/pages/fx.webp" width="960" height="640" loading="lazy"
+        data-zh-alt="FX 页：十块踏板排在一块板上，下面是选中踏板的参数与包络。"
+        alt="FX page: ten pedals on one board, with the selected pedal's parameters and envelopes below."></div>
+      <div class="body">
+        <span class="k">04 · FX</span>
+        <h3 data-zh="十块效果踏板">Ten pedals</h3>
+        <p data-zh="chorus、compressor、delay、distortion、EQ、filter、flanger、phaser、reverb、shift，点开一块调它的参数。">Chorus, compressor, delay, distortion, EQ, filter, flanger, phaser, reverb, shift — click one to open its parameters.</p>
+      </div>
+    </div>
+    <div class="pg">
+      <div class="shotbox"><img src="assets/pages/modules.webp" width="960" height="640" loading="lazy"
+        data-zh-alt="MODULES 页：机架区域和 LOAD .WASM 按钮，装模块前这里是空的。"
+        alt="MODULES page: the rack and the LOAD .WASM button — empty until a module is added."></div>
+      <div class="body">
+        <span class="k">05 · MODULES</span>
+        <h3 data-zh="模块机架">Module rack</h3>
+        <p data-zh="64 个槽。把 .wasm 放进 Modules\\ 就出现在槽里；出厂四个：color_machine、duck_shape、glitch_crush、lofi_tape。">64 slots. Drop a .wasm in Modules\\ and it appears in one; four ship with it — color_machine, duck_shape, glitch_crush, lofi_tape.</p>
+      </div>
+    </div>
+    <div class="pg">
+      <div class="shotbox"><img src="assets/pages/matrix.webp" width="960" height="640" loading="lazy"
+        data-zh-alt="MATRIX 页：四条调制连接，LFO、包络、随机源和力度分别指向滤波器与振荡器。"
+        alt="MATRIX page: four routes — LFO, envelope, random and velocity — aimed at a filter and an oscillator."></div>
+      <div class="body">
+        <span class="k">06 · MATRIX</span>
+        <h3 data-zh="调制矩阵">Modulation matrix</h3>
+        <p data-zh="源和目标都按名字连，每条有自己的曲线和深度。">Source and target are wired by name, each connection with its own curve and depth.</p>
+      </div>
+    </div>
+    <div class="pg">
+      <div class="shotbox"><img src="assets/pages/roll.webp" width="960" height="640" loading="lazy"
+        data-zh-alt="ROLL 页：八小节网格，前两小节有和弦与经过音。"
+        alt="ROLL page: an eight-bar grid with chords and passing notes in the first two bars."></div>
+      <div class="body">
+        <span class="k">07 · ROLL</span>
+        <h3 data-zh="钢琴卷帘">Piano roll</h3>
+        <p data-zh="画音符、调力度；整段 pattern 也能从控制口读出来、写回去。">Draw notes and edit velocity; the whole pattern also reads and writes over the control port.</p>
+      </div>
+    </div>
+    <div class="pg">
+      <div class="shotbox"><img src="assets/pages/rec.webp" width="960" height="640" loading="lazy"
+        data-zh-alt="REC 页：录音工具栏，和一段已录片段——两端的圆点是裁剪手柄。"
+        alt="REC page: the capture toolbar above a recorded clip, with its trim handles at both ends."></div>
+      <div class="body">
+        <span class="k">08 · REC</span>
+        <h3 data-zh="内录">Record the output</h3>
+        <p data-zh="录下合成器当前的输出，裁好长度，拖进 SAMPLE 当采样用。">Captures the synth's own output, trims it, and drops it into SAMPLE as a sample.</p>
+      </div>
+    </div>
     <div class="pg pick">
-      <span class="k">01 · AI</span>
-      <h3 data-zh="用话改音色">Edit by description</h3>
-      <p data-zh="对话式改参数：它读当前值、写新值、连调制，用的是你自己的 key。">Reads the current value, writes a new one, wires modulation. Uses your own key.</p>
+      <div class="shotbox"><img src="assets/pages/transcribe.webp" width="960" height="640" loading="lazy"
+        data-zh-alt="TRANSCRIBE 页：载入的 wav 波形、时长和选区，下面是转写与切 kit 按钮。"
+        alt="TRANSCRIBE page: the loaded wav, its length and selection, with transcribe and cut-to-kit below."></div>
+      <div class="body">
+        <span class="k">09 · TRANSCRIBE</span>
+        <h3 data-zh="音频转 MIDI">Audio to MIDI</h3>
+        <p data-zh="框选一段波形，音符写进卷帘的当前两小节。复音，本地推理。">Frame a stretch of waveform and its notes land in the current two bars. Polyphonic, local inference.</p>
+      </div>
     </div>
     <div class="pg">
-      <span class="k">02 · OSC</span>
-      <h3 data-zh="三个振荡器">Three oscillators</h3>
-      <p data-zh="各自带 wavetable 显示、morph、unison 和滤波器路由。">Each with a wavetable display, morph, unison and filter routing.</p>
-    </div>
-    <div class="pg">
-      <span class="k">03 · SAMPLE</span>
-      <h3 data-zh="采样层">Sample layer</h3>
-      <p data-zh="载入 wav 按音高回放，带波形视图，和三个振荡器并列。">Loads a wav and plays it back pitched, with a waveform view, alongside the oscillators.</p>
-    </div>
-    <div class="pg">
-      <span class="k">04 · FX</span>
-      <h3 data-zh="十块效果踏板">Ten pedals</h3>
-      <p data-zh="chorus、compressor、delay、distortion、EQ、filter、flanger、phaser、reverb、shift，点开一块调它的参数。">Chorus, compressor, delay, distortion, EQ, filter, flanger, phaser, reverb, shift — click one to open its parameters.</p>
-    </div>
-    <div class="pg">
-      <span class="k">05 · MODULES</span>
-      <h3 data-zh="模块机架">Module rack</h3>
-      <p data-zh="64 个槽，出厂四个模块，其余留给你自己的 .wasm 文件。">64 slots: four are filled by factory modules, the rest take your own .wasm files.</p>
-    </div>
-    <div class="pg">
-      <span class="k">06 · MATRIX</span>
-      <h3 data-zh="调制矩阵">Modulation matrix</h3>
-      <p data-zh="源和目标都按名字连，每条有自己的曲线和深度。">Source and target are wired by name, each connection with its own curve and depth.</p>
-    </div>
-    <div class="pg">
-      <span class="k">07 · ROLL</span>
-      <h3 data-zh="钢琴卷帘">Piano roll</h3>
-      <p data-zh="画音符、调力度；整段 pattern 也能从控制口读出来、写回去。">Draw notes and edit velocity; the whole pattern also reads and writes over the control port.</p>
-    </div>
-    <div class="pg">
-      <span class="k">08 · REC</span>
-      <h3 data-zh="内录">Record the output</h3>
-      <p data-zh="录下合成器当前的输出，裁好长度，拖进 SAMPLE 当采样用。">Captures the synth's own output, trims it, and drops it into SAMPLE as a sample.</p>
-    </div>
-    <div class="pg">
-      <span class="k">09 · TRANSCRIBE</span>
-      <h3 data-zh="音频转 MIDI">Audio to MIDI</h3>
-      <p data-zh="框选一段波形，音符写进卷帘的当前两小节。复音，本地推理。">Frame a stretch of waveform and its notes land in the current two bars. Polyphonic, local inference.</p>
-    </div>
-    <div class="pg">
-      <span class="k">10 · PRESETS</span>
-      <h3 data-zh="预设浏览">Preset browser</h3>
-      <p data-zh="浏览、搜索、加载；也读 Serum 1、Serum 2 和 vital 的文件。">Browse, search and load — including Serum 1, Serum 2 and vital files.</p>
+      <div class="shotbox"><img src="assets/pages/presets.webp" width="960" height="640" loading="lazy"
+        data-zh-alt="PRESETS 页：左边文件夹树，中间预设表，底部显示 3775 / 4401 条。"
+        alt="PRESETS page: folder tree, preset table, and a footer reading 3,775 of 4,401."></div>
+      <div class="body">
+        <span class="k">10 · PRESETS</span>
+        <h3 data-zh="预设浏览">Preset browser</h3>
+        <p data-zh="浏览、搜索、加载；也读 Serum 1、Serum 2 和 vital 的文件。">Browse, search and load — including Serum 1, Serum 2 and vital files.</p>
+      </div>
     </div>
   </div>
 
