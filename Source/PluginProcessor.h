@@ -516,6 +516,12 @@ public:
     // the user had done anything. See the 2026-10-08 note on the top bar.
     juce::String lastImportMessage;
     bool lastImportOk = true;
+    //  What kind of event the message above describes, so a reader does not have
+    //  to guess from the text. The bar shows a word only for the first two: a
+    //  save, a sliced sample or a generated clip also writes `lastImportMessage`,
+    //  and none of them is a load that could have failed part-way.
+    enum class ImportKind { other, loaded, failed };
+    ImportKind lastImportKind = ImportKind::other;
     //  Whether the preset bar says the line above out loud. A successful import
     //  does not: the bar used to repeat what the report button beside it already
     //  shows - "Serum 2   (15 mapping note(s))" sitting 12px from a red "! 15" -
@@ -526,6 +532,13 @@ public:
     //  port echoes it in five places and the forked editor has a status label of
     //  its own reading it.
     bool lastImportMessageQuiet = false;
+    //  Bumped by the one door that writes the message above. The bar has to tell
+    //  "something just happened" from "the same thing is still the last thing
+    //  that happened", and the text alone cannot: a file refused twice in a row
+    //  produces the same sentence, and comparing strings would swallow the
+    //  second refusal. Atomic because the control port writes it off the message
+    //  thread and the editor reads it at 20 Hz.
+    std::atomic<std::uint32_t> lastImportSeq { 0 };
     int missingWavetables = 0;                 // external refs the last import could not find
     // What the last import had to approximate or skip, so it is data rather than
     // a sentence: a scan over the library can rank the gaps instead of guessing.
@@ -1292,8 +1305,10 @@ private:
     //  The one door that writes lastImportMessage, so the bar's copy of it cannot
     //  drift out of step with the message itself. `spoken` is whether the preset
     //  bar should say it; every writer but the three import paths wants the
-    //  default, which is why it is the default.
-    void setImportMessage (const juce::String& text, bool spoken = true);
+    //  default, which is why it is the default. `kind` is what the bar reads to
+    //  decide between silence, one word, and no word at all.
+    void setImportMessage (const juce::String& text, bool spoken = true,
+                           ImportKind kind = ImportKind::other);
 
     void handleAsyncUpdate() override;         // flush pending host notifications
 

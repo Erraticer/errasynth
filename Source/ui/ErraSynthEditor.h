@@ -365,6 +365,16 @@ namespace osui
         void toggleMpe();
 
         void updateReportButton (bool force = false);
+        //  The strip at the end of the row: silent until a load fails, one word
+        //  for four seconds when it does, then silent again. It reads the
+        //  message the processor already keeps - no second truth, and nothing to
+        //  poll but a sequence number.
+        void updateNotice();
+        //  The word's colour at full strength: red for a refusal, amber for a
+        //  load that landed with something missing. Read from the palette every
+        //  time rather than stored, so a skin change moves it with everything
+        //  else on this bar.
+        juce::Colour noticeBaseColour() const;
         //  Two palette slots and one bool each, read from the stack at the same
         //  20 Hz refresh() already runs at. Cheap enough not to poll anything,
         //  which is why it is not a listener: the stack has no notification and
@@ -393,18 +403,25 @@ namespace osui
         juce::TextButton setup_ { "SETTINGS" };
         juce::TextButton prev_ { "<" };
         juce::TextButton next_ { ">" };
-        //  The stack's two controls, to the right of the preset group. They
-        //  live on this bar rather than in a page because undo is not about a
-        //  page - the same argument the REPORT button is here for. The key
-        //  equivalents stay: a mouse is the discoverable path, Ctrl+Z is the
-        //  fast one, and both end in the same processor call.
-        //  One group of three: back, the factory patch, forward. The middle one
-        //  is a word rather than a shape because "default" has no agreed glyph;
-        //  it sits between the arrows rather than beside the preset name
-        //  because all three are whole-patch jumps, and that is the reading the
-        //  user asked for (2026-12-06).
+        //  The stack's two controls. They live on this bar rather than in a page
+        //  because undo is not about a page - the same argument the REPORT button
+        //  is here for. The key equivalents stay: a mouse is the discoverable
+        //  path, Ctrl+Z is the fast one, and both end in the same processor call.
+        //
+        //  One pair, adjacent: undo and redo are two halves of one move and the
+        //  only thing that says so is their being flush against each other. DEF
+        //  used to sit between them, which put a whole-patch jump in the middle
+        //  of a history pair and split it into "something, something else,
+        //  something"; it is now the outer end of the run (erra, 2026-12-06).
+        //  It is a word rather than a shape because "default" has no agreed
+        //  glyph, and it is next to the preset group because it *is* a preset -
+        //  Default.errasynth, loaded the way every other preset is.
         UndoArrowButton undo_ { false }, redo_ { true };
         BarTextButton default_ { "DEF", 9.5f };
+        //  The bar's trailing strip: empty at rest, and for four seconds after a
+        //  load that failed or landed incomplete it says one word in the colour
+        //  of how bad it was. See updateNotice.
+        juce::Label notice_;
         juce::TextButton report_ { "REPORT" };
         juce::TextButton mascot_ { "MASCOT" };
         // Its text is the current step ("SIZE 150%"), so it is both the control
@@ -447,6 +464,23 @@ namespace osui
         std::unique_ptr<juce::FileChooser> saveChooser_;
         juce::String badgeKey_;              // cheap fingerprint, see updateReportButton
         int reportTotal_ = 0;
+        //  How much of the last import was *lost* rather than merely mapped
+        //  differently - see updateNotice. Kept beside the total because both
+        //  come out of the one rebuild.
+        int reportMajor_ = 0;
+        //  Whether the word on screen is the amber one. Stored rather than read
+        //  back off the label, because the fade recolours from this every tick.
+        bool noticePartial_ = false;
+        //  The last message sequence this bar has reacted to. Seeded from the
+        //  processor at construction, so a project that restored an import
+        //  message before the window opened does not come up flashing about it.
+        std::uint32_t noticeSeq_ = 0;
+        //  When the word on screen was put there, in milliseconds. Zero means
+        //  the strip is at rest; anything else is the start of its four seconds.
+        juce::uint32 noticeStart_ = 0;
+        //  The colour the word carries at full strength, kept so the fade out can
+        //  re-derive it each tick instead of withering the previous tick's alpha.
+        juce::Colour noticeColour_;
     };
 
     // ---- the mascot: a character on the desktop that moves with the music ---

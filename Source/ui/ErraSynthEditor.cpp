@@ -1779,6 +1779,32 @@ namespace osui
         preset_.addMouseListener (this, false);
         addAndMakeVisible (preset_);
 
+        //  The trailing strip. A label rather than something paint() draws,
+        //  because the two things this needs are the two a label already has:
+        //  text that squeezes instead of overflowing when the bar is clamped,
+        //  and a tooltip carrying the sentence the one word cannot.
+        //
+        //  Its colour is never recorded as a skin slot - it is computed from the
+        //  last import's outcome, the same argument the report button's is - so
+        //  it is set on show and re-set by refreshSkinColours.
+        notice_.setFont (osui::labelFont (11.5f));
+        notice_.setJustificationType (juce::Justification::centredRight);
+        //  Not 0.8 like the name: this one is a single word in the narrowest
+        //  strip on the row, and it may only be up for four seconds - reading a
+        //  word at 70% beats watching it disappear off the right edge.
+        notice_.setMinimumHorizontalScale (0.7f);
+        notice_.setBorderSize (juce::BorderSize<int> (0, 0, 0, 8));
+        notice_.setTooltip ({});
+        notice_.setInterceptsMouseClicks (true, false);
+        //  Clicking it is the same as clicking REPORT: the word says "something
+        //  went wrong", and the report is where the what-and-why already lives.
+        notice_.addMouseListener (this, false);
+        addAndMakeVisible (notice_);
+        notice_.setVisible (false);
+        //  A project that restored a load message before this bar existed is not
+        //  news: the strip starts silent and only speaks for events it saw.
+        noticeSeq_ = proc_.lastImportSeq.load();
+
         refresh();
     }
 
@@ -1880,6 +1906,16 @@ namespace osui
 
     void PresetBar::mouseDown (const juce::MouseEvent& e)
     {
+        //  The strip's word opens the report REPORT opens. It is a verdict; the
+        //  reason is written down in one place, and this is the shortest way to
+        //  it from the verdict itself.
+        if (e.eventComponent == &notice_)
+        {
+            if (onReport != nullptr)
+                onReport();
+            return;
+        }
+
         if (e.eventComponent != &preset_)
             return;
 
@@ -2144,13 +2180,16 @@ namespace osui
         if (preset_.getText() != name)
             preset_.setText (name.isEmpty() ? juce::String ("Init") : name, juce::dontSendNotification);
 
-        //  There is no status line any more (erra, 2026-12-06: the strip at the
-        //  end of this row said what the last load did, and it was read once).
-        //  What it carried is not lost: a refusal still reaches the control
-        //  port as `lastImportMessage`, and the count lives on the REPORT
-        //  button, which is the control that was always meant to hold it.
-
+        //  There is no status line any more. The strip at the end of this row
+        //  used to say in a sentence what the last load did, and it was read
+        //  once and then sat there forever. It now says one word, only when
+        //  something went wrong, and only for four seconds (see updateNotice).
         updateReportButton();
+
+        // After the report, because the word to show is chosen from what the
+        // report just measured: a load that landed with something missing is
+        // PARTIAL, and "missing" is the report's `major`, not its total.
+        updateNotice();
 
         // The MPE gate can be moved by things that never touch this bar: the
         // host restoring a project, the control port, a preset load. Poles
@@ -2171,6 +2210,89 @@ namespace osui
         //  listener on osundo::History.
         undo_.setEnabled (proc_.canUndo());
         redo_.setEnabled (proc_.canRedo());
+    }
+
+    //  How long the word stays and how long it takes to go. Four seconds is
+    //  long enough that a user who looked away for one still catches it, and the
+    //  fade is short enough to read as "that was temporary" and long enough not
+    //  to pop. Both are in milliseconds because that is what Time returns.
+    static const juce::uint32 kNoticeHoldMs = 4000, kNoticeFadeMs = 400;
+
+    //  The strip's whole behaviour, in one place: silence, or one word for four
+    //  seconds, then a fade of four tenths.
+    //
+    //  What it may say is deliberately narrow. A refusal says FAILED in red; a
+    //  load that landed but lost something says PARTIAL in amber; everything
+    //  else - a save, a sliced sample, a generated clip, a load that arrived
+    //  whole - says nothing. That is the line the old status line crossed: it
+    //  printed a sentence for every event, including the ones the REPORT button
+    //  ten pixels to its right already counted, and a row that speaks constantly
+    //  is a row nobody reads.
+    //
+    //  Nothing polls: refresh() runs at 20 Hz anyway, and the only two things
+    //  this asks for are a sequence number and a clock.
+    void PresetBar::updateNotice()
+    {
+        const auto seq = proc_.lastImportSeq.load();
+        const juce::uint32 now = juce::Time::getMillisecondCounter();
+
+        //  A word that is up is left up until its time is out.
+        if (seq == noticeSeq_)
+        {
+            if (noticeStart_ == 0)
+                return;                     // at rest: nothing drawn, nothing read
+
+            const juce::uint32 elapsed = now - noticeStart_;
+            if (elapsed >= kNoticeHoldMs + kNoticeFadeMs)
+            {
+                noticeStart_ = 0;           // the at-rest value this field doubles as
+                notice_.setVisible (false);
+                return;
+            }
+
+            //  Full strength through the hold, then linearly to nothing across
+            //  the fade. Alpha comes off the base colour rather than off the last
+            //  tick's, so eight steps do not compound into a curve.
+            const float alpha = elapsed <= kNoticeHoldMs
+                                    ? 1.0f
+                                    : 1.0f - (float) (elapsed - kNoticeHoldMs) / (float) kNoticeFadeMs;
+            notice_.setColour (juce::Label::textColourId,
+                               noticeBaseColour().withMultipliedAlpha (alpha));
+            return;
+        }
+
+        //  A message arrived. Whatever was showing is replaced, not queued: two
+        //  words at once in an 88px strip is one word too many.
+        noticeSeq_ = seq;
+
+        juce::String word;
+        if (proc_.lastImportKind == ErraSynthAudioProcessor::ImportKind::failed)
+            word = "FAILED";
+        else if (proc_.lastImportKind == ErraSynthAudioProcessor::ImportKind::loaded
+                 && reportMajor_ > 0)
+            word = "PARTIAL";
+
+        if (word.isEmpty())
+        {
+            noticeStart_ = 0;
+            notice_.setVisible (false);
+            return;
+        }
+
+        noticePartial_ = (word == "PARTIAL");
+        notice_.setText (word, juce::dontSendNotification);
+        //  The sentence the word stands for. Without it the strip is a verdict
+        //  with no reason, which is the complaint that retired the old line.
+        notice_.setTooltip (proc_.lastImportMessage);
+        notice_.setColour (juce::Label::textColourId, noticeBaseColour());
+        //  Never 0: that value is "at rest", and this field carries both.
+        noticeStart_ = juce::jmax ((juce::uint32) 1, now);
+        notice_.setVisible (true);
+    }
+
+    juce::Colour PresetBar::noticeBaseColour() const
+    {
+        return noticePartial_ ? juce::Colour (osui::kMinor) : juce::Colour (osui::kDanger);
     }
 
     // The bar's button faces. One list, called from the constructor and from
@@ -2215,6 +2337,13 @@ namespace osui
         undo_.repaint();
         default_.repaint();
         redo_.repaint();
+
+        //  And the strip, while a word is up: its colour is computed from the
+        //  last load's outcome rather than recorded, so nothing else puts it
+        //  back - updateNotice touches it on arrival and while it fades, and a
+        //  skin change is neither.
+        if (noticeStart_ != 0)
+            notice_.setColour (juce::Label::textColourId, noticeBaseColour());
     }
 
     // What the report button says. Three states, not two:
@@ -2246,6 +2375,11 @@ namespace osui
                                                  proc_.lastImportDropped,
                                                  proc_.lastImportMissing);
         reportTotal_ = report.total;
+        //  Kept for updateNotice, which asks a different question of the same
+        //  report: not "how much is there to read" but "did the load lose
+        //  anything". `major` is exactly that - minor means mapped differently,
+        //  major means gone.
+        reportMajor_ = report.majorCount;
         const bool speak = osui::UiSettings::get().flagImportGaps() && ! report.empty();
         const bool lost = report.worst == importreport::Severity::major;
 
@@ -2338,10 +2472,17 @@ namespace osui
         //  arrowW because the two are the same group's width budget, and the
         //  field's clamp below has to subtract both.
         const int defW = 26;
-        //  The history group's own width, taken off the field's ceiling rather
+        //  The history run's own width, taken off the field's ceiling rather
         //  than off anything on the right: the bar's right-hand controls have
         //  fixed widths, and the one thing that may shrink is the name.
-        const int undoRun = osui::metrics::kGapGroup + arrowW + gap + defW + gap + arrowW;
+        //  DEF leads the run and the two arrows follow flush: the arrows are one
+        //  control in two halves and the only thing that says so is their being
+        //  adjacent, while DEF is a jump of a different kind. A group gap
+        //  between DEF and them, and the inner 4px the arrows' own, is that
+        //  hierarchy in spacing - and it is 4px wider than the three-in-a-row it
+        //  replaces, which comes off the empty strip, not the name.
+        const int undoRun = osui::metrics::kGapGroup + defW
+                          + osui::metrics::kGapGroup + arrowW + gap + arrowW;
         prev_.setBounds (r.removeFromLeft (arrowW));
         r.removeFromLeft (gap);
         // 220 is the width the name had before and it fits the longest preset
@@ -2364,17 +2505,29 @@ namespace osui
         // draw faces of their own inside it.
         presetGroup_ = prev_.getBounds().getUnion (next_.getBounds());
 
-        //  Undo, default, redo: one group of three, immediately after the
-        //  preset group. Not inside it - the group's body says "these three are
-        //  one control" and a snapshot is not a step through the preset list.
-        //  Three cells at the arrows' own width, so the row keeps one size for
-        //  its small controls; DEF is 26 because three letters need it.
+        //  The factory patch, then the pair. DEF is next to the preset group
+        //  because it *is* a preset load - Default.errasynth, through the same
+        //  importPreset() every other load uses - and undo/redo are the only
+        //  three cells here that are about history. It used to sit between them,
+        //  which read as "something, something else, something" and broke the
+        //  one pair on the bar that is unmistakably a pair.
+        //
+        //  Pass them the field's own clamp: each of the three keeps a floor of
+        //  80 for whatever is left after it, which is the strip the message
+        //  underneath lands in.
+        r.removeFromLeft (osui::metrics::kGapGroup);
+        default_.setBounds (r.removeFromLeft (juce::jmin (defW, juce::jmax (0, r.getWidth() - 80))));
         r.removeFromLeft (osui::metrics::kGapGroup);
         undo_.setBounds (r.removeFromLeft (juce::jmin (arrowW, juce::jmax (0, r.getWidth() - 80))));
         r.removeFromLeft (gap);
-        default_.setBounds (r.removeFromLeft (juce::jmin (defW, juce::jmax (0, r.getWidth() - 80))));
-        r.removeFromLeft (gap);
         redo_.setBounds (r.removeFromLeft (juce::jmin (arrowW, juce::jmax (0, r.getWidth() - 80))));
+
+        //  And whatever is left: 88 px at the default window, 228 at 1200, and
+        //  empty on a normal launch. This is the whole of what a load that
+        //  failed has to say itself, so it takes the lot rather than a fixed
+        //  cell - the label is right-aligned inside it, which keeps the word
+        //  against REPORT instead of floating mid-row.
+        notice_.setBounds (r);
     }
 
     void PresetBar::showSizeMenu()

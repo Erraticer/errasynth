@@ -2147,7 +2147,7 @@ void ErraSynthAudioProcessor::detachUserModuleChain()
 bool ErraSynthAudioProcessor::failImport (const juce::String& why)
 {
     lastImportOk = false;
-    setImportMessage (why);
+    setImportMessage (why, true, ImportKind::failed);
     return false;
 }
 
@@ -2161,14 +2161,17 @@ bool ErraSynthAudioProcessor::succeedImport (const juce::String& what)
     //  word ("Serum 1" / "Serum 2" / ".vital") was nothing the preset field does
     //  not already show. `what` is still recorded: the control port reports it,
     //  and so does the forked editor's own status label.
-    setImportMessage (what, false);
+    setImportMessage (what, false, ImportKind::loaded);
     return true;
 }
 
-void ErraSynthAudioProcessor::setImportMessage (const juce::String& text, bool spoken)
+void ErraSynthAudioProcessor::setImportMessage (const juce::String& text, bool spoken,
+                                                ImportKind kind)
 {
     lastImportMessage = text;
     lastImportMessageQuiet = ! spoken;
+    lastImportKind = kind;
+    ++lastImportSeq;
 }
 
 // Serum keeps wavetables and noise samples in an external library ("Tables" and
@@ -5041,7 +5044,7 @@ juce::String ErraSynthAudioProcessor::loadSampleFile (const juce::File& wav,
     auto refuse = [this] (juce::String reason)
     {
         lastImportOk = false;
-        setImportMessage (reason);
+        setImportMessage (reason, true, ImportKind::failed);
         return reason;
     };
 
