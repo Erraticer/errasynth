@@ -71,6 +71,124 @@ namespace osui
         return out;                      // getControls() is a std::map, so sorted
     }
 
+    // ---- undo / redo: the bar's one pair of controls that says a shape -------
+    //  A Button rather than a TextButton, because there is no word for this at
+    //  the width the bar can give it. "UNDO" at this face is 30px and its
+    //  padding 14, so a cell that holds it is wider than SKIN's and wider than
+    //  the preset arrows beside it - and a row where the two least-used
+    //  controls are the widest is the wrong row. Drawn as arcs instead, each is
+    //  a 22px cell holding a shape, which is what Serum does and what the hand
+    //  already knows: two circular arrows, pointing back and forward.
+    //
+    //  The colour is not passed in. paint() reads the slots every time, so a
+    //  skin change needs no refresh path here - and there is no per-button
+    //  colour to keep in step with applyButtonFaces(), which is the failure the
+    //  preset arrows already cost once.
+    //
+    //  Disabled is drawn, not hidden: "nothing to undo" is a thing the user
+    //  wants to see at rest, and a button that disappears when it cannot act is
+    //  a button that moves the row under the pointer.
+    class UndoArrowButton : public juce::Button
+    {
+    public:
+        explicit UndoArrowButton (bool redo)
+            : juce::Button (redo ? "redo" : "undo"), redo_ (redo) {}
+
+        void paintButton (juce::Graphics& g, bool over, bool down) override
+        {
+            const bool live = isEnabled();
+
+            //  The bar's own three steps for "under the pointer", copied from
+            //  what ErraSynthLookAndFeel does to a flat face rather than
+            //  restated in a new vocabulary: brighter on hover, brighter again
+            //  while held, and a face that only exists then. At rest these two
+            //  are shapes on the bar, like the words beside them.
+            if (over || down)
+            {
+                const auto face = osui::neu::on() ? juce::Colour (osui::kWidgetBg)
+                                                  : juce::Colour (osui::kHeadingBg);
+                auto base = face;
+                if (live)
+                    base = down ? base.brighter (0.22f) : base.brighter (0.11f);
+
+                const auto r = getLocalBounds().toFloat().reduced (0.5f);
+                g.setColour (base);
+                g.fillRoundedRectangle (r, 5.0f);
+                g.setColour (base.brighter (0.55f).withAlpha (0.45f));
+                g.drawRoundedRectangle (r, 5.0f, 1.0f);
+            }
+
+            auto arrow = makeArrow();
+
+            if (redo_)
+                arrow.applyTransform (juce::AffineTransform::scale (-1.0f, 1.0f));
+            arrow.applyTransform (juce::AffineTransform::translation (
+                                      (float) getWidth() * 0.5f, (float) getHeight() * 0.5f));
+
+            //  0.85 is the preset arrows' weight, and these sit on the same
+            //  row doing a comparable job. A stack with nothing in it is drawn
+            //  at 0.30 - measured: 0.24 at this face came out at #c8cdd6 on
+            //  #eef1f6, which is a shape you have to look for. A control that
+            //  cannot act yet still has to be found, or the row grows a hole
+            //  the day the stack fills.
+            const auto ink = juce::Colour (osui::kHeadingText);
+            g.setColour (live ? ink.withAlpha (0.85f) : ink.withAlpha (0.30f));
+            g.fillPath (arrow);
+        }
+
+    private:
+        //  One path, mirrored for redo. Angles here are JUCE's: radians from 3
+        //  o'clock, growing clockwise (y is down). The arc starts at 3 o'clock
+        //  and runs to about 8:30, so the gap is upper-left and the head lands
+        //  low-left pointing down-left - the shape an undo arrow has in every
+        //  icon set, which is the only reason it reads without a label.
+        //
+        //  Measured, not assumed: the first cut put the head at the arc's start
+        //  and at 22px the pair read as two refresh buttons.
+        juce::Path makeArrow() const
+        {
+            const float cell = (float) juce::jmin (getWidth(), getHeight());
+            const float s = cell * 0.64f;              // the drawing's own box
+            const float radius = s * 0.30f;
+            const float thick = juce::jmax (1.30f, s * 0.115f);
+
+            const float from = juce::MathConstants<float>::pi * 0.08f;   // just past 3
+            //  A 75-degree gap at the upper left. Wider than a real undo glyph
+            //  needs, because at 22px the head has to sit in that gap and be
+            //  seen - three earlier cuts put it on the stroke, where the ring's
+            //  own line swallowed it and the pair read as two clocks.
+            const float to = juce::MathConstants<float>::pi * 1.62f;
+
+            juce::Path arc;
+            arc.addCentredArc (0.0f, 0.0f, radius, radius, 0.0f, from, to, true);
+
+            juce::Path stroke;
+            juce::PathStrokeType (thick, juce::PathStrokeType::curved,
+                                  juce::PathStrokeType::rounded)
+                .createStrokedPath (stroke, arc);
+
+            //  The head points *against* the direction the arc was wound - an
+            //  undo arrow ends pointing back at where it came from, which is
+            //  what tells the eye this is a rewind and not a refresh. Tip past
+            //  the stroke rather than on it, so the two shapes never overlap.
+            const juce::Point<float> at (radius * std::cos (to),
+                                         radius * std::sin (to));
+            const juce::Point<float> along (-std::sin (to), std::cos (to));  // wound direction
+            const juce::Point<float> out (std::cos (to), std::sin (to));     // away from centre
+
+            const float w = thick * 1.55f;
+            juce::Path head;
+            head.addTriangle (at - along * (thick * 0.4f) - out * w,
+                              at - along * (thick * 0.4f) + out * w,
+                              at - along * (radius * 0.95f));
+
+            stroke.addPath (head);
+            return stroke;
+        }
+
+        const bool redo_;
+    };
+
     // ---- top bar ------------------------------------------------------------
     class PresetBar : public juce::Component,
                       public ostheme::SkinAware
@@ -210,6 +328,11 @@ namespace osui
         void toggleMpe();
 
         void updateReportButton (bool force = false);
+        //  Two palette slots and one bool each, read from the stack at the same
+        //  20 Hz refresh() already runs at. Cheap enough not to poll anything,
+        //  which is why it is not a listener: the stack has no notification and
+        //  does not need one, since the editor polls the engine anyway.
+        void updateUndoButtons();
         void showSaveMenu();
         void showSizeMenu();
         void showSkinMenu();
@@ -229,6 +352,12 @@ namespace osui
         juce::TextButton setup_ { "SETTINGS" };
         juce::TextButton prev_ { "<" };
         juce::TextButton next_ { ">" };
+        //  The stack's two controls, to the right of the preset group. They
+        //  live on this bar rather than in a page because undo is not about a
+        //  page - the same argument the REPORT button is here for. The key
+        //  equivalents stay: a mouse is the discoverable path, Ctrl+Z is the
+        //  fast one, and both end in the same processor call.
+        UndoArrowButton undo_ { false }, redo_ { true };
         juce::TextButton report_ { "REPORT" };
         juce::TextButton mascot_ { "MASCOT" };
         // Its text is the current step ("SIZE 150%"), so it is both the control

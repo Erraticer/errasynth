@@ -1708,6 +1708,21 @@ namespace osui
         prev_.onClick = [this] { stepPreset (-1); };
         next_.onClick = [this] { stepPreset (1); };
 
+        //  The stack's two controls. Same call the shortcuts make, so there is
+        //  one undo path and not two - and the tooltip is where a user who has
+        //  never pressed Ctrl+Z finds out it exists.
+        //
+        //  Nothing is refreshed here: the click may rebuild this bar (a snapshot
+        //  that swaps the module rack does), and touching a member afterwards
+        //  would be touching a deleted object. refresh() re-reads the stack at
+        //  20 Hz, so the buttons settle within a frame either way.
+        undo_.onClick = [this] { proc_.undo(); };
+        redo_.onClick = [this] { proc_.redo(); };
+        undo_.setTooltip ("Undo (Ctrl+Z)");
+        redo_.setTooltip ("Redo (Ctrl+Shift+Z or Ctrl+Y)");
+        addAndMakeVisible (undo_);
+        addAndMakeVisible (redo_);
+
         // Sits next to IMPORT because it is about the last import, and it is on
         // the bar rather than on a tab because a preset that lost half its
         // modulation should be able to say so wherever you happen to be.
@@ -1724,6 +1739,10 @@ namespace osui
         // lit button, and the lit colour is only correct once the plain one has
         // been put down under it.
         updateMpeButton (true);
+        //  And the stack: a bar built on a project that was loaded before the
+        //  window opened has something to undo, and the pair has to say so from
+        //  its first frame rather than after the first refresh tick.
+        updateUndoButtons();
 
         // The name is the browser's handle, so it takes the click - and the
         // field around it is drawn by paint() rather than by the label, the way
@@ -2135,6 +2154,21 @@ namespace osui
         // host restoring a project, the control port, a preset load. Poles
         // itself on a cheap read and repaints only when the value moved.
         updateMpeButton();
+
+        // Same argument: the stack is moved by Ctrl+Z, by the control port and
+        // by a project load, none of which go through this bar.
+        updateUndoButtons();
+    }
+
+    void PresetBar::updateUndoButtons()
+    {
+        //  Two comparisons on a deque cursor, not a query of anything. Both
+        //  calls no-op inside Component::setEnabled when the answer has not
+        //  changed, so the 20 Hz refresh repaints nothing until the stack
+        //  actually moves - which is the whole reason this does not need a
+        //  listener on osundo::History.
+        undo_.setEnabled (proc_.canUndo());
+        redo_.setEnabled (proc_.canRedo());
     }
 
     // The bar's button faces. One list, called from the constructor and from
@@ -2183,6 +2217,13 @@ namespace osui
         // Forced for the same reason the report button is: applyButtonFaces()
         // has just put the plain face back under a button that may be lit.
         updateMpeButton (true);
+
+        //  The two arrows paint from the table on every paint, so a repaint is
+        //  the whole of what they need - but nothing else on the bar repaints
+        //  them, and a skin change is the one moment their colour moves without
+        //  their enabled state doing so too.
+        undo_.repaint();
+        redo_.repaint();
     }
 
     // What the report button says. Three states, not two:
@@ -2302,6 +2343,12 @@ namespace osui
         // Against the field they read as one control, and the field is what they
         // act on.
         const int arrowW = 22, gap = 4;
+        //  The undo pair's own width, taken off the field's ceiling rather than
+        //  off the status line: the status line's 90 is a floor the rest of this
+        //  bar was measured against, and a floor that moves by device is the one
+        //  number nothing here can check. Measured at the 1060 design width:
+        //  the pair takes 56 of the 150 the status line had, leaving 94.
+        const int undoRun = osui::metrics::kGapGroup + arrowW + gap + arrowW;
         prev_.setBounds (r.removeFromLeft (arrowW));
         r.removeFromLeft (gap);
         // 220 is the width the name had before and it fits the longest preset
@@ -2310,7 +2357,7 @@ namespace osui
         // large scale. Whatever is left goes to the status text, which after
         // the 2026-10-08 change carries the import's damage and not the file
         // name, so it needs far less than it used to.
-        presetField_ = r.removeFromLeft (juce::jmin (220, juce::jmax (0, r.getWidth() - arrowW - gap - 90)));
+        presetField_ = r.removeFromLeft (juce::jmin (220, juce::jmax (0, r.getWidth() - arrowW - gap - 90 - undoRun)));
         // The label covers the field rather than sitting inside it, so a click
         // on the chevron counts as a click on the name. Its padding is the
         // border set in the constructor.
@@ -2323,6 +2370,15 @@ namespace osui
         // paint() draws it; the two arrows are told (barFace = "segment") not to
         // draw faces of their own inside it.
         presetGroup_ = prev_.getBounds().getUnion (next_.getBounds());
+
+        //  Undo and redo, immediately after the preset group. Not inside it:
+        //  the group's body says "these three are one control" and a snapshot
+        //  is not a step through the preset list. Two 22px cells at the arrows'
+        //  own width, so the row keeps one size for its small controls.
+        r.removeFromLeft (osui::metrics::kGapGroup);
+        undo_.setBounds (r.removeFromLeft (juce::jmin (arrowW, juce::jmax (0, r.getWidth() - 80))));
+        r.removeFromLeft (gap);
+        redo_.setBounds (r.removeFromLeft (juce::jmin (arrowW, juce::jmax (0, r.getWidth() - 80))));
 
         r.removeFromLeft (osui::metrics::kGapSection);
         status_.setBounds (r);
