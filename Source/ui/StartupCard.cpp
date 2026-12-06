@@ -54,10 +54,11 @@ void StartupCard::begin()
     began_ = true;
 
     //  Seeded before it is read, so the file a user is told about is there the
-    //  first time they are told about it. See Facts.h.
+    //  first time they are told about it. See Facts.h - both pools are seeded,
+    //  and the language picked here is the one the settings switch chose.
     facts::ensureFile();
     juce::Random rng;
-    const auto lines = facts::load();
+    const auto lines = facts::load (UiSettings::get().factLanguage());
     factIndex_ = facts::pickIndex (lines, rng);
     factCount_ = lines.size();
     fact_ = factIndex_ >= 0 ? lines[factIndex_] : juce::String();
@@ -109,6 +110,19 @@ void StartupCard::openReleasePage()
 
     if (update_.url.isNotEmpty())
         juce::URL (update_.url).launchInDefaultBrowser();
+}
+
+//  The UI faces are Latin subsets and JUCE's glyph fallback does not reach
+//  a typeface built from BinaryData: a line of Chinese drawn with them
+//  comes out as squares (measured on the settings switch, 2026-12-06).
+//  When a fact carries CJK, ask the OS for its face instead - the text is
+//  content, and a system face there is what the browser fallback would do.
+static bool needsCjkFace (const juce::String& s)
+{
+    for (const auto c : s)
+        if ((juce::uint32) c >= 0x2E80)   // the CJK blocks start here
+            return true;
+    return false;
 }
 
 void StartupCard::resized()
@@ -243,7 +257,11 @@ void StartupCard::paint (juce::Graphics& g)
         //  its size and the box clips the tail - see Facts.h on keeping a fact to
         //  about two lines.
         juce::AttributedString as (fact_);
-        as.setFont (osui::labelFont (osui::metrics::kFontEmphasis));
+        as.setFont (needsCjkFace (fact_)
+                        ? juce::Font (juce::FontOptions ("Microsoft YaHei",
+                                                        (float) osui::metrics::kFontEmphasis,
+                                                        juce::Font::plain))
+                        : osui::labelFont (osui::metrics::kFontEmphasis));
         as.setColour (osui::kBodyText.withAlpha (0.88f));
         as.setWordWrap (juce::AttributedString::byWord);
 

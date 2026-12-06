@@ -26,6 +26,14 @@ LIVE_EXE=<Standalone/ErraSynth.exe> python tools/errasynth_startup_probe.py --ou
 
 改内容只碰一个文本文件；改机制才碰源码。**内置 25 条已定稿**（16 产品事实 + 9 业界趣闻）——见 §8。
 
+## 0.1 语言（2026-12-06 起）
+
+SETTINGS 里 `FACTS 中文` 开关决定冷知识读哪个池：关 = 英文池 `facts.txt`，开 = 中文池
+`facts.zh.txt`（键 `factLanguage`，`Source/ui/UiSettings.h`）。两个池结构相同：内置 25 条 +
+对应语言的外挂文件，首次播种、从不覆盖（ADR-2 不变）。**切换下次启动生效**（卡片一进程
+读一次，ADR-5）。中文渲染走系统字体回退——UI 字体是拉丁子集，CJK 字形交给 Windows
+（`Source/ui/UiFont.h:45` 注释里的既定决定），验收时要看截图确认没有豆腐块。
+
 ---
 
 ## 1. 地图：东西分别在哪
@@ -34,12 +42,13 @@ LIVE_EXE=<Standalone/ErraSynth.exe> python tools/errasynth_startup_probe.py --ou
 
 | 东西 | 位置 | 说明 |
 | --- | --- | --- |
-| 用户可编辑的文件 | `Source/ui/Facts.h:33` | `facts::file()` = `UiSettings::folder()` 下的 `facts.txt`，即 `%APPDATA%\ErraSynth\facts.txt` |
+| 用户可编辑的文件 | `Source/ui/Facts.h` | `facts::file(lang)` = `UiSettings::folder()` 下的 `facts.txt`（en）或 `facts.zh.txt`（zh） |
 | 目录解析（含探针覆盖） | `Source/ui/UiSettings.h:154` | `folder()`：`ERRA_SYNTH_SETTINGS_DIR` 优先，否则 userApplicationDataDirectory/ErraSynth |
-| 内置兜底表（25 条） | `Source/ui/Facts.h:48` | `builtIn()`；只有文件不存在时才用 |
-| 读盘（不缓存） | `Source/ui/Facts.h:95` | `load()`：去注释、去空行；文件空则回退 `builtIn()` |
-| 首次播种 | `Source/ui/Facts.h:119` | `ensureFile()`：文件不存在时写入内置表 + 两行说明，**从不覆盖** |
-| 随机挑一条 + 取下标 | `Source/ui/Facts.h:83` | `pickIndex()`；`pick()` 在 `Source/ui/Facts.h:138`，卡片用的是前者 |
+| 内置兜底表（25 条 ×2 语言） | `Source/ui/Facts.h` | `builtIn(lang)`；只有对应语言文件不存在时才用；中文池是英文池的忠实改写，非逐字翻译 |
+| 读盘（不缓存） | `Source/ui/Facts.h` | `load(lang)`：去注释、去空行；文件空则回退该语言的 `builtIn(lang)` |
+| 首次播种 | `Source/ui/Facts.h` | `ensureFile()`：两个语言文件不存在时各写一份内置表 + 说明头，**从不覆盖** |
+| 随机挑一条 + 取下标 | `Source/ui/Facts.h` | `pickIndex()`；`pick()` 没有调用者，别以为改它就能改显示 |
+| 语言键 | `Source/ui/UiSettings.h` | `factLanguage`（"en"/"zh"，默认 en）；SETTINGS 绑定 `factsChinese_`（`Source/ui/ErraSynthEditor.cpp`） |
 
 ### 1.2 展示层（卡片怎么把它画出来）
 
@@ -207,6 +216,8 @@ img, w, h = p.run(p.EXE, env, shot=r'<截图路径>')
 | 设了 `ERRA_SYNTH_SPLASH=0` 或有覆盖层打开 | 卡片不弹，冷知识也不显示 | 验收前清掉该环境变量、关掉 SETTINGS（`Source/ui/ErraSynthEditor.cpp:7112`） |
 | 用合成鼠标去点卡片验交互 | JUCE 不吃合成鼠标；探针一律用环境变量 + 像素，不用点击 | 见 `tools/errasynth_startup_probe.py:1` 文件头 |
 | 把探针截图判据换成 OCR | 引入字体/缩放不确定性，五场判定会飘 | 保留 `card_present()` 的亮度判据（`tools/errasynth_startup_probe.py:162`） |
+| 切了语言没反应 | 卡片一进程读一次，切换要下次启动才生效 | ADR-5；SETTINGS 开关的 tooltip 里写明了 |
+| 中文显示成方块（豆腐块） | UI 字体是拉丁子集，依赖系统回退 | 验收截图确认；若真出现，先查系统字体再看 `Source/ui/UiFont.h:45` |
 | 引用本仓库文件时写成绝对路径 | 仓库正在做开源清理，本机路径不能入库 | 一律用仓库相对路径 `Source/ui/...:行` |
 
 ---
@@ -238,7 +249,8 @@ img, w, h = p.run(p.EXE, env, shot=r'<截图路径>')
 
 ## 9. 交付清单（做完后按此自查）
 
-- [ ] `facts.txt` 定稿，每条 ≤ 两行、`#` 注释规范、无 `//`
+- [ ] `facts.txt` / `facts.zh.txt` 定稿，每条 ≤ 两行、`#` 注释规范、无 `//`
+- [ ] 语言验收：`factLanguage=zh` 时截图确认中文渲染正常（无豆腐块）、编号分母正确
 - [ ] 如需改种子：`Source/ui/Facts.h:45` 已更新，编号分母正确
 - [ ] 用 §4.3 单条验收看过排版（无裁尾、编号正确）
 - [ ] 用 §4.1 跑过五场探针，`MISMATCH` = 0

@@ -2935,7 +2935,7 @@ namespace osui
         juce::Component* const owned[] = { &aiAudition_, &aiDeepThink_, &redact_, &importTrace_,
                                            &instanceCards_, &close_, &openLogs_, &saveDiag_,
                                            &bundleGo_, &bundleBack_,
-                                           &startupCard_, &checkUpdates_ };
+                                           &startupCard_, &factsChinese_, &checkUpdates_ };
         for (auto* c : owned)
             c->setLookAndFeel (nullptr);
     }
@@ -3393,6 +3393,25 @@ namespace osui
             osui::UiSettings::get().setStartupCard (startupCard_.getToggleState());
         };
         addAndMakeVisible (startupCard_);
+
+        //  The language switch beside the card's own: on is the Chinese pool
+        //  (facts.zh.txt), off the English one (facts.txt). Like the switch to
+        //  its left it is read once per launch, so the sentence to say is
+        //  "next launch" - the tooltip carries it rather than leaving the user
+        //  to flip it and test.
+        factsChinese_.setLookAndFeel (&controls_);
+        factsChinese_.setToggleState (osui::UiSettings::get().factLanguage() == "zh",
+                                      juce::dontSendNotification);
+        factsChinese_.setTooltip ("the startup card reads facts.zh.txt instead of facts.txt "
+                                  "when this is on; the change lands on the next launch");
+        ostheme::skinColour (factsChinese_, juce::ToggleButton::textColourId, osui::kBodyText, 0.85f);
+        ostheme::skinColour (factsChinese_, juce::ToggleButton::tickColourId, osui::kAccentVoice.base);
+        ostheme::skinColour (factsChinese_, juce::ToggleButton::tickDisabledColourId, osui::kBodyText, 0.35f);
+        factsChinese_.onClick = [this]
+        {
+            osui::UiSettings::get().setFactLanguage (factsChinese_.getToggleState() ? "zh" : "en");
+        };
+        addAndMakeVisible (factsChinese_);
 
         //  The version is painted rather than a Label: one line that never changes
         //  while the window is open, and a Label would be a component carrying a
@@ -4011,9 +4030,12 @@ namespace osui
         startupCard_.setBounds (header_.withWidth (138)
                                     .withX (header_.getRight() - 72 - 8 - 150 - 20 - 138)
                                     .withSizeKeepingCentre (138, 22));
+        factsChinese_.setBounds (header_.withWidth (136)
+                                     .withX (header_.getRight() - 72 - 8 - 150 - 20 - 138 - 12 - 136)
+                                     .withSizeKeepingCentre (136, 22));
 
         versionArea_ = header_.withTrimmedLeft (Layout::gutter + 14)
-                              .withTrimmedRight (72 + 8 + 150 + 20 + 138 + 18);
+                              .withTrimmedRight (72 + 8 + 150 + 20 + 138 + 12 + 136 + 18);
 
         // The preview owns what is left of the card while it is up. One layout
         // with an early return, rather than two sets of bounds that would have

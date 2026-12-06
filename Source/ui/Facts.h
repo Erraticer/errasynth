@@ -30,21 +30,65 @@ namespace osui
 {
 namespace facts
 {
-    inline juce::File file() { return UiSettings::folder().getChildFile ("facts.txt"); }
-
-    /** What a machine with no facts.txt shows.
-
-        Two kinds of line live here. Product facts are true of this build as it
-        ships - no roadmap, no maybe - because a card that says something untrue
-        is worse than no card at all. Industry facts are history of the wider
-        music-software world; each was checked against a public source when it
-        was written, and dated ones (a fiscal year, a release year) stay true as
-        history even when newer numbers exist. Keep them to about two lines at
-        the card's width; a longer one is clipped rather than shrunk (see
-        StartupCard::paint).
-    */
-    inline juce::StringArray builtIn()
+    //  Two languages, two files: `facts.txt` is the English pool, `facts.zh.txt`
+    //  the Chinese one. The split is deliberate - the settings switch picks a
+    //  language, and the user edits the file of the language they read. The
+    //  English name predates the switch and is left alone, so an existing
+    //  facts.txt keeps working untouched.
+    inline juce::String fileNameFor (const juce::String& lang)
     {
+        return lang == "zh" ? juce::String ("facts.zh.txt") : juce::String ("facts.txt");
+    }
+
+    inline juce::File file (const juce::String& lang = "en")
+    {
+        return UiSettings::folder().getChildFile (fileNameFor (lang));
+    }
+
+    /** What a machine with no facts file shows. Two pools: product facts are
+        true of this build as it ships - no roadmap, no maybe - because a card
+        that says something untrue is worse than no card at all. Industry facts
+        are history of the wider music-software world; each was checked against
+        a public source when it was written, and dated ones (a fiscal year, a
+        release year) stay true as history even when newer numbers exist. The
+        Chinese pool is a faithful retelling of the English one, written for the
+        card's width rather than translated word for word. Keep a line to about
+        two lines' worth of glyphs; a longer one is clipped rather than shrunk
+        (see StartupCard::paint).
+    */
+    inline juce::StringArray builtIn (const juce::String& lang = "en")
+    {
+        if (lang == "zh")
+            return juce::StringArray {
+                // -- 本构建 ------------------------------------------------
+                "852 个控制项，每一个都能在控制口按名字调用——整个 patch 可以完全不碰窗口就搭出来。",
+                "Serum 1 和 Serum 2 预设能直接导入，因为两代容器都没加密。参数映射来自开源的 serum2vital 项目。",
+                "波表格式是 .errawt：一帧一帧的容器。浏览器照旧读取它一直支持的 .vitaltable 和 .wav。",
+                "窗口是 1060 x 701 逻辑像素，从 75% 到 200% 分五档缩放。整个界面作为一幅画缩放，什么都不会跑位。",
+                "滤波器上没有串/并联开关。走线是调制矩阵的事，再给滤波器一个位置的说法就等于有两个答案。",
+                "底部的键盘走引擎，不走宿主——这就是为什么它在没有键盘的宿主里也能弹。",
+                "桌面吉祥物是 Bobo 或 Pip。它们都是磁盘上的图片文件夹，所以第三个角色是一个文件夹，不是一个新版本。",
+                "Glide 默认关（portamento time -10）。force 关着时，只在按住第一个键的期间滑音。",
+                "AI 页要按键必须经你允许。开关在 SETTINGS；关掉后它仍能分析 patch——只是不出声。",
+                "本构建只发 Windows。macOS 能编译但没发布，Linux 没测过——所以只说自己测过的那句话。",
+                "控制口接受每个参数名的三种拼写，遇到不认识的会回你一句 did you mean，而不是沉默。",
+                "滚轮在连续旋钮上走 1%，在整数旋钮上走一格——所以 TRANSPOSE 是在动，而不是被四舍五入回原地。",
+                "Standalone 不会自己打开 MIDI 输入。去 SETTINGS 里挑一个；扫描插件的宿主也不会替你开设备。",
+                "MPE 弯音 +/-48 半音；不开 MPE 是 +/-2。开关在 SYSTEM 卡片，范围旋钮在 TUNING——分成两张卡片是故意的。",
+                "导入失败时，撤销箭头旁会短暂亮起 FAILED 或 PARTIAL。点它能看到预设要的是哪一个采样。",
+                "二进制里没有 Xfer 的代码：Serum 映射来自开源的 serum2vital 项目，引擎是 vital 的 GPLv3 fork。",
+                // -- 更大的音乐软件世界 ------------------------------------
+                "FL Studio 的厂商 2025 财年只靠 5 名全职员工做出 4671.6 万欧元收入、3044.1 万净利——终身免费更新是商业自杀的说法早就过时了。",
+                "Cubase 15 内置的 Omnivocal 与 VX-beta 同出一门雅马哈歌声合成技术——后者是随 VOCALOID6 免费附赠的实时 VST3 插件。",
+                "Live 里的字体叫 Ableton Sans，专有字体，Push 2 上首发、Live 10 起进软件。而 Ableton 官网几乎整站用的是 Futura PT。",
+                "2021 年 Ableton 拒绝了 Diplo、Scooter Braun 和 Joshua Kushner 的投资，坚持自己持有自己。Diplo 的评语：非常无政府，非常朋克。",
+                "Auto-Tune 源于午餐桌上的一句玩笑。发明人用地震信号处理找石油近 20 年；1997 年起，同一套数学开始找音准。",
+                "FL Studio 2003 年前叫 FruityLoops，因为 Kellogg's 拿 Froot Loops 麦片挑战商标。改名反而带来了旧名字从没有过的正经名声。",
+                "Bitwig 2009 年由四位前 Ableton 员工在柏林创立。Studio 1.0 等到 2014 年——2022 年还和 u-he 一起写了开源插件格式 CLAP。",
+                "斯坦福最赚钱的专利出自音乐学院：FM 合成，70 年代独家授权给 Yamaha，版税超过 2000 万美元，养出了 DX7。",
+                "MIDI 的第一次公开测试在 1983 年 1 月的 NAMM，一台 Prophet 600 连一台 Roland Jupiter-6。三十年后，两位发明人同获技术格莱美。"
+            };
+
         return juce::StringArray {
             // -- this build --------------------------------------------------
             "852 controls, every one addressable by name over the control port "
@@ -117,18 +161,20 @@ namespace facts
         return lines.isEmpty() ? -1 : rng.nextInt (lines.size());
     }
 
-    /** The lines of the file, comments and blanks dropped; the built-in table if
-        the file is missing or has nothing left in it.
+    /** The lines of the language's file, comments and blanks dropped; that
+        language's built-in pool if the file is missing or has nothing left in
+        it.
 
-        Read every time rather than cached: the file is three kilobytes, it is
+        Read every time rather than cached: the file is a few kilobytes, it is
         read once per editor construction at most, and "I edited it and nothing
-        happened until I restarted the host" is the kind of surprise a cache buys.
+        happened until I restarted the host" is the kind of surprise a cache
+        buys.
     */
-    inline juce::StringArray load()
+    inline juce::StringArray load (const juce::String& lang = "en")
     {
-        const auto f = file();
+        const auto f = file (lang);
         if (! f.existsAsFile())
-            return builtIn();
+            return builtIn (lang);
 
         juce::StringArray out;
         for (const auto& raw : juce::StringArray::fromLines (f.loadFileAsString()))
@@ -139,31 +185,41 @@ namespace facts
             out.add (line);
         }
 
-        return out.isEmpty() ? builtIn() : out;
+        return out.isEmpty() ? builtIn (lang) : out;
     }
 
-    /** Writes the starter file if there is none. Never overwrites.
+    /** Writes the starter files if there are none. Never overwrites: seeding
+        both pools at once means the settings switch has a file to switch to on
+        day one, whichever language a user starts in.
 
         A best-effort write, like everything else that touches the profile
         directory: a read-only profile is a real thing, and it costs nothing to
-        carry on with the built-in table.
+        carry on with the built-in pool.
     */
     inline void ensureFile()
     {
-        const auto f = file();
-        if (f.existsAsFile())
-            return;
+        for (const auto& lang : juce::StringArray { "en", "zh" })
+        {
+            const auto f = file (lang);
+            if (f.existsAsFile())
+                continue;
 
-        juce::String text;
-        text << "# One fact per line. The startup card shows one of these, picked at random.\n"
-             << "# '#' starts a comment. Delete a line you do not want; add your own.\n"
-             << "\n";
+            juce::String text;
+            if (lang == "zh")
+                text << "# 一行一条冷知识。启动卡片从这里随机挑一条显示。\n"
+                     << "# '#' 开头的是注释。不想要某条就删那一行；也可以自己加。\n"
+                     << "\n";
+            else
+                text << "# One fact per line. The startup card shows one of these, picked at random.\n"
+                     << "# '#' starts a comment. Delete a line you do not want; add your own.\n"
+                     << "\n";
 
-        for (const auto& line : builtIn())
-            text << line << "\n";
+            for (const auto& line : builtIn (lang))
+                text << line << "\n";
 
-        f.getParentDirectory().createDirectory();
-        f.replaceWithText (text);
+            f.getParentDirectory().createDirectory();
+            f.replaceWithText (text);
+        }
     }
 
     /** One line from the list, chosen per call. */

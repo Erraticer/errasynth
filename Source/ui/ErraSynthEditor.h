@@ -926,6 +926,7 @@ namespace osui
         //  Left to right: the switch (what this card does), the version (painted,
         //  no widget), the action (leaves the machine), CLOSE.
         juce::ToggleButton startupCard_ { "STARTUP CARD" };
+        juce::ToggleButton factsChinese_ { "FACTS IN CHINESE" };
         juce::TextButton checkUpdates_ { "CHECK FOR UPDATES" };
         juce::Rectangle<int> versionArea_;
 

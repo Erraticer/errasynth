@@ -147,6 +147,21 @@ namespace osui
             save();
         }
 
+        //  Which pool the startup card draws from: "en" reads facts.txt,
+        //  "zh" reads facts.zh.txt (see Facts.h). The card reads it once per
+        //  process, so flipping it decides the next session - the same deal
+        //  the startupCard switch states beside itself.
+        const juce::String& factLanguage() const { return factLanguage_; }
+
+        void setFactLanguage (const juce::String& lang)
+        {
+            const auto normalised = (lang == "zh") ? juce::String ("zh") : juce::String ("en");
+            if (factLanguage_ == normalised)
+                return;
+            factLanguage_ = normalised;
+            save();
+        }
+
         //  The folder every per-user file of ours lives in: settings.json today,
         //  facts.txt beside it (see Facts.h). One function rather than one
         //  expression copied twice - and it carries the override with it, so a
@@ -734,6 +749,14 @@ namespace osui
             if (obj->hasProperty ("startupCard"))
                 startupCard_ = (bool) obj->getProperty ("startupCard");
 
+            // An absent key is the default "en"; only an exact "zh" switches.
+            if (obj->hasProperty ("factLanguage"))
+            {
+                const auto lang = obj->getProperty ("factLanguage").toString();
+                if (lang == "zh" || lang == "en")
+                    factLanguage_ = lang;
+            }
+
             // hasProperty first here too: an absent key and an empty key both
             // mean "not configured", but only one of them converts to "".
             if (obj->hasProperty ("aiEndpoint"))
@@ -889,6 +912,7 @@ namespace osui
             auto* obj = new juce::DynamicObject();
             obj->setProperty ("flagImportGaps", flagImportGaps_);
             obj->setProperty ("startupCard", startupCard_);
+            obj->setProperty ("factLanguage", factLanguage_);
             obj->setProperty ("aiEndpoint", aiEndpoint_);
             obj->setProperty ("aiModel", aiModel_);
             obj->setProperty ("aiKey", aiKey_);
@@ -954,6 +978,7 @@ namespace osui
 
         bool flagImportGaps_ = true;
         bool startupCard_ = true;
+        juce::String factLanguage_ { "en" };
 
         juce::String aiEndpoint_ { "http://127.0.0.1:8080" };
         juce::String aiModel_ { "local" };
