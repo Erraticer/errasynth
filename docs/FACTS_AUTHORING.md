@@ -48,7 +48,7 @@ SETTINGS 里 `FACTS 中文` 开关决定冷知识读哪个池：关 = 英文池 
 | 读盘（不缓存） | `Source/ui/Facts.h` | `load(lang)`：去注释、去空行；文件空则回退该语言的 `builtIn(lang)` |
 | 首次播种 | `Source/ui/Facts.h` | `ensureFile()`：两个语言文件不存在时各写一份内置表 + 说明头，**从不覆盖** |
 | 随机挑一条 + 取下标 | `Source/ui/Facts.h` | `pickIndex()`；`pick()` 没有调用者，别以为改它就能改显示 |
-| 语言键 | `Source/ui/UiSettings.h` | `factLanguage`（"en"/"zh"，默认 en）；SETTINGS 绑定 `factsChinese_`（`Source/ui/ErraSynthEditor.cpp`） |
+| 语言键 | `Source/ui/UiSettings.h` | `factLanguage`（"en"/"zh"，默认 zh，2026-12-06 erra 定）；SETTINGS 绑定 `factsChinese_`（`Source/ui/ErraSynthEditor.cpp`） |
 
 ### 1.2 展示层（卡片怎么把它画出来）
 

@@ -978,7 +978,7 @@ namespace osui
 
         bool flagImportGaps_ = true;
         bool startupCard_ = true;
-        juce::String factLanguage_ { "en" };
+        juce::String factLanguage_ { "zh" };
 
         juce::String aiEndpoint_ { "http://127.0.0.1:8080" };
         juce::String aiModel_ { "local" };
