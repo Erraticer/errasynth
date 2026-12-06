@@ -15,7 +15,7 @@
 #    一行一条；'#' 开头是注释；空行忽略
 
 # 2. 改内置兜底表（只有从没写过 facts.txt 的机器才看到）：改源码，要重编
-$EDITOR Source/ui/Facts.h          # builtIn()，第 42-78 行
+$EDITOR Source/ui/Facts.h          # builtIn()，第 50 行起（产品事实在前，业界趣闻在后）
 
 # 3. 验收：独立启动拍五个场景，不联网（判据取自像素，不碰用户偏好）
 python tools/errasynth_startup_probe.py --out <截图目录>
@@ -24,7 +24,7 @@ python tools/errasynth_startup_probe.py --out <截图目录>
 LIVE_EXE=<Standalone/ErraSynth.exe> python tools/errasynth_startup_probe.py --out <截图目录>
 ```
 
-改内容只碰一个文本文件；改机制才碰源码。**默认内置的 16 条尚未定稿**——见 §8。
+改内容只碰一个文本文件；改机制才碰源码。**内置 25 条已定稿**（16 产品事实 + 9 业界趣闻）——见 §8。
 
 ---
 
@@ -36,7 +36,7 @@ LIVE_EXE=<Standalone/ErraSynth.exe> python tools/errasynth_startup_probe.py --ou
 | --- | --- | --- |
 | 用户可编辑的文件 | `Source/ui/Facts.h:33` | `facts::file()` = `UiSettings::folder()` 下的 `facts.txt`，即 `%APPDATA%\ErraSynth\facts.txt` |
 | 目录解析（含探针覆盖） | `Source/ui/UiSettings.h:154` | `folder()`：`ERRA_SYNTH_SETTINGS_DIR` 优先，否则 userApplicationDataDirectory/ErraSynth |
-| 内置兜底表（16 条） | `Source/ui/Facts.h:42` | `builtIn()`，第 45-76 行逐条；只有文件不存在时才用 |
+| 内置兜底表（25 条） | `Source/ui/Facts.h:48` | `builtIn()`；只有文件不存在时才用 |
 | 读盘（不缓存） | `Source/ui/Facts.h:95` | `load()`：去注释、去空行；文件空则回退 `builtIn()` |
 | 首次播种 | `Source/ui/Facts.h:119` | `ensureFile()`：文件不存在时写入内置表 + 两行说明，**从不覆盖** |
 | 随机挑一条 + 取下标 | `Source/ui/Facts.h:83` | `pickIndex()`；`pick()` 在 `Source/ui/Facts.h:138`，卡片用的是前者 |
@@ -79,7 +79,7 @@ LIVE_EXE=<Standalone/ErraSynth.exe> python tools/errasynth_startup_probe.py --ou
 | 想做的事 | 改哪里 | 成本 | 层 | 最小改动 |
 | --- | --- | --- | --- | --- |
 | 加 / 删 / 改一条冷知识（对用户生效） | 用户机器上的 `%APPDATA%\ErraSynth\facts.txt` | 低 | 数据 | 一行一条；删掉不要的那行即可 |
-| 改默认种子（对新机器生效） | `Source/ui/Facts.h:45`（`builtIn()` 数组） | 中 | 数据 | 改字符串；保持 16 条时编号分母不变；**要重编** |
+| 改默认种子（对新机器生效） | `Source/ui/Facts.h:45`（`builtIn()` 数组） | 中 | 数据 | 改字符串；编号分母是实际条数（ADR-4）；**要重编** |
 | 改挑选规则（不再纯随机 / 按分类 / 不重复） | `Source/ui/Facts.h:83`（`pickIndex`）、调用处 `Source/ui/StartupCard.cpp:61` | 中 | 数据+展示 | 下标从 `pickIndex` 出；改它需要同时看 `factIndex_` / `factCount_` |
 | 加编号 / 改编号样式 | `Source/ui/StartupCard.cpp:228` | 中 | 展示 | 现在左标题 `DID YOU KNOW`、右 `NN / NN`，同一矩形两侧 |
 | 改冷知识区的位置 / 留白 | `Source/ui/StartupCard.cpp:145` | 中 | 展示 | `factTitleArea_` 12px、间隔 8px、正文占满 `factArea_` |
@@ -98,7 +98,7 @@ LIVE_EXE=<Standalone/ErraSynth.exe> python tools/errasynth_startup_probe.py --ou
 | 每条长度 | 约两行卡片宽度 | 数据 → 展示：`Source/ui/Facts.h:39`、`Source/ui/StartupCard.cpp:240` | 超长**裁尾、不缩字**。要显示长文，改的是文案本身（拆句 / 缩短），或改造 ADR-3 的绘制策略——不是把字号调小 |
 | 卡片尺寸 | 720×344，固定 | 展示：`Source/ui/StartupCard.cpp:11` | 这是整页不是气泡，内容长短不能改变卡片高度和 CONTINUE 位置。要更多空间先改布局常量，连带验 §4 |
 | 字号 | 最大 16px（`kFontDisplay`） | 展示：`Source/ui/ErraSynthTheme.h:535` | 卡片不应自造比全应用更大的字号；用现有阶梯 |
-| 编号分母 | 实际读到的条数 | 数据 → 展示：`Source/ui/StartupCard.cpp:62`、`Source/ui/StartupCard.cpp:231` | 内置 16 条，但用户文件可能更多 / 更少；`NN / NN` 会跟着变，别把 16 写死在 UI |
+| 编号分母 | 实际读到的条数 | 数据 → 展示：`Source/ui/StartupCard.cpp:62`、`Source/ui/StartupCard.cpp:231` | 内置 25 条，但用户文件可能更多 / 更少；`NN / NN` 会跟着变，别把 16 写死在 UI |
 | 弹卡次数 | 每次宿主进程一次 | 载体：`Source/ui/ErraSynthEditor.cpp:7106` | 想每开窗口都看冷知识，改的是载体的进程级判定，不是 facts；注意与「关掉再开不烦人」的取舍 |
 | 读盘时机 | 每次卡片 `begin()` 一次 | 数据：`Source/ui/Facts.h:91` | 不缓存是故意的；但进程内只弹一次，所以**改文件要在下次启动的新进程里才看得到** |
 
@@ -155,7 +155,9 @@ img, w, h = p.run(p.EXE, env, shot=r'<截图路径>')
 | 词 | 含义 |
 | --- | --- |
 | fact / 冷知识 | 一句话的产品事实，外挂 `facts.txt` 的一条；不是 patch/preset 数据 |
-| built-in / 内置表 | `builtIn()` 的 16 条兜底，只在文件从未写入时出现 |
+| product fact / 产品事实 | 对当前构建成立的事实（16 条）；每条数字对着源码或 `docs/product_facts.json` |
+| industry fact / 业界趣闻 | 更大的音乐软件世界的史实（9 条）；入库前逐条联网核实，来源见 §8.3 |
+| built-in / 内置表 | `builtIn()` 的 25 条兜底，只在文件从未写入时出现 |
 | seed / 播种 | `ensureFile()` 首次写文件；从不覆盖已存在的文件 |
 | pick / 挑词 | `pickIndex()` 取随机下标；卡片按下标取文本并显示 `下标+1 / 条数` |
 | DID YOU KNOW | 冷知识区的标题（`Source/ui/StartupCard.cpp:224`），右侧是编号 |
@@ -198,7 +200,7 @@ img, w, h = p.run(p.EXE, env, shot=r'<截图路径>')
 
 | 现象 | 后果 | 防法 |
 | --- | --- | --- |
-| 用户删掉整个 `facts.txt` | 重新播种回内置 16 条，用户自定义全丢 | 文档里只教「删那一行」；不要建议删文件 |
+| 用户删掉整个 `facts.txt` | 重新播种回内置 25 条，用户自定义全丢 | 文档里只教「删那一行」；不要建议删文件 |
 | 一条写得超过两行 | 尾部被裁，用户看不到完整意思 | 写完用 §4.3 单条验收看一眼 |
 | 行首加 `//` 或留行内注释 | `load()` 只认 `#` 和空行（`Source/ui/Facts.h:105`），`//` 会当成正文显示 | 注释只用 `#` 开头 |
 | 改了内置表但用户机器有 `facts.txt` | 用户看不到任何变化，以为没生效 | 分清「对用户生效」改文件、「对新机器生效」改 `builtIn()` |
@@ -211,8 +213,23 @@ img, w, h = p.run(p.EXE, env, shot=r'<截图路径>')
 
 ## 8. 已知未决（不许藏）
 
-1. ~~**冷知识内容待补**~~ **已定稿（2026-12-06）**：内置 16 条（`Source/ui/Facts.h:45` 起）即为定稿文案，每条的关键数字都对着源码验证过（852 ← `docs/product_facts.json` 运行期真值；portamento -10 ← `Source/SerumTables.h:2053`；MPE 48/2 ← `Source/SerumTables.h:1944/2047`；1060 ← `Source/ui/ErraSynthTheme.h:500`；五步缩放 ← `Source/ui/UiSettings.h:55`；三种拼写 ← `Source/ControlServer.cpp:144`；Bobo/Pip ← `resources/mascots/`）。后续改内容走 §2 低成本路径。
+1. ~~**冷知识内容待补**~~ **已定稿并扩充（2026-12-06）**：内置 25 条 = 16 条产品事实 + 9 条业界趣闻（erra 定方向：混合池；业界趣闻逐条联网核实）。产品事实的数字对源码验证（见前次定稿记录）；业界趣闻来源见 §8.3。**查无来源未入库**：Ableton 1999 年拿德国政府创业补助「数万/数十万欧元」（erra 原例，两轮搜索无出处）。
 2. ~~**两套内容可能不一致**~~ **决定（2026-12-06）：接受「老用户保持原样」**——改内置表不会更新已播种的 `facts.txt`（ADR-2 从不覆盖），不做一次性迁移。理由：迁移 = 覆盖用户编辑过的文件，违反 ADR-2 的初衷；且内容改动走 §1.1 的用户文件即可自查。
+3. **业界趣闻来源清单**（2026-12-06 核实，改这些条目前先重查）：
+
+| 条目 | 来源 |
+| --- | --- |
+| Image-Line FY2025 财报 | 比利时官方年报（2026-01-15 申报）：收入 €46,715,636、净利 €30,440,968、平均 5.0 FTE（databakkes.be / busibee.be，企业号 BE0452440860） |
+| Omnivocal / VX-β | vocaloid.com 官方：VX-β 随 VOCALOID6 Editor 免费附赠、VST3、实时合成；Cubase 15 内置 Omnivocal beta（2025-11 发布）；vi-control.net：Yamaha Vocaloid 技术重塑 |
+| Ableton Sans / Futura PT | lettersfromsweden.se（字体厂）：专有字体、Push 2 首发、2017 随 Live 10 进软件；ableton.com 字体栈实测 futura-pt 唯一家族 |
+| Ableton 拒绝投资 | musictech.com Behles 采访：2021 拒 Diplo / Scooter Braun / Joshua Kushner，Diplo 称 "very anarchic and punk" |
+| Auto-Tune 出身 | antarestech.com/about、aapg.org、Washington Post：Hildebrand 在石油行业做地震数据处理近 20 年，1997 发布 |
+| FruityLoops 改名 | MusicRadar + Image-Line 官方博客：2003 Kellogg's（Froot Loops）商标挑战后改名 |
+| Bitwig 创立 | bitwig.com/about + Wikipedia：2009 柏林、四位前 Ableton 员工、1.0 于 2014-03-26；2022 与 u-he 共推 CLAP |
+| FM 合成 / 斯坦福专利 | yamaha.com 官网（2026-02-01 Chowning 获技术格莱美公告）：1975 独家授权、DX7 1983；版税超 $20m、出自音乐系 |
+| MIDI 首次演示 | sequential.com 官方 + midi.org：1983-01 NAMM Prophet 600 ↔ Jupiter-6；2013 两位发明人同获技术格莱美 |
+
+**业界趣闻地雷**：带年份的数字（财报、销量、售价）写成历史陈述（"closed FY2025 with..."）就永真；不要写成现在时（"earns €46.7m a year"），否则两年后卡片就在说谎。
 3. **冷知识正文无自动判据**：现有探针对「那句话」不 OCR、不校验裁尾与编号（`tools/errasynth_startup_probe.py:1`）。要自动化，需新增一个「单条渲染 + 截图 + 人工/图像比对」的验收，目前靠 §4.3 + `ViewImage`。
 4. **随机可重复性问题**：`juce::Random rng` 默认构造用系统随机播种（JUCE `Random::Random()` 调 `setSeedRandomly()`），所以每次启动挑哪条不固定。想做确定性验收只能靠 §4.3 的方法，而不是设种子。
 5. **对外口径**：内置表里出现「852 controls」（`Source/ui/Facts.h:45`）。README 里的 772、`tools/errasynth.py` 的 ~770 是旧账，**不要**据此改这条；852 是当前运行期真值。

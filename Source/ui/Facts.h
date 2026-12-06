@@ -34,14 +34,19 @@ namespace facts
 
     /** What a machine with no facts.txt shows.
 
-        Every line here is true of this build as it ships - no roadmap, no
-        maybe - because a card that says something untrue is worse than no card
-        at all. Keep them to about two lines at the card's width; a longer one is
-        clipped rather than shrunk (see StartupCard::paint).
+        Two kinds of line live here. Product facts are true of this build as it
+        ships - no roadmap, no maybe - because a card that says something untrue
+        is worse than no card at all. Industry facts are history of the wider
+        music-software world; each was checked against a public source when it
+        was written, and dated ones (a fiscal year, a release year) stay true as
+        history even when newer numbers exist. Keep them to about two lines at
+        the card's width; a longer one is clipped rather than shrunk (see
+        StartupCard::paint).
     */
     inline juce::StringArray builtIn()
     {
         return juce::StringArray {
+            // -- this build --------------------------------------------------
             "852 controls, every one addressable by name over the control port "
             "- a whole patch can be built without ever touching the window.",
             "Serum 1 and Serum 2 presets import because both containers are unencrypted. "
@@ -73,7 +78,34 @@ namespace facts
             "A failed import briefly lights FAILED or PARTIAL beside the undo arrows. Click "
             "it to see exactly which sample the preset asked for.",
             "No Xfer code is in the binary: the Serum mapping is the open-source serum2vital "
-            "project, and the engine is a GPLv3 fork of vital."
+            "project, and the engine is a GPLv3 fork of vital.",
+            // -- the wider music-software world -------------------------------
+            "FL Studio's maker closed FY2025 with 5 full-time employees, EUR 46.7m of "
+            "revenue and EUR 30.4m after tax - the 'lifetime free updates are suicide' "
+            "era is long over.",
+            "Omnivocal, shipped inside Cubase 15, runs on the same Yamaha singing-synthesis "
+            "lineage as VX-beta - the real-time VST3 vocal plugin Yamaha bundles free "
+            "with VOCALOID6.",
+            "The font inside Live is Ableton Sans, a proprietary face that debuted on Push 2 "
+            "and reached the software with Live 10. Ableton's website is set almost "
+            "entirely in Futura PT.",
+            "In 2021 Ableton turned down investment from Diplo, Scooter Braun and Joshua "
+            "Kushner to keep owning itself. Diplo's verdict: 'very anarchic and punk'.",
+            "Auto-Tune started as a lunch-table joke. Its inventor had spent nearly 20 years "
+            "using seismic signal processing to find oil; in 1997 the same math started "
+            "finding pitch.",
+            "FL Studio was FruityLoops until 2003, when Kellogg's challenged the name over "
+            "its Froot Loops cereal. The rename is credited with credibility the fruity "
+            "one never had.",
+            "Bitwig was founded in Berlin in 2009 by four ex-Ableton people. Studio 1.0 took "
+            "until 2014 - and in 2022 the same shop co-authored the open-source CLAP "
+            "plugin format with u-he.",
+            "Stanford's most lucrative patent came out of the music department: FM synthesis, "
+            "licensed to Yamaha in the 70s, earning the university over $20m and powering "
+            "the DX7.",
+            "MIDI's first public test ran between a Prophet 600 and a Roland Jupiter-6 at "
+            "NAMM, January 1983. Thirty years later, both inventors shared a Technical "
+            "Grammy for it."
         };
     }
 
