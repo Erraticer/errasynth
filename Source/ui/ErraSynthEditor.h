@@ -189,6 +189,47 @@ namespace osui
         const bool redo_;
     };
 
+    //  The third cell of that group: a word, because there is no shape anyone
+    //  agrees on for "the patch the library starts with". Three letters fit a
+    //  26px cell; INIT needs 30 and would be the widest control on the row.
+    //
+    //  Same three-step hover as the arrows above rather than a TextButton,
+    //  so the group has one vocabulary: at rest a word, under the pointer a
+    //  face, held a brighter one.
+    class BarTextButton : public juce::Button
+    {
+    public:
+        BarTextButton (const juce::String& text, float faceHeight)
+            : juce::Button (text), text_ (text), faceHeight_ (faceHeight) {}
+
+        void paintButton (juce::Graphics& g, bool over, bool down) override
+        {
+            if (over || down)
+            {
+                const auto face = osui::neu::on() ? juce::Colour (osui::kWidgetBg)
+                                                  : juce::Colour (osui::kHeadingBg);
+                auto base = face;
+                if (isEnabled())
+                    base = down ? base.brighter (0.22f) : base.brighter (0.11f);
+
+                const auto r = getLocalBounds().toFloat().reduced (0.5f);
+                g.setColour (base);
+                g.fillRoundedRectangle (r, 5.0f);
+                g.setColour (base.brighter (0.55f).withAlpha (0.45f));
+                g.drawRoundedRectangle (r, 5.0f, 1.0f);
+            }
+
+            g.setColour (juce::Colour (osui::kHeadingText)
+                             .withAlpha (isEnabled() ? 0.85f : 0.30f));
+            g.setFont (osui::labelFont (faceHeight_));
+            g.drawText (text_, getLocalBounds(), juce::Justification::centred, false);
+        }
+
+    private:
+        juce::String text_;
+        float faceHeight_;
+    };
+
     // ---- top bar ------------------------------------------------------------
     class PresetBar : public juce::Component,
                       public ostheme::SkinAware
@@ -311,10 +352,6 @@ namespace osui
         // face every bar button is drawn with. Called from the constructor and
         // from refreshSkinColours(), so the two cannot list different buttons.
         void applyButtonFaces();
-        // The status label's colour is a ternary on lastImportOk, so it cannot be
-        // a slot either. One method, called where the text is set and from
-        // refreshSkinColours().
-        void applyStatusColour();
 
         // `force` re-applies the colours even when the badge fingerprint has not
         // moved. A skin change moves no fingerprint, so without it the one button
@@ -337,6 +374,10 @@ namespace osui
         void showSizeMenu();
         void showSkinMenu();
         void startSave (int formatChoice);
+        //  The factory patch, in one click. Loaded through the same
+        //  importPreset() every other path uses, which is what makes the click
+        //  one undoable step rather than a reset the stack cannot see.
+        void loadDefaultPreset();
 
         // Every loadable preset in every root - the synth's own tree plus the
         // Serum / Serum 2 / Vital libraries, each scanned recursively - name
@@ -357,7 +398,13 @@ namespace osui
         //  page - the same argument the REPORT button is here for. The key
         //  equivalents stay: a mouse is the discoverable path, Ctrl+Z is the
         //  fast one, and both end in the same processor call.
+        //  One group of three: back, the factory patch, forward. The middle one
+        //  is a word rather than a shape because "default" has no agreed glyph;
+        //  it sits between the arrows rather than beside the preset name
+        //  because all three are whole-patch jumps, and that is the reading the
+        //  user asked for (2026-12-06).
         UndoArrowButton undo_ { false }, redo_ { true };
+        BarTextButton default_ { "DEF", 9.5f };
         juce::TextButton report_ { "REPORT" };
         juce::TextButton mascot_ { "MASCOT" };
         // Its text is the current step ("SIZE 150%"), so it is both the control
@@ -382,7 +429,7 @@ namespace osui
         //  a 13-character monospace readout at the end of the busiest row in the
         //  window, and it is the one number here that nobody reads while making
         //  music.
-        juce::Label preset_, status_;
+        juce::Label preset_;
         // Where the field behind preset_ is. resized() works it out and paint()
         // reads it, so the two can never disagree about where the box is.
         juce::Rectangle<int> presetField_;

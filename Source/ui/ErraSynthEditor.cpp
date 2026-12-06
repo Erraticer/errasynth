@@ -1723,6 +1723,15 @@ namespace osui
         addAndMakeVisible (undo_);
         addAndMakeVisible (redo_);
 
+        //  Between them, because all three are whole-patch jumps and the two
+        //  arrows are what a user already reads as "the history controls". It
+        //  goes through importPreset(), like every other load, so it lands on
+        //  the stack as one step and Ctrl+Z takes it back.
+        default_.onClick = [this] { loadDefaultPreset(); };
+        default_.setTooltip ("Default: load Default.errasynth, the patch the "
+                             "preset library starts with (undoable)");
+        addAndMakeVisible (default_);
+
         // Sits next to IMPORT because it is about the last import, and it is on
         // the bar rather than on a tab because a preset that lost half its
         // modulation should be able to say so wherever you happen to be.
@@ -1769,13 +1778,6 @@ namespace osui
         preset_.setInterceptsMouseClicks (true, false);
         preset_.addMouseListener (this, false);
         addAndMakeVisible (preset_);
-
-        status_.setFont (osui::labelFont (11.5f));
-        // Was 0.6 because the line used to carry the file name as well as the
-        // import's damage. Without the name it is short enough to read at a
-        // normal squeeze, which is also why it stopped looking squashed.
-        status_.setMinimumHorizontalScale (0.8f);
-        addAndMakeVisible (status_);
 
         refresh();
     }
@@ -1963,6 +1965,27 @@ namespace osui
         refresh();
     }
 
+    void PresetBar::loadDefaultPreset()
+    {
+        //  The same file the library is seeded with, not a second copy in the
+        //  binary: a user who edited Default.errasynth gets their version back,
+        //  which is what "default" means once they have made one. The seeding
+        //  only fills an empty library, so a default the user deleted stays
+        //  deleted - the click then does nothing rather than resurrecting it.
+        ErraSynthAudioProcessor::ensureFactoryPreset();
+
+        const juce::File def = ErraSynthAudioProcessor::erraSynthPresetsDir()
+                                   .getChildFile ("Default.errasynth");
+        if (! def.existsAsFile())
+            return;
+
+        //  importPreset(), not a bespoke reset: it is the one path that takes a
+        //  snapshot before it writes, so this lands on the stack as one step and
+        //  Ctrl+Z walks back out of it like any other patch change.
+        proc_.importPreset (def);
+        refresh();
+    }
+
     // What a menu item says.  A display name is the root, the path within it and
     // the name joined by '/', so the item itself wants only the last piece - the
     // folder is either the submenu above it or the root heading.
@@ -1991,10 +2014,7 @@ namespace osui
         // thousand files.
         const auto list = scanPresets();
         if (list.empty())
-        {
-            status_.setText ("no presets in any library root", juce::dontSendNotification);
-            return;
-        }
+            return;      // nothing to browse, and nothing on this row to say so
 
         const juce::String current = proc_.engine().getPresetName();
 
@@ -2124,29 +2144,11 @@ namespace osui
         if (preset_.getText() != name)
             preset_.setText (name.isEmpty() ? juce::String ("Init") : name, juce::dontSendNotification);
 
-        //  A successful import says nothing here. See setImportMessage: the report
-        //  button to the right carries the same count, and the source word carried
-        //  nothing the field does not - the two used to say one fact twice, 12px
-        //  apart. Everything else still comes through: a refusal (the two drop
-        //  doors ignore the reason, so this line is the only place it can be
-        //  seen), "saved", and "no presets in any library root".
-        const juce::String status = proc_.lastImportMessageQuiet
-                                        ? juce::String() : proc_.lastImportMessage;
-        if (status_.getText() != status)
-        {
-            status_.setText (status, juce::dontSendNotification);
-            applyStatusColour();
-            //  Aiming source, not debugging. What this line says is the whole of
-            //  the 2026-10-16 change - a successful import is silent and a
-            //  refusal is not - and neither the control port nor any other trace
-            //  line says what the *bar* decided to show. Reading it back is what
-            //  makes the difference between "the message is empty" and "the
-            //  label was never laid out", which is the pair that gets confused
-            //  every time a status line is measured from pixels.
-            if (moddrag::traceEnabled())
-                moddrag::trace ("status  text '" + status + "'  screen "
-                                + status_.getScreenBounds().toString());
-        }
+        //  There is no status line any more (erra, 2026-12-06: the strip at the
+        //  end of this row said what the last load did, and it was read once).
+        //  What it carried is not lost: a refusal still reaches the control
+        //  port as `lastImportMessage`, and the count lives on the REPORT
+        //  button, which is the control that was always meant to hold it.
 
         updateReportButton();
 
@@ -2191,24 +2193,12 @@ namespace osui
                           osui::kHeadingBg.brighter (0.20f));
     }
 
-    // Unconditional on purpose. refresh() only re-runs this when the status text
-    // moves, and a skin change moves no text - but a colour on an empty label
-    // draws nothing, so doing it here costs no pixels and is what makes a status
-    // line that is already on screen follow the new palette.
-    void PresetBar::applyStatusColour()
-    {
-        status_.setColour (juce::Label::textColourId,
-                           proc_.lastImportOk ? osui::kBodyText.withAlpha (0.75f)
-                                              : osui::kDanger);
-    }
-
-    // SkinAware. Three of the bar's colours are computed - the faces, the status
-    // line, and the report and mascot buttons, which paint from runtime state -
-    // so none of them can be recorded as a slot and re-read from the table.
+    // SkinAware. The bar's colours here are computed - the faces, and the
+    // report and mascot buttons, which paint from runtime state - so none of
+    // them can be recorded as a slot and re-read from the table.
     void PresetBar::refreshSkinColours()
     {
         applyButtonFaces();
-        applyStatusColour();
 
         // Forced: a skin moves no badge fingerprint, so the early-out in
         // updateReportButton would leave the report button in the old palette.
@@ -2218,11 +2208,12 @@ namespace osui
         // has just put the plain face back under a button that may be lit.
         updateMpeButton (true);
 
-        //  The two arrows paint from the table on every paint, so a repaint is
-        //  the whole of what they need - but nothing else on the bar repaints
-        //  them, and a skin change is the one moment their colour moves without
-        //  their enabled state doing so too.
+        //  The three history controls paint from the table on every paint, so a
+        //  repaint is the whole of what they need - but nothing else on the bar
+        //  repaints them, and a skin change is the one moment their colour moves
+        //  without their enabled state doing so too.
         undo_.repaint();
+        default_.repaint();
         redo_.repaint();
     }
 
@@ -2343,12 +2334,14 @@ namespace osui
         // Against the field they read as one control, and the field is what they
         // act on.
         const int arrowW = 22, gap = 4;
-        //  The undo pair's own width, taken off the field's ceiling rather than
-        //  off the status line: the status line's 90 is a floor the rest of this
-        //  bar was measured against, and a floor that moves by device is the one
-        //  number nothing here can check. Measured at the 1060 design width:
-        //  the pair takes 56 of the 150 the status line had, leaving 94.
-        const int undoRun = osui::metrics::kGapGroup + arrowW + gap + arrowW;
+        //  DEF's cell: three letters at the bar's smallest face. Kept beside
+        //  arrowW because the two are the same group's width budget, and the
+        //  field's clamp below has to subtract both.
+        const int defW = 26;
+        //  The history group's own width, taken off the field's ceiling rather
+        //  than off anything on the right: the bar's right-hand controls have
+        //  fixed widths, and the one thing that may shrink is the name.
+        const int undoRun = osui::metrics::kGapGroup + arrowW + gap + defW + gap + arrowW;
         prev_.setBounds (r.removeFromLeft (arrowW));
         r.removeFromLeft (gap);
         // 220 is the width the name had before and it fits the longest preset
@@ -2371,17 +2364,17 @@ namespace osui
         // draw faces of their own inside it.
         presetGroup_ = prev_.getBounds().getUnion (next_.getBounds());
 
-        //  Undo and redo, immediately after the preset group. Not inside it:
-        //  the group's body says "these three are one control" and a snapshot
-        //  is not a step through the preset list. Two 22px cells at the arrows'
-        //  own width, so the row keeps one size for its small controls.
+        //  Undo, default, redo: one group of three, immediately after the
+        //  preset group. Not inside it - the group's body says "these three are
+        //  one control" and a snapshot is not a step through the preset list.
+        //  Three cells at the arrows' own width, so the row keeps one size for
+        //  its small controls; DEF is 26 because three letters need it.
         r.removeFromLeft (osui::metrics::kGapGroup);
         undo_.setBounds (r.removeFromLeft (juce::jmin (arrowW, juce::jmax (0, r.getWidth() - 80))));
         r.removeFromLeft (gap);
+        default_.setBounds (r.removeFromLeft (juce::jmin (defW, juce::jmax (0, r.getWidth() - 80))));
+        r.removeFromLeft (gap);
         redo_.setBounds (r.removeFromLeft (juce::jmin (arrowW, juce::jmax (0, r.getWidth() - 80))));
-
-        r.removeFromLeft (osui::metrics::kGapSection);
-        status_.setBounds (r);
     }
 
     void PresetBar::showSizeMenu()
