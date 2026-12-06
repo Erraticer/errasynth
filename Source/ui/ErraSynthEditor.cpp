@@ -2934,7 +2934,8 @@ namespace osui
         //  declaration order alone.
         juce::Component* const owned[] = { &aiAudition_, &aiDeepThink_, &redact_, &importTrace_,
                                            &instanceCards_, &close_, &openLogs_, &saveDiag_,
-                                           &bundleGo_, &bundleBack_ };
+                                           &bundleGo_, &bundleBack_,
+                                           &startupCard_, &checkUpdates_ };
         for (auto* c : owned)
             c->setLookAndFeel (nullptr);
     }
@@ -3370,6 +3371,55 @@ namespace osui
         refreshSkinColours();
         close_.onClick = [this] { if (onClose != nullptr) onClose(); };
         addAndMakeVisible (close_);
+
+        //  ---- the rest of the header strip -----------------------------------
+        //  See the declaration in the header for why these are here and not in a
+        //  row under the table: the grid's plate is exactly as tall as its tallest
+        //  page, so anything added below the table is taken off OSC ADV.
+        //
+        //  The switch writes straight into UiSettings, which the editor reads
+        //  once per launch - so flipping it decides the next session, and the
+        //  sentence beside it says so instead of leaving the user to test it.
+        startupCard_.setLookAndFeel (&controls_);
+        startupCard_.setToggleState (osui::UiSettings::get().startupCard(),
+                                     juce::dontSendNotification);
+        startupCard_.setTooltip ("the page with the logo and the update check, once per session; "
+                                 "the facts it shows are one per line in facts.txt, beside settings.json");
+        ostheme::skinColour (startupCard_, juce::ToggleButton::textColourId, osui::kBodyText, 0.85f);
+        ostheme::skinColour (startupCard_, juce::ToggleButton::tickColourId, osui::kAccentVoice.base);
+        ostheme::skinColour (startupCard_, juce::ToggleButton::tickDisabledColourId, osui::kBodyText, 0.35f);
+        startupCard_.onClick = [this]
+        {
+            osui::UiSettings::get().setStartupCard (startupCard_.getToggleState());
+        };
+        addAndMakeVisible (startupCard_);
+
+        //  The version is painted rather than a Label: one line that never changes
+        //  while the window is open, and a Label would be a component carrying a
+        //  colour that has to be re-recorded on every skin change for no behaviour
+        //  at all.
+        //
+        //  The button is the opposite - it is the one control on this card that
+        //  leaves the machine - so it is a real button, and it reports its own
+        //  state by changing its own label, the same trick the import badge uses.
+        checkUpdates_.setLookAndFeel (&controls_);
+        ostheme::skinColour (checkUpdates_, juce::TextButton::textColourOffId, osui::kBodyText, 0.75f);
+        checkUpdates_.onClick = [this]
+        {
+            //  A newer build is the only state in which the button's meaning is
+            //  "go somewhere" rather than "ask again".
+            if (lastUpdate_.state == osui::update::Result::State::newer
+                && lastUpdate_.url.isNotEmpty())
+            {
+                juce::URL (lastUpdate_.url).launchInDefaultBrowser();
+                lastUpdate_ = {};
+                setUpdateFace ("CHECK FOR UPDATES", osui::kBodyText);
+                return;
+            }
+
+            checkForUpdates();
+        };
+        addAndMakeVisible (checkUpdates_);
     }
 
     //  Which page each panel belongs to, in the order they were added: the
@@ -3571,7 +3621,8 @@ namespace osui
         //  three is the one the row exists for. An accent-washed face and an
         //  accent label say "this is the action"; a plain face and a body-coloured
         //  label say "this is the way out".
-        for (auto* b : { &close_, &openLogs_, &saveDiag_, &bundleGo_, &bundleBack_ })
+        for (auto* b : { &close_, &openLogs_, &saveDiag_, &bundleGo_, &bundleBack_,
+                         &checkUpdates_ })
         {
             const bool primary = (bool) b->getProperties().getWithDefault ("primary", false);
             const auto face = barButtonFace();
@@ -3624,6 +3675,83 @@ namespace osui
         //  being written down as one (see skinColour's own comment).
         controlPort_.setColour (juce::TextEditor::textColourId,
                                 live ? osui::kBodyText : osui::kDanger);
+    }
+
+    //  ---- checking for a newer build -----------------------------------------
+    //  One button, four faces. It is not a modal and it does not install
+    //  anything: it answers "is there a newer one" and, when there is, becomes the
+    //  way to the page that has it.
+    //
+    //  The two "answers" (up to date, failed) go back to asking after six seconds,
+    //  because a button stuck on an answer cannot be asked the question again
+    //  without closing the card - and this is the one row a user may well press
+    //  twice.
+    void SettingsOverlay::setUpdateFace (const juce::String& text,
+                                         ostheme::ThemeColour colour,
+                                         bool primary)
+    {
+        ++updateEpoch_;
+
+        checkUpdates_.getProperties().set ("primary", primary);
+        checkUpdates_.setButtonText (text);
+
+        //  The face follows `primary` here for the same reason refreshSkinColours
+        //  reads that property: one rule, two moments.
+        const auto face = barButtonFace();
+        checkUpdates_.setColour (juce::TextButton::buttonColourId,
+                                 primary ? face.interpolatedWith (osui::kAccentVoice.base, 0.14f)
+                                         : face);
+        ostheme::skinColour (checkUpdates_, juce::TextButton::textColourOffId, colour,
+                             primary ? 1.0f : 0.75f);
+        checkUpdates_.repaint();
+    }
+
+    void SettingsOverlay::checkForUpdates()
+    {
+        if (updates_.busy())
+            return;
+
+        checkUpdates_.setEnabled (false);
+        setUpdateFace ("CHECKING...", osui::kOffText);
+
+        updates_.start ([safe = juce::Component::SafePointer<SettingsOverlay> (this)]
+                        (const osui::update::Result& r)
+                        {
+                            if (safe != nullptr)
+                                safe->showUpdateResult (r);
+                        });
+    }
+
+    void SettingsOverlay::showUpdateResult (const osui::update::Result& r)
+    {
+        lastUpdate_ = r;
+        checkUpdates_.setEnabled (true);
+        checkUpdates_.setTooltip (r.detail);
+
+        switch (r.state)
+        {
+            case osui::update::Result::State::newer:
+                setUpdateFace ("GET " + r.version, osui::kAccentVoice.base, true);
+                return;   // stays until it is clicked, then goes back to asking
+
+            case osui::update::Result::State::upToDate:
+                setUpdateFace ("UP TO DATE", osui::kBodyText);
+                break;
+
+            default:
+                //  Said plainly here, unlike on the card: this row was asked for,
+                //  so a failure is an answer and not an ambush.
+                setUpdateFace ("CHECK FAILED", osui::kDanger);
+                break;
+        }
+
+        const int epoch = updateEpoch_;
+        juce::Timer::callAfterDelay (6000, [safe = juce::Component::SafePointer<SettingsOverlay> (this),
+                                            epoch]
+        {
+            if (safe != nullptr && safe->updateEpoch_ == epoch && ! safe->updates_.busy())
+                safe->setUpdateFace ("CHECK FOR UPDATES", osui::kBodyText);
+        });
     }
 
     void SettingsOverlay::updateLibraryState()
@@ -3820,6 +3948,19 @@ namespace osui
         //  lands first. The strip says it, in the order it happens, and it says
         //  it by being clickable. EXPRESSION keeps a line because it is a view
         //  that has a consequence and no switch of its own.
+        //  Which build this is, right aligned against the header's controls - the
+        //  place an app's about line lives, and the place the eye already goes
+        //  before filing a report. The same string the startup card prints, from
+        //  the same function: two surfaces saying which build they are in two
+        //  spellings is how a bug report names a build that does not exist.
+        if (! bundleMode_)
+        {
+            g.setFont (osui::labelFont (osui::metrics::kFontCaption));
+            g.setColour (osui::kOffText);
+            g.drawText (osui::StartupCard::versionLine(), versionArea_,
+                        juce::Justification::centredRight, false);
+        }
+
         if (bundleMode_)
         {
             g.setFont (osui::labelFont (10.5f));
@@ -3845,6 +3986,19 @@ namespace osui
         //  keep the rest of the strip, so the two must not share a rectangle.
         close_.setBounds (header_.withWidth (72).withX (header_.getRight() - 72)
                               .withSizeKeepingCentre (72, 20));
+
+        //  Read right to left - the way out, the one action that leaves the
+        //  machine, the habit - and the build identity painted in what is left
+        //  between the title and the switch.
+        checkUpdates_.setBounds (header_.withWidth (150)
+                                     .withX (header_.getRight() - 72 - 8 - 150)
+                                     .withSizeKeepingCentre (150, 20));
+        startupCard_.setBounds (header_.withWidth (138)
+                                    .withX (header_.getRight() - 72 - 8 - 150 - 20 - 138)
+                                    .withSizeKeepingCentre (138, 22));
+
+        versionArea_ = header_.withTrimmedLeft (Layout::gutter + 14)
+                              .withTrimmedRight (72 + 8 + 150 + 20 + 138 + 18);
 
         // The preview owns what is left of the card while it is up. One layout
         // with an early return, rather than two sets of bounds that would have
@@ -4150,6 +4304,7 @@ namespace osui
                          (juce::Component*) &logDir_,      (juce::Component*) &diagState_,
                          (juce::Component*) &controlPort_, (juce::Component*) &controlPortNote_,
                          (juce::Component*) &openLogs_,    (juce::Component*) &saveDiag_,
+                         (juce::Component*) &startupCard_, (juce::Component*) &checkUpdates_,
                          (juce::Component*) &setupTabs_ })
             c->setVisible (! on);
 
@@ -6921,6 +7076,38 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
     if (std::getenv ("ERRA_SYNTH_SKIN_DESIGNER") != nullptr)
         openSkinDesigner();
 
+    // ---- the startup card, once per process ------------------------------
+    //  Once per *process*, which is once per host session: closing and reopening
+    //  the plugin's window inside the same host must not show it again, and a
+    //  host that restores six instances must not stack six of them. An
+    //  instantiation without an editor - what every scan does - never gets here at
+    //  all, so scanning a folder full of these does not talk to the network.
+    //
+    //  ERRA_SYNTH_SPLASH=1 forces it, 0 suppresses it. Both exist for the
+    //  screenshot probe: a card that only appears once per process is a card the
+    //  probe can photograph exactly once, and the second run would have to wonder
+    //  whether it had been switched off or never shown.
+    {
+        static bool shownThisProcess = false;
+
+        bool wantsCard = osui::UiSettings::get().startupCard();
+        if (const char* flag = std::getenv ("ERRA_SYNTH_SPLASH"))
+            wantsCard = juce::String (flag) != "0";
+
+        //  A launch flag that already opened an overlay is what the caller asked
+        //  to look at; a card on top of it would hide the answer.
+        const bool overlayOpen = (settingsPanel_ != nullptr && settingsPanel_->isVisible())
+                              || (skinDesigner_ != nullptr && skinDesigner_->isVisible())
+                              || (notesPanel_ != nullptr && notesPanel_->isVisible())
+                              || (wtEditor_ != nullptr && wtEditor_->isVisible());
+
+        if (wantsCard && ! shownThisProcess && ! overlayOpen)
+        {
+            shownThisProcess = true;
+            openStartupCard();
+        }
+    }
+
     // 30 Hz, not 20: the sync pass is diff-guarded, so the cost of the extra
     // polls is a few comparisons - and the playheads on the curves (LFO phase,
     // envelope stage, the wave display's sweep) need better than 20 to read as
@@ -8217,6 +8404,11 @@ void ErraSynthEditor::resized()
     if (settingsPanel_ != nullptr)
         settingsPanel_->setBounds (body_.getLocalBounds());
 
+    // And the startup card, on the same terms: the whole window, because the
+    // page behind it is not what it is about.
+    if (startupCard_ != nullptr)
+        startupCard_->setBounds (body_.getLocalBounds());
+
     // And the designer, which is the same overlay shape in the same bounds.
     if (skinDesigner_ != nullptr)
         skinDesigner_->setBounds (body_.getLocalBounds());
@@ -8424,6 +8616,33 @@ void ErraSynthEditor::openSettings()
     }
 
     repaint();
+}
+
+void ErraSynthEditor::openStartupCard()
+{
+    //  Built here rather than with the other overlays: it is the one overlay with
+    //  a picture in it, and decoding a 1024px PNG per editor is a cost every
+    //  instance would pay for a card only the first one shows.
+    if (startupCard_ == nullptr)
+    {
+        startupCard_ = std::make_unique<osui::StartupCard>();
+        startupCard_->onClose = [this] { closeStartupCard(); };
+        body_.addChildComponent (*startupCard_);
+    }
+
+    startupCard_->setBounds (body_.getLocalBounds());
+    startupCard_->setVisible (true);
+    startupCard_->toFront (true);
+    //  Idempotent on purpose: one fact per session, and one request to GitHub.
+    startupCard_->begin();
+}
+
+void ErraSynthEditor::closeStartupCard()
+{
+    if (startupCard_ == nullptr)
+        return;
+
+    startupCard_->setVisible (false);
 }
 
 void ErraSynthEditor::closeSettings()

@@ -128,7 +128,30 @@ namespace osui
             save();
         }
 
-        static juce::File file()
+        //  Whether the startup card appears the first time an editor opens in a
+        //  host session - the page with the logo, the update check and one fact.
+        //
+        //  On by default, because the card is how a new install says which build
+        //  it is and whether there is a newer one, and a preference nobody can
+        //  find is the same as no card at all. Off is per *session*, not per
+        //  version: someone who has switched it off does not want it back on the
+        //  next release, and asking them again every version is the behaviour
+        //  this switch exists to stop.
+        bool startupCard() const { return startupCard_; }
+
+        void setStartupCard (bool on)
+        {
+            if (startupCard_ == on)
+                return;
+            startupCard_ = on;
+            save();
+        }
+
+        //  The folder every per-user file of ours lives in: settings.json today,
+        //  facts.txt beside it (see Facts.h). One function rather than one
+        //  expression copied twice - and it carries the override with it, so a
+        //  probe that redirects one file redirects all of them.
+        static juce::File folder()
         {
             // ERRA_SYNTH_SETTINGS_DIR: the same escape hatch ERRA_AI_SESSION_DIR
             // gives the session store, and for the same reason. A probe that has
@@ -137,13 +160,13 @@ namespace osui
             // must not write it into the file the user's editor reads.
             if (auto* override = std::getenv ("ERRA_SYNTH_SETTINGS_DIR");
                 override != nullptr && *override != 0)
-                return juce::File (juce::String (juce::CharPointer_UTF8 (override)))
-                           .getChildFile ("settings.json");
+                return juce::File (juce::String (juce::CharPointer_UTF8 (override)));
 
             return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
-                       .getChildFile ("ErraSynth")
-                       .getChildFile ("settings.json");
+                       .getChildFile ("ErraSynth");
         }
+
+        static juce::File file() { return folder().getChildFile ("settings.json"); }
 
         // The AI page's connection. The endpoint is an OpenAI-compatible
         // /chat/completions URL, so a local llama.cpp server and a cloud
@@ -705,6 +728,12 @@ namespace osui
             if (obj->hasProperty ("flagImportGaps"))
                 flagImportGaps_ = (bool) obj->getProperty ("flagImportGaps");
 
+            //  Absent reads as ON, which is why the test is here rather than a
+            //  blind read: every settings file written before this key existed
+            //  belongs to someone who has never switched the card off.
+            if (obj->hasProperty ("startupCard"))
+                startupCard_ = (bool) obj->getProperty ("startupCard");
+
             // hasProperty first here too: an absent key and an empty key both
             // mean "not configured", but only one of them converts to "".
             if (obj->hasProperty ("aiEndpoint"))
@@ -859,6 +888,7 @@ namespace osui
         {
             auto* obj = new juce::DynamicObject();
             obj->setProperty ("flagImportGaps", flagImportGaps_);
+            obj->setProperty ("startupCard", startupCard_);
             obj->setProperty ("aiEndpoint", aiEndpoint_);
             obj->setProperty ("aiModel", aiModel_);
             obj->setProperty ("aiKey", aiKey_);
@@ -923,6 +953,7 @@ namespace osui
         }
 
         bool flagImportGaps_ = true;
+        bool startupCard_ = true;
 
         juce::String aiEndpoint_ { "http://127.0.0.1:8080" };
         juce::String aiModel_ { "local" };
