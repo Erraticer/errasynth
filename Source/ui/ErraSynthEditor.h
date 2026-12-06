@@ -71,6 +71,38 @@ namespace osui
         return out;                      // getControls() is a std::map, so sorted
     }
 
+    // ---- the face under the bar's three small controls -----------------------
+    //  At rest these three were bare shapes on the strip. erra asked for what
+    //  Serum has there (2026-12-06): a plate you can see is a target before the
+    //  pointer reaches it. The plate is *derived*, not added to the skin table -
+    //  it is a step off the row it sits on, so a skin should not have to state
+    //  it, and mixing towards the text colour rather than washing with black
+    //  keeps the step the same size on a light skin and a dark one (4% black on
+    //  #1d2125 is nothing; the same 4% in white on a light strip is less).
+    //
+    //  Three depths in one currency: rest 0.045, hover 0.10, held 0.16. That is
+    //  monotonic on both skins, which brighter() is not - brighter() moves a
+    //  light face and a dark face in opposite directions *relative to the row*,
+    //  so a hover that reads as "lifted" on the dark skin reads as "sunk" on the
+    //  light one.
+    inline void paintBarButtonFace (juce::Graphics& g, juce::Rectangle<int> box,
+                                    bool over, bool down)
+    {
+        const auto bar = juce::Colour (osui::kWidgetBg);
+        const auto ink = juce::Colour (osui::kHeadingText);
+        const auto depth = down ? 0.16f : (over ? 0.10f : 0.045f);
+
+        const auto r = box.toFloat().reduced (0.5f);
+        g.setColour (bar.interpolatedWith (ink, depth));
+        g.fillRoundedRectangle (r, 5.0f);
+
+        //  The outline is what makes this read as a control at 22px: the fill
+        //  alone is four levels off the bar, which is the difference you only
+        //  see once you already know it is there. 1px, as asked.
+        g.setColour (bar.interpolatedWith (ink, depth + 0.07f));
+        g.drawRoundedRectangle (r, 5.0f, 1.0f);
+    }
+
     // ---- undo / redo: the bar's one pair of controls that says a shape -------
     //  A Button rather than a TextButton, because there is no word for this at
     //  the width the bar can give it. "UNDO" at this face is 30px and its
@@ -98,25 +130,11 @@ namespace osui
         {
             const bool live = isEnabled();
 
-            //  The bar's own three steps for "under the pointer", copied from
-            //  what ErraSynthLookAndFeel does to a flat face rather than
-            //  restated in a new vocabulary: brighter on hover, brighter again
-            //  while held, and a face that only exists then. At rest these two
-            //  are shapes on the bar, like the words beside them.
-            if (over || down)
-            {
-                const auto face = osui::neu::on() ? juce::Colour (osui::kWidgetBg)
-                                                  : juce::Colour (osui::kHeadingBg);
-                auto base = face;
-                if (live)
-                    base = down ? base.brighter (0.22f) : base.brighter (0.11f);
-
-                const auto r = getLocalBounds().toFloat().reduced (0.5f);
-                g.setColour (base);
-                g.fillRoundedRectangle (r, 5.0f);
-                g.setColour (base.brighter (0.55f).withAlpha (0.45f));
-                g.drawRoundedRectangle (r, 5.0f, 1.0f);
-            }
+            //  The bar's own three steps for "under the pointer", now starting
+            //  from the face the control has at rest - see paintBarButtonFace.
+            //  They used to start from nothing, so the row had to grow a button
+            //  the moment the pointer arrived.
+            paintBarButtonFace (g, getLocalBounds(), over, down);
 
             auto arrow = makeArrow();
 
@@ -204,20 +222,10 @@ namespace osui
 
         void paintButton (juce::Graphics& g, bool over, bool down) override
         {
-            if (over || down)
-            {
-                const auto face = osui::neu::on() ? juce::Colour (osui::kWidgetBg)
-                                                  : juce::Colour (osui::kHeadingBg);
-                auto base = face;
-                if (isEnabled())
-                    base = down ? base.brighter (0.22f) : base.brighter (0.11f);
-
-                const auto r = getLocalBounds().toFloat().reduced (0.5f);
-                g.setColour (base);
-                g.fillRoundedRectangle (r, 5.0f);
-                g.setColour (base.brighter (0.55f).withAlpha (0.45f));
-                g.drawRoundedRectangle (r, 5.0f, 1.0f);
-            }
+            //  Same plate as the arrows beside it, so the group has one face at
+            //  rest and one vocabulary under the pointer (see
+            //  paintBarButtonFace).
+            paintBarButtonFace (g, getLocalBounds(), over, down);
 
             g.setColour (juce::Colour (osui::kHeadingText)
                              .withAlpha (isEnabled() ? 0.85f : 0.30f));
