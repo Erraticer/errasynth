@@ -18,6 +18,7 @@
 #include "ParamPanel.h"
 #include "RemapCurvePanel.h"
 #include "SkinDesigner.h"
+#include "StartupCard.h"
 #include "SubTabs.h"
 #include "ValueBubble.h"
 #include "ValueEntry.h"
@@ -913,6 +914,36 @@ namespace osui
         juce::TextButton close_ { "CLOSE" };
         juce::Rectangle<int> card_, header_;
 
+        //  ---- the header strip's other half --------------------------------
+        //  Three facts used to live nowhere on this card: which build this is,
+        //  whether a newer one exists, and whether the startup card comes back
+        //  next launch. All three are about the *application* rather than about
+        //  the patch, all three are read rather than tuned, and the header is the
+        //  one row on this card with room - the grid's plate is exactly as tall as
+        //  its tallest page (322px), so a new row under the table would make OSC
+        //  ADV scroll again.
+        //
+        //  Left to right: the switch (what this card does), the version (painted,
+        //  no widget), the action (leaves the machine), CLOSE.
+        juce::ToggleButton startupCard_ { "STARTUP CARD" };
+        juce::TextButton checkUpdates_ { "CHECK FOR UPDATES" };
+        juce::Rectangle<int> versionArea_;
+
+        //  The check runs on a worker thread and answers here; one at a time, and
+        //  abandoned if the overlay dies first (see update::Checker).
+        osui::update::Checker updates_;
+        osui::update::Result lastUpdate_;
+
+        //  Bumped on every change of the button's face. A delayed "put it back"
+        //  compares its own epoch with this one, so a revert that was queued by an
+        //  earlier answer cannot overwrite a later one.
+        int updateEpoch_ = 0;
+
+        void checkForUpdates();
+        void showUpdateResult (const osui::update::Result& r);
+        void setUpdateFace (const juce::String& text, ostheme::ThemeColour colour,
+                            bool primary = false);
+
         //  The sheet the parameter table sits on. Its bounds are the page's,
         //  remembered here because paint() cannot ask resized() for arithmetic
         //  and this is the one rectangle on the card that has to be drawn rather
@@ -1628,6 +1659,15 @@ private:
     void openSettings();
     void closeSettings();
 
+    //  The startup card: the logo, the update check and one fact, shown the first
+    //  time an editor opens in this process. Once per *process* rather than per
+    //  editor, because a host restoring six instances creates six editors and six
+    //  copies of a welcome page is a splash that will not go away - see
+    //  StartupCard.h. The preference that can suppress it is UiSettings
+    //  "startupCard"; ERRA_SYNTH_SPLASH=1/0 forces either answer for a probe.
+    void openStartupCard();
+    void closeStartupCard();
+
     // The preset notes editor. Same overlay shape as SETTINGS, with its own
     // lifetime: it reads the loaded preset's comments through the engine and
     // writes them back on SAVE, so a note is the engine's state and both save
@@ -1782,6 +1822,9 @@ private:
     std::unique_ptr<osui::ImportReportPanel> reportPanel_;
     // Same overlay shape, for the former VOICE and MIX tab contents.
     std::unique_ptr<osui::SettingsOverlay> settingsPanel_;
+    // The startup card. Added last of the overlays, so it sits above them: it is
+    // the first thing on screen, and nothing has been opened underneath it yet.
+    std::unique_ptr<osui::StartupCard> startupCard_;
     std::unique_ptr<osui::NotesOverlay> notesPanel_;
     // The skin designer. Same overlay shape, reached from the SKIN menu; its
     // onChanged is the one caller of ostheme::refreshSkinTree, which is what

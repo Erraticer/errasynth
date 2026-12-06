@@ -133,6 +133,11 @@ set(ERRA_APP_SOURCES
     # the ErraSynth editor: every control on it is generated from the engine's
     # parameter table, so no parameter can be left without one
     Source/ui/ErraSynthEditor.cpp
+    # the page an editor shows once per session: logo, update check, one fact.
+    # Its own translation unit because it is the only thing in the tree that
+    # speaks HTTP, and that is worth being able to point at (UpdateCheck.h).
+    Source/ui/StartupCard.cpp
+    Source/ui/UpdateCheck.cpp
     # ERRA_SYNTH_WT_EDIT=1: hosts Vital's own wavetable editor inside our
     # editor.  Its own translation unit, because it has to pull in Vital's
     # interface headers and those do `using namespace juce` / `juce::gl`.
@@ -401,9 +406,15 @@ target_include_directories(ErraSynth PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/genera
 # PluginProcessor.cpp), so a fresh install has something in the preset menu and a
 # release has no second file to install.  The extension maps to '_' like every
 # other character, so "Default.errasynth" is BinaryData::Default_errasynth.
+#  resources/branding/ErraSynth.png is here for one caller: the startup card
+#  draws the application icon beside the wordmark, and a plugin has no asset
+#  folder beside it to read a picture from. Only the .png is listed - the .ico
+#  beside it is the shell icon juceaide builds, and the *_source.png is the
+#  working file the icon was cut from, neither of which any code wants.
 file(GLOB ERRA_SYNTH_RESOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/*"
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/*"
+    "${CMAKE_CURRENT_SOURCE_DIR}/resources/branding/ErraSynth.png"
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/presets/*"
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/syntheon/*"
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/tunings/*"
