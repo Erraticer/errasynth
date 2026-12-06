@@ -131,11 +131,20 @@ grep -c "error C" <日志名>  # 期望：0
 
 ### 4.3 决定性地验收某一条
 
-把临时设置目录里的 `facts.txt` 只留一条，然后用该目录跑一次，截图里就是那一条：
+把临时设置目录里的 `facts.txt` 只留一条，然后跑一次，截图里就是那一条。**注意探针会覆盖
+`ERRA_SYNTH_SETTINGS_DIR`**（`tools/errasynth_startup_probe.py:203` 的 `env_for` 无条件重设），
+直接在命令行前缀里设是无效的；要绕过它，直接调探针的 `run()` 并自带环境变量：
 
+```python
+import sys, os
+sys.path.insert(0, 'tools')
+import errasynth_startup_probe as p
+env = dict(os.environ)
+env['ERRA_SYNTH_SETTINGS_DIR'] = r'<临时目录>'   # 里面放只含一条的 facts.txt
+img, w, h = p.run(p.EXE, env, shot=r'<截图路径>')
 ```
-ERRA_SYNTH_SETTINGS_DIR=<临时目录> LIVE_EXE=<exe> python tools/errasynth_startup_probe.py --out <截图目录>
-```
+
+`p.EXE` 取自 `LIVE_EXE`；`card_present(img)` 应显著 > 60。
 
 探针不碰用户自己的偏好（`tools/errasynth_startup_probe.py:200` 为每个场景建独立目录），所以这样做是安全的。
 
@@ -202,8 +211,8 @@ ERRA_SYNTH_SETTINGS_DIR=<临时目录> LIVE_EXE=<exe> python tools/errasynth_sta
 
 ## 8. 已知未决（不许藏）
 
-1. **冷知识内容待补**：erra 明确说内容「等我补充待定」。内置 16 条（`Source/ui/Facts.h:45` 至 `Source/ui/Facts.h:76`）是**临时种子**，都是对当前构建成立的事实，但不是最终文案。新任务的核心工作就是定稿这份内容。
-2. **两套内容可能不一致**：用户已有的 `facts.txt`（不在仓库里）与内置表互不覆盖——改内置表不会更新老用户的文件。定稿时要决定是否需要一次性迁移策略，还是接受「老用户保持原样」。
+1. ~~**冷知识内容待补**~~ **已定稿（2026-12-06）**：内置 16 条（`Source/ui/Facts.h:45` 起）即为定稿文案，每条的关键数字都对着源码验证过（852 ← `docs/product_facts.json` 运行期真值；portamento -10 ← `Source/SerumTables.h:2053`；MPE 48/2 ← `Source/SerumTables.h:1944/2047`；1060 ← `Source/ui/ErraSynthTheme.h:500`；五步缩放 ← `Source/ui/UiSettings.h:55`；三种拼写 ← `Source/ControlServer.cpp:144`；Bobo/Pip ← `resources/mascots/`）。后续改内容走 §2 低成本路径。
+2. ~~**两套内容可能不一致**~~ **决定（2026-12-06）：接受「老用户保持原样」**——改内置表不会更新已播种的 `facts.txt`（ADR-2 从不覆盖），不做一次性迁移。理由：迁移 = 覆盖用户编辑过的文件，违反 ADR-2 的初衷；且内容改动走 §1.1 的用户文件即可自查。
 3. **冷知识正文无自动判据**：现有探针对「那句话」不 OCR、不校验裁尾与编号（`tools/errasynth_startup_probe.py:1`）。要自动化，需新增一个「单条渲染 + 截图 + 人工/图像比对」的验收，目前靠 §4.3 + `ViewImage`。
 4. **随机可重复性问题**：`juce::Random rng` 默认构造用系统随机播种（JUCE `Random::Random()` 调 `setSeedRandomly()`），所以每次启动挑哪条不固定。想做确定性验收只能靠 §4.3 的方法，而不是设种子。
 5. **对外口径**：内置表里出现「852 controls」（`Source/ui/Facts.h:45`）。README 里的 772、`tools/errasynth.py` 的 ~770 是旧账，**不要**据此改这条；852 是当前运行期真值。

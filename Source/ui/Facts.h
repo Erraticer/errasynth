@@ -42,24 +42,24 @@ namespace facts
     inline juce::StringArray builtIn()
     {
         return juce::StringArray {
-            "852 controls, every one of them addressable by name over the control port "
-            "- a whole patch can be built without touching the window.",
+            "852 controls, every one addressable by name over the control port "
+            "- a whole patch can be built without ever touching the window.",
             "Serum 1 and Serum 2 presets import because both containers are unencrypted. "
             "The parameter mapping comes from the open-source serum2vital project.",
             "The wavetable format is .errawt: a container of frames. The browser still "
-            "reads the .vitaltable and .wav tables it always did.",
+            "reads the .vitaltable and .wav tables it always has.",
             "The window is 1060 x 701 logical pixels, drawn in five steps from 75% to 200%. "
             "The whole layout scales as one picture, so nothing drifts.",
             "There is no series/parallel switch on the filters. Routing is the matrix's "
             "job, and a second way to say where a filter sits would be a second answer.",
             "The keyboard at the bottom plays through the engine, not through the host - "
-            "which is why it works in a host that has no keyboard of its own.",
-            "The desktop mascot can be Bobo or Pip. Both are pictures on disk, so a third "
-            "character is a folder, not a release.",
+            "which is why it works in a host with no keyboard of its own.",
+            "The desktop mascot can be Bobo or Pip. Both are folders of pictures on disk, "
+            "so a third character is a folder, not a release.",
             "Glide is off by default (portamento time -10). With force off it slides only "
             "while the first key is held down.",
             "The AI page may press the keyboard only if you allow it. The switch is in "
-            "SETTINGS, and measure still works with it off - it plays nothing.",
+            "SETTINGS; off, it can still analyze the patch - it just plays nothing.",
             "This build ships for Windows. macOS is built but not published, and Linux is "
             "untested - so the only claim being made is the one that was measured.",
             "The control port accepts three spellings of every parameter name, and refuses "
@@ -72,8 +72,8 @@ namespace facts
             "SYSTEM card and the range knob is on TUNING - two cards on purpose.",
             "A failed import briefly lights FAILED or PARTIAL beside the undo arrows. Click "
             "it to see exactly which sample the preset asked for.",
-            "The Serum mapping comes from the open-source serum2vital project (GPLv3). No "
-            "Xfer code is used, and the container format is documented, not encrypted."
+            "No Xfer code is in the binary: the Serum mapping is the open-source serum2vital "
+            "project, and the engine is a GPLv3 fork of vital."
         };
     }
 
