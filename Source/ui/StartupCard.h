@@ -84,6 +84,7 @@ namespace osui
         update::Checker checker_;
         update::Result update_;
         juce::String fact_;
+        int factIndex_ = -1, factCount_ = 0;
         bool began_ = false;
 
         juce::Rectangle<int> card_;

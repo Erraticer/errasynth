@@ -57,7 +57,10 @@ void StartupCard::begin()
     //  first time they are told about it. See Facts.h.
     facts::ensureFile();
     juce::Random rng;
-    fact_ = facts::pick (facts::load(), rng);
+    const auto lines = facts::load();
+    factIndex_ = facts::pickIndex (lines, rng);
+    factCount_ = lines.size();
+    fact_ = factIndex_ >= 0 ? lines[factIndex_] : juce::String();
 
     checker_.start ([safe = juce::Component::SafePointer<StartupCard> (this)]
                     (const update::Result& r)
@@ -198,8 +201,10 @@ void StartupCard::paint (juce::Graphics& g)
         g.drawText ("ERRASYNTH", wordmarkArea_, juce::Justification::centredLeft, false);
     }
 
-    g.setFont (osui::labelFont (osui::metrics::kFontCaption));
-    g.setColour (osui::kOffText);
+    //  The build identity is the one fact here a reader may need to quote back
+    //  in a bug report, so it gets the title step rather than the caption one.
+    g.setFont (osui::labelFont (osui::metrics::kFontTitle));
+    g.setColour (osui::kBodyText.withAlpha (0.78f));
     g.drawText (versionLine(), versionArea_, juce::Justification::centredLeft, false);
 
     g.setFont (osui::labelFont (osui::metrics::kFontEmphasis));
@@ -217,6 +222,17 @@ void StartupCard::paint (juce::Graphics& g)
         g.setFont (font);
         g.setColour (osui::kOffText);
         g.drawText ("DID YOU KNOW", factTitleArea_, juce::Justification::centredLeft, false);
+
+        //  A numbered fact reads as one of a set, and gives the reader a handle
+        //  for "the ninth one is wrong" - see Facts.h.
+        if (factIndex_ >= 0 && factCount_ > 0)
+        {
+            const juce::String n = juce::String (factIndex_ + 1).paddedLeft ('0', 2)
+                                 + " / " + juce::String (factCount_).paddedLeft ('0', 2);
+            g.setFont (osui::labelFont (osui::metrics::kFontCaption));
+            g.setColour (osui::kOffText.withAlpha (0.72f));
+            g.drawText (n, factTitleArea_, juce::Justification::centredRight, false);
+        }
     }
 
     if (fact_.isNotEmpty())
@@ -238,29 +254,39 @@ void StartupCard::paint (juce::Graphics& g)
 
     {
         juce::String text;
-        juce::Colour colour = osui::kOffText;
+        juce::Colour colour = osui::kBodyText;
+        juce::Colour dot = osui::kOffText;
+        bool bold = false;
 
         switch (update_.state)
         {
             case update::Result::State::checking:
                 text = "CHECKING FOR UPDATES...";
+                colour = osui::kOffText;
                 break;
 
             case update::Result::State::upToDate:
+                //  Up to date is the ordinary case, so its dot is ordinary ink -
+                //  accenting it would make "nothing to do" look like news.
                 text = "UP TO DATE";
+                dot = osui::kBodyText;
                 break;
 
             case update::Result::State::newer:
                 text = "v" + update_.version + " IS AVAILABLE - CLICK TO OPEN THE RELEASE PAGE";
                 colour = osui::kAccentVoice.base;
+                dot = osui::kAccentVoice.base;
+                bold = true;
                 break;
 
             case update::Result::State::failed:
                 //  Quiet on purpose: this is a first launch, and a network the
                 //  user does not control is not something to shout about on the
-                //  welcome page. It is still said, and it can be retried.
+                //  welcome page. It is still said, and it can be retried - the
+                //  amber dot says "speak to me" without shouting the words.
                 text = "COULD NOT CHECK FOR UPDATES - CLICK TO RETRY";
-                colour = osui::kOffText.withMultipliedAlpha (0.85f);
+                colour = osui::kBodyText.withAlpha (0.85f);
+                dot = osui::kWarning;
                 break;
 
             case update::Result::State::never:
@@ -270,9 +296,20 @@ void StartupCard::paint (juce::Graphics& g)
 
         if (text.isNotEmpty())
         {
-            g.setFont (osui::labelFont (osui::metrics::kFontCaption));
+            //  A status dot and a full title-step line, rather than the caption
+            //  grey it used to be: this row is the card's *answer*, and an answer
+            //  written smaller than the question is one the eye skips.
+            const float d = 7.0f;
+            const auto dotBox = statusArea_.toFloat().withWidth (d)
+                                    .withSizeKeepingCentre (d, d);
+            g.setColour (dot);
+            g.fillEllipse (dotBox);
+
+            auto textArea = statusArea_.withTrimmedLeft ((int) d + 11);
+            g.setFont (bold ? osui::valueFont (osui::metrics::kFontTitle)
+                            : osui::labelFont (osui::metrics::kFontTitle));
             g.setColour (colour);
-            g.drawText (text, statusArea_, juce::Justification::centredLeft, false);
+            g.drawText (text, textArea, juce::Justification::centredLeft, false);
         }
     }
 

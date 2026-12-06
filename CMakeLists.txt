@@ -34,16 +34,33 @@ add_subdirectory("$ENV{JUCE_PATH}" JUCE)
 #            reach nothing, and leaving it out also keeps Steinberg's
 #            non-redistributable headers out of the macOS bundle.
 set(ERRA_PLUGIN_FORMATS VST3 AU Standalone)
+set(ERRA_VST2_ENABLED OFF)   # macOS: no VST2 by design; Windows sets it below
 
 if(NOT APPLE)
     # ---- VST2 SDK (for the plain-.dll build) ----
     # JUCE stopped bundling the VST2 interface headers in 5.4.0 and Steinberg no longer
-    # licenses VST2, so they are vendored under third_party/vst2sdk/ instead.  This call
+    # licenses VST2, so they are vendored under third_party/vst2sdk/ instead.  That call
     # creates the `juce_vst2_sdk` target, which is the only thing that makes FORMATS
     # accept VST below.  MUST come before juce_add_plugin.
     # See third_party/vst2sdk/README.md - do NOT publish those headers.
-    juce_set_vst2_sdk_path("${CMAKE_CURRENT_SOURCE_DIR}/third_party/vst2sdk")
-    set(ERRA_PLUGIN_FORMATS VST3 VST Standalone)
+    #
+    # The headers are gitignored, so a fresh clone has the directory but not the three
+    # files.  Detecting them here - instead of making VST2 an option whose default is
+    # either ON (fresh clone fails to configure) or OFF (this machine loses its .dll)
+    # - means one tree builds correctly in both cases: the developer who has the SDK
+    # gets all three formats with no extra flag, and the one who does not gets VST3 +
+    # Standalone and a message saying what is missing.  This is the public-clone path.
+    set(ERRA_VST2_HEADERS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/vst2sdk/pluginterfaces/vst2.x")
+    if(EXISTS "${ERRA_VST2_HEADERS}/aeffect.h" AND EXISTS "${ERRA_VST2_HEADERS}/aeffectx.h")
+        juce_set_vst2_sdk_path("${CMAKE_CURRENT_SOURCE_DIR}/third_party/vst2sdk")
+        list(APPEND ERRA_PLUGIN_FORMATS VST)
+        set(ERRA_VST2_ENABLED ON)
+    else()
+        message(STATUS "ErraSynth: VST2 SDK headers not present (${ERRA_VST2_HEADERS}) - "
+                       "building VST3 + Standalone only. See third_party/vst2sdk/README.md "
+                       "to add the .dll build.")
+        set(ERRA_VST2_ENABLED OFF)
+    endif()
 endif()
 
 juce_add_plugin(ErraSynth
@@ -1216,7 +1233,9 @@ if(ERRA_FX_PLUGIN)
     if(APPLE)
         list(APPEND ERRA_FX_FORMATS AU)
     endif()
-    if(NOT APPLE)
+    # Same SDK gate as the synth above: one tree, whether or not the gitignored
+    # VST2 headers are present. ERRA_VST2_ENABLED is already false on macOS.
+    if(ERRA_VST2_ENABLED)
         list(APPEND ERRA_FX_FORMATS VST)
     endif()
 
