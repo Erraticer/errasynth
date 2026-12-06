@@ -4472,7 +4472,18 @@ namespace osui
                          });
         }
 
+        //  Undo brackets the load here rather than inside applyTableFile(): that
+        //  one has four ways out (a table the format reader refuses, a document
+        //  that does not parse, no creator for the slot) and wrapping the body
+        //  keeps every refusal from needing its own endUndoGesture.
         void loadTable (const juce::File& file)
+        {
+            proc_.beginUndoGesture();
+            applyTableFile (file);
+            proc_.endUndoGesture();
+        }
+
+        void applyTableFile (const juce::File& file)
         {
             nlohmann::json wt;
             if (errawt::isJsonTableExtension (file))

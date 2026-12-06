@@ -6774,8 +6774,16 @@ namespace osui
                         proc_, *list[(size_t) i].second, i, size,
                         [this] (int id)
                         {
+                            //  One undo step per card removal: the rack is part
+                            //  of the project blob, so a snapshot already
+                            //  carries the order, the slots and every knob
+                            //  value keyed by address. begin/end is not a
+                            //  drag-only pair - it is "baseline before this
+                            //  call, step ends after it".
+                            proc_.beginUndoGesture();
                             if (auto* ch = chain())
                                 ch->removeModule (id);
+                            proc_.endUndoGesture();
                             rebuild();
                         },
                         [this] (int id, int delta) { nudge (id, delta); });
@@ -7089,7 +7097,13 @@ namespace osui
             const juce::String addedName (host->info().name.empty()
                                               ? juce::String ("module")
                                               : juce::String (host->info().name));
+
+            //  The baseline has to be the rack before this card exists, so it
+            //  is taken ahead of addModule(). A failed add changes nothing and
+            //  the commit drops it as unchanged.
+            proc_.beginUndoGesture();
             const int id = (c != nullptr) ? c->addModule (std::move (host)) : -1;
+            proc_.endUndoGesture();
             if (id < 0)
                 hold ("add failed: " + juce::String (c ? c->lastError() : "no chain"));
             else

@@ -12,6 +12,8 @@
 #include "synth_base.h"
 #include "value_bridge.h"
 
+#include "UndoHistory.h"
+
 #if ERRA_FX_ONLY
 // poly_float is the layout the engine reads its input in; the synth build never
 // needs the type here, the effect build keeps a scratch buffer of it.
@@ -94,7 +96,15 @@ private:
 // ================= plugin =================
 class ErraSynthAudioProcessor : public juce::AudioProcessor,
                                 public ValueBridge::Listener,
-                                private juce::AsyncUpdater
+                                private juce::AsyncUpdater,
+                                //  Undo needs one deferred commit: an edit that
+                                //  has no mouseDown/mouseUp of its own (a
+                                //  dropdown pick, a matrix connect, an import)
+                                //  has to settle before its snapshot is taken,
+                                //  and a timer that is re-armed on every write
+                                //  is what turns a burst of writes into one
+                                //  step. See armUndoCommit().
+                                private juce::Timer
 {
 public:
     ErraSynthAudioProcessor();
@@ -644,6 +654,45 @@ public:
     // server go through here, so clamping and host notification cannot drift
     // apart between the two. Returns false for an unknown name.
     bool setControlValue (const std::string& name, vital::mono_float value);
+
+    // ---- undo / redo ----
+    //  Snapshots, not diffs: an LFO shape, a modulation route, a swapped
+    //  wavetable and a dragged module card all change the engine without moving
+    //  a host-visible parameter, so a diff would not bring them back.
+    //  UndoHistory.h carries the measurements and the budget.
+    //
+    //  Two ways in, because the UI has two kinds of edit:
+    //    * a drag brackets itself with beginUndoGesture()/endUndoGesture(), so
+    //      one sweep of a knob is one step no matter how many values it wrote;
+    //    * everything else (dropdown, switch, matrix connect, preset switch,
+    //      module card) has no bracket and settles on a short timer armed by
+    //      setControlValue() - see armUndoCommit().
+    //  Both paths end in commitUndoPoint(), which compares against the current
+    //  snapshot and does nothing when the state did not actually move. That
+    //  comparison is what makes the two paths safe to overlap: an extra commit
+    //  is free, a missing one is not.
+    void beginUndoGesture();
+    void endUndoGesture();
+    void commitUndoPoint();
+    void armUndoCommit();
+
+    //  An applied snapshot is not an edit, but it does cause writes: the module
+    //  chain is re-instantiated, its cards are rebuilt, and each card re-seeds
+    //  the slot base of every dial it draws. Those arrive after
+    //  applyingUndoSnapshot_ has already gone back to false, so they would arm a
+    //  commit and put a spurious step on top of the state that was just
+    //  restored - which showed up as "redo, and now Ctrl+Z does nothing".
+    //  Settling on this instead asks the engine what it ended up at and writes
+    //  that into the entry the cursor is already on (History::absorb).
+    void absorbUndoTop();
+    void settleAfterUndoApply();
+
+    bool undo();
+    bool redo();
+    bool canUndo() const { return undoHistory_.canUndo(); }
+    bool canRedo() const { return undoHistory_.canRedo(); }
+    int  undoDepth() const { return undoHistory_.depth(); }
+    int  undoPosition() const { return undoHistory_.position(); }
 
     // ---- the modulation matrix ----
     //  A source and a destination are not parameters, so unlike everything else
@@ -1248,6 +1297,28 @@ private:
 
     void handleAsyncUpdate() override;         // flush pending host notifications
 
+    // ---- undo plumbing ----
+    //  The three strings of a snapshot, read from the engine as it stands. The
+    //  same three getStateInformation() writes into a project, minus the AI
+    //  session id - undoing a knob must not change which conversation is open.
+    //  Not const: VitalEngine::stateToString() is not.
+    osundo::Snapshot snapshotNow();
+    //  Write one snapshot back into the engine. Segment by segment: an undo of
+    //  a knob must not tear down and re-instantiate the wasm rack, because that
+    //  is the one expensive part of a restore.
+    void applySnapshot (const osundo::Snapshot& state);
+    //  The rebuild setStateInformation() does, lifted out so the host's project
+    //  load and an undo cannot drift apart. `modules` and `pattern` are only
+    //  applied when they actually differ from what is in the engine now; `aiId`
+    //  empty means "leave the conversation alone".
+    void applyProjectState (const juce::String& engine,
+                            const juce::String& modules,
+                            const juce::String& pattern,
+                            const juce::String& aiId,
+                            bool adoptAiSession);
+
+    void timerCallback() override;             // settle a non-drag edit, then commit
+
     std::unique_ptr<VitalEngine> vital;
 
 #if ERRA_FX_ONLY
@@ -1306,6 +1377,23 @@ private:
     // Bumped by every change to notePattern_, whichever thread made it, so the
     // grid can re-read a pattern the port or a project load replaced.
     std::atomic<std::uint32_t> notePatternRev_ { 0 };
+    // ---- undo ----
+    //  Message-thread only, like every other writer of engine state. Declared
+    //  next to the pattern it snapshots and before the engine, so the strings it
+    //  holds are destroyed before the engine they were read from.
+    osundo::History undoHistory_;
+    //  True between beginUndoGesture() and endUndoGesture(). setControlValue()
+    //  must not arm the settle timer while a drag is in flight, or the settle
+    //  would land mid-drag and split one sweep into two steps.
+    bool undoGestureActive_ = false;
+    //  Set while a snapshot is being written into the engine. Writes that reach
+    //  setControlValue() during an undo are the undo itself, not a new edit, and
+    //  must not arm a commit that would fold the restored state into a new step.
+    bool applyingUndoSnapshot_ = false;
+    //  True between an applied snapshot and the moment the engine has stopped
+    //  settling its own values, which the settle timer measures. While it is set
+    //  the commit path writes into the current entry instead of pushing one.
+    bool undoAbsorbPending_ = false;
     // The position the sequencer was clocked at last block - the grid's
     // playhead. See sequencerPpq() for why uiPpq() cannot serve.
     std::atomic<double> seqPpq_ { 0.0 };

@@ -748,7 +748,7 @@ juce::String ControlServer::reply (Json b, const Json& envelope) const
 //
 //   handleIntrospect  ping, hello/info, help
 //   handleRead        list/schema, get, readout
-//   handleWrite       set, setMany, reset
+//   handleWrite       set, setMany, reset, undo, redo, undoInfo
 //   handleMod         the modulation matrix
 //   handlePreset      import, save, preset
 //   handlePage        page (bring a tab to the front, for screenshots) and

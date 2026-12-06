@@ -37,6 +37,36 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
 {
     const std::string cmd = request.value ("cmd", std::string());
 
+    // ---- undo / redo ----
+    //  The same stack the editor's Ctrl+Z drives. It lives here rather than in a
+    //  family of its own because it is a write: it puts the engine back into an
+    //  earlier state. `undoInfo` answers without moving anything, which is what a
+    //  probe needs to see the cursor rather than be told it worked.
+    if (cmd == "undo" || cmd == "redo" || cmd == "undoInfo")
+    {
+        const bool wantUndo = (cmd == "undo");
+        const bool wantRedo = (cmd == "redo");
+
+        const bool moved = wantUndo ? processor.undo()
+                         : wantRedo ? processor.redo()
+                                    : false;
+
+        Json out;
+        out["changed"]  = moved;
+        out["canUndo"]  = processor.canUndo();
+        out["canRedo"]  = processor.canRedo();
+        out["depth"]    = processor.undoDepth();
+        out["position"] = processor.undoPosition();
+
+        if (cmd == "undoInfo")
+            return ok (out);
+
+        if (! moved)
+            return fail (wantUndo ? "nothing to undo" : "nothing to redo");
+
+        return ok (out);
+    }
+
     // ---- writes ----
     if (cmd == "set")
     {

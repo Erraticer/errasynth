@@ -66,6 +66,8 @@ juce::String ControlServer::handleIntrospect (const Json& request, const Json& e
             Json{{"cmd", "set"}, {"args", "name, value|label"}, {"does", "write one (clamped to its range)"}},
             Json{{"cmd", "setMany"}, {"args", "values{} | pairs[][name,value]"}, {"does", "write many"}},
             Json{{"cmd", "reset"}, {"args", "name? | prefix?"}, {"does", "back to the parameter default"}},
+            Json{{"cmd", "undo|redo"}, {"does", "step the editor's undo stack; a drag is one step, a preset switch is one step, and the whole state (LFO shapes, routes, module rack) comes back with it"}},
+            Json{{"cmd", "undoInfo"}, {"does", "where the cursor stands without moving it: canUndo, canRedo, depth, position"}},
             Json{{"cmd", "mod"}, {"args", "action=sources|destinations|list|connect|disconnect|set|curve, prefix?, slot?, op?, points?, name?, axis?"}, {"does", "the modulation matrix; sources/destinations take an optional name prefix, and curve reads or rewrites one link's remap shape (op=get|set|preset|reset|flip|samples|probe|list)"}},
             Json{{"cmd", "import"}, {"args", "path"}, {"does", "load .fxp / .SerumPreset / .vital"}},
             Json{{"cmd", "save"}, {"args", "path, overwrite?"}, {"does", "write the live state as .vital / .errasynth / .fxp (Serum 1); refuses an existing file unless overwrite is true"}},

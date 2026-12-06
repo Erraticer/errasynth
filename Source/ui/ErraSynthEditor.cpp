@@ -7699,6 +7699,72 @@ void ErraSynthEditor::changeListenerCallback (juce::ChangeBroadcaster* source)
         resized();
 }
 
+//  Undo / redo, claimed for the plugin. See the declaration for why it is
+//  claimed even when there is nothing to undo.
+bool ErraSynthEditor::keyPressed (const juce::KeyPress& key)
+{
+    const auto mods = key.getModifiers();
+
+    //  Read once: this is the diagnostic that found the Ctrl+Z key code, and it
+    //  must not cost an environment lookup on every key the instrument plays.
+    static const bool keyTrace = juce::SystemStats::getEnvironmentVariable (
+                                     "ERRA_SYNTH_KEYTRACE", {}).isNotEmpty();
+
+    if (keyTrace)
+        juce::File::getSpecialLocation (juce::File::tempDirectory)
+            .getChildFile ("erra_keytrace.txt")
+            .appendText ("key code=" + juce::String (key.getKeyCode())
+                         + " text=" + juce::String ((int) key.getTextCharacter())
+                         + " mods=" + juce::String ((int) mods.getRawFlags())
+                         + " cmd=" + juce::String (mods.isCommandDown() ? 1 : 0)
+                         + "\n");
+
+    //  A letter reaches this function in one of two forms, and which one depends
+    //  on whether Command/Ctrl is held.
+    //
+    //  On its own it is the upper-case ASCII code, whatever the shift state did
+    //  to it ('Z' = 90), so the two cases collapse into one test. With Ctrl down
+    //  Windows instead hands over the control character the combination stands
+    //  for: Ctrl+Z is 0x1A = 26 and Ctrl+Y is 0x19 = 25, which is nowhere near
+    //  'z'. The first version of this only knew the ASCII form, so every Ctrl+Z
+    //  ran into `code != 'z'` and returned false - the key arrived, the trace
+    //  showed it arriving, and nothing moved.
+    //
+    //  So recover the letter from either form. 26 is the alphabet's own length,
+    //  which is what makes 1..26 a letter index rather than a coincidence:
+    //  + 96 puts it at 'a'..'z'. That branch is only ever reached with Ctrl
+    //  still down (the test below), so a stray control code from some other
+    //  combination cannot be mistaken for a letter.
+    int code = key.getKeyCode();
+    if (code >= 'A' && code <= 'Z')
+        code += 32;
+    else if (code >= 1 && code <= 26)
+        code += 96;
+
+    if (! mods.isCommandDown() || (code != 'z' && code != 'y'))
+        return false;
+
+    //  A text field owns Ctrl+Z for its own typing - the AI page's composer,
+    //  the value-entry plate, a preset name field. The walk goes up from the
+    //  focused component because the field itself is usually a child of the
+    //  thing that took the focus.
+    for (auto* c = juce::Component::getCurrentlyFocusedComponent();
+         c != nullptr; c = c->getParentComponent())
+    {
+        if (dynamic_cast<juce::TextEditor*> (c) != nullptr)
+            return false;
+    }
+
+    //  Ctrl+Y is what Windows applications have used for redo for thirty years,
+    //  and Ctrl+Shift+Z is what the piano roll already uses; both arrive here.
+    if (code == 'y' || mods.isShiftDown())
+        proc_.redo();
+    else
+        proc_.undo();
+
+    return true;
+}
+
 void ErraSynthEditor::setUiScale (float s)
 {
     s = osui::snapUiScale (s);

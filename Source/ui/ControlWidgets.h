@@ -750,6 +750,11 @@ namespace osui
             if (e.mods.isLeftButtonDown() && claimCollar (e.getPosition()))
                 return;
 
+            //  The baseline for the step this drag is about to become. Bracketed
+            //  here rather than at the first value write so that one sweep is
+            //  one undo no matter how many values it produces - which is what
+            //  Serum 2 does, measured: 20 short drags stayed 20 steps.
+            proc_.beginUndoGesture();
             juce::Slider::mouseDown (e);
         }
 
@@ -792,6 +797,11 @@ namespace osui
             }
 
             juce::Slider::mouseUp (e);
+
+            //  Pairs with the beginUndoGesture() in mouseDown. The two early
+            //  returns above (readout box, collar) pair with the early returns
+            //  there - neither opens a gesture, so neither closes one.
+            proc_.endUndoGesture();
         }
 
         void mouseDoubleClick (const juce::MouseEvent& e) override
@@ -1693,6 +1703,10 @@ namespace osui
             if (numArea_.contains (e.getPosition()))
                 return;
 
+            //  A click on the rail sets an amount outright, so it is an edit even
+            //  without a drag: bracket it the same way, and the click plus the
+            //  drag that may follow are one step.
+            proc_.beginUndoGesture();
             dragging_ = true;
             // The event's own screen position beside the bar's rectangle: a
             // click that lands on a *neighbour* looks exactly like a click that
@@ -1714,8 +1728,15 @@ namespace osui
 
         void mouseUp (const juce::MouseEvent&) override
         {
+            //  Only a press that opened a gesture may close one: a click on the
+            //  readout returns before beginUndoGesture() and must not commit a
+            //  step of its own.
+            const bool wasDragging = dragging_;
             dragging_ = false;
             syncFromEngine();
+
+            if (wasDragging)
+                proc_.endUndoGesture();
         }
 
         void mouseDoubleClick (const juce::MouseEvent&) override { apply (default_); }

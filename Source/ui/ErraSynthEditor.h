@@ -1283,6 +1283,17 @@ public:
     // wants to drive it without going through a popup menu.
     void setUiScale (float s);
 
+    //  Undo belongs to the plugin, not the host.
+    //
+    //  Measured twice before this existed: a knob moved on Serum 2's own GUI was
+    //  never recorded in FL Studio's undo stack at all, and Ctrl+Z pressed inside
+    //  the plugin window moved only the plugin's history - the host's stayed put.
+    //  So the editor claims the shortcut. Claiming it even when the stack is
+    //  empty is deliberate: letting it fall through would hand the host a
+    //  Ctrl+Z the user aimed at the synth, and the host would undo something of
+    //  its own - on a fresh instance, removing the synth from the rack.
+    bool keyPressed (const juce::KeyPress& key) override;
+
     // Opens a page by the name on its tab. Two callers: a connection's menu,
     // which should not have to know which index the matrix happens to be, and
     // the control port's `page` command, which uses it to put a page in front of

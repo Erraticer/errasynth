@@ -536,12 +536,347 @@ bool ErraSynthAudioProcessor::setControlValue (const std::string& name, vital::m
         value = juce::jlimit (d.min, d.max, value);
     }
 
+    //  An edit is about to land, so undo needs a baseline from before it does.
+    //  A drag has already bracketed itself (beginUndoGesture) and this is a
+    //  no-op for it; everything else settles on the timer this arms.
+    armUndoCommit();
+
     vital->valueChangedExternal (name, value);   // engine (and the official UI, if built)
     //  The editor, the control server and the AI all write through here, so
     //  this is one of the two places the MPE flag crosses into MidiManager.
     if (name == "mpe_enabled" || name == "mpe_bend_range")
         syncMpeFromControls();
     queueHostNotification (name, value);         // the host, on the message thread
+    return true;
+}
+
+// ================= undo / redo =================
+//  UndoHistory.h has the shape of the stack and the reason it holds whole
+//  snapshots rather than parameter diffs. What lives here is the engine side:
+//  reading the three strings, writing them back segment by segment, and the two
+//  ways an edit announces itself.
+//
+//  How long a bracket-less edit has to stand still before it counts as one step.
+//  A drag never uses this - it brackets itself, which is what the Serum 2
+//  measurement pointed at (20 short drags stayed 20 steps, so it is grouping by
+//  the gesture and not by a time window). The timer is the fallback for edits
+//  that have no gesture of their own: a dropdown pick, a switch, a matrix
+//  connect, an import. 150 ms is below the interval between two deliberate
+//  clicks, so it merges a burst of writes and not two separate decisions.
+static constexpr int kUndoSettleMilliseconds = 150;
+
+namespace
+{
+    //  RAII form of the begin/end pair, for the engine writers that have several
+    //  ways out - a sample load has a refusal per reason, and a table install can
+    //  fail on a shape it cannot build. Wrapping the whole body means no exit
+    //  path has to remember to close the gesture, and an exit that changed
+    //  nothing is dropped by the compare inside commit.
+    struct UndoScope
+    {
+        explicit UndoScope (ErraSynthAudioProcessor& p) : proc (p) { proc.beginUndoGesture(); }
+        ~UndoScope() { proc.endUndoGesture(); }
+
+        ErraSynthAudioProcessor& proc;
+    };
+}
+
+osundo::Snapshot ErraSynthAudioProcessor::snapshotNow()
+{
+    osundo::Snapshot state;
+
+    if (vital == nullptr)
+        return state;
+
+    //  The same three strings getStateInformation() writes, in the same order.
+    //  Reading them here rather than through getStateInformation() keeps the AI
+    //  session id out of the snapshot: undoing a knob must not move the user
+    //  from one conversation to another.
+    state.engine  = vital->stateToString();
+    state.modules = userModulesToJson();
+    state.pattern = juce::String (notePattern_.toString());
+    return state;
+}
+
+void ErraSynthAudioProcessor::applyProjectState (const juce::String& engine,
+                                                 const juce::String& modules,
+                                                 const juce::String& pattern,
+                                                 const juce::String& aiId,
+                                                 bool adoptAiSession)
+{
+    if (vital == nullptr)
+        return;
+
+    //  Only the segments that actually differ are applied. An undo of a knob
+    //  changes the engine string and nothing else, and tearing the wasm rack
+    //  down to rebuild it byte for byte would add a module instantiation to
+    //  every step - the one genuinely expensive part of a restore.
+    const bool rackDiffers = (modules != userModulesToJson());
+    const bool patternDiffers = (pattern.isNotEmpty()
+                                 && pattern != juce::String (notePattern_.toString()));
+
+    inPresetLoad = true;
+    vital->pauseProcessing (true);
+
+    // Rebuild rather than merge, and do it inside the pause: clear() drops the
+    // hosts outright, which its contract allows only once audio has stopped -
+    // and the pause is the one place that can be promised.
+    if (rackDiffers)
+        if (auto* chain = getUserModuleChain())
+            chain->clear();
+
+    const bool ok = vital->loadStateFromString (engine);
+    vital->pauseProcessing (false);
+    inPresetLoad = false;
+
+    if (! ok)
+        return;
+
+    attachUserModuleChain();   // idempotent; covers a load before the first prepare
+
+    if (rackDiffers)
+        userModulesFromJson (modules);
+
+    //  Empty means the project predates the piano roll: keep whatever the page
+    //  is showing rather than silently blanking it.
+    if (patternDiffers)
+        setNotePattern (errasynth::NotePattern::fromString (pattern.toStdString()));
+
+    //  The conversation belongs to the project, so loading one loads the other.
+    //  An empty id means the project predates this and gets a fresh session
+    //  rather than inheriting whatever the last project left behind - except in
+    //  the standalone, whose "project" is its own saved state and where resuming
+    //  is the whole point. The page watches the session's generation, so a load
+    //  with the window already open rebuilds the transcript instead of leaving
+    //  the previous project's conversation on screen.
+    //
+    //  An undo is not a project load, which is why this is behind a flag rather
+    //  than inferred from an empty id: it restores the sound the user had and
+    //  leaves the conversation exactly where it is.
+    if (adoptAiSession)
+        aiSession_.adoptId (aiId, juce::JUCEApplicationBase::isStandaloneApp());
+
+    refreshGui();
+}
+
+void ErraSynthAudioProcessor::applySnapshot (const osundo::Snapshot& state)
+{
+    applyProjectState (state.engine, state.modules, state.pattern, {}, false);
+}
+
+void ErraSynthAudioProcessor::beginUndoGesture()
+{
+    if (applyingUndoSnapshot_)
+        return;
+
+    //  A settle that has not fired yet belongs to the edit *before* this one.
+    //  Committing it here rather than letting the drag swallow it is what keeps
+    //  "roll the wheel, then grab the knob" two steps instead of one. The one
+    //  exception is a settle that is still putting a snapshot back: that is not
+    //  an edit, so it is folded into the entry it belongs to.
+    if (isTimerRunning())
+    {
+        stopTimer();
+        if (undoAbsorbPending_)
+        {
+            undoAbsorbPending_ = false;
+            absorbUndoTop();
+        }
+        else
+        {
+            commitUndoPoint();
+        }
+    }
+
+    //  The baseline is the state before the press, taken here rather than at
+    //  the first value write - that is what makes one sweep one step regardless
+    //  of how many values the sweep produces.
+    if (undoHistory_.empty())
+        undoHistory_.reset (snapshotNow());
+
+    undoGestureActive_ = true;
+}
+
+void ErraSynthAudioProcessor::endUndoGesture()
+{
+    undoGestureActive_ = false;
+
+    //  Deliberately not committed here.
+    //
+    //  A gesture's tail writes arrive just *after* the call that made the
+    //  change: a freshly loaded module pushes its slot values into the chain,
+    //  the card that is then built fills its readouts back in, and both go
+    //  through setControlValue(). Committing at the closing bracket left those
+    //  writes to arm the settle timer of their own, so adding one module landed
+    //  as two steps 124 ms apart - and the first Ctrl+Z then stepped onto the
+    //  half-way state, where the card was still on the page and nothing looked
+    //  undone.
+    //
+    //  Handing the step to the timer instead lets the whole burst settle into
+    //  one commit: the deadline is pushed out by every write that arrives and
+    //  the step lands 150 ms after the last one. For a drag nothing writes
+    //  after mouseUp, so this is the same commit it always was, just measured
+    //  from a slightly later zero.
+    if (undoHistory_.empty())
+    {
+        commitUndoPoint();
+        return;
+    }
+
+    armUndoCommit();
+}
+
+void ErraSynthAudioProcessor::commitUndoPoint()
+{
+    if (applyingUndoSnapshot_ || vital == nullptr)
+        return;
+
+    if (undoHistory_.empty())
+    {
+        undoHistory_.reset (snapshotNow());
+        return;
+    }
+
+    //  commit() compares and drops an unchanged state, so calling this too often
+    //  costs a string compare and never a bogus step. That is what lets the drag
+    //  path and the timer path overlap without coordinating.
+    undoHistory_.commit (snapshotNow());
+}
+
+void ErraSynthAudioProcessor::armUndoCommit()
+{
+    //  A snapshot written back into the engine is not a new edit, and a preset
+    //  load has its own commit point. A drag owns its step until mouseUp.
+    if (applyingUndoSnapshot_ || undoGestureActive_ || inPresetLoad)
+        return;
+
+    //  Between an applied snapshot and the settle that follows it the writes are
+    //  the engine putting itself back together - see absorbUndoTop(). Folding
+    //  them into that settle rather than starting a step of their own is the
+    //  whole point, so this does not convert the pending absorb into a commit.
+    if (undoAbsorbPending_)
+    {
+        startTimer (kUndoSettleMilliseconds);
+        return;
+    }
+
+    //  Baseline first: this runs before the engine is written, which is the
+    //  only moment the pre-edit state still exists. Only the first write of a
+    //  burst needs it; the rest just push the deadline out.
+    if (undoHistory_.empty())
+        undoHistory_.reset (snapshotNow());
+
+    startTimer (kUndoSettleMilliseconds);
+}
+
+//  Write the state the engine actually settled at into the entry the cursor is
+//  on, instead of pushing it. An applied snapshot is the step, and everything
+//  that arrives while it is being put back belongs to that step.
+void ErraSynthAudioProcessor::absorbUndoTop()
+{
+    if (vital == nullptr || undoHistory_.empty())
+        return;
+
+    undoHistory_.absorb (snapshotNow());
+}
+
+void ErraSynthAudioProcessor::settleAfterUndoApply()
+{
+    undoAbsorbPending_ = true;
+    startTimer (kUndoSettleMilliseconds);
+}
+
+void ErraSynthAudioProcessor::timerCallback()
+{
+    //  The deadline is pushed out by every write, so reaching it means the edit
+    //  stopped moving. A drag in flight holds the commit back: endUndoGesture()
+    //  owns that step and will take it on mouseUp.
+    if (undoGestureActive_)
+    {
+        stopTimer();
+        return;
+    }
+
+    if (undoAbsorbPending_)
+    {
+        undoAbsorbPending_ = false;
+        absorbUndoTop();
+        return;
+    }
+
+    commitUndoPoint();
+}
+
+bool ErraSynthAudioProcessor::undo()
+{
+    //  An edit still waiting to settle is part of what the user is looking at,
+    //  so it lands on the stack before the cursor moves - otherwise this undo
+    //  would step over it and lose the change they just made. A settle that is
+    //  still putting an earlier snapshot back is not an edit and is folded in.
+    if (isTimerRunning())
+    {
+        stopTimer();
+        if (undoAbsorbPending_)
+        {
+            undoAbsorbPending_ = false;
+            absorbUndoTop();
+        }
+        else if (! undoGestureActive_)
+        {
+            commitUndoPoint();
+        }
+    }
+
+    auto* target = undoHistory_.undo();
+    if (target == nullptr)
+        return false;
+
+    //  Copied, not referenced: applyProjectState() fires callbacks that could
+    //  reach back into the stack, and a reference into a deque that is being
+    //  written would be a dangling pointer waiting to happen.
+    const osundo::Snapshot state = *target;
+
+    applyingUndoSnapshot_ = true;
+    applySnapshot (state);
+    applyingUndoSnapshot_ = false;
+
+    //  What the snapshot leaves behind is not exactly what it said: the chain is
+    //  re-instantiated and its cards re-seed their slots. Give those a moment to
+    //  land, then write the result into this entry rather than on top of it.
+    settleAfterUndoApply();
+    return true;
+}
+
+bool ErraSynthAudioProcessor::redo()
+{
+    //  Same as undo(): settle first. A committed edit here also drops the redo
+    //  branch, which is correct - there is nothing to redo towards once the user
+    //  has changed something else.
+    if (isTimerRunning())
+    {
+        stopTimer();
+        if (undoAbsorbPending_)
+        {
+            undoAbsorbPending_ = false;
+            absorbUndoTop();
+        }
+        else if (! undoGestureActive_)
+        {
+            commitUndoPoint();
+        }
+    }
+
+    auto* target = undoHistory_.redo();
+    if (target == nullptr)
+        return false;
+
+    const osundo::Snapshot state = *target;
+
+    applyingUndoSnapshot_ = true;
+    applySnapshot (state);
+    applyingUndoSnapshot_ = false;
+
+    settleAfterUndoApply();
     return true;
 }
 
@@ -707,6 +1042,13 @@ int ErraSynthAudioProcessor::connectModulation (const std::string& source,
     if (! modulationPairIsLegal (*this, source, destination))
         return 0;
 
+    //  A matrix edit is one undo step, and none of this path goes through
+    //  setControlValue(), so the settle timer would never see it. The baseline
+    //  has to be taken before the engine moves.
+    const bool undoable = juce::MessageManager::existsAndIsCurrentThread();
+    if (undoable && undoHistory_.empty())
+        undoHistory_.reset (snapshotNow());
+
     // Returns whether the connection is new rather than whether it worked, so
     // the result is not the thing to test - the slot is. Connecting a pair that
     // is already connected is how a second drop on the same control behaves, and
@@ -714,6 +1056,10 @@ int ErraSynthAudioProcessor::connectModulation (const std::string& source,
     vital->connectModulation (source, destination);
 
     const int index = vital->getConnectionIndex (source, destination);
+
+    if (undoable)
+        commitUndoPoint();    // a no-op when the pair was already connected
+
     return index < 0 ? 0 : index + 1;
 }
 
@@ -739,6 +1085,10 @@ bool ErraSynthAudioProcessor::reassignModulation (const std::string& source,
     if (! modulationPairIsLegal (*this, newSource, newDestination))
         return false;
 
+    const bool undoable = juce::MessageManager::existsAndIsCurrentThread();
+    if (undoable && undoHistory_.empty())
+        undoHistory_.reset (snapshotNow());
+
     auto* connection = vital->getModulationBank().atIndex (index);
     if (connection == nullptr)
         return false;
@@ -754,6 +1104,10 @@ bool ErraSynthAudioProcessor::reassignModulation (const std::string& source,
     connection->source_name = newSource;
     connection->destination_name = newDestination;
     vital->connectModulation (connection);
+
+    if (undoable)
+        commitUndoPoint();
+
     return true;
 }
 
@@ -781,7 +1135,18 @@ bool ErraSynthAudioProcessor::disconnectModulation (const std::string& source,
     // connection and one that quietly does nothing are indistinguishable from
     // the outside otherwise.
     const bool existed = vital->getConnectionIndex (source, destination) >= 0;
+    if (! existed)
+        return false;
+
+    const bool undoable = juce::MessageManager::existsAndIsCurrentThread();
+    if (undoable && undoHistory_.empty())
+        undoHistory_.reset (snapshotNow());
+
     vital->disconnectModulation (source, destination);
+
+    if (undoable)
+        commitUndoPoint();
+
     return existed;
 }
 
@@ -3813,6 +4178,14 @@ bool ErraSynthAudioProcessor::importPreset (const juce::File& f)
 
     traceImport ("start  " + f.getFileName());
 
+    //  A preset switch is one undo step. Measured on Serum 2: switching presets
+    //  lands on the undo stack like any other edit, and undoing it comes back to
+    //  the previous preset with its "modified" star intact. The baseline has to
+    //  be read before the engine moves, and none of the import paths go through
+    //  setControlValue(), so nothing else would take it.
+    if (undoHistory_.empty())
+        undoHistory_.reset (snapshotNow());
+
     // Each path fills these in; clear them first so a .vital import - or a failed
     // one - cannot leave the previous preset's approximations on the record.
     lastImportNotes.clear();
@@ -3830,6 +4203,12 @@ bool ErraSynthAudioProcessor::importPreset (const juce::File& f)
         result = importFxp (f);
 
     traceImport ("done   " + f.getFileName() + "  ok=" + juce::String (result ? 1 : 0));
+
+    //  Only a landed import is a step; a failed one leaves the engine where the
+    //  baseline already describes, and commit() would drop it as unchanged.
+    if (result)
+        commitUndoPoint();
+
     return result;
 }
 
@@ -4645,6 +5024,12 @@ juce::String ErraSynthAudioProcessor::loadSampleFile (const juce::File& wav,
                                                       const juce::String& name,
                                                       int zoneIndex)
 {
+    //  Swapping a zone's sample is an edit like any other and it is part of the
+    //  project blob, so the snapshot already carries it. Bracketed for the whole
+    //  body: the refusals below all leave early, and none of them changed
+    //  anything for commit() to keep.
+    UndoScope undoScope (*this);
+
     //  Every refusal leaves through here, and that is the point of it. The
     //  returned string reaches the callers that check it - the AI chain, the
     //  control server - but the two file-drop doors ignore it, so a refused drop
@@ -5418,6 +5803,10 @@ namespace
 //  comparing the `analyze` reply before and after byte for byte.
 bool ErraSynthAudioProcessor::installPredefinedTable (int slot, juce::String& error)
 {
+    //  A table install replaces what the oscillator plays and it lives in the
+    //  engine state, not in a control, so it needs its own bracket.
+    UndoScope undoScope (*this);
+
     if (vital == nullptr || ! vitalInitialised)
     {
         error = "engine not ready";
@@ -5457,6 +5846,10 @@ bool ErraSynthAudioProcessor::installPredefinedTable (int slot, juce::String& er
 bool ErraSynthAudioProcessor::installShapedTable (float warpH, float warpV, float fold,
                                                   bool smooth, juce::String& error)
 {
+    //  Same as installPredefinedTable: a rebuilt table is engine state, and the
+    //  only caller is the control port, so one call is one step.
+    UndoScope undoScope (*this);
+
     if (vital == nullptr || ! vitalInitialised)
     {
         error = "engine not ready";
@@ -6592,40 +6985,19 @@ void ErraSynthAudioProcessor::setStateInformation (const void* data, int sizeInB
     const juce::String pattern = stream.readString();
     const juce::String session = stream.readString();
 
-    inPresetLoad = true;
-    vital->pauseProcessing (true);
+    //  The rebuild itself lives in applyProjectState(), which undo also calls:
+    //  a project load and an undo must not be two slightly different rebuilds,
+    //  or "undo sounds right but a saved project does not" becomes a bug class
+    //  nobody can bisect.
+    applyProjectState (text, modules, pattern, session, true);
 
-    // Rebuild rather than merge, and do it inside the pause: clear() drops the
-    // hosts outright, which its contract allows only once audio has stopped -
-    // and the pause is the one place that can be promised.
-    if (auto* chain = getUserModuleChain())
-        chain->clear();
-
-    const bool ok = vital->loadStateFromString (text);
-    vital->pauseProcessing (false);
-    inPresetLoad = false;
-
-    if (ok)
-    {
-        attachUserModuleChain();   // idempotent; covers a load before the first prepare
-        userModulesFromJson (modules);
-        // Empty means the project predates the piano roll: keep whatever the
-        // page is showing rather than silently blanking it.
-        if (pattern.isNotEmpty())
-            setNotePattern (errasynth::NotePattern::fromString (pattern.toStdString()));
-
-        // The conversation belongs to the project, so loading one loads the
-        // other. An empty id means the project predates this and gets a fresh
-        // session rather than inheriting whatever the last project left behind -
-        // except in the standalone, whose "project" is its own saved state and
-        // where resuming is the whole point.
-        // The page watches the session's generation, so a load with the window
-        // already open rebuilds the transcript instead of leaving the previous
-        // project's conversation on screen.
-        aiSession_.adoptId (session, juce::JUCEApplicationBase::isStandaloneApp());
-
-        refreshGui();
-    }
+    //  A host restore replaces the engine wholesale, so every snapshot taken
+    //  before it points at state that no longer exists - and undoing into it
+    //  would sound like a different project. Start again from where the project
+    //  actually is. The stack has nothing to offer across that boundary, which
+    //  is why canUndo() is false right after a load.
+    undoAbsorbPending_ = false;
+    undoHistory_.reset (snapshotNow());
 }
 
 #if JUCE_STANDALONE_APPLICATION
