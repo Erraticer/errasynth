@@ -1487,6 +1487,13 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
 
+    //  The standalone's window, not the editor, but the editor is the first
+    //  place that can see it: at construction there is no parent yet (see
+    //  wantScale() - the first call happens while this has none), and a VST
+    //  editor is a child of a host component, so nothing happens at all there.
+    //  Here, because a parent can also arrive late or change.
+    void parentHierarchyChanged() override;
+
     // The host's answer to "how big is a point here". Recorded rather than
     // acted on: the base class already turns it into the editor's transform,
     // and JUCE's own note in editorResized says not to touch that. What we keep

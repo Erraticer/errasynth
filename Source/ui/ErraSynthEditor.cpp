@@ -20,6 +20,7 @@
 #include "WavetableEditorPage.h"      // O-1d: the page a double click opens
 #include "SampleZoneOverlay.h"        // M2b: the sampler's zone map, our own component
 #include "../PresetAssets.h"          // M3: when a preset becomes two things on disk
+#include "../StandaloneChrome.h"      // the standalone window's bar - not the editor's
 #include "synth_constants.h"          // vital::kMaxModulationConnections
 
 //  The one place the mascot window needs Win32 directly: it uploads its own
@@ -8080,6 +8081,33 @@ void ErraSynthEditor::noteWindowScaling()
     auto& w = osui::diagnostics::windowScaling();
     w.editorW.store (getWidth());
     w.editorH.store (getHeight());
+}
+
+void ErraSynthEditor::parentHierarchyChanged()
+{
+    juce::AudioProcessorEditor::parentHierarchyChanged();
+
+    //  Standalone only, and the application name is what decides it - not the
+    //  walk. A VST3/AU/AAX editor is a child of a component the host owns, so
+    //  the walk would find no DocumentWindow anyway; but a host that keeps
+    //  plugins in a DocumentWindow of its own (JUCE-based hosts do) would hand
+    //  us one and get its title bar repainted in our skin. In a host the
+    //  application instance is the DAW and reports the DAW's name; in the
+    //  standalone it is this plugin's own app and reports JucePlugin_Name. Same
+    //  reasoning as wantScale() above - the compile-time macro is true in all
+    //  three formats, so it cannot separate them and is not used here.
+    auto* app = juce::JUCEApplicationBase::getInstance();
+
+    if (app == nullptr || app->getApplicationName() != juce::String (JucePlugin_Name))
+        return;
+
+    //  Compared rather than assumed: parentHierarchyChanged fires on every
+    //  reparent and on teardown, and setLookAndFeel() rebuilds the window's
+    //  three buttons through lookAndFeelChanged(), so repeating it would churn
+    //  them.
+    if (auto* top = findParentComponentOfClass<juce::DocumentWindow>())
+        if (&top->getLookAndFeel() != &oslaf::StandaloneChromeLookAndFeel::instance())
+            top->setLookAndFeel (&oslaf::StandaloneChromeLookAndFeel::instance());
 }
 
 void ErraSynthEditor::resized()
