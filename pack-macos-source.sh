@@ -47,10 +47,12 @@
 #                       (6.6 GB of local scratch - build-ninja alone is 633 MB)
 #   any .git            so no history travels with it.  ⚠️ Author paths still
 #                       do: dozens of tracked files name this machine (weixi,
-#                       D:/vital, D:/errasynth) - CMakeLists.txt, docs/, guides/,
-#                       faust/AUTHORING.md, patches/README.md.  patches/ cannot
-#                       be dropped, setup-vital.sh needs it.  Harmless for a
-#                       test build between us; it does NOT clear the tree for
+#                       D:/vital, D:/errasynth) - CMakeLists.txt, docs/,
+#                       faust/AUTHORING.md, patches/README.md.  The densest
+#                       batch (guides/, WS_E_*) moved to gitignored _notes/ in
+#                       Dec 2026; the rest are build-time truths.  patches/
+#                       cannot be dropped, setup-vital.sh needs it.  Harmless
+#                       for a test build between us; it does NOT clear the tree for
 #                       public release.
 #   wasmtime's windows .lib (84 MB)   the Mac build fetches the .a itself
 #
