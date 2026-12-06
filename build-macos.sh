@@ -336,6 +336,10 @@ copy_licence "$HERE/NOTICE.md"                        "NOTICE.md"
 copy_licence "$ROOT/JUCE/LICENSE.md"                  "JUCE-AGPLv3.md"
 copy_licence "$HERE/resources/fonts/OFL.txt"          "OFL-1.1.txt"
 copy_licence "$HERE/resources/fonts/Apache-2.0.txt"   "Apache-2.0.txt"
+# CMake globs resources/fonts/* into BinaryData, so MiSans is baked into the
+# macOS binary too. Its SIL licence has to travel with the bundle just like
+# OFL and Apache-2.0 - this line was the one the Windows packer already had.
+copy_licence "$HERE/resources/fonts/MiSans-LICENSE.txt" "MiSans-LICENSE.txt"
 copy_licence "$HERE/third_party/wasmtime/LICENSE"     "wasmtime-Apache-2.0-LLVM-exception.txt"
 copy_licence "$HERE/Source/third_party/zstd/LICENSE"  "zstd-BSD-Datadog.txt"
 copy_licence "$HERE/Source/third_party/zstd/ZSTD_LICENSE" "zstd-BSD-Meta.txt"

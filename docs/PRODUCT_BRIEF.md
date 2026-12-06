@@ -206,7 +206,7 @@ reverb 立体声宽度、EQ 的 dry/wet 等）。
 - 把 DSP 写成 **wasm** 文件放进 `Documents\ErraSynth\Modules\`，它出现在 MODULES 页的
   机架槽里（**64 个槽**）。
 - 这是社区最容易发力的地方：不需要 C++、不需要重编插件。
-- 有专门的作者文档（仓库 `guides/ErraSynth_wasm模块作者指南`、`tools/mascot` 同级思路）。
+- 有专门的作者文档（`ErraSynth_wasm模块作者指南`，现归档于不入库的 `_notes/guides/`；`tools/mascot` 同级思路）。
 
 ### 波表
 

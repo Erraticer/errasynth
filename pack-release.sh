@@ -380,6 +380,11 @@ copy_licence "$SRC_TREE/resources/fonts/OFL.txt"                 "OFL-1.1.txt"
 copy_licence "$SRC_TREE/resources/fonts/Apache-2.0.txt"          "Apache-2.0.txt"
 copy_licence "$SRC_TREE/resources/fonts/MiSans-LICENSE.txt"      "MiSans-LICENSE.txt"
 copy_licence "$SRC_TREE/third_party/wasmtime/LICENSE"            "wasmtime-Apache-2.0-LLVM-exception.txt"
+# onnxruntime.dll is copied beside each format below (TRANSCRIBE loads it at
+# run time, not at link time). MIT requires its notice to travel with every
+# copy, and NOTICE.md only names the licence and points at this file - the
+# file itself was missing from licences/ until now.
+copy_licence "$SRC_TREE/third_party/onnxruntime/LICENSE"         "onnxruntime-MIT.txt"
 copy_licence "$SRC_TREE/Source/third_party/zstd/LICENSE"         "zstd-BSD-Datadog.txt"
 copy_licence "$SRC_TREE/Source/third_party/zstd/ZSTD_LICENSE"    "zstd-BSD-Meta.txt"
 

@@ -2,7 +2,7 @@
 
 这份文件是给「专门做开源前准备与检查」的任务读的交接文档。主角是**仓库能不能安全公开、公开后能不能被别人构建起来**——不是某个功能怎么改。
 
-事实来源的优先级：**当前 HEAD 的实际状态 > 脚本里的期望值 > 历史审计报告**。历史报告（`guides/ErraSynth_开源合规审计_20261004.md:1`、`guides/ErraSynth_开源发布就绪度_20260928.md:1`）记录的是 2026-10-04 的现场，其中若干"确定违规"项**后来已经修好**——照着它动手会做重复劳动。本文只讲当前还成立的事实；已经完成的写在 §8，别再做一遍。
+事实来源的优先级：**当前 HEAD 的实际状态 > 脚本里的期望值 > 历史审计报告**（后者已归档到不入库的 `_notes/guides/`，公开仓库与本 clone 里都读不到，仅为溯源留底）。那些 2026-10-04 的报告里若干"确定违规"项**后来已经修好**——照着它动手会做重复劳动。本文只讲当前还成立的事实；已经完成的写在 §8，别再做一遍。
 
 ---
 
@@ -83,16 +83,18 @@
 ### 2.3 vital：构建硬依赖但在仓库外
 - `README.md:74-79` 说清了：`setup-vital.sh` 从 `../vital-src` 快照 + `patches/vital-errasynth.patch` 造出 `D:/vital`。
 - `VITAL_SRC` 可 `-DVITAL_SRC=<path>` 或环境变量覆盖（`README.md:81`）。
-- 合规含义：GPLv3 §6 要求二进制分发者提供对应源码。当前 vital 源码不在仓库——`guides/ErraSynth_开源合规审计_20261004.md:16` 把这个列为"对应源码不完整"。**这是需要人拍板的战略项**，不是一个小补丁；要么提供源码归档、要么提供书面提供承诺（§6 有成熟做法，见 `pack-release.sh:361` 附近的 licence 流程）。
+- 合规含义：GPLv3 §6 要求二进制分发者提供对应源码。当前 vital 源码不在仓库——2026-10-04 的合规审计（原文已归档到不入库的 `_notes/guides/`）把这个列为"对应源码不完整"。**这是需要人拍板的战略项**，不是一个小补丁；要么提供源码归档、要么提供书面提供承诺（§6 有成熟做法，见 `pack-release.sh:361` 附近的 licence 流程）。
 
-### 2.4 本机绝对路径：公开前最实在的尾巴
-仍有 tracked 文档含 `C:/osb`、`D:/vital`、`D:/errasynth` 这类本机路径（实测命中，非穷举）：
-- `docs/AGENT_PITFALLS.md:617`、`docs/AI_AGENT_KNOWLEDGE.md:6`、`docs/AI_GUIDANCE_DESIGN.md:590`、`docs/FX_PLUGIN_PLAN.md:130`、`docs/G1_PHAS_VORTEX.md:413`；
-- `guides/` 下 19 个 tracked 文件普遍含路径，例如 `guides/ErraSynth_开源合规审计_20261004.md:3`。
+### 2.4 本机绝对路径：已归档最密集的一批，残留的是运行期真值
+**已处理（2026-12-06）**：`guides/` 下 19 个历史工作文档、根目录 8 个 `WS_E_*` 工作单已整体挪进被 gitignore 的 `_notes/`（`.gitignore:142` 已排除），不再入库。这批是本机路径最密集的部分（合计 200+ 处命中），含 2026-10-04 的两份审计报告。
 
-**这些不泄露密钥，但会暴露本机目录结构/用户名/工作流**。做法（择一，需拍板）：
-- (a) 把这些内部工作文档整体挪进被 gitignore 的 `_notes/`（`.gitignore:142` 已排除，`_notes/` 现在磁盘上是空的）；
-- (b) 逐个把绝对路径改成占位符（`<build>` / `D:/…` → `$VITAL_SRC`）。
+**仍留在 tracked 文件里的**（不要盲目替换，多数是运行期真值）：
+- `docs/AGENT_PITFALLS.md:617`、`docs/AI_AGENT_KNOWLEDGE.md:6`、`docs/AI_GUIDANCE_DESIGN.md:590`、`docs/FX_PLUGIN_PLAN.md:130`、`docs/G1_PHAS_VORTEX.md:413` 等 agent 方法论文档——互相引用、新任务要读，故保留；
+- `README.md:81` 的 `D:/vital` 是刻意的短路径（MAX_PATH 规避），改了破坏构建；
+- `tools/` 117 处、`scripts/` 66 处多是探针里的 exe/构建树路径，改了破坏验收；
+- `docs/PRODUCT_BRIEF.md:242` 的 `C:\Program Files\ErraSynth` 是真实安装路径，是产品事实。
+
+**这些不泄露密钥，但暴露本机目录结构/用户名/工作流**。要进一步处理时只挑"暴露本机用户名的历史归档引用"，别碰上面这些运行期真值。
 注意：`_notes/` 不入库意味着新任务**在 clone 里读不到**，只有本机能读——所以本文（§8）保留一份"已做事项"的摘要，避免知识丢失。
 
 ### 2.5 许可证与商标声明：已经齐了，别重复造
@@ -222,6 +224,7 @@ python tools/errasynth_update_probe.py --out <临时目录>
 - ✅ 敏感信息：作者全 noreply、密钥/私钥扫描为空。
 - ✅ `docs/FORMAT-INTEROP.md:1` Serum 合规声明、`docs/UPDATES.md:1` 更新检查手册、`docs/FACTS_AUTHORING.md:1` 冷知识手册均已入库。
 - ✅ 104 份工作文档已挪进 `_notes/`（不入库），docs/ 从 112 份降到 25 份——但仍有残留（§2.4）。
+- ✅ 2026-12-06 又归档 27 份：`guides/` 全部 19 个 + 根目录 8 个 `WS_E_*`（本机路径最密集的一批），移进 `_notes/guides/` 与 `_notes/ws-e/`。连同许可随包修复（`pack-release.sh` 补 onnxruntime MIT、`build-macos.sh` 补 MiSans SIL）。§2.4 的清单与引用已同步更新。
 
 ### 8.3 公开后再做（现在做了没用）
 - 真实 GitHub 网络检查：仓库 private 时 raw（`docs/UPDATES.md:31`）与 releases API 都 404。公开后 `latest.json:2` 的版本要与发布 tag 同步。
