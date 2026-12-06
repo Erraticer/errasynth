@@ -90,7 +90,7 @@ namespace osui::sampleedit
     //  It is a *snapshot*, taken from the engine, drawn and thrown away. A live
     //  pointer into the engine's table would not survive the next edit - the
     //  engine never changes a published bank in place, it replaces the whole
-    //  thing (vital::Sample::Bank; docs/SAMPLER_ZONE_PLAN.md 3.9), so every
+    //  thing (vital::Sample::Bank; _notes/docs/SAMPLER_ZONE_PLAN.md 3.9), so every
     //  handle here describes a table that has already ceased to exist.
     //
     //  Deliberately no play window. `play_start`/`play_end` are what the *audio

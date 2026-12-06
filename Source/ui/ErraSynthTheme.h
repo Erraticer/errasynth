@@ -516,7 +516,7 @@ namespace osui
         //  snapFontSize() below folds every old size onto these, so the ~150 call
         //  sites keep working unchanged while the scale is what the eye sees.
         //  10.0 is deliberately one of the six: it is the cell caption's own size
-        //  and moving it re-fits every caption (see docs/UI_GAP_BACKLOG.md).
+        //  and moving it re-fits every caption (see _notes/docs/UI_GAP_BACKLOG.md).
         //
         //  7.0 was added 2026-11-22 and is the only layer that came from a
         //  measurement rather than from the eye. A chip is 50px of inner width

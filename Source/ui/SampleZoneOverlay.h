@@ -29,7 +29,7 @@
 //  Every write goes through the engine's own setters, one call each, never
 //  through an edited copy of the table: the engine is the one that has to keep
 //  the key map and the play windows consistent with the table
-//  (docs/SAMPLER_ZONE_PLAN.md 3.14). During a drag only the local snapshot moves
+//  (_notes/docs/SAMPLER_ZONE_PLAN.md 3.14). During a drag only the local snapshot moves
 //  - that is what keeps the block under the mouse - and the engine is told once,
 //  on release. A second of dragging is therefore one republish of the bank, not
 //  one per pixel, and the timer that watches for outside changes stands down
@@ -38,7 +38,7 @@
 //  Deliberately absent, and where it went
 //  --------------------------------------
 //  A right-click Split/Delete menu, and the list view that takes over past ~16
-//  zones (docs/SAMPLER_ZONE_PLAN.md 4.3 / 4.4), are M2c. The engine calls they
+//  zones (_notes/docs/SAMPLER_ZONE_PLAN.md 4.3 / 4.4), are M2c. The engine calls they
 //  would need all exist; what is missing is the gesture design, and guessing it
 //  costs more than leaving it out of the first pass.
 //
@@ -703,7 +703,7 @@ namespace osui
         //  its range at all - the engine never looks at the two together
         //  (`zone_root` at sample_source.cpp:719 feeds the transpose and nothing
         //  else), so a root outside its zone's range simply transposes by that
-        //  root. That decoupling is the point (docs/SAMPLER_ZONE_PLAN.md 6, 10);
+        //  root. That decoupling is the point (_notes/docs/SAMPLER_ZONE_PLAN.md 6, 10);
         //  AUTO only supplies the starting point.
         //
         //  Three callers need this arithmetic - the seed, the button, and the
@@ -720,7 +720,7 @@ namespace osui
             //  semitones - and a button whose only visible effect on a fresh
             //  table is to detune it is not one anybody presses twice. 60 is
             //  middle C, the engine's own default root, and what section 1 of
-            //  docs/SAMPLER_ZONE_PLAN.md says the default zone carries, so this
+            //  _notes/docs/SAMPLER_ZONE_PLAN.md says the default zone carries, so this
             //  is the same table rather than a second opinion about it.
             root = (have == 1) ? kMidiCentre : (lo + hi) / 2;
         }

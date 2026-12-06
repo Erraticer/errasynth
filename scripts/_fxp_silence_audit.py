@@ -23,7 +23,9 @@ import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-LIB = os.environ.get("SERUM_LIB") or r"C:/Users/weixi/Documents/Xfer/Serum Presets"
+LIB = os.environ.get("SERUM_LIB")
+if not LIB:
+    sys.exit("set SERUM_LIB to a folder of Serum presets to audit")
 
 PARAMS_LOW, NPARAMS_LOW = 0x3460, 228
 PARAMS_HIGH = 0x4AE0

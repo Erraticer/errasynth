@@ -5,7 +5,7 @@
   ui_audit.py  管「同一个东西画了多少遍、参数是否一致」—— 零件层，圆角/描边/动效。
   style_probe.py 管「看得清吗、层次拉得开吗、颜色是不是太多」—— 样式层，可读性/层次/负载。
 
-两者都只读，不改文件。输出可直接贴进 docs/UI_STYLE_AUDIT_PLAN.md。
+两者都只读，不改文件。输出可直接贴进 _notes/docs/UI_STYLE_AUDIT_PLAN.md。
 
 用法：
   python tools/style_probe.py                 # 两套皮肤全查，有 ★ 则退出码 1

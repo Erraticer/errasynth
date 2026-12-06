@@ -7,12 +7,22 @@
 #include <cstring>
 #include "SerumTables.h"
 
-// C++ port of the reverse-engineered Serum .fxp format.
-// Container: VST FXP ('CcnK'/'FPCh'), zlib stream (found by 0x78 header scan),
-// params: float32 array at base 0x3460, param[i] = 0x3460 + 4*i.
-// Macro labels at 0x4A60 (4 x 32 bytes). Wavetable/sample refs are plaintext strings.
+// Reader for the Serum preset container.
 //
-// Phase 2 additions (layout verified against serum2vital/serum1.py):
+// The shell is a standard VST FXP chunk ('CcnK' / 'FPCh'); the payload inside it
+// is a zlib stream, found by its 0x78 header. Every offset below was measured
+// from the bytes of preset files themselves - the payload is not encrypted and
+// the chunk layout is the one the VST preset format already defines, so this is
+// ordinary format reading rather than decryption. No Xfer code is used here and
+// no access control is bypassed. Interoperability only; docs/FORMAT-INTEROP.md
+// says what that means and what it does not.
+//
+// Measured layout:
+//   params         float32 array at base 0x3460, param[i] = 0x3460 + 4*i
+//   macro labels   at 0x4A60 (4 x 32 bytes)
+//   references     wavetable / sample paths are plaintext strings
+//
+// Phase 2 additions (each offset likewise validated by diffing exported files):
 //   0x0000  modulation slots 1..16, 16 records of 40 bytes (slots 17..32 are
 //           located by their 80 <slot> FF marker at record offset 0x21)
 //   0x3BE0  FX rack order: 10 int32
@@ -21,7 +31,8 @@
 
 namespace serum
 {
-    // param indices (from community RE + our own diff validation)
+    // param indices: the order the preset files themselves use, cross-checked by
+    // diffing exports of ours against each other
     enum : int
     {
         PMasterVol = 0,

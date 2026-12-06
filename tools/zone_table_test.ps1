@@ -42,7 +42,7 @@ if (-not $BuildTree) {
 }
 
 if (-not (Test-Path (Join-Path $root 'docs\SAMPLER_ZONE_PLAN.md'))) {
-    Write-Output "ABORT: no docs/SAMPLER_ZONE_PLAN.md above $PSScriptRoot"
+    Write-Output "ABORT: no _notes/docs/SAMPLER_ZONE_PLAN.md above $PSScriptRoot"
     exit 1
 }
 if (-not (Test-Path (Join-Path $BuildTree 'ErraSynthData.lib'))) {

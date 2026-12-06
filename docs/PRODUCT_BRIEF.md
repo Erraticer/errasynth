@@ -346,7 +346,7 @@ Documents\ErraSynth\
 | 站点上出现的每个数字 | `site/facts.json` |
 | 产品能力与文案（中英） | `site/index.template.html`、`site/wip.template.html` |
 | 当前状态表（哪些能用） | `site/wip.template.html` 的 `#status` 十二行 |
-| 预设导入缺什么 | `reports/conversion_gaps.md`、`reports/missing_wavetables.md` |
+| 预设导入缺什么 | `_notes/reports/conversion_gaps.md`、`_notes/reports/missing_wavetables.md` |
 | 小人格式 | `docs/MASCOT_FORMAT.md` |
 | 皮肤格式 | `docs/SKIN_FORMAT.md` |
 | 波表容器 | `Source/WavetableFileFormat.h` |

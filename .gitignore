@@ -134,6 +134,12 @@ _refactor_baseline/
 # logs, obj/exe from syntax checks).  Never commit it: `git add -A` used to
 # sweep it into a feature branch.
 _ws/
+# Working notes that are not part of the product: agent hand-offs, one-off audits
+# and reports, business plans, task sheets.  They used to live in docs/ and
+# guides/ and are still on disk — they are simply not published, because a reader
+# of the source has no use for how the project was managed, and some of it is not
+# ours to hand out.  Nothing here is a build input: CMake reads only Source/ai.
+_notes/
 # per-line build log written by scripts/build-line.ps1
 _build.txt
 # ...and any named log the same script is given with -Log

@@ -3781,7 +3781,7 @@ namespace osui
 
         //  kCardBg, one step above kWidgetBg: the card is a sheet laid on top of
         //  what is behind it, and a fill one step up is what says so. Radius 6,
-        //  the card role - docs/UI_DE_AI_PLAN.md §2.3 puts every panel, popup
+        //  the card role - _notes/docs/UI_DE_AI_PLAN.md §2.3 puts every panel, popup
         //  and overlay on one value, and this page had its own 8.
         g.setColour (osui::kCardBg);
         g.fillRoundedRectangle (card_.toFloat(), 6.0f);

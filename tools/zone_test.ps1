@@ -12,7 +12,7 @@
 # headers this translation unit sees and the defines the archives were built with
 # agree - a mismatch there is an ABI difference, not a style difference. The link
 # set is the one the Standalone links. Re-extract both from build.ninja if the
-# CMake ever changes; the commands are in docs/SAMPLER_ZONE_PLAN.md 13.2.
+# CMake ever changes; the commands are in _notes/docs/SAMPLER_ZONE_PLAN.md 13.2.
 #
 # It lives in tools/ (tracked) rather than the gitignored _ws/ scratch so that it
 # travels with Source/ across branches and survives a worktree rebuild.
@@ -34,7 +34,7 @@ $tmp  = "$PSScriptRoot\zone_test_obj"
 $exe  = "$PSScriptRoot\zone_test.exe"
 
 if (-not (Test-Path (Join-Path $root 'docs\SAMPLER_ZONE_PLAN.md'))) {
-    Write-Output "ABORT: no docs/SAMPLER_ZONE_PLAN.md beside $PSScriptRoot"
+    Write-Output "ABORT: no _notes/docs/SAMPLER_ZONE_PLAN.md beside $PSScriptRoot"
     Write-Output "       expected the worktree root at $root"
     exit 1
 }

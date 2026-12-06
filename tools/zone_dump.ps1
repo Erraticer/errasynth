@@ -49,7 +49,7 @@ $live  = 'D:\vital'                               # the zoned tree (what CMake p
 $oldRt = "$root\_zt_scratch\old-engine"           # the pre-zone copy
 
 if (-not (Test-Path (Join-Path $root 'docs\SAMPLER_ZONE_PLAN.md'))) {
-    Write-Output "ABORT: no docs/SAMPLER_ZONE_PLAN.md beside $PSScriptRoot"
+    Write-Output "ABORT: no _notes/docs/SAMPLER_ZONE_PLAN.md beside $PSScriptRoot"
     exit 1
 }
 if (-not (Test-Path 'C:\osb\ErraSynthData.lib')) {

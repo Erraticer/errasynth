@@ -44,7 +44,7 @@ PROCESSOR_CPP = os.path.join(ROOT, "Source", "PluginProcessor.cpp")
 DEFAULT_PACK = os.path.join(ROOT, "Source", "ai", "presets")
 DEFAULT_RECIPES = os.path.join(ROOT, "Source", "ai", "skills", "recipe")
 
-# The budget from docs/PRESET_PACK_PLAN.md 3.3. preset_read has to carry the
+# The budget from _notes/docs/PRESET_PACK_PLAN.md 3.3. preset_read has to carry the
 # difference table (9 to 70 entries) and the matrix inside kMaxToolChars, so the
 # note cannot be a page.
 MAX_NOTE_CHARS = 700

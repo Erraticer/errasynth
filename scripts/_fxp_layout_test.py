@@ -101,9 +101,8 @@ def main():
     #  before this check existed: Serum opened the file and drew everything
     #  correctly, and silence came out.
     #
-    #  Reference values are the median of 1500 presets in the local library
-    #  (C:/Users/weixi/Documents/Xfer/Serum Presets); see _scratch
-    #  /fxp_silence_audit.py for the measurement.
+    #  Reference values are the median of 1500 presets in a local Serum preset
+    #  library; see scripts/_fxp_silence_audit.py (SERUM_LIB) for the measurement.
     def param(chunk, i):
         off = PARAMS_LOW + 4 * i if i < 228 else PARAMS_HIGH + 4 * (i - 228)
         return struct.unpack("<f", chunk[off:off + 4])[0]

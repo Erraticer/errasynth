@@ -99,8 +99,8 @@ python site/build.py --check    # 只校验不落盘
 ```
 
 - 渲染范围 = `*.template.html` **且不以 `_` 开头**。`_` 前缀是"保留但不发布"的约定。
-- `build.py` 只用标准库；本机带 PIL 的解释器在
-  `C:/Users/weixi/.workbuddy/binaries/python/envs/default/Scripts/python.exe`（生成图片时才需要）。
+- `build.py` 只用标准库；生成图片时才需要一个带 PIL 的解释器，
+  路径是 `<你的 WorkBuddy 安装目录>/binaries/python/envs/default/Scripts/python.exe`。
 
 ## 文件
 
@@ -239,7 +239,7 @@ commit/md5、`NOTICE.md` 这样的路径 —— 那是工具输出和标识符�
 **验收**（真 DOM，不是看静态 HTML）：
 
 ```bash
-cd C:/Users/weixi/.workbuddy/binaries/node/workspace
+cd <你的 WorkBuddy 安装目录>/binaries/node/workspace
 NODE_PATH=$PWD/node_modules <node>  <scratch>/i18n_test.js  <repo>/site
 ```
 

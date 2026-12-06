@@ -7,7 +7,7 @@ Why
 A Serum .fxp names its tables by path, never by content: three fixed 512-byte
 text slots at 0x3C08 (osc A), 0x3E08 (osc B), 0x4008 (noise).  Export therefore
 has to write a .wav next to the library and point at it - that is the shipped
-path (reports/fxp_wavetable_export.md).
+path (_notes/reports/fxp_wavetable_export.md).
 
 Serum's own files also carry a second zlib stream after the parameter chunk.
 Measured over 3689 presets on this machine:

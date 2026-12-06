@@ -12,7 +12,7 @@
 #
 # What "the hosts actually load" means, measured on this machine (2026-10-17):
 #
-#   FL Studio scans  C:/Users/weixi/AppData/Local/Programs/Common/VST3
+#   FL Studio scans  %LOCALAPPDATA%\Programs\Common\VST3
 #                    -> ErraSynth.vst3/Contents/x86_64-win/ErraSynth.vst3
 #   and also has       D:/errasynth on its VST folders, which holds a flat copy
 #                    -> if those two disagree, which one a project loads
@@ -71,6 +71,11 @@
 
 set -u
 
+# VST3 installs into the per-user shared bundle folder; written as $LOCALAPPDATA so
+# the script does not carry one machine's home directory. See sync-build.sh for the
+# same expansion and why the back-slashes are turned into forward slashes.
+LOCAL_APP_DATA="${LOCALAPPDATA//\\//}"
+
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BRANCH="$(git -C "$REPO" rev-parse --abbrev-ref HEAD 2>/dev/null || echo '(unknown)')"
 HEAD_SHA="$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo '(unknown)')"
@@ -120,7 +125,7 @@ else
   PLUGIN_NAME="ErraSynth-$SLOT"
   FLAT_DIR="D:/errasynth-$SLOT"
 fi
-BUNDLE_DIR="C:/Users/weixi/AppData/Local/Programs/Common/VST3/$PLUGIN_NAME.vst3/Contents/x86_64-win"
+BUNDLE_DIR="$LOCAL_APP_DATA/Programs/Common/VST3/$PLUGIN_NAME.vst3/Contents/x86_64-win"
 BUNDLE_RES="$(dirname "$BUNDLE_DIR")/Resources"
 MANIFEST="$FLAT_DIR/INSTALLED.json"
 MODULES_SRC="$REPO/faust/out"
@@ -152,7 +157,7 @@ else
   FX_DIR="D:/errasynth-fx-$SLOT"
   FX_NAME="ErraSynth-$SLOT FX"
 fi
-FX_BUNDLE_DIR="C:/Users/weixi/AppData/Local/Programs/Common/VST3/$FX_NAME.vst3/Contents/x86_64-win"
+FX_BUNDLE_DIR="$LOCAL_APP_DATA/Programs/Common/VST3/$FX_NAME.vst3/Contents/x86_64-win"
 FX_BUNDLE_RES="$(dirname "$FX_BUNDLE_DIR")/Resources"
 FX_MANIFEST="$FX_DIR/INSTALLED.json"
 FX_VST2_HOST_DIR="${ERRA_FX_VST2_HOST_DIR:-D:/Plugins}"

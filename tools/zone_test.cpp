@@ -2,7 +2,7 @@
 //
 //     powershell -NoProfile -ExecutionPolicy Bypass -File tools\zone_test.ps1
 //
-// This is the behavioural half of docs/SAMPLER_ZONE_PLAN.md section 3 - the
+// This is the behavioural half of _notes/docs/SAMPLER_ZONE_PLAN.md section 3 - the
 // judgements A2/A3/A4/A5/A7/A9/A10/A11/A12, which are questions about what comes
 // out of the engine rather than about whether it compiles. Section 13 recorded
 // them as owed, because M1 shipped with "it does not crash and nothing regressed"
@@ -60,7 +60,7 @@
 // tools/zone_compare.ps1 once it was done (2026-10-11): the pre-zone engine is
 // compiled from the same driver into a second executable and the two PCM streams
 // are diffed byte for byte. It passed - 34 cases, 1,114,112 samples, no
-// differing byte. See docs/SAMPLER_ZONE_PLAN.md 3.12 for what it found.
+// differing byte. See _notes/docs/SAMPLER_ZONE_PLAN.md 3.12 for what it found.
 
 #include "sample_source.h"
 #include "common.h"
@@ -345,7 +345,7 @@ void testInZoneTranspose() {
 // ---------------------------------------------------------------------------
 // A16 - a glide across a zone boundary moves the pitch, not the sample.
 //
-// This is what the kNote input is for (docs/SAMPLER_ZONE_PLAN.md 13, item 5).
+// This is what the kNote input is for (_notes/docs/SAMPLER_ZONE_PLAN.md 13, item 5).
 // Before it the zone was looked up from round(bent_midi_), so a note that glided
 // from the low zone into the high one changed sample halfway through itself: the
 // note that began on one sample finished on another. The lookup follows the held
@@ -474,7 +474,7 @@ void testTrimWindow() {
 
   // Monotone while the playhead moves, then a ramp down: for a cut zone `out` is
   // an end rather than a hold. Past it the gain walks to zero over
-  // kEndFadeSeconds and the zone is silent from then on (docs/SAMPLER_ZONE_PLAN.md
+  // kEndFadeSeconds and the zone is silent from then on (_notes/docs/SAMPLER_ZONE_PLAN.md
   // 3.13; A12 measures the ramp itself). Before 3.13 this held the last value -
   // the same thing the engine has done at the end of a file since before zones
   // existed, carried over to the window - and an *uncut* zone still does exactly

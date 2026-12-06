@@ -18,6 +18,12 @@ that links GPLv3 code into one distributed product has to be GPLv3 as a whole, s
 same GPLv3**, and nothing in the repo is offered under a different or more
 permissive license.
 
+One further term follows from a dependency: **JUCE 8 is AGPLv3** (or commercial —
+this project uses the AGPLv3 option). Combining AGPLv3 and GPLv3 code is allowed,
+and the combined work inherits AGPLv3 section 13: if you modify this program and
+let other people use it **over a network**, you have to offer them the modified
+source. Running it locally, in a DAW, as intended, asks nothing extra of you.
+
 Two directories hold third-party material that is **not** covered by that
 `LICENSE` and is not ours to relicense:
 
@@ -30,9 +36,13 @@ Two directories hold third-party material that is **not** covered by that
 
 | | |
 |---|---|
-| **Serum import** | `.fxp` (Serum 1) and `.SerumPreset` (Serum 2) are parsed and converted into engine state at load time — not sampled, not approximated. Also reads vital's own `.vital`. Dispatched by file content, not extension. |
+| **Serum import** | `.fxp` (Serum 1) and `.SerumPreset` (Serum 2) are parsed and converted into engine state at load time — not sampled, not approximated. Also reads vital's own `.vital`. Dispatched by file content, not extension. **[What that does and does not mean →](docs/FORMAT-INTEROP.md)** |
 | **772 host parameters** | Every engine control is registered through vital's `ValueBridge`, so a DAW can automate any of them. |
 | **External control** | A TCP server on `127.0.0.1` speaks newline-delimited JSON. `tools/errasynth.py` is a zero-dependency CLI; `tools/errasynth_mcp.py` exposes the same commands as MCP tools, so an agent can set parameters, wire up modulation, load presets and play notes. |
+
+ErraSynth is not affiliated with, endorsed by, or sponsored by Xfer Records.
+"Serum" is a trademark of Xfer Records and appears here only to say which files
+can be imported.
 
 ## Building
 

@@ -5,7 +5,7 @@
     "counts": "scripts/_acceptance.py 里的期望值",
     "site_numbers": "site/facts.json",
     "human_readable": "docs/PRODUCT_BRIEF.md",
-    "bot_script": "docs/SUPPORT_BOT.md"
+    "bot_script": "_notes/docs/SUPPORT_BOT.md"
   },
 
   "product": {

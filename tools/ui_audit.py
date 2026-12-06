@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """ErraSynth UI 一致性审计 —— 去 AI 味的验收工具。
 
-把 docs/UI_DE_AI_PLAN.md 里的指标变成可复现的数字。每批改动前后各跑一次，
+把 _notes/docs/UI_DE_AI_PLAN.md 里的指标变成可复现的数字。每批改动前后各跑一次，
 对比输出而不是靠感觉判断"是否更整齐"。
 
 用法：
@@ -34,7 +34,7 @@ NUM_LITERAL = re.compile(r"^[0-9]+(?:\.[0-9]+)?$")
 # 1.5/1.8/1.875/1.95/2.1 物理像素，抗锯齿后同屏的线明暗不一。
 STROKE = re.compile(r"PathStrokeType\s*\(\s*([0-9.]+)")
 
-# 角色判定：这两组是 docs/UI_DE_AI_PLAN.md §2.3 / §6.4 定的目标
+# 角色判定：这两组是 _notes/docs/UI_DE_AI_PLAN.md §2.3 / §6.4 定的目标
 TARGET_RADII = {0.0, 3.0, 6.0}
 TARGET_STROKES = {1.0, 1.4, 3.0}
 TARGET_MAX_DISTINCT = 3
@@ -280,9 +280,9 @@ def main():
         print("圆角与描边均达标")
         return 0
     if not style_ok:
-        print("圆角未达标，详见 docs/UI_DE_AI_PLAN.md §2.3")
+        print("圆角未达标，详见 _notes/docs/UI_DE_AI_PLAN.md §2.3")
     if not stroke_ok:
-        print("描边未达标，详见 docs/UI_DE_AI_PLAN.md §6.4")
+        print("描边未达标，详见 _notes/docs/UI_DE_AI_PLAN.md §6.4")
     return 1
 
 

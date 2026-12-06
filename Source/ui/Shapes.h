@@ -51,7 +51,7 @@ namespace osui::shapes
         return neu::resolveCorner (fallback, r, role);
     }
 
-    //  Paddings and gaps, on the 4 grid that docs/UI_DE_AI_PLAN.md §6.3 sets for
+    //  Paddings and gaps, on the 4 grid that _notes/docs/UI_DE_AI_PLAN.md §6.3 sets for
     //  anything new. Old numbers stay where they are - they have pixel accounts
     //  to balance - but nothing gets added beside them.
     inline constexpr int pad_chip_h = 8;

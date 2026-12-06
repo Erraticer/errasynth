@@ -47,6 +47,12 @@
 
 set -u
 
+# VST3 installs into the per-user shared bundle folder, which is where hosts scan
+# on Windows. Written as $LOCALAPPDATA rather than one machine's home directory so
+# the script is not tied to whoever ran it; the expansion turns the back-slash form
+# Windows exports into the forward-slash form the comparisons below use.
+LOCAL_APP_DATA="${LOCALAPPDATA//\\//}"
+
 usage() {
   sed -n '2,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
@@ -77,11 +83,11 @@ if [ -z "$SLOT" ]; then
   # duplicate of this folder, so FL listed the plugin twice (ErraSynth +
   # ErraSynth_2). It has been removed; do not add it back.
   FLAT_DIRS=( "D:/errasynth" )
-  BUNDLE_DIR="C:/Users/weixi/AppData/Local/Programs/Common/VST3/ErraSynth.vst3/Contents/x86_64-win"
+  BUNDLE_DIR="$LOCAL_APP_DATA/Programs/Common/VST3/ErraSynth.vst3/Contents/x86_64-win"
 else
   SLOT_LABEL="$SLOT"
   FLAT_DIRS=( "D:/errasynth-$SLOT" )
-  BUNDLE_DIR="C:/Users/weixi/AppData/Local/Programs/Common/VST3/ErraSynth-$SLOT.vst3/Contents/x86_64-win"
+  BUNDLE_DIR="$LOCAL_APP_DATA/Programs/Common/VST3/ErraSynth-$SLOT.vst3/Contents/x86_64-win"
 fi
 MANIFEST="${FLAT_DIRS[0]}/INSTALLED.json"
 

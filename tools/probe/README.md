@@ -44,7 +44,7 @@ graph 输出顺序是 `[:2 (88), :1 (88), :0 (264)]`，其中 **`:1` = note、`:
 
 官方式解码要求音符头部有 onset 后验 ≥0.5。合成器素材（循环波表、pad、sustain）没有起音，
 onset 只有 0.09–0.22，于是 18 个素材丢 11 个 —— 而 note 后验明明有 0.64–0.84。
-症状和"模型判不出"一模一样，极易误判。见 `docs/TRANSCRIBE_DECODER_FINDINGS.md`。
+症状和"模型判不出"一模一样，极易误判。见 `_notes/docs/TRANSCRIBE_DECODER_FINDINGS.md`。
 **排查顺序：先看 note 后验有没有峰，再看 onset。**
 
 **4. 立体声取平均会抵消。** 反相素材 mono-sum 之后 RMS 还有 0.099，但音符数是 0。

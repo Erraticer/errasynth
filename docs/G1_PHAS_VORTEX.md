@@ -17,7 +17,7 @@
 
 ## 1. 为什么换掉曲线
 
-旧图是 `phaserResponseDb` 的 dB 曲线（`docs/G1_PHAS_WINDOW.png` 那套窗口）。
+旧图是 `phaserResponseDb` 的 dB 曲线（`_notes/docs/G1_PHAS_WINDOW.png` 那套窗口）。
 它能说的只有一件事：**这一刻 notch 在哪**。为了补上它说不出的两件事，
 又叠了三层：
 
@@ -1257,7 +1257,7 @@ if (controlIsDead (proc_, c.name))
 > （`:1479-1495`），画面自己写 `BYPASS`（`shown_.on`，如 `Visualisers.h:14466`）。
 > 所以 **0.42 这一级在 FX 页上根本不存在**，它只在模块页的 `ModuleTrain` 里有。
 > 于是"补第一级"不是对齐既有做法，而是在这一页**新引入**一条规矩 —— 交接文档
-> `docs/HANDOFF_FX_DRAWER_OFF_TIER.md` 按这个事实重写了，两个选项都写明。
+> `_notes/docs/HANDOFF_FX_DRAWER_OFF_TIER.md` 按这个事实重写了，两个选项都写明。
 
 补法就是把第一级也接上：`applyDeadAlpha` 里那个 0.5 改成
 `(pedalOn ? 1.0f : 0.42f) * (dead ? 0.5f : 1.0f)`。代价是旁通时 FREQ 会到 0.21

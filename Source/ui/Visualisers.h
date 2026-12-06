@@ -7779,7 +7779,7 @@ namespace osui
 
         // ---- the zone list, for the page that shows one ----------------------
         //  A snapshot, not a view into the engine: every zone edit replaces the
-        //  whole table (vital::Sample::Bank; docs/SAMPLER_ZONE_PLAN.md 3.9), so
+        //  whole table (vital::Sample::Bank; _notes/docs/SAMPLER_ZONE_PLAN.md 3.9), so
         //  a live handle would describe a table that has already been swapped
         //  away. Rebuilt on the periodic sync - see the members at the bottom of
         //  this class for when.
@@ -10779,7 +10779,7 @@ namespace osui
         // map: at the default resonance it drew Q 3.5 where Analog runs 1.2,
         // Dirty 0.75 and Digital 0.99, and at the top it drew 10 where Digital
         // runs 16 and Diode 17 - so it crossed the real curve rather than
-        // overshooting it. See docs/G3_FFX_Q_VERIFY.md for the table.
+        // overshooting it. See _notes/docs/G3_FFX_Q_VERIFY.md for the table.
         //
         // Two things are deliberately not folded in. Drive feeds Q on three of
         // these filters (Sallen-Key up to 1.1*r, Dirty 0.05, Ladder 5.0), but
@@ -11891,7 +11891,7 @@ namespace osui
         //  the 0 dB line lands at 0.83 of the height and the whole curve is
         //  squeezed into the bottom 1/6 of a 125px picture. It brings
         //  +12..-24 instead: the same 36 dB of span, all of it used
-        //  (docs/G1_PHAS_WINDOW.png). The defaults keep every existing caller
+        //  (_notes/docs/G1_PHAS_WINDOW.png). The defaults keep every existing caller
         //  (the comb, the distortion's own pane) on the numbers above.
         inline float yForShaderDb (juce::Rectangle<float> r, double db,
                                    double minDb = kPlotMinDb, double maxDb = kPlotMaxDb)
@@ -12572,7 +12572,7 @@ namespace osui
             //  installed build: the ring climbed 30dB (about 50px of a 119px
             //  picture) and then stopped, while 0.43dB - 0.75px - of it
             //  separated "a filter" from a siren at -20dBFS that never stops
-            //  (docs/G3_MEASUREMENTS.md §29). A dot that stops moving while the
+            //  (_notes/docs/G3_MEASUREMENTS.md §29). A dot that stops moving while the
             //  sound turns into an oscillator is the worst possible trade.
             //
             //  A handle glued to the pointer for the whole range and a handle
@@ -13243,7 +13243,7 @@ namespace osui
             //  ---- where this model stops being a filter --------------------
             //
             //  Every filter here self-oscillates at the top of its resonance
-            //  travel (docs/G3_MEASUREMENTS.md §29). The rail marks the point
+            //  travel (_notes/docs/G3_MEASUREMENTS.md §29). The rail marks the point
             //  where that starts, so the knob can be read against it instead of
             //  found by ear at the moment it starts howling.
             //
@@ -13296,7 +13296,7 @@ namespace osui
         //
         //  Both numbers are the engine's own arithmetic with the knob solved for
         //  unity, and both were then confirmed by ear-side measurement on the
-        //  installed build (docs/G3_MEASUREMENTS.md §29): the Analog pedal is
+        //  installed build (_notes/docs/G3_MEASUREMENTS.md §29): the Analog pedal is
         //  quiet at 0.85 and self-oscillates at 0.88 (0.866 predicted), the
         //  Ladder is quiet at 0.95 and sings at 0.98 (0.976 predicted). The other
         //  models map the knob through their own curves and have not been
@@ -24547,7 +24547,7 @@ namespace osui
     //  ---- what was wrong with it, and what this became (2026-11-21) ----------
     //
     //  The drawing was right and the *interaction* was not, which §26 of
-    //  docs/G1_MEASURED.md turns into numbers rather than an opinion:
+    //  _notes/docs/G1_MEASURED.md turns into numbers rather than an opinion:
     //
     //    · only a 4px dot could be pressed, so 99.25% of a 962x125 picture did
     //      nothing at all when pressed;
@@ -26645,7 +26645,7 @@ namespace osui
                 //  strip the filter was a *second box*: its own plate, its own
                 //  border, 60dB squeezed into 2dB/px, a full-size handle taking
                 //  40% of its height, and the corner permanently in the right
-                //  29% of the width (measured: docs/G1_MEASURED.md 12). On the
+                //  29% of the width (measured: _notes/docs/G1_MEASURED.md 12). On the
                 //  glass it read as a control bolted under the picture rather
                 //  than as part of it - and it charged the transfer curve 33 of
                 //  the band's 131.
@@ -28218,7 +28218,7 @@ namespace osui
     //  Silence is drawn as nothing.
     //
     //  Three attempts, in order: a grid with a flat accent line (reads as a
-    //  rendering fault - docs/UI_DE_AI_PLAN.md 5), then the words "NO SIGNAL"
+    //  rendering fault - _notes/docs/UI_DE_AI_PLAN.md 5), then the words "NO SIGNAL"
     //  (reads as a dialog about the pane rather than a pane), and now an empty
     //  glass rectangle. A meter with no level is a meter with no level: the lit
     //  part is the message, and its absence is the whole message. Anything drawn
@@ -28287,7 +28287,7 @@ namespace osui
 
             //  One rule, at zero. Three rules across a 30px plot spent more ink on
             //  the grid than on the waveform and left the waveform to be picked
-            //  out from between them (docs/UI_DE_AI_PLAN.md 5).
+            //  out from between them (_notes/docs/UI_DE_AI_PLAN.md 5).
             g.setColour (osui::kBorder.withAlpha (0.16f));
             g.drawHorizontalLine (juce::roundToInt (midY), area.getX(), area.getRight());
 

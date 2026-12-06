@@ -230,7 +230,7 @@ inline const ThemeColour kBodyText { ThemeId::bodyText };   // 名字、写法�
 
 - **未知键忽略**（前向兼容：新版本写的皮肤能被旧版本读，少几个颜色而已）
 - 未知的**节名**（`sections.<名>`）同样是忽略 + 计数，不是报错 —— 写在更新版本上的皮肤，
-  这一版读不了的那一节不该连带毁掉读得了的那些。契约见 `docs/SKIN_ECOSYSTEM.md` D4
+  这一版读不了的那一节不该连带毁掉读得了的那些。契约见 `_notes/docs/SKIN_ECOSYSTEM.md` D4
 - `version` 比支持的高 ⇒ **拒绝整个文件**并保留当前皮肤，在 UI 上给一句原因。
   理由：新版本可能改了某个键的**含义**，那时静默忽略会画出一个"部分正确"的界面，比画不出来更难查
 - **反向一条**：新增一个可选段（`sections` 就是这样加的）**不升 `version`**。升了会让新皮肤在旧版本上
@@ -327,7 +327,7 @@ regular 与 bold；没有 italic。`AiPage` 的 markdown 斜体因此显示为�
 这些键覆盖全局值"；**没写的键继承全局**（不是继承出厂）。解析器是同一份代码
 （`applyColours` / `applyStyle`），这是"读到的东西 = 写出来的东西"（D6）能成立的原因。
 
-**粒度 = 区域，12 节**（决定见 `docs/SKIN_ECOSYSTEM.md` D2）：
+**粒度 = 区域，12 节**（决定见 `_notes/docs/SKIN_ECOSYSTEM.md` D2）：
 
 | 节 | 是什么 |
 |---|---|

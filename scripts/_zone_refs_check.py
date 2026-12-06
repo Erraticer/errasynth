@@ -261,7 +261,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("doc", nargs="?", default=os.path.join(
         REPO, "docs", "SAMPLER_ZONE_PLAN.md"),
-        help="要校验的文档（默认 docs/SAMPLER_ZONE_PLAN.md）")
+        help="要校验的文档（默认 _notes/docs/SAMPLER_ZONE_PLAN.md）")
     ap.add_argument("-v", "--verbose", action="store_true",
                     help="每条都打印，不只打印不过的")
     ap.add_argument("--strict", action="store_true",

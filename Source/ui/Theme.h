@@ -160,7 +160,7 @@ namespace ostheme
     //  a palette is, and it is not what a *style* is: "the dock is sunk into the
     //  page while the cards float on top of it" cannot be said with 58 global
     //  colours. `sections` says it per region, and it is the axis the format
-    //  grows along (docs/SKIN_ECOSYSTEM.md D2) - never a new flat key.
+    //  grows along (_notes/docs/SKIN_ECOSYSTEM.md D2) - never a new flat key.
     //
     //  Granularity is the *region*, on purpose. Per-module already exists: the
     //  17 accent pairs each address one module. What was missing is "this whole
@@ -891,7 +891,7 @@ namespace ostheme
     // One colour parser for both levels.
     //
     // The top-level sections and a `sections.<name>` block have the *same*
-    // skeleton - that is the contract (docs/SKIN_ECOSYSTEM.md D3) - so they get
+    // skeleton - that is the contract (_notes/docs/SKIN_ECOSYSTEM.md D3) - so they get
     // the same code and `set` decides where a colour lands: the live table at
     // the top level, a section's override array inside. Writing this loop twice
     // is how the two would drift.
@@ -1192,7 +1192,7 @@ namespace ostheme
         //  A section that names nothing usable is simply not counted. An
         //  unrecognised section *name* is ignored and counted rather than
         //  refused - a skin written against a later build must not lose the
-        //  parts this build does understand (docs/SKIN_ECOSYSTEM.md D4).
+        //  parts this build does understand (_notes/docs/SKIN_ECOSYSTEM.md D4).
         //
         //  A `null` section is "this section says nothing", not bad data: it is
         //  exactly how vital writes "no override here", and a reader that calls
@@ -1313,7 +1313,7 @@ namespace ostheme
     //  The designer's SAVE and "start from what is on screen" are the same
     //  operation, and both are deliberately the *inverse of the reader*: the
     //  same keySlots table drives both, so a file the designer writes is one a
-    //  hand-editor could have written (docs/SKIN_ECOSYSTEM.md D6). There is no
+    //  hand-editor could have written (_notes/docs/SKIN_ECOSYSTEM.md D6). There is no
     //  designer-only field, and nothing here knows that a designer exists.
     // ------------------------------------------------------------------------
     // ------------------------------------------------------------------------

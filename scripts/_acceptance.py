@@ -235,7 +235,7 @@ def check_build():
       源码没动时 ninja 直接回 `ninja: no work to do`、**不打 Linking 行** ⇒ 原判据
       必然 FAIL。而当时文档给的绕法是 `touch` 一个 .cpp 逼重链 ——
       那**只改 mtime、git 仍干净，却让 exe/dll/vst3 三处二进制平白换 md5**，
-      装机点与已打的包当场过期（`docs/UI_GAP_BACKLOG.md:430` 记的正是这个坑）。
+      装机点与已打的包当场过期（`_notes/docs/UI_GAP_BACKLOG.md:430` 记的正是这个坑）。
       `no work to do` 本身就是"产物相对受检源码已最新"的**肯定证据**，
       与 Linking 等价，不该罚。⇒ 判据 = `linking or no_work`。
     """

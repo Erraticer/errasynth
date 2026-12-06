@@ -535,8 +535,8 @@ python scripts/_acceptance.py --skip-fxp     # 快速版
 | 想知道 | 读 |
 |---|---|
 | 为什么删 MATCH、P0 具体删了什么 | `docs/TRANSCRIBE_PLAN.md` §11 |
-| **输入分布变了之后模型/用法怎么重估（含真实混音实测）** | `docs/TRANSCRIBE_MODEL_REEVAL.md` |
-| 候选方案横向对比、许可矩阵、为什么不换模型 | `docs/TRANSCRIBE_ALTERNATIVES.md` |
-| 解码器的实测证据链（7/18 → 18/18 的全过程） | `docs/TRANSCRIBE_DECODER_FINDINGS.md` |
+| **输入分布变了之后模型/用法怎么重估（含真实混音实测）** | `_notes/docs/TRANSCRIBE_MODEL_REEVAL.md` |
+| 候选方案横向对比、许可矩阵、为什么不换模型 | `_notes/docs/TRANSCRIBE_ALTERNATIVES.md` |
+| 解码器的实测证据链（7/18 → 18/18 的全过程） | `_notes/docs/TRANSCRIBE_DECODER_FINDINGS.md` |
 | 探针的两个坑 + 失败边界 | `tools/probe/README.md` |
 | 老 MATCH 的源码 / 二进制 / 参考预设 | `D:\errasynth-archive\match-feature-20261024\MANIFEST.md` |
