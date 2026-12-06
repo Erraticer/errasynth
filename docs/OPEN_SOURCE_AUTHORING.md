@@ -1,0 +1,235 @@
+# 开源前准备与检查 —— 交接文档
+
+这份文件是给「专门做开源前准备与检查」的任务读的交接文档。主角是**仓库能不能安全公开、公开后能不能被别人构建起来**——不是某个功能怎么改。
+
+事实来源的优先级：**当前 HEAD 的实际状态 > 脚本里的期望值 > 历史审计报告**。历史报告（`guides/ErraSynth_开源合规审计_20261004.md:1`、`guides/ErraSynth_开源发布就绪度_20260928.md:1`）记录的是 2026-10-04 的现场，其中若干"确定违规"项**后来已经修好**——照着它动手会做重复劳动。本文只讲当前还成立的事实；已经完成的写在 §8，别再做一遍。
+
+---
+
+## 0. 三十秒版本
+
+| 问题 | 答案 |
+|---|---|
+| 仓库现在公开了吗？ | **没有**。origin/main 与本地都是 `a65c207`，仓库仍 private。检查更新走 raw 会 404、界面安静显示"检查失败"——这是设计行为，不是故障（`docs/UPDATES.md:46`）。 |
+| 公开前最该盯的几件事？ | ① 本机绝对路径仍在 tracked 文档里（§2.4）；② 版本口径 852/874 与 README 的旧数字冲突（§8）；③ 历史大对象仍可从 git 取回（§3.3）；④ wasmtime / VST2 / vital 三类外部依赖的获取说明是否完整（§2.1–2.3）。 |
+| 改哪里？ | 看 §2 的"改哪里总表"；每个入口给到文件和行号。 |
+| 什么不能动？ | `.gitignore` 里排除 VST2 头 / wasmtime 二进制 / onnx 模型的规则（§3.2）；README 的许可证段（§2.5）；对外口径 852/874（§3.4）。 |
+| 怎么证明没坏？ | §4：干净检出 configure + 构建戳 + 852/874 验收 + 双探针。每条命令都带期望值。 |
+
+一句话原则：**"构建成功"不等于"别人能构建"，更不等于"公开无风险"**。三件事分别验。
+
+---
+
+## 1. 地图（现状）
+
+### 1.1 仓库与分支
+- 当前 HEAD 与 origin/main 都是 `a65c207`（2026-12-06）；工作分支 `ws/startup-card`，改文档前先按约定对齐（`git rev-list --count HEAD..main` / `main..HEAD` 都为 0 才动手）。
+- 作者邮箱全是 `122137391+Erraticer@users.noreply.github.com`——**没有真实邮箱暴露**，这是刻意维持的状态（`git log --format='%ae'` 可复核）。
+- `LICENSE`（GPLv3 全文，35,149 B）与 `NOTICE.md` 都在仓库根。
+
+### 1.2 依赖分层（哪些在仓库、哪些 externally 获取）
+
+| 依赖 | 在仓库的部分 | 需要外部获取的部分 | 说明位置 |
+|---|---|---|---|
+| JUCE 8 | 无（不在仓库，也不是 submodule——没有 `.gitmodules`） | 整个 JUCE，`JUCE_PATH` 默认 `../JUCE` | `CMakeLists.txt:6`、`CMakeLists.txt:28` |
+| vital 引擎 | 无（只有 `patches/vital-errasynth.patch`） | `../vital-src` 快照 → `scripts/setup-vital.sh` 打 patch 生成 `D:/vital` | `README.md:74`、`README.md:79` |
+| wasmtime 49.0.1 | `include/`（约 952 KB）+ LICENSE | `lib/wasmtime.lib`（约 84 MB，`*.lib` 被 gitignore） | `third_party/wasmtime/README.md:8`、`CMakeLists.txt:1057` |
+| VST2 SDK 头 | 无（`pluginterfaces/` 被 gitignore） | 三个头 `aeffect.h` / `aeffectx.h` / `vstfxstore.h` | `third_party/vst2sdk/README.md:1`、`CMakeLists.txt:53` |
+| onnxruntime | include + **`lib/onnxruntime.dll`（约 19 MB，tracked）** | 无 | `third_party/onnxruntime/` |
+| crepe 人声模型 | 无（`resources/models/*.onnx` 被 gitignore，目录只剩 README） | 需要时另行放置 | `.gitignore:199` |
+
+### 1.3 关键文件清单（带行数，引用不越界）
+
+| 文件 | 行数 | 角色 |
+|---|---|---|
+| `README.md` | 128 | 开源说明门面：许可证段、Building、VST2 段落 |
+| `CMakeLists.txt` | >1300 | VST2 自动门控（36–62、1231–1239）、wasmtime（1057–1091）、构建戳（381–412）、版本（4） |
+| `pack-release.sh` | >628 | 发布包组装；许可证随包（361–384） |
+| `scripts/_acceptance.py` | >178 | 852/874 权威期望值（110–111） |
+| `third_party/wasmtime/README.md` | >42 | wasmtime 获取与 `lib/`/`min/` 陷阱 |
+| `third_party/vst2sdk/README.md` | >43 | VST2 头来源、校验和、许可警告 |
+| `docs/UPDATES.md` | >85 | `latest.json` / `facts.txt` / 检查更新环境变量与验收 |
+| `docs/FORMAT-INTEROP.md` | >62 | Serum 格式互通的合规声明（来源、未用代码、商标） |
+| `docs/PRODUCT_BRIEF.md` | >327 | 对外口径真值（42–53、321–327） |
+| `docs/product_facts.json` | >206 | 机器可读事实卡（54–55 控制数） |
+
+---
+
+## 2. 改哪里（总表）
+
+| 要做的事 | 改哪个文件 | 成本档 | 层 |
+|---|---|---|---|
+| 补公开构建说明 | `README.md:47`（Building）、`README.md:85`（VST2 段） | 低 | 文档 |
+| 修对外数字冲突 | `README.md:40`（772 → 852/874） | 低 | 文档 |
+| 清理文档里的本机路径 | tracked 文档（§2.4 列出），逐个把绝对路径改成占位符或相对路径 | 中 | 文档 |
+| 改 VST2 构建门控 | `CMakeLists.txt:36-62`（合成器）、`CMakeLists.txt:1231-1239`（FX，**两处要同步**） | 中 | 构建 |
+| 补 wasmtime 获取脚本 | 新增 `scripts/fetch-deps.ps1` + SHA256 校验；参考 `third_party/wasmtime/README.md:26` 的 URL | 中 | 构建/脚本 |
+| 更新检查配置 | `latest.json:2`（版本）、`docs/UPDATES.md:26`（raw 地址） | 低 | 运维 |
+| 加 CI 干净 clone 构建 | 新增 `.github/workflows/*.yml`（当前**没有**任何 CI 配置） | 高 | 基础设施 |
+| 改发布包许可证随附 | `pack-release.sh:361-384`（已经完整，别重复做） | — | 发布 |
+
+### 2.1 wasmtime：公开后别人能不能拿到
+- 头文件在仓库（`*.lib` 被 `.gitignore:9` 排除），`lib/wasmtime.lib` 必须用户自己下。
+- 取 **49.0.1 的 `x86_64-windows-c-api.zip`**，URL 与步骤在 `third_party/wasmtime/README.md:26-30`。
+- 陷阱：**取 `lib/` 不要取 `min/`**。两者头文件几乎相同但 `min/` 关掉了 `WASMTIME_FEATURE_CRANELIFT` / `WINCH`，`wasmtime_module_new` 会被编译掉，用户模块彻底加载不了（`third_party/wasmtime/README.md:38-42`）。这是编译期错误，不会静默。
+- `CMakeLists.txt:1083` 找不到 lib 会 FATAL ERROR 并提示 README——这条错误信息是公开的"指路牌"，别删。
+
+### 2.2 VST2：自动门控已经做对了，别再改成硬开关
+- `CMakeLists.txt:36` 默认格式 `VST3 AU Standalone`；`CMakeLists.txt:37` `ERRA_VST2_ENABLED OFF`。
+- `CMakeLists.txt:53-62` 在 Windows 下检查 `aeffect.h` 与 `aeffectx.h` 是否都在：`third_party/vst2sdk/pluginterfaces/vst2.x/`——都在就 `list(APPEND ... VST)` 并置 ON，否则打印降级消息走 VST3+Standalone。
+- FX 目标在 `CMakeLists.txt:1238` 复用同一个 `ERRA_VST2_ENABLED`，**两处必须同步**。
+- 公开仓库不能带这些头（Steinberg 条款禁止再分发，`third_party/vst2sdk/README.md:43`），所以干净 clone 天然走降级路径。这是设计目标，不是缺陷。
+
+### 2.3 vital：构建硬依赖但在仓库外
+- `README.md:74-79` 说清了：`setup-vital.sh` 从 `../vital-src` 快照 + `patches/vital-errasynth.patch` 造出 `D:/vital`。
+- `VITAL_SRC` 可 `-DVITAL_SRC=<path>` 或环境变量覆盖（`README.md:81`）。
+- 合规含义：GPLv3 §6 要求二进制分发者提供对应源码。当前 vital 源码不在仓库——`guides/ErraSynth_开源合规审计_20261004.md:16` 把这个列为"对应源码不完整"。**这是需要人拍板的战略项**，不是一个小补丁；要么提供源码归档、要么提供书面提供承诺（§6 有成熟做法，见 `pack-release.sh:361` 附近的 licence 流程）。
+
+### 2.4 本机绝对路径：公开前最实在的尾巴
+仍有 tracked 文档含 `C:/osb`、`D:/vital`、`D:/errasynth` 这类本机路径（实测命中，非穷举）：
+- `docs/AGENT_PITFALLS.md:617`、`docs/AI_AGENT_KNOWLEDGE.md:6`、`docs/AI_GUIDANCE_DESIGN.md:590`、`docs/FX_PLUGIN_PLAN.md:130`、`docs/G1_PHAS_VORTEX.md:413`；
+- `guides/` 下 19 个 tracked 文件普遍含路径，例如 `guides/ErraSynth_开源合规审计_20261004.md:3`。
+
+**这些不泄露密钥，但会暴露本机目录结构/用户名/工作流**。做法（择一，需拍板）：
+- (a) 把这些内部工作文档整体挪进被 gitignore 的 `_notes/`（`.gitignore:142` 已排除，`_notes/` 现在磁盘上是空的）；
+- (b) 逐个把绝对路径改成占位符（`<build>` / `D:/…` → `$VITAL_SRC`）。
+注意：`_notes/` 不入库意味着新任务**在 clone 里读不到**，只有本机能读——所以本文（§8）保留一份"已做事项"的摘要，避免知识丢失。
+
+### 2.5 许可证与商标声明：已经齐了，别重复造
+- `README.md:7-34`：GPLv3 主体 + JUCE 8 AGPLv3 §13 说明 + 两个不归本项目的第三方目录表。
+- `pack-release.sh:376-384`：发布包随附 GPLv3.txt / NOTICE.md / JUCE-AGPLv3.md / OFL-1.1.txt / Apache-2.0.txt / MiSans-LICENSE.txt / wasmtime / zstd ×2。**历史审计里"发布包零许可证文本"和"字体许可缺失"两项已修好**（字体许可文件在 `resources/fonts/`：`Apache-2.0.txt`、`OFL.txt`、`MiSans-LICENSE.txt`）。
+- `docs/FORMAT-INTEROP.md:8-62`：Serum 格式互通的合规声明——读什么、两个容器未加密、未用 Xfer 代码、参数表出自 serum2vital(GPLv3)（`docs/FORMAT-INTEROP.md:52`）、商标免责（`docs/FORMAT-INTEROP.md:56`）、权利人反对时的摘除说明（`docs/FORMAT-INTEROP.md:62`）。这是开源前主动写的挡箭牌，动 Serum 相关措辞前先读它。
+
+---
+
+## 3. 硬上限（撞了要换什么）
+
+| 约束 | 撞了的表现 | 换什么（不是改哪个数字） |
+|---|---|---|
+| **VST2 头不可入库** | README 构建说明承诺三格式，干净 clone 只有两格式 | 换"自动检测 + 降级说明"（已实现于 `CMakeLists.txt:53-62`），不要改 gitignore 放行头 |
+| **wasmtime 二进制不可入库** | 干净 clone 无 `lib/wasmtime.lib`，configure FATAL | 换"获取脚本 + SHA256 + README 指路"，不要提交 84 MB 的 `.lib` |
+| **历史大对象仍可达** | 仓库虽小（HEAD 树最大是 19 MB 的 onnxruntime.dll），但 `git rev-list --objects --all` 能翻出 89 MB 的 `crepe_model.onnx` | 真要抹掉得 rewrite 历史（filter-repo），**高风险、需 erra 拍板**；公开前至少要知情 |
+| **对外口径 852/874** | README 写 772，与 `scripts/_acceptance.py:110-111` 真值冲突 | 以脚本为准改 README（`README.md:40`），不要反过来把文档口径降到 772 |
+| **两处 VST2 门控同步** | 改了合成器没改 FX，FX 目标在缺头树上 configure 失败 | 两处一起改、两棵树都验（§4.2） |
+
+---
+
+## 4. 验收（每条命令 + 期望值 + 为什么）
+
+### 4.1 对外数字一致性
+```bash
+grep -n "852\|874\|772" docs/PRODUCT_BRIEF.md docs/product_facts.json site/facts.json README.md
+```
+期望：`docs/PRODUCT_BRIEF.md:42-43` 为 852/874；`docs/product_facts.json:54-55` 与 `site/facts.json:23-24` 同为 852/874；**`README.md:40` 目前仍是 772（已知未决 §8）**。为什么：三个对外面口径不一致时，外部机器人/网站/文档会给出不同数字，是信任事故。
+
+### 4.2 干净 clone 能 configure（最重要的一关）
+```bash
+# 关键：临时构建目录路径不能含 '\U' 序列（如 C:\Users\...），
+# CMake 的 GLOB 校验会把它当非法转义，报 Invalid character escape '\U'。
+# 用短路径，例如 D:/eop/...；并通过 build-line.ps1 进入 MSVC 环境。
+powershell -ExecutionPolicy Bypass -File scripts/build-line.ps1 \
+  -BuildTree D:/eop/cfg_clean -Configure -Target ErraSynth_Standalone \
+  -Log <自起名>
+```
+期望（**无 VST2 头、有 wasmtime.lib** 的干净树）：configure exit=0、无 `CMake Error`；`build.ninja` 里有 `ErraSynth_Standalone` 和 `ErraSynth_VST3`、**没有** `ErraSynth_VST:` 目标；日志出现 `VST2 SDK headers not present` 的降级消息。
+为什么：这是"别人 clone 后能不能跑起来"的唯一硬证据。历史实测：补上 wasmtime 后 Standalone 约 1 分 16 秒通过、VST3 通过；VST2 因缺头 C1083（`aeffect.h`）——现在由 4.2 的门控消掉。
+
+### 4.3 构建戳与 error 判据（本机 main 全量重建）
+```bash
+grep -n "ERRA_GIT_COMMIT\|ERRA_GIT_DIRTY" <build>/generated/erra_build_stamp.h
+grep -c "error C" <log>; grep -c "error LNK" <log>; grep -c "LNK4006" <log>
+```
+期望：戳里的 commit == `git rev-parse --short HEAD`、DIRTY 0、`error C` 与 `error LNK` 都为 0。**46 条 `LNK4006` 是 vital 老噪音，不是失败**。为什么：构建戳只在 `-Configure` 时写（`CMakeLists.txt:381`、`CMakeLists.txt:407`）；只看 exit=0 会被静默失败骗过（打包脚本旧日志被占用也会静默继续）。
+
+### 4.4 功能完整性（852/874）
+```bash
+python scripts/_acceptance.py
+```
+期望：`hello.controls == 852` 且 `hello.engineParams == 874`（`scripts/_acceptance.py:110-111`、`scripts/_acceptance.py:176-178`）。为什么：**构建成功 ≠ 功能完整**（`scripts/_acceptance.py:41`），任一不符立刻停下。
+
+### 4.5 敏感信息与大对象
+```bash
+git log --format='%ae' | sort -u                      # 期望：只有 noreply.github.com
+git rev-list --objects --all | git cat-file --batch-check='%(objecttype) %(objectname) %(objectsize) %(rest)' \
+  | awk '$1=="blob" && $3>20000000 {print $3, $4}' | sort -rn
+```
+期望：作者邮箱只有 noreply；大对象清单里能看到历史的 `resources/models/crepe_model.onnx`（89 MB，HEAD 已移除但历史可达，§3.3）。为什么：这是"公开后别人能翻出什么"的直接清单。
+
+### 4.6 更新检查与探针
+```bash
+# 五场景启动卡片（UP TO DATE / newer / failed / off / SETTINGS 头）
+python tools/errasynth_startup_probe.py --out <临时目录>
+# SETTINGS 按钮四态 + 6 秒回退
+python tools/errasynth_update_probe.py --out <临时目录>
+```
+期望：两个探针全 `ok`。细节、环境变量与像素判据见 `docs/UPDATES.md:65-85`。为什么：仓库仍 private 时 raw 与 API 都会 404，卡片安静显示"检查失败"——**这是设计行为**，探针用本地文件覆盖绕开网络来验状态机。
+
+---
+
+## 5. 术语表（与代码/注释用词一致）
+
+| 词 | 含义 |
+|---|---|
+| fresh clone / 干净检出 | 没有 `../JUCE`、`D:/vital`、`wasmtime.lib`、VST2 头的全新 clone |
+| gate / 门控 | `CMakeLists.txt` 里按条件决定某个格式是否编入的逻辑 |
+| stamp / 构建戳 | `generated/erra_build_stamp.h`，configure 时写入 commit 与 dirty |
+| 降级路径 | 缺头时从三格式退到 VST3 + Standalone，不报错 |
+| 口径 | 对外声明的数字，真值在 `scripts/_acceptance.py` 与 `docs/PRODUCT_BRIEF.md` |
+| 对应源码 | GPLv3 §6 要求二进制分发者提供的源码 |
+| 外挂 | 不编进 exe、放在用户目录的文件（`facts.txt`、`latest.json`） |
+
+---
+
+## 6. ADR（看起来能改其实不能改）
+
+1. **把 VST2 头提交进仓库让 clone 直接三格式** — 不。Steinberg 条款禁止再分发（`third_party/vst2sdk/README.md:43`），GPLv3 仓库不能带。保持 gitignore + 自动降级。
+2. **把 wasmtime.lib 提交进仓库省得用户下载** — 不。84 MB 二进制，且 `.gitignore:9` 刻意排除所有 `*.lib`。用获取脚本 + 校验。
+3. **把 README 的 772 改成 852 时顺手把脚本期望值也改了** — 绝不。真值在 `scripts/_acceptance.py:110-111`，改脚本等于掩盖功能回归。
+4. **公开前 rewrite 历史抹掉 89 MB 模型** — 需 erra 拍板。会改写所有 commit hash，与已推送的 `cfa38e1..a65c207` 全部脱节；收益（仓库体积）与代价（历史一致性）要权衡。
+5. **把 JUCE 改成 submodule 并 pin `3565623`** — 暂不做。会动共享构建树 `C:/osb` 的 configure 与四落点装机流程；当前 `CMakeLists.txt:6` 的 `JUCE_PATH` 机制已能工作。要做需单独排期。
+6. **SETTINGS 里的检查更新改成自动后台定期检查** — 现设计是手动 + 启动卡片各一次，只报告不下载不安装（`docs/UPDATES.md:7`）。改成后台会引入 privacy 与限额问题（API 匿名 60 次/小时，`docs/UPDATES.md:46`）。
+
+---
+
+## 7. 地雷表
+
+| 现象 | 后果 | 防法 |
+|---|---|---|
+| 临时目录含 `\U`（如用户 Temp） | CMake GLOB 报 `Invalid character escape '\U'`，configure 直接失败 | 用短路径如 `D:/eop`；见 §4.2 |
+| 只 touch 单个 `.cpp` 增量构建 | inline 头代码链到旧版，产物字节数不变、只有戳变了 | 改 vital 头后 `find /d/vital/src -name '*.h' -exec touch {} +`；全量重建走 `-Configure` |
+| `D:/vital` 与 `D:\vital` 斜杠不一致 | depfile 依赖失效，改了头不重编 | 统一用 `D:/vital`；必要时强制 touch |
+| `pack-release.sh` 日志被占用 | 静默失败却继续打包 | 用自起 `-Log` 名；判据看戳 + error 数，不看 exit |
+| 文档里的本机路径被当成"无害" | 公开后暴露本机目录结构/uesrname | §2.4 清单逐个改或挪 `_notes/` |
+| 合成鼠标点 JUCE Button | 点击丢失，验不了四态 | 用 `ERRA_SYNTH_UPDATE_PROBE=1` 直接触发 lambda（`docs/UPDATES.md:73`） |
+| 把 private 时的 404 当 bug 修 | 会误改成"总是显示成功" | 记住 §0：private 下失败是设计行为，公开后再测真实网络 |
+
+---
+
+## 8. 已知未决 / 已做事项（别再做一遍）
+
+### 8.1 冲突待拍板
+- **README 772 vs 真值 852/874**：`README.md:40` 仍写 `772 host parameters`，与 `scripts/_acceptance.py:110-111`、`docs/PRODUCT_BRIEF.md:42`、`docs/product_facts.json:54`、`site/facts.json:23` 冲突。改 `README.md:40` 即可，别动脚本。
+- **历史 89 MB `crepe_model.onnx`**：HEAD 树已移除（`resources/models/` 只剩 `README.md`），但 `git rev-list --objects --all` 仍可取回。是否 rewrite 历史，等 erra 定。
+- **`onnxruntime.dll`（19 MB）仍 tracked**：这是 HEAD 树里最大的文件（`git ls-tree -r -l HEAD` 可见）。公开会把它一起交出去——但它是 Apache/MIT 类许可的第三方库，需确认随附许可（当前 `third_party/onnxruntime/LICENSE` 在仓库）。
+- **内部文档的处置**：§2.4 的路径清单，选 (a) 挪 `_notes/` 还是 (b) 改占位符，需拍板。
+
+### 8.2 已经做完（核实过，不要重复）
+- ✅ VST2 自动门控（合成器 + FX 两处，`CMakeLists.txt:53-62`/`CMakeLists.txt:1238`），干净 clone 能 configure。
+- ✅ 发布包许可证随附（`pack-release.sh:376-384`）——历史审计"零许可证文本"项已修。
+- ✅ 字体许可文件入库（`resources/fonts/` 下三份 txt）——历史审计"字体许可缺失"项已修。
+- ✅ README 许可证段（`README.md:7-34`）——历史审计"README 三处该改口"已修，含 AGPLv3 §13 说明。
+- ✅ 敏感信息：作者全 noreply、密钥/私钥扫描为空。
+- ✅ `docs/FORMAT-INTEROP.md:1` Serum 合规声明、`docs/UPDATES.md:1` 更新检查手册、`docs/FACTS_AUTHORING.md:1` 冷知识手册均已入库。
+- ✅ 104 份工作文档已挪进 `_notes/`（不入库），docs/ 从 112 份降到 25 份——但仍有残留（§2.4）。
+
+### 8.3 公开后再做（现在做了没用）
+- 真实 GitHub 网络检查：仓库 private 时 raw（`docs/UPDATES.md:31`）与 releases API 都 404。公开后 `latest.json:2` 的版本要与发布 tag 同步。
+- 确认 `latest.json:3` 的 URL（`https://github.com/Erraticer/errasynth/releases/latest`）在公开后可达。
+- Windows CI 干净 clone 构建（当前无任何 CI 配置）。
+
+### 8.4 交付清单（这个任务完成时应该留下什么）
+1. 一份"公开前阻塞项"清单，每项标 ✅已做 / ⚠️待拍板 / ❌未做，对应的文件与行号。
+2. §2.4 的本机路径清单若选了清理方案，给出 diff 与复核命令。
+3. `README.md:40` 的 772 若改了，附 §4.1 的复核输出。
+4. 干净 clone configure 的实际日志（§4.2）与结论。
+5. 需 erra 拍板的事项单独列清楚——**不要替他决定 rewrite 历史或 vendor 大文件**。
