@@ -11,7 +11,7 @@
 | 问题 | 答案 |
 |---|---|
 | 仓库现在公开了吗？ | **没有**。origin/main 与本地都是 `a65c207`，仓库仍 private。检查更新走 raw 会 404、界面安静显示"检查失败"——这是设计行为，不是故障（`docs/UPDATES.md:46`）。 |
-| 公开前最该盯的几件事？ | ① 本机绝对路径仍在 tracked 文档里（§2.4）；② 版本口径 852/874 与 README 的旧数字冲突（§8）；③ 历史大对象仍可从 git 取回（§3.3）；④ wasmtime / VST2 / vital 三类外部依赖的获取说明是否完整（§2.1–2.3）。 |
+| 公开前最该盯的几件事？ | ① 本机绝对路径仍在 tracked 文档里（§2.4）；② ~~版本口径冲突~~ 已修：README:40 已改为 874（§8.2）；③ 历史大对象仍可从 git 取回（§3.3）；④ wasmtime / VST2 / vital 三类外部依赖的获取说明是否完整（§2.1–2.3）。 |
 | 改哪里？ | 看 §2 的"改哪里总表"；每个入口给到文件和行号。 |
 | 什么不能动？ | `.gitignore` 里排除 VST2 头 / wasmtime 二进制 / onnx 模型的规则（§3.2）；README 的许可证段（§2.5）；对外口径 852/874（§3.4）。 |
 | 怎么证明没坏？ | §4：干净检出 configure + 构建戳 + 852/874 验收 + 双探针。每条命令都带期望值。 |
@@ -23,7 +23,7 @@
 ## 1. 地图（现状）
 
 ### 1.1 仓库与分支
-- 当前 HEAD 与 origin/main 都是 `a65c207`（2026-12-06）；工作分支 `ws/startup-card`，改文档前先按约定对齐（`git rev-list --count HEAD..main` / `main..HEAD` 都为 0 才动手）。
+- 分支基线会随提交推进，以 `git rev-parse --short HEAD` 实测为准（本文初版基线 `a65c207`，2026-12-06 开源准备任务在 `ws/startup-card` 上续作）；改文档前先按约定对齐（`git rev-list --count HEAD..main` / `main..HEAD` 都为 0 才动手）。
 - 作者邮箱全是 `122137391+Erraticer@users.noreply.github.com`——**没有真实邮箱暴露**，这是刻意维持的状态（`git log --format='%ae'` 可复核）。
 - `LICENSE`（GPLv3 全文，35,149 B）与 `NOTICE.md` 都在仓库根。
 
@@ -60,7 +60,7 @@
 | 要做的事 | 改哪个文件 | 成本档 | 层 |
 |---|---|---|---|
 | 补公开构建说明 | `README.md:47`（Building）、`README.md:85`（VST2 段） | 低 | 文档 |
-| 修对外数字冲突 | `README.md:40`（772 → 852/874） | 低 | 文档 |
+| ~~修对外数字冲突~~ ✅已做 | `README.md:40`（已改为 874 host parameters，2026-12-06） | 低 | 文档 |
 | 清理文档里的本机路径 | tracked 文档（§2.4 列出），逐个把绝对路径改成占位符或相对路径 | 中 | 文档 |
 | 改 VST2 构建门控 | `CMakeLists.txt:36-62`（合成器）、`CMakeLists.txt:1231-1239`（FX，**两处要同步**） | 中 | 构建 |
 | 补 wasmtime 获取脚本 | 新增 `scripts/fetch-deps.ps1` + SHA256 校验；参考 `third_party/wasmtime/README.md:26` 的 URL | 中 | 构建/脚本 |
@@ -120,7 +120,7 @@
 ```bash
 grep -n "852\|874\|772" docs/PRODUCT_BRIEF.md docs/product_facts.json site/facts.json README.md
 ```
-期望：`docs/PRODUCT_BRIEF.md:42-43` 为 852/874；`docs/product_facts.json:54-55` 与 `site/facts.json:23-24` 同为 852/874；**`README.md:40` 目前仍是 772（已知未决 §8）**。为什么：三个对外面口径不一致时，外部机器人/网站/文档会给出不同数字，是信任事故。
+期望：`docs/PRODUCT_BRIEF.md:42-43` 为 852/874；`docs/product_facts.json:54-55` 与 `site/facts.json:23-24` 同为 852/874；`README.md:40` 已改为 874（2026-12-06 修，§8.2）。为什么：三个对外面口径不一致时，外部机器人/网站/文档会给出不同数字，是信任事故。
 
 ### 4.2 干净 clone 能 configure（最重要的一关）
 ```bash
@@ -208,12 +208,13 @@ python tools/errasynth_update_probe.py --out <临时目录>
 ## 8. 已知未决 / 已做事项（别再做一遍）
 
 ### 8.1 冲突待拍板
-- **README 772 vs 真值 852/874**：`README.md:40` 仍写 `772 host parameters`，与 `scripts/_acceptance.py:110-111`、`docs/PRODUCT_BRIEF.md:42`、`docs/product_facts.json:54`、`site/facts.json:23` 冲突。改 `README.md:40` 即可，别动脚本。
 - **历史 89 MB `crepe_model.onnx`**：HEAD 树已移除（`resources/models/` 只剩 `README.md`），但 `git rev-list --objects --all` 仍可取回。是否 rewrite 历史，等 erra 定。
 - **`onnxruntime.dll`（19 MB）仍 tracked**：这是 HEAD 树里最大的文件（`git ls-tree -r -l HEAD` 可见）。公开会把它一起交出去——但它是 Apache/MIT 类许可的第三方库，需确认随附许可（当前 `third_party/onnxruntime/LICENSE` 在仓库）。
 - **内部文档的处置**：§2.4 的路径清单，选 (a) 挪 `_notes/` 还是 (b) 改占位符，需拍板。
 
 ### 8.2 已经做完（核实过，不要重复）
+- ✅ README 数字口径（2026-12-06）：`README.md:40` 从 772 改为 **874 host parameters**——该行说的是"a DAW can automate"，按 `docs/PRODUCT_BRIEF.md:53` 的口径定义（"想说宿主能自动化多少才用 874"）取 874；复核命令 §4.1 已过。
+- ✅ 干净 clone configure 实测（2026-12-06，§4.2）：`D:/eop/cfg_clean`（本地 clone + 手放 wasmtime.lib、无 VST2 头）configure exit=0、0 个 CMake Error、降级消息在（`cfg_clean_cfg.log:27`），build.ninja 有 Standalone/VST3、无 `ErraSynth_VST:` 目标，并直接编出 Standalone exe；该 exe 过 `_acceptance.py`：controls=852、engineParams=874。
 - ✅ VST2 自动门控（合成器 + FX 两处，`CMakeLists.txt:53-62`/`CMakeLists.txt:1238`），干净 clone 能 configure。
 - ✅ 发布包许可证随附（`pack-release.sh:376-384`）——历史审计"零许可证文本"项已修。
 - ✅ 字体许可文件入库（`resources/fonts/` 下三份 txt）——历史审计"字体许可缺失"项已修。

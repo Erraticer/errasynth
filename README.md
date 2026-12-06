@@ -37,7 +37,7 @@ Two directories hold third-party material that is **not** covered by that
 | | |
 |---|---|
 | **Serum import** | `.fxp` (Serum 1) and `.SerumPreset` (Serum 2) are parsed and converted into engine state at load time — not sampled, not approximated. Also reads vital's own `.vital`. Dispatched by file content, not extension. **[What that does and does not mean →](docs/FORMAT-INTEROP.md)** |
-| **772 host parameters** | Every engine control is registered through vital's `ValueBridge`, so a DAW can automate any of them. |
+| **874 host parameters** | Every engine control is registered through vital's `ValueBridge`, so a DAW can automate any of them. |
 | **External control** | A TCP server on `127.0.0.1` speaks newline-delimited JSON. `tools/errasynth.py` is a zero-dependency CLI; `tools/errasynth_mcp.py` exposes the same commands as MCP tools, so an agent can set parameters, wire up modulation, load presets and play notes. |
 
 ErraSynth is not affiliated with, endorsed by, or sponsored by Xfer Records.
