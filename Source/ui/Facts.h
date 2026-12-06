@@ -45,13 +45,14 @@ namespace facts
         return UiSettings::folder().getChildFile (fileNameFor (lang));
     }
 
-    //  JUCE's String(const char*) reads bytes above 0x7f as Latin-1 - one byte,
-    //  one code point (measured 2026-12-06: the seeded zh pool came out
-    //  double-encoded, c3a4-style, while operator<< paths were clean, because
-    //  operator+= wraps literals in CharPointer_UTF8 and this constructor does
-    //  not). The /utf-8 flag guarantees a narrow literal's bytes ARE UTF-8, so
-    //  fromUTF8 here decodes them as exactly that. Every Chinese literal that
-    //  reaches a String constructor goes through this helper.
+    //  Stock JUCE's String(const char*) used to read bytes above 0x7f as
+    //  Latin-1 - one byte, one code point (measured 2026-12-06: the seeded zh
+    //  pool came out double-encoded, c3a4-style, while operator<< paths were
+    //  clean, because operator+= wraps literals in CharPointer_UTF8 and this
+    //  constructor did not). The JUCE fork now decodes non-ASCII as UTF-8 at
+    //  the constructor, so this helper is belt and braces - kept explicit at
+    //  the one place Chinese copy is defined, so the pool does not silently
+    //  depend on the fork's behaviour.
     inline juce::String utf8 (const char* s) { return juce::String::fromUTF8 (s); }
 
     /** What a machine with no facts file shows. Two pools: product facts are
