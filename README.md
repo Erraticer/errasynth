@@ -91,9 +91,11 @@ and this project is GPLv3. A fresh clone therefore has a `third_party/vst2sdk/`
 with no `pluginterfaces/` in it, and the VST2 `.dll` cannot be built until you put
 the headers there yourself — `aeffect.h`, `aeffectx.h` and `vstfxstore.h` in
 `third_party/vst2sdk/pluginterfaces/vst2.x/`. **`third_party/vst2sdk/README.md`
-gives the source and the checksums.** Without them, VST3 and Standalone still
-build; drop `VST` from the `FORMATS` line in `CMakeLists.txt` if you would rather
-not configure it at all.
+gives the source and the checksums.** A fresh clone configures and builds
+VST3 + Standalone without them: `CMakeLists.txt` checks for `aeffect.h` and
+`aeffectx.h` and only adds the VST target when both are present. Add the headers
+and reconfigure to get the `.dll` as well — no flag, no edit, and this machine's
+three-format build is unaffected.
 
 ## Layout
 

@@ -61,8 +61,28 @@ namespace facts
             "The AI page may press the keyboard only if you allow it. The switch is in "
             "SETTINGS, and measure still works with it off - it plays nothing.",
             "This build ships for Windows. macOS is built but not published, and Linux is "
-            "untested - so the only claim being made is the one that was measured."
+            "untested - so the only claim being made is the one that was measured.",
+            "The control port accepts three spellings of every parameter name, and refuses "
+            "an unknown one with a 'did you mean' rather than silence.",
+            "The wheel steps 1% on a continuous knob and one detent on an integer one - "
+            "which is why TRANSPOSE moves instead of being rounded back where it started.",
+            "Standalone does not open a MIDI input on its own. Pick one in SETTINGS; a host "
+            "that scans the plugin never opens a device either.",
+            "MPE bends +/-48 semitones; without it the range is +/-2. The switch is on the "
+            "SYSTEM card and the range knob is on TUNING - two cards on purpose.",
+            "A failed import briefly lights FAILED or PARTIAL beside the undo arrows. Click "
+            "it to see exactly which sample the preset asked for.",
+            "The Serum mapping comes from the open-source serum2vital project (GPLv3). No "
+            "Xfer code is used, and the container format is documented, not encrypted."
         };
+    }
+
+    /** Which line `pick` chose, so the card can number it: "03 / 16" makes a
+        single fact read as one of a set rather than as a random sentence, and it
+        gives a reader a way to say "number nine is wrong". */
+    inline int pickIndex (const juce::StringArray& lines, juce::Random& rng)
+    {
+        return lines.isEmpty() ? -1 : rng.nextInt (lines.size());
     }
 
     /** The lines of the file, comments and blanks dropped; the built-in table if
@@ -117,9 +137,8 @@ namespace facts
     /** One line from the list, chosen per call. */
     inline juce::String pick (const juce::StringArray& lines, juce::Random& rng)
     {
-        if (lines.isEmpty())
-            return {};
-        return lines[rng.nextInt (lines.size())];
+        const int i = pickIndex (lines, rng);
+        return i < 0 ? juce::String() : lines[i];
     }
 }
 }

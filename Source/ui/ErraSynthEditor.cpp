@@ -3420,6 +3420,21 @@ namespace osui
             checkForUpdates();
         };
         addAndMakeVisible (checkUpdates_);
+
+        //  ERRA_SYNTH_UPDATE_PROBE=1 presses this button once, deferred, so a
+        //  screenshot probe can photograph the four faces without a mouse. A
+        //  synthetic cursor cannot drive a JUCE Button reliably (it must believe
+        //  the pointer is still over it at *release*), and the button's click
+        //  lambda above is the thing under test - so the probe invokes the same
+        //  entry point the click does, one beat later when the tree is laid out.
+        //  Only the check is automated; rendering, the state machine and the
+        //  6-second revert all run for real.
+        if (std::getenv ("ERRA_SYNTH_UPDATE_PROBE") != nullptr)
+            juce::Timer::callAfterDelay (150, [safe = juce::Component::SafePointer<SettingsOverlay> (this)]
+            {
+                if (safe != nullptr)
+                    safe->checkForUpdates();
+            });
     }
 
     //  Which page each panel belongs to, in the order they were added: the

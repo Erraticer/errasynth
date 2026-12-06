@@ -9,6 +9,9 @@
 - **启动卡片**：每个宿主**进程**第一次打开编辑器时显示一次。关掉窗口再打开不会再来；
   一个工程恢复出 6 个实例也只弹一次（判定在 `ErraSynthEditor` 构造里的进程级标志）。
   扫描插件时宿主不会创建编辑器，所以扫目录不会产生任何网络请求。
+- **冷知识编号**：`DID YOU KNOW` 行右侧是 `03 / 16` 这样的序号，方便指出「第 9 条不对」。
+- **状态点**：卡片更新状态前的小圆点——灰=正在查、黑=已是最新、紫=有新版本、琥珀=检查失败。
+  颜色只做提示，文字仍把话说全。
 - **开关**：SETTINGS 头部 `STARTUP CARD`，写入 `settings.json` 的 `startupCard`，
   关掉后下次启动不再显示。卡片底部那行小字就是指向这个开关。
 - **SETTINGS 头部**：版本号 `v0.4.0 · <commit>[+dirty]` 和 `CHECK FOR UPDATES` 按钮。
@@ -51,7 +54,7 @@ API 匿名限额是每 IP 每小时 60 次，所以静态文件是主源、API �
 位置：`%APPDATA%\ErraSynth\facts.txt`，与 `settings.json` 同目录。
 
 - 一行一条；`#` 开头是注释，空行忽略；每次显示时随机挑一条。
-- 第一次启动若文件不存在，会写入一份 10 条的内置样例（都是对当前构建成立的事实）。
+- 第一次启动若文件不存在，会写入一份 16 条的内置样例（都是对当前构建成立的事实）。
   **改文件内容立即生效**（每次读盘，不缓存）；**删掉文件会重新播种**，所以「删掉不想要的那条」
   是编辑方式，「删掉整个文件」不是。
 - 每条控制在两行内：卡片字号固定，超长只会裁掉尾部，不会自动缩小。
@@ -67,6 +70,7 @@ API 匿名限额是每 IP 每小时 60 次，所以静态文件是主源、API �
 | `ERRA_SYNTH_UPDATE_URL` | 覆盖检查地址，可指本地文件 |
 | `ERRA_SYNTH_SETTINGS_DIR` | 把 `settings.json` / `facts.txt` 挪到别的目录 |
 | `ERRA_SYNTH_SETUP` | 启动时直接打开 SETTINGS；此时不弹启动卡片 |
+| `ERRA_SYNTH_UPDATE_PROBE` | SETTINGS 打开后自动按一次 `CHECK FOR UPDATES`（探针用，绕开 JUCE Button 不吃合成鼠标的限制） |
 
 ## 验收
 
@@ -77,3 +81,8 @@ python tools/errasynth_startup_probe.py --out shots
 五个独立启动，各用一个临时设置目录，不碰用户自己的偏好：
 UP TO DATE / 新版本 / 检查失败 / 开关关闭 / SETTINGS 头部。判据取自像素而不是 OCR，
 并会打印每个场景是否符合预期。
+
+SETTINGS 按钮的四态另有 `errasynth_update_probe.py`：用 `ERRA_SYNTH_UPDATE_PROBE=1`
+在 SETTINGS 里自动按一次按钮，分别对 `CHECKING...` / `UP TO DATE` / `GET <版本>` /
+`CHECK FAILED` 拍照，并验证 `CHECK FAILED` 在 6 秒后自己退回。按钮的点击 lambda 是同一条
+入口，钩子只代替「按下」这个动作——渲染和状态机都是真的。
