@@ -198,9 +198,54 @@ namespace facts
         return out.isEmpty() ? builtIn (lang) : out;
     }
 
+    /** The seed body: two comment lines and the whole pool, one fact per line. */
+    inline juce::String seedText (const juce::String& lang)
+    {
+        juce::String text;
+        if (lang == "zh")
+            text << "# 一行一条冷知识。启动卡片从这里随机挑一条显示。\n"
+                 << "# '#' 开头的是注释。不想要某条就删那一行；也可以自己加。\n"
+                 << "\n";
+        else
+            text << "# One fact per line. The startup card shows one of these, picked at random.\n"
+                 << "# '#' starts a comment. Delete a line you do not want; add your own.\n"
+                 << "\n";
+
+        for (const auto& line : builtIn (lang))
+            text << line << "\n";
+
+        return text;
+    }
+
+    /** True when the text carries the Latin-1 double-encoding the old
+        String(const char*) trap produced. Measured on the real seeded file
+        (2026-12-07): its header comment came through clean (the << path) but
+        the pool body below is a wall of U+0080..U+00FF chars - 2600 of them
+        in that file - and no user types hundreds of accented characters into
+        a facts file. The threshold is a wall, not a whiff: an occasional é or
+        ü in an edited line stays well under it.
+    */
+    inline bool looksDoubleEncoded (const juce::String& text)
+    {
+        int mojibake = 0;
+        for (const auto c : text)
+        {
+            const auto v = (juce::uint32) c;
+            if (v >= 0x80 && v < 0x100)
+                ++mojibake;
+        }
+        return mojibake > 100;
+    }
+
     /** Writes the starter files if there are none. Never overwrites: seeding
         both pools at once means the settings switch has a file to switch to on
         day one, whichever language a user starts in.
+
+        One deliberate exception, measured on 2026-12-07: a zh seed written by
+        the pre-fork-fix build carries the Latin-1 double-encoding of the old
+        String(const char*) trap. That file is our defect, not user content -
+        no user can have typed those U+0080..U+00FF chars - so it is re-seeded
+        in place. Everything else keeps ADR-2's never-overwrite rule.
 
         A best-effort write, like everything else that touches the profile
         directory: a read-only profile is a real thing, and it costs nothing to
@@ -212,25 +257,24 @@ namespace facts
         {
             const auto f = file (lang);
             if (f.existsAsFile())
+            {
+                if (lang == "zh")
+                {
+                    const auto existing = f.loadFileAsString();
+                    if (! looksDoubleEncoded (existing))
+                        continue;
+
+                    f.getParentDirectory().createDirectory();
+                    f.replaceWithText (seedText (lang));
+                }
                 continue;
-
-            juce::String text;
-            if (lang == "zh")
-                text << "# 一行一条冷知识。启动卡片从这里随机挑一条显示。\n"
-                     << "# '#' 开头的是注释。不想要某条就删那一行；也可以自己加。\n"
-                     << "\n";
-            else
-                text << "# One fact per line. The startup card shows one of these, picked at random.\n"
-                     << "# '#' starts a comment. Delete a line you do not want; add your own.\n"
-                     << "\n";
-
-            for (const auto& line : builtIn (lang))
-                text << line << "\n";
+            }
 
             f.getParentDirectory().createDirectory();
-            f.replaceWithText (text);
+            f.replaceWithText (seedText (lang));
         }
     }
+
 
     /** One line from the list, chosen per call. */
     inline juce::String pick (const juce::StringArray& lines, juce::Random& rng)
