@@ -58,10 +58,18 @@ void StartupCard::begin()
     //  and the language picked here is the one the settings switch chose.
     facts::ensureFile();
     juce::Random rng;
-    const auto lines = facts::load (UiSettings::get().factLanguage());
+    const auto lang = UiSettings::get().factLanguage();
+    zh_ = lang.equalsIgnoreCase ("zh");
+    const auto lines = facts::load (lang);
     factIndex_ = facts::pickIndex (lines, rng);
     factCount_ = lines.size();
     fact_ = factIndex_ >= 0 ? lines[factIndex_] : juce::String();
+
+    //  The button is the one painted-by-the-LnF string on the card, and the
+    //  LnF's face is a Latin subset - a Chinese label on it would be squares
+    //  unless the LnF picks the system face (it does, see
+    //  ErraSynthLookAndFeel::getTextButtonFont).
+    continue_.setButtonText (zh_ ? facts::utf8 ("继续") : juce::String ("CONTINUE"));
 
     checker_.start ([safe = juce::Component::SafePointer<StartupCard> (this)]
                     (const update::Result& r)
@@ -123,6 +131,19 @@ static bool needsCjkFace (const juce::String& s)
         if ((juce::uint32) c >= 0x2E80)   // the CJK blocks start here
             return true;
     return false;
+}
+
+/** The face for one painted string: the embedded Latin subset when the text
+    is Latin, the OS CJK face when it is not. Every drawText on the card goes
+    through here, because a card that localized its *words* but not its *face*
+    would trade mixed languages for mixed tofu.
+*/
+static juce::Font faceFor (const juce::String& s, float height, bool bold)
+{
+    if (needsCjkFace (s))
+        return juce::Font (juce::FontOptions ("Microsoft YaHei", height,
+                                              bold ? juce::Font::bold : juce::Font::plain));
+    return bold ? osui::valueFont (height) : osui::labelFont (height);
 }
 
 void StartupCard::resized()
@@ -221,21 +242,24 @@ void StartupCard::paint (juce::Graphics& g)
     g.setColour (osui::kBodyText.withAlpha (0.78f));
     g.drawText (versionLine(), versionArea_, juce::Justification::centredLeft, false);
 
-    g.setFont (osui::labelFont (osui::metrics::kFontEmphasis));
+    const juce::String tagline = zh_
+        ? facts::utf8 ("一台可以用手、用 MIDI、用文字演奏的 wavetable 合成器。")
+        : juce::String ("A wavetable synthesiser you can play by hand, by MIDI, or by text.");
+    g.setFont (faceFor (tagline, osui::metrics::kFontEmphasis, false));
     g.setColour (osui::kBodyText.withAlpha (0.80f));
-    g.drawText ("A wavetable synthesiser you can play by hand, by MIDI, or by text.",
-                taglineArea_, juce::Justification::centredLeft, false);
+    g.drawText (tagline, taglineArea_, juce::Justification::centredLeft, false);
 
     g.setColour (osui::kBorder.withAlpha (0.45f));
     g.fillRect (juce::Rectangle<int> (card_.getX() + kPad, ruleY_,
                                       card_.getWidth() - 2 * kPad, 1));
 
     {
-        auto font = osui::labelFont (osui::metrics::kFontCaption);
+        const juce::String title = zh_ ? facts::utf8 ("冷知识") : juce::String ("DID YOU KNOW");
+        auto font = faceFor (title, osui::metrics::kFontCaption, false);
         font = font.withExtraKerningFactor (0.16f);
         g.setFont (font);
         g.setColour (osui::kOffText);
-        g.drawText ("DID YOU KNOW", factTitleArea_, juce::Justification::centredLeft, false);
+        g.drawText (title, factTitleArea_, juce::Justification::centredLeft, false);
 
         //  A numbered fact reads as one of a set, and gives the reader a handle
         //  for "the ninth one is wrong" - see Facts.h.
@@ -279,19 +303,22 @@ void StartupCard::paint (juce::Graphics& g)
         switch (update_.state)
         {
             case update::Result::State::checking:
-                text = "CHECKING FOR UPDATES...";
+                text = zh_ ? facts::utf8 ("正在检查更新...")
+                           : juce::String ("CHECKING FOR UPDATES...");
                 colour = osui::kOffText;
                 break;
 
             case update::Result::State::upToDate:
                 //  Up to date is the ordinary case, so its dot is ordinary ink -
                 //  accenting it would make "nothing to do" look like news.
-                text = "UP TO DATE";
+                text = zh_ ? facts::utf8 ("已是最新版本")
+                           : juce::String ("UP TO DATE");
                 dot = osui::kBodyText;
                 break;
 
             case update::Result::State::newer:
-                text = "v" + update_.version + " IS AVAILABLE - CLICK TO OPEN THE RELEASE PAGE";
+                text = zh_ ? "v" + update_.version + facts::utf8 (" 有新版本 - 点击打开发布页")
+                           : "v" + update_.version + " IS AVAILABLE - CLICK TO OPEN THE RELEASE PAGE";
                 colour = osui::kAccentVoice.base;
                 dot = osui::kAccentVoice.base;
                 bold = true;
@@ -302,7 +329,8 @@ void StartupCard::paint (juce::Graphics& g)
                 //  user does not control is not something to shout about on the
                 //  welcome page. It is still said, and it can be retried - the
                 //  amber dot says "speak to me" without shouting the words.
-                text = "COULD NOT CHECK FOR UPDATES - CLICK TO RETRY";
+                text = zh_ ? facts::utf8 ("无法检查更新 - 点击重试")
+                           : juce::String ("COULD NOT CHECK FOR UPDATES - CLICK TO RETRY");
                 colour = osui::kBodyText.withAlpha (0.85f);
                 dot = osui::kWarning;
                 break;
@@ -324,8 +352,7 @@ void StartupCard::paint (juce::Graphics& g)
             g.fillEllipse (dotBox);
 
             auto textArea = statusArea_.withTrimmedLeft ((int) d + 11);
-            g.setFont (bold ? osui::valueFont (osui::metrics::kFontTitle)
-                            : osui::labelFont (osui::metrics::kFontTitle));
+            g.setFont (faceFor (text, osui::metrics::kFontTitle, bold));
             g.setColour (colour);
             g.drawText (text, textArea, juce::Justification::centredLeft, false);
         }
@@ -334,10 +361,17 @@ void StartupCard::paint (juce::Graphics& g)
     //  The one line on the card that says how to get rid of it. It exists because
     //  a card with no visible way out except a button invites the question "is
     //  this every time?", and the honest answer names the switch.
-    g.setFont (osui::labelFont (osui::metrics::kFontTiny));
+    //
+    //  It is written in the *other* language of the card (erra, 2026-12-07): a
+    //  Chinese card reads an English hint and an English card a Chinese one,
+    //  so the line doubles as the visible reminder that the language - and
+    //  everything on this card - has a switch in SETTINGS at all.
+    const juce::String note = zh_
+        ? juce::String ("shown once per session - switch it off in SETTINGS")
+        : facts::utf8 ("每次启动只显示一次 - 可在 SETTINGS 里关闭");
+    g.setFont (faceFor (note, osui::metrics::kFontTiny, false));
     g.setColour (osui::kOffText.withMultipliedAlpha (0.75f));
-    g.drawText ("shown once per session - switch it off in SETTINGS",
-                noteArea_, juce::Justification::centredLeft, false);
+    g.drawText (note, noteArea_, juce::Justification::centredLeft, false);
 }
 
 void StartupCard::mouseDown (const juce::MouseEvent& e)

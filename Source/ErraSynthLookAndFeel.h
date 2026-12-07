@@ -397,9 +397,20 @@ public:
         label.setFont (osui::uifont::font (10.0f));
     }
 
-    juce::Font getTextButtonFont (juce::TextButton&, int buttonHeight) override
+    juce::Font getTextButtonFont (juce::TextButton& b, int buttonHeight) override
     {
-        return osui::uifont::font (juce::jmin (12.5f, (float) buttonHeight * 0.52f), true);
+        const float h = juce::jmin (12.5f, (float) buttonHeight * 0.52f);
+
+        //  The embedded faces are Latin subsets and a typeface built from
+        //  BinaryData gets no glyph fallback (measured on the startup card,
+        //  2026-12-06) - so a button whose text carries CJK (the localized
+        //  CONTINUE, the SETTINGS editor's Chinese labels) must ask the OS
+        //  for its face, exactly like StartupCard's painted strings do.
+        for (const auto c : b.getButtonText())
+            if ((juce::uint32) c >= 0x2E80)
+                return juce::Font (juce::FontOptions ("Microsoft YaHei", h, juce::Font::bold));
+
+        return osui::uifont::font (h, true);
     }
 
     // ------------------------------------------------------------------
