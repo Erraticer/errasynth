@@ -81,6 +81,11 @@ namespace osui
         juce::TextButton continue_ { "CONTINUE" };
         juce::Image logo_;
 
+        //  The card follows the facts language (ADR-5: picked once per process,
+        //  in begin()). Every painted string branches on this, and the footer
+        //  note branches the *other* way - see paint().
+        bool zh_ = false;
+
         update::Checker checker_;
         update::Result update_;
         juce::String fact_;
