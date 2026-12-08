@@ -62,7 +62,6 @@ void StartupCard::begin()
     zh_ = lang.equalsIgnoreCase ("zh");
     const auto lines = facts::load (lang);
     factIndex_ = facts::pickIndex (lines, rng);
-    factCount_ = lines.size();
     fact_ = factIndex_ >= 0 ? lines[factIndex_] : juce::String();
 
     //  The button is the one painted-by-the-LnF string on the card, and the
@@ -167,10 +166,14 @@ void StartupCard::resized()
     logoArea_ = head.removeFromLeft (kHeadH);
     head.removeFromLeft (24);
 
-    wordmarkArea_ = head.removeFromTop (30);
-    versionArea_  = head.removeFromTop (16);
-    head.removeFromTop (4);
-    taglineArea_  = head;
+    //  Wordmark + version as one block, centred against the logo: the tagline
+    //  is gone (erra, 2026-12-08), and a 50px block hung off the top of a 96px
+    //  tile would read as a hole rather than as spacing.
+    constexpr int kWordmarkH = 30, kVersionH = 16, kBlockGap = 4;
+    head.removeFromTop ((kHeadH - (kWordmarkH + kBlockGap + kVersionH)) / 2);
+    wordmarkArea_ = head.removeFromTop (kWordmarkH);
+    head.removeFromTop (kBlockGap);
+    versionArea_  = head.removeFromTop (kVersionH);
 
     body.removeFromTop (kRuleGap);
     ruleY_ = body.getY();
@@ -242,13 +245,6 @@ void StartupCard::paint (juce::Graphics& g)
     g.setColour (osui::kBodyText.withAlpha (0.78f));
     g.drawText (versionLine(), versionArea_, juce::Justification::centredLeft, false);
 
-    const juce::String tagline = zh_
-        ? facts::utf8 ("一台可以用手、用 MIDI、用文字演奏的 wavetable 合成器。")
-        : juce::String ("A wavetable synthesiser you can play by hand, by MIDI, or by text.");
-    g.setFont (faceFor (tagline, osui::metrics::kFontEmphasis, false));
-    g.setColour (osui::kBodyText.withAlpha (0.80f));
-    g.drawText (tagline, taglineArea_, juce::Justification::centredLeft, false);
-
     g.setColour (osui::kBorder.withAlpha (0.45f));
     g.fillRect (juce::Rectangle<int> (card_.getX() + kPad, ruleY_,
                                       card_.getWidth() - 2 * kPad, 1));
@@ -260,17 +256,6 @@ void StartupCard::paint (juce::Graphics& g)
         g.setFont (font);
         g.setColour (osui::kOffText);
         g.drawText (title, factTitleArea_, juce::Justification::centredLeft, false);
-
-        //  A numbered fact reads as one of a set, and gives the reader a handle
-        //  for "the ninth one is wrong" - see Facts.h.
-        if (factIndex_ >= 0 && factCount_ > 0)
-        {
-            const juce::String n = juce::String (factIndex_ + 1).paddedLeft ('0', 2)
-                                 + " / " + juce::String (factCount_).paddedLeft ('0', 2);
-            g.setFont (osui::labelFont (osui::metrics::kFontCaption));
-            g.setColour (osui::kOffText.withAlpha (0.72f));
-            g.drawText (n, factTitleArea_, juce::Justification::centredRight, false);
-        }
     }
 
     if (fact_.isNotEmpty())
