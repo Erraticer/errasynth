@@ -881,17 +881,22 @@ modulation source 是 `poly_float`，**每个 voice 占一个 lane**：第一个
 也就是说：11-22 之后任何人拿到的 FX 安装包，LFO 是死的、旋钮读数不动、
 MODULES 页的 rack 也是坏的。
 
-✅ **2026-12-08 20:57–21:01 已重打**，`c17cad5`（main）：
+✅ **2026-12-08 22:47–22:51 已重打**，`d07defc`（main）：
 
 | 产物 | 大小 | md5 |
 |---|---|---|
-| `releases/ErraSynth_Setup_v0.4.0_c17cad5.exe` | 38.4 MB | `f6584fd02372f5a345209c2eb56d224e` |
-| `releases/ErraSynth_FX_Setup_v0.4.0_c17cad5.exe` | 24.5 MB | `499c2fd4d9894c8428935dcb0fe0bb07` |
+| `releases/ErraSynth_Setup_v0.4.0_d07defc.exe` | 38.5 MB | `e6acd244b79a216db69145a6cdc9c0a7` |
+| `releases/ErraSynth_FX_Setup_v0.4.0_d07defc.exe` | 24.5 MB | `a312626f54dba99f8bbe9171eec04418` |
 
-载荷 `releases/ErraSynth_v0.4.0_c17cad5_2026-12-08/`（211 MB，两产品共用一份 Modules/mascots/CRT），
-`VERSION.txt` 印 `c17cad5 (main)` / `products: synth + fx`。链条是：`-Configure` 重写
-`erra_build_stamp.h` → 两目标各编一遍（`exit=0`，产物 20:57 / 21:00）→ `pack-release.sh`
-（它自己拒绝「stamp ≠ HEAD」）→ `pack-installer.sh`。
+载荷 `releases/ErraSynth_v0.4.0_d07defc_2026-12-08/`（211 MB，两产品共用一份 Modules/mascots/CRT），
+`VERSION.txt` 印 `d07defc (main)` / `products: synth + fx`。链条是：`-Configure` 重写
+`erra_build_stamp.h` → 两目标各编一遍（`exit=0`，产物 22:47 / 22:50）→ `pack-release.sh`
+（它自己拒绝「stamp ≠ HEAD」）→ `pack-installer.sh`。归档
+`D:\errasynth-archive\desktop-packages\20261208-2255\`。
+
+这一版比 `c17cad5` 多了 startup-card 那条线的 11 笔（`ws/startup-card` 全部合并，
+`da353f3`/`d07defc` 两次 merge），全在 `Source/ui/Facts.h` 的事实表里，是编进二进制的。
+`c17cad5` 那一版的两个包**不要再发** —— 卡片文案是旧的。
 
 ⚠ 未做的一步：安装包内的二进制没有逐个解包核对 md5（机器上没 7-Zip，Inno 包得静默装到
 临时目录才能比）。要硬证据就装一次 `/SILENT /DIR=临时目录` 再卸 —— 会写注册表，得点头再动。
@@ -936,8 +941,8 @@ find src -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum
 
 ### 待办，按该做的顺序
 
-1. **vital 快照指纹落盘**（第 3 层唯一的洞）——指纹已两验一致，upstream 无 tag 可记
-   （§第 3 层）；剩 `patches/README.md` 写入 + `setup-vital.sh --verify-snapshot`
-2. ~~重打 FX 安装包~~ ✅ 2026-12-08 重打为 `c17cad5`（见第 2 层表格）
+1. ~~vital 快照指纹落盘~~ ✅ 2026-12-08：指纹写进 `patches/README.md`（§Which snapshot,
+   exactly），`setup-vital.sh --verify-snapshot` 正例 exit 0 / 反例 exit 1 都验过
+2. ~~重打 FX 安装包~~ ✅ 2026-12-08 22:51 重打为 `d07defc`（见第 2 层表格）；`c17cad5` 那版作废
 3. 推 tag、建 Release（第一次真正意义上的「发布」）
 4. 清 worktree：22 个 D 盘树 6.6 GB，多数分支已 merge；清之前先 `git branch --merged main` 复核
