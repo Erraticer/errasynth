@@ -898,22 +898,27 @@ FX 没有 amp，但有**包络本身** —— 没有按键按下、且两个 ENV
 也就是说：11-22 之后任何人拿到的 FX 安装包，LFO 是死的、旋钮读数不动、
 MODULES 页的 rack 也是坏的。
 
-✅ **2026-12-08 22:47–22:51 已重打**，`d07defc`（main）：
+✅ **2026-12-08 23:29–23:30 已重打**，`08dc7b2`（main）——**这一版才是当前的**：
 
 | 产物 | 大小 | md5 |
 |---|---|---|
-| `releases/ErraSynth_Setup_v0.4.0_d07defc.exe` | 38.5 MB | `e6acd244b79a216db69145a6cdc9c0a7` |
-| `releases/ErraSynth_FX_Setup_v0.4.0_d07defc.exe` | 24.5 MB | `a312626f54dba99f8bbe9171eec04418` |
+| `releases/ErraSynth_Setup_v0.4.0_08dc7b2.exe` | 38.5 MB | `17809b13be33ba9c90808562fa35dc44` |
+| `releases/ErraSynth_FX_Setup_v0.4.0_08dc7b2.exe` | 24.5 MB | `27f046eef5029070807bb9042086b8c5` |
 
-载荷 `releases/ErraSynth_v0.4.0_d07defc_2026-12-08/`（211 MB，两产品共用一份 Modules/mascots/CRT），
-`VERSION.txt` 印 `d07defc (main)` / `products: synth + fx`。链条是：`-Configure` 重写
-`erra_build_stamp.h` → 两目标各编一遍（`exit=0`，产物 22:47 / 22:50）→ `pack-release.sh`
-（它自己拒绝「stamp ≠ HEAD」）→ `pack-installer.sh`。归档
-`D:\errasynth-archive\desktop-packages\20261208-2255\`。
+载荷 `releases/ErraSynth_v0.4.0_08dc7b2_2026-12-08/`，归档
+`D:\errasynth-archive\desktop-packages\20261208-2330\`。比 `d07defc` 那版多了
+**voice 池复位**（12-8c）、**ENV 需 MIDI 的界面说明**（12-8 第 3 点）、
+以及 startup-card 的第二批 16 条 DAW 事实（共 78 条）。三个二进制与产物 md5 逐个一致。
 
-这一版比 `c17cad5` 多了 startup-card 那条线的 11 笔（`ws/startup-card` 全部合并，
-`da353f3`/`d07defc` 两次 merge），全在 `Source/ui/Facts.h` 的事实表里，是编进二进制的。
-`c17cad5` 那一版的两个包**不要再发** —— 卡片文案是旧的。
+~~`d07defc` 那版（22:51）~~ 作废：它不含上面这三条。归档仍在
+`desktop-packages\20261208-2255\`，仅供回溯。
+
+链条（每一版都一样）：`-Configure` 重写 `erra_build_stamp.h` → 两目标各编一遍
+（`exit=0`）→ `pack-release.sh`（它自己拒绝「stamp ≠ HEAD」）→ `pack-installer.sh`。
+
+`ws/startup-card` 那条线的两批事实（11 笔 + 16 条 DAW，共 78 条）全在
+`Source/ui/Facts.h` 里，是编进二进制的 —— 这也是 12-08 这一晚打了三版包的原因：
+每 merge 一次文案，装出来的 exe 就旧一次。`c17cad5`、`d07defc` 两版都**不要再发**。
 
 ⚠ 未做的一步：安装包内的二进制没有逐个解包核对 md5（机器上没 7-Zip，Inno 包得静默装到
 临时目录才能比）。要硬证据就装一次 `/SILENT /DIR=临时目录` 再卸 —— 会写注册表，得点头再动。
@@ -960,6 +965,7 @@ find src -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum
 
 1. ~~vital 快照指纹落盘~~ ✅ 2026-12-08：指纹写进 `patches/README.md`（§Which snapshot,
    exactly），`setup-vital.sh --verify-snapshot` 正例 exit 0 / 反例 exit 1 都验过
-2. ~~重打 FX 安装包~~ ✅ 2026-12-08 22:51 重打为 `d07defc`（见第 2 层表格）；`c17cad5` 那版作废
+2. ~~重打 FX 安装包~~ ✅ 2026-12-08 23:30 重打为 `08dc7b2`（见第 2 层表格）；
+   `c17cad5` / `d07defc` 两版作废
 3. 推 tag、建 Release（第一次真正意义上的「发布」）
 4. 清 worktree：22 个 D 盘树 6.6 GB，多数分支已 merge；清之前先 `git branch --merged main` 复核
