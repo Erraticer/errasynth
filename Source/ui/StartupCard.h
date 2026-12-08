@@ -89,11 +89,11 @@ namespace osui
         update::Checker checker_;
         update::Result update_;
         juce::String fact_;
-        int factIndex_ = -1, factCount_ = 0;
+        int factIndex_ = -1;
         bool began_ = false;
 
         juce::Rectangle<int> card_;
-        juce::Rectangle<int> logoArea_, wordmarkArea_, versionArea_, taglineArea_;
+        juce::Rectangle<int> logoArea_, wordmarkArea_, versionArea_;
         juce::Rectangle<int> factTitleArea_, factArea_, statusArea_, noteArea_;
         int ruleY_ = 0;
     };

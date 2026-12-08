@@ -54,11 +54,11 @@ SETTINGS 里 `FACTS 中文` 开关决定冷知识读哪个池：关 = 英文池 
 
 | 东西 | 位置 | 说明 |
 | --- | --- | --- |
-| 卡片组件 | `Source/ui/StartupCard.h:50` | `osui::StartupCard`，成员 `fact_` / `factIndex_` / `factCount_` 在 `Source/ui/StartupCard.h:86` |
-| 挑词时机 | `Source/ui/StartupCard.cpp:50` | `begin()`：`ensureFile` → `load` → `pickIndex`（第 58-63 行），卡片显示时调一次 |
-| 布局分区 | `Source/ui/StartupCard.cpp:114` | `resized()`：`factTitleArea_` 第 145 行、`factArea_` 第 147 行 |
-| 标题与编号绘制 | `Source/ui/StartupCard.cpp:219` | `DID YOU KNOW` + 右侧 `NN / NN` 计数（第 228-235 行） |
-| 正文绘制 | `Source/ui/StartupCard.cpp:238` | `TextLayout` 按词换行，字号固定（`kFontEmphasis`），**裁尾不缩字** |
+| 卡片组件 | `Source/ui/StartupCard.h:50` | `osui::StartupCard`，成员 `fact_` / `factIndex_` 在 `Source/ui/StartupCard.h:91` |
+| 挑词时机 | `Source/ui/StartupCard.cpp:50` | `begin()`：`ensureFile` → `load` → `pickIndex`（第 59-64 行），卡片显示时调一次 |
+| 布局分区 | `Source/ui/StartupCard.cpp:148` | `resized()`：`factTitleArea_` 第 183 行、`factArea_` 第 185 行 |
+| 标题绘制 | `Source/ui/StartupCard.cpp:253` | 只有左侧一个标题：`DID YOU KNOW` / 中文语境「冷知识」（右侧计数已于 2026-12-08 移除） |
+| 正文绘制 | `Source/ui/StartupCard.cpp:268` | `TextLayout` 按词换行，字号固定（`kFontEmphasis`），**裁尾不缩字** |
 | 几何常量 | `Source/ui/StartupCard.cpp:11` | 卡片 720×344、内边距 26、页眉 96，均固定 |
 | 字号阶梯 | `Source/ui/ErraSynthTheme.h:531` | Tiny 9 / Caption 10 / Title 11.5 / Emphasis 13 / Display 16 |
 
@@ -88,9 +88,9 @@ SETTINGS 里 `FACTS 中文` 开关决定冷知识读哪个池：关 = 英文池 
 | 想做的事 | 改哪里 | 成本 | 层 | 最小改动 |
 | --- | --- | --- | --- | --- |
 | 加 / 删 / 改一条冷知识（对用户生效） | 用户机器上的 `%APPDATA%\ErraSynth\facts.txt` | 低 | 数据 | 一行一条；删掉不要的那行即可 |
-| 改默认种子（对新机器生效） | `Source/ui/Facts.h:45`（`builtIn()` 数组） | 中 | 数据 | 改字符串；编号分母是实际条数（ADR-4）；**要重编** |
-| 改挑选规则（不再纯随机 / 按分类 / 不重复） | `Source/ui/Facts.h:83`（`pickIndex`）、调用处 `Source/ui/StartupCard.cpp:61` | 中 | 数据+展示 | 下标从 `pickIndex` 出；改它需要同时看 `factIndex_` / `factCount_` |
-| 加编号 / 改编号样式 | `Source/ui/StartupCard.cpp:228` | 中 | 展示 | 现在左标题 `DID YOU KNOW`、右 `NN / NN`，同一矩形两侧 |
+| 改默认种子（对新机器生效） | `Source/ui/Facts.h:45`（`builtIn()` 数组） | 中 | 数据 | 改字符串；**要重编** |
+| 改挑选规则（不再纯随机 / 按分类 / 不重复） | `Source/ui/Facts.h:83`（`pickIndex`）、调用处 `Source/ui/StartupCard.cpp:64` | 中 | 数据+展示 | 下标从 `pickIndex` 出；`factIndex_` 只用于从 `lines` 取 `fact_` |
+| 改标题文案 | `Source/ui/StartupCard.cpp:253` | 低 | 展示 | 左侧单标题：`DID YOU KNOW` / 中文语境「冷知识」；没有编号 |
 | 改冷知识区的位置 / 留白 | `Source/ui/StartupCard.cpp:145` | 中 | 展示 | `factTitleArea_` 12px、间隔 8px、正文占满 `factArea_` |
 | 改字号 / 颜色 | `Source/ui/StartupCard.cpp:245` | 中 | 展示 | 用 `labelFont`/`valueFont` + `metrics::kFont*`，不要写死数字 |
 | 让正文支持更长文本（换行策略） | `Source/ui/StartupCard.cpp:248` | 高 | 展示 | 现在是 `TextLayout` 按词换行 + 裁尾；改成缩字要动 ADR-3 |
@@ -107,7 +107,6 @@ SETTINGS 里 `FACTS 中文` 开关决定冷知识读哪个池：关 = 英文池 
 | 每条长度 | 约两行卡片宽度 | 数据 → 展示：`Source/ui/Facts.h:39`、`Source/ui/StartupCard.cpp:240` | 超长**裁尾、不缩字**。要显示长文，改的是文案本身（拆句 / 缩短），或改造 ADR-3 的绘制策略——不是把字号调小 |
 | 卡片尺寸 | 720×344，固定 | 展示：`Source/ui/StartupCard.cpp:11` | 这是整页不是气泡，内容长短不能改变卡片高度和 CONTINUE 位置。要更多空间先改布局常量，连带验 §4 |
 | 字号 | 最大 16px（`kFontDisplay`） | 展示：`Source/ui/ErraSynthTheme.h:535` | 卡片不应自造比全应用更大的字号；用现有阶梯 |
-| 编号分母 | 实际读到的条数 | 数据 → 展示：`Source/ui/StartupCard.cpp:62`、`Source/ui/StartupCard.cpp:231` | 内置 25 条，但用户文件可能更多 / 更少；`NN / NN` 会跟着变，别把 16 写死在 UI |
 | 弹卡次数 | 每次宿主进程一次 | 载体：`Source/ui/ErraSynthEditor.cpp:7106` | 想每开窗口都看冷知识，改的是载体的进程级判定，不是 facts；注意与「关掉再开不烦人」的取舍 |
 | 读盘时机 | 每次卡片 `begin()` 一次 | 数据：`Source/ui/Facts.h:91` | 不缓存是故意的；但进程内只弹一次，所以**改文件要在下次启动的新进程里才看得到** |
 
@@ -126,7 +125,7 @@ python tools/errasynth_startup_probe.py --out <截图目录>
 
 **为什么要这五场**：冷知识长在启动卡片上，卡片不弹 = 冷知识没被验证。五场覆盖「卡片在/不在」的所有入口（新装、有关卡开关、有覆盖层），漏一场就可能做出「内容对了但用户看不到」的改动。
 
-**内容本身目前没有自动判据**——探针只验「卡片在不在」和「状态行的颜色」，不 OCR 那一句冷知识。要验某一条的排版（有没有裁尾、编号对不对），靠 `ViewImage` 看 `splash_uptodate.png`（卡片上那条是随机挑的，多跑几次或临时把 `facts.txt` 只留一条来决定性验收）。见 §8。
+**内容本身目前没有自动判据**——探针只验「卡片在不在」和「状态行的颜色」，不 OCR 那一句冷知识。要验某一条的排版（有没有裁尾），靠 `ViewImage` 看 `splash_uptodate.png`（卡片上那条是随机挑的，多跑几次或临时把 `facts.txt` 只留一条来决定性验收）。见 §8。
 
 ### 4.2 改了源码（内置表 / 展示）的验收
 
@@ -169,7 +168,7 @@ img, w, h = p.run(p.EXE, env, shot=r'<截图路径>')
 | built-in / 内置表 | `builtIn()` 的 25 条兜底，只在文件从未写入时出现 |
 | seed / 播种 | `ensureFile()` 首次写文件；从不覆盖已存在的文件 |
 | pick / 挑词 | `pickIndex()` 取随机下标；卡片按下标取文本并显示 `下标+1 / 条数` |
-| DID YOU KNOW | 冷知识区的标题（`Source/ui/StartupCard.cpp:224`），右侧是编号 |
+| DID YOU KNOW | 冷知识区的标题（`Source/ui/StartupCard.cpp:253`），中文语境为「冷知识」，无编号 |
 | startup card / 启动卡片 | 承载冷知识的覆盖层，一次/进程；开关名 `startupCard` |
 | overlay / 覆盖层 | SETTINGS 等全窗口面板；已打开时启动卡片让路 |
 
@@ -189,14 +188,14 @@ img, w, h = p.run(p.EXE, env, shot=r'<截图路径>')
 后果：删掉文件会重新播种；用户要删某条，必须删那一行而不是删文件。
 
 **ADR-3　正文裁尾，不缩字。**
-背景：`drawFittedText` 会把长文缩到 9px，卡片看起来是坏的而不是满的（`Source/ui/StartupCard.cpp:240`）。
-决策：`TextLayout` 按词换行、字号固定、超出裁掉尾部（`Source/ui/StartupCard.cpp:250`）。
+背景：`drawFittedText` 会把长文缩到 9px，卡片看起来是坏的而不是满的（`Source/ui/StartupCard.cpp:268`）。
+决策：`TextLayout` 按词换行、字号固定、超出裁掉尾部（`Source/ui/StartupCard.cpp:277`）。
 后果：每条要控制在约两行内；长内容的正确解法是改文案，不是改字号。
 
-**ADR-4　编号 `NN / NN`。**
-背景：单看一条像随机句子，有了序号读者才能说「第 9 条不对」（`Source/ui/Facts.h:80`）。
-决策：显示 `factIndex_+1 / 总数`（`Source/ui/StartupCard.cpp:230`）。
-后果：分母是实际条数，不是常数 16；增删条目编号会变。
+**ADR-4　不显示编号（2026-12-08 起）。**
+背景：早期版本在标题右侧显示 `NN / NN`，想让读者能说「第 9 条不对」。实际用起来 erra 决定去掉：数字对读者没有价值，还和标题抢同一行。
+决策：只画左侧标题（`Source/ui/StartupCard.cpp:253`）；条数不进 UI。`factIndex_` 保留，但只用于从 `lines` 取 `fact_`。
+后果：增删条目不再有「分母」这回事；挑到哪条只体现在正文本身。
 
 **ADR-5　一次/进程，不是一次/编辑器。**
 背景：宿主恢复 6 个实例会创建 6 个编辑器，6 张卡片是关不掉的闪屏（`Source/ui/StartupCard.h:25`）。
@@ -242,7 +241,7 @@ img, w, h = p.run(p.EXE, env, shot=r'<截图路径>')
 | MIDI 首次演示 | sequential.com 官方 + midi.org：1983-01 NAMM Prophet 600 ↔ Jupiter-6；2013 两位发明人同获技术格莱美 |
 
 **业界趣闻地雷**：带年份的数字（财报、销量、售价）写成历史陈述（"closed FY2025 with..."）就永真；不要写成现在时（"earns €46.7m a year"），否则两年后卡片就在说谎。
-3. **冷知识正文无自动判据**：现有探针对「那句话」不 OCR、不校验裁尾与编号（`tools/errasynth_startup_probe.py:1`）。要自动化，需新增一个「单条渲染 + 截图 + 人工/图像比对」的验收，目前靠 §4.3 + `ViewImage`。
+3. **冷知识正文无自动判据**：现有探针对「那句话」不 OCR、不校验裁尾（`tools/errasynth_startup_probe.py:1`）。要自动化，需新增一个「单条渲染 + 截图 + 人工/图像比对」的验收，目前靠 §4.3 + `ViewImage`。
 4. **随机可重复性问题**：`juce::Random rng` 默认构造用系统随机播种（JUCE `Random::Random()` 调 `setSeedRandomly()`），所以每次启动挑哪条不固定。想做确定性验收只能靠 §4.3 的方法，而不是设种子。
 5. **对外口径**：内置表里出现「852 controls」（`Source/ui/Facts.h:45`）。README 里的 772、`tools/errasynth.py` 的 ~770 是旧账，**不要**据此改这条；852 是当前运行期真值。
 
@@ -251,9 +250,9 @@ img, w, h = p.run(p.EXE, env, shot=r'<截图路径>')
 ## 9. 交付清单（做完后按此自查）
 
 - [ ] `facts.txt` / `facts.zh.txt` 定稿，每条 ≤ 两行、`#` 注释规范、无 `//`
-- [ ] 语言验收：`factLanguage=zh` 时截图确认中文渲染正常（无豆腐块）、编号分母正确
-- [ ] 如需改种子：`Source/ui/Facts.h:45` 已更新，编号分母正确
-- [ ] 用 §4.3 单条验收看过排版（无裁尾、编号正确）
+- [ ] 语言验收：`factLanguage=zh` 时截图确认中文渲染正常（无豆腐块）
+- [ ] 如需改种子：`Source/ui/Facts.h:45` 已更新
+- [ ] 用 §4.3 单条验收看过排版（无裁尾）
 - [ ] 用 §4.1 跑过五场探针，`MISMATCH` = 0
 - [ ] 若改了源码：§4.2 重建 `exit=0`、`error C` = 0，再复跑探针
 - [ ] 按项目约定收尾：提交 → merge 进 main → 从 main 重建 → 推送
