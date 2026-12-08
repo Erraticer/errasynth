@@ -84,22 +84,22 @@ namespace facts
         if (lang == "zh")
             return juce::StringArray {
                 // -- 本构建（每条都以「在 ErraSynth 里」开口）----------------
-                utf8 ("在 ErraSynth 里，852 个控制项都能按名字从控制口调用，整套 patch 可以不碰界面搭出来。"),
-                utf8 ("在 ErraSynth 里，Serum 1 和 Serum 2 的预设可以直接导入；两代容器都没加密，映射来自开源的 serum2vital。"),
-                utf8 ("在 ErraSynth 里，波表存成 .errawt，一个逐帧的容器。浏览器也读 .vitaltable 和 .wav。"),
-                utf8 ("在 ErraSynth 里，界面按 1060×701 逻辑像素排版，缩放五档（75% 到 200%），整幅一起缩放，控件不会错位。"),
-                utf8 ("在 ErraSynth 里，两个滤波器没有串/并联开关。信号走法由调制矩阵决定，滤波器只负责声音本身。"),
-                utf8 ("在 ErraSynth 里，底部键盘直接驱动引擎、不经过宿主，所以在没有键盘的宿主里也能弹。"),
-                utf8 ("在 ErraSynth 里，吉祥物 Bobo 和 Pip 都是磁盘上的图片文件夹；加第三个角色只需加一个文件夹。"),
-                utf8 ("在 ErraSynth 里，Glide 默认关闭（portamento time 为 -10）；force 关闭时，只在按住第一个键期间滑音。"),
-                utf8 ("在 ErraSynth 里，AI 页要用键盘必须先获得许可，开关在 SETTINGS；关掉后它仍能读 patch，只是不发声。"),
-                utf8 ("在 ErraSynth 里，目前只发布 Windows 版；macOS 能编译但不发布，Linux 未测试。"),
-                utf8 ("在 ErraSynth 里，控制口对每个参数名接受三种拼写；拼错时返回 did you mean 提示，而不是空响应。"),
-                utf8 ("在 ErraSynth 里，滚轮在连续参数上走 1%、在整数参数上走一格，所以 TRANSPOSE 能停在中间值。"),
-                utf8 ("在 ErraSynth 里，Standalone 启动时不会自动打开 MIDI 输入，要到 SETTINGS 里选一个。"),
-                utf8 ("在 ErraSynth 里，MPE 开启时弯音 ±48 半音、关闭时 ±2；开关在 SYSTEM 卡片，范围旋钮在 TUNING 卡片。"),
-                utf8 ("在 ErraSynth 里，导入失败时撤销箭头旁会显示 FAILED 或 PARTIAL，点它能看缺哪个采样。"),
-                utf8 ("在 ErraSynth 里，二进制里没有 Xfer 的代码：Serum 映射来自开源 serum2vital，引擎是 vital 的 GPLv3 fork。"),
+                utf8 ("在 ErraSynth 里，852 个控制项都能按名字从控制口调用，整套 patch 可以不碰界面搭出来：建振荡器、连矩阵、存预设都是控制口的活，名字也不认界面位置，没打开的面板照样调得到。"),
+                utf8 ("在 ErraSynth 里，Serum 1 和 Serum 2 的预设可以直接导入；两代容器都没加密，映射来自开源的 serum2vital。进来的是参数树不是采样，所以每个旋钮都还能接着拧。"),
+                utf8 ("在 ErraSynth 里，波表存成 .errawt，一个逐帧的容器；浏览器也读 .vitaltable 和 .wav，三种格式进来后走同一个波表引擎，所以换格式不用担心音色跟着变样。"),
+                utf8 ("在 ErraSynth 里，界面按 1060×701 逻辑像素排版，缩放五档（75% 到 200%）。缩放改的是整幅画布而不是重排布局，所以两头的控件关系一模一样，只有像素多寡。"),
+                utf8 ("在 ErraSynth 里，两个滤波器没有串/并联开关。信号走法由调制矩阵决定：要串联就把第一级的输出写进第二级的输入，滤波器只负责声音本身。"),
+                utf8 ("在 ErraSynth 里，底部键盘直接驱动引擎、不经过宿主，所以在没有键盘的宿主里也能弹。它走的是和 MIDI 输入同一条 note 通路，力度和滑音一样响应。"),
+                utf8 ("在 ErraSynth 里，吉祥物 Bobo 和 Pip 都是磁盘上的图片文件夹；加第三个角色只需加一个文件夹，不用改代码、也不用等新版本，换一套图就是换一个角色。"),
+                utf8 ("在 ErraSynth 里，Glide 默认关闭（portamento time 为 -10）；force 关闭时，只在按住第一个键期间滑音。这个参数是 log2 秒刻度，每加 1 时值翻倍。"),
+                utf8 ("在 ErraSynth 里，AI 页要用键盘必须先获得许可，开关在 SETTINGS；关掉后它仍能读 patch，只是不发声。许可管的是能不能按键，读参数和改参数从来不受它限制。"),
+                utf8 ("在 ErraSynth 里，目前只发布 Windows 版；macOS 能编译但不发布，Linux 未测试。所以落点只有 exe、VST3 和 VST 三种，没有 AU，也没有 Linux 的 .so。"),
+                utf8 ("在 ErraSynth 里，控制口对每个参数名接受三种拼写；拼错时返回 did you mean 提示，而不是空响应。下划线、空格和大小写都会被折掉，cut off 和 cut_off 是同一个名字。"),
+                utf8 ("在 ErraSynth 里，滚轮在连续参数上走 1%、在整数参数上走一格，所以 TRANSPOSE 能停在中间值、做出微分音。拖拽是粗调，滚轮留给最后一位。"),
+                utf8 ("在 ErraSynth 里，Standalone 启动时不会自动打开 MIDI 输入，要到 SETTINGS 里选一个；这是故意的，机器上插着好几个控制器时，自动挑一个常常挑错。"),
+                utf8 ("在 ErraSynth 里，MPE 开启时弯音 ±48 半音、关闭时 ±2；开关在 SYSTEM 卡片，范围旋钮在 TUNING 卡片，范围可以在 1 到 96 之间调。"),
+                utf8 ("在 ErraSynth 里，导入失败时撤销箭头旁会显示 FAILED 或 PARTIAL，点它能看缺哪个采样；FAILED 是一条都没进来，PARTIAL 是进来了一部分。"),
+                utf8 ("在 ErraSynth 里，二进制里没有 Xfer 的代码：Serum 映射来自开源 serum2vital，引擎是 vital 的 GPLv3 fork，所以这个 build 可以公开源码。"),
                 // -- 更大的音乐软件世界 ------------------------------------
                 utf8 ("FL Studio 的厂商 2025 财年只靠 5 名全职员工做出 4671.6 万欧元收入、3044.1 万净利——终身免费更新是商业自杀的说法早就过时了。"),
                 utf8 ("Cubase 15 内置的 Omnivocal 与 VX-beta 同出一门雅马哈歌声合成技术——后者是随 VOCALOID6 免费附赠的实时 VST3 插件。"),
@@ -110,7 +110,7 @@ namespace facts
                 utf8 ("Bitwig 2009 年由四位前 Ableton 员工在柏林创立。Studio 1.0 等到 2014 年——2022 年还和 u-he 一起写了开源插件格式 CLAP。"),
                 utf8 ("斯坦福最赚钱的专利出自音乐学院：FM 合成，70 年代独家授权给 Yamaha，版税超过 2000 万美元，养出了 DX7。"),
                 utf8 ("MIDI 的第一次公开测试在 1983 年 1 月的 NAMM，一台 Prophet 600 连一台 Roland Jupiter-6。三十年后，两位发明人同获技术格莱美。"),
-                utf8 ("VST 规范 1996 年随 Cubase 3.02 首发，当时只能做效果；到 1999 年 VST 2.0 才收 MIDI，乐器插件从此才有。"),
+                utf8 ("VST 规范 1996 年随 Cubase 3.02 首发，当时只能做效果；到 1999 年 VST 2.0 才收 MIDI，乐器插件从此才有。今天在 DAW 里挂一台合成器，就是从那一版开始的。"),
                 utf8 ("Roland TR-808 于 1980 年上市、标价 1195 美元，只造了约 1.2 万台就在 1983 年停产——因为听着不像真鼓。二手价一度跌破 100 美元，后来成了嘻哈的底色。"),
                 utf8 ("Xfer 的 Serum 于 2014 年发布；六年后 Vital 把完整合成引擎放进免费档位，Serum 2 的多引擎重做则等到 2025 年。"),
                 // -- 音频与 DSP 常识 ---------------------------------------
@@ -152,37 +152,52 @@ namespace facts
 
         return juce::StringArray {
             // -- this build (every line opens with "In ErraSynth") -------------
-            "In ErraSynth, all 852 controls can be called by name over the control port - a whole patch "
-            "can be built without touching the window.",
-            "In ErraSynth, Serum 1 and Serum 2 presets import directly; neither container is encrypted "
-            "and the mapping comes from the open-source serum2vital project.",
-            "In ErraSynth, wavetables are stored as .errawt, a frame-by-frame container. The browser also "
-            "reads .vitaltable and .wav.",
-            "In ErraSynth, the window is laid out at 1060 x 701 logical pixels and scales in five steps "
-            "from 75% to 200%, the whole picture at once, so nothing drifts.",
+            "In ErraSynth, all 852 controls can be called by name over the control port - a whole "
+            "patch can be built without touching the window: oscillators, matrix, presets. A name "
+            "does not know where its panel is.",
+            "In ErraSynth, Serum 1 and Serum 2 presets import directly; neither container is "
+            "encrypted and the mapping comes from the open-source serum2vital project. What arrives "
+            "is a parameter tree, not audio.",
+            "In ErraSynth, wavetables are stored as .errawt, a frame-by-frame container. The browser "
+            "also reads .vitaltable and .wav, and all three end up in the same engine, so the format "
+            "does not change the sound.",
+            "In ErraSynth, the window is laid out at 1060 x 701 logical pixels and scales in five "
+            "steps from 75% to 200%. Scaling redraws the whole canvas rather than reflowing it, so "
+            "the layout holds at either end.",
             "In ErraSynth, the two filters have no series/parallel switch. Routing belongs to the "
-            "modulation matrix; the filter only makes the sound.",
-            "In ErraSynth, the keyboard at the bottom drives the engine directly rather than the host, "
-            "which is why it works in a host with no keyboard of its own.",
-            "In ErraSynth, Bobo and Pip are both folders of pictures on disk, so a third character is a "
-            "new folder and not a new release.",
-            "In ErraSynth, Glide is off by default (portamento time -10); with force off it slides only "
-            "while the first key is held.",
+            "modulation matrix: to chain them, feed one filter's output into the next, and the filter "
+            "only makes the sound.",
+            "In ErraSynth, the keyboard at the bottom drives the engine directly rather than the "
+            "host, which is why it works in a host with no keyboard. It travels the same note path as "
+            "MIDI in, velocity and glide included.",
+            "In ErraSynth, Bobo and Pip are both folders of pictures on disk, so a third character is "
+            "a new folder - no code change, no new release. Swap the pictures and you have swapped "
+            "the character.",
+            "In ErraSynth, Glide is off by default (portamento time -10); with force off it slides "
+            "only while the first key is held. The value is a log2 scale in seconds, so each step up "
+            "doubles the time.",
             "In ErraSynth, the AI page needs permission before it can press keys; the switch is in "
-            "SETTINGS, and off it can still read the patch, it just plays nothing.",
-            "In ErraSynth, this build ships for Windows only; macOS compiles but is not published, and "
-            "Linux is untested.",
-            "In ErraSynth, the control port accepts three spellings of every parameter name and answers a "
-            "wrong one with a did-you-mean hint instead of nothing.",
-            "In ErraSynth, the wheel steps 1% on a continuous knob and one detent on an integer one, so "
-            "TRANSPOSE can stop between whole semitones.",
-            "In ErraSynth, Standalone does not open a MIDI input on its own; pick one in SETTINGS.",
-            "In ErraSynth, MPE bends +/-48 semitones when on and +/-2 when off; the switch is on the "
-            "SYSTEM card and the range knob on TUNING.",
-            "In ErraSynth, a failed import lights FAILED or PARTIAL beside the undo arrows; click it to "
-            "see which sample was missing.",
+            "SETTINGS. Off, it can still read and change the patch - permission covers playing, "
+            "nothing else.",
+            "In ErraSynth, this build ships for Windows only; macOS compiles but is not published, "
+            "and Linux is untested. So there are three artefacts - exe, VST3, VST - and no AU, and no "
+            "Linux .so.",
+            "In ErraSynth, the control port accepts three spellings of every name and answers a wrong "
+            "one with a did-you-mean hint. Underscores, spaces and case are folded away, so cut off "
+            "and cut_off are one name.",
+            "In ErraSynth, the wheel steps 1% on a continuous knob and one detent on an integer one, "
+            "so TRANSPOSE can stop between semitones. Drag for the coarse move, wheel for the last "
+            "digit.",
+            "In ErraSynth, Standalone does not open a MIDI input on its own; pick one in SETTINGS. "
+            "That is deliberate - with several controllers plugged in, choosing one for you would "
+            "often choose wrong.",
+            "In ErraSynth, MPE bends +/-48 semitones when on and +/-2 when off; the switch is on "
+            "SYSTEM and the range knob on TUNING, where the range can be set anywhere from 1 to 96.",
+            "In ErraSynth, a failed import lights FAILED or PARTIAL beside the undo arrows; click it "
+            "to see which sample was missing. FAILED means none came in, PARTIAL means some did.",
             "In ErraSynth, no Xfer code is in the binary: the Serum mapping is the open-source "
-            "serum2vital project and the engine is a GPLv3 fork of vital.",
+            "serum2vital project and the engine is a GPLv3 fork of vital, which is why this build can "
+            "ship its source.",
             // -- the wider music-software world ---------------------------------
             "FL Studio's maker closed FY2025 with 5 full-time employees, EUR 46.7m of revenue and EUR "
             "30.4m after tax - the 'lifetime free updates are suicide' era is long over.",
