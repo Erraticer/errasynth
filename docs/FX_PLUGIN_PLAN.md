@@ -967,5 +967,12 @@ find src -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum
    exactly），`setup-vital.sh --verify-snapshot` 正例 exit 0 / 反例 exit 1 都验过
 2. ~~重打 FX 安装包~~ ✅ 2026-12-08 23:30 重打为 `08dc7b2`（见第 2 层表格）；
    `c17cad5` / `d07defc` 两版作废
-3. 推 tag、建 Release（第一次真正意义上的「发布」）
+3. ~~推 tag、建 Release~~ ✅ 2026-12-08 23:4x：`v0.4.0` 打在 **`08dc7b2`**
+   （产物内嵌的 commit，不是 docs-only 的 `57d7877` —— 打在构建提交上，
+   `git checkout v0.4.0 && -Configure` 才能字节复现那两个安装包，
+   `pack-release.sh` 的 stamp == HEAD 检查才过得去）。tag 已推，
+   Release <https://github.com/Erraticer/errasynth/releases/tag/v0.4.0>
+   带两个安装包资产。**仓库是 private**，所以匿名访问网页是 404，属正常。
+   Notes 正文存 `docs/release-notes/v0.4.0.md`（不是 `docs/releases/` ——
+   `.gitignore:4` 的 `releases/` 会把任何层级的同名目录一并吃掉）。
 4. 清 worktree：22 个 D 盘树 6.6 GB，多数分支已 merge；清之前先 `git branch --merged main` 复核
