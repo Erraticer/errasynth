@@ -114,20 +114,20 @@ namespace facts
                 utf8 ("Roland TR-808 于 1980 年上市、标价 1195 美元，只造了约 1.2 万台就在 1983 年停产——因为听着不像真鼓。二手价一度跌破 100 美元，后来成了嘻哈的底色。"),
                 utf8 ("Xfer 的 Serum 于 2014 年发布；六年后 Vital 把完整合成引擎放进免费档位，Serum 2 的多引擎重做则等到 2025 年。"),
                 // -- 音频与 DSP 常识 ---------------------------------------
-                utf8 ("采样率必须高于信号最高频率的两倍，否则高频会折回低频，这叫混叠。振荡器先限带再取样，就是为这件事。"),
-                utf8 ("分贝是对数刻度：+6 dB 约等于电压翻倍，+20 dB 是十倍；人耳觉得「响一倍」大约要 +10 dB。"),
-                utf8 ("16 bit 音频有 65536 个电平，理论信噪比约 96 dB；24 bit 约 144 dB——每多 1 bit 大约多 6 dB。"),
-                utf8 ("抖动（dither）是故意加一点噪声：让量化误差变成不相关的噪声，而不是跟信号纠缠的失真，低电平处最容易听出差别。"),
-                utf8 ("滤波器斜率 12 dB/oct 是二阶、24 dB/oct 是四阶；斜率越陡相位旋转越多，砖墙响应还会在时域振铃。"),
-                utf8 ("共振来自滤波器在截止频率附近抬高能量；反馈拉满时它会自激，滤波器本身变成一个正弦振荡器。"),
-                utf8 ("DX7 上标着 FM 的其实是相位调制（PM）。相位调制不改变载波的平均频率，所以音高比真调频更稳。"),
-                utf8 ("波表就是若干帧单周期波形加帧间插值；播放速率与音高解耦，所以同一套波形能在任意音高上演奏。"),
-                utf8 ("锯齿波的谐波按 1/n 衰减，方波只有奇次谐波，三角波按 1/n² 且符号交替——音色差异就是谐波配比。"),
-                utf8 ("单个振荡器的相位听不出来，但两个同频振荡器相位相反会互相抵消；很多「声音变薄」的问题就出在这里。"),
-                utf8 ("96 kHz 多出来的带宽主要留给处理链和抗混叠滤波，人耳的听音上限仍然在 20 kHz 附近。"),
-                utf8 ("相加合成与减法合成是同一套谐波的两个方向：一个从谐波搭出波形，一个从复杂波形里筛掉谐波。"),
-                utf8 ("混叠也可以当音色用：故意欠采样的数字波形会产生非谐波分量，八十年代的「数码味」不少是这么来的。"),
-                utf8 ("过采样是合成器内部的保险：振荡器和失真跑在 2x/4x 采样率上，出口再降回宿主采样率，把混叠推到听不见的位置。"),
+                utf8 ("采样率必须高于信号里最高频率的两倍，否则高频会折回低频，这叫混叠。44.1 kHz 把上限放在 22.05 kHz，刚好盖住人耳；96 kHz 把上限抬到 48 kHz，是为了让抗混叠滤波器有个缓坡可走。"),
+                utf8 ("分贝是对数刻度：+6 dB 约是电压翻倍，+20 dB 是十倍；人耳觉得「响一倍」要 +10 dB。所以功放功率翻倍只多 3 dB，听着几乎没变；两个音箱灵敏度差 3 dB，功率就得翻倍才补回来。"),
+                utf8 ("16 bit 音频有 65536 个电平，理论信噪比约 96 dB；24 bit 约 144 dB——每多 1 bit 多 6 dB。96 dB 是按满刻度正弦算的，实际录音留 20 dB 余量，可用动态只剩 76 dB，所以 24 bit 买的是余量，不是更好听。"),
+                utf8 ("抖动（dither）是故意加一点噪声：让量化误差变成不相关的噪声，而不是跟信号纠缠的失真，低电平处最容易听出差别。代价是底噪抬了一点，换来的是淡出到静音时不「沙沙」地卡在某个电平上。"),
+                utf8 ("滤波器斜率 12 dB/oct 是二阶、24 dB/oct 是四阶，意思是过了截止点每低一个八度再降这么多。斜率越陡切得越干净、相位旋转也越多，所以砖墙响应会在时域振铃，鼓点上最容易听出来。"),
+                utf8 ("共振来自滤波器在截止频率附近抬高能量；反馈拉满时它会自激，滤波器本身变成一个正弦振荡器。自激的频率就是截止频率，所以它不需要振荡器模块，扫截止就是在扫音高。"),
+                utf8 ("DX7 上标着 FM 的其实是相位调制（PM）。相位调制不改变载波的平均频率，所以音高比真调频更稳。调制指数越大边带越宽、音色越亮，基频却不动——算子既能当载波也能当调制器。"),
+                utf8 ("波表就是若干帧单周期波形加帧间插值；播放速率与音高解耦，所以同一套波形能在任意音高上演奏。帧位置另由一个调制源推动，扫波表听到的是波形在变形，不是音高在变。"),
+                utf8 ("锯齿波的谐波按 1/n 衰减，方波只有奇次谐波，三角波按 1/n² 且符号交替——音色差异就是谐波配比。衰减越快听起来越「圆」，缺偶次谐波听起来中空，像单簧管；判断明暗就是听衰减快慢。"),
+                utf8 ("单个振荡器的相位听不出来，但两个同频振荡器相位相反会互相抵消；很多「声音变薄」的问题就出在这里。所以 unison 的 detune 要够大，或者给每个声部一个随机初始相位，让它们错开。"),
+                utf8 ("96 kHz 多出来的带宽主要留给处理链和抗混叠滤波，人耳的听音上限仍在 20 kHz 附近。真实用途是给后续处理留余量：失真和压缩都会产生新的高频，采样率高才不至于让它们折回来。"),
+                utf8 ("相加合成与减法合成是同一套谐波的两个方向：一个从谐波搭出波形，一个从复杂波形里筛掉谐波。加法能精确控制每根谐波的相位和包络，代价是算力；减法用滤波器一次改一整片，便宜得多。"),
+                utf8 ("混叠也可以当音色用：故意欠采样的数字波形会产生非谐波分量，八十年代的「数码味」不少是这么来的。这类声音不稳、不和谐，正好拿来做打击和音效，DX7 的非整数比算法也走这条路。"),
+                utf8 ("过采样是合成器内部的保险：振荡器和失真跑在 2x/4x 采样率上，出口再降回宿主采样率，把混叠推到听不见的位置。代价是 CPU，而且降采样那级滤波器要够陡，否则混叠只是换了个地方出现。"),
                 utf8 ("44.1 kHz 不是算出来的，是从录像机借来的：PAL 制式每秒 50 场、每场 294 行、每行 3 个采样，乘起来正好 44100；NTSC 的 245×60×3 落在同一个数上，所以同一条母带能在两种制式的机器上跑，CD 后来直接沿用了它。"),
                 utf8 ("FFT 的频率分辨率等于采样率除以点数，也等于窗长的倒数：48 kHz 下 1024 点只能分辨 46.9 Hz，低频几个音会糊成一片；想看清单个低音只能加长窗，代价是时间上更模糊。所以频谱仪上低频总比高频粗。"),
                 utf8 ("缓冲 256 个采样在 48 kHz 下就是 5.3 ms 延迟；声音在空气里 1 ms 走 34 cm，所以调缓冲其实是在调「你离音箱多远」——演出时它决定你能不能跟着自己的声音弹。录音时对着监控弹，同一个延迟照样影响手感。"),
@@ -210,34 +210,48 @@ namespace facts
             "Xfer's Serum shipped in 2014; six years later Vital put a full synthesis engine on a free "
             "tier, and Serum 2's multi-engine rebuild only answered in 2025.",
             // -- audio and DSP general knowledge ---------------------------------
-            "A sample rate must be more than twice the highest frequency present, or the top of the band "
-            "folds back as aliasing. Band-limiting an oscillator before sampling is exactly this.",
-            "Decibels are a log scale: +6 dB is about double the voltage, +20 dB ten times, and the ear "
-            "needs roughly +10 dB to hear something as twice as loud.",
-            "16-bit audio has 65,536 levels and about 96 dB of theoretical signal-to-noise; 24-bit is "
-            "about 144 dB - roughly 6 dB for every extra bit.",
-            "Dither adds a little noise on purpose so quantization error becomes unrelated noise instead "
-            "of distortion tied to the signal; low levels show it first.",
-            "Filter slope: 12 dB/oct is second order, 24 dB/oct fourth. The steeper the slope the more "
-            "phase rotation, and a brick wall rings in the time domain.",
-            "Resonance is the filter lifting energy around its cutoff; wound all the way up the feedback "
-            "self-oscillates and the filter becomes a sine oscillator.",
-            "What the DX7 calls FM is really phase modulation. PM leaves the carrier's average frequency "
-            "alone, so the pitch holds steadier than true frequency modulation.",
-            "A wavetable is a set of single-cycle frames plus interpolation between them. Playback rate "
-            "is decoupled from pitch, so one table plays at any note.",
-            "A sawtooth's harmonics fall off as 1/n, a square has only odd ones, a triangle as 1/n "
-            "squared with alternating sign; timbre is which harmonics, at what level.",
-            "Phase is inaudible on a single oscillator, but two at the same frequency in opposite phase "
-            "cancel - a lot of thin-sounding patches start here.",
-            "The extra bandwidth of 96 kHz goes to the processing chain and the anti-alias filters, not "
-            "to the ear, which still stops near 20 kHz.",
-            "Additive and subtractive synthesis are the same harmonics in two directions: one builds a "
-            "waveform out of them, the other takes them away.",
+            "A sample rate must be more than twice the highest frequency present, or the top of the "
+            "band folds back as aliasing. 44.1 kHz caps it at 22.05 kHz; 96 kHz lifts the limit to 48 "
+            "kHz so the anti-alias filter has room.",
+            "Decibels are a log scale: +6 dB is about double the voltage and +20 dB ten times, while "
+            "the ear needs about +10 dB to hear twice as loud - so doubling an amp's power buys 3 dB "
+            "that barely registers.",
+            "16-bit audio has 65,536 levels and about 96 dB of theoretical signal-to-noise, 24-bit "
+            "about 144 dB - 6 dB per extra bit. That 96 dB assumes a full-scale sine; leave 20 dB of "
+            "headroom and 76 dB is what is left.",
+            "Dither adds a little noise on purpose so quantization error becomes unrelated hiss "
+            "instead of distortion tied to the signal. The floor rises slightly, and a fade stops "
+            "gritting to a halt on one level.",
+            "Filter slope: 12 dB/oct is second order, 24 dB/oct fourth - each octave below the cutoff "
+            "falls by that much more. Steeper cuts cleaner but rotates phase more, and a brick wall "
+            "rings.",
+            "Resonance is the filter lifting energy around its cutoff; wound up, the feedback "
+            "self-oscillates and the filter becomes a sine oscillator. The peak follows the cutoff, "
+            "so sweeping it sounds like singing.",
+            "What the DX7 calls FM is really phase modulation. PM leaves the carrier's average "
+            "frequency alone, so the pitch holds steadier than true FM. A bigger index widens the "
+            "sidebands without moving the fundamental.",
+            "A wavetable is single-cycle frames plus interpolation between them. Playback rate is "
+            "decoupled from pitch, so one table plays any note; a modulator moves the frame, so a "
+            "sweep warps the shape, not the note.",
+            "A sawtooth's harmonics fall as 1/n, a square has only odd ones, a triangle as 1/n "
+            "squared with alternating sign. Timbre is that recipe; fast decay reads round, a missing "
+            "even series reads hollow.",
+            "Phase is inaudible on one oscillator, but two at the same frequency in opposite phase "
+            "cancel - many thin patches start here. Hence unison wants enough detune, or a random "
+            "start phase per voice.",
+            "96 kHz's extra bandwidth feeds the processing chain and its filters, not the ear, which "
+            "stops near 20 kHz. Its job is headroom: distortion makes new highs, and the higher rate "
+            "keeps them from folding back.",
+            "Additive and subtractive synthesis are the same harmonics read two ways: one builds a "
+            "waveform from them, one takes them away. Additive sets all harmonics at CPU cost; "
+            "subtractive edits a band with a filter.",
             "Aliasing can be a timbre: a deliberately undersampled digital waveform grows inharmonic "
-            "partials, which is much of the 1980s digital sound.",
-            "Oversampling is the synth's own insurance: oscillators and distortion run at 2x or 4x and "
-            "come back down at the output, pushing aliasing out of hearing.",
+            "partials, much of the 1980s digital sound. The DX7's non-integer operator ratios went "
+            "that way too.",
+            "Oversampling is the synth's insurance: oscillators and distortion run at 2x or 4x and "
+            "come back down at the output, pushing aliasing out of hearing. It costs CPU, and the "
+            "decimation filter must be steep enough.",
             "44.1 kHz was not calculated but borrowed from video tape: PAL's 50 fields a second, 294 "
             "usable lines and 3 samples a line make exactly 44,100, and NTSC's 245 x 60 x 3 lands on the "
             "same number.",
