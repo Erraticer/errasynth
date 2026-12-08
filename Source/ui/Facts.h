@@ -129,25 +129,25 @@ namespace facts
                 utf8 ("混叠也可以当音色用：故意欠采样的数字波形会产生非谐波分量，八十年代的「数码味」不少是这么来的。"),
                 utf8 ("过采样是合成器内部的保险：振荡器和失真跑在 2x/4x 采样率上，出口再降回宿主采样率，把混叠推到听不见的位置。"),
                 utf8 ("44.1 kHz 不是算出来的，是从录像机借来的：PAL 制式每秒 50 场、每场 294 行、每行 3 个采样，乘起来正好 44100；NTSC 的 245×60×3 落在同一个数上，所以同一条母带能在两种制式的机器上跑，CD 后来直接沿用了它。"),
-                utf8 ("FFT 的频率分辨率等于采样率除以点数，也等于窗长的倒数：48 kHz 下 1024 点只能分辨 46.9 Hz，低频几个音会糊成一片；想看清单个低音只能加长窗，代价是时间上更模糊。"),
-                utf8 ("缓冲 256 个采样在 48 kHz 下就是 5.3 ms 延迟；声音在空气里 1 ms 走 34 cm，所以调缓冲其实是在调「你离音箱多远」——演出时它决定你能不能跟着自己的声音弹。"),
-                utf8 ("人耳在 2 到 5 kHz 最灵敏、低频和高频两端都迟钝，所以同样的声压级，中高频听着更响；等响曲线把「每个频段要多响才一样响」画成一张图，小音量下低频要额外抬很多。"),
-                utf8 ("一个响的声音会盖住频率邻近、电平更低的成分，离得越远盖得越少；MP3 和 AAC 删掉的正是这些听不见的部分，所以能把文件压到十分之一，混音里「被埋掉」的乐器也是同一回事。"),
-                utf8 ("三个 dB 各量各的：dBFS 是离满刻度还剩多少余量，过 0 就削波；LUFS 是整段节目的人耳响度，流媒体按它做统一；dB SPL 是空气压力，监听大约在 97 dB 上下。它们之间不能直接换算。"),
-                utf8 ("正弦波的峰值比 RMS 高 3 dB，方波两者相等，三角波差 4.8 dB；所以同样的 RMS 并不一样响，而 RMS 相同的两段素材峰值可能差很远——限制器盯的是峰值，耳朵听的是 RMS。"),
-                utf8 ("两路完全相同的信号相加是 +6 dB，互不相关的噪声相加只有 +3 dB：电压相加得 6 dB，功率相加得 3 dB；所以两层完全一样的音色只是变响，两层略有差别的音色才变厚。"),
-                utf8 ("白噪声每个频率上的能量相同，粉噪声每倍频程降 3 dB，棕噪声降 6 dB；能量分布不同，听感也不同，所以粉噪更像雨、常用来试电平，白噪更像嘶声、常用来扫频响。"),
-                utf8 ("同一信号延迟几毫秒再混回来，会在 1/延迟 的整数倍上出现峰和谷，频响像梳子；延迟越短梳齿越宽，几毫秒的梳状就是「金属感」的来源，更短且被调制的延迟就是 flanger。"),
-                utf8 ("RT60 是声音衰减 60 dB 所需的时间，也是混响插件上 decay 旋钮的真身：大教堂能到 8 秒以上，小房间不到 0.3 秒；选 60 dB 只是因为它正好相当于能量降到千分之一。"),
-                utf8 ("线性相位滤波器对所有频率延迟相同、相位不失真，代价是冲激响应左右对称，声音到来之前就开始预振铃；低频切得越狠预振铃越长，所以母带上的陡峭低切常改用最小相位。"),
-                utf8 ("线性插值本身就是个低通，高频按 sinc² 掉下去，所以只用线性插值的波表听上去发闷；sinc 插值才接近理论重建，代价是每个采样要算一整排系数，多数合成器落在两者之间。"),
-                utf8 ("谐波失真在基频的整数倍上加能量，单个音就能产生，听感是「变亮」；互调失真在和频与差频上加，必须两个音一起过非线性，听感是「糊」——所以失真器弹单音和弹和弦像两台机器。"),
-                utf8 ("对称的软削波（比如 tanh）只产生奇次谐波，听感偏方、偏硬；想要偶次谐波，曲线得上下不对称，很多「胆味」就是这么加的；而硬削波产生的是一整片高次谐波，所以更脏。"),
-                utf8 ("任何周期波形都能拆成一堆正弦，每根正弦是一根谐波、频率是基频的整数倍；正弦本身是唯一没有谐波的波形，所以音色说到底就是谐波的配比，滤波做的就是改这个配比。"),
-                utf8 ("方波在 50% 占空比时只有奇次谐波；把脉宽推离中点，偶次谐波才出现、谐波包络整体变宽；所以扫 PWM 时听到的不是音量变化，而是谐波结构在移动。"),
-                utf8 ("环形调制是两个信号相乘，输出只有和频与差频，两个原频率都消失；频率比不和谐时结果也不和谐，所以听感金属、像钟——这也是它做不出「正常的」音色的原因。"),
-                utf8 ("颤音（vibrato）调的是频率，会在基音两侧生出间隔等于调制率的边带；震音（tremolo）调的是振幅，只改音量不改音高。中文常把两者混叫，英文也常混，看旋钮名字才准。"),
-                utf8 ("纯律的五度是 702 音分（3:2 的频率比），十二平均律把它压到 700；每个五度匀出 2 音分，十二个五度绕回来正好是八度，转调才自由——代价是和弦不再像纯律那样「锁死」。"),
+                utf8 ("FFT 的频率分辨率等于采样率除以点数，也等于窗长的倒数：48 kHz 下 1024 点只能分辨 46.9 Hz，低频几个音会糊成一片；想看清单个低音只能加长窗，代价是时间上更模糊。所以频谱仪上低频总比高频粗。"),
+                utf8 ("缓冲 256 个采样在 48 kHz 下就是 5.3 ms 延迟；声音在空气里 1 ms 走 34 cm，所以调缓冲其实是在调「你离音箱多远」——演出时它决定你能不能跟着自己的声音弹。录音时对着监控弹，同一个延迟照样影响手感。"),
+                utf8 ("人耳在 2 到 5 kHz 最灵敏、低频和高频两端都迟钝，所以同样的声压级，中高频听着更响；等响曲线把「每个频段要多响才一样响」画成一张图，小音量下低频要额外抬很多。这就是小音量听歌总觉得没低音的原因。"),
+                utf8 ("一个响的声音会盖住频率邻近、电平更低的成分，离得越远盖得越少；MP3 和 AAC 删掉的正是这些听不见的部分，所以能把文件压到十分之一，混音里「被埋掉」的乐器也是同一回事。把乐器错开频段，通常比调音量更有效。"),
+                utf8 ("三个 dB 各量各的：dBFS 是离满刻度还剩多少余量，过 0 就削波；LUFS 是整段节目的人耳响度，流媒体按它做统一；dB SPL 是空气压力，监听大约在 97 dB 上下。它们之间不能直接换算。换算之前得先问清是哪一把尺。"),
+                utf8 ("正弦波的峰值比 RMS 高 3 dB，方波两者相等，三角波差 4.8 dB；所以同样的 RMS 并不一样响，而 RMS 相同的两段素材峰值可能差很远——限制器盯的是峰值，耳朵听的是 RMS。所以削波表和响度表要分开看。"),
+                utf8 ("两路完全相同的信号相加是 +6 dB，互不相关的噪声相加只有 +3 dB：电压相加得 6 dB，功率相加得 3 dB；所以两层完全一样的音色只是变响，两层略有差别的音色才变厚。unison 的 detune 就是这个道理。"),
+                utf8 ("白噪声每个频率上的能量相同，粉噪声每倍频程降 3 dB，棕噪声降 6 dB；能量分布不同，听感也不同，所以粉噪更像雨、常用来试电平，白噪更像嘶声、常用来扫频响。棕噪声介于两者之间，更像远处的瀑布。"),
+                utf8 ("同一信号延迟几毫秒再混回来，会在 1/延迟 的整数倍上出现峰和谷，频响像梳子；延迟越短梳齿越宽，几毫秒的梳状就是「金属感」的来源，更短且被调制的延迟就是 flanger。flanger 和梳状滤波其实是同一个东西。"),
+                utf8 ("RT60 是声音衰减 60 dB 所需的时间，也是混响插件上 decay 旋钮的真身：大教堂能到 8 秒以上，小房间不到 0.3 秒；选 60 dB 只是因为它正好相当于能量降到千分之一。房间越大、吸音越少，这个数就越大。"),
+                utf8 ("线性相位滤波器对所有频率延迟相同、相位不失真，代价是冲激响应左右对称，声音到来之前就开始预振铃；低频切得越狠预振铃越长，所以母带上的陡峭低切常改用最小相位。预振铃在鼓点上最容易听出来。"),
+                utf8 ("线性插值本身就是个低通，高频按 sinc² 掉下去，所以只用线性插值的波表听上去发闷；sinc 插值才接近理论重建，代价是每个采样要算一整排系数，多数合成器落在两者之间。越接近 sinc，高频越保得住。"),
+                utf8 ("谐波失真在基频的整数倍上加能量，单个音就能产生，听感是「变亮」；互调失真在和频与差频上加，必须两个音一起过非线性，听感是「糊」——所以失真器弹单音和弹和弦像两台机器。这也是失真单块弹和弦要减音的原因。"),
+                utf8 ("对称的软削波（比如 tanh）只产生奇次谐波，听感偏方、偏硬；想要偶次谐波，曲线得上下不对称，很多「胆味」就是这么加的；而硬削波产生的是一整片高次谐波，所以更脏。差别在谐波落在哪，不在谐波有多少。"),
+                utf8 ("任何周期波形都能拆成一堆正弦，每根正弦是一根谐波、频率是基频的整数倍；正弦本身是唯一没有谐波的波形，所以音色说到底就是谐波的配比，滤波做的就是改这个配比。这也是减法合成能力的来源。"),
+                utf8 ("方波在 50% 占空比时只有奇次谐波；把脉宽推离中点，偶次谐波才出现、谐波包络整体变宽；所以扫 PWM 时听到的不是音量变化，而是谐波结构在移动。占空比回到 50%，偶次谐波又消失，扫一遍听感是「空—满—空」。"),
+                utf8 ("环形调制是两个信号相乘，输出只有和频与差频，两个原频率都消失；频率比不和谐时结果也不和谐，所以听感金属、像钟——这也是它做不出「正常的」音色的原因。两个输入换成噪声，输出就是一片金属噪声。"),
+                utf8 ("颤音（vibrato）调的是频率，会在基音两侧生出间隔等于调制率的边带；震音（tremolo）调的是振幅，只改音量不改音高。中文常把两者混叫，英文也常混，看旋钮名字才准。颤音改音高、震音改音量，混了会做错效果。"),
+                utf8 ("纯律的五度是 702 音分（3:2 的频率比），十二平均律把它压到 700；每个五度匀出 2 音分，十二个五度绕回来正好是八度，转调才自由——代价是和弦不再像纯律那样「锁死」。所以平均律的三度比纯律宽，听着没那么甜。"),
             };
 
         return juce::StringArray {
@@ -240,7 +240,7 @@ namespace facts
             "come back down at the output, pushing aliasing out of hearing.",
             "44.1 kHz was not calculated but borrowed from video tape: PAL's 50 fields a second, 294 "
             "usable lines and 3 samples a line make exactly 44,100, and NTSC's 245 x 60 x 3 lands on the "
-            "same number, so one master tape ran on machines of either system.",
+            "same number.",
             "FFT resolution is sample rate divided by block size, which is the reciprocal of the window: "
             "1024 points at 48 kHz resolves 46.9 Hz, so bass notes blur together, and a longer window "
             "separates them but smears them in time.",
@@ -252,11 +252,10 @@ namespace facts
             "match, and at low volume the bass needs a lot.",
             "A loud tone hides quieter components close to it in frequency, and the hiding weakens with "
             "distance; MP3 and AAC delete exactly those masked parts, which is how they reach a tenth of "
-            "the size, and the instrument buried in a mix is the same effect.",
+            "the size.",
             "Three dB scales measure different things: dBFS is headroom below full scale and 0 is the "
-            "clip point, LUFS is perceived loudness over a whole programme and is what streaming "
-            "normalises, dB SPL is air pressure, where monitoring sits near 97. None converts into "
-            "another.",
+            "clip point, LUFS is perceived loudness and what streaming normalises to, dB SPL is air "
+            "pressure. None converts into another.",
             "A sine peaks 3 dB above its RMS, a square peaks level with it and a triangle 4.8 dB above, "
             "so equal RMS is not equal loudness and two files at the same RMS can peak far apart: a "
             "limiter watches peaks, the ear hears RMS.",
@@ -274,16 +273,15 @@ namespace facts
             "because it is one thousandth of the energy.",
             "A linear-phase filter delays every frequency equally and leaves phase intact, but its "
             "symmetric impulse pre-rings before the sound arrives; the harder the low cut the longer the "
-            "ring, which is why mastering often picks minimum phase instead.",
+            "ring.",
             "Linear interpolation is a low-pass in disguise, drooping as sinc squared, so a wavetable "
             "played through it sounds dull; sinc interpolation is the near-ideal rebuild but costs a row "
-            "of coefficients per sample, so most synths land between the two.",
+            "of coefficients per sample.",
             "Harmonic distortion adds energy at whole multiples of one input and needs a single tone, "
             "which reads as brighter; intermodulation adds sums and differences and needs two, which "
-            "reads as mud, so a distortion pedal sounds like two machines on a lead and on a chord.",
+            "reads as mud.",
             "A symmetric soft clip such as tanh makes odd harmonics only, which reads square and hard; "
-            "even harmonics need a curve that is not the same above and below, which is how a lot of tube "
-            "flavour is added, while a hard clip spreads high harmonics and sounds dirtier.",
+            "even ones need a curve that differs above and below, which is how tube flavour is added.",
             "Every periodic waveform is a stack of sines, one per harmonic at a whole multiple of the "
             "fundamental; the sine is the only shape with no harmonics of its own, so timbre is the "
             "recipe of them, and filtering edits that recipe.",
@@ -297,8 +295,7 @@ namespace facts
             "the note; tremolo modulates amplitude and only moves the level. Both languages swap the "
             "names, so the knob label is the only guide.",
             "A just fifth is 702 cents, the 3:2 ratio, and twelve-tone equal temperament spends 2 of them "
-            "on every fifth so twelve of them close the octave exactly; that buys free modulation at the "
-            "cost of chords no longer locking as they do in just intonation.",
+            "on every fifth so twelve of them close the octave exactly, the price of free modulation.",
         };
     }
 
