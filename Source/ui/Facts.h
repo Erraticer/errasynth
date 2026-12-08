@@ -148,6 +148,23 @@ namespace facts
                 utf8 ("环形调制是两个信号相乘，输出只有和频与差频，两个原频率都消失；频率比不和谐时结果也不和谐，所以听感金属、像钟——这也是它做不出「正常的」音色的原因。两个输入换成噪声，输出就是一片金属噪声。"),
                 utf8 ("颤音（vibrato）调的是频率，会在基音两侧生出间隔等于调制率的边带；震音（tremolo）调的是振幅，只改音量不改音高。中文常把两者混叫，英文也常混，看旋钮名字才准。颤音改音高、震音改音量，混了会做错效果。"),
                 utf8 ("纯律的五度是 702 音分（3:2 的频率比），十二平均律把它压到 700；每个五度匀出 2 音分，十二个五度绕回来正好是八度，转调才自由——代价是和弦不再像纯律那样「锁死」。所以平均律的三度比纯律宽，听着没那么甜。"),
+                // -- DAW 内部：格式、延迟、离线渲染 ---------------------------
+                utf8 ("VST3、AU、AAX 是三家的规矩：VST3 属 Steinberg，2008 年；AU 是苹果 2002 年随 OS X 10.2 进系统的；AAX 是 Avid 2011 年为 64 位 Pro Tools 造的。厂商只好同时发三份——Logic 吃 AU，Pro Tools 吃 AAX。"),
+                utf8 ("插件都得报自己延迟多少采样，宿主把一条链上的延迟加起来，再给别的轨道垫上同样长，轨与轨才齐。Pro Tools 的补偿上限是 16383 个采样，48 kHz 下约 341 ms，早年 TDM 只有 4096。链子长过这个数就错位。"),
+                utf8 ("Windows 早年做不了软音源：音频得先过系统混音器，延迟几百毫秒，按下到出声要等半拍。Steinberg 1997 年搞 ASIO，让宿主绕开混音器自己跟驱动说话，压到几毫秒。Mac 的 Core Audio 一开始就低延迟，没这段黑历史。"),
+                utf8 ("混音总线上推过头不会削顶，因为 32 位浮点里 24 位是尾数、8 位是指数，动态范围远超 0 dBFS。代价落在出口：声卡还是定点，超出的部分一到那儿就硬切。浮点救的是中间那几十级，出口那一关不归它管。"),
+                utf8 ("44.1 kHz 和 48 kHz 的比是 160:147，除不尽，互转时每个采样都得重新插值算一遍，靠多相滤波器。整数倍就省事：44.1 到 88.2 只是补零再滤一次。所以两种采样率的工程混在一起，会多出一层你看不见的损耗。"),
+                utf8 ("流媒体不看你的表推多高，只看整段的平均响度：Spotify 和 YouTube 一律拉到 -14 LUFS，Apple Music 拉到 -16，EBU R128 2010 年给广播定的是 -23。把母带硬推到 -9 只是白推，平台照压不误，压掉的是你自己那点动态。"),
+                utf8 ("表上停在 0 dBFS，不等于波形就到顶了：采样点之间连出来的曲线还能更高，转成 MP3 之后更明显，于是有了真峰值这个指标，拿 4 倍过采样去估。母带留 -1 dBTP，那 1 dB 是留给编码器的余量。"),
+                utf8 ("MIDI 时钟每四分音符发 24 个脉冲，这数是抄 DIN sync 的：Roland 当年用 24，Korg 用 48，最后 24 赢了。120 BPM 下一个脉冲 20.8 ms，靠它排细微的律动不够用，宿主内部干脆改用采样级时间戳，MIDI 时钟只留给硬件。"),
+                utf8 ("导出（bounce、freeze）不走实时时钟，能快几十倍，一张专辑几分钟就冻完。但有些东西它等不了：硬件插入要真实走一遍 AD/DA，带随机或反馈的插件离线跑出来和实时不一样。离线渲染和实时导出不能当同一个结果用。"),
+                utf8 ("老格式的插件按音频块收参数：一块 256 采样，48 kHz 下是 5.3 ms 才动一次，扫滤波器时声音是一级一级跳下去的。VST3 才把参数改到采样级、还带斜坡。同一个滤波器换了格式听着更顺，原因就在这。"),
+                utf8 ("量化是把音符吸到最近的格点，1/16 的格子是四分之一个拍。三连音不在格子里，它把一个拍劈成三份，落点 66.7%。swing 反过来，把后半拍往后推，常见 54% 到 58%，推过头就听着像三连音了。"),
+                utf8 ("宿主启动时要扫一遍插件目录，每颗都得真的实例化一次才知道它有哪些参数。一颗写坏的插件能把整轮扫描挂住，所以现在都扔进独立进程里去扫，崩也只崩那一颗。装完在宿主里找不到，先查路径，多半不是插件本身的事。"),
+                utf8 ("Pro Tools 的前身是 1989 年 1 月的 Sound Tools：Mac 上两轨，靠一张只焊了一颗摩托罗拉 56001 的卡做均衡、淡变和变速，广告词是「第一个不用磁带的录音室」。四轨的 Pro Tools 要到 1991 年 6 月，卖 6000 美元。"),
+                utf8 ("Live 1.0 在 2001 年 10 月 30 日发布，只会干一件事：触发音频 loop，连 MIDI 都不收，要等到 2004 年的 Live 4。Session 和 Arrangement 两个视图第一版就在，二十来年过去骨架没换，改的全是细节。"),
+                utf8 ("REAPER 的作者 Justin Frankel 就是写 Winamp 和 Gnutella 的那个人。Cockos 2004 年成立，2005 年 12 月首发，安装包十几 MB，试用给满 60 天而不是砍功能，后来还做到了 Linux 上，也没加密狗。"),
+                utf8 ("Ableton 2016 年随 Live 9.6 放出 Link，做法反常：不设主时钟，也不走 MIDI。局域网里各设备自己算拍点和相位，谁按播放都行，改速度全体跟着，掉一台不影响别人。SDK 免费，一堆别的 App 也就接上了。"),
             };
 
         return juce::StringArray {
@@ -337,6 +354,55 @@ namespace facts
             "knob label is the only guide.",
             "A just fifth is 702 cents, the 3:2 ratio, and twelve-tone equal temperament spends 2 of them "
             "on every fifth so twelve of them close the octave exactly, the price of free modulation.",
+            // -- inside a DAW: formats, latency, rendering ----------------------
+            "Three formats exist because the host decides: VST3 is Steinberg's from 2008, AU arrived "
+            "with OS X 10.2, AAX is Avid's 64-bit format from 2011. Logic will not load VST, Pro Tools "
+            "will not load AU.",
+            "Every plugin reports its own latency, and the host pads other tracks by the sum of a "
+            "chain's delays - that is delay compensation. Pro Tools caps it at 16,383 samples, 341 ms "
+            "at 48 kHz; TDM managed only 4,096.",
+            "Before ASIO, Windows audio crossed the system mixer and cost hundreds of ms. Steinberg's "
+            "ASIO, from 1997, let the host talk to the driver directly, down to a few ms. Core Audio "
+            "never needed it.",
+            "A 32-bit float has a 24-bit mantissa and an 8-bit exponent, so a mix bus keeps going "
+            "past 0 dBFS and nothing clips mid-chain. It is not free: the converter returns to fixed "
+            "point and cuts what is above full scale.",
+            "44.1 and 48 kHz sit at 160:147, not a whole number, so converting means recomputing "
+            "every sample through a polyphase filter. 44.1 to 88.2 just inserts zeros and filters. "
+            "Mixing both rates adds a stage.",
+            "LUFS averages loudness on a hearing-weighted curve; EBU R128 set broadcast to -23 LUFS "
+            "in 2010. Spotify and YouTube normalize to -14, Apple Music to -16. A master at -9 just "
+            "gets turned down.",
+            "0 dBFS on a meter is not the waveform's peak: the curve between samples can go higher. "
+            "That is true peak, estimated at 4x oversampling, and masters leave -1 dBTP as lossy "
+            "codecs push peaks up.",
+            "MIDI clock sends 24 pulses per quarter note, inherited from DIN sync: Roland ran 24, "
+            "Korg 48, and 24 won. At 120 BPM a pulse lands every 20.8 ms, too coarse for groove, so "
+            "hosts time in samples.",
+            "Offline rendering ignores the real-time clock and runs far faster, so an album freezes "
+            "in minutes. But it cannot wait: hardware inserts need the AD/DA trip, and plugins with "
+            "randomness do not match.",
+            "Older plugins receive parameter values per audio block - 256 samples is a 5.3 ms stair "
+            "step you hear on a sweep. VST3 made it sample-accurate and ramped, so the same filter "
+            "really is smoother.",
+            "Quantize pulls notes onto a grid: a 1/16 note is a quarter of a beat. Triplets split a "
+            "beat in three, at 66.7%. Swing pushes the second half later, usually 54% to 58%, and "
+            "beyond that it reads as triplets.",
+            "A host instantiates every plugin once at launch to learn its parameters, and one broken "
+            "plugin can hang the whole scan - so modern hosts scan in a separate process. A missing "
+            "plugin is usually a path problem.",
+            "Pro Tools began as Sound Tools in January 1989: two tracks on a Mac, one Motorola 56001 "
+            "doing EQ, fades and pitch-preserving stretch. The first Pro Tools, June 1991, reached "
+            "four tracks for $6,000.",
+            "Live 1.0 shipped on 30 October 2001 with one job: triggering audio loops. It had no MIDI "
+            "- that came with Live 4 in 2004. Both views were there from version one; that skeleton "
+            "has not changed.",
+            "REAPER comes from Justin Frankel, author of Winamp and Gnutella; Cockos formed in 2004, "
+            "first release December 2005. It offers 60 days of full features instead of a crippled "
+            "demo, in a tiny installer.",
+            "Ableton shipped Link with Live 9.6 in 2016: no MIDI clock, no master clock, no host. "
+            "Devices on the network share one beat and phase, anyone can start or stop, and a tempo "
+            "change reaches all of them.",
         };
     }
 
