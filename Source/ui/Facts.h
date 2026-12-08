@@ -128,6 +128,26 @@ namespace facts
                 utf8 ("相加合成与减法合成是同一套谐波的两个方向：一个从谐波搭出波形，一个从复杂波形里筛掉谐波。"),
                 utf8 ("混叠也可以当音色用：故意欠采样的数字波形会产生非谐波分量，八十年代的「数码味」不少是这么来的。"),
                 utf8 ("过采样是合成器内部的保险：振荡器和失真跑在 2x/4x 采样率上，出口再降回宿主采样率，把混叠推到听不见的位置。"),
+                utf8 ("44.1 kHz 是从录像机借来的：PAL 每秒 50 场、每场 294 行、每行 3 个采样，正好 44100；NTSC 的 245×60×3 也撞到同一个数，所以两种制式都能用。"),
+                utf8 ("FFT 的频率分辨率等于采样率除以点数，和窗长绑在一起：48 kHz 下 1024 点只能分辨 46.9 Hz，低频几个音会糊成一片，想看清低音得加长窗。"),
+                utf8 ("缓冲 256 个采样、48 kHz 下就是 5.3 ms 延迟；声音在空气里 1 ms 走 34 cm，所以选缓冲大小其实是在选「你离音箱多远」。"),
+                utf8 ("人耳在 2 到 5 kHz 最灵敏、两端都迟钝，所以同样的声压级，中高频听着更响；等响曲线把「要多响才一样响」画成了一张图。"),
+                utf8 ("一个响的声音会盖住频率邻近、电平更低的成分，离得越远盖得越少；MP3 和 AAC 删掉的正是这些听不见的部分，所以才敢把文件压到十分之一。"),
+                utf8 ("三个 dB 各量各的：dBFS 是离满刻度还剩多少余量，过 0 就削波；LUFS 是整段节目的人耳响度；dB SPL 是空气压力。它们之间不能直接换算。"),
+                utf8 ("正弦波的峰值比 RMS 高 3 dB，方波两者相等，三角波差 4.8 dB；所以同样的 RMS 并不一样响，而 RMS 相同的两段素材峰值可能差很远。"),
+                utf8 ("两路完全相同的信号相加是 +6 dB，互不相关的噪声相加只有 +3 dB：电压相加得 6 dB，功率相加得 3 dB，所以一层层叠音色会很快变响。"),
+                utf8 ("白噪声每个频率上的能量相同，粉噪声每倍频程降 3 dB，棕噪声降 6 dB；所以粉噪听起来更平、更像雨声，白噪更像嘶声。"),
+                utf8 ("同一信号延迟几毫秒再混回来，会在 1/延迟 的整数倍上出现峰和谷，频响像梳子；延迟越短梳齿越宽，几毫秒的梳状就是「金属感」的来源。"),
+                utf8 ("RT60 是声音衰减 60 dB 所需的时间，也是混响插件上 decay 旋钮的真身；大教堂能到 8 秒以上，小房间不到 0.3 秒。"),
+                utf8 ("线性相位滤波器对所有频率延迟相同、相位不失真，代价是冲激响应左右对称，声音到来之前就开始预振铃；低频切得越狠，预振铃越长。"),
+                utf8 ("线性插值本身就是个低通，高频按 sinc² 先掉下去，所以只用线性插值的波表听上去发闷；sinc 插值才接近理论上的理想重建。"),
+                utf8 ("谐波失真在基频的整数倍上加能量，单个音就能产生；互调失真在和频与差频上加，必须两个音一起过非线性——所以失真器弹和弦会糊。"),
+                utf8 ("对称的软削波（比如 tanh）只产生奇次谐波，听感偏方、偏硬；想要偶次谐波，曲线得上下不对称，很多「胆味」就是这么加的。"),
+                utf8 ("任何周期波形都能拆成一堆正弦，每根正弦是一根谐波；正弦本身是唯一没有谐波的波形，所以音色说到底就是谐波的配比。"),
+                utf8 ("方波在 50% 占空比时只有奇次谐波；把脉宽推离中点，偶次谐波才出现、谐波包络整体变宽——这就是 PWM 音色随脉宽变的机制。"),
+                utf8 ("环形调制是两个信号相乘，输出只有和频与差频，两个原频率都消失；频率比不和谐时结果也不和谐，所以听感金属、像钟。"),
+                utf8 ("颤音（vibrato）调的是频率，会在基音两侧生出间隔等于调制率的边带；震音（tremolo）调的是振幅。中文常混叫，英文也常混。"),
+                utf8 ("纯律的五度是 702 音分（3:2 的频率比），十二平均律把它压到 700；每个五度匀出 2 音分，十二个五度绕回来正好是八度，转调才自由。"),
             };
 
         return juce::StringArray {
@@ -229,6 +249,55 @@ namespace facts
             "inharmonic partials, which is much of the 1980s digital sound.",
             "Oversampling is the synth's own insurance: oscillators and distortion run at 2x "
             "or 4x and come back down at the output, pushing aliasing out of hearing.",
+                "44.1 kHz was borrowed from video tape, not calculated: PAL's 50 fields x 294 lines x 3 "
+                "samples makes exactly 44,100, and NTSC's 245 x 60 x 3 lands on the same number.",
+                "FFT resolution is sample rate divided by block size: 1024 points at 48 kHz resolves 46.9 "
+                "Hz, so bass notes blur into one, and a longer window is the only way to pull them apart.",
+                "A 256-sample buffer at 48 kHz is 5.3 ms of latency, and sound covers 34 cm in a "
+                "millisecond - so choosing a buffer size is really choosing how far away the speakers sit.",
+                "The ear is most sensitive around 2 to 5 kHz and duller at both ends, so equal sound "
+                "pressure does not sound equally loud; equal-loudness contours plot how much louder each "
+                "band must be to match.",
+                "A loud tone hides quieter components close to it in frequency, and the hiding weakens with "
+                "distance; MP3 and AAC delete exactly those masked parts, which is how they shrink a file "
+                "tenfold.",
+                "Three dB scales measure different things: dBFS is headroom below full scale and 0 is the "
+                "clip point, LUFS is perceived loudness over a programme, dB SPL is air pressure. None "
+                "converts into another.",
+                "A sine peaks 3 dB above its RMS, a square peaks level with it and a triangle 4.8 dB above, "
+                "so equal RMS does not sound equally full, and two files at the same RMS can peak far "
+                "apart.",
+                "Two identical signals sum to +6 dB; two uncorrelated ones only +3 dB, because identical "
+                "voltages add while independent powers do - which is why stacking layers gets loud fast.",
+                "White noise carries equal energy per hertz, pink falls 3 dB per octave and brown 6 dB; "
+                "that is why pink sounds even and rain-like while white reads as hiss.",
+                "Delay a signal a few milliseconds, mix it back, and peaks and notches appear every 1/delay "
+                "- a comb. The shorter the delay the wider the teeth, which is where the metallic tone "
+                "comes from.",
+                "RT60 is the time a sound takes to fall 60 dB, and it is the number behind the decay knob "
+                "on every reverb: a cathedral runs past 8 seconds, a small room under 0.3.",
+                "A linear-phase filter delays every frequency equally and keeps phase intact, but its "
+                "symmetric impulse pre-rings before the sound arrives; the harder the low cut, the longer "
+                "that pre-ring.",
+                "Linear interpolation is a low-pass in disguise - its response droops as sinc squared - so "
+                "a wavetable played through it sounds dull; sinc interpolation is the near-ideal rebuild.",
+                "Harmonic distortion adds energy at whole multiples of one input and needs only one tone; "
+                "intermodulation adds sums and differences and needs two - which is why a distorted chord "
+                "turns to mud.",
+                "A symmetric soft clip such as tanh generates odd harmonics only, which reads square and "
+                "hard; even harmonics need an asymmetric curve, which is how a lot of tube flavour gets "
+                "added.",
+                "Every periodic waveform is a stack of sines, one per harmonic; the sine is the only shape "
+                "with no harmonics of its own, so timbre is nothing but the recipe of them.",
+                "A square at 50% duty has odd harmonics only; push the width off centre and even ones "
+                "appear while the whole envelope widens - the mechanism behind PWM timbre.",
+                "Ring modulation multiplies two signals and keeps only their sum and difference, both "
+                "originals gone; an inharmonic ratio gives an inharmonic result, which is the bell-like "
+                "metallic sound.",
+                "Vibrato modulates frequency and grows sidebands spaced by the modulation rate either side "
+                "of the note; tremolo modulates amplitude. The names get swapped in both languages.",
+                "A just fifth is 702 cents, the 3:2 ratio; twelve-tone equal temperament spends 2 of them "
+                "on every fifth so twelve of them close the octave exactly - the price of free modulation.",
         };
     }
 
