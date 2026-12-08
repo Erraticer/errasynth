@@ -84,35 +84,35 @@ namespace facts
         if (lang == "zh")
             return juce::StringArray {
                 // -- 本构建（每条都以「在 ErraSynth 里」开口）----------------
-                utf8 ("在 ErraSynth 里，852 个控制项都能按名字从控制口调用，整套 patch 可以不碰界面搭出来：建振荡器、连矩阵、存预设都是控制口的活，名字也不认界面位置，没打开的面板照样调得到。"),
-                utf8 ("在 ErraSynth 里，Serum 1 和 Serum 2 的预设可以直接导入；两代容器都没加密，映射来自开源的 serum2vital。进来的是参数树不是采样，所以每个旋钮都还能接着拧。"),
-                utf8 ("在 ErraSynth 里，波表存成 .errawt，一个逐帧的容器；浏览器也读 .vitaltable 和 .wav，三种格式进来后走同一个波表引擎，所以换格式不用担心音色跟着变样。"),
-                utf8 ("在 ErraSynth 里，界面按 1060×701 逻辑像素排版，缩放五档（75% 到 200%）。缩放改的是整幅画布而不是重排布局，所以两头的控件关系一模一样，只有像素多寡。"),
-                utf8 ("在 ErraSynth 里，两个滤波器没有串/并联开关。信号走法由调制矩阵决定：要串联就把第一级的输出写进第二级的输入，滤波器只负责声音本身。"),
-                utf8 ("在 ErraSynth 里，底部键盘直接驱动引擎、不经过宿主，所以在没有键盘的宿主里也能弹。它走的是和 MIDI 输入同一条 note 通路，力度和滑音一样响应。"),
-                utf8 ("在 ErraSynth 里，吉祥物 Bobo 和 Pip 都是磁盘上的图片文件夹；加第三个角色只需加一个文件夹，不用改代码、也不用等新版本，换一套图就是换一个角色。"),
-                utf8 ("在 ErraSynth 里，Glide 默认关闭（portamento time 为 -10）；force 关闭时，只在按住第一个键期间滑音。这个参数是 log2 秒刻度，每加 1 时值翻倍。"),
-                utf8 ("在 ErraSynth 里，AI 页要用键盘必须先获得许可，开关在 SETTINGS；关掉后它仍能读 patch，只是不发声。许可管的是能不能按键，读参数和改参数从来不受它限制。"),
-                utf8 ("在 ErraSynth 里，目前只发布 Windows 版；macOS 能编译但不发布，Linux 未测试。所以落点只有 exe、VST3 和 VST 三种，没有 AU，也没有 Linux 的 .so。"),
-                utf8 ("在 ErraSynth 里，控制口对每个参数名接受三种拼写；拼错时返回 did you mean 提示，而不是空响应。下划线、空格和大小写都会被折掉，cut off 和 cut_off 是同一个名字。"),
-                utf8 ("在 ErraSynth 里，滚轮在连续参数上走 1%、在整数参数上走一格，所以 TRANSPOSE 能停在中间值、做出微分音。拖拽是粗调，滚轮留给最后一位。"),
-                utf8 ("在 ErraSynth 里，Standalone 启动时不会自动打开 MIDI 输入，要到 SETTINGS 里选一个；这是故意的，机器上插着好几个控制器时，自动挑一个常常挑错。"),
-                utf8 ("在 ErraSynth 里，MPE 开启时弯音 ±48 半音、关闭时 ±2；开关在 SYSTEM 卡片，范围旋钮在 TUNING 卡片，范围可以在 1 到 96 之间调。"),
-                utf8 ("在 ErraSynth 里，导入失败时撤销箭头旁会显示 FAILED 或 PARTIAL，点它能看缺哪个采样；FAILED 是一条都没进来，PARTIAL 是进来了一部分。"),
-                utf8 ("在 ErraSynth 里，二进制里没有 Xfer 的代码：Serum 映射来自开源 serum2vital，引擎是 vital 的 GPLv3 fork，所以这个 build 可以公开源码。"),
+                utf8 ("在 ErraSynth 里，852 个控制项都能按名字从控制口调用，整套 patch 可以不碰界面搭出来：建振荡器、连矩阵、存预设都是控制口的活，名字不认界面位置，没打开的面板照样调得到。脚本、AI 页和外部工具用的是同一套名字。"),
+                utf8 ("在 ErraSynth 里，Serum 1 和 Serum 2 的预设可以直接导入；两代容器都没加密，映射来自开源的 serum2vital。进来的是参数树不是采样，所以每个旋钮都还能接着拧，容器没加密，解出来就是一张能看的参数表。"),
+                utf8 ("在 ErraSynth 里，波表存成 .errawt，一个逐帧的容器；浏览器也读 .vitaltable 和 .wav，三种格式进来后走同一个波表引擎，所以换格式不用担心音色跟着变样。自家格式存帧序列，导入别人的表时先转成帧再扫。"),
+                utf8 ("在 ErraSynth 里，界面按 1060×701 逻辑像素排版，缩放五档（75% 到 200%）。缩放改的是整幅画布而不是重排布局，所以两头的控件关系一模一样，只有像素多寡，把窗口放到 4K 上就调 200%，回到笔记本就是 75%。"),
+                utf8 ("在 ErraSynth 里，两个滤波器没有串/并联开关。信号走法由调制矩阵决定：要串联就把第一级的输出写进第二级的输入，要并联就让两路各走各的混音；走法跟着 patch 一起存，同一个滤波器既能当第二级也能单独一路。"),
+                utf8 ("在 ErraSynth 里，底部键盘直接驱动引擎、不经过宿主，所以在没有键盘的宿主里也能弹。它走的是和 MIDI 输入同一条 note 通路，力度和滑音一样响应，宿主没有虚拟键盘时这是唯一能把音弹出来的地方。"),
+                utf8 ("在 ErraSynth 里，吉祥物 Bobo 和 Pip 都是磁盘上的图片文件夹；加第三个角色只需加一个文件夹，不用改代码、也不用等新版本，图片换了下次启动就换人，不用碰 C++ 也不用重新编译，社区自己也能加角色。"),
+                utf8 ("在 ErraSynth 里，Glide 默认关闭（portamento time 为 -10）；force 关闭时，只在按住第一个键期间滑音。这个参数是 log2 秒刻度，每加 1 时值翻倍，-10 到 -9 就是 1 毫秒到 2 毫秒，推满一格滑音更长。"),
+                utf8 ("在 ErraSynth 里，AI 页要用键盘必须先获得许可，开关在 SETTINGS；关掉后它仍能读 patch，只是不发声。许可管的是能不能按键，读参数和改参数从来不受它限制，可以先让它分析，再决定要不要放开键盘。"),
+                utf8 ("在 ErraSynth 里，目前只发布 Windows 版；macOS 能编译但不发布，Linux 未测试。所以落点只有 exe、VST3 和 VST 三种，没有 AU，也没有 Linux 的 .so，换平台不是移植一句话的事，宿主都得单独验。"),
+                utf8 ("在 ErraSynth 里，控制口对每个参数名接受三种拼写；拼错时返回 did you mean 提示，而不是空响应。下划线、空格和大小写都会被折掉，cut off 和 cut_off 是同一个名字，折完撞名时宁可报错也不猜。"),
+                utf8 ("在 ErraSynth 里，滚轮在连续参数上走 1%、在整数参数上走一格，所以 TRANSPOSE 能停在中间值、做出微分音。拖拽是粗调，滚轮留给最后一位，停在半音之间，音高就不是十二平均律了，需要纯律时这是唯一能落地的旋钮。"),
+                utf8 ("在 ErraSynth 里，Standalone 启动时不会自动打开 MIDI 输入，要到 SETTINGS 里选一个；这是故意的，机器上插着好几个控制器时，自动挑一个常常挑错，它会随插拔顺序变，你以为在弹 A 其实在弹 B。"),
+                utf8 ("在 ErraSynth 里，MPE 开启时弯音 ±48 半音、关闭时 ±2；开关在 SYSTEM 卡片，范围旋钮在 TUNING 卡片，范围可以在 1 到 96 之间调，每音控制再乘上它才是实际音高，滑音和颤音都在这范围里算。"),
+                utf8 ("在 ErraSynth 里，导入失败时撤销箭头旁会显示 FAILED 或 PARTIAL，点它能看缺哪个采样；FAILED 是一条都没进来，PARTIAL 是进来了一部分，已经进来的照样能用，补上缺的文件重来一次就行。"),
+                utf8 ("在 ErraSynth 里，二进制里没有 Xfer 的代码：Serum 映射来自开源 serum2vital，引擎是 vital 的 GPLv3 fork，所以这个 build 可以公开源码，也敢把它公开；GPL 的边界因此说得清，哪些是自己的、哪些是 fork 来的。"),
                 // -- 更大的音乐软件世界 ------------------------------------
-                utf8 ("FL Studio 的厂商 2025 财年只靠 5 名全职员工做出 4671.6 万欧元收入、3044.1 万净利——终身免费更新是商业自杀的说法早就过时了。"),
-                utf8 ("Cubase 15 内置的 Omnivocal 与 VX-beta 同出一门雅马哈歌声合成技术——后者是随 VOCALOID6 免费附赠的实时 VST3 插件。"),
-                utf8 ("Live 里的字体叫 Ableton Sans，专有字体，Push 2 上首发、Live 10 起进软件。而 Ableton 官网几乎整站用的是 Futura PT。"),
-                utf8 ("2021 年 Ableton 拒绝了 Diplo、Scooter Braun 和 Joshua Kushner 的投资，坚持自己持有自己。Diplo 的评语：非常无政府，非常朋克。"),
-                utf8 ("Auto-Tune 源于午餐桌上的一句玩笑。发明人用地震信号处理找石油近 20 年；1997 年起，同一套数学开始找音准。"),
-                utf8 ("FL Studio 2003 年前叫 FruityLoops，因为 Kellogg's 拿 Froot Loops 麦片挑战商标。改名反而带来了旧名字从没有过的正经名声。"),
-                utf8 ("Bitwig 2009 年由四位前 Ableton 员工在柏林创立。Studio 1.0 等到 2014 年——2022 年还和 u-he 一起写了开源插件格式 CLAP。"),
-                utf8 ("斯坦福最赚钱的专利出自音乐学院：FM 合成，70 年代独家授权给 Yamaha，版税超过 2000 万美元，养出了 DX7。"),
-                utf8 ("MIDI 的第一次公开测试在 1983 年 1 月的 NAMM，一台 Prophet 600 连一台 Roland Jupiter-6。三十年后，两位发明人同获技术格莱美。"),
-                utf8 ("VST 规范 1996 年随 Cubase 3.02 首发，当时只能做效果；到 1999 年 VST 2.0 才收 MIDI，乐器插件从此才有。今天在 DAW 里挂一台合成器，就是从那一版开始的。"),
-                utf8 ("Roland TR-808 于 1980 年上市、标价 1195 美元，只造了约 1.2 万台就在 1983 年停产——因为听着不像真鼓。二手价一度跌破 100 美元，后来成了嘻哈的底色。"),
-                utf8 ("Xfer 的 Serum 于 2014 年发布；六年后 Vital 把完整合成引擎放进免费档位，Serum 2 的多引擎重做则等到 2025 年。"),
+                utf8 ("FL Studio 的厂商 2025 财年只靠 5 名全职员工做出 4671.6 万欧元收入、3044.1 万净利——终身免费更新是商业自杀的说法早就过时了。只要研发人数压得住，卖一次用一辈子并不等于破产。"),
+                utf8 ("Cubase 15 内置的 Omnivocal 与 VX-beta 同出一门雅马哈歌声合成技术——后者是随 VOCALOID6 免费附赠的实时 VST3 插件。宿主里那个会唱的和声，和 VOCALOID 是同一条技术线的两种用法。"),
+                utf8 ("Live 里的字体叫 Ableton Sans，专有字体，Push 2 上首发、Live 10 起进软件。而 Ableton 官网几乎整站用的是 Futura PT。自家硬件先有、软件后补，是这家公司的老习惯：先做实物，再把它的语言搬进屏幕。"),
+                utf8 ("2021 年 Ableton 拒绝了 Diplo、Scooter Braun 和 Joshua Kushner 的投资，坚持自己持有自己。Diplo 的评语：非常无政府，非常朋克。这三个名字在音乐产业里都带着资源，拒绝等于自己押注。"),
+                utf8 ("Auto-Tune 源于午餐桌上的一句玩笑。发明人用地震信号处理找石油近 20 年；1997 年起，同一套数学开始找音准——找油和找音准在数学上是同一件事，都是从含噪信号里估周期，只是把地下几千米换成了人声几十毫秒。"),
+                utf8 ("FL Studio 2003 年前叫 FruityLoops，因为 Kellogg's 拿 Froot Loops 麦片挑战商标。改名反而带来了旧名字从没有过的正经名声：同一套代码，换个名字就被请进了录音棚，而不是只待在卧室里。"),
+                utf8 ("Bitwig 2009 年由四位前 Ableton 员工在柏林创立。Studio 1.0 等到 2014 年——2022 年还和 u-he 一起写了开源插件格式 CLAP。五年才发 1.0，说明这几年在重画底层而不是重画面；CLAP 是把这份底层开放给所有宿主。"),
+                utf8 ("斯坦福最赚钱的专利出自音乐学院：FM 合成，70 年代独家授权给 Yamaha，版税超过 2000 万美元，养出了 DX7。到期之前它是雅马哈独家；这条线的起点，是一个作曲教授想用两个正弦造出铜管和钟。"),
+                utf8 ("MIDI 的第一次公开测试在 1983 年 1 月的 NAMM，一台 Prophet 600 连一台 Roland Jupiter-6。三十年后，两位发明人同获技术格莱美。两个不同厂牌的合成器用一根线对上话，在 1983 年比现在听起来重要得多。"),
+                utf8 ("VST 规范 1996 年随 Cubase 3.02 首发，当时只能做效果；到 1999 年 VST 2.0 才收 MIDI，乐器插件从此才有。今天在 DAW 里挂一台合成器，就是从那一版开始的；之前软件乐器只能独立跑，或者靠 ReWire 这样的旁路接进来。"),
+                utf8 ("Roland TR-808 于 1980 年上市、标价 1195 美元，只造了约 1.2 万台就在 1983 年停产——因为听着不像真鼓。二手价一度跌破 100 美元，后来成了嘻哈的底色。它不像真鼓，恰恰因为那面鼓皮是算出来的，不是敲出来的。"),
+                utf8 ("Xfer 的 Serum 于 2014 年发布；六年后 Vital 把完整合成引擎放进免费档位，Serum 2 的多引擎重做则等到 2025 年。这十二年里界面几乎没变，变的是引擎数量；Vital 开源之后，这套引擎才开始出现在别人的产品里。"),
                 // -- 音频与 DSP 常识 ---------------------------------------
                 utf8 ("采样率必须高于信号里最高频率的两倍，否则高频会折回低频，这叫混叠。44.1 kHz 把上限放在 22.05 kHz，刚好盖住人耳；96 kHz 把上限抬到 48 kHz，是为了让抗混叠滤波器有个缓坡可走。"),
                 utf8 ("分贝是对数刻度：+6 dB 约是电压翻倍，+20 dB 是十倍；人耳觉得「响一倍」要 +10 dB。所以功放功率翻倍只多 3 dB，听着几乎没变；两个音箱灵敏度差 3 dB，功率就得翻倍才补回来。"),
@@ -153,77 +153,89 @@ namespace facts
         return juce::StringArray {
             // -- this build (every line opens with "In ErraSynth") -------------
             "In ErraSynth, all 852 controls can be called by name over the control port - a whole "
-            "patch can be built without touching the window: oscillators, matrix, presets. A name "
-            "does not know where its panel is.",
+            "patch can be built without touching the window. A name does not know where its panel is, "
+            "so a closed panel still answers.",
             "In ErraSynth, Serum 1 and Serum 2 presets import directly; neither container is "
-            "encrypted and the mapping comes from the open-source serum2vital project. What arrives "
-            "is a parameter tree, not audio.",
+            "encrypted and the mapping comes from the serum2vital project. What arrives is a "
+            "parameter tree, not audio, so every knob still turns.",
             "In ErraSynth, wavetables are stored as .errawt, a frame-by-frame container. The browser "
             "also reads .vitaltable and .wav, and all three end up in the same engine, so the format "
-            "does not change the sound.",
+            "does not change the sound you hear.",
             "In ErraSynth, the window is laid out at 1060 x 701 logical pixels and scales in five "
             "steps from 75% to 200%. Scaling redraws the whole canvas rather than reflowing it, so "
-            "the layout holds at either end.",
+            "the layout holds at either end of the range.",
             "In ErraSynth, the two filters have no series/parallel switch. Routing belongs to the "
-            "modulation matrix: to chain them, feed one filter's output into the next, and the filter "
-            "only makes the sound.",
+            "modulation matrix: to chain them, feed one filter's output into the next, and the "
+            "routing is saved with the patch.",
             "In ErraSynth, the keyboard at the bottom drives the engine directly rather than the "
             "host, which is why it works in a host with no keyboard. It travels the same note path as "
             "MIDI in, velocity and glide included.",
             "In ErraSynth, Bobo and Pip are both folders of pictures on disk, so a third character is "
-            "a new folder - no code change, no new release. Swap the pictures and you have swapped "
-            "the character.",
+            "a new folder - no code change, no new release. Replace the pictures and the character "
+            "changes on the next launch.",
             "In ErraSynth, Glide is off by default (portamento time -10); with force off it slides "
-            "only while the first key is held. The value is a log2 scale in seconds, so each step up "
-            "doubles the time.",
+            "only while the first key is held. The value is a log2 scale in seconds, so each step "
+            "doubles the time: -10 is one millisecond.",
             "In ErraSynth, the AI page needs permission before it can press keys; the switch is in "
-            "SETTINGS. Off, it can still read and change the patch - permission covers playing, "
+            "SETTINGS. Off, it can still read and change the patch - permission covers playing, and "
             "nothing else.",
             "In ErraSynth, this build ships for Windows only; macOS compiles but is not published, "
             "and Linux is untested. So there are three artefacts - exe, VST3, VST - and no AU, and no "
-            "Linux .so.",
+            "Linux build at all.",
             "In ErraSynth, the control port accepts three spellings of every name and answers a wrong "
-            "one with a did-you-mean hint. Underscores, spaces and case are folded away, so cut off "
-            "and cut_off are one name.",
+            "one with a did-you-mean hint. Underscores, spaces and case are folded away, and a fold "
+            "that collides is refused.",
             "In ErraSynth, the wheel steps 1% on a continuous knob and one detent on an integer one, "
             "so TRANSPOSE can stop between semitones. Drag for the coarse move, wheel for the last "
             "digit.",
             "In ErraSynth, Standalone does not open a MIDI input on its own; pick one in SETTINGS. "
             "That is deliberate - with several controllers plugged in, choosing one for you would "
-            "often choose wrong.",
+            "often choose the wrong one.",
             "In ErraSynth, MPE bends +/-48 semitones when on and +/-2 when off; the switch is on "
-            "SYSTEM and the range knob on TUNING, where the range can be set anywhere from 1 to 96.",
+            "SYSTEM and the range knob on TUNING, adjustable from 1 to 96, and per-note control "
+            "multiplies by it.",
             "In ErraSynth, a failed import lights FAILED or PARTIAL beside the undo arrows; click it "
-            "to see which sample was missing. FAILED means none came in, PARTIAL means some did.",
+            "to see which sample was missing. FAILED means none came in, PARTIAL means some did, and "
+            "those still work.",
             "In ErraSynth, no Xfer code is in the binary: the Serum mapping is the open-source "
             "serum2vital project and the engine is a GPLv3 fork of vital, which is why this build can "
             "ship its source.",
             // -- the wider music-software world ---------------------------------
-            "FL Studio's maker closed FY2025 with 5 full-time employees, EUR 46.7m of revenue and EUR "
-            "30.4m after tax - the 'lifetime free updates are suicide' era is long over.",
-            "Omnivocal, shipped inside Cubase 15, runs on the same Yamaha singing-synthesis lineage as "
-            "VX-beta - the real-time VST3 vocal plugin Yamaha bundles free with VOCALOID6.",
-            "The font inside Live is Ableton Sans, a proprietary face that debuted on Push 2 and reached "
-            "the software with Live 10. Ableton's website is set almost entirely in Futura PT.",
-            "In 2021 Ableton turned down investment from Diplo, Scooter Braun and Joshua Kushner to keep "
-            "owning itself. Diplo's verdict: 'very anarchic and punk'.",
-            "Auto-Tune started as a lunch-table joke. Its inventor had spent nearly 20 years using "
-            "seismic signal processing to find oil; in 1997 the same math started finding pitch.",
+            "FL Studio's maker closed FY2025 with 5 full-time employees, EUR 46.7m revenue and EUR "
+            "30.4m after tax - the 'lifetime free updates are suicide' era is long over. Small "
+            "headcount is what makes it work.",
+            "Omnivocal inside Cubase 15 runs on the same Yamaha singing-synthesis lineage as VX-beta, "
+            "the real-time VST3 vocal plugin bundled free with VOCALOID6. The voice in your host is "
+            "that same line, used twice.",
+            "The font inside Live is Ableton Sans, a proprietary face that debuted on Push 2 and "
+            "reached the software with Live 10; Ableton's site is set almost entirely in Futura PT. "
+            "Hardware first, software after.",
+            "In 2021 Ableton turned down investment from Diplo, Scooter Braun and Joshua Kushner to "
+            "keep owning itself. Diplo's verdict: 'very anarchic and punk'. Refusing them was a bet "
+            "on itself.",
+            "Auto-Tune started as a lunch-table joke. Its inventor spent nearly 20 years using "
+            "seismic processing to find oil; in 1997 the same math started finding pitch. Both "
+            "estimate a period inside noise.",
             "FL Studio was FruityLoops until 2003, when Kellogg's challenged the name over its Froot "
             "Loops cereal. The rename is credited with credibility the fruity one never had.",
-            "Bitwig was founded in Berlin in 2009 by four ex-Ableton people. Studio 1.0 took until 2014 - "
-            "and in 2022 the same shop co-authored the open-source CLAP plugin format with u-he.",
-            "Stanford's most lucrative patent came out of the music department: FM synthesis, licensed to "
-            "Yamaha in the 70s, earning the university over $20m and powering the DX7.",
-            "MIDI's first public test ran between a Prophet 600 and a Roland Jupiter-6 at NAMM, January "
-            "1983. Thirty years later, both inventors shared a Technical Grammy for it.",
+            "Bitwig was founded in 2009 by four ex-Ableton people; 1.0 took until 2014, and in 2022 "
+            "the same shop co-authored the open-source CLAP format with u-he. Five years means "
+            "rewriting the floor, not the paint.",
+            "Stanford's most lucrative patent came out of the music department: FM synthesis, "
+            "licensed to Yamaha in the 70s, earning over $20m and powering the DX7. It began as a "
+            "composer wanting brass from two sines.",
+            "MIDI's first public test ran between a Prophet 600 and a Roland Jupiter-6 at NAMM, "
+            "January 1983; thirty years later both inventors shared a Technical Grammy. Two rivals "
+            "agreeing on one cable mattered then.",
             "The VST spec shipped with Cubase 3.02 in 1996 and could only process audio; MIDI arrived "
-            "with VST 2.0 in 1999, which is when instrument plugins became possible.",
-            "The Roland TR-808 listed at $1,195 in 1980, sold about 12,000 units and was dropped in 1983 "
-            "for sounding unlike a drum kit - secondhand they fell below $100, and then hip-hop made them "
-            "the sound of everything.",
-            "Xfer's Serum shipped in 2014; six years later Vital put a full synthesis engine on a free "
-            "tier, and Serum 2's multi-engine rebuild only answered in 2025.",
+            "with VST 2.0 in 1999, when instrument plugins became possible. Before that they ran "
+            "alone, or came in by a side door.",
+            "The Roland TR-808 listed at $1,195 in 1980, sold about 12,000 units and was dropped in "
+            "1983 for sounding unlike a drum kit; secondhand they fell below $100, then hip-hop made "
+            "them everything.",
+            "Xfer's Serum shipped in 2014; six years later Vital put a full engine on a free tier, "
+            "and Serum 2's rebuild answered in 2025. Vital went open source, and that engine began "
+            "appearing in other people's products.",
             // -- audio and DSP general knowledge ---------------------------------
             "A sample rate must be more than twice the highest frequency present, or the top of the "
             "band folds back as aliasing. 44.1 kHz caps it at 22.05 kHz; 96 kHz lifts the limit to 48 "
@@ -270,36 +282,36 @@ namespace facts
             "44.1 kHz was not calculated but borrowed from video tape: PAL's 50 fields a second, 294 "
             "usable lines and 3 samples a line make exactly 44,100, and NTSC's 245 x 60 x 3 lands on the "
             "same number.",
-            "FFT resolution is sample rate divided by block size, which is the reciprocal of the window: "
-            "1024 points at 48 kHz resolves 46.9 Hz, so bass notes blur together, and a longer window "
-            "separates them but smears them in time.",
+            "FFT resolution is sample rate divided by block size, the reciprocal of the window: 1024 "
+            "points at 48 kHz resolves 46.9 Hz, so bass notes blur, and a longer window separates "
+            "them but smears them in time.",
             "A 256-sample buffer at 48 kHz is 5.3 ms of latency, and sound covers 34 cm in a millisecond, "
             "so buffer size is really a distance: on stage it decides whether you can play along with "
             "your own sound.",
-            "The ear is most sensitive around 2 to 5 kHz and duller at both ends, so equal sound pressure "
-            "is not equal loudness; equal-loudness contours plot how much each band must be lifted to "
-            "match, and at low volume the bass needs a lot.",
+            "The ear is most sensitive around 2 to 5 kHz and duller at both ends, so equal pressure "
+            "is not equal loudness: the contours plot how much each band needs lifting, and at low "
+            "volume the bass needs far more.",
             "A loud tone hides quieter components close to it in frequency, and the hiding weakens with "
             "distance; MP3 and AAC delete exactly those masked parts, which is how they reach a tenth of "
             "the size.",
             "Three dB scales measure different things: dBFS is headroom below full scale and 0 is the "
             "clip point, LUFS is perceived loudness and what streaming normalises to, dB SPL is air "
             "pressure. None converts into another.",
-            "A sine peaks 3 dB above its RMS, a square peaks level with it and a triangle 4.8 dB above, "
-            "so equal RMS is not equal loudness and two files at the same RMS can peak far apart: a "
-            "limiter watches peaks, the ear hears RMS.",
-            "Two identical signals sum to +6 dB while two uncorrelated ones only +3 dB, because identical "
-            "voltages add and independent powers add as power; that is why two copies of a layer only get "
-            "louder and two slightly different ones get thicker.",
-            "White noise carries equal energy per hertz, pink falls 3 dB per octave and brown 6 dB; the "
-            "energy differs and so does the sound, which is why pink reads as rain and suits level checks "
-            "while white suits frequency sweeps.",
+            "A sine peaks 3 dB above its RMS, a square level with it and a triangle 4.8 dB above, so "
+            "equal RMS is not equal loudness, and two files at the same RMS can peak apart: a limiter "
+            "watches peaks, the ear hears RMS.",
+            "Two identical signals sum to +6 dB while two uncorrelated ones only +3 dB: identical "
+            "voltages add, independent powers add as power; so two copies of a layer get louder and "
+            "two different ones get thicker.",
+            "A square at 50% duty has odd harmonics only; push the width off centre and even ones "
+            "appear while the envelope widens, so sweeping PWM moves the harmonic structure, not the "
+            "volume.",
             "Delay a signal a few milliseconds, mix it back, and peaks and notches appear every 1/delay "
             "in frequency - a comb; the shorter the delay the wider the teeth, and a short modulated "
             "delay is exactly what a flanger is.",
-            "RT60 is the time a sound takes to fall 60 dB and it is the number behind the decay knob on "
-            "every reverb: a cathedral runs past 8 seconds, a small room under 0.3, and 60 dB is chosen "
-            "because it is one thousandth of the energy.",
+            "RT60 is the time a sound takes to fall 60 dB, the number behind the decay knob on every "
+            "reverb: a cathedral runs past 8 seconds, a small room under 0.3, and 60 dB is one "
+            "thousandth of the energy.",
             "A linear-phase filter delays every frequency equally and leaves phase intact, but its "
             "symmetric impulse pre-rings before the sound arrives; the harder the low cut the longer the "
             "ring.",
@@ -311,18 +323,18 @@ namespace facts
             "reads as mud.",
             "A symmetric soft clip such as tanh makes odd harmonics only, which reads square and hard; "
             "even ones need a curve that differs above and below, which is how tube flavour is added.",
-            "Every periodic waveform is a stack of sines, one per harmonic at a whole multiple of the "
-            "fundamental; the sine is the only shape with no harmonics of its own, so timbre is the "
-            "recipe of them, and filtering edits that recipe.",
+            "Every periodic waveform is a stack of sines, one per harmonic at a multiple of the "
+            "fundamental; the sine has no harmonics of its own, so timbre is that recipe of them, and "
+            "filtering edits it.",
             "A square at 50% duty has odd harmonics only; push the width off centre and even ones appear "
             "while the whole envelope widens, so sweeping PWM moves the harmonic structure rather than "
             "the volume.",
-            "Ring modulation multiplies two signals and keeps only their sum and difference, both "
-            "originals gone; an inharmonic ratio gives an inharmonic result, which is the bell-like "
-            "metallic sound, and why it cannot make a normal tone.",
-            "Vibrato modulates frequency and grows sidebands spaced by the modulation rate either side of "
-            "the note; tremolo modulates amplitude and only moves the level. Both languages swap the "
-            "names, so the knob label is the only guide.",
+            "Ring modulation multiplies two signals and keeps only sum and difference, both originals "
+            "gone; an inharmonic ratio gives an inharmonic, bell-like metallic sound, which is why it "
+            "cannot make a normal tone.",
+            "Vibrato modulates frequency and grows sidebands spaced by the modulation rate either "
+            "side of the note; tremolo only moves the level. Both languages swap the names, so the "
+            "knob label is the only guide.",
             "A just fifth is 702 cents, the 3:2 ratio, and twelve-tone equal temperament spends 2 of them "
             "on every fifth so twelve of them close the octave exactly, the price of free modulation.",
         };
