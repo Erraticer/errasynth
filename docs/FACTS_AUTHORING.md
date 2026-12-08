@@ -24,12 +24,13 @@ python tools/errasynth_startup_probe.py --out <截图目录>
 LIVE_EXE=<Standalone/ErraSynth.exe> python tools/errasynth_startup_probe.py --out <截图目录>
 ```
 
-改内容只碰一个文本文件；改机制才碰源码。**内置 25 条已定稿**（16 产品事实 + 9 业界趣闻）——见 §8。
+改内容只碰一个文本文件；改机制才碰源码。**内置 42 条**（16 产品事实 + 12 业界趣闻 +
+14 音频/DSP 科普）——见 §8，扩充方向见 §10。
 
 ## 0.1 语言（2026-12-06 起）
 
 SETTINGS 里 `FACTS 中文` 开关决定冷知识读哪个池：关 = 英文池 `facts.txt`，开 = 中文池
-`facts.zh.txt`（键 `factLanguage`，`Source/ui/UiSettings.h`）。两个池结构相同：内置 25 条 +
+`facts.zh.txt`（键 `factLanguage`，`Source/ui/UiSettings.h`）。两个池结构相同：内置 42 条 +
 对应语言的外挂文件，首次播种、从不覆盖（ADR-2 不变）。**切换下次启动生效**（卡片一进程
 读一次，ADR-5）。中文渲染走系统字体回退——UI 字体是拉丁子集，CJK 字形交给 Windows
 （`Source/ui/UiFont.h:45` 注释里的既定决定），验收时要看截图确认没有豆腐块。
@@ -44,7 +45,7 @@ SETTINGS 里 `FACTS 中文` 开关决定冷知识读哪个池：关 = 英文池 
 | --- | --- | --- |
 | 用户可编辑的文件 | `Source/ui/Facts.h` | `facts::file(lang)` = `UiSettings::folder()` 下的 `facts.txt`（en）或 `facts.zh.txt`（zh） |
 | 目录解析（含探针覆盖） | `Source/ui/UiSettings.h:154` | `folder()`：`ERRA_SYNTH_SETTINGS_DIR` 优先，否则 userApplicationDataDirectory/ErraSynth |
-| 内置兜底表（25 条 ×2 语言） | `Source/ui/Facts.h` | `builtIn(lang)`；只有对应语言文件不存在时才用；中文池是英文池的忠实改写，非逐字翻译 |
+| 内置兜底表（42 条 ×2 语言） | `Source/ui/Facts.h:82` | `builtIn(lang)`；只有对应语言文件不存在时才用；中文池是英文池的忠实改写，非逐字翻译。池内顺序：本构建 → 业界趣闻 → 音频/DSP 科普 |
 | 读盘（不缓存） | `Source/ui/Facts.h` | `load(lang)`：去注释、去空行；文件空则回退该语言的 `builtIn(lang)` |
 | 首次播种 | `Source/ui/Facts.h` | `ensureFile()`：两个语言文件不存在时各写一份内置表 + 说明头，**从不覆盖** |
 | 随机挑一条 + 取下标 | `Source/ui/Facts.h` | `pickIndex()`；`pick()` 没有调用者，别以为改它就能改显示 |
@@ -88,8 +89,8 @@ SETTINGS 里 `FACTS 中文` 开关决定冷知识读哪个池：关 = 英文池 
 | 想做的事 | 改哪里 | 成本 | 层 | 最小改动 |
 | --- | --- | --- | --- | --- |
 | 加 / 删 / 改一条冷知识（对用户生效） | 用户机器上的 `%APPDATA%\ErraSynth\facts.txt` | 低 | 数据 | 一行一条；删掉不要的那行即可 |
-| 改默认种子（对新机器生效） | `Source/ui/Facts.h:45`（`builtIn()` 数组） | 中 | 数据 | 改字符串；**要重编** |
-| 改挑选规则（不再纯随机 / 按分类 / 不重复） | `Source/ui/Facts.h:83`（`pickIndex`）、调用处 `Source/ui/StartupCard.cpp:64` | 中 | 数据+展示 | 下标从 `pickIndex` 出；`factIndex_` 只用于从 `lines` 取 `fact_` |
+| 改默认种子（对新机器生效） | `Source/ui/Facts.h:82`（`builtIn()` 数组，三个分段注释：本构建 / 业界趣闻 / 科普） | 中 | 数据 | 改字符串；**要重编** |
+| 改挑选规则（不再纯随机 / 按分类 / 不重复） | `Source/ui/Facts.h:238`（`pickIndex`）、调用处 `Source/ui/StartupCard.cpp:64` | 中 | 数据+展示 | 下标从 `pickIndex` 出；`factIndex_` 只用于从 `lines` 取 `fact_` |
 | 改标题文案 | `Source/ui/StartupCard.cpp:253` | 低 | 展示 | 左侧单标题：`DID YOU KNOW` / 中文语境「冷知识」；没有编号 |
 | 改冷知识区的位置 / 留白 | `Source/ui/StartupCard.cpp:145` | 中 | 展示 | `factTitleArea_` 12px、间隔 8px、正文占满 `factArea_` |
 | 改字号 / 颜色 | `Source/ui/StartupCard.cpp:245` | 中 | 展示 | 用 `labelFont`/`valueFont` + `metrics::kFont*`，不要写死数字 |
@@ -163,9 +164,10 @@ img, w, h = p.run(p.EXE, env, shot=r'<截图路径>')
 | 词 | 含义 |
 | --- | --- |
 | fact / 冷知识 | 一句话的产品事实，外挂 `facts.txt` 的一条；不是 patch/preset 数据 |
-| product fact / 产品事实 | 对当前构建成立的事实（16 条）；每条数字对着源码或 `docs/product_facts.json` |
-| industry fact / 业界趣闻 | 更大的音乐软件世界的史实（9 条）；入库前逐条联网核实，来源见 §8.3 |
-| built-in / 内置表 | `builtIn()` 的 25 条兜底，只在文件从未写入时出现 |
+| product fact / 产品事实 | 对当前构建成立的事实（16 条）；**每条以「在 ErraSynth 里，」开口**（英文 `In ErraSynth,`），因为卡片没有分类标题，句子必须自己交代主语；数字对着源码验 |
+| industry fact / 业界趣闻 | 更大的音乐软件世界的史实（12 条）；入库前逐条联网核实，来源见 §8.3 |
+| science fact / 科普事实 | 音频与 DSP 的通用知识（14 条）：奈奎斯特、分贝、量化与抖动、滤波器斜率与共振、相位调制、波表与过采样。不属于任何一家公司，对任何合成器都成立 |
+| built-in / 内置表 | `builtIn()` 的 42 条兜底，只在文件从未写入时出现 |
 | seed / 播种 | `ensureFile()` 首次写文件；从不覆盖已存在的文件 |
 | pick / 挑词 | `pickIndex()` 取随机下标；卡片按下标取文本并显示 `下标+1 / 条数` |
 | DID YOU KNOW | 冷知识区的标题（`Source/ui/StartupCard.cpp:253`），中文语境为「冷知识」，无编号 |
@@ -208,7 +210,7 @@ img, w, h = p.run(p.EXE, env, shot=r'<截图路径>')
 
 | 现象 | 后果 | 防法 |
 | --- | --- | --- |
-| 用户删掉整个 `facts.txt` | 重新播种回内置 25 条，用户自定义全丢 | 文档里只教「删那一行」；不要建议删文件 |
+| 用户删掉整个 `facts.txt` | 重新播种回内置 42 条，用户自定义全丢 | 文档里只教「删那一行」；不要建议删文件 |
 | 一条写得超过两行 | 尾部被裁，用户看不到完整意思 | 写完用 §4.3 单条验收看一眼 |
 | 行首加 `//` 或留行内注释 | `load()` 只认 `#` 和空行（`Source/ui/Facts.h:105`），`//` 会当成正文显示 | 注释只用 `#` 开头 |
 | 改了内置表但用户机器有 `facts.txt` | 用户看不到任何变化，以为没生效 | 分清「对用户生效」改文件、「对新机器生效」改 `builtIn()` |
@@ -224,8 +226,10 @@ img, w, h = p.run(p.EXE, env, shot=r'<截图路径>')
 
 ## 8. 已知未决（不许藏）
 
-1. ~~**冷知识内容待补**~~ **已定稿并扩充（2026-12-06）**：内置 25 条 = 16 条产品事实 + 9 条业界趣闻（erra 定方向：混合池；业界趣闻逐条联网核实）。产品事实的数字对源码验证（见前次定稿记录）；业界趣闻来源见 §8.3。**查无来源未入库**：Ableton 1999 年拿德国政府创业补助「数万/数十万欧元」（erra 原例，两轮搜索无出处）。
+1. ~~**冷知识内容待补**~~ **已定稿并两次扩充**：内置 42 条 = 16 产品事实 + 12 业界趣闻 + 14 音频/DSP 科普（2026-12-06 首版 25 条；2026-12-08 erra 定「业界加量、加 DSP 科普、产品事实去 AI 味并加主语限定」）。产品事实的数字对源码验证；业界趣闻来源见 §8.3；科普事实是教科书级物理，不查厂商源但要能被教科书复核。**查无来源未入库**：Ableton 1999 年拿德国政府创业补助「数万/数十万欧元」（erra 原例，两轮搜索无出处）。
+   **产品事实的写法（2026-12-08 定）**：每条以「在 ErraSynth 里，」开口；句子平铺直叙，不写金句、不用破折号转折、不加「故意/才/就是」这类评价，读完只留下数字与行为。旧版「分成两张卡片是故意的」这类句子算反面教材。
 2. ~~**两套内容可能不一致**~~ **决定（2026-12-06）：接受「老用户保持原样」**——改内置表不会更新已播种的 `facts.txt`（ADR-2 从不覆盖），不做一次性迁移。理由：迁移 = 覆盖用户编辑过的文件，违反 ADR-2 的初衷；且内容改动走 §1.1 的用户文件即可自查。
+   **一次手工对齐的先例（2026-12-08）**：本机英文池还停在 12-06 首次播种的 10 条旧文案（比内置少 15 条），经 erra 明确同意后把旧文件改名为 `facts.txt.bak-<HHMM>`、由 `ensureFile()` 重新播种成 42 条。**这不算改 ADR-2**：默认仍是不覆盖，重播种只在 erra 点名时手工做，且必须先备份、不要静默删用户文件。
 3. **业界趣闻来源清单**（2026-12-06 核实，改这些条目前先重查）：
 
 | 条目 | 来源 |
@@ -239,20 +243,74 @@ img, w, h = p.run(p.EXE, env, shot=r'<截图路径>')
 | Bitwig 创立 | bitwig.com/about + Wikipedia：2009 柏林、四位前 Ableton 员工、1.0 于 2014-03-26；2022 与 u-he 共推 CLAP |
 | FM 合成 / 斯坦福专利 | yamaha.com 官网（2026-02-01 Chowning 获技术格莱美公告）：1975 独家授权、DX7 1983；版税超 $20m、出自音乐系 |
 | MIDI 首次演示 | sequential.com 官方 + midi.org：1983-01 NAMM Prophet 600 ↔ Jupiter-6；2013 两位发明人同获技术格莱美 |
+| VST 1996 / 1999 | Wikipedia「Virtual Studio Technology」+ 科普中国同条：1996 规范与 SDK 随 Cubase 3.02 首发（首批只有四个效果插件）；1999 年 VST 2.0 才加 MIDI 接收，第一个 VSTi 是 Steinberg Neon |
+| Roland TR-808 | Wikipedia「Roland TR-808」+ Lexicon Magazine：1980 上市 1195 美元、约 1.2 万台、1983 停产（半导体停产不可再供）；二手一度低于 100 美元；被 Planet Rock / Sexual Healing 带进嘻哈 |
+| Serum 2014 / Vital 2020 | musictech.com「Serum 2 vs Vital」+ xferrecords.com / vital.audio：Serum 2014（Steve Duda/Xfer）；Vital 2020 免费档给完整合成引擎；Serum 2 于 2025-03 重做为多引擎 |
 
 **业界趣闻地雷**：带年份的数字（财报、销量、售价）写成历史陈述（"closed FY2025 with..."）就永真；不要写成现在时（"earns €46.7m a year"），否则两年后卡片就在说谎。
 3. **冷知识正文无自动判据**：现有探针对「那句话」不 OCR、不校验裁尾（`tools/errasynth_startup_probe.py:1`）。要自动化，需新增一个「单条渲染 + 截图 + 人工/图像比对」的验收，目前靠 §4.3 + `ViewImage`。
 4. **随机可重复性问题**：`juce::Random rng` 默认构造用系统随机播种（JUCE `Random::Random()` 调 `setSeedRandomly()`），所以每次启动挑哪条不固定。想做确定性验收只能靠 §4.3 的方法，而不是设种子。
-5. **对外口径**：内置表里出现「852 controls」（`Source/ui/Facts.h:45`）。README 里的 772、`tools/errasynth.py` 的 ~770 是旧账，**不要**据此改这条；852 是当前运行期真值。
+5. **对外口径**：内置表里出现「852 controls」（`Source/ui/Facts.h:87`）。README 里的 772、`tools/errasynth.py` 的 ~770 是旧账，**不要**据此改这条；852 是当前运行期真值。
 
 ---
 
 ## 9. 交付清单（做完后按此自查）
 
 - [ ] `facts.txt` / `facts.zh.txt` 定稿，每条 ≤ 两行、`#` 注释规范、无 `//`
+- [ ] 产品事实每条以「在 ErraSynth 里，」开口（英文 `In ErraSynth,`），且没有金句式评论
 - [ ] 语言验收：`factLanguage=zh` 时截图确认中文渲染正常（无豆腐块）
-- [ ] 如需改种子：`Source/ui/Facts.h:45` 已更新
-- [ ] 用 §4.3 单条验收看过排版（无裁尾）
+- [ ] 如需改种子：`Source/ui/Facts.h:82` 已更新
+- [ ] 用 §4.3 单条验收看过排版（无裁尾；长句优先验，如 TR-808 那条）
 - [ ] 用 §4.1 跑过五场探针，`MISMATCH` = 0
 - [ ] 若改了源码：§4.2 重建 `exit=0`、`error C` = 0，再复跑探针
+- [ ] 新增业界趣闻已进 §8.3 来源表；新增科普已能被教科书复核
 - [ ] 按项目约定收尾：提交 → merge 进 main → 从 main 重建 → 推送
+
+---
+
+## 10. 可扩充的内容方向（2026-12-08 给 erra 的清单）
+
+每条都写了「要什么证据」，照着找就能直接入库。**产品类**：数字必须能在源码或运行期复现，否则不入库。
+**业界类**：先找得到公开源再写，写法按 §8.3 的「历史陈述」规则。**科普类**：教科书级即可，不编造具体数值。
+
+### 10.1 产品事实（现有 16 条，还可扩到 ~25）
+| 方向 | 提示 | 要什么证据 |
+| --- | --- | --- |
+| 调制矩阵的规模 | 多少条路由、多少源/目标 | `Engine`/`ModMatrix` 源码常量 + 运行期控制口列举 |
+| 音色/预设数量 | 出厂预设、wavetable 数量 | `resources/` 实际文件计数 |
+| 复音数与 voice stealing | 上限多少、怎么 steal | 引擎源码 |
+| 过采样档位 | 有没有 2x/factory、在哪张卡片 | 源码 + 截图 |
+| 控制口的能力边界 | 不信的参数名返回什么、有没有速率限制 | 控制口源码 |
+| AI 页的实际模型 | 端点、可换模型、离线能不能用 | `UiSettings` + AI 页实现 |
+| 键盘快捷键 | 一两条最常用的 | 编辑器 `keyPressed` |
+| 撤销栈深度 | 多少步 | 源码常量 |
+| 主题系统 | 内置几个主题、用户能不能加 | `ErraSynthTheme` |
+| 录制/回放限制 | `recLimitSeconds` 等 | `UiSettings` 默认值 |
+
+### 10.2 业界趣闻（现有 12 条，方向按「反差」挑最好用）
+| 方向 | 例子（**未核实，入库前必须查源**） |
+| --- | --- |
+| 格式战争 | AAX/VST3 的授权变化；VST3 SDK 2011 起免费；CLAP 2022 另起一炉（已有 Bitwig 条提到 CLAP，可单列） |
+| 硬件失败转经典 | TR-808 已入库；同型还有 TB-303（卖不动→acid）、Linn LM-1（太贵→停产） |
+| 商标与改名 | FruityLoops 已入库；Logic 被 Apple 收购（2002）、Emagic 关 Windows 版 |
+| 字体与视觉 | Ableton Sans 已入库；Bitwig/Reaper 的开源 UI 取向 |
+| 定价与许可 | Serum 终身免费升级、Vital 免费档（已入库）；u-he 的「永不订阅」立场 |
+| 学院出身 | 斯坦福 FM 已入库；IRCAM（Max/MSP）、MIT（Csound） |
+| 标准组织 | MIDI 已入库；MIDI 2.0（2020）与 MPE 的关系 |
+| 一个人的公司 | Xfer、Vital、Valhalla 这类「一人 + 长期更新」的样本 |
+
+### 10.3 音频 / DSP 科普（现有 14 条，最容易扩，也最不容易过期）
+| 方向 | 一句话角度 |
+| --- | --- |
+| 采样与重建 | 零阶保持、插值阶数、Sinc 重建、抖动形状（TPDF / noise shaping） |
+| 滤波器拓扑 | 状态变量 / 梯形 / Sallen-Key；模拟建模为什么怕自激 |
+| 非线性与失真 | 波形整形、软削波、warp 的数学；为什么失真会产生新谐波 |
+| 调制 | LFO 与 audio-rate 调制的界线；FM/PM/AM/RM 的频谱差别 |
+| 时域效果 | 梳状滤波与延迟的关系；混响的 FDN；合唱为什么是「延迟 + 调制」 |
+| 心理声学 | 等响曲线、掩蔽效应、临界带；为什么 20 Hz 以下听不见但能感觉到 |
+| 电平与响度 | dBFS / LUFS / true peak；为什么「越响越好」有代价 |
+| 钢琴与音高 | 平均律 vs 纯律；A4=440 的历史（1939 伦敦会议，**需查源**） |
+| 波表 | 帧插值、mip-map 抗混叠、相位随机化的作用（已有两条，可继续细分） |
+| 复音与声像 | unison detune 的相位关系；等功率声像 vs 线性声像 |
+
+**入库纪律不变**：产品类不写评价、业界类不写没源的数字、科普类不写自己算不准的数。写完按 §4.3 验排版。

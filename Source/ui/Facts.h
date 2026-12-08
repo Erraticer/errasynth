@@ -55,38 +55,51 @@ namespace facts
     //  depend on the fork's behaviour.
     inline juce::String utf8 (const char* s) { return juce::String::fromUTF8 (s); }
 
-    /** What a machine with no facts file shows. Two pools: product facts are
-        true of this build as it ships - no roadmap, no maybe - because a card
-        that says something untrue is worse than no card at all. Industry facts
-        are history of the wider music-software world; each was checked against
-        a public source when it was written, and dated ones (a fiscal year, a
-        release year) stay true as history even when newer numbers exist. The
-        Chinese pool is a faithful retelling of the English one, written for the
-        card's width rather than translated word for word. Keep a line to about
-        two lines' worth of glyphs; a longer one is clipped rather than shrunk
-        (see StartupCard::paint).
+    /** What a machine with no facts file shows. Three pools, and the order is
+        the order a reader meets them: this build, the wider music-software
+        world, then audio and DSP general knowledge.
+
+        Product facts open with "in ErraSynth" on purpose. A card shows one
+        sentence with no heading above it, so a sentence read cold has to say
+        whose product it is talking about - and it has to stay true of this
+        build as it ships, no roadmap and no maybe, because a card that says
+        something untrue is worse than no card at all.
+
+        Industry facts are history of the wider world; each was checked against
+        a public source when it was written (docs/FACTS_AUTHORING.md §8.3), and
+        a dated one (a fiscal year, a release year) stays true as history even
+        when newer numbers exist.
+
+        Science facts are the physics under the instrument - no product claim,
+        no company, true of any synthesiser. They exist because a reader who
+        knows why aliasing folds back reads the rest of the card differently.
+
+        The Chinese pool is a faithful retelling of the English one, written for
+        the card's width rather than translated word for word. Keep a line to
+        about two lines' worth of glyphs; a longer one is clipped rather than
+        shrunk (see StartupCard::paint).
     */
     inline juce::StringArray builtIn (const juce::String& lang = "en")
     {
         if (lang == "zh")
             return juce::StringArray {
-                // -- 本构建 ------------------------------------------------
-                utf8 ("852 个控制项，每一个都能在控制口按名字调用——整个 patch 可以完全不碰窗口就搭出来。"),
-                utf8 ("Serum 1 和 Serum 2 预设能直接导入，因为两代容器都没加密。参数映射来自开源的 serum2vital 项目。"),
-                utf8 ("波表格式是 .errawt：一帧一帧的容器。浏览器照旧读取它一直支持的 .vitaltable 和 .wav。"),
-                utf8 ("窗口是 1060 x 701 逻辑像素，从 75% 到 200% 分五档缩放。整个界面作为一幅画缩放，什么都不会跑位。"),
-                utf8 ("滤波器上没有串/并联开关。走线是调制矩阵的事，再给滤波器一个位置的说法就等于有两个答案。"),
-                utf8 ("底部的键盘走引擎，不走宿主——这就是为什么它在没有键盘的宿主里也能弹。"),
-                utf8 ("桌面吉祥物是 Bobo 或 Pip。它们都是磁盘上的图片文件夹，所以第三个角色是一个文件夹，不是一个新版本。"),
-                utf8 ("Glide 默认关（portamento time -10）。force 关着时，只在按住第一个键的期间滑音。"),
-                utf8 ("AI 页要按键必须经你允许。开关在 SETTINGS；关掉后它仍能分析 patch——只是不出声。"),
-                utf8 ("本构建只发 Windows。macOS 能编译但没发布，Linux 没测过——所以只说自己测过的那句话。"),
-                utf8 ("控制口接受每个参数名的三种拼写，遇到不认识的会回你一句 did you mean，而不是沉默。"),
-                utf8 ("滚轮在连续旋钮上走 1%，在整数旋钮上走一格——所以 TRANSPOSE 是在动，而不是被四舍五入回原地。"),
-                utf8 ("Standalone 不会自己打开 MIDI 输入。去 SETTINGS 里挑一个；扫描插件的宿主也不会替你开设备。"),
-                utf8 ("MPE 弯音 +/-48 半音；不开 MPE 是 +/-2。开关在 SYSTEM 卡片，范围旋钮在 TUNING——分成两张卡片是故意的。"),
-                utf8 ("导入失败时，撤销箭头旁会短暂亮起 FAILED 或 PARTIAL。点它能看到预设要的是哪一个采样。"),
-                utf8 ("二进制里没有 Xfer 的代码：Serum 映射来自开源的 serum2vital 项目，引擎是 vital 的 GPLv3 fork。"),
+                // -- 本构建（每条都以「在 ErraSynth 里」开口）----------------
+                utf8 ("在 ErraSynth 里，852 个控制项都能按名字从控制口调用，整套 patch 可以不碰界面搭出来。"),
+                utf8 ("在 ErraSynth 里，Serum 1 和 Serum 2 的预设可以直接导入；两代容器都没加密，映射来自开源的 serum2vital。"),
+                utf8 ("在 ErraSynth 里，波表存成 .errawt，一个逐帧的容器。浏览器也读 .vitaltable 和 .wav。"),
+                utf8 ("在 ErraSynth 里，界面按 1060×701 逻辑像素排版，缩放五档（75% 到 200%），整幅一起缩放，控件不会错位。"),
+                utf8 ("在 ErraSynth 里，两个滤波器没有串/并联开关。信号走法由调制矩阵决定，滤波器只负责声音本身。"),
+                utf8 ("在 ErraSynth 里，底部键盘直接驱动引擎、不经过宿主，所以在没有键盘的宿主里也能弹。"),
+                utf8 ("在 ErraSynth 里，吉祥物 Bobo 和 Pip 都是磁盘上的图片文件夹；加第三个角色只需加一个文件夹。"),
+                utf8 ("在 ErraSynth 里，Glide 默认关闭（portamento time 为 -10）；force 关闭时，只在按住第一个键期间滑音。"),
+                utf8 ("在 ErraSynth 里，AI 页要用键盘必须先获得许可，开关在 SETTINGS；关掉后它仍能读 patch，只是不发声。"),
+                utf8 ("在 ErraSynth 里，目前只发布 Windows 版；macOS 能编译但不发布，Linux 未测试。"),
+                utf8 ("在 ErraSynth 里，控制口对每个参数名接受三种拼写；拼错时返回 did you mean 提示，而不是空响应。"),
+                utf8 ("在 ErraSynth 里，滚轮在连续参数上走 1%、在整数参数上走一格，所以 TRANSPOSE 能停在中间值。"),
+                utf8 ("在 ErraSynth 里，Standalone 启动时不会自动打开 MIDI 输入，要到 SETTINGS 里选一个。"),
+                utf8 ("在 ErraSynth 里，MPE 开启时弯音 ±48 半音、关闭时 ±2；开关在 SYSTEM 卡片，范围旋钮在 TUNING 卡片。"),
+                utf8 ("在 ErraSynth 里，导入失败时撤销箭头旁会显示 FAILED 或 PARTIAL，点它能看缺哪个采样。"),
+                utf8 ("在 ErraSynth 里，二进制里没有 Xfer 的代码：Serum 映射来自开源 serum2vital，引擎是 vital 的 GPLv3 fork。"),
                 // -- 更大的音乐软件世界 ------------------------------------
                 utf8 ("FL Studio 的厂商 2025 财年只靠 5 名全职员工做出 4671.6 万欧元收入、3044.1 万净利——终身免费更新是商业自杀的说法早就过时了。"),
                 utf8 ("Cubase 15 内置的 Omnivocal 与 VX-beta 同出一门雅马哈歌声合成技术——后者是随 VOCALOID6 免费附赠的实时 VST3 插件。"),
@@ -97,43 +110,61 @@ namespace facts
                 utf8 ("Bitwig 2009 年由四位前 Ableton 员工在柏林创立。Studio 1.0 等到 2014 年——2022 年还和 u-he 一起写了开源插件格式 CLAP。"),
                 utf8 ("斯坦福最赚钱的专利出自音乐学院：FM 合成，70 年代独家授权给 Yamaha，版税超过 2000 万美元，养出了 DX7。"),
                 utf8 ("MIDI 的第一次公开测试在 1983 年 1 月的 NAMM，一台 Prophet 600 连一台 Roland Jupiter-6。三十年后，两位发明人同获技术格莱美。"),
+                utf8 ("VST 规范 1996 年随 Cubase 3.02 首发，当时只能做效果；到 1999 年 VST 2.0 才收 MIDI，乐器插件从此才有。"),
+                utf8 ("Roland TR-808 于 1980 年上市、标价 1195 美元，只造了约 1.2 万台就在 1983 年停产——因为听着不像真鼓。二手价一度跌破 100 美元，后来成了嘻哈的底色。"),
+                utf8 ("Xfer 的 Serum 于 2014 年发布；六年后 Vital 把完整合成引擎放进免费档位，Serum 2 的多引擎重做则等到 2025 年。"),
+                // -- 音频与 DSP 常识 ---------------------------------------
+                utf8 ("采样率必须高于信号最高频率的两倍，否则高频会折回低频，这叫混叠。振荡器先限带再取样，就是为这件事。"),
+                utf8 ("分贝是对数刻度：+6 dB 约等于电压翻倍，+20 dB 是十倍；人耳觉得「响一倍」大约要 +10 dB。"),
+                utf8 ("16 bit 音频有 65536 个电平，理论信噪比约 96 dB；24 bit 约 144 dB——每多 1 bit 大约多 6 dB。"),
+                utf8 ("抖动（dither）是故意加一点噪声：让量化误差变成不相关的噪声，而不是跟信号纠缠的失真，低电平处最容易听出差别。"),
+                utf8 ("滤波器斜率 12 dB/oct 是二阶、24 dB/oct 是四阶；斜率越陡相位旋转越多，砖墙响应还会在时域振铃。"),
+                utf8 ("共振来自滤波器在截止频率附近抬高能量；反馈拉满时它会自激，滤波器本身变成一个正弦振荡器。"),
+                utf8 ("DX7 上标着 FM 的其实是相位调制（PM）。相位调制不改变载波的平均频率，所以音高比真调频更稳。"),
+                utf8 ("波表就是若干帧单周期波形加帧间插值；播放速率与音高解耦，所以同一套波形能在任意音高上演奏。"),
+                utf8 ("锯齿波的谐波按 1/n 衰减，方波只有奇次谐波，三角波按 1/n² 且符号交替——音色差异就是谐波配比。"),
+                utf8 ("单个振荡器的相位听不出来，但两个同频振荡器相位相反会互相抵消；很多「声音变薄」的问题就出在这里。"),
+                utf8 ("96 kHz 多出来的带宽主要留给处理链和抗混叠滤波，人耳的听音上限仍然在 20 kHz 附近。"),
+                utf8 ("相加合成与减法合成是同一套谐波的两个方向：一个从谐波搭出波形，一个从复杂波形里筛掉谐波。"),
+                utf8 ("混叠也可以当音色用：故意欠采样的数字波形会产生非谐波分量，八十年代的「数码味」不少是这么来的。"),
+                utf8 ("过采样是合成器内部的保险：振荡器和失真跑在 2x/4x 采样率上，出口再降回宿主采样率，把混叠推到听不见的位置。"),
             };
 
         return juce::StringArray {
-            // -- this build --------------------------------------------------
-            "852 controls, every one addressable by name over the control port "
-            "- a whole patch can be built without ever touching the window.",
-            "Serum 1 and Serum 2 presets import because both containers are unencrypted. "
-            "The parameter mapping comes from the open-source serum2vital project.",
-            "The wavetable format is .errawt: a container of frames. The browser still "
-            "reads the .vitaltable and .wav tables it always has.",
-            "The window is 1060 x 701 logical pixels, drawn in five steps from 75% to 200%. "
-            "The whole layout scales as one picture, so nothing drifts.",
-            "There is no series/parallel switch on the filters. Routing is the matrix's "
-            "job, and a second way to say where a filter sits would be a second answer.",
-            "The keyboard at the bottom plays through the engine, not through the host - "
-            "which is why it works in a host with no keyboard of its own.",
-            "The desktop mascot can be Bobo or Pip. Both are folders of pictures on disk, "
-            "so a third character is a folder, not a release.",
-            "Glide is off by default (portamento time -10). With force off it slides only "
-            "while the first key is held down.",
-            "The AI page may press the keyboard only if you allow it. The switch is in "
-            "SETTINGS; off, it can still analyze the patch - it just plays nothing.",
-            "This build ships for Windows. macOS is built but not published, and Linux is "
-            "untested - so the only claim being made is the one that was measured.",
-            "The control port accepts three spellings of every parameter name, and refuses "
-            "an unknown one with a 'did you mean' rather than silence.",
-            "The wheel steps 1% on a continuous knob and one detent on an integer one - "
-            "which is why TRANSPOSE moves instead of being rounded back where it started.",
-            "Standalone does not open a MIDI input on its own. Pick one in SETTINGS; a host "
-            "that scans the plugin never opens a device either.",
-            "MPE bends +/-48 semitones; without it the range is +/-2. The switch is on the "
-            "SYSTEM card and the range knob is on TUNING - two cards on purpose.",
-            "A failed import briefly lights FAILED or PARTIAL beside the undo arrows. Click "
-            "it to see exactly which sample the preset asked for.",
-            "No Xfer code is in the binary: the Serum mapping is the open-source serum2vital "
-            "project, and the engine is a GPLv3 fork of vital.",
-            // -- the wider music-software world -------------------------------
+            // -- this build (every line opens with "In ErraSynth") -------------
+            "In ErraSynth, all 852 controls can be called by name over the control port "
+            "- a whole patch can be built without touching the window.",
+            "In ErraSynth, Serum 1 and Serum 2 presets import directly; neither container "
+            "is encrypted and the mapping comes from the open-source serum2vital project.",
+            "In ErraSynth, wavetables are stored as .errawt, a frame-by-frame container. "
+            "The browser also reads .vitaltable and .wav.",
+            "In ErraSynth, the window is laid out at 1060 x 701 logical pixels and scales in "
+            "five steps from 75% to 200%, the whole picture at once, so nothing drifts.",
+            "In ErraSynth, the two filters have no series/parallel switch. Routing belongs to "
+            "the modulation matrix; the filter only makes the sound.",
+            "In ErraSynth, the keyboard at the bottom drives the engine directly rather than "
+            "the host, which is why it works in a host with no keyboard of its own.",
+            "In ErraSynth, Bobo and Pip are both folders of pictures on disk, so a third "
+            "character is a new folder and not a new release.",
+            "In ErraSynth, Glide is off by default (portamento time -10); with force off it "
+            "slides only while the first key is held.",
+            "In ErraSynth, the AI page needs permission before it can press keys; the switch "
+            "is in SETTINGS, and off it can still read the patch, it just plays nothing.",
+            "In ErraSynth, this build ships for Windows only; macOS compiles but is not "
+            "published, and Linux is untested.",
+            "In ErraSynth, the control port accepts three spellings of every parameter name "
+            "and answers a wrong one with a did-you-mean hint instead of nothing.",
+            "In ErraSynth, the wheel steps 1% on a continuous knob and one detent on an "
+            "integer one, so TRANSPOSE can stop between whole semitones.",
+            "In ErraSynth, Standalone does not open a MIDI input on its own; pick one in "
+            "SETTINGS.",
+            "In ErraSynth, MPE bends +/-48 semitones when on and +/-2 when off; the switch is "
+            "on the SYSTEM card and the range knob on TUNING.",
+            "In ErraSynth, a failed import lights FAILED or PARTIAL beside the undo arrows; "
+            "click it to see which sample was missing.",
+            "In ErraSynth, no Xfer code is in the binary: the Serum mapping is the open-source "
+            "serum2vital project and the engine is a GPLv3 fork of vital.",
+            // -- the wider music-software world ---------------------------------
             "FL Studio's maker closed FY2025 with 5 full-time employees, EUR 46.7m of "
             "revenue and EUR 30.4m after tax - the 'lifetime free updates are suicide' "
             "era is long over.",
@@ -159,7 +190,45 @@ namespace facts
             "the DX7.",
             "MIDI's first public test ran between a Prophet 600 and a Roland Jupiter-6 at "
             "NAMM, January 1983. Thirty years later, both inventors shared a Technical "
-            "Grammy for it."
+            "Grammy for it.",
+            "The VST spec shipped with Cubase 3.02 in 1996 and could only process audio; "
+            "MIDI arrived with VST 2.0 in 1999, which is when instrument plugins became "
+            "possible.",
+            "The Roland TR-808 listed at $1,195 in 1980, sold about 12,000 units and was "
+            "dropped in 1983 for sounding unlike a drum kit - secondhand they fell below "
+            "$100, and then hip-hop made them the sound of everything.",
+            "Xfer's Serum shipped in 2014; six years later Vital put a full synthesis engine "
+            "on a free tier, and Serum 2's multi-engine rebuild only answered in 2025.",
+            // -- audio and DSP general knowledge ---------------------------------
+            "A sample rate must be more than twice the highest frequency present, or the top "
+            "of the band folds back as aliasing. Band-limiting an oscillator before sampling "
+            "is exactly this.",
+            "Decibels are a log scale: +6 dB is about double the voltage, +20 dB ten times, "
+            "and the ear needs roughly +10 dB to hear something as twice as loud.",
+            "16-bit audio has 65,536 levels and about 96 dB of theoretical signal-to-noise; "
+            "24-bit is about 144 dB - roughly 6 dB for every extra bit.",
+            "Dither adds a little noise on purpose so quantization error becomes unrelated "
+            "noise instead of distortion tied to the signal; low levels show it first.",
+            "Filter slope: 12 dB/oct is second order, 24 dB/oct fourth. The steeper the "
+            "slope the more phase rotation, and a brick wall rings in the time domain.",
+            "Resonance is the filter lifting energy around its cutoff; wound all the way up "
+            "the feedback self-oscillates and the filter becomes a sine oscillator.",
+            "What the DX7 calls FM is really phase modulation. PM leaves the carrier's average "
+            "frequency alone, so the pitch holds steadier than true frequency modulation.",
+            "A wavetable is a set of single-cycle frames plus interpolation between them. "
+            "Playback rate is decoupled from pitch, so one table plays at any note.",
+            "A sawtooth's harmonics fall off as 1/n, a square has only odd ones, a triangle "
+            "as 1/n squared with alternating sign; timbre is which harmonics, at what level.",
+            "Phase is inaudible on a single oscillator, but two at the same frequency in "
+            "opposite phase cancel - a lot of thin-sounding patches start here.",
+            "The extra bandwidth of 96 kHz goes to the processing chain and the anti-alias "
+            "filters, not to the ear, which still stops near 20 kHz.",
+            "Additive and subtractive synthesis are the same harmonics in two directions: one "
+            "builds a waveform out of them, the other takes them away.",
+            "Aliasing can be a timbre: a deliberately undersampled digital waveform grows "
+            "inharmonic partials, which is much of the 1980s digital sound.",
+            "Oversampling is the synth's own insurance: oscillators and distortion run at 2x "
+            "or 4x and come back down at the output, pushing aliasing out of hearing.",
         };
     }
 
