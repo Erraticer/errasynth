@@ -807,9 +807,26 @@ CHORUS 的 MIX 数字从接上前的 **50%** 变成 **77% → 53% → 33% → 9%
 `releases/` 是 **9.8 GB**（历次安装包），已经在 `.gitignore` 里。安装包永不入库，
 理由和 `_ws/` 里那些构建日志一样：它们是产物，不是源码。
 
-⚠ **现有的两个包都不含 `185352c`**。最新的是 `*_aeddba6.exe`（21:08 打的），
-而 rack 修复是 21:1x 才提交的 —— 也就是说：**现在发给任何人的 FX 安装包，
-MODULES 页还是坏的**。要发版必须重打。
+⚠ **11-22 那批包全是坏的，别再发**。更正 2026-12-08：当时记的「最新是 `*_aeddba6.exe`
+（21:08）」漏了一个更晚的 `*_f870fa2.exe`（11-22 **22:00** 打的），但它同样不含 rack 修复，
+更不含 12-08 修的**调制层**（FX 里 LFO 从来没跑过）、**旋钮读数不跟**、**启动卡改版**。
+也就是说：11-22 之后任何人拿到的 FX 安装包，LFO 是死的、旋钮读数不动、
+MODULES 页的 rack 也是坏的。
+
+✅ **2026-12-08 20:57–21:01 已重打**，`c17cad5`（main）：
+
+| 产物 | 大小 | md5 |
+|---|---|---|
+| `releases/ErraSynth_Setup_v0.4.0_c17cad5.exe` | 38.4 MB | `f6584fd02372f5a345209c2eb56d224e` |
+| `releases/ErraSynth_FX_Setup_v0.4.0_c17cad5.exe` | 24.5 MB | `499c2fd4d9894c8428935dcb0fe0bb07` |
+
+载荷 `releases/ErraSynth_v0.4.0_c17cad5_2026-12-08/`（211 MB，两产品共用一份 Modules/mascots/CRT），
+`VERSION.txt` 印 `c17cad5 (main)` / `products: synth + fx`。链条是：`-Configure` 重写
+`erra_build_stamp.h` → 两目标各编一遍（`exit=0`，产物 20:57 / 21:00）→ `pack-release.sh`
+（它自己拒绝「stamp ≠ HEAD」）→ `pack-installer.sh`。
+
+⚠ 未做的一步：安装包内的二进制没有逐个解包核对 md5（机器上没 7-Zip，Inno 包得静默装到
+临时目录才能比）。要硬证据就装一次 `/SILENT /DIR=临时目录` 再卸 —— 会写注册表，得点头再动。
 
 打包走 `installer/ErraSynth.iss` + `installer/ErraSynthFX.iss`（两个 AppId，互不覆盖）。
 上传形态还没定：Release 附件（需要先有 tag）、还是自己的下载页。
@@ -828,21 +845,31 @@ MODULES 页还是坏的**。要发版必须重打。
 `setup-vital.sh`」。他得自己有 mtytel/vital，而且得是**同一个 commit**，否则
 patch 的上下文对不上，`--check` 会报 hunk 失败。
 
-补法（还没做）：把 upstream 的 commit 记下来，并给快照一个可断言的指纹 ——
-本机这份 `vital-src/src` 现在的指纹是
+补法：**upstream 没有版本号可用**。2026-12-08 查过 `mtytel/vital`：GitHub 上
+`tags` 和 `releases` 都是空的（页面原文「There aren't any releases here」）——
+也就是说这份 upstream 从来不打 tag，能表达版本的只有 commit sha，
+而要确定快照对应哪个 sha，得先把 185 MB clone 下来做逐文件比对。
+所以「记 commit」这条路成本高且必然要靠猜，**指纹是等价且更便宜的手段**：
 
 ```
 find src -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum
 15c2bb7b160cc41e3edd0173c64eeb49d8ad1e259ebb901146cd2b00ac18181b
 ```
 
-把这一行和 upstream commit 一起写进 `patches/README.md`，`setup-vital.sh` 里加一个
-`--verify-snapshot`，跑完对指纹 —— 这样「快照对不对」从口头约定变成一条命令。
-（没直接做，是因为我还不知道这个快照对应 upstream 的哪个 commit；猜一个比不写更糟。）
+这个值 2026-12-08 **又算了一遍，两次一致**（第一次是 11-22）。注意本机跑要先
+`xargs -s` 或换成 `while read` —— 环境变量太大时裸 `xargs -0` 会报
+`environment is too large for exec`，而此时 `sha256sum` 拿到空输入，输出的是
+**空流的哈希 `e3b0c442…`**，看起来像「算出来了」，其实什么都没算。这个坑值得记。
+
+剩下该做的只有两件（都不需要 upstream commit）：
+① 把指纹写进 `patches/README.md`；② `setup-vital.sh` 加 `--verify-snapshot`，
+跑完对指纹。`vital-src` 里的插件版本号是 **1.0.6**（`plugin/JuceLibraryCode/JucePluginDefines.h`），
+`JucePlugin_VersionString "1.0.6"` —— 这个只能当人读的标签，当不了断言。
 
 ### 待办，按该做的顺序
 
-1. **vital 快照的版本号**（第 3 层唯一的洞，影响「别人能不能编」）
-2. **重打 FX 安装包**（现有包不含 rack 修复）
+1. **vital 快照指纹落盘**（第 3 层唯一的洞）——指纹已两验一致，upstream 无 tag 可记
+   （§第 3 层）；剩 `patches/README.md` 写入 + `setup-vital.sh --verify-snapshot`
+2. ~~重打 FX 安装包~~ ✅ 2026-12-08 重打为 `c17cad5`（见第 2 层表格）
 3. 推 tag、建 Release（第一次真正意义上的「发布」）
 4. 清 worktree：22 个 D 盘树 6.6 GB，多数分支已 merge；清之前先 `git branch --merged main` 复核
