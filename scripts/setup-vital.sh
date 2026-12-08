@@ -43,7 +43,7 @@ for arg in "$@"; do
         --check) CHECK_ONLY=1 ;;
         --force) FORCE=1 ;;
         --verify-snapshot) VERIFY_SNAPSHOT=1 ;;
-        -h|--help) sed -n '2,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown argument: $arg" >&2; exit 2 ;;
     esac
 done
