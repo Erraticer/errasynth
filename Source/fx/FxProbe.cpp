@@ -13,9 +13,14 @@
 //      [P0-3]  dry path        - output is the input times one constant gain
 //      [P0-4]  wet path        - reverb leaves a tail after the input stops
 //      [P0-5]  chain order     - effect_chain_order really reorders the chain
+//      [P0-6]  modulation      - lfo_1 moves a parameter with no voice alive
+//      [P0-7]  envelopes       - env_1 answers a note the engine is given
 //
-//  It is deliberately NOT a plug-in: no host, no editor, no MIDI.  Those are
-//  P1's problem.  What is under test here is the audio path and the link.
+//  It is deliberately NOT a plug-in: no host, no editor, no MIDI *input*.  Notes
+//  reach the engine through its own noteOn/noteOff once P0-7 needs one, which is
+//  the same call the plug-in's MIDI path lands on - but nothing here parses a
+//  MidiBuffer.  Hosting is P1's problem.  What is under test is the audio path,
+//  the link, and what the modulation sources do when nothing is playing.
 //
 //  Build:   cmake -DERRA_FX_PROBE=ON ...   (off by default, it is not a product)
 //  Run:     ErraFxProbe.exe                (exit code 0 = every criterion passed)
@@ -789,6 +794,247 @@ int main() {
 
   synth.disconnectModulation("lfo_1", "distortion_drive");
   synth.applyModulationChanges();
+
+  // ---- P0-7 envelopes without a voice --------------------------------------
+  //  ENV answers "a note happened", so it cannot be judged the way P0-6 judged
+  //  the LFO ("time passes, does the value move").  It needs an actual note, and
+  //  the engine's own noteOn is the honest way to deliver one: the effects
+  //  SoundEngine forwards it to EffectsModulationHandler::noteOn
+  //  (sound_engine.cpp:330), the same function the plug-in's MIDI path reaches.
+  //
+  //  Three questions, in the order that makes a failure actionable:
+  //    A. no note ever played - is env_1 a published number, and is it 0?
+  //    B. a note held        - does it rise, i.e. does a trigger reach the box?
+  //    C. the note lifted    - does it fall, i.e. is there a release segment?
+  //  A alone proves nothing: a source pinned at 0 also passes A.
+  std::printf("\n[P0-7] envelopes with no voice (env_1, driven by the engine's noteOn)\n");
+  allEffectsOff(synth);
+  maxControl(synth, "volume");
+  setControl(synth, "beats_per_minute", 2.0f);
+
+  //  Reset the LFO to a mode that wraps.  P0-6's last bisect left
+  //  `lfo_1_sync_type = 2`, which is kEnvelope - a one-shot that clamps its
+  //  phase at 1.0 and therefore sits at value 0 forever after the first pass.
+  //  Measured the hard way: the first version of this section read lfo_1 as
+  //  "0.8662 spread while a note is held, 0.0000 after it is lifted" and looked
+  //  exactly like a modulation bug; it was the previous section's leftover.
+  //  kSync (1) wraps, so the LFO has to keep moving no matter what the notes do.
+  setControl(synth, "lfo_1_sync", 0.0f);        // 0 = Seconds, not tempo divisions
+  setControl(synth, "lfo_1_frequency", 4.0f);   // 4 Hz
+  setControl(synth, "lfo_1_sync_type", 1.0f);   // 1 = kSync, wraps
+
+  //  Rates long enough to see on a 64-sample block grid at 48 kHz (1.333 ms per
+  //  block): 50 ms attack = 38 blocks, 100 ms decay = 76, 200 ms release = 151.
+  setControl(synth, "env_1_delay", 0.0f);
+  setControl(synth, "env_1_attack", 0.05f);
+  setControl(synth, "env_1_hold", 0.0f);
+  setControl(synth, "env_1_decay", 0.1f);
+  setControl(synth, "env_1_sustain", 0.5f);
+  setControl(synth, "env_1_release", 0.2f);
+
+  //  Every control the module actually publishes for env_1.  Same reason as
+  //  P0-6's list: setControl() on a name that does not exist returns false and
+  //  silently leaves the default, which would make this probe measure the
+  //  default curve while claiming to measure the one it asked for.
+  std::printf("         env_1 controls:");
+  bool env_rates_named = true;
+  for (const char* wanted : { "env_1_attack", "env_1_decay", "env_1_sustain", "env_1_release" })
+    if (findControl(synth, wanted) == nullptr)
+      env_rates_named = false;
+  for (auto& entry : synth.getControls())
+    if (entry.first.rfind("env_1_", 0) == 0)
+      std::printf(" %s=%.3f", entry.first.c_str() + 6, entry.second->value());
+  std::printf("\n");
+  check(env_rates_named, "env_1_attack/decay/sustain/release exist as controls");
+
+  vital::Output* env_source = nullptr;
+  {
+    vital::output_map& sources = engine->getModulationSources();
+    auto it = sources.find("env_1");
+    if (it != sources.end())
+      env_source = it->second;
+  }
+  const vital::StatusOutput* env_phase = engine->getStatusOutput("env_1_phase");
+  const vital::StatusOutput* env_value = engine->getStatusOutput("env_1");
+  check(env_source != nullptr && env_source->owner != nullptr,
+        "the engine publishes env_1 as a modulation source");
+
+  struct EnvRead {
+    float lo = 1e9f, hi = -1e9f, last = 0.0f;
+    float ph_lo = 1e9f, ph_hi = -1e9f;
+    float status_lo = 1e9f, status_hi = -1e9f;
+    float lfo_lo = 1e9f, lfo_hi = -1e9f;
+    bool phase_clear = true;
+    bool value_clear = true;
+  };
+  vital::Output* lfo_watch = nullptr;
+  {
+    vital::output_map& sources = engine->getModulationSources();
+    auto it = sources.find("lfo_1");
+    if (it != sources.end())
+      lfo_watch = it->second;
+  }
+  auto read_env = [&](int blocks) {
+    EnvRead r;
+    //  All four lanes, not lane 0.  A modulation source is a poly_float and each
+    //  voice owns one lane; the first note lands in lane 0, the second in lane 1,
+    //  and so on.  Reading buffer[0][0] made the second note look dead while its
+    //  phase output (which is masked and published) clearly ran 0 -> 5: the
+    //  envelope was working, the probe was looking at an empty lane.
+    auto lane_min = [](const vital::poly_float& v) {
+      return std::min(std::min(v[0], v[1]), std::min(v[2], v[3]));
+    };
+    auto lane_max = [](const vital::poly_float& v) {
+      return std::max(std::max(v[0], v[1]), std::max(v[2], v[3]));
+    };
+    for (int b = 0; b < blocks; ++b) {
+      mod_buffer.clear();
+      synth.pushAudio(&mod_buffer, silence.data(), kChannels, kBlock, 0);
+      if (env_source != nullptr) {
+        const vital::poly_float v = env_source->buffer[0];
+        r.lo = std::min(r.lo, lane_min(v));
+        r.hi = std::max(r.hi, lane_max(v));
+        r.last = lane_max(v);
+      }
+      if (env_phase != nullptr) {
+        const float p = env_phase->value()[0];
+        if (env_phase->isClearValue(p))
+          r.phase_clear = true;
+        else {
+          r.phase_clear = false;
+          r.ph_lo = std::min(r.ph_lo, p);
+          r.ph_hi = std::max(r.ph_hi, p);
+        }
+      }
+      if (env_value != nullptr) {
+        const float s = env_value->value()[0];
+        if (env_value->isClearValue(s))
+          r.value_clear = true;
+        else {
+          r.value_clear = false;
+          r.status_lo = std::min(r.status_lo, s);
+          r.status_hi = std::max(r.status_hi, s);
+        }
+      }
+      //  Watch the LFO across the same blocks: this is the part of the engine
+      //  that has NOTHING to do with notes, and it must not care whether a voice
+      //  exists.  If it freezes the moment a note is played, "the LFO works" is
+      //  only true until the user touches a keyboard.
+      if (lfo_watch != nullptr) {
+        const vital::poly_float l = lfo_watch->buffer[0];
+        r.lfo_lo = std::min(r.lfo_lo, lane_min(l));
+        r.lfo_hi = std::max(r.lfo_hi, lane_max(l));
+      }
+    }
+    return r;
+  };
+  auto print_env = [](const char* tag, const EnvRead& r, int blocks) {
+    std::printf("         %-15s env_1 %.4f .. %.4f (last %.4f)  phase %s%.4f .. %.4f  "
+                "status %s%.4f .. %.4f  lfo_1 %.4f .. %.4f  [%d blocks]\n",
+                tag, r.lo, r.hi, r.last,
+                r.phase_clear ? "CLEAR " : "", r.ph_lo, r.ph_hi,
+                r.value_clear ? "CLEAR " : "", r.status_lo, r.status_hi,
+                r.lfo_lo, r.lfo_hi, blocks);
+  };
+
+  //  A SynthLfo stops for exactly four reasons - module disabled, frequency 0,
+  //  tempo control 0, beats-per-second 0 - so print all four whenever the LFO
+  //  reading is suspicious.
+  auto dump_lfo_clock = [&](const char* tag) {
+    const vital::StatusOutput* freq_out = engine->getStatusOutput("lfo_1_frequency");
+    vital::output_map& mono = engine->getMonoModulations();
+    auto bps_it = mono.find("beats_per_minute");
+    vital::output_map& poly = engine->getPolyModulations();
+    auto tempo_it = poly.find("lfo_1_tempo");
+    std::printf("         %-15s enabled=%s  freq=%s%.4f  bps=%s%.4f  tempo(poly)=%s%.4f  voices %d\n",
+                tag,
+                (lfo_watch && lfo_watch->owner)
+                    ? (lfo_watch->owner->enabled() ? "yes" : "NO") : "?",
+                (freq_out && freq_out->isClearValue(freq_out->value()[0])) ? "CLEAR " : "",
+                freq_out ? freq_out->value()[0] : -1.0f,
+                bps_it == mono.end() ? "missing " : "",
+                bps_it != mono.end() ? bps_it->second->buffer[0][0] : -1.0f,
+                tempo_it == poly.end() ? "missing " : "",
+                tempo_it != poly.end() ? tempo_it->second->buffer[0][0] : -1.0f,
+                (int)engine->getNumActiveVoices());
+  };
+
+  //  A. This engine has never seen a note.  The value must still be readable -
+  //  P0-6's fix publishes status outputs without a voice mask, and an envelope
+  //  that reports CLEAR would look identical to one that is simply at zero.
+  const EnvRead idle = read_env(50);
+  print_env("A no note", idle, 50);
+  check(!idle.phase_clear && !idle.value_clear,
+        "env_1 and env_1_phase are published (not cleared) with no voice");
+  check(idle.hi < 1e-6f, "env_1 rests at 0 before any note");
+
+  //  B. Hold a note.  Attack 50 ms then decay 100 ms to sustain 0.5 is 113
+  //  blocks; 200 leaves room for the handoff plus block quantisation.
+  engine->noteOn(60, 1.0f, 0, 0);
+  const EnvRead held = read_env(200);
+  print_env("B note held", held, 200);
+  check(held.hi > 0.3f, "a held note opens env_1 (it rises out of 0)");
+  check(held.last > 0.3f, "env_1 is still open while the note is held");
+  dump_lfo_clock("B note held");
+
+  //  C. Lift it.  Release 200 ms = 151 blocks.
+  engine->noteOff(60, 1.0f, 0, 0);
+  const EnvRead lifted = read_env(250);
+  print_env("C note lifted", lifted, 250);
+  check(lifted.last < 0.05f, "lifting the note releases env_1 back to 0");
+
+  //  D. a second note.  Polyphony is 1 here and the first voice is never freed
+  //  (no voice_killer_), so this is "play another note after the first one" -
+  //  something a user does within seconds of touching the keyboard.  It is also
+  //  where grabVoice() has to fall through its free-list to grabVoiceOfType():
+  //  if that fallback does not find the released voice, the envelope silently
+  //  stops answering for the rest of the session.
+  engine->noteOn(62, 1.0f, 0, 0);
+  const EnvRead second = read_env(120);
+  print_env("D second note", second, 120);
+  check(second.hi > 0.3f, "a second note re-triggers env_1");
+  engine->noteOff(62, 1.0f, 0, 0);
+  read_env(30);
+
+  //  The note is gone but the voice it created is not: no voice_killer_ is set
+  //  in this engine, so VoiceHandler::process keeps it alive forever
+  //  (voice_handler.cpp:315 - alive_mask stays kFullMask).  That flips the
+  //  handler off its "no voice" fast path for the rest of the session, which is
+  //  the state a user reaches after touching a keyboard once.  The LFO must
+  //  still run there: it has nothing to do with notes.
+  check(lifted.lfo_hi - lifted.lfo_lo > 0.2f,
+        "the LFO keeps wrapping once a note has created a voice");
+
+  //  E. seventy notes later.  Two things could have gone wrong by now and only
+  //  one of them is benign:
+  //    - the pool runs dry.  The engine builds kMaxPolyphony voices at init
+  //      (effects_engine/sound_engine.cpp:74) and never frees one, because
+  //      voice_killer_ is null here and `alive` stays true forever
+  //      (voice_handler.cpp:315).  If grabVoice() cannot fall through to
+  //      grabVoiceOfType(kReleased), the envelope stops answering after the
+  //      pool is spent.
+  //    - nothing runs dry, but every note leaves an active voice, so the handler
+  //      has been on its "some voice exists" branch for the whole time.  The LFO
+  //      must still run there.
+  for (int i = 0; i < 70; ++i) {
+    engine->noteOn(40 + (i % 12), 1.0f, 0, 0);
+    read_env(2);
+    engine->noteOff(40 + (i % 12), 1.0f, 0, 0);
+    read_env(2);
+  }
+  std::printf("         after 70 notes  %d active voice(s)\n", (int)engine->getNumActiveVoices());
+  engine->noteOn(72, 1.0f, 0, 0);
+  const EnvRead drained = read_env(80);
+  print_env("E after 70 notes", drained, 80);
+  check(drained.hi > 0.3f, "env_1 still answers after 70 notes");
+  check(drained.lfo_hi - drained.lfo_lo > 0.2f, "the LFO still wraps after 70 notes");
+  engine->noteOff(72, 1.0f, 0, 0);
+  read_env(30);
+
+  //  The one number that separates "the envelope is broken" from "the note never
+  //  arrived": a voice is what VoiceHandler makes its trigger from.
+  std::printf("         getNumActiveVoices() at the end = %d\n",
+              (int)engine->getNumActiveVoices());
 
   // ---- verdict --------------------------------------------------------------
   if (gFailures == 0)

@@ -689,6 +689,11 @@ erra 对照了 Serum FX：**同样拖不动**，判定这是效果器形态的�
 FX 引擎从不创建音符 ⇒ `voice_router_` 一次都不处理 ⇒ **两个 LFO、两个 ENV、
 `random`、滤波器模块、64 条连接处理器全部没被调用过**。
 
+（2026-12-08 补充，见 12-8：voice 池其实存在 —— `init()` 里
+`setPolyphony(kMaxPolyphony)` 建了 64 个；有 MIDI 时 `active_voices_` 会变成 1，
+`voice_router_` 每块都会跑，只是里面一个 processor 也没有。两句都不改这一段的
+结论：处理器**在 voice_router_ 里**就等于没被调用，与有没有 voice 无关。）
+
 实测（`ErraFxProbe` 的 `[P0-6]`，探针里带 env 开关的 `LfoModule::process` 打点，
 600 块）：`LfoModule::process` 全程只进过 **1 次**，来自探针自己直接调用；
 `lfo_1 frequency = 0.000000 Hz`，输出 0.0000..0.0000。
@@ -782,6 +787,69 @@ CHORUS 的 MIX 数字从接上前的 **50%** 变成 **77% → 53% → 33% → 9%
 ⚠ **这一条以前查不到，是因为 FX 没有控制口**（12-6 提到的「故意不开」）。`driven`
 是这个问题唯一的可读出口，所以 FX standalone 加了一个 env 门：
 `ERRA_FX_CONTROL_PORT=1` 时才 `ensureControlServer()`，正常加载（工程里）仍然不开端口。
+
+### 12-8 ENV 是活的，但只在有 MIDI 音符时活（`[P0-7]`，2026-12-08）
+
+12-3c / 12-6 / 12-7 把 LFO 那条链查通了，ENV 一直挂在「根因同族已修，未验」。
+现在验完了，结论和预期相反：**ENV 不需要修，它本来就是对的。**
+
+探针在 P0-6 之后新增 `[P0-7]`：`engine->noteOn/noteOff`（`effects_engine/sound_engine.cpp:330`
+转发给 handler，和插件 MIDI 路径同一个函数），把 env_1 的 A/D/S/R 设成
+50 ms / 100 ms / sustain 0.5 / 200 ms，分五段读 `env_1` 的四个 lane：
+
+| 段 | 动作 | env_1 | phase | status |
+|---|---|---|---|---|
+| A | 从未弹过音 | `0.0000..0.0000` | 0 | 0（**不是 CLEAR**）|
+| B | 按住 note 60 | **`0.0000..1.0000`**，末值 **0.5000** | 0 → 5 | 0..1.0 |
+| C | 松开 | 0.5 → **0**，末值 0 | 5 → 7 | 0..0.5 |
+| D | 再弹 note 62 | 0 → 1.0 → **0.5000** | 0 → 5 | 0..1.0 |
+| E | 弹满 70 个音后再弹 | 0 → 1.0 → 0.5000 | 3 → 7 | 0..1.0 |
+
+`[P0-7]` 全过，`P0 PASS`。三条要点：
+
+1. **无音符时 env_1 恒 0 是正确语义，不是故障。** A 段的 0 是包络停在 idle，
+   而 status 不是 CLEAR 说明 12-7 那个「无 voice 时 `update()` 而不是 clear」的修复
+   也覆盖到了 ENV —— 否则「停在 0」和「没算过」在读数上无法区分。
+2. **noteOn 真的能到**。`VoiceHandler::noteOn` 需要 voice，而 voice 池是在
+   `EffectsSoundEngine::init()` 里 `modulation_handler_->setPolyphony(kMaxPolyphony)`
+   建的（`effects_engine/sound_engine.cpp:74`）—— 不是 `addProcessor`（FX 全走
+   `addGlobalProcessor`）。所以 FX 有 64 个 voice 可用，只是没有 voice 级 processor。
+3. **ENV 对用户的实际门槛是「宿主得给它 MIDI」。** 作为效果器挂在音频轨上、
+   宿主不转发 MIDI 时，env_1 永远是 0：拖 ENV 到旋钮，旋钮不会动，看起来像坏了。
+   这和 LFO 之前那个「看起来活着其实死了」是相反的误判形状。要么 UI 上写明
+   「ENV 需要 MIDI 输入」，要么给它一个音频包络驱动的替代源 —— 这是产品决定。
+
+### 12-8b 两个探针自己的坑（都差点写成产品 bug）
+
+**坑一：LFO 看起来「弹一个音之后就不动了」。** 第一版 P0-7 读到
+`B 段 lfo_1 spread 0.8662 / C 段 0.0000`，时钟四分项全正常（enabled、freq 16 Hz、
+bps 2.0），差点记成「voice 一出现 LFO 就停」。真因是**上一段 P0-6 把
+`lfo_1_sync_type` 留在 2**，那是 `kEnvelope` —— 一次性模式，相位撞到 1.0 就永远
+停在那儿，三角波在相位 1.0 处正好是 0。P0-6 的 noteOn 只是把相位重置回 0，
+让它在 47 块内重新爬到 1.0，于是「按住有值、松开归零」。P0-7 开头显式设回
+`sync_type=1`（kSync，会回绕）之后，五段全部 0.03..0.97。
+
+**坑二：第二个音看起来不触发 ENV。** 第一版读 `env_source->buffer[0][0]`
+（lane 0），D 段得到 `0.0000`，但同一行的 `phase 0→5`、`status 0→1.0` 明明在动。
+modulation source 是 `poly_float`，**每个 voice 占一个 lane**：第一个音在 lane 0，
+第二个音在 lane 1，读 lane 0 自然读到空。改成四 lane 取 min/max 后 D 段
+`0.0000..1.0000`。
+
+两条都记在 `Source/fx/FxProbe.cpp` 的对应段落里 —— 探针测的是产品，探针自己也会
+带状态，和合成器里「上一个 preset 的 sync_type 还在」是同一种错。
+
+### 12-8c 一个真实但没到故障级的隐患：voice 不复位
+
+`noteOff` 之后 voice 不释放：这个引擎没有 `voice_killer_`，
+`VoiceHandler::process` 里 `alive_mask` 恒为 `kFullMask`（`voice_handler.cpp:315`），
+`released && !alive` 永远不成立。实测弹 70 个音之后 **34 个 active voice** 常驻
+（`grabVoice()` 的 `grabVoiceOfType(kReleased)` 兜底能复用一部分，所以没到 64 上限）。
+
+影响：每块多遍历这几十个 voice（它们跑的是空 router），CPU 白转；`getNumActiveVoices()`
+再也不会回到 0，`EffectsModulationHandler::process` 的「无 voice 快路径」这辈子只走一次。
+不致命（LFO 与 ENV 在 voice 分支下都验过正常），但**如果以后按 voice 数做逻辑，
+这条会咬人**。要修的话最小改法是在 handler 的 `process()` 里，当没有按键按下且
+所有 voice 都是 `kVoiceOff` 时调 `allSoundsOff()` 把池子收回去。
 
 ## 13 上传与分发：三层，三个落点
 
