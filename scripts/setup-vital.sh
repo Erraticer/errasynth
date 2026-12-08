@@ -10,6 +10,7 @@
 #
 #   scripts/setup-vital.sh                 # build into the default target
 #   scripts/setup-vital.sh --check         # verify only, write nothing
+#   scripts/setup-vital.sh --verify-snapshot  # is vital-src the snapshot the patch expects?
 #   VITAL_DST=/c/vital scripts/setup-vital.sh
 #   scripts/setup-vital.sh --force         # overwrite an existing target
 #
@@ -23,13 +24,26 @@ SRC="${VITAL_SRC:-$SIBLING/vital-src}"                # unmodified vital snapsho
 DST="${VITAL_DST:-D:/vital}"                          # patched tree CMake is pointed at
 PATCH_FILE="$ROOT/patches/vital-errasynth.patch"
 
+#  What "the same snapshot" means, as a number.
+#
+#  vital has no version to assert: upstream mtytel/vital publishes no tags and
+#  no releases (checked 2026-12-08 - both listings are empty), and the plugin
+#  version inside the snapshot ("1.0.6", plugin/JuceLibraryCode/JucePluginDefines.h)
+#  labels a release, not a commit.  So the snapshot is identified by the sha256
+#  of every file under src/, sorted by path.
+#
+#  Measured twice, 2026-11-22 and 2026-12-08, same value.
+EXPECTED_SNAPSHOT_FINGERPRINT="15c2bb7b160cc41e3edd0173c64eeb49d8ad1e259ebb901146cd2b00ac18181b"
+
 CHECK_ONLY=0
 FORCE=0
+VERIFY_SNAPSHOT=0
 for arg in "$@"; do
     case "$arg" in
         --check) CHECK_ONLY=1 ;;
         --force) FORCE=1 ;;
-        -h|--help) sed -n '2,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --verify-snapshot) VERIFY_SNAPSHOT=1 ;;
+        -h|--help) sed -n '2,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown argument: $arg" >&2; exit 2 ;;
     esac
 done
@@ -48,6 +62,36 @@ say "vital snapshot : $SRC"
 say "patch file     : $PATCH_FILE  ($patched_files files)"
 say "target         : $DST"
 say ""
+
+#  Hash of every file under src/, sorted by path, hashed again as a manifest.
+#
+#  Deliberately not `find -print0 | xargs -0 sha256sum`: xargs inherits the
+#  caller's environment and fails with "environment is too large for exec" when
+#  it is big, while sha256sum -- having received no file arguments at all --
+#  still prints the hash of empty input (e3b0c442...).  The pipeline exits 0 and
+#  reports a completely bogus fingerprint.  A while-loop has no such failure mode.
+snapshot_fingerprint() {
+    ( cd "$1" && find src -type f | sort | while IFS= read -r f; do sha256sum "$f"; done | sha256sum ) \
+        | cut -d' ' -f1
+}
+
+if [ "$VERIFY_SNAPSHOT" -eq 1 ]; then
+    actual=$(snapshot_fingerprint "$SRC")
+    say "--verify-snapshot: $actual"
+    if [ "$actual" != "$EXPECTED_SNAPSHOT_FINGERPRINT" ]; then
+        say ""
+        say "FAIL: this is not the snapshot the patch was written against."
+        say "  expected $EXPECTED_SNAPSHOT_FINGERPRINT"
+        say "  actual   $actual"
+        say ""
+        say "The patch will still apply only by luck. Get the right snapshot, or"
+        say "regenerate patches/vital-errasynth.patch against this one and update"
+        say "EXPECTED_SNAPSHOT_FINGERPRINT in this script's header."
+        exit 1
+    fi
+    say "OK: matches EXPECTED_SNAPSHOT_FINGERPRINT."
+    exit 0
+fi
 
 if [ "$CHECK_ONLY" -eq 1 ]; then
     say "--check: verifying the patch applies cleanly to a scratch copy"

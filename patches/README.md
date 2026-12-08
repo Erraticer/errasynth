@@ -31,6 +31,39 @@ The snapshot it patches against is `serum-synth/vital-src` (a full vital
 checkout: `src/`, `fonts/`, `icons/`, `tunings/`, `default.vitalskin`).
 Override with `VITAL_SRC=...`.
 
+### Which snapshot, exactly — a fingerprint, because there is no version
+
+Vital upstream publishes **no tags and no releases** on GitHub (checked
+2026-12-08: both listings are empty), so "the commit this patch was written
+against" is not something a human can look up in a release list. The plugin
+version inside the snapshot — `#define JucePlugin_VersionString "1.0.6"` in
+`plugin/JuceLibraryCode/JucePluginDefines.h` — labels a release, not a commit,
+and says nothing about which lines the hunks expect.
+
+So the snapshot is identified by the sha256 of every file under `src/`, sorted
+by path and hashed again as a manifest:
+
+```bash
+cd serum-synth/vital-src
+find src -type f | sort | while IFS= read -r f; do sha256sum "$f"; done | sha256sum
+# 15c2bb7b160cc41e3edd0173c64eeb49d8ad1e259ebb901146cd2b00ac18181b
+```
+
+Measured twice, 2026-11-22 and 2026-12-08, same value. `setup-vital.sh`
+carries it as `EXPECTED_SNAPSHOT_FINGERPRINT` and can assert it without building
+anything:
+
+```bash
+scripts/setup-vital.sh --verify-snapshot      # exit 1 if this is not that snapshot
+```
+
+⚠ Do **not** compute it as `find -print0 | xargs -0 sha256sum | sha256sum`.
+`xargs` inherits the shell's environment; when that environment is large it dies
+with `environment is too large for exec`, `sha256sum` then receives no arguments
+and prints the hash of **empty input** (`e3b0c442…`), and the pipeline still
+exits 0. That failure mode produces a confident, wrong fingerprint. The
+`while read` form above has no way to fail that quietly.
+
 ## What the patches do
 
 Three groups by reason, not by size. This is a summary and it drifts — the
