@@ -662,13 +662,24 @@ erra 对照了 Serum FX：**同样拖不动**，判定这是效果器形态的�
 | bypass | 1.000000 |
 | 合成器回归 | `ErraSynth_All` 全量，`exit=0`，零错误 |
 
-### 12-5 一条没验完的
+### 12-5 「加载按钮点不动」不是盲区，是启动卡盖在上面（2026-12-08 解）
 
-**MODULES 页的加载按钮（LOAD .WASM / Available）在自动化点击下没有响应**，
-而同一窗口的 tab 点击有效。已排除：链为空（空链会让状态行常驻 "audio engine not ready"，
-实测状态行是空的）、窗口被遮挡（置顶后 `GetForegroundWindow` 就是插件窗口）、
-坐标偏移（tab 用同一换算命中）。
-⇒ 需要人工点一次确认是自动化盲区还是真 bug；**在确认之前不要把这页当作已验证**。
+原记录：**MODULES 页的加载按钮（LOAD .WASM / Available）在自动化点击下没有响应**，
+而同一窗口的 tab 点击有效。已排除空链（空链会让状态行常驻 "audio engine not ready"）、
+窗口被遮挡（置顶后 `GetForegroundWindow` 就是插件窗口）、坐标偏移（tab 用同一换算命中），
+于是判给「人工确认是自动化盲区还是真 bug」。
+
+真因：这个界面**每进程第一帧会弹一张启动卡**（logo + 版本 + 一条冷知识，模态面板），
+卡片从页面顶一路压到页面底，只留下它上面的工具栏和 tab 条露着。tab 条在卡片上沿
+之外 ⇒ 点得动；页面里的按钮在卡片里 ⇒ 点全被它吃掉。而卡片吃掉的点击**不留任何痕迹**，
+所以现象读起来就是「按钮本身不响应」，和三种排除项都不冲突。
+
+验证：把卡片按「继续」（客户区 921,588）关掉之后，`Available` 一次就点开了，
+菜单直接列出 `Documents\ErraSynth\Modules` 里的四个用户副本。
+
+⇒ 这一页**是可自动化的**，前提是先关卡。`LOAD .WASM` 走原生文件对话框，那条仍然
+驱动不了（模态、没有可注入的控件），要用 `Available` 这个自家画的 PopupMenu 绕过去。
+脚本：`_ws/_fxmod_slot.py`（`SLOT_PHASE=shot|menu|loaded|drag`）。
 
 ### 12-6 12-3c 的「已知限制」结错了 —— 真正的断点在引擎，拖拽本来就是通的
 
@@ -715,10 +726,21 @@ pitch_bend / bent_midi_ / 64 个连接处理器）从 `addProcessor` 改 `addGlo
 放完后 MIX 条下面立刻长出青色调制带（`paintModBands`）。所以拖拽 → 建连接 → 画带
 这条链是完整的。12-3c 当时看到的「拖完没有线」，是在调制层整层不跑的那份二进制上看的。
 
-⚠ **仍然没验的一格**：MODULES 页的 slot 旋钮（`SlotKnob`）需要先 `LOAD .WASM`
-装一个用户模块才有旋钮可拖，本轮没装，所以**那一格没有复测**。`SlotKnob` 的
-`ModDropTarget` 接线和 `isModulationDestination` 已经读通（`getMonoModulations()`
-会合并子模块，rack 的 64 个目标可见），但「读通」不等于「拖得动」。
+✅ **那一格 2026-12-08 补验完，结论是「拖得动」**（`_ws/_fxmod_slot.py`）：先关启动卡
+（见 §12-5），`Available` 菜单里选 `color_machine`，卡片上出现 LOW / HIGH / FREQ / GAIN /
+Q 五个小旋钮加一个 `depth`，都是 `SlotKnob`。真鼠标从 LFO 1 的 tab 拖到 GAIN：
+
+```
+enter      user_mod_1_param_3 (hot)
+enter      user_mod_1_param_4 (hot)
+dropped    lfo_1 -> user_mod_1_param_4  slot 1  amount 0.500  base 0.500  dead 6.0  unit 40.0
+```
+
+`mod list` 当场就有这条连接（`active: true`）；落点后 GAIN 的领圈变青，EQ 图上那个
+手柄同步变青。连读 30 次 `readout`：`raw 0.5000`，`driven 0.5070 .. 0.9872`，
+**spread 0.4802** —— 旋钮数值跟着 LFO 走。
+
+所以「接线读通」在这条路径上等于「拖得动」，§12-5 与 §12-6 的两处空白到此闭掉。
 
 ### 12-7 旋钮读数不跟 LFO —— `drivenControlValue()` 的「无音符回退」在 FX 里永远成立
 
