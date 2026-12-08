@@ -3910,10 +3910,37 @@
    }
  
    void EffectsModulationHandler::process(int num_samples) {
-@@ -248,23 +263,39 @@
+@@ -248,23 +263,66 @@
      VoiceHandler::process(num_samples);
      note_retriggered_.clearTrigger();
  
++    //  OpenSynth fork patch -- hand the voice pool back once the notes are gone.
++    //
++    //  VoiceHandler retires a released voice only when its voice_killer_ output
++    //  reads silent (voice_handler.cpp:322).  That processor is the amp envelope,
++    //  wired up by SynthVoiceHandler (modules/synth_voice_handler.cpp:77); this
++    //  engine has none, so alive_mask stays kFullMask, `released && !alive` never
++    //  holds, and a released voice is never removed.  Measured on the FX build
++    //  after 70 notes: 34 voices resident for the rest of the session, so
++    //  getNumActiveVoices() never returns 0 again and the "no voice" branch below
++    //  fires exactly once - the fast path this engine is built around.
++    //
++    //  Same question, different reference: with no key held, a voice is worth
++    //  keeping for exactly as long as its envelopes are still moving on it.  The
++    //  envelope outputs are poly buffers, so "any lane not silent" reproduces what
++    //  the amp envelope would have told VoiceHandler.  Retiring here rather than
++    //  on a timer keeps the release tail intact: a voice goes away in the block
++    //  its envelopes reach zero, not N seconds after the key came up.
++    if (getNumPressedNotes() == 0 && getNumActiveVoices() > 0) {
++      bool any_sounding = false;
++      for (int e = 0; e < kNumEnvelopes && !any_sounding; ++e) {
++        poly_mask not_silent = ~utils::getSilentMask(envelopes_[e]->output()->buffer, num_samples);
++        any_sounding = not_silent.anyMask();
++      }
++      if (!any_sounding)
++        allSoundsOff();
++    }
++
 +    //  OpenSynth fork patch -- with no voice, publish the values instead of
 +    //  reporting them as clear.
 +    //
@@ -3962,7 +3989,7 @@
    }
  
    void EffectsModulationHandler::noteOn(int note, mono_float velocity, int sample, int channel) {
-@@ -286,13 +317,28 @@
+@@ -286,13 +344,28 @@
    }
  
    void EffectsModulationHandler::disableUnnecessaryModSources() {
@@ -7494,7 +7521,7 @@
      VITAL_ASSERT(num_samples <= output()->buffer_size);
 +    // OpenSynth debug bisect
 +    { static int dbg_cnt = 0; if (dbg_cnt++ < 6) {
-+        if (FILE* f = fopen("osynth_debug.log", "a")) {
++        if (FILE* f = fopen("C:/Users/weixi/WorkBuddy/2026-09-23-20-46-20/serum-synth/osynth_debug.log", "a")) {
 +          fprintf(f, "SE::process n=%d bufsize=%d\n", num_samples, output()->buffer_size);
 +          fclose(f);
 +        }

@@ -15,6 +15,7 @@
 //      [P0-5]  chain order     - effect_chain_order really reorders the chain
 //      [P0-6]  modulation      - lfo_1 moves a parameter with no voice alive
 //      [P0-7]  envelopes       - env_1 answers a note the engine is given
+//      [P0-8]  voice pool      - voices are handed back once the notes are gone
 //
 //  It is deliberately NOT a plug-in: no host, no editor, no MIDI *input*.  Notes
 //  reach the engine through its own noteOn/noteOff once P0-7 needs one, which is
@@ -1031,10 +1032,37 @@ int main() {
   engine->noteOff(72, 1.0f, 0, 0);
   read_env(30);
 
-  //  The one number that separates "the envelope is broken" from "the note never
-  //  arrived": a voice is what VoiceHandler makes its trigger from.
-  std::printf("         getNumActiveVoices() at the end = %d\n",
-              (int)engine->getNumActiveVoices());
+  //  [P0-8] the pool comes back.
+  //
+  //  Everything above holds *while* voices exist.  What used to happen after is
+  //  the reason this probe was written: nothing ever removed them.  voice_killer_
+  //  is null in this engine, so VoiceHandler keeps `alive_mask` at kFullMask
+  //  (voice_handler.cpp:315-322) and the `released && !alive` branch can never
+  //  fire; measured before the fix, 70 notes left 34 voices resident for the whole
+  //  session, getNumActiveVoices() never returned 0 again, and the handler's
+  //  "no voice" fast path - the one this engine is built around - ran once.
+  //
+  //  With the fix the pool is handed back in the block the envelopes reach zero,
+  //  so the number below has to come home.  The bound is generous: release is set
+  //  to 200 ms and a block here is 64 samples (150 blocks at 48 kHz).
+  int blocks_to_idle = -1;
+  for (int b = 0; b < 1000; ++b) {
+    mod_buffer.clear();
+    synth.pushAudio(&mod_buffer, silence.data(), kChannels, kBlock, 0);
+    if (engine->getNumActiveVoices() == 0) {
+      blocks_to_idle = b + 1;
+      break;
+    }
+  }
+  const int voices_left = (int)engine->getNumActiveVoices();
+  if (blocks_to_idle > 0)
+    std::printf("         voices released  after %d silent block(s) -> %d active\n",
+                blocks_to_idle, voices_left);
+  else
+    std::printf("         voices released  NEVER (1000 blocks, %.1f s) -> %d still active\n",
+                1000.0 * kBlock / kSampleRate, voices_left);
+  check(voices_left == 0, "the voice pool is handed back once the notes are gone");
+
 
   // ---- verdict --------------------------------------------------------------
   if (gFailures == 0)

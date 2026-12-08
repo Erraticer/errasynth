@@ -819,6 +819,12 @@ CHORUS 的 MIX 数字从接上前的 **50%** 变成 **77% → 53% → 33% → 9%
    这和 LFO 之前那个「看起来活着其实死了」是相反的误判形状。要么 UI 上写明
    「ENV 需要 MIDI 输入」，要么给它一个音频包络驱动的替代源 —— 这是产品决定。
 
+   **已拍板（2026-12-08，erra）：先做前者，后者等真有用户抱怨再上。** 实现是两处
+   纯文案，都只在 `ERRA_FX_ONLY` 里编译：ENV 曲线的 caption 槽位写
+   `needs MIDI notes from the host`（`EngineView` 本来就有这一行，dock 平时把它
+   关掉了），以及 ENV chip 的 tooltip 补一句完整说法。没有动布局，也没有新增
+   DSP；音频包络源仍然是一个独立 modulator 的工作量。
+
 ### 12-8b 两个探针自己的坑（都差点写成产品 bug）
 
 **坑一：LFO 看起来「弹一个音之后就不动了」。** 第一版 P0-7 读到
@@ -838,7 +844,7 @@ modulation source 是 `poly_float`，**每个 voice 占一个 lane**：第一个
 两条都记在 `Source/fx/FxProbe.cpp` 的对应段落里 —— 探针测的是产品，探针自己也会
 带状态，和合成器里「上一个 preset 的 sync_type 还在」是同一种错。
 
-### 12-8c 一个真实但没到故障级的隐患：voice 不复位
+### 12-8c voice 不复位 —— ✅ 2026-12-08 23:07 已修（`[P0-8]`）
 
 `noteOff` 之后 voice 不释放：这个引擎没有 `voice_killer_`，
 `VoiceHandler::process` 里 `alive_mask` 恒为 `kFullMask`（`voice_handler.cpp:315`），
@@ -848,8 +854,19 @@ modulation source 是 `poly_float`，**每个 voice 占一个 lane**：第一个
 影响：每块多遍历这几十个 voice（它们跑的是空 router），CPU 白转；`getNumActiveVoices()`
 再也不会回到 0，`EffectsModulationHandler::process` 的「无 voice 快路径」这辈子只走一次。
 不致命（LFO 与 ENV 在 voice 分支下都验过正常），但**如果以后按 voice 数做逻辑，
-这条会咬人**。要修的话最小改法是在 handler 的 `process()` 里，当没有按键按下且
-所有 voice 都是 `kVoiceOff` 时调 `allSoundsOff()` 把池子收回去。
+这条会咬人**。
+
+**改法**（`effects_modulation_handler.cpp` 的 `process()`，不改 framework）：换一个
+「这个 voice 还值不值得留」的参照物。合成器用的是 amp 包络的输出
+（`modules/synth_voice_handler.cpp:77` 的 `setVoiceKiller(amplitude_->output())`），
+FX 没有 amp，但有**包络本身** —— 没有按键按下、且两个 ENV 的所有 lane 都判为静音
+（`utils::getSilentMask`）时，`allSoundsOff()` 把池子收回去。挂在包络上而不是挂
+一个秒数定时器，是因为释放尾巴的长度是用户设的：voice 在包络归零的那一块消失，
+用定时器则会在释放中途把尾巴剪掉，调制会从「渐回」变成「跳回」。
+
+`[P0-8]` 实测：弹满 70 个音（34 个 voice 常驻）→ `noteOff` → **39 个静音块后
+`getNumActiveVoices()` 回到 0**，`P0 PASS`，31 条判据全过。此后每次松手都回到
+「无 voice 快路径」，也就是 LFO 一直在跑的那条路。
 
 ## 13 上传与分发：三层，三个落点
 
