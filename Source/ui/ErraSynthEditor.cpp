@@ -5909,6 +5909,14 @@ namespace osui
 
         if (curve_ != nullptr)
         {
+#if ERRA_FX_ONLY
+            //  The ENV view turns its own caption on in its constructor, because
+            //  EngineView::setCaption is protected and that is the only place
+            //  allowed to say it ("needs MIDI notes from the host", 12-8), so this
+            //  call must not clear it again.  Every other view here still shows no
+            //  caption: the LFO spends that row on its interpolation switch.
+            if (kind != "ENV")
+#endif
             curve_->setCaptionVisible (false);
             // The capability is granted from outside, the way the Fx pedals grant
             // it to their pictures: interception is the whole switch, so a view

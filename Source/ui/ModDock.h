@@ -122,6 +122,15 @@ namespace osui
             {
                 setMouseCursor (juce::MouseCursor::DraggingHandCursor);
                 setTooltip (label_ + "   click to edit it, drag onto any control to modulate");
+#if ERRA_FX_ONLY
+                //  Same fact as the ENV curve's caption, said in full where there
+                //  is room for it: in an effect the envelope is driven by notes
+                //  the host forwards, so "I dragged it and nothing moved" is the
+                //  expected answer until a key is pressed.
+                if (moddrag::familyOf (source_) == "ENV")
+                    setTooltip (label_ + "   needs MIDI notes from the host - "
+                                         "drag it onto a control, then play a note");
+#endif
             }
 
             const std::string& source() const { return source_; }

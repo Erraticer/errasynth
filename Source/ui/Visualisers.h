@@ -5218,7 +5218,18 @@ namespace osui
                 return;
 
             shape_ = s;
+#if ERRA_FX_ONLY
+            //  An effect has no notes of its own: this envelope only opens on a
+            //  MIDI note the host forwards to the plugin - measured across five
+            //  segments, [P0-7] and docs/FX_PLUGIN_PLAN.md 12-8 - and with
+            //  nothing arriving the curve is a flat line at zero that reads
+            //  exactly like a broken modulator.  This row is the one place the
+            //  view has a line of text of its own, so the reason rides on it
+            //  rather than on a banner over a page that is otherwise about dials.
+            setCaption (captionFor (s) + "    needs MIDI notes from the host");
+#else
             setCaption (captionFor (s));
+#endif
             repaint();
 
             // Only once it actually landed - the position is remembered from a
