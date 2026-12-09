@@ -38,7 +38,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{PRODUCT}} — closed beta</title>
-<meta name="description" content="{{PRODUCT}} is a free, open-source synthesizer whose {{CONTROLS}} controls sit on a local socket, so a script or an agent can play it. It is in closed beta: the Windows and macOS builds are handed out in a QQ group, not from this page." data-zh-content="{{PRODUCT}} 是一款免费开源的合成器，{{CONTROLS}} 个控制项挂在本地 socket 上，脚本或 agent 可以演奏它。目前处于小范围内测：Windows 和 macOS 的包在 QQ 群里发，不在这一页上。">
+<meta name="description" content="{{PRODUCT}} is a free, open-source synthesizer whose {{CONTROLS}} controls sit on a local socket, so a script or an agent can play it. It is in closed beta; the Windows and macOS builds are handed out in a QQ group." data-zh-content="{{PRODUCT}} 是一款免费开源的合成器，{{CONTROLS}} 个控制项挂在本地 socket 上，脚本或 agent 可以演奏它。目前处于小范围内测：Windows 和 macOS 的包在 QQ 群里发。">
 <meta name="color-scheme" content="light">
 <!-- .ico 先给旧浏览器 / Windows 快捷方式 / QQ，PNG 给现代浏览器各自挑最合适的 -->
 <link rel="icon" href="assets/favicon.ico" sizes="16x16 32x32 48x48">
@@ -269,8 +269,8 @@ footer a:hover{color:var(--ink)}
            data-zh-alt="{{PRODUCT}} 编辑器当前状态的真实抓图，OSC 页面：三个振荡器带 wavetable 显示、滤波器、包络、LFO、随机源、调制槽和一个 MIDI 键盘。"
            alt="{{PRODUCT}}'s editor as it stands today, on the OSC page: three oscillators with wavetable displays, filters, envelopes, LFOs, random sources, modulation slots and a MIDI keyboard.">
     </div>
-    <p class="cap" data-zh="编辑器当前的样子。截图都来自正在跑的构建。">
-      The editor as it stands. Every screenshot here is a capture of a running build.</p>
+    <p class="cap" data-zh="编辑器当前的样子；截图都来自正在跑的构建。">
+      The editor as it stands; every screenshot here is a capture of a running build.</p>
   </div>
 </div>
 
@@ -281,10 +281,10 @@ footer a:hover{color:var(--ink)}
   <div class="grid3">
     <div class="card">
       <span class="tag">control</span>
-      <h3 data-zh="用代码驱动">Driven from code</h3>
-      <p data-zh="{{CONTROLS}} 个控制项在本地 socket 上，配一套有文档的命令。脚本或 agent 可以开预设、调平衡、接 LFO、弹一个音，全程不碰鼠标。">
+      <h3 data-zh="脚本控制">Scriptable</h3>
+      <p data-zh="{{CONTROLS}} 个控制项在本地 socket 上，带一套有文档的命令。脚本或 agent 可以开预设、调平衡、接 LFO、弹一个音。">
         {{CONTROLS}} controls on a local socket behind a documented command set. A script, or an agent
-        through MCP, can open a preset, balance it, wire an LFO and play a note without touching a mouse.
+        through MCP, can open a preset, change levels, wire an LFO and play a note.
       </p>
     </div>
     <div class="card">
@@ -313,10 +313,10 @@ footer a:hover{color:var(--ink)}
     change a frame and it changes on the spot.
   </div>
 
-  <div class="note" data-zh="<b>同一个包里还有 {{PRODUCT}} FX。</b>没有振荡器和声部，四页（FX / MODULES / MATRIX / PRESETS），自己的安装器和 Add/Remove 条目。ENV 要宿主转发 MIDI 才会动，FX 页里写明了。">
-    <b>{{PRODUCT}} FX rides in the same folder.</b> No oscillators, no voices, four pages (FX, MODULES,
-    MATRIX, PRESETS), its own installer and Add/Remove entry. Its ENV needs MIDI from the host to move;
-    the FX page says so.</div>
+  <div class="note" data-zh="<b>同一个安装包也带 {{PRODUCT}} FX。</b>没有振荡器和声部，四页（FX / MODULES / MATRIX / PRESETS），自己的安装器和 Add/Remove 条目。ENV 要宿主转发 MIDI 才会动，FX 页里写明了。">
+    <b>{{PRODUCT}} FX ships in the same package.</b> No oscillators or voices, four pages (FX,
+    MODULES, MATRIX, PRESETS), its own installer and Add/Remove entry. Its ENV needs MIDI from the host
+    to move; the FX page says so.</div>
 
   <figure style="margin:clamp(28px,3.4vw,40px) 0 0">
     <div class="frame">
@@ -357,8 +357,8 @@ footer a:hover{color:var(--ink)}
 <!-- ============================ STATUS ============================ -->
 <section id="status"><div class="wrap">
   <h2 data-zh="进度">Status</h2>
-  <p class="lead" data-zh="都在我们每天用的构建里。标「还没做」的确实没做。">
-    All of it runs in the build we use daily. The rows marked &quot;not yet&quot; are not done.
+  <p class="lead" data-zh="都跑在我们每天用的构建里；标「还没做」的确实没做。">
+    It all runs in the build we use daily; the rows marked &quot;not yet&quot; are not done.
   </p>
 
   <table>
@@ -438,7 +438,7 @@ footer a:hover{color:var(--ink)}
 <section id="beta"><div class="wrap">
   <h2 data-zh="内测">Closed beta</h2>
   <p class="lead" data-zh="合成器和 FX 两个安装器都在群里，附安装说明。macOS 版也在，真机编过（Standalone / VST3 / AU）。">
-    Both installers — synth and FX — are in the group with install notes. So is the macOS build,
+    Both installers (synth and FX) are in the group with install notes, and so is the macOS build,
     compiled on real hardware (standalone, VST3, AU).
   </p>
 
@@ -457,7 +457,7 @@ footer a:hover{color:var(--ink)}
     </div>
 
     <div class="card">
-      <h3 data-zh="值得反馈的">What to report</h3>
+      <h3 data-zh="值得报告的问题">What to report</h3>
       <ul class="ticks">
         <li data-zh="装不上、闪退、打开后没有声音">It will not install, it crashes, or it opens and stays silent</li>
         <li data-zh="DAW 里扫不到插件，或者扫到了但加载失败">The host does not see the plugin, or sees it and fails to load it</li>
@@ -480,14 +480,13 @@ footer a:hover{color:var(--ink)}
     open anyway. Signing is planned, not done.
   </div>
 
-  <div class="note" data-zh="公开发布后，安装包会带着体积和校验值出现在这一页，源码按 GPLv3 §6 一起发。">
+  <div class="note" data-zh="公开发布后，安装包带着体积和校验值出现在这一页，源码一并放上。">
     At public release the installers appear here with their sizes and checksums, and the source beside
-    them as GPLv3 §6 requires.
+    them.
   </div>
 
-  <div class="note" data-zh="除了这个群，我们没在别处发过 {{PRODUCT}}。声称提供下载的站点都不是我们。">
-    We have published {{PRODUCT}} nowhere but that group. Any download site claiming to carry it is
-    not us.
+  <div class="note" data-zh="除这个群之外，我们没在别处发过 {{PRODUCT}}；别处的下载包不是我们放的。">
+    The only place {{PRODUCT}} has been published is that group; any other download site is not us.
   </div>
 </div></section>
 <!-- ============================ LICENCE ============================ -->
@@ -499,8 +498,9 @@ footer a:hover{color:var(--ink)}
   </p>
   <div class="card">
     <ul class="ticks">
-      <li data-zh="可以用、研究、修改、再分发。谁把二进制给你，就欠你对应的源码。">
-        Use it, study it, modify it, redistribute it. Whoever hands you a binary owes you the source.
+      <li data-zh="可以学习、修改、再分发，都按 GPLv3。按 §6，分发二进制的人必须提供源码。">
+        Use it, study it, modify it and redistribute it under GPLv3. Under §6, whoever distributes a
+        binary must supply the source.
       </li>
       
       <li data-zh="每个发布包带第三方组件的完整许可文本，署名在 <code>NOTICE.md</code> 里。">
@@ -521,14 +521,12 @@ footer a:hover{color:var(--ink)}
   <h2 data-zh="接下来">What happens next</h2>
   <div class="card">
     <ul class="ticks">
-      <li data-zh="内测先跑一阵：群里报问题，我们改，再发一版。">
-        The beta runs a while: problems come back from the group, we fix them, another build goes out.
+      <li data-zh="内测期间，群里报的问题改完再发一版。">
+        The beta runs for a while; problems from the group get fixed and another build goes out.
       </li>
-      <li data-zh="稳到能公开时，安装包和源码一起放上正式下载页。免费，无账号。">
-        When it is steady, the installer and the source go up on a real download page. Free, no account.
-      </li>
-      <li data-zh="在那之前，这一页和那个群就是全部公开信息。">
-        Until then, this page and that group are all there is.
+      <li data-zh="稳到能公开时，安装包和源码一起放上正式下载页，免费，不用账号。">
+        When it is steady, the installers and the source go up on a download page, free and without an
+        account.
       </li>
     </ul>
   </div>
