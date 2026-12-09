@@ -92,6 +92,7 @@
   --surface:#e8ecf4;     /* palette.widgetBg    */
   --well:#dce2ec;        /* palette.textBg      */
   --edge:rgba(56,66,83,.13);
+  --night:#384253;       /* palette.headingText, used as a ground once */
 
   /* ---- ink ---- */
   --ink:#384253;         /* palette.headingText */
@@ -106,6 +107,15 @@
   --sh-raise:7px 7px 15px rgba(170,184,204,.85),-7px -7px 15px rgba(255,255,255,.95);
   --sh-sink:inset 4px 4px 10px rgba(170,184,204,.8),inset -4px -4px 10px rgba(255,255,255,.95);
   --sh-float:11px 14px 32px rgba(170,184,204,.7),-8px -8px 22px rgba(255,255,255,.95);
+  /* A card is a large area, and the skin's 7px double shadow muddies it: on
+     this much surface the pale glow reads as fog, not as depth. Cards get a
+     crisp 1px top light, a tight contact shadow and one long soft one -- the
+     same idea, at the scale of a card. Buttons and wells keep --sh-raise. */
+  --sh-card:0 1px 2px rgba(56,66,83,.07),0 14px 28px -20px rgba(96,116,146,.65),
+    inset 0 1px 0 rgba(255,255,255,.75);
+  /* A screenshot is the one object on the page that should sit above it. */
+  --sh-shot:0 2px 4px rgba(56,66,83,.08),0 34px 60px -34px rgba(56,66,83,.55),
+    inset 0 1px 0 rgba(255,255,255,.8);
 
   --ui:"Inter","Segoe UI Variable Text",system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
   --mono:"Cascadia Mono","JetBrains Mono",Consolas,ui-monospace,SFMono-Regular,Menlo,monospace;
@@ -117,13 +127,21 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--ui);
   font-size:17px;line-height:1.7;-webkit-font-smoothing:antialiased}
 a{color:var(--accent-ink)}
 a:hover{text-decoration:underline}
-.wrap{max-width:1020px;margin:0 auto;padding:0 28px}
-section{padding:clamp(76px,9vw,124px) 0}
+::selection{background:rgba(76,141,246,.22)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:4px}
+/* 1160 rather than 1020: the gallery wants two 540px screenshots side by side,
+   and the hero wants a text column plus a readout column that do not touch. */
+.wrap{max-width:1160px;margin:0 auto;padding:0 32px}
+@media(max-width:560px){.wrap{padding:0 20px}}
+/* A hairline between sections, so the page has joints instead of one long
+   grey column. The rule sits above the section's own top padding. */
+section{padding:clamp(64px,7.4vw,100px) 0;border-top:1px solid var(--edge)}
+.band + section{border-top:0}
 
 /* ---- header: no rule, just a hairline shadow --------------------------- */
-header{position:sticky;top:0;z-index:9;background:rgba(224,230,239,.84);
-  backdrop-filter:blur(14px);box-shadow:0 1px 0 rgba(56,66,83,.07)}
-.bar{display:flex;align-items:center;gap:14px;height:70px}
+header{position:sticky;top:0;z-index:9;background:rgba(224,230,239,.86);
+  backdrop-filter:blur(14px);box-shadow:0 1px 0 rgba(56,66,83,.09)}
+.bar{display:flex;align-items:center;gap:14px;height:66px}
 .brand{display:flex;align-items:center;gap:10px;color:var(--ink);font-weight:600;
   font-size:18px;letter-spacing:-.02em}
 .brand:hover{text-decoration:none}
@@ -131,8 +149,14 @@ header{position:sticky;top:0;z-index:9;background:rgba(224,230,239,.84);
    face into a square is the one thing that makes it stop looking drawn. */
 .brand .mark{height:32px;width:auto;display:block;flex:none}
 nav{margin-left:auto;display:flex;gap:26px;font-size:14.5px}
-nav a{color:var(--ink-3)}
+nav a{color:var(--ink-3);position:relative;padding:4px 0}
+/* A 1px rule grows out of the word rather than appearing on hover: the whole
+   page is hairlines, so the nav uses the same unit at the same weight. */
+nav a::after{content:"";position:absolute;left:0;right:0;bottom:-2px;height:1px;
+  background:var(--accent);transform:scaleX(0);transform-origin:left;
+  transition:transform .18s ease}
 nav a:hover{color:var(--ink);text-decoration:none}
+nav a:hover::after{transform:scaleX(1)}
 /* ---- language switch: a pair of sunk/raised keys, same depth language --- */
 .lang{display:flex;align-items:center;gap:3px;font-family:var(--mono);font-size:12px;
   letter-spacing:.05em}
@@ -143,14 +167,43 @@ nav a:hover{color:var(--ink);text-decoration:none}
   box-shadow:var(--sh-sink)}
 @media(max-width:720px){nav{display:none}.lang{margin-left:auto}}
 
-/* ---- hero -------------------------------------------------------------- */
-.hero{padding-top:clamp(56px,7vw,92px);padding-bottom:clamp(48px,6vw,84px)}
-.eyebrow{font-family:var(--mono);font-size:12.5px;letter-spacing:.07em;color:var(--ink-3);
-  text-transform:uppercase;margin:0 0 24px}
-h1{font-size:clamp(31px,5.4vw,58px);line-height:1.1;letter-spacing:-.032em;margin:0 0 24px;
+/* ---- hero --------------------------------------------------------------
+   Two columns: the claim on the left, the four numbers on the right as a
+   readout. The readout is a sunk panel with rules between its rows, which is
+   the same object the editor uses for a text field -- so the strip reads as
+   part of the instrument instead of as four marketing tiles. */
+.hero{padding-top:clamp(50px,6.2vw,84px);padding-bottom:clamp(38px,4.8vw,60px)}
+.hero-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(232px,286px);
+  gap:clamp(26px,4vw,58px);align-items:start}
+@media(max-width:880px){.hero-grid{grid-template-columns:1fr;align-items:start}}
+.eyebrow{font-family:var(--mono);font-size:12px;letter-spacing:.09em;color:var(--ink-3);
+  text-transform:uppercase;margin:0 0 20px;display:flex;align-items:center;gap:12px}
+.eyebrow::before{content:"";flex:none;width:28px;height:1px;background:var(--accent)}
+h1{font-size:}clamp(32px,4.9vw,58px);line-height:1.09;letter-spacing:-.033em;margin:0 0 22px;
   font-weight:600}
-.sub{font-size:19px;color:var(--ink-2);max-width:62ch;margin:0 0 34px;line-height:1.72}
-.cta-row{display:flex;flex-wrap:wrap;gap:16px;align-items:center}
+.sub{font-size:18.5px;color:var(--ink-2);max-width:58ch;margin:0 0 32px;line-height:1.7}
+.cta-row{display:flex;flex-wrap:wrap;gap:14px;align-items:center}
+
+.readout{background:var(--well);border-radius:var(--rad);padding:4px 18px;margin-top:2px;
+  box-shadow:var(--sh-sink),inset 0 0 0 1px rgba(56,66,83,.07)}
+.ro{display:flex;align-items:baseline;gap:14px;padding:14px 0;
+  border-bottom:1px solid var(--edge)}
+.ro:last-child{border-bottom:0}
+.ro .v{font-family:var(--mono);font-size:23px;letter-spacing:-.02em;line-height:1.2;
+  color:var(--ink);flex:none;min-width:74px}
+.ro .l{font-size:12.5px;color:var(--ink-3);line-height:1.45}
+@media(max-width:880px){
+  .readout{display:grid;grid-template-columns:1fr 1fr;column-gap:clamp(18px,4vw,32px)}
+  .ro{min-width:0}
+  .ro:nth-last-child(-n+2){border-bottom:0}
+}
+/* Two columns stop fitting their labels under ~640: one row per fact instead,
+   full width, value on the left. */
+@media(max-width:640px){
+  .readout{grid-template-columns:1fr}
+  .ro:nth-last-child(-n+2){border-bottom:1px solid var(--edge)}
+  .ro:last-child{border-bottom:0}
+}
 
 /* ---- buttons ----------------------------------------------------------- */
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:9px;
@@ -163,34 +216,37 @@ h1{font-size:clamp(31px,5.4vw,58px);line-height:1.1;letter-spacing:-.032em;margi
   box-shadow:5px 6px 14px rgba(43,95,192,.34),-5px -5px 13px rgba(255,255,255,.9)}
 .btn.primary:hover{box-shadow:7px 8px 18px rgba(43,95,192,.4),-6px -6px 15px rgba(255,255,255,.95)}
 
-/* ---- the number strip -------------------------------------------------
-   Four facts a visitor can read in one pass, before any paragraph. Each cell
-   is a value and its label, nothing else: this is the block that answers
-   "what is it" for someone who will not read the sub-paragraph. */
-.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));
-  gap:12px;margin:0 0 clamp(34px,4vw,48px)}
-.stat{background:var(--surface);border-radius:9px;padding:15px 17px 13px;box-shadow:var(--sh-raise)}
-.stat .n{display:block;font-family:var(--mono);font-size:22px;letter-spacing:-.02em;
-  color:var(--ink);line-height:1.15}
-.stat .l{display:block;font-size:12.5px;color:var(--ink-3);margin-top:5px;line-height:1.45}
-
-/* ---- screenshots ------------------------------------------------------- */
-.shot{margin:clamp(38px,5.2vw,62px) 0 0}
-.frame{background:var(--surface);border-radius:12px;padding:7px;box-shadow:var(--sh-float)}
+/* ---- the shot band -----------------------------------------------------
+   The editor screenshot leaves the text column and sits on a ground of its
+   own, edge to edge, between the hero and the first section. One mat, one
+   object; it also puts a horizontal joint near the top of the page, which is
+   what stops a long single-column landing page from reading as a document. */
+.band{background:var(--well);border-top:1px solid var(--edge);
+  border-bottom:1px solid var(--edge);padding:clamp(26px,3.8vw,48px) 0}
+.shot{margin:clamp(34px,4.6vw,54px) 0 0}
+.band .shot{margin:0}
+.frame{background:var(--surface);border-radius:12px;padding:7px;box-shadow:var(--sh-shot)}
 .frame img{display:block;width:100%;height:auto;border-radius:7px}
 .cap{font-family:var(--mono);font-size:12.5px;color:var(--ink-3);margin:14px 2px 0;
   letter-spacing:.02em;line-height:1.65}
 
 /* ---- type scale -------------------------------------------------------- */
-h2{font-size:clamp(26px,3.6vw,38px);line-height:1.16;letter-spacing:-.028em;
-  margin:0 0 20px;font-weight:600}
-/* A drawn rule under every section head. Same hand, same wobble as the mark:
-   two cubic segments that never quite sit level, so it reads as a pen stroke
-   rather than a border. */
-h2::after{content:"";display:block;width:56px;height:7px;margin-top:15px;
-  background:no-repeat center/100% 100% url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 56 7'%3E%3Cpath d='M1.4 4.6C9.5 2.2 18 5.8 27 3.6 35.5 1.5 46 4.2 54.6 2.8' fill='none' stroke='%234c8df6' stroke-width='2.2' stroke-linecap='round'/%3E%3C/svg%3E")}
-h3{font-size:18.5px;margin:0 0 10px;letter-spacing:-.012em;font-weight:600}
-.lead{font-size:17.5px;color:var(--ink-2);max-width:66ch;margin:0 0 34px;line-height:1.72}
+/* Every section opens the same way: a number, a one-word name, and a rule
+   that fills the rest of the line. It is a table of contents running down the
+   page, and it makes the seven sections countable at a glance. The drawn
+   stroke now lives under the number instead of under every h2 -- six wobbly
+   rules in a row was a tic, one small one per section is a signature. */
+.kick{display:flex;align-items:center;gap:14px;margin:0 0 17px;
+  font-family:var(--mono);font-size:11.5px;letter-spacing:.14em;text-transform:uppercase}
+.kick .no{color:var(--accent-ink);line-height:1}
+.kick .no::after{content:"";display:block;width:23px;height:4px;margin-top:5px;
+  background:no-repeat center/100% 100% url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 56 7'%3E%3Cpath d='M1.4 4.6C9.5 2.2 18 5.8 27 3.6 35.5 1.5 46 4.2 54.6 2.8' fill='none' stroke='%234c8df6' stroke-width='2.6' stroke-linecap='round'/%3E%3C/svg%3E")}
+.kick .nm{color:var(--ink-3);line-height:1}
+.kick::after{content:"";flex:1;height:1px;background:var(--edge)}
+h2{font-size:}clamp(27px,3.5vw,40px);line-height:1.13;letter-spacing:-.03em;
+  margin:0 0 18px;font-weight:600;max-width:24ch}
+h3{font-size:18px;margin:0 0 10px;letter-spacing:-.012em;font-weight:600}
+.lead{font-size:17px;color:var(--ink-2);max-width:64ch;margin:0 0 30px;line-height:1.7}
 .lead b{color:var(--ink);font-weight:600}
 
 /* ---- cards ------------------------------------------------------------- */
@@ -200,13 +256,13 @@ h3{font-size:18.5px;margin:0 0 10px;letter-spacing:-.012em;font-weight:600}
   gap:clamp(18px,2.6vw,28px)}
 .grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(268px,100%),1fr));
   gap:clamp(16px,2.2vw,22px)}
-.card{background:var(--surface);border-radius:var(--rad);padding:clamp(22px,2.6vw,30px);
-  box-shadow:var(--sh-raise)}
-.card p{margin:0;color:var(--ink-2);font-size:15.8px;line-height:1.72}
+.card{background:var(--surface);border-radius:var(--rad);padding:clamp(21px,2.5vw,27px);
+  box-shadow:var(--sh-card)}
+.card p{margin:0;color:var(--ink-2);font-size:15.4px;line-height:1.7}
 .card p + p{margin-top:14px}
-.tag{display:inline-block;font-family:var(--mono);font-size:11px;letter-spacing:.09em;
+.tag{display:inline-block;font-family:var(--mono);font-size:10.5px;letter-spacing:.13em;
   text-transform:uppercase;color:var(--accent-ink);background:var(--well);
-  padding:4px 9px;border-radius:5px;margin-bottom:13px}
+  padding:3px 8px;border-radius:4px;margin-bottom:14px}
 .ticks{list-style:none;padding:0;margin:0}
 .ticks li{position:relative;padding-left:22px;margin:11px 0;color:var(--ink-2);
   font-size:15.7px;line-height:1.65}
@@ -217,34 +273,74 @@ h3{font-size:18.5px;margin:0 0 10px;letter-spacing:-.012em;font-weight:600}
 /* ---- the ten pages -----------------------------------------------------
    Two across, not five. 470px is the smallest width at which the screenshot
    still reads as an interface rather than as texture, and "ten pages" is the
-   one claim on this page that is worth 2200px of scroll to prove. Each card
-   is a picture with a caption, so the grid is also the outline: a reader who
-   only skims still sees ten distinct panels. */
-.pages{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(400px,100%),1fr));
-  gap:clamp(16px,2.2vw,22px);margin-top:clamp(26px,3.4vw,38px)}
-.pg{background:var(--surface);border-radius:12px;padding:8px;box-shadow:var(--sh-raise)}
+   one claim on this page that is worth the scroll to prove.
+
+   Ten equal cards would be a contact sheet: no entry point, no end. The two
+   pages with the densest screenshots -- TRANSCRIBE and PRESETS -- take the
+   full width at the bottom, one with the picture on the left and one with the
+   picture on the right, so the run of eight closes on a pair that reads as a
+   spread instead of as two more tiles. */
+.pages{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(430px,100%),1fr));
+  gap:clamp(14px,1.9vw,22px);margin-top:clamp(22px,2.8vw,32px)}
+.pg{background:var(--surface);border-radius:12px;padding:8px;box-shadow:var(--sh-card);
+  transition:transform .18s ease,box-shadow .18s ease}
+.pg:hover{transform:translateY(-2px);
+  box-shadow:var(--sh-card),0 24px 44px -30px rgba(56,66,83,.6)}
 /* line-height:0 kills the inline-block gap under the image, which otherwise
    leaves a 4px sliver of --well showing at the bottom of every card. */
 .pg .shotbox{border-radius:8px;overflow:hidden;background:var(--well);line-height:0;
   box-shadow:inset 0 0 0 1px rgba(56,66,83,.07)}
 .pg .shotbox img{width:100%;height:auto;display:block}
-.pg .body{padding:15px 12px 12px}
-.pg .k{display:block;font-family:var(--mono);font-size:11.5px;letter-spacing:.1em;
-  color:var(--accent-ink);margin-bottom:7px}
+.pg .body{padding:13px 11px 11px}
+.pg .k{display:block;font-family:var(--mono);font-size:11px;letter-spacing:.13em;
+  color:var(--accent-ink);margin-bottom:8px}
 .pg h3{font-size:16.5px;margin:0 0 6px}
 .pg p{margin:0;font-size:14.5px;color:var(--ink-3);line-height:1.62}
+
+.pg.wide{grid-column:1/-1;display:grid;align-items:center;
+  grid-template-columns:minmax(0,1.22fr) minmax(0,.78fr)}
+.pg.wide.rev{grid-template-columns:minmax(0,.78fr) minmax(0,1.22fr)}
+.pg.wide.rev .shotbox{order:2}
+.pg.wide .body{padding:clamp(18px,2.6vw,32px)}
+.pg.wide h3{font-size:21px;margin:0 0 8px;letter-spacing:-.02em}
+.pg.wide p{font-size:15px;color:var(--ink-2)}
+@media(max-width:780px){
+  .pg.wide,.pg.wide.rev{grid-template-columns:1fr}
+  .pg.wide.rev .shotbox{order:0}
+  .pg.wide .body{padding:15px 12px 12px}
+  .pg.wide h3{font-size:17px}
+}
 /* The page the rest of this site leads with gets a ring rather than a gradient
    fill: a tinted background behind a screenshot reads as a hover state. */
-.pg.pick{box-shadow:var(--sh-raise),inset 0 0 0 1.6px rgba(76,141,246,.45)}
+.pg.pick{box-shadow:var(--sh-card),inset 0 0 0 1.6px rgba(76,141,246,.5)}
 
 /* ---- code -------------------------------------------------------------- */
-pre{background:var(--well);border-radius:10px;padding:20px 22px;overflow-x:auto;
-  font-family:var(--mono);font-size:13px;line-height:1.72;color:var(--ink);
+pre{background:var(--well);border-radius:10px;padding:19px 21px;overflow-x:auto;
+  font-family:var(--mono);font-size:12.8px;line-height:1.7;color:var(--ink);
   box-shadow:var(--sh-sink);margin:0}
 pre .c{color:var(--ink-3)}
 code{font-family:var(--mono);font-size:.92em;background:var(--well);padding:1px 5px;
   border-radius:4px}
 pre code{background:none;padding:0}
+
+/* ---- the control section, inverted -------------------------------------
+   By the time a reader gets here the page has been seven pale panels deep.
+   The control interface is the one section read by people who will open a
+   terminal, so it gets its own ground: ink, with a darker well for the code.
+   Every token is remapped on the section, so nothing inside needs an
+   override of its own -- cards, rules and inline code all follow. */
+.dark{background:var(--night);color:#e9eff8;border-top:0;
+  --ink:#eef3fa;--ink-2:#c4cfde;--ink-3:#9aa8bc;
+  --surface:rgba(255,255,255,.07);--well:rgba(0,0,0,.24);
+  --edge:rgba(255,255,255,.15);--accent-ink:#91bcff;
+  --sh-card:none;--sh-sink:inset 0 1px 0 rgba(255,255,255,.06)}
+.dark .kick .no{color:#91bcff}
+.dark .kick::after{background:var(--edge)}
+.dark .card{border:1px solid var(--edge)}
+.dark .tag{background:rgba(145,188,255,.15);color:#b3d0ff}
+.dark pre{border:1px solid var(--edge)}
+.dark code{background:rgba(255,255,255,.1)}
+.dark pre code{background:none}
 
 /* ---- beta group --------------------------------------------------------
    The package is not on this page yet -- it is in a QQ group -- so the group
@@ -253,7 +349,7 @@ pre code{background:none;padding:0}
    number above it is the thing that works even if the clipboard API does
    not. */
 .qq{background:var(--surface);border-radius:var(--rad);padding:clamp(24px,3vw,32px);
-  box-shadow:var(--sh-raise)}
+  box-shadow:var(--sh-card),inset 0 0 0 1.5px rgba(43,95,192,.3)}
 .qq .num{font-family:var(--mono);font-size:clamp(27px,4.4vw,35px);letter-spacing:.055em;
   color:var(--ink);margin:12px 0 6px;line-height:1.1;-webkit-user-select:all;user-select:all}
 .qq .row{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin-top:20px}
@@ -270,7 +366,7 @@ pre code{background:none;padding:0}
   gap:clamp(24px,3.4vw,40px);align-items:start}
 @media(max-width:880px){.dl{grid-template-columns:1fr}}
 .dl-main{background:var(--surface);border-radius:var(--rad);padding:clamp(26px,3vw,36px);
-  box-shadow:var(--sh-raise)}
+  box-shadow:var(--sh-card)}
 .dl-main .name{font-family:var(--mono);font-size:14.5px;color:var(--ink);word-break:break-all;
   margin:0 0 7px}
 .dl-main .meta{font-family:var(--mono);font-size:12.5px;color:var(--ink-3);margin:0 0 24px;
@@ -288,13 +384,16 @@ td code{word-break:break-all;font-size:12.5px}
 #download .dl td code{font-size:11px}
 #download .dl td{white-space:nowrap}
 /* The specs table has longer, prose-shaped values than the download table, so
-   it gets a narrower label column and looser row rhythm. */
-table.spec{font-size:15px}
-table.spec th{width:26%;padding:15px 18px 15px 0;color:var(--ink);font-weight:600}
-table.spec td{padding:15px 0;color:var(--ink-2)}
+   it gets a narrower label column and looser row rhythm. A 2px ink rule across
+   the top rather than a card: a specification is a document, and the heavy
+   header rule is what separates it from the cards above. */
+table.spec{font-size:15px;border-top:2px solid var(--ink)}
+table.spec th{width:23%;padding:14px 26px 14px 0;color:var(--ink);font-weight:600;
+  font-size:13.8px}
+table.spec td{padding:14px 0;color:var(--ink-2)}
 table.spec tr:last-child th,table.spec tr:last-child td{border-bottom:0}
-.note{background:var(--surface);border-radius:var(--rad);padding:18px 22px;color:var(--ink-2);
-  font-size:15px;margin:26px 0 0;box-shadow:var(--sh-raise)}
+.note{background:var(--surface);border-radius:var(--rad);padding:17px 21px;color:var(--ink-2);
+  font-size:15px;margin:24px 0 0;box-shadow:var(--sh-card)}
 .note b{color:var(--ink)}
 .lede{color:var(--ink-2);font-size:16.5px;max-width:62ch;margin:0}
 
@@ -302,6 +401,7 @@ table.spec tr:last-child th,table.spec tr:last-child td{border-bottom:0}
 footer{padding:clamp(48px,6vw,72px) 0 clamp(64px,8vw,96px);border-top:1px solid var(--edge);
   color:var(--ink-3);font-size:14.5px}
 footer .row{display:flex;flex-wrap:wrap;gap:14px 28px;align-items:center}
+footer .row a:first-of-type{margin-left:auto}
 footer .footmark{height:30px;width:auto;display:block;opacity:.8}
 footer a{color:var(--ink-3)}
 footer a:hover{color:var(--ink)}
@@ -337,26 +437,34 @@ footer a:hover{color:var(--ink)}
 
 <!-- ============================ HERO ============================ -->
 <div class="wrap hero">
-  <p class="eyebrow" data-zh="免费 · 开源 · {{LICENCE}} · {{PLATFORMS}}">Free · open source · {{LICENCE}} · {{PLATFORMS}}</p>
-  <h1 data-zh="免费开源的合成器。<br>{{CONTROLS}} 个参数都能脚本控制。">A free, open-source synthesizer.<br>All {{CONTROLS}} parameters are scriptable.</h1>
-  <p class="sub" data-zh="引擎是 vital 的一个 fork。三个振荡器、两个滤波器、六个包络、八个 LFO、采样层、十块踏板，分在十个页面里。Windows 和 macOS 都有独立版和插件版。{{CONTROLS}} 个控制项挂在本地 socket 上，脚本或 agent 可以按名字读写。">
-    A fork of vital's engine: three oscillators, two filters, six envelopes, eight LFOs, a sample layer
-    and ten pedals, over ten pages. Standalone and plugin on Windows and macOS. All {{CONTROLS}} controls
-    sit on a local socket; a script or an agent can read and write them by name.
-  </p>
+  <div class="hero-grid">
+    <div>
+      <p class="eyebrow" data-zh="免费 · 开源 · {{LICENCE}} · {{PLATFORMS}}">Free · open source · {{LICENCE}} · {{PLATFORMS}}</p>
+      <h1 data-zh="免费开源的合成器。<br>{{CONTROLS}} 个参数都能脚本控制。">A free, open-source synthesizer.<br>All {{CONTROLS}} parameters are scriptable.</h1>
+      <p class="sub" data-zh="引擎是 vital 的一个 fork。三个振荡器、两个滤波器、六个包络、八个 LFO、采样层、十块踏板，分在十个页面里。Windows 和 macOS 都有独立版和插件版。{{CONTROLS}} 个控制项挂在本地 socket 上，脚本或 agent 可以按名字读写。">
+        A fork of vital's engine: three oscillators, two filters, six envelopes, eight LFOs, a sample layer
+        and ten pedals, over ten pages. Standalone and plugin on Windows and macOS. All {{CONTROLS}} controls
+        sit on a local socket; a script or an agent can read and write them by name.
+      </p>
+      <div class="cta-row">
+        <a class="btn primary" href="#download" data-zh="加入内测 · QQ 群 {{QQ_GROUP}}">Join the beta · QQ {{QQ_GROUP}}</a>
+        <a class="btn" href="#control" data-zh="看控制接口">See the control interface</a>
+      </div>
+    </div>
 
-  <div class="stats">
-    <div class="stat"><span class="n">{{CONTROLS}}</span><span class="l" data-zh="个控制项，按名字读写">controls, set by name</span></div>
-    <div class="stat"><span class="n">10</span><span class="l" data-zh="个页面">pages</span></div>
-    <div class="stat"><span class="n">4</span><span class="l" data-zh="个出厂模块，64 个槽">factory modules, 64 slots</span></div>
-    <div class="stat"><span class="n">{{LICENCE}}</span><span class="l" data-zh="免费，无账号">free, no account</span></div>
+    <!-- Four values, read out the way the editor reads a parameter: value in
+         mono on the left, its name on the right, one rule between rows. -->
+    <aside class="readout">
+      <div class="ro"><span class="v">{{CONTROLS}}</span><span class="l" data-zh="个控制项，按名字读写">controls, set by name</span></div>
+      <div class="ro"><span class="v">10</span><span class="l" data-zh="个页面">pages</span></div>
+      <div class="ro"><span class="v">4</span><span class="l" data-zh="个出厂模块，64 个槽">factory modules, 64 slots</span></div>
+      <div class="ro"><span class="v">{{LICENCE}}</span><span class="l" data-zh="免费，无账号">free, no account</span></div>
+    </aside>
   </div>
+</div>
 
-  <div class="cta-row">
-    <a class="btn primary" href="#download" data-zh="加入内测 · QQ 群 {{QQ_GROUP}}">Join the beta · QQ {{QQ_GROUP}}</a>
-    <a class="btn" href="#control" data-zh="看控制接口">See the control interface</a>
-  </div>
-
+<!-- ======================= THE SHOT, ON ITS OWN GROUND ==================== -->
+<div class="band"><div class="wrap">
   <div class="shot">
     <div class="frame">
       <!-- Real capture of the built editor, OSC page, NeuLight skin -- the skin
@@ -371,10 +479,11 @@ footer a:hover{color:var(--ink)}
          instances are already running. -->
     <p class="cap" data-zh="OSC 页。窗口右上角显示的端口号就是控制接口。">The OSC page. The port shown at the top right of the window is the control interface.</p>
   </div>
-</div>
+</div></div>
 
 <!-- ============================ FEATURES ============================ -->
 <section id="what"><div class="wrap">
+  <p class="kick"><span class="no">01</span><span class="nm" data-zh="能力">Features</span></p>
   <h2 data-zh="能做什么">What it does</h2>
 
   <div class="grid3" style="margin-top:clamp(26px,3.4vw,38px)">
@@ -432,6 +541,7 @@ footer a:hover{color:var(--ink)}
 
 <!-- ============================ PAGES ============================ -->
 <section id="pages"><div class="wrap">
+  <p class="kick"><span class="no">02</span><span class="nm" data-zh="十页">Pages</span></p>
   <h2 data-zh="标签栏里的十个页面">The ten pages in the tab bar</h2>
   <p class="lead" data-zh="按标签顺序。">
     In tab order.
@@ -518,7 +628,7 @@ footer a:hover{color:var(--ink)}
         <p data-zh="录下输出，裁好，拖进 SAMPLE。">Records the output, trims it and drops it into SAMPLE.</p>
       </div>
     </div>
-    <div class="pg pick">
+    <div class="pg pick wide">
       <div class="shotbox"><img src="assets/pages/transcribe.webp" width="960" height="641" loading="lazy"
         data-zh-alt="TRANSCRIBE 页：载入的 wav 波形、时长和选区，下面是转写与切 kit 按钮。"
         alt="TRANSCRIBE page: the loaded wav, its length and selection, with transcribe and cut-to-kit below."></div>
@@ -528,7 +638,7 @@ footer a:hover{color:var(--ink)}
         <p data-zh="框选波形转写，音符写进当前两小节。复音，本地推理。">Frame the waveform and transcribe; notes are written into the current two bars. Polyphonic, running locally.</p>
       </div>
     </div>
-    <div class="pg">
+    <div class="pg wide rev">
       <div class="shotbox"><img src="assets/pages/presets.webp" width="960" height="641" loading="lazy"
         data-zh-alt="PRESETS 页：左边文件夹树，中间预设表，底部显示 3775 / 4401 条。"
         alt="PRESETS page: folder tree, preset table, and a footer reading 3,775 of 4,401."></div>
@@ -548,6 +658,7 @@ footer a:hover{color:var(--ink)}
 
 <!-- ====================== SECOND PRODUCT: FX ====================== -->
 <section id="fx"><div class="wrap">
+  <p class="kick"><span class="no">03</span><span class="nm" data-zh="FX 版">FX build</span></p>
   <h2 data-zh="{{PRODUCT}} FX（效果器版）">ErraSynth FX, the effect build</h2>
   <p class="lead" data-zh="挂在插入槽上处理别的乐器。没有振荡器和声部，只剩四页，效果链和模块机架与合成器版相同。">
     Sits on an insert and processes another instrument. It has no oscillators or voices; four pages
@@ -587,7 +698,8 @@ footer a:hover{color:var(--ink)}
 </div></section>
 
 <!-- ======================= DRIVE IT FROM CODE ======================= -->
-<section id="control"><div class="wrap">
+<section id="control" class="dark"><div class="wrap">
+  <p class="kick"><span class="no">04</span><span class="nm" data-zh="控制接口">Control</span></p>
   <h2 data-zh="控制接口">The control interface</h2>
   <p class="lead" data-zh="本地 TCP socket，JSON 命令。独立版和装在 DAW 里的插件版用同一个接口，能开 TCP 就能用。">
     A local TCP socket with JSON commands. The standalone and the plugin use the same interface; any
@@ -648,6 +760,7 @@ positional arguments:
 
 <!-- ============================ SPECS ============================ -->
 <section id="inside"><div class="wrap">
+  <p class="kick"><span class="no">05</span><span class="nm" data-zh="规格">Specs</span></p>
   <h2 data-zh="规格">Specs</h2>
 
   <table class="spec">
@@ -697,6 +810,7 @@ positional arguments:
 
 <!-- ============================ LICENCE ============================ -->
 <section id="licence"><div class="wrap">
+  <p class="kick"><span class="no">06</span><span class="nm" data-zh="许可">Licence</span></p>
   <h2 data-zh="许可：GPLv3">Licence: GPLv3</h2>
   <p class="lead" data-zh="插件把 vital 引擎的一个 fork 编译进去（© Matt Tytel 及 vital 贡献者），vital 本身就是 GPLv3。链接 GPLv3 代码再分发，整个作品都得是 GPLv3。">
     The plugin compiles in a fork of vital's engine (© Matt Tytel and the vital contributors), which is
@@ -718,6 +832,7 @@ positional arguments:
 
 <!-- ============================ DOWNLOAD ============================ -->
 <section id="download"><div class="wrap">
+  <p class="kick"><span class="no">07</span><span class="nm" data-zh="内测">Beta</span></p>
   <h2 data-zh="内测">Beta</h2>
   <p class="lead" data-zh="安装包在 QQ 群里：合成器和 FX 两个安装器，附安装说明，macOS 版也在。">
     The packages are in the QQ group: the synth and FX installers with install notes, plus the macOS

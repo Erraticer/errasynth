@@ -78,6 +78,12 @@
   --sh-raise:7px 7px 15px rgba(170,184,204,.85),-7px -7px 15px rgba(255,255,255,.95);
   --sh-sink:inset 4px 4px 10px rgba(170,184,204,.8),inset -4px -4px 10px rgba(255,255,255,.95);
   --sh-float:11px 14px 32px rgba(170,184,204,.7),-8px -8px 22px rgba(255,255,255,.95);
+  /* Same two shadows as the landing page: a large pale glow muddies a large
+     area, so cards get a crisp top light and one long soft shadow instead. */
+  --sh-card:0 1px 2px rgba(56,66,83,.07),0 14px 28px -20px rgba(96,116,146,.65),
+    inset 0 1px 0 rgba(255,255,255,.75);
+  --sh-shot:0 2px 4px rgba(56,66,83,.08),0 34px 60px -34px rgba(56,66,83,.55),
+    inset 0 1px 0 rgba(255,255,255,.8);
 
   --ui:"Inter","Segoe UI Variable Text",system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
   --mono:"Cascadia Mono","JetBrains Mono",Consolas,ui-monospace,SFMono-Regular,Menlo,monospace;
@@ -89,8 +95,12 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--ui);
   font-size:17px;line-height:1.7;-webkit-font-smoothing:antialiased}
 a{color:var(--accent-ink)}
 a:hover{text-decoration:underline}
-.wrap{max-width:1020px;margin:0 auto;padding:0 28px}
-section{padding:clamp(70px,8vw,108px) 0}
+.wrap{max-width:1160px;margin:0 auto;padding:0 32px}
+@media(max-width:560px){.wrap{padding:0 20px}}
+::selection{background:rgba(76,141,246,.22)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:4px}
+section{padding:clamp(64px,7.4vw,100px) 0;border-top:1px solid var(--edge)}
+.band + section{border-top:0}
 
 header{position:sticky;top:0;z-index:9;background:rgba(224,230,239,.84);
   backdrop-filter:blur(14px);box-shadow:0 1px 0 rgba(56,66,83,.07)}
@@ -100,8 +110,12 @@ header{position:sticky;top:0;z-index:9;background:rgba(224,230,239,.84);
 .brand:hover{text-decoration:none}
 .brand .mark{height:32px;width:auto;display:block;flex:none}
 nav{margin-left:auto;display:flex;gap:26px;font-size:14.5px}
-nav a{color:var(--ink-3)}
+nav a{color:var(--ink-3);position:relative;padding:4px 0}
+nav a::after{content:"";position:absolute;left:0;right:0;bottom:-2px;height:1px;
+  background:var(--accent);transform:scaleX(0);transform-origin:left;
+  transition:transform .18s ease}
 nav a:hover{color:var(--ink);text-decoration:none}
+nav a:hover::after{transform:scaleX(1)}
 .lang{display:flex;align-items:center;gap:3px;font-family:var(--mono);font-size:12px;
   letter-spacing:.05em}
 .lang button{background:none;border:0;font:inherit;color:var(--ink-3);cursor:pointer;
@@ -111,16 +125,41 @@ nav a:hover{color:var(--ink);text-decoration:none}
   box-shadow:var(--sh-sink)}
 @media(max-width:760px){nav{display:none}.lang{margin-left:auto}}
 
-/* ---- hero -------------------------------------------------------------- */
-.hero{padding-top:clamp(56px,8vw,100px);padding-bottom:clamp(40px,5vw,68px)}
+/* ---- hero --------------------------------------------------------------
+   Claim on the left, a readout on the right -- the same two-column hero as
+   the landing page, and the same sunk panel with a rule between rows. */
+.hero{padding-top:clamp(50px,6.2vw,84px);padding-bottom:clamp(38px,4.8vw,60px)}
+.hero-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(232px,286px);
+  gap:clamp(26px,4vw,58px);align-items:start}
+@media(max-width:880px){.hero-grid{grid-template-columns:1fr}}
+.readout{background:var(--well);border-radius:var(--rad);padding:4px 18px;margin-top:2px;
+  box-shadow:var(--sh-sink),inset 0 0 0 1px rgba(56,66,83,.07)}
+.ro{display:flex;align-items:baseline;gap:14px;padding:14px 0;
+  border-bottom:1px solid var(--edge)}
+.ro:last-child{border-bottom:0}
+.ro .v{font-family:var(--mono);font-size:23px;letter-spacing:-.02em;line-height:1.2;
+  color:var(--ink);flex:none;min-width:74px}
+.ro .l{font-size:12.5px;color:var(--ink-3);line-height:1.45}
+@media(max-width:880px){
+  .readout{display:grid;grid-template-columns:1fr 1fr;column-gap:clamp(18px,4vw,32px)}
+  .ro{min-width:0}
+  .ro:nth-last-child(-n+2){border-bottom:0}
+}
+/* Two columns stop fitting their labels under ~640: one row per fact instead,
+   full width, value on the left. */
+@media(max-width:640px){
+  .readout{grid-template-columns:1fr}
+  .ro:nth-last-child(-n+2){border-bottom:1px solid var(--edge)}
+  .ro:last-child{border-bottom:0}
+}
 /* the development state, stated as a chip before anything else is read */
 .chip{display:inline-flex;align-items:center;gap:9px;font-family:var(--mono);font-size:12px;
   letter-spacing:.09em;text-transform:uppercase;color:var(--accent-ink);background:var(--surface);
   border-radius:999px;padding:7px 15px;box-shadow:var(--sh-raise);margin:0 0 30px}
 .chip i{width:7px;height:7px;border-radius:50%;background:var(--accent);display:block;flex:none}
-h1{font-size:clamp(32px,6vw,62px);line-height:1.07;letter-spacing:-.035em;margin:0 0 26px;
+h1{font-size:}clamp(32px,5.4vw,58px);line-height:1.08;letter-spacing:-.035em;margin:0 0 24px;
   font-weight:600}
-.sub{font-size:19px;color:var(--ink-2);max-width:62ch;margin:0 0 40px;line-height:1.72}
+.sub{font-size:18.5px;color:var(--ink-2);max-width:60ch;margin:0 0 34px;line-height:1.7}
 .cta-row{display:flex;flex-wrap:wrap;gap:16px;align-items:center}
 
 .btn{display:inline-flex;align-items:center;gap:9px;padding:14px 26px;border-radius:var(--rad);
@@ -134,24 +173,40 @@ h1{font-size:clamp(32px,6vw,62px);line-height:1.07;letter-spacing:-.035em;margin
 .btn.primary:hover{background:#24559f;
   box-shadow:7px 9px 22px rgba(43,95,192,.42),-4px -4px 12px rgba(255,255,255,.85)}
 
-.shot{margin-top:clamp(38px,5vw,66px)}
-.frame{background:var(--surface);border-radius:14px;padding:9px;box-shadow:var(--sh-float)}
+/* The editor capture sits on a ground of its own, edge to edge -- the same
+   joint the landing page uses between its hero and its first section. */
+.band{background:var(--well);border-top:1px solid var(--edge);
+  border-bottom:1px solid var(--edge);padding:clamp(26px,3.8vw,48px) 0}
+.shot{margin-top:clamp(34px,4.6vw,54px)}
+.band .shot{margin-top:0}
+.frame{background:var(--surface);border-radius:14px;padding:9px;box-shadow:var(--sh-shot)}
 .frame img{display:block;width:100%;height:auto;border-radius:7px}
 .cap{font-family:var(--mono);font-size:12.5px;color:var(--ink-3);margin:16px 2px 0}
 .cap code{background:none;box-shadow:none;padding:0;color:var(--ink-2)}
 
 /* ---- generic ----------------------------------------------------------- */
-h2{font-size:clamp(25px,3.6vw,38px);letter-spacing:-.03em;margin:0 0 18px;font-weight:600}
+/* Section head: number, one-word name, rule to the end of the column. Same
+   system as the landing page -- see index.template.html for why. */
+.kick{display:flex;align-items:center;gap:14px;margin:0 0 17px;
+  font-family:var(--mono);font-size:11.5px;letter-spacing:.14em;text-transform:uppercase}
+.kick .no{color:var(--accent-ink);line-height:1}
+.kick .no::after{content:"";display:block;width:23px;height:4px;margin-top:5px;
+  background:no-repeat center/100% 100% url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 56 7'%3E%3Cpath d='M1.4 4.6C9.5 2.2 18 5.8 27 3.6 35.5 1.5 46 4.2 54.6 2.8' fill='none' stroke='%234c8df6' stroke-width='2.6' stroke-linecap='round'/%3E%3C/svg%3E")}
+.kick .nm{color:var(--ink-3);line-height:1}
+.kick::after{content:"";flex:1;height:1px;background:var(--edge)}
+h2{font-size:}clamp(27px,3.5vw,40px);letter-spacing:-.03em;margin:0 0 18px;font-weight:600;
+  max-width:24ch}
 h3{font-size:19px;letter-spacing:-.015em;font-weight:600;margin:0 0 14px}
 .lead{color:var(--ink-2);font-size:18px;max-width:62ch;margin:0 0 clamp(34px,4.4vw,50px)}
 .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:clamp(20px,2.6vw,30px)}
 @media(max-width:900px){.grid3{grid-template-columns:1fr}}
-.card{background:var(--surface);border-radius:var(--rad);padding:clamp(24px,3vw,32px);
-  box-shadow:var(--sh-raise)}
+.card{background:var(--surface);border-radius:var(--rad);padding:clamp(21px,2.5vw,27px);
+  box-shadow:var(--sh-card)}
 .card h3{margin:0 0 12px;font-size:18px;letter-spacing:-.015em}
 .card p{margin:0;color:var(--ink-2);font-size:15.5px}
-.tag{display:inline-block;font-family:var(--mono);font-size:11.5px;letter-spacing:.07em;
-  text-transform:uppercase;color:var(--accent-ink);margin-bottom:14px}
+.tag{display:inline-block;font-family:var(--mono);font-size:10.5px;letter-spacing:.13em;
+  text-transform:uppercase;color:var(--accent-ink);background:var(--well);
+  padding:3px 8px;border-radius:4px;margin-bottom:14px}
 code{font-family:var(--mono);font-size:.9em;background:var(--well);border-radius:5px;
   padding:2px 7px;color:#4a5464}
 ul.ticks{list-style:none;padding:0;margin:0;color:var(--ink-2);font-size:15.5px}
@@ -163,13 +218,15 @@ ul.ticks li::before{content:"";position:absolute;left:2px;top:.68em;width:8px;he
 /* ---- status board ------------------------------------------------------
    State is carried by depth and ink weight, never by a new colour: the page
    is wearing the product's own palette and README says not to invent in it. */
-table{width:100%;border-collapse:collapse;font-size:15.5px}
+/* The status board is a document, not a card: a 2px ink rule across the top
+   and hairlines between rows, same as the landing page's specs table. */
+table{width:100%;border-collapse:collapse;font-size:15.5px;border-top:2px solid var(--ink)}
 th,td{text-align:left;vertical-align:middle;padding:14px 0;border-bottom:1px solid var(--edge)}
-th{color:var(--ink);font-weight:500;width:60%}
+th{color:var(--ink);font-weight:500}
 td{text-align:right;white-space:nowrap}
 .pill{display:inline-block;font-family:var(--mono);font-size:11.5px;letter-spacing:.05em;
   padding:5px 12px;border-radius:999px;white-space:nowrap}
-.pill.on{background:var(--surface);color:var(--accent-ink);box-shadow:var(--sh-raise)}
+.pill.on{background:var(--surface);color:var(--accent-ink);box-shadow:var(--sh-card),inset 0 0 0 1px rgba(76,141,246,.22)}
 .pill.mid{background:var(--well);color:var(--ink-2);box-shadow:var(--sh-sink)}
 .pill.off{color:var(--ink-3);box-shadow:inset 0 0 0 1px var(--edge)}
 tr.final th{color:var(--ink);font-weight:600}
@@ -178,8 +235,8 @@ tr.final th{color:var(--ink);font-weight:600}
   th{width:auto}
 }
 
-.note{background:var(--surface);border-radius:var(--rad);padding:18px 22px;color:var(--ink-2);
-  font-size:15px;margin:26px 0 0;box-shadow:var(--sh-raise)}
+.note{background:var(--surface);border-radius:var(--rad);padding:17px 21px;color:var(--ink-2);
+  font-size:15px;margin:24px 0 0;box-shadow:var(--sh-card)}
 .note b{color:var(--ink)}
 
 /* ---- two captures side by side ---------------------------------------- */
@@ -197,7 +254,7 @@ tr.final th{color:var(--ink);font-weight:600}
    convenience -- if the clipboard API is unavailable it just selects the
    digits, which is what a person would do by hand. */
 .qq{background:var(--surface);border-radius:var(--rad);padding:clamp(26px,3.4vw,36px);
-  box-shadow:var(--sh-float)}
+  box-shadow:var(--sh-card),inset 0 0 0 1.5px rgba(43,95,192,.3)}
 .qq .num{font-family:var(--mono);font-size:clamp(30px,5.2vw,42px);letter-spacing:.055em;
   color:var(--ink);margin:14px 0 10px;line-height:1.08;-webkit-user-select:all;user-select:all}
 .qq .row{display:flex;flex-wrap:wrap;align-items:center;gap:14px;margin-top:22px}
@@ -246,8 +303,10 @@ footer a:hover{color:var(--ink)}
 
 <!-- ============================ HERO ============================ -->
 <div class="wrap hero">
+ <div class="hero-grid">
+  <div>
   <p class="chip"><i></i><span data-zh="内测中 · {{PLATFORMS}} · {{LICENCE}}">Closed beta · {{PLATFORMS}} · {{LICENCE}}</span></p>
-  <h1 data-zh="免费开源的合成器，正在内测。">A free, open-source synthesizer, in closed beta.</h1>
+  <h1 data-zh="免费开源的合成器，<br>正在内测。">A free, open-source synthesizer,<br>in closed beta.</h1>
   <p class="sub" data-zh="三个振荡器、采样层、十块踏板、调制矩阵、钢琴卷帘，另有 {{MODULE_SLOTS}} 个槽放自己写的 wasm 模块。{{CONTROLS}} 个控制项都能从本地 socket 改。同一份源码还有一个纯效果器版 {{PRODUCT}} FX。Windows 和 macOS 的包在 QQ 群里。">
     Three oscillators, a sample layer, ten pedals, a modulation matrix and a piano roll, plus
     {{MODULE_SLOTS}} slots for your own wasm modules. All {{CONTROLS}} controls are addressable over a
@@ -258,7 +317,22 @@ footer a:hover{color:var(--ink)}
     <a class="btn primary" href="#beta" data-zh="加入内测 · QQ 群 {{QQ_GROUP}}">Join the beta · QQ {{QQ_GROUP}}</a>
     <a class="btn" href="#what" data-zh="看能做什么">See what works</a>
   </div>
+  </div>
 
+  <!-- Build facts, not marketing ones: what this page can prove about the
+       binary it is pointing at. -->
+  <aside class="readout">
+    <div class="ro"><span class="v">{{VERSION}}</span><span class="l" data-zh="当前构建">current build</span></div>
+    <div class="ro"><span class="v">{{CONTROLS}}</span><span class="l" data-zh="个控制项，按名字读写">controls, set by name</span></div>
+    <div class="ro"><span class="v">2</span><span class="l" data-zh="个安装器：合成器与 FX">installers: synth and FX</span></div>
+    <div class="ro"><span class="v">{{LICENCE}}</span><span class="l" data-zh="免费，无账号">free, no account</span></div>
+  </aside>
+ </div>
+
+</div>
+
+<!-- ======================= THE SHOT, ON ITS OWN GROUND ==================== -->
+<div class="band"><div class="wrap">
   <div class="shot">
     <div class="frame">
       <!-- A real capture of the current build, OSC page, in the NeuLight skin
@@ -272,10 +346,11 @@ footer a:hover{color:var(--ink)}
     <p class="cap" data-zh="编辑器当前的样子；截图都来自正在跑的构建。">
       The editor as it stands; every screenshot here is a capture of a running build.</p>
   </div>
-</div>
+</div></div>
 
 <!-- ============================ WHAT WORKS ============================ -->
 <section id="what"><div class="wrap">
+  <p class="kick"><span class="no">01</span><span class="nm" data-zh="能力">Features</span></p>
   <h2 data-zh="能做什么">What it does</h2>
 
   <div class="grid3">
@@ -356,6 +431,7 @@ footer a:hover{color:var(--ink)}
 </div></section>
 <!-- ============================ STATUS ============================ -->
 <section id="status"><div class="wrap">
+  <p class="kick"><span class="no">02</span><span class="nm" data-zh="进度">Status</span></p>
   <h2 data-zh="进度">Status</h2>
   <p class="lead" data-zh="都跑在我们每天用的构建里；标「还没做」的确实没做。">
     It all runs in the build we use daily; the rows marked &quot;not yet&quot; are not done.
@@ -436,6 +512,7 @@ footer a:hover{color:var(--ink)}
 </div></section>
 <!-- ============================ BETA ============================ -->
 <section id="beta"><div class="wrap">
+  <p class="kick"><span class="no">03</span><span class="nm" data-zh="内测">Beta</span></p>
   <h2 data-zh="内测">Closed beta</h2>
   <p class="lead" data-zh="合成器和 FX 两个安装器都在群里，附安装说明。macOS 版也在，真机编过（Standalone / VST3 / AU）。">
     Both installers (synth and FX) are in the group with install notes, and so is the macOS build,
@@ -491,6 +568,7 @@ footer a:hover{color:var(--ink)}
 </div></section>
 <!-- ============================ LICENCE ============================ -->
 <section id="licence"><div class="wrap">
+  <p class="kick"><span class="no">04</span><span class="nm" data-zh="许可">Licence</span></p>
   <h2 data-zh="许可：GPLv3">Licence: GPLv3</h2>
   <p class="lead" data-zh="按 GNU 通用公共许可证第 3 版发布。插件编译进 vital 引擎的一个 fork，vital 本身是 GPLv3，所以整个作品都在这一个许可下。">
     Released under the GNU General Public License, version 3. The plugin compiles in a fork of vital's
@@ -518,6 +596,7 @@ footer a:hover{color:var(--ink)}
 </div></section>
 <!-- ============================ NEXT ============================ -->
 <section id="next"><div class="wrap">
+  <p class="kick"><span class="no">05</span><span class="nm" data-zh="接下来">Next</span></p>
   <h2 data-zh="接下来">What happens next</h2>
   <div class="card">
     <ul class="ticks">
