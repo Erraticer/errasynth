@@ -333,8 +333,8 @@ footer a:hover{color:var(--ink)}
     <figure>
       <div class="frame">
         <img src="assets/shot-ai.png"
-             data-zh-alt="{{PRODUCT}} 的 AI 页面：provider、base URL、模型与 API key 的配置行，下面是对话区和输入框。"
-             alt="{{PRODUCT}}'s AI page: configuration rows for provider, base URL, model and API key, above a conversation area and a prompt box.">
+             data-zh-alt="{{PRODUCT}} 的 AI 页面：顶部一行是当前连接（服务商与端点），中间是 ErraSynth Agent 和三个示例，底部输入框。"
+             alt="{{PRODUCT}}'s AI page: one row for the current connection, the ErraSynth Agent with three example prompts, and a prompt box.">
       </div>
       <figcaption data-zh="AI 页。用自己的端点和 key。">
         The AI page. Your own endpoint and key.
@@ -372,6 +372,14 @@ footer a:hover{color:var(--ink)}
     </tr>
     <tr>
       <th data-zh="AI 页面（填自己的 key）">AI page — your own key</th>
+      <td><span class="pill on" data-zh="已能跑">working</span></td>
+    </tr>
+    <tr>
+      <th data-zh="撤销 / 重做：Ctrl+Z，一步一个手势">Undo / redo — Ctrl+Z, one step per gesture</th>
+      <td><span class="pill on" data-zh="已能跑">working</span></td>
+    </tr>
+    <tr>
+      <th data-zh="首次启动卡：版本、更新检查、一条冷知识">Startup card — build, update check, one fact</th>
       <td><span class="pill on" data-zh="已能跑">working</span></td>
     </tr>
     <tr>
@@ -460,6 +468,11 @@ footer a:hover{color:var(--ink)}
     </div>
   </div>
 
+  <div class="note" data-zh="<b>第一次打开会看到一张卡。</b>写着这一版是哪个构建、有没有更新、一条冷知识。点一下关掉，SETTINGS 里也能整个关掉。">
+    <b>The first launch shows one card.</b> Which build this is, whether there is a newer one, and one
+    fact. Click to dismiss it, or switch it off in SETTINGS.
+  </div>
+
   <div class="note" data-zh="<b>两个平台都会警告你，因为包没有签名。</b>Windows：SmartScreen 会显示“Windows protected your PC”，选 <b>More info → Run anyway</b>。macOS：第一次打开会被 Gatekeeper 拦下，到<b>系统设置 → 隐私与安全性</b>里点“仍要打开”。签名在计划里、还没做。">
     <b>Both platforms will warn you, because neither build is signed.</b> Windows: SmartScreen
     shows "Windows protected your PC" — choose <b>More info → Run anyway</b>. macOS: Gatekeeper
@@ -493,6 +506,10 @@ footer a:hover{color:var(--ink)}
       <li data-zh="每个发布包带第三方组件的完整许可文本，署名在 <code>NOTICE.md</code> 里。">
         Every release carries the full licence texts for its third-party components; attribution is in
         <code>NOTICE.md</code>.
+      </li>
+      <li data-zh="界面字体 MiSans 和 Lato 单独授权，不在 GPLv3 的授权范围内，各自的许可文本随包附带。">
+        The interface fonts, MiSans and Lato, are licensed separately and are not covered by the GPLv3
+        grant; their licence texts ship with the package.
       </li>
     </ul>
   </div>

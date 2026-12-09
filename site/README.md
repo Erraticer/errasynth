@@ -117,7 +117,7 @@ python site/build.py --check    # 只校验不落盘
 | `deploy.py` | 把 `site/` 整理成可上传的 `_dist/`（选根页、只带被引用的图、写 `_headers`）。见 `DEPLOY.md` |
 | `DEPLOY.md` | 怎么发出去：托管 / 域名 / 备案 / 成本 / 分享卡 |
 | `assets/shot-*.png` | 被页面引用的真机截图（`shot-osc` / `shot-ai` / `shot-fx` / `shot-presets` / `shot-fx-product`） |
-| `assets/pages/*.webp` | 十页各一张，960×640（原 1593×1062，裁掉 OS 标题栏）。由 `_shots/shots_tabs3.py` 抓、下面「十页画廊」一节有流程 |
+| `assets/pages/*.webp` | 十页各一张，960×641（原 1196×831，裁掉 OS 标题栏）。由 `_shots/shots_all.py` 抓、下面「十页画廊」一节有流程 |
 | `assets/logo.png` | 页头 / 页脚的猫头，从 `ErraSynth_alpha.png` 裁到墨迹（977×518，1.89:1） |
 | `assets/icon.png` | 方形 favicon 512×512，与 `resources/branding/ErraSynth.png` 同源 |
 | `assets/icon-16/32/48.png`、`apple-touch-icon.png`、`favicon.ico` | favicon 全家桶，**全部由 `make_icons.py` 生成**，别手改。见下面「图标」一节 |
@@ -338,8 +338,8 @@ REC 那张是同一天 20:09 补抓的）。
 | `shot-presets.png` | `tab_PRESETS.png` | PRESETS 页：3,775 / 4,401 条，带 ErraSynth / Vital / Serum / Serum 2 分库标签。**替代了原来的 REC 图**（REC 抓出来只有一条静音剪辑，看着像没做完） |
 | `shot-fx-product.png` | `tab_FXPRODUCT.png` | FX 独立版（`ErraSynthFX_artefacts` 那个 exe）。**裁掉了顶部黄条**「Audio input is muted to avoid feedback loop」—— 那是独立版没有输入设备时的运行时提示，不是产品界面。裁剪只去掉 39–84 行，其余未动 |
 
-⚠️ **FX 独立版窗口比内容矮**：100% 缩放下窗口 1593×1024，dock 最下面一行旋钮标签被窗口边切掉
-（75% 下同样比例）。截图里能看出来，属产品侧的版面问题，未在站点侧修图掩盖。
+⚠️ **FX 独立版窗口比内容矮**：75% 缩放下窗口 1196×790，dock 最下面一行旋钮标签被窗口边
+切掉（100% 下同样比例）。截图里能看出来，属产品侧的版面问题，未在站点侧修图掩盖。
 
 ⚠️ **空的页面要靠控制口先填内容**，否则拍出来像没做完：ROLL 没音符、MATRIX 写
 "nothing routed yet"、TRANSCRIBE 只有一个 drop 区。2026-11-23 已用 `pattern_set` /
@@ -350,9 +350,10 @@ REC 那张是同一天 20:09 补抓的）。
 `tools/shoot_tabs.py` 只做「设 `ERRA_SYNTH_TAB` → 起进程 → 拍」，这一轮另写了一个
 仓库外的 `shots_custom.py` 补三件事：
 
-1. **临时把 `%APPDATA%\ErraSynth\settings.json` 的 `uiScale` 设成 1.0**（ERA 日常是 0.75，
-   75% 抓出来是 1196×831，站上的图要 1593×1094 那一档），跑完拷回原文件 —— 用户的缩放设置
-   不该被截图脚本留下痕迹。
+1. **临时把 `%APPDATA%\ErraSynth\settings.json` 的 `uiScale` 设成 1.0**，跑完拷回原文件 ——
+   用户的缩放设置不该被截图脚本留下痕迹。⚠️ **2026-12-09 起这条不再给 100% 的图**：新菜单栏
+   多一行，100% 的 1593×1024 超出屏幕可用高度，程序自己降到 75%，实际拿到 1196×831。要更大
+   只能改显示器分辨率，不要改脚本里的死坐标。
 2. **通过控制口把预设换成 `Cat Meow`**（`Client.import_preset`）。否则标题栏会留着上一次测试
    留下的 `_rt_save`，放在首页上像没收拾。
 3. **打开六块踏板**（`chorus_on` / `delay_on` / `distortion_on` / `eq_on` / `flanger_on` /
@@ -369,29 +370,34 @@ REC 那张是同一天 20:09 补抓的）。
 （工具会按路径 kill，不是 `taskkill /IM`）。**这条不是理论**：这轮第一次抓 REC 就是这个错，
 同一分钟内重跑一次就成功了 —— 所以失败先重试一次，别急着改代码。
 
-### 十页画廊（2026-11-23）
+### 十页画廊（2026-11-23 建，2026-12-09 重拍）
 
-首页「标签栏里的十个页面」改成两列图卡，每页一张 960×640 的 webp，共 10 张、305 KB。
+首页「标签栏里的十个页面」是两列图卡，每页一张 960×641 的 webp，十张共 297 KB。
 
-抓法（`_shots/shots_tabs3.py`，仓库外）：
+抓法（`_shots/shots_all.py` + `_shots/shots_extra.py`，都在仓库外）：
 
 | 页 | 抓到「有内容」靠什么 |
 |---|---|
-| ROLL | `pattern_set(notes=[...], length=128)`。**1 小节 = 300px 宽**，图案短了右边三格全是空白；8 小节能把网格铺满窗口 |
-| MATRIX | `mod connect lfo_1→filter_1_cutoff` 等四条。刚连上的行是 bypass 的，要再发一次 `mod set … bypass false`。`destinations` 返回的是 `{mono, poly}` 两个数组，不是一个扁平列表 |
-| TRANSCRIBE | `{"cmd":"page","name":"TRANSCRIBE","file":"<wav>"}` —— 环境变量只能把页翻到前面，文件必须交给页面控件 |
+| ROLL | `pattern_set(notes=[...], length=48)`。**1 小节约 335px**，视口正好放三小节；四小节起就进滚动区，拍出来只是把音乐挪出右边缘 |
+| MATRIX | `mod connect` 四条。`destinations` 返回 `{mono, poly}` 两个数组，不是一个扁平列表 |
+| TRANSCRIBE | `{"cmd":"page","name":"TRANSCRIBE","file":"<wav>"}` —— 环境变量只翻页，文件必须交给页面控件 |
 | SAMPLE / PRESETS / FX / AI / OSC | 预设 `Cat Meow` 自带的就有；FX 另开六块踏板 |
 
-两条实测的坑：
+三条实测的坑：
 
-* **注入的鼠标点击到不了这个编辑器**（`ControlServer_Page.cpp` 顶部注释里已记过）。
-  所以 REC 无法先录一段（点不到 "3 s" 按钮），MODULES 也无法点开模块列表 —— 这两页只能
-  拍空状态：REC 一条直线、MODULES 显示 "No user modules loaded"。要拍好只能人手动点一次。
-* **`page … snapshot` 不能用**：它渲染 `page->getLocalBounds()`，OSC 页只有 1060×311，
-  第二排旋钮直接被裁掉。窗口截图 1593×1094 才含 tab 条 + ENV/LFO/RND dock + 键盘。
+* **启动卡必须先在 `settings.json` 里关掉**（`startupCard=false`，抓完再打开）。它每进程出现
+  一次、盖住整个 body，而注入点击到不了这个编辑器（`ControlServer_Page.cpp` 顶部注释），
+  所以点不到「继续」。
+* **窗口现在是 1196×831，不是 100% 档**。新菜单栏多一行，100% 的 1593×1024 超出可用高度，
+  程序自己降到 75%。按像素写死坐标的旧脚本会算错。
+* **FX 独立版顶部有一条黄色「Audio input is muted」横幅**，导出时按颜色扫出来拼掉，否则
+  卡片第一眼就是那条警告。
+* REC 和 MODULES 仍然只能拍空状态：REC 点不到「3 s」按钮（波形是一条平线，但 clip 名和
+  裁剪手柄在），MODULES 显示 "No user modules loaded"（模块目录有两个，只有 exe 旁边那个
+  有 .wasm 时才会列出来）。
 
-导出：PIL 裁掉顶部 32px 的 OS 标题栏（深色条在 470px 宽的卡片上最抢眼），缩到 960 宽，
-`WEBP quality=82 method=6`。**别用 PNG**：同一张 960 宽 PNG 是 120–180 KB，十张就 1.5 MB。
+导出：裁掉顶部 33px 的 OS 标题栏，缩到 960 宽，`WEBP quality=82 method=6`。**别用 PNG**：
+同一张 960 宽 PNG 是 120–180 KB，十张就 1.5 MB。
 
 **页头那个标记是产品自己的 PNG，不是描出来的 SVG。**
 `resources/branding/ErraSynth_alpha.png` 是 10-22 换上的**手绘猫头**（1 MiB 原稿

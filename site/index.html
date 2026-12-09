@@ -279,6 +279,13 @@ th,td{text-align:left;vertical-align:top;padding:13px 0;border-bottom:1px solid 
 th{color:var(--ink-3);font-weight:500;width:38%}
 td{color:var(--ink)}
 td code{word-break:break-all;font-size:12.5px}
+/* The download table's left column holds a 36-character installer name. At the
+   shared th width it wraps and leaves two letters on the second line, so this
+   table gets a narrower label column and a smaller code size -- measured, not
+   guessed: 36 monospace characters fit in the 62% that remains. */
+#download .dl th{width:30%}
+#download .dl td code{font-size:11px}
+#download .dl td{white-space:nowrap}
 /* The specs table has longer, prose-shaped values than the download table, so
    it gets a narrower label column and looser row rhythm. */
 table.spec{font-size:15px}
@@ -405,9 +412,10 @@ footer a:hover{color:var(--ink)}
     <div class="card">
       <span class="tag">ai</span>
       <h3 data-zh="页面里的 AI 助手">An AI page that edits the synth</h3>
-      <p data-zh="填自己的 OpenAI 兼容端点和 key。它读参数、改参数、连调制、换配色，请求发到你的端点。">
+      <p data-zh="填自己的 OpenAI 兼容端点和 key。它读参数、改参数、连调制、换配色；接上声音生成服务后，还能让模型生成一段采样放进 SAMPLE。请求都发到你的端点。">
         Your own OpenAI-compatible endpoint and key. It reads and writes parameters, wires modulation
-        and repaints the skin; requests go to your endpoint.
+        and repaints the skin; add a sound-generation service and it can drop a generated clip into
+        SAMPLE. Every request goes to your endpoint.
       </p>
     </div>
     <div class="card">
@@ -430,9 +438,9 @@ footer a:hover{color:var(--ink)}
 
   <div class="pages">
     <div class="pg">
-      <div class="shotbox"><img src="assets/pages/ai.webp" width="960" height="640" loading="lazy"
-        data-zh-alt="AI 页：provider、base URL、模型与 key 四行配置，下面是对话区。"
-        alt="The AI page: provider, base URL, model and key rows above a conversation area."></div>
+      <div class="shotbox"><img src="assets/pages/ai.webp" width="960" height="641" loading="lazy"
+        data-zh-alt="AI 页：顶部一行是当前连接，中间是 ErraSynth Agent 和三个示例，底部输入框。"
+        alt="The AI page: the current connection on one row, the ErraSynth Agent with three examples, and a prompt box."></div>
             <div class="body">
         <span class="k">01 · AI</span>
         <h3 data-zh="用话改音色">Edit by description</h3>
@@ -440,7 +448,7 @@ footer a:hover{color:var(--ink)}
       </div>
     </div>
     <div class="pg">
-      <div class="shotbox"><img src="assets/pages/osc.webp" width="960" height="640" loading="lazy"
+      <div class="shotbox"><img src="assets/pages/osc.webp" width="960" height="641" loading="lazy"
         data-zh-alt="OSC 页：三个振荡器的波表显示与旋钮，右边是两个滤波器。"
         alt="OSC page: three wavetable displays and their controls, with the two filters on the right."></div>
             <div class="body">
@@ -450,7 +458,7 @@ footer a:hover{color:var(--ink)}
       </div>
     </div>
     <div class="pg">
-      <div class="shotbox"><img src="assets/pages/sample.webp" width="960" height="640" loading="lazy"
+      <div class="shotbox"><img src="assets/pages/sample.webp" width="960" height="641" loading="lazy"
         data-zh-alt="SAMPLE 页：采样波形占上半页，右边是播放、音高与输出控制。"
         alt="SAMPLE page: the sample waveform across the top, with playback, pitch and output controls beside it."></div>
             <div class="body">
@@ -460,7 +468,7 @@ footer a:hover{color:var(--ink)}
       </div>
     </div>
     <div class="pg">
-      <div class="shotbox"><img src="assets/pages/fx.webp" width="960" height="640" loading="lazy"
+      <div class="shotbox"><img src="assets/pages/fx.webp" width="960" height="641" loading="lazy"
         data-zh-alt="FX 页：十块踏板排在一块板上，下面是选中踏板的参数与包络。"
         alt="FX page: ten pedals on one board, with the selected pedal's parameters and envelopes below."></div>
             <div class="body">
@@ -470,7 +478,7 @@ footer a:hover{color:var(--ink)}
       </div>
     </div>
     <div class="pg">
-      <div class="shotbox"><img src="assets/pages/modules.webp" width="960" height="640" loading="lazy"
+      <div class="shotbox"><img src="assets/pages/modules.webp" width="960" height="641" loading="lazy"
         data-zh-alt="MODULES 页：机架区域和 LOAD .WASM 按钮，装模块前这里是空的。"
         alt="MODULES page: the rack and the LOAD .WASM button — empty until a module is added."></div>
             <div class="body">
@@ -480,7 +488,7 @@ footer a:hover{color:var(--ink)}
       </div>
     </div>
     <div class="pg">
-      <div class="shotbox"><img src="assets/pages/matrix.webp" width="960" height="640" loading="lazy"
+      <div class="shotbox"><img src="assets/pages/matrix.webp" width="960" height="641" loading="lazy"
         data-zh-alt="MATRIX 页：四条调制连接，LFO、包络、随机源和力度分别指向滤波器与振荡器。"
         alt="MATRIX page: four routes — LFO, envelope, random and velocity — aimed at a filter and an oscillator."></div>
             <div class="body">
@@ -490,7 +498,7 @@ footer a:hover{color:var(--ink)}
       </div>
     </div>
     <div class="pg">
-      <div class="shotbox"><img src="assets/pages/roll.webp" width="960" height="640" loading="lazy"
+      <div class="shotbox"><img src="assets/pages/roll.webp" width="960" height="641" loading="lazy"
         data-zh-alt="ROLL 页：八小节网格，前两小节有和弦与经过音。"
         alt="ROLL page: an eight-bar grid with chords and passing notes in the first two bars."></div>
             <div class="body">
@@ -500,7 +508,7 @@ footer a:hover{color:var(--ink)}
       </div>
     </div>
     <div class="pg">
-      <div class="shotbox"><img src="assets/pages/rec.webp" width="960" height="640" loading="lazy"
+      <div class="shotbox"><img src="assets/pages/rec.webp" width="960" height="641" loading="lazy"
         data-zh-alt="REC 页：录音工具栏，和一段已录片段——两端的圆点是裁剪手柄。"
         alt="REC page: the capture toolbar above a recorded clip, with its trim handles at both ends."></div>
             <div class="body">
@@ -510,7 +518,7 @@ footer a:hover{color:var(--ink)}
       </div>
     </div>
     <div class="pg pick">
-      <div class="shotbox"><img src="assets/pages/transcribe.webp" width="960" height="640" loading="lazy"
+      <div class="shotbox"><img src="assets/pages/transcribe.webp" width="960" height="641" loading="lazy"
         data-zh-alt="TRANSCRIBE 页：载入的 wav 波形、时长和选区，下面是转写与切 kit 按钮。"
         alt="TRANSCRIBE page: the loaded wav, its length and selection, with transcribe and cut-to-kit below."></div>
             <div class="body">
@@ -520,7 +528,7 @@ footer a:hover{color:var(--ink)}
       </div>
     </div>
     <div class="pg">
-      <div class="shotbox"><img src="assets/pages/presets.webp" width="960" height="640" loading="lazy"
+      <div class="shotbox"><img src="assets/pages/presets.webp" width="960" height="641" loading="lazy"
         data-zh-alt="PRESETS 页：左边文件夹树，中间预设表，底部显示 3775 / 4401 条。"
         alt="PRESETS page: folder tree, preset table, and a footer reading 3,775 of 4,401."></div>
             <div class="body">
@@ -551,7 +559,7 @@ footer a:hover{color:var(--ink)}
       <ul class="ticks">
         <li data-zh="<b>FX</b>：十块踏板都在，参数与合成器版一致"><b>FX</b> — all ten pedals, same parameters as the synth</li>
         <li data-zh="<b>MODULES</b>：四个出厂模块和你的 .wasm 照常加载"><b>MODULES</b> — the four factory modules and your .wasm files still load</li>
-        <li data-zh="<b>MATRIX</b>：LFO、包络、随机源改成调制输入音频，做滤波扫描、颤音、跟拍失真"><b>MATRIX</b> — LFOs, envelopes and random sources move the incoming audio: filter sweeps, tremolo, beat-synced distortion</li>
+        <li data-zh="<b>MATRIX</b>：LFO 和随机源直接调效果参数，做滤波扫描、颤音、跟拍失真。ENV 要宿主转发 MIDI 才会动，页面里写明了"><b>MATRIX</b> — LFOs and random sources drive effect parameters: filter sweeps, tremolo, beat-synced distortion. ENV needs MIDI from the host, and the page says so</li>
         <li data-zh="<b>PRESETS</b>：和合成器共用预设库；载入完整合成器预设只取效果部分"><b>PRESETS</b> — same library as the synth; a full synth preset loads only its effect half</li>
       </ul>
     </div>
@@ -584,21 +592,6 @@ footer a:hover{color:var(--ink)}
     A local TCP socket with JSON commands. The standalone and the plugin use the same interface; any
     language that opens a TCP connection can drive it.
   </p>
-
-  <div class="shot" style="margin-top:0">
-    <div class="frame">
-      <img src="assets/shot-ai.png"
-           data-zh-alt="ErraSynth 的 AI 页面：provider、base URL、模型与 API key 的配置行，下面是对话区和输入框。"
-           alt="ErraSynth's AI page: configuration rows for provider, base URL, model and API key, above a conversation area and a prompt box.">
-    </div>
-    <p class="cap" data-zh="AI 页：provider、base URL、model、key 四行配置，下面是对话区。">
-      The AI page: four configuration rows — provider, base URL, model, key — above a conversation area.</p>
-  </div>
-
-  <blockquote class="quote" data-zh="我可以读取并修改任意参数，并连接调制矩阵。<cite>AI 页的开场白</cite>">
-    I can read and change any parameter, and wire the modulation matrix.
-    <cite>The AI page's opening line</cite>
-  </blockquote>
 
   <pre style="margin-top:clamp(30px,4vw,44px)"><span class="c">$ errasynth.py --help</span>
 usage: errasynth.py [-h] [--port PORT] [--pid PID] [--index INDEX] [--human]
@@ -674,8 +667,9 @@ positional arguments:
       <code>.errapreset</code>; reads <code>.fxp</code> / <code>.SerumPreset</code> / <code>.vital</code>; round-trip 22/22</td></tr>
     <tr><th data-zh="控制">Control</th><td data-zh="852 个运行期控制项（786 引擎 + 64 模块槽 + 2 零散），本地 socket，JSON">
       852 at runtime (786 engine + 64 module slots + 2 loose), over a local socket in JSON</td></tr>
-    <tr><th data-zh="界面">Interface</th><td data-zh="10 页；5 档缩放（100%–200%）；皮肤是纯文本 <code>.erratheme</code>，59 个颜色槽">
-      10 pages; 5 zoom steps (100%–200%); skins are plain-text <code>.erratheme</code> files with 59 colour slots</td></tr>
+    <tr><th data-zh="界面">Interface</th><td data-zh="10 页；5 档缩放（100%–200%）；撤销/重做（Ctrl+Z，一步一个手势）；皮肤是纯文本 <code>.erratheme</code>，59 个颜色槽">
+      10 pages; 5 zoom steps (100%–200%); undo/redo (Ctrl+Z, one step per gesture); skins are plain-text
+      <code>.erratheme</code> files with 59 colour slots</td></tr>
     <tr><th data-zh="角色">Characters</th><td data-zh="Bobo 和 Pip，在 <code>Documents\ErraSynth\Mascots</code>，一个 <code>mascot.json</code> 加逐帧 png">
       Bobo and Pip, in <code>Documents\ErraSynth\Mascots</code> — a <code>mascot.json</code> and a folder of frame pngs</td></tr>
     <tr><th data-zh="平台与格式">Platforms</th><td data-zh="Windows 10 / 11：Standalone / VST3 / VST2。macOS（Intel / Apple Silicon）：Standalone / VST3 / AU">
@@ -715,6 +709,7 @@ positional arguments:
     <ul class="ticks">
       <li data-zh="引擎和每个捆绑组件的署名在 <code>NOTICE.md</code> 里">Attribution for the engine and every bundled component is in <code>NOTICE.md</code></li>
       <li data-zh="每个发布包附带其中第三方组件的完整许可文本">Every release package carries the full licence texts for its third-party components</li>
+      <li data-zh="界面字体 MiSans 和 Lato 单独授权，不在 GPLv3 的授权范围内；各自的许可文本随包附带">The interface fonts, MiSans and Lato, are licensed separately and are not covered by the GPLv3 grant; their licence texts ship with the package</li>
       <li data-zh="源码随每个发布包附带（GPLv3 §6）">The source ships with each release, as GPLv3 §6 requires</li>
     </ul>
   </div>
@@ -744,9 +739,9 @@ positional arguments:
 
     <div>
       <table>
-        <tr><th data-zh="版本">Version</th><td>0.4.0 <span style="color:var(--ink-3)">(f870fa2)</span></td></tr>
-        <tr><th data-zh="合成器 · Windows">Synth · Windows</th><td><code>ErraSynth_Setup_v0.4.0_f870fa2.exe</code><br>36.1 MB · md5 <code>cc65ccc81f1dc124d1d4662c2dfea892</code></td></tr>
-        <tr><th data-zh="FX · Windows">FX · Windows</th><td><code>ErraSynth_FX_Setup_v0.4.0_f870fa2.exe</code><br>22.7 MB · md5 <code>c4f92788ed4c95fe5ea3d3286b55fb94</code></td></tr>
+        <tr><th data-zh="版本">Version</th><td>0.4.0 <span style="color:var(--ink-3)">(08dc7b2)</span></td></tr>
+        <tr><th data-zh="合成器 · Windows">Synth · Windows</th><td><code>ErraSynth_Setup_v0.4.0_08dc7b2.exe</code><br>36.7 MB<br>md5 <code>17809b13be33ba9c90808562fa35dc44</code></td></tr>
+        <tr><th data-zh="FX · Windows">FX · Windows</th><td><code>ErraSynth_FX_Setup_v0.4.0_08dc7b2.exe</code><br>23.4 MB<br>md5 <code>27f046eef5029070807bb9042086b8c5</code></td></tr>
         <tr><th data-zh="Windows 格式">Windows formats</th><td>Standalone / VST3 / VST2</td></tr>
         <tr><th data-zh="macOS">macOS</th><td>Standalone / VST3 / AU <span data-zh="（在 QQ 群里）" style="color:var(--ink-3)">(in the QQ group)</span></td></tr>
         <tr><th data-zh="平台">Platforms</th><td>Windows 10 / 11 · macOS (Intel / Apple Silicon)</td></tr>
@@ -763,6 +758,10 @@ positional arguments:
     protected your PC" — choose <b>More info → Run anyway</b>. macOS: Gatekeeper blocks the first
     launch — allow it under <b>System Settings → Privacy &amp; Security</b> and open anyway. Signing is
     planned; both notes go away when it lands.
+  </div>
+  <div class="note" data-zh="<b>第一次打开会看到一张卡。</b>写着这一版是哪个构建、有没有更新、一条冷知识。点一下关掉，SETTINGS 里也能整个关掉。">
+    <b>The first launch shows one card.</b> Which build this is, whether there is a newer one, and one
+    fact. Click to dismiss it, or switch it off in SETTINGS.
   </div>
   <div class="note" data-zh="<b>先对 md5。</b>上面两串分别是合成器和 FX 这一版的值。对不上说明文件不完整，或者不是我们发的。Linux 还没有构建。">
     <b>Check the md5 first.</b> The two strings above are this build's values for the synth and for FX.
@@ -781,7 +780,7 @@ positional arguments:
 <footer><div class="wrap">
   <div class="row">
     <img class="footmark" src="assets/logo.png" width="57" height="30" alt="">
-    <span data-zh="ErraSynth 0.4.0 · 构建于 2026-11-23 · f870fa2">ErraSynth 0.4.0 · built 2026-11-23 · f870fa2</span>
+    <span data-zh="ErraSynth 0.4.0 · 构建于 2026-12-09 · 08dc7b2">ErraSynth 0.4.0 · built 2026-12-09 · 08dc7b2</span>
     <a href="#licence" data-zh="许可证">Licence</a>
     <a href="#control" data-zh="控制接口">Control interface</a>
     <a href="#download" data-zh="内测">Beta</a>
