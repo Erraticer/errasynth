@@ -2,7 +2,7 @@
   "_comment": "站点上出现的每个数字都从这里来。build.py 会把它与 scripts/_acceptance.py 里实际生效的断言交叉核对 —— 对不上就构建失败。",
 
   "product": "ErraSynth",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "platforms": "Windows 10 / 11 · macOS (Intel / Apple Silicon)",
   "platforms_unavailable": "Linux",
   "formats": ["Standalone", "VST3", "VST2"],
