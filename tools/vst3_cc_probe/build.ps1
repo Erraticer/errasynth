@@ -42,7 +42,8 @@ if (-not (Test-Path $Bundle)) {
 $msvc = "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\MSVC\14.44.35207"
 $sdk  = "C:\Program Files (x86)\Windows Kits\10"
 $sdkv = "10.0.26100.0"
-$tools = "C:\Users\weixi\.workbuddy\binaries\python\envs\default\Scripts"
+$tools = Join-Path $env:USERPROFILE ".workbuddy\binaries\python\envs\default\Scripts"
+if ($env:ERRA_TOOLS) { $tools = $env:ERRA_TOOLS }
 
 $env:INCLUDE = "$msvc\include;$sdk\Include\$sdkv\ucrt;$sdk\Include\$sdkv\shared;$sdk\Include\$sdkv\um;$sdk\Include\$sdkv\winrt;$sdk\Include\$sdkv\cppwinrt"
 $env:LIB     = "$msvc\lib\x64;$sdk\Lib\$sdkv\ucrt\x64;$sdk\Lib\$sdkv\um\x64"

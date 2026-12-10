@@ -39,7 +39,10 @@ $env:LIB     = "$msvc\lib\x64;$sdk\Lib\$sdkv\ucrt\x64;$sdk\Lib\$sdkv\um\x64"
 # which reads like a broken toolchain but is just a missing directory on PATH.
 # (merged from ws/module-api a0f9a4e)
 $env:PATH    = "$msvc\bin\Hostx64\x64;$sdk\bin\$sdkv\x64;$env:PATH"
-$tools = "C:\Users\weixi\.workbuddy\binaries\python\envs\default\Scripts"
+# Toolchain is resolved from the current user profile so the script works on any
+# Windows account. Override with ERRA_TOOLS when cmake/ninja live elsewhere.
+$tools = Join-Path $env:USERPROFILE ".workbuddy\binaries\python\envs\default\Scripts"
+if ($env:ERRA_TOOLS) { $tools = $env:ERRA_TOOLS }
 $ninja = Join-Path $tools "ninja.exe"
 $cmake = Join-Path $tools "cmake.exe"
 # ninja has to be on PATH for the *first* configure of a build tree: cmake -G Ninja

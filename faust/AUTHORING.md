@@ -30,7 +30,7 @@
 
 | | |
 |---|---|
-| ✅ **需要** | `node`（≥18；本机在 `C:\Users\weixi\.workbuddy\binaries\node\...`）。仅此而已。 |
+| ✅ **需要** | `node`（≥18，在 `PATH` 上即可）。仅此而已。 |
 | ⛔ **不需要** | 系统安装 Faust —— `@grame/faustwasm` 是编译成 wasm 的 Faust 编译器，跑在 node 里 |
 | ⛔ **不需要** | Visual Studio / CMake / 构建整个插件（`faust/` 不在编译目标里，没有构建树也能干活） |
 | 🔸 **只在试听时需要** | 一份已安装的 ErraSynth（standalone 或插件形态都行） |
