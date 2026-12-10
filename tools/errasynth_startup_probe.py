@@ -210,7 +210,7 @@ def main():
     # 1 -- fresh, and the published file says this build is the newest there is.
     folder, env = env_for("uptodate", {})
     latest = write_latest(folder, {"version": "0.4.0",
-                                   "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.0",
+                                   "url": "https://github.com/Erraticer/errasynth-public/releases/tag/v0.4.0",
                                    "notes": "probe"})
     env["ERRA_SYNTH_UPDATE_URL"] = latest
     img, w, h = run(EXE, env, shot=os.path.join(args.out, "splash_uptodate.png"))
@@ -220,7 +220,7 @@ def main():
     # 2 -- the same file, one version ahead.
     folder, env = env_for("newer", {})
     latest = write_latest(folder, {"version": "0.4.1",
-                                   "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.1",
+                                   "url": "https://github.com/Erraticer/errasynth-public/releases/tag/v0.4.1",
                                    "notes": "probe"})
     env["ERRA_SYNTH_UPDATE_URL"] = latest
     img, w, h = run(EXE, env, shot=os.path.join(args.out, "splash_newer.png"))

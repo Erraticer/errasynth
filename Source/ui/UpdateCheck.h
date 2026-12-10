@@ -3,23 +3,27 @@
 // ============================================================================
 //  UpdateCheck - "is there a newer build?" asked without a server of our own.
 //
-//  Why a static file first and the API second
-//  -----------------------------------------
+//  Why the API first and a static file second
+//  ------------------------------------------
 //  The plugin is distributed from GitHub Releases, so the release list already
 //  *is* the answer, and there are two ways to read it:
 //
-//    * `releases/latest` on the API - authoritative, and rate limited to 60
-//      requests an hour per IP for anonymous callers. One request per launch per
-//      machine is nowhere near that limit, but a shared NAT (a school, a studio,
-//      a VPN) is, and a 403 there reads to the user as "this synth is broken".
+//    * `releases/latest` on the API - authoritative, no cache, and rate limited
+//      to 60 requests an hour per IP for anonymous callers. One request per
+//      launch per machine is nowhere near that limit; a shared NAT (a school, a
+//      studio, a VPN) that does get a 403 simply falls through to the file
+//      below instead of telling the user the synth is broken.
 //    * a small JSON file committed to the repository - one `version`, one `url`,
-//      one `notes` line. It is served by a CDN, has no limit, no token and no
-//      JSON shape that can change under us.
+//      one `notes` line, served by jsDelivr with no limit, no token and no JSON
+//      shape that can change under us. Its one weakness is a branch cache
+//      measured in hours, and that is exactly what disqualifies it from being
+//      asked first: for half a day after a release it would still say "up to
+//      date", which is a silent wrong answer rather than a visible failure.
 //
-//  So the file is the primary answer and the API is the fallback, for the day
-//  the file is missing from the branch or the CDN is unreachable. Both are
-//  parsed by the same code: a payload with `version` (or GitHub's `tag_name`)
-//  and `html_url`/`url` is a payload, wherever it came from.
+//  So the API is asked first and the file is the fallback for the day the API is
+//  rate limited, unreachable, or has no release yet. Both are parsed by the same
+//  code: a payload with `version` (or GitHub's `tag_name`) and
+//  `html_url`/`url` is a payload, wherever it came from.
 //
 //  What this deliberately does NOT do
 //  ----------------------------------
@@ -37,8 +41,8 @@
 //  The address may be overridden, and an override may be a local file path. That
 //  is how the check is tested without a network and without publishing anything:
 //  point it at a file with the same three fields and the same code path runs.
-//  When it is set, the API fallback is *not* tried - a probe wants a
-//  deterministic answer, not "the real one, eventually".
+//  When it is set the API is *not* tried at all - a probe wants a deterministic
+//  answer, not "the real one, eventually".
 // ============================================================================
 
 #include <juce_core/juce_core.h>

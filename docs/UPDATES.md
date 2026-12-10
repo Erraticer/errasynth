@@ -23,12 +23,41 @@
   失败在卡片上刻意说得很轻——首次启动不是展示网络错误的地方；SETTINGS 里是用户主动问的，
   所以说得直白。
 
+## 检查更新读哪两个地址
+
+两处都指向**公开镜像** `Erraticer/errasynth-public`，不是私有开发库——私有库对未登录的人
+一律 404，而「未登录的人」就是所有用户。
+
+| 顺序 | 角色 | 地址 |
+| --- | --- | --- |
+| 1 | 主源 | `https://api.github.com/repos/Erraticer/errasynth-public/releases/latest` |
+| 2 | 兜底 | `https://cdn.jsdelivr.net/gh/Erraticer/errasynth-public@main/latest.json` |
+
+**为什么 API 在前、静态文件在后**（与最初的设计相反，2026-12-10 实测后改）：
+
+| 地址 | 7 次探测的结果 |
+| --- | --- |
+| `api.github.com` | 4/4 成功，0.7 / 1.0 / 1.6 / 1.6 s |
+| `cdn.jsdelivr.net` | 4/4 成功，2.0 / 2.4 / 3.0 / 3.8 s |
+| `raw.githubusercontent.com`（原主源） | **2/7 卡到 12 s 以上**，其余 1.5–10.2 s |
+| `erraticer.github.io` | **1/3 卡到 12 s 以上**，其余 4.5 / 9.1 s |
+
+两个原始候选都在抖（同一域名时快时死），只有 API 和 jsDelivr 全中。而 jsDelivr 对
+`@main` 分支的缓存按**小时**计——拿它做主源，发版后半天之内用户查到的仍是旧版本，
+这叫静默报错，比「检查失败」更糟。所以：
+
+- **API 做主源**：无缓存，发版一分钟后就可见；匿名限额 60 次/小时/IP，而本功能是
+  "每次启动查一次"，量级差几个数量级。共享 NAT 被限速时会自动落到静态文件，不会变成红字。
+- **静态文件做兜底**：无限制、无 token、JSON 形状由自己定，覆盖「API 限速 / 不可达 /
+  还没有 Release」三种情况。
+- 超时 `kTimeoutMs = 6000`：约为最慢一次成功（3.8 s）的 1.6 倍。
+
 ## 维护 `latest.json`
 
-仓库根目录的静态文件，公开后地址是：
+公开镜像根目录的静态文件，由 jsDelivr 提供：
 
 ```
-https://raw.githubusercontent.com/Erraticer/errasynth/main/latest.json
+https://cdn.jsdelivr.net/gh/Erraticer/errasynth-public@main/latest.json
 ```
 
 字段（`Source/ui/UpdateCheck.cpp` 解析）：
@@ -39,12 +68,11 @@ https://raw.githubusercontent.com/Erraticer/errasynth/main/latest.json
 | `url` | 否 | 下载页；缺省回退到 `releases/latest` |
 | `notes` | 否 | 仅给维护者看的备注，界面不显示 |
 
-**发新版本时只要改 `version` 和 `url`**。比较用点分整数，容忍 `v` 前缀和 `-rc1` 之类的
-后缀；解析不出版本号一律当作「不是更新」，宁可漏报也不误报一个不存在的下载。
+**发新版本时要动三处**：在公开镜像打 tag → 建 Release → 把 `latest.json` 的
+`version`/`url` 改成新值。API 主源只认 Release，`latest.json` 只影响兜底路径；
+两者不同步时，能查到的版本取决于走通了哪一条。
 
-主源读不到时才回退 GitHub API 的 `releases/latest`（`tag_name` + `html_url` 走同一套解析）。
-API 匿名限额是每 IP 每小时 60 次，所以静态文件是主源、API 只是兜底。两个都失败就安静显示
-一行「检查失败 / 点击重试」，不弹窗、不报错、不影响出声。
+两个地址都读不到就安静显示一行「检查失败 / 点击重试」，不弹窗、不报错、不影响出声。
 
 本地验证不联网：把 `ERRA_SYNTH_UPDATE_URL` 指到任意本地 json 文件即可，走的是同一套读取、
 解析和版本比较；设了它之后**不会**再回退真实网络，探针的结果是确定的。

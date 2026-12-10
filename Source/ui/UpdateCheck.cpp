@@ -8,11 +8,15 @@ namespace update
 {
 namespace
 {
-    //  Four seconds: long enough for a slow-but-working connection, short enough
-    //  that the startup card's status line is not still "CHECKING" while the user
-    //  is already playing. The jumper is that this runs on a worker thread - the
-    //  message thread is never asked to wait for it at all.
-    constexpr int kTimeoutMs = 4000;
+    //  Six seconds. Measured against the two addresses this actually asks: the
+    //  API answered in 0.7-1.6s over four tries, the jsDelivr copy of
+    //  latest.json in 2.0-3.8s, neither timing out once - while the same probes
+    //  against raw.githubusercontent.com and erraticer.github.io stalled past
+    //  12s on two of seven. Six is ~1.6x the slowest good answer, and still
+    //  short enough that the startup card is not showing "CHECKING" while the
+    //  user is already playing. All of it runs on a worker thread; the message
+    //  thread is never asked to wait.
+    constexpr int kTimeoutMs = 6000;
 
     /** Reads an address that is either an http(s) URL or a local file.
 
@@ -48,7 +52,7 @@ namespace
 
         if (stream == nullptr)
         {
-            why = "github.com did not answer";
+            why = "the server did not answer";
             return {};
         }
 
@@ -94,17 +98,23 @@ juce::String latestJsonUrl()
         override != nullptr && *override != 0)
         return juce::String::fromUTF8 (override);
 
-    return juce::String ("https://raw.githubusercontent.com/Erraticer/errasynth/main/latest.json");
+    //  jsDelivr, not raw.githubusercontent.com: raw stalled past 12s on two of
+    //  seven probes from here, jsDelivr answered in 2.0-3.8s every time. It also
+    //  has no rate limit, which is why a copy of the file is still worth keeping
+    //  even though the API is asked first.
+    return juce::String ("https://cdn.jsdelivr.net/gh/Erraticer/errasynth-public@main/latest.json");
 }
 
 juce::String releasesApiUrl()
 {
-    return juce::String ("https://api.github.com/repos/Erraticer/errasynth/releases/latest");
+    //  The public mirror, not the private development tree: the private one
+    //  answers 404 to anyone who is not signed in, which is everyone.
+    return juce::String ("https://api.github.com/repos/Erraticer/errasynth-public/releases/latest");
 }
 
 juce::String releasePageUrl()
 {
-    return juce::String ("https://github.com/Erraticer/errasynth/releases/latest");
+    return juce::String ("https://github.com/Erraticer/errasynth-public/releases/latest");
 }
 
 bool isNewerVersion (const juce::String& candidate, const juce::String& current)
@@ -181,35 +191,47 @@ Result fetch (const juce::String& current)
 {
     juce::String why;
 
-    const auto primary = readAddress (latestJsonUrl(), why);
-    if (primary.isNotEmpty())
-    {
-        auto r = parsePayload (primary, current);
-        if (r.state != Result::State::failed)
-            return r;
+    //  The API is asked first because it carries no cache: a release published a
+    //  minute ago is already visible there, while a CDN copy of latest.json comes
+    //  from a branch cache that runs to hours. Reporting "up to date" for half a
+    //  day after a release is a worse failure than the one the file protects
+    //  against, so the file became the fallback and the API the primary.
+    //
+    //  An override is a probe, and a probe must be the only thing consulted - so
+    //  it skips the API entirely and *is* the file.
+    const bool overridden = std::getenv ("ERRA_SYNTH_UPDATE_URL") != nullptr;
 
-        why = r.detail;   // "no version in it" - the file is there but wrong
-    }
-
-    //  The API is only tried when the address was not overridden: an override is
-    //  a probe, and a probe that silently consults the real site is not a probe.
-    if (std::getenv ("ERRA_SYNTH_UPDATE_URL") == nullptr)
+    if (! overridden)
     {
-        juce::String whyFallback;
-        const auto api = readAddress (releasesApiUrl(), whyFallback);
+        const auto api = readAddress (releasesApiUrl(), why);
 
         if (api.isNotEmpty())
         {
             auto r = parsePayload (api, current);
             if (r.state != Result::State::failed)
                 return r;
-            if (whyFallback.isEmpty())
-                whyFallback = r.detail;
+
+            why = r.detail;   // "no version in it" - the answer is there but wrong
         }
+    }
+
+    //  The file: the fallback when the API is rate limited, unreachable, or has no
+    //  release yet - and the whole answer when overridden.
+    juce::String whyFile;
+    const auto file = readAddress (latestJsonUrl(), whyFile);
+
+    if (file.isNotEmpty())
+    {
+        auto r = parsePayload (file, current);
+        if (r.state != Result::State::failed)
+            return r;
 
         if (why.isEmpty())
-            why = whyFallback;
+            why = r.detail;
     }
+
+    if (why.isEmpty())
+        why = whyFile;
 
     Result r;
     r.state = Result::State::failed;

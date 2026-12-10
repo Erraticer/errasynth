@@ -227,8 +227,11 @@ python tools/errasynth_update_probe.py --out <临时目录>
 - ✅ 2026-12-06 又归档 27 份：`guides/` 全部 19 个 + 根目录 8 个 `WS_E_*`（本机路径最密集的一批），移进 `_notes/guides/` 与 `_notes/ws-e/`。连同许可随包修复（`pack-release.sh` 补 onnxruntime MIT、`build-macos.sh` 补 MiSans SIL）。§2.4 的清单与引用已同步更新。
 
 ### 8.3 公开后再做（现在做了没用）
-- 真实 GitHub 网络检查：仓库 private 时 raw（`docs/UPDATES.md:31`）与 releases API 都 404。公开后 `latest.json:2` 的版本要与发布 tag 同步。
-- 确认 `latest.json:3` 的 URL（`https://github.com/Erraticer/errasynth/releases/latest`）在公开后可达。
+- ✅ **2026-12-10 已解决**：检查更新不再指向私有库。主源改为
+  `api.github.com/repos/Erraticer/errasynth-public/releases/latest`，兜底改为
+  `cdn.jsdelivr.net/gh/Erraticer/errasynth-public@main/latest.json`，`latest.json` 的
+  `url` 也指向公开镜像；主次顺序与实测依据见 `docs/UPDATES.md`。
+  只剩一件：公开镜像建 Release 之后，`latest.json` 的 `version` 要与 tag 同步。
 - Windows CI 干净 clone 构建（当前无任何 CI 配置）。
 
 ### 8.4 交付清单（这个任务完成时应该留下什么）
