@@ -227,11 +227,12 @@ python tools/errasynth_update_probe.py --out <临时目录>
 - ✅ 2026-12-06 又归档 27 份：`guides/` 全部 19 个 + 根目录 8 个 `WS_E_*`（本机路径最密集的一批），移进 `_notes/guides/` 与 `_notes/ws-e/`。连同许可随包修复（`pack-release.sh` 补 onnxruntime MIT、`build-macos.sh` 补 MiSans SIL）。§2.4 的清单与引用已同步更新。
 
 ### 8.3 公开后再做（现在做了没用）
-- ✅ **2026-12-10 已解决**：检查更新不再指向私有库。主源改为
-  `api.github.com/repos/Erraticer/errasynth-public/releases/latest`，兜底改为
-  `cdn.jsdelivr.net/gh/Erraticer/errasynth-public@main/latest.json`，`latest.json` 的
-  `url` 也指向公开镜像；主次顺序与实测依据见 `docs/UPDATES.md`。
-  只剩一件：公开镜像建 Release 之后，`latest.json` 的 `version` 要与 tag 同步。
+- ✅ **2026-12-10 已解决，且不再等开源**：检查更新的主源改成我们自己的
+  `https://errasynth.pages.dev/version.json`（`site/build.py` 生成、`site/deploy.py` 上传），
+  兜底是 `api.github.com/repos/Erraticer/errasynth-public/releases/latest`。自己的静态文件
+  与仓库可见性无关，所以「用户能不能知道有没有新版」这件事从开源决策里剥出来了。
+  实测与判据见 `docs/UPDATES.md`。仓库根那份 `latest.json` 已不再被读取，只在公开镜像
+  打 tag / 建 Release 时仍需维护（API 兜底认的就是它）。
 - Windows CI 干净 clone 构建（当前无任何 CI 配置）。
 
 ### 8.4 交付清单（这个任务完成时应该留下什么）

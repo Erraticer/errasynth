@@ -3,27 +3,31 @@
 // ============================================================================
 //  UpdateCheck - "is there a newer build?" asked without a server of our own.
 //
-//  Why the API first and a static file second
-//  ------------------------------------------
-//  The plugin is distributed from GitHub Releases, so the release list already
-//  *is* the answer, and there are two ways to read it:
+//  Why our own file first and GitHub's API second
+//  ---------------------------------------------
+//  Two addresses can answer, and the one that answers first is ours:
 //
-//    * `releases/latest` on the API - authoritative, no cache, and rate limited
-//      to 60 requests an hour per IP for anonymous callers. One request per
-//      launch per machine is nowhere near that limit; a shared NAT (a school, a
-//      studio, a VPN) that does get a 403 simply falls through to the file
-//      below instead of telling the user the synth is broken.
-//    * a small JSON file committed to the repository - one `version`, one `url`,
-//      one `notes` line, served by jsDelivr with no limit, no token and no JSON
-//      shape that can change under us. Its one weakness is a branch cache
-//      measured in hours, and that is exactly what disqualifies it from being
-//      asked first: for half a day after a release it would still say "up to
-//      date", which is a silent wrong answer rather than a visible failure.
+//    * `https://errasynth.pages.dev/version.json` - a four-field JSON written by
+//      `site/build.py` and uploaded with the page. It is public by construction
+//      (it is a static file on a site anyone can read), it has no rate limit, no
+//      token and no CDN cache to wait out, and its `version` is the version of
+//      the package the page describes - the same number, from the same build, so
+//      the two cannot drift apart without a diff showing it.
 //
-//  So the API is asked first and the file is the fallback for the day the API is
-//  rate limited, unreachable, or has no release yet. Both are parsed by the same
-//  code: a payload with `version` (or GitHub's `tag_name`) and
-//  `html_url`/`url` is a payload, wherever it came from.
+//    * `releases/latest` on the GitHub API - authoritative for tags, cache-free,
+//      so a release published a minute ago is already visible. It is asked
+//      *second* because it answers 404 to anonymous callers while the mirror
+//      repository is private, which is every caller today. It stays because the
+//      day the mirror opens it becomes the faster answer: a tag appears at once,
+//      while version.json only changes when the site is uploaded again.
+//
+//  One parser reads both: a payload with a `version` (or GitHub's `tag_name`)
+//  and a `url`/`html_url` is a payload, wherever it came from.
+//
+//  The one trap worth naming: Cloudflare Pages answers ANY unknown path with
+//  index.html and a 200. A missing version.json therefore does not 404 - it
+//  returns a page of HTML with a 200 on it - so success is decided by whether
+//  JSON with a version came back, never by the status code.
 //
 //  What this deliberately does NOT do
 //  ----------------------------------
@@ -40,9 +44,9 @@
 //  ---------------------
 //  The address may be overridden, and an override may be a local file path. That
 //  is how the check is tested without a network and without publishing anything:
-//  point it at a file with the same three fields and the same code path runs.
-//  When it is set the API is *not* tried at all - a probe wants a deterministic
-//  answer, not "the real one, eventually".
+//  point it at a file with the same fields and the same code path runs. When it
+//  is set the API is *not* tried at all - a probe wants a deterministic answer,
+//  not "the real one, eventually".
 // ============================================================================
 
 #include <juce_core/juce_core.h>
@@ -78,7 +82,7 @@ namespace update
     /** The version this build reports - the one CMake writes into the stamp. */
     inline juce::String currentVersion() { return juce::String (ERRA_VERSION); }
 
-    juce::String latestJsonUrl();
+    juce::String versionJsonUrl();
     juce::String releasesApiUrl();
     juce::String releasePageUrl();
 

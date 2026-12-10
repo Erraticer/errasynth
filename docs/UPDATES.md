@@ -25,52 +25,68 @@
 
 ## 检查更新读哪两个地址
 
-两处都指向**公开镜像** `Erraticer/errasynth-public`，不是私有开发库——私有库对未登录的人
-一律 404，而「未登录的人」就是所有用户。
-
 | 顺序 | 角色 | 地址 |
 | --- | --- | --- |
-| 1 | 主源 | `https://api.github.com/repos/Erraticer/errasynth-public/releases/latest` |
-| 2 | 兜底 | `https://cdn.jsdelivr.net/gh/Erraticer/errasynth-public@main/latest.json` |
+| 1 | 主源 | `https://errasynth.pages.dev/version.json` |
+| 2 | 兜底 | `https://api.github.com/repos/Erraticer/errasynth-public/releases/latest` |
 
-**为什么 API 在前、静态文件在后**（与最初的设计相反，2026-12-10 实测后改）：
+**为什么自己的文件在前**（2026-12-10 改，与上一版相反）：
 
-| 地址 | 7 次探测的结果 |
+- 主源是我们自己域名上的一张静态文件，由 `site/build.py` 从 `facts.json` 生成、
+  `site/deploy.py` 随页面一起上传。它**不依赖仓库是否公开**：镜像仓库现在是 private，
+  GitHub 那几条对匿名访问一律 404，而 pages.dev 上这张文件谁都能读。
+- 无限额、无 token、没有要等的 CDN 缓存（`_headers` 里 `/*` 是
+  `max-age=0, must-revalidate`；**绝不能放进 `/assets/`**，那里是七天缓存）。
+- `version` 和页面上的版本号出自同一次构建，所以「页面写 0.4.0、检查说 0.4.1」
+  这种漂移不会悄悄发生。
+
+**API 退为兜底，但保留**：它认 tag、无缓存，发版一分钟后就可见；等镜像仓库公开之后，
+它就成了「不用等网站重新部署」的那条快路。今天它就是 404，代价只是多花一次超时。
+
+实测（2026-12-10，同一台机器）：
+
+| 地址 | 结果 |
 | --- | --- |
+| `errasynth.pages.dev`（首页与 version.json 同源） | 6 次 1.0–1.7 s，冷启动其中一次 8.7 s |
 | `api.github.com` | 4/4 成功，0.7 / 1.0 / 1.6 / 1.6 s |
-| `cdn.jsdelivr.net` | 4/4 成功，2.0 / 2.4 / 3.0 / 3.8 s |
-| `raw.githubusercontent.com`（原主源） | **2/7 卡到 12 s 以上**，其余 1.5–10.2 s |
+| `raw.githubusercontent.com` | **2/7 卡到 12 s 以上**，其余 1.5–10.2 s |
 | `erraticer.github.io` | **1/3 卡到 12 s 以上**，其余 4.5 / 9.1 s |
 
-两个原始候选都在抖（同一域名时快时死），只有 API 和 jsDelivr 全中。而 jsDelivr 对
-`@main` 分支的缓存按**小时**计——拿它做主源，发版后半天之内用户查到的仍是旧版本，
-这叫静默报错，比「检查失败」更糟。所以：
+- 超时 `kTimeoutMs = 8000`，每个地址各自计时。冷启动那 8.7 s 会超时，这是**故意**的取舍：
+  超时之后下一次是用户自己点的重试，而每次启动都盯着 `CHECKING` 十秒才是 bug。真出现在
+  野外的冷启动频繁，把这个数提到 10000 —— 别往下调。
+- jsDelivr 那条已经移除。它本来是仓库根 `latest.json` 的镜像；现在版本号只有
+  `version.json` 一处，少一份副本就少一处会漂移的地方。
 
-- **API 做主源**：无缓存，发版一分钟后就可见；匿名限额 60 次/小时/IP，而本功能是
-  "每次启动查一次"，量级差几个数量级。共享 NAT 被限速时会自动落到静态文件，不会变成红字。
-- **静态文件做兜底**：无限制、无 token、JSON 形状由自己定，覆盖「API 限速 / 不可达 /
-  还没有 Release」三种情况。
-- 超时 `kTimeoutMs = 6000`：约为最慢一次成功（3.8 s）的 1.6 倍。
+**一个必须记住的坑**：Cloudflare Pages 对**任何不存在的路径**都回 `200 + index.html`
+（实测 `/nonsense-xyz` 拿到的就是首页）。所以「文件在不在」不能看状态码 —— `version.json`
+丢了的时候，客户端拿到的是戴着 200 的 HTML，解析失败后显示「检查失败」，而站点从浏览器看
+一切正常。判据只能是「解析出的 JSON 里有没有 `version`」。
 
-## 维护 `latest.json`
+## 维护 `version.json`
 
-公开镜像根目录的静态文件，由 jsDelivr 提供：
+**不要手改。** 它在 `site/build.py` 渲染页面时一起生成，`site/deploy.py` 再复制到
+`_dist/` 根部，两者都有断言拦着：
 
 ```
-https://cdn.jsdelivr.net/gh/Erraticer/errasynth-public@main/latest.json
+https://errasynth.pages.dev/version.json
 ```
 
 字段（`Source/ui/UpdateCheck.cpp` 解析）：
 
 | 字段 | 必须 | 说明 |
 | --- | --- | --- |
-| `version` | 是 | 当前已发布版本，如 `"0.4.0"` |
-| `url` | 否 | 下载页；缺省回退到 `releases/latest` |
-| `notes` | 否 | 仅给维护者看的备注，界面不显示 |
+| `version` | 是 | 当前已发布版本，来自 `facts.json`，而 `facts.json` 已被构建期核对过「等于最新安装包名里的版本」 |
+| `url` | 否 | GET 按钮打开哪一页。`release_state` 为 `public` 时是站点根，否则是 `#beta` 内测锚点 |
+| `commit` | 否 | 打这个包时的提交，排查「这文件是不是旧的」时用 |
+| `built` | 否 | 生成日期，同上 |
 
-**发新版本时要动三处**：在公开镜像打 tag → 建 Release → 把 `latest.json` 的
-`version`/`url` 改成新值。API 主源只认 Release，`latest.json` 只影响兜底路径；
-两者不同步时，能查到的版本取决于走通了哪一条。
+`deploy.py` 的三条断言（任一不过就不产出 `_dist`）：文件必须存在；`version` 必须等于
+`facts.json` 的版本；`url` 必须是绝对 `https://`。
+
+**发新版本时**：改 `facts.json` 的 `version` → 打包（安装包名里要带同一个版本号）→
+`python site/build.py` → `python site/deploy.py --root beta` → 上传。三者任一处没跟上，
+`build.py` / `deploy.py` 会直接失败，不会把不一致的东西发出去。
 
 两个地址都读不到就安静显示一行「检查失败 / 点击重试」，不弹窗、不报错、不影响出声。
 
