@@ -162,6 +162,13 @@ Result parsePayload (const juce::String& payload, const juce::String& current)
         return r;
     }
 
+    //  A tag is written `v0.4.1`; the `version` field of latest.json is written
+    //  `0.4.1`. One shape for the button, whichever source answered - without
+    //  this the same build says "GET v0.4.1" when the API replies and
+    //  "GET 0.4.1" when the file does.
+    if (version.startsWithIgnoreCase ("v"))
+        version = version.substring (1);
+
     //  `html_url` first: in an API answer `url` is the *api.github.com* address,
     //  which opens JSON in a browser rather than the page a user can read.
     auto page = obj->getProperty ("html_url").toString().trim();
