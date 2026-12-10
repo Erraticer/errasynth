@@ -85,14 +85,27 @@
   --sh-shot:0 2px 4px rgba(56,66,83,.08),0 34px 60px -34px rgba(56,66,83,.55),
     inset 0 1px 0 rgba(255,255,255,.8);
 
-  --ui:"Inter","Segoe UI Variable Text",system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  /* MiSans is the face inside the editor, so the page and the product are the
+     same voice. Nothing is shipped as a webfont: these are the system faces
+     each platform already has, CJK included, so Chinese never falls back to a
+     browser default while the Latin runs in a different one. */
+  --ui:"Inter","Segoe UI Variable Text","MiSans","PingFang SC","HarmonyOS Sans SC",
+    "Microsoft YaHei UI","Microsoft YaHei","Noto Sans SC",system-ui,-apple-system,
+    "Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
   --mono:"Cascadia Mono","JetBrains Mono",Consolas,ui-monospace,SFMono-Regular,Menlo,monospace;
   --rad:11px;
 }
 *{box-sizing:border-box}
 html{scroll-behavior:smooth}
 body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--ui);
-  font-size:17px;line-height:1.7;-webkit-font-smoothing:antialiased}
+  font-size:16.5px;line-height:1.72;-webkit-font-smoothing:antialiased}
+/* Chinese wants a little more leading than Latin at the same size, and its
+   headings do not take the tight tracking that flatters a Latin display face.
+   Both differences are real, so they are expressed per language instead of
+   averaged into one setting that suits neither. */
+html[lang="zh-Hans"] body{line-height:1.78}
+html[lang="zh-Hans"] h1,html[lang="zh-Hans"] h2{letter-spacing:-.012em}
+p,li{text-wrap:pretty}
 a{color:var(--accent-ink)}
 a:hover{text-decoration:underline}
 .wrap{max-width:1160px;margin:0 auto;padding:0 32px}
@@ -137,9 +150,9 @@ nav a:hover::after{transform:scaleX(1)}
 .ro{display:flex;align-items:baseline;gap:14px;padding:14px 0;
   border-bottom:1px solid var(--edge)}
 .ro:last-child{border-bottom:0}
-.ro .v{font-family:var(--mono);font-size:23px;letter-spacing:-.02em;line-height:1.2;
-  color:var(--ink);flex:none;min-width:74px}
-.ro .l{font-size:12.5px;color:var(--ink-3);line-height:1.45}
+.ro .v{font-family:var(--mono);font-size:22px;letter-spacing:-.02em;line-height:1.2;
+  color:var(--ink);flex:none;min-width:74px;font-variant-numeric:tabular-nums}
+.ro .l{font-size:12.8px;color:var(--ink-3);line-height:1.5}
 @media(max-width:880px){
   .readout{display:grid;grid-template-columns:1fr 1fr;column-gap:clamp(18px,4vw,32px)}
   .ro{min-width:0}
@@ -157,13 +170,13 @@ nav a:hover::after{transform:scaleX(1)}
   letter-spacing:.09em;text-transform:uppercase;color:var(--accent-ink);background:var(--surface);
   border-radius:999px;padding:7px 15px;box-shadow:var(--sh-raise);margin:0 0 30px}
 .chip i{width:7px;height:7px;border-radius:50%;background:var(--accent);display:block;flex:none}
-h1{font-size:}clamp(32px,5.4vw,58px);line-height:1.08;letter-spacing:-.035em;margin:0 0 24px;
+h1{font-size:clamp(30px,4.6vw,52px);line-height:1.14;letter-spacing:-.03em;margin:0 0 22px;
   font-weight:600}
-.sub{font-size:18.5px;color:var(--ink-2);max-width:60ch;margin:0 0 34px;line-height:1.7}
+.sub{font-size:17.5px;color:var(--ink-2);max-width:58ch;margin:0 0 32px;line-height:1.76}
 .cta-row{display:flex;flex-wrap:wrap;gap:16px;align-items:center}
 
 .btn{display:inline-flex;align-items:center;gap:9px;padding:14px 26px;border-radius:var(--rad);
-  font-weight:550;font-size:15.5px;border:0;color:var(--ink);background:var(--bg);
+  font-weight:500;font-size:15.5px;border:0;color:var(--ink);background:var(--bg);
   box-shadow:var(--sh-raise);transition:box-shadow .18s,transform .18s,background .18s}
 .btn:hover{text-decoration:none;transform:translateY(-1px);
   box-shadow:9px 10px 20px rgba(170,184,204,.9),-6px -6px 16px rgba(255,255,255,.95)}
@@ -181,7 +194,12 @@ h1{font-size:}clamp(32px,5.4vw,58px);line-height:1.08;letter-spacing:-.035em;mar
 .band .shot{margin-top:0}
 .frame{background:var(--surface);border-radius:14px;padding:9px;box-shadow:var(--sh-shot)}
 .frame img{display:block;width:100%;height:auto;border-radius:7px}
-.cap{font-family:var(--mono);font-size:12.5px;color:var(--ink-3);margin:16px 2px 0}
+/* A caption is a sentence and most of them are Chinese. A monospace face has
+   no CJK glyphs, so each one dropped to a fallback mid-line and the caption
+   ended up in two different typefaces. Captions use the UI face; only the
+   technical token inside one stays mono. */
+.cap{font-size:12.8px;color:var(--ink-3);margin:16px 2px 0;line-height:1.62}
+.cap code{font-family:var(--mono)}
 .cap code{background:none;box-shadow:none;padding:0;color:var(--ink-2)}
 
 /* ---- generic ----------------------------------------------------------- */
@@ -192,18 +210,23 @@ h1{font-size:}clamp(32px,5.4vw,58px);line-height:1.08;letter-spacing:-.035em;mar
 .kick .no{color:var(--accent-ink);line-height:1}
 .kick .no::after{content:"";display:block;width:23px;height:4px;margin-top:5px;
   background:no-repeat center/100% 100% url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 56 7'%3E%3Cpath d='M1.4 4.6C9.5 2.2 18 5.8 27 3.6 35.5 1.5 46 4.2 54.6 2.8' fill='none' stroke='%234c8df6' stroke-width='2.6' stroke-linecap='round'/%3E%3C/svg%3E")}
-.kick .nm{color:var(--ink-3);line-height:1}
+/* The number is mono; the word beside it is not. A monospace face has no CJK
+   glyphs, so "进度" dropped to a fallback and the two halves of one line were
+   set in two different typefaces. */
+.kick .nm{font-family:var(--ui);font-size:12.5px;letter-spacing:.1em;color:var(--ink-3);
+  line-height:1}
 .kick::after{content:"";flex:1;height:1px;background:var(--edge)}
-h2{font-size:}clamp(27px,3.5vw,40px);letter-spacing:-.03em;margin:0 0 18px;font-weight:600;
-  max-width:24ch}
-h3{font-size:19px;letter-spacing:-.015em;font-weight:600;margin:0 0 14px}
-.lead{color:var(--ink-2);font-size:18px;max-width:62ch;margin:0 0 clamp(34px,4.4vw,50px)}
+h2{font-size:clamp(24px,3vw,34px);line-height:1.24;letter-spacing:-.024em;margin:0 0 16px;
+  font-weight:600;max-width:26ch}
+h3{font-size:17.5px;line-height:1.4;letter-spacing:-.01em;font-weight:600;margin:0 0 12px}
+.lead{color:var(--ink-2);font-size:16.5px;line-height:1.78;max-width:60ch;
+  margin:0 0 clamp(30px,4vw,44px)}
 .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:clamp(20px,2.6vw,30px)}
 @media(max-width:900px){.grid3{grid-template-columns:1fr}}
 .card{background:var(--surface);border-radius:var(--rad);padding:clamp(21px,2.5vw,27px);
   box-shadow:var(--sh-card)}
-.card h3{margin:0 0 12px;font-size:18px;letter-spacing:-.015em}
-.card p{margin:0;color:var(--ink-2);font-size:15.5px}
+.card h3{margin:0 0 10px;font-size:17px;letter-spacing:-.01em}
+.card p{margin:0;color:var(--ink-2);font-size:15.2px;line-height:1.72}
 .tag{display:inline-block;font-family:var(--mono);font-size:10.5px;letter-spacing:.13em;
   text-transform:uppercase;color:var(--accent-ink);background:var(--well);
   padding:3px 8px;border-radius:4px;margin-bottom:14px}
@@ -215,26 +238,25 @@ ul.ticks li:last-child{margin-bottom:0}
 ul.ticks li::before{content:"";position:absolute;left:2px;top:.68em;width:8px;height:8px;
   border-radius:2px;background:var(--accent)}
 
-/* ---- status board ------------------------------------------------------
-   State is carried by depth and ink weight, never by a new colour: the page
-   is wearing the product's own palette and README says not to invent in it. */
-/* The status board is a document, not a card: a 2px ink rule across the top
-   and hairlines between rows, same as the landing page's specs table. */
-table{width:100%;border-collapse:collapse;font-size:15.5px;border-top:2px solid var(--ink)}
-th,td{text-align:left;vertical-align:middle;padding:14px 0;border-bottom:1px solid var(--edge)}
-th{color:var(--ink);font-weight:500}
-td{text-align:right;white-space:nowrap}
-.pill{display:inline-block;font-family:var(--mono);font-size:11.5px;letter-spacing:.05em;
-  padding:5px 12px;border-radius:999px;white-space:nowrap}
-.pill.on{background:var(--surface);color:var(--accent-ink);box-shadow:var(--sh-card),inset 0 0 0 1px rgba(76,141,246,.22)}
-.pill.mid{background:var(--well);color:var(--ink-2);box-shadow:var(--sh-sink)}
-.pill.off{color:var(--ink-3);box-shadow:inset 0 0 0 1px var(--edge)}
-tr.final th{color:var(--ink);font-weight:600}
-@media(max-width:560px){
-  th,td{padding:12px 0;font-size:15px}
-  th{width:auto}
-}
-
+/* ---- state board ------------------------------------------------------
+   Three groups instead of one table: a 2px ink rule across the top and a
+   hairline under each item, same as the landing page's specs table, but the
+   state is stated once per group rather than repeated as a badge per row. */
+.state{display:grid;grid-template-columns:1.6fr 1fr 1fr;gap:clamp(24px,3.4vw,46px);
+  border-top:2px solid var(--ink);padding-top:26px}
+@media(max-width:860px){.state{grid-template-columns:1fr;gap:30px}}
+.state h3{font-family:var(--mono);font-size:11.5px;letter-spacing:.13em;
+  text-transform:uppercase;color:var(--ink-3);font-weight:500;margin:0 0 12px;
+  display:flex;align-items:center;gap:8px}
+.state h3 .n{color:var(--accent-ink);font-size:12.5px}
+.state ul{list-style:none;margin:0;padding:0}
+.state li{display:flex;align-items:baseline;justify-content:space-between;gap:12px;
+  font-size:14.8px;line-height:1.55;color:var(--ink-2);padding:9px 0;
+  border-bottom:1px solid var(--edge)}
+.state li:last-child{border-bottom:0}
+.state li em{font-style:normal;font-family:var(--mono);font-size:11px;letter-spacing:.06em;
+  color:var(--ink-3);flex:none}
+.state ul li span{text-wrap:pretty}
 .note{background:var(--surface);border-radius:var(--rad);padding:17px 21px;color:var(--ink-2);
   font-size:15px;margin:24px 0 0;box-shadow:var(--sh-card)}
 .note b{color:var(--ink)}
@@ -245,8 +267,19 @@ tr.final th{color:var(--ink);font-weight:600}
 @media(max-width:680px){.ab{grid-template-columns:1fr}}
 .ab figure{margin:0}
 .ab .frame{padding:7px;border-radius:12px}
-.ab figcaption{font-family:var(--mono);font-size:12px;color:var(--ink-3);margin:12px 2px 0;
-  letter-spacing:.04em}
+.ab figcaption{font-size:12.8px;color:var(--ink-3);margin:12px 2px 0;line-height:1.6}
+
+/* ---- the rest of the pages ---------------------------------------------
+   The other six tabs, at the width where a screenshot still reads as an
+   interface. "Ten pages" is a claim this page can prove with six more
+   pictures instead of six more sentences. */
+.strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));
+  gap:clamp(16px,2.1vw,24px);margin-top:clamp(30px,3.6vw,44px)}
+.strip figure{margin:0;border-radius:12px}
+.strip .frame{padding:6px;border-radius:11px;background:var(--surface);
+  box-shadow:var(--sh-card)}
+.strip .frame img{display:block;width:100%;height:auto;border-radius:7px}
+.strip figcaption{font-size:12.8px;color:var(--ink-3);margin:10px 2px 0;line-height:1.6}
 
 /* ---- beta group --------------------------------------------------------
    Same block as the landing page's: the group number is the call to action,
@@ -381,6 +414,57 @@ footer a:hover{color:var(--ink)}
     </div>
   </div>
 
+  <div class="strip">
+    <figure>
+      <div class="frame">
+        <img src="assets/pages/sample.webp" width="960" height="641" loading="lazy"
+             data-zh-alt="SAMPLE 页：采样名与波形，波形上有起止点；右侧是 PLAYBACK、PITCH、OUTPUT 三组参数。"
+             alt="The SAMPLE page: a sample name and its waveform with start and end points, and PLAYBACK, PITCH and OUTPUT to the right.">
+      </div>
+      <figcaption data-zh="SAMPLE 页。波形上按住起止点，右边是播放、音高、输出。">The SAMPLE page: the waveform takes start and end points; playback, pitch and output sit to its right.</figcaption>
+    </figure>
+    <figure>
+      <div class="frame">
+        <img src="assets/pages/modules.webp" width="960" height="641" loading="lazy"
+             data-zh-alt="MODULES 页：空机架，左上角 LOAD .WASM，中间一行提示 No user modules loaded。"
+             alt="The MODULES page, empty: LOAD .WASM at the top left, and a line reading "No user modules loaded".">
+      </div>
+      <figcaption data-zh="MODULES 页。机架空着的时候就是这样，LOAD .WASM 放进去一个模块。">The MODULES page, empty: LOAD .WASM puts a module in.</figcaption>
+    </figure>
+    <figure>
+      <div class="frame">
+        <img src="assets/pages/matrix.webp" width="960" height="641" loading="lazy"
+             data-zh-alt="MATRIX 页：每行一个源、一个目标和一个量，前四行是 LFO 1、ENV 1、RND ALL、VEL 指向 Filter 1 的各个参数。"
+             alt="The MATRIX page: one source, one amount and one destination per row; the first four are LFO 1, ENV 1, RND ALL and VEL pointing at Filter 1.">
+      </div>
+      <figcaption data-zh="MATRIX 页。一行一个源到一个目标，中间是量。">The MATRIX page: one row per source-to-destination pair, an amount between them.</figcaption>
+    </figure>
+    <figure>
+      <div class="frame">
+        <img src="assets/pages/roll.webp" width="960" height="641" loading="lazy"
+             data-zh-alt="ROLL 页：三小节的钢琴卷帘，网格里排着音符，左侧是键盘。"
+             alt="The ROLL page: three bars of piano roll with notes in the grid and a keyboard down the left.">
+      </div>
+      <figcaption data-zh="ROLL 页。三小节网格，音符画上去、拖开。">The ROLL page: three bars of grid, notes drawn and dragged.</figcaption>
+    </figure>
+    <figure>
+      <div class="frame">
+        <img src="assets/pages/rec.webp" width="960" height="641" loading="lazy"
+             data-zh-alt="REC 页：顶部是 REC / OUT / IN 三个来源与 3 秒、5 秒、10 秒的时长，下面是录下来的波形。"
+             alt="The REC page: REC, OUT and IN sources with 3, 5 and 10 second limits across the top, and the captured waveform below.">
+      </div>
+      <figcaption data-zh="REC 页。录 3 / 5 / 10 秒，停下来直接裁。">The REC page: capture 3, 5 or 10 seconds and trim the clip where it stops.</figcaption>
+    </figure>
+    <figure>
+      <div class="frame">
+        <img src="assets/pages/transcribe.webp" width="960" height="641" loading="lazy"
+             data-zh-alt="TRANSCRIBE 页：一个 wav 的波形，下面写着选择区间，底部是 Transcribe to roll 与 Cut to kit 两个按钮。"
+             alt="The TRANSCRIBE page: the waveform of a wav, the current selection below it, and two buttons, Transcribe to roll and Cut to kit.">
+      </div>
+      <figcaption data-zh="TRANSCRIBE 页。拖一个 wav 进来，框一段，转进卷帘。">The TRANSCRIBE page: drop a wav in, frame a stretch, transcribe it into the roll.</figcaption>
+    </figure>
+  </div>
+
   <div class="note" data-zh="<b>出厂四个模块。</b>color_machine、duck_shape、glitch_crush、lofi_tape 已经在机架里，和你自己的 wasm 走同一个口。<b>Bobo 和 Pip。</b>第一次运行时复制到 <code>Documents\ErraSynth\Mascots</code>，一个 <code>mascot.json</code> 加逐帧 png，改一帧当场就换。">
     <b>Four factory modules.</b> color_machine, duck_shape, glitch_crush and lofi_tape are already in
     the rack, through the same door as your own wasm. <b>Bobo and Pip.</b> Copied into
@@ -433,80 +517,44 @@ footer a:hover{color:var(--ink)}
 <section id="status"><div class="wrap">
   <p class="kick"><span class="no">02</span><span class="nm" data-zh="进度">Status</span></p>
   <h2 data-zh="进度">Status</h2>
-  <p class="lead" data-zh="都跑在我们每天用的构建里；标「还没做」的确实没做。">
-    It all runs in the build we use daily; the rows marked &quot;not yet&quot; are not done.
-  </p>
-
-  <table>
-    <tr>
-      <th data-zh="合成引擎（vital 引擎的一个 fork）">Synthesis engine (a fork of vital's)</th>
-      <td><span class="pill on" data-zh="已能跑">working</span></td>
-    </tr>
-    <tr>
-      <th data-zh="十个页面：AI、OSC、SAMPLE、FX、MODULES、MATRIX、ROLL、REC、TRANSCRIBE、PRESETS">Ten pages: AI, OSC, SAMPLE, FX, MODULES, MATRIX, ROLL, REC, TRANSCRIBE, PRESETS</th>
-      <td><span class="pill on" data-zh="已能跑">working</span></td>
-    </tr>
-    <tr>
-      <th data-zh="AI 页面（填自己的 key）">AI page — your own key</th>
-      <td><span class="pill on" data-zh="已能跑">working</span></td>
-    </tr>
-    <tr>
-      <th data-zh="撤销 / 重做：Ctrl+Z，一步一个手势">Undo / redo — Ctrl+Z, one step per gesture</th>
-      <td><span class="pill on" data-zh="已能跑">working</span></td>
-    </tr>
-    <tr>
-      <th data-zh="首次启动卡：版本、更新检查、一条冷知识">Startup card — build, update check, one fact</th>
-      <td><span class="pill on" data-zh="已能跑">working</span></td>
-    </tr>
-    <tr>
-      <th data-zh="REC：录音、裁剪、送进 SAMPLE">REC — record, trim, into SAMPLE</th>
-      <td><span class="pill on" data-zh="已能跑">working</span></td>
-    </tr>
-    <tr>
-      <th data-zh="皮肤：两套随装，59 个色槽可交给 AI 改">Skin system — two ship, and the AI can reach all 59 colour slots</th>
-      <td><span class="pill on" data-zh="已能跑">working</span></td>
-    </tr>
-    <tr>
-      <th data-zh="用户模块：wasm 放进机架就能用">User modules — a wasm file shows up in the rack</th>
-      <td><span class="pill on" data-zh="已能跑">working</span></td>
-    </tr>
-    <tr>
-      <th data-zh="出厂模块：四个，与用户的 wasm 走同一条路">Factory modules — four, through the same door as your own wasm</th>
-      <td><span class="pill on" data-zh="已能跑">working</span></td>
-    </tr>
-    <tr>
-      <th data-zh="角色：Bobo 和 Pip，Documents 里的普通文件">Characters — Bobo and Pip, ordinary files in Documents</th>
-      <td><span class="pill on" data-zh="已能跑">working</span></td>
-    </tr>
-    <tr>
-      <th data-zh="Preset 导入：Serum 1、Serum 2、vital">Preset import — Serum 1, Serum 2, vital</th>
-      <td><span class="pill on" data-zh="已能跑">working</span></td>
-    </tr>
-    <tr>
-      <th data-zh="Windows 构建（Standalone / VST3 / VST2）">Windows build — standalone, VST3, VST2</th>
-      <td><span class="pill on" data-zh="内测可装">in the beta</span></td>
-    </tr>
-    <tr>
-      <th data-zh="ErraSynth FX：同一引擎的效果器，四页，自己的安装器">ErraSynth FX — the same engine as an effect, four pages, its own installer</th>
-      <td><span class="pill on" data-zh="内测可装">in the beta</span></td>
-    </tr>
-    <tr>
-      <th data-zh="macOS 构建（Standalone / VST3 / AU）">macOS build — standalone, VST3, AU</th>
-      <td><span class="pill on" data-zh="真机编过">built on a Mac</span></td>
-    </tr>
-    <tr>
-      <th data-zh="代码签名 / 公证">Code signing and notarisation</th>
-      <td><span class="pill off" data-zh="还没做">not yet</span></td>
-    </tr>
-    <tr>
-      <th data-zh="Linux 构建">Linux build</th>
-      <td><span class="pill off" data-zh="未验证">untested</span></td>
-    </tr>
-    <tr class="final">
-      <th data-zh="公开发布">Public release</th>
-      <td><span class="pill off" data-zh="尚未开始">not started</span></td>
-    </tr>
-  </table>
+  <!-- State is a property of the group, not of each line. Seventeen rows that
+       all end in the same badge read as a generated checklist; the board names
+       three groups and lists what falls under them, and only the exceptions
+       carry a word. -->
+  <div class="state">
+    <div>
+      <h3 data-zh="现在就能用<span class=&quot;n&quot;>11</span>">Working today<span class="n">11</span></h3>
+      <ul>
+        <li data-zh="合成引擎（vital 引擎的一个 fork）">Synthesis engine (a fork of vital's)</li>
+        <li data-zh="十个页面：AI、OSC、SAMPLE、FX、MODULES、MATRIX、ROLL、REC、TRANSCRIBE、PRESETS">Ten pages: AI, OSC, SAMPLE, FX, MODULES, MATRIX, ROLL, REC, TRANSCRIBE, PRESETS</li>
+        <li data-zh="AI 页面，填自己的 key">AI page, on your own key</li>
+        <li data-zh="撤销 / 重做：Ctrl+Z，一步一个手势">Undo and redo — Ctrl+Z, one step per gesture</li>
+        <li data-zh="首次启动卡：版本、更新检查、一条冷知识">Startup card — build, update check, one fact</li>
+        <li data-zh="REC：录音、裁剪、送进 SAMPLE">REC — record, trim, into SAMPLE</li>
+        <li data-zh="皮肤：两套随装，59 个色槽可交给 AI 改">Skins — two ship, and the AI can reach all 59 colour slots</li>
+        <li data-zh="用户模块：wasm 放进机架就能用">User modules — a wasm file shows up in the rack</li>
+        <li data-zh="出厂模块：四个，与用户的 wasm 走同一条路">Factory modules — four, through the same door as your own wasm</li>
+        <li data-zh="角色：Bobo 和 Pip，Documents 里的普通文件">Characters — Bobo and Pip, ordinary files in Documents</li>
+        <li data-zh="预设导入：Serum 1、Serum 2、vital">Preset import — Serum 1, Serum 2, vital</li>
+      </ul>
+    </div>
+    <div>
+      <h3 data-zh="内测里能装<span class=&quot;n&quot;>3</span>">In the beta<span class="n">3</span></h3>
+      <ul>
+        <li data-zh="Windows：Standalone / VST3 / VST2">Windows — standalone, VST3, VST2</li>
+        <li data-zh="ErraSynth FX：同一引擎，四页，自己的安装器">ErraSynth FX — same engine, four pages, its own installer</li>
+        <li data-zh="macOS：Standalone / VST3 / AU，真机编过">macOS — standalone, VST3, AU, built on a Mac</li>
+      </ul>
+    </div>
+    <div class="miss">
+      <h3 data-zh="还没做<span class=&quot;n&quot;>3</span>">Not yet<span class="n">3</span></h3>
+      <ul>
+        <li><span data-zh="代码签名、公证">Code signing, notarisation</span><em data-zh="还没做">not yet</em></li>
+        <li><span data-zh="Linux 构建">Linux build</span><em data-zh="未验证">untested</em></li>
+        <li><span data-zh="公开发布">Public release</span><em data-zh="尚未开始">not started</em></li>
+      </ul>
+    </div>
+  </div>
 
 
 </div></section>
@@ -557,11 +605,6 @@ footer a:hover{color:var(--ink)}
     open anyway. Signing is planned, not done.
   </div>
 
-  <div class="note" data-zh="公开发布后，安装包带着体积和校验值出现在这一页，源码一并放上。">
-    At public release the installers appear here with their sizes and checksums, and the source beside
-    them.
-  </div>
-
   <div class="note" data-zh="除这个群之外，我们没在别处发过 ErraSynth；别处的下载包不是我们放的。">
     The only place ErraSynth has been published is that group; any other download site is not us.
   </div>
@@ -598,19 +641,12 @@ footer a:hover{color:var(--ink)}
 <section id="next"><div class="wrap">
   <p class="kick"><span class="no">05</span><span class="nm" data-zh="接下来">Next</span></p>
   <h2 data-zh="接下来">What happens next</h2>
-  <div class="card">
-    <ul class="ticks">
-      <li data-zh="内测期间，群里报的问题改完再发一版。">
-        The beta runs for a while; problems from the group get fixed and another build goes out.
-      </li>
-      <li data-zh="稳到能公开时，安装包和源码一起放上正式下载页，免费，不用账号。">
-        When it is steady, the installers and the source go up on a download page, free and without an
-        account.
-      </li>
-    </ul>
-  </div>
-  <p class="cap" data-zh="ErraSynth 0.4.0 · 内测中 · 本页构建于 2026-12-09">
-    ErraSynth 0.4.0 · closed beta · this page built 2026-12-09</p>
+  <p class="lead" data-zh="内测跑一阵：群里报的问题改完，再发一版。稳到能公开时，安装包和源码一起放上正式下载页，免费，不用账号。">
+    The beta runs for a while: problems from the group get fixed and another build goes out. When it
+    is steady, the installers and the source go up on a download page, free and without an account.
+  </p>
+  <p class="cap" data-zh="ErraSynth 0.4.0 · 内测中 · 本页构建于 2026-12-10">
+    ErraSynth 0.4.0 · closed beta · this page built 2026-12-10</p>
 </div></section>
 
 </main>
