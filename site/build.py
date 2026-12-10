@@ -173,6 +173,22 @@ def build(check_only):
         problems.append(
             f"site_url={site_url!r} is not a bare https origin "
             f"(expected something like https://errasynth.pages.dev)")
+
+    # Source visibility, packaging and indexability are three separate switches
+    # (see the facts.json comments).  Only the shape is enforced here; which of
+    # the three is on is a human decision, not a build fact.
+    repo_url = str(facts.get("repo_url", "")).strip()
+    if repo_url and not re.fullmatch(
+            r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo_url):
+        problems.append(
+            f"repo_url={repo_url!r} is not a bare GitHub origin "
+            f"(expected something like https://github.com/Erraticer/errasynth-public)")
+    release_state = str(facts.get("release_state", "beta"))
+    if release_state not in ("beta", "source-open", "public"):
+        problems.append(
+            f"release_state={release_state!r} is not one of "
+            f"beta / source-open / public")
+
     if problems:
         for p in problems:
             print("FAIL: " + p, file=sys.stderr)
@@ -218,9 +234,31 @@ def build(check_only):
               f"package is @ {commit}; the page lists both names as they are.",
               file=sys.stderr)
 
+    # What the Licence block says about where the source lives.  With no
+    # `repo_url` the sentence is the one the page has always carried; the moment
+    # a repo is named it becomes a link, and a second bullet appears on the beta
+    # page, which never had one.  Keeping both strings here means the flip is a
+    # facts.json edit, not a template edit -- and there is no state in which the
+    # page can point at a repo that does not exist.
+    src_zh = "源码随每个发布包附带（GPLv3 §6）"
+    src_en = "The source ships with each release, as GPLv3 §6 requires"
+    src_li = ""
+    if repo_url:
+        name = repo_url.split("github.com/", 1)[1]
+        link = f'<a href="{repo_url}">{name}</a>'
+        src_zh = f"源码在 GitHub 公开：{link}（GPLv3 §6）"
+        src_en = f"The source is public at {link}, as GPLv3 §6 requires"
+        src_li = (f'\n      <li data-zh="源码在 GitHub 公开：{link}（GPLv3 §6）">'
+                  f"The source is public at {link}, as GPLv3 §6 requires</li>")
+
     vals = {
         "PRODUCT": facts["product"],
         "SITE_URL": site_url,
+        "REPO_URL": repo_url,
+        "RELEASE_STATE": release_state,
+        "SOURCE_ZH": src_zh,
+        "SOURCE_EN": src_en,
+        "SOURCE_LI": src_li,
         "VERSION": facts["version"],
         "COMMIT": commit,
         "BUILD_DATE": date.today().isoformat(),
