@@ -126,3 +126,16 @@ modulation matrix, its load/save. vital's own editor is still compiled into the
 binary (the `src/unity_build/interface_*.cpp` entry points in `CMakeLists.txt`)
 but it is never drawn: it is dead code kept alive so the patched tree builds, and
 every pixel on screen comes from `Source/ui/`.
+
+## Contributing
+
+This repository is published so that anyone who receives a build can obtain the
+source it was made from. That is the whole promise: **pull requests are not
+accepted**, and issues are read but not answered on a schedule. Development
+happens in a separate tree; when a change is worth publishing, a snapshot of it
+lands here.
+
+If you want ErraSynth to behave differently for yourself, fork it — the GPLv3
+grants you that right, and the section above tells you how to build it. If you
+publish a modified build, keep it under the same licence and under your own name:
+the licence covers the code, not the name "ErraSynth".
