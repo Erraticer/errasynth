@@ -28,6 +28,7 @@ Exit code 0 = `_dist/` is ready to upload; 1 = something was wrong, nothing kept
 """
 
 import argparse
+import json
 import os
 import re
 import shutil
@@ -188,6 +189,39 @@ def stage(root):
                 f"og:image is {w}x{h}, expected 1200x630 -- re-render it with "
                 f"`chrome --headless --window-size=1200,630 --screenshot`")
 
+    # --- 5b. the update check's one file ------------------------------------
+    # Every installed copy asks `https://<site>/version.json` and treats a JSON
+    # object carrying a `version` as the answer.  Two things here are checked
+    # rather than trusted:
+    #
+    #   * Pages answers *any* unknown path with `index.html` and a 200 -- measured
+    #     live, `/nonsense-xyz` returns the home page.  So a missing version.json
+    #     does not 404: it returns HTML, the client's parse fails, and every copy
+    #     reports "check failed" while the site looks perfectly healthy in a
+    #     browser.  Missing file must therefore be a FAIL, not a warning.
+    #   * A stale copy is worse than a missing one -- "up to date" for everyone,
+    #     forever -- so the version inside it is compared to facts.json.
+    #
+    # It goes at the ROOT, never under `assets/`: `_headers` gives `/assets/*` a
+    # seven-day cache and the whole point of this file is to be read fresh.
+    # The `/*` rule (max-age=0, must-revalidate) is what covers it.
+    vpath = os.path.join(SITE, "version.json")
+    if not os.path.isfile(vpath):
+        return fail("version.json is missing -- build.py writes it beside "
+                    "index.html, and the update check cannot work without it")
+    try:
+        vdoc = json.load(open(vpath, encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        return fail(f"version.json is not valid JSON: {exc}")
+    facts = json.load(open(os.path.join(SITE, "facts.json"), encoding="utf-8"))
+    if str(vdoc.get("version", "")) != str(facts["version"]):
+        return fail(f"version.json says {vdoc.get('version')!r} but facts.json says "
+                    f"{facts['version']!r} -- the site would advertise a version "
+                    f"it does not describe")
+    if not str(vdoc.get("url", "")).startswith("https://"):
+        return fail(f"version.json url is not absolute: {vdoc.get('url')!r}")
+    shutil.copy2(vpath, os.path.join(DIST, "version.json"))
+
     # --- 6. host config ------------------------------------------------------
     # Cloudflare Pages reads these; other hosts ignore them harmlessly.
     # Cloudflare Pages JOINS the values of any header that two matching rules
@@ -242,7 +276,8 @@ def stage(root):
     for ref in copied:
         print(f"  {ref}  {os.path.getsize(os.path.join(DIST, ref)):,} B")
     print(f"  robots.txt  {'Disallow: /' if root == 'beta' else 'Allow: /'}")
-    print(f"  total       {total / 1024 / 1024:.2f} MB  ({len(copied) + 3} files)")
+    print(f"  version.json  v{vdoc['version']} -> {vdoc['url']}")
+    print(f"  total       {total / 1024 / 1024:.2f} MB  ({len(copied) + 4} files)")
     print(f"\n  -> {DIST}")
     if zip_path:
         print(f"  -> {zip_path}  ({os.path.getsize(zip_path):,} B, "

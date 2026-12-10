@@ -251,6 +251,25 @@ def build(check_only):
         src_li = (f'\n      <li data-zh="源码在 GitHub 公开：{link}（GPLv3 §6）">'
                   f"The source is public at {link}, as GPLv3 §6 requires</li>")
 
+    # The one file the update check reads.  Generated here for the same reason
+    # every other number is: `version` has to be the version of the package that
+    # can actually be downloaded, and the two assertions above already hold
+    # facts.json to that.  A JSON typed by hand onto the web server would be one
+    # more place to forget, and forgetting it means every installed copy reports
+    # "up to date" forever.
+    #
+    # `url` is where the GET button sends a visitor, and it follows
+    # `release_state`: while the beta gate is closed there is nothing on the
+    # page to download, so it points at the `#beta` block holding the group
+    # number; once `public`, the download block is the right landing.
+    update_doc = {
+        "version": facts["version"],
+        "url": (site_url + "/" if release_state == "public"
+                else site_url + "/#beta"),
+        "commit": commit,
+        "built": date.today().isoformat(),
+    }
+
     vals = {
         "PRODUCT": facts["product"],
         "SITE_URL": site_url,
@@ -320,6 +339,8 @@ def build(check_only):
 
     if check_only:
         print(f"\n--check: {len(pages)} template(s) resolved cleanly, nothing written")
+        print(f"  version.json would say {update_doc['version']} @ "
+              f"{update_doc['commit']} -> {update_doc['url']}")
         return 0
 
     print()
@@ -327,6 +348,12 @@ def build(check_only):
         out = os.path.join(SITE, out_name)
         open(out, "w", encoding="utf-8", newline="\n").write(pages[out_name])
         print(f"wrote {out}  ({len(pages[out_name].encode('utf-8')):,} B)")
+
+    vtext = json.dumps(update_doc, ensure_ascii=False, indent=2) + "\n"
+    vpath = os.path.join(SITE, "version.json")
+    open(vpath, "w", encoding="utf-8", newline="\n").write(vtext)
+    print(f"wrote {vpath}  ({len(vtext.encode('utf-8')):,} B)  "
+          f"<- the update check reads exactly this")
     return 0
 
 
