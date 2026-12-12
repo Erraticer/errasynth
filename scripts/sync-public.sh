@@ -90,7 +90,13 @@ case "$mirror_url" in
   *"$REMOTE_MATCH"*) ;;
   *) fail "origin of $PUBLIC is '$mirror_url', expected something matching '$REMOTE_MATCH'" ;;
 esac
-[ -z "$(git -C "$PUBLIC" status --porcelain)" ] || fail "mirror worktree at $PUBLIC is dirty"
+# The mirror is machine-managed: only the last sync's content belongs there, so
+# tracked drift is repaired by the reset below rather than treated as an error.
+# An untracked file is different - a human put it there, and a reset with a clean
+# would eat it silently.
+untracked=$(git -C "$PUBLIC" ls-files --others --exclude-standard)
+[ -z "$untracked" ] || fail "mirror has untracked files:
+$untracked"
 
 manifest() { git -C "$1" ls-tree -r --full-tree "$2" | sed 's/^[0-9]\{6\} blob //' | awk -F'\t' '{print $2"\t"$1}' | LC_ALL=C sort -k1,1; }
 compare()  { manifest "$ROOT" "$SRC_SHA" > "$1.local"; manifest "$PUBLIC" "$2" > "$1.public"; diff -u "$1.local" "$1.public"; }
