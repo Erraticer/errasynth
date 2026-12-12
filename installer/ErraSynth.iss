@@ -3,7 +3,7 @@
 ; Build it with:   bash pack-installer.sh          (repo root, not scripts/)
 ; Or by hand:      ISCC.exe /DReleaseDir=<packed release> /DAppVersion=<ver> installer\ErraSynth.iss
 ;
-; Four decisions are baked in here. They are load-bearing, not style:
+; The decisions baked in here are load-bearing, not style:
 ;
 ; 1. Default install is for all users, so a double-click puts the plug-ins where
 ;    a DAW actually scans and nothing has to be configured by hand afterwards.
@@ -89,6 +89,36 @@
 ;    [Languages] order is load-bearing: Inno falls back to the first entry, so
 ;    English has to stay first or an English-only machine gets a Chinese
 ;    installer.
+;
+; 10. Setup refuses to start while a plug-in file is held open by a running
+;    program, and names the file rather than the process. Three files are probed,
+;    one per format - the standalone exe, the VST3 binary, the VST2 dll in the
+;    folder the user picked - because a host with the plug-in in a project holds
+;    exactly that format's binary, and the DLLs beside it are freed by the same
+;    action.
+;
+;    Why a probe when CloseApplications=yes is already here: Inno's Restart
+;    Manager pass offers to close the blocking programs itself, and the program
+;    in this case is usually a DAW with an unsaved project in it. Closing it for
+;    the user is the one outcome worse than a failed update. So the probe runs
+;    first - PrepareToInstall fires before Restart Manager's pass - stops the
+;    install with a sentence that says "save your work", and leaves the wizard
+;    open, which makes "click Install again" a retry rather than a restart of
+;    Setup. The auto-close offer is left in place for the case the probe cannot
+;    predict; it just never gets reached in the case that matters.
+;
+;    Measured, not assumed: with a process holding the file the probe reports
+;    held and Setup exits with code 7 before writing anything; with the file
+;    free, missing, or read-only it reports not-held. That last case is why the
+;    probe asks for read access with no sharing instead of read/write - asking
+;    for write made a read-only file look like one in use, which would refuse a
+;    perfectly good install.
+;
+; 11. The last message box repeats the VST2 folder the install used. Decision 8
+;    says a wrong folder means an invisible install, and the person who has to
+;    act on that is looking at the wizard, not at README.txt - so the path is
+;    handed back on the screen they are still on. When VST2 was skipped it says
+;    so, instead of printing an empty path.
 
 #ifndef ReleaseDir
   #error ReleaseDir is not defined - pass /DReleaseDir=<path to a packed release folder>
@@ -166,6 +196,15 @@ CloseApplicationsFilter=*.exe,*.dll,*.chm,*.vst3
 ; names the processes and waits; reopening them is the user's call. With
 ; RestartApplications=no the install still proceeds once the files are free.
 RestartApplications=no
+;
+; CloseApplications stays "yes" even though its dialog offers to close the
+; blocking programs itself, which is the one outcome worth avoiding here: a DAW
+; shot down with an unsaved project costs the user more than a failed update.
+; The guard against that is PrepareToInstall in [Code], which runs *before*
+; Restart Manager and refuses to start while a plug-in file is held - so the
+; offer to auto-close is never reached in the case that matters. What remains
+; for Restart Manager is the file nobody predicted (a mascot png open in an
+; image viewer), and for that its default behaviour is the right one.
 
 ; The same mark the binaries are built with, so the wizard, the desktop shortcut,
 ; the taskbar and Add/Remove all show the product instead of Inno's default box.
@@ -200,6 +239,15 @@ Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"; \
 ; key would apply to all of them. Both languages are spelled out rather than
 ; leaving English as the fallback, so a missing translation is a visible blank
 ; instead of a silently English string in a Chinese wizard.
+[Messages]
+; The stock WelcomeLabel2 says "close all other applications", which is advice
+; nobody follows because it does not say why. It says why here, and names the
+; one program that actually blocks this install. This is the only page every
+; user reads before anything is written, so the warning lives here rather than
+; in README.txt, which is opened after the fact if at all.
+english.WelcomeLabel2=This will install [name/ver] on your computer.%n%nIf a DAW or host currently has ErraSynth loaded in a project, save that project and close the host before continuing. A loaded plug-in keeps its own files open, and Setup stops rather than replace a file a running program is holding - it will name the file when it does.%n%nClosing other applications is still worth doing.
+chinesesimplified.WelcomeLabel2=[name/ver] 将安装到你的电脑上。%n%n如果某个宿主（DAW）正在工程里加载着 ErraSynth，请先保存那个工程并关闭宿主，再继续。加载中的插件会一直占用它自己的文件，Setup 不会强行替换一个被程序占着的文件，而是停下来告诉你是哪一个。%n%n继续之前关闭其他程序仍然是个好习惯。
+
 [CustomMessages]
 english.DesktopIconTask=Create a desktop shortcut for the standalone app
 chinesesimplified.DesktopIconTask=为独立版程序创建桌面快捷方式
@@ -222,8 +270,17 @@ chinesesimplified.Vst2Body=VST2 没有统一的安装位置，只有你知道自
 english.Vst2Field=VST2 folder:
 chinesesimplified.Vst2Field=VST2 目录：
 
-english.InstalledMsg=ErraSynth is installed.%n%nRestart your DAW and rescan plug-ins so it picks up the new one. Your content folders are created the first time the plug-in loads - there is nothing else to do here.
-chinesesimplified.InstalledMsg=ErraSynth 已安装完成。%n%n请重启宿主并重新扫描插件，让它发现新装的插件。你的内容目录会在插件第一次加载时自动创建 —— 这里不需要再做别的。
+english.InstalledMsg=ErraSynth is installed.%n%nVST2 went to:%n   %1%n%nRestart your DAW and rescan plug-ins so it picks up the new one. If the host still does not list ErraSynth, add the folder above to its VST2 search list - VST2 has no standard location, so a host only looks where it is told to look.%n%nYour content folders are created the first time the plug-in loads.
+chinesesimplified.InstalledMsg=ErraSynth 已安装完成。%n%nVST2 装到了：%n   %1%n%n请重启宿主并重新扫描插件，让它发现新装的插件。如果宿主里仍然看不到 ErraSynth，把上面那个目录加进它的 VST2 搜索列表 —— VST2 没有统一位置，宿主只会去你告诉它的地方找。%n%n你的内容目录会在插件第一次加载时自动创建。
+
+; The whole point of this one is the last paragraph: Setup is saying no to
+; something it could technically do. Stated plainly, because "close and try
+; again" alone invites the user to close the host without saving first.
+english.InUseBody=Setup cannot replace ErraSynth's files because a program is using this one:%n%n%1%n%nSave your work in that program and close it, then click Install again. A host that has the plug-in loaded in a project holds the file open even while its window is behind something else, so closing the project - or the host itself - is what frees it.%n%nSetup will not close that program for you: an unsaved project is not something an installer is allowed to throw away.
+chinesesimplified.InUseBody=Setup 无法替换 ErraSynth 的文件，因为有一个程序正在使用它：%n%n%1%n%n请在那个程序里保存你的工作并关闭它，然后再次点「安装」。宿主只要在工程里加载着这个插件，即使窗口被别的窗口挡住也会一直占用该文件 —— 关掉那个工程，或关掉宿主本身，才会释放。%n%nSetup 不会替你关掉那个程序：未保存的工程，不是安装器有权丢弃的东西。
+
+english.Vst2Skipped=(skipped - the VST2 folder was left blank)
+chinesesimplified.Vst2Skipped=（已跳过 —— VST2 目录留空）
 
 english.RemovedMsg=ErraSynth has been removed.%n%nYour own material was left where it was, on purpose:%n   Documents\ErraSynth     presets, wavetables, modules, AI skills%n   %%APPDATA%%\ErraSynth     settings and logs%n%nDelete those two folders yourself if you really want them gone.
 chinesesimplified.RemovedMsg=ErraSynth 已卸载。%n%n你自己的文件被有意保留在原处：%n   Documents\ErraSynth     预设、波表、模块、AI 技能%n   %%APPDATA%%\ErraSynth     设置与日志%n%n如果你确实想清掉，请自行删除这两个目录。
@@ -478,10 +535,100 @@ begin
   SetPreviousData(PreviousDataKey, 'Vst2Dir', Vst2Page.Values[0]);
 end;
 
+// ---------------------------------------------------------------------------
+//  Is a file held open by a running program?
+//
+//  Asked as an exclusive open, not as a handle count: Windows is asked to open
+//  the file with no sharing, and grants it only when nobody else holds a handle
+//  whose access the empty share mode would cut off. A loaded plug-in has its
+//  image mapped read-only with FILE_SHARE_READ, so this fails exactly then.
+//
+//  Read access, not read/write. The share mode is the half that detects a
+//  holder; the access mode only has to be a permission the file already grants.
+//  Asking for write as well made a read-only file - and a folder the user
+//  cannot write to - fail the probe and be reported as "in use", which blocks a
+//  perfectly good install. Measured both ways: with fmOpenReadWrite a read-only
+//  file reads as held, with fmOpenRead it does not, and a file another process
+//  holds open reads as held either way.
+//
+//  TFileStream rather than CreateFileW through an external declaration: same
+//  call underneath, no hand-declared constants to get wrong, and an exception
+//  is a usable answer instead of an unreadable return code.
+// ---------------------------------------------------------------------------
+function FileIsHeld(const Path: String): Boolean;
+var
+  Stream: TFileStream;
+begin
+  Result := False;
+  // No file there yet means nothing can be holding it. A first install must
+  // not be blocked by the check that exists for the second one.
+  if not FileExists(Path) then
+    Exit;
+  try
+    Stream := TFileStream.Create(Path, fmOpenRead or fmShareExclusive);
+    Stream.Free;
+  except
+    Result := True;
+  end;
+end;
+
+// One file per format is enough to answer "does a host have this loaded": the
+// file a host maps is that format's binary, and the DLLs beside it are held for
+// the same reason and freed by the same action. The names are the payload's,
+// not guesses - Standalone\ErraSynth.exe, Contents\x86_64-win\ErraSynth.vst3,
+// and ErraSynth.dll in the folder the VST2 page chose.
+function HeldPluginFile: String;
+var
+  Candidates: array of String;
+  I: Integer;
+begin
+  Result := '';
+  SetArrayLength(Candidates, 3);
+  Candidates[0] := ExpandConstant('{app}\ErraSynth.exe');
+  Candidates[1] := Vst3Dir('') + '\ErraSynth.vst3\Contents\x86_64-win\ErraSynth.vst3';
+  Candidates[2] := Vst2BaseDir('') + '\ErraSynth\ErraSynth.dll';
+  for I := 0 to GetArrayLength(Candidates) - 1 do
+    if (Candidates[I] <> '') and FileIsHeld(Candidates[I]) then
+    begin
+      Result := Candidates[I];
+      Exit;
+    end;
+end;
+
+// Called after the Ready page and before the first byte is written - and before
+// Restart Manager's own pass, which is the point. Its dialog offers to close the
+// blocking program itself; here that program may be holding an unsaved project,
+// so the offer must never be reached. Returning a string stops the install and
+// leaves the wizard open, which makes "close it and click Install again" a
+// retry rather than a restart of Setup.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Held: String;
+begin
+  NeedsRestart := False;
+  Result := '';
+  Held := HeldPluginFile();
+  if Held <> '' then
+    Result := FmtMessage(CustomMessage('InUseBody'), [Held]);
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Vst2Line: String;
 begin
   if (CurStep = ssPostInstall) and (not WizardSilent) then
-    MsgBox(CustomMessage('InstalledMsg'), mbInformation, MB_OK);
+  begin
+    // The folder the VST2 copy actually landed in, handed back to the user on
+    // the last screen. It is the one answer in the wizard that the host also
+    // has to know, so the place to be told it is the place they are still
+    // looking - README.txt is read by nobody who just clicked through.
+    if WantVst2 then
+      Vst2Line := Vst2BaseDir('') + '\ErraSynth'
+    else
+      Vst2Line := CustomMessage('Vst2Skipped');
+    MsgBox(FmtMessage(CustomMessage('InstalledMsg'), [Vst2Line]),
+           mbInformation, MB_OK);
+  end;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

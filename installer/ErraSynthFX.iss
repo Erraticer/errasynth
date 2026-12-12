@@ -20,6 +20,13 @@
 ;    payload carries both exes, `Standalone\*` here would install the synth's
 ;    standalone app inside the FX product. Named files instead.
 ;
+; 4. The installer refuses to start while a host holds the FX binary, exactly as
+;    the synth's does - decision 10 in ErraSynth.iss carries the measurement and
+;    the reason the probe reads instead of writes. The one difference is the
+;    names: everything this product installs carries a space, so the probe spells
+;    them the way [Files] does. A probe looking for "ErraSynth.exe" here would
+;    find nothing and pass every time, which is how this kind of check dies.
+;
 ; What is deliberately absent:
 ;
 ;  * models\ and onnxruntime.dll. TRANSCRIBE is behind `#if !ERRA_FX_ONLY` in
@@ -99,6 +106,13 @@ Name: "english"; MessagesFile: "compiler:Default.isl"; \
 Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"; \
     LicenseFile: "LICENCE-NOTICE.zh-CN.txt"
 
+[Messages]
+; Same wording as the synth's wizard, for the same reason: the stock line says
+; "close all other applications" and nobody follows advice that does not say
+; why. A host with FX loaded in a project is what actually blocks this install.
+english.WelcomeLabel2=This will install [name/ver] on your computer.%n%nIf a DAW or host currently has ErraSynth FX loaded in a project, save that project and close the host before continuing. A loaded plug-in keeps its own files open, and Setup stops rather than replace a file a running program is holding - it will name the file when it does.%n%nClosing other applications is still worth doing.
+chinesesimplified.WelcomeLabel2=[name/ver] 将安装到你的电脑上。%n%n如果某个宿主（DAW）正在工程里加载着 ErraSynth FX，请先保存那个工程并关闭宿主，再继续。加载中的插件会一直占用它自己的文件，Setup 不会强行替换一个被程序占着的文件，而是停下来告诉你是哪一个。%n%n继续之前关闭其他程序仍然是个好习惯。
+
 [CustomMessages]
 english.DesktopIconTask=Create a desktop shortcut for the standalone app
 chinesesimplified.DesktopIconTask=为独立版程序创建桌面快捷方式
@@ -121,8 +135,16 @@ chinesesimplified.Vst2Body=VST2 没有统一的安装位置，只有你知道自
 english.Vst2Field=VST2 folder:
 chinesesimplified.Vst2Field=VST2 目录：
 
-english.InstalledMsg=ErraSynth FX is installed.%n%nRestart your DAW and rescan plug-ins so it picks up the new effect. ErraSynth (the synth) was not touched - this is a separate product with its own uninstaller.%n%nYour content folders are shared with the synth and are created the first time either plug-in loads.
-chinesesimplified.InstalledMsg=ErraSynth FX 已安装完成。%n%n请重启宿主并重新扫描插件，让它发现新的效果器。合成器 ErraSynth 未被改动 —— 这是独立产品，有自己的卸载程序。%n%n内容目录与合成器共用，两个插件中任一第一次加载时自动创建。
+english.InstalledMsg=ErraSynth FX is installed.%n%nVST2 went to:%n   %1%n%nRestart your DAW and rescan plug-ins so it picks up the new effect. If the host still does not list it, add the folder above to its VST2 search list - VST2 has no standard location, so a host only looks where it is told to look.%n%nErraSynth (the synth) was not touched - this is a separate product with its own uninstaller. Your content folders are shared with the synth and are created the first time either plug-in loads.
+chinesesimplified.InstalledMsg=ErraSynth FX 已安装完成。%n%nVST2 装到了：%n   %1%n%n请重启宿主并重新扫描插件，让它发现新的效果器。如果宿主里仍然看不到它，把上面那个目录加进它的 VST2 搜索列表 —— VST2 没有统一位置，宿主只会去你告诉它的地方找。%n%n合成器 ErraSynth 未被改动 —— 这是独立产品，有自己的卸载程序。内容目录与合成器共用，两个插件中任一第一次加载时自动创建。
+
+; Same paragraph as the synth's installer, including the refusal: see the long
+; note on FileIsHeld in ErraSynth.iss for why the probe reads instead of writes.
+english.InUseBody=Setup cannot replace ErraSynth FX's files because a program is using this one:%n%n%1%n%nSave your work in that program and close it, then click Install again. A host that has the plug-in loaded in a project holds the file open even while its window is behind something else, so closing the project - or the host itself - is what frees it.%n%nSetup will not close that program for you: an unsaved project is not something an installer is allowed to throw away.
+chinesesimplified.InUseBody=Setup 无法替换 ErraSynth FX 的文件，因为有一个程序正在使用它：%n%n%1%n%n请在那个程序里保存你的工作并关闭它，然后再次点「安装」。宿主只要在工程里加载着这个插件，即使窗口被别的窗口挡住也会一直占用该文件 —— 关掉那个工程，或关掉宿主本身，才会释放。%n%nSetup 不会替你关掉那个程序：未保存的工程，不是安装器有权丢弃的东西。
+
+english.Vst2Skipped=(skipped - the VST2 folder was left blank)
+chinesesimplified.Vst2Skipped=（已跳过 —— VST2 目录留空）
 
 english.RemovedMsg=ErraSynth FX has been removed.%n%nThe synth ErraSynth, if you have it installed, is untouched - separate product, separate uninstaller.%n%nYour own material was left where it was, on purpose:%n   Documents\ErraSynth     presets, wavetables, modules, AI skills%n   %%APPDATA%%\ErraSynth     settings and logs
 chinesesimplified.RemovedMsg=ErraSynth FX 已卸载。%n%n如果你装了合成器 ErraSynth，它没有被改动 —— 独立产品、独立卸载程序。%n%n你自己的文件被有意保留在原处：%n   Documents\ErraSynth     预设、波表、模块、AI 技能%n   %%APPDATA%%\ErraSynth     设置与日志
@@ -330,10 +352,78 @@ begin
   SetPreviousData(PreviousDataKey, 'FxVst2Dir', Vst2Page.Values[0]);
 end;
 
+// ---------------------------------------------------------------------------
+//  Is a file held open by a running program?
+//
+//  Kept identical to the synth's installer rather than shared, because the two
+//  .iss files are compiled separately and there is no include between them; the
+//  reasoning behind fmOpenRead (not read/write, which misreads a read-only file
+//  as in use) is written out once, in ErraSynth.iss.
+// ---------------------------------------------------------------------------
+function FileIsHeld(const Path: String): Boolean;
+var
+  Stream: TFileStream;
+begin
+  Result := False;
+  if not FileExists(Path) then
+    Exit;
+  try
+    Stream := TFileStream.Create(Path, fmOpenRead or fmShareExclusive);
+    Stream.Free;
+  except
+    Result := True;
+  end;
+end;
+
+// The FX payload's own names carry a space, and they are spelled exactly as the
+// [Files] entries spell them - a probe that looks for "ErraSynth.exe" here
+// would find nothing and pass every time, which is the failure mode this kind
+// of check dies of.
+function HeldPluginFile: String;
+var
+  Candidates: array of String;
+  I: Integer;
+begin
+  Result := '';
+  SetArrayLength(Candidates, 3);
+  Candidates[0] := ExpandConstant('{app}\ErraSynth FX.exe');
+  Candidates[1] := Vst3Dir('') + '\ErraSynth FX.vst3\Contents\x86_64-win\ErraSynth FX.vst3';
+  Candidates[2] := Vst2BaseDir('') + '\ErraSynth FX\ErraSynth FX.dll';
+  for I := 0 to GetArrayLength(Candidates) - 1 do
+    if (Candidates[I] <> '') and FileIsHeld(Candidates[I]) then
+    begin
+      Result := Candidates[I];
+      Exit;
+    end;
+end;
+
+// Before Restart Manager's pass, so its "close the applications for you" offer
+// is never reached while a project might be open. A string stops the install
+// and leaves the wizard up, so this is a retry, not a restart of Setup.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Held: String;
+begin
+  NeedsRestart := False;
+  Result := '';
+  Held := HeldPluginFile();
+  if Held <> '' then
+    Result := FmtMessage(CustomMessage('InUseBody'), [Held]);
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Vst2Line: String;
 begin
   if (CurStep = ssPostInstall) and (not WizardSilent) then
-    MsgBox(CustomMessage('InstalledMsg'), mbInformation, MB_OK);
+  begin
+    if WantVst2 then
+      Vst2Line := Vst2BaseDir('') + '\ErraSynth FX'
+    else
+      Vst2Line := CustomMessage('Vst2Skipped');
+    MsgBox(FmtMessage(CustomMessage('InstalledMsg'), [Vst2Line]),
+           mbInformation, MB_OK);
+  end;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
