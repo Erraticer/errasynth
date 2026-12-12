@@ -149,6 +149,10 @@ python scripts/_acceptance.py
 ```
 期望：`hello.controls == 852` 且 `hello.engineParams == 874`（`scripts/_acceptance.py:110-111`、`scripts/_acceptance.py:176-178`）。为什么：**构建成功 ≠ 功能完整**（`scripts/_acceptance.py:41`），任一不符立刻停下。
 
+两点必须知道，否则会读到假结论：
+- `version=` 字段在 2026-12-12 之前是硬编码的（见 §8.2），别拿它判断装机版新旧——读二进制里的 `ERRA_BUILD_STAMP` 或 `C:/osb/generated/erra_build_stamp.h`。
+- 检3 读 `<repo>/_build.txt`。**在非构建 worktree 里跑验收会读到那棵树自己的旧日志**：`ui-deai` 的 `_build.txt` 停在 2026-12-06 的一次 `C:\osb` configure 冲突（`CMake Error: ... does not match the source ... used to generate cache`），于是检3 恒 FAIL 而二进制本身没问题。要么在构建它的那个 worktree 里跑验收，要么 `ERRA_BUILD_LOG=<新日志>`。
+
 ### 4.5 敏感信息与大对象
 ```bash
 git log --format='%ae' | sort -u                      # 期望：只有 noreply.github.com
@@ -215,6 +219,7 @@ python tools/errasynth_update_probe.py --out <临时目录>
 - **内部文档的处置**：§2.4 的路径清单，选 (a) 挪 `_notes/` 还是 (b) 改占位符，需拍板。
 
 ### 8.2 已经做完（核实过，不要重复）
+- ✅ **控制口 hello 的版本号（2026-12-12）**：`Source/ControlServer_Introspect.cpp:46` 原来是字面量 `"0.4.0"`，所以 0.4.1 的二进制会对每个客户端自称 0.4.0——`_acceptance.py` 会把这一项打印出来，于是验收摘要里出现 `version=0.4.0` 与 `controls=852` 并列，看着像装机版是旧的。改为 `ERRA_VERSION`（`erra_build_stamp.h`，与设置页、更新检查同一个数）。**排错提示**：判断装机版新旧要读二进制里的 `ERRA_BUILD_STAMP`/`ERRA_GIT_COMMIT` 字符串或 `C:/osb/generated/erra_build_stamp.h`，不要信 hello 的版本（本次修之前）。
 - ✅ **vital 对应源码归档（2026-12-12，GPLv3 §6）**：`scripts/pack-vital-source.sh` 产出 `errasynth-vital-source-<ver>.tar.gz`（9.3 MB）。内容 = 未改动 vital 快照（指纹 `15c2bb7b…`）+ `patches/vital-errasynth.patch`（74 文件）+ `scripts/setup-vital.sh` + 自动生成的 README。**四道自校验**：快照指纹、`--verify-snapshot`、补丁重放（188 个 fork marker）、与 `D:/vital/src` 逐文件比对（14 文件仅 CRLF/LF 差异，内容 0 差异）。省掉 `third_party/firebase_cpp_sdk/{libs,frameworks}`（136 MB 预编译平台二进制，不参与插件构建，README 里写明来源）。`pack-release.sh` 新增 `ERRA_VITAL_SOURCE_URL`，填了之后包的 `SOURCE.md` 直接指向该资产——**不填仍是老写法（一个打不出来的补丁），发版时别忘了设置**。
 - ✅ 公开前用户名清理（2026-12-12）：公开快照里 5 行/4 文件含本机用户名与工作树绝对路径，已改为 `git rev-parse --show-toplevel` 与匿名 uid——`docs/FX_PLUGIN_PLAN.md:317`、`docs/HANDOFF_TRANSCRIBE.md:407/478`、`docs/MACOS_HANDOFF_FRIEND.md:329`、`pack-macos-source.sh:49`。私有 main `bbe0e35`、公开快照 `9aef5fe`；复核 `git grep -iE "<local-username>|C:/Users/" <ref>` 仅剩 `Source/ui/AiPage.h:4673` 的 `C:/Users/me/` 占位符（示例文本，非真用户名）。
 - ✅ 公开镜像落地（2026-12-10，erra 决策 1(c)）：`errasynth-public` 源快照 `3a93ef3`，无历史；私有仓 rewrite（原决策 1b）由此不再是公开阻塞项。
