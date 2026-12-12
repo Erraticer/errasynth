@@ -295,6 +295,20 @@ chinesesimplified.InUseBody=Setup 无法替换 ErraSynth 的文件，因为有�
 english.InUseWho=The program holding it: %1 - save your work there first.
 chinesesimplified.InUseWho=占用它的程序：%1 —— 请先在那里保存你的工作。
 
+; Not a refusal. A mapped plug-in does not stop Setup from replacing its file,
+; so this is the one case where continuing is safe and still worth a question:
+; the host keeps running the code it loaded at startup, so it will not say 0.4.1
+; until it restarts - and "the update did nothing" is the report that follows
+; from not saying so. Asked once, at the last moment before writing.
+english.HostLoaded=These programs have ErraSynth loaded right now:%n%n%1%n%nSetup can replace the files while they run, so nothing you have open is lost. What they will not do is pick up the new version until each one restarts - until then they keep using the copy they loaded when they started.%n%nYes installs now, and the update takes effect the next time each of them starts. No stops here so you can save and close them first.
+chinesesimplified.HostLoaded=这些程序此刻正加载着 ErraSynth：%n%n%1%n%nSetup 可以在它们运行着的时候替换文件，你打开着的东西不会丢。但它们要到各自重启之后才会用上新版本 —— 在那之前，它们用的还是自己启动时加载的那一份。%n%n点「是」现在就装，新版本在它们下次启动时生效。点「否」先停在这里，让你去保存并关掉它们。
+
+; Shown by PrepareToInstall's return value, so the wizard stays open behind it.
+; Says what did not happen first: someone who just chose to stop wants to know
+; that nothing has been half-written.
+english.HostLoadedStop=Stopped at your request - nothing has been changed.%n%nSave your work in those programs and close them, then click Install again. The wizard stays open, so nothing you already answered has to be entered twice.
+chinesesimplified.HostLoadedStop=按你的选择停下了，硬盘上还没有任何改动。%n%n在那几个程序里保存好你的工作、关掉它们，再点一次「安装」。向导不会关，已经填过的东西不用重填。
+
 english.Vst2Skipped=(skipped - the VST2 folder was left blank)
 chinesesimplified.Vst2Skipped=（已跳过 —— VST2 目录留空）
 
@@ -422,6 +436,9 @@ function GetLastError: DWORD;
 
 var
   Vst2Page: TInputDirWizardPage;
+  // Filled on the Ready page, read when Install is pressed. A global rather
+  // than a local because those are two different callbacks - see CurPageChanged.
+  HostLoaded: String;
 
 // Every destination is decided here rather than with the auto-style path
 // constants (autopf and friends), whose availability I could not confirm on
@@ -674,12 +691,20 @@ var
 begin
   Result := '';
   DeleteFile(OutFile);
-  Exec(ExpandConstant('{cmd}'),
-       '/c tasklist ' + TasklistArgs + ' /fo csv /nh > "' + OutFile + '" 2>nul',
-       '', SW_HIDE, ewWaitUntilTerminated, Code);
+  if not Exec(ExpandConstant('{cmd}'),
+       '/c tasklist ' + TasklistArgs + ' /fo csv /nh > "' + OutFile + '"',
+       GetTempDir, SW_HIDE, ewWaitUntilTerminated, Code) then
+  begin
+    Log('ScanTasklist: Exec returned false');
+    Exit;
+  end;
   RawA := '';
   if not LoadStringFromFile(OutFile, RawA) then
+  begin
+    Log('ScanTasklist ' + TasklistArgs + ' -> no output file, exit=' + IntToStr(Code));
     Exit;
+  end;
+  Log('ScanTasklist ' + TasklistArgs + ' -> ' + IntToStr(Length(RawA)) + ' bytes, exit=' + IntToStr(Code));
   Raw := RawA;
   Acc := '';
   Count := 0;
@@ -740,6 +765,60 @@ begin
     end;
 end;
 
+// ---------------------------------------------------------------------------
+//  Which running programs have the plug-in loaded.
+//
+//  This is the case FileIsHeld cannot see, and the reason it exists. Measured:
+//  a mapped image can be replaced - Windows lets Setup overwrite a plug-in a
+//  host is running, and that host goes on executing the old bytes until it
+//  restarts. Nothing fails and nothing is lost; the update is simply not in
+//  effect there yet, and "I installed it and the plug-in still says 0.4.0" is
+//  the report that follows from not saying so.
+//
+//  /m by module name, because the module is how the host holds it - there is no
+//  file to ask about, and no handle to fail on. VST3 first: that is the format
+//  most hosts run. The DLL is the fallback rather than a second question,
+//  because the sentence is "restart these", not an inventory.
+// ---------------------------------------------------------------------------
+function LoadedByHost: String;
+var
+  OutFile: String;
+begin
+  // GetTempDir, not {tmp}: measured, cmd.exe started from here cannot create a
+  // file inside Inno's private is-XXXX.tmp folder (CreateFile fails with access
+  // denied, exec exit 5) even though the installer itself writes there fine.
+  // The plain %TEMP% root has no such trouble.
+  OutFile := GetTempDir + 'errasynth-loaded.csv';
+  Result := ScanTasklist('/m "ErraSynth.vst3"', OutFile);
+  if Result = '' then
+    Result := ScanTasklist('/m "ErraSynth.dll"', OutFile);
+  Log('LoadedByHost -> [' + Result + ']');
+end;
+
+// ---------------------------------------------------------------------------
+//  Ask that question at startup, and only there.
+//
+//  Measured, and the measurement is why this is not somewhere nicer: from
+//  InitializeSetup a child process starts fine (cmd /c exit 7 answers 7), from
+//  CurPageChanged on the Ready page it does not, and from PrepareToInstall it
+//  does not either - the same command answers 5, access denied, and no output
+//  file is ever created. Something between the first callback and the wizard's
+//  first page leaves this process unable to spawn anything, so every tasklist
+//  query after that point fails silently and reports "nobody has it open"
+//  while a host is running. This is the only place the question can be asked.
+//
+//  Cost of asking so early: the answer describes the machine as it was when the
+//  user double-clicked Setup. A host opened during the wizard is missed, and a
+//  host closed during it is still named - both are the tolerable direction. The
+//  case this exists for is the common one: a DAW already open when the update
+//  is downloaded, and the plug-in quietly staying on the old build afterwards.
+// ---------------------------------------------------------------------------
+function InitializeSetup: Boolean;
+begin
+  Result := True;
+  HostLoaded := LoadedByHost();
+end;
+
 // Called after the Ready page and before the first byte is written - and before
 // Restart Manager's own pass, which is the point. Its dialog offers to close the
 // blocking program itself; here that program may be holding an unsaved project,
@@ -748,21 +827,35 @@ end;
 // retry rather than a restart of Setup.
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  Held, Who: String;
+  Held, Who, Loaded: String;
 begin
   NeedsRestart := False;
   Result := '';
   Held := HeldPluginFile();
   Log('PrepareToInstall: held=[' + Held + ']');
-  if Held = '' then
+  if Held <> '' then
+  begin
+    Result := FmtMessage(CustomMessage('InUseBody'), [Held]);
+    // Naming the program is a separate sentence, and a sentence that is absent
+    // when the name is unknown - appending an empty one would print a colon and
+    // nothing after it.
+    Who := WhoHolds(Held);
+    if Who <> '' then
+      Result := Result + #13#10#13#10 + FmtMessage(CustomMessage('InUseWho'), [Who]);
     Exit;
-  Result := FmtMessage(CustomMessage('InUseBody'), [Held]);
-  // Naming the program is a separate sentence, and a sentence that is absent
-  // when the name is unknown - appending an empty one would print a colon and
-  // nothing after it.
-  Who := WhoHolds(Held);
-  if Who <> '' then
-    Result := Result + #13#10#13#10 + FmtMessage(CustomMessage('InUseWho'), [Who]);
+  end;
+  // Nothing holds a file, but a host may still be running the copy it mapped.
+  // That is not grounds for refusing - it is grounds for one question. Default
+  // is Yes, which is what SuppressibleMsgBox returns in silent mode: an
+  // unattended install keeps the behaviour it had before this dialog existed.
+  //
+  // The list was collected on the Ready page; it cannot be collected here.
+  Loaded := HostLoaded;
+  if Loaded = '' then
+    Exit;
+  if SuppressibleMsgBox(FmtMessage(CustomMessage('HostLoaded'), [Loaded]),
+                        mbConfirmation, MB_YESNO, IDYES) <> IDYES then
+    Result := CustomMessage('HostLoadedStop');
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

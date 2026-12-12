@@ -148,6 +148,16 @@ chinesesimplified.InUseBody=Setup 无法替换 ErraSynth FX 的文件，因为�
 english.InUseWho=The program holding it: %1 - save your work there first.
 chinesesimplified.InUseWho=占用它的程序：%1 —— 请先在那里保存你的工作。
 
+; Not a refusal: a mapped plug-in does not stop Setup replacing its file, so
+; continuing is safe and still worth one question - the host keeps running the
+; code it loaded at startup and will not report the new version until it
+; restarts. Same wording as the synth's wizard, for the same reason.
+english.HostLoaded=These programs have ErraSynth FX loaded right now:%n%n%1%n%nSetup can replace the files while they run, so nothing you have open is lost. What they will not do is pick up the new version until each one restarts - until then they keep using the copy they loaded when they started.%n%nYes installs now, and the update takes effect the next time each of them starts. No stops here so you can save and close them first.
+chinesesimplified.HostLoaded=这些程序此刻正加载着 ErraSynth FX：%n%n%1%n%nSetup 可以在它们运行着的时候替换文件，你打开着的东西不会丢。但它们要到各自重启之后才会用上新版本 —— 在那之前，它们用的还是自己启动时加载的那一份。%n%n点「是」现在就装，新版本在它们下次启动时生效。点「否」先停在这里，让你去保存并关掉它们。
+
+english.HostLoadedStop=Stopped at your request - nothing has been changed.%n%nSave your work in those programs and close them, then click Install again. The wizard stays open, so nothing you already answered has to be entered twice.
+chinesesimplified.HostLoadedStop=按你的选择停下了，硬盘上还没有任何改动。%n%n在那几个程序里保存好你的工作、关掉它们，再点一次「安装」。向导不会关，已经填过的东西不用重填。
+
 english.Vst2Skipped=(skipped - the VST2 folder was left blank)
 chinesesimplified.Vst2Skipped=（已跳过 —— VST2 目录留空）
 
@@ -248,6 +258,9 @@ function GetLastError: DWORD;
 
 var
   Vst2Page: TInputDirWizardPage;
+  // Filled at startup, read when Install is pressed - the query cannot run any
+  // later than that. See InitializeSetup in ErraSynth.iss for the measurement.
+  HostLoaded: String;
 
 // Destinations are derived rather than hardcoded, exactly as in the synth's
 // installer: the same script has to work in all-users and per-user mode.
@@ -487,6 +500,37 @@ begin
   Log('WhoHolds ' + Base + ' -> [' + Result + ']');
 end;
 
+// ---------------------------------------------------------------------------
+//  Which running programs have the plug-in loaded.
+//
+//  The case FileIsHeld cannot see: a mapped image can be replaced, so a host
+//  running this plug-in keeps executing the old build until it restarts, and
+//  the new version is not in effect there yet. Not a reason to refuse - a
+//  reason to say so once.
+//
+//  Module names spelled as the payload spells them, space included; a probe
+//  looking for "ErraSynth.dll" here would quietly find nothing.
+// ---------------------------------------------------------------------------
+function LoadedByHost: String;
+var
+  OutFile: String;
+begin
+  // GetTempDir, not {tmp}: see the note in ErraSynth.iss.
+  OutFile := GetTempDir + 'errasynth-fx-loaded.csv';
+  Result := ScanTasklist('/m "ErraSynth FX.vst3"', OutFile);
+  if Result = '' then
+    Result := ScanTasklist('/m "ErraSynth FX.dll"', OutFile);
+  Log('LoadedByHost -> [' + Result + ']');
+end;
+
+// Startup, because that is the last moment this process can start a child at
+// all - measured, and written up once in the synth's InitializeSetup.
+function InitializeSetup: Boolean;
+begin
+  Result := True;
+  HostLoaded := LoadedByHost();
+end;
+
 // The FX payload's own names carry a space, and they are spelled exactly as the
 // [Files] entries spell them - a probe that looks for "ErraSynth.exe" here
 // would find nothing and pass every time, which is the failure mode this kind
@@ -514,18 +558,28 @@ end;
 // and leaves the wizard up, so this is a retry, not a restart of Setup.
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  Held, Who: String;
+  Held, Who, Loaded: String;
 begin
   NeedsRestart := False;
   Result := '';
   Held := HeldPluginFile();
   Log('PrepareToInstall: held=[' + Held + ']');
-  if Held = '' then
+  if Held <> '' then
+  begin
+    Result := FmtMessage(CustomMessage('InUseBody'), [Held]);
+    Who := WhoHolds(Held);
+    if Who <> '' then
+      Result := Result + #13#10#13#10 + FmtMessage(CustomMessage('InUseWho'), [Who]);
     Exit;
-  Result := FmtMessage(CustomMessage('InUseBody'), [Held]);
-  Who := WhoHolds(Held);
-  if Who <> '' then
-    Result := Result + #13#10#13#10 + FmtMessage(CustomMessage('InUseWho'), [Who]);
+  end;
+  // Nothing holds a file, but a host may still be running the copy it mapped.
+  // A question, not a refusal; default Yes is what silent mode gets.
+  Loaded := HostLoaded;
+  if Loaded = '' then
+    Exit;
+  if SuppressibleMsgBox(FmtMessage(CustomMessage('HostLoaded'), [Loaded]),
+                        mbConfirmation, MB_YESNO, IDYES) <> IDYES then
+    Result := CustomMessage('HostLoadedStop');
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
