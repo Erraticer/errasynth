@@ -101,8 +101,10 @@ $untracked"
 manifest() { git -C "$1" ls-tree -r --full-tree "$2" | sed 's/^[0-9]\{6\} blob //' | awk -F'\t' '{print $2"\t"$1}' | LC_ALL=C sort -k1,1; }
 compare()  { manifest "$ROOT" "$SRC_SHA" > "$1.local"; manifest "$PUBLIC" "$2" > "$1.public"; diff -u "$1.local" "$1.public"; }
 
-TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
+TMP="${TMPDIR:-/tmp}/errasynth-sync.$$"
+mkdir -p "$TMP"
+cleanup() { find "$TMP" -type f -delete 2>/dev/null; rmdir "$TMP" 2>/dev/null; }
+trap cleanup EXIT
 
 if ! git -C "$PUBLIC" fetch --quiet origin; then
   say "WARNING: could not reach the remote; comparing against the local mirror ref."
