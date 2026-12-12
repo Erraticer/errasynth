@@ -46,7 +46,8 @@
 #   opensynth/build*, _ws, _zt_scratch, _refactor_baseline, releases
 #                       (6.6 GB of local scratch - build-ninja alone is 633 MB)
 #   any .git            so no history travels with it.  ⚠️ Author paths still
-#                       do: dozens of tracked files name this machine (weixi,
+#                       do: dozens of tracked files name the maintainer's
+#                       machine (username,
 #                       D:/vital, D:/errasynth) - CMakeLists.txt, docs/,
 #                       faust/AUTHORING.md, patches/README.md.  The densest
 #                       batch (guides/, WS_E_*) moved to gitignored _notes/ in

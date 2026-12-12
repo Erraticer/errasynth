@@ -326,7 +326,7 @@ cd .. && ./build-macos.sh --build-only 2>&1 | tee ~/Desktop/errasynth-build.log
 | 为什么系统说不安全？ | 因为没签名 + 从网上下载带了 quarantine 标记。清标记的那条命令在包内 `README.txt` 里 |
 | 为什么这么慢？ | 第一次要从零编译 JUCE + vital 引擎 + 插件全量，20–40 分钟；后面都是增量的 |
 | 没风扇声但机身很烫、还变慢了？ | MacBook Air 没有风扇，全核编译会热节流。放硬桌面上、别堵住底部；**40–70 分钟都算正常**，不是卡住 |
-| 解压时刷了一堆 owner / uid 警告？ | 正常。这个包在 Windows 上打的，里面记的是 `weixi/197610`。忽略即可，文件权限是对的（三个 `.sh` 都是可执行的） |
+| 解压时刷了一堆 owner / uid 警告？ | 正常。这个包在 Windows 上打的，里面记的是 `user/uid`（打那个包的人的数字 id）。忽略即可，文件权限是对的（三个 `.sh` 都是可执行的） |
 | 插件拷进去了但宿主里找不到？ | 先 `xattr -dr com.apple.quarantine`，还不行就 `codesign --force --deep --sign -`（见 5.1） |
 | 能不能只跑一遍？ | 大概率不能。这个移植从没在真 Mac 上编过，预期 2–4 轮 |
 | 需要我改代码吗？ | **不要**。把日志发回来就行 |
