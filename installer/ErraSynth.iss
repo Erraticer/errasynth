@@ -284,9 +284,16 @@ chinesesimplified.InstalledMsg=ErraSynth 已安装完成。%n%nVST2 装到了：
 
 ; The whole point of this one is the last paragraph: Setup is saying no to
 ; something it could technically do. Stated plainly, because "close and try
-; again" alone invites the user to close the host without saving first.
-english.InUseBody=Setup cannot replace ErraSynth's files because a program is using this one:%n%n%1%n%nSave your work in that program and close it, then click Install again. A host that has the plug-in loaded in a project holds the file open even while its window is behind something else, so closing the project - or the host itself - is what frees it.%n%nSetup will not close that program for you: an unsaved project is not something an installer is allowed to throw away.
-chinesesimplified.InUseBody=Setup 无法替换 ErraSynth 的文件，因为有一个程序正在使用它：%n%n%1%n%n请在那个程序里保存你的工作并关闭它，然后再次点「安装」。宿主只要在工程里加载着这个插件，即使窗口被别的窗口挡住也会一直占用该文件 —— 关掉那个工程，或关掉宿主本身，才会释放。%n%nSetup 不会替你关掉那个程序：未保存的工程，不是安装器有权丢弃的东西。
+; again" alone invites the user to close a host without saving first. The
+; wording no longer claims a host with the plug-in loaded holds the file open:
+; measured, a mapped plug-in dll does not - see FileIsHeld.
+english.InUseBody=Setup cannot replace ErraSynth's files because a program has this one open:%n%n%1%n%nClose that program and click Install again. If it is the ErraSynth app itself, closing its window is enough.%n%nSetup will not close it for you: if it is a host with a project open, whatever is unsaved in that project is worth more than this update finishing by itself.
+chinesesimplified.InUseBody=Setup 无法替换 ErraSynth 的文件，因为有个程序正打开着这个文件：%n%n%1%n%n请关掉那个程序，再点一次「安装」。如果那就是 ErraSynth 本身，关掉它的窗口就够了。%n%nSetup 不会替你关掉它：如果那是一个开着工程的宿主，工程里没保存的东西比这次更新跑完更重要。
+
+; Named on its own line so an unnamed holder leaves no empty colon behind: the
+; code only appends this sentence when tasklist actually answered.
+english.InUseWho=The program holding it: %1 - save your work there first.
+chinesesimplified.InUseWho=占用它的程序：%1 —— 请先在那里保存你的工作。
 
 english.Vst2Skipped=(skipped - the VST2 folder was left blank)
 chinesesimplified.Vst2Skipped=（已跳过 —— VST2 目录留空）
@@ -395,6 +402,24 @@ Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchApp}"; \
     Flags: nowait postinstall skipifsilent
 
 [Code]
+// Constants for the two Win32 calls below. Spelled out rather than imported
+// from a header: a script has no headers, and the values are fixed by the API.
+const
+  ERRA_GENERIC_WRITE = $40000000;
+  ERRA_OPEN_EXISTING = 3;
+  ERRA_INVALID_HANDLE = -1;
+  ERRA_SHARING_VIOLATION = 32;
+  ERRA_LOCK_VIOLATION = 33;
+
+function CreateFileW(lpFileName: String; dwDesiredAccess, dwShareMode: DWORD;
+  lpSecurityAttributes: Integer; dwCreationDisposition, dwFlagsAndAttributes: DWORD;
+  hTemplateFile: Integer): THandle;
+  external 'CreateFileW@kernel32.dll stdcall';
+function CloseHandle(hObject: THandle): Boolean;
+  external 'CloseHandle@kernel32.dll stdcall';
+function GetLastError: DWORD;
+  external 'GetLastError@kernel32.dll stdcall';
+
 var
   Vst2Page: TInputDirWizardPage;
 
@@ -545,40 +570,151 @@ begin
 end;
 
 // ---------------------------------------------------------------------------
-//  Is a file held open by a running program?
+//  Is a file held by a running program?
 //
-//  Asked as an exclusive open, not as a handle count: Windows is asked to open
-//  the file with no sharing, and grants it only when nobody else holds a handle
-//  whose access the empty share mode would cut off. A loaded plug-in has its
-//  image mapped read-only with FILE_SHARE_READ, so this fails exactly then.
+//  Asked as "can Setup replace it": open for write, no sharing, and read the
+//  error code. Two measurements shaped this, both taken on this machine, and
+//  the first one contradicted what this check was originally built on:
 //
-//  Read access, not read/write. The share mode is the half that detects a
-//  holder; the access mode only has to be a permission the file already grants.
-//  Asking for write as well made a read-only file - and a folder the user
-//  cannot write to - fail the probe and be reported as "in use", which blocks a
-//  perfectly good install. Measured both ways: with fmOpenReadWrite a read-only
-//  file reads as held, with fmOpenRead it does not, and a file another process
-//  holds open reads as held either way.
-//
-//  TFileStream rather than CreateFileW through an external declaration: same
-//  call underneath, no hand-declared constants to get wrong, and an exception
-//  is a usable answer instead of an unreadable return code.
+//    - A mapped image is not uniformly locked. While the standalone was running
+//      with onnxruntime.dll loaded, both read and write opens with no sharing
+//      succeeded against that dll - and against the standalone's own
+//      ErraSynth.exe the write open failed while the read open did not, then
+//      both succeeded once the process exited. So what this catches is a
+//      running ErraSynth.exe, which Setup genuinely cannot replace, plus a file
+//      some program has opened without sharing. A host with the plug-in loaded
+//      is not among them, because Windows lets that file be replaced and the
+//      host simply keeps running the old code until it restarts.
+//    - The error code, not the exception. ACCESS_DENIED is a read-only file or
+//      a folder the user cannot write: a real problem, but a different one, and
+//      reporting it as "in use" sends the user off to close a DAW that is not
+//      running. Measured: read-only gives 5, a held file gives 32.
 // ---------------------------------------------------------------------------
 function FileIsHeld(const Path: String): Boolean;
 var
-  Stream: TFileStream;
+  H: THandle;
+  Err: DWORD;
 begin
   Result := False;
   // No file there yet means nothing can be holding it. A first install must
   // not be blocked by the check that exists for the second one.
   if not FileExists(Path) then
     Exit;
-  try
-    Stream := TFileStream.Create(Path, fmOpenRead or fmShareExclusive);
-    Stream.Free;
-  except
-    Result := True;
+  H := CreateFileW(Path, ERRA_GENERIC_WRITE, 0, 0, ERRA_OPEN_EXISTING, 0, 0);
+  if H <> ERRA_INVALID_HANDLE then
+  begin
+    CloseHandle(H);
+    Exit;
   end;
+  Err := GetLastError;
+  Result := (Err = ERRA_SHARING_VIOLATION) or (Err = ERRA_LOCK_VIOLATION);
+  // One line, kept in the log on purpose: when a user reports "it says a
+  // program is using a file and nothing is open", this is the number that
+  // decides whether the check was wrong or something really does hold it.
+  Log('FileIsHeld ' + Path + ' -> error ' + IntToStr(Err));
+end;
+
+// ---------------------------------------------------------------------------
+//  Which program holds it.
+//
+//  Restart Manager is the API for this, and it cannot be called from here: it
+//  wants a caller-allocated session key buffer and an array of path pointers,
+//  and this script language has neither output buffers nor pointer arithmetic.
+//  So the question is put to tasklist, which answers the same thing by reading
+//  the same information.
+//
+//  Two forms, because the two products are loaded differently. A plug-in is a
+//  module of its host, so /m names the host. The standalone is nobody's module
+//  but its own, and /m does not list a process's own image - measured, it
+//  returned nothing for a running copy of itself - so that case is asked for by
+//  image name.
+//
+//  Best effort by design: a file can be held by a plain handle, which belongs
+//  to no module and shows up in neither query. Empty means "could not name it",
+//  and the message then says a program without saying which.
+// ---------------------------------------------------------------------------
+function CsvField(const Line: String; Index: Integer): String;
+var
+  I, Field, StartPos: Integer;
+  InQ: Boolean;
+begin
+  Result := '';
+  Field := 0;
+  StartPos := 0;
+  InQ := False;
+  for I := 1 to Length(Line) do
+  begin
+    if Line[I] = '"' then
+    begin
+      InQ := not InQ;
+      if InQ then
+        StartPos := I + 1
+      else
+      begin
+        if Field = Index then
+        begin
+          Result := Copy(Line, StartPos, I - StartPos);
+          Exit;
+        end;
+        Inc(Field);
+      end;
+    end;
+  end;
+end;
+
+// Runs one tasklist query and formats up to three "name (PID n)" results. The
+// output goes through a file because Exec cannot capture stdout. Lines that are
+// not CSV - tasklist's "no tasks match" notice is prose - simply yield no name.
+function ScanTasklist(const TasklistArgs, OutFile: String): String;
+var
+  Code: Integer;
+  RawA: AnsiString;
+  Raw, Line, Acc, Name, Pid: String;
+  P, Count: Integer;
+begin
+  Result := '';
+  DeleteFile(OutFile);
+  Exec(ExpandConstant('{cmd}'),
+       '/c tasklist ' + TasklistArgs + ' /fo csv /nh > "' + OutFile + '" 2>nul',
+       '', SW_HIDE, ewWaitUntilTerminated, Code);
+  RawA := '';
+  if not LoadStringFromFile(OutFile, RawA) then
+    Exit;
+  Raw := RawA;
+  Acc := '';
+  Count := 0;
+  P := Pos(#10, Raw);
+  while (P > 0) and (Count < 3) do
+  begin
+    Line := Trim(Copy(Raw, 1, P - 1));
+    Raw := Copy(Raw, P + 1, Length(Raw));
+    Name := CsvField(Line, 0);
+    Pid := CsvField(Line, 1);
+    if (Name <> '') and (Pid <> '') then
+    begin
+      if Acc <> '' then
+        Acc := Acc + ', ';
+      Acc := Acc + Name + ' (PID ' + Pid + ')';
+      Inc(Count);
+    end;
+    P := Pos(#10, Raw);
+  end;
+  Result := Acc;
+end;
+
+function WhoHolds(const Path: String): String;
+var
+  Base, OutFile: String;
+begin
+  Result := '';
+  Base := ExtractFileName(Path);
+  if Base = '' then
+    Exit;
+  OutFile := ExpandConstant('{tmp}\errasynth-inuse.csv');
+  Result := ScanTasklist('/m "' + Base + '"', OutFile);
+  if (Result = '') and (LowerCase(ExtractFileExt(Base)) = '.exe') then
+    Result := ScanTasklist('/fi "imagename eq ' + Base + '"', OutFile);
+  Log('WhoHolds ' + Base + ' -> [' + Result + ']');
 end;
 
 // One file per format is enough to answer "does a host have this loaded": the
@@ -612,13 +748,21 @@ end;
 // retry rather than a restart of Setup.
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  Held: String;
+  Held, Who: String;
 begin
   NeedsRestart := False;
   Result := '';
   Held := HeldPluginFile();
-  if Held <> '' then
-    Result := FmtMessage(CustomMessage('InUseBody'), [Held]);
+  Log('PrepareToInstall: held=[' + Held + ']');
+  if Held = '' then
+    Exit;
+  Result := FmtMessage(CustomMessage('InUseBody'), [Held]);
+  // Naming the program is a separate sentence, and a sentence that is absent
+  // when the name is unknown - appending an empty one would print a colon and
+  // nothing after it.
+  Who := WhoHolds(Held);
+  if Who <> '' then
+    Result := Result + #13#10#13#10 + FmtMessage(CustomMessage('InUseWho'), [Who]);
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

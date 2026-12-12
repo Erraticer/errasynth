@@ -141,9 +141,12 @@ english.InstalledMsg=ErraSynth FX is installed.%n%nVST2 went to:%n   %1%n%nResta
 chinesesimplified.InstalledMsg=ErraSynth FX 已安装完成。%n%nVST2 装到了：%n   %1%n%n请重启宿主并重新扫描插件，让它发现新的效果器。如果宿主里仍然看不到它，把上面那个目录加进它的 VST2 搜索列表 —— VST2 没有统一位置，宿主只会去你告诉它的地方找。%n%n合成器 ErraSynth 未被改动 —— 这是独立产品，有自己的卸载程序。内容目录与合成器共用，两个插件中任一第一次加载时自动创建。
 
 ; Same paragraph as the synth's installer, including the refusal: see the long
-; note on FileIsHeld in ErraSynth.iss for why the probe reads instead of writes.
-english.InUseBody=Setup cannot replace ErraSynth FX's files because a program is using this one:%n%n%1%n%nSave your work in that program and close it, then click Install again. A host that has the plug-in loaded in a project holds the file open even while its window is behind something else, so closing the project - or the host itself - is what frees it.%n%nSetup will not close that program for you: an unsaved project is not something an installer is allowed to throw away.
-chinesesimplified.InUseBody=Setup 无法替换 ErraSynth FX 的文件，因为有一个程序正在使用它：%n%n%1%n%n请在那个程序里保存你的工作并关闭它，然后再次点「安装」。宿主只要在工程里加载着这个插件，即使窗口被别的窗口挡住也会一直占用该文件 —— 关掉那个工程，或关掉宿主本身，才会释放。%n%nSetup 不会替你关掉那个程序：未保存的工程，不是安装器有权丢弃的东西。
+; note on FileIsHeld in ErraSynth.iss for why the probe asks for write access.
+english.InUseBody=Setup cannot replace ErraSynth FX's files because a program has this one open:%n%n%1%n%nClose that program and click Install again. If it is the ErraSynth FX app itself, closing its window is enough.%n%nSetup will not close it for you: if it is a host with a project open, whatever is unsaved in that project is worth more than this update finishing by itself.
+chinesesimplified.InUseBody=Setup 无法替换 ErraSynth FX 的文件，因为有个程序正打开着这个文件：%n%n%1%n%n请关掉那个程序，再点一次「安装」。如果那就是 ErraSynth FX 本身，关掉它的窗口就够了。%n%nSetup 不会替你关掉它：如果那是一个开着工程的宿主，工程里没保存的东西比这次更新跑完更重要。
+
+english.InUseWho=The program holding it: %1 - save your work there first.
+chinesesimplified.InUseWho=占用它的程序：%1 —— 请先在那里保存你的工作。
 
 english.Vst2Skipped=(skipped - the VST2 folder was left blank)
 chinesesimplified.Vst2Skipped=（已跳过 —— VST2 目录留空）
@@ -225,6 +228,24 @@ Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchApp}"; \
     Flags: nowait postinstall skipifsilent
 
 [Code]
+// Same Win32 constants as the synth's installer; see there for why they are
+// spelled out instead of imported.
+const
+  ERRA_GENERIC_WRITE = $40000000;
+  ERRA_OPEN_EXISTING = 3;
+  ERRA_INVALID_HANDLE = -1;
+  ERRA_SHARING_VIOLATION = 32;
+  ERRA_LOCK_VIOLATION = 33;
+
+function CreateFileW(lpFileName: String; dwDesiredAccess, dwShareMode: DWORD;
+  lpSecurityAttributes: Integer; dwCreationDisposition, dwFlagsAndAttributes: DWORD;
+  hTemplateFile: Integer): THandle;
+  external 'CreateFileW@kernel32.dll stdcall';
+function CloseHandle(hObject: THandle): Boolean;
+  external 'CloseHandle@kernel32.dll stdcall';
+function GetLastError: DWORD;
+  external 'GetLastError@kernel32.dll stdcall';
+
 var
   Vst2Page: TInputDirWizardPage;
 
@@ -355,26 +376,115 @@ begin
 end;
 
 // ---------------------------------------------------------------------------
-//  Is a file held open by a running program?
+//  Is a file held by a running program?
 //
-//  Kept identical to the synth's installer rather than shared, because the two
-//  .iss files are compiled separately and there is no include between them; the
-//  reasoning behind fmOpenRead (not read/write, which misreads a read-only file
-//  as in use) is written out once, in ErraSynth.iss.
+//  Identical to the synth's installer, and kept duplicated rather than shared:
+//  the two .iss files are compiled separately and there is no include between
+//  them. The measurements behind the two non-obvious choices - write access, not
+//  read, and the error code, not the exception - are written out once, in
+//  ErraSynth.iss.
 // ---------------------------------------------------------------------------
 function FileIsHeld(const Path: String): Boolean;
 var
-  Stream: TFileStream;
+  H: THandle;
+  Err: DWORD;
 begin
   Result := False;
   if not FileExists(Path) then
     Exit;
-  try
-    Stream := TFileStream.Create(Path, fmOpenRead or fmShareExclusive);
-    Stream.Free;
-  except
-    Result := True;
+  H := CreateFileW(Path, ERRA_GENERIC_WRITE, 0, 0, ERRA_OPEN_EXISTING, 0, 0);
+  if H <> ERRA_INVALID_HANDLE then
+  begin
+    CloseHandle(H);
+    Exit;
   end;
+  Err := GetLastError;
+  Result := (Err = ERRA_SHARING_VIOLATION) or (Err = ERRA_LOCK_VIOLATION);
+  Log('FileIsHeld ' + Path + ' -> error ' + IntToStr(Err));
+end;
+
+// Same tasklist-based lookup as the synth's installer, for the same reason:
+// Restart Manager needs output buffers and path-pointer arrays this script
+// language cannot express. See ErraSynth.iss for the measured behaviour.
+function CsvField(const Line: String; Index: Integer): String;
+var
+  I, Field, StartPos: Integer;
+  InQ: Boolean;
+begin
+  Result := '';
+  Field := 0;
+  StartPos := 0;
+  InQ := False;
+  for I := 1 to Length(Line) do
+  begin
+    if Line[I] = '"' then
+    begin
+      InQ := not InQ;
+      if InQ then
+        StartPos := I + 1
+      else
+      begin
+        if Field = Index then
+        begin
+          Result := Copy(Line, StartPos, I - StartPos);
+          Exit;
+        end;
+        Inc(Field);
+      end;
+    end;
+  end;
+end;
+
+function ScanTasklist(const TasklistArgs, OutFile: String): String;
+var
+  Code: Integer;
+  RawA: AnsiString;
+  Raw, Line, Acc, Name, Pid: String;
+  P, Count: Integer;
+begin
+  Result := '';
+  DeleteFile(OutFile);
+  Exec(ExpandConstant('{cmd}'),
+       '/c tasklist ' + TasklistArgs + ' /fo csv /nh > "' + OutFile + '" 2>nul',
+       '', SW_HIDE, ewWaitUntilTerminated, Code);
+  RawA := '';
+  if not LoadStringFromFile(OutFile, RawA) then
+    Exit;
+  Raw := RawA;
+  Acc := '';
+  Count := 0;
+  P := Pos(#10, Raw);
+  while (P > 0) and (Count < 3) do
+  begin
+    Line := Trim(Copy(Raw, 1, P - 1));
+    Raw := Copy(Raw, P + 1, Length(Raw));
+    Name := CsvField(Line, 0);
+    Pid := CsvField(Line, 1);
+    if (Name <> '') and (Pid <> '') then
+    begin
+      if Acc <> '' then
+        Acc := Acc + ', ';
+      Acc := Acc + Name + ' (PID ' + Pid + ')';
+      Inc(Count);
+    end;
+    P := Pos(#10, Raw);
+  end;
+  Result := Acc;
+end;
+
+function WhoHolds(const Path: String): String;
+var
+  Base, OutFile: String;
+begin
+  Result := '';
+  Base := ExtractFileName(Path);
+  if Base = '' then
+    Exit;
+  OutFile := ExpandConstant('{tmp}\errasynth-fx-inuse.csv');
+  Result := ScanTasklist('/m "' + Base + '"', OutFile);
+  if (Result = '') and (LowerCase(ExtractFileExt(Base)) = '.exe') then
+    Result := ScanTasklist('/fi "imagename eq ' + Base + '"', OutFile);
+  Log('WhoHolds ' + Base + ' -> [' + Result + ']');
 end;
 
 // The FX payload's own names carry a space, and they are spelled exactly as the
@@ -404,13 +514,18 @@ end;
 // and leaves the wizard up, so this is a retry, not a restart of Setup.
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  Held: String;
+  Held, Who: String;
 begin
   NeedsRestart := False;
   Result := '';
   Held := HeldPluginFile();
-  if Held <> '' then
-    Result := FmtMessage(CustomMessage('InUseBody'), [Held]);
+  Log('PrepareToInstall: held=[' + Held + ']');
+  if Held = '' then
+    Exit;
+  Result := FmtMessage(CustomMessage('InUseBody'), [Held]);
+  Who := WhoHolds(Held);
+  if Who <> '' then
+    Result := Result + #13#10#13#10 + FmtMessage(CustomMessage('InUseWho'), [Who]);
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
