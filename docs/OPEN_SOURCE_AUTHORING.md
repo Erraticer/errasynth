@@ -215,6 +215,7 @@ python tools/errasynth_update_probe.py --out <临时目录>
 - **内部文档的处置**：§2.4 的路径清单，选 (a) 挪 `_notes/` 还是 (b) 改占位符，需拍板。
 
 ### 8.2 已经做完（核实过，不要重复）
+- ✅ 公开前用户名清理（2026-12-12）：公开快照里 5 行/4 文件含本机用户名与工作树绝对路径，已改为 `git rev-parse --show-toplevel` 与匿名 uid——`docs/FX_PLUGIN_PLAN.md:317`、`docs/HANDOFF_TRANSCRIBE.md:407/478`、`docs/MACOS_HANDOFF_FRIEND.md:329`、`pack-macos-source.sh:49`。私有 main `bbe0e35`、公开快照 `9aef5fe`；复核 `git grep -iE "weixi|C:/Users/" <ref>` 仅剩 `Source/ui/AiPage.h:4673` 的 `C:/Users/me/` 占位符（示例文本，非真用户名）。
 - ✅ 公开镜像落地（2026-12-10，erra 决策 1(c)）：`errasynth-public` 源快照 `3a93ef3`，无历史；私有仓 rewrite（原决策 1b）由此不再是公开阻塞项。
 - ✅ onnxruntime 版本口径（2026-12-12）：`third_party/onnxruntime/README.md:5` 从 1.23.2 改为 **1.31.0**——实测 DLL `1.31.0.20261008`、头 `ORT_API_VERSION=31` 一致；MIT 许可 + `LICENSE` 在库，再分发合规。
 - ✅ 干净 clone configure 复测（2026-12-12，HEAD `b4482ac`，`D:/eop/cfg_clean2`）：exit=0、0 CMake Error、VST2 降级消息在、无 `ErraSynth_VST:` 目标；编出的 Standalone exe 过 852/874 验收。
