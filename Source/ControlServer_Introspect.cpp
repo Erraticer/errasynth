@@ -11,6 +11,7 @@
 #include "ControlServerInternal.h"
 #include "PluginProcessor.h"
 #include "ui/UiSettings.h"           // the editor preferences (settings command)
+#include "erra_build_stamp.h"        // ERRA_VERSION: what this build calls itself
 
 #include "FxpImporter.h"             // the library command reads foreign presets
 #include "FxpVitalConverter.h"       // .wav -> vital wavetable JSON for loads
@@ -43,7 +44,12 @@ juce::String ControlServer::handleIntrospect (const Json& request, const Json& e
     {
         Json b;
         b["app"] = "ErraSynth";
-        b["version"] = "0.4.0";
+        // ERRA_VERSION comes from the generated build stamp, i.e. the same
+        // number the settings page and the update check compare against. It
+        // used to be a literal here, which meant a 0.4.1 binary told every
+        // client it was 0.4.0 - and the acceptance run prints this field, so
+        // the lie showed up as "version=0.4.0" next to controls=852.
+        b["version"] = ERRA_VERSION;
         b["pid"] = currentProcessId();
         b["port"] = port;
         b["preset"] = processor.engine().getPresetName().toStdString();
