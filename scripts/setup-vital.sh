@@ -57,9 +57,15 @@ fail() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 [ -f "$PATCH_FILE" ]      || fail "missing patch file $PATCH_FILE"
 command -v patch >/dev/null || fail "the 'patch' tool is not on PATH"
 
+# Count both populations: `^--- a/` is a file the patch edits, `--- /dev/null`
+# is a file it creates. Counting only the first undercounts the patch (0.4.1's
+# had 8 created files) and makes the printed total disagree with a reader who
+# counts headers in the file.
 patched_files=$(grep -c '^--- a/' "$PATCH_FILE" || true)
+added_files=$(grep -c '^--- /dev/null' "$PATCH_FILE" || true)
+all_files=$((patched_files + added_files))
 say "vital snapshot : $SRC"
-say "patch file     : $PATCH_FILE  ($patched_files files)"
+say "patch file     : $PATCH_FILE  ($all_files files: $patched_files modified, $added_files created)"
 say "target         : $DST"
 say ""
 
@@ -100,7 +106,7 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
     cp -r "$SRC/src" "$SCRATCH/src"
     ( cd "$SCRATCH" && patch -p1 --dry-run --silent < "$PATCH_FILE" ) \
         || fail "the patch does not apply cleanly to $SRC"
-    say "OK: all $patched_files files patch cleanly."
+    say "OK: all $all_files files apply cleanly ($patched_files modified, $added_files created)."
     [ -d "$DST" ] && say "note: $DST exists; it will only be rebuilt with --force"
     exit 0
 fi
@@ -122,7 +128,7 @@ cp -r "$SRC/src" "$DST/src"
 # CMake globs only src/, but third_party carries headers vital includes.
 [ -d "$SRC/third_party" ] && cp -r "$SRC/third_party" "$DST/third_party"
 
-say "applying $patched_files patches ..."
+say "applying $all_files file diffs ($patched_files modified, $added_files created) ..."
 ( cd "$DST" && patch -p1 --silent < "$PATCH_FILE" ) || fail "patch failed; $DST is now half-built, rerun with --force"
 
 # A patch that landed partially is worse than no patch at all, so verify that the

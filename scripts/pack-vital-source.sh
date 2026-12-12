@@ -69,9 +69,20 @@ esac
 VERSION=$(grep -m1 -E '^project\(ErraSynth VERSION' "$ROOT/CMakeLists.txt" \
           | sed -E 's/.*VERSION ([0-9][^ )]*).*/\1/')
 [ -n "$VERSION" ] || fail "cannot read the version from CMakeLists.txt"
-COMMIT=$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)
+# The commit named in the archive must be the one the BINARIES were built from,
+# not whatever HEAD happens to be when the archive is packed. Those coincided by
+# luck on 0.4.1 (packing happened before the next commit); the moment a docs
+# commit lands first, HEAD names a tree no binary ever came from. Override it.
+COMMIT="${ERRA_SOURCE_COMMIT:-$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)}"
 PATCH_SHA=$(sha256sum "$PATCH_FILE" | cut -d' ' -f1)
-PATCH_FILES=$(grep -c '^--- a/' "$PATCH_FILE" || true)
+# Two populations, and the difference bit: a plain `grep -c '^--- a/'` counts
+# only the files the patch edits, silently dropping the ones it CREATES
+# (`--- /dev/null`). 0.4.1's patch had 8 such files and the archive said
+# "74 files", so a recipient counting headers found 82 and could not tell which
+# number was wrong.
+PATCH_CHANGED=$(grep -c '^--- a/' "$PATCH_FILE" || true)
+PATCH_ADDED=$(grep -c '^--- /dev/null' "$PATCH_FILE" || true)
+PATCH_FILES=$((PATCH_CHANGED + PATCH_ADDED))
 
 # Same algorithm as setup-vital.sh: every file under src/, sorted by path,
 # hashed into a manifest, manifest hashed again. Kept in step by construction -
@@ -83,7 +94,7 @@ fingerprint() {
 }
 
 say "vital snapshot : $SRC"
-say "patch          : $PATCH_FILE ($PATCH_FILES files, sha256 ${PATCH_SHA:0:12}...)"
+say "patch          : $PATCH_FILE ($PATCH_FILES files = $PATCH_CHANGED modified + $PATCH_ADDED added, sha256 ${PATCH_SHA:0:12}...)"
 say "errasynth      : $VERSION @ $COMMIT"
 
 FINGERPRINT=$(fingerprint "$SRC")
@@ -145,7 +156,7 @@ ErraSynth itself is GPLv3; its own source lives at
 | Path | What it is |
 |---|---|
 | \`vital-src/\` | Unmodified upstream **mtytel/vital** snapshot that ErraSynth patches at build time. A plain tree, not a git checkout. |
-| \`patches/vital-errasynth.patch\` | The ErraSynth fork patch: **$PATCH_FILES files**, applies with \`patch -p1\` against the snapshot. sha256 \`$PATCH_SHA\`. |
+| \`patches/vital-errasynth.patch\` | The ErraSynth fork patch: **$PATCH_FILES files** ($PATCH_CHANGED modified, $PATCH_ADDED created), applies with \`patch -p1\` against the snapshot. sha256 \`$PATCH_SHA\`. |
 | \`scripts/setup-vital.sh\` | The single command that turns \`vital-src/\` + patch into the tree the build compiles. |
 | \`vital-src/LICENSE\` | vital's own licence (GNU GPL v3). |
 
