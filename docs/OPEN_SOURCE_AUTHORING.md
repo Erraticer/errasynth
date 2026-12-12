@@ -215,6 +215,7 @@ python tools/errasynth_update_probe.py --out <临时目录>
 - **内部文档的处置**：§2.4 的路径清单，选 (a) 挪 `_notes/` 还是 (b) 改占位符，需拍板。
 
 ### 8.2 已经做完（核实过，不要重复）
+- ✅ **vital 对应源码归档（2026-12-12，GPLv3 §6）**：`scripts/pack-vital-source.sh` 产出 `errasynth-vital-source-<ver>.tar.gz`（9.3 MB）。内容 = 未改动 vital 快照（指纹 `15c2bb7b…`）+ `patches/vital-errasynth.patch`（74 文件）+ `scripts/setup-vital.sh` + 自动生成的 README。**四道自校验**：快照指纹、`--verify-snapshot`、补丁重放（188 个 fork marker）、与 `D:/vital/src` 逐文件比对（14 文件仅 CRLF/LF 差异，内容 0 差异）。省掉 `third_party/firebase_cpp_sdk/{libs,frameworks}`（136 MB 预编译平台二进制，不参与插件构建，README 里写明来源）。`pack-release.sh` 新增 `ERRA_VITAL_SOURCE_URL`，填了之后包的 `SOURCE.md` 直接指向该资产——**不填仍是老写法（一个打不出来的补丁），发版时别忘了设置**。
 - ✅ 公开前用户名清理（2026-12-12）：公开快照里 5 行/4 文件含本机用户名与工作树绝对路径，已改为 `git rev-parse --show-toplevel` 与匿名 uid——`docs/FX_PLUGIN_PLAN.md:317`、`docs/HANDOFF_TRANSCRIBE.md:407/478`、`docs/MACOS_HANDOFF_FRIEND.md:329`、`pack-macos-source.sh:49`。私有 main `bbe0e35`、公开快照 `9aef5fe`；复核 `git grep -iE "<local-username>|C:/Users/" <ref>` 仅剩 `Source/ui/AiPage.h:4673` 的 `C:/Users/me/` 占位符（示例文本，非真用户名）。
 - ✅ 公开镜像落地（2026-12-10，erra 决策 1(c)）：`errasynth-public` 源快照 `3a93ef3`，无历史；私有仓 rewrite（原决策 1b）由此不再是公开阻塞项。
 - ✅ onnxruntime 版本口径（2026-12-12）：`third_party/onnxruntime/README.md:5` 从 1.23.2 改为 **1.31.0**——实测 DLL `1.31.0.20261008`、头 `ORT_API_VERSION=31` 一致；MIT 许可 + `LICENSE` 在库，再分发合规。

@@ -82,6 +82,14 @@ the same name). Windows keeps the default `D:/vital` because MAX_PATH truncates
 the obj file names ninja derives from these paths; macOS has no such limit and
 gets `../vital`.
 
+vital publishes no tags, so the snapshot cannot be named by revision — only by
+the content fingerprint `setup-vital.sh --verify-snapshot` recomputes. Source
+releases therefore carry `errasynth-vital-source-<version>.tar.gz`: the exact
+snapshot, the patch and the setup script in one archive that rebuilds the tree
+the binaries were compiled from (GPLv3 §6). `scripts/pack-vital-source.sh`
+produces and self-verifies it; it needs no `vital-src` of your own because the
+archive already contains one.
+
 ### The VST2 build needs headers this repo cannot ship
 
 `CMakeLists.txt` asks for VST2 on Windows only, but the VST2 interface headers
@@ -105,7 +113,7 @@ Source/ui/       the ErraSynth editor — four pages, FX pedals, AI chat
 resources/       editor assets, compiled in as BinaryData
 tools/           CLI + MCP clients for the control interface
 patches/         the 14 vital fork patches, and why each exists
-scripts/         setup-vital.sh
+scripts/         setup-vital.sh, pack-vital-source.sh
 sync-build.sh    install the built plugin
 LICENSE          GPLv3 — covers the whole product
 ```

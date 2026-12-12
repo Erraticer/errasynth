@@ -580,6 +580,17 @@ by the GPLv3 to make the corresponding source available to you - ask them, or
 use the contact that came with the folder."
 fi
 
+# vital is the one dependency a recipient cannot reconstruct from instructions:
+# it publishes no tags and no releases, so "upstream plus our patch" names no
+# revision anyone can fetch. When the release carries the archive built by
+# scripts/pack-vital-source.sh, point at it instead of at a patch with no tree.
+VITAL_HOW="the vital project by Matt Tytel, plus \`patches/vital-errasynth.patch\` from this repo (apply with \`scripts/setup-vital.sh\`)"
+if [ -n "${ERRA_VITAL_SOURCE_URL:-}" ]; then
+  VITAL_HOW="attached to this release: \`$ERRA_VITAL_SOURCE_URL\` — the unmodified
+vital snapshot, the fork patch and the setup script, i.e. the exact tree this
+build compiled (built by \`scripts/pack-vital-source.sh\`)"
+fi
+
 cat > "$DIR/SOURCE.md" <<EOF
 # Source for this build
 
@@ -609,7 +620,7 @@ also needs the components below, which are deliberately not committed here:
 
 | Component | Why it is missing | Where to get it |
 |---|---|---|
-| vital (engine) | upstream, GPLv3 | the vital project by Matt Tytel, plus \`patches/vital-errasynth.patch\` from this repo (apply with \`scripts/setup-vital.sh\`) |
+| vital (engine) | upstream, GPLv3 | $VITAL_HOW |
 | JUCE 8.0.6 | vendored next to the project, not inside it | the JUCE repository, tag 8.0.6 |
 | wasmtime 49.0.1 static lib | \`*.lib\` is gitignored, 84 MB | see \`third_party/wasmtime/README.md\` for the exact upstream zip |
 | VST2 SDK headers | Steinberg forbids redistribution | supply your own; only needed for the VST2 format |
