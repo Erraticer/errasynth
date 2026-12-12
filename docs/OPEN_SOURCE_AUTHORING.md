@@ -219,11 +219,17 @@ python tools/errasynth_update_probe.py --out <临时目录>
 - **内部文档的处置**：§2.4 的路径清单，选 (a) 挪 `_notes/` 还是 (b) 改占位符，需拍板。
 
 ### 8.2 已经做完（核实过，不要重复）
-- ✅ **0.4.1 安装包出厂（2026-12-12，commit `0ee938d`）**：`releases/ErraSynth_Setup_v0.4.1_0ee938d.exe`（36.7 MB，sha256 `5faa185d…`）、`releases/ErraSynth_FX_Setup_v0.4.1_0ee938d.exe`（23.4 MB，sha256 `de480b1e…`）；payload `releases/ErraSynth_v0.4.1_0ee938d_2026-12-12/`（211 MB）。`site/build.py --check` 恢复通过（此前因只有 0.4.0 包而硬失败）。payload 内 Standalone 过 `_acceptance.py`：852/874、`version=0.4.1`、检3 PASS。
+- ✅ **GitHub Release v0.4.1 已建（2026-12-12 20:11）**：`Erraticer/errasynth` 私有库，
+  id `479444846`，挂 tag `v0.4.1`（对象 `38a3b11` → `66f8017`），三个资产：两个 Setup +
+  `errasynth-vital-source-0.4.1.tar.gz`（9,738,204 B，sha256 `db28f2e8…`）。正文副本在
+  `docs/release-notes/v0.4.1.md`，改正文时两边一起改。本机没有 `gh`，走 REST；
+  `C:\Windows\System32\curl.exe` 是 Schannel，**不带 `--ssl-no-revoke` 必报吊销检查失败**。
+- ✅ **0.4.1 安装包出厂（2026-12-12，commit `0ee938d`）**：`releases/ErraSynth_Setup_v0.4.1_0ee938d.exe`（36.7 MB，sha256 `88477839…`）、`releases/ErraSynth_FX_Setup_v0.4.1_0ee938d.exe`（23.4 MB，sha256 `2527a9db…`）；payload `releases/ErraSynth_v0.4.1_0ee938d_2026-12-12/`（211 MB）。`site/build.py --check` 恢复通过（此前因只有 0.4.0 包而硬失败）。payload 内 Standalone 过 `_acceptance.py`：852/874、`version=0.4.1`、检3 PASS。
+  - **这两个哈希是最终包**。17:55 那批（`5faa185d…`/`de480b1e…`，只读探针误报版）与 18:56/19:27 两批都已作废并删除；`D:/eop/errasynth-0.4.1-installers.sha256` 曾经指向作废的那批，2026-12-12 20:15 已重算。**凡是「先打包再改 .iss 重打」的流程，校验清单必须最后再算一次。**
 - ⚠️→✅ **打包陷阱：gitignored 的模型是 per-worktree 的**（已修，2026-12-12）。`pack-release.sh` 从 `$SRC_TREE/resources/models/basic_pitch.onnx` 取模型，而 `resources/models/*.onnx` 被 gitignore——**每个 worktree 各有一份拷贝，新 worktree 里没有**。缺它时原来的行为是 `WARNING: transcribe deps missing` + **exit 0**，包里静默少 19 MB onnxruntime.dll + 模型，TRANSCRIBE 变成不报错的死页（实测打出过 24.4 MB 的坏包，正常应 37 MB）。现在改成**创建 release 目录之前**就 `exit 1` 并打印修法，逃生口 `ERRA_ALLOW_NO_TRANSCRIBE=1`（要故意发残包时才用）。判据仍可看包体积：synth ~37 MB / FX ~23 MB。
 - ⚠️→✅ **验收只有 synth 的期望值**（已修，2026-12-12）。`_acceptance.py` 原来硬写 `WANT_CONTROLS=852`，拿它验 FX 恒 FAIL：FX 实测 **749/874**（TRANSCRIBE 参数在 `#if !ERRA_FX_ONLY` 里；0.4.0 的 FX 也是 749/874，不是回归）。现在按被测二进制名自动选期望值（`wants_for()`，`ErraSynth FX.exe` → `WANT_CONTROLS_FX=749`），摘要里会打印 `product=FX|synth`，两边都能真 FAIL。
 - ✅ **控制口 hello 的版本号（2026-12-12）**：`Source/ControlServer_Introspect.cpp:46` 原来是字面量 `"0.4.0"`，所以 0.4.1 的二进制会对每个客户端自称 0.4.0——`_acceptance.py` 会把这一项打印出来，于是验收摘要里出现 `version=0.4.0` 与 `controls=852` 并列，看着像装机版是旧的。改为 `ERRA_VERSION`（`erra_build_stamp.h`，与设置页、更新检查同一个数）。**排错提示**：判断装机版新旧要读二进制里的 `ERRA_BUILD_STAMP`/`ERRA_GIT_COMMIT` 字符串或 `C:/osb/generated/erra_build_stamp.h`，不要信 hello 的版本（本次修之前）。
-- ✅ **vital 对应源码归档（2026-12-12，GPLv3 §6）**：`scripts/pack-vital-source.sh` 产出 `errasynth-vital-source-<ver>.tar.gz`（9.3 MB）。内容 = 未改动 vital 快照（指纹 `15c2bb7b…`）+ `patches/vital-errasynth.patch`（74 文件）+ `scripts/setup-vital.sh` + 自动生成的 README。**四道自校验**：快照指纹、`--verify-snapshot`、补丁重放（188 个 fork marker）、与 `D:/vital/src` 逐文件比对（14 文件仅 CRLF/LF 差异，内容 0 差异）。省掉 `third_party/firebase_cpp_sdk/{libs,frameworks}`（136 MB 预编译平台二进制，不参与插件构建，README 里写明来源）。`pack-release.sh` 新增 `ERRA_VITAL_SOURCE_URL`，填了之后包的 `SOURCE.md` 直接指向该资产——**不填仍是老写法（一个打不出来的补丁），发版时别忘了设置**。
+- ✅ **vital 对应源码归档（2026-12-12，GPLv3 §6）**：`scripts/pack-vital-source.sh` 产出 `errasynth-vital-source-<ver>.tar.gz`（9.3 MB）。内容 = 未改动 vital 快照（指纹 `15c2bb7b…`）+ `patches/vital-errasynth.patch`（82 文件 = 74 改 + 8 新增；原文档写 74 是只数了 `^--- a/`，2026-12-12 修正）+ `scripts/setup-vital.sh` + 自动生成的 README。**四道自校验**：快照指纹、`--verify-snapshot`、补丁重放（188 个 fork marker）、与 `D:/vital/src` 逐文件比对（14 文件仅 CRLF/LF 差异，内容 0 差异）。省掉 `third_party/firebase_cpp_sdk/{libs,frameworks}`（136 MB 预编译平台二进制，不参与插件构建，README 里写明来源）。`pack-release.sh` 新增 `ERRA_VITAL_SOURCE_URL`，填了之后包的 `SOURCE.md` 直接指向该资产——**不填仍是老写法（一个打不出来的补丁），发版时别忘了设置**。
 - ✅ 公开前用户名清理（2026-12-12）：公开快照里 5 行/4 文件含本机用户名与工作树绝对路径，已改为 `git rev-parse --show-toplevel` 与匿名 uid——`docs/FX_PLUGIN_PLAN.md:317`、`docs/HANDOFF_TRANSCRIBE.md:407/478`、`docs/MACOS_HANDOFF_FRIEND.md:329`、`pack-macos-source.sh:49`。私有 main `bbe0e35`、公开快照 `9aef5fe`；复核 `git grep -iE "<local-username>|C:/Users/" <ref>` 仅剩 `Source/ui/AiPage.h:4673` 的 `C:/Users/me/` 占位符（示例文本，非真用户名）。
 - ✅ 公开镜像落地（2026-12-10，erra 决策 1(c)）：`errasynth-public` 源快照 `3a93ef3`，无历史；私有仓 rewrite（原决策 1b）由此不再是公开阻塞项。
 - ✅ onnxruntime 版本口径（2026-12-12）：`third_party/onnxruntime/README.md:5` 从 1.23.2 改为 **1.31.0**——实测 DLL `1.31.0.20261008`、头 `ORT_API_VERSION=31` 一致；MIT 许可 + `LICENSE` 在库，再分发合规。
@@ -240,6 +246,12 @@ python tools/errasynth_update_probe.py --out <临时目录>
 - ✅ 2026-12-06 又归档 27 份：`guides/` 全部 19 个 + 根目录 8 个 `WS_E_*`（本机路径最密集的一批），移进 `_notes/guides/` 与 `_notes/ws-e/`。连同许可随包修复（`pack-release.sh` 补 onnxruntime MIT、`build-macos.sh` 补 MiSans SIL）。§2.4 的清单与引用已同步更新。
 
 ### 8.3 公开后再做（现在做了没用）
+- **公开侧 `v0.4.1` 的 tag 与 Release 还没建**，而两个安装包里的 `SOURCE.md` 已经把 vital
+  对应源码指到 `https://github.com/Erraticer/errasynth-public/releases/download/v0.4.1/errasynth-vital-source-0.4.1.tar.gz`
+  ——**在公开镜像转 public 并建好那个 Release 之前，这条链接是 404**。转公开是这条链的闸门。
+  同时 `SOURCE.md` 的「How to get it」还是「没记录公开下载地址，问你拿到这份的人」，
+  因为打包时没有 `ERRA_SOURCE_URL`（项目自己的源码地址，等 `repo_url` 定下来才能填）。
+- Windows CI 干净 clone 构建（当前无任何 CI 配置）。
 - ✅ **2026-12-10 已解决，且不再等开源**：检查更新的主源改成我们自己的
   `https://errasynth.pages.dev/version.json`（`site/build.py` 生成、`site/deploy.py` 上传），
   兜底是 `api.github.com/repos/Erraticer/errasynth-public/releases/latest`。自己的静态文件
