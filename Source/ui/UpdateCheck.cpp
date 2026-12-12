@@ -119,8 +119,20 @@ namespace
     juce::String hostPortOf (juce::String entry)
     {
         entry = entry.trim();
-        entry = entry.fromFirstOccurrenceOf ("=", false, false);   // "http=host:port"
-        entry = entry.fromFirstOccurrenceOf ("://", false, false); // "host:port"
+
+        //  Explicit index checks, not fromFirstOccurrenceOf: that one returns an
+        //  EMPTY string when the separator is absent (juce_String.cpp:1591),
+        //  while upTo/fromLast return the whole string - so the obvious
+        //  "strip the scheme if there is one" spelling turns "127.0.0.1:7897"
+        //  into "", and the diagnosis silently reports nothing.
+        const int equals = entry.indexOfChar ('=');
+        if (equals >= 0)
+            entry = entry.substring (equals + 1);          // "http=host:port"
+
+        const int scheme = entry.indexOf ("://");
+        if (scheme >= 0)
+            entry = entry.substring (scheme + 3);          // "http://host:port"
+
         return entry.trim();
     }
 
