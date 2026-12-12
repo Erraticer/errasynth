@@ -21,6 +21,7 @@ worktree**：tools/ 与本线 `_build.txt` 都取自本线，不会误用主 che
 
 三件套 = 本项目验收铁律，缺一不可（每步改完构建都要跑）:
   检1 引擎完整性   hello.controls == 852  且  hello.engineParams == 874
+                   （FX 产品是 749 / 874 —— 按被测二进制名自动选期望值，见 WANT_CONTROLS_FX）
   检2 预设往返     _fxp_save_test.py 输出 RESULT: PASS（22/22）
   检3 构建洁净     _build.txt 末行含 exit=0；全文 0 个 error C / error LNK；
                    且（出现过 Linking **或** ninja 报 no work to do）—— 见 check_build() 注释
@@ -110,6 +111,27 @@ BUILDLOG = os.environ.get("ERRA_BUILD_LOG") or os.path.join(REPO, "_build.txt")
 WANT_CONTROLS = 852
 WANT_ENGINE_PARAMS = 874
 
+# FX 是同一个引擎的第二个产品，不是同一份二进制的别名：TRANSCRIBE 整页在
+# `#if !ERRA_FX_ONLY` 里（ErraSynthEditor.cpp / PluginProcessor.h），所以它没有
+# 那批参数的控制口。实测（0.4.1，commit 0ee938d）：FX = 749 / 874；
+# 对照 0.4.0 的 FX 也是 749 / 874 ⇒ 不是这次改动掉下来的，是产品的固有差异
+# （852 − 749 = 103 个控制口就是 TRANSCRIBE 那一组）。
+# engineParams 两边相同：静态参数表在引擎里，不随 UI 页的编译开关变。
+#
+# 为什么要单列而不是"FX 就不查"：拿 852 去套 FX 会稳定报 FAIL，人被训练成
+# "FX 的 FAIL 可以忽略"，那 FX 真的掉了参数时也没人看得见。
+WANT_CONTROLS_FX = 749
+
+# hello 不报产品名（两边都是 app="ErraSynth"），所以从二进制文件名判断：
+# 安装后的名字是 "ErraSynth FX.exe" / "ErraSynth FX.vst3"（install-vst.sh 与
+# pack-installer.sh 都用这个），独立版构建产物也是同一个名字。
+def wants_for(exe):
+    """(<期望 controls>, <产品标签>) —— FX 有自己的一组期望值。"""
+    base = os.path.basename(exe).lower()
+    if " fx" in base or "fx_" in base:
+        return WANT_CONTROLS_FX, "FX"
+    return WANT_CONTROLS, "synth"
+
 # _fxp_save_test.py 的 CHECKS 项数。改了该脚本的 CHECKS 就要同步改这里。
 EXPECTED_FXP_CHECKS = 22
 
@@ -175,13 +197,15 @@ def check_engine(exe, osx):
 
         controls = h.get("controls")
         engine = h.get("engineParams")
-        ok = (controls == WANT_CONTROLS and engine == WANT_ENGINE_PARAMS)
-        detail = "controls=%s engineParams=%s version=%s" % (
-            controls, engine, h.get("version"))
+        want_controls, product = wants_for(exe)
+        ok = (controls == want_controls and engine == WANT_ENGINE_PARAMS)
+        detail = "controls=%s engineParams=%s version=%s product=%s" % (
+            controls, engine, h.get("version"), product)
         if not ok:
             why = []
-            if controls != WANT_CONTROLS:
-                why.append("controls 期望 %d 实测 %s" % (WANT_CONTROLS, controls))
+            if controls != want_controls:
+                why.append("controls 期望 %d 实测 %s（%s）" % (
+                    want_controls, controls, product))
             if engine != WANT_ENGINE_PARAMS:
                 why.append("engineParams 期望 %d 实测 %s" % (WANT_ENGINE_PARAMS, engine))
             return False, detail, "；".join(why)

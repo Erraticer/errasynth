@@ -95,6 +95,38 @@ for f in "$ART/VST3/ErraSynth.vst3/Contents/x86_64-win/ErraSynth.vst3" \
   [ -f "$f" ] || { echo "MISSING artefact: $f (build first)"; exit 1; }
 done
 
+# ---- transcribe deps, checked before anything is written --------------------
+#  TRANSCRIBE stays a dead tab without these, and a dead tab reports no error
+#  anywhere - the user just sees a page that does nothing. Measured 2026-12-12:
+#  this used to be a WARNING with exit 0, so a 24 MB package (instead of 37 MB)
+#  shipped with no onnxruntime.dll and no model, and nothing failed.
+#
+#  Why it goes missing so easily: `resources/models/*.onnx` is gitignored, so
+#  every worktree has its own copy of the model and a fresh worktree has none.
+#  Packing from such a worktree is the normal case, not the exotic one.
+#
+#  Checked HERE, before the release folder is created, because exiting later
+#  would leave a half-written folder behind and the next run refuses to
+#  overwrite it ("same version + commit + day built twice?").
+ORT_DLL="$SRC_TREE/third_party/onnxruntime/lib/onnxruntime.dll"
+MODEL="$SRC_TREE/resources/models/basic_pitch.onnx"
+if [ ! -f "$ORT_DLL" ] || [ ! -f "$MODEL" ]; then
+  if [ "${ERRA_ALLOW_NO_TRANSCRIBE:-0}" != "1" ]; then
+    echo "REFUSING to pack: TRANSCRIBE deps are missing from '$SRC_TREE'." >&2
+    echo "  ort:   $ORT_DLL  $([ -f "$ORT_DLL" ] && echo '(ok)' || echo '(MISSING)')" >&2
+    echo "  model: $MODEL  $([ -f "$MODEL" ] && echo '(ok)' || echo '(MISSING, gitignored)')" >&2
+    echo >&2
+    echo "  The model is gitignored, so each worktree has its own copy. Take one" >&2
+    echo "  from a worktree that has it, then pack again:" >&2
+    echo "    cp <other-worktree>/resources/models/basic_pitch.onnx resources/models/" >&2
+    echo "  Expected package size with it: ~37 MB (synth). Without: ~24 MB." >&2
+    echo "  To ship a knowingly crippled package anyway: ERRA_ALLOW_NO_TRANSCRIBE=1" >&2
+    exit 1
+  fi
+  echo "WARNING: transcribe deps missing AND ERRA_ALLOW_NO_TRANSCRIBE=1 -"
+  echo "         this package cannot transcribe. Product ships broken on purpose."
+fi
+
 # VST3 ships as the standard bundle, not as a bare file. A bare .vst3 is legal
 # (Vital ships one) but the plugin looks for its factory Modules/ next to the
 # binary it was loaded from: as a bare file in Common Files\VST3\ that lookup
@@ -299,8 +331,9 @@ fi
 #
 # Added 2026-10-24, the day the page started working: until then nothing here
 # carried them, and a packaged build could not transcribe at all.
-ORT_DLL="$SRC_TREE/third_party/onnxruntime/lib/onnxruntime.dll"
-MODEL="$SRC_TREE/resources/models/basic_pitch.onnx"
+# $ORT_DLL and $MODEL were resolved and checked before the release folder was
+# created (see "transcribe deps, checked before anything is written"). They are
+# copied here because this is the point where the format folders exist.
 if [ -f "$ORT_DLL" ] && [ -f "$MODEL" ]; then
   for d in "VST3/ErraSynth.vst3/Contents/x86_64-win" "VST" "Standalone"; do
     cp "$ORT_DLL" "$DIR/$d/onnxruntime.dll"
@@ -309,9 +342,9 @@ if [ -f "$ORT_DLL" ] && [ -f "$MODEL" ]; then
   done
   echo "transcribe deps: onnxruntime.dll + models/basic_pitch.onnx"
 else
-  echo "WARNING: transcribe deps missing - package will not transcribe"
+  echo "WARNING: transcribe deps vanished between the check and this copy"
   echo "         ort:   $ORT_DLL"
-  echo "         model: $MODEL  (gitignored; see resources/models/README.md)"
+  echo "         model: $MODEL"
 fi
 
 # ---- factory characters ------------------------------------------------------
