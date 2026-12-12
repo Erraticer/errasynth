@@ -240,13 +240,22 @@ Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"; \
 ; leaving English as the fallback, so a missing translation is a visible blank
 ; instead of a silently English string in a Chinese wizard.
 [Messages]
-; The stock WelcomeLabel2 says "close all other applications", which is advice
-; nobody follows because it does not say why. It says why here, and names the
-; one program that actually blocks this install. This is the only page every
-; user reads before anything is written, so the warning lives here rather than
-; in README.txt, which is opened after the fact if at all.
-english.WelcomeLabel2=This will install [name/ver] on your computer.%n%nIf a DAW or host currently has ErraSynth loaded in a project, save that project and close the host before continuing. A loaded plug-in keeps its own files open, and Setup stops rather than replace a file a running program is holding - it will name the file when it does.%n%nClosing other applications is still worth doing.
-chinesesimplified.WelcomeLabel2=[name/ver] 将安装到你的电脑上。%n%n如果某个宿主（DAW）正在工程里加载着 ErraSynth，请先保存那个工程并关闭宿主，再继续。加载中的插件会一直占用它自己的文件，Setup 不会强行替换一个被程序占着的文件，而是停下来告诉你是哪一个。%n%n继续之前关闭其他程序仍然是个好习惯。
+; ReadyLabel2a, not WelcomeLabel2. Two separate reasons, both measured:
+;
+;  * Inno's DisableWelcomePage defaults to yes, so there is no welcome page and
+;    WelcomeLabel2 is a message no user ever sees. The built wizard's first page
+;    is the licence.
+;  * The key is spelled ReadyLabel2a / ReadyLabel2b in Inno 6.7 - plain
+;    ReadyLabel2 gets "Message name not recognized" as a compile warning and is
+;    silently dropped. a is the variant with a Back button, b the one without;
+;    both carry the warning so neither path loses it.
+;
+; The last page before the Install button cannot be skipped, which is what makes
+; it the right place for this: the user still has one click in which to go back.
+english.ReadyLabel2a=Click Install to continue with the installation, or click Back if you want to review or change any settings.%n%nIf a DAW or host has ErraSynth loaded in a project, save that project and close the host first. Setup stops rather than replace a file a running program is holding, and it will name the file when it does.
+chinesesimplified.ReadyLabel2a=点击「安装」继续此安装程序。如果您想重新查看或修改任何设置，点击「上一步」。%n%n如果有宿主（DAW）正在工程里加载着 ErraSynth，请先保存那个工程并关闭宿主。Setup 不会强行替换被程序占着的文件 —— 遇到这种情况会停下来，并告诉你是哪一个。
+english.ReadyLabel2b=Click Install to continue with the installation.%n%nIf a DAW or host has ErraSynth loaded in a project, save that project and close the host first. Setup stops rather than replace a file a running program is holding, and it will name the file when it does.
+chinesesimplified.ReadyLabel2b=点击「安装」继续此安装程序。%n%n如果有宿主（DAW）正在工程里加载着 ErraSynth，请先保存那个工程并关闭宿主。Setup 不会强行替换被程序占着的文件 —— 遇到这种情况会停下来，并告诉你是哪一个。
 
 [CustomMessages]
 english.DesktopIconTask=Create a desktop shortcut for the standalone app

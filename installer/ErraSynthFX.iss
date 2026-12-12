@@ -107,11 +107,13 @@ Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"; \
     LicenseFile: "LICENCE-NOTICE.zh-CN.txt"
 
 [Messages]
-; Same wording as the synth's wizard, for the same reason: the stock line says
-; "close all other applications" and nobody follows advice that does not say
-; why. A host with FX loaded in a project is what actually blocks this install.
-english.WelcomeLabel2=This will install [name/ver] on your computer.%n%nIf a DAW or host currently has ErraSynth FX loaded in a project, save that project and close the host before continuing. A loaded plug-in keeps its own files open, and Setup stops rather than replace a file a running program is holding - it will name the file when it does.%n%nClosing other applications is still worth doing.
-chinesesimplified.WelcomeLabel2=[name/ver] 将安装到你的电脑上。%n%n如果某个宿主（DAW）正在工程里加载着 ErraSynth FX，请先保存那个工程并关闭宿主，再继续。加载中的插件会一直占用它自己的文件，Setup 不会强行替换一个被程序占着的文件，而是停下来告诉你是哪一个。%n%n继续之前关闭其他程序仍然是个好习惯。
+; ReadyLabel2a/b, for the same measured reasons as the synth's wizard (see
+; ErraSynth.iss): Inno disables the welcome page by default, and the key lost
+; its plain name in Inno 6.7. This is the last page before Install.
+english.ReadyLabel2a=Click Install to continue with the installation, or click Back if you want to review or change any settings.%n%nIf a DAW or host has ErraSynth FX loaded in a project, save that project and close the host first. Setup stops rather than replace a file a running program is holding, and it will name the file when it does.
+chinesesimplified.ReadyLabel2a=点击「安装」继续此安装程序。如果您想重新查看或修改任何设置，点击「上一步」。%n%n如果有宿主（DAW）正在工程里加载着 ErraSynth FX，请先保存那个工程并关闭宿主。Setup 不会强行替换被程序占着的文件 —— 遇到这种情况会停下来，并告诉你是哪一个。
+english.ReadyLabel2b=Click Install to continue with the installation.%n%nIf a DAW or host has ErraSynth FX loaded in a project, save that project and close the host first. Setup stops rather than replace a file a running program is holding, and it will name the file when it does.
+chinesesimplified.ReadyLabel2b=点击「安装」继续此安装程序。%n%n如果有宿主（DAW）正在工程里加载着 ErraSynth FX，请先保存那个工程并关闭宿主。Setup 不会强行替换被程序占着的文件 —— 遇到这种情况会停下来，并告诉你是哪一个。
 
 [CustomMessages]
 english.DesktopIconTask=Create a desktop shortcut for the standalone app
