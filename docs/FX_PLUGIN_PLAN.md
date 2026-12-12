@@ -314,7 +314,7 @@ P0 不通过就不要进 P1，先解决（很可能就是 §2.6 的链接顺序�
 
 ```bash
 # 仓库（注意不是 D:/errasynth，那是装机落点）
-R=/c/Users/weixi/WorkBuddy/2026-09-23-20-46-20/serum-synth/opensynth
+R="$(git rev-parse --show-toplevel)"
 
 # 参数面：134 / 874，以及 MORE 里那 23 个效果参数叫什么
 cd $R/tools && python -c "

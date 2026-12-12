@@ -404,7 +404,7 @@ transcribe: ...
 EOF
 
 # 2) 合并进 main（main 被主工作树占用，去那边 merge）
-cd "/c/Users/weixi/WorkBuddy/2026-09-23-20-46-20/serum-synth/opensynth"
+cd "$(git rev-parse --show-toplevel)"
 git merge --no-ff ws/sample2midi -m "Merge branch 'ws/sample2midi'"
 
 # 3) 回分支快进对齐
@@ -475,7 +475,7 @@ python scripts/_acceptance.py --skip-fxp     # 快速版
 1. **`third_party/wasmtime/lib/wasmtime.lib`（81 MB）和 `third_party/vst2sdk/pluginterfaces`
    被 gitignore 排除**。新建工作树后冷配置会直接失败。从主树拷：
    ```bash
-   SRC="/c/Users/weixi/WorkBuddy/2026-09-23-20-46-20/serum-synth/opensynth"
+   SRC="$(git rev-parse --show-toplevel)"
    cp -r "$SRC/third_party/wasmtime/lib" /d/errasynth-ws/sample2midi/third_party/wasmtime/
    cp -r "$SRC/third_party/vst2sdk/pluginterfaces" /d/errasynth-ws/sample2midi/third_party/vst2sdk/
    ```
