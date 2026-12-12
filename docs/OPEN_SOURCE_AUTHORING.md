@@ -88,7 +88,7 @@
 ### 2.4 本机绝对路径：已归档最密集的一批，残留的是运行期真值
 **已处理（2026-12-06）**：`guides/` 下 19 个历史工作文档、根目录 8 个 `WS_E_*` 工作单已整体挪进被 gitignore 的 `_notes/`（`.gitignore:142` 已排除），不再入库。这批是本机路径最密集的部分（合计 200+ 处命中），含 2026-10-04 的两份审计报告。
 
-**仍留在 tracked 文件里的**（不要盲目替换，多数是运行期真值）：
+**仍留在 tracked 文件里的**（不要盲目替换，多数是运行期真值）——2026-12-12 实测：`docs/` 下 10 个文件、共 36 行命中 `D:/vital`/`C:/osb`/`D:/errasynth`：
 - `docs/AGENT_PITFALLS.md:617`、`docs/AI_AGENT_KNOWLEDGE.md:6`、`docs/AI_GUIDANCE_DESIGN.md:590`、`docs/FX_PLUGIN_PLAN.md:130`、`docs/G1_PHAS_VORTEX.md:413` 等 agent 方法论文档——互相引用、新任务要读，故保留；
 - `README.md:81` 的 `D:/vital` 是刻意的短路径（MAX_PATH 规避），改了破坏构建；
 - `tools/` 117 处、`scripts/` 66 处多是探针里的 exe/构建树路径，改了破坏验收；
@@ -110,7 +110,7 @@
 |---|---|---|
 | **VST2 头不可入库** | README 构建说明承诺三格式，干净 clone 只有两格式 | 换"自动检测 + 降级说明"（已实现于 `CMakeLists.txt:53-62`），不要改 gitignore 放行头 |
 | **wasmtime 二进制不可入库** | 干净 clone 无 `lib/wasmtime.lib`，configure FATAL | 换"获取脚本 + SHA256 + README 指路"，不要提交 84 MB 的 `.lib` |
-| **历史大对象仍可达** | 仓库虽小（HEAD 树最大是 19 MB 的 onnxruntime.dll），但 `git rev-list --objects --all` 能翻出 89 MB 的 `crepe_model.onnx` | 真要抹掉得 rewrite 历史（filter-repo），**高风险、需 erra 拍板**；公开前至少要知情 |
+| **历史大对象仍可达** | 仓库虽小（HEAD 树最大是 19 MB 的 onnxruntime.dll），但 `git rev-list --objects --all` 能翻出 89 MB 的 `crepe_model.onnx` | 公开镜像走**源快照**（`errasynth-public`，`3a93ef3`，无历史）即规避；私有仓抹除需 rewrite 历史（filter-repo），**高风险、需 erra 拍板** |
 | **对外口径 852/874** | README 写 772，与 `scripts/_acceptance.py:110-111` 真值冲突 | 以脚本为准改 README（`README.md:40`），不要反过来把文档口径降到 772 |
 | **两处 VST2 门控同步** | 改了合成器没改 FX，FX 目标在缺头树上 configure 失败 | 两处一起改、两棵树都验（§4.2） |
 
@@ -210,11 +210,14 @@ python tools/errasynth_update_probe.py --out <临时目录>
 ## 8. 已知未决 / 已做事项（别再做一遍）
 
 ### 8.1 冲突待拍板
-- **历史 89 MB `crepe_model.onnx`**：HEAD 树已移除（`resources/models/` 只剩 `README.md`），但 `git rev-list --objects --all` 仍可取回。是否 rewrite 历史，等 erra 定。
-- **`onnxruntime.dll`（19 MB）仍 tracked**：这是 HEAD 树里最大的文件（`git ls-tree -r -l HEAD` 可见）。公开会把它一起交出去——但它是 Apache/MIT 类许可的第三方库，需确认随附许可（当前 `third_party/onnxruntime/LICENSE` 在仓库）。
+- **历史 89 MB `crepe_model.onnx`**：HEAD 树已移除（`resources/models/` 只剩 `README.md`），私有仓历史里仍可取回。**但公开镜像 `errasynth-public` 是源快照（`3a93ef3`，2026-12-10），无历史，本项已不构成公开阻塞**；私有仓要不要 rewrite 只剩"本地体积 + 26 worktree 善后成本"的账（方案与 Phase 0 快照见 `_notes/phase0-20261207-2122/`）。
+- **`onnxruntime.dll`（19 MB）仍 tracked**：MIT 许可、`third_party/onnxruntime/LICENSE` 在库，再分发合规；版本口径已于 2026-12-12 按实测修正（DLL `1.31.0.20261008`、头 `ORT_API_VERSION=31`，原 README 误写 1.23.2）。
 - **内部文档的处置**：§2.4 的路径清单，选 (a) 挪 `_notes/` 还是 (b) 改占位符，需拍板。
 
 ### 8.2 已经做完（核实过，不要重复）
+- ✅ 公开镜像落地（2026-12-10，erra 决策 1(c)）：`errasynth-public` 源快照 `3a93ef3`，无历史；私有仓 rewrite（原决策 1b）由此不再是公开阻塞项。
+- ✅ onnxruntime 版本口径（2026-12-12）：`third_party/onnxruntime/README.md:5` 从 1.23.2 改为 **1.31.0**——实测 DLL `1.31.0.20261008`、头 `ORT_API_VERSION=31` 一致；MIT 许可 + `LICENSE` 在库，再分发合规。
+- ✅ 干净 clone configure 复测（2026-12-12，HEAD `b4482ac`，`D:/eop/cfg_clean2`）：exit=0、0 CMake Error、VST2 降级消息在、无 `ErraSynth_VST:` 目标；编出的 Standalone exe 过 852/874 验收。
 - ✅ README 数字口径（2026-12-06）：`README.md:40` 从 772 改为 **874 host parameters**——该行说的是"a DAW can automate"，按 `docs/PRODUCT_BRIEF.md:53` 的口径定义（"想说宿主能自动化多少才用 874"）取 874；复核命令 §4.1 已过。
 - ✅ 干净 clone configure 实测（2026-12-06，§4.2）：`D:/eop/cfg_clean`（本地 clone + 手放 wasmtime.lib、无 VST2 头）configure exit=0、0 个 CMake Error、降级消息在（`cfg_clean_cfg.log:27`），build.ninja 有 Standalone/VST3、无 `ErraSynth_VST:` 目标，并直接编出 Standalone exe；该 exe 过 `_acceptance.py`：controls=852、engineParams=874。
 - ✅ VST2 自动门控（合成器 + FX 两处，`CMakeLists.txt:53-62`/`CMakeLists.txt:1238`），干净 clone 能 configure。

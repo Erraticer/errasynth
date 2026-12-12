@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Version | 1.23.2 (win-x64, CPU execution provider only) |
+| Version | 1.31.0 (win-x64, CPU execution provider only) |
 | Licence | **MIT** — see `LICENSE` |
 | Upstream | <https://github.com/microsoft/onnxruntime> |
 | What is here | `include/` (the C API headers the build compiles against) and `lib/onnxruntime.dll` (18 MB, the runtime itself) |
