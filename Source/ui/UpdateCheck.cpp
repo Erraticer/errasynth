@@ -27,8 +27,11 @@ namespace
         banner in UpdateCheck.h), and it runs the same parse and the same
         comparison as the network one so a green test there means something.
     */
-    juce::String readAddress (const juce::String& address, juce::String& why)
+    juce::String readAddress (const juce::String& address, juce::String& why,
+                              bool& gotReply)
     {
+        gotReply = false;
+
         if (! address.startsWithIgnoreCase ("http://")
             && ! address.startsWithIgnoreCase ("https://"))
         {
@@ -38,6 +41,7 @@ namespace
                 why = "the file named by ERRA_SYNTH_UPDATE_URL is not there";
                 return {};
             }
+            gotReply = true;   // a local file answers or it does not exist; no network in it
             return f.loadFileAsString();
         }
 
@@ -58,6 +62,10 @@ namespace
             why = "the server did not answer";
             return {};
         }
+
+        //  Bytes came back, so the network works and anything that went wrong
+        //  from here is about the content. getStatusCode() is filled in by then.
+        gotReply = true;
 
         const auto text = stream->readEntireStreamAsString();
 
@@ -83,6 +91,104 @@ namespace
 
         return text;
     }
+
+    /** What Windows is set to send every request through, and whether anything
+        answers there.
+
+        This exists because of one measured failure (2026-12-12, erra's machine):
+        ProxyEnable=1 with ProxyServer=127.0.0.1:7897 and no proxy process
+        running. Every request failed before a byte came back, and the only thing
+        on screen was a red CHECK FAILED - which reads as "the plugin is broken"
+        rather than "your proxy is off". The two causes are indistinguishable
+        from inside a socket, and only one of them is fixable in five seconds, so
+        the failure names the one it can prove.
+
+        It cannot route around it: JUCE opens WinINET with
+        INTERNET_OPEN_TYPE_PRECONFIG (juce_Network_windows.cpp), which takes the
+        proxy from these same settings, and exposes no per-request override. A
+        check that cannot get out through a dead proxy can only say why.
+    */
+    struct ProxyGuess
+    {
+        bool configured = false;
+        bool answering  = false;
+        juce::String spec;      // "host:port", as Windows spells it
+    };
+
+#if JUCE_WINDOWS
+    juce::String hostPortOf (juce::String entry)
+    {
+        entry = entry.trim();
+        entry = entry.fromFirstOccurrenceOf ("=", false, false);   // "http=host:port"
+        entry = entry.fromFirstOccurrenceOf ("://", false, false); // "host:port"
+        return entry.trim();
+    }
+
+    ProxyGuess probeWindowsProxy()
+    {
+        ProxyGuess guess;
+
+        const juce::String key ("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows"
+                                "\\CurrentVersion\\Internet Settings");
+
+        if (juce::WindowsRegistry::getValue (key + "\\ProxyEnable", "0").getIntValue() == 0)
+            return guess;
+
+        const auto spec = juce::WindowsRegistry::getValue (key + "\\ProxyServer", {}).trim();
+        if (spec.isEmpty())
+            return guess;   // auto-detect with no fixed server: nothing to name
+
+        //  "http=a:1;https=b:2" is the shape Windows writes when the two differ.
+        //  https is the one this check needs, http is the next best answer.
+        juce::String chosen;
+        for (const auto& part : juce::StringArray::fromTokens (spec, ";", ""))
+        {
+            const auto p = part.trim();
+            if (p.isEmpty() || p.startsWithIgnoreCase ("socks"))
+                continue;
+
+            if (p.contains ("="))
+            {
+                const auto scheme = p.upToFirstOccurrenceOf ("=", false, false);
+                if (scheme.equalsIgnoreCase ("https"))
+                {
+                    chosen = hostPortOf (p);
+                    break;
+                }
+                if (scheme.equalsIgnoreCase ("http") && chosen.isEmpty())
+                    chosen = hostPortOf (p);
+            }
+            else
+            {
+                chosen = hostPortOf (p);
+                break;
+            }
+        }
+
+        const auto host = chosen.upToLastOccurrenceOf (":", false, false).trim();
+        const int port = chosen.fromLastOccurrenceOf (":", false, false).getIntValue();
+
+        if (host.isEmpty() || port <= 0)
+            return guess;   // configured, but not in a shape we can dial
+
+        guess.configured = true;
+        guess.spec = host + ":" + juce::String (port);
+
+        //  A TCP connect is the honest test: the proxy answering on its port is
+        //  exactly what "the proxy is running" means. Short timeout, because this
+        //  runs on a worker thread after the check has already failed and must
+        //  not add a second wait to it.
+        juce::StreamingSocket socket;
+        guess.answering = socket.connect (host, port, 800);
+        socket.close();
+
+        return guess;
+    }
+#else
+    //  Only Windows is diagnosed: it is where the failure was seen, and where a
+    //  system-wide proxy is written down in a place that can be read.
+    ProxyGuess probeWindowsProxy() { return {}; }
+#endif
 
     juce::Array<int> versionNumbers (juce::String v)
     {
@@ -232,7 +338,10 @@ Result fetch (const juce::String& current)
     const bool overridden = std::getenv ("ERRA_SYNTH_UPDATE_URL") != nullptr;
 
     juce::String whyFile;
-    const auto file = readAddress (versionJsonUrl(), whyFile);
+    bool fileReplied = false;
+    const auto file = readAddress (versionJsonUrl(), whyFile, fileReplied);
+
+    bool apiReplied = false;
 
     if (file.isNotEmpty())
     {
@@ -250,7 +359,7 @@ Result fetch (const juce::String& current)
     if (! overridden)
     {
         juce::String whyApi;
-        const auto api = readAddress (releasesApiUrl(), whyApi);
+        const auto api = readAddress (releasesApiUrl(), whyApi, apiReplied);
 
         if (api.isNotEmpty())
         {
@@ -270,6 +379,26 @@ Result fetch (const juce::String& current)
     Result r;
     r.state = Result::State::failed;
     r.detail = why.isNotEmpty() ? why : juce::String ("no answer");
+
+    //  Neither address produced a byte: that is a network-level failure, and the
+    //  proxy is the usual reason on a Windows machine where the check used to
+    //  work. Say which one it was, in words a user can act on - "the server did
+    //  not answer" is true and useless. Nothing is replaced when a source did
+    //  reply (a 404, an HTML page): those are answers, and they are already
+    //  described precisely.
+    if (! overridden && ! fileReplied && ! apiReplied)
+    {
+        const auto proxy = probeWindowsProxy();
+
+        if (proxy.configured)
+            r.detail = proxy.answering
+                ? "no answer - Windows routes this through the proxy " + proxy.spec
+                      + ", which is running but did not deliver it"
+                : "no answer - Windows routes this through the proxy " + proxy.spec
+                      + ", and nothing is running there (start it, or turn the proxy off"
+                        " in Windows settings)";
+    }
+
     return r;
 }
 
