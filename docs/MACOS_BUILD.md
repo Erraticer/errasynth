@@ -23,7 +23,7 @@
 **什么不能动**：
 
 - `patches/vital-errasynth.patch` —— `build-macos.sh:179-184` 靠它生成引擎树，删了包直接废。
-- 环境包里的 `JUCE/` —— **不是上游 JUCE**，带一个 fork 补丁；`build-macos.sh:105-109` 会硬拦上游版。
+- 环境包里的 `JUCE/` —— **不是上游 JUCE**，是 8.0.6 加 `patches/juce-errasynth.patch`（3 文件）。`build-macos.sh` 只在目录缺失时才拦，**装的是上游版不会拦，会静默编过去**：三笔行为（VST3 MIDI CC 白名单、非 ASCII 名称的 UTF-8 解码、teardown 修复）全丢，而编译不报错。
 - 别往包里塞 `vst3sdk/` —— 零引用、498 MB 死重量，见 `build-macos.sh:17-19`。
 
 ---
@@ -286,7 +286,7 @@ $99/年买的不是「能不能用」，而是「用户要不要动手」。
 | 现象 | 真因 | 处置 |
 |---|---|---|
 | `ERROR: This script builds the macOS plugin and only runs on macOS` | 在非 Mac 上跑了 | 正常拦截，见 `build-macos.sh:70-73` |
-| `JUCE is missing from <root>/JUCE` | 用的是上游 JUCE 或没解压全 | 要带 fork 补丁的那份，`build-macos.sh:105-109` |
+| `JUCE is missing from <root>/JUCE` | 用的是上游 JUCE 或没解压全 | 要带 fork 补丁的那份（`patches/juce-errasynth.patch`，3 文件 6 笔） |
 | configure 阶段报找不到 `libwasmtime.a` | 第 3 段下载失败/被截断 | 加 `ERRA_WASMTIME_MIRROR` 重跑；检查 `$ROOT/.wasmtime-dl/` |
 | 编译报 `algorithm: No such file or directory` 且**全项目同时挂** | 工具链/环境问题，**不是代码问题** | 先确认 `xcode-select -p` 有输出 |
 | 链接报 SSE 相关符号 | ARM64 上误定义了 `__SSE2__` | 检查 `CMakeLists.txt:523-527` 的 `if(MSVC)` 守卫是否还在 |

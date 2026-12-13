@@ -118,6 +118,103 @@ index c095690..3a8b9a7 100644
      }
  
      void sendIntMessage (const char* idTag, const Steinberg::int64 value)
+diff --git a/modules/juce_core/text/juce_String.cpp b/modules/juce_core/text/juce_String.cpp
+index d85cfd3..8df1d35 100644
+--- a/modules/juce_core/text/juce_String.cpp
++++ b/modules/juce_core/text/juce_String.cpp
+@@ -153,6 +153,33 @@ public:
+         return dest;
+     }
+ 
++    //  OpenSynth fork: stock JUCE decoded a non-ASCII byte here as one Latin-1
++    //  code point (String(const char*) -> CharPointer_ASCII), and asserted in
++    //  debug that the buffer is ASCII, because "there is no way to know the
++    //  encoding". This project does know: every narrow literal is compiled with
++    //  /utf-8, and the char* buffers that reach a String constructor (JSON
++    //  fields, control-port requests, error text) carry UTF-8 bytes by
++    //  contract. Measured 2026-12-06: Chinese literals built through this path
++    //  came out double-encoded before the change. Pure ASCII keeps the stock
++    //  fast path; anything above 0x7f decodes as UTF-8.
++    static CharPointerType createFrom8Bit (const char* const t)
++    {
++        if (t == nullptr || t[0] == '\0'
++            || CharPointer_ASCII::isValidString (t, std::numeric_limits<int>::max()))
++            return createFromCharPointer (CharPointer_ASCII (t));
++
++        return createFromCharPointer (CharPointer_UTF8 (t));
++    }
++
++    static CharPointerType createFrom8Bit (const char* const t, const size_t maxChars)
++    {
++        if (t == nullptr || t[0] == '\0' || maxChars == 0
++            || CharPointer_ASCII::isValidString (t, (int) juce::jmin<size_t> (maxChars, (size_t) std::numeric_limits<int>::max())))
++            return createFromCharPointer (CharPointer_ASCII (t), maxChars);
++
++        return createFromCharPointer (CharPointer_UTF8 (t), maxChars);
++    }
++
+     static CharPointerType createFromFixedLength (const char* const src, const size_t numChars)
+     {
+         auto dest = createUninitialisedBytes (numChars * sizeof (CharType) + sizeof (CharType));
+@@ -304,51 +331,16 @@ int String::getReferenceCount() const noexcept
+ }
+ 
+ //==============================================================================
++//  OpenSynth fork: both 8-bit constructors route through createFrom8Bit()
++//  above - pure ASCII keeps the stock Latin-1-free fast path, and a buffer
++//  carrying bytes above 0x7f is decoded as UTF-8 instead of one code point
++//  per byte. The stock jasserts ("cannot know the encoding") are gone with
++//  the Latin-1 decoding, because here the encoding is known by contract.
+ String::String (const char* const t)
+-    : text (StringHolderUtils::createFromCharPointer (CharPointer_ASCII (t)))
+-{
+-    /*  If you get an assertion here, then you're trying to create a string from 8-bit data
+-        that contains values greater than 127. These can NOT be correctly converted to unicode
+-        because there's no way for the String class to know what encoding was used to
+-        create them. The source data could be UTF-8, ASCII or one of many local code-pages.
+-
+-        To get around this problem, you must be more explicit when you pass an ambiguous 8-bit
+-        string to the String class - so for example if your source data is actually UTF-8,
+-        you'd call String (CharPointer_UTF8 ("my utf8 string..")), and it would be able to
+-        correctly convert the multi-byte characters to unicode. It's *highly* recommended that
+-        you use UTF-8 with escape characters in your source code to represent extended characters,
+-        because there's no other way to represent these strings in a way that isn't dependent on
+-        the compiler, source code editor and platform.
+-
+-        Note that the Projucer has a handy string literal generator utility that will convert
+-        any unicode string to a valid C++ string literal, creating ascii escape sequences that will
+-        work in any compiler.
+-    */
+-    jassert (t == nullptr || CharPointer_ASCII::isValidString (t, std::numeric_limits<int>::max()));
+-}
++    : text (StringHolderUtils::createFrom8Bit (t)) {}
+ 
+ String::String (const char* const t, const size_t maxChars)
+-    : text (StringHolderUtils::createFromCharPointer (CharPointer_ASCII (t), maxChars))
+-{
+-    /*  If you get an assertion here, then you're trying to create a string from 8-bit data
+-        that contains values greater than 127. These can NOT be correctly converted to unicode
+-        because there's no way for the String class to know what encoding was used to
+-        create them. The source data could be UTF-8, ASCII or one of many local code-pages.
+-
+-        To get around this problem, you must be more explicit when you pass an ambiguous 8-bit
+-        string to the String class - so for example if your source data is actually UTF-8,
+-        you'd call String (CharPointer_UTF8 ("my utf8 string..")), and it would be able to
+-        correctly convert the multi-byte characters to unicode. It's *highly* recommended that
+-        you use UTF-8 with escape characters in your source code to represent extended characters,
+-        because there's no other way to represent these strings in a way that isn't dependent on
+-        the compiler, source code editor and platform.
+-
+-        Note that the Projucer has a handy string literal generator utility that will convert
+-        any unicode string to a valid C++ string literal, creating ascii escape sequences that will
+-        work in any compiler.
+-    */
+-    jassert (t == nullptr || CharPointer_ASCII::isValidString (t, (int) maxChars));
+-}
++    : text (StringHolderUtils::createFrom8Bit (t, maxChars)) {}
+ 
+ String::String (const wchar_t* const t)      : text (StringHolderUtils::createFromCharPointer (castToCharPointer_wchar_t (t))) {}
+ String::String (const CharPointer_UTF8  t)   : text (StringHolderUtils::createFromCharPointer (t)) {}
 diff --git a/modules/juce_gui_basics/native/accessibility/juce_Accessibility_windows.cpp b/modules/juce_gui_basics/native/accessibility/juce_Accessibility_windows.cpp
 index 9fa451f..2df95e7 100644
 --- a/modules/juce_gui_basics/native/accessibility/juce_Accessibility_windows.cpp
