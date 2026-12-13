@@ -75,11 +75,11 @@ public:
     //
     //  So the card is also kept alive on purpose. The control thread touches its
     //  mtime every kCardHeartbeatSeconds, and each start() sweeps cards that
-    //  have gone quiet for longer than kCardStaleSeconds. Deleting a card whose
-    //  instance is merely frozen - a debugger break, a laptop suspend - cannot
-    //  strand it: that instance's next tick sees the file missing and writes it
-    //  back, which is why the sweep does not need to ask the OS whether a pid
-    //  is alive (a recycled pid would answer yes for a stranger anyway).
+    //  have gone both quiet for longer than kCardStaleSeconds and whose port no
+    //  longer answers. Both halves are needed: an instance running a build older
+    //  than this heartbeat never writes again while being perfectly alive, and
+    //  deleting its card takes a live plugin off the map. Asking the port rather
+    //  than the pid is also why a recycled pid cannot matter here.
     static constexpr int kCardHeartbeatSeconds = 10;
     static constexpr int kCardStaleSeconds = 90;
 
@@ -93,6 +93,11 @@ public:
     // one stopped. The Python side prunes the same folder in parallel and far
     // faster; this is the net for when nothing Python is running.
     static constexpr int kCardSweepMax = 100;
+
+    // Ceiling on cards *examined* per launch, each of which costs a read and a
+    // loopback connect. Without it a folder of thousands would still be walked
+    // in full every launch even when none of it was deletable.
+    static constexpr int kCardExamMax = 500;
 
     // Delete the cards of instances that stopped heartbeating. Runs on the
     // control thread, never on the caller's: a folder that has accumulated
