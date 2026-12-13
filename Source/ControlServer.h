@@ -104,7 +104,10 @@ public:
     // thousands of them deletes at ~26 ms per file on Windows (roaming profile
     // plus the antivirus filter driver), which is not something to hold a
     // plugin's construction for. Returns how many were removed.
-    static int pruneStaleCards();
+    //
+    // A member rather than a static because the sweep has to know which port it
+    // is listening on: a card claiming that port can only be a leftover.
+    int pruneStaleCards();
 
     // Env var override for the base port, so a second copy of the synth can be
     // told to stay out of the way.

@@ -573,6 +573,18 @@ int ControlServer::pruneStaleCards()
         if (! parsed.is_discarded())
             cardPort = parsed.value ("port", 0);
 
+        //  A card claiming the port this very instance is listening on cannot
+        //  describe anyone else: one port has one listener, and that is us. It
+        //  used to be refreshed by the probe below - a card saying 9765 probed
+        //  9765, got our own answer, and was kept alive forever. That is how the
+        //  2500-card pile on port 9765 would have survived its own sweep.
+        if (cardPort > 0 && cardPort == port)
+        {
+            if (card.deleteFile())
+                ++removed;
+            continue;
+        }
+
         if (cardPort > 0 && portAnswers (cardPort))
         {
             //  Alive but not heartbeating: keep it findable by refreshing it on
