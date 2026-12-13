@@ -35,6 +35,20 @@ READ_TIMEOUT = 20.0
 # gives up at 320 s), so it needs a far longer read window than ordinary calls.
 GENERATE_TIMEOUT = 330.0
 
+# Transcription decodes a whole file before answering: 30 s of audio costs about
+# 0.2 s, but a three-minute one is a different order, so it cannot share the 20 s
+# ordinary window either.
+TRANSCRIBE_TIMEOUT = 300.0
+
+# The wire protocol this client understands. The server sends its own number in
+# `hello`, and nothing used to read it, so a plugin that grew a protocol 2 would
+# have been driven with protocol 1 assumptions - silently, and wrongly: a
+# request that means one thing to the client and another to the server cannot be
+# detected from a well-formed reply. A higher number is refused rather than
+# guessed at; a missing one is accepted, because a build that predates the field
+# is exactly what an older client already knows how to talk to.
+PROTOCOL_VERSION = 1
+
 # Discovery only ever talks to loopback, and it may have to rule out a port that
 # answers nothing at all. 2.0s is right for a deliberate call to an instance we
 # already believe in; it is far too long to spend per candidate port while
@@ -93,7 +107,11 @@ class NotFound(ErraSynthError):
 _CODE_HINTS = (
     ("unknown control", "UNKNOWN_CONTROL"),
     ("unknown cmd", "UNKNOWN_COMMAND"),
-    ("no such file", "NOT_FOUND"),
+    #  The plugin words this family several ways - "no such file", "no such
+    #  wavetable", "no such preset", "no such folder in library". One prefix
+    #  covers them all, and a new one added on the C++ side does not have to be
+    #  taught to this table before it reads as NOT_FOUND.
+    ("no such ", "NOT_FOUND"),
     ("has no folder", "NOT_FOUND"),
     ("already exists", "ALREADY_EXISTS"),
     ("missing '", "BAD_ARGUMENT"),
@@ -502,12 +520,33 @@ def connect(port: int | None = None, pid: int | None = None, index: int = 0) -> 
 
 
 class Client:
+    """One instance's port.
+
+    Every call opens its own TCP connection, so a Client may be shared across
+    threads: there is no socket to interleave, and two calls in flight are two
+    independent connections. That is what lets the MCP server dispatch a slow
+    `generate` on one worker while another answers `list_parameters`.
+
+    The server itself is single-threaded (it dispatches one request at a time on
+    its own tick), so calls aimed at the same instance queue inside the plugin;
+    calls aimed at different instances really do run together.
+    """
+
     def __init__(self, port: int = DEFAULT_PORT):
         self.port = port
 
     # ---- plumbing ----
-    def call(self, **request) -> dict:
-        reply = _talk(self.port, request, timeout=READ_TIMEOUT)
+    def call(self, timeout: float = READ_TIMEOUT, **request) -> dict:
+        """Send one request and raise on `ok:false`.
+
+        `timeout` is the read window, not a wire field: no command has one, so
+        it is safe to keep it out of the request. The slow-but-ordinary commands
+        (`transcribe`) pass a longer one here rather than going through `raw`,
+        because they still want a refusal to arrive as an ErraSynthError with a
+        code - `raw` is for the one command (`generate`) whose failure reply is
+        data the caller has to read.
+        """
+        reply = _talk(self.port, request, timeout=timeout)
         if not reply.get("ok", False):
             message = reply.get("error") or "command failed"
             # A code from the plugin wins: it knows why it refused. Otherwise
@@ -538,7 +577,19 @@ class Client:
 
     # ---- convenience ----
     def hello(self) -> dict:
-        return self.call(cmd="hello")
+        """Identity, and the protocol check every connection goes through.
+
+        `get_client` calls this to revalidate a cached instance, so this is also
+        where a version mismatch is caught before any tool acts on the reply.
+        """
+        info = self.call(cmd="hello")
+        theirs = info.get("protocol")
+        if isinstance(theirs, int) and theirs > PROTOCOL_VERSION:
+            raise ErraSynthError(
+                "the plugin speaks protocol %d and this client speaks %d - "
+                "update tools/ (pip is not involved; the repo's tools/ is the client)"
+                % (theirs, PROTOCOL_VERSION), "PROTOCOL")
+        return info
 
     def schema(self, prefix: str | None = None) -> list[dict]:
         req = {"cmd": "list"}
@@ -739,6 +790,152 @@ class Client:
         if path:
             request["path"] = path
         return self.call(**request)
+
+    def export(self, wav: str, preset: str | None = None, json_path: str | None = None,
+               overwrite: bool = False, seconds: float = 2.0, note: int = 60,
+               velocity: float = 0.8, genome: dict | None = None) -> dict:
+        """Render once and write the three files that make the result portable.
+
+        `wav` is the anchor: it is the file that gets rendered, and the other two
+        are named after it unless given. `preset` defaults to the same stem with
+        `.vital`, `json_path` to `<stem>.match.json`.
+
+        Why one call and not render-then-save: a wav and a preset produced by two
+        separate calls are two chances to differ, and then the pair that was
+        delivered is not the pair that was measured. `genome` travels in the
+        sidecar because it is the one part of a match the other two files cannot
+        carry - a preset stores parameters, not which search produced them.
+
+        An existing file in any of the three is refused before rendering (pass
+        `overwrite=True` to replace), because the render is the expensive half.
+        The reply is the analysis, with `export` naming the three paths and
+        `ok:false` when the preset save failed after the wav landed.
+        """
+        request: dict = {"cmd": "export", "wav": wav,
+                         "seconds": seconds, "note": note, "velocity": velocity}
+        if preset:
+            request["preset"] = preset
+        if json_path:
+            request["json"] = json_path
+        if overwrite:
+            request["overwrite"] = True
+        if genome is not None:
+            request["genome"] = genome
+        return self.call(**request)
+
+    def library(self, action: str = "list", library: str = "errasynth",
+                path: str | None = None, slot: int | None = None,
+                name: str | None = None) -> dict:
+        """The four on-disk libraries: `serum` / `serum2` / `vital` / `errasynth`.
+
+        action=list         folders and files at `path` (default: the root)
+        action=wavetables   every table under `path`, relative to the library
+                            root, capped at 300 with our own `.errawt` first -
+                            the same strings `wavetable_load` takes back
+        action=wavetable_load  load `path` (relative to the root) into
+                            `slot` 0-2; `.errawt` / `.vitaltable` / `.wav`
+                            (2048-sample frames) all read
+        action=wavetable_save  write `slot` out as `.errawt` under `name`
+                            (default: the table's own name); returns `rel`, the
+                            relative form `wavetable_load` consumes
+        action=preset_read  a compact summary of one foreign preset
+
+        Paths are resolved piece by piece under the root and `..` is refused,
+        so an outside path cannot be named. The absolute path a save returns is
+        not loadable; use its `rel`.
+        """
+        request: dict = {"cmd": "library", "action": action, "library": library}
+        if path is not None:
+            request["path"] = path
+        if slot is not None:
+            request["slot"] = slot
+        if name is not None:
+            request["name"] = name
+        return self.call(**request)
+
+    def sample(self, action: str = "info", path: str | None = None,
+               first_key: int | None = None, max_keys: int | None = None,
+               sensitivity: float | None = None, force: bool | None = None,
+               one_per_sound: bool | None = None,
+               sound_merge_db: float | None = None) -> dict:
+        """One audio file in, either a measurement or a playable zone kit.
+
+        action=info      level, pitch, length, stereo and the analyser's notes
+        action=roots     every sample root the strip offers, with file counts
+        action=zones     the zone table as the engine holds it (the read-back
+                         that proves a slice landed), plus bank/sample version
+        action=slice     cut `path` into a kit starting at `first_key` (36=C1),
+                         at most `max_keys` keys; `sensitivity` moves the onset
+                         line, `force` is the page's "cut anyway", and
+                         `one_per_sound` folds repeated hits onto one key
+        action=selftest  run the analyser's own eight cases
+
+        `zones` exists because slice's reply says what it *built*: a writer that
+        reports success while publishing nothing looks identical from that side.
+        """
+        request: dict = {"cmd": "sample", "action": action}
+        if path is not None:
+            request["path"] = path
+        if first_key is not None:
+            request["firstKey"] = first_key
+        if max_keys is not None:
+            request["maxKeys"] = max_keys
+        if sensitivity is not None:
+            request["sensitivity"] = sensitivity
+        if force is not None:
+            request["force"] = force
+        if one_per_sound is not None:
+            request["onePerSound"] = one_per_sound
+        if sound_merge_db is not None:
+            request["soundMergeDb"] = sound_merge_db
+        return self.call(**request)
+
+    def transcribe(self, path: str, bpm: float | None = None,
+                   max_seconds: float | None = None,
+                   start_seconds: float | None = None,
+                   merge_harmonics: bool | None = None,
+                   require_onset: bool | None = None,
+                   frame_threshold: float | None = None,
+                   onset_threshold: float | None = None,
+                   clear: bool | None = None) -> dict:
+        """Audio file in, notes onto the piano roll.
+
+        The only command that both reads a file from disk and writes the roll,
+        and the slowest ordinary one (a 3-minute file is minutes, not seconds),
+        so it gets its own read window rather than the 20 s default.
+
+        `clear` (default true on the server) replaces the roll first; pass false
+        to add to it. `bpm` anchors the grid, `max_seconds` caps how much source
+        is decoded, `start_seconds` moves the read window. The decoder overrides
+        (`merge_harmonics`, `require_onset`, `frame_threshold`,
+        `onset_threshold`) exist for reproducing the official numbers, not for
+        ordinary use.
+
+        The reply counts what landed (`notes`, `droppedOver`, `droppedFull`),
+        how long the roll now is (`lengthTicks`), and a capped `preview` of the
+        first notes so a caller can sanity-check the decode without a second
+        round trip on `pattern get`.
+        """
+        request: dict = {"cmd": "transcribe", "path": path}
+        if bpm is not None:
+            request["bpm"] = bpm
+        if max_seconds is not None:
+            request["maxSeconds"] = max_seconds
+        if start_seconds is not None:
+            request["startSeconds"] = start_seconds
+        if merge_harmonics is not None:
+            request["mergeHarmonics"] = merge_harmonics
+        if require_onset is not None:
+            request["requireOnset"] = require_onset
+        if frame_threshold is not None:
+            request["frameThreshold"] = frame_threshold
+        if onset_threshold is not None:
+            request["onsetThreshold"] = onset_threshold
+        if clear is not None:
+            request["clear"] = clear
+        #  Transcription has no upper bound in the protocol, so it does not use
+        #  the 20 s window: a long file would time out on a call that is working.
+        return self.call(timeout=TRANSCRIBE_TIMEOUT, **request)
 
     def note_on(self, note: int, velocity: float = 0.8, channel: int = 1) -> dict:
         return self.call(cmd="note", action="on", note=note, velocity=velocity, channel=channel)

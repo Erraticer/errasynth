@@ -244,6 +244,65 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--note", type=int, default=60, help="MIDI note to hold (default 60)")
     p.add_argument("--velocity", type=float, default=0.8)
 
+    p = sub.add_parser("export", parents=[common],
+                       help="render once and write wav + preset + sidecar: a portable match result")
+    p.add_argument("wav", help="where to render the audio; the other two default to this name")
+    p.add_argument("--preset", help="default: <wav stem>.vital")
+    p.add_argument("--json", dest="json_path", metavar="PATH",
+                   help="default: <wav stem>.match.json")
+    p.add_argument("--overwrite", action="store_true", help="replace existing files")
+    p.add_argument("--seconds", type=float, default=2.0)
+    p.add_argument("--note", type=int, default=60)
+    p.add_argument("--velocity", type=float, default=0.8)
+
+    p = sub.add_parser("library", parents=[common],
+                       help="the four on-disk libraries, and loading a wavetable from a script")
+    p.add_argument("action", nargs="?", default="list",
+                   choices=["list", "wavetables", "wavetable_load", "wavetable_save",
+                            "preset_read"],
+                   help="list walks folders (default); wavetables lists tables as library-relative "
+                        "paths; wavetable_load reads one into a slot; wavetable_save writes a slot "
+                        "out as .errawt; preset_read summarises a foreign preset")
+    p.add_argument("--library", default="errasynth",
+                   choices=["errasynth", "serum", "serum2", "vital"])
+    p.add_argument("--path", help="folder or file, relative to the library root")
+    p.add_argument("--slot", type=int, help="oscillator slot 0-2 (default 0)")
+    p.add_argument("--name", help="for wavetable_save: the table's name")
+
+    p = sub.add_parser("sample", parents=[common],
+                       help="measure one audio file, or cut it into a playable zone kit")
+    p.add_argument("action", nargs="?", default="info",
+                   choices=["info", "roots", "zones", "slice", "selftest"],
+                   help="info measures it (default); roots lists the sample folders; zones reads "
+                        "the zone table back; slice cuts a kit; selftest runs the analyser's cases")
+    p.add_argument("path", nargs="?", help="for info / slice: the audio file")
+    p.add_argument("--first-key", type=int, help="slice: first key (default 36 = C1)")
+    p.add_argument("--max-keys", type=int, help="slice: at most this many keys (default 64)")
+    p.add_argument("--sensitivity", type=float, help="slice: onset sensitivity (default 0.4)")
+    p.add_argument("--force", action="store_true", default=None,
+                   help="slice: cut even when the guard refuses")
+    p.add_argument("--no-one-per-sound", dest="one_per_sound", action="store_false", default=None,
+                   help="slice: one key per hit instead of one per sound")
+    p.add_argument("--sound-merge-db", type=float,
+                   help="slice: hits within this of each other count as one sound (default 4.5)")
+
+    p = sub.add_parser("transcribe", parents=[common],
+                       help="transcribe an audio file onto the piano roll (slow: decodes the file)")
+    p.add_argument("path")
+    p.add_argument("--bpm", type=float, help="grid tempo; omit to let the decoder decide")
+    p.add_argument("--max-seconds", type=float, help="cap on source seconds decoded")
+    p.add_argument("--start-seconds", type=float, help="where the read window starts")
+    p.add_argument("--clear", action="store_true", default=None,
+                   help="replace the roll first (the server's default)")
+    p.add_argument("--no-clear", dest="clear", action="store_false", default=None,
+                   help="add to the roll instead of replacing it")
+    p.add_argument("--merge-harmonics", action="store_true", default=None,
+                   help="decoder override: fold harmonics into one note")
+    p.add_argument("--require-onset", action="store_true", default=None,
+                   help="decoder override: only notes with an onset")
+    p.add_argument("--frame-threshold", type=float, help="decoder override")
+    p.add_argument("--onset-threshold", type=float, help="decoder override")
+
     p = sub.add_parser("skin", parents=[common], help="the editor's colour slots and its shape")
     p.add_argument("action", nargs="?", default="list",
                    choices=["list", "set", "style", "load", "save", "reset"],
@@ -596,6 +655,133 @@ def main(argv=None) -> int:
                          _fmt(r.get("centroidHz")), _fmt(r.get("sideToMidDb"))))
                 print("  bands dB  " + "  ".join(_fmt(b) for b in r.get("bandsDb", [])))
                 print("  fingerprint %s" % r.get("fingerprint", "?"))
+            else:
+                emit(r, False)
+
+        elif args.command == "export":
+            r = client.export(args.wav, preset=args.preset, json_path=args.json_path,
+                              overwrite=args.overwrite, seconds=args.seconds,
+                              note=args.note, velocity=args.velocity)
+            if args.human:
+                e = r.get("export") or {}
+                print("wav     %s" % e.get("wav"))
+                print("preset  %s" % (e.get("preset") or "(not saved)"))
+                print("json    %s" % e.get("json"))
+                print("level %s dB   centroid %s Hz   fingerprint %s"
+                      % (_fmt(r.get("rmsDb")), _fmt(r.get("centroidHz")), r.get("fingerprint", "?")))
+            else:
+                emit(r, False)
+            if not r.get("ok"):
+                return 3
+
+        elif args.command == "library":
+            r = client.library(args.action, library=args.library, path=args.path,
+                               slot=args.slot, name=args.name)
+            if args.human:
+                if args.action == "list":
+                    print("%s   %s" % (r.get("library"), r.get("root", "")))
+                    for d in r.get("dirs", []):
+                        print("  [dir]      %s" % d)
+                    for f in r.get("files", []):
+                        print("  %9s  %s" % (f.get("bytes"), f.get("name")))
+                elif args.action == "wavetables":
+                    print("%s: %d table(s)" % (r.get("library"), r.get("count", 0)))
+                    for t in r.get("tables", []):
+                        print("  " + t)
+                elif args.action == "wavetable_load":
+                    print("loaded %s into slot %s"
+                          % (r.get("name") or r.get("file"), r.get("slot")))
+                elif args.action == "wavetable_save":
+                    print("saved %s   slot %s\n  rel %s"
+                          % (r.get("name"), r.get("slot"), r.get("rel")))
+                else:
+                    print(json.dumps(r, indent=2, ensure_ascii=False))
+            else:
+                emit(r, False)
+
+        elif args.command == "sample":
+            if args.action in ("info", "slice"):
+                if not args.path:
+                    if args.human:
+                        print("error: %s needs a path" % args.action)
+                    else:
+                        print(json.dumps({"ok": False, "code": "BAD_ARGUMENT",
+                                          "error": "%s needs a path" % args.action}))
+                    return 2
+                if not os.path.isfile(args.path):
+                    if args.human:
+                        print("error: no such file: %s" % args.path)
+                    else:
+                        print(json.dumps({"ok": False, "code": "NOT_FOUND",
+                                          "error": "no such file: %s" % args.path}))
+                    return 3
+
+            r = client.sample(args.action, path=args.path, first_key=args.first_key,
+                              max_keys=args.max_keys, sensitivity=args.sensitivity,
+                              force=args.force, one_per_sound=args.one_per_sound,
+                              sound_merge_db=args.sound_merge_db)
+            if args.human:
+                if args.action == "info":
+                    s = r.get("sample") or r
+                    print("length %.3f s   rate %s   channels %s   level %s dB   peak %s dB"
+                          % (s.get("durationSeconds") or 0.0, s.get("sampleRate"),
+                             s.get("channels"), _fmt(s.get("rmsDb")), _fmt(s.get("peakDb"))))
+                    print("f0 %s Hz   midi %s   periodicity %s   attack %s ms   centroid %s Hz"
+                          % (_fmt(s.get("f0Hz")), s.get("midiNote"), _fmt(s.get("periodicity")),
+                             _fmt(s.get("attackMs")), _fmt(s.get("centroidHz"))))
+                    if s.get("notes"):
+                        print("  " + s["notes"])
+                elif args.action == "roots":
+                    for row in r.get("roots", []):
+                        print("  %-12s %6s files   %s"
+                              % (row.get("name"), row.get("files"), row.get("dir")))
+                    print("  generated  %s" % r.get("generatedDir", "?"))
+                elif args.action == "zones":
+                    print("%d zone(s)   bankVersion %s   sampleVersion %s"
+                          % (r.get("count", 0), r.get("bankVersion"), r.get("sampleVersion")))
+                    for z in r.get("zones", []):
+                        print("  %3d  %-24s %s-%s  root %s  gain %s"
+                              % (z.get("index"), (z.get("name") or "")[:24],
+                                 z.get("low"), z.get("high"), z.get("root"), _fmt(z.get("gain"))))
+                elif args.action == "slice":
+                    print("%d piece(s)  keys %s-%s  onsets %s  dropped %s  %.0f ms"
+                          % (r.get("pieces", 0), r.get("firstKey"), r.get("lastKey"),
+                             r.get("onsetsFound"), r.get("droppedOver"),
+                             r.get("milliseconds") or 0))
+                    if r.get("detail"):
+                        print("  " + r["detail"])
+                else:
+                    print(json.dumps(r, indent=2, ensure_ascii=False))
+            else:
+                emit(r, False)
+
+        elif args.command == "transcribe":
+            if not os.path.isfile(args.path):
+                if args.human:
+                    print("error: no such file: %s" % args.path)
+                else:
+                    print(json.dumps({"ok": False, "code": "NOT_FOUND",
+                                      "error": "no such file: %s" % args.path}))
+                return 3
+            r = client.transcribe(args.path, bpm=args.bpm, max_seconds=args.max_seconds,
+                                  start_seconds=args.start_seconds,
+                                  merge_harmonics=args.merge_harmonics,
+                                  require_onset=args.require_onset,
+                                  frame_threshold=args.frame_threshold,
+                                  onset_threshold=args.onset_threshold,
+                                  clear=args.clear)
+            if args.human:
+                print("%d note(s)  %s  bpm %s  %d ticks  %s"
+                      % (r.get("notes", 0), r.get("range", "-"), _fmt(r.get("bpm")),
+                         r.get("lengthTicks", 0),
+                         "(replaced)" if r.get("cleared") else "(added)"))
+                if r.get("droppedOver") or r.get("droppedFull"):
+                    print("  dropped: %s past the end, %s no room"
+                          % (r.get("droppedOver"), r.get("droppedFull")))
+                for n in r.get("preview", [])[:8]:
+                    print("  %s  pitch %s  start %s  len %s  vel %.2f"
+                          % (n.get("note"), n.get("pitch"), n.get("start"),
+                             n.get("length"), n.get("velocity") or 0.0))
             else:
                 emit(r, False)
 
