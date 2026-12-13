@@ -1,10 +1,11 @@
 # AI 这块的坑
 
-**给改代码的人看。** 给**运行时的模型**看的知识在 `Source/ai/skills/`，是另一个东西——
+**给读源码的人看。** 给**运行时的模型**看的知识在 `Source/ai/skills/`，是另一个东西——
 两边的读者不同，别混。
 
-这份文件之所以存在：`AiPage.h` 里有一条注释写着"see the pitfalls file"，而那个文件
-从来不存在。知识写在注释里然后丢掉，是这套东西最开始要解决的问题。
+这份文件存在的理由，是这套东西最早犯的错：`AiPage.h` 里一条注释写着
+"see the pitfalls file"，而那个文件并不存在。知识写在注释里然后丢掉，正是下面
+每一条要避免的。
 
 每条都附了症状和最小复现。没有复现的条目不要往这里加——那就是写注释然后丢掉。
 
@@ -199,15 +200,14 @@ enum 同理：`list` 报 label 字符串（`Soft Clip`、`Notch Blend`、`Bit Cr
 | 脚本 | 编译什么 | 能看到生成表吗 | 证明什么 |
 |---|---|---|---|
 | `tools/ai_provider_test.ps1` | `ai_provider_test.cpp` | ❌ | 协议层的全部决策 + **出货文档的正文**（`ERRA_SYNTH_AGENT_DIR` 钩子直读 `Source/ai`，绕过生成表）。**424 项断言** |
-| `_ws/_syntax_check_tu.py` | `ControlServer_Read.cpp` / `_Write.cpp` / `ErraSynthEditor.cpp` | ❌ | 真 include 了 `ui/AiPage.h` 的 TU 编得过 |
-| `_ws/_probe_embedded.ps1` + `_check_generated.ps1` | 真实 TU，用一次性构建树 | ✅ | **文档真的到达了一个翻译单元**（生成表这条链路本身） |
+| 单 TU 语法检查（一次性探针） | `ControlServer_Read.cpp` / `_Write.cpp` / `ErraSynthEditor.cpp` | ❌ | 真 include 了 `ui/AiPage.h` 的 TU 编得过 |
+| 内嵌探针 + 生成表检查（一次性探针） | 真实 TU，用一次性构建树 | ✅ | **文档真的到达了一个翻译单元**（生成表这条链路本身） |
 
 第 1 条**能看到文档正文但看不到生成表**，第 3 条反过来：只有第 3 条能证明
 "CMake 把 `.md` 变成了编译进 exe 的符号"。两者不可互相替代。
 
-⚠️ **别再用 `_ws/_syntax_check_aiPage.py`**：它编的那个 TU 根本不含 `AiPage.h`，走的是
-`#else` 分支，**是假通过**。真实的单 TU 检查走上面的 `_syntax_check_tu.py`，且必须传
-**真正 `#include "ui/AiPage.h"` 的 TU**（`ErraSynthEditor.cpp` 单独编也不含它）。
+⚠️ **小心"假通过"**：一个不含 `AiPage.h` 的 TU 走的是 `#else` 分支，编过了什么也没证明。
+单 TU 检查必须传**真正 `#include "ui/AiPage.h"` 的 TU**（`ErraSynthEditor.cpp` 单独编也不含它）。
 §1 之所以潜伏了那么久，部分原因就是离线断言全绿而它测的是另一条分支。
 
 ⚠️ **断言的数字要当真验收据**：第 1 条印 `checks=N pass=N fail=0`，**判据是 `N`，不是
@@ -225,8 +225,7 @@ juce_StandardHeader.h(62): fatal error C1083: 无法打开包括文件: "algorit
 ```
 
 `cl.exe` 需要 `INCLUDE` / `LIB` 环境变量，ninja 直接调 `cl.exe` 不会自己找。bash 里
-设一个分号分隔的 Windows 路径列表会被 MSYS 改写。→ 用 PowerShell 设，见
-`_ws/_build_probe.ps1`。
+设一个分号分隔的 Windows 路径列表会被 MSYS 改写。→ 用 PowerShell 设，写进一次性探针脚本。
 
 这个错误看起来像源码问题，不是。另外 `rc.exe` 不在 `INCLUDE`/`LIB` 里，CMake 的
 `TryCompile` 需要它——`$sdk\bin\$sdkv\x64` 要显式进 `PATH`，否则 configure 阶段就挂。
@@ -254,8 +253,8 @@ juce_StandardHeader.h(62): fatal error C1083: 无法打开包括文件: "algorit
 python tools/validate_agent_docs.py --params     # 文档，秒级
 python tools/verify_agent_docs.py                # 校验器自身：16 个坏 fixture，秒级
 powershell -NoProfile -ExecutionPolicy Bypass -File tools/ai_provider_test.ps1   # 协议层 + 出货文档，秒级
-powershell -NoProfile -ExecutionPolicy Bypass -File _ws/_probe_embedded.ps1      # 文档到达 TU，秒级（需 _cmake_probe 已配好）
-powershell -NoProfile -ExecutionPolicy Bypass -File _ws/_build_probe.ps1 ErraSynth   # 全量，分钟级
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/ai_provider_test.ps1   # 协议层 + 出货文档，秒级
+ninja -C <build> ErraSynth                     # 全量，分钟级（"文档到达 TU"另需一次性探针，见 §8）
 python tools/ai_tool_probe.py                    # 工具真机可达性，需插件已构建
 python tools/ai_session_probe.py                 # 会话跨重启存活，需插件已构建（有副作用，见 §12.3）
 ```
@@ -342,7 +341,7 @@ trace 里是 `adoptId: project=<id>` 而不是 `resumeLast: resuming`）。更�
 教训：需要临时状态时，第一反应应该是"给它一个自己的目录"，而不是"用完擦干净"。
 擦干净的逻辑永远会有漏网的那一份。
 
-同理，`_shot_ai.py` 这类截图脚本会留下 `_ws/*.png`，属临时产物，别提交。
+同理，截图脚本会留下临时 png，属于产物，别提交。
 
 ---
 
@@ -581,7 +580,7 @@ transpose 的量程是 96 个半音，1% = 0.96 个半音，引擎取整后**原
 一律**一格 1 个整数单位**，Ctrl ×5，Shift 无可再细因而不起作用。
 判据用 `value_scale == kIndexed || string_lookup != nullptr`，不要按参数名硬编码。
 
-**已修**（`ws/wheel-fine`）：此前 `osc_1_transpose` 一格 1.92 个半音、Shift 后 0.19 < 半个
+**已修**：此前 `osc_1_transpose` 一格 1.92 个半音、Shift 后 0.19 < 半个
 单位所以一动不动（20 格也不动）。现在它走 `wholeUnits`，一格正好 1 个半音。
 连续参数（`osc_1_phase`）照旧走比例，Shift 仍然 ×0.1。
 
@@ -614,10 +613,10 @@ PostMessage，JUCE 忽略合成 WM_*MOUSE；坐标按 `客户区宽/1060` 现算
 
 ## 19. 一棵构建树现在装两个产品 —— 两个 `_All` 互不依赖，危险在别处
 
-`C:\osb` 这类共享主树从 2026-11-22 起可能同时配置了合成器与 FX：
+一个共享主构建树从 2026-11-22 起可能同时配置了合成器与 FX：
 
 ```
-$ grep -E '^ERRA_FX_' C:/osb/CMakeCache.txt
+$ grep -E '^ERRA_FX_' <build>/CMakeCache.txt
 ERRA_FX_PLUGIN:BOOL=ON
 ERRA_FX_PROBE:BOOL=ON
 ```
@@ -634,7 +633,7 @@ ERRA_FX_PROBE:BOOL=ON
 两个 `_All` 是各自独立的 `phony`，依赖链可自查：
 
 ```
-$ grep -A1 -E '^build ErraSynth_All:' C:/osb/build.ninja
+$ grep -A1 -E '^build ErraSynth_All:' <build>/build.ninja
 build ErraSynth_All: phony ErraSynth_artefacts\Release\Standalone\ErraSynth.exe ...
 ```
 
@@ -655,7 +654,7 @@ object 不受影响。OFF 期间 FX 自己的 object 是否被复用取决于 `.
 
 **② 大面积重编来自另外两处。** 改 `ERRA_SYNTH_ENGINE_HEADER` 的取值，或改
 `VITAL_SYNTH_DIRS` 的 GLOB 字母序 ⇒ 引擎档案的裸 `#include "sound_engine.h"` 命中另一份
-头文件、整个档案重编。`84f963a` 就是这一类：实测合成器侧 `operator new` 从 `1C0h`(448)
+头文件、整个档案重编。有一笔实测就是这一类：合成器侧 `operator new` 从 `1C0h`(448)
 变 `1C8h`(456)。**动这两个变量前，先确认你要的就是全树重编。**
 
 **③ 真正的危险是「别人在编的时候 reconfigure」。** `-Configure` 会让 cmake 重写

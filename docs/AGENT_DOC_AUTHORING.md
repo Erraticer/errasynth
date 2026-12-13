@@ -118,9 +118,9 @@ version: 1
 | `type` | ✅ | 四类之一，且必须与其所在目录一致 |
 | `scope` | `reference`/`recipe` 必填 | 本文件负责的**参数前缀**列表，漂移检测的输入 |
 | `when` | ✅ | 一句话说"什么时候该加载我"。**这段进索引、进常驻 system prompt** |
-| `tools` | ⬜ | 涉及的工具，纯提示，不参与校验 |
+| `tools` | 可选 | 涉及的工具，纯提示，不参与校验 |
 | `preset` | `recipe` 必填 | 这篇配方是**哪个预设**的数（`preset: Pad - Slow Bloom`）。"预设 ↔ 配方"一一对应的另一半，由 `tools/preset_pack_check.py` 查 |
-| `version` | ⬜ | 整数，排查"这个 release 带的是哪版"时有用 |
+| `version` | 可选 | 整数，排查"这个 release 带的是哪版"时有用 |
 
 `scope` 写法：`scope: osc_1_*, osc_2_*, sample_*`，也接受 `scope: []`。
 
@@ -149,7 +149,7 @@ version: 1
 设了这个环境变量，`agent::docs()` 改读磁盘：
 
 ```bash
-export ERRA_SYNTH_AGENT_DIR=/d/errasynth-ws/agent-preset/Source/ai
+export ERRA_SYNTH_AGENT_DIR=$PWD/Source/ai
 ```
 
 按目录 mtime 失效，改完文件直接重开 AI 页就能看到。**只有设了它才付出代价**——解析目录、stat 文件——生产路径零开销。

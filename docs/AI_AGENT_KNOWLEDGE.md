@@ -1,25 +1,25 @@
-# AI Agent 知识库（L0/L1/L2）落地方案 — v2
+# AI Agent 知识库（L0/L1/L2）落地记录
 
-状态：**设计稿，但 L0/L1/L2 三层都已落地**（本文保留的是裁决理由与落地记录，不是待办）。
-- L0 + L1（§8/§9/§10）→ `0d0b064`，已在 `main`。
-- L2 用户覆盖层（§2.1）→ `main`，2026-10-05，落地记录在 §13 P3。
-- 原始适用线：`ws/agent-preset`（worktree `D:/errasynth-ws/agent-preset`）；**L1/L2 现在随 `main`**。
-- ⚠️ 那条线另有一个并存设计：**"记忆"（notes）**，路径 `Documents/ErraSynth/agent-notes/mine.md`，
-  与 L2 的 `Agent/skills` 拼法不一致 —— 合并前的统一建议见 §2.1 末尾。
+L0/L1/L2 三层都已落地。本文保留的是**裁决理由与落地记录**，不是待办。
 
-基线：`Source/ui/AiPage.h` @ `945db2d`（2425 行）。
-v1 存档：`git log -- docs/AI_AGENT_KNOWLEDGE.md`。
+文中的 **P1–P4** 指当初排的四个实施阶段：P1 骨架 + L0/L1、P2 漂移闭环、
+P3 二级检索与覆盖层、P4 分发。
 
-**v2 相对 v1 的变更**（v1 已裁决的部分一律保留，未回退）：
+- L0（内置知识）与 L1（按需加载）：见 §8 / §9 / §10。
+- L2 用户覆盖层（§2.1）：2026-10-05 落地，记录在 §13 P3。
+- ⚠️ 另有一个并存设计：**"记忆"（notes）**，路径 `Documents/ErraSynth/agent-notes/mine.md`，
+  与 L2 的 `Agent/skills` 拼法不一致 —— 统一建议见 §2.1 末尾。
 
-| 新增 | 触发 |
+**这份记录覆盖的范围**：
+
+| 内容 | 起因 |
 |---|---|
 | §1 社区方案对照（借什么、不能借什么） | 用户提问 |
 | §2 三层之外补一个"快于发版"的层 | 用户要"更灵活" |
 | §3 文档分四类 + **各自什么会强制它更新** | 用户要"更新很多调制文档 / 模块更新说明要跟上" |
 | §4 `agent_manifest.json` + 表自动生成 | 同上 |
 | §6 **漂移检测**（scope / 参数引用 / 覆盖率） | 用户要"模块更新说明也要跟上" |
-| §7 写作循环（含 v1 漏掉的缓存失效） | 用户要日常能改 |
+| §7 写作循环（含缓存失效） | 用户要日常能改 |
 
 ---
 
@@ -32,15 +32,15 @@ v1 存档：`git log -- docs/AI_AGENT_KNOWLEDGE.md`。
 2. 无法单独版本化、无法随 release 分发、无法让用户叠加自己的配方；
 3. 知识只能一直长在 prompt 里，**上限就是上下文预算**。
 
-用户已明确的三个具体诉求，本方案必须直接回答：
+用户已明确的三个具体诉求，这套方案必须直接回答：
 
-| 诉求 | 本方案的回答 |
+| 诉求 | 这套方案的回答 |
 |---|---|
 | 后面要更新**很多调制类说明文档** | §3 分类 + §4 一文一文件 + §9 索引按需加载（知识量无限、常驻成本按条数走） |
 | **模块更新了，说明也要跟上** | §6 漂移检测：`scope` 前缀 + 参数引用 + 覆盖率报告，把"该改哪篇"变成脚本输出 |
 | 常见音色的**思路和制作流程**也要补 | §3 的 `howto/` 与 `recipe/` 两类，各自有明确的更新触发条件 |
 
-**非目标（本期不做）**：跨 session 记忆、反馈落盘、微调。本方案只保证它们有地方挂。
+**非目标（本期不做）**：跨 session 记忆、反馈落盘、微调。这套方案只保证它们有地方挂。
 
 ---
 
@@ -112,7 +112,7 @@ v1 存档：`git log -- docs/AI_AGENT_KNOWLEDGE.md`。
 一个会话里每次请求都会重新指纹两个目录（每次 readdir + 每个文档一次 stat，
 几十个文件的量级），相对同一次调用要去发的那个 HTTP 请求可以忽略。
 
-**还有一个命名冲突要处理**：`ws/agent-preset` 那条线实现了"记忆"（notes），
+**还有一个命名冲突要处理**：另有一条线实现了"记忆"（notes），
 路径是 `Documents/ErraSynth/agent-notes/mine.md`。和本节的 `Agent/skills` 放一起，
 用户的目录树里会同时出现 `agent-notes` 和 `Agent` 两个同义不同拼法的顶层目录。
 建议统一到 `Agent\`（与 `Presets`/`Wavetables`/`Skins`/`Modules`/`Generated` 同为
@@ -241,11 +241,11 @@ tools/
 - 索引是**每次 `systemPrompt()` 都要拼**的东西，不该每次都去解析全部 frontmatter；
 - manifest 是**校验器的输入**：哪些文件必须有、谁负责哪段参数；
 - 它让"加一篇文档"变成两步机械动作（加文件、加一行）；
-- 它把"内嵌符号表"从手工维护变成**构建期生成**（§10），消除 v1 里唯一的手工同步点。
+- 它把"内嵌符号表"从手工维护变成**构建期生成**（§10），消除唯一的手工同步点。
 
 ---
 
-## 5. `frontmatter` 规范（v2）
+## 5. `frontmatter` 规范
 
 YAML-lite，**不引入 yaml 库**（nlohmann 3.1.2 只做 JSON，多一个依赖不值得）。解析器手写，只认 `---` 包围的 `key: value` 行。
 
@@ -267,8 +267,8 @@ version: 1
 | `type` | ✅ | `reference` / `howto` / `recipe` / `explanation`；决定归属目录与更新触发 |
 | `scope` | `reference`/`recipe` 必填 | 该文档负责的**参数前缀**列表（相当于 Cursor 的 globs）。**是 §6 漂移检测的输入** |
 | `when` | ✅ | 一句话说"什么时候该加载我"。这段进索引、进 system prompt |
-| `tools` | ⬜ | 涉及的工具，纯提示，不参与校验 |
-| `version` | ⬜ | 整数，便于排查"这个 release 带的是哪版配方" |
+| `tools` | 可选 | 涉及的工具，纯提示，不参与校验 |
+| `version` | 可选 | 整数，便于排查"这个 release 带的是哪版配方" |
 
 ### 正文写法
 
@@ -281,14 +281,14 @@ version: 1
 
 ## 6. 漂移检测：模块改了，说明怎么跟上
 
-**这是 v2 的核心，直接回答用户诉求 #2。**
+**这是核心，直接回答"模块更新说明要跟上"。**
 
 ### 6.1 权威参数表从哪来
 
 | 方案 | 做法 | 取舍 |
 |---|---|---|
 | A. 解析控制表源码 | 从 `Source/ai/ControlServer*.cpp` 抽参数名 | 零额外产物，但依赖源码形态，重构会破 |
-| B. 探针 dump | 复用 `_ws/` 模式写 `--dump-params`，输出 JSON | **最权威**（引擎自己报的），需要能跑一次二进制 |
+| B. 探针 dump | 写一个一次性探针跑 `--dump-params`，输出 JSON | **最权威**（引擎自己报的），需要能跑一次二进制 |
 | C. 构建期导出 | 构建时把参数表写进 `Source/ai/params_generated.json` | 一次接线，长期受益 |
 
 **推荐 B + 本地缓存**：校验器首次调用 dump（或用 `params_generated.json` 缓存），CI 里先构建再 dump。这一项是 P2 的 1 小时 spike。
@@ -351,11 +351,11 @@ UNCOVERED PREFIXES (13)
 
 **第 1、3 步是这套东西能不能天天用的分水岭**：没有第 1 步，改一句话要等一次全量构建；没有第 3 步，参数名写错要到运行时才炸。
 
-### v1 漏掉的一处：缓存失效
+### 一处容易漏掉的地方：缓存失效
 
-v1 §6 定了 `skills()` 用函数内 `static`、首次解析后返回引用（`systemPrompt()` 每次都碰它，不能每次读磁盘）。但**开发期热加载需要一个失效开关**，v1 没考虑。
+`skills()` 用函数内 `static`、首次解析后返回引用（`systemPrompt()` 每次都碰它，不能每次读磁盘）。但**开发期热加载需要一个失效开关**，最初的设计没想到。
 
-v2 补：**`ERRA_SYNTH_AGENT_DIR` 存在时，每次 `systemPrompt()` 检查目录 mtime，变了就重解析**。prod（走内嵌）零开销 —— 只在开发钩子下开启。
+补法：**`ERRA_SYNTH_AGENT_DIR` 存在时，每次 `systemPrompt()` 检查目录 mtime，变了就重解析**。prod（走内嵌）零开销 —— 只在开发钩子下开启。
 
 ---
 
@@ -435,7 +435,7 @@ Json { { "type", "function" },
 
 1. **`executeTool()` 分派**（`AiPage.h`，`name == "set"` 那一串同级）加一个分支，走 `agent::skillText(name)`，**不经过 `server_.dispatchLocal()`** —— 它不碰引擎状态，没有 `ControlServer` 命令。
 2. **`describeResult()`**（`AiPage.h`）加一条，让 step 行显示 `load_skill → make_a_pad (1832 chars)` 而不是裸 `ok`。
-3. **L4 撤销接线（关键）**：`load_skill` 是**只读**工具。本线已有的 `toolMutates()` / `toolLeavesTrace()`（`Source/ai/AiProviderProtocol.h`）必须把它判为 **false**，否则它会污染撤销栈、让撤销条在没有真实改动时出现。
+3. **L4 撤销接线（关键）**：`load_skill` 是**只读**工具。现有的 `toolMutates()` / `toolLeavesTrace()`（`Source/ai/AiProviderProtocol.h`）必须把它判为 **false**，否则它会污染撤销栈、让撤销条在没有真实改动时出现。
    → **这是最容易漏的一处**，落地时必须有断言（§14）。
 
 ### 9.4 二级检索（P3，文档 >20 篇时才做）
@@ -483,9 +483,9 @@ juce_add_binary_data(ErraSynthBinaryData SOURCES
 
 ### 内嵌符号表：构建期生成，不手工维护
 
-v1 提议手写一张 `kEmbedded` 表（`{ "name", BinaryData::xxx_md }`），并承认"这是唯一的手工同步点"。
+最初的做法是手写一张 `kEmbedded` 表（`{ "name", BinaryData::xxx_md }`），并承认"这是唯一的手工同步点"。
 
-**v2 取消这个手工点**：`tools/gen_agent_embedded.py` 读 `agent_manifest.json`，按 JUCE 的符号名规则（§4 那条）算出符号，生成 `AgentKnowledge_embedded.h`。CMake 用一条 `add_custom_command` 把它挂在构建前。
+**现在取消这个手工点**：`tools/gen_agent_embedded.py` 读 `agent_manifest.json`，按 JUCE 的符号名规则（§4 那条）算出符号，生成 `AgentKnowledge_embedded.h`。CMake 用一条 `add_custom_command` 把它挂在构建前。
 
 ```
 manifest 是清单 → 生成器算出符号 → 生成表 → 编译
@@ -592,8 +592,8 @@ namespace agent
 - **`splitScope` 接受 `scope: []`**（空列表）与 `scope: a_*, b_*` 两种写法，C++ 侧与
   `validate_agent_docs.py` 的 `split_scope` 保持一致。
 - **离线测试是 `tools/ai_provider_test.cpp`**（含 L2 的合并、文件名即 id、人格守卫、
-  改名热重载四组断言）。✅ **2026-10-07 已从 `_ws/` 挪进 `tools/`**（受跟踪，`tools/` 在根下
-  一层，与 `validate_agent_docs.py` 的 `ROOT` 同一约定，所以 `repoAgentDir()` 的上溯级数没动）。
+  改名热重载四组断言）。它放在 `tools/` 下（与 `validate_agent_docs.py` 的 `ROOT` 同一约定，
+  所以 `repoAgentDir()` 的上溯级数没动）。
   没挂进 `ALL`：它自带 `cl.exe` 编译、不依赖构建树，是手动 target
   `ErraSynthAgentTests`（见 `CMakeLists.txt`）。
 
@@ -606,9 +606,9 @@ namespace agent
 
 ## 12. 分发与更新
 
-⚠️ **前置**：本线的 `pack-release.sh` 是**旧版**（2479 字节，`ART="C:/osb/..."` 写死）。`ui-vendor` 线那份（3074 字节）已有 `ERRA_BUILD_TREE` 覆盖和 `UI_TAG`。**先同步新版，再改**，否则多线并行时会把别的线的构建打进 release。
+`pack-release.sh` 用 `ERRA_BUILD_TREE` 指定构建树，多线并行时不会把别的线的构建打进 release。
 
-新版之上的改动：
+分发要加的东西：
 
 1. **带上文档**（放在拷贝三个 artefact 之后）：
 
@@ -667,16 +667,16 @@ this folder for the format (a small --- header, then the text).
 | 生成表从 `AgentKnowledge.h` **末尾**（`namespace agent` 之外）包含 | `namespace agent` 套 `namespace agent` 会被 MSVC 读成 `::agent::agent`；连带 `BinaryData.h` 的同一层问题到链接期才炸。§10 已补，完整症状在 `AGENT_PITFALLS.md` §1/§2 |
 | 初始文档是 3 篇 + persona，但 `agent_manifest.json` 里 `oscillators` 的 `scope` 落到 `osc_1_*`/`osc_2_*`/`osc_3_*`/`sample_*` | `wt_*` 这类前缀在真实参数表里不存在；`scope` 必须能对上真名，不然漂移检测第一天就误报 |
 
-新增的验证脚本（都在 gitignored 的 `_ws/`，不参与分发）：
+落地时补了四条验证，都是一次性探针，不随仓库发布，各自的判据是：
 
-| 脚本 | 作用 |
+| 验证 | 作用 |
 |---|---|
-| `_ws/_probe_embedded.ps1` | 编译并**运行**一个真实 TU，打印内嵌文档集、persona、索引，并断言每篇都能被 `skillText` 取回、且都出现在索引里 |
-| `_ws/_check_generated.ps1` | 用一次性构建树的 `compile_commands.json` 真编一个含 `AiPage.h` 的 TU，证明生成表到达了翻译单元 |
-| `_ws/_build_probe.ps1` | 在 `_ws/_cmake_probe` 里全量编译 `ErraSynth`。**必须从 PowerShell 跑**：`cl.exe` 要 `INCLUDE`/`LIB`，从 bash 设会被 MSYS 改写，症状是所有人都死于 `<algorithm>` 找不到 |
-| `_ws/_braces.py` | 括号深度追踪。排查 §1 那个坑时用上的工具，留着 |
+| 内嵌探针 | 编译并**运行**一个真实 TU，打印内嵌文档集、persona、索引，并断言每篇都能被 `skillText` 取回、且都出现在索引里 |
+| 生成表检查 | 用一次性构建树的 `compile_commands.json` 真编一个含 `AiPage.h` 的 TU，证明生成表到达了翻译单元 |
+| 全量构建 | 全量编译 `ErraSynth`。**必须从 PowerShell 跑**：`cl.exe` 要 `INCLUDE`/`LIB`，从 bash 设会被 MSYS 改写，症状是所有人都死于 `<algorithm>` 找不到 |
+| 括号深度追踪 | 排查 §1 那个坑时用上的工具，留着 |
 
-### P2 — 漂移闭环（本方案的真正价值）
+### P2 — 漂移闭环（这套方案的真正价值）
 
 9. 参数表 dump 探针 + 缓存（§6.1）。
 10. 校验器补三步：`scope` 有效性 / 参数引用（含 closest 建议）/ 覆盖率报告（§6.2）。
@@ -703,17 +703,16 @@ this folder for the format (a small --- header, then the text).
 | 离线 | `tools/ai_provider_test.cpp` **403/403 PASS**（协议层其余部分一并回归） |
 | 构建 | 增量构建 `exit=0`，`error C` / `error LNK` / `warning C` 全 0 |
 | 运行时 · 目录 | 把整个 `Documents\ErraSynth\Agent` 挪走 → 跑一次插件 → `Agent\skills` 被重建（空） |
-| 运行时 · 真到模型 | 放一篇 `user_layer_probe.md` 进该目录 → 用 `_ws/_ai_body_stub.py`（抓请求体的 OpenAI 兼容 stub）+ `ERRA_SYNTH_AI_ENDPOINT` / `ERRA_SYNTH_AI_SEND` 钩子跑装机版 → **请求体的 system message 里，`user_layer_probe` 与三篇出厂文档并列出现** |
+| 运行时 · 真到模型 | 放一篇 `user_layer_probe.md` 进该目录 → 用一个抓请求体的 OpenAI 兼容 stub + `ERRA_SYNTH_AI_ENDPOINT` / `ERRA_SYNTH_AI_SEND` 钩子跑装机版 → **请求体的 system message 里，`user_layer_probe` 与三篇出厂文档并列出现** |
 | 运行时 · 文件名即 id | 改名成 `renamed_probe.md` 后再跑 → 索引里跟着变成 `renamed_probe` |
 
-✅ **测试文件的归属（2026-10-07 已修）**：`ai_provider_test.cpp` 是这一层唯一的离线回归，
-原先放在 `.gitignore` 掉的 `_ws/` 里。这不只是"合并带不上"——`_ws/` 不进任何版本控制，
-`git worktree` 重建或清理未跟踪文件会**直接让它蒸发**（1500 行 / 424 断言 / 本线唯一的
-provider 回归网）。已挪到受跟踪的 `tools/ai_provider_test.{cpp,ps1}`，并挂上手动的
-`ErraSynthAgentTests` target（不进 `ALL`，见 `CMakeLists.txt`）。
+**测试文件的归属**：`ai_provider_test.cpp`（1500 行 / 424 断言）是这一层唯一的离线回归，
+它必须在受跟踪的 `tools/` 下 —— 放进任何不进版本控制的地方，`git worktree` 重建或清理
+未跟踪文件都会让它直接蒸发。它挂在手动的 `ErraSynthAgentTests` target 上（不进 `ALL`，
+见 `CMakeLists.txt`）。
 
-搬家的两个必须点，都写进代码注释了：① `repoAgentDir()` 靠 `__FILE__` 上溯两级到 `Source/ai`，
-`tools/` 与 `_ws/` 同深度所以**算术没动**——但以后如果换到更深一层就会静默失手；② `.ps1` 现在
+两个必须点，都写进代码注释了：① `repoAgentDir()` 靠 `__FILE__` 上溯两级到 `Source/ai`，
+测试文件所在目录的**深度不能变** —— 换到更深一层就会静默失手；② `.ps1` 现在
 **编译前先断言 `Source/ai/prompts/system.md` 存在**，把原来的静默降级（跳过全部文档断言、
 照样印 PASS）变成 `ABORT`。
 
@@ -726,20 +725,20 @@ provider 回归网）。已挪到受跟踪的 `tools/ai_provider_test.{cpp,ps1}`
 
 ## 14. 验证方案
 
-沿用本线已有的四层验证，不新造轮子。
+沿用现有的四层验证，不新造轮子。
 
-| 层 | 验什么 | 怎么验 | P1 状态 |
+| 层 | 验什么 | 怎么验 | 状态 |
 |---|---|---|---|
-| 协议（离线） | frontmatter 解析、索引文本、`unknown skill` 错误串 | `tools/ai_provider_test.cpp` 加一组纯函数断言 | ✅ 340/340 PASS（原 254，本阶段 +86） |
+| 协议（离线） | frontmatter 解析、索引文本、`unknown skill` 错误串 | `tools/ai_provider_test.cpp` 加一组纯函数断言 | ✅ 340/340 PASS |
 | 工具 schema | `load_skill` 在 `tools_` 里、参数/required 正确 | 同上，直接断言 JSON | ✅ 含 `loadSkillTool()` 逐字段构造的断言 |
-| 端到端 | stub 返回 `load_skill` 的 tool_call → tool result 是正文 | `_ws/_ai_stub_server.py` 加一条脚本化响应 | ⬜ 未做（见下） |
-| 真实 socket | 同上，走真端口 | `_ws/_ai_live_check.cpp` 加一例 | ⬜ 未做（见下） |
-| **L4 接线** | `load_skill` **不进**撤销栈 | 快照前后比对：加载文档后撤销条不应出现 | ⬜ 未做（见下） |
-| **文档到达 TU** | 生成表真的进了编译单元 | `_ws/_probe_embedded.ps1` 打印文档集；`_check_generated.ps1` 编真实 TU | ✅ 4 篇文档、persona 2758 字符、索引 619 字符，真实 TU `exit=0` |
-| **全量构建** | 整棵目标编得过、链得过 | `_ws/_build_probe.ps1 ErraSynth` | ✅ 152/152，`ErraSynth_SharedCode.lib` 链接成功 |
+| 端到端 | stub 返回 `load_skill` 的 tool_call → tool result 是正文 | stub server 加一条脚本化响应 | 未做 |
+| 真实 socket | 同上，走真端口 | 真 socket 探针加一例 | 未做 |
+| **L4 接线** | `load_skill` **不进**撤销栈 | 快照前后比对：加载文档后撤销条不应出现 | 未做 |
+| **文档到达 TU** | 生成表真的进了编译单元 | 内嵌探针打印文档集；生成表检查编真实 TU | ✅ 4 篇文档、persona 2758 字符、索引 619 字符，真实 TU `exit=0` |
+| **全量构建** | 整棵目标编得过、链得过 | 全量编译 `ErraSynth` | ✅ 152/152，`ErraSynth_SharedCode.lib` 链接成功 |
 | **校验器自身** | 坏文档必须被拦：连字符文件名 / basename 撞车 / 超长 / manifest 缺项 / 类型与目录不符 / 无 persona / 重复列出 / version 非整数 / scope 与 header 不一致 | 喂一组故意写坏的 fixture，断言各自的报错文案 | ✅ `tools/verify_agent_docs.py`，**16/16 PASS** |
 | **豁免规则的两半** | `--params` 既要抓出 `osc_1_pitc` 这种 typo，又不能把 `env_3`、`modulation_N_amount` 当 typo | 两条互补 fixture，一条要求出 WARN、一条要求不出 | ✅ 同上 |
-| **漂移检测** | 删一个参数后，引用它的文档被标出来 | 造一份参数表 fixture，跑三步断言输出 | P2 |
+| **漂移检测** | 删一个参数后，引用它的文档被标出来 | 造一份参数表 fixture，跑三步断言输出 | 二期 |
 
 **"文档到达 TU"这一行是 P1 必过项**，而它差点被漏掉：离线协议测试编译这个头时没有生成表在
 包含路径上，所以它**只走 `#else` 分支**——300 多个断言全绿，而真实构建一路 C3861。两条路径
@@ -747,12 +746,12 @@ provider 回归网）。已挪到受跟踪的 `tools/ai_provider_test.{cpp,ps1}`
 
 P1 未完成的一项（记在 P1 尾巴，不挡 P1 验收）：
 
-- **stub / 真实 socket 两条端到端**：`load_skill` 的往返需要一条脚本化响应，本阶段只测了
+- **stub / 真实 socket 两条端到端**：`load_skill` 的往返需要一条脚本化响应，目前只测了
   "schemas 正确"和"本地执行正确"，没测"模型请求 → 正文回到对话里"。属 P2 开头补。
 
 （校验器 fixture 测试原列在此处，已补完，见上表。）
 
-外加两条**只在真机才暴露**的检查（本线有前车之鉴：四层离线验证都没测出"连发两条纯文字消息页面死掉"）：
+外加两条**只在真机才暴露**的检查（之前有前车之鉴：四层离线验证都没测出"连发两条纯文字消息页面死掉"）：
 
 - **热加载真的生效**：`ERRA_SYNTH_AGENT_DIR` 下改一个字符 → **不重编译** → 插件里看到变化。这条专治"文档改不动"的怀疑。
 - 故意请求一个不存在的 skill，确认错误信息里**列出了可用名字**。
@@ -766,7 +765,7 @@ P1 未完成的一项（记在 P1 尾巴，不挡 P1 验收）：
 | 新增 md 不触发 reconfigure | GLOB 加 `CONFIGURE_DEPENDS`（§10） |
 | 非递归 GLOB 漏掉子目录 | 用 `GLOB_RECURSE`（§10） |
 | 连字符文件名导致符号与另一个文件撞车 | 文件名白名单 + basename 全局唯一校验（§4、§6） |
-| 文档腐烂（引用了不存在的参数） | **§6 漂移检测** —— 本方案存在的主要理由 |
+| 文档腐烂（引用了不存在的参数） | **§6 漂移检测** —— 这套方案存在的主要理由 |
 | 文档过长被 `kMaxToolChars` 截断 | 4000 字符上限 + 构建期校验 |
 | 文档条数增长让索引撑大 prompt | 超 20 篇改二级检索（§9.4） |
 | 抽出 L0 时丢掉动态三行 | `liveState()` 独立 + 单测断言三行仍在（§14） |
@@ -779,7 +778,7 @@ P1 未完成的一项（记在 P1 尾巴，不挡 P1 验收）：
 
 ## 16. 和后续阶段的关系
 
-- 本方案**不碰** L4 撤销（除 §9.3 的接线），但 `load_skill` 一旦存在，"哪篇文档被加载过"就是一条可记录的信号 —— 将来做反馈闭环时用得上。
+- 这套方案**不碰** L4 撤销（除 §9.3 的接线），但 `load_skill` 一旦存在，"哪篇文档被加载过"就是一条可记录的信号 —— 将来做反馈闭环时用得上。
 - **覆盖率报告（§6 第 3 步）天然就是"还需要写什么"的看板**，也是"这个 agent 还有哪些盲区"的量化指标。
 - 索引机制（id + when）是**二级检索**的地基：文档多到索引装不下时，把索引本身变成 `list_skills` 工具即可，模型侧无感。
 - L0 从 C++ 字符串变成 `system.md` 之后，**提示词才第一次可以被版本管理** —— 这是"继续让它变聪明"（评估集、提示词回归）的前置条件。
