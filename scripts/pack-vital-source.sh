@@ -149,7 +149,7 @@ to satisfy GPLv3 §6: whoever receives an ErraSynth binary can rebuild exactly t
 vital code that binary contains.
 
 ErraSynth itself is GPLv3; its own source lives at
-<https://github.com/Erraticer/errasynth-public>.
+<https://github.com/Erraticer/errasynth>.
 
 ## What is inside
 

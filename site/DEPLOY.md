@@ -32,6 +32,9 @@ $ curl -o /dev/null -w "%{http_code}" https://api.github.com/repos/Erraticer/err
 
 ⇒ 除非你打算立刻开源，否则**不要**把 GitHub Pages 当第一步。
 
+> 2026-12-13 更新：仓库已转公开（GPLv3 履约），上面「私有 ⇒ 不能用 Pages」的前提不再成立。
+> 站点仍留在 Cloudflare Pages —— 搬一次家的收益抵不上重配域名和缓存的成本，这里只记下前提变了。
+
 ---
 
 ## 三条路，按「今天能不能发群」排序
@@ -81,7 +84,8 @@ python site/deploy.py --root release   # 根页 = 落地页（index.html）
    Workers Static Assets，能传，但地址会变成 `errasynth.<你的子域>.workers.dev`，
    `og:image` 里写死的 `errasynth.pages.dev` 就对不上，得重打包再传一次）
 4. **Get started** 页两张卡，选下面那张 **Drag and drop your files** →
-   点它右边的 **Get started**（上面那张 Import an existing Git repository 别点，仓库是私有的）
+   点它右边的 **Get started**（上面那张 Import an existing Git repository 现在也能用了 ——
+   仓库 2026-12-13 起是公开的；当初写这段时它还是私有的，所以推荐拖包）
 5. 项目名填 `errasynth`（决定子域：`errasynth.pages.dev`）
 6. 拖 **`site/_dist.zip`**（`deploy.py` 自动打的包，约 1.0 MB）—— zip 里面
    `index.html` 就在根，不会踩到路径坑

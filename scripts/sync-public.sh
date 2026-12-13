@@ -2,7 +2,11 @@
 #
 # Mirror this repository's tracked tree into the public snapshot repo.
 #
-# Why this exists: errasynth-public shares no history with this repo, so every
+# STATUS 2026-12-13: frozen. This repository itself is public now, so the mirror
+# is no longer what people read; it is kept only so that old links keep working.
+# Nothing below needs to run again unless the mirror is deliberately revived.
+#
+# Why this existed: errasynth-public shares no history with this repo, so every
 # release used to be a hand-picked file copy done from a throwaway clone. That is
 # how the 0.4.1 public tree ended up three commits behind: its installer/*.iss had
 # no occupancy probe at all, so anyone building from the mirror would ship a setup

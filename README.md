@@ -166,21 +166,23 @@ every pixel on screen comes from `Source/ui/`.
 the current release, organised by phase rather than by version number — the
 project has never had a `0.1` or a `0.2`, so inventing them would be a lie in
 the one file people consult to find out what happened. Each phase names the
-commits that carried it. Those hashes belong to the development repository and
-do not resolve in this one, which is a snapshot — the changelog says so at the
-top, and its last section lists the checks that do work here.
+commits that carried it, and those hashes resolve here: this is the tree the
+work happened in, not a copy of it. The changelog's last section lists the
+commands that check its claims, row by row.
 
 Two things shipped: `v0.4.0` (2026-12-08, first joint release of the synth and
 the FX product) and `v0.4.1` (2026-12-12, an installer that probes before it
-writes and names whatever is holding the files).
+writes and names whatever is holding the files). Both tags sit on the commit the
+installers were built from, so `git checkout v0.4.1` gives you the source those
+binaries came from, not a later state of the tree.
 
 ## Contributing
 
 This repository is published so that anyone who receives a build can obtain the
 source it was made from. That is the whole promise: **pull requests are not
 accepted**, and issues are read but not answered on a schedule. Development
-happens in a separate tree; when a change is worth publishing, a snapshot of it
-lands here.
+happens here, in the open: the history you can read is the real one, including
+the commits where something was tried and taken back out again.
 
 If you want ErraSynth to behave differently for yourself, fork it — the GPLv3
 grants you that right, and the section above tells you how to build it. If you

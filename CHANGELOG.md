@@ -5,28 +5,27 @@ them. `CMakeLists.txt` said `VERSION 0.4.0` in the first commit and kept saying
 it for eleven weeks; the number only moved on 2026-12-11. So the history below
 is cut into **phases** rather than versions.
 
-**This repository is a snapshot.** It carries one commit per mirroring step — a
-few dozen in total, and the count grows every time the tree is mirrored —
-mostly `sync: mirror of <sha> (<the original subject>)`, with a few earlier
-`sync: …` subjects that name no hash. It does not carry the four-month
-development history, so a hash from the tables below will not resolve here:
-`git cat-file -t 3324c64` answers `Not a valid object name`. The hashes are kept
-as labels for what carried each change: they are true, and they are coordinates
-in the development repository, not in this clone. What does resolve in this clone
-is every tagged tree and the file contents at that tag; the Release page carries
-the binaries and the source archives. The last section of this file, *Reading this
-file as evidence*, lists only the checks that work here.
+**This repository is the development tree.** Its history is the real one — 1,941
+commits from the first commit to today, one per change, never squashed and never
+rewritten — so a hash from the tables below resolves here:
+`git cat-file -t 3324c64` answers `commit`. The hashes are coordinates, not
+labels: each says which change carried what, and each can be checked out.
+
+The two release tags sit on the commits the binaries were built from, so
+`git checkout v0.4.1` is the source of the 0.4.1 package rather than a later
+snapshot of it. The last section of this file, *Reading this file as evidence*,
+lists the checks, all of which run in this clone.
 
 Two ground rules, because a changelog that cannot be checked is decoration:
 
 - Every row names a commit short hash and a date. The hash says which change it
-  was in the development repository; the date is when it landed.
+  was; the date is when it landed.
 - Nothing is listed as shipped unless a release artifact exists for it.
 
-Development history as of `17b4251` (2026-12-13): **1911 commits**, spread over
-2026-09 (95), 2026-10 (901), 2026-11 (819), 2026-12 (96). This clone counts a
-few dozen mirror commits instead — the four-month shape comes from the
-development repository and cannot be recounted here.
+Commit count as measured on 2026-12-13: **1,941**, spread over 2026-09 (95),
+2026-10 (901), 2026-11 (819), 2026-12 (126). The total keeps moving, so treat
+those as a dated measurement rather than a constant; `git rev-list --count HEAD`
+is the live number.
 
 ---
 
@@ -157,24 +156,23 @@ one was run in a fresh clone of this repository before being written down.
 
 | claim | how to check |
 |---|---|
-| this clone is a snapshot, not the history | `git log --oneline \| wc -l` counts a few dozen commits, and all but the first begin `sync:`; the first is `ErraSynth — source snapshot, 2026-12-10` |
-| both releases exist, and each tree agrees with its own version | `git tag -l` → `v0.4.0`, `v0.4.1`; `git show v0.4.1:CMakeLists.txt \| grep ^project` → `project(ErraSynth VERSION 0.4.1)` |
-| 0.4.1 changed no DSP | `git diff --name-only v0.4.0..v0.4.1` → 34 files, none under `src/dsp` or `src/synth` |
+| this is the real history, not a mirror | `git log --reverse \| head -1` → `Initial commit: OpenSynth`, 2026-09-24; no subject in the log begins with `sync:` |
+| both releases exist, and each tag agrees with its own version | `git tag -l` → `v0.4.0` and `v0.4.1` among seven tags; `git show v0.4.1:CMakeLists.txt \| grep ^project` → `project(ErraSynth VERSION 0.4.1)` |
+| 0.4.1 changed no DSP | `git diff --name-only v0.4.0..v0.4.1 -- Source/` → 3 files: the control server's introspection and the updater; `git diff --name-only 0ee938d..66f8017` → 5 files, none of them source |
 | the vital patch is the size this file says | `grep -c '^--- a/' patches/vital-errasynth.patch` → 74 modified, plus 8 created (`^--- /dev/null`) |
 | the binaries are the ones described | `sha256sum` on the asset you downloaded, against the digest on the Release page |
 | the license is not aspirational | `LICENSE`, `NOTICE.md`, and `licences/` inside the installer |
 
-The two tags say what they are: both are annotated with the message
-`ErraSynth vX.Y.Z — source snapshot`. They were cut while the tree was being
-mirrored, which is later than the release they are named for — `v0.4.0` on
-2026-12-10 (two days after the release), `v0.4.1` on 2026-12-13 (one day after),
-and `v0.4.0` also after this repository's first snapshot. So a tag here answers
-"what did that version's source look like", not "what exactly went into the
-binaries"; to rebuild what shipped, use the source archive attached to the
-release, which `v0.4.1`'s notes record as taken from the commit the binaries were
-built at. The dates in the phase headings come from the release record.
+The two tags are annotated, and they were cut at the commits the installers were
+built from: `v0.4.0` → `08dc7b2` (2026-12-08 23:37), `v0.4.1` → `66f8017`
+(2026-12-12 20:00). `v0.4.1` sits six commits after `0ee938d`, the tree the
+binary was compiled from — five files in all: the two `.iss` scripts,
+`pack-release.sh`, the acceptance script and one document, nothing that compiles.
+So a tag here answers "what exactly went into those binaries", which is a
+stronger claim than "what the tree looked like that day". The dates in the phase
+headings come from the release record.
 
-The one claim this file makes that cannot be checked from this clone is its own
-coverage: that these mirror steps represent 1,911 commits. That count is reported
-from the development repository, and `git log` here will disagree with it by
-design rather than by error.
+The history rows above are checkable in a fresh clone, with no outside
+repository. The last three need the release assets and the installer, which is
+what they are for. Where a number was measured on a particular day it says so,
+because the counts keep moving.
