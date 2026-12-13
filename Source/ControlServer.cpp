@@ -597,6 +597,14 @@ int ControlServer::pruneStaleCards()
         if (card.deleteFile())
             ++removed;
     }
+
+    if (examined > 0)
+    {
+        const juce::String note = "  discovery: examined " + juce::String (examined)
+                                    + ", removed " + juce::String (removed)
+                                    + ", my port " + juce::String (port);
+        ERRA_TRACE (note.toRawUTF8());
+    }
     return removed;
 }
 
@@ -608,7 +616,6 @@ void ControlServer::run()
     //  and each one costs a filter-driver round trip. The control thread is the
     //  one place a stall is harmless.
     const int swept = pruneStaleCards();
-    if (swept > 0)
     {
         const juce::String note = "  discovery: swept " + juce::String (swept) + " stale card(s)";
         ERRA_TRACE (note.toRawUTF8());
