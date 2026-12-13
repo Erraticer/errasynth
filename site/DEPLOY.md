@@ -65,7 +65,14 @@ python site/deploy.py --root release   # 根页 = 落地页（index.html）
 
 它做四件事：跑一遍 `build.py`、把选中的页面复制成 `_dist/index.html`、
 **只**复制被引用的图片（孤儿截图不传）、写 `_headers` 与 `robots.txt`。
-产出 `_dist/` ≈ **1.0 MB / 14 个文件**（11-23 起多了一张 FX 独立版截图），外加一个 `_dist.zip`（约 1.0 MB）供拖拽上传。
+产出的体积与文件数**随 `--root` 变**（两页引用的图不一样，2026-12-13 实测）：
+
+| `--root` | `_dist/` | `_dist.zip` |
+|---|---|---|
+| `beta`（默认） | 1.07 MB / 21 个文件 | 1,070,657 B |
+| `release` | 1.21 MB / 24 个文件 | 1,214,810 B |
+
+zip 里的 `index.html` 在根，直接拖它，不要拖文件夹。
 
 ### 方式 A：控制台拖拽（不需要 Node、不需要 token）
 
