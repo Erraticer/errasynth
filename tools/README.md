@@ -21,7 +21,7 @@ copy). It used to be printed on the toolbar, which read as a debug label on the 
 the window is judged by - moved 2026-11-15.
 
 Several instances can run at once. The first takes port 9765, the next 9766, and so
-on; each writes a card to
+on for 25 ports; each writes a card to
 
 ```
 %APPDATA%\ErraSynth\instances\<pid>.json          Windows (Roaming, not Local)
@@ -31,6 +31,12 @@ $XDG_CONFIG_HOME/ErraSynth/instances               Linux
 
 so clients never have to scan. Set `ERRA_SYNTH_PORT=9800` in the environment to move
 the base port.
+
+If all 25 are taken the instance simply has no control port: it plays normally, no
+card appears, and a client that looks for it finds nothing. That used to be
+indistinguishable from a broken build, so it now appends a line to
+`%APPDATA%/ErraSynth/control_port_exhausted.log` naming the pid and the range it
+tried. Look there before believing the plugin is broken.
 
 A card is kept fresh by the instance that wrote it (its mtime is touched every 10 s)
 and swept away by a later instance once it has been quiet for 90 s **and nothing
@@ -209,6 +215,20 @@ Claude Desktop / Claude Code style config:
 ```
 
 Pin one instance by adding `"env": {"ERRA_SYNTH_PORT": "9766"}`.
+
+## Six ways this reads wrong
+
+Each of these is a place where the reply is not the error you expect, so an agent
+that only checks `ok` draws the wrong conclusion and keeps going.
+
+| you send | what actually happens |
+| --- | --- |
+| `pattern` with `units:"beats"` | **Not rejected.** `units` only knows `ticks` and steps: anything else, including `beats`, is silently read as steps. `step`/`steps` are always steps whatever `units` says; `start`/`length` follow it. |
+| `mod connect` without `amount` | The link is made at the **destination's** default depth, not at 0 or at full. `amount:0` is a link that exists and does nothing — `disconnect` is how a link goes away. |
+| `mod curve op=set` with two-element points | A point is `[x, y]` or `[x, y, power]`, and a two-element point is **linear** (power 0), not "keep the bend it had". `power` also exists on its own as `mod set …, power: …` for the whole link — two different degrees of freedom, easy to confuse. |
+| `save` to a name you already used | Refused unless `overwrite:true`. An extension outside `.vital`/`.errasynth`/`.fxp` is replaced, not rejected: `save x.bat` writes `x.vital`. So "did it write what I asked" is a question about the reply's `file`, not about your string. |
+| a note held with `--duration 4` | The hold is the client's: `note` has no duration field. A client killed mid-hold leaves the note down; `allnotesoff`, or `note` `action:"release"`, lets go of everything the port pressed. |
+| two requests at once | The plugin dispatches **one at a time** on its 50 Hz tick. `analyze` pauses audio while it renders, and `generate` waits on a remote service (up to 320 s) — during either, every other request on that instance waits, whatever the client does. The MCP server answering `tools/list` meanwhile means the *client* is not stuck, not that the plugin is free. |
 
 ## Closing the loop: `analyze_preset`
 

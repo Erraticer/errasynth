@@ -635,7 +635,23 @@ bool ControlServer::start()
     }
 
     if (port == 0)
+    {
+        //  Every port in the range is taken. The plugin is still perfectly
+        //  usable - it is just not reachable from outside, and a client that
+        //  looks for it finds nothing rather than an error. Saying so in a file
+        //  next to the instance cards is the difference between "the synth has no
+        //  external control" and "something else on this machine is holding 25
+        //  ports"; the second is a five-second fix and the first is a bug report.
+        const juce::File note = instanceDir().getParentDirectory()
+                                    .getChildFile ("control_port_exhausted.log");
+        note.appendText (juce::Time::getCurrentTime().toISO8601 (true)
+                         + "  pid " + juce::String (currentProcessId())
+                         + "  tried " + juce::String (base) + "-"
+                         + juce::String (base + kPortAttempts - 1)
+                         + ", all in use\n");
+        ERRA_TRACE ("control server: no free port in range, gave up");
         return false;
+    }
 
     //  Drawn before the card is written, so the first card a client can read
     //  already carries the token that card is for. 128 bits from the same UUID
