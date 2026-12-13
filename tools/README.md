@@ -33,9 +33,13 @@ so clients never have to scan. Set `ERRA_SYNTH_PORT=9800` in the environment to 
 the base port.
 
 A card is kept fresh by the instance that wrote it (its mtime is touched every 10 s)
-and swept away by the next instance to start once it has been quiet for 90 s (at
-most 100 per launch, so an old backlog clears over a few starts rather than holding
-the port). That
+and swept away by a later instance once it has been quiet for 90 s **and nothing
+answers on its port** (at most 100 per launch, so an old backlog clears over a few
+starts rather than holding the port). The port half matters: a plugin instance whose
+card was written by a build that predates the heartbeat never writes again while
+being perfectly alive, and an age test alone takes it off the map. A card claiming
+the port the sweeping instance itself listens on is deleted without asking — one port
+has one listener, and that is us. That
 matters more than it sounds: closing the plugin normally deletes its card, but a
 crash, a host force-quit or the task manager leaves one behind, and nothing used to
 remove those. One development machine had collected **3158 cards, 2500 of them
