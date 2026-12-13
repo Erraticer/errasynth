@@ -407,6 +407,10 @@ copy_licence() {  # <source file> <name inside licences/>
 }
 
 copy_licence "$SRC_TREE/LICENSE"                                 "GPLv3.txt"
+# The combined work is GPLv3 plus JUCE's AGPLv3, so it runs under AGPLv3 §13 as
+# well; §4 wants the licence text itself to travel with the binary, and until now
+# licences/JUCE-AGPLv3.md carried only JUCE's summary and a link.
+copy_licence "$SRC_TREE/LICENSE-AGPL-3.0.txt"                    "AGPL-3.0.txt"
 copy_licence "$SRC_TREE/NOTICE.md"                               "NOTICE.md"
 copy_licence "$JUCE_DIR/LICENSE.md"                              "JUCE-AGPLv3.md"
 copy_licence "$SRC_TREE/resources/fonts/OFL.txt"                 "OFL-1.1.txt"

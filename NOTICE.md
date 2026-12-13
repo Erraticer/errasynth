@@ -29,7 +29,7 @@ does not connect to vital.audio's account services, and it is not an iOS build.
 |---|---|
 | Component | JUCE **8.0.6** |
 | Licence | **AGPLv3**, or a commercial JUCE licence |
-| Text | `../JUCE/LICENSE.md` (in the source tree) and `licences/JUCE-AGPLv3.md` (in a release) |
+| Text | `LICENSE-AGPL-3.0.txt` (repo root, **the full text**), `../JUCE/LICENSE.md` (JUCE's own summary, in the source tree), `licences/AGPL-3.0.txt` and `licences/JUCE-AGPLv3.md` (in a release) |
 
 JUCE 8 changed from the GPLv3 (JUCE 7) to the **AGPLv3**. Because this project
 links JUCE's AGPLv3 code with GPLv3 code, GPLv3 §13 applies to the combined
@@ -37,6 +37,15 @@ work: **anyone who offers ErraSynth to users over a network must offer those
 users the source code.** Running the plugin or the standalone locally does not
 trigger this. Building from source with a commercial JUCE licence instead of the
 AGPLv3 removes the obligation.
+
+**Why the root `LICENSE` is GPLv3 but this directory also carries AGPLv3.** Both
+texts apply to different halves of the same bundle, so both have to travel with
+it. Everything written for this project is GPLv3 (`LICENSE`); the JUCE code it
+links is AGPLv3, and a distribution that combines them has to honour AGPLv3 §13
+on top of GPLv3. Shipping only the GPLv3 text would leave a recipient holding a
+binary they cannot fully place. `LICENSE-AGPL-3.0.txt` is the verbatim licence
+text as published by SPDX (`AGPL-3.0-only`); the canonical copy is
+<https://www.gnu.org/licenses/agpl-3.0.txt>.
 
 `JUCE/LICENSE.md` also lists JUCE's 18 bundled dependencies with their licences;
 it is copied into release packages unchanged rather than summarised here.

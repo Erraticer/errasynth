@@ -335,6 +335,9 @@ copy_licence() {
                 || printf '    missing licence: %s\n' "$1"
 }
 copy_licence "$HERE/LICENSE"                          "GPLv3.txt"
+# Same reason as the Windows packer: JUCE's AGPLv3 text has to ship, not just a
+# summary of it.
+copy_licence "$HERE/LICENSE-AGPL-3.0.txt"             "AGPL-3.0.txt"
 copy_licence "$HERE/NOTICE.md"                        "NOTICE.md"
 copy_licence "$ROOT/JUCE/LICENSE.md"                  "JUCE-AGPLv3.md"
 copy_licence "$HERE/resources/fonts/OFL.txt"          "OFL-1.1.txt"

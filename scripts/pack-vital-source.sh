@@ -11,7 +11,7 @@
 # this archive the recipient has a patch that applies to an unnameable tree.
 #
 #   scripts/pack-vital-source.sh                  # -> ./dist/errasynth-vital-source-<ver>.tar.gz
-#   scripts/pack-vital-source.sh --out D:/eop     # choose the target directory
+#   scripts/pack-vital-source.sh --out D:/bld     # choose the target directory
 #   scripts/pack-vital-source.sh --verify-only    # rebuild+compare, write nothing
 #   VITAL_SRC=/path/to/vital-src scripts/pack-vital-source.sh
 #
@@ -49,7 +49,7 @@ done
 say() { printf '%s\n' "$*"; }
 fail() { printf '\nFAIL: %s\n' "$*" >&2; exit 1; }
 
-# tar reads the colon in `D:/eop/x.tgz` as a host spec and tries to open an rsh
+# tar reads the colon in `D:/bld/x.tgz` as a host spec and tries to open an rsh
 # connection to a machine called "D". Anything with a drive prefix is converted
 # to the POSIX form this shell actually uses.
 case "$OUT_DIR" in

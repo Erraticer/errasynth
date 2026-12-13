@@ -971,8 +971,9 @@ find src -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum
    （产物内嵌的 commit，不是 docs-only 的 `57d7877` —— 打在构建提交上，
    `git checkout v0.4.0 && -Configure` 才能字节复现那两个安装包，
    `pack-release.sh` 的 stamp == HEAD 检查才过得去）。tag 已推，
-   Release <https://github.com/Erraticer/errasynth/releases/tag/v0.4.0>
-   带两个安装包资产。**仓库是 private**，所以匿名访问网页是 404，属正常。
+   Release（`Erraticer/errasynth` 的 `v0.4.0`）
+   带两个安装包资产。**仓库是 private**，所以匿名访问网页是 404，属正常 ——
+   公开文档里不再给它链接，免得读者点进死链。
    Notes 正文存 `docs/release-notes/v0.4.0.md`（不是 `docs/releases/` ——
    `.gitignore:4` 的 `releases/` 会把任何层级的同名目录一并吃掉）。
 4. 清 worktree：22 个 D 盘树 6.6 GB，多数分支已 merge；清之前先 `git branch --merged main` 复核

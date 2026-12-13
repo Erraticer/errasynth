@@ -128,9 +128,9 @@ grep -n "852\|874\|772" docs/PRODUCT_BRIEF.md docs/product_facts.json site/facts
 ```bash
 # 关键：临时构建目录路径不能含 '\U' 序列（如 C:\Users\...），
 # CMake 的 GLOB 校验会把它当非法转义，报 Invalid character escape '\U'。
-# 用短路径，例如 D:/eop/...；并通过 build-line.ps1 进入 MSVC 环境。
+# 用短路径，例如 D:/bld/...；并通过 build-line.ps1 进入 MSVC 环境。
 powershell -ExecutionPolicy Bypass -File scripts/build-line.ps1 \
-  -BuildTree D:/eop/cfg_clean -Configure -Target ErraSynth_Standalone \
+  -BuildTree D:/bld/cfg_clean -Configure -Target ErraSynth_Standalone \
   -Log <自起名>
 ```
 期望（**无 VST2 头、有 wasmtime.lib** 的干净树）：configure exit=0、无 `CMake Error`；`build.ninja` 里有 `ErraSynth_Standalone` 和 `ErraSynth_VST3`、**没有** `ErraSynth_VST:` 目标；日志出现 `VST2 SDK headers not present` 的降级消息。
@@ -201,11 +201,11 @@ python tools/errasynth_update_probe.py --out <临时目录>
 
 | 现象 | 后果 | 防法 |
 |---|---|---|
-| 临时目录含 `\U`（如用户 Temp） | CMake GLOB 报 `Invalid character escape '\U'`，configure 直接失败 | 用短路径如 `D:/eop`；见 §4.2 |
+| 临时目录含 `\U`（如用户 Temp） | CMake GLOB 报 `Invalid character escape '\U'`，configure 直接失败 | 用短路径如 `D:/bld`；见 §4.2 |
 | 只 touch 单个 `.cpp` 增量构建 | inline 头代码链到旧版，产物字节数不变、只有戳变了 | 改 vital 头后 `find /d/vital/src -name '*.h' -exec touch {} +`；全量重建走 `-Configure` |
 | `D:/vital` 与 `D:\vital` 斜杠不一致 | depfile 依赖失效，改了头不重编 | 统一用 `D:/vital`；必要时强制 touch |
 | `pack-release.sh` 日志被占用 | 静默失败却继续打包 | 用自起 `-Log` 名；判据看戳 + error 数，不看 exit |
-| 文档里的本机路径被当成"无害" | 公开后暴露本机目录结构/uesrname | §2.4 清单逐个改或挪 `_notes/` |
+| 文档里的本机路径被当成"无害" | 公开后暴露本机目录结构/username | 构建树一律写 `D:/bld`（占位，不是任何一台机器的真路径）；清单见 §2.4 |
 | 合成鼠标点 JUCE Button | 点击丢失，验不了四态 | 用 `ERRA_SYNTH_UPDATE_PROBE=1` 直接触发 lambda（`docs/UPDATES.md:73`） |
 | 把 private 时的 404 当 bug 修 | 会误改成"总是显示成功" | 记住 §0：private 下失败是设计行为，公开后再测真实网络 |
 
@@ -225,7 +225,7 @@ python tools/errasynth_update_probe.py --out <临时目录>
   `docs/release-notes/v0.4.1.md`，改正文时两边一起改。本机没有 `gh`，走 REST；
   `C:\Windows\System32\curl.exe` 是 Schannel，**不带 `--ssl-no-revoke` 必报吊销检查失败**。
 - ✅ **0.4.1 安装包出厂（2026-12-12，commit `0ee938d`）**：`releases/ErraSynth_Setup_v0.4.1_0ee938d.exe`（36.7 MB，sha256 `88477839…`）、`releases/ErraSynth_FX_Setup_v0.4.1_0ee938d.exe`（23.4 MB，sha256 `2527a9db…`）；payload `releases/ErraSynth_v0.4.1_0ee938d_2026-12-12/`（211 MB）。`site/build.py --check` 恢复通过（此前因只有 0.4.0 包而硬失败）。payload 内 Standalone 过 `_acceptance.py`：852/874、`version=0.4.1`、检3 PASS。
-  - **这两个哈希是最终包**。17:55 那批（`5faa185d…`/`de480b1e…`，只读探针误报版）与 18:56/19:27 两批都已作废并删除；`D:/eop/errasynth-0.4.1-installers.sha256` 曾经指向作废的那批，2026-12-12 20:15 已重算。**凡是「先打包再改 .iss 重打」的流程，校验清单必须最后再算一次。**
+  - **这两个哈希是最终包**。17:55 那批（`5faa185d…`/`de480b1e…`，只读探针误报版）与 18:56/19:27 两批都已作废并删除；`D:/bld/errasynth-0.4.1-installers.sha256` 曾经指向作废的那批，2026-12-12 20:15 已重算。**凡是「先打包再改 .iss 重打」的流程，校验清单必须最后再算一次。**
 - ⚠️→✅ **打包陷阱：gitignored 的模型是 per-worktree 的**（已修，2026-12-12）。`pack-release.sh` 从 `$SRC_TREE/resources/models/basic_pitch.onnx` 取模型，而 `resources/models/*.onnx` 被 gitignore——**每个 worktree 各有一份拷贝，新 worktree 里没有**。缺它时原来的行为是 `WARNING: transcribe deps missing` + **exit 0**，包里静默少 19 MB onnxruntime.dll + 模型，TRANSCRIBE 变成不报错的死页（实测打出过 24.4 MB 的坏包，正常应 37 MB）。现在改成**创建 release 目录之前**就 `exit 1` 并打印修法，逃生口 `ERRA_ALLOW_NO_TRANSCRIBE=1`（要故意发残包时才用）。判据仍可看包体积：synth ~37 MB / FX ~23 MB。
 - ⚠️→✅ **验收只有 synth 的期望值**（已修，2026-12-12）。`_acceptance.py` 原来硬写 `WANT_CONTROLS=852`，拿它验 FX 恒 FAIL：FX 实测 **749/874**（TRANSCRIBE 参数在 `#if !ERRA_FX_ONLY` 里；0.4.0 的 FX 也是 749/874，不是回归）。现在按被测二进制名自动选期望值（`wants_for()`，`ErraSynth FX.exe` → `WANT_CONTROLS_FX=749`），摘要里会打印 `product=FX|synth`，两边都能真 FAIL。
 - ✅ **控制口 hello 的版本号（2026-12-12）**：`Source/ControlServer_Introspect.cpp:46` 原来是字面量 `"0.4.0"`，所以 0.4.1 的二进制会对每个客户端自称 0.4.0——`_acceptance.py` 会把这一项打印出来，于是验收摘要里出现 `version=0.4.0` 与 `controls=852` 并列，看着像装机版是旧的。改为 `ERRA_VERSION`（`erra_build_stamp.h`，与设置页、更新检查同一个数）。**排错提示**：判断装机版新旧要读二进制里的 `ERRA_BUILD_STAMP`/`ERRA_GIT_COMMIT` 字符串或 `C:/osb/generated/erra_build_stamp.h`，不要信 hello 的版本（本次修之前）。
@@ -233,9 +233,9 @@ python tools/errasynth_update_probe.py --out <临时目录>
 - ✅ 公开前用户名清理（2026-12-12）：公开快照里 5 行/4 文件含本机用户名与工作树绝对路径，已改为 `git rev-parse --show-toplevel` 与匿名 uid——`docs/FX_PLUGIN_PLAN.md:317`、`docs/HANDOFF_TRANSCRIBE.md:407/478`、`docs/MACOS_HANDOFF_FRIEND.md:329`、`pack-macos-source.sh:49`。私有 main `bbe0e35`、公开快照 `9aef5fe`；复核 `git grep -iE "<local-username>|C:/Users/" <ref>` 仅剩 `Source/ui/AiPage.h:4673` 的 `C:/Users/me/` 占位符（示例文本，非真用户名）。
 - ✅ 公开镜像落地（2026-12-10，erra 决策 1(c)）：`errasynth-public` 源快照 `3a93ef3`，无历史；私有仓 rewrite（原决策 1b）由此不再是公开阻塞项。
 - ✅ onnxruntime 版本口径（2026-12-12）：`third_party/onnxruntime/README.md:5` 从 1.23.2 改为 **1.31.0**——实测 DLL `1.31.0.20261008`、头 `ORT_API_VERSION=31` 一致；MIT 许可 + `LICENSE` 在库，再分发合规。
-- ✅ 干净 clone configure 复测（2026-12-12，HEAD `b4482ac`，`D:/eop/cfg_clean2`）：exit=0、0 CMake Error、VST2 降级消息在、无 `ErraSynth_VST:` 目标；编出的 Standalone exe 过 852/874 验收。
+- ✅ 干净 clone configure 复测（2026-12-12，HEAD `b4482ac`，`D:/bld/cfg_clean2`）：exit=0、0 CMake Error、VST2 降级消息在、无 `ErraSynth_VST:` 目标；编出的 Standalone exe 过 852/874 验收。
 - ✅ README 数字口径（2026-12-06）：`README.md:40` 从 772 改为 **874 host parameters**——该行说的是"a DAW can automate"，按 `docs/PRODUCT_BRIEF.md:53` 的口径定义（"想说宿主能自动化多少才用 874"）取 874；复核命令 §4.1 已过。
-- ✅ 干净 clone configure 实测（2026-12-06，§4.2）：`D:/eop/cfg_clean`（本地 clone + 手放 wasmtime.lib、无 VST2 头）configure exit=0、0 个 CMake Error、降级消息在（`cfg_clean_cfg.log:27`），build.ninja 有 Standalone/VST3、无 `ErraSynth_VST:` 目标，并直接编出 Standalone exe；该 exe 过 `_acceptance.py`：controls=852、engineParams=874。
+- ✅ 干净 clone configure 实测（2026-12-06，§4.2）：`D:/bld/cfg_clean`（本地 clone + 手放 wasmtime.lib、无 VST2 头）configure exit=0、0 个 CMake Error、降级消息在（`cfg_clean_cfg.log:27`），build.ninja 有 Standalone/VST3、无 `ErraSynth_VST:` 目标，并直接编出 Standalone exe；该 exe 过 `_acceptance.py`：controls=852、engineParams=874。
 - ✅ VST2 自动门控（合成器 + FX 两处，`CMakeLists.txt:53-62`/`CMakeLists.txt:1238`），干净 clone 能 configure。
 - ✅ 发布包许可证随附（`pack-release.sh:376-384`）——历史审计"零许可证文本"项已修。
 - ✅ 字体许可文件入库（`resources/fonts/` 下三份 txt）——历史审计"字体许可缺失"项已修。
