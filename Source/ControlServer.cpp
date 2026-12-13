@@ -615,11 +615,8 @@ void ControlServer::run()
     //  collecting cards since the first release this deletes thousands of files,
     //  and each one costs a filter-driver round trip. The control thread is the
     //  one place a stall is harmless.
-    const int swept = pruneStaleCards();
-    {
-        const juce::String note = "  discovery: swept " + juce::String (swept) + " stale card(s)";
-        ERRA_TRACE (note.toRawUTF8());
-    }
+    // Traces its own counts; the return value is for tests and callers that care.
+    pruneStaleCards();
 
     while (! threadShouldExit())
     {
