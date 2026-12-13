@@ -86,7 +86,7 @@ class ErraSynthError(RuntimeError):
     CODES = ("NO_INSTANCE", "UNREACHABLE", "TIMEOUT", "PROTOCOL",
              "UNKNOWN_CONTROL", "UNKNOWN_COMMAND", "BAD_ARGUMENT",
              "NOT_FOUND", "ALREADY_EXISTS", "SERVICE_REFUSED", "COMMAND_FAILED",
-             "UNAUTHORIZED", "PATH_REFUSED")
+             "UNAUTHORIZED", "PATH_REFUSED", "TOO_MANY_CLIENTS")
 
     def __init__(self, message, code: str | None = None):
         super().__init__(message)
@@ -122,6 +122,10 @@ _CODE_HINTS = (
     ("needs '", "BAD_ARGUMENT"),
     ("expected ", "BAD_ARGUMENT"),
     ("unknown action", "BAD_ARGUMENT"),
+    #  The plugin answers and closes when all its connection slots are taken;
+    #  worth a code of its own because the fix is on the caller's side (close a
+    #  connection), not a retry later.
+    ("too many clients", "TOO_MANY_CLIENTS"),
     #  Only reached when the plugin sends the sentence without its code, which
     #  it does not do any more - kept so an older instance still reads right.
     ("needs its token", "UNAUTHORIZED"),

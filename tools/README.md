@@ -149,9 +149,14 @@ Slow tools do not freeze the session. `generate_sound` waits up to five minutes 
 an external service and `transcribe` decodes a whole file; both run on a worker
 thread (eight of them), so `tools/list` and calls aimed at another instance keep
 answering while one render is in flight. Replies carry their JSON-RPC `id` and may
-arrive out of order. What this cannot fix: the plugin dispatches one request at a
-time, so two calls to the *same* instance still queue inside it — the worker pool
-removes the client-side stall, not the server-side queue.
+arrive out of order.
+
+The plugin side no longer queues them either: each connection it accepts is
+served on its own thread, so two calls to the *same* instance genuinely overlap.
+Two requests on the same *connection* still go one at a time, and the five heavy
+commands (`analyze`/`render`/`export`/`transcribe`/`generate`) take turns with each
+other — see "Six ways this reads wrong". Each call the Python client makes opens
+its own connection, which is why parallel tool calls do not wait for one another.
 
 A failing call comes back with `isError: true`, the code as a prefix
 (`[UNKNOWN_CONTROL] unknown control: ...`), and the same pair in
@@ -228,7 +233,7 @@ that only checks `ok` draws the wrong conclusion and keeps going.
 | `mod curve op=set` with two-element points | A point is `[x, y]` or `[x, y, power]`, and a two-element point is **linear** (power 0), not "keep the bend it had". `power` also exists on its own as `mod set …, power: …` for the whole link — two different degrees of freedom, easy to confuse. |
 | `save` to a name you already used | Refused unless `overwrite:true`. An extension outside `.vital`/`.errasynth`/`.fxp` is replaced, not rejected: `save x.bat` writes `x.vital`. So "did it write what I asked" is a question about the reply's `file`, not about your string. |
 | a note held with `--duration 4` | The hold is the client's: `note` has no duration field. A client killed mid-hold leaves the note down; `allnotesoff`, or `note` `action:"release"`, lets go of everything the port pressed. |
-| two requests at once | The plugin dispatches **one at a time** on its 50 Hz tick. `analyze` pauses audio while it renders, and `generate` waits on a remote service (up to 320 s) — during either, every other request on that instance waits, whatever the client does. The MCP server answering `tools/list` meanwhile means the *client* is not stuck, not that the plugin is free. |
+| two requests at once | Depends on whether they are on the same connection. Two **connections** run in parallel: a `get` from a second one answers immediately while the first sits in a 320 s `generate`. Two requests on the **same** connection are still answered in order, one at a time — a socket is a queue. And the five heavy commands (`analyze`/`render`/`export`/`transcribe`/`generate`) take turns with each other, because `analyze` suspends audio while it renders and `generate` loads a preset when it finishes; two at once is a race, not a speedup. |
 
 ## Closing the loop: `analyze_preset`
 
@@ -602,8 +607,10 @@ be added without writing any DSP at all.
 
 ## Notes
 
-- `import` can read any file path. That is fine for a loopback-only, single-user
-  tool; it would need locking down before this were ever exposed beyond localhost.
+- `import` can read any file path. Reads are not gated on purpose: no command
+  returns a file's bytes, so a read here is an oracle about one file rather than a
+  copy of it, and the paths that get written are checked (see PATH_REFUSED). If
+  this were ever exposed beyond loopback, reads would need the same treatment.
 - Control writes are per-value, so this drives parameters at UI rates (~tens to
   hundreds of Hz). Audio-rate movement is what the LFOs and the modulation matrix
   are for — use `connect_modulation` to make the engine do that work.

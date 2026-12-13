@@ -100,6 +100,20 @@ juce::String ControlServer::handleIntrospect (const Json& request, const Json& e
             Json{{"cmd", "watch"}, {"args", "on, hz?, prefix?"}, {"does", "push {\"event\":\"changed\"} lines as values move"}},
             Json{{"cmd", "ping"}, {"does", "liveness"}}
         });
+        //  Stated because it decides what a client may do in parallel, and
+        //  there is no way to see the rule from a reply. Before this, every
+        //  socket shared one service loop: a `generate` waiting on a remote
+        //  service held every other client's `get` for up to 320 s, and nothing
+        //  in the protocol said so. Now each connection is served on its own
+        //  thread; one connection's requests stay in the order it sent them,
+        //  connections do not wait for each other, and the five commands that
+        //  touch the engine for seconds take turns with each other.
+        b["concurrency"] = "one connection is served on its own thread: a slow command "
+                           "(analyze, render, export, transcribe, generate) does not hold "
+                           "other connections. Within one connection requests are answered "
+                           "in order. Those five take turns with each other, because each "
+                           "suspends or rewrites engine state; everything else runs "
+                           "concurrently.";
         return reply (b, envelope);
     }
 

@@ -590,7 +590,17 @@ ControlServer::~ControlServer()
     stopThread (2000);
     ERRA_TRACE ("  ~control server thread stopped");
 
-    clients.clear();
+    //  Then the connections, one at a time, in the same order: close (done
+    //  above), signal, join. The control thread is already stopped, so nothing
+    //  is accepting or reaping while this runs.
+    for (auto& connection : connections)
+    {
+        connection->signalThreadShouldExit();
+        connection->stopThread (2000);
+    }
+    connections.clear();
+    ERRA_TRACE ("  ~control server connections joined");
+
     if (discoveryFile.existsAsFile())
         discoveryFile.deleteFile();
     ERRA_TRACE ("  ~control server exit");
@@ -789,6 +799,11 @@ int ControlServer::pruneStaleCards()
 }
 
 // ================== thread ==================
+//
+//  What is left on the control thread is only what has to be single: accepting,
+//  reaping connections that have finished, and keeping the discovery card warm.
+//  Commands run on the connection's own thread - see Connection, and the note in
+//  ControlServer.h for what is shared and why it is safe.
 void ControlServer::run()
 {
     //  Off the constructor's thread on purpose: on a folder that has been
@@ -801,20 +816,61 @@ void ControlServer::run()
     while (! threadShouldExit())
     {
         acceptNewClients();
-
-        for (auto& client : clients)
-            serviceClient (*client);
-
-        clients.erase (std::remove_if (clients.begin(), clients.end(),
-                                       [] (const std::unique_ptr<Client>& c) { return c->socket == nullptr; }),
-                       clients.end());
+        reapFinishedConnections();
 
         const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
-        pushChanges (now);
         heartbeatCard (now);
 
         wait ((int) (kTickSeconds * 1000.0));
     }
+}
+
+ControlServer::Connection::Connection (ControlServer& ownerToUse,
+                                       std::unique_ptr<juce::StreamingSocket> accepted)
+    : juce::Thread ("errasynth connection"), owner (ownerToUse)
+{
+    client.socket = std::move (accepted);
+}
+
+ControlServer::Connection::~Connection()
+{
+    //  The owner closes the socket and joins before this runs; the signal here is
+    //  for the case where construction failed and startThread was never called.
+    signalThreadShouldExit();
+}
+
+void ControlServer::Connection::closeSocket()
+{
+    if (client.socket != nullptr)
+        client.socket->close();
+}
+
+void ControlServer::Connection::run()
+{
+    while (! threadShouldExit())
+    {
+        //  Watch first, so a quiet connection still publishes: this thread is the
+        //  only one that touches the baseline, which is why it lives on Client
+        //  now rather than on the server.
+        owner.pushChanges (client, juce::Time::getMillisecondCounterHiRes() * 0.001);
+        owner.serviceClient (client);
+
+        if (! client.isOpen())
+            break;
+
+        //  wait() rather than a sleep: ~ControlServer signals this thread and
+        //  expects it to see that within the same tick, not one tick later.
+        wait ((int) (kTickSeconds * 1000.0));
+    }
+
+    //  Close, do not reset. The destructor joins this thread, then lets the
+    //  unique_ptr go; resetting here would be a second writer to a pointer the
+    //  destructor is about to touch.
+    if (client.socket != nullptr)
+        client.socket->close();
+
+    client.closed = true;
+    finished = true;
 }
 
 void ControlServer::acceptNewClients()
@@ -822,46 +878,88 @@ void ControlServer::acceptNewClients()
     if (listener.waitUntilReady (true, 0) <= 0)
         return;
 
-    while ((int) clients.size() < kMaxClients)
+    while (true)
     {
         std::unique_ptr<juce::StreamingSocket> accepted (listener.waitForNextConnection());
         if (accepted == nullptr || ! accepted->isConnected())
             break;
 
-        auto client = std::make_unique<Client>();
-        client->socket = std::move (accepted);
-        clients.push_back (std::move (client));
+        if ((int) connections.size() >= kMaxClients)
+        {
+            //  Answer, then close. A socket that is accepted and never served is
+            //  indistinguishable from a hung instance: the caller waits out its
+            //  own timeout with nothing to go on. One line costs nothing and
+            //  says which limit was hit.
+            const juce::String line = fail ("too many clients: "
+                                            + juce::String (kMaxClients)
+                                            + " connections are being served right now "
+                                              "(close one, or run fewer in parallel)",
+                                            "TOO_MANY_CLIENTS")
+                                      + "\n";
+            accepted->write (line.toRawUTF8(), (int) std::strlen (line.toRawUTF8()));
+            accepted->close();
+            continue;      // drain the rest of the backlog so each one gets an answer
+        }
+
+        auto connection = std::make_unique<Connection> (*this, std::move (accepted));
+
+        if (! connection->startThread())
+        {
+            //  No thread means nothing will ever answer on this socket. Close it
+            //  and move on: a client reads a disconnect, which is honest, rather
+            //  than a connection that is open and silent forever.
+            ERRA_TRACE ("  control: could not start a connection thread, dropping");
+            connection->closeSocket();
+            continue;
+        }
+
+        connections.push_back (std::move (connection));
 
         if (listener.waitUntilReady (true, 0) <= 0)
             break;
     }
 }
 
-void ControlServer::closeClient (Client& client)
+void ControlServer::reapFinishedConnections()
 {
-    if (client.socket != nullptr)
+    for (auto it = connections.begin(); it != connections.end(); )
     {
-        client.socket->close();
-        client.socket.reset();
+        if (! (*it)->hasFinished())
+        {
+            ++it;
+            continue;
+        }
+
+        //  run() has already returned; this only reaps the thread object. The
+        //  join is bounded because the thread is finished by definition.
+        (*it)->stopThread (500);
+        it = connections.erase (it);
     }
 }
 
-// The destructor's version: close the handle, keep the object.  closeClient()
-// above is called by the control thread on itself, where resetting the
-// unique_ptr is safe; calling it from the destructor would reset a pointer the
-// thread may be inside right now.  Closing the socket is the part a blocked
-// read() or write() can actually see - the same mechanism, for the same reason,
-// as FxBridge::cancel() and AIProvider::abort().
+void ControlServer::closeClient (Client& client)
+{
+    //  Close, mark it, keep the object: the thread that serves this connection
+    //  tests isOpen() and walks away, and the destructor still has a valid
+    //  unique_ptr to let go of.
+    if (client.socket != nullptr)
+        client.socket->close();
+
+    client.closed = true;
+}
+
+// The destructor's version: close every handle, keep every object. Closing the
+// socket is the part a blocked read() or write() can actually see - the same
+// mechanism, for the same reason, as FxBridge::cancel() and AIProvider::abort().
 void ControlServer::releaseClientSockets()
 {
-    for (auto& client : clients)
-        if (client->socket != nullptr)
-            client->socket->close();
+    for (auto& connection : connections)
+        connection->closeSocket();
 }
 
 void ControlServer::send (Client& client, const juce::String& line)
 {
-    if (client.socket == nullptr || ! client.socket->isConnected())
+    if (! client.isOpen())
         return;
 
     const juce::String out = line + "\n";
@@ -883,16 +981,14 @@ void ControlServer::send (Client& client, const juce::String& line)
 
 void ControlServer::serviceClient (Client& client)
 {
-    if (client.socket == nullptr)
+    if (! client.isOpen())
         return;
 
-    if (! client.socket->isConnected())
-    {
-        closeClient (client);
-        return;
-    }
-
-    if (client.socket->waitUntilReady (true, 0) <= 0)
+    //  A real wait rather than a zero-timeout poll: this thread has nothing else
+    //  to do, so an idle connection should cost nothing at all. 20 ms keeps a
+    //  watch push inside its own budget and still returns immediately when a
+    //  request arrives.
+    if (client.socket->waitUntilReady (true, (int) (kTickSeconds * 1000.0)) <= 0)
         return;
 
     char buffer[4096];
@@ -912,7 +1008,7 @@ void ControlServer::serviceClient (Client& client)
         return;
     }
 
-    while (client.socket != nullptr)
+    while (client.isOpen())
     {
         const int newline = client.pending.indexOfChar ('\n');
         if (newline < 0)
@@ -938,27 +1034,31 @@ void ControlServer::serviceClient (Client& client)
 }
 
 // ================== watch ==================
-void ControlServer::pushChanges (double now)
+//
+//  Serves one connection, on that connection's thread. The baseline used to be
+//  one per server because one thread served everyone; now each connection keeps
+//  its own, which also means a slow watcher's rate limit cannot hold up another
+//  watcher.
+void ControlServer::pushChanges (Client& client, double now)
 {
-    bool anyWatching = false;
-    for (auto& client : clients)
-        if (client->socket != nullptr && client->watching)
-            anyWatching = true;
+    if (! client.isOpen() || ! client.watching)
+        return;
 
-    if (! anyWatching)
+    const double interval = 1.0 / juce::jmax (1.0, client.watchHz);
+    if (now - client.lastPush < interval)
         return;
 
     auto& controls = controlsOf (processor);
-    if (watchNames.size() != controls.size())
+    if (client.watchNames.size() != controls.size())
     {
-        watchNames.clear();
-        watchValues.clear();
+        client.watchNames.clear();
+        client.watchValues.clear();
         for (auto& c : controls)
         {
-            watchNames.push_back (c.first);
-            watchValues.push_back (c.second != nullptr ? c.second->value() : 0.0f);
+            client.watchNames.push_back (c.first);
+            client.watchValues.push_back (c.second != nullptr ? c.second->value() : 0.0f);
         }
-        watchPresetName = processor.engine().getPresetName();
+        client.watchPresetName = processor.engine().getPresetName();
         return;
     }
 
@@ -967,51 +1067,41 @@ void ControlServer::pushChanges (double now)
     for (auto& c : controls)
     {
         const float v = c.second != nullptr ? c.second->value() : 0.0f;
-        if (std::abs (v - watchValues[i]) > 1.0e-9f)
+        if (std::abs (v - client.watchValues[i]) > 1.0e-9f)
         {
             changed[c.first] = v;
-            watchValues[i] = v;
+            client.watchValues[i] = v;
         }
         ++i;
     }
 
     const juce::String preset = processor.engine().getPresetName();
-    const bool presetChanged = preset != watchPresetName;
+    const bool presetChanged = preset != client.watchPresetName;
     if (changed.empty() && ! presetChanged)
         return;
 
-    watchPresetName = preset;
+    client.watchPresetName = preset;
+    client.lastPush = now;
 
-    for (auto& client : clients)
+    Json event;
+    event["event"] = "changed";
+    if (presetChanged) event["preset"] = preset.toStdString();
+    if (! changed.empty())
     {
-        if (client->socket == nullptr || ! client->watching)
-            continue;
-
-        const double interval = 1.0 / juce::jmax (1.0, client->watchHz);
-        if (now - client->lastPush < interval)
-            continue;
-        client->lastPush = now;
-
-        Json event;
-        event["event"] = "changed";
-        if (presetChanged) event["preset"] = preset.toStdString();
-        if (! changed.empty())
+        if (client.watchPrefix.isEmpty())
+            event["values"] = changed;
+        else
         {
-            if (client->watchPrefix.isEmpty())
-                event["values"] = changed;
-            else
-            {
-                Json filtered = Json::object();
-                const juce::String prefix = client->watchPrefix;
-                for (auto it = changed.begin(); it != changed.end(); ++it)
-                    if (juce::String (it.key()).startsWith (prefix))
-                        filtered[it.key()] = it.value();
-                if (! filtered.empty())
-                    event["values"] = filtered;
-            }
+            Json filtered = Json::object();
+            const juce::String prefix = client.watchPrefix;
+            for (auto it = changed.begin(); it != changed.end(); ++it)
+                if (juce::String (it.key()).startsWith (prefix))
+                    filtered[it.key()] = it.value();
+            if (! filtered.empty())
+                event["values"] = filtered;
         }
-        send (*client, juce::String (event.dump()));
     }
+    send (client, juce::String (event.dump()));
 }
 
 // ================== responses ==================
@@ -1155,6 +1245,32 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
     Json envelope;
     if (request.count ("id"))
         envelope["id"] = request["id"];
+
+    //  The five commands that can take seconds - one renders and suspends audio
+    //  for the duration, one waits on a remote service for up to 320 s, one runs
+    //  a model, and export/render are the first one under another name - take
+    //  turns with each other. Everything else runs concurrently: that is the
+    //  point of serving each connection on its own thread, and it is why a `get`
+    //  no longer stands behind somebody else's `analyze`.
+    //
+    //  Order matters inside the lock only for the engine: two renders at once
+    //  would both suspend audio, and a generate that loads its result while a
+    //  render is measuring would measure a patch that changed under it.
+    const bool heavy = cmd == "analyze" || cmd == "render" || cmd == "export"
+                        || cmd == "transcribe" || cmd == "generate";
+
+    if (heavy)
+    {
+        const juce::ScopedLock lock (heavyCommandLock);
+        return runFamilies (request, envelope, client);
+    }
+
+    return runFamilies (request, envelope, client);
+}
+
+juce::String ControlServer::runFamilies (const Json& request, const Json& envelope, Client& client)
+{
+    const std::string cmd = request.value ("cmd", std::string());
 
     if (auto r = handleIntrospect (request, envelope); r.isNotEmpty()) return r;
     if (auto r = handleRead       (request, envelope); r.isNotEmpty()) return r;

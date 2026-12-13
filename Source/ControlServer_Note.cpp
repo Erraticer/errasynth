@@ -173,8 +173,8 @@ juce::String ControlServer::handleNote (const Json& request, Client& client, con
         client.watchHz = juce::jlimit (0.5, 60.0, request.value ("hz", 30.0));
         client.watchPrefix = juce::String (request.value ("prefix", std::string()));
         client.lastPush = 0.0;
-        watchNames.clear();               // force a fresh baseline
-        watchValues.clear();
+        client.watchNames.clear();        // force a fresh baseline over this connection
+        client.watchValues.clear();
 
         Json b;
         b["watching"] = client.watching;

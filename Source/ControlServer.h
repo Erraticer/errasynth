@@ -1,6 +1,7 @@
 #pragma once
 #include <juce_core/juce_core.h>
 #include "json/json.h"          // the nlohmann json already vendored with vital
+#include <atomic>
 #include <memory>
 #include <string>
 #include <utility>
@@ -31,6 +32,14 @@ class ErraSynthAudioProcessor;
 //  token gets UNAUTHORIZED and nothing else; with it, the rule stops being "any
 //  process on this machine" and becomes "a process running as you".
 //  The in-process door (dispatchLocal) is already inside that boundary.
+//
+//  Threading: one thread per accepted connection, plus this object's own thread
+//  for accepting, reaping and the discovery-card heartbeat. A connection's
+//  socket is touched only by its own thread, so its replies cannot interleave
+//  with its own watch events; the engine it drives is the one the audio thread
+//  already drives, and everything that needs the editor is marshalled to the
+//  message thread. The five commands that hold the engine for seconds are
+//  serialised by heavyCommandLock. See Connection for the full argument.
 class ControlServer : private juce::Thread
 {
 public:
@@ -80,7 +89,15 @@ public:
     //  range small enough to stay out of anything else's way and wide enough that
     //  running out is a fact worth logging rather than a routine occurrence.
     static constexpr int kPortAttempts = 25;
-    static constexpr int kMaxClients = 8;
+
+    //  How many connections can be served at once. Each one now has its own
+    //  thread, so this is also the thread count: 8 was the ceiling of the old
+    //  single-threaded loop, where a ninth client simply waited, and 16 leaves
+    //  room for an MCP session, a CLI and the AI page without making any of them
+    //  wait for a slot. A connection over the limit is answered with
+    //  TOO_MANY_CLIENTS and closed, so the caller learns why instead of timing
+    //  out against a socket nobody is reading.
+    static constexpr int kMaxClients = 16;
 
     //  How many requests one connection may send without the right token before
     //  it is dropped. One is enough to tell a stale client from a guess: the
@@ -142,14 +159,34 @@ public:
     static int basePortFromEnvironment();
 
 private:
+    //  One connection's state. Owned and touched by exactly one thread - the
+    //  Connection that serves it - which is what makes the fields plain members
+    //  rather than atomics. The control thread reads none of them except through
+    //  Connection::hasFinished(), and that is atomic. See Connection below.
     struct Client
     {
         std::unique_ptr<juce::StreamingSocket> socket;
         juce::String pending;
+
+        //  Closed rather than reset, so the socket object outlives the thread
+        //  that served it: the destructor closes every socket before joining, and
+        //  resets the pointers only after the joins. A reset from inside the
+        //  serving thread would be a write to the same unique_ptr the destructor
+        //  is about to touch.
+        bool closed = false;
+        bool isOpen() const noexcept { return socket != nullptr && ! closed; }
+
         bool watching = false;
         double watchHz = 30.0;
         double lastPush = 0.0;
         juce::String watchPrefix;
+
+        //  This connection's baseline for `watch`. It used to be one baseline per
+        //  server, which was fine while one thread served everybody; with a
+        //  thread per connection it would be two threads writing the same vector.
+        std::vector<std::string> watchNames;
+        std::vector<float> watchValues;
+        juce::String watchPresetName;
 
         //  False until this connection has sent the token once. The connection
         //  is the credential after that: repeat requests are not re-checked,
@@ -165,9 +202,62 @@ private:
 
     void run() override;
 
+    //  One thread per accepted connection.
+    //
+    //  The server used to be one thread serving all of them in a 50 Hz loop. A
+    //  command that takes time - `analyze` renders, `generate` waits on a remote
+    //  service for up to 320 s, `transcribe` runs a model - therefore held the
+    //  loop, and every other client's `get` stood behind it. That is not a
+    //  hypothetical: the AI page already dispatches on its own worker thread
+    //  (dispatchLocal keeps the caller's thread), so the dispatcher has always
+    //  had to be safe to call from more than one thread at once. What was
+    //  missing was letting the sockets in on the same arrangement.
+    //
+    //  What is shared, and how:
+    //   - the engine controls: read and written by the audio thread already, so
+    //     they are atomic and were never the control thread's to own;
+    //   - the editor: every touch of it is marshalled to the message thread
+    //     through onMessageThread, which serialises there regardless of how many
+    //     callers queue up;
+    //   - heldNotes: its own lock, added when the AI page started dispatching
+    //     from a worker thread;
+    //   - the heavy commands: one lock in dispatch(), because two renders at once
+    //     both suspend audio and two `generate`s both load a preset at the end.
+    //
+    //  What is not shared: the socket. Read, written and closed only here, so a
+    //  reply can never interleave with a watch event on the same connection.
+    class Connection : public juce::Thread
+    {
+    public:
+        Connection (ControlServer& ownerToUse,
+                    std::unique_ptr<juce::StreamingSocket> accepted);
+        ~Connection() override;
+
+        void run() override;
+
+        //  True once run() has returned. The control thread reaps on this rather
+        //  than on the socket, so a connection that is finishing a long command
+        //  is not pulled out from under itself.
+        bool hasFinished() const noexcept { return finished.load(); }
+
+        //  Close the handle without resetting it. Called by the destructor before
+        //  the join: a thread parked in a blocking read cannot see a flag, and the
+        //  socket is the only thing that reaches it.
+        void closeSocket();
+
+    private:
+        ControlServer& owner;
+        Client client;
+        std::atomic<bool> finished { false };
+    };
+
     void acceptNewClients();
+    void reapFinishedConnections();
+
+    //  Serve one buffered round of this connection: read what has arrived, run
+    //  each complete line, write each reply. Called only from its own thread.
     void serviceClient (Client& client);
-    void pushChanges (double now);
+    void pushChanges (Client& client, double now);
 
     // Write (or rewrite) this instance's discovery card. Called by start() and
     // again by the heartbeat when the sweep of another instance has removed it.
@@ -178,6 +268,13 @@ private:
     void heartbeatCard (double now);
 
     juce::String dispatch (const juce::String& line, Client& client);
+
+    //  The family chain, in the order dispatch() asks. Split out so the heavy
+    //  commands can be wrapped in the one lock that makes them take turns with
+    //  each other - and only with each other.
+    juce::String runFamilies (const nlohmann::json& request,
+                              const nlohmann::json& envelope,
+                              Client& client);
 
     // The gate every socket request goes through before its command is looked
     // at. Empty means "carry on"; a refusal is what gets sent instead.
@@ -244,15 +341,14 @@ private:
     void send (Client& client, const juce::String& line);
     void closeClient (Client& client);
 
-    // Release every client socket without destroying the Client objects.
-    // Destructor only - see ~ControlServer for why the order matters, and why
-    // this is not simply clients.clear() moved above the wait: that would reset
-    // the unique_ptrs the control thread may still be reading.
+    // Close every connection's socket without destroying anything. Destructor
+    // only - see ~ControlServer for why the order matters: a reset here would
+    // pull the unique_ptr out from under the thread that is reading it.
     void releaseClientSockets();
 
     ErraSynthAudioProcessor& processor;
     juce::StreamingSocket listener;
-    std::vector<std::unique_ptr<Client>> clients;
+    std::vector<std::unique_ptr<Connection>> connections;
     int port = 0;
     juce::File discoveryFile;
 
@@ -266,18 +362,25 @@ private:
     // wall clock would jump with a DST or NTP correction and misjudge the age.
     double lastCardTouch = 0.0;
 
-    // `watch` support: the previous value of every control, so a tick can diff
-    std::vector<std::string> watchNames;
-    std::vector<float> watchValues;
-    juce::String watchPresetName;
+    //  One heavy command at a time, and no assumptions about how long it holds
+    //  this. The three that need it are not slow for the same reason - one
+    //  renders, one waits on a remote service, one runs a model - but they all
+    //  end up doing something to the same engine: a render suspends audio for
+    //  its duration, a generate loads the patch it fetched, a transcribe writes
+    //  the roll. Two of those at once is not an optimisation, it is a race.
+    //
+    //  Read commands do not take it. That is the whole point of the change: the
+    //  lock makes the heavy commands take turns with each other, and with
+    //  nothing else.
+    juce::CriticalSection heavyCommandLock;
 
     // Every (channel, note) pressed through `note` and not yet released, in the
     // order it went down. One list for the whole server rather than one per
     // client: all of them end up on the same keyboard state, and a turn's end
     // cannot know which socket pressed what.
     //
-    // Locked because the AI page dispatches here from its worker thread while
-    // socket clients dispatch from the control thread.
+    // Locked because every connection dispatches on its own thread, and the AI
+    // page dispatches on a worker thread of its own on top of that.
     std::vector<std::pair<int, int>> heldNotes;
     juce::CriticalSection heldNotesLock;
 
