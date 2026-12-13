@@ -103,7 +103,7 @@ compare()  { manifest "$ROOT" "$SRC_SHA" > "$1.local"; manifest "$PUBLIC" "$2" >
 
 TMP="${TMPDIR:-/tmp}/errasynth-sync.$$"
 mkdir -p "$TMP"
-cleanup() { find "$TMP" -type f -delete 2>/dev/null; rmdir "$TMP" 2>/dev/null; }
+cleanup() { find "$TMP" -type f -delete 2>/dev/null || true; rmdir "$TMP" 2>/dev/null || true; }
 trap cleanup EXIT
 
 if ! git -C "$PUBLIC" fetch --quiet origin; then
