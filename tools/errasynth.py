@@ -19,8 +19,15 @@ Examples
     errasynth.py setmany filter_1_cutoff=60 filter_1_resonance=0.3
     errasynth.py mod connect lfo_1 filter_1_cutoff --amount 0.5
     errasynth.py import "C:/.../Rezz 3.fxp"
+    errasynth.py save "C:/.../my pad.vital" --note "brighter than the last one"
+    errasynth.py analyze --seconds 2                     # what it actually sounds like
+    errasynth.py readout filter_1_cutoff                 # why a control is not moving
+    errasynth.py page MATRIX --snapshot matrix.png       # see the editor
     errasynth.py note 60 --duration 1.5
     errasynth.py watch --hz 20 --seconds 5
+
+With two instances open, --port / --pid / --index pick which one (the same
+`instance` idea the MCP server exposes as an argument).
 
 Run it straight out of the repo, no install needed:
 
@@ -195,6 +202,58 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("raw", parents=[common], help="send a raw request object, e.g. raw '{\"cmd\":\"ping\"}'")
     p.add_argument("request")
 
+    p = sub.add_parser("save", parents=[common],
+                       help="write the live patch to disk (.vital / .errasynth / .fxp)")
+    p.add_argument("path")
+    p.add_argument("--overwrite", action="store_true", help="replace an existing file")
+    p.add_argument("--note", help="author note (.errasynth / .vital only - .fxp has no room)")
+    p.add_argument("--style", help="preset style (.errasynth / .vital only)")
+    p.add_argument("--author")
+
+    p = sub.add_parser("generate", parents=[common],
+                       help="ask the sound-generation service for a clip and load it into the sampler "
+                            "(slow, and it suspends audio while it renders)")
+    p.add_argument("prompt")
+    p.add_argument("--seconds", type=float, help="how long the clip should be")
+    p.add_argument("--name", help="what to call the sample")
+    p.add_argument("--path", help="where to write the wav (default: the generated-audio folder)")
+    p.add_argument("--endpoint", help="override the AI page's endpoint")
+    p.add_argument("--model", help="override the AI page's model")
+    p.add_argument("--key", help="override the AI page's key")
+    p.add_argument("--protocol", choices=["openai", "seed-audio"])
+
+    p = sub.add_parser("undo", parents=[common], help="undo / redo, or ask what can be undone")
+    p.add_argument("action", nargs="?", default="undo", choices=["undo", "redo", "info"])
+
+    p = sub.add_parser("readout", parents=[common],
+                       help="why a control is not doing what you set: the raw value, the driven "
+                            "one, and the state in between")
+    p.add_argument("name")
+
+    p = sub.add_parser("page", parents=[common],
+                       help="bring an editor tab forward, optionally writing a png of it")
+    p.add_argument("name", metavar="TAB",
+                   help="AI, OSC, SAMPLE, FX, MODULES, MATRIX, ROLL, REC, TRANSCRIBE, PRESETS")
+    p.add_argument("--snapshot", metavar="PNG", help="write the page to this file")
+    p.add_argument("--file", help="hand this file to the page (TRANSCRIBE)")
+
+    p = sub.add_parser("analyze", parents=[common],
+                       help="render the patch offline and read back what it actually sounds like")
+    p.add_argument("path", nargs="?", help="import this preset first, then measure it")
+    p.add_argument("--seconds", type=float, default=2.0)
+    p.add_argument("--note", type=int, default=60, help="MIDI note to hold (default 60)")
+    p.add_argument("--velocity", type=float, default=0.8)
+
+    p = sub.add_parser("skin", parents=[common], help="the editor's colour slots and its shape")
+    p.add_argument("action", nargs="?", default="list",
+                   choices=["list", "set", "style", "load", "save", "reset"],
+                   help="list shows every slot (default); set writes colour slots; style shows or "
+                        "writes the shape block; load wears a skin; save writes one out")
+    p.add_argument("pairs", nargs="*", metavar="NAME=VALUE",
+                   help="for set: slot=colour ('#aarrggbb', '#rrggbb' or [r,g,b]); "
+                        "for style: shape=flat, radius=6, light=#ff202020 ...")
+    p.add_argument("--name", help="for load / save: which skin, or what to call the written one")
+
     return ap
 
 
@@ -205,6 +264,13 @@ def main(argv=None) -> int:
     args.port = getattr(args, "port", None)
     args.pid = getattr(args, "pid", None)
     args.index = getattr(args, "index", 0)
+    # The MCP server has always honoured these; the CLI not doing the same meant
+    # one env block pinned one surface and left the other on the newest instance.
+    if args.port is None and args.pid is None and not args.index:
+        if os.environ.get("ERRA_SYNTH_PORT"):
+            args.port = int(os.environ["ERRA_SYNTH_PORT"])
+        elif os.environ.get("ERRA_SYNTH_PID"):
+            args.pid = int(os.environ["ERRA_SYNTH_PID"])
     args.human = getattr(args, "human", False)
     args.timeout = getattr(args, "timeout", 20.0)
 
@@ -229,7 +295,7 @@ def main(argv=None) -> int:
     try:
         client = osx.connect(port=args.port, pid=args.pid, index=args.index)
     except osx.NotFound as e:
-        print(json.dumps({"ok": False, "error": str(e)}))
+        print(json.dumps({"ok": False, "code": e.code, "error": str(e)}))
         return 2
 
     try:
@@ -314,7 +380,10 @@ def main(argv=None) -> int:
             if len(args.names) == 1:
                 r = client.raw({"cmd": "get", "name": args.names[0]})
                 if not r.get("ok"):
-                    emit(r, True, "error: " + r.get("error", "?"))
+                    # Same shape as the exception path: a code, and a one-line
+                    # message only when a human asked for one.
+                    r.setdefault("code", osx.classify(r.get("error", "")))
+                    emit(r, args.human, "error: " + r.get("error", "?"))
                     return 3
                 emit(r, args.human, human_param(r))
             else:
@@ -330,7 +399,8 @@ def main(argv=None) -> int:
                 pass                      # an enum label, the server will resolve it
             r = client.raw({"cmd": "set", "name": args.name, "value": value})
             if not r.get("ok"):
-                emit(r, True, "error: " + r.get("error", "?"))
+                r.setdefault("code", osx.classify(r.get("error", "")))
+                emit(r, args.human, "error: " + r.get("error", "?"))
                 return 3
             emit(r, args.human, "%s = %s" % (r["name"], _fmt(r["value"])))
 
@@ -458,6 +528,112 @@ def main(argv=None) -> int:
                 else:
                     print(json.dumps(event, ensure_ascii=False, sort_keys=True))
 
+        elif args.command == "save":
+            r = client.save_preset(args.path, overwrite=args.overwrite, note=args.note,
+                                   style=args.style, author=args.author)
+            if not r.get("ok"):
+                emit(r, args.human, "error: " + (r.get("error") or "save failed"))
+                return 3
+            emit(r, args.human, "saved  %s" % (r.get("file") or args.path))
+
+        elif args.command == "generate":
+            # The one slow call: say so before the wait, on stderr, so a pipe
+            # still sees exactly one JSON object on stdout.
+            if not args.human:
+                print("rendering - this takes tens of seconds and suspends audio",
+                      file=sys.stderr, flush=True)
+            r = client.generate(args.prompt, seconds=args.seconds, name=args.name, path=args.path,
+                                endpoint=args.endpoint, model=args.model, key=args.key,
+                                protocol=args.protocol)
+            if not r.get("ok"):
+                emit(r, True, "error: %s (httpStatus=%s)"
+                     % (r.get("error") or r.get("message") or "generation failed",
+                        r.get("httpStatus")))
+                return 3
+            emit(r, args.human, "generated  %s" % (r.get("file") or r.get("name") or "?"))
+
+        elif args.command == "undo":
+            r = client.undo(args.action)
+            if args.human:
+                if args.action == "info":
+                    print("undo depth %s   position %s   can undo: %s   can redo: %s"
+                          % (r.get("depth"), r.get("position"),
+                             r.get("canUndo"), r.get("canRedo")))
+                else:
+                    print("%s: %s" % (args.action, "done" if r.get("changed") else "nothing to do"))
+            else:
+                emit(r, False)
+
+        elif args.command == "readout":
+            r = client.readout(args.name)
+            if args.human:
+                print("%s\n  raw    %s\n  driven %s\n  state  %s"
+                      % (args.name, _fmt(r.get("raw")), _fmt(r.get("driven")),
+                         r.get("state", "?")))
+            else:
+                emit(r, False)
+
+        elif args.command == "page":
+            r = client.page(args.name, args.snapshot, args.file)
+            emit(r, args.human, "page %s%s" % (r.get("page", args.name),
+                                              "  -> " + r["snapshot"] if r.get("snapshot") else ""))
+
+        elif args.command == "analyze":
+            if args.path and not os.path.isfile(args.path):
+                if args.human:
+                    print("error: no such file: %s" % args.path)
+                else:
+                    print(json.dumps({"ok": False, "code": "NOT_FOUND",
+                                      "error": "no such file: %s" % args.path}))
+                return 3
+            r = client.analyze(args.path, args.seconds, args.note, args.velocity)
+            if not r.get("ok"):
+                emit(r, args.human, "error: " + (r.get("error") or "analysis failed"))
+                return 3
+            if args.human:
+                print("level %s dB   peak %s dB   crest %s   centroid %s Hz   width %s dB"
+                      % (_fmt(r.get("rmsDb")), _fmt(r.get("peakDb")), _fmt(r.get("crest")),
+                         _fmt(r.get("centroidHz")), _fmt(r.get("sideToMidDb"))))
+                print("  bands dB  " + "  ".join(_fmt(b) for b in r.get("bandsDb", [])))
+                print("  fingerprint %s" % r.get("fingerprint", "?"))
+            else:
+                emit(r, False)
+
+        elif args.command == "skin":
+            pairs = {}
+            for item in args.pairs:
+                key, sep, value = item.partition("=")
+                if not sep:
+                    print(json.dumps({"ok": False, "code": "BAD_ARGUMENT",
+                                      "error": "expected NAME=VALUE, got %s" % item}))
+                    return 2
+                pairs[key] = value
+
+            if args.action == "set":
+                if not pairs:
+                    print(json.dumps({"ok": False, "code": "BAD_ARGUMENT",
+                                      "error": "set needs NAME=VALUE ..."}))
+                    return 2
+                # One slot is `set`; several is `setMany`, which applies them in
+                # a single pass so the editor does not repaint between writes.
+                r = (client.skin("set", name=next(iter(pairs)), value=next(iter(pairs.values())))
+                     if len(pairs) == 1 else client.skin("setMany", values=pairs))
+            elif args.action == "style":
+                r = client.skin("setStyle", **pairs) if pairs else client.skin("style")
+            elif args.action in ("load", "save"):
+                if not args.name:
+                    print(json.dumps({"ok": False, "code": "BAD_ARGUMENT",
+                                      "error": "%s needs --name" % args.action}))
+                    return 2
+                r = client.skin(args.action, name=args.name)
+            else:
+                r = client.skin(args.action)
+
+            if args.human and args.action in ("list", "get", "style"):
+                print(json.dumps(r, indent=2, ensure_ascii=False))
+            else:
+                emit(r, args.human, "%s: %s" % (args.action, "ok" if r.get("ok") else "failed"))
+
         elif args.command == "raw":
             request = json.loads(args.request)
             r = client.raw(request)
@@ -466,7 +642,13 @@ def main(argv=None) -> int:
                 return 3
 
     except osx.ErraSynthError as e:
-        print(json.dumps({"ok": False, "error": str(e)}))
+        # `code` is the machine-readable half; a script branches on it instead
+        # of matching words in `error`. --human gets the sentence alone.
+        if args.human:
+            print("error: %s" % e)
+        else:
+            print(json.dumps({"ok": False, "code": getattr(e, "code", "COMMAND_FAILED"),
+                              "error": str(e)}))
         return 3
     except (ConnectionError, OSError) as e:
         print(json.dumps({"ok": False, "error": "lost the connection to port %s: %s" % (client.port, e)}))

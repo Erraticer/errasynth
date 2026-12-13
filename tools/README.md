@@ -65,6 +65,12 @@ python tools/errasynth.py mod list
 python tools/errasynth.py import "C:/.../Rezz 3.fxp"
 python tools/errasynth.py settings                       # editor preferences
 python tools/errasynth.py settings flagImportGaps=false  # ...and set one
+python tools/errasynth.py save "C:/.../my pad.vital" --note "brighter"
+python tools/errasynth.py analyze --seconds 2            # what it sounds like
+python tools/errasynth.py readout filter_1_cutoff        # why a knob is not moving
+python tools/errasynth.py page MATRIX --snapshot m.png    # look at the editor
+python tools/errasynth.py undo info
+python tools/errasynth.py skin list
 python tools/errasynth.py note 60 --duration 1.5
 python tools/errasynth.py watch --hz 20 --seconds 5
 ```
@@ -73,6 +79,13 @@ Output is one JSON object per line so a script can parse it without flags; add
 `--human` for something readable. `--port` / `--pid` / `--index` pick an instance
 and may be given before or after the subcommand.
 
+A failure carries a `code` next to the message, so a script branches on
+`NO_INSTANCE` / `UNKNOWN_CONTROL` / `NOT_FOUND` instead of matching words:
+
+```json
+{"ok": false, "code": "UNKNOWN_CONTROL", "error": "unknown control: flter_1_cutoff; ..."}
+```
+
 The three `opensynth*` names predate this module and are kept only as tiny
 re-export shims, so scripts and MCP configs written against them keep working:
 `tools/opensynth.py`, `tools/opensynth_client.py`, `tools/opensynth_mcp.py`. The
@@ -80,14 +93,15 @@ implementation is the `errasynth_*` modules; put the new names in anything new.
 
 ## The MCP server
 
-`tools/errasynth_mcp.py` exposes the same thing as 30 native tools, so an MCP-capable
+`tools/errasynth_mcp.py` exposes the same thing as 31 native tools, so an MCP-capable
 agent can call them directly instead of shelling out. The list below is the whole
 registry — it said 18 for two releases after the count had grown, which is the same
 kind of drift that makes an agent skip a tool it was never told about:
 
 | tool | what it does |
 |---|---|
-| `get_status` | pid, port, preset, control count, other instances |
+| `list_instances` | every running instance (standalone, and each DAW instance) with pid, port and preset |
+| `get_status` | pid, port, preset, control count, every live instance |
 | `list_parameters` | the control surface with ranges, units, enum labels and values |
 | `get_parameter` / `set_parameter` / `set_parameters` | read and write |
 | `reset_parameters` | defaults, all or by prefix |
@@ -103,9 +117,19 @@ kind of drift that makes an agent skip a tool it was never told about:
 | `list_skin_colours` / `set_skin_colours` / `set_skin_style` / `load_skin` | the look |
 | `pattern` | the piano roll's notes: get, set, clear, or export a pass as `.mid` |
 | `play_note` / `all_notes_off` | audition what you changed |
-| `page` | bring a page forward, optionally saving a PNG of it |
+| `page` | bring a page forward; a snapshot comes back as an **image** the model can look at |
 | `watch` | sample control changes for N seconds, capped at 30 s / 500 events |
 | `collect_diagnostics` | plan (writes nothing) or write the diagnostics bundle |
+
+Every tool also takes `instance` — `"pid:16332"` or `"port:9766"`, from
+`list_instances` — and without it the newest instance answers. That matters
+because two at once is normal (the standalone while building, the plugin in a DAW
+while checking the result) and both answer `ok:true`: editing the wrong one is
+silent, not an error.
+
+A failing call comes back with `isError: true`, the code as a prefix
+(`[UNKNOWN_CONTROL] unknown control: ...`), and the same pair in
+`structuredContent` for clients that parse it.
 
 Claude Desktop / Claude Code style config:
 
