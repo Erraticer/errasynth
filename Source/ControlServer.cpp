@@ -486,19 +486,84 @@ bool ControlServer::start()
         return false;
 
     discoveryFile = instanceFileFor (currentProcessId());
-    Json info;
-    info["app"] = "ErraSynth";
-    info["pid"] = currentProcessId();
-    info["port"] = port;
-    discoveryFile.replaceWithText (juce::String (info.dump (2)));
+    writeDiscoveryCard();
 
     startThread();
     return true;
 }
 
+void ControlServer::writeDiscoveryCard()
+{
+    Json info;
+    info["app"] = "ErraSynth";
+    info["pid"] = currentProcessId();
+    info["port"] = port;
+    discoveryFile.replaceWithText (juce::String (info.dump (2)));
+    lastCardTouch = juce::Time::getMillisecondCounterHiRes() * 0.001;
+}
+
+void ControlServer::heartbeatCard (double now)
+{
+    if (discoveryFile == juce::File())
+        return;
+    if (now - lastCardTouch < (double) kCardHeartbeatSeconds)
+        return;
+
+    //  Missing means another instance's sweep took it while this one was quiet -
+    //  asleep, stopped in a debugger, thrashing. Write it back rather than only
+    //  re-stamping a file that is not there; that is what makes the sweep safe
+    //  to run without knowing which pids are real.
+    if (discoveryFile.existsAsFile())
+    {
+        //  Metadata only: no temp file, no window in which a client can read a
+        //  half-written card, and nothing for the antivirus filter to inspect.
+        discoveryFile.setLastModificationTime (juce::Time::getCurrentTime());
+        lastCardTouch = now;
+    }
+    else
+    {
+        writeDiscoveryCard();
+    }
+}
+
+int ControlServer::pruneStaleCards()
+{
+    const auto self = instanceFileFor (currentProcessId());
+    const auto cutoff = juce::Time::getCurrentTime()
+                          - juce::RelativeTime::seconds ((double) kCardStaleSeconds);
+
+    int removed = 0;
+    for (const auto& entry : juce::RangedDirectoryIterator (instanceDir(), false, "*.json",
+                                                            juce::File::findFiles))
+    {
+        if (removed >= kCardSweepMax)
+            break;                    // see kCardSweepMax: the rest waits a launch
+
+        const auto card = entry.getFile();
+        //  Never our own: a process whose card was just written is not stale,
+        //  but the check costs nothing and keeps this safe to call twice.
+        if (card == self)
+            continue;
+        if (card.getLastModificationTime() < cutoff && card.deleteFile())
+            ++removed;
+    }
+    return removed;
+}
+
 // ================== thread ==================
 void ControlServer::run()
 {
+    //  Off the constructor's thread on purpose: on a folder that has been
+    //  collecting cards since the first release this deletes thousands of files,
+    //  and each one costs a filter-driver round trip. The control thread is the
+    //  one place a stall is harmless.
+    const int swept = pruneStaleCards();
+    if (swept > 0)
+    {
+        const juce::String note = "  discovery: swept " + juce::String (swept) + " stale card(s)";
+        ERRA_TRACE (note.toRawUTF8());
+    }
+
     while (! threadShouldExit())
     {
         acceptNewClients();
@@ -510,7 +575,9 @@ void ControlServer::run()
                                        [] (const std::unique_ptr<Client>& c) { return c->socket == nullptr; }),
                        clients.end());
 
-        pushChanges (juce::Time::getMillisecondCounterHiRes() * 0.001);
+        const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
+        pushChanges (now);
+        heartbeatCard (now);
 
         wait ((int) (kTickSeconds * 1000.0));
     }

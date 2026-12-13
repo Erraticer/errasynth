@@ -32,6 +32,17 @@ $XDG_CONFIG_HOME/ErraSynth/instances               Linux
 so clients never have to scan. Set `ERRA_SYNTH_PORT=9800` in the environment to move
 the base port.
 
+A card is kept fresh by the instance that wrote it (its mtime is touched every 10 s)
+and swept away by the next instance to start once it has been quiet for 90 s (at
+most 100 per launch, so an old backlog clears over a few starts rather than holding
+the port). That
+matters more than it sounds: closing the plugin normally deletes its card, but a
+crash, a host force-quit or the task manager leaves one behind, and nothing used to
+remove those. One development machine had collected **3158 cards, 2500 of them
+claiming port 9765**, and finding the live instance meant opening all of them.
+Deleting a card whose instance is only frozen — a debugger break, a suspend — is
+safe, because that instance writes it back on its next tick.
+
 ## The command line
 
 No install, no dependencies — just Python 3.8+.
@@ -65,8 +76,10 @@ implementation is the `errasynth_*` modules; put the new names in anything new.
 
 ## The MCP server
 
-`tools/errasynth_mcp.py` exposes the same thing as 18 native tools, so an MCP-capable
-agent can call them directly instead of shelling out:
+`tools/errasynth_mcp.py` exposes the same thing as 30 native tools, so an MCP-capable
+agent can call them directly instead of shelling out. The list below is the whole
+registry — it said 18 for two releases after the count had grown, which is the same
+kind of drift that makes an agent skip a tool it was never told about:
 
 | tool | what it does |
 |---|---|
@@ -74,12 +87,21 @@ agent can call them directly instead of shelling out:
 | `list_parameters` | the control surface with ranges, units, enum labels and values |
 | `get_parameter` / `set_parameter` / `set_parameters` | read and write |
 | `reset_parameters` | defaults, all or by prefix |
+| `readout` | why a driven control reads differently from its slider position |
+| `undo` | the editor's stack: `undo` / `redo` / `info` |
 | `list_modulation_sources` / `list_modulation_destinations` / `list_modulation_connections` | the matrix |
 | `connect_modulation` / `set_modulation` / `disconnect_modulation` | make the patch move |
 | `import_preset` / `get_preset_name` | `.fxp` (Serum 1), `.SerumPreset` (Serum 2), `.vital` |
+| `save_preset` | write the live state out; the extension picks the format |
 | `analyze_preset` | render it offline and read back level, spectrum and stereo |
+| `generate_sound` | AI audio into the sampler — slow, and it suspends audio while it runs |
 | `editor_settings` | read or set the editor preferences in `settings.json` |
+| `list_skin_colours` / `set_skin_colours` / `set_skin_style` / `load_skin` | the look |
+| `pattern` | the piano roll's notes: get, set, clear, or export a pass as `.mid` |
 | `play_note` / `all_notes_off` | audition what you changed |
+| `page` | bring a page forward, optionally saving a PNG of it |
+| `watch` | sample control changes for N seconds, capped at 30 s / 500 events |
+| `collect_diagnostics` | plan (writes nothing) or write the diagnostics bundle |
 
 Claude Desktop / Claude Code style config:
 
@@ -195,7 +217,10 @@ Send `{"cmd":"help"}` for the full command list. Any request may carry an `"id"`
 which is echoed back.
 
 Commands: `hello` `info` `help` `list` `schema` `get` `set` `setMany` `reset`
-`mod` `import` `preset` `note` `watch` `ping`.
+`readout` `mod` `import` `preset` `save` `undo` `undoInfo` `redo` `note` `watch`
+`pattern` `page` `analyze` `diagnostics` `generate` `settings` `skin` `library`
+`ping`. This line had fallen ten commands behind the dispatcher; `help` is the
+authority, and it is generated next to the code that implements each one.
 
 `watch` pushes changes as they happen, including changes made by the GUI or by a
 different client — so a tool can react to a human turning a knob.
