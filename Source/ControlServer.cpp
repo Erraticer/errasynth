@@ -886,10 +886,18 @@ void ControlServer::acceptNewClients()
 
         if ((int) connections.size() >= kMaxClients)
         {
-            //  Answer, then close. A socket that is accepted and never served is
-            //  indistinguishable from a hung instance: the caller waits out its
-            //  own timeout with nothing to go on. One line costs nothing and
-            //  says which limit was hit.
+            //  Drain first, then answer. Closing a socket that still has unread
+            //  data makes TCP send RST instead of FIN, and the client loses the
+            //  very line that says why it was refused - it sees a reset instead.
+            //  The caller has already sent its first request by the time this
+            //  runs, so the unread bytes are exactly that request.
+            {
+                char junk[1024];
+                while (accepted->waitUntilReady (true, 0) > 0)
+                    if (accepted->read (junk, (int) sizeof (junk), false) <= 0)
+                        break;
+            }
+
             const juce::String line = fail ("too many clients: "
                                             + juce::String (kMaxClients)
                                             + " connections are being served right now "
