@@ -1398,7 +1398,10 @@ TOOLS = [
                 "seconds": {"type": "number", "description": "length; clamped to the configured cap"},
                 "name": {"type": "string", "description": "name for the generated take"},
                 "path": {"type": "string", "description": "override the output .wav path"},
-                "endpoint": {"type": "string", "description": "override the saved endpoint"},
+                "endpoint": {"type": "string", "description": "override the saved endpoint; may only "
+                                                            "name a machine on this network (loopback, "
+                                                            "private address, local name) - an internet "
+                                                            "service has to be configured in SETTINGS"},
                 "model": {"type": "string", "description": "override the saved model"},
                 "key": {"type": "string", "description": "override the saved API key"},
                 "protocol": {"type": "string", "enum": ["openai", "seed-audio"],

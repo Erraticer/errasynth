@@ -549,6 +549,143 @@ namespace errasynth_control
     {
         return writePathProblem (file).isEmpty();
     }
+
+    // ==================== where a request may be sent ====================
+    //
+    //  The mirror of the rule above for the other direction. A write has to land
+    //  somewhere the user owns; a `generate` has to go somewhere the caller can
+    //  plausibly own. The two cases are not symmetric, because the trust is not:
+    //  an endpoint that lives in SETTINGS is a decision the user made and can
+    //  see, while one that arrives in the request is a one-off the caller
+    //  invented - and being able to reach the port is not the same as being the
+    //  user, which is the whole reason the port checks tokens at all.
+    //
+    //  So a request-supplied endpoint may name a machine on this network:
+    //  loopback, the private ranges, and names only the local resolver answers.
+    //  That is exactly the set for which "the caller could have made this
+    //  request itself" is true, which is what makes allowing it cost nothing;
+    //  and it covers every self-hosted TTS setup, which is why it is not
+    //  narrower than that. Anywhere else has to be written into SETTINGS first:
+    //  a configured endpoint persists, shows on the AI page and survives a
+    //  restart, and spending the user's key and bandwidth on a host is the kind
+    //  of thing that should take a decision rather than a parameter.
+    //
+    //  A scheme outside http/https is refused for both sources. `file:` is not a
+    //  network request at all - URL::createInputStream serves it by reading the
+    //  disk, and the body then comes back through the JSON error path, which
+    //  would make this a local file reader by accident.
+
+    //  "https://user:pw@host:8443/path?q" -> "host". Bracketed IPv6 keeps its
+    //  brackets; a bare IPv6 has several colons, so only a single-colon tail is
+    //  read as a port.
+    static juce::String hostOfEndpoint (const juce::String& endpoint)
+    {
+        juce::String s = endpoint.trim();
+
+        //  A scheme is only a scheme when it is spelled "://". A bare
+        //  "127.0.0.1:9880" is what the AI page's field also accepts, and the
+        //  colon there is a port, not a scheme separator.
+        if (const auto p = s.indexOf ("://"); p > 0)
+            s = s.substring (p + 3);
+
+        if (const auto at = s.indexOfChar ('@'); at >= 0)
+        {
+            const auto slash = s.indexOfChar ('/');
+            if (slash < 0 || at < slash)     // credentials, not a path with an @ in it
+                s = s.substring (at + 1);
+        }
+
+        int cut = s.length();
+        for (const auto c : { '/', '?', '#' })
+            if (const auto i = s.indexOfChar (c); i >= 0)
+                cut = juce::jmin (cut, i);
+        s = s.substring (0, cut).trim();
+
+        if (s.startsWithChar ('['))
+        {
+            if (const auto close = s.indexOfChar (']'); close > 0)
+                s = s.substring (0, close + 1);
+        }
+        else if (const auto colon = s.lastIndexOfChar (':');
+                 colon > 0 && s.indexOfChar (':') == colon)
+        {
+            s = s.substring (0, colon);
+        }
+
+        return s.toLowerCase();
+    }
+
+    static bool isLocalNetworkHost (const juce::String& host)
+    {
+        if (host.isEmpty())
+            return false;
+
+        if (host == "localhost" || host == "::1" || host == "[::1]" || host.startsWith ("127."))
+            return true;
+
+        if (host.startsWith ("10.") || host.startsWith ("192.168.")
+            || host.startsWith ("169.254.") || host.startsWith ("[fd")
+            || host.startsWith ("[fe80"))
+            return true;
+
+        //  172.16.0.0/12 is 172.16 through 172.31, not all of 172.
+        if (host.startsWith ("172."))
+        {
+            const auto second = host.fromFirstOccurrenceOf (".", false, false)
+                                    .upToFirstOccurrenceOf (".", false, false);
+            if (const int n = second.getIntValue(); n >= 16 && n <= 31)
+                return true;
+        }
+
+        if (host.endsWith (".local") || host.endsWith (".localdomain")
+            || host.endsWith (".lan") || host.endsWith (".internal")
+            || host.endsWith (".home.arpa") || host.endsWith (".home"))
+            return true;
+
+        //  A single label ("tts-box", "nas") is answered by the local resolver
+        //  or by nothing: public DNS does not serve one, so it names a machine
+        //  on this network by construction. Bare IPv6 is excluded - a URL has to
+        //  bracket it, and the bracketed forms were handled above.
+        return host.indexOfChar ('.') < 0 && host.indexOfChar (':') < 0;
+    }
+
+    juce::String endpointProblem (const juce::String& endpoint, bool fromRequest)
+    {
+        const juce::String e = endpoint.trim();
+        if (e.isEmpty())
+            return "the endpoint is empty";
+
+        // ---- 1. the scheme --------------------------------------------------
+        juce::String scheme = "http";        // what a bare host:port means
+        if (const auto p = e.indexOf ("://"); p > 0)
+            scheme = e.substring (0, p).toLowerCase();
+        else if (e.startsWithIgnoreCase ("file:"))
+            scheme = "file";                 // file:/c:/x, no double slash
+
+        if (scheme != "http" && scheme != "https")
+            return "refusing to send a request to '" + e + "': only http and https "
+                   "endpoints can be reached. A file: address is not a service, it is "
+                   "a file on this disk";
+
+        const juce::String host = hostOfEndpoint (e);
+        if (host.isEmpty())
+            return "refusing to send a request to '" + e + "': it names no host";
+
+        // ---- 2. the destination, for a name the caller made up --------------
+        //  The same host spelled out in the request is the configured endpoint
+        //  and is not second-guessed; what is judged is a destination that only
+        //  exists in this one request.
+        if (fromRequest && ! isLocalNetworkHost (host)
+            && host != hostOfEndpoint (osui::UiSettings::get().genEndpoint()))
+            return "refusing to send a request to '" + e + "': `endpoint` may name a "
+                   "machine on this network - loopback, a private address, or a local "
+                   "name like 'tts-box' - and nothing else. For a service on the "
+                   "internet, put it in SETTINGS first (`settings genEndpoint=...`): a "
+                   "configured endpoint is a decision that persists and shows on the AI "
+                   "page, which is what sending a request there takes";
+
+        return {};
+    }
 }   // namespace errasynth_control
 
 // The command handlers live in their own translation units; this is how they

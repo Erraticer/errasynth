@@ -75,6 +75,14 @@ juce::String ControlServer::handleGenerate (const Json& request, const Json& env
         if (prompt.trim().isEmpty())
             return fail ("missing 'prompt'");
 
+        //  Where it would go, before anything is prepared. A name that came in
+        //  with the request is not the user's decision, and a scheme that is not
+        //  http/https is not a network request at all - see endpointProblem.
+        //  This runs before the key check below, so a refused address is never
+        //  told what key would have gone to it.
+        if (auto why = endpointProblem (endpoint, endpointGiven); why.isNotEmpty())
+            return fail (why, "ENDPOINT_REFUSED");
+
         //  A stored credential only ever travels to the address it was stored
         //  for. Without this, one request that names both a prompt and an
         //  endpoint posts the key from SETTINGS to a host of the caller's

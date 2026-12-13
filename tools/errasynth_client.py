@@ -129,6 +129,10 @@ _CODE_HINTS = (
     #  Only reached when the plugin sends the sentence without its code, which
     #  it does not do any more - kept so an older instance still reads right.
     ("needs its token", "UNAUTHORIZED"),
+    #  `generate`'s endpoint rule: a request-supplied address may only name this
+    #  network, and only http/https is reachable at all. Before "refusing to
+    #  write", which is the other refusal family.
+    ("refusing to send a request", "ENDPOINT_REFUSED"),
     ("refusing to write", "PATH_REFUSED"),
 )
 

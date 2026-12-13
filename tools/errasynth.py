@@ -240,7 +240,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--seconds", type=float, help="how long the clip should be")
     p.add_argument("--name", help="what to call the sample")
     p.add_argument("--path", help="where to write the wav (default: the generated-audio folder)")
-    p.add_argument("--endpoint", help="override the AI page's endpoint")
+    p.add_argument("--endpoint", help="override the AI page's endpoint; must be on this "
+                                      "network (loopback, private address, local name) - put "
+                                      "an internet service in SETTINGS instead")
     p.add_argument("--model", help="override the AI page's model")
     p.add_argument("--key", help="override the AI page's key")
     p.add_argument("--protocol", choices=["openai", "seed-audio"])

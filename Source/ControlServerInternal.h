@@ -141,6 +141,16 @@ namespace errasynth_control
 
     bool writePathAllowed (const juce::File& file);
 
+    // ==================== where a request may be sent ====================
+    //  Empty when the address may be used; otherwise the sentence to send back.
+    //  `fromRequest` says whether this endpoint came in with the request (a
+    //  one-off the caller made up) or out of SETTINGS (the user's own choice).
+    //  The two are not judged the same - see the definition for the argument.
+    //
+    //  Every scheme but http/https is refused either way, including file:, which
+    //  URL::createInputStream would serve by reading the disk.
+    juce::String endpointProblem (const juce::String& endpoint, bool fromRequest);
+
     // Run `fn` on the message thread and wait for it. Copied, not referenced,
     // so a timeout leaves nothing dangling: the queued callable owns its own
     // copy of the work.

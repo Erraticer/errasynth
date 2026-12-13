@@ -565,6 +565,17 @@ private:
 
     void fetchUrl (const juce::String& url, const juce::File& outFile, Result& r)
     {
+        //  This address came out of the service's own JSON, so it is not a URL
+        //  the user typed and must not be trusted like one. `file:` here would
+        //  read a file off this disk and write it into the content tree, where
+        //  export can carry it away - a malicious or compromised service would
+        //  only have to answer with {"url":"file:///..."}. A download of
+        //  generated audio is an http(s) download.
+        if (! url.startsWithIgnoreCase ("http://") && ! url.startsWithIgnoreCase ("https://"))
+            throw std::runtime_error (("refusing to download the audio from '" + url
+                                       + "': only http and https addresses are followed")
+                                          .toStdString());
+
         int status = 0;
         std::shared_ptr<juce::InputStream> stream (
             juce::URL (url).createInputStream (juce::URL::InputStreamOptions (

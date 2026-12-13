@@ -206,6 +206,28 @@ in SETTINGS to an `endpoint` the request chose. Overriding both is fine (it is
 then the caller's own key); overriding only the address used to be a way to post
 someone else's key to a host of your choosing.
 
+**An `endpoint` that arrives with the request may only name a machine on this
+network.** Loopback, a private address, or a name only the local resolver answers
+(`tts-box`, `nas.local`) — anything else comes back `[ENDPOINT_REFUSED]`. That is
+exactly the set for which *the caller could have made this request itself* is
+true, so allowing it costs nothing, and it is where every self-hosted TTS lives.
+A service on the internet goes into SETTINGS first (`settings genEndpoint=…`):
+a configured endpoint persists, shows on the AI page and survives a restart,
+while a parameter is a one-off that leaves no trace. The same host spelled out in
+the request counts as configured and passes.
+
+Only `http`/`https` is reachable at all, for either source. `file:` is refused
+because `URL::createInputStream` would serve it by reading the disk and the body
+would come back through the JSON error path — a local file reader by accident.
+A download address the *service* hands back (`{"url": "…"}`) is held to the same
+rule, since that address is not something the user typed.
+
+One thing this does not cover: what is written into SETTINGS is not
+second-guessed, because that is how the user configures a public service at all.
+So "configure an odd host, then generate" is allowed — deliberately, and it is
+two steps that leave a visible, persistent record rather than one request that
+leaves none.
+
 Claude Desktop / Claude Code style config:
 
 ```json
@@ -221,7 +243,7 @@ Claude Desktop / Claude Code style config:
 
 Pin one instance by adding `"env": {"ERRA_SYNTH_PORT": "9766"}`.
 
-## Six ways this reads wrong
+## Seven ways this reads wrong
 
 Each of these is a place where the reply is not the error you expect, so an agent
 that only checks `ok` draws the wrong conclusion and keeps going.
@@ -233,6 +255,7 @@ that only checks `ok` draws the wrong conclusion and keeps going.
 | `mod curve op=set` with two-element points | A point is `[x, y]` or `[x, y, power]`, and a two-element point is **linear** (power 0), not "keep the bend it had". `power` also exists on its own as `mod set …, power: …` for the whole link — two different degrees of freedom, easy to confuse. |
 | `save` to a name you already used | Refused unless `overwrite:true`. An extension outside `.vital`/`.errasynth`/`.fxp` is replaced, not rejected: `save x.bat` writes `x.vital`. So "did it write what I asked" is a question about the reply's `file`, not about your string. |
 | a note held with `--duration 4` | The hold is the client's: `note` has no duration field. A client killed mid-hold leaves the note down; `allnotesoff`, or `note` `action:"release"`, lets go of everything the port pressed. |
+| `generate` with an internet `endpoint` | Refused, not attempted: an address sent with the request may only name this network. Setting it in SETTINGS instead (`settings genEndpoint=…`, then leave `endpoint` out) is the path that works, and it is not checked. |
 | two requests at once | Depends on whether they are on the same connection. Two **connections** run in parallel: a `get` from a second one answers immediately while the first sits in a 320 s `generate`. Two requests on the **same** connection are still answered in order, one at a time — a socket is a queue. And the five heavy commands (`analyze`/`render`/`export`/`transcribe`/`generate`) take turns with each other, because `analyze` suspends audio while it renders and `generate` loads a preset when it finishes; two at once is a race, not a speedup. |
 
 ## Closing the loop: `analyze_preset`
