@@ -5227,7 +5227,7 @@ namespace
     }
 }
 
-//  Whole file: the control port's door, and the one docs/SLICE_TO_KIT.md
+//  Whole file: the control port's door, and the one _notes/docs/SLICE_TO_KIT.md
 //  describes. lengthSeconds 0 means "to the end".
 ErraSynthAudioProcessor::SliceKitReport
 ErraSynthAudioProcessor::sliceSampleToKit (const juce::File& wav, int firstKey, int maxKeys,
@@ -6346,7 +6346,7 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
     // ---- the piano roll's notes ----
     //  The third writer of this buffer, right after the on-screen keyboard and
     //  before the engine reads it below - the same place, the same shape, so the
-    //  engine needs no change at all (docs/PIANO_ROLL_PLAN.md §1.1, ADR-4).
+    //  engine needs no change at all (_notes/docs/PIANO_ROLL_PLAN.md §1.1, ADR-4).
     //
     //  The clock is the one already computed above. lastSecondsTime at the top
     //  of the block is the block's start position, so ppq0 is that times
@@ -6497,7 +6497,7 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
 //  The input layout is the one place this can go silently wrong.  `poly_float(l,
 //  r)` copies L and R into all four lanes, so the chain sees two stereo pairs:
 //  measured as gain 1.98 with crosstalk between the channels, and nothing about
-//  the build warns (docs/FX_PLUGIN_PLAN.md §10-3).  Lanes 2 and 3 must be zeroed
+//  the build warns (_notes/docs/FX_PLUGIN_PLAN.md §10-3).  Lanes 2 and 3 must be zeroed
 //  explicitly, which is what frame.set(2/3, 0) below is for.
 void ErraSynthAudioProcessor::processBlockFx (juce::AudioBuffer<float>& buffer,
                                              juce::MidiBuffer& midi)

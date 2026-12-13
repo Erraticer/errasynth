@@ -42,7 +42,7 @@
 #   ERRA_PRODUCTS=synth      the synth only (exactly what this script did before)
 #   ERRA_PRODUCTS=fx         the FX product only
 #
-# The two are two release lines and never share a file (docs/FX_PLUGIN_PLAN.md
+# The two are two release lines and never share a file (_notes/docs/FX_PLUGIN_PLAN.md
 # §2.5, acceptance criterion 1: installing FX must not uninstall the synth).
 # So the FX goes to D:/errasynth-fx with its own INSTALLED.json, and nothing in
 # the FX section below ever writes D:/errasynth. The FX binary is also dropped

@@ -166,7 +166,7 @@ cd errasynth-macbuild
 
 `./build-macos.sh` 在**解压出来的那一层**跑；进 `opensynth/` 里跑同样有效 ——
 包根那份是副本，它会自己 `exec` 进 `opensynth/`（见第 6 节第 1 条）。
-走 GitHub 仓库同步（`docs/MACOS_HANDOFF_FRIEND.md` 第 7 节）时，就在 `opensynth/` 里跑。
+走 GitHub 仓库同步（`_notes/docs/MACOS_HANDOFF_FRIEND.md` 第 7 节）时，就在 `opensynth/` 里跑。
 
 | 参数 | 作用 | 依据 |
 |---|---|---|

@@ -11,7 +11,7 @@
 //
 //  The scheduler that turns a NotePattern into MIDI events and drops them into
 //  the same MidiBuffer the on-screen keyboard already uses. It is the third
-//  writer of that buffer and nothing else: see §1.1 of docs/PIANO_ROLL_PLAN.md
+//  writer of that buffer and nothing else: see §1.1 of _notes/docs/PIANO_ROLL_PLAN.md
 //  and ADR-4. There is no second call to processMidi and no new audio path -
 //  the events simply appear where the engine already looks.
 //

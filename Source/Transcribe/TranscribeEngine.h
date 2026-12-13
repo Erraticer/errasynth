@@ -1,7 +1,7 @@
 //  The engine: one audio file in, notes on the piano roll out.
 //
 //  What this deliberately does NOT do, and why (all decided in
-//  docs/HANDOFF_TRANSCRIBE.md §1):
+//  _notes/docs/HANDOFF_TRANSCRIBE.md §1):
 //
 //    * no MIDI file export — the roll is the product, and an exported .mid
 //      would lose the pitch-bend contour we are not writing anyway

@@ -62,7 +62,7 @@
 //
 //  What this does not claim: a kit is one hit per key, and sustained or
 //  polyphonic material has no hits to find. The detector refuses it and says
-//  why instead of inventing a table. See docs/SLICE_TO_KIT.md.
+//  why instead of inventing a table. See _notes/docs/SLICE_TO_KIT.md.
 //
 //  Three deliberate omissions
 //  --------------------------
@@ -76,7 +76,7 @@
 //      and only the finished notes cross back, so the roll is written once,
 //      atomically, and the UI is never blocked behind an inference
 //
-//  Acceptance criteria and the numbers behind them: docs/HANDOFF_TRANSCRIBE.md.
+//  Acceptance criteria and the numbers behind them: _notes/docs/HANDOFF_TRANSCRIBE.md.
 // ============================================================================
 
 namespace osui
@@ -176,7 +176,7 @@ private:
     //  second of a page that has not acknowledged the press reads as a dead
     //  button. Same thread either way - the cut publishes a bank the audio
     //  thread reads and then switches controls on, and those setters are
-    //  message-thread APIs. See docs/SLICE_TO_KIT.md.
+    //  message-thread APIs. See _notes/docs/SLICE_TO_KIT.md.
     //  `force` is the second press of the second exit: cut material the detector
     //  called continuous anyway. It describes *this* press and is not stored,
     //  because the guard is right about most material - a sticky flag would

@@ -1,4 +1,4 @@
-//  P0 evidence probe for the standalone FX plug-in (docs/FX_PLUGIN_PLAN.md §4).
+//  P0 evidence probe for the standalone FX plug-in (_notes/docs/FX_PLUGIN_PLAN.md §4).
 //
 //  Why this exists at all: the FX plan rests on one claim that a compiler cannot
 //  check - that feeding audio into SynthBase::processAudioWithInput() actually

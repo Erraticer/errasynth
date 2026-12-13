@@ -7,7 +7,7 @@
 ; ErraSynth.iss, and the difference is load-bearing rather than stylistic:
 ;
 ; 1. A different AppId. One AppId means one entry in Add/Remove Programs, which
-;    means uninstalling FX removes the synth. docs/FX_PLUGIN_PLAN.md §2.5 and
+;    means uninstalling FX removes the synth. _notes/docs/FX_PLUGIN_PLAN.md §2.5 and
 ;    the P3 acceptance criterion say the opposite in as many words: installing
 ;    (or removing) FX must leave the synth untouched. Two AppIds is the only
 ;    way to guarantee that, and the cost is one extra entry in the list.

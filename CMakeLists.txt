@@ -863,7 +863,7 @@ erra_add_engine_library(ErraSynthEngine
     ${ERRA_SYNTH_SYNTH_ENGINE_SOURCES})   # synth_engine/    1 file  - two SoundEngines
 
 # ---- ErraSynth FX: the P0 audio probe (opt-in, not a product) --------------
-# See docs/FX_PLUGIN_PLAN.md §4.  Two targets are added here and nothing that
+# See _notes/docs/FX_PLUGIN_PLAN.md §4.  Two targets are added here and nothing that
 # already exists is modified - the synth target's sources, archives and link line
 # are exactly what they were, which is what the "the synth must not get worse"
 # rule asks for.

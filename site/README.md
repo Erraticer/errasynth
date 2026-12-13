@@ -487,7 +487,7 @@ REC 那张是同一天 20:09 补抓的）。
    访客落在上面。选 ② 就把 `index` 也加上 `_` 前缀暂缓构建，或在托管层不发布它。
 1. **macOS 的措辞需要 erra 拍一下。** 页面现在写的是"macOS 由仓库里的一键脚本构建
    （standalone / VST3 / AU）"，**不是**"群里发 mac 包"。理由：
-   `docs/MACOS_BUILD.md:9` 与 `MACOS_HANDOFF_FRIEND.md:126` 都写着"从未在真 Mac 上编译过"，
+   `docs/MACOS_BUILD.md:9` 与内部笔记 `_notes/docs/MACOS_HANDOFF_FRIEND.md:126` 都写着"从未在真 Mac 上编译过"，
    而 `releases/` 里一个 `.zip`/`.dmg` 都没有，`git log` 也没有"真机跑通"的记录。
    如果实际上已经有可用的 mac 包（群里能发），把 `wip.html` 的 macOS 那一行 pill 从
    `一键脚本` 改回 `内测可装`、并把两处 "one script" 文案换掉即可 —— 一处改动，五处文字。

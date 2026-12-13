@@ -5221,7 +5221,7 @@ namespace osui
 #if ERRA_FX_ONLY
             //  An effect has no notes of its own: this envelope only opens on a
             //  MIDI note the host forwards to the plugin - measured across five
-            //  segments, [P0-7] and docs/FX_PLUGIN_PLAN.md 12-8 - and with
+            //  segments, [P0-7] and _notes/docs/FX_PLUGIN_PLAN.md 12-8 - and with
             //  nothing arriving the curve is a flat line at zero that reads
             //  exactly like a broken modulator.  This row is the one place the
             //  view has a line of text of its own, so the reason rides on it

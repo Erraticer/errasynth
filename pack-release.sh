@@ -151,7 +151,7 @@ cp "$ART/Standalone/ErraSynth.exe" "$DIR/Standalone/"
 
 # ---- the FX product ----------------------------------------------------------
 #  One release package, two products, and deliberately two installers: the FX
-#  .iss carries its own AppId (docs/FX_PLUGIN_PLAN.md §2.5, acceptance criterion
+#  .iss carries its own AppId (_notes/docs/FX_PLUGIN_PLAN.md §2.5, acceptance criterion
 #  1 - installing FX must not uninstall the synth). Those are orthogonal: this
 #  folder is the payload for both wizards.
 #

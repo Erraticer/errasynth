@@ -198,7 +198,7 @@ site/_dist.zip
 .wrangler/
 
 # The transcription model is not vendored: CMake copies it when present and
-# degrades to "engine unavailable" when it is not (see docs/HANDOFF_TRANSCRIBE.md §3.1).
+# degrades to "engine unavailable" when it is not (see _notes/docs/HANDOFF_TRANSCRIBE.md §3.1).
 resources/models/*.onnx
 
 # ---- release artefacts ----

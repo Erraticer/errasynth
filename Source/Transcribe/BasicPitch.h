@@ -6,7 +6,7 @@
 //  here — just the windowing, one Run per window, and the stitch.
 //
 //  Windowing numbers are not free choices, they are the reference
-//  implementation's (see docs/HANDOFF_TRANSCRIBE.md §3.1 and tools/probe):
+//  implementation's (see _notes/docs/HANDOFF_TRANSCRIBE.md §3.1 and tools/probe):
 //
 //      window      43844 samples   2 s at 22050 minus one 256-sample frame
 //      overlap      7680 samples   30 frames, i.e. 348 ms

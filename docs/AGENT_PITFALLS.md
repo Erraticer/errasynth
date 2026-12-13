@@ -675,4 +675,4 @@ Get-Process ninja,cl,link                              # 有没有人在编
 
 **装机/打包端**：`install-vst.sh` 与 `pack-release.sh` 目前只认 `ErraSynth_artefacts`，
 FX 产物不会被误装或误打（`pack-release.sh:11` 的 `ART`）。要发 FX 必须先扩这两处，
-见 `docs/FX_PLUGIN_PLAN.md`。
+见 `_notes/docs/FX_PLUGIN_PLAN.md`。

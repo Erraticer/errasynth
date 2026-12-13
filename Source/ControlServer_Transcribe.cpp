@@ -1,7 +1,7 @@
 // The transcription command family: audio file in, notes on the piano roll.
 //
 // One command, `transcribe`, and it is the P1 deliverable described in
-// docs/HANDOFF_TRANSCRIBE.md. It exists as its own family because it is the
+// _notes/docs/HANDOFF_TRANSCRIBE.md. It exists as its own family because it is the
 // only command that both reads a file from disk and writes the roll, and
 // because the time it takes is unbounded by control-port standards: 30 s of
 // audio costs ~0.2 s of CPU here, but a 3-minute file is a different story, so

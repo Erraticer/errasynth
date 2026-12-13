@@ -118,6 +118,21 @@ sync-build.sh    install the built plugin
 LICENSE          GPLv3 — covers the whole product
 ```
 
+## Docs
+
+`docs/` is the part you are meant to read, and it assumes you do not have this
+machine: the macOS build steps (`docs/MACOS_BUILD.md`), the two format specs you
+need to write your own skin or mascot (`docs/SKIN_FORMAT.md`,
+`docs/MASCOT_FORMAT.md`), preset delivery rules, and the VST3 MIDI CC mapping.
+
+`_notes/` is the opposite, and it is **not in this repository**. It is the
+working notebook — plans for features that are not built yet, per-branch
+measurements, hand-offs written for one particular person. Source comments cite
+it by full path, `_notes/docs/<name>.md`, so a reference you cannot open points
+at the notebook rather than at a file someone forgot to commit. That is
+deliberate: an unshipped plan is a promise, and promises do not belong in a
+public tree.
+
 ## Status
 
 The editor is **ours**. `Source/ui/` is ~14k lines across 16 files, drawn by

@@ -365,7 +365,7 @@ namespace osui
     //    the phaser reads that number as a *stage count*, not as a filter type:
     //    phaser_filter.cpp:64-67 sets peak1 = 1-blend and peak5 = blend-1, so
     //    0 / 1 / 2 are 4 / 8 / 12 all-pass stages - 2, 4 and 6 notches.
-    //    Measured in docs/G1_PHAS_VORTEX.md §10.5: the count steps at blend
+    //    Measured in _notes/docs/G1_PHAS_VORTEX.md §10.5: the count steps at blend
     //    0.22 and 1.33, and between those the notches only shuffle a few pixels. frequency_shifter_width is a ratio between the channels where
     //    50%, not 0%, is the neutral point. reverb_size is the spacing between
     //    echoes, not the length of the tail: turning it up spreads the echoes
