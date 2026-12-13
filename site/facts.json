@@ -12,11 +12,11 @@
   "site_url": "https://errasynth.pages.dev",
   "_site_url_comment": "站点对外的绝对地址。og:image / og:url 必须是绝对 URL —— 微信和 QQ 不解析相对路径，填错就是一张白卡。部署到别处或买了域名之后，改这一行，两页的分享卡同时跟着变。",
 
-  "repo_url": "",
-  "_repo_url_comment": "源码公开后填 https://github.com/Erraticer/errasynth-public（裸 origin，不带尾斜杠）。为空 = 还没公开：Licence 块按「源码随安装包附带」表述，模板里的源码链接整条不渲染 —— 空值不会变成死链。填了之后 build.py 会自动把两个页面的这句话换成带链接的「源码在 GitHub 公开」。",
+  "repo_url": "https://github.com/Erraticer/errasynth-public",
+  "_repo_url_comment": "源码公开后填 https://github.com/Erraticer/errasynth-public（裸 origin，不带尾斜杠）。为空 = 还没公开：Licence 块按「源码随安装包附带」表述，模板里的源码链接整条不渲染 —— 空值不会变成死链。填了之后 build.py 会自动把两个页面的这句话换成带链接的「源码在 GitHub 公开」。2026-12-13 已填：公开镜像侧有 v0.4.1 的 tag 与源码 Release（两个 tar.gz，无安装包）。**填了不等于链接现在能打开** —— 仓库转 public 之前它仍是 404，所以 deploy 必须排在转公开那一刻，而不是之前。",
 
-  "release_state": "beta",
-  "_release_state_comment": "beta / source-open / public 三档，彼此独立，别合并：源码可见 ≠ 能公开下载（那由代码签名决定）≠ 允许被搜索引擎索引（那由 deploy.py --root 决定）。现在三样都还没开。",
+  "release_state": "source-open",
+  "_release_state_comment": "beta / source-open / public 三档，彼此独立，别合并：源码可见 ≠ 能公开下载（那由代码签名决定）≠ 允许被搜索引擎索引（那由 deploy.py --root 决定）。2026-12-13 进 source-open：公开仓有 tag v0.4.1 与源码 Release；站点仍不出下载块、仍走内测群，安装包只发给点名的人。签名没做之前不进 public 档。",
 
   "beta": {
     "_comment": "内测渠道。包不发在网站上，发在这个群里 —— 所以 channel/group 是页面 CTA 的唯一来源。build.py 会挡住非数字群号，也会挡住 macOS 格式里出现 VST2（README：Apple 端走 VST3 + AU，同时也把 Steinberg 的头文件挡在包外）。",
