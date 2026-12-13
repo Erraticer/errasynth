@@ -526,25 +526,63 @@ void ControlServer::heartbeatCard (double now)
     }
 }
 
+// Does anything still listen there? A refused connect on loopback returns in
+// microseconds, so this is cheap enough to ask per candidate card.
+static bool portAnswers (int p)
+{
+    juce::StreamingSocket probe;
+    const bool live = probe.connect ("127.0.0.1", p, 200);
+    if (live)
+        probe.close();
+    return live;
+}
+
 int ControlServer::pruneStaleCards()
 {
     const auto self = instanceFileFor (currentProcessId());
-    const auto cutoff = juce::Time::getCurrentTime()
-                          - juce::RelativeTime::seconds ((double) kCardStaleSeconds);
+    const auto now = juce::Time::getCurrentTime();
+    const auto cutoff = now - juce::RelativeTime::seconds ((double) kCardStaleSeconds);
 
-    int removed = 0;
+    int removed = 0, examined = 0;
     for (const auto& entry : juce::RangedDirectoryIterator (instanceDir(), false, "*.json",
                                                             juce::File::findFiles))
     {
-        if (removed >= kCardSweepMax)
-            break;                    // see kCardSweepMax: the rest waits a launch
+        if (removed >= kCardSweepMax || examined >= kCardExamMax)
+            break;                    // see the constants: the rest waits a launch
 
         const auto card = entry.getFile();
         //  Never our own: a process whose card was just written is not stale,
         //  but the check costs nothing and keeps this safe to call twice.
         if (card == self)
             continue;
-        if (card.getLastModificationTime() < cutoff && card.deleteFile())
+        if (card.getLastModificationTime() >= cutoff)
+            continue;                 // still being touched: its owner is alive
+
+        ++examined;
+
+        //  Age alone cannot decide this. Any instance running a build older than
+        //  the heartbeat - every DAW instance that was already open when this
+        //  version was installed - writes its card once and never again, so an
+        //  age test would delete the card of a perfectly live plugin (measured:
+        //  it did, on the first launch, taking FL Studio's instance off the map
+        //  while its port was still answering). The port is the fact; the age
+        //  window only keeps this from probing every card in a large folder on
+        //  every launch.
+        int cardPort = 0;
+        const auto parsed = Json::parse (card.loadFileAsString().toStdString(), nullptr, false);
+        if (! parsed.is_discarded())
+            cardPort = parsed.value ("port", 0);
+
+        if (cardPort > 0 && portAnswers (cardPort))
+        {
+            //  Alive but not heartbeating: keep it findable by refreshing it on
+            //  its owner's behalf. The cost of being wrong here (a port some
+            //  other app has since taken) is one card that outlives its owner.
+            card.setLastModificationTime (now);
+            continue;
+        }
+
+        if (card.deleteFile())
             ++removed;
     }
     return removed;
