@@ -26,6 +26,7 @@ import os
 import socket
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 DEFAULT_PORT = 9765
 CONNECT_TIMEOUT = 2.0
@@ -39,6 +40,16 @@ GENERATE_TIMEOUT = 330.0
 # already believe in; it is far too long to spend per candidate port while
 # looking for one, so discovery probes use this instead.
 PROBE_TIMEOUT = 0.25
+
+# Probing candidate ports one after another made discovery scale with the number
+# of ports the instance folder still remembers: 60 dead ports at 0.25s each is a
+# 15-second stall on the very first tool call. They are independent loopback
+# connects, so they go out together instead.
+MAX_DISCOVERY_THREADS = 16
+
+# A card whose port answers nothing may still belong to an instance that is
+# merely starting up, so pruning waits this long before believing it is gone.
+STARTUP_GRACE_SECONDS = 60.0
 
 
 class ErraSynthError(RuntimeError):
@@ -125,60 +136,166 @@ class Instance:
         return "pid %s  port %s  preset %s" % (self.pid, self.port, self.info.get("preset", "?"))
 
 
-def discover(clean_stale: bool = False) -> list[Instance]:
-    """Every live instance, newest discovery file first.
+def _probe(port: int) -> dict | None:
+    """One `hello` against one port; None when nothing live answers."""
+    try:
+        return _talk(port, {"cmd": "hello"},
+                     timeout=PROBE_TIMEOUT, connect_timeout=PROBE_TIMEOUT)
+    except Exception:
+        return None
 
-    A card left behind by an instance that was killed rather than closed is skipped
-    (and deleted when clean_stale is set).
+
+def _remove_quietly(path: str) -> int:
+    """Delete one file; 1 when it went away, 0 when it was already gone."""
+    try:
+        os.remove(path)
+        return 1
+    except OSError:
+        return 0
+
+
+def _port_cards() -> dict[int, list[tuple[str, int, float]]]:
+    """Every port any card mentions -> [(card path, pid on card, mtime)].
+
+    A card that cannot be parsed is skipped rather than fatal: instances are
+    killed mid-write often enough that one truncated file must not hide the live
+    instance sitting next to it.
     """
-    found: list[Instance] = []
-    seen_ports: set[int] = set()
-
+    by_port: dict[int, list[tuple[str, int, float]]] = {}
     for d in instance_dirs():
         if not os.path.isdir(d):
             continue
-
-        for name in sorted(os.listdir(d)):
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            continue
+        for name in names:
             if not name.endswith(".json"):
                 continue
             path = os.path.join(d, name)
             try:
+                mtime = os.path.getmtime(path)
                 with open(path, "r", encoding="utf-8") as fh:
                     meta = json.load(fh)
                 port = int(meta["port"])
                 card_pid = int(meta.get("pid", 0))
             except Exception:
                 continue
+            by_port.setdefault(port, []).append((path, card_pid, mtime))
+    return by_port
 
-            if port in seen_ports:
-                continue
-            # Claim the port BEFORE probing it, so that N cards pointing at the
-            # same port cost one probe and not N. They usually do all point at
-            # the same port: the allocator starts every instance at 9765, so a
-            # folder that has accumulated stale cards is mostly duplicates of a
-            # handful of ports, and probing one port per card made discovery
-            # scale with folder size instead of with live instances.
-            seen_ports.add(port)
 
-            try:
-                info = _talk(port, {"cmd": "hello"},
-                             timeout=PROBE_TIMEOUT, connect_timeout=PROBE_TIMEOUT)
-            except Exception:
-                # the instance is gone but left its card behind
-                if clean_stale:
+def discover(clean_stale: bool = False) -> list[Instance]:
+    """Every live instance, newest discovery file first.
+
+    A card left behind by an instance that was killed rather than closed is
+    skipped (and deleted when clean_stale is set).
+
+    Cards are grouped by port before anything is probed, so N cards pointing at
+    one port cost one probe instead of N - the allocator starts every instance
+    at 9765, so a folder that has accumulated stale cards is mostly duplicates
+    of a handful of ports. The surviving ports are then probed concurrently:
+    looping over them one at a time is what turned a folder with a few hundred
+    cards into a 15-second stall on the first call.
+    """
+    by_port = _port_cards()
+    if not by_port:
+        return []
+
+    ports = list(by_port)
+    if len(ports) == 1:
+        replies = [(ports[0], _probe(ports[0]))]
+    else:
+        with ThreadPoolExecutor(
+                max_workers=min(len(ports), MAX_DISCOVERY_THREADS)) as pool:
+            replies = list(zip(ports, pool.map(_probe, ports)))
+
+    found: list[Instance] = []
+    for port, info in replies:
+        if info is None:
+            # the instance is gone but left its card behind; drop every card
+            # naming it, not just the first, or the folder never shrinks
+            if clean_stale:
+                for path, _card_pid, _mtime in by_port[port]:
                     try:
                         os.remove(path)
                     except OSError:
                         pass
-                continue
+            continue
 
-            # trust the pid the instance reports over the one on the card: a stale
-            # card can point at a port a newer instance has since taken over
-            pid = int(info.get("pid", card_pid))
-            found.append(Instance(pid, port, info))
+        # trust the pid the instance reports over the one on the card: a stale
+        # card can point at a port a newer instance has since taken over
+        card_pid = max(by_port[port], key=lambda c: c[2])[1]
+        found.append(Instance(int(info.get("pid", card_pid)), port, info))
 
     found.sort(key=lambda i: i.pid, reverse=True)
     return found
+
+
+def card_count() -> int:
+    """How many discovery cards are on disk right now."""
+    total = 0
+    for d in instance_dirs():
+        try:
+            with os.scandir(d) as it:
+                total += sum(1 for e in it if e.name.endswith(".json"))
+        except OSError:
+            pass
+    return total
+
+
+def prune_cards() -> dict[str, int]:
+    """Delete cards that cannot describe a live instance.
+
+    Every launch writes instances/<pid>.json and nothing removes it on exit, so
+    the folder gains a card per launch: this machine reached 3158 cards across
+    60 ports, and discovery paid a file read for every one of them before it
+    could probe anything. A card whose port answers nothing is stale; among the
+    cards that share a live port only the newest can be the live one, because a
+    port has a single listener.
+
+    Returns {"removed": n, "kept": n}.
+    """
+    by_port = _port_cards()
+    if not by_port:
+        return {"removed": 0, "kept": 0}
+
+    ports = list(by_port)
+    if len(ports) == 1:
+        replies = [(ports[0], _probe(ports[0]))]
+    else:
+        with ThreadPoolExecutor(
+                max_workers=min(len(ports), MAX_DISCOVERY_THREADS)) as pool:
+            replies = list(zip(ports, pool.map(_probe, ports)))
+
+    removed = 0
+    kept = 0
+    now = time.time()
+    doomed: list[str] = []
+    for port, info in replies:
+        cards = sorted(by_port[port], key=lambda c: c[2], reverse=True)
+        if info is not None:
+            # the newest card is the live one; a port has a single listener
+            doomed.extend(c[0] for c in cards[1:])
+            kept += 1
+        else:
+            # nothing answers, so these cards describe instances that are gone -
+            # except a card written moments ago, which is what an instance still
+            # starting up looks like
+            stale = [c[0] for c in cards if now - c[2] > STARTUP_GRACE_SECONDS]
+            doomed.extend(stale)
+            if len(stale) < len(cards):
+                kept += 1
+
+    if doomed:
+        # Deleting a few thousand small files one at a time took two minutes
+        # here: the folder sits on a roaming profile, so every delete is a
+        # filter-driver round trip. They are independent files, so they go in
+        # parallel, which brings the same sweep down to a couple of seconds.
+        with ThreadPoolExecutor(
+                max_workers=min(len(doomed), MAX_DISCOVERY_THREADS)) as pool:
+            removed = sum(pool.map(_remove_quietly, doomed))
+    return {"removed": removed, "kept": kept}
 
 
 def stale_cards() -> list[str]:
@@ -232,9 +349,61 @@ def _read_card(pid: int) -> Instance | None:
     return None
 
 
+def newest_card(limit: int = 6) -> Instance | None:
+    """The most recently written card that still answers.
+
+    Connecting with no hint only needs the newest instance, and its card already
+    names the port, so one probe settles it. Scanning the whole folder first
+    costs one probe per distinct port, which is what made a first connection
+    take ~17 s once the folder had accumulated a few hundred cards.
+
+    Cards are tried newest-first, and at most `limit` distinct ports are probed:
+    the instance that was just closed is usually still the newest card, so a
+    couple of tries past it is normally enough.
+    """
+    cards: list[tuple[float, int]] = []
+    for d in instance_dirs():
+        if not os.path.isdir(d):
+            continue
+        try:
+            names = os.listdir(d)
+        except OSError:
+            continue
+        for name in names:
+            if not name.endswith(".json"):
+                continue
+            path = os.path.join(d, name)
+            try:
+                mtime = os.path.getmtime(path)
+                with open(path, "r", encoding="utf-8") as fh:
+                    port = int(json.load(fh)["port"])
+            except Exception:
+                continue
+            cards.append((mtime, port))
+
+    cards.sort(reverse=True)
+    tried: set[int] = set()
+    for _mtime, port in cards:
+        if port in tried:
+            continue
+        if len(tried) >= limit:
+            break
+        tried.add(port)
+        info = _probe(port)
+        if info is not None:
+            return Instance(int(info.get("pid", 0)), port, info)
+    return None
+
+
 def connect(port: int | None = None, pid: int | None = None, index: int = 0) -> "Client":
     """Connect to one instance. Explicit port wins, then pid, then the newest."""
     if port is None and pid is None:
+        if index == 0:
+            newest = newest_card()
+            if newest is not None:
+                return Client(newest.port)
+            # fall through: the newest few cards were all dead, so pay for the
+            # full scan rather than claim that nothing is running
         live = discover()
         if not live:
             raise NotFound(
