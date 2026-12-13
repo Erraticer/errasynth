@@ -71,6 +71,12 @@ python tools/errasynth.py readout filter_1_cutoff        # why a knob is not mov
 python tools/errasynth.py page MATRIX --snapshot m.png    # look at the editor
 python tools/errasynth.py undo info
 python tools/errasynth.py skin list
+python tools/errasynth.py library wavetables                  # every table, library-relative
+python tools/errasynth.py library wavetable_load "Wavetables/GrowlVowel 64F.errawt" --slot 1
+python tools/errasynth.py sample info "C:/.../kick.wav"        # what the analyser sees
+python tools/errasynth.py sample zones                        # what the engine holds
+python tools/errasynth.py transcribe "C:/.../riff.wav" --bpm 128
+python tools/errasynth.py export "C:/.../match.wav" --overwrite  # wav + preset + sidecar
 python tools/errasynth.py note 60 --duration 1.5
 python tools/errasynth.py watch --hz 20 --seconds 5
 ```
@@ -93,10 +99,12 @@ implementation is the `errasynth_*` modules; put the new names in anything new.
 
 ## The MCP server
 
-`tools/errasynth_mcp.py` exposes the same thing as 31 native tools, so an MCP-capable
+`tools/errasynth_mcp.py` exposes the same thing as 35 native tools, so an MCP-capable
 agent can call them directly instead of shelling out. The list below is the whole
 registry — it said 18 for two releases after the count had grown, which is the same
-kind of drift that makes an agent skip a tool it was never told about:
+kind of drift that makes an agent skip a tool it was never told about.
+`tools/check_surface.py` compares this registry, the CLI subcommands and the
+plugin's own `help` table, so the drift now fails a check instead of a release.
 
 | tool | what it does |
 |---|---|
@@ -112,6 +120,10 @@ kind of drift that makes an agent skip a tool it was never told about:
 | `import_preset` / `get_preset_name` | `.fxp` (Serum 1), `.SerumPreset` (Serum 2), `.vital` |
 | `save_preset` | write the live state out; the extension picks the format |
 | `analyze_preset` | render it offline and read back level, spectrum and stereo |
+| `export_result` | render **once** and write wav + preset + sidecar: a result that can be handed over |
+| `library` | the four on-disk libraries: browse, list wavetables, load one into a slot, save one back |
+| `sample` | measure an audio file, or cut it into a playable zone kit |
+| `transcribe` | audio file in, notes onto the piano roll (slow: decodes the file) |
 | `generate_sound` | AI audio into the sampler — slow, and it suspends audio while it runs |
 | `editor_settings` | read or set the editor preferences in `settings.json` |
 | `list_skin_colours` / `set_skin_colours` / `set_skin_style` / `load_skin` | the look |
@@ -126,6 +138,14 @@ Every tool also takes `instance` — `"pid:16332"` or `"port:9766"`, from
 because two at once is normal (the standalone while building, the plugin in a DAW
 while checking the result) and both answer `ok:true`: editing the wrong one is
 silent, not an error.
+
+Slow tools do not freeze the session. `generate_sound` waits up to five minutes on
+an external service and `transcribe` decodes a whole file; both run on a worker
+thread (eight of them), so `tools/list` and calls aimed at another instance keep
+answering while one render is in flight. Replies carry their JSON-RPC `id` and may
+arrive out of order. What this cannot fix: the plugin dispatches one request at a
+time, so two calls to the *same* instance still queue inside it — the worker pool
+removes the client-side stall, not the server-side queue.
 
 A failing call comes back with `isError: true`, the code as a prefix
 (`[UNKNOWN_CONTROL] unknown control: ...`), and the same pair in
@@ -244,11 +264,13 @@ One JSON object per line, in both directions. Every request gets exactly one rep
 Send `{"cmd":"help"}` for the full command list. Any request may carry an `"id"`,
 which is echoed back.
 
-Commands: `hello` `info` `help` `list` `schema` `get` `set` `setMany` `reset`
-`readout` `mod` `import` `preset` `save` `undo` `undoInfo` `redo` `note` `watch`
-`pattern` `page` `analyze` `diagnostics` `generate` `settings` `skin` `library`
-`ping`. This line had fallen ten commands behind the dispatcher; `help` is the
-authority, and it is generated next to the code that implements each one.
+Commands: `hello` `info` `help` `ping` `list` `schema` `get` `readout` `set`
+`setMany` `reset` `mod` `import` `save` `preset` `undo` `redo` `undoInfo` `note`
+`pattern` `transcribe` `analyze` `render` `export` `sample` `page` `library`
+`generate` `diagnostics` `skin` `settings` `watch`. `help` is the authority, and
+it is generated next to the code that implements each command;
+`tools/check_surface.py` fails when a command is implemented but missing from
+`help`, or present in `help` but on neither of the other two surfaces.
 
 `watch` pushes changes as they happen, including changes made by the GUI or by a
 different client — so a tool can react to a human turning a knob.

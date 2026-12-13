@@ -28,6 +28,10 @@ Tools
   save_preset                write the live patch to disk (so the work survives)
   get_preset_name            current preset
   analyze_preset             offline-render it and read back level / spectrum / stereo
+  export_result              render once and write wav + preset + sidecar (portable)
+  library                    the four on-disk libraries: browse, load and save tables
+  sample                     measure an audio file, or cut it into a playable zone kit
+  transcribe                 audio file in, notes onto the piano roll (slow)
   generate_sound             SLOW: render a clip via the AI service into the sampler
   editor_settings            read (or set) the editor preferences
   play_note                  audition: hold a note for N seconds
@@ -63,7 +67,9 @@ import base64
 import contextvars
 import json
 import os
+import queue
 import sys
+import threading
 import time
 import traceback
 
@@ -100,6 +106,15 @@ def log(*parts):
 # case where the instance was closed and its port has since been taken.
 _instance_spec = contextvars.ContextVar("errasynth_instance", default=None)
 _clients: dict[str, osx.Client] = {}
+#  Tools now run on several workers (see main()), so the cache is touched from
+#  more than one thread. The lock covers the dict, not the connection: a Client
+#  opens a fresh socket per call, so two workers talking to one instance are
+#  safe, and holding the lock across `hello()` would give back the serialisation
+#  this change exists to remove.
+_clients_lock = threading.Lock()
+#  Only guards the "should I prune" decision; see get_client(). Deliberately not
+#  held across the scan: a second worker should not wait on housekeeping.
+_prune_lock = threading.Lock()
 
 # Reading a card folder that has grown past this costs more than everything that
 # follows it, so it gets pruned once on the way in.
@@ -108,7 +123,8 @@ AUTO_PRUNE_CARDS = 200
 
 def reset_client():
     """Forget every cached instance (tests, or after an explicit reconnect)."""
-    _clients.clear()
+    with _clients_lock:
+        _clients.clear()
 
 
 def parse_instance_spec(spec):
@@ -189,13 +205,15 @@ def get_client(spec=None) -> osx.Client:
                 kind, value = "pid", int(env_pid)
 
         key = "newest" if kind == "newest" else "%s:%d" % (kind, value)
-        cached = _clients.get(key)
+        with _clients_lock:
+            cached = _clients.get(key)
         if cached is not None:
             try:
                 cached.hello()
                 return cached
             except Exception:
-                _clients.pop(key, None)
+                with _clients_lock:
+                    _clients.pop(key, None)
 
         if kind == "pid":
             client = osx.connect(pid=value)
@@ -203,7 +221,10 @@ def get_client(spec=None) -> osx.Client:
             client = osx.Client(value)
             client.hello()            # a port alone proves nothing about who holds it
         else:
-            if osx.card_count() > AUTO_PRUNE_CARDS:
+            # Two workers can reach this line together on a cold cache. Pruning
+            # twice is wasted work, not damage, so the guard is advisory: one
+            # thread prunes, the other goes straight on to connect.
+            if osx.card_count() > AUTO_PRUNE_CARDS and _prune_lock.acquire(blocking=False):
                 try:
                     pruned = osx.prune_cards()
                     if pruned["removed"]:
@@ -211,7 +232,13 @@ def get_client(spec=None) -> osx.Client:
                             % (pruned["removed"], pruned["kept"]))
                 except Exception as e:    # housekeeping must never break a tool call
                     log("prune failed:", e)
+                finally:
+                    _prune_lock.release()
             client = osx.connect()
+
+        with _clients_lock:
+            _clients[key] = client
+        return client
 
         _clients[key] = client
         return client
@@ -390,6 +417,98 @@ def tool_analyze_preset(args: dict) -> str:
     if not reading.get("ok"):
         raise _reply_error(reading, "analysis failed")
     return _as_text(reading)
+
+
+def tool_export(args: dict) -> str:
+    """Render once and write the wav + preset + sidecar that make it portable."""
+    wav = _require(args, "wav")
+    reply = get_client().export(
+        wav,
+        preset=args.get("preset"),
+        json_path=args.get("json_path"),
+        overwrite=bool(args.get("overwrite", False)),
+        seconds=float(args.get("seconds", 2.0)),
+        note=int(args.get("note", 60)),
+        velocity=float(args.get("velocity", 0.8)),
+        genome=args.get("genome"),
+    )
+    # `ok` is false only when the preset half failed after the wav landed: the
+    # render is real and worth keeping, so this is reported rather than thrown
+    # away. The agent sees the three paths and which one is missing.
+    return _as_text(reply)
+
+
+def tool_library(args: dict) -> str:
+    """Browse and load the four on-disk libraries, and write tables back."""
+    action = str(args.get("action") or "list").lower()
+    library = str(args.get("library") or "errasynth").lower()
+
+    if action in ("wavetable_load", "preset_read") and not args.get("path"):
+        raise osx.ErraSynthError(
+            "library action=%s needs 'path' (a path relative to the library root, "
+            "as the wavetables listing returns)" % action, "BAD_ARGUMENT")
+
+    reply = get_client().library(
+        action, library=library,
+        path=args.get("path"),
+        slot=None if args.get("slot") is None else int(args["slot"]),
+        name=args.get("name"),
+    )
+    return _as_text(reply)
+
+
+def tool_sample(args: dict) -> str:
+    """Measure one audio file, or cut it into a playable zone kit."""
+    action = str(args.get("action") or "info").lower()
+    path = args.get("path")
+
+    if action in ("info", "slice"):
+        if not path:
+            raise osx.ErraSynthError(
+                "sample action=%s needs 'path' - an absolute path, or one relative "
+                "to the process working directory" % action, "BAD_ARGUMENT")
+        # The plugin resolves a relative path against *its own* working
+        # directory, which for a DAW instance is not the agent's. Checking here
+        # turns a confusing "no such file" from the server into a NOT_FOUND that
+        # names the path the caller actually passed.
+        if not os.path.isfile(path):
+            raise osx.ErraSynthError("no such file: %s" % path, "NOT_FOUND")
+
+    reply = get_client().sample(
+        action,
+        path=path,
+        first_key=None if args.get("first_key") is None else int(args["first_key"]),
+        max_keys=None if args.get("max_keys") is None else int(args["max_keys"]),
+        sensitivity=None if args.get("sensitivity") is None else float(args["sensitivity"]),
+        force=args.get("force"),
+        one_per_sound=args.get("one_per_sound"),
+        sound_merge_db=None if args.get("sound_merge_db") is None
+                        else float(args["sound_merge_db"]),
+    )
+    return _as_text(reply)
+
+
+def tool_transcribe(args: dict) -> str:
+    """Audio file -> notes on the piano roll. Slow: it decodes the whole file."""
+    path = _require(args, "path")
+    if not os.path.isfile(path):
+        raise osx.ErraSynthError("no such file: %s" % path, "NOT_FOUND")
+
+    reply = get_client().transcribe(
+        path,
+        bpm=None if args.get("bpm") is None else float(args["bpm"]),
+        max_seconds=None if args.get("max_seconds") is None else float(args["max_seconds"]),
+        start_seconds=None if args.get("start_seconds") is None
+                      else float(args["start_seconds"]),
+        merge_harmonics=args.get("merge_harmonics"),
+        require_onset=args.get("require_onset"),
+        frame_threshold=None if args.get("frame_threshold") is None
+                        else float(args["frame_threshold"]),
+        onset_threshold=None if args.get("onset_threshold") is None
+                        else float(args["onset_threshold"]),
+        clear=args.get("clear"),
+    )
+    return _as_text(reply)
 
 
 def tool_editor_settings(args: dict) -> str:
@@ -903,6 +1022,138 @@ TOOLS = [
         "handler": tool_analyze_preset,
     },
     {
+        "name": "export_result",
+        "description": "Render once and write the three files that make the result portable: "
+                       "the audio, the preset that produced it, and a sidecar naming both. Use "
+                       "this instead of analyze_preset + save_preset when the pair is going to "
+                       "be delivered: two separate calls are two chances to disagree, and then "
+                       "the pair that was measured is not the pair that was saved. Existing "
+                       "files are refused before the (expensive) render unless overwrite is "
+                       "true. The reply is the analysis, plus `export` naming the three paths; "
+                       "`ok:false` means the wav landed but the preset half did not.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "wav": {"type": "string",
+                        "description": "where to render the audio; the other two default to "
+                                       "this name with .vital and .match.json"},
+                "preset": {"type": "string", "description": "default: <wav stem>.vital"},
+                "json_path": {"type": "string",
+                              "description": "default: <wav stem>.match.json"},
+                "overwrite": {"type": "boolean", "description": "replace existing files"},
+                "seconds": {"type": "number", "description": "render length 0.05-30, default 2"},
+                "note": {"type": "integer", "description": "MIDI note to render, default 60"},
+                "velocity": {"type": "number", "description": "0-1, default 0.8"},
+                "genome": {"type": "object",
+                           "description": "optional search provenance; it travels in the "
+                                          "sidecar because a preset cannot carry it"},
+            },
+            "required": ["wav"],
+            "additionalProperties": False,
+        },
+        "handler": tool_export,
+    },
+    {
+        "name": "library",
+        "description": "The four on-disk libraries - the synth's own ('errasynth'), 'serum', "
+                       "'serum2' and 'vital' - and the way to put a wavetable into an oscillator "
+                       "from a script. action=list walks folders; wavetables lists every table "
+                       "under a folder as a path relative to the library root (capped at 300, "
+                       "the synth's own .errawt first) and those are exactly the strings "
+                       "wavetable_load takes back; wavetable_load reads .errawt / .vitaltable / "
+                       ".wav (2048-sample frames) into slot 0-2; wavetable_save writes a slot out "
+                       "as .errawt and returns `rel`, the relative form to load it again (its "
+                       "absolute `path` is not loadable); preset_read summarises one foreign "
+                       "preset without importing it. Paths are resolved under the library root "
+                       "and '..' is refused.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string",
+                           "enum": ["list", "wavetables", "wavetable_load",
+                                    "wavetable_save", "preset_read"],
+                           "description": "default: list"},
+                "library": {"type": "string",
+                            "enum": ["errasynth", "serum", "serum2", "vital"],
+                            "description": "default: errasynth"},
+                "path": {"type": "string",
+                         "description": "folder or file, relative to the library root"},
+                "slot": {"type": "integer", "description": "oscillator slot 0-2, default 0"},
+                "name": {"type": "string",
+                         "description": "wavetable_save: table name (default: the table's own)"},
+            },
+            "additionalProperties": False,
+        },
+        "handler": tool_library,
+    },
+    {
+        "name": "sample",
+        "description": "Look at one audio file, or cut it into a playable zone kit. action=info "
+                       "measures it (level, pitch, length, stereo, the analyser's own notes); "
+                       "roots lists every folder the sample strip offers with file counts; "
+                       "zones reads the zone table back from the engine - that is the check "
+                       "that a slice landed, because slice's own reply only says what it "
+                       "built; slice cuts the file into a kit starting at first_key (36 = C1) "
+                       "for at most max_keys keys, with sensitivity moving the onset line and "
+                       "force standing in for the page's 'cut anyway'; one_per_sound folds "
+                       "repeated hits onto one key. selftest runs the analyser's eight cases.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string",
+                           "enum": ["info", "roots", "zones", "slice", "selftest"],
+                           "description": "default: info"},
+                "path": {"type": "string",
+                         "description": "info and slice: the audio file (absolute)"},
+                "first_key": {"type": "integer", "description": "slice: first key, default 36"},
+                "max_keys": {"type": "integer", "description": "slice: at most this many keys, "
+                                                                "default 64"},
+                "sensitivity": {"type": "number", "description": "slice: onset sensitivity, "
+                                                                 "default 0.4"},
+                "force": {"type": "boolean",
+                          "description": "slice: cut even when the guard refuses"},
+                "one_per_sound": {"type": "boolean",
+                                  "description": "slice: one key per sound (default true)"},
+                "sound_merge_db": {"type": "number",
+                                   "description": "slice: hits within this of each other count as "
+                                                  "one sound, default 4.5"},
+            },
+            "additionalProperties": False,
+        },
+        "handler": tool_sample,
+    },
+    {
+        "name": "transcribe",
+        "description": "Transcribe an audio file onto the piano roll: audio in, notes out. Slow "
+                       "- it decodes the whole file, so it uses its own longer read window "
+                       "rather than the ordinary one. clear (default true) replaces the roll "
+                       "first; pass false to add. bpm anchors the grid; max_seconds caps how "
+                       "much source is decoded; start_seconds moves the read window. The reply "
+                       "counts what landed (notes / droppedOver / droppedFull), says how long "
+                       "the roll now is, and carries a capped preview of the first notes so you "
+                       "can check the decode without a second call to pattern.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "the audio file to transcribe"},
+                "bpm": {"type": "number", "description": "grid tempo; omit to let the decoder decide"},
+                "max_seconds": {"type": "number", "description": "cap on source seconds decoded"},
+                "start_seconds": {"type": "number", "description": "where the read window starts"},
+                "clear": {"type": "boolean",
+                          "description": "replace the roll first (default true)"},
+                "merge_harmonics": {"type": "boolean",
+                                    "description": "decoder override: fold harmonics into one note"},
+                "require_onset": {"type": "boolean",
+                                  "description": "decoder override: only notes with an onset"},
+                "frame_threshold": {"type": "number", "description": "decoder override"},
+                "onset_threshold": {"type": "number", "description": "decoder override"},
+            },
+            "required": ["path"],
+            "additionalProperties": False,
+        },
+        "handler": tool_transcribe,
+    },
+    {
         "name": "editor_settings",
         "description": "Read the editor preferences, and optionally change one. They live in "
                        "settings.json beside the plugin's other state and are shared with the "
@@ -1237,9 +1488,18 @@ def tools_list_payload():
 
 
 # ---------------------------------------------------------------- JSON-RPC
+#  Tools run on more than one thread (see main()), and stdout is one pipe: two
+#  replies written at once would interleave into a line that is not JSON. The
+#  lock is held for the whole line, because a half-written line is worse than a
+#  slow one, and a reply is small enough that this is not a throughput question.
+_stdout_lock = threading.Lock()
+
+
 def send(message: dict):
-    sys.stdout.write(json.dumps(message, ensure_ascii=False) + "\n")
-    sys.stdout.flush()
+    line = json.dumps(message, ensure_ascii=False) + "\n"
+    with _stdout_lock:
+        sys.stdout.write(line)
+        sys.stdout.flush()
 
 
 def reply(msg_id, result):
@@ -1356,8 +1616,43 @@ def handle(message: dict):
             fail(msg_id, -32603, "internal error: %s" % e)
 
 
+#  One slow tool must not freeze the whole session. `generate` waits up to five
+#  minutes on an external service and `transcribe` decodes a whole file; run on
+#  the stdin thread, either one blocks even `tools/list` - the agent cannot ask
+#  what else it could do while the thing it asked for is running, and a client
+#  that gives up leaves the server chewing on requests nobody is reading.
+#
+#  So requests are handed to a small pool and the stdin thread only reads. The
+#  pool is hand-rolled rather than ThreadPoolExecutor on purpose: its threads are
+#  daemons, so closing stdin ends the process immediately instead of waiting for
+#  a five-minute render whose answer nobody is left to receive. JSON-RPC pairs
+#  replies to requests by id, so they may arrive out of order.
+WORKERS = 8
+
+_jobs: "queue.Queue[dict | None]" = queue.Queue()
+
+
+def _worker_loop():
+    while True:
+        message = _jobs.get()
+        if message is None:
+            return
+        try:
+            handle(message)
+        except BaseException:                     # noqa: BLE001
+            # handle() already reports its own failures; this is the belt to its
+            # braces, and it must never take the worker down with it.
+            log("worker died on a message:", traceback.format_exc())
+
+
 def main() -> int:
     log("ready; instances in", osx.instance_dir())
+    workers = [threading.Thread(target=_worker_loop, name="errasynth-tool-%d" % i,
+                                daemon=True)
+               for i in range(WORKERS)]
+    for w in workers:
+        w.start()
+
     for raw in sys.stdin:
         line = raw.strip()
         if not line:
@@ -1367,8 +1662,13 @@ def main() -> int:
         except json.JSONDecodeError as e:
             log("ignoring malformed line:", e)
             continue
-        handle(message)
+        _jobs.put(message)
+
     log("stdin closed, exiting")
+    # Daemon workers: any render still in flight dies with the process, which is
+    # right - the client that asked for it is gone.
+    for _ in workers:
+        _jobs.put(None)
     return 0
 
 
