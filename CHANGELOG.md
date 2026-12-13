@@ -5,15 +5,16 @@ them. `CMakeLists.txt` said `VERSION 0.4.0` in the first commit and kept saying
 it for eleven weeks; the number only moved on 2026-12-11. So the history below
 is cut into **phases** rather than versions.
 
-**This repository is a snapshot.** It carries 21 commits, one per mirroring step
-— mostly `sync: mirror of <sha> (<the original subject>)`, with a few earlier
+**This repository is a snapshot.** It carries one commit per mirroring step — a
+few dozen in total, and the count grows every time the tree is mirrored —
+mostly `sync: mirror of <sha> (<the original subject>)`, with a few earlier
 `sync: …` subjects that name no hash. It does not carry the four-month
 development history, so a hash from the tables below will not resolve here:
-`git show 3324c64` answers "not a valid object name". The hashes are kept as
-labels for what carried each change: they are true, and they are coordinates in
-the development repository, not in this clone. What does resolve in this clone is
-every tagged tree and the file contents at that tag; the Release page carries the
-binaries and the source archives. The last section of this file, *Reading this
+`git cat-file -t 3324c64` answers `Not a valid object name`. The hashes are kept
+as labels for what carried each change: they are true, and they are coordinates
+in the development repository, not in this clone. What does resolve in this clone
+is every tagged tree and the file contents at that tag; the Release page carries
+the binaries and the source archives. The last section of this file, *Reading this
 file as evidence*, lists only the checks that work here.
 
 Two ground rules, because a changelog that cannot be checked is decoration:
@@ -23,9 +24,9 @@ Two ground rules, because a changelog that cannot be checked is decoration:
 - Nothing is listed as shipped unless a release artifact exists for it.
 
 Development history as of `17b4251` (2026-12-13): **1911 commits**, spread over
-2026-09 (95), 2026-10 (901), 2026-11 (819), 2026-12 (96). This clone counts 21
-mirror commits instead — the four-month shape comes from the development
-repository and cannot be recounted here.
+2026-09 (95), 2026-10 (901), 2026-11 (819), 2026-12 (96). This clone counts a
+few dozen mirror commits instead — the four-month shape comes from the
+development repository and cannot be recounted here.
 
 ---
 
@@ -156,7 +157,7 @@ one was run in a fresh clone of this repository before being written down.
 
 | claim | how to check |
 |---|---|
-| this clone is a snapshot, not the history | `git log --oneline \| wc -l` → 21; the newest subjects read `sync: mirror of <sha> (<the original subject>)`, the oldest is `ErraSynth — source snapshot, 2026-12-10` |
+| this clone is a snapshot, not the history | `git log --oneline \| wc -l` counts a few dozen commits, and all but the first begin `sync:`; the first is `ErraSynth — source snapshot, 2026-12-10` |
 | both releases exist, and each tree agrees with its own version | `git tag -l` → `v0.4.0`, `v0.4.1`; `git show v0.4.1:CMakeLists.txt \| grep ^project` → `project(ErraSynth VERSION 0.4.1)` |
 | 0.4.1 changed no DSP | `git diff --name-only v0.4.0..v0.4.1` → 34 files, none under `src/dsp` or `src/synth` |
 | the vital patch is the size this file says | `grep -c '^--- a/' patches/vital-errasynth.patch` → 74 modified, plus 8 created (`^--- /dev/null`) |
@@ -174,6 +175,6 @@ release, which `v0.4.1`'s notes record as taken from the commit the binaries wer
 built at. The dates in the phase headings come from the release record.
 
 The one claim this file makes that cannot be checked from this clone is its own
-coverage: that the 21 mirrored steps represent 1,911 commits. That count is
-reported from the development repository, and `git log` here will disagree with
-it by design rather than by error.
+coverage: that these mirror steps represent 1,911 commits. That count is reported
+from the development repository, and `git log` here will disagree with it by
+design rather than by error.
