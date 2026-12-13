@@ -80,15 +80,59 @@ def log(*parts):
 
 
 # ---------------------------------------------------------------- connection
+#
+# One instance per process, revalidated on use. Resolving the instance used to
+# mean re-running discovery on every single tool call, and discovery probes
+# every port the card folder has ever seen: a folder that has accumulated a few
+# hundred stale cards turned that into a ~17 s stall per call. The instance we
+# talk to does not move underneath us, so it is kept and pinged before reuse -
+# `hello` costs ~20 ms and it still catches the case where the instance was
+# closed and its port has since been taken by another.
+_cached_client: osx.Client | None = None
+
+# Reading a card folder that has grown past this costs more than everything that
+# follows it, so it gets pruned once on the way in. The folder gains a card per
+# launch and nothing removes them on exit.
+AUTO_PRUNE_CARDS = 200
+
+
+def reset_client():
+    """Forget the cached instance (tests, or after an explicit reconnect)."""
+    global _cached_client
+    _cached_client = None
+
+
 def get_client() -> osx.Client:
+    global _cached_client
+
     port = os.environ.get("ERRA_SYNTH_PORT")
     pid = os.environ.get("ERRA_SYNTH_PID")
     try:
+        # An explicit hint is cheap to honour - a port is used as given and a pid
+        # reads one named card - so those paths never need the cache.
         if port:
             return osx.Client(int(port))
         if pid:
             return osx.connect(pid=int(pid))
-        return osx.connect()
+
+        if _cached_client is not None:
+            try:
+                _cached_client.hello()
+                return _cached_client
+            except Exception:
+                _cached_client = None
+
+        if osx.card_count() > AUTO_PRUNE_CARDS:
+            try:
+                pruned = osx.prune_cards()
+                if pruned["removed"]:
+                    log("pruned %d stale instance cards, kept %d"
+                        % (pruned["removed"], pruned["kept"]))
+            except Exception as e:  # housekeeping must never break a tool call
+                log("prune failed:", e)
+
+        _cached_client = osx.connect()
+        return _cached_client
     except osx.NotFound as e:
         raise osx.ErraSynthError(str(e))
 
