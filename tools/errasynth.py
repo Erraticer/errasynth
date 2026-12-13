@@ -76,6 +76,25 @@ def _fmt(v):
     return str(v)
 
 
+def _port_exhausted_note() -> str | None:
+    """The last line of the synth's own note about having no control port.
+
+    An instance that finds every port in its range taken keeps working and
+    writes no card, which looks exactly like "the plugin is broken". The synth
+    records why in a file next to the instance cards; quote it while it is still
+    recent instead of letting the caller conclude nothing is running.
+    """
+    log = os.path.join(os.path.dirname(osx.instance_dir()), "control_port_exhausted.log")
+    try:
+        if time.time() - os.path.getmtime(log) > 3600:
+            return None
+        with open(log, "r", encoding="utf-8", errors="replace") as fh:
+            lines = [ln.strip() for ln in fh if ln.strip()]
+    except OSError:
+        return None
+    return lines[-1] if lines else None
+
+
 def build_parser() -> argparse.ArgumentParser:
     # The connection/output options are accepted both before and after the
     # subcommand, because argparse alone only honours them in one position and that
@@ -151,7 +170,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("note", parents=[common], help="play a note so you can hear the result")
     p.add_argument("number", type=int)
     p.add_argument("--velocity", type=float, default=0.8)
-    p.add_argument("--duration", type=float, default=1.0, help="seconds to hold (0 = leave it on)")
+    p.add_argument("--duration", type=float, default=1.0,
+                   help="seconds to hold before releasing. The hold is this process's, "
+                        "not the protocol's: the wire has no duration, so the note is "
+                        "released here when this command finishes or is interrupted "
+                        "(0 = leave it down; `allnotesoff` undoes that)")
     p.add_argument("--channel", type=int, default=1)
 
     sub.add_parser("allnotesoff", parents=[common], help="panic")
@@ -339,6 +362,9 @@ def main(argv=None) -> int:
         if args.human:
             if not live:
                 print("no running ErraSynth instance (looked in %s)" % osx.instance_dir())
+                why = _port_exhausted_note()
+                if why:
+                    print("  a recent instance could not get a control port:\n    " + why)
             for i in live:
                 print("  pid %-7s port %-6s preset %s" % (i.pid, i.port, i.info.get("preset", "?")))
             if stale:
@@ -527,9 +553,19 @@ def main(argv=None) -> int:
 
         elif args.command == "note":
             r = client.note_on(args.number, args.velocity, args.channel)
-            if args.duration > 0:
-                time.sleep(args.duration)
-                client.note_off(args.number, args.channel)
+            #  The hold happens here, not in the plugin - `note` has no duration
+            #  field. That makes releasing it this process's job, including when
+            #  Ctrl-C lands in the middle of the sleep: otherwise the note stays
+            #  down and the synth looks hung on any patch with a long release.
+            try:
+                if args.duration > 0:
+                    time.sleep(args.duration)
+            finally:
+                if args.duration > 0:
+                    try:
+                        client.note_off(args.number, args.channel)
+                    except Exception:
+                        pass
             emit(r, args.human, "note %d on (velocity %.2f)%s"
                  % (args.number, args.velocity, "" if args.duration <= 0 else ", held %.2fs" % args.duration))
 

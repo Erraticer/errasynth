@@ -562,9 +562,19 @@ def tool_play_note(args: dict) -> str:
     channel = int(args.get("channel", 1))
 
     client.note_on(note, velocity, channel)
-    if duration > 0:
-        time.sleep(duration)
-        client.note_off(note, channel)
+    #  Same rule as the CLI: the `note` command has no duration, so the release
+    #  belongs to whoever is holding. Done in a finally because a hold that is
+    #  abandoned halfway is worse than no hold at all - the note rings on a patch
+    #  whose release is long, and reads as a hung synth.
+    try:
+        if duration > 0:
+            time.sleep(duration)
+    finally:
+        if duration > 0:
+            try:
+                client.note_off(note, channel)
+            except Exception:
+                pass
     return _as_text({"note": note, "velocity": velocity, "heldSeconds": duration})
 
 
@@ -1255,7 +1265,11 @@ TOOLS = [
             "properties": {
                 "note": {"type": "integer", "description": "MIDI note 0-127, 60 = middle C"},
                 "velocity": {"type": "number"},
-                "duration": {"type": "number", "description": "seconds to hold; 0 leaves it on"},
+                "duration": {"type": "number",
+                             "description": "seconds to hold before releasing; 0 leaves it on. "
+                                            "The hold is the client's, not the plugin's - the "
+                                            "wire has no duration - so a client that dies "
+                                            "mid-hold leaves it down; `all_notes_off` clears it"},
                 "channel": {"type": "integer"},
             },
             "required": ["note"],

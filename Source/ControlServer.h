@@ -72,7 +72,14 @@ public:
     int releaseHeldNotes();
 
     static constexpr int kDefaultPort = 9765;
-    static constexpr int kPortAttempts = 10;
+
+    //  How many consecutive ports to try. It was 10, which meant the eleventh
+    //  instance on a machine - several projects open at once, or a test run that
+    //  forgot to close what it started - got no control port at all, and said so
+    //  nowhere: the synth played fine, the port simply was not there. 25 keeps the
+    //  range small enough to stay out of anything else's way and wide enough that
+    //  running out is a fact worth logging rather than a routine occurrence.
+    static constexpr int kPortAttempts = 25;
     static constexpr int kMaxClients = 8;
 
     //  How many requests one connection may send without the right token before
