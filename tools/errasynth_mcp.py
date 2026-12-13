@@ -24,7 +24,7 @@ Tools
   connect_modulation         wire source -> destination with an amount
   set_modulation             change amount / bipolar / stereo / bypass
   disconnect_modulation      unwire
-  import_preset              load a .fxp / .SerumPreset / .vital
+  import_preset              load a .errasynth / .fxp / .SerumPreset / .vital
   save_preset                write the live patch to disk (so the work survives)
   get_preset_name            current preset
   analyze_preset             offline-render it and read back level / spectrum / stereo

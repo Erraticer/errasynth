@@ -4215,6 +4215,39 @@ bool ErraSynthAudioProcessor::importPreset (const juce::File& f)
     return result;
 }
 
+bool ErraSynthAudioProcessor::loadFactoryDefaultPreset()
+{
+    //  Automatic seeding only fills an EMPTY library. A library with a few
+    //  presets the user collected - or with MATCH's reference .vital files - has
+    //  no Default.errasynth at all, so DEF used to return silently and read as
+    //  a dead button. Clicking the button is an explicit request for the
+    //  factory patch, so give it a target when there is none. A Default the
+    //  user wrote is still preferred: this only fills the gap.
+    ensureFactoryPreset();
+
+    const juce::File dir = erraSynthPresetsDir();
+    juce::File def = dir.getChildFile ("Default.errasynth");
+
+    if (! def.existsAsFile())
+    {
+        if (! dir.isDirectory() && dir.createDirectory().failed())
+            return failImport ("could not create the preset folder for Default.errasynth");
+
+        //  The same compiled-in bytes ensureFactoryPreset writes, so the file
+        //  on disk and the one a fresh install gets cannot be two versions.
+        if (def.replaceWithData (BinaryData::Default_errasynth,
+                                 (size_t) BinaryData::Default_errasynthSize))
+            invalidatePresetLibraryCache();
+    }
+
+    //  A read-only folder still gets a real answer instead of a click that
+    //  does nothing: the bar shows this in the same place as a failed import.
+    if (! def.existsAsFile())
+        return failImport ("could not create Default.errasynth in " + dir.getFullPathName());
+
+    return importPreset (def);
+}
+
 void ErraSynthAudioProcessor::ensureFactoryPreset()
 {
     // Once per session.  The answer could only change if the user empties the

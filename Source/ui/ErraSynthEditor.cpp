@@ -1729,8 +1729,8 @@ namespace osui
         //  goes through importPreset(), like every other load, so it lands on
         //  the stack as one step and Ctrl+Z takes it back.
         default_.onClick = [this] { loadDefaultPreset(); };
-        default_.setTooltip ("Default: load Default.errasynth, the patch the "
-                             "preset library starts with (undoable)");
+        default_.setTooltip ("Default: load Default.errasynth from your preset library; "
+                             "when there is none, write and load the factory patch (undoable)");
         addAndMakeVisible (default_);
 
         // Sits next to IMPORT because it is about the last import, and it is on
@@ -2004,22 +2004,13 @@ namespace osui
 
     void PresetBar::loadDefaultPreset()
     {
-        //  The same file the library is seeded with, not a second copy in the
-        //  binary: a user who edited Default.errasynth gets their version back,
-        //  which is what "default" means once they have made one. The seeding
-        //  only fills an empty library, so a default the user deleted stays
-        //  deleted - the click then does nothing rather than resurrecting it.
-        ErraSynthAudioProcessor::ensureFactoryPreset();
-
-        const juce::File def = ErraSynthAudioProcessor::erraSynthPresetsDir()
-                                   .getChildFile ("Default.errasynth");
-        if (! def.existsAsFile())
-            return;
-
-        //  importPreset(), not a bespoke reset: it is the one path that takes a
-        //  snapshot before it writes, so this lands on the stack as one step and
-        //  Ctrl+Z walks back out of it like any other patch change.
-        proc_.importPreset (def);
+        //  The file logic lives on the processor because it needs the compiled-in
+        //  factory patch: prefer the library's Default.errasynth (a user who
+        //  edited one gets their version back), otherwise write the factory one
+        //  and load it. The old version returned silently when the file was
+        //  absent - and a library with any preset of its own never gets seeded,
+        //  so on a real library that was every click.
+        proc_.loadFactoryDefaultPreset();
         refresh();
     }
 
@@ -9417,6 +9408,7 @@ bool ErraSynthEditor::isInterestedInFileDrag (const juce::StringArray& files)
         if (f.endsWithIgnoreCase (".fxp")
             || f.endsWithIgnoreCase (".SerumPreset")
             || f.endsWithIgnoreCase (".vital")
+            || f.endsWithIgnoreCase (".errasynth")
             || erraIsAudioFile (f))
             return true;
     return false;
@@ -9469,10 +9461,14 @@ void ErraSynthEditor::filesDropped (const juce::StringArray& files, int, int)
 
 void ErraSynthEditor::chooseAndImport()
 {
+    //  .errasynth belongs here: it is this synth's own preset format, and
+    //  importPreset() dispatches on content, so it always loaded one - the
+    //  filter was the only thing keeping the user's own library out of the
+    //  dialog (a folder of .errasynth files showed as empty).
     chooser_ = std::make_unique<juce::FileChooser> (
-        "Load a Serum or Vital preset",
+        "Load a preset",
         proc_.lastPresetDir,
-        "*.fxp;*.SerumPreset;*.vital");
+        "*.errasynth;*.fxp;*.SerumPreset;*.vital");
 
     const auto flags = juce::FileBrowserComponent::openMode
                      | juce::FileBrowserComponent::canSelectFiles;

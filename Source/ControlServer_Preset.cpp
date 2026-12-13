@@ -1,4 +1,4 @@
-// // Loading and saving: import (.fxp / .SerumPreset / .vital), save
+// // Loading and saving: import (.errasynth / .fxp / .SerumPreset / .vital), save
 // (the live state out as .vital / .errasynth / Serum 1 .fxp), and
 // the current preset name.
 //

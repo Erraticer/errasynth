@@ -84,7 +84,7 @@ void ErraSynthToolbar::resized()
 
 void ErraSynthToolbar::choosePreset()
 {
-    juce::String filters = "*.fxp;*.SerumPreset;*.vital";
+    juce::String filters = "*.errasynth;*.fxp;*.SerumPreset;*.vital";
     chooser_ = std::make_unique<juce::FileChooser> ("Import a preset",
                                                     lastDir_.isDirectory() ? lastDir_
                                                                            : juce::File::getSpecialLocation (juce::File::userDocumentsDirectory),
@@ -112,7 +112,7 @@ bool ErraSynthToolbar::isInterestedInFileDrag (const juce::StringArray& files)
 {
     for (const auto& f : files)
         if (f.endsWithIgnoreCase (".fxp") || f.endsWithIgnoreCase (".SerumPreset")
-            || f.endsWithIgnoreCase (".vital"))
+            || f.endsWithIgnoreCase (".vital") || f.endsWithIgnoreCase (".errasynth"))
             return true;
     return false;
 }

@@ -179,6 +179,14 @@ public:
     bool importVital (const juce::File&);      // .vital
     bool importPreset (const juce::File&);     // dispatch on content, not extension
 
+    //  What the bar's DEF button calls. Prefers Default.errasynth from the
+    //  library (the user's own version, if they made one); when the library has
+    //  presets but was never seeded with a Default, writes the factory patch
+    //  that is compiled into this binary and loads that. Clicking is an
+    //  explicit request for the default, which is what makes writing it here
+    //  right even though automatic seeding leaves a user-owned library alone.
+    bool loadFactoryDefaultPreset();
+
     // ---- factory content ----
     //  Put the presets the synth ships with into the user's own library, so a
     //  fresh install has something in the menu before the user has saved

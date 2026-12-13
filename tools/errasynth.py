@@ -160,7 +160,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--bypass", action="store_true", default=None)
     p.add_argument("--no-bypass", dest="bypass", action="store_false")
 
-    p = sub.add_parser("import", parents=[common], help="load a .fxp / .SerumPreset / .vital preset")
+    p = sub.add_parser("import", parents=[common], help="load a .errasynth / .fxp / .SerumPreset / .vital preset")
     p.add_argument("path")
 
     p = sub.add_parser("settings", parents=[common],
