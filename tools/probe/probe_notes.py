@@ -174,7 +174,7 @@ def main():
         #  graph order is [:2 (88), :1 (88), :0 (264)] so got[0]=:2=ONSET and
         #  got[1]=:1=NOTE.  An earlier version of this comment claimed the
         #  opposite ("`:2` is the note posterior"); that was wrong, it propagated
-        #  into docs/TRANSCRIBE_PLAN.md, and it cost a full round of misreading
+        #  into _notes/docs/TRANSCRIBE_PLAN.md, and it cost a full round of misreading
         #  the score as "the model produces harmonic junk".  Measured proof:
         #  note=:1 -> C4 C5 E4 G4 on a known C4+E4+G4 chord; note=:2 -> nothing.
         report("real", decode(O, N))

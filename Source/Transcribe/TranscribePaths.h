@@ -21,7 +21,7 @@
 namespace ostr
 {
 
-/** The one model this build loads. 226 KB, Apache-2.0, see docs/TRANSCRIBE_PLAN.md. */
+/** The one model this build loads. 226 KB, Apache-2.0, see _notes/docs/TRANSCRIBE_PLAN.md. */
 constexpr const char* kBasicPitchModel = "basic_pitch.onnx";
 
 /** Directory holding this module (.dll / .exe). Empty if it cannot be resolved. */

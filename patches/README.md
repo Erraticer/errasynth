@@ -12,7 +12,7 @@ set(VITAL_SRC "D:/vital")
 ```
 
 That outside copy is an unmodified vital snapshot plus the fork patch in
-`vital-errasynth.patch` (48 files at the time of writing — the number moves
+`vital-errasynth.patch` (80-odd files at the time of writing — the number moves
 whenever another worktree edits `D:/vital`, so the script's own output is the
 authoritative one, not this line). Before this file existed, those patches lived
 *only* inside `D:/vital` — deleting it, reinstalling Windows or moving to another

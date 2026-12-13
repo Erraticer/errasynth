@@ -7765,7 +7765,7 @@ void ErraSynthEditor::buildPages()
     //  sounded wrong, because the thing being aligned was weak. It is gone -
     //  tag `match-final-20261024`, archive in D:/errasynth-archive - and the
     //  page now produces what a recording actually contains. See the banner in
-    //  TranscribePage.h and docs/TRANSCRIBE_PLAN.md.
+    //  TranscribePage.h and _notes/docs/TRANSCRIBE_PLAN.md.
     transcribePage_ = new osui::TranscribePage (proc_);
     ostheme::tagSection ((*transcribePage_), ostheme::SectionId::transcribe);
 

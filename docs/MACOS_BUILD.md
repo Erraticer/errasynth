@@ -109,7 +109,7 @@ pack-macos-source.sh                      解压
    而 `patches/` 是 `setup-vital.sh` 的必需输入、删不得。
    本机路径最密集的 `guides/` 与 `WS_E_*` 工作文档已于 2026-12-06 归档进不入库的
    `_notes/`；残留的这些多是运行期真值（短路径、探针 exe、安装路径），见
-   `docs/OPEN_SOURCE_AUTHORING.md:88`。
+   `_notes/docs/OPEN_SOURCE_AUTHORING.md:88`。
    **对内测无妨，但不等于把树清干净了** —— 公开分发前这条债要还。
 
 2. **自校验失败会直接退出。** `pack-macos-source.sh:411-438` 两项检查任一不过就 `die`。

@@ -109,11 +109,16 @@ three-format build is unaffected.
 
 ```
 Source/          plugin bridge, Serum converters, control server
-Source/ui/       the ErraSynth editor — four pages, FX pedals, AI chat
+Source/ui/       the ErraSynth editor — ten tabbed pages, FX pedals, AI chat
+Source/Transcribe/  sample-to-MIDI, Basic Pitch on ONNX Runtime
 resources/       editor assets, compiled in as BinaryData
-tools/           CLI + MCP clients for the control interface
-patches/         the 14 vital fork patches, and why each exists
-scripts/         setup-vital.sh, pack-vital-source.sh
+tools/           the control-interface CLI and MCP server, and their probes
+faust/           DSP modules written in Faust, compiled to wasm
+patches/         the two forks as patches — vital (80-odd files) and JUCE (3)
+scripts/         setup-vital.sh, pack-vital-source.sh, sync-public.sh
+site/            the product page, built by site/build.py
+installer/       the Windows installer's Inno Setup scripts
+third_party/     ONNX Runtime, wasmtime, and VST2 headers that are not shipped
 sync-build.sh    install the built plugin
 LICENSE          GPLv3 — covers the whole product
 ```
@@ -123,7 +128,9 @@ LICENSE          GPLv3 — covers the whole product
 `docs/` is the part you are meant to read, and it assumes you do not have this
 machine: the macOS build steps (`docs/MACOS_BUILD.md`), the two format specs you
 need to write your own skin or mascot (`docs/SKIN_FORMAT.md`,
-`docs/MASCOT_FORMAT.md`), preset delivery rules, and the VST3 MIDI CC mapping.
+`docs/MASCOT_FORMAT.md`), preset delivery rules, the VST3 MIDI CC mapping, and
+`docs/PRODUCT_BRIEF.md` — the one file to read before describing this product to
+anyone else.
 
 `_notes/` is the opposite, and it is **not in this repository**. It is the
 working notebook — plans for features that are not built yet, per-branch
@@ -135,11 +142,14 @@ public tree.
 
 ## Status
 
-The editor is **ours**. `Source/ui/` is ~14k lines across 16 files, drawn by
-`ErraSynthEditor` — the editor `createEditor()` returns. Four pages — **OSC**,
-**FX**, **MATRIX**, **AI** — over an effect-chain pedal board, and every control
+The editor is **ours**. `Source/ui/` is ~103k lines across 50 files, drawn by
+`ErraSynthEditor` — the editor `createEditor()` returns. Ten tabbed pages —
+**AI**, **OSC**, **SAMPLE**, **FX**, **MODULES**, **MATRIX**, **ROLL**, **REC**,
+**TRANSCRIBE**, **PRESETS** — over an effect-chain pedal board, and every control
 on them is generated from the engine's parameter table, so no parameter can be
-left without one. The **AI** page is a chat that drives the synth: each tool call
+left without one. (The FX plug-in builds from the same sources with four of
+those pages — FX, MODULES, MATRIX, PRESETS.) The **AI** page is a chat that drives
+the synth: each tool call
 the model makes is translated into the same flat JSON line an external TCP client
 would send and dispatched through `ControlServer`, so range clamping, enum
 handling and modulation wiring behave the same whoever is calling.

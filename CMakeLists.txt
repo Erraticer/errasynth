@@ -183,7 +183,7 @@ set(ERRA_APP_SOURCES
     # mattered enough to keep the whole loader across the rewrite.
     #
     # The engine itself (audio -> posteriorgrams -> notes) lands here in P1; the
-    # plan and its acceptance criteria are in docs/TRANSCRIBE_PLAN.md.
+    # plan and its acceptance criteria are in _notes/docs/TRANSCRIBE_PLAN.md.
     Source/Transcribe/OrtRuntime.cpp
     Source/Transcribe/OrtSession.cpp
     Source/Transcribe/TranscribePaths.cpp
@@ -374,15 +374,14 @@ target_compile_definitions(ErraSynth PRIVATE ZSTD_DISABLE_ASM=1)
 #
 # site/ is excluded from the dirty marker for the same reason pack-release.sh
 # excludes it: nothing under it is compiled in, so work in progress there cannot
-# make the binary disagree with its own hash. docs/mockups/ is excluded on the
-# same grounds - it holds throwaway design drafts, and an untracked draft there
-# used to mark every build of a clean tree as dirty.
+# make the binary disagree with its own hash. (The skin-designer drafts this used
+# to exclude now live in _notes/, which git ignores outright.)
 execute_process (COMMAND git -C "${CMAKE_CURRENT_SOURCE_DIR}" rev-parse --short HEAD
                  OUTPUT_VARIABLE ERRA_GIT_COMMIT
                  OUTPUT_STRIP_TRAILING_WHITESPACE
                  ERROR_QUIET)
 execute_process (COMMAND git -C "${CMAKE_CURRENT_SOURCE_DIR}" status --porcelain
-                         -- ":(exclude)site" ":(exclude)docs/mockups"
+                         -- ":(exclude)site"
                  OUTPUT_VARIABLE ERRA_GIT_STATUS
                  OUTPUT_STRIP_TRAILING_WHITESPACE
                  ERROR_QUIET)
