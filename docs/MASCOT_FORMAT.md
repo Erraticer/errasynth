@@ -715,7 +715,7 @@ python tools/mascot/preview.py  "<你的角色文件夹>"    # 生成 preview.ht
 ## 12.1 从现成的 GIF / 动图做一套
 
 > 先读这一句：**别人画的图不能进 `resources/mascots/`。**
-> `docs/SAMPLE2PRESET.md` §12.4 定的是「没有许可证 = 默认版权保留」，
+> 规矩是「没有许可证 = 默认版权保留」，
 > 而 `pack-release.sh` 会把 `resources/mascots/` 原样拷进安装包 —— 所以第三方角色
 > 一律只放 `Documents\ErraSynth\Mascots\`（本机私有），`resources/` 只放自产的。
 

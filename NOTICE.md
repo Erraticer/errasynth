@@ -100,8 +100,9 @@ It is compiled into BinaryData, so no install step carries it.
 It originates from Vital Audio's `init.vital`, shipped inside the synthesizer this
 project is a fork of, and is redistributed here on the same terms as the rest of
 that source tree. Only its default values are used; it contains no sampled or
-recorded content. `docs/PRESET_ALIGNMENT_PLAN.md` records why the file is used
-rather than the fork's own defaults, and what the alternative was.
+recorded content. (Why this file rather than the fork's own defaults is a design
+note, kept in `_notes/`, which is not published — nothing about it affects the
+licensing stated here.)
 
 The MSVC runtime is the one component here that is **not** compiled in. The
 binaries link the CRT dynamically, so they import `MSVCP140.dll`,
