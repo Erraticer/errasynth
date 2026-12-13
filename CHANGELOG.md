@@ -3,16 +3,29 @@
 ErraSynth has no `0.1`, `0.2` or `0.3` release, and this file will not invent
 them. `CMakeLists.txt` said `VERSION 0.4.0` in the first commit and kept saying
 it for eleven weeks; the number only moved on 2026-12-11. So the history below
-is cut into **phases**, and every phase is anchored to a tag or a commit you can
-check out and read for yourself.
+is cut into **phases** rather than versions.
 
-Two grounds rules, because a changelog that cannot be verified is decoration:
+**This repository is a snapshot.** It carries 21 commits, one per mirroring step
+— mostly `sync: mirror of <sha> (<the original subject>)`, with a few earlier
+`sync: …` subjects that name no hash. It does not carry the four-month
+development history, so a hash from the tables below will not resolve here:
+`git show 3324c64` answers "not a valid object name". The hashes are kept as
+labels for what carried each change: they are true, and they are coordinates in
+the development repository, not in this clone. What does resolve in this clone is
+every tagged tree and the file contents at that tag; the Release page carries the
+binaries and the source archives. The last section of this file, *Reading this
+file as evidence*, lists only the checks that work here.
 
-- Every row names a commit short hash and a date. `git show <hash>` is the proof.
+Two ground rules, because a changelog that cannot be checked is decoration:
+
+- Every row names a commit short hash and a date. The hash says which change it
+  was in the development repository; the date is when it landed.
 - Nothing is listed as shipped unless a release artifact exists for it.
 
-Commit count as of `17b4251` (2026-12-13): **1911**, spread over 2026-09 (95),
-2026-10 (901), 2026-11 (819), 2026-12 (96).
+Development history as of `17b4251` (2026-12-13): **1911 commits**, spread over
+2026-09 (95), 2026-10 (901), 2026-11 (819), 2026-12 (96). This clone counts 21
+mirror commits instead — the four-month shape comes from the development
+repository and cannot be recounted here.
 
 ---
 
@@ -138,12 +151,29 @@ Full notes: `docs/release-notes/v0.4.1.md`.
 ## Reading this file as evidence
 
 If you are here to judge whether the project is active rather than to read
-release notes, these are the checks that do not require trusting prose:
+release notes, these are the checks that do not require trusting prose — each
+one was run in a fresh clone of this repository before being written down.
 
 | claim | how to check |
 |---|---|
-| kept moving through the period | `git log --format=%ad --date=short \| cut -c1-7 \| sort \| uniq -c` |
-| the two release tags are real | `git rev-parse v0.4.0^{commit} v0.4.1^{commit}` → `08dc7b2`, `66f8017` (both tags are annotated, so the bare name resolves to the tag object, not the commit) |
-| 0.4.1 changed no DSP | `git diff --stat 0ee938d..66f8017` |
-| the source archive reproduces the binaries | `patches/README.md`, the JUCE patch section |
-| the license is not aspirational | `LICENSE`, `NOTICE.md`, `licences/` in the shipped package |
+| this clone is a snapshot, not the history | `git log --oneline \| wc -l` → 21; the newest subjects read `sync: mirror of <sha> (<the original subject>)`, the oldest is `ErraSynth — source snapshot, 2026-12-10` |
+| both releases exist, and each tree agrees with its own version | `git tag -l` → `v0.4.0`, `v0.4.1`; `git show v0.4.1:CMakeLists.txt \| grep ^project` → `project(ErraSynth VERSION 0.4.1)` |
+| 0.4.1 changed no DSP | `git diff --name-only v0.4.0..v0.4.1` → 34 files, none under `src/dsp` or `src/synth` |
+| the vital patch is the size this file says | `grep -c '^--- a/' patches/vital-errasynth.patch` → 74 modified, plus 8 created (`^--- /dev/null`) |
+| the binaries are the ones described | `sha256sum` on the asset you downloaded, against the digest on the Release page |
+| the license is not aspirational | `LICENSE`, `NOTICE.md`, and `licences/` inside the installer |
+
+The two tags say what they are: both are annotated with the message
+`ErraSynth vX.Y.Z — source snapshot`. They were cut while the tree was being
+mirrored, which is later than the release they are named for — `v0.4.0` on
+2026-12-10 (two days after the release), `v0.4.1` on 2026-12-13 (one day after),
+and `v0.4.0` also after this repository's first snapshot. So a tag here answers
+"what did that version's source look like", not "what exactly went into the
+binaries"; to rebuild what shipped, use the source archive attached to the
+release, which `v0.4.1`'s notes record as taken from the commit the binaries were
+built at. The dates in the phase headings come from the release record.
+
+The one claim this file makes that cannot be checked from this clone is its own
+coverage: that the 21 mirrored steps represent 1,911 commits. That count is
+reported from the development repository, and `git log` here will disagree with
+it by design rather than by error.

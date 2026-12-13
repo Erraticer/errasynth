@@ -165,8 +165,10 @@ every pixel on screen comes from `Source/ui/`.
 [`CHANGELOG.md`](CHANGELOG.md) covers the four months from the first commit to
 the current release, organised by phase rather than by version number — the
 project has never had a `0.1` or a `0.2`, so inventing them would be a lie in
-the one file people consult to find out what happened. Each phase lists the
-commits that carry it, so any claim in it can be checked with `git show`.
+the one file people consult to find out what happened. Each phase names the
+commits that carried it. Those hashes belong to the development repository and
+do not resolve in this one, which is a snapshot — the changelog says so at the
+top, and its last section lists the checks that do work here.
 
 Two things shipped: `v0.4.0` (2026-12-08, first joint release of the synth and
 the FX product) and `v0.4.1` (2026-12-12, an installer that probes before it

@@ -336,7 +336,8 @@ $99/年买的不是「能不能用」，而是「用户要不要动手」。
 ./pack-macos-source.sh --opensynth-only
 
 # —— 本机：只有这些文件被 mac 改动，改了要重打 ——
-git diff --stat 1824dd9^ 1824dd9
+# 把 <base> 换成你上次打环境包时的提交；本仓是快照，别人的 sha 在这里不解析
+git diff --stat <base>..HEAD
 
 # —— 对方 Mac：构建 ——
 cd errasynth-macbuild && ./build-macos.sh
