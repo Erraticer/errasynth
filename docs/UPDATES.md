@@ -28,7 +28,7 @@
 | 顺序 | 角色 | 地址 |
 | --- | --- | --- |
 | 1 | 主源 | `https://errasynth.pages.dev/version.json` |
-| 2 | 兜底 | `https://api.github.com/repos/Erraticer/errasynth-public/releases/latest` |
+| 2 | 兜底 | `https://api.github.com/repos/Erraticer/errasynth/releases/latest` |
 
 **为什么自己的文件在前**（2026-12-10 改，与上一版相反）：
 

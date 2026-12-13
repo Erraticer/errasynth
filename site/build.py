@@ -182,7 +182,7 @@ def build(check_only):
             r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo_url):
         problems.append(
             f"repo_url={repo_url!r} is not a bare GitHub origin "
-            f"(expected something like https://github.com/Erraticer/errasynth-public)")
+            f"(expected something like https://github.com/Erraticer/errasynth)")
     release_state = str(facts.get("release_state", "beta"))
     if release_state not in ("beta", "source-open", "public"):
         problems.append(

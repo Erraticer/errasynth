@@ -236,19 +236,18 @@ juce::String versionJsonUrl()
 
 juce::String releasesApiUrl()
 {
-    //  The public mirror, not the private development tree: the private one
-    //  answers 404 to anyone who is not signed in, which is everyone - so today
-    //  this address is the fallback that cannot answer yet, and it becomes the
-    //  faster one on the day the mirror is public.
-    return juce::String ("https://api.github.com/repos/Erraticer/errasynth-public/releases/latest");
+    //  The repository itself. Until 2026-12-13 it was private, so this address
+    //  answered 404 to everyone who was not signed in - a fallback that could not
+    //  answer. It is public now, which makes this the faster of the two sources:
+    //  it sees a new tag within a minute, where the site waits for a deploy.
+    return juce::String ("https://api.github.com/repos/Erraticer/errasynth/releases/latest");
 }
 
 juce::String releasePageUrl()
 {
     //  The last-ditch link, used only when neither source carried a url of its
-    //  own. The site, not a GitHub release page: that page sits behind the same
-    //  private mirror as the API above, and a link nobody can open is worse than
-    //  the front door.
+    //  own. The site, not a GitHub release page: the front door is the one address
+    //  that survives a repository rename or a move off GitHub.
     return juce::String ("https://errasynth.pages.dev/");
 }
 
