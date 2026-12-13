@@ -1,5 +1,24 @@
 # site/ — 产品网站
 
+> **2026-12-13 第四轮：进 public 档**（当天上午仓库转 public，晚上站点跟着改）。
+> - **对外根从 `wip.html` 换成 `index.html`**：`facts.json` 的 `release_state` 改 `public`，
+>   `python site/deploy.py --root release` 负责 stage，`robots.txt` 随之从 `Disallow: /`
+>   变成 `Allow: /`。三处必须一起改 —— 只改一处会让页面和索引策略互相打脸。
+> - **下载区不再是「去群里拿」**：两个 exe 直接链到 GitHub Release 上同名资产。
+>   `facts.json` 新增 `release_tag`（必须等于 `v` + `version`，否则 `build.py` FAIL）与
+>   `source_assets`（两个源码包的真名）；`build.py` 新增 `SYNTH_URL` / `FX_URL` /
+>   `SOURCE_URL` / `VITAL_SOURCE_URL` / `RELEASE_URL` / `RELEASES_URL` / `REPO_NAME`。
+>   **仓库为空时 `release_state=public` 直接 FAIL** —— 下载区没有可指向的地方。
+> - **新增 `#source` 一节**（07，下载变 08）：仓库里有什么、三行构建命令、VST2 头文件为什么
+>   不在仓库里。许可证那一节补一条：每个版本旁边有两个源码包（项目自身 / vital 快照加补丁）。
+> - **QQ 群降级成支持渠道**：`macOS` 的构建仍只在群里发，报 bug 也在群里；群号字号从 35 收到 30。
+> - **修了一个真 bug**：`build.py` 生成的 `src_li` / `src_zh` 把 `<a href="…">` 直接塞进
+>   `data-zh="…"`，内层双引号提前闭合属性，中文只剩「源码在 GitHub 公开：」、链接和后半句全丢。
+>   改成 `&quot;`（属性和正文两种写法分开存）。**浏览器上看不出来，是 HTML 层的静默截断。**
+> - 判据：`python site/build.py --check` → 0；`--root release` 后 `_dist.zip` 1,216,687 B / 24 文件；
+>   `i18n_test.js` 两页 ALL CHECKS PASSED（探针已改成 `#download h2` = 下载、新增 `#source h2`、
+>   `mustContain` 加 `releases/download/`）。
+
 > **2026-11-23 第三轮**（站点停在 10-24 09:02，main 上已过去 1021 笔提交）：
 > - **`MATCH` 全站清掉，换成 `TRANSCRIBE`**。MATCH 10-24 晚就下架了（回退点 tag
 >   `match-final-20261024`），同一页改成采样转 MIDI：拖 wav → 框选区 → 音符进钢琴卷帘当前两小节，
@@ -55,12 +74,15 @@ ErraSynth 的**两个**页面，由同一次构建产出：
 
 | 产物 | 什么时候用 |
 |---|---|
-| `wip.html` | **现在对外挂这一页**。姿态是「内测中」：群号是 CTA、状态表列清哪些已能跑、哪些没开始；**不写包名也不写 md5** |
-| `index.html` | **公开发布之后**的落地页。带安装包名、体积、md5；内测阶段它的下载块也指向群，而不是一个死按钮 |
+| `index.html` | **现在对外挂这一页**（2026-12-13 起）。姿态是「免费开源，能下载」：下载区给两个 exe 的 Release 直链 + 体积 + md5，另有一节源码与构建 |
+| `wip.html` | **回退用**。姿态是「内测中」：群号是 CTA、状态表列清哪些已能跑、哪些没开始；**不写包名也不写 md5**（`i18n_test.js` 的 `mustNotContain` 守着） |
 
-产品目前**还没公开发布**（`releases/` 里只有内部包，没有对外托管）。内测走 QQ 群，
-所以 `wip.html` 上没有任何安装器字段 —— 这是**刻意的**，`i18n_test.js` 有一条断言守着
-（`mustNotContain: ["ErraSynth_Setup", "md5 "]`）。
+产品**已经公开发布**：仓库 public、`v0.4.1` 的两个安装包与两个源码包都在 GitHub Release 上、
+站点 `Allow` 索引。**唯一还没做的是代码签名**，所以下载区保留了 SmartScreen / Gatekeeper
+两段警告，按钮先落到区块里说明这件事，而不是直接触发下载。
+
+`wip.html` 仍然保留，是为了「退回内测」时不用重写一页 —— 它上面没有任何安装器字段，
+`python site/deploy.py --root beta` 一条命令就能切回去。
 
 **两页共用一套皮肤、一套数字：**
 

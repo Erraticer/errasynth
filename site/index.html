@@ -15,6 +15,17 @@
      and no licence text written as a proverb ("whoever hands you a binary owes
      you the source"). State the rule and the section instead.
 
+     SINCE 2026-12-13 THIS IS THE ROOT. The repository went public that
+     afternoon, and the two installers had already been anonymous-downloadable
+     on its Release, so the beta gate this page was written behind stopped
+     being true on its own terms. `facts.json` says `public`, `deploy.py
+     --root release` stages this page as `/`, and every file the download
+     section names is linked to the Release asset that carries it -- the
+     binaries stay on GitHub rather than becoming a second copy in this repo.
+     The one gate that is still real is signing: nothing is signed, so the two
+     platform warnings stay, and they are why the buttons send people to a
+     section that states it rather than straight into a download.
+
      THE MARK IS THE PRODUCT'S OWN ICON — the hand-drawn cat head from
      `resources/branding/ErraSynth.png`, cropped to its ink and served as PNG.
      An SVG trace used to live here; it is gone because redrawing someone's
@@ -362,15 +373,16 @@ pre code{background:none;padding:0}
 .dark code{background:rgba(255,255,255,.1)}
 .dark pre code{background:none}
 
-/* ---- beta group --------------------------------------------------------
-   The package is not on this page yet -- it is in a QQ group -- so the group
-   number IS the call to action and has to be readable and copyable at a
-   glance. Monospace, large, selectable; the copy button is a nicety, the
-   number above it is the thing that works even if the clipboard API does
-   not. */
+/* ---- the QQ group ------------------------------------------------------
+   Since the 12-13 public launch the group is no longer how a file is
+   delivered -- the download block links the Release asset directly. It is
+   kept for the two things a forum cannot do cheaply: the macOS build, which
+   is not on the Release, and a place to report a broken install. So the
+   number stays large and copyable, but the card sits beside the downloads
+   instead of being the call to action. */
 .qq{background:var(--surface);border-radius:var(--rad);padding:clamp(24px,3vw,32px);
   box-shadow:var(--sh-card),inset 0 0 0 1.5px rgba(43,95,192,.3)}
-.qq .num{font-family:var(--mono);font-size:clamp(27px,4.4vw,35px);letter-spacing:.055em;
+.qq .num{font-family:var(--mono);font-size:clamp(24px,3.4vw,30px);letter-spacing:.055em;
   color:var(--ink);margin:12px 0 6px;line-height:1.1;-webkit-user-select:all;user-select:all}
 .qq .row{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin-top:20px}
 .qq button{font-family:var(--ui);cursor:pointer}
@@ -387,22 +399,25 @@ pre code{background:none;padding:0}
 @media(max-width:880px){.dl{grid-template-columns:1fr}}
 .dl-main{background:var(--surface);border-radius:var(--rad);padding:clamp(26px,3vw,36px);
   box-shadow:var(--sh-card)}
-.dl-main .name{font-family:var(--mono);font-size:14.5px;color:var(--ink);word-break:break-all;
-  margin:0 0 7px}
-.dl-main .meta{font-family:var(--mono);font-size:12.5px;color:var(--ink-3);margin:0 0 24px;
-  word-break:break-all}
+/* Both of these are one unbroken token: the name is the installer file name
+   (36 characters) and the line under it starts with a 32-character md5. On a
+   390px phone either one overruns the card unless it is allowed to break. */
+.dl-main .name{font-family:var(--mono);font-size:14.5px;color:var(--ink);
+  word-break:break-all;margin:0 0 7px}
+.dl-main .meta{font-family:var(--mono);font-size:12.5px;color:var(--ink-3);
+  word-break:break-all;margin:0 0 24px}
 table{width:100%;border-collapse:collapse;font-size:15.5px}
 th,td{text-align:left;vertical-align:top;padding:13px 0;border-bottom:1px solid var(--edge)}
 th{color:var(--ink-3);font-weight:500;width:38%}
 td{color:var(--ink)}
 td code{word-break:break-all;font-size:12.5px}
-/* The download table's left column holds a 36-character installer name. At the
-   shared th width it wraps and leaves two letters on the second line, so this
-   table gets a narrower label column and a smaller code size -- measured, not
-   guessed: 36 monospace characters fit in the 62% that remains. */
-#download .dl th{width:30%}
-#download .dl td code{font-size:11px}
-#download .dl td{white-space:nowrap}
+/* Two packages in one card, separated by the same hairline the rest of the
+   page uses: the file name is what a visitor matches against the Release page,
+   so it stays mono and may break anywhere; the size and checksum sit under it
+   in the secondary ink; the button is the action. */
+.dl-main .pkg + .pkg{margin-top:24px;padding-top:24px;border-top:1px solid var(--edge)}
+.dl-main .pkg .btn{margin-top:16px}
+.dl-main .pkg .cap{margin-top:12px}
 /* The specs table has longer, prose-shaped values than the download table, so
    it gets a narrower label column and looser row rhythm. A 2px ink rule across
    the top rather than a card: a specification is a document, and the heavy
@@ -444,7 +459,8 @@ footer a:hover{color:var(--ink)}
       <a href="#fx" data-zh="FX 版">FX</a>
       <a href="#control" data-zh="控制接口">Control</a>
       <a href="#inside" data-zh="规格">Specs</a>
-      <a href="#download" data-zh="内测">Beta</a>
+      <a href="#source" data-zh="源码">Source</a>
+      <a href="#download" data-zh="下载">Download</a>
     </nav>
     <div class="lang" role="group" aria-label="Language / 语言">
       <button type="button" data-lang="en" aria-pressed="true">EN</button>
@@ -467,17 +483,19 @@ footer a:hover{color:var(--ink)}
         sit on a local socket; a script or an agent can read and write them by name.
       </p>
       <div class="cta-row">
-        <a class="btn primary" href="#download" data-zh="加入内测 · QQ 群 1098376974">Join the beta · QQ 1098376974</a>
-        <a class="btn" href="#control" data-zh="看控制接口">See the control interface</a>
+        <a class="btn primary" href="#download" data-zh="下载 0.4.1 · Windows">Download 0.4.1 · Windows</a>
+        <a class="btn" href="https://github.com/Erraticer/errasynth" data-zh="源码在 GitHub">Source on GitHub</a>
       </div>
     </div>
 
     <!-- Four values, read out the way the editor reads a parameter: value in
-         mono on the left, its name on the right, one rule between rows. -->
+         mono on the left, its name on the right, one rule between rows. The
+         first row is the version a visitor can download right now, which is
+         the one number that changes with every release. -->
     <aside class="readout">
+      <div class="ro"><span class="v">0.4.1</span><span class="l" data-zh="当前版本，可从 Release 下载">current release</span></div>
       <div class="ro"><span class="v">852</span><span class="l" data-zh="个控制项，按名字读写">controls, set by name</span></div>
       <div class="ro"><span class="v">10</span><span class="l" data-zh="个页面">pages</span></div>
-      <div class="ro"><span class="v">4</span><span class="l" data-zh="个出厂模块，64 个槽">factory modules, 64 slots</span></div>
       <div class="ro"><span class="v">GPLv3</span><span class="l" data-zh="免费，无账号">free, no account</span></div>
     </aside>
   </div>
@@ -841,51 +859,104 @@ positional arguments:
       <li data-zh="引擎和每个捆绑组件的署名在 <code>NOTICE.md</code> 里">Attribution for the engine and every bundled component is in <code>NOTICE.md</code></li>
       <li data-zh="每个发布包附带其中第三方组件的完整许可文本">Every release package carries the full licence texts for its third-party components</li>
       <li data-zh="界面字体 MiSans 和 Lato 单独授权，不在 GPLv3 的授权范围内；各自的许可文本随包附带">The interface fonts, MiSans and Lato, are licensed separately and are not covered by the GPLv3 grant; their licence texts ship with the package</li>
-      <li data-zh="源码在 GitHub 公开：<a href="https://github.com/Erraticer/errasynth">Erraticer/errasynth</a>（GPLv3 §6）">The source is public at <a href="https://github.com/Erraticer/errasynth">Erraticer/errasynth</a>, as GPLv3 §6 requires</li>
+      <li data-zh="源码在 GitHub 公开：<a href=&quot;https://github.com/Erraticer/errasynth&quot;>Erraticer/errasynth</a>（GPLv3 §6）">The source is public at <a href="https://github.com/Erraticer/errasynth">Erraticer/errasynth</a>, as GPLv3 §6 requires</li>
+      <li data-zh="每个版本旁边还放着两个源码包：<code>errasynth-source-…</code> 是项目自身，<code>errasynth-vital-source-…</code> 是编出这两个二进制的 vital 快照加补丁，都在 <a href=&quot;https://github.com/Erraticer/errasynth/releases/tag/v0.4.1&quot;>v0.4.1</a> 下面">
+        Each release also carries two source archives:
+        <code>errasynth-source-…</code> is the project itself, and
+        <code>errasynth-vital-source-…</code> is the vital snapshot plus patch the binaries were
+        compiled from — both under <a href="https://github.com/Erraticer/errasynth/releases/tag/v0.4.1">v0.4.1</a></li>
     </ul>
+  </div>
+</div></section>
+
+<!-- ============================ SOURCE ============================ -->
+<section id="source"><div class="wrap">
+  <p class="kick"><span class="no">07</span><span class="nm" data-zh="源码">Source</span></p>
+  <h2 data-zh="源码与构建">Source and build</h2>
+  <p class="lead" data-zh="开发树在 GitHub 上，GPLv3。二进制能编出来的那一笔打了 tag，CHANGELOG 每一行带 commit，指得到具体是哪次改动。">
+    The development tree is on GitHub under GPLv3. The commit the binaries were built from carries
+    the release tag, and every row of the changelog names its commit.
+  </p>
+
+  <div class="grid2">
+    <div class="card">
+      <span class="tag">repo</span>
+      <h3 data-zh="仓库">The repository</h3>
+      <p data-zh="<a href=&quot;https://github.com/Erraticer/errasynth&quot;>Erraticer/errasynth</a>：引擎、编辑器、控制口、CLI 与 MCP 封装、两个构建脚本都在里面。读源码的人先看 <code>CHANGELOG.md</code> 和 <code>NOTICE.md</code>，前者按阶段列改动，后者列每个第三方组件。">
+        <a href="https://github.com/Erraticer/errasynth">Erraticer/errasynth</a> holds the engine, the editor, the control port, the
+        CLI and MCP wrapper, and both build scripts. Start with <code>CHANGELOG.md</code> for what
+        changed when, and <code>NOTICE.md</code> for every third-party component.
+      </p>
+      <p class="cap" style="margin-top:14px" data-zh="根目录：<code>LICENSE</code>、<code>NOTICE.md</code>、<code>CHANGELOG.md</code>、<code>patches/</code>、<code>scripts/</code>、<code>tools/</code>。">
+        At the root: <code>LICENSE</code>, <code>NOTICE.md</code>, <code>CHANGELOG.md</code>,
+        <code>patches/</code>, <code>scripts/</code>, <code>tools/</code>.</p>
+      <div class="cta-row" style="margin-top:18px">
+        <a class="btn" href="https://github.com/Erraticer/errasynth" data-zh="打开仓库">Open the repo</a>
+        <a class="btn" href="https://github.com/Erraticer/errasynth/releases/tag/v0.4.1" data-zh="v0.4.1 的资产">v0.4.1 assets</a>
+      </div>
+    </div>
+    <div class="card">
+      <span class="tag">build</span>
+      <h3 data-zh="自己编">Build it yourself</h3>
+      <p data-zh="Windows 上要一个 bash（Git Bash 就行）、CMake 和 Ninja。vital 的补丁由脚本重放，不用手工改。">
+        On Windows this needs a bash (Git Bash is fine), CMake and Ninja. The vital patch is replayed
+        by the script, so nothing is edited by hand.
+      </p>
+      <pre style="margin-top:16px">git clone https://github.com/Erraticer/errasynth
+cd errasynth
+scripts/setup-vital.sh          <span class="c"># rebuild the patched vital</span>
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+ninja -C build ErraSynth_All    <span class="c"># 独立版 + VST3 + VST2</span></pre>
+      <p class="cap" style="margin-top:14px" data-zh="VST2 的头文件不在仓库里：Steinberg 的条款不允许再分发，要 VST2 得自己放一份。只要 VST3 就改成 <code>ErraSynth_VST3</code>。">
+        The VST2 headers are not in the repo — Steinberg's terms forbid redistribution, so you supply
+        your own. Building <code>ErraSynth_VST3</code> instead skips them.</p>
+    </div>
   </div>
 </div></section>
 
 <!-- ============================ DOWNLOAD ============================ -->
 <section id="download"><div class="wrap">
-  <p class="kick"><span class="no">07</span><span class="nm" data-zh="内测">Beta</span></p>
-  <h2 data-zh="内测">Beta</h2>
-  <p class="lead" data-zh="安装包在 QQ 群里：合成器和 FX 两个安装器，附安装说明，macOS 版也在。">
-    The packages are in the QQ group: the synth and FX installers with install notes, plus the macOS
-    build.
+  <p class="kick"><span class="no">08</span><span class="nm" data-zh="下载">Download</span></p>
+  <h2 data-zh="下载">Download</h2>
+  <p class="lead" data-zh="两个 Windows 安装包，直链到 GitHub Release 上对应的资产。文件名里有 commit，对得上就是这一版。">
+    Two Windows installers, linked straight to their GitHub Release assets. The commit is in each
+    file name, so a match is the version.
   </p>
 
   <div class="dl">
-    <div class="qq">
-      <span class="tag" data-zh="群文件">group files</span>
-      <h3 style="margin:0 0 6px" data-zh="加群取包">Join the group</h3>
-      <p class="num">1098376974</p>
-      <p class="cap" style="margin-top:0" data-zh="在 QQ 里搜这个号。安装包和说明都在群文件里。">
-        Search the number in QQ. The files are in the group's file list.</p>
-      <div class="row">
-        <button type="button" class="btn primary" data-copy="1098376974"
-                data-zh="复制群号">Copy group number</button>
-        <span class="copied" aria-live="polite" data-zh="已复制">Copied</span>
+    <div class="dl-main">
+      <div class="pkg">
+        <p class="name">ErraSynth_Setup_v0.4.1_0ee938d.exe</p>
+        <p class="meta">36.7 MB · md5 7d14df371922ac0f3205546692435a5e</p>
+        <a class="btn primary" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.1/ErraSynth_Setup_v0.4.1_0ee938d.exe" data-zh="下载合成器 0.4.1">Download the synth 0.4.1</a>
+        <p class="cap" data-zh="Standalone、VST3、VST2，装的时候可以只挑其中几个。">Standalone, VST3 and VST2 — pick which ones at install time.</p>
+      </div>
+      <div class="pkg">
+        <p class="name">ErraSynth_FX_Setup_v0.4.1_0ee938d.exe</p>
+        <p class="meta">23.4 MB · md5 d76c1ff2240a16cf183d41ad2c2cc13b</p>
+        <a class="btn" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.1/ErraSynth_FX_Setup_v0.4.1_0ee938d.exe" data-zh="下载 ErraSynth FX 0.4.1">Download ErraSynth FX 0.4.1</a>
+        <p class="cap" data-zh="效果器版，自己的安装器和 Add/Remove 条目，装完与合成器互不影响。">The effect build: its own installer and Add/Remove entry, independent of the synth.</p>
       </div>
     </div>
 
     <div>
-      <table>
-        <tr><th data-zh="版本">Version</th><td>0.4.1 <span style="color:var(--ink-3)">(0ee938d)</span></td></tr>
-        <tr><th data-zh="合成器 · Windows">Synth · Windows</th><td><code>ErraSynth_Setup_v0.4.1_0ee938d.exe</code><br>36.7 MB<br>md5 <code>7d14df371922ac0f3205546692435a5e</code></td></tr>
-        <tr><th data-zh="FX · Windows">FX · Windows</th><td><code>ErraSynth_FX_Setup_v0.4.1_0ee938d.exe</code><br>23.4 MB<br>md5 <code>d76c1ff2240a16cf183d41ad2c2cc13b</code></td></tr>
-        <tr><th data-zh="Windows 格式">Windows formats</th><td>Standalone / VST3 / VST2</td></tr>
-        <tr><th data-zh="macOS">macOS</th><td>Standalone / VST3 / AU <span data-zh="（在 QQ 群里）" style="color:var(--ink-3)">(in the QQ group)</span></td></tr>
-        <tr><th data-zh="平台">Platforms</th><td>Windows 10 / 11 · macOS (Intel / Apple Silicon)</td></tr>
-        <tr><th data-zh="许可证">Licence</th><td>GPLv3</td></tr>
-        <tr><th data-zh="控制项">Controls</th><td>852 <span data-zh="个（运行时）">at runtime</span><br>
-            <span style="color:var(--ink-3)">786 <span data-zh="引擎 + 64 模块槽 + 2 零散">engine + 64 module slots + 2 loose</span></span></td></tr>
-        <tr><th data-zh="Preset 往返">Preset round-trip</th><td>22/22 <span data-zh="项检查通过">checks pass</span></td></tr>
-      </table>
+      <div class="qq">
+        <span class="tag" data-zh="问与报">questions</span>
+        <h3 style="margin:0" data-zh="QQ 群">QQ group</h3>
+        <p class="num">1098376974</p>
+        <p class="cap" style="margin-top:0" data-zh="macOS 的构建在这里发，不签名，真机编过。装不上、DAW 扫不到、某个 preset 听起来不对，都在这里说。">
+          The macOS build is handed out here — unsigned, compiled on real hardware. Report a failed
+          install, a host that will not scan it, or a preset that sounds wrong here.</p>
+        <div class="row">
+          <button type="button" class="btn primary" data-copy="1098376974"
+                  data-zh="复制群号">Copy group number</button>
+          <span class="copied" aria-live="polite" data-zh="已复制">Copied</span>
+        </div>
+      </div>
     </div>
   </div>
 
-  <div class="note" data-zh="<b>两个平台的包都没签名，系统会拦。</b>Windows：SmartScreen 显示“Windows protected your PC”，选 <b>More info → Run anyway</b>。macOS：首次打开被 Gatekeeper 拦下，到<b>系统设置 → 隐私与安全性</b>点“仍要打开”。签名在计划里，做好后这两条会删掉。">
+  <div class="note" data-zh="<b>两个包都没签名，系统会拦。</b>Windows：SmartScreen 显示“Windows protected your PC”，选 <b>More info → Run anyway</b>。macOS：首次打开被 Gatekeeper 拦下，到<b>系统设置 → 隐私与安全性</b>点“仍要打开”。签名在计划里，做好后这两条会删掉。">
     <b>Neither build is signed, so both platforms warn.</b> Windows: SmartScreen shows "Windows
     protected your PC" — choose <b>More info → Run anyway</b>. macOS: Gatekeeper blocks the first
     launch — allow it under <b>System Settings → Privacy &amp; Security</b> and open anyway. Signing is
@@ -895,10 +966,11 @@ positional arguments:
     <b>The first launch shows one card.</b> Which build this is, whether there is a newer one, and one
     fact. Click to dismiss it, or switch it off in SETTINGS.
   </div>
-  <div class="note" data-zh="<b>先对 md5。</b>上面两串分别是合成器和 FX 这一版的值。对不上说明文件不完整，或者不是我们发的。Linux 还没有构建。">
-    <b>Check the md5 first.</b> The two strings above are this build's values for the synth and for FX.
-    A mismatch means the file is incomplete or did not come from us. Linux has no
-    build yet.
+  <div class="note" data-zh="<b>先对一遍摘要。</b>上面两串 md5 是这一版两个包的；GitHub 在 <a href=&quot;https://github.com/Erraticer/errasynth/releases/tag/v0.4.1&quot;>Release 页</a>每个资产旁边还写了它自己算的 sha256，两种都能用。对不上说明文件不完整，或者不是我们发的。Linux 还没有构建。">
+    <b>Check a digest first.</b> The two md5 strings above are this build's; the
+    <a href="https://github.com/Erraticer/errasynth/releases/tag/v0.4.1">Release page</a> also shows GitHub's own sha256 beside each asset, so
+    either works. A mismatch means the file is incomplete or did not come from us.
+    Linux has no build yet.
   </div>
   <div class="note" data-zh="<b>Serum 是 Xfer Records 的商标。</b>ErraSynth 与 Xfer Records 没有关联，也未获其背书，不附带任何 Xfer 的代码或内容。预设导入是独立的互操作性功能；预设仍归其作者所有。">
     <b>Serum is a trademark of Xfer Records.</b> ErraSynth is not affiliated with or endorsed by Xfer
@@ -915,7 +987,8 @@ positional arguments:
     <span data-zh="ErraSynth 0.4.1 · 构建于 2026-12-13 · 0ee938d">ErraSynth 0.4.1 · built 2026-12-13 · 0ee938d</span>
     <a href="#licence" data-zh="许可证">Licence</a>
     <a href="#control" data-zh="控制接口">Control interface</a>
-    <a href="#download" data-zh="内测">Beta</a>
+    <a href="https://github.com/Erraticer/errasynth" data-zh="GitHub 仓库">Source</a>
+    <a href="#download" data-zh="下载">Download</a>
   </div>
   <p class="legal" data-zh="Serum 是 Xfer Records 的商标。ErraSynth 与 Xfer Records 没有关联，也未获其背书，且不附带任何 Xfer 的代码或内容。Serum preset 导入是一项独立的互操作性功能；preset 仍归其作者所有。<br>本合成器内嵌 <b>vital</b> 合成引擎的一个 fork，以 GPLv3 授权（© Matt Tytel 及 vital 贡献者），并使用 JUCE，以 AGPLv3 授权。每个捆绑组件的完整署名都在项目的 <code>NOTICE.md</code> 里，随每次发布附带。">
     Serum is a trademark of Xfer Records. ErraSynth is not affiliated with or endorsed by Xfer

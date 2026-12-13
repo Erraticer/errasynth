@@ -15,8 +15,8 @@
   "repo_url": "https://github.com/Erraticer/errasynth",
   "_repo_url_comment": "仓库自己，不是镜像：https://github.com/Erraticer/errasynth（裸 origin，不带尾斜杠）。为空 = 还没公开：Licence 块按「源码随安装包附带」表述，模板里的源码链接整条不渲染 —— 空值不会变成死链。填了之后 build.py 会自动把两个页面的这句话换成带链接的「源码在 GitHub 公开」。2026-12-13 21:05 主库转 public 之后从 errasynth-public 改到这里；那个镜像已冻结，它只是 12-08 到 12-13 的过渡快照库，与主库无共同历史。**链接能不能打开取决于仓库可见性**，填值本身不保证 —— deploy 仍排在确认公开生效之后。",
 
-  "release_state": "source-open",
-  "_release_state_comment": "beta / source-open / public 三档，彼此独立，别合并：源码可见 ≠ 能公开下载（那由代码签名决定）≠ 允许被搜索引擎索引（那由 deploy.py --root 决定）。2026-12-13 进 source-open：公开仓有 tag v0.4.1 与源码 Release；站点仍不出下载块、仍走内测群，安装包只发给点名的人。签名没做之前不进 public 档。",
+  "release_state": "public",
+  "_release_state_comment": "beta / source-open / public 三档，彼此独立，别合并：源码可见 ≠ 能公开下载（那由代码签名决定）≠ 允许被搜索引擎索引（那由 deploy.py --root 决定）。2026-12-13 白天进 source-open（公开仓 + tag v0.4.1 + 源码 Release，站点仍不出下载块）；当晚进 public —— 首页换成发布页、下载区直接指 GitHub Release 上的两个 exe、robots 改 Allow。**这一档的前提是三条同时成立**：仓库 public、Release 上有该版本的 exe、`installer_override` 与本文件 version 一致。签名仍未做，所以下载区保留了 SmartScreen / Gatekeeper 的两段说明，删不得。",
 
   "installer_override": {
     "_comment": "仅当 releases/ 里没有对应版本的安装包时使用 —— 包发布后本地常被清理，而 releases/ 里剩下的最新一份可能是从没人下载过的构建。这几个值必须等于线上 release 资产的真名与真摘要；version 与上面的 version 不一致时整段被忽略，所以发新版时要么更新这里、要么删掉它。2026-12-13 填这一段：0.4.1 的发布包本地已不存在（线上 38,502,021 B，本地最近的 7187c5f 那份从未发布），值取自 3421771 那次按线上文件核对的结果。",
@@ -35,6 +35,13 @@
       "md5": "d76c1ff2240a16cf183d41ad2c2cc13b"
     }
   },
+
+  "release_tag": "v0.4.1",
+  "source_assets": [
+    "errasynth-source-0.4.1.tar.gz",
+    "errasynth-vital-source-0.4.1.tar.gz"
+  ],
+  "_release_tag_comment": "public 档的下载区把每个文件链到 GitHub Release 的资产上，不是链到仓库首页。Release 的 tag 必须与 version 对得上（build.py 会挡），资产名必须是 Release 上的真名 —— 那两个源码包由 scripts/pack-vital-source.sh 与 git archive 产出，命名规则是 errasynth-source-<ver>.tar.gz / errasynth-vital-source-<ver>.tar.gz，2026-12-13 按 api.github.com 的资产列表核过。发新版时这三处一起改：version、installer_override、release_tag + source_assets。",
 
   "beta": {
     "_comment": "内测渠道。包不发在网站上，发在这个群里 —— 所以 channel/group 是页面 CTA 的唯一来源。build.py 会挡住非数字群号，也会挡住 macOS 格式里出现 VST2（README：Apple 端走 VST3 + AU，同时也把 Steinberg 的头文件挡在包外）。",

@@ -58,9 +58,8 @@ $ curl -o /dev/null -w "%{http_code}" https://api.github.com/repos/Erraticer/err
 
 ```bash
 cd <repo>
-python site/deploy.py            # 根页 = 内测页（wip.html）
-# 发布之后换成：
-python site/deploy.py --root release   # 根页 = 落地页（index.html）
+python site/deploy.py --root release   # 根页 = 落地页（index.html）← 现在该用这个
+python site/deploy.py                  # 根页 = 内测页（wip.html），只在退回内测时用
 ```
 
 它做四件事：跑一遍 `build.py`、把选中的页面复制成 `_dist/index.html`、
@@ -69,8 +68,10 @@ python site/deploy.py --root release   # 根页 = 落地页（index.html）
 
 | `--root` | `_dist/` | `_dist.zip` |
 |---|---|---|
-| `beta`（默认） | 1.07 MB / 21 个文件 | 1,070,657 B |
-| `release` | 1.21 MB / 24 个文件 | 1,214,810 B |
+| `beta`（默认） | 1.07 MB / 21 个文件 | 1,070,709 B |
+| `release` | 1.21 MB / 24 个文件 | 1,216,687 B |
+
+（2026-12-13 晚重测；上一版表里的 `1,070,657` / `1,214,810` 是那天白天加 `#source` 之前的值。）
 
 zip 里的 `index.html` 在根，直接拖它，不要拖文件夹。
 
@@ -107,8 +108,9 @@ zip 里的 `index.html` 在根，直接拖它，不要拖文件夹。
 ### 发出去之后怎么核（线上实测，别只看「Success」页）
 
 ```bash
-curl -s https://errasynth.pages.dev/ | grep -o '<title>[^<]*</title>'   # 是不是内测页
-curl -s  https://errasynth.pages.dev/robots.txt                        # Disallow: /
+curl -s https://errasynth.pages.dev/ | grep -o '<title>[^<]*</title>'   # 落地页（不是「closed beta」）
+curl -s  https://errasynth.pages.dev/robots.txt                        # Allow: /
+curl -s  https://errasynth.pages.dev/version.json                      # url 是 https://errasynth.pages.dev/
 curl -sI https://errasynth.pages.dev/assets/og.png | grep -i content-type
 curl -s  https://errasynth.pages.dev/assets/og.png -o og.png           # 再核 1200x630
 ```
@@ -211,10 +213,12 @@ chrome --headless=new --disable-gpu --hide-scrollbars --force-device-scale-facto
 
 ## 发群之前还剩的两件事
 
-1. **`robots.txt` 现在是 `Disallow: /`** —— 内测阶段故意不让搜索引擎收录。
-   `deploy.py --root release` 会自动改成 `Allow: /`，不用手改。
-2. **群内分包 = 分发二进制** —— GPLv3 §6 要求随包给出对应源码或书面报价。
-   站点本身不放二进制，所以站点不触发这一条；**群里发安装包触发**。
+1. **`robots.txt` 现在是 `Allow: /`**（2026-12-13 进 public 档时改的）。
+   退回内测就跑 `deploy.py`（默认 beta），它会写回 `Disallow: /`，不用手改。
+   注意：从 `Disallow` 改成 `Allow` 之后，搜索引擎收录要几天才开始，别指望当天见效。
+2. **分发二进制 = GPLv3 §6 义务** —— 随包给出对应源码或书面报价。
+   站点本身不托管二进制（下载区链的是 GitHub Release 的同名资产），所以站点这一侧的履约
+   就是「把源码包放在同一页 Release 上」，已经做了；**群里转发安装包仍然由发的人在履约**。
 
 ---
 

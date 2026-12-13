@@ -189,6 +189,30 @@ def build(check_only):
             f"release_state={release_state!r} is not one of "
             f"beta / source-open / public")
 
+    # A `public` page names files and links each one to a Release asset.  Every
+    # one of those links is built from facts.json, so the three inputs it needs
+    # are checked here rather than trusted: a repo (the URL prefix), a tag that
+    # matches the version (a stale tag sends visitors to the previous release's
+    # assets, where the names do not exist), and at least the source tarballs
+    # GPLv3 §6 asks to be available next to the binaries.
+    release_tag = str(facts.get("release_tag", "")).strip()
+    source_assets = [a for a in (facts.get("source_assets") or []) if a]
+    if release_state == "public":
+        if not repo_url:
+            problems.append(
+                "release_state=public but repo_url is empty -- the download "
+                "block links each file to a Release asset, and there is no "
+                "Release to link to")
+        if release_tag != "v" + str(facts["version"]):
+            problems.append(
+                f"release_tag={release_tag!r} does not match version "
+                f"{facts['version']!r} (expected v{facts['version']}) -- the "
+                f"download links would point at the previous release")
+        if not source_assets:
+            problems.append(
+                "release_state=public but source_assets is empty -- a public "
+                "page that offers binaries must also name their source")
+
     if problems:
         for p in problems:
             print("FAIL: " + p, file=sys.stderr)
@@ -269,10 +293,31 @@ def build(check_only):
     if repo_url:
         name = repo_url.split("github.com/", 1)[1]
         link = f'<a href="{repo_url}">{name}</a>'
-        src_zh = f"源码在 GitHub 公开：{link}（GPLv3 §6）"
+        # The same anchor, quoted for inside an ATTRIBUTE.  `data-zh` is a
+        # double-quoted attribute, so an unescaped `href="…"` closes it early:
+        # the Chinese string then stops at "源码在 GitHub 公开：", the `<a` is left
+        # dangling, and the bullet renders with no link and no rest.  Measured
+        # on the 12-13 public page before this was escaped.
+        link_attr = f'<a href=&quot;{repo_url}&quot;>{name}</a>'
+        src_zh = f"源码在 GitHub 公开：{link_attr}（GPLv3 §6）"
         src_en = f"The source is public at {link}, as GPLv3 §6 requires"
-        src_li = (f'\n      <li data-zh="源码在 GitHub 公开：{link}（GPLv3 §6）">'
+        src_li = (f'\n      <li data-zh="源码在 GitHub 公开：{link_attr}（GPLv3 §6）">'
                   f"The source is public at {link}, as GPLv3 §6 requires</li>")
+
+    # Download links.  Every one of them is a GitHub Release asset URL, which is
+    # the point of the `public` tier: the binaries live on GitHub (one place to
+    # publish, one place to check a sha256, no 36 MB file in this repo), and the
+    # page only names them.  Empty when the repo is not public yet, so a beta
+    # page rendered from the same template cannot emit a dead link.
+    repo_name = repo_url.split("github.com/", 1)[1] if repo_url else ""
+    release_url = f"{repo_url}/releases/tag/{release_tag}" if repo_url else ""
+    releases_url = f"{repo_url}/releases" if repo_url else ""
+    asset_url = (lambda name: f"{repo_url}/releases/download/{release_tag}/{name}"
+                 if repo_url else "")
+    synth_url = asset_url(inst["name"])
+    fx_url = asset_url(fx_inst["name"])
+    source_url = asset_url(source_assets[0]) if source_assets else ""
+    vital_source_url = asset_url(source_assets[1]) if len(source_assets) > 1 else ""
 
     # The one file the update check reads.  Generated here for the same reason
     # every other number is: `version` has to be the version of the package that
@@ -297,7 +342,15 @@ def build(check_only):
         "PRODUCT": facts["product"],
         "SITE_URL": site_url,
         "REPO_URL": repo_url,
+        "REPO_NAME": repo_name,
         "RELEASE_STATE": release_state,
+        "RELEASE_TAG": release_tag,
+        "RELEASE_URL": release_url,
+        "RELEASES_URL": releases_url,
+        "SYNTH_URL": synth_url,
+        "FX_URL": fx_url,
+        "SOURCE_URL": source_url,
+        "VITAL_SOURCE_URL": vital_source_url,
         "SOURCE_ZH": src_zh,
         "SOURCE_EN": src_en,
         "SOURCE_LI": src_li,
