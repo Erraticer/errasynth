@@ -66,6 +66,41 @@ public:
     static juce::File instanceDir();
     static juce::File instanceFileFor (int pid);
 
+    //  A card outlives the process that wrote it whenever that process is killed
+    //  rather than closed: a crash, a host force-quit, the task manager, a
+    //  machine that loses power. ~ControlServer's deleteFile() only covers the
+    //  orderly case, and the numbers say that case is the rare one - of 3158
+    //  cards on the development machine, 3157 carried distinct pids, i.e. every
+    //  launch for months left one behind, and 2500 of them claimed port 9765.
+    //
+    //  So the card is also kept alive on purpose. The control thread touches its
+    //  mtime every kCardHeartbeatSeconds, and each start() sweeps cards that
+    //  have gone quiet for longer than kCardStaleSeconds. Deleting a card whose
+    //  instance is merely frozen - a debugger break, a laptop suspend - cannot
+    //  strand it: that instance's next tick sees the file missing and writes it
+    //  back, which is why the sweep does not need to ask the OS whether a pid
+    //  is alive (a recycled pid would answer yes for a stranger anyway).
+    static constexpr int kCardHeartbeatSeconds = 10;
+    static constexpr int kCardStaleSeconds = 90;
+
+    // How many cards one launch may delete. The sweep shares a thread with the
+    // command service, and a machine that has been accumulating since the first
+    // release can hold thousands: at the ~26 ms per file this folder costs on
+    // Windows, all of them at once would hold the port for over a minute, past
+    // the 20 s a client waits for its reply. 100 keeps the worst case around
+    // 2.5 s - invisible, because the client's socket is already queued in the
+    // listen backlog by then - and successive launches carry on where the last
+    // one stopped. The Python side prunes the same folder in parallel and far
+    // faster; this is the net for when nothing Python is running.
+    static constexpr int kCardSweepMax = 100;
+
+    // Delete the cards of instances that stopped heartbeating. Runs on the
+    // control thread, never on the caller's: a folder that has accumulated
+    // thousands of them deletes at ~26 ms per file on Windows (roaming profile
+    // plus the antivirus filter driver), which is not something to hold a
+    // plugin's construction for. Returns how many were removed.
+    static int pruneStaleCards();
+
     // Env var override for the base port, so a second copy of the synth can be
     // told to stay out of the way.
     static int basePortFromEnvironment();
@@ -86,6 +121,14 @@ private:
     void acceptNewClients();
     void serviceClient (Client& client);
     void pushChanges (double now);
+
+    // Write (or rewrite) this instance's discovery card. Called by start() and
+    // again by the heartbeat when the sweep of another instance has removed it.
+    void writeDiscoveryCard();
+
+    // Keep the card's mtime inside the staleness window; a no-op until
+    // kCardHeartbeatSeconds have passed since the last touch.
+    void heartbeatCard (double now);
 
     juce::String dispatch (const juce::String& line, Client& client);
     juce::String ok (nlohmann::json body) const;
@@ -154,6 +197,9 @@ private:
     std::vector<std::unique_ptr<Client>> clients;
     int port = 0;
     juce::File discoveryFile;
+    // Seconds (millisecond counter, not wall clock) of the last card touch;
+    // wall clock would jump with a DST or NTP correction and misjudge the age.
+    double lastCardTouch = 0.0;
 
     // `watch` support: the previous value of every control, so a tick can diff
     std::vector<std::string> watchNames;
