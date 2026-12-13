@@ -875,11 +875,17 @@ void ControlServer::Connection::run()
 
 void ControlServer::acceptNewClients()
 {
-    if (listener.waitUntilReady (true, 0) <= 0)
-        return;
-
+    //  The readiness test is at the top of the loop, not the bottom: a refused
+    //  connection branches to `continue`, and without this it would land in
+    //  waitForNextConnection() with nothing queued and park the control thread -
+    //  no accepts, no reaping, no card heartbeat - until the next client
+    //  happened to connect. That is exactly the kind of silent stall this whole
+    //  change is about.
     while (true)
     {
+        if (listener.waitUntilReady (true, 0) <= 0)
+            break;
+
         std::unique_ptr<juce::StreamingSocket> accepted (listener.waitForNextConnection());
         if (accepted == nullptr || ! accepted->isConnected())
             break;
@@ -906,7 +912,7 @@ void ControlServer::acceptNewClients()
                                       + "\n";
             accepted->write (line.toRawUTF8(), (int) std::strlen (line.toRawUTF8()));
             accepted->close();
-            continue;      // drain the rest of the backlog so each one gets an answer
+            continue;      // top-of-loop test decides whether more are queued
         }
 
         auto connection = std::make_unique<Connection> (*this, std::move (accepted));
@@ -922,9 +928,6 @@ void ControlServer::acceptNewClients()
         }
 
         connections.push_back (std::move (connection));
-
-        if (listener.waitUntilReady (true, 0) <= 0)
-            break;
     }
 }
 
