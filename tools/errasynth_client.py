@@ -53,11 +53,63 @@ STARTUP_GRACE_SECONDS = 60.0
 
 
 class ErraSynthError(RuntimeError):
-    pass
+    """A failure the caller is expected to handle, with a stable code.
+
+    `code` is the machine-readable half of the message. An agent has to tell
+    "there is no instance running" (start one) from "that control name does not
+    exist" (list the controls) from "the generation service refused" (stop
+    retrying) - and a sentence in English is not something a program can branch
+    on. The codes are what an MCP client sees as `[CODE] message`; they are part
+    of the interface, so they stay the same when the wording changes.
+    """
+
+    #: Codes this module can raise on its own. The plugin can also send its own
+    #: in the reply (`{"ok":false,"code":"..."}`); whatever it sends wins, so
+    #: this list can grow on the C++ side without a client change.
+    CODES = ("NO_INSTANCE", "UNREACHABLE", "TIMEOUT", "PROTOCOL",
+             "UNKNOWN_CONTROL", "UNKNOWN_COMMAND", "BAD_ARGUMENT",
+             "NOT_FOUND", "ALREADY_EXISTS", "SERVICE_REFUSED", "COMMAND_FAILED")
+
+    def __init__(self, message, code: str | None = None):
+        super().__init__(message)
+        self.code = code or "COMMAND_FAILED"
+
+    def as_text(self) -> str:
+        return "[%s] %s" % (self.code, self)
 
 
 class NotFound(ErraSynthError):
-    pass
+    """No live instance, or not the one that was asked for."""
+
+    def __init__(self, message, code: str = "NO_INSTANCE"):
+        super().__init__(message, code)
+
+
+# The plugin words its refusals for a human, so the code is derived from the
+# sentence it already sends. Deliberately a small, explicit table rather than
+# fuzzy matching: a wrong code is worse than COMMAND_FAILED, because an agent
+# will act on it. Each entry is a phrase the C++ side actually writes (see
+# ControlServer::fail and its callers).
+_CODE_HINTS = (
+    ("unknown control", "UNKNOWN_CONTROL"),
+    ("unknown cmd", "UNKNOWN_COMMAND"),
+    ("no such file", "NOT_FOUND"),
+    ("has no folder", "NOT_FOUND"),
+    ("already exists", "ALREADY_EXISTS"),
+    ("missing '", "BAD_ARGUMENT"),
+    ("needs '", "BAD_ARGUMENT"),
+    ("expected ", "BAD_ARGUMENT"),
+    ("unknown action", "BAD_ARGUMENT"),
+)
+
+
+def classify(message: str) -> str:
+    """Best guess at a code for a reply that did not carry one."""
+    lowered = (message or "").lower()
+    for phrase, code in _CODE_HINTS:
+        if phrase in lowered:
+            return code
+    return "COMMAND_FAILED"
 
 
 def _home() -> str:
@@ -105,20 +157,39 @@ def _talk(port: int, request: dict, timeout: float = CONNECT_TIMEOUT,
     cheap.
     """
     payload = (json.dumps(request) + "\n").encode("utf-8")
-    with socket.create_connection(
-            ("127.0.0.1", port),
-            timeout=CONNECT_TIMEOUT if connect_timeout is None else connect_timeout) as sock:
-        sock.settimeout(timeout)
-        sock.sendall(payload)
-        buf = b""
-        while b"\n" not in buf:
-            chunk = sock.recv(65536)
-            if not chunk:
-                break
-            buf += chunk
+    try:
+        with socket.create_connection(
+                ("127.0.0.1", port),
+                timeout=CONNECT_TIMEOUT if connect_timeout is None else connect_timeout) as sock:
+            sock.settimeout(timeout)
+            sock.sendall(payload)
+            buf = b""
+            while b"\n" not in buf:
+                chunk = sock.recv(65536)
+                if not chunk:
+                    break
+                buf += chunk
+    except (ConnectionRefusedError, ConnectionResetError) as e:
+        # Nothing is listening: the instance exited and its port went with it.
+        raise ErraSynthError("port %d is not accepting connections (%s)" % (port, e),
+                             "UNREACHABLE") from e
+    except (socket.timeout, TimeoutError) as e:
+        raise ErraSynthError(
+            "port %d did not answer within %ss - the instance may be busy or frozen"
+            % (port, timeout), "TIMEOUT") from e
+    except OSError as e:
+        raise ErraSynthError("cannot reach port %d: %s" % (port, e), "UNREACHABLE") from e
+
     if not buf:
-        raise ErraSynthError("no reply from port %d" % port)
-    return json.loads(buf.split(b"\n", 1)[0].decode("utf-8"))
+        raise ErraSynthError("port %d closed the connection without a reply" % port,
+                             "UNREACHABLE")
+    try:
+        return json.loads(buf.split(b"\n", 1)[0].decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as e:
+        # Something answered but not in our protocol - usually another app that
+        # took the port after our instance died.
+        raise ErraSynthError("port %d answered with something that is not JSON (%s)"
+                             % (port, e), "PROTOCOL") from e
 
 
 class Instance:
@@ -349,6 +420,16 @@ def _read_card(pid: int) -> Instance | None:
     return None
 
 
+def instance_for_pid(pid: int) -> "Instance | None":
+    """The live instance whose card names this pid, or None.
+
+    Public spelling of the single-card lookup: a caller that has a pid should
+    never pay for discovery, and should never have to reach for a private name
+    to say so.
+    """
+    return _read_card(pid)
+
+
 def newest_card(limit: int = 6) -> Instance | None:
     """The most recently written card that still answers.
 
@@ -428,7 +509,10 @@ class Client:
     def call(self, **request) -> dict:
         reply = _talk(self.port, request, timeout=READ_TIMEOUT)
         if not reply.get("ok", False):
-            raise ErraSynthError(reply.get("error", "command failed"))
+            message = reply.get("error") or "command failed"
+            # A code from the plugin wins: it knows why it refused. Otherwise
+            # fall back to reading the sentence it sent.
+            raise ErraSynthError(message, reply.get("code") or classify(message))
         return reply
 
     def raw(self, request: dict, timeout: float | None = None) -> dict:

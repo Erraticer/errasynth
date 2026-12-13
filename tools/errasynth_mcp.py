@@ -11,6 +11,7 @@ Deliberately dependency-free: the MCP stdio transport is line-delimited JSON-RPC
 Tools
 -----
   get_status                 which instance we are talking to
+  list_instances             every running instance, and which one answers by default
   list_parameters            the whole control surface: names, ranges, units,
                              enum labels and current values
   get_parameter              read one
@@ -50,12 +51,16 @@ Client configuration (Claude Desktop style):
       }
     }
 
-If several instances run, pin one with ERRA_SYNTH_PORT or ERRA_SYNTH_PID in the
-env block of that config.
+If several instances run, every tool takes `instance` ('pid:16332' / 'port:9766')
+to aim at one; list_instances says which are open. ERRA_SYNTH_PORT or
+ERRA_SYNTH_PID in the env block pins the whole server to one and is what a
+config that only ever wants that instance should use.
 """
 
 from __future__ import annotations
 
+import base64
+import contextvars
 import json
 import os
 import sys
@@ -81,73 +86,193 @@ def log(*parts):
 
 # ---------------------------------------------------------------- connection
 #
-# One instance per process, revalidated on use. Resolving the instance used to
-# mean re-running discovery on every single tool call, and discovery probes
-# every port the card folder has ever seen: a folder that has accumulated a few
-# hundred stale cards turned that into a ~17 s stall per call. The instance we
-# talk to does not move underneath us, so it is kept and pinged before reuse -
-# `hello` costs ~20 ms and it still catches the case where the instance was
-# closed and its port has since been taken by another.
-_cached_client: osx.Client | None = None
+# Which instance a tool talks to is a per-call decision, not a per-process one.
+# Two instances at once is the ordinary case - the standalone while a patch is
+# being built, the plugin inside a DAW while the result is being checked - and
+# an agent that can only ever reach "the newest one" is an agent that silently
+# edits the wrong patch, because both answer ok:true. So every tool takes an
+# optional `instance`, resolved per call through a contextvar (set once in the
+# dispatcher, so a tool cannot forget to honour it) and cached per port.
+#
+# Sharing one cached client was also why a first call was slow: discovery
+# probes every port the card folder has ever seen. Reuse is revalidated with
+# `hello` (~20 ms) instead of re-running discovery, and that still catches the
+# case where the instance was closed and its port has since been taken.
+_instance_spec = contextvars.ContextVar("errasynth_instance", default=None)
+_clients: dict[str, osx.Client] = {}
 
 # Reading a card folder that has grown past this costs more than everything that
-# follows it, so it gets pruned once on the way in. The folder gains a card per
-# launch and nothing removes them on exit.
+# follows it, so it gets pruned once on the way in.
 AUTO_PRUNE_CARDS = 200
 
 
 def reset_client():
-    """Forget the cached instance (tests, or after an explicit reconnect)."""
-    global _cached_client
-    _cached_client = None
+    """Forget every cached instance (tests, or after an explicit reconnect)."""
+    _clients.clear()
 
 
-def get_client() -> osx.Client:
-    global _cached_client
+def parse_instance_spec(spec):
+    """'pid:123' / 'port:9765' / '123' / 'newest' / None -> (kind, value).
 
-    port = os.environ.get("ERRA_SYNTH_PORT")
-    pid = os.environ.get("ERRA_SYNTH_PID")
+    A bare number is read as a pid when an instance with that pid actually
+    exists, and as a port otherwise. That guessing is safe in this direction
+    because the two namespaces barely overlap in practice - a pid below 6000
+    does not exist on Windows at all - and because it is resolved against a
+    live card rather than taken on faith. The prefixed forms always win, so a
+    caller that cares can be unambiguous.
+    """
+    if spec is None or spec == "" or spec == "newest" or spec == "default":
+        return ("newest", None)
+
+    text = str(spec).strip().lower()
+    for prefix in ("pid", "port"):
+        if text.startswith(prefix + ":"):
+            try:
+                value = int(text[len(prefix) + 1:])
+            except ValueError:
+                raise osx.ErraSynthError(
+                    "instance %r: '%s' needs a number after the colon, e.g. '%s:16332'"
+                    % (spec, prefix, prefix), "BAD_ARGUMENT")
+            return (prefix, value)
+
     try:
-        # An explicit hint is cheap to honour - a port is used as given and a pid
-        # reads one named card - so those paths never need the cache.
-        if port:
-            return osx.Client(int(port))
-        if pid:
-            return osx.connect(pid=int(pid))
+        number = int(text)
+    except ValueError:
+        raise osx.ErraSynthError(
+            "instance %r is not understood - use a pid or port from list_instances, "
+            "or 'pid:16332' / 'port:9765'" % (spec,), "BAD_ARGUMENT")
 
-        if _cached_client is not None:
+    return ("pid", number) if osx.instance_for_pid(number) is not None else ("port", number)
+
+
+def live_instances() -> list[dict]:
+    """Every answering instance, newest card first, as plain dicts."""
+    out = []
+    for i in osx.discover():
+        out.append({"pid": i.pid, "port": i.port, "preset": i.info.get("preset", ""),
+                    "version": i.info.get("version", "")})
+    return out
+
+
+def _no_such_instance(spec, kind, value) -> osx.ErraSynthError:
+    live = live_instances()
+    if not live:
+        return osx.ErraSynthError(
+            "no running ErraSynth instance found (looked in %s)" % osx.instance_dir(),
+            "NO_INSTANCE")
+    known = ", ".join("pid %d (port %d)" % (i["pid"], i["port"]) for i in live)
+    return osx.ErraSynthError(
+        "instance %r (%s %s) is not running; answering right now: %s"
+        % (spec, kind, value, known), "NO_INSTANCE")
+
+
+def get_client(spec=None) -> osx.Client:
+    """The instance this call is aimed at.
+
+    Order of precedence: the `instance` argument, then `ERRA_SYNTH_PORT` /
+    `ERRA_SYNTH_PID` (how a whole MCP server is pinned to one instance), then
+    the newest instance that answers.
+    """
+    if spec is None:
+        spec = _instance_spec.get()
+
+    kind, value = "newest", None
+    try:
+        kind, value = parse_instance_spec(spec)
+
+        if kind == "newest":
+            env_port = os.environ.get("ERRA_SYNTH_PORT")
+            env_pid = os.environ.get("ERRA_SYNTH_PID")
+            if env_port:
+                kind, value = "port", int(env_port)
+            elif env_pid:
+                kind, value = "pid", int(env_pid)
+
+        key = "newest" if kind == "newest" else "%s:%d" % (kind, value)
+        cached = _clients.get(key)
+        if cached is not None:
             try:
-                _cached_client.hello()
-                return _cached_client
+                cached.hello()
+                return cached
             except Exception:
-                _cached_client = None
+                _clients.pop(key, None)
 
-        if osx.card_count() > AUTO_PRUNE_CARDS:
-            try:
-                pruned = osx.prune_cards()
-                if pruned["removed"]:
-                    log("pruned %d stale instance cards, kept %d"
-                        % (pruned["removed"], pruned["kept"]))
-            except Exception as e:  # housekeeping must never break a tool call
-                log("prune failed:", e)
+        if kind == "pid":
+            client = osx.connect(pid=value)
+        elif kind == "port":
+            client = osx.Client(value)
+            client.hello()            # a port alone proves nothing about who holds it
+        else:
+            if osx.card_count() > AUTO_PRUNE_CARDS:
+                try:
+                    pruned = osx.prune_cards()
+                    if pruned["removed"]:
+                        log("pruned %d stale instance cards, kept %d"
+                            % (pruned["removed"], pruned["kept"]))
+                except Exception as e:    # housekeeping must never break a tool call
+                    log("prune failed:", e)
+            client = osx.connect()
 
-        _cached_client = osx.connect()
-        return _cached_client
+        _clients[key] = client
+        return client
     except osx.NotFound as e:
-        raise osx.ErraSynthError(str(e))
+        if spec is None or kind == "newest":
+            raise osx.ErraSynthError(str(e), "NO_INSTANCE")
+        raise _no_such_instance(spec, kind, value)
+    except osx.ErraSynthError as e:
+        if e.code in ("UNREACHABLE", "TIMEOUT") and kind != "newest":
+            raise _no_such_instance(spec, kind, value)
+        raise
 
 
 def _as_text(value) -> str:
     return json.dumps(value, ensure_ascii=False, indent=1, sort_keys=False)
 
 
+class RichContent(list):
+    """A tool result that is not just text.
+
+    MCP carries image blocks natively, and a screenshot handed back as a *path*
+    is a screenshot the model cannot see: proving the UI looks right is then
+    impossible without giving the agent filesystem access. A handler that
+    returns one of these has its list sent through as the content array.
+    """
+
+
 # ---------------------------------------------------------------- tools
-def tool_get_status(_args: dict) -> str:
+def tool_list_instances(args: dict) -> str:
+    """Every answering instance, and which one this server talks to by default.
+
+    Discovery only - it does not connect to any of them, so it works before the
+    caller has decided which one it wants.
+    """
+    live = live_instances()
+    current_port = None
+    if not args.get("no_current"):
+        try:
+            current_port = get_client().port
+        except osx.ErraSynthError:
+            current_port = None
+
+    for i in live:
+        i["current"] = (i["port"] == current_port)
+    return _as_text({"count": len(live), "instances": live,
+                     "instanceDir": osx.instance_dir()})
+
+
+def tool_get_status(args: dict) -> str:
     client = get_client()
     info = client.hello()
     info["instanceDir"] = osx.instance_dir()
-    live = osx.discover()
-    info["otherInstances"] = [{"pid": i.pid, "port": i.port} for i in live if i.port != client.port]
+    info["current"] = {"pid": info.get("pid"), "port": client.port}
+    # Keep the old key: it is in prompts and scripts already. `instances` is the
+    # one to use now - it carries every instance, including this one.
+    live = live_instances()
+    for i in live:
+        i["current"] = (i["port"] == client.port)
+    info["instances"] = live
+    info["otherInstances"] = [{"pid": i["pid"], "port": i["port"]}
+                              for i in live if i["port"] != client.port]
     return _as_text(info)
 
 
@@ -190,7 +315,7 @@ def tool_set_parameters(args: dict) -> str:
     client = get_client()
     values = _require(args, "values")
     if not isinstance(values, dict):
-        raise osx.ErraSynthError("'values' must be an object of name -> value")
+        raise osx.ErraSynthError("'values' must be an object of name -> value", "BAD_ARGUMENT")
     return _as_text(client.set_many(values))
 
 
@@ -222,7 +347,8 @@ def tool_set_modulation(args: dict) -> str:
     client = get_client()
     fields = {k: args[k] for k in ("amount", "power", "bipolar", "stereo", "bypass") if k in args}
     if not fields:
-        raise osx.ErraSynthError("give at least one of amount / power / bipolar / stereo / bypass")
+        raise osx.ErraSynthError("give at least one of amount / power / bipolar / stereo / bypass",
+                                 "BAD_ARGUMENT")
     return _as_text(client.mod_set(_require(args, "source"), _require(args, "destination"), **fields))
 
 
@@ -234,10 +360,10 @@ def tool_import_preset(args: dict) -> str:
     client = get_client()
     path = _require(args, "path")
     if not os.path.isfile(path):
-        raise osx.ErraSynthError("no such file: %s" % path)
+        raise osx.ErraSynthError("no such file: %s" % path, "NOT_FOUND")
     reply = client.import_preset(path)
     if not reply.get("ok"):
-        raise osx.ErraSynthError(reply.get("message") or reply.get("error") or "import failed")
+        raise _reply_error(reply, "import failed")
     return _as_text(reply)
 
 
@@ -251,7 +377,7 @@ def tool_analyze_preset(args: dict) -> str:
     client = get_client()
     path = args.get("path")
     if path and not os.path.isfile(path):
-        raise osx.ErraSynthError("no such file: %s" % path)
+        raise osx.ErraSynthError("no such file: %s" % path, "NOT_FOUND")
 
     reading = client.analyze(
         path=path,
@@ -262,7 +388,7 @@ def tool_analyze_preset(args: dict) -> str:
     # A failed import reports itself in the same payload, so check before
     # handing back numbers that describe whatever was loaded all along.
     if not reading.get("ok"):
-        raise osx.ErraSynthError(reading.get("error") or reading.get("message") or "analysis failed")
+        raise _reply_error(reading, "analysis failed")
     return _as_text(reading)
 
 
@@ -378,13 +504,14 @@ def tool_pattern(args: dict) -> str:
                 elif isinstance(n, (list, tuple)):
                     notes.append(list(n))
                 else:
-                    raise osx.ErraSynthError("a note must be an object or an array")
+                    raise osx.ErraSynthError("a note must be an object or an array", "BAD_ARGUMENT")
         return _as_text(client.pattern_set(notes=notes,
                                            length=args.get("length"),
                                            swing=args.get("swing"),
                                            units=units))
 
-    raise osx.ErraSynthError("unknown pattern action '%s' (get|set|clear|load|export)" % action)
+    raise osx.ErraSynthError("unknown pattern action '%s' (get|set|clear|load|export)" % action,
+                             "BAD_ARGUMENT")
 
 
 def tool_collect_diagnostics(args: dict) -> str:
@@ -425,8 +552,7 @@ def tool_collect_diagnostics(args: dict) -> str:
 
     reply = client.diagnostics(action="collect", save_to=save_to, options=options or None)
     if not reply.get("ok"):
-        raise osx.ErraSynthError(reply.get("error") or reply.get("message")
-                                 or "collecting diagnostics failed")
+        raise _reply_error(reply, "collecting diagnostics failed")
     return _as_text(reply)
 
 
@@ -438,7 +564,7 @@ def tool_save_preset(args: dict) -> str:
         overwrite=bool(args.get("overwrite", False)),
         note=args.get("note"), style=args.get("style"), author=args.get("author"))
     if not reply.get("ok"):
-        raise osx.ErraSynthError(reply.get("error") or reply.get("message") or "save failed")
+        raise _reply_error(reply, "save failed")
     return _as_text(reply)
 
 
@@ -456,7 +582,10 @@ def tool_generate_sound(args: dict) -> str:
         raise osx.ErraSynthError(
             "generation failed: %s (httpStatus=%s)"
             % (reply.get("error") or reply.get("message") or "unknown",
-               reply.get("httpStatus")))
+               reply.get("httpStatus")),
+            # A refusal from the service is not something to retry blindly: a
+            # 429 or a 401 will answer the same way. Anything else is unknown.
+            "SERVICE_REFUSED" if reply.get("httpStatus") else "COMMAND_FAILED")
     return _as_text(reply)
 
 
@@ -468,9 +597,45 @@ def tool_readout(args: dict) -> str:
     return _as_text(get_client().readout(_require(args, "name")))
 
 
-def tool_page(args: dict) -> str:
-    return _as_text(get_client().page(_require(args, "name"),
-                                      args.get("snapshot"), args.get("file")))
+#: Inline PNGs above this stay on disk. Base64 costs a third more bytes and all
+#: of it lands in the model's context, so past this the path is more useful.
+MAX_INLINE_IMAGE_BYTES = 2 * 1024 * 1024
+
+
+def tool_page(args: dict):
+    """Bring a page forward, optionally photographing it.
+
+    `as` decides how a snapshot comes back: "image" (the default when a
+    snapshot was asked for) returns the PNG as an image block the model can
+    actually look at; "path" returns just the file name, for a caller that
+    wants to hand it somewhere else.
+    """
+    name = _require(args, "name")
+    reading = get_client().page(name, args.get("snapshot"), args.get("file"))
+    written = reading.get("snapshot")
+
+    how = args.get("as") or ("image" if written else "path")
+    if not written or how == "path":
+        return _as_text(reading)
+
+    try:
+        size = os.path.getsize(written)
+        if size > MAX_INLINE_IMAGE_BYTES:
+            return _as_text(dict(reading, inline=False,
+                                 why="%d bytes is over the %d-byte inline limit"
+                                     % (size, MAX_INLINE_IMAGE_BYTES)))
+        with open(written, "rb") as fh:
+            data = base64.b64encode(fh.read()).decode("ascii")
+    except OSError as e:
+        return _as_text(dict(reading, inline=False, why="cannot read the png: %s" % e))
+
+    summary = dict(reading)
+    summary["inline"] = True
+    summary["bytes"] = size
+    return RichContent([
+        {"type": "text", "text": _as_text(summary)},
+        {"type": "image", "data": data, "mimeType": "image/png"},
+    ])
 
 
 def tool_watch(args: dict) -> str:
@@ -489,8 +654,19 @@ def tool_watch(args: dict) -> str:
 
 def _require(args: dict, key: str):
     if key not in args or args[key] is None:
-        raise osx.ErraSynthError("missing required argument '%s'" % key)
+        raise osx.ErraSynthError("missing required argument '%s'" % key, "BAD_ARGUMENT")
     return args[key]
+
+
+def _reply_error(reply: dict, fallback: str) -> osx.ErraSynthError:
+    """The failure a reply describes, carrying the plugin's code when it sent one.
+
+    Commands that report failure in the body (import, save, analyze, generate)
+    reach here rather than through `Client.call`, which is why they need this
+    instead of the automatic path.
+    """
+    message = reply.get("error") or reply.get("message") or fallback
+    return osx.ErraSynthError(message, reply.get("code") or osx.classify(message))
 
 
 PARAM_NAME = {
@@ -501,9 +677,28 @@ PARAM_NAME = {
 
 TOOLS = [
     {
+        "name": "list_instances",
+        "description": "Every running ErraSynth instance - the standalone and each plugin "
+                       "instance inside a DAW - with its pid, port, version and preset, and a "
+                       "flag on the one this session talks to by default. Call this first when "
+                       "more than one may be open: every other tool accepts `instance` "
+                       "('pid:16332' or 'port:9766') to aim at a specific one, and without it "
+                       "they all go to the newest. Editing the wrong instance is silent - both "
+                       "answer ok:true - so check before changing anything when two are open.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "no_current": {"type": "boolean",
+                               "description": "skip resolving which one is current (pure discovery)"},
+            },
+            "additionalProperties": False,
+        },
+        "handler": tool_list_instances,
+    },
+    {
         "name": "get_status",
         "description": "Which ErraSynth instance this session drives: pid, port, version, "
-                       "current preset, number of controls, and any other live instances.",
+                       "current preset, number of controls, and every live instance.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
         "handler": tool_get_status,
     },
@@ -981,16 +1176,20 @@ TOOLS = [
     {
         "name": "page",
         "description": "Bring an editor tab to the front by name (AI, OSC, SAMPLE, FX, MODULES, "
-                       "MATRIX, ROLL, REC, TRANSCRIBE, PRESETS). snapshot=<path> writes that "
-                       "page as a PNG via the component's own renderer (PrintWindow is black "
-                       "on this window). file=<path> hands a file to the page - TRANSCRIBE "
-                       "takes one. The SETTINGS overlay is not a tab and cannot be opened here.",
+                       "MATRIX, ROLL, REC, TRANSCRIBE, PRESETS), and optionally look at it. A "
+                       "snapshot is returned as an image by default, so you can see the page "
+                       "rather than be told its path; pass as='path' to get the file name "
+                       "instead. (PrintWindow is black on this window, so the page renders "
+                       "itself.) file=<path> hands a file to the page - TRANSCRIBE takes one. "
+                       "The SETTINGS overlay is not a tab and cannot be opened here.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "name": {"type": "string", "description": "the tab label, e.g. SAMPLE"},
                 "snapshot": {"type": "string", "description": "optional .png path to render the page to"},
                 "file": {"type": "string", "description": "optional file to hand to the page (TRANSCRIBE)"},
+                "as": {"type": "string", "enum": ["image", "path"],
+                       "description": "how a snapshot comes back: image (default) or path"},
             },
             "required": ["name"],
             "additionalProperties": False,
@@ -1018,6 +1217,18 @@ TOOLS = [
 ]
 
 TOOLS_BY_NAME = {t["name"]: t for t in TOOLS}
+
+
+# `instance` is added to every schema here, in one place. Written out by hand it
+# would be 31 copies of the same paragraph, and the one that gets forgotten is
+# the tool the agent needs it on.
+INSTANCE_ARG = {
+    "type": "string",
+    "description": "which running instance to talk to, from list_instances: 'pid:16332' "
+                   "or 'port:9766'. Omit for the newest one.",
+}
+for _tool in TOOLS:
+    _tool["inputSchema"].setdefault("properties", {}).setdefault("instance", INSTANCE_ARG)
 
 
 def tools_list_payload():
@@ -1057,8 +1268,12 @@ def handle(message: dict):
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
                 "instructions": (
-                    "Controls a running ErraSynth synthesiser. Start with get_status, then "
-                    "list_parameters (narrow it with a prefix) to see what the patch exposes. "
+                    "Controls a running ErraSynth synthesiser. Start with list_instances: if "
+                    "more than one is open (the standalone and a plugin inside a DAW, say), "
+                    "pass instance='pid:...' on the calls that matter, because the default is "
+                    "the newest one and editing the wrong instance looks exactly like success. "
+                    "Then get_status, then list_parameters (narrow it with a prefix) to see "
+                    "what the patch exposes. "
                     "Enum parameters report their allowed labels, so prefer a label over a "
                     "number. To make a sound move, wire a modulation source to a destination "
                     "with connect_modulation rather than just setting a static value, and use "
@@ -1096,16 +1311,33 @@ def handle(message: dict):
             if tool is None:
                 fail(msg_id, -32602, "unknown tool: %s" % name)
                 return
+            # `instance` is read here rather than in all 31 handlers: one place
+            # sets it, so a tool added later cannot silently ignore it.
+            token = _instance_spec.set(arguments.get("instance"))
             try:
-                text = tool["handler"](arguments)
-                reply(msg_id, {"content": [{"type": "text", "text": text}], "isError": False})
+                result = tool["handler"](arguments)
+                if isinstance(result, RichContent):
+                    reply(msg_id, {"content": list(result), "isError": False})
+                else:
+                    reply(msg_id, {"content": [{"type": "text", "text": result}],
+                                   "isError": False})
             except osx.ErraSynthError as e:
-                # a normal, expected failure (bad name, no instance) - tell the model
-                reply(msg_id, {"content": [{"type": "text", "text": str(e)}], "isError": True})
+                # A normal, expected failure (bad name, no instance). The code
+                # goes in the text because that is the one field every client
+                # shows; structuredContent carries it for the ones that parse.
+                reply(msg_id, {
+                    "content": [{"type": "text", "text": e.as_text()}],
+                    "structuredContent": {"ok": False, "code": e.code,
+                                          "message": str(e)},
+                    "isError": True,
+                })
             except Exception as e:                   # noqa: BLE001
                 log("tool %s raised:" % name, traceback.format_exc())
-                reply(msg_id, {"content": [{"type": "text", "text": "%s: %s" % (type(e).__name__, e)}],
+                reply(msg_id, {"content": [{"type": "text",
+                                            "text": "[INTERNAL] %s: %s" % (type(e).__name__, e)}],
                                "isError": True})
+            finally:
+                _instance_spec.reset(token)
             return
 
         if method in ("resources/list", "prompts/list"):
