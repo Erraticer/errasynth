@@ -30,6 +30,9 @@ import time
 DEFAULT_PORT = 9765
 CONNECT_TIMEOUT = 2.0
 READ_TIMEOUT = 20.0
+# `generate` waits on an external service for up to five minutes (the server
+# gives up at 320 s), so it needs a far longer read window than ordinary calls.
+GENERATE_TIMEOUT = 330.0
 
 # Discovery only ever talks to loopback, and it may have to rule out a port that
 # answers nothing at all. 2.0s is right for a deliberate call to an instance we
@@ -358,9 +361,83 @@ class Client:
     def import_preset(self, path: str) -> dict:
         return self.call(cmd="import", path=path)
 
-    def save_preset(self, path: str) -> dict:
-        """Write the live state to a file; the extension picks the format."""
-        return self.call(cmd="save", path=path)
+    def save_preset(self, path: str, overwrite: bool = False,
+                    note: str | None = None, style: str | None = None,
+                    author: str | None = None) -> dict:
+        """Write the live state to a file; the extension picks the format.
+
+        An existing file is refused unless `overwrite` is True - the refusal
+        names the file so a second, deliberate call can succeed. `note` and
+        `style` survive only in .errasynth/.vital (.fxp has no room for them).
+        """
+        request: dict = {"cmd": "save", "path": path}
+        if overwrite:
+            request["overwrite"] = True
+        if note is not None:
+            request["note"] = note
+        if style is not None:
+            request["style"] = style
+        if author is not None:
+            request["author"] = author
+        return self.call(**request)
+
+    def undo(self, action: str = "undo") -> dict:
+        """Walk the editor's undo stack: action = undo | redo | info.
+
+        'info' reports canUndo/canRedo/depth/position without moving the cursor.
+        """
+        cmd = {"info": "undoInfo"}.get(action, action)
+        if cmd not in ("undo", "redo", "undoInfo"):
+            raise ErraSynthError("undo action must be undo | redo | info")
+        return self.call(cmd=cmd)
+
+    def readout(self, name: str) -> dict:
+        """Why a driven control reads differently from its slider position."""
+        return self.call(cmd="readout", name=name)
+
+    def page(self, name: str, snapshot: str | None = None,
+             file: str | None = None) -> dict:
+        """Bring an editor tab to the front, optionally render it or hand it a file."""
+        request: dict = {"cmd": "page", "name": name}
+        if snapshot:
+            request["snapshot"] = snapshot
+        if file:
+            request["file"] = file
+        return self.call(**request)
+
+    def generate(self, prompt: str, seconds: float | None = None,
+                 name: str | None = None, path: str | None = None,
+                 endpoint: str | None = None, model: str | None = None,
+                 key: str | None = None, protocol: str | None = None,
+                 timeout: float = GENERATE_TIMEOUT) -> dict:
+        """Ask the sound-generation service for a clip and load it into the sampler.
+
+        This is the one slow command in the server: it suspends audio while it
+        renders and may take minutes, so it uses `raw` with a long read window
+        instead of `call`'s 20 s one. On failure the reply still carries the
+        service's httpStatus / error rather than a collapsed string - that is
+        the whole point of `raw` here.
+
+        `endpoint` / `model` / `key` / `protocol` override the AI page's saved
+        settings for this one call; omit them to use those settings. `seconds`
+        is clamped to the configured cap by the server, which reports the clamp.
+        """
+        request: dict = {"cmd": "generate", "prompt": prompt}
+        if seconds is not None:
+            request["seconds"] = seconds
+        if name:
+            request["name"] = name
+        if path:
+            request["path"] = path
+        if endpoint:
+            request["endpoint"] = endpoint
+        if model:
+            request["model"] = model
+        if key:
+            request["key"] = key
+        if protocol:
+            request["protocol"] = protocol
+        return self.raw(request, timeout=timeout)
 
     def diagnostics(self, action: str = "plan", save_to: str | None = None,
                     options: dict | None = None) -> dict:

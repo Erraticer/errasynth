@@ -24,11 +24,17 @@ Tools
   set_modulation             change amount / bipolar / stereo / bypass
   disconnect_modulation      unwire
   import_preset              load a .fxp / .SerumPreset / .vital
+  save_preset                write the live patch to disk (so the work survives)
   get_preset_name            current preset
   analyze_preset             offline-render it and read back level / spectrum / stereo
+  generate_sound             SLOW: render a clip via the AI service into the sampler
   editor_settings            read (or set) the editor preferences
   play_note                  audition: hold a note for N seconds
   all_notes_off              panic
+  undo                       step the editor's undo stack (undo/redo/info)
+  readout                    diagnose why a driven control reads differently
+  page                       bring a tab to the front, optionally snapshot it
+  watch                      capture control changes over a bounded window
   collect_diagnostics        plan (writes nothing) or write the plugin's own
                              diagnostics bundle: the build commit, the host, and
                              the recent traces
@@ -378,6 +384,63 @@ def tool_collect_diagnostics(args: dict) -> str:
         raise osx.ErraSynthError(reply.get("error") or reply.get("message")
                                  or "collecting diagnostics failed")
     return _as_text(reply)
+
+
+def tool_save_preset(args: dict) -> str:
+    """Persist the live patch so the agent's work survives the session."""
+    path = _require(args, "path")
+    reply = get_client().save_preset(
+        path,
+        overwrite=bool(args.get("overwrite", False)),
+        note=args.get("note"), style=args.get("style"), author=args.get("author"))
+    if not reply.get("ok"):
+        raise osx.ErraSynthError(reply.get("error") or reply.get("message") or "save failed")
+    return _as_text(reply)
+
+
+def tool_generate_sound(args: dict) -> str:
+    """Slow: renders audio through the external service and suspends audio."""
+    prompt = _require(args, "prompt")
+    reply = get_client().generate(
+        prompt,
+        seconds=args.get("seconds"), name=args.get("name"), path=args.get("path"),
+        endpoint=args.get("endpoint"), model=args.get("model"), key=args.get("key"),
+        protocol=args.get("protocol"))
+    # generate is sent with raw(), so a service-level refusal arrives as a
+    # normal reply with ok:false rather than an exception - surface it as one.
+    if not reply.get("ok"):
+        raise osx.ErraSynthError(
+            "generation failed: %s (httpStatus=%s)"
+            % (reply.get("error") or reply.get("message") or "unknown",
+               reply.get("httpStatus")))
+    return _as_text(reply)
+
+
+def tool_undo(args: dict) -> str:
+    return _as_text(get_client().undo(args.get("action") or "undo"))
+
+
+def tool_readout(args: dict) -> str:
+    return _as_text(get_client().readout(_require(args, "name")))
+
+
+def tool_page(args: dict) -> str:
+    return _as_text(get_client().page(_require(args, "name"),
+                                      args.get("snapshot"), args.get("file")))
+
+
+def tool_watch(args: dict) -> str:
+    """Collect N changed events over a bounded window (push mode reduced to a call)."""
+    client = get_client()
+    seconds = min(max(float(args.get("seconds", 2.0)), 0.1), 30.0)
+    hz = min(max(float(args.get("hz", 30.0)), 1.0), 100.0)
+    prefix = args.get("prefix") or None
+    events = []
+    for event in client.watch(seconds=seconds, hz=hz, prefix=prefix):
+        events.append(event)
+        if len(events) >= 500:            # never flood the model's context
+            break
+    return _as_text({"captured": len(events), "events": events})
 
 
 def _require(args: dict, key: str):
@@ -795,6 +858,118 @@ TOOLS = [
             "additionalProperties": False,
         },
         "handler": tool_collect_diagnostics,
+    },
+    {
+        "name": "save_preset",
+        "description": "Write the live patch to disk so the work survives the session. "
+                       "The extension picks the format (.vital / .errasynth / .fxp Serum 1). "
+                       "An existing file is refused unless overwrite is true; the refusal "
+                       "names the file. This is how a sound you built gets kept - without it "
+                       "the agent can shape a preset but cannot leave it behind.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "destination path; extension picks the format"},
+                "overwrite": {"type": "boolean", "description": "default false; allow replacing an existing file"},
+                "note": {"type": "string", "description": "author note (.fxp has no room for it)"},
+                "style": {"type": "string", "description": "preset style (.errasynth/.vital only)"},
+                "author": {"type": "string", "description": "author field"},
+            },
+            "required": ["path"],
+            "additionalProperties": False,
+        },
+        "handler": tool_save_preset,
+    },
+    {
+        "name": "generate_sound",
+        "description": "Ask the configured sound-generation service for a short clip and load "
+                       "it into the sample oscillator. SLOW (tens of seconds to minutes) and "
+                       "suspends audio while it renders - tell the user before calling. Uses "
+                       "the AI page's endpoint/model/key unless overridden. On a service "
+                       "refusal the error and httpStatus are reported, not collapsed.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "prompt": {"type": "string", "description": "what to generate"},
+                "seconds": {"type": "number", "description": "length; clamped to the configured cap"},
+                "name": {"type": "string", "description": "name for the generated take"},
+                "path": {"type": "string", "description": "override the output .wav path"},
+                "endpoint": {"type": "string", "description": "override the saved endpoint"},
+                "model": {"type": "string", "description": "override the saved model"},
+                "key": {"type": "string", "description": "override the saved API key"},
+                "protocol": {"type": "string", "enum": ["openai", "seed-audio"],
+                             "description": "override the request dialect"},
+            },
+            "required": ["prompt"],
+            "additionalProperties": False,
+        },
+        "handler": tool_generate_sound,
+    },
+    {
+        "name": "undo",
+        "description": "Step the editor's own undo stack (the same one Ctrl+Z drives). A param "
+                       "drag is one step, a preset switch is one step; LFO shapes, routes and "
+                       "the module rack all come back with it. action=info reports canUndo, "
+                       "canRedo, depth and position without moving the cursor.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["undo", "redo", "info"],
+                           "description": "default undo"},
+            },
+            "additionalProperties": False,
+        },
+        "handler": tool_undo,
+    },
+    {
+        "name": "readout",
+        "description": "Diagnose why a driven control reads differently from its slider: raw "
+                       "value, readout state and the driven value the engine actually uses. "
+                       "For chasing 'I set it but the sound did not move'.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"name": PARAM_NAME},
+            "required": ["name"],
+            "additionalProperties": False,
+        },
+        "handler": tool_readout,
+    },
+    {
+        "name": "page",
+        "description": "Bring an editor tab to the front by name (AI, OSC, SAMPLE, FX, MODULES, "
+                       "MATRIX, ROLL, REC, TRANSCRIBE, PRESETS). snapshot=<path> writes that "
+                       "page as a PNG via the component's own renderer (PrintWindow is black "
+                       "on this window). file=<path> hands a file to the page - TRANSCRIBE "
+                       "takes one. The SETTINGS overlay is not a tab and cannot be opened here.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "the tab label, e.g. SAMPLE"},
+                "snapshot": {"type": "string", "description": "optional .png path to render the page to"},
+                "file": {"type": "string", "description": "optional file to hand to the page (TRANSCRIBE)"},
+            },
+            "required": ["name"],
+            "additionalProperties": False,
+        },
+        "handler": tool_page,
+    },
+    {
+        "name": "watch",
+        "description": "Capture control changes over a bounded window (push mode reduced to a "
+                       "single call): opens a watch subscription, collects changed events for "
+                       "`seconds` (default 2, max 30) at `hz` (default 30), and returns them as "
+                       "a list, capped at 500 events. Use it to see what actually moved while "
+                       "a note plays or a modulation runs.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "seconds": {"type": "number", "description": "capture window, 0.1-30 (default 2)"},
+                "hz": {"type": "number", "description": "poll rate, 1-100 (default 30)"},
+                "prefix": {"type": "string", "description": "only watch controls with this name prefix"},
+            },
+            "additionalProperties": False,
+        },
+        "handler": tool_watch,
     },
 ]
 
