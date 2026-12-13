@@ -135,6 +135,18 @@ binary (the `src/unity_build/interface_*.cpp` entry points in `CMakeLists.txt`)
 but it is never drawn: it is dead code kept alive so the patched tree builds, and
 every pixel on screen comes from `Source/ui/`.
 
+## History
+
+[`CHANGELOG.md`](CHANGELOG.md) covers the four months from the first commit to
+the current release, organised by phase rather than by version number — the
+project has never had a `0.1` or a `0.2`, so inventing them would be a lie in
+the one file people consult to find out what happened. Each phase lists the
+commits that carry it, so any claim in it can be checked with `git show`.
+
+Two things shipped: `v0.4.0` (2026-12-08, first joint release of the synth and
+the FX product) and `v0.4.1` (2026-12-12, an installer that probes before it
+writes and names whatever is holding the files).
+
 ## Contributing
 
 This repository is published so that anyone who receives a build can obtain the
