@@ -77,9 +77,14 @@ ErraSynth 的**两个**页面，由同一次构建产出：
 | `index.html` | **现在对外挂这一页**（2026-12-13 起）。姿态是「免费开源，能下载」：下载区给两个 exe 的 Release 直链 + 体积 + md5，另有一节源码与构建 |
 | `wip.html` | **回退用**。姿态是「内测中」：群号是 CTA、状态表列清哪些已能跑、哪些没开始；**不写包名也不写 md5**（`i18n_test.js` 的 `mustNotContain` 守着） |
 
-产品**已经公开发布**：仓库 public、`v0.4.1` 的两个安装包与两个源码包都在 GitHub Release 上、
-站点 `Allow` 索引。**唯一还没做的是代码签名**，所以下载区保留了 SmartScreen / Gatekeeper
-两段警告，按钮先落到区块里说明这件事，而不是直接触发下载。
+产品**已经公开发布**：仓库 public、每一版的四个资产（两个 exe + 两个源码包）都挂在对应的
+GitHub Release 上、站点 `Allow` 索引。**唯一还没做的是代码签名**，所以下载区保留了
+SmartScreen / Gatekeeper 两段警告，按钮先落到区块里说明这件事，而不是直接触发下载。
+
+发新版只动一处：`facts.json` 的 `version` / `release_tag` / `source_assets`，然后
+`python site/build.py` —— 包名、体积、md5 由 `build.py` 从 `releases/` 里那一版读真实值，
+模板不用碰。`installer_override` 是本地包被清理时的兜底，**它钉的版本号必须与 `version`
+一致才生效**，否则整段忽略、退回读 `releases/`（读不到就 FAIL，不会拿旧数字凑）。
 
 `wip.html` 仍然保留，是为了「退回内测」时不用重写一页 —— 它上面没有任何安装器字段，
 `python site/deploy.py --root beta` 一条命令就能切回去。
