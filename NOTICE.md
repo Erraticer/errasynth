@@ -88,21 +88,23 @@ wasmtime's static library is not committed (`.gitignore` excludes `*.lib`); see
 `third_party/wasmtime/README.md` for the exact upstream release and how to fetch
 it.
 
-### The MATCH page's preset template
+### The MATCH page's preset template (removed with MATCH)
 
-`resources/syntheon/init.vital` (252,889 B) is the empty-preset document the
-native Syntheon engine starts from. `Source/SynthMatch/PresetWriter.h` copies it,
-overwrites seven values (three envelope stages, the oscillator's level and two
-oscillator switches, plus wavetable slot 0) and writes the result — so everything
-this app does not decide comes out byte-for-byte as the reference engine wrote it.
-It is compiled into BinaryData, so no install step carries it.
+Until 2026-10-24 this tree also carried `resources/syntheon/init.vital`
+(252,889 B) — the empty-preset document the native Syntheon engine started from —
+and `Source/SynthMatch/PresetWriter.h`, which copied it and overwrote seven values
+before writing a preset. Both went out with the retired MATCH engine (tag
+`match-final-20261024`): neither `resources/syntheon/` nor `Source/SynthMatch/`
+exists in this tree any more, and no current build reads them.
 
-It originates from Vital Audio's `init.vital`, shipped inside the synthesizer this
-project is a fork of, and is redistributed here on the same terms as the rest of
-that source tree. Only its default values are used; it contains no sampled or
-recorded content. (Why this file rather than the fork's own defaults is a design
-note, kept in `_notes/`, which is not published — nothing about it affects the
-licensing stated here.)
+That file originated from Vital Audio's own `init.vital`, shipped inside the
+synthesizer this project forks, and was redistributed on the same terms as the
+rest of that tree — default values only, no sampled or recorded content. It is
+named here because §1 says this repository redistributes no vital presets or
+wavetables: that holds for the tree as it stands, and this was the single file
+that ever made it not quite true. It is still in the history, in the commits
+before MATCH was torn down, which is where an old tag that predates this removal
+will show it.
 
 The MSVC runtime is the one component here that is **not** compiled in. The
 binaries link the CRT dynamically, so they import `MSVCP140.dll`,

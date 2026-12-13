@@ -432,7 +432,6 @@ file(GLOB ERRA_SYNTH_RESOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/*"
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/branding/ErraSynth.png"
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/presets/*"
-    "${CMAKE_CURRENT_SOURCE_DIR}/resources/syntheon/*"
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/tunings/*"
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/skins/*")
 
