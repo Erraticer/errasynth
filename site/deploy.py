@@ -230,14 +230,20 @@ def stage(root):
     # and every security header came back twice.  So the shared headers live
     # in `/*` only, and the asset rule detaches Cache-Control before setting
     # its own (the documented `!` syntax).
+    # ORDER MATTERS: rules merge in file order and `!Header` only detaches a
+    # header an EARLIER matching rule already set.  With `/assets/*` written
+    # first, its `! Cache-Control` had nothing to detach, then `/*` appended --
+    # measured live 2026-12-13, `assets/og.png` answered
+    # "public, max-age=604800, public, max-age=0, must-revalidate" while `/`
+    # was clean.  So the broad rule goes first, the narrow one detaches after.
     sec = ("  X-Content-Type-Options: nosniff\n"
            "  Referrer-Policy: strict-origin-when-cross-origin\n"
            "  X-Frame-Options: SAMEORIGIN\n")
-    headers = ("/assets/*\n"
+    headers = ("/*\n"
+               "  Cache-Control: public, max-age=0, must-revalidate\n" + sec +
+               "\n/assets/*\n"
                "  ! Cache-Control\n"
-               "  Cache-Control: public, max-age=604800\n"
-               "\n/*\n"
-               "  Cache-Control: public, max-age=0, must-revalidate\n" + sec)
+               "  Cache-Control: public, max-age=604800\n")
     seen, dupes, rule, detached = {}, [], None, set()
     for line in headers.splitlines():
         if not line.strip():
@@ -259,6 +265,16 @@ def stage(root):
         return fail("_headers sets one header in two rules, which Cloudflare "
                     "Pages comma-joins into an invalid value: "
                     + "; ".join(dupes))
+    # The dupes check above cannot catch a misordered file: a rule that opens
+    # with `!Header` never records that header in `seen`, so writing the narrow
+    # rule first looks clean and still ships a joined value.  Pin the order.
+    order = [ln.strip() for ln in headers.splitlines()
+             if ln.strip() and not ln.startswith(" ")]
+    if not order or order[0] != "/*":
+        return fail("the `/*` rule must be written first in _headers: Cloudflare "
+                    "merges rules in file order and `!Header` only detaches a "
+                    "header an earlier rule already set (measured 2026-12-13, "
+                    "assets/og.png came back with two Cache-Control values)")
     open(os.path.join(DIST, "_headers"), "w", encoding="utf-8", newline="\n").write(headers)
 
     # A beta is a small private group, not something to index.  The release
