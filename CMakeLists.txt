@@ -25,7 +25,30 @@ if(NOT DEFINED VITAL_SRC)
     endif()
 endif()
 
-add_subdirectory("$ENV{JUCE_PATH}" JUCE)
+# ---- JUCE ----
+#   A plain JUCE source tree with `patches/juce-errasynth.patch` applied.  Three
+#   ways to point at one, in this order: the CMake variable (what the docs and
+#   pack-vital-source.sh pass), the environment variable (what the build scripts
+#   export), then the layout this project has always used, ../JUCE.  The order
+#   matters: everything that worked before keeps working, and a fresh clone with
+#   JUCE checked out beside it no longer needs any variable at all.
+if(DEFINED JUCE_PATH AND NOT "${JUCE_PATH}" STREQUAL "")
+    set(ERRA_JUCE_DIR "${JUCE_PATH}")
+elseif(DEFINED ENV{JUCE_PATH} AND NOT "$ENV{JUCE_PATH}" STREQUAL "")
+    set(ERRA_JUCE_DIR "$ENV{JUCE_PATH}")
+else()
+    set(ERRA_JUCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../JUCE")
+endif()
+
+if(NOT EXISTS "${ERRA_JUCE_DIR}/CMakeLists.txt")
+    message(FATAL_ERROR
+        "JUCE not found at '${ERRA_JUCE_DIR}'.\n"
+        "Point -DJUCE_PATH=<tree> at a JUCE 7/8 source tree with "
+        "patches/juce-errasynth.patch applied, or check one out beside this "
+        "repository as ../JUCE.")
+endif()
+
+add_subdirectory("${ERRA_JUCE_DIR}" JUCE)
 
 # ---- plugin formats ----
 #   Windows: VST3 + a plain .dll VST2 + standalone.

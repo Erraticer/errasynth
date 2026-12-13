@@ -35,7 +35,9 @@ JUCE_VST3_EMULATE_MIDI_CC_WITH_PARAMETERS=0
 
 ## 现在的做法：白名单 + "永远说 yes"
 
-JUCE fork 加了两笔 patch（`JUCE/` 仓）：
+JUCE fork 加了两笔 patch。**下面两个 hash 属于 JUCE 仓，不在本库**——在本库里
+`git show` 解析不了；改动本身以 `patches/juce-errasynth.patch` 的形式随本库发布，
+把它打到自己的 JUCE 树上就能复现：
 
 1. `976eeac` —— 新宏 `JUCE_VST3_EMULATE_MIDI_CC_WHITELIST`，值是逗号分隔的
    `Vst::CtrlNumber`；只给列表里的控制器建参数。宏不定义时行为等于原版 JUCE

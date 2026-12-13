@@ -194,45 +194,68 @@ def build(check_only):
             print("FAIL: " + p, file=sys.stderr)
         return 1
 
-    # --- derived, never typed -----------------------------------------------
+    # --- installer facts ------------------------------------------------------
+    #   Normally read off the newest package in releases/.  That package is often
+    #   deleted once it is published, and then the newest file left on disk is a
+    #   build nobody downloaded -- which is how the page ended up advertising
+    #   7187c5f while the release carried 0ee938d.  So facts.json may pin the
+    #   values instead.  The pin is keyed by version, so a new release cannot
+    #   silently inherit the previous one's numbers, and an incomplete pin fails
+    #   the build rather than filling in a guess.
     head = git_commit()
-    pkg = newest_installer()
-    if pkg is None:
-        print("FAIL: no ErraSynth_Setup_*.exe in releases/ -- there is nothing "
-              "to advertise, and the page must not invent one", file=sys.stderr)
-        return 1
-    exe, pkg_version, commit = pkg
-    if pkg_version != facts["version"]:
-        print(f"FAIL: {os.path.basename(exe)} is v{pkg_version} but facts.json "
-              f"says {facts['version']}", file=sys.stderr)
-        return 1
-    nbytes = os.path.getsize(exe)
-    md5 = hashlib.md5(open(exe, "rb").read()).hexdigest()
-    inst = {"name": os.path.basename(exe), "size": human(nbytes),
-            "bytes": f"{nbytes:,}", "md5": md5}
-    if commit != head:
-        print(f"note: the newest package is {pkg_version} @ {commit}, while HEAD is "
-              f"{head}. The page describes the package, since that is what a "
-              f"visitor downloads.", file=sys.stderr)
+    ov = facts.get("installer_override") or {}
+    pinned = ov if ov.get("version") == facts["version"] else {}
 
-    fx_pkg = newest_installer(FX_INSTALLER_RE)
-    if fx_pkg is None:
-        print("FAIL: no ErraSynth_FX_Setup_*.exe in releases/ -- the FX section "
-              "would advertise a product nobody can install", file=sys.stderr)
-        return 1
-    fx_exe, fx_version, fx_commit = fx_pkg
-    if fx_version != facts["version"]:
-        print(f"FAIL: {os.path.basename(fx_exe)} is v{fx_version} but facts.json "
-              f"says {facts['version']}", file=sys.stderr)
-        return 1
-    fx_nbytes = os.path.getsize(fx_exe)
-    fx_inst = {"name": os.path.basename(fx_exe), "size": human(fx_nbytes),
-               "bytes": f"{fx_nbytes:,}",
-               "md5": hashlib.md5(open(fx_exe, "rb").read()).hexdigest()}
-    if fx_commit != commit:
-        print(f"note: the FX package is {fx_version} @ {fx_commit} while the synth "
-              f"package is @ {commit}; the page lists both names as they are.",
+    if pinned:
+        missing = [k for k in ("commit", "synth", "fx") if not pinned.get(k)]
+        if missing:
+            print(f"FAIL: installer_override is missing {', '.join(missing)} -- a "
+                  f"pinned block must be complete or absent", file=sys.stderr)
+            return 1
+        commit = pinned["commit"]
+        inst = dict(pinned["synth"])
+        fx_inst = dict(pinned["fx"])
+        print(f"note: installer facts are pinned in facts.json at {commit}, not read "
+              f"from releases/ -- the published package is not on disk.",
               file=sys.stderr)
+    else:
+        pkg = newest_installer()
+        if pkg is None:
+            print("FAIL: no ErraSynth_Setup_*.exe in releases/ -- there is nothing "
+                  "to advertise, and the page must not invent one", file=sys.stderr)
+            return 1
+        exe, pkg_version, commit = pkg
+        if pkg_version != facts["version"]:
+            print(f"FAIL: {os.path.basename(exe)} is v{pkg_version} but facts.json "
+                  f"says {facts['version']}", file=sys.stderr)
+            return 1
+        nbytes = os.path.getsize(exe)
+        md5 = hashlib.md5(open(exe, "rb").read()).hexdigest()
+        inst = {"name": os.path.basename(exe), "size": human(nbytes),
+                "bytes": f"{nbytes:,}", "md5": md5}
+        if commit != head:
+            print(f"note: the newest package is {pkg_version} @ {commit}, while HEAD is "
+                  f"{head}. The page describes the package, since that is what a "
+                  f"visitor downloads.", file=sys.stderr)
+
+        fx_pkg = newest_installer(FX_INSTALLER_RE)
+        if fx_pkg is None:
+            print("FAIL: no ErraSynth_FX_Setup_*.exe in releases/ -- the FX section "
+                  "would advertise a product nobody can install", file=sys.stderr)
+            return 1
+        fx_exe, fx_version, fx_commit = fx_pkg
+        if fx_version != facts["version"]:
+            print(f"FAIL: {os.path.basename(fx_exe)} is v{fx_version} but facts.json "
+                  f"says {facts['version']}", file=sys.stderr)
+            return 1
+        fx_nbytes = os.path.getsize(fx_exe)
+        fx_inst = {"name": os.path.basename(fx_exe), "size": human(fx_nbytes),
+                   "bytes": f"{fx_nbytes:,}",
+                   "md5": hashlib.md5(open(fx_exe, "rb").read()).hexdigest()}
+        if fx_commit != commit:
+            print(f"note: the FX package is {fx_version} @ {fx_commit} while the synth "
+                  f"package is @ {commit}; the page lists both names as they are.",
+                  file=sys.stderr)
 
     # What the Licence block says about where the source lives.  With no
     # `repo_url` the sentence is the one the page has always carried; the moment
