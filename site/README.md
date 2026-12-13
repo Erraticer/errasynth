@@ -378,11 +378,11 @@ REC 那张是同一天 20:09 补抓的）。
 
 | 站点素材 | 取自 | 备注 |
 |---|---|---|
-| `shot-osc.png` | `tab_OSC.png` | 首屏。预设 `Cat Meow` |
+| `shot-osc.webp` | `scripts/shoot-hero.py` | 首屏。预设 `Default`，SIZE 150%，盖成 2164×1437（见下面「2026-12-13 这一轮」） |
 | `shot-fx.png` | `tab_FX.png` | 十块踏板 + DIST 展开详情；chorus/delay/dist/eq/flanger/phaser 六块**在抓图前用控制口打开**，否则整板都是 BYPASS |
 | `shot-ai.png` | `tab_AI.png` | AI 页；**密钥字段全星号遮掩，已逐字放大核过**。⚠️ 端点名可见（`api.deepseek.com`），等于公开说用什么供应商 |
 | `shot-presets.png` | `tab_PRESETS.png` | PRESETS 页：3,775 / 4,401 条，带 ErraSynth / Vital / Serum / Serum 2 分库标签。**替代了原来的 REC 图**（REC 抓出来只有一条静音剪辑，看着像没做完） |
-| `shot-fx-product.png` | `tab_FXPRODUCT.png` | FX 独立版（`ErraSynthFX_artefacts` 那个 exe）。**裁掉了顶部黄条**「Audio input is muted to avoid feedback loop」—— 那是独立版没有输入设备时的运行时提示，不是产品界面。裁剪只去掉 39–84 行，其余未动 |
+| `shot-fx-product.webp` | `scripts/shoot-hero.py --exe fx` | FX 独立版（`ErraSynthFX_artefacts` 那个 exe），SIZE 150%，盖成 2164×1276。**十块踏板全部打开**、预设框存成 `Default`（否则是个空框）。顶部黄条「Audio input is muted to avoid feedback loop」**按颜色找出行数后裁掉** —— 那是独立版没有输入设备时的运行时提示，不是产品界面 |
 
 ⚠️ **FX 独立版窗口比内容矮**：75% 缩放下窗口 1196×790，dock 最下面一行旋钮标签被窗口边
 切掉（100% 下同样比例）。截图里能看出来，属产品侧的版面问题，未在站点侧修图掩盖。
@@ -390,6 +390,44 @@ REC 那张是同一天 20:09 补抓的）。
 ⚠️ **空的页面要靠控制口先填内容**，否则拍出来像没做完：ROLL 没音符、MATRIX 写
 "nothing routed yet"、TRANSCRIBE 只有一个 drop 区。2026-11-23 已用 `pattern_set` /
 `mod connect` / `page {"file":...}` 填好，见下面「十页画廊」。
+
+### 2026-12-13：首屏两张换成 2x（`scripts/shoot-hero.py`）
+
+**症状与账**：容器 `.wrap` 1160 − padding 64 − frame 14 = **图位 1082 CSS px**。DPR 2 要 2164，
+DPR 1.5（本机 150% 缩放）要 1623。旧图是 75% 档抓的 **1196×798**，两个都不够 —— 浏览器只能
+放大，字就发虚。这不是「图存小了」，是**抓的时候就只有那么多像素**。
+
+**为什么不用更小的窗口凑**：编辑器是矢量的，`ErraSynthEditor::resized()` 按
+`min(getWidth()/kWidth, getHeight()/kHeight)` 反推 `uiScale` 再重绘整棵树，所以**把窗口拉大 =
+密度更高**，不是拉伸。150% 一档拿到 2385×1584，缩到 2164 是**降采样**（0.91），怎么都清晰。
+
+**做法**（`scripts/shoot-hero.py`，跟着仓库走）：
+
+```bash
+python scripts/shoot-hero.py raw-osc.png --exe synth --tab OSC --ui 1.5 \
+    --preset resources/presets/Default.errasynth \
+    --set filter_1_on=1 --set filter_1_cutoff=72 --set filter_1_resonance=0.35
+python scripts/shoot-hero.py raw-fx.png --exe fx --tab FX --ui 1.5 \
+    --set chorus_on=1 --set compressor_on=1 --set delay_on=1 --set distortion_on=1 \
+    --set eq_on=1 --set filter_fx_on=1 --set flanger_on=1 --set phaser_on=1 \
+    --set reverb_on=1 --set frequency_shifter_on=1 --name Default
+# 再缩到 2164 宽、写 q92 的 webp（上面 docstring 里有一行式命令）
+```
+
+四条**这轮实测**的坑：
+
+* **Python 不声明 DPI 感知，所有矩形都被除以缩放比**。第一次「放大 1.5 倍」实际只给了 1.13，
+  `GetClientRect` 报的 797×554 是虚拟值。脚本开头先 `SetProcessDpiAwarenessContext(-4)`。
+* **窗口按编辑器长宽比约束**，请求 2385×1657 会回 2446×1657（保高度、改宽度）。所以高度不能按
+  `kHeight×scale` 死算 —— 从一次实测反推 `kHeight`（本版 704），再开方步逼近；循环里差 2px
+  以内就停。
+* **`PrintWindow` 拍屏幕外也对**。窗口 3180×2143 比 2560×1600 的屏还大，200% 档一样拍全，
+  只是没必要（3180 缩到 2164 是 0.68，比 0.91 多一次重采样，肉眼看不出差别）。
+* **顶部那条 22 逻辑像素的 JUCE 标题栏在 client 里**，不在非客户区 —— 裁 client 裁不掉它，
+  要按 22×缩放 单独去顶。FX 那条黄警告按颜色找行（≥60% 像素同色），本版在 8–51 行。
+
+**像素与体积**：2164×1437 / 2164×1276，q92 webp 分别 172 KB / 161 KB —— 比旧的 207 KB /
+174 KB **更小**，是分辨率的四倍。HTML 上写了 `width`/`height`，免得图到之前先跳一下。
 
 ### 2026-11-23 这一轮怎么抓的
 

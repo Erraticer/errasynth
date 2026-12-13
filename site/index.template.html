@@ -506,9 +506,12 @@ footer a:hover{color:var(--ink)}
   <div class="shot">
     <div class="frame">
       <!-- Real capture of the built editor, OSC page, NeuLight skin -- the skin
-           this page is wearing. Regenerate with tools/shoot_tabs.py; see
-           site/README.md. -->
-      <img src="assets/shot-osc.png"
+           this page is wearing. Shot at SIZE 150% and scaled to 2164 px, which
+           is 2x the 1082 the .frame hands it: the 75% shots this page used to
+           carry were 1196 wide, so a HiDPI screen had to stretch them by 1.5
+           and they read as soft. Regenerate with scripts/shoot-hero.py; the
+           recipe is in site/README.md. -->
+      <img src="assets/shot-osc.webp" width="2164" height="1437"
            data-zh-alt="{{PRODUCT}} 编辑器在 OSC 页：三个振荡器带 wavetable 显示、两个滤波器、六个包络、八个 LFO、四个随机源、调制槽和 MIDI 键盘。"
            alt="{{PRODUCT}}'s editor on the OSC page: three oscillators with wavetable displays, two filters, six envelopes, eight LFOs, four random sources, modulation slots and a MIDI keyboard.">
     </div>
@@ -722,7 +725,7 @@ footer a:hover{color:var(--ink)}
 
   <div class="shot" style="margin-top:clamp(32px,4vw,52px)">
     <div class="frame">
-      <img src="assets/shot-fx-product.png"
+      <img src="assets/shot-fx-product.webp" width="2164" height="1276"
            data-zh-alt="{{PRODUCT}} FX 的独立版界面：只有 FX、MODULES、MATRIX、PRESETS 四页，十块踏板排在同一块板上。"
            alt="{{PRODUCT}} FX running on its own: four tabs — FX, MODULES, MATRIX, PRESETS — with the ten pedals on one board.">
     </div>
