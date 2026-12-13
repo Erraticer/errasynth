@@ -127,6 +127,20 @@ namespace errasynth_control
     // (import, analyze, library's preset_read) want them as a JSON array.
     Json stringArrayJson (const std::vector<juce::String>& v);
 
+    // ==================== where a write may land ====================
+    //  Empty when the file is a kind this server writes, inside a folder the
+    //  user owns; otherwise the sentence to send back saying why not. Reads are
+    //  not covered: no command returns a file's bytes, so a read is an oracle
+    //  about one file rather than a copy of it.
+    //
+    //  Every command that takes a caller-chosen path and writes it goes through
+    //  here - save, export, analyze's wav dump, generate's output, diagnostics
+    //  collect, page snapshot. See the definition in ControlServer.cpp for the
+    //  two rules (extension, then location) and why both are needed.
+    juce::String writePathProblem (const juce::File& file);
+
+    bool writePathAllowed (const juce::File& file);
+
     // Run `fn` on the message thread and wait for it. Copied, not referenced,
     // so a timeout leaves nothing dangling: the queued callable owns its own
     // copy of the work.

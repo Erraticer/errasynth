@@ -130,6 +130,17 @@ juce::String ControlServer::handlePage (const Json& request, const Json& envelop
         juce::String written;
         juce::String why;
 
+        //  Checked before the editor is asked to draw: a snapshot of a page the
+        //  caller may not save is wasted work, and the refusal names the path it
+        //  refused rather than a renderer that "could not write". A name with no
+        //  extension gets one, as `export` does with its wav.
+        juce::File shot = juce::File (juce::String (snapshot));
+        if (shot.getFileExtension().isEmpty())
+            shot = shot.withFileExtension ("png");
+
+        if (auto problem = writePathProblem (shot); problem.isNotEmpty())
+            return fail (problem, "PATH_REFUSED");
+
         if (! onMessageThread ([&] {
                 if (auto* ed = dynamic_cast<ErraSynthEditor*> (processor.getActiveEditor()))
                 {
@@ -138,7 +149,7 @@ juce::String ControlServer::handlePage (const Json& request, const Json& envelop
                         const auto image = page->createComponentSnapshot (
                             page->getLocalBounds(), true, 1.0f);
 
-                        const juce::File file { juce::String (snapshot) };
+                        const juce::File file (shot);
                         file.getParentDirectory().createDirectory();
 
                         juce::FileOutputStream stream (file);

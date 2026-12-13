@@ -55,13 +55,16 @@ juce::String ControlServer::handleGenerate (const Json& request, const Json& env
         // The caller may override the connection, which is what lets a test
         // point at a stub service without writing to the user's settings file.
         // Anything not sent comes from the page's own fields.
-        const juce::String endpoint = request.count ("endpoint") && request["endpoint"].is_string()
+        const bool endpointGiven = request.count ("endpoint") && request["endpoint"].is_string();
+        const bool keyGiven      = request.count ("key") && request["key"].is_string();
+
+        const juce::String endpoint = endpointGiven
                                           ? juce::String (request["endpoint"].get<std::string>())
                                           : prefs.genEndpoint();
         const juce::String model = request.count ("model") && request["model"].is_string()
                                        ? juce::String (request["model"].get<std::string>())
                                        : prefs.genModel();
-        const juce::String key = request.count ("key") && request["key"].is_string()
+        const juce::String key = keyGiven
                                      ? juce::String (request["key"].get<std::string>())
                                      : prefs.genKey();
         const juce::String prompt = juce::String (request.value ("prompt", std::string()));
@@ -71,6 +74,19 @@ juce::String ControlServer::handleGenerate (const Json& request, const Json& env
                          "or send 'endpoint' with this request)");
         if (prompt.trim().isEmpty())
             return fail ("missing 'prompt'");
+
+        //  A stored credential only ever travels to the address it was stored
+        //  for. Without this, one request that names both a prompt and an
+        //  endpoint posts the key from SETTINGS to a host of the caller's
+        //  choosing - the caller does not even have to be able to read the key
+        //  to spend it that way. Overriding both is fine: it is then the
+        //  caller's own key. Same endpoint spelled out is fine too.
+        if (endpointGiven && ! keyGiven && prefs.genKey().isNotEmpty()
+            && endpoint != prefs.genEndpoint())
+            return fail ("refusing to send the key from SETTINGS to '" + endpoint
+                         + "': a stored key only goes to the endpoint configured with it. "
+                           "Send key= as well, or leave endpoint out to use the configured one",
+                         "BAD_ARGUMENT");
 
         // The ceiling. Clamped rather than refused: a model that asks for a
         // minute gets the ceiling, and the answer says the ceiling applied so
@@ -104,6 +120,13 @@ juce::String ControlServer::handleGenerate (const Json& request, const Json& env
             if (asked.getFullPathName().isNotEmpty())
                 out = asked.withFileExtension ("wav");
         }
+
+        //  The default above is inside the content tree and always passes; a
+        //  path from the caller has to earn it like every other write. Checked
+        //  before the service is called, so a refusal costs nothing - the
+        //  generation itself may be the thing being paid for.
+        if (auto why = writePathProblem (out); why.isNotEmpty())
+            return fail (why, "PATH_REFUSED");
 
         // Which dialect the endpoint speaks, from the same rule the AI page
         // uses - a URL naming Seed-Audio's host says which one it is, and a
@@ -241,7 +264,23 @@ juce::String ControlServer::handleGenerate (const Json& request, const Json& env
         // reason it is in this file: a test can point the wavetable browser at
         // a scratch folder without typing into a text box.
         if (request.count ("contentDir") && request["contentDir"].is_string())
-            prefs.setContentDir (juce::String (request["contentDir"].get<std::string>()));
+        {
+            const juce::String want (request["contentDir"].get<std::string>());
+
+            //  Both of these end up as write roots - `generate` lands in the
+            //  content tree, everything that bakes a take lands in the generated
+            //  folder - so letting the port move them would be a way around the
+            //  path rule: point the root at C:\Windows and the next write is
+            //  "inside a root" again. The user may still move them, from the
+            //  SETTINGS page or by editing the file; this door may not.
+            if (want.isNotEmpty()
+                && writePathProblem (juce::File (want).getChildFile ("probe.wav")).isNotEmpty())
+                return fail ("refusing to move the content folder to " + want
+                             + ": it is where this server writes, and its own path rule "
+                               "does not allow that location", "PATH_REFUSED");
+
+            prefs.setContentDir (want);
+        }
 
         // Where generated clips and baked takes land. Empty is the content
         // tree's Generated\, which is what every build before the SETTINGS row
@@ -249,7 +288,19 @@ juce::String ControlServer::handleGenerate (const Json& request, const Json& env
         // behaviour. It is here for the same reason the row above is: a test can
         // redirect the writers without clicking into a text box.
         if (request.count ("generatedDir") && request["generatedDir"].is_string())
-            prefs.setGeneratedDir (juce::String (request["generatedDir"].get<std::string>()));
+        {
+            const juce::String want (request["generatedDir"].get<std::string>());
+
+            // Same rule, same reason as contentDir above: this one is a write
+            // root for generated clips and baked takes.
+            if (want.isNotEmpty()
+                && writePathProblem (juce::File (want).getChildFile ("probe.wav")).isNotEmpty())
+                return fail ("refusing to move the generated folder to " + want
+                             + ": it is where this server writes, and its own path rule "
+                               "does not allow that location", "PATH_REFUSED");
+
+            prefs.setGeneratedDir (want);
+        }
 
         // The sound-generation connection. Written here as well as from the AI
         // page so a test can point the synth at a stub service without typing

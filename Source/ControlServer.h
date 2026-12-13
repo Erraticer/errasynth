@@ -21,6 +21,16 @@ class ErraSynthAudioProcessor;
 // Bound to 127.0.0.1 only, so nothing outside this machine can reach it, and the
 // port is picked at startup (see kDefaultPort) because several instances may run
 // at once - each one writes its port to a discovery file so clients can find it.
+//
+//  Loopback is per machine, not per account: on a shared or remote-desktop box,
+//  every other logged-in user can connect to 127.0.0.1:9765 and drive this synth
+//  - spend its generation credits, overwrite its presets, play notes into a
+//  session that is being recorded. So each server draws a token at startup and
+//  publishes it in its discovery card, which lives under the account's own
+//  profile and is readable only by that account. A request without the right
+//  token gets UNAUTHORIZED and nothing else; with it, the rule stops being "any
+//  process on this machine" and becomes "a process running as you".
+//  The in-process door (dispatchLocal) is already inside that boundary.
 class ControlServer : private juce::Thread
 {
 public:
@@ -41,6 +51,9 @@ public:
     juce::String dispatchLocal (const juce::String& line)
     {
         Client local;
+        //  In-process: whatever is calling this already runs as the user, which
+        //  is exactly what the token is there to establish.
+        local.authenticated = true;
         return dispatch (line, local);
     }
 
@@ -61,6 +74,14 @@ public:
     static constexpr int kDefaultPort = 9765;
     static constexpr int kPortAttempts = 10;
     static constexpr int kMaxClients = 8;
+
+    //  How many requests one connection may send without the right token before
+    //  it is dropped. One is enough to tell a stale client from a guess: the
+    //  token is 128 bits, so a client that has the card never gets this wrong,
+    //  and one that does not is not going to guess correctly on the fifth try.
+    //  The point of the limit is that a refused connection cannot be used as a
+    //  free loop either.
+    static constexpr int kAuthFailuresBeforeClose = 3;
 
     // <LOCALAPPDATA>/ErraSynth/instances/<pid>.json - one per running instance
     static juce::File instanceDir();
@@ -122,6 +143,17 @@ private:
         double watchHz = 30.0;
         double lastPush = 0.0;
         juce::String watchPrefix;
+
+        //  False until this connection has sent the token once. The connection
+        //  is the credential after that: repeat requests are not re-checked,
+        //  which is what keeps `watch` and a long generate from having to carry
+        //  the token again.
+        bool authenticated = false;
+        int authFailures = 0;
+        //  Set when the failure count reached its ceiling. The socket is closed
+        //  by serviceClient *after* the refusal goes out, so the caller reads
+        //  "unauthorized" rather than a bare disconnect.
+        bool closeAfterReply = false;
     };
 
     void run() override;
@@ -139,8 +171,19 @@ private:
     void heartbeatCard (double now);
 
     juce::String dispatch (const juce::String& line, Client& client);
+
+    // The gate every socket request goes through before its command is looked
+    // at. Empty means "carry on"; a refusal is what gets sent instead.
+    juce::String authenticate (const nlohmann::json& request, Client& client);
+
     juce::String ok (nlohmann::json body) const;
     juce::String fail (const juce::String& message) const;
+
+    // A failure that carries a machine-readable code. Only two things use it so
+    // far - a refused token and a refused path - and both are cases an agent
+    // must not retry blindly: UNAUTHORIZED means re-read the card, PATH_REFUSED
+    // means choose a different file.
+    juce::String fail (const juce::String& message, const juce::String& code) const;
 
     // Wraps a command's own body: merges the request id in, then applies the
     // ok/fail convention. See the definition for why a body that says ok:false
@@ -205,6 +248,13 @@ private:
     std::vector<std::unique_ptr<Client>> clients;
     int port = 0;
     juce::File discoveryFile;
+
+    //  The secret a socket client has to send once. Drawn per process rather
+    //  than stored, so it dies with the instance: a token that leaked into a log
+    //  or a screenshot is worthless the next time the synth starts, and there is
+    //  no file for anyone to keep a copy of.
+    juce::String token;
+
     // Seconds (millisecond counter, not wall clock) of the last card touch;
     // wall clock would jump with a DST or NTP correction and misjudge the age.
     double lastCardTouch = 0.0;

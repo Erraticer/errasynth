@@ -225,6 +225,12 @@ juce::String ControlServer::handleDiagnostics (const Json& request, const Json& 
 
         const juce::File target = resolveTarget (juce::String (saveTo));
 
+        //  A bundle is a zip of logs and settings, so where it lands matters for
+        //  the same reason a preset's does - and it is the one write whose
+        //  content is about the user rather than for them.
+        if (auto why = writePathProblem (target); why.isNotEmpty())
+            return fail (why, "PATH_REFUSED");
+
         // The parent may not exist yet; a caller that named a folder should not
         // have to create it first.
         target.getParentDirectory().createDirectory();

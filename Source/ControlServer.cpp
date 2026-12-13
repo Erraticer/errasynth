@@ -397,6 +397,158 @@ namespace errasynth_control
         for (const auto& s : v) a.push_back (s.toStdString());
         return a;
     }
+
+    // ==================== where a write may land ====================
+    //
+    //  Six commands take a path from the caller and write it: save (a preset),
+    //  export (wav + preset + sidecar), analyze's wav dump, generate's output,
+    //  diagnostics collect, and page snapshot. All six used to take whatever
+    //  string arrived. On a desktop that is the point - the user asked for the
+    //  file in that folder. Once an agent can drive the port, the same door
+    //  writes wherever the agent was told to, and the caller is no longer the
+    //  person who will read the consequence: a preset dropped into the Startup
+    //  folder runs at next login, and one written over an .exe in Downloads is
+    //  a program the user cannot start.
+    //
+    //  So a write must satisfy two things: it has to land inside the user's own
+    //  files, and its name has to be a kind of file this server produces.
+    //  Neither rule asks who is calling, which is deliberate - they have to hold
+    //  for a confused agent as much as for a hostile one.
+    //
+    //  Reads are not restricted, and the reason is worth writing down: no
+    //  command returns a file's bytes. `import` parses a preset, `sample` and
+    //  `transcribe` decode audio, `diagnostics` reports what it *would* collect.
+    //  A read here is an oracle about one file, not a copy of it.
+
+    static juce::String folded (juce::String s)
+    {
+       #if JUCE_WINDOWS
+        return s.toLowerCase();            // Windows compares paths that way
+       #else
+        return s;
+       #endif
+    }
+
+    // Is `f` inside `dir`, on a path-component boundary? A plain startsWith says
+    // yes to DocumentsOld when asked about Documents.
+    static bool insideDir (const juce::File& dir, const juce::File& f)
+    {
+        const juce::String d = folded (dir.getFullPathName());
+        const juce::String p = folded (f.getFullPathName());
+
+        if (d.isEmpty() || ! p.startsWith (d))
+            return false;
+        if (p.length() == d.length())
+            return true;
+
+        const auto next = p[d.length()];
+        return next == '/' || next == '\\';
+    }
+
+    //  Folders whose contents are credentials or run without being asked to.
+    //  Matched on whole path components at any depth, because that is where they
+    //  actually are: the interesting one is never the root, it is
+    //  ~/repos/x/.git/hooks or ~/AppData/Roaming/Microsoft/.../Startup.
+    static bool hasForbiddenComponent (const juce::String& path)
+    {
+        static const char* denied[] = { ".ssh", ".gnupg", ".aws", ".azure", ".kube",
+                                        ".docker", ".git", ".password-store", ".config",
+                                        "launchagents", "launchdaemons", "autostart",
+                                        "startup" };
+
+        juce::StringArray parts;
+        parts.addTokens (path.replaceCharacter ('\\', '/'), "/", "");
+
+        for (const auto& part : parts)
+        {
+            const auto lower = part.toLowerCase();
+            for (const auto* d : denied)
+                if (lower == d)
+                    return true;
+        }
+        return false;
+    }
+
+    // The extensions this server writes. Narrow on purpose: every one of these
+    // is data that something else has to open, so a file that lands in the wrong
+    // place is a mess rather than a way in.
+    static bool isWritableExtension (const juce::String& ext)
+    {
+        static const char* allowed[] = { ".wav", ".aif", ".aiff", ".flac", ".mp3", ".ogg",
+                                         ".fxp", ".vital", ".errasynth", ".errawt",
+                                         ".mid", ".midi", ".json", ".zip", ".png" };
+
+        for (const auto* e : allowed)
+            if (ext == e)
+                return true;
+        return false;
+    }
+
+    static juce::String allowedExtensions()
+    {
+        return "wav aif aiff flac mp3 ogg fxp vital errasynth errawt mid midi json zip png";
+    }
+
+    juce::String writePathProblem (const juce::File& file)
+    {
+        const juce::String full = file.getFullPathName();
+        if (full.isEmpty())
+            return "the path is empty";
+
+        // ---- 1. what it is called -------------------------------------------
+        if (! isWritableExtension (file.getFileExtension().toLowerCase()))
+            return "refusing to write '" + file.getFileName() + "': this server only "
+                   "writes " + allowedExtensions() + " files";
+
+        // ---- 2. where it is --------------------------------------------------
+        if (hasForbiddenComponent (full))
+            return "refusing to write " + full + ": that folder holds credentials or "
+                   "code that runs at login, and the port does not write there";
+
+        const auto home = juce::File::getSpecialLocation (juce::File::userHomeDirectory);
+        const auto temp = juce::File::getSpecialLocation (juce::File::tempDirectory);
+
+        const bool inHome  = insideDir (home, file);
+        const bool inTemp  = insideDir (temp, file);
+        //  The content tree is included by name as well as by position: it lives
+        //  under Documents by default, but SETTINGS can put it on another disk,
+        //  and the user who moved it there still gets to export into it.
+        const bool inContent = insideDir (ErraSynthAudioProcessor::erraSynthContentDir(), file)
+                            || insideDir (ErraSynthAudioProcessor::generatedAudioDir(), file);
+
+        if (! inHome && ! inTemp && ! inContent)
+            return "refusing to write " + full + ": writes stay inside your own folders ("
+                   + home.getFullPathName() + ", the temp folder, or the ErraSynth content "
+                   "tree at " + ErraSynthAudioProcessor::erraSynthContentDir().getFullPathName()
+                   + ") - choose a path under one of those";
+
+        //  Under the home folder, two subtrees are off limits even though they
+        //  are the user's: the application data (except our own two folders,
+        //  which hold settings and skins) and anything that starts an app at
+        //  login. Both are inside the profile, so the rule above does not cover
+        //  them.
+        if (inHome && ! inTemp && ! inContent)
+        {
+            const auto appData = home.getChildFile ("AppData");     // Windows
+            const auto library = home.getChildFile ("Library");     // macOS
+
+            const auto roaming  = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory);
+            const auto oursRoam = roaming.getChildFile ("ErraSynth");
+            const auto oursLocal = home.getChildFile ("AppData").getChildFile ("Local").getChildFile ("ErraSynth");
+
+            if ((insideDir (appData, file) && ! insideDir (oursRoam, file) && ! insideDir (oursLocal, file))
+                || (insideDir (library, file) && ! insideDir (oursRoam, file)))
+                return "refusing to write " + full + ": application data is not a place for "
+                       "presets or audio, and only ErraSynth's own folder there is writable";
+        }
+
+        return {};
+    }
+
+    bool writePathAllowed (const juce::File& file)
+    {
+        return writePathProblem (file).isEmpty();
+    }
 }   // namespace errasynth_control
 
 // The command handlers live in their own translation units; this is how they
@@ -485,6 +637,13 @@ bool ControlServer::start()
     if (port == 0)
         return false;
 
+    //  Drawn before the card is written, so the first card a client can read
+    //  already carries the token that card is for. 128 bits from the same UUID
+    //  generator the plugin uses for everything else that needs to be unique;
+    //  nothing here has to be cryptographically unpredictable beyond that, and a
+    //  guessable-token attack would have to reach the port first.
+    token = juce::Uuid().toString();
+
     discoveryFile = instanceFileFor (currentProcessId());
     writeDiscoveryCard();
 
@@ -498,6 +657,11 @@ void ControlServer::writeDiscoveryCard()
     info["app"] = "ErraSynth";
     info["pid"] = currentProcessId();
     info["port"] = port;
+    //  The card is the credential's envelope: the folder is inside the account's
+    //  own profile, so "can read this file" and "runs as this user" are the same
+    //  question. Clients learn the token here and send it with their first
+    //  request; nothing else on the machine is told.
+    info["token"] = token.toStdString();
     discoveryFile.replaceWithText (juce::String (info.dump (2)));
     lastCardTouch = juce::Time::getMillisecondCounterHiRes() * 0.001;
 }
@@ -742,7 +906,18 @@ void ControlServer::serviceClient (Client& client)
         client.pending = client.pending.substring (newline + 1);
 
         if (line.isNotEmpty())
+        {
             send (client, dispatch (line, client));
+
+            //  A connection that has spent its three wrong guesses is dropped
+            //  *after* the refusal went out, so the caller reads a proper
+            //  UNAUTHORIZED instead of watching the socket vanish.
+            if (client.closeAfterReply)
+            {
+                closeClient (client);
+                break;
+            }
+        }
     }
 }
 
@@ -838,6 +1013,50 @@ juce::String ControlServer::fail (const juce::String& message) const
     return juce::String (body.dump());
 }
 
+juce::String ControlServer::fail (const juce::String& message, const juce::String& code) const
+{
+    Json body;
+    body["ok"] = false;
+    body["error"] = message.toStdString();
+    body["code"] = code.toStdString();
+    return juce::String (body.dump());
+}
+
+//  The one gate every socket request has to clear. Three outcomes:
+//
+//    - the token is right: the connection is marked and the request proceeds;
+//    - it is missing or wrong: UNAUTHORIZED, with the rule spelled out, because
+//      the caller is usually a client of ours that simply has not been taught
+//      where the token lives - the message is the documentation;
+//    - that was the third wrong guess: same refusal, and the connection is
+//      dropped by the caller.
+//
+//  The token may be repeated on later requests. Nothing requires it, but a
+//  stateless client (one call, one connection) has no other way to say who it
+//  is, and rejecting it would be a rule with no purpose.
+juce::String ControlServer::authenticate (const Json& request, Client& client)
+{
+    if (client.authenticated)
+        return {};
+
+    const std::string sent = request.value ("token", std::string());
+
+    if (token.isNotEmpty() && ! sent.empty() && juce::String (sent) == token)
+    {
+        client.authenticated = true;
+        client.authFailures = 0;
+        return {};
+    }
+
+    if (++client.authFailures >= kAuthFailuresBeforeClose)
+        client.closeAfterReply = true;
+
+    return fail ("this port needs its token: send \"token\" with any request "
+                 "(the value is in " + instanceFileFor (currentProcessId()).getFullPathName()
+                 + ", or use tools/errasynth_client.py, which reads it for you)",
+                 "UNAUTHORIZED");
+}
+
 // ================== commands ==================
 
 // The reply envelope: whatever the command put in the body, plus the caller's
@@ -907,6 +1126,13 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
 
     if (! request.is_object())
         return fail ("expected a JSON object");
+
+    //  Before the command is even looked at. A refused caller learns the rule
+    //  and nothing else - not the command table, not the control names, not
+    //  whether the control it asked for exists.
+    if (! client.authenticated)
+        if (auto refusal = authenticate (request, client); refusal.isNotEmpty())
+            return refusal;
 
     const std::string cmd = request.value ("cmd", std::string());
 

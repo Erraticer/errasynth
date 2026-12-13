@@ -151,6 +151,50 @@ A failing call comes back with `isError: true`, the code as a prefix
 (`[UNKNOWN_CONTROL] unknown control: ...`), and the same pair in
 `structuredContent` for clients that parse it.
 
+## Two rules the port enforces on its own
+
+**Every socket needs the instance's token.** The port is bound to 127.0.0.1, but
+loopback is per machine, not per account: on a shared or remote-desktop box any
+other logged-in user can connect to it and drive the synth — spend the
+generation credits, overwrite presets, play notes into a session being recorded.
+So each instance draws a 128-bit token at startup and publishes it in its
+discovery card (`%APPDATA%/ErraSynth/instances/<pid>.json`), which lives in the
+account's own profile. A request carrying `"token"` on the first call of a
+connection is let in; everything else gets `[UNAUTHORIZED]` and the path to the
+card, and a connection that gets it wrong three times is closed. The token is
+per process, so one that leaked into a log is worthless after a restart.
+
+You never type it. `errasynth_client.py` reads the card, sends the token, and
+re-reads it once if an instance restarted on the same port. The AI page does not
+need one — it dispatches in-process, which is already inside the boundary. The
+one thing this does not defend against is another process running **as you**:
+it can read the card too. That is the same trust boundary as your `~/Documents`.
+
+**A path you name is written only if it is a file this server makes, in a folder
+you own.** `save`, `export`, `analyze`'s `wav`, `generate`'s `path`,
+`diagnostics collect` and `page snapshot` all take a path from the caller, and
+all six refuse (with `[PATH_REFUSED]`):
+
+| rule | why |
+| --- | --- |
+| the extension is one of `wav aif aiff flac mp3 ogg fxp vital errasynth errawt mid midi json zip png` | a preset dropped into the Startup folder runs at next login; an `.exe` overwritten in Downloads is a program the user cannot start |
+| the path is inside your home folder, the temp folder, or the ErraSynth content tree | the same write with a different name is still a write outside the user's files |
+| it is not under `AppData`/`Library` (except ErraSynth's own folders), `.ssh`, `.gnupg`, `.git`, `~/Library/LaunchAgents`, an `autostart`/`Startup` folder | those hold credentials or code that runs without being asked |
+
+`settings` cannot move `contentDir`/`generatedDir` out of that set either — they
+are write roots, so moving one would be a way around the rule. The user can still
+move them from the SETTINGS page; the port cannot.
+
+Reads are not restricted, and that is deliberate: no command returns a file's
+bytes. `import` parses a preset, `sample` and `transcribe` decode audio, and
+`diagnostics` reports what it *would* collect. A read here is an oracle about one
+file, not a copy of it.
+
+One credential rule sits next to these: `generate` will not send the key stored
+in SETTINGS to an `endpoint` the request chose. Overriding both is fine (it is
+then the caller's own key); overriding only the address used to be a way to post
+someone else's key to a host of your choosing.
+
 Claude Desktop / Claude Code style config:
 
 ```json

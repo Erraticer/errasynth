@@ -10,8 +10,11 @@ instance drops a discovery file in
     $XDG_CONFIG_HOME/ErraSynth/instances                what JUCE calls
                                                         userApplicationDataDirectory)
 
-containing its pid and port, so we never have to guess or scan. Several locations
-are checked, so moving that folder would not break discovery.
+containing its pid, port and token, so we never have to guess or scan. Several
+locations are checked, so moving that folder would not break discovery. The
+token is what the port demands before it answers anything (see ControlServer.h);
+this module reads it out of the card for you, which is why no call site here
+takes one.
 
     import errasynth_client as osx
     with osx.connect() as synth:            # first live instance
@@ -82,7 +85,8 @@ class ErraSynthError(RuntimeError):
     #: this list can grow on the C++ side without a client change.
     CODES = ("NO_INSTANCE", "UNREACHABLE", "TIMEOUT", "PROTOCOL",
              "UNKNOWN_CONTROL", "UNKNOWN_COMMAND", "BAD_ARGUMENT",
-             "NOT_FOUND", "ALREADY_EXISTS", "SERVICE_REFUSED", "COMMAND_FAILED")
+             "NOT_FOUND", "ALREADY_EXISTS", "SERVICE_REFUSED", "COMMAND_FAILED",
+             "UNAUTHORIZED", "PATH_REFUSED")
 
     def __init__(self, message, code: str | None = None):
         super().__init__(message)
@@ -118,6 +122,10 @@ _CODE_HINTS = (
     ("needs '", "BAD_ARGUMENT"),
     ("expected ", "BAD_ARGUMENT"),
     ("unknown action", "BAD_ARGUMENT"),
+    #  Only reached when the plugin sends the sentence without its code, which
+    #  it does not do any more - kept so an older instance still reads right.
+    ("needs its token", "UNAUTHORIZED"),
+    ("refusing to write", "PATH_REFUSED"),
 )
 
 
@@ -159,8 +167,15 @@ def instance_dir() -> str:
     return instance_dirs()[0]
 
 
+#: port -> token, filled the first time a port is spoken to. Only `_talk` uses
+#: it, and only for callers that did not bring a token of their own (the small
+#: probe scripts in this folder). A Client does its own lookup and its own
+#: refresh, because it may outlive an instance restart.
+_TOKEN_CACHE: dict[int, str] = {}
+
+
 def _talk(port: int, request: dict, timeout: float = CONNECT_TIMEOUT,
-          connect_timeout: float | None = None) -> dict:
+          connect_timeout: float | None = None, token: str | None = None) -> dict:
     """One request, one response. Raises on any transport problem.
 
     `timeout` is the read window, not just the connect window: every command
@@ -173,7 +188,19 @@ def _talk(port: int, request: dict, timeout: float = CONNECT_TIMEOUT,
     endpoint - and then every connect costs the full timeout instead of failing
     instantly. Discovery passes a short one so that ruling out such a port is
     cheap.
+
+    `token` is the credential the port was started with. Omitting it means "look
+    it up in the discovery cards and remember it", which is what a one-off probe
+    wants; a caller that already holds one passes it and skips the file read.
     """
+    if token is None and "token" not in request:
+        if port not in _TOKEN_CACHE:
+            _TOKEN_CACHE[port] = token_for_port(port)
+        token = _TOKEN_CACHE[port]
+
+    if token and "token" not in request:
+        request = dict(request, token=token)
+
     payload = (json.dumps(request) + "\n").encode("utf-8")
     try:
         with socket.create_connection(
@@ -225,13 +252,21 @@ class Instance:
         return "pid %s  port %s  preset %s" % (self.pid, self.port, self.info.get("preset", "?"))
 
 
-def _probe(port: int) -> dict | None:
-    """One `hello` against one port; None when nothing live answers."""
+def _probe(port: int, token: str = "") -> dict | None:
+    """One `hello` against one port; None when nothing live answers.
+
+    A refusal is "not live" as far as discovery is concerned: a port that will
+    not say hello is either not an ErraSynth instance or not one we are allowed
+    to drive, and neither is somewhere to send the next tool call.
+    """
+    request = {"cmd": "hello"}
+    if token:
+        request["token"] = token
     try:
-        return _talk(port, {"cmd": "hello"},
-                     timeout=PROBE_TIMEOUT, connect_timeout=PROBE_TIMEOUT)
+        reply = _talk(port, request, timeout=PROBE_TIMEOUT, connect_timeout=PROBE_TIMEOUT)
     except Exception:
         return None
+    return reply if reply.get("ok") else None
 
 
 def _remove_quietly(path: str) -> int:
@@ -243,14 +278,18 @@ def _remove_quietly(path: str) -> int:
         return 0
 
 
-def _port_cards() -> dict[int, list[tuple[str, int, float]]]:
-    """Every port any card mentions -> [(card path, pid on card, mtime)].
+def _port_cards() -> dict[int, list[tuple[str, int, float, str]]]:
+    """Every port any card mentions -> [(card path, pid on card, mtime, token)].
 
     A card that cannot be parsed is skipped rather than fatal: instances are
     killed mid-write often enough that one truncated file must not hide the live
     instance sitting next to it.
+
+    The token travels with the card because that is where the plugin publishes
+    it: the port refuses a request that does not carry it, so a probe that only
+    knew the port could no longer tell a live instance from a dead one.
     """
-    by_port: dict[int, list[tuple[str, int, float]]] = {}
+    by_port: dict[int, list[tuple[str, int, float, str]]] = {}
     for d in instance_dirs():
         if not os.path.isdir(d):
             continue
@@ -268,10 +307,25 @@ def _port_cards() -> dict[int, list[tuple[str, int, float]]]:
                     meta = json.load(fh)
                 port = int(meta["port"])
                 card_pid = int(meta.get("pid", 0))
+                token = str(meta.get("token") or "")
             except Exception:
                 continue
-            by_port.setdefault(port, []).append((path, card_pid, mtime))
+            by_port.setdefault(port, []).append((path, card_pid, mtime, token))
     return by_port
+
+
+def token_for_port(port: int) -> str:
+    """The token the newest card naming this port publishes.
+
+    Newest rather than any: a port has one listener, so only the latest card can
+    describe it. Empty when no card mentions the port, or when the card was
+    written by a build that predates the token - in which case the server does
+    not want one either.
+    """
+    cards = _port_cards().get(port) or []
+    if not cards:
+        return ""
+    return max(cards, key=lambda c: c[2])[3]
 
 
 def discover(clean_stale: bool = False) -> list[Instance]:
@@ -292,12 +346,17 @@ def discover(clean_stale: bool = False) -> list[Instance]:
         return []
 
     ports = list(by_port)
+
+    def probe_port(p: int) -> dict | None:
+        # the newest card naming a port is the one that describes it
+        return _probe(p, max(by_port[p], key=lambda c: c[2])[3])
+
     if len(ports) == 1:
-        replies = [(ports[0], _probe(ports[0]))]
+        replies = [(ports[0], probe_port(ports[0]))]
     else:
         with ThreadPoolExecutor(
                 max_workers=min(len(ports), MAX_DISCOVERY_THREADS)) as pool:
-            replies = list(zip(ports, pool.map(_probe, ports)))
+            replies = list(zip(ports, pool.map(probe_port, ports)))
 
     found: list[Instance] = []
     for port, info in replies:
@@ -305,7 +364,7 @@ def discover(clean_stale: bool = False) -> list[Instance]:
             # the instance is gone but left its card behind; drop every card
             # naming it, not just the first, or the folder never shrinks
             if clean_stale:
-                for path, _card_pid, _mtime in by_port[port]:
+                for path, _card_pid, _mtime, _token in by_port[port]:
                     try:
                         os.remove(path)
                     except OSError:
@@ -350,12 +409,16 @@ def prune_cards() -> dict[str, int]:
         return {"removed": 0, "kept": 0}
 
     ports = list(by_port)
+
+    def probe_port(p: int) -> dict | None:
+        return _probe(p, max(by_port[p], key=lambda c: c[2])[3])
+
     if len(ports) == 1:
-        replies = [(ports[0], _probe(ports[0]))]
+        replies = [(ports[0], probe_port(ports[0]))]
     else:
         with ThreadPoolExecutor(
                 max_workers=min(len(ports), MAX_DISCOVERY_THREADS)) as pool:
-            replies = list(zip(ports, pool.map(_probe, ports)))
+            replies = list(zip(ports, pool.map(probe_port, ports)))
 
     removed = 0
     kept = 0
@@ -427,12 +490,18 @@ def _read_card(pid: int) -> Instance | None:
             with open(path, "r", encoding="utf-8") as fh:
                 meta = json.load(fh)
             port = int(meta["port"])
+            token = str(meta.get("token") or "")
         except Exception:
             continue
         try:
-            info = _talk(port, {"cmd": "hello"},
+            request = {"cmd": "hello"}
+            if token:
+                request["token"] = token
+            info = _talk(port, request,
                          timeout=PROBE_TIMEOUT, connect_timeout=PROBE_TIMEOUT)
         except Exception:
+            continue
+        if not info.get("ok"):
             continue
         return Instance(int(info.get("pid", pid)), port, info)
     return None
@@ -460,7 +529,7 @@ def newest_card(limit: int = 6) -> Instance | None:
     the instance that was just closed is usually still the newest card, so a
     couple of tries past it is normally enough.
     """
-    cards: list[tuple[float, int]] = []
+    cards: list[tuple[float, int, str]] = []
     for d in instance_dirs():
         if not os.path.isdir(d):
             continue
@@ -475,20 +544,22 @@ def newest_card(limit: int = 6) -> Instance | None:
             try:
                 mtime = os.path.getmtime(path)
                 with open(path, "r", encoding="utf-8") as fh:
-                    port = int(json.load(fh)["port"])
+                    meta = json.load(fh)
+                port = int(meta["port"])
+                token = str(meta.get("token") or "")
             except Exception:
                 continue
-            cards.append((mtime, port))
+            cards.append((mtime, port, token))
 
     cards.sort(reverse=True)
     tried: set[int] = set()
-    for _mtime, port in cards:
+    for _mtime, port, token in cards:
         if port in tried:
             continue
         if len(tried) >= limit:
             break
         tried.add(port)
-        info = _probe(port)
+        info = _probe(port, token)
         if info is not None:
             return Instance(int(info.get("pid", 0)), port, info)
     return None
@@ -532,8 +603,35 @@ class Client:
     calls aimed at different instances really do run together.
     """
 
-    def __init__(self, port: int = DEFAULT_PORT):
+    def __init__(self, port: int = DEFAULT_PORT, token: str | None = None):
         self.port = port
+        #  The token the plugin publishes in its discovery card, looked up here
+        #  rather than demanded from every caller: a port is the only handle a
+        #  caller has, and the card is the only thing that maps port -> token.
+        #  Empty means "no card knows this port" - a stub service in a test, or
+        #  a build from before the port was token-gated. Both accept a request
+        #  with no token, so sending none is right in exactly those two cases.
+        self.token = token if token is not None else token_for_port(port)
+
+    def _send(self, request: dict, timeout: float) -> dict:
+        #  Explicit, including the empty case: this Client has already decided
+        #  what its token is, and a second lookup here would only be a second
+        #  opinion that could differ after an instance restarted.
+        return _talk(self.port, request, timeout=timeout, token=self.token)
+
+    def _refresh_token(self) -> bool:
+        """Re-read the card after a refusal. True when the token changed.
+
+        An instance that restarted on the same port has a new token, and a
+        Client cached across that restart would keep the old one - one refusal,
+        one file read, and the retry works. That is cheaper than either giving
+        up or requiring callers to reconnect by hand.
+        """
+        fresh = token_for_port(self.port)
+        if fresh and fresh != self.token:
+            self.token = fresh
+            return True
+        return False
 
     # ---- plumbing ----
     def call(self, timeout: float = READ_TIMEOUT, **request) -> dict:
@@ -546,7 +644,12 @@ class Client:
         code - `raw` is for the one command (`generate`) whose failure reply is
         data the caller has to read.
         """
-        reply = _talk(self.port, request, timeout=timeout)
+        reply = self._send(request, timeout)
+
+        if not reply.get("ok", False) and reply.get("code") == "UNAUTHORIZED":
+            if self._refresh_token():
+                reply = self._send(request, timeout)
+
         if not reply.get("ok", False):
             message = reply.get("error") or "command failed"
             # A code from the plugin wins: it knows why it refused. Otherwise
@@ -563,8 +666,7 @@ class Client:
         than the default read window, so a caller that does not extend it gets
         a timeout on a call that was working fine.
         """
-        return _talk(self.port, request,
-                     timeout=READ_TIMEOUT if timeout is None else timeout)
+        return self._send(request, READ_TIMEOUT if timeout is None else timeout)
 
     def close(self):
         pass

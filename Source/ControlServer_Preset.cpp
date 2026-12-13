@@ -106,6 +106,12 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
         if (ext != ".vital" && ext != ".errasynth" && ext != ".fxp")
             file = file.withFileExtension ("vital");
 
+        //  Checked on the resolved name, not the one that arrived: an extension
+        //  the server adds itself is part of the answer, and checking before the
+        //  append would refuse "mypatch" for having no extension at all.
+        if (auto why = writePathProblem (file); why.isNotEmpty())
+            return fail (why, "PATH_REFUSED");
+
         //  ---- what the file says about itself --------------------------------
         //  The engine has carried author / comments / style since it was Vital
         //  (synth_base.h: setAuthor / setComments / setStyle), and every one of

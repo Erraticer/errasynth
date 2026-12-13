@@ -57,6 +57,12 @@ juce::String ControlServer::handleIntrospect (const Json& request, const Json& e
         b["controls"] = (int) controls.size();
         b["engineParams"] = vital::Parameters::getNumParameters();
         b["protocol"] = 1;
+        //  How this connection was allowed in. Stated because the rule is
+        //  otherwise invisible once you are past it: a client that inherited a
+        //  connection, or one debugging a refusal, should be able to see that
+        //  the port is token-gated rather than guess from the 401-shaped
+        //  UNAUTHORIZED it got out of band.
+        b["auth"] = "token";
         b["hint"] = "send {\"cmd\":\"help\"} for the command list";
         return reply (b, envelope);
     }
@@ -65,7 +71,7 @@ juce::String ControlServer::handleIntrospect (const Json& request, const Json& e
     {
         Json b;
         b["commands"] = Json::array({
-            Json{{"cmd", "hello|info"}, {"does", "identity, port, preset, control count"}},
+            Json{{"cmd", "hello|info"}, {"args", "token"}, {"does", "identity, port, preset, control count. Every request on a socket must carry \"token\" - the value in this instance's discovery card (%APPDATA%/ErraSynth/instances/<pid>.json) - until that connection has been let in once; tools/errasynth_client.py reads the card for you, and the in-process AI page does not need it"}},
             Json{{"cmd", "list"}, {"args", "prefix?, names?"}, {"does", "every control with range/units/enum labels/current value"}},
             Json{{"cmd", "get"}, {"args", "name | names[]"}, {"does", "read one or more"}},
             Json{{"cmd", "readout"}, {"args", "name"}, {"does", "diagnose why a driven read differs from its slider: raw, readout state, driven value"}},
@@ -76,7 +82,7 @@ juce::String ControlServer::handleIntrospect (const Json& request, const Json& e
             Json{{"cmd", "undoInfo"}, {"does", "where the cursor stands without moving it: canUndo, canRedo, depth, position"}},
             Json{{"cmd", "mod"}, {"args", "action=sources|destinations|list|connect|disconnect|set|curve, prefix?, slot?, source?, destination?, amount?, power?, bipolar?, stereo?, bypass?, index?, name?, axis?, op?, points?, smooth?, count?"}, {"does", "the modulation matrix; sources/destinations take an optional name prefix, connect takes source+destination and an optional amount (0 makes it inert; omitting it uses the target's default), set changes amount/power/bipolar/stereo/bypass of an existing link (power bends the remap curve), and curve reads or rewrites one link's remap shape (op=get|set|preset|reset|flip|samples|probe|list)"}},
             Json{{"cmd", "import"}, {"args", "path"}, {"does", "load .fxp / .SerumPreset / .vital"}},
-            Json{{"cmd", "save"}, {"args", "path, overwrite?"}, {"does", "write the live state as .vital / .errasynth / .fxp (Serum 1); refuses an existing file unless overwrite is true"}},
+            Json{{"cmd", "save"}, {"args", "path, overwrite?"}, {"does", "write the live state as .vital / .errasynth / .fxp (Serum 1); refuses an existing file unless overwrite is true. Every command that writes a path you name - this, export, analyze's wav, generate's path, diagnostics collect, page snapshot - writes only audio (wav aif aiff flac mp3 ogg), patch (fxp vital errasynth errawt) or data (json mid midi zip png) files, and only inside your home folder, the temp folder or the content tree. Anything else comes back PATH_REFUSED"}},
             Json{{"cmd", "generate"}, {"args", "prompt, seconds?, name?, path?, endpoint?, model?, key?"},
                                      {"does", "ask the sound-generation service for a short clip and load it into the sample oscillator"}},
             Json{{"cmd", "preset"}, {"does", "current preset name"}},
@@ -86,7 +92,7 @@ juce::String ControlServer::handleIntrospect (const Json& request, const Json& e
             Json{{"cmd", "transcribe"}, {"args", "path, bpm?, maxSeconds?, startSeconds?, clear?, mergeHarmonics?, requireOnset?, frameThreshold?, onsetThreshold?"}, {"does", "an audio file in, notes onto the piano roll: the only command that both reads a file from disk and writes the roll, and the slowest ordinary one because it decodes the whole file. clear (default true) replaces the roll first; bpm anchors the grid, maxSeconds caps how much source is decoded, startSeconds moves the read window. The reply counts what landed and carries a capped preview of the first notes. The decoder overrides exist for reproducing the official numbers, not for ordinary use"}},
             Json{{"cmd", "diagnostics"}, {"args", "action=plan|collect|open, saveTo?, options{logsPerFamily, includeImportTrace, includeSettings, redactSecrets, includeInstanceCards, importTraceTailKb}"}, {"does", "what the SETTINGS page's SAVE BUNDLE does: plan lists every entry a bundle would carry (and writes nothing), collect writes it as a .zip, open reveals the log folder"}},
             Json{{"cmd", "skin"}, {"args", "action=list|get|set|setMany|reset|save|load|style|setStyle, name, names[], value, values{}, author?, description?, key?"}, {"does", "the editor's 59 colour slots and the shape block: list returns every name with the colour it holds now, the skins this build can wear, the current style and the style keys with their ranges; set writes one live; setMany writes a map with one apply; reset returns the stock table; save writes a .erratheme and wears it; load picks one by name; style reads the shape alone; setStyle writes shape/radius/shadow/depth/lightBias/light/dark live (font is read only)"}},
-            Json{{"cmd", "analyze"}, {"args", "note?, seconds?, velocity?"}, {"does", "render one note offline and measure it: rms/peak/crest, attack time, spectral centroid and bandwidth, an eight-band energy profile, stereo width, and a fingerprint. Brief audio pause while it renders"}},
+            Json{{"cmd", "analyze"}, {"args", "note?, seconds?, velocity?, wav?"}, {"does", "render one note offline and measure it: rms/peak/crest, attack time, spectral centroid and bandwidth, an eight-band energy profile, stereo width, and a fingerprint. `wav` keeps the render it measured, and a name with no extension gets .wav. Brief audio pause while it renders"}},
             Json{{"cmd", "export"}, {"args", "wav, preset?, json?, overwrite?, seconds?, note?, velocity?, genome?"}, {"does", "render once and write the three files that make the result portable: the audio, the preset that produced it, and a sidecar naming both - one render, so the pair that was measured is the pair that was saved. The other two files default to the wav's own name (.vital and .match.json); an existing file is refused before the render unless overwrite is true; ok is false only when the wav landed and the preset save did not"}},
             Json{{"cmd", "sample"}, {"args", "action=info|roots|zones|slice|selftest, path?, firstKey?, maxKeys?, sensitivity?, force?, onePerSound?, soundMergeDb?"}, {"does", "one audio file in: info measures it (level, f0, attack, centroid, an eight-band profile); roots lists every folder the sample strip offers with file counts; zones reads the zone table back from the engine, which is the check that a slice landed (slice's own reply only says what it built); slice cuts the file into a kit from firstKey (36 = C1) for at most maxKeys keys, with sensitivity moving the onset line and force standing in for the page's cut-anyway; selftest runs the analyser's eight cases"}},
             Json{{"cmd", "page"}, {"args", "name, snapshot?"}, {"does", "bring one editor tab to the front by name (AI, OSC, SAMPLE, FX, MODULES, MATRIX, ROLL, REC, TRANSCRIBE, PRESETS); snapshot also writes that page as a PNG via the component's own renderer. For screenshots, because PrintWindow returns black on this window. The SETTINGS overlay is not a tab: it has no name here and this command cannot open it"}},

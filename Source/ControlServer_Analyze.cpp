@@ -137,6 +137,13 @@ juce::String ControlServer::handleAnalyze (const Json& request, const Json& enve
             jsonFile = wavFile.getSiblingFile (wavFile.getFileNameWithoutExtension()
                                                  + ".match.json");
 
+        //  All three before anything is rendered: a refusal here leaves no
+        //  half-written set behind, and the caller learns about the path while
+        //  it is still only a string.
+        for (auto* f : { &wavFile, &presetFile, &jsonFile })
+            if (auto why = writePathProblem (*f); why.isNotEmpty())
+                return fail (why, "PATH_REFUSED");
+
         bool overwrite = false;
         if (request.count ("overwrite"))
         {
@@ -222,7 +229,15 @@ juce::String ControlServer::handleAnalyze (const Json& request, const Json& enve
 
     juce::File dump;
     if (request.count ("wav") && request["wav"].is_string())
+    {
         dump = juce::File (juce::String (request["wav"].get<std::string>()).unquoted());
+
+        if (dump.getFileExtension().isEmpty())
+            dump = dump.withFileExtension ("wav");
+
+        if (auto why = writePathProblem (dump); why.isNotEmpty())
+            return fail (why, "PATH_REFUSED");
+    }
 
     //  `warpH` / `warpV` / `fold` rebuild slot 0 out of the engine's own shapes
     //  before this render, so the measurement is of a waveform that is built
