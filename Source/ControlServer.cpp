@@ -904,12 +904,19 @@ void ControlServer::acceptNewClients()
                         break;
             }
 
-            const juce::String line = fail ("too many clients: "
-                                            + juce::String (kMaxClients)
-                                            + " connections are being served right now "
-                                              "(close one, or run fewer in parallel)",
-                                            "TOO_MANY_CLIENTS")
-                                      + "\n";
+            //  Name the instance, not just the reason: discovery treats a live
+            //  answer as proof the port belongs to a running synth, and without
+            //  pid/port here a full server would have to be reported as "no
+            //  instance at all" - which is the one wrong answer.
+            Json body;
+            body["ok"] = false;
+            body["error"] = "too many clients: " + std::to_string (kMaxClients)
+                            + " connections are being served right now "
+                              "(close one, or run fewer in parallel)";
+            body["code"] = "TOO_MANY_CLIENTS";
+            body["pid"] = currentProcessId();
+            body["port"] = port;
+            const juce::String line = juce::String (body.dump()) + "\n";
             accepted->write (line.toRawUTF8(), (int) std::strlen (line.toRawUTF8()));
             accepted->close();
             continue;      // top-of-loop test decides whether more are queued

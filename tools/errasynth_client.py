@@ -259,9 +259,16 @@ class Instance:
 def _probe(port: int, token: str = "") -> dict | None:
     """One `hello` against one port; None when nothing live answers.
 
-    A refusal is "not live" as far as discovery is concerned: a port that will
-    not say hello is either not an ErraSynth instance or not one we are allowed
-    to drive, and neither is somewhere to send the next tool call.
+    Two answers mean "not somewhere to send a call", and only one of them means
+    "gone": a port that refuses the token is an instance this account may not
+    drive, and a port that does not answer is an instance that exited. Both are
+    None.
+
+    TOO_MANY_CLIENTS is the third case and gets returned: the synth is alive and
+    it is ours, it just has no free slot this instant. Reporting it as gone would
+    tell an agent there is no synth when there is one - and the fix (close a
+    connection) is on the caller's side, so it needs to see the instance to know
+    that.
     """
     request = {"cmd": "hello"}
     if token:
@@ -270,7 +277,11 @@ def _probe(port: int, token: str = "") -> dict | None:
         reply = _talk(port, request, timeout=PROBE_TIMEOUT, connect_timeout=PROBE_TIMEOUT)
     except Exception:
         return None
-    return reply if reply.get("ok") else None
+    if reply.get("ok"):
+        return reply
+    if reply.get("code") == "TOO_MANY_CLIENTS":
+        return reply
+    return None
 
 
 def _remove_quietly(path: str) -> int:
