@@ -2,7 +2,7 @@
   "_comment": "站点上出现的每个数字都从这里来。build.py 会把它与 scripts/_acceptance.py 里实际生效的断言交叉核对 —— 对不上就构建失败。",
 
   "product": "ErraSynth",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "platforms": "Windows 10 / 11 · macOS (Intel / Apple Silicon)",
   "platforms_unavailable": "Linux",
   "formats": ["Standalone", "VST3", "VST2"],
@@ -36,10 +36,10 @@
     }
   },
 
-  "release_tag": "v0.4.2",
+  "release_tag": "v0.4.3",
   "source_assets": [
-    "errasynth-source-0.4.2.tar.gz",
-    "errasynth-vital-source-0.4.2.tar.gz"
+    "errasynth-source-0.4.3.tar.gz",
+    "errasynth-vital-source-0.4.3.tar.gz"
   ],
   "_release_tag_comment": "public 档的下载区把每个文件链到 GitHub Release 的资产上，不是链到仓库首页。Release 的 tag 必须与 version 对得上（build.py 会挡），资产名必须是 Release 上的真名 —— 那两个源码包由 scripts/pack-vital-source.sh 与 git archive 产出，命名规则是 errasynth-source-<ver>.tar.gz / errasynth-vital-source-<ver>.tar.gz，2026-12-13 按 api.github.com 的资产列表核过。发新版时这三处一起改：version、installer_override、release_tag + source_assets。",
 
