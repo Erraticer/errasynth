@@ -33,6 +33,7 @@ class ControlServer;
 // ErraSynth stays free to layer preset import on top.
 #include "wasm_module_chain.h"   // errasynth::WasmModuleChain — the user module DSP
 #include "TakeRecorder.h"        // errasynth::TakeRecorder — the REC page's buffer
+#include "AudioTap.h"            // errasynth::AudioTap — the `listen` stream's ring
 #include "SamplePreview.h"       // errasynth::SamplePreview — the SAMPLE page's audition
 #include "NoteSequencer.h"       // errasynth::NoteSequencer — the piano roll's scheduler
 #include "ai/AiSession.h"        // osai::AiSession — the AI page's conversation and undo
@@ -567,6 +568,13 @@ public:
     //  the page is a component that may not exist at all (a host can run the
     //  plugin with no editor open). See TakeRecorder.h for the threading rules.
     errasynth::TakeRecorder& recorder() { return recorder_; }
+
+    // ---- the live audio stream (`listen`) ----
+    //  The ring the `listen` command reads from. Same placement and the same
+    //  threading rules as recorder(): filled at the end of processBlock on the
+    //  audio thread, read by the Connection that asked for the stream. See
+    //  AudioTap.h.
+    errasynth::AudioTap& audioTap() { return audioTap_; }
 
     // ---- the piano roll ----
     //  The pattern the audio thread schedules. It lives on the processor rather
@@ -1375,6 +1383,10 @@ private:
     // everywhere else: it is destroyed before the engine, and it holds no
     // reference to it.
     errasynth::TakeRecorder recorder_;
+    // The live-output ring behind `listen`. Declared next to the recorder for
+    // the same reason: filled at the same point of processBlock, read by the
+    // control server's connection threads rather than the page.
+    errasynth::AudioTap audioTap_;
     // The SAMPLE page's audition, declared beside the recorder because it is
     // the second thing processBlock mixes into the block and the same rules
     // apply: written on the message thread, read on the audio thread, never

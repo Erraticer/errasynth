@@ -24,11 +24,14 @@ takes one.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import socket
 import sys
+import tempfile
 import time
+import wave
 from concurrent.futures import ThreadPoolExecutor
 
 DEFAULT_PORT = 9765
@@ -609,6 +612,72 @@ def connect(port: int | None = None, pid: int | None = None, index: int = 0) -> 
     return Client(port)
 
 
+# ---- where this side may write a wav -------------------------------------
+#
+# Mirrors the plugin's writePathProblem (ControlServer.cpp) for the one file
+# this side writes itself: listen_to_wav. The plugin's own write commands are
+# checked server-side, but `listen` only streams PCM - the wav is written by
+# the CLI/MCP process, so the same rule has to hold here or the audio loop
+# would be a way around the whitelist.
+_WRITABLE_EXTENSIONS = (".wav", ".aif", ".aiff", ".flac", ".mp3", ".ogg",
+                        ".fxp", ".vital", ".errasynth", ".errawt",
+                        ".mid", ".midi", ".json", ".zip", ".png")
+_FORBIDDEN_COMPONENTS = {".ssh", ".gnupg", ".aws", ".azure", ".kube",
+                         ".docker", ".git", ".password-store", ".config",
+                         "launchagents", "launchdaemons", "autostart",
+                         "startup"}
+
+
+def _inside_dir(directory: str, path: str) -> bool:
+    try:
+        directory = os.path.realpath(directory)
+        path = os.path.realpath(path)
+        return os.path.commonpath([directory, path]) == directory
+    except (ValueError, OSError):
+        return False
+
+
+def write_path_problem(path: str) -> str:
+    """Empty when `path` is a place this client may write a wav; else why not."""
+    if not path:
+        return "the path is empty"
+    full = os.path.abspath(os.path.expanduser(path))
+    ext = os.path.splitext(full)[1].lower()
+    if ext not in _WRITABLE_EXTENSIONS:
+        return ("refusing to write '%s': only %s files"
+                % (os.path.basename(full),
+                   " ".join(e.lstrip(".") for e in _WRITABLE_EXTENSIONS)))
+    for part in full.replace("\\", "/").split("/"):
+        if part.lower() in _FORBIDDEN_COMPONENTS:
+            return ("refusing to write %s: that folder holds credentials or code that "
+                    "runs at login, and the port does not write there" % full)
+
+    home = os.path.expanduser("~")
+    temp = tempfile.gettempdir()
+    content = os.path.join(home, "Documents", "ErraSynth")
+    in_home = _inside_dir(home, full)
+    in_temp = _inside_dir(temp, full)
+    in_content = _inside_dir(content, full)
+    if not in_home and not in_temp and not in_content:
+        return ("refusing to write %s: writes stay inside your own folders (%s, the temp "
+                "folder, or the ErraSynth content tree at %s) - choose a path under one "
+                "of those" % (full, home, content))
+    if in_home and not in_temp and not in_content:
+        appdata = os.path.join(home, "AppData")
+        library = os.path.join(home, "Library")
+        roaming = os.environ.get("APPDATA") or os.path.join(home, "AppData", "Roaming")
+        ours_roam = os.path.join(roaming, "ErraSynth")
+        ours_local = os.path.join(home, "AppData", "Local", "ErraSynth")
+        if (_inside_dir(appdata, full) and not _inside_dir(ours_roam, full)
+                and not _inside_dir(ours_local, full)):
+            return ("refusing to write %s: application data is not a place for presets or "
+                    "audio, and only ErraSynth's own folder there is writable" % full)
+        if _inside_dir(library, full) and not _inside_dir(ours_roam, full):
+            return ("refusing to write %s: application data is not a place for presets or "
+                    "audio, and only ErraSynth's own folder there is writable" % full)
+    return ""
+
+
 class Client:
     """One instance's port.
 
@@ -1150,30 +1219,149 @@ class Client:
         return self.call(cmd="mod", action="disconnect", source=source, destination=destination)
 
     # ---- push ----
+    def _push_stream(self, request: dict, timeout: float | None):
+        """Open a push connection, send one request, yield decoded JSON lines.
+
+        The first line is the command's own reply, so a refusal arrives as a
+        dict with ok:false instead of a silent close. One stale-token retry,
+        the same as call(). `timeout` bounds the whole stream in seconds; None
+        means "until the server closes it".
+        """
+        token = self.token
+        for attempt in (0, 1):
+            req = dict(request)
+            if token:
+                req["token"] = token
+            try:
+                sock = socket.create_connection(("127.0.0.1", self.port),
+                                                timeout=CONNECT_TIMEOUT)
+            except OSError as e:
+                raise ErraSynthError("cannot reach port %d: %s" % (self.port, e),
+                                     "UNREACHABLE") from e
+            sock.settimeout(0.5)
+            retry = False
+            try:
+                sock.sendall((json.dumps(req) + "\n").encode("utf-8"))
+                deadline = None if timeout is None else time.time() + timeout
+                buf = b""
+                first = True
+                while deadline is None or time.time() < deadline:
+                    try:
+                        chunk = sock.recv(65536)
+                    except socket.timeout:
+                        continue
+                    except OSError as e:
+                        raise ErraSynthError("connection to port %d failed: %s"
+                                             % (self.port, e), "UNREACHABLE") from e
+                    if not chunk:
+                        break
+                    buf += chunk
+                    while b"\n" in buf:
+                        line, buf = buf.split(b"\n", 1)
+                        if not line.strip():
+                            continue
+                        try:
+                            msg = json.loads(line.decode("utf-8"))
+                        except (ValueError, UnicodeDecodeError):
+                            continue
+                        if first:
+                            first = False
+                            if (attempt == 0 and not msg.get("ok", True)
+                                    and msg.get("code") == "UNAUTHORIZED"
+                                    and self._refresh_token()):
+                                token = self.token
+                                retry = True
+                                break
+                        yield msg
+                    if retry:
+                        break
+            finally:
+                sock.close()
+            if not retry:
+                return
+
     def watch(self, seconds: float | None = None, hz: float = 30.0, prefix: str | None = None):
         """Yield {'event': 'changed', ...} dicts as controls move."""
         request = {"cmd": "watch", "on": True, "hz": hz}
         if prefix:
             request["prefix"] = prefix
+        for msg in self._push_stream(request, timeout=seconds):
+            yield msg
 
-        sock = socket.create_connection(("127.0.0.1", self.port), timeout=CONNECT_TIMEOUT)
-        sock.settimeout(0.5)
-        sock.sendall((json.dumps(request) + "\n").encode("utf-8"))
+    def listen(self, seconds: float = 5.0, hz: float = 20.0, channels: int = 2,
+               format: str = "s16le"):
+        """Yield the reply and then live-audio events for `seconds`.
 
-        deadline = None if seconds is None else time.time() + seconds
-        buf = b""
+        The first dict is the command reply (ok, sampleRate, channels, format);
+        then {'event': 'audio', 'seq': .., 'frames': .., 'b64': ..} at `hz`,
+        ending with {'event': 'audio_end'}. PCM is interleaved; s16le is what
+        listen_to_wav decodes. For a hearing-capable model only.
+        """
+        request = {"cmd": "listen", "on": True, "seconds": seconds, "hz": hz,
+                   "channels": channels, "format": format}
+        for msg in self._push_stream(request, timeout=float(seconds) + 10.0):
+            yield msg
+
+    def listen_to_wav(self, path: str, seconds: float = 2.0, channels: int = 2,
+                      hz: float = 20.0) -> dict:
+        """Record the live output for `seconds` into a standard 16-bit WAV.
+
+        Returns the path plus what actually arrived (sampleRate, channels,
+        frames, duration, dropped). The file is checked against the same write
+        whitelist the plugin uses before anything is opened.
+        """
+        problem = write_path_problem(path)
+        if problem:
+            raise ErraSynthError(problem, "PATH_REFUSED")
+        full = os.path.abspath(os.path.expanduser(path))
+        channels = 1 if int(channels) == 1 else 2
+        reply = None
+        sample_rate = 0
+        frames = 0
+        dropped = 0
+        events = 0
+        end_reason = None
+        wf = None
+        stream = self.listen(seconds=seconds, hz=hz, channels=channels, format="s16le")
         try:
-            while deadline is None or time.time() < deadline:
-                try:
-                    chunk = sock.recv(65536)
-                except socket.timeout:
+            for msg in stream:
+                if reply is None and "event" not in msg:
+                    reply = msg
+                    if not msg.get("ok", False):
+                        message = msg.get("error") or "listen failed"
+                        raise ErraSynthError(message, msg.get("code") or classify(message))
+                    sample_rate = int(msg.get("sampleRate") or 0)
+                    channels = int(msg.get("channels") or channels)
+                    wf = wave.open(full, "wb")
+                    wf.setnchannels(channels)
+                    wf.setsampwidth(2)
+                    wf.setframerate(sample_rate)
                     continue
-                if not chunk:
+                event = msg.get("event")
+                if event == "audio":
+                    events += 1
+                    dropped += int(msg.get("dropped") or 0)
+                    b64 = msg.get("b64")
+                    if b64:
+                        raw = base64.b64decode(b64)
+                        frames += int(msg.get("frames")
+                                      or len(raw) // (2 * channels))
+                        wf.writeframes(raw)
+                elif event == "audio_end":
+                    end_reason = msg.get("reason")
                     break
-                buf += chunk
-                while b"\n" in buf:
-                    line, buf = buf.split(b"\n", 1)
-                    if line.strip():
-                        yield json.loads(line.decode("utf-8"))
         finally:
-            sock.close()
+            try:
+                stream.close()
+            except Exception:      # noqa: BLE001
+                pass
+            if wf is not None:
+                wf.close()
+        if reply is None:
+            raise ErraSynthError("port %d closed before replying to listen" % self.port,
+                                 "UNREACHABLE")
+        duration = frames / sample_rate if sample_rate > 0 else 0.0
+        return {"ok": True, "wav": full, "seconds": round(duration, 3),
+                "windowSeconds": seconds, "sampleRate": sample_rate,
+                "channels": channels, "frames": frames, "events": events,
+                "dropped": dropped, "reason": end_reason}

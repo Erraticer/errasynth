@@ -149,6 +149,10 @@ set(ERRA_APP_SOURCES
     Source/ControlServer_Library.cpp
     Source/ControlServer_Generate.cpp
     Source/ControlServer_Note.cpp
+    # the live audio stream: `listen` pushes the output as PCM frames (s16le /
+    # f32le base64) over the same connection, drained from AudioTap's ring on the
+    # connection's own 20 ms tick (ControlServer_Audio.cpp).
+    Source/ControlServer_Audio.cpp
     # the editor itself: `page` brings a tab to the front and renders it (the tab
     # bar has no seam a synthetic click can reach), and `shapetest` times a wave
     # shape rebuild. Both outlived the page they used to be filed under.
