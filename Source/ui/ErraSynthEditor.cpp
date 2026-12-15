@@ -5511,6 +5511,15 @@ namespace osui
                                     + juce::String (row.src->isVisible() ? 1 : 0) + "  scroll "
                                     + juce::String (scroll) + "  screen "
                                     + row.src->getScreenBounds().toString());
+                // The amount rail had no published rectangle, so a probe could
+                // only find it by guessing where between the power dial and the
+                // destination it sits. Same one-shot dump as the two cells:
+                // it is the rectangle the hover cursor and the drag both use.
+                if (row.amount != nullptr)
+                    moddrag::trace ("matrixbar " + juce::String (i + 1) + "  shown "
+                                    + juce::String (row.amount->isVisible() ? 1 : 0) + "  scroll "
+                                    + juce::String (scroll) + "  screen "
+                                    + row.amount->getScreenBounds().toString());
                 if (row.dst != nullptr)
                     moddrag::trace ("matrixcell " + juce::String (i + 1) + "  dst  shown "
                                     + juce::String (row.dst->isVisible() ? 1 : 0) + "  scroll "

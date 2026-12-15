@@ -727,6 +727,7 @@ namespace fxpedals
                 grabIndex_  = band;
                 grabStart_  = connections_[(size_t) band].amount;
                 grabAmount_ = grabStart_;
+                updateCursor();
 
                 moddrag::trace ("  grab       " + juce::String (name_)
                                 + "  band " + juce::String (band)
@@ -737,6 +738,7 @@ namespace fxpedals
 
             dragging_ = true;
             setFromX (e.position.x);
+            updateCursor();
         }
 
         void mouseDrag (const juce::MouseEvent& e) override
@@ -770,7 +772,7 @@ namespace fxpedals
                 setFromX (e.position.x);
         }
 
-        void mouseUp (const juce::MouseEvent&) override
+        void mouseUp (const juce::MouseEvent& e) override
         {
             if (grabbing_)
             {
@@ -782,7 +784,12 @@ namespace fxpedals
                 setAmount (connections_[(size_t) grabIndex_].slot, grabAmount_, true);
                 grabIndex_ = -1;
                 syncFromEngine();
+                const int band = bandAt (e.position);
+                if (band != hover_)
+                    hover_ = band;
+                updateCursor();
                 repaint();
+                publishRings();
                 return;
             }
 
@@ -790,7 +797,49 @@ namespace fxpedals
                 return;
             dragging_ = false;
             syncFromEngine();
+            updateCursor();
             repaint();
+        }
+
+        //  The two gestures this bar carries, said the same way by the cursor
+        //  and by the hover face: off a band a press anywhere on the bar moves
+        //  the mix along its single axis (mouseDown -> setFromX), and a band
+        //  under the pointer is taken vertically for its amount (mouseDrag).
+        //  A held band keeps the vertical arrow until it is let go.
+        void updateCursor()
+        {
+            if (fixed_)
+                return;
+            setMouseCursor ((grabbing_ || hover_ >= 0) ? juce::MouseCursor::UpDownResizeCursor
+                                                       : juce::MouseCursor::LeftRightResizeCursor);
+        }
+
+        void mouseEnter (const juce::MouseEvent& e) override
+        {
+            if (! hot_)
+            {
+                hot_ = true;
+                updateCursor();
+                repaint();
+            }
+            juce::Component::mouseEnter (e);
+        }
+
+        void mouseExit (const juce::MouseEvent& e) override
+        {
+            if (hot_)
+            {
+                hot_ = false;
+                setMouseCursor (juce::MouseCursor::NormalCursor);
+                repaint();
+            }
+            if (hover_ >= 0)
+            {
+                hover_ = -1;
+                repaint();
+                publishRings();
+            }
+            juce::Component::mouseExit (e);
         }
 
         void mouseMove (const juce::MouseEvent& e) override
@@ -806,18 +855,8 @@ namespace fxpedals
                 // differ by a few pixels of brightness on a one-pixel lane.
                 publishRings();
             }
+            updateCursor();
             juce::Component::mouseMove (e);
-        }
-
-        void mouseExit (const juce::MouseEvent& e) override
-        {
-            if (hover_ >= 0)
-            {
-                hover_ = -1;
-                repaint();
-                publishRings();
-            }
-            juce::Component::mouseExit (e);
         }
 
         // The dial gesture for "put it back": a double-click on a knob returns
@@ -864,6 +903,11 @@ namespace fxpedals
 
             const auto track = trackFor (r);
             const float h = track.getHeight();
+            //  Over the bar and not over a band: the rail's own hover. A band
+            //  has its brighter lane already, so the rim and the lift are for
+            //  the press that moves the mix, the one the pointer has no other
+            //  way of hearing.
+            const bool railHot = hot_ && hover_ < 0 && ! grabbing_;
 
             // The fill starts at the left edge and only ever grows to the
             // right: 0 is dry, the whole track is wet. No centre line, because
@@ -882,7 +926,7 @@ namespace fxpedals
                 neu::inset (g, track, h * 0.5f, osui::kArcUnselect, 0.4f, neu::Corner::Pill);
                 if (at > track.getX() + 0.5f)
                 {
-                    g.setColour (accent_.withAlpha (0.85f));
+                    g.setColour (accent_.withAlpha (railHot ? 1.0f : 0.85f));
                     g.fillRoundedRectangle (track.withRight (at).reduced (1.2f, 1.2f),
                                             (h - 2.4f) * 0.5f);
                 }
@@ -894,9 +938,16 @@ namespace fxpedals
 
                 if (at > track.getX() + 0.5f)
                 {
-                    g.setColour (accent_.withAlpha (0.80f));
+                    g.setColour (accent_.withAlpha (railHot ? 0.95f : 0.80f));
                     g.fillRoundedRectangle (track.withRight (at), h * 0.5f);
                 }
+            }
+
+            if (railHot)
+            {
+                g.setColour (accent_.withAlpha (0.55f));
+                g.drawRoundedRectangle (track.reduced (0.5f),
+                                        juce::jmax (0.0f, h * 0.5f - 0.5f), 1.0f);
             }
 
             // What is driving this bar, drawn in the strip under the track.
@@ -1194,7 +1245,10 @@ namespace fxpedals
             // A connection taken off while the pointer was resting on its band
             // leaves the hover pointing at an index that is no longer there.
             if (hover_ >= (int) connections_.size())
+            {
                 hover_ = -1;
+                updateCursor();
+            }
 
             repaint();
 
@@ -1227,17 +1281,29 @@ namespace fxpedals
 
             const auto layout = bandsFor (belowHead(), (int) connections_.size());
 
+            // The rect is published in screen coordinates and so are the band
+            // fields after it, because a probe aims a press at them. The bar's
+            // local pixels are scaled on the way to the screen (the editor's UI
+            // scale), so a local x/y has to pass through the same factor as the
+            // bounds - adding the unscaled local offset to getScreenX() put
+            // every band 30% too far right at a 75% UI size.
+            const auto sb = getScreenBounds();
+            const float kx = (float) sb.getWidth() / (float) juce::jmax (1, getWidth());
+            const float ky = (float) sb.getHeight() / (float) juce::jmax (1, getHeight());
+            const auto toSX = [&] (float lx) { return (float) sb.getX() + lx * kx; };
+            const auto toSY = [&] (float ly) { return (float) sb.getY() + ly * ky; };
+
             juce::String line ("mixbar     " + juce::String (name_)
-                               + "  screen " + getScreenBounds().toString()
+                               + "  screen " + sb.toString()
                                + "  value " + juce::String (value_, 4)
                                + "  base " + juce::String (base_, 4)
                                + "  mods " + juce::String ((int) connections_.size())
                                + "  lanes " + juce::String (layout.lanes)
                                + "  laneH " + juce::String (layout.laneH, 3)
                                + "  laneStep " + juce::String (layout.laneH + layout.gap, 3)
-                               + "  laneTop " + juce::String ((float) getScreenY() + layout.top, 2)
-                               + "  trackTop " + juce::String ((float) getScreenY()
-                                                               + trackFor (belowHead()).getY(), 2)
+                               + "  laneTop " + juce::String (toSY (layout.top), 2)
+                               + "  trackTop " + juce::String (
+                                       toSY (trackFor (belowHead()).getY()), 2)
                                + "  hover " + juce::String (hover_)
                                + "  grab " + juce::String (grabbing_ ? grabIndex_ : -1)
                                + "  readout \"" + readout() + "\"");
@@ -1251,11 +1317,11 @@ namespace fxpedals
                      << (c.bypassed ? " bypassed" : "")
                      << " slot " << c.slot
                      << " amount " << juce::String (c.amount, 4)
-                     << " x0 " << juce::String ((float) getScreenX() + xFor01 (ring.from), 1)
-                     << " x1 " << juce::String ((float) getScreenX() + xFor01 (ring.to), 1)
-                     << " laneY " << juce::String ((float) getScreenY() + layout.top
-                                                   + (float) i * (layout.laneH + layout.gap)
-                                                   + layout.laneH * 0.5f, 1);
+                     << " x0 " << juce::String (toSX (xFor01 (ring.from)), 1)
+                     << " x1 " << juce::String (toSX (xFor01 (ring.to)), 1)
+                     << " laneY " << juce::String (toSY (layout.top
+                                                         + (float) i * (layout.laneH + layout.gap)
+                                                         + layout.laneH * 0.5f), 1);
             }
             moddrag::trace (line);
             return true;
@@ -1343,6 +1409,9 @@ namespace fxpedals
         // from the engine's last poll and pull it back out from under the
         // finger. The same arrangement as the collar.
         int hover_ = -1;
+        // True while the pointer is over the bar. The hover face reads it only
+        // off a band (hot_ && hover_ < 0): a band draws its own brighter lane.
+        bool hot_ = false;
         bool grabbing_ = false;
         int grabIndex_ = -1;
         double grabStart_ = 0.0;        // the amount when the band was taken hold of
