@@ -13,7 +13,7 @@
   "_site_url_comment": "站点对外的绝对地址。og:image / og:url 必须是绝对 URL —— 微信和 QQ 不解析相对路径，填错就是一张白卡。部署到别处或买了域名之后，改这一行，两页的分享卡同时跟着变。",
 
   "repo_url": "https://github.com/Erraticer/errasynth",
-  "_repo_url_comment": "仓库自己，不是镜像：https://github.com/Erraticer/errasynth（裸 origin，不带尾斜杠）。为空 = 还没公开：Licence 块按「源码随安装包附带」表述，模板里的源码链接整条不渲染 —— 空值不会变成死链。填了之后 build.py 会自动把两个页面的这句话换成带链接的「源码在 GitHub 公开」。2026-12-13 21:05 主库转 public 之后从 errasynth-public 改到这里；那个镜像已冻结，它只是 12-08 到 12-13 的过渡快照库，与主库无共同历史。**链接能不能打开取决于仓库可见性**，填值本身不保证 —— deploy 仍排在确认公开生效之后。",
+  "_repo_url_comment": "仓库自己，不是镜像：https://github.com/Erraticer/errasynth（裸 origin，不带尾斜杠）。为空 = 还没公开：Licence 块按「源码随安装包附带」表述，模板里的源码链接整条不渲染 —— 空值不会变成死链。填了之后 build.py 会自动把两个页面的这句话换成带链接的「源码在 GitHub 公开」。2026-12-13 21:05 主库转 public 之后从 errasynth-public 改到这里；那个镜像已于 2026-12-13 归档（archived；此前一直 private，从未对外）。**链接能不能打开取决于仓库可见性**，填值本身不保证 —— deploy 仍排在确认公开生效之后。",
 
   "release_state": "public",
   "_release_state_comment": "beta / source-open / public 三档，彼此独立，别合并：源码可见 ≠ 能公开下载（那由代码签名决定）≠ 允许被搜索引擎索引（那由 deploy.py --root 决定）。2026-12-13 白天进 source-open（公开仓 + tag v0.4.1 + 源码 Release，站点仍不出下载块）；当晚进 public —— 首页换成发布页、下载区直接指 GitHub Release 上的两个 exe、robots 改 Allow。**这一档的前提是三条同时成立**：仓库 public、Release 上有该版本的 exe、`installer_override` 与本文件 version 一致。签名仍未做，所以下载区保留了 SmartScreen / Gatekeeper 的两段说明，删不得。",
@@ -42,6 +42,12 @@
     "errasynth-vital-source-0.4.2.tar.gz"
   ],
   "_release_tag_comment": "public 档的下载区把每个文件链到 GitHub Release 的资产上，不是链到仓库首页。Release 的 tag 必须与 version 对得上（build.py 会挡），资产名必须是 Release 上的真名 —— 那两个源码包由 scripts/pack-vital-source.sh 与 git archive 产出，命名规则是 errasynth-source-<ver>.tar.gz / errasynth-vital-source-<ver>.tar.gz，2026-12-13 按 api.github.com 的资产列表核过。发新版时这三处一起改：version、installer_override、release_tag + source_assets。",
+
+  "download_mirrors": [
+    "https://ghfast.top/",
+    "https://hk.gh-proxy.com/"
+  ],
+  "_download_mirrors_comment": "下载加速中转的前缀，按优先级排，页面只用第一个（列表是为了换挂掉的域名时只改上面一行）。用法是前缀直接接在 GitHub 资产 URL 前面（<prefix>https://github.com/...）：中文界面把两个安装包和两个源码包的 href 换成中转，英文界面保持直连 GitHub —— 语言是用户自己选的显式信号，不做地域猜测（CF-IPCountry 只看边缘节点，国内流量落港/新会被误判）。英文路径始终是 HTML 里的默认 href，JS 关掉也还能下 GitHub。前缀必须 https、以 / 结尾、不带路径（build.py 会挡）。2026-12-14 从本机实测：直连资产 25 s 收到 0 字节；ghfast.top 整包 38,516,421 B / 318 KB/s / 2 min 01 s 下完且 sha256 与 GitHub 的 digest 一致；hk.gh-proxy.com 取样 402 KB/s；ghproxy.net、gh.llkk.cc 不可用。这些中转是第三方、能看到全部流量，所以页面两个界面都留了跳到另一条通道的链接，并写明下完要对 md5 / sha256。读者多数在 QQ 群（1098376974）。",
 
   "beta": {
     "_comment": "内测渠道。包不发在网站上，发在这个群里 —— 所以 channel/group 是页面 CTA 的唯一来源。build.py 会挡住非数字群号，也会挡住 macOS 格式里出现 VST2（README：Apple 端走 VST3 + AU，同时也把 Steinberg 的头文件挡在包外）。",

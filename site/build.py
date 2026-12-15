@@ -213,6 +213,22 @@ def build(check_only):
                 "release_state=public but source_assets is empty -- a public "
                 "page that offers binaries must also name their source")
 
+    # Download mirrors are prepended verbatim to a GitHub asset URL, so a typo
+    # is a dead download button that only shows up for Chinese-language
+    # visitors.  Only the bare prefix shape is allowed: https, a host, and a
+    # trailing slash.  No path, no query -- anything else means the prefix was
+    # pasted from a full link and would double the URL.
+    mirrors = facts.get("download_mirrors") or []
+    if not isinstance(mirrors, list):
+        problems.append("download_mirrors must be a list of prefix strings")
+    else:
+        for m in mirrors:
+            if not isinstance(m, str) or not re.fullmatch(
+                    r"https://[a-z0-9.-]+\.[a-z]{2,}/", m):
+                problems.append(
+                    f"download_mirrors entry {m!r} is not a bare https prefix "
+                    f"ending in / (expected something like https://ghfast.top/)")
+
     if problems:
         for p in problems:
             print("FAIL: " + p, file=sys.stderr)
@@ -319,6 +335,21 @@ def build(check_only):
     source_url = asset_url(source_assets[0]) if source_assets else ""
     vital_source_url = asset_url(source_assets[1]) if len(source_assets) > 1 else ""
 
+    # The Chinese page points downloads at a mirror prefix glued in front of
+    # the same GitHub asset URL (`https://ghfast.top/https://github.com/...`);
+    # the English page keeps GitHub itself.  Language is the visitor's own
+    # explicit choice, not a guessed region.  Only the first prefix is used, so
+    # there is exactly one link per file; `download_mirrors` is a list so a
+    # dead prefix is swapped by editing facts.json, never the template.  With
+    # no prefixes configured the Chinese links fall back to GitHub.
+    mirror_prefixes = [m for m in (facts.get("download_mirrors") or []) if m]
+    def mirrored(u):
+        return mirror_prefixes[0] + u if mirror_prefixes and u else u
+    synth_url_cn = mirrored(synth_url)
+    fx_url_cn = mirrored(fx_url)
+    source_url_cn = mirrored(source_url)
+    vital_source_url_cn = mirrored(vital_source_url)
+
     # The one file the update check reads.  Generated here for the same reason
     # every other number is: `version` has to be the version of the package that
     # can actually be downloaded, and the two assertions above already hold
@@ -351,6 +382,10 @@ def build(check_only):
         "FX_URL": fx_url,
         "SOURCE_URL": source_url,
         "VITAL_SOURCE_URL": vital_source_url,
+        "SYNTH_URL_CN": synth_url_cn,
+        "FX_URL_CN": fx_url_cn,
+        "SOURCE_URL_CN": source_url_cn,
+        "VITAL_SOURCE_URL_CN": vital_source_url_cn,
         "SOURCE_ZH": src_zh,
         "SOURCE_EN": src_en,
         "SOURCE_LI": src_li,

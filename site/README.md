@@ -1,5 +1,22 @@
 # site/ — 产品网站
 
+> **2026-12-15 第五轮：下载按界面语言分流（中文走中转，英文直连 GitHub）**。
+> - **起因**：国内直连 GitHub 的 Release 资产实测 25 s 收到 0 字节（302 后卡在
+>   `objects.githubusercontent.com`），站内页面本身 1.1–1.6 s 正常。0.4.2 之后下载区是纯直链，
+>   中文访客实际下不动。
+> - **做法**：`facts.json` 新增 `download_mirrors`（前缀列表，页面只用第一个；换挂掉的域名只改这一行）。
+>   `build.py` 新增 `SYNTH_URL_CN` / `FX_URL_CN` / `SOURCE_URL_CN` / `VITAL_SOURCE_URL_CN`
+>   （= 首个前缀 + 原资产 URL）；模板给两个安装包按钮与两个源码包链接加
+>   `data-href-en` / `data-href-zh`，`apply(lang)` 末尾按语言换 `href`。**只换 href，没有任何 JS 跳转**
+>   （右键另存 / 复制链接 / 下载器不受影响）；**HTML 里的 href 始终是 GitHub 直链**，JS 关掉也能下。
+> - **逃生口**：中文界面默认中转、旁边写明「打不开就用 GitHub 原地址」；英文界面默认 GitHub、
+>   写明「In China and it is slow? Try a mirror」。两边互跳，且写明中转是第三方、下完要对 md5 / sha256。
+> - **不做地域判断**（`CF-IPCountry` 只看边缘节点，国内流量落港/新会误判）；**不把中转做成主按钮**
+>   （等于让第三方替发布背书）。
+> - 校验：`download_mirrors` 必须是 `https://host/` 裸前缀（无路径、以 `/` 结尾），否则 `build.py` FAIL。
+>   `build.py --check` → 0；无头 Edge 实测 `lang=zh-Hans` 时两个安装包 + 两个源码包 href 全为
+>   `ghfast.top` 前缀、逃生口为 GitHub 原地址；切回 `lang=en` 后按钮回 GitHub、逃生口为中转。
+
 > **2026-12-13 第四轮：进 public 档**（当天上午仓库转 public，晚上站点跟着改）。
 > - **对外根从 `wip.html` 换成 `index.html`**：`facts.json` 的 `release_state` 改 `public`，
 >   `python site/deploy.py --root release` 负责 stage，`robots.txt` 随之从 `Disallow: /`

@@ -863,10 +863,10 @@ positional arguments:
       <li data-zh="每个发布包附带其中第三方组件的完整许可文本">Every release package carries the full licence texts for its third-party components</li>
       <li data-zh="界面字体 MiSans 和 Lato 单独授权，不在 GPLv3 的授权范围内；各自的许可文本随包附带">The interface fonts, MiSans and Lato, are licensed separately and are not covered by the GPLv3 grant; their licence texts ship with the package</li>
       <li data-zh="{{SOURCE_ZH}}">{{SOURCE_EN}}</li>
-      <li data-zh="这一版的 Release 上还放着两个源码包：<a href=&quot;{{SOURCE_URL}}&quot;><code>errasynth-source-…</code></a> 是项目自身，<a href=&quot;{{VITAL_SOURCE_URL}}&quot;><code>errasynth-vital-source-…</code></a> 是编出这两个二进制的 vital 快照加补丁">
+      <li data-zh="这一版的 Release 上还放着两个源码包：<a href=&quot;{{SOURCE_URL}}&quot; data-href-en=&quot;{{SOURCE_URL}}&quot; data-href-zh=&quot;{{SOURCE_URL_CN}}&quot;><code>errasynth-source-…</code></a> 是项目自身，<a href=&quot;{{VITAL_SOURCE_URL}}&quot; data-href-en=&quot;{{VITAL_SOURCE_URL}}&quot; data-href-zh=&quot;{{VITAL_SOURCE_URL_CN}}&quot;><code>errasynth-vital-source-…</code></a> 是编出这两个二进制的 vital 快照加补丁">
         This release also carries two source archives:
-        <a href="{{SOURCE_URL}}"><code>errasynth-source-…</code></a> is the project itself, and
-        <a href="{{VITAL_SOURCE_URL}}"><code>errasynth-vital-source-…</code></a> is the vital
+        <a href="{{SOURCE_URL}}" data-href-en="{{SOURCE_URL}}" data-href-zh="{{SOURCE_URL_CN}}"><code>errasynth-source-…</code></a> is the project itself, and
+        <a href="{{VITAL_SOURCE_URL}}" data-href-en="{{VITAL_SOURCE_URL}}" data-href-zh="{{VITAL_SOURCE_URL_CN}}"><code>errasynth-vital-source-…</code></a> is the vital
         snapshot plus patch the binaries were compiled from</li>
     </ul>
   </div>
@@ -931,15 +931,16 @@ ninja -C build ErraSynth_All    <span class="c"># standalone + VST3 + VST2</span
       <div class="pkg">
         <p class="name">{{INSTALLER_NAME}}</p>
         <p class="meta">{{INSTALLER_SIZE}} · md5 {{INSTALLER_MD5}}</p>
-        <a class="btn primary" href="{{SYNTH_URL}}" data-zh="下载合成器 {{VERSION}}">Download the synth {{VERSION}}</a>
+        <a class="btn primary" href="{{SYNTH_URL}}" data-href-en="{{SYNTH_URL}}" data-href-zh="{{SYNTH_URL_CN}}" data-zh="下载合成器 {{VERSION}}">Download the synth {{VERSION}}</a>
         <p class="cap" data-zh="Standalone、VST3、VST2，装的时候可以只挑其中几个。">Standalone, VST3 and VST2 — pick which ones at install time.</p>
       </div>
       <div class="pkg">
         <p class="name">{{FX_INSTALLER_NAME}}</p>
         <p class="meta">{{FX_INSTALLER_SIZE}} · md5 {{FX_INSTALLER_MD5}}</p>
-        <a class="btn" href="{{FX_URL}}" data-zh="下载 {{PRODUCT}} FX {{VERSION}}">Download {{PRODUCT}} FX {{VERSION}}</a>
+        <a class="btn" href="{{FX_URL}}" data-href-en="{{FX_URL}}" data-href-zh="{{FX_URL_CN}}" data-zh="下载 {{PRODUCT}} FX {{VERSION}}">Download {{PRODUCT}} FX {{VERSION}}</a>
         <p class="cap" data-zh="效果器版，自己的安装器和 Add/Remove 条目，装完与合成器互不影响。">The effect build: its own installer and Add/Remove entry, independent of the synth.</p>
       </div>
+      <p class="cap" style="margin-top:20px" data-zh="中文界面默认走国内中转（这些中转是第三方，不是官方地址）。<a href=&quot;{{SYNTH_URL}}&quot;>打不开就用 GitHub 原地址</a>，下完先对一遍 md5 / sha256。">The English page links straight to GitHub. <a href="{{SYNTH_URL_CN}}">In China and it is slow? Try a mirror</a> — a third party, not official; check the digest before running it.</p>
     </div>
 
     <div>
@@ -1041,6 +1042,17 @@ ninja -C build ErraSynth_All    <span class="c"># standalone + VST3 + VST2</span
     }
     for (var k = 0; k < alts.length; k++) {
       alts[k].setAttribute('alt', alts[k].getAttribute(zh ? 'data-zh-alt' : 'data-en-alt'));
+    }
+    /* Download links follow the language too: the Chinese page points at the
+       mirror prefix, the English page at GitHub itself.  Only href changes --
+       never a scripted redirect, so copy-link / save-as / download managers
+       keep working.  The href in the HTML is the GitHub one, so a visitor
+       with JavaScript off still downloads from the source of truth.
+       Run after the innerHTML swap above, because the source-archive links
+       live inside data-zh / data-en strings and are re-created by it. */
+    var links = document.querySelectorAll('a[data-href-zh]');
+    for (var q = 0; q < links.length; q++) {
+      links[q].setAttribute('href', links[q].getAttribute(zh ? 'data-href-zh' : 'data-href-en'));
     }
     document.title = zh ? titleZh : title;
     if (meta) { meta.setAttribute('content', zh ? descZh : desc); }
