@@ -1726,13 +1726,35 @@ namespace osui
             setFromX (e.position.x);
         }
 
+        //  The rail is the only part that answers the mouse: a press on the rail
+        //  sets the amount along it, so the cursor promises the horizontal
+        //  gesture there and the readout keeps the plain arrow it is (a label,
+        //  see mouseDown). The hover face is the same pair the flat controls
+        //  use: the accent band comes up and the groove takes a thin accent rim,
+        //  so "this can be taken hold of" is drawn and not only promised by the
+        //  cursor.
+        void updateRailHover (juce::Point<int> p, bool inside)
+        {
+            const bool hot = (inside && railArea_.contains (p)) || dragging_;
+            if (hot == railHover_)
+                return;
+            railHover_ = hot;
+            setMouseCursor (hot ? juce::MouseCursor::LeftRightResizeCursor
+                                : juce::MouseCursor::NormalCursor);
+            repaint (railArea_);
+        }
+
+        void mouseEnter (const juce::MouseEvent& e) override { updateRailHover (e.getPosition(), true); }
+        void mouseMove  (const juce::MouseEvent& e) override { updateRailHover (e.getPosition(), true); }
+        void mouseExit  (const juce::MouseEvent& e) override { updateRailHover (e.getPosition(), false); }
+
         void mouseDrag (const juce::MouseEvent& e) override
         {
             if (dragging_)
                 setFromX (e.position.x);
         }
 
-        void mouseUp (const juce::MouseEvent&) override
+        void mouseUp (const juce::MouseEvent& e) override
         {
             //  Only a press that opened a gesture may close one: a click on the
             //  readout returns before beginUndoGesture() and must not commit a
@@ -1740,6 +1762,7 @@ namespace osui
             const bool wasDragging = dragging_;
             dragging_ = false;
             syncFromEngine();
+            updateRailHover (e.getPosition(), true);
 
             if (wasDragging)
                 proc_.endUndoGesture();
@@ -1779,10 +1802,18 @@ namespace osui
             const float at = xFor ((float) value_);
             if (std::abs (at - mid) > 0.5f)
             {
-                g.setColour (accent_.withAlpha (neu::on() ? 0.70f : 0.55f));
+                g.setColour (accent_.withAlpha (neu::on() ? (railHover_ ? 1.0f : 0.70f)
+                                                          : (railHover_ ? 0.80f : 0.55f)));
                 g.fillRoundedRectangle (juce::Rectangle<float> (juce::jmin (mid, at), track.getY(),
                                                                std::abs (at - mid), h),
                                         h * 0.5f);
+            }
+
+            if (railHover_)
+            {
+                g.setColour (accent_.withAlpha (0.55f));
+                g.drawRoundedRectangle (track.reduced (0.5f),
+                                        juce::jmax (0.0f, h * 0.5f - 0.5f), 1.0f);
             }
 
             // The zero line, so "no modulation" has somewhere to be read from.
@@ -1847,6 +1878,10 @@ namespace osui
         double min_ = -1.0, max_ = 1.0, default_ = 0.0;
         double value_ = 0.0, base_ = 0.0;
         bool live_ = false, dragging_ = false;
+        // True while the pointer is on the rail (not the readout). See
+        // updateRailHover: it drives both the horizontal cursor and the hover
+        // face on the track.
+        bool railHover_ = false;
         //  Written by resized(), read by paint() and by both mouse handlers, so
         //  the picture and the hit test cannot disagree about where the rail
         //  ends and the readout begins.
