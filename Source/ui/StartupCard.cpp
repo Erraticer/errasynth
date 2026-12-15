@@ -83,10 +83,14 @@ void StartupCard::begin()
 void StartupCard::setUpdate (const update::Result& r)
 {
     update_ = r;
+    if (! statusIsLink())
+        statusHot_ = false;
     repaint (statusArea_);
 
-    if (statusIsLink())
-        setMouseCursor (juce::MouseCursor::PointingHandCursor);
+    //  Only the status line is a link, and only while it says one; the rest of
+    //  the card is a panel and keeps the arrow.
+    setMouseCursor (statusIsLink() ? juce::MouseCursor::PointingHandCursor
+                                   : juce::MouseCursor::NormalCursor);
 }
 
 bool StartupCard::statusIsLink() const
@@ -327,6 +331,16 @@ void StartupCard::paint (juce::Graphics& g)
 
         if (text.isNotEmpty())
         {
+            //  A link has to look like one under the pointer: the hand alone
+            //  was the only change, which reads as "maybe clickable". A wash of
+            //  the line's own ink behind it is the same step every control on
+            //  the card takes for hover.
+            if (statusIsLink() && statusHot_)
+            {
+                g.setColour (colour.withAlpha (0.10f));
+                g.fillRoundedRectangle (statusArea_.toFloat().reduced (0.0f, 1.0f), 4.0f);
+            }
+
             //  A status dot and a full title-step line, rather than the caption
             //  grey it used to be: this row is the card's *answer*, and an answer
             //  written smaller than the question is one the eye skips.
@@ -376,12 +390,22 @@ void StartupCard::mouseDown (const juce::MouseEvent& e)
 void StartupCard::mouseMove (const juce::MouseEvent& e)
 {
     const bool link = statusIsLink() && statusArea_.contains (e.getPosition());
+    if (link != statusHot_)
+    {
+        statusHot_ = link;
+        repaint (statusArea_);
+    }
     setMouseCursor (link ? juce::MouseCursor::PointingHandCursor
                          : juce::MouseCursor::NormalCursor);
 }
 
 void StartupCard::mouseExit (const juce::MouseEvent&)
 {
+    if (statusHot_)
+    {
+        statusHot_ = false;
+        repaint (statusArea_);
+    }
     setMouseCursor (juce::MouseCursor::NormalCursor);
 }
 }

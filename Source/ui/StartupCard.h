@@ -96,5 +96,6 @@ namespace osui
         juce::Rectangle<int> logoArea_, wordmarkArea_, versionArea_;
         juce::Rectangle<int> factTitleArea_, factArea_, statusArea_, noteArea_;
         int ruleY_ = 0;
+        bool statusHot_ = false;   // pointer on the clickable status line (see mouseMove)
     };
 }

@@ -1422,6 +1422,17 @@ private:
             paintSurface (g, box.toFloat().reduced (0.0f, 1.0f),
                           bubbleFill(), bubbleEdge(), kBubbleCorner);
 
+            //  A bubble whose thought header can be expanded is clickable, so it
+            //  gets a visible hover: an accent rim on the surface. The hand was
+            //  the only change before, which is the "cursor moved, nothing else
+            //  did" complaint (UX-003). The card form already raises on hover
+            //  in paint() above.
+            if (hover && kind == Kind::ai && thinking.isNotEmpty())
+            {
+                g.setColour (kAccentVoice.base.withAlpha (0.55f));
+                g.drawRoundedRectangle (box.toFloat().reduced (0.5f, 1.5f), kBubbleCorner, 1.0f);
+            }
+
             layout.draw (g, box.reduced (kBubblePadX, kBubblePadY).toFloat());
         }
 
@@ -1782,17 +1793,18 @@ private:
 
         void mouseEnter (const juce::MouseEvent&) override
         {
-            if (isCard())
+            const bool clickable = isCard() || thinking.isNotEmpty();
+            if (clickable && ! hover)
             {
                 hover = true;
                 repaint();
-                return;
             }
 
             // The folded line is the only affordance the thinking has, so the
             // cursor says the whole bubble opens it - there is no link here and
-            // no button, and without the cursor a reader has to guess.
-            if (thinking.isNotEmpty())
+            // no button, and without the cursor a reader has to guess. The
+            // hover flag above gives the bubble its rim as well.
+            if (! isCard() && thinking.isNotEmpty())
                 setMouseCursor (juce::MouseCursor::PointingHandCursor);
         }
 
@@ -2384,6 +2396,8 @@ private:
 class ConnectionBox : public juce::ComboBox
 {
 public:
+    ConnectionBox() { setRepaintsOnMouseActivity (true); }   // hover face, see drawComboBox
+
     std::function<void()> onRightClick;
 
     void mouseDown (const juce::MouseEvent& e) override

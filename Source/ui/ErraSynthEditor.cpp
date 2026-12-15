@@ -3316,6 +3316,7 @@ namespace osui
         logCount_.setColour (juce::ComboBox::outlineColourId, osui::kBorder);
         logCount_.setColour (juce::ComboBox::textColourId, osui::kBodyText);
         logCount_.setColour (juce::ComboBox::arrowColourId, osui::kAccentVoice.base);
+        logCount_.setRepaintsOnMouseActivity (true);   // hover face, see drawComboBox
         logCount_.onChange = [this] { refreshBundlePlan(); };
         addChildComponent (logCount_);
 

@@ -1311,6 +1311,12 @@ namespace osui
             //  only thing at the edge.
             setJustificationType (juce::Justification::centred);
 
+            //  drawComboBox draws the hover face from isMouseOver(); without
+            //  this the box only repainted when something else happened to, so
+            //  a still dropdown looked dead under the pointer. JUCE repaints a
+            //  component on mouse enter/exit when this is set.
+            setRepaintsOnMouseActivity (true);
+
             onChange = [this]
             {
                 if (syncing_ || details_ == nullptr)

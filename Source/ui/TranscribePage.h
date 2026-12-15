@@ -316,6 +316,11 @@ private:
     bool   auditioning_ = false;
     bool   dragOver_ = false;
     bool   hovering_ = false;
+    //  Which gesture the wave area is advertising under the pointer: 0 none,
+    //  1 left edge, 2 right edge, 3 inside the selection. Cursor and highlight
+    //  are read from this one answer, so the edge that lights is the edge the
+    //  arrow promises (UX-003).
+    int    hoverZone_ = 0;
 
     State  state_ = State::empty;
     Kind   kind_  = Kind::roll;

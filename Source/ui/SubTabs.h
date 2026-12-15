@@ -155,6 +155,11 @@ namespace osui
             if (index != hover_)
             {
                 hover_ = index;
+                //  The main tab bar (a juce::TabBarButton) gets the hand from
+                //  ErraSynthLookAndFeel::getMouseCursorFor; a sub-tab strip is a
+                //  plain Component and has to say the same thing itself.
+                setMouseCursor (index >= 0 ? juce::MouseCursor::PointingHandCursor
+                                           : juce::MouseCursor::NormalCursor);
                 repaint();
             }
         }
@@ -164,6 +169,7 @@ namespace osui
             if (hover_ >= 0)
             {
                 hover_ = -1;
+                setMouseCursor (juce::MouseCursor::NormalCursor);
                 repaint();
             }
         }
