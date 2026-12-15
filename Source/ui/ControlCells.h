@@ -1975,6 +1975,11 @@ namespace osui
             caption_.setMinimumHorizontalScale (0.5f);
             caption_.setInterceptsMouseClicks (false, false);
             addAndMakeVisible (caption_);
+
+            //  A dropdown opens a list when clicked: the hand says so on the
+            //  cell and on the combo it hosts, and the hover state below lights
+            //  the chip form the way the combo form lights itself.
+            setMouseCursor (juce::MouseCursor::PointingHandCursor);
         }
 
         void resized() override
@@ -2125,7 +2130,7 @@ namespace osui
             auto r = getLocalBounds().toFloat().reduced (0.5f);
             g.setColour (osui::kWidgetBg);
             g.fillRoundedRectangle (r, 3.0f);
-            g.setColour (dropAccent().withAlpha (dropHot() ? 0.60f : 0.34f));
+            g.setColour (dropAccent().withAlpha ((dropHot() || hover_) ? 0.60f : 0.34f));
             g.drawRoundedRectangle (r, 3.0f, 1.0f);
 
             auto box = getLocalBounds().reduced (4, 2);
@@ -2151,12 +2156,38 @@ namespace osui
             moddrag::paintDropMark (g, getLocalBounds(), dropHot(), dropHint(), dropAccent());
         }
 
+        //  Pointer hover, in the same currency as a modulation drag over the
+        //  cell (dropHot): the chip's outline goes from 0.34 to 0.60 and the
+        //  menu box gets its own face from drawComboBox. mouseEnter/Exit also
+        //  arrive through the listener registered on choice_, so the flag is
+        //  set whether the pointer lands on the cell or on the combo.
+        void mouseEnter (const juce::MouseEvent& e) override
+        {
+            if (! hover_)
+            {
+                hover_ = true;
+                repaint();
+            }
+            juce::Component::mouseEnter (e);
+        }
+
+        void mouseExit (const juce::MouseEvent& e) override
+        {
+            if (hover_)
+            {
+                hover_ = false;
+                repaint();
+            }
+            juce::Component::mouseExit (e);
+        }
+
     private:
         ControlChoice choice_;
         juce::Label caption_;
         bool compact_ = false;
         bool captionless_ = false;
         bool chip_ = false;     // see setChipMode
+        bool hover_ = false;    // pointer is over the cell (see mouseEnter)
     };
 
     // ---- the transpose snap keyboard ---------------------------------------
@@ -2829,6 +2860,11 @@ namespace osui
             caption_.setMinimumHorizontalScale (0.5f);
             caption_.setInterceptsMouseClicks (false, false);
             addAndMakeVisible (caption_);
+
+            //  A switch toggles on a click, so the pointer says so with the
+            //  hand; paintOverChildren lights the mark on hover the way it
+            //  already did for a modulation drag (see hover_).
+            setMouseCursor (juce::MouseCursor::PointingHandCursor);
         }
 
         void resized() override
@@ -2913,7 +2949,7 @@ namespace osui
             auto r = getLocalBounds().toFloat().reduced (0.5f);
             g.setColour (osui::kWidgetBg);
             g.fillRoundedRectangle (r, 3.0f);
-            g.setColour (accent_.withAlpha (dropHot() ? 0.60f : 0.34f));
+            g.setColour (accent_.withAlpha ((dropHot() || hover_) ? 0.60f : 0.34f));
             g.drawRoundedRectangle (r, 3.0f, 1.0f);
 
             auto box = getLocalBounds().reduced (4, 2);
@@ -2938,6 +2974,11 @@ namespace osui
             //  dial-less form's marks and have no room here.
             if (chip_)
                 return;
+
+            //  Pointer hover lights the mark the way a modulator hovering over
+            //  the cell does (dropHot): the same brighter fill, so the two
+            //  "something is here" answers are one drawing rather than two.
+            const bool hot = dropHot() || hover_;
 
             const bool on = sw_.getToggleState();
             auto r = getLocalBounds();
@@ -2977,7 +3018,7 @@ namespace osui
                 if (on)
                 {
                     juce::Colour fill = accent_;
-                    if (dropHot())
+                    if (hot)
                         fill = fill.brighter (0.10f);
 
                     neu::raised (g, box, boxCorner, fill, 0.5f);
@@ -3004,7 +3045,7 @@ namespace osui
                     // control rather than as a smudge - the same argument the
                     // LED sockets are drawn with (insetDisc is its round twin).
                     juce::Colour well = osui::kWidgetBg;
-                    if (dropHot())
+                    if (hot)
                         well = well.brighter (0.06f);
 
                     neu::inset (g, box, boxCorner, well, 0.45f);
@@ -3015,7 +3056,6 @@ namespace osui
             }
 
             juce::Colour fill = on ? accent_ : osui::kArcUnselect;
-            const bool hot = dropHot();
             if (hot)
                 fill = fill.brighter (0.25f);
 
@@ -3040,6 +3080,29 @@ namespace osui
             moddrag::paintDropMark (g, getLocalBounds(), dropHot(), dropHint(), dropAccent());
         }
 
+        //  Pointer hover: the same event the chip and the pill light from, so
+        //  both forms answer the pointer. The cell itself is the hit target
+        //  (sw_ is hidden and the caption passes clicks through).
+        void mouseEnter (const juce::MouseEvent& e) override
+        {
+            if (! hover_)
+            {
+                hover_ = true;
+                repaint();
+            }
+            juce::Component::mouseEnter (e);
+        }
+
+        void mouseExit (const juce::MouseEvent& e) override
+        {
+            if (hover_)
+            {
+                hover_ = false;
+                repaint();
+            }
+            juce::Component::mouseExit (e);
+        }
+
     private:
         // "Off" / "On" from the parameter's own lookup table, falling back to
         // the numeric state when a table is missing.
@@ -3062,5 +3125,6 @@ namespace osui
         juce::Label caption_;
         const vital::ValueDetails* details_ = nullptr;
         bool chip_ = false;     // see setChipMode
+        bool hover_ = false;    // pointer is over the cell (see mouseEnter)
     };
 }

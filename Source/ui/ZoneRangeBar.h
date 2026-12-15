@@ -138,7 +138,7 @@ namespace osui
 
             if (r > l)
             {
-                g.setColour (colour_.withAlpha (0.80f));
+                g.setColour (colour_.withAlpha (hover_ == Edge::whole ? 0.92f : 0.80f));
                 g.fillRoundedRectangle ({ l, 0.0f, r - l, (float) kStripH }, 1.0f);
             }
 
@@ -152,8 +152,40 @@ namespace osui
                 g.fillRect (rx - 1.0f, 0.0f, 2.0f, (float) getHeight());
             }
 
-            paintGrip (g, lowKey_,  drag_ == Edge::low);
-            paintGrip (g, highKey_, drag_ == Edge::high);
+            paintGrip (g, lowKey_,  drag_ == Edge::low  || hover_ == Edge::low);
+            paintGrip (g, highKey_, drag_ == Edge::high || hover_ == Edge::high);
+        }
+
+        //  Hover is the promise the cursor makes: the strip brightens when the
+        //  whole range can be slid, and the grip under the pointer lights while
+        //  its end can be resized - the grab is a drag with no other visible
+        //  target, so a pointer-only answer leaves it looking like paint.
+        void mouseMove (const juce::MouseEvent& e) override
+        {
+            if (drag_ != Edge::none)
+                return;
+
+            const auto p = e.getPosition();
+            Edge h = Edge::none;
+
+            if (gripArea (lowKey_).contains (p))        h = Edge::low;
+            else if (gripArea (highKey_).contains (p))  h = Edge::high;
+            else if (stripArea().contains (p))          h = Edge::whole;
+
+            if (h != hover_)
+            {
+                hover_ = h;
+                repaint();
+            }
+        }
+
+        void mouseExit (const juce::MouseEvent&) override
+        {
+            if (hover_ != Edge::none)
+            {
+                hover_ = Edge::none;
+                repaint();
+            }
         }
 
         // ------------------------------------------------------------------
@@ -318,6 +350,7 @@ namespace osui
         int root_    = 60;
 
         Edge drag_  = Edge::none;
+        Edge hover_ = Edge::none;
         int startNote_ = 0;
         int startLow_  = 0;
         int startHigh_ = 0;

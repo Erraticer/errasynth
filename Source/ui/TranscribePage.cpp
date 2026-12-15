@@ -1475,15 +1475,32 @@ void TranscribePage::mouseMove (const juce::MouseEvent& e)
 
     if (state_ == State::empty || ! over)
     {
+        if (hoverZone_ != 0)
+        {
+            hoverZone_ = 0;
+            repaint (waveArea());
+        }
         setMouseCursor (juce::MouseCursor::NormalCursor);
         return;
     }
 
     const float x = e.position.x;
-    const bool nearEdge = std::abs (x - secondsToX (selStart_)) <= kHandleGrab
-                       || std::abs (x - secondsToX (selEnd_)) <= kHandleGrab;
+    const bool nearLeft  = std::abs (x - secondsToX (selStart_)) <= kHandleGrab;
+    const bool nearRight = std::abs (x - secondsToX (selEnd_)) <= kHandleGrab;
+    const bool nearEdge  = nearLeft || nearRight;
 
     const bool inside = x > secondsToX (selStart_) && x < secondsToX (selEnd_);
+
+    //  The drag promise now has a drawing as well as a cursor: the edge under
+    //  the pointer turns accent with a wider grip, and the selection washes a
+    //  step deeper while the pointer is inside it (see paintWave). Before this
+    //  the three cursors were the only thing that changed.
+    const int zone = nearLeft ? 1 : nearRight ? 2 : inside ? 3 : 0;
+    if (zone != hoverZone_)
+    {
+        hoverZone_ = zone;
+        repaint (waveArea());
+    }
 
     //  Three cursors for three gestures, because the wave area carries all of
     //  them and had only one before: an arrow everywhere said "nothing here is
@@ -1499,6 +1516,11 @@ void TranscribePage::mouseExit (const juce::MouseEvent&)
     {
         hovering_ = false;
         repaint();
+    }
+    if (hoverZone_ != 0)
+    {
+        hoverZone_ = 0;
+        repaint (waveArea());
     }
 }
 
@@ -1673,7 +1695,7 @@ void TranscribePage::paintWave (juce::Graphics& g)
 
     if (! sel.isEmpty())
     {
-        g.setColour (kHeadingText.withAlpha (0.06f));
+        g.setColour (kHeadingText.withAlpha (hoverZone_ == 3 ? 0.11f : 0.06f));
         g.fillRect (sel);
     }
 
@@ -1703,15 +1725,26 @@ void TranscribePage::paintWave (juce::Graphics& g)
 
     if (! sel.isEmpty())
     {
-        g.setColour (kHeadingText.withAlpha (0.8f));
-        g.fillRect (juce::Rectangle<float> (sel.getX(), r.getY(), 2.0f, r.getHeight()));
-        g.fillRect (juce::Rectangle<float> (sel.getRight() - 2.0f, r.getY(), 2.0f, r.getHeight()));
+        const bool leftHot  = hoverZone_ == 1;
+        const bool rightHot = hoverZone_ == 2;
+        const float edgeW   = 2.0f;
+        const auto hot      = juce::Colour (kAccentFilter.base);
+
+        g.setColour (leftHot ? hot : juce::Colour (kHeadingText).withAlpha (0.8f));
+        g.fillRect (juce::Rectangle<float> (sel.getX(), r.getY(), edgeW, r.getHeight()));
+        g.setColour (rightHot ? hot : juce::Colour (kHeadingText).withAlpha (0.8f));
+        g.fillRect (juce::Rectangle<float> (sel.getRight() - edgeW, r.getY(), edgeW, r.getHeight()));
 
         //  The grips, so the edges look draggable rather than merely coloured.
+        //  The one under the pointer widens and takes the accent, so the side
+        //  the resize arrow is promising is the side that lights.
         const float gripH = juce::jmin (18.0f, r.getHeight() * 0.3f);
+        const float gripW = leftHot || rightHot ? 6.0f : 4.0f;
 
-        g.fillRect (juce::Rectangle<float> (sel.getX() - 1.0f, mid - gripH * 0.5f, 4.0f, gripH));
-        g.fillRect (juce::Rectangle<float> (sel.getRight() - 3.0f, mid - gripH * 0.5f, 4.0f, gripH));
+        g.setColour (leftHot ? hot : juce::Colour (kHeadingText));
+        g.fillRect (juce::Rectangle<float> (sel.getX() - 1.0f, mid - gripH * 0.5f, gripW, gripH));
+        g.setColour (rightHot ? hot : juce::Colour (kHeadingText));
+        g.fillRect (juce::Rectangle<float> (sel.getRight() - gripW + 1.0f, mid - gripH * 0.5f, gripW, gripH));
     }
 
     //  Where the audition has got to. Without it a held press and a dead page

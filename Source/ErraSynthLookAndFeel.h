@@ -167,6 +167,38 @@ public:
         }
     }
 
+    //  Where the pointer sits on a control that takes no cursor of its own:
+    //  a button or a dropdown is clickable, so the hand says so. Components
+    //  that already named a cursor keep it - a drag bar's axis arrows, an
+    //  I-beam readout - and disabled controls stay on the plain arrow.
+    //
+    //  Asked here rather than at every call site because there are a hundred
+    //  plain TextButtons and ComboBoxes: the stock arrow was on all of them
+    //  while the custom-drawn buttons beside them raised a hand, which is the
+    //  same "some answer, some do not" split UX-003 is unifying.
+    juce::MouseCursor getMouseCursorFor (juce::Component& component) override
+    {
+        if (component.getMouseCursor() == juce::MouseCursor::ParentCursor)
+        {
+            for (auto* c = &component; c != nullptr; c = c->getParentComponent())
+            {
+                const auto cur = c->getMouseCursor();
+                if (cur != juce::MouseCursor::ParentCursor)
+                    return cur;
+
+                if (auto* b = dynamic_cast<juce::Button*> (c))
+                    return b->isEnabled() ? juce::MouseCursor::PointingHandCursor
+                                          : juce::MouseCursor::NormalCursor;
+
+                if (auto* box = dynamic_cast<juce::ComboBox*> (c))
+                    return box->isEnabled() ? juce::MouseCursor::PointingHandCursor
+                                            : juce::MouseCursor::NormalCursor;
+            }
+        }
+
+        return juce::LookAndFeel::getMouseCursorFor (component);
+    }
+
     // ------------------------------------------------------------------
     //  Rotary knob, Vital layout: a thin value arc wrapped around a filled
     //  body, with a straight white hand pointing at the current value.
@@ -662,6 +694,17 @@ public:
             if (pressedWithoutMouse)
                 base = base.darker (0.10f);
 
+            //  Hover is the face coming toward the ink one step - the same rule
+            //  paintBarButtonFace uses for the bar's own controls (0.045 rest,
+            //  0.10 hover, 0.16 held). Without it the neu path only ever drew
+            //  two states (raised, inset), so every TextButton on a neu skin was
+            //  silent under the pointer while the hand-drawn buttons beside it
+            //  lit up - the split UX-003 closes. Mixing toward the text colour
+            //  rather than brightening keeps the step visible on a light skin
+            //  and a dark one alike.
+            if (button.isEnabled() && shouldDrawButtonAsHighlighted && ! pressedIn)
+                base = base.interpolatedWith (juce::Colour (oslaf::kHeadingText), 0.09f);
+
             if (! button.isEnabled())
                 base = base.withMultipliedAlpha (0.5f);
 
@@ -811,6 +854,7 @@ public:
     {
         ostheme::SectionScope sectionScope (box);   // this paint's region (Theme.h)
         const auto r = juce::Rectangle<float> (0.5f, 0.5f, (float) width - 1.0f, (float) height - 1.0f);
+        const bool hot = box.isEnabled() && box.isMouseOver();
 
         if (osui::neu::on())
         {
@@ -824,12 +868,21 @@ public:
             // It also matches the reference, which stands every dropdown out of
             // the card it sits on ("Square", "Modern Saw", the LFO's Normal/8iG)
             // and recesses nothing but the keys and the tabs.
-            osui::neu::raised (g, r.reduced (0.5f), 4.0f,
-                               box.findColour (juce::ComboBox::backgroundColourId), 0.55f);
+            //
+            // Hover moves the face toward the ink by one step (same currency as
+            // drawButtonBackground), so a dropdown answers the pointer the way
+            // the buttons next to it do.
+            auto fill = juce::Colour (box.findColour (juce::ComboBox::backgroundColourId));
+            if (hot)
+                fill = fill.interpolatedWith (juce::Colour (oslaf::kHeadingText), 0.07f);
+            osui::neu::raised (g, r.reduced (0.5f), 4.0f, fill, 0.55f);
         }
         else
         {
-            g.setColour (box.findColour (juce::ComboBox::backgroundColourId));
+            auto bg = juce::Colour (box.findColour (juce::ComboBox::backgroundColourId));
+            if (hot)
+                bg = bg.interpolatedWith (juce::Colour (oslaf::kHeadingText), 0.06f);
+            g.setColour (bg);
             g.fillRoundedRectangle (r, 5.0f);
             g.setColour (box.findColour (juce::ComboBox::outlineColourId));
             g.drawRoundedRectangle (r, 5.0f, 1.0f);

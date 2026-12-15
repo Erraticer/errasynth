@@ -1282,7 +1282,27 @@ namespace osui
             // a child component and sets its own - and it is the one band whose
             // cursor is already right, because a keyboard has been a keyboard
             // everywhere else for a century.
-            if (mapBand().contains (p))
+            TitleHot th = TitleHot::none;
+
+            if (titleBand().contains (p))
+            {
+                //  The title bar's buttons are discs with nothing else to say
+                //  they are pressable, so the enabled ones take the hand and
+                //  light up (paintRoundButton). A disabled button says nothing:
+                //  no hand, no highlight, exactly as it does nothing on click.
+                if (! compact_ && closeRect().contains (p))
+                    th = TitleHot::close;
+                else if (plusRect().contains (p) && table_.count() < vital::Sample::kMaxZones)
+                    th = TitleHot::plus;
+                else if (minusRect().contains (p) && table_.count() > 1)
+                    th = TitleHot::minus;
+                else if (autoMapRect().contains (p) && ! zonesAreEven())
+                    th = TitleHot::autoMap;
+
+                if (th != TitleHot::none)
+                    want = CursorKind::hand;
+            }
+            else if (mapBand().contains (p))
             {
                 const auto hit = hitZoneAt (p);
                 if (hit.zone >= 0)
@@ -1340,13 +1360,15 @@ namespace osui
             //  changes: the same "who is under the pointer" the cursor needs, and
             //  what makes a press on one predictable before it happens.
             if (hRow != hoverRow_ || hCol != hoverCol_ || hDir != hoverDir_
-                || hStripRow != hoverStripRow_ || hStrip != hoverStrip_)
+                || hStripRow != hoverStripRow_ || hStrip != hoverStrip_
+                || th != titleHot_)
             {
                 hoverRow_ = hRow;
                 hoverCol_ = hCol;
                 hoverDir_ = hDir;
                 hoverStripRow_ = hStripRow;
                 hoverStrip_ = hStrip;
+                titleHot_ = th;
                 repaint();
             }
 
@@ -1360,6 +1382,7 @@ namespace osui
                                           : want == CursorKind::caret
                                                 ? juce::MouseCursor::IBeamCursor
                                                 : want == CursorKind::spin
+                                                    || want == CursorKind::hand
                                                       ? juce::MouseCursor::PointingHandCursor
                                                       : juce::MouseCursor::NormalCursor);
             }
@@ -1372,7 +1395,8 @@ namespace osui
         void mouseExit (const juce::MouseEvent&) override
         {
             if (hoverRow_ < 0 && hoverCol_ < 0 && hoverDir_ == 0
-                && hoverStripRow_ < 0 && hoverStrip_ == Grab::none)
+                && hoverStripRow_ < 0 && hoverStrip_ == Grab::none
+                && titleHot_ == TitleHot::none)
                 return;
 
             hoverRow_ = -1;
@@ -1380,6 +1404,7 @@ namespace osui
             hoverDir_ = 0;
             hoverStripRow_ = -1;
             hoverStrip_ = Grab::none;
+            titleHot_ = TitleHot::none;
             repaint();
         }
 
@@ -1481,7 +1506,8 @@ namespace osui
         // The map's two gestures need two cursors, the table's field a third,
         // and a spin arrow a fourth: same reason as the map's - a cursor is
         // documentation that costs no text.
-        enum class CursorKind { normal, resize, cross, caret, spin };
+        enum class CursorKind { normal, resize, cross, caret, spin, hand };
+        enum class TitleHot { none, close, plus, minus, autoMap };
 
         static bool isEditableColumn (int col)
         {
@@ -2783,9 +2809,12 @@ namespace osui
             g.setColour (kHeadingBg.withAlpha (0.85f));
             g.fillRect (band);
 
-            paintRoundButton (g, plusRect(), "+", table_.count() < vital::Sample::kMaxZones);
-            paintRoundButton (g, minusRect(), "-", table_.count() > 1);
-            paintRoundButton (g, autoMapRect(), "AUTO", ! zonesAreEven());
+            paintRoundButton (g, plusRect(), "+", table_.count() < vital::Sample::kMaxZones,
+                              titleHot_ == TitleHot::plus);
+            paintRoundButton (g, minusRect(), "-", table_.count() > 1,
+                              titleHot_ == TitleHot::minus);
+            paintRoundButton (g, autoMapRect(), "AUTO", ! zonesAreEven(),
+                              titleHot_ == TitleHot::autoMap);
 
             g.setColour (kBorder.withAlpha (0.55f));
             g.fillRect (band.getX(), band.getBottom() - 1, band.getWidth(), 1);
@@ -2823,9 +2852,11 @@ namespace osui
                         band.withTrimmedRight (kTitleH * 3 + kAutoMapW),
                         juce::Justification::centred, false);
 
-            paintRoundButton (g, closeRect(), "x", true);
-            paintRoundButton (g, plusRect(), "+", table_.count() < vital::Sample::kMaxZones);
-            paintRoundButton (g, minusRect(), "-", table_.count() > 1);
+            paintRoundButton (g, closeRect(), "x", true, titleHot_ == TitleHot::close);
+            paintRoundButton (g, plusRect(), "+", table_.count() < vital::Sample::kMaxZones,
+                              titleHot_ == TitleHot::plus);
+            paintRoundButton (g, minusRect(), "-", table_.count() > 1,
+                              titleHot_ == TitleHot::minus);
 
             //  AUTO is the one button in this band that carries a word, because
             //  "lay every zone's range and root out evenly over the keyboard" has
@@ -2835,16 +2866,22 @@ namespace osui
             //  Disabled exactly when it would change nothing, which is the state
             //  it is in on a freshly seeded table. A button that looks pressable
             //  and then does nothing is the failure this project keeps re-learning.
-            paintRoundButton (g, autoMapRect(), "AUTO", ! zonesAreEven());
-
-            g.setColour (kBorder.withAlpha (0.55f));
-            g.fillRect (band.getX(), band.getBottom() - 1, band.getWidth(), 1);
+            paintRoundButton (g, autoMapRect(), "AUTO", ! zonesAreEven(),
+                              titleHot_ == TitleHot::autoMap);
         }
 
         void paintRoundButton (juce::Graphics& g, juce::Rectangle<int> r, const juce::String& glyph,
-                               bool enabled)
+                               bool enabled, bool hot)
         {
             const auto rf = r.toFloat();
+            const bool lit = enabled && hot;
+
+            //  A hovered button takes a wash of the module's accent and a full
+            //  accent rim (0.55 -> 1.0), so the pointer's target is visible
+            //  before the press - the same answer the table's spin arrows give.
+            const juce::Colour face = lit
+                ? juce::Colour (kWidgetBg).interpolatedWith (juce::Colour (kAccentOsc.base), 0.16f)
+                : juce::Colour (kWidgetBg);
 
             //  A disc, because that is what a button is everywhere else in this
             //  UI - the panel switchers, the dock lamps, the sample page's own
@@ -2861,24 +2898,24 @@ namespace osui
 
             if (neu::on() && ! wide)
             {
-                neu::raisedDisc (g, rf, kWidgetBg);
+                neu::raisedDisc (g, rf, face);
             }
             else if (wide)
             {
-                g.setColour (kWidgetBg);
+                g.setColour (face);
                 g.fillRoundedRectangle (rf, capsule);
                 g.setColour (kBorder.withAlpha (0.6f));
                 g.drawRoundedRectangle (rf.reduced (0.5f), capsule, 1.0f);
             }
             else
             {
-                g.setColour (kWidgetBg);
+                g.setColour (face);
                 g.fillEllipse (rf);
                 g.setColour (kBorder.withAlpha (0.6f));
                 g.drawEllipse (rf, 1.0f);
             }
 
-            g.setColour (kAccentOsc.base.withAlpha (enabled ? 0.55f : 0.18f));
+            g.setColour (kAccentOsc.base.withAlpha (enabled ? (lit ? 1.0f : 0.55f) : 0.18f));
             if (wide)
                 g.drawRoundedRectangle (rf.reduced (0.5f), capsule, 1.0f);
             else
@@ -3611,6 +3648,7 @@ namespace osui
         //  to say that it slides.
         int  hoverStripRow_ = -1;
         Grab hoverStrip_ = Grab::none;
+        TitleHot titleHot_ = TitleHot::none;
 
         // The cell field: one instance, moved onto whichever cell is open and
         // hidden the rest of the time. One rather than one per cell because the
