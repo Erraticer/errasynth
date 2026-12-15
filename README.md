@@ -170,11 +170,14 @@ commits that carried it, and those hashes resolve here: this is the tree the
 work happened in, not a copy of it. The changelog's last section lists the
 commands that check its claims, row by row.
 
-Two things shipped: `v0.4.0` (2026-12-08, first joint release of the synth and
-the FX product) and `v0.4.1` (2026-12-12, an installer that probes before it
-writes and names whatever is holding the files). Both tags sit on the commit the
-installers were built from, so `git checkout v0.4.1` gives you the source those
-binaries came from, not a later state of the tree.
+Four releases have shipped: `v0.4.0` (2026-12-08, first joint release of the
+synth and the FX product), `v0.4.1` (2026-12-12, an installer that probes before
+it writes and names whatever is holding the files), `v0.4.2` (2026-12-13,
+external-agent control-port, security and tooling fixes) and `v0.4.3` (2026-12-16,
+live audio listen and cursor/hover fixes). Each tag sits on the commit the
+installers were built from, so `git checkout v0.4.3` gives you the source those
+binaries came from, not a later state of the tree. Per-release notes are in
+[`docs/release-notes/`](docs/release-notes/).
 
 ## Contributing
 
