@@ -198,6 +198,18 @@ private:
         //  by serviceClient *after* the refusal goes out, so the caller reads
         //  "unauthorized" rather than a bare disconnect.
         bool closeAfterReply = false;
+
+        // ---- the live audio stream (`listen`) ----
+        //  All of it belongs to this connection and is touched only by its own
+        //  thread, like the watch baseline above.
+        bool listening = false;
+        double listenHz = 20.0;            // pushes per second, 1..60
+        double lastAudioPush = 0.0;
+        double listenUntil = 0.0;          // HiRes seconds; when to send audio_end
+        int listenChannels = 2;            // 1 = mono mix, 2 = stereo
+        std::string listenFormat = "s16le"; // "s16le" or "f32le"
+        int64_t audioCursor = 0;           // frames already read from the tap
+        uint64_t audioSeq = 0;
     };
 
     void run() override;
@@ -259,6 +271,11 @@ private:
     void serviceClient (Client& client);
     void pushChanges (Client& client, double now);
 
+    //  The `listen` stream: pushAudio is called from Connection::run() on the
+    //  connection's own thread, like pushChanges; handleListen is the command
+    //  that turns the stream on and off (ControlServer_Audio.cpp).
+    void pushAudio (Client& client, double now);
+
     // Write (or rewrite) this instance's discovery card. Called by start() and
     // again by the heartbeat when the sweep of another instance has removed it.
     void writeDiscoveryCard();
@@ -315,6 +332,11 @@ private:
     //  when there is none - see ControlServer_Page.cpp.
     juce::String handlePage (const nlohmann::json& request, const nlohmann::json& envelope);
     juce::String handleNote (const nlohmann::json& request, Client& client, const nlohmann::json& envelope);
+
+    //  The live audio stream: `listen` starts/stops a push of the output's PCM
+    //  frames over this connection. Its own family because it is the only
+    //  command whose reply is followed by audio rather than a changed value.
+    juce::String handleListen (const nlohmann::json& request, Client& client, const nlohmann::json& envelope);
 
     // The piano roll's note pattern: get / set / clear / load / export (a .mid).
     // No client state, so unlike handleNote it takes no Client - but every one

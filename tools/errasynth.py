@@ -25,6 +25,7 @@ Examples
     errasynth.py page MATRIX --snapshot matrix.png       # see the editor
     errasynth.py note 60 --duration 1.5
     errasynth.py watch --hz 20 --seconds 5
+    errasynth.py listen --out take.wav --seconds 2      # hearing-capable models only
 
 With two instances open, --port / --pid / --index pick which one (the same
 `instance` idea the MCP server exposes as an argument).
@@ -221,6 +222,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--hz", type=float, default=30.0)
     p.add_argument("--seconds", type=float, default=None)
     p.add_argument("--prefix")
+
+    p = sub.add_parser("listen", parents=[common],
+                       help="record live audio to a wav (HEARING-CAPABLE MODELS ONLY; a "
+                            "text-only model should use analyze instead)")
+    p.add_argument("--out", "-o", help="write a standard wav to this path; omit for stats only")
+    p.add_argument("--seconds", type=float, default=2.0, help="capture window, 1-30 (default 2)")
+    p.add_argument("--hz", type=float, default=20.0, help="pushes per second, 1-60 (default 20)")
+    p.add_argument("--channels", type=int, default=2, choices=[1, 2],
+                   help="1 = mono mix, 2 = stereo (default 2)")
 
     p = sub.add_parser("raw", parents=[common], help="send a raw request object, e.g. raw '{\"cmd\":\"ping\"}'")
     p.add_argument("request")
@@ -624,6 +634,44 @@ def main(argv=None) -> int:
                         print("  %-38s %s" % (k, _fmt(v)))
                 else:
                     print(json.dumps(event, ensure_ascii=False, sort_keys=True))
+
+        elif args.command == "listen":
+            if args.out:
+                r = client.listen_to_wav(args.out, seconds=args.seconds,
+                                         channels=args.channels, hz=args.hz)
+                extra = "  (%d dropped)" % r["dropped"] if r.get("dropped") else ""
+                emit(r, args.human,
+                     "recorded %ss  %s Hz  %s ch  %s frames%s  ->  %s"
+                     % (r["seconds"], r["sampleRate"], r["channels"], r["frames"],
+                        extra, r["wav"]))
+            else:
+                reply = None
+                stats = {"ok": True, "frames": 0, "events": 0, "dropped": 0,
+                         "sampleRate": 0, "channels": 0, "seconds": 0.0, "reason": None}
+                for event in client.listen(seconds=args.seconds, hz=args.hz,
+                                           channels=args.channels):
+                    if "event" not in event:
+                        reply = event
+                        if not event.get("ok", False):
+                            message = event.get("error") or "listen failed"
+                            raise osx.ErraSynthError(
+                                message, event.get("code") or osx.classify(message))
+                        stats["sampleRate"] = int(event.get("sampleRate") or 0)
+                        stats["channels"] = int(event.get("channels") or args.channels)
+                    elif event.get("event") == "audio":
+                        stats["events"] += 1
+                        stats["frames"] += int(event.get("frames") or 0)
+                        stats["dropped"] += int(event.get("dropped") or 0)
+                    elif event.get("event") == "audio_end":
+                        stats["reason"] = event.get("reason")
+                        break
+                if stats["sampleRate"]:
+                    stats["seconds"] = round(stats["frames"] / stats["sampleRate"], 3)
+                emit(stats, args.human,
+                     "captured %ss  %s Hz  %s ch  %s frames  %s events%s"
+                     % (stats["seconds"], stats["sampleRate"], stats["channels"],
+                        stats["frames"], stats["events"],
+                        "  (%d dropped)" % stats["dropped"] if stats["dropped"] else ""))
 
         elif args.command == "save":
             r = client.save_preset(args.path, overwrite=args.overwrite, note=args.note,

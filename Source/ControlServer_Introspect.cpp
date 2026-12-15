@@ -63,6 +63,11 @@ juce::String ControlServer::handleIntrospect (const Json& request, const Json& e
         //  the port is token-gated rather than guess from the 401-shaped
         //  UNAUTHORIZED it got out of band.
         b["auth"] = "token";
+        //  How many connections are on `listen` right now. Stated for the same
+        //  reason as auth: a listener that disconnected must release its count
+        //  (otherwise the audio thread keeps copying for nobody), and this is
+        //  the number a probe can check instead of guessing from CPU.
+        b["audioListeners"] = processor.audioTap().listenerCount();
         b["hint"] = "send {\"cmd\":\"help\"} for the command list";
         return reply (b, envelope);
     }
@@ -98,6 +103,7 @@ juce::String ControlServer::handleIntrospect (const Json& request, const Json& e
             Json{{"cmd", "page"}, {"args", "name, snapshot?"}, {"does", "bring one editor tab to the front by name (AI, OSC, SAMPLE, FX, MODULES, MATRIX, ROLL, REC, TRANSCRIBE, PRESETS); snapshot also writes that page as a PNG via the component's own renderer. For screenshots, because PrintWindow returns black on this window. The SETTINGS overlay is not a tab: it has no name here and this command cannot open it"}},
             Json{{"cmd", "library"}, {"args", "action=list|wavetables|wavetable_load|wavetable_save|preset_read, library=errasynth|serum|serum2|vital, path?, slot?, name?"}, {"does", "the four on-disk libraries. list walks folders; wavetables returns every table under a folder as a path relative to the library root (capped at 300, the synth's own .errawt first) and those are exactly the strings wavetable_load takes back; wavetable_load reads .errawt / .vitaltable / .wav (2048-sample frames) into slot 0-2; wavetable_save writes a slot out as .errawt and returns rel, the relative form to load it again (its absolute path cannot be loaded); preset_read summarises one foreign preset. Paths resolve under the library root and '..' is refused"}},
             Json{{"cmd", "watch"}, {"args", "on, hz?, prefix?"}, {"does", "push {\"event\":\"changed\"} lines as values move"}},
+            Json{{"cmd", "listen"}, {"args", "on?, seconds?, hz?, format?, channels?"}, {"does", "push {\"event\":\"audio\"} frames of the live output over this connection: s16le (default) or f32le, base64, interleaved; channels 1 or 2. seconds defaults to 5 and caps at 30, hz defaults to 20 (1-60); the window ends with {\"event\":\"audio_end\"}. Only for a model that can hear audio - a text-only model must use analyze instead. Heavy commands (analyze/export/transcribe/generate) suspend audio, so a window overlapping one is silent"}},
             Json{{"cmd", "ping"}, {"does", "liveness"}}
         });
         //  Stated because it decides what a client may do in parallel, and

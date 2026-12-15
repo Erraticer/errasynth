@@ -40,6 +40,8 @@ Tools
   readout                    diagnose why a driven control reads differently
   page                       bring a tab to the front, optionally snapshot it
   watch                      capture control changes over a bounded window
+  listen                     HEARING-CAPABLE MODELS ONLY: record live output to
+                             a wav (exposed only when ERRASYNTH_HEARING=1)
   collect_diagnostics        plan (writes nothing) or write the plugin's own
                              diagnostics bundle: the build commit, the host, and
                              the recent traces
@@ -781,6 +783,20 @@ def tool_watch(args: dict) -> str:
     return _as_text({"captured": len(events), "events": events})
 
 
+def tool_listen(args: dict) -> str:
+    """HEARING-CAPABLE MODELS ONLY: record live output to a wav and return its path."""
+    if not hearing_enabled():
+        raise osx.ErraSynthError(
+            "listen is only exposed for hearing-capable models (set ERRASYNTH_HEARING=1). "
+            "If you cannot hear audio, use analyze_preset instead.", "LISTEN_DISABLED")
+    client = get_client()
+    wav = _require(args, "wav")
+    seconds = min(max(float(args.get("seconds", 2.0)), 1.0), 30.0)
+    hz = min(max(float(args.get("hz", 20.0)), 1.0), 60.0)
+    channels = 1 if int(args.get("channels", 2)) == 1 else 2
+    return _as_text(client.listen_to_wav(wav, seconds=seconds, channels=channels, hz=hz))
+
+
 def _require(args: dict, key: str):
     if key not in args or args[key] is None:
         raise osx.ErraSynthError("missing required argument '%s'" % key, "BAD_ARGUMENT")
@@ -1480,11 +1496,58 @@ TOOLS = [
             },
             "additionalProperties": False,
         },
-        "handler": tool_watch,
+                "handler": tool_watch,
+    },
+    {
+        "name": "listen",
+        "requires_hearing": True,
+        "description": "HEARING-CAPABLE MODELS ONLY - hard gate. Call this only if you have native audio "
+                       "perception (you can actually hear an audio file or PCM stream you receive). If you "
+                       "are a text-only model: do NOT call listen, do NOT enable the loop 'just in case', "
+                       "and do NOT base decisions on audio you cannot perceive. Hearing numbers is not "
+                       "hearing sound - your audio feedback loop is analyze_preset, which is built for "
+                       "text-only models and reports rmsDb / centroidHz / bandsDb / sideToMidDb / "
+                       "fingerprint. Enabling listen without audio perception lowers accuracy and wastes "
+                       "budget. Records the synth's LIVE output for seconds (1-30) and writes a standard "
+                       "WAV to wav, returning its path and what arrived (sampleRate, channels, frames, "
+                       "seconds, dropped). Unlike analyze_preset (offline one-note render) and "
+                       "export_result (portable wav+preset), this captures what is actually playing - "
+                       "pattern playback, modulation movement, host transport. Loop: change parameters -> "
+                       "listen(wav=...) -> hear the wav -> adjust -> repeat. Use short windows (1-3 s) and "
+                       "always bound by seconds; never leave a listener running. In a DAW the host "
+                       "transport must be rolling; heavy commands (analyze/export/transcribe/generate) "
+                       "suspend audio, so a window overlapping one is silent (not a fault). Report what "
+                       "you heard - the user decides whether it is good.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "wav": {"type": "string", "description": "where to write the recorded wav (a .wav path "
+                                                         "under your home, the temp folder, or the ErraSynth "
+                                                         "content tree)"},
+                "seconds": {"type": "number", "description": "capture window, 1-30 (default 2)"},
+                "hz": {"type": "number", "description": "pushes per second, 1-60 (default 20)"},
+                "channels": {"type": "integer", "enum": [1, 2],
+                             "description": "1 = mono mix, 2 = stereo (default 2)"},
+            },
+            "required": ["wav"],
+            "additionalProperties": False,
+        },
+        "handler": tool_listen,
     },
 ]
 
 TOOLS_BY_NAME = {t["name"]: t for t in TOOLS}
+
+
+def hearing_enabled() -> bool:
+    """Whether the host declared a model that can actually hear audio.
+
+    The plugin cannot see what model sits behind a socket, so the gate for
+    `listen` lives on this surface: without ERRASYNTH_HEARING=1 the tool is not
+    listed at all and a direct tools/call is refused. Text-only models keep
+    analyze_preset as their loop.
+    """
+    return os.environ.get("ERRASYNTH_HEARING", "").strip() == "1"
 
 
 # `instance` is added to every schema here, in one place. Written out by hand it
@@ -1501,7 +1564,8 @@ for _tool in TOOLS:
 
 def tools_list_payload():
     return [{"name": t["name"], "description": t["description"], "inputSchema": t["inputSchema"]}
-            for t in TOOLS]
+            for t in TOOLS
+            if not t.get("requires_hearing") or hearing_enabled()]
 
 
 # ---------------------------------------------------------------- JSON-RPC
@@ -1587,6 +1651,16 @@ def handle(message: dict):
             tool = TOOLS_BY_NAME.get(name)
             if tool is None:
                 fail(msg_id, -32602, "unknown tool: %s" % name)
+                return
+            if tool.get("requires_hearing") and not hearing_enabled():
+                reply(msg_id, {
+                    "content": [{"type": "text",
+                                 "text": "[LISTEN_DISABLED] listen is only exposed for "
+                                         "hearing-capable models (set ERRASYNTH_HEARING=1). "
+                                         "If you cannot hear audio, use analyze_preset."}],
+                    "structuredContent": {"ok": False, "code": "LISTEN_DISABLED"},
+                    "isError": True,
+                })
                 return
             # `instance` is read here rather than in all 31 handlers: one place
             # sets it, so a tool added later cannot silently ignore it.

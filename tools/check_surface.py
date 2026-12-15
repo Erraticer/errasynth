@@ -79,6 +79,7 @@ COVERAGE = {
     "library":     (["library"], ["library"]),
     "sample":      (["sample"], ["sample"]),
     "watch":       (["watch"], ["watch"]),
+    "listen":      (["listen"], ["listen"]),
 }
 
 # Wire commands that deliberately have no MCP tool or CLI subcommand. Each one

@@ -2069,6 +2069,11 @@ void ErraSynthAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBl
     // sample oscillator is mono or stereo and the baker writes what it is given.
     recorder_.prepare (sampleRate, juce::jmin (2, getTotalNumOutputChannels()));
 
+    //  The `listen` stream's ring, sized here for the same reason: this is the
+    //  message thread and the size depends on the rate. The tap copies nothing
+    //  until a connection asks for the stream.
+    audioTap_.prepare (sampleRate, juce::jmin (2, getTotalNumOutputChannels()));
+
     ensureControlServer();
 }
 
@@ -6513,6 +6518,14 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
     // loop over a preallocated buffer - no allocation, no lock and no file on
     // this thread. See TakeRecorder.h.
     recorder_.write (buffer.getArrayOfReadPointers(),
+                     juce::jmin (numChannels, buffer.getNumChannels()),
+                     totalSamples);
+
+    // The `listen` stream's tap: the same finished block as the recorder, at
+    // the same point and with the same discipline (read-only, no channel index
+    // moves). It copies only while a connection is listening; a load and a
+    // compare when none is. See AudioTap.h.
+    audioTap_.write (buffer.getArrayOfReadPointers(),
                      juce::jmin (numChannels, buffer.getNumChannels()),
                      totalSamples);
 }

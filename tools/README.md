@@ -85,6 +85,7 @@ python tools/errasynth.py transcribe "C:/.../riff.wav" --bpm 128
 python tools/errasynth.py export "C:/.../match.wav" --overwrite  # wav + preset + sidecar
 python tools/errasynth.py note 60 --duration 1.5
 python tools/errasynth.py watch --hz 20 --seconds 5
+python tools/errasynth.py listen --out take.wav --seconds 2   # hearing-capable models only
 ```
 
 Output is one JSON object per line so a script can parse it without flags; add
@@ -105,12 +106,14 @@ implementation is the `errasynth_*` modules; put the new names in anything new.
 
 ## The MCP server
 
-`tools/errasynth_mcp.py` exposes the same thing as 35 native tools, so an MCP-capable
+`tools/errasynth_mcp.py` exposes the same thing as 36 native tools, so an MCP-capable
 agent can call them directly instead of shelling out. The list below is the whole
 registry — it said 18 for two releases after the count had grown, which is the same
 kind of drift that makes an agent skip a tool it was never told about.
 `tools/check_surface.py` compares this registry, the CLI subcommands and the
 plugin's own `help` table, so the drift now fails a check instead of a release.
+`listen` is the 36th and is **not listed by default**: it appears in `tools/list`
+only when the server is started with `ERRASYNTH_HEARING=1` (see the hearing loop below).
 
 | tool | what it does |
 |---|---|
@@ -137,6 +140,7 @@ plugin's own `help` table, so the drift now fails a check instead of a release.
 | `play_note` / `all_notes_off` | audition what you changed |
 | `page` | bring a page forward; a snapshot comes back as an **image** the model can look at |
 | `watch` | sample control changes for N seconds, capped at 30 s / 500 events |
+| `listen` | **hearing-capable models only** (`ERRASYNTH_HEARING=1`): record live output to a wav and return its path; text-only models use `analyze_preset` |
 | `collect_diagnostics` | plan (writes nothing) or write the diagnostics bundle |
 
 Every tool also takes `instance` — `"pid:16332"` or `"port:9766"`, from
@@ -322,6 +326,48 @@ all this, so discard it as well.
 Whether the result sounds *good* is not in any of these numbers. That call
 belongs to the user — the agent should report the readings and let them decide.
 
+## Listening to the output: `listen` (hearing-capable models only)
+
+`analyze_preset` is the closed loop for a **text-only** model: numbers in, numbers
+out. A model that can actually *hear* audio has a second loop: `listen` captures
+the synth's live output as a standard 16-bit WAV and hands back its path, so the
+model can listen to what it changed.
+
+**HEARING-CAPABLE MODELS ONLY — hard gate.** Call `listen` only if you have native
+audio perception. A text-only model must **not** call it, must not enable it "just
+in case", and must not base decisions on audio it cannot perceive — hearing numbers
+is not hearing sound. Enabling the loop without audio perception lowers accuracy
+and wastes budget. The hearing model's loop is:
+
+```
+change parameters -> listen(seconds=1..3, wav=<path>) -> hear the wav -> adjust -> repeat
+```
+
+The gate is enforced in two layers:
+
+| layer | what it does |
+|---|---|
+| **tool exposure** | `listen` is in the registry but `tools/list` omits it unless the MCP server is started with `ERRASYNTH_HEARING=1`. A direct `tools/call` for it without the variable is refused with `LISTEN_DISABLED`. A text-only model's tool list therefore does not contain it at all. |
+| **description + docs** | the tool description, the wire `help` entry and this section all state the prohibition, for the case where an integrator enabled the variable for a model that turns out not to hear. |
+
+What `listen` is and is not:
+
+| | `listen` | `analyze_preset` | `export_result` |
+|---|---|---|---|
+| what it captures | what is **playing now**: pattern, modulation movement, host transport, any notes driven by the UI | one offline-rendered note | one offline-rendered note, with preset + sidecar |
+| what it returns | a `.wav` path on this machine | numbers (`rmsDb`, `centroidHz`, ...) | wav path + preset path + numbers |
+| who it is for | models that can hear audio | text-only models | either |
+
+Bounds and caveats: `seconds` is 1–30 (default 2); `hz` is 1–60 (default 20); the
+client writes the wav and returns its absolute path, never base64 in the tool
+result. It does not take `heavyCommandLock` and does not suspend audio — but the
+heavy commands (`analyze`/`export`/`transcribe`/`generate`) do suspend audio, so a
+listening window that overlaps one is silent (not a fault). In a DAW the host
+transport must be rolling. The wav write is checked against the same path
+whitelist as the plugin's own writes (`PATH_REFUSED` outside home/temp/content).
+Use short windows and always bound by `seconds`; never leave a listener running.
+The model reports what it heard — whether it sounds good is the user's call.
+
 ## Why an agent can use this without a manual
 
 Everything is self-describing. `list_parameters` returns each control's range,
@@ -359,13 +405,20 @@ which is echoed back.
 Commands: `hello` `info` `help` `ping` `list` `schema` `get` `readout` `set`
 `setMany` `reset` `mod` `import` `save` `preset` `undo` `redo` `undoInfo` `note`
 `pattern` `transcribe` `analyze` `render` `export` `sample` `page` `library`
-`generate` `diagnostics` `skin` `settings` `watch`. `help` is the authority, and
+`generate` `diagnostics` `skin` `settings` `watch` `listen`. `help` is the authority, and
 it is generated next to the code that implements each command;
 `tools/check_surface.py` fails when a command is implemented but missing from
 `help`, or present in `help` but on neither of the other two surfaces.
 
 `watch` pushes changes as they happen, including changes made by the GUI or by a
 different client — so a tool can react to a human turning a knob.
+
+`listen` is the second push command: after its reply the same connection receives
+`{"event":"audio","seq":N,"sampleRate":48000,"channels":2,"format":"s16le","frames":960,"b64":"..."}`
+lines at `hz`, ending with `{"event":"audio_end","reason":"seconds","seq":N}`.
+`format` is `s16le` (default) or `f32le`; `channels` is 1 (mono mix) or 2 (stereo).
+Slow readers are skipped, not blocked: when a reader falls more than the 2 s ring
+behind, the oldest frames are dropped and counted in `"dropped"`.
 
 ## Poking at it by hand
 

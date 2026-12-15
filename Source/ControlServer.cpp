@@ -989,7 +989,9 @@ void ControlServer::Connection::run()
         //  Watch first, so a quiet connection still publishes: this thread is the
         //  only one that touches the baseline, which is why it lives on Client
         //  now rather than on the server.
-        owner.pushChanges (client, juce::Time::getMillisecondCounterHiRes() * 0.001);
+        const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
+        owner.pushChanges (client, now);
+        owner.pushAudio (client, now);
         owner.serviceClient (client);
 
         if (! client.isOpen())
@@ -998,6 +1000,16 @@ void ControlServer::Connection::run()
         //  wait() rather than a sleep: ~ControlServer signals this thread and
         //  expects it to see that within the same tick, not one tick later.
         wait ((int) (kTickSeconds * 1000.0));
+    }
+
+    //  This connection may still hold a listener on the audio tap when it goes
+    //  away without an explicit `listen off` (a killed client, a disconnect, or
+    //  a server teardown). Leaking that count would keep write() copying into
+    //  the ring forever.
+    if (client.listening)
+    {
+        client.listening = false;
+        owner.processor.audioTap().removeListener();
     }
 
     //  Close, do not reset. The destructor joins this thread, then lets the
@@ -1094,6 +1106,15 @@ void ControlServer::reapFinishedConnections()
 
 void ControlServer::closeClient (Client& client)
 {
+    //  A connection that was listening must stop counting as a listener before
+    //  the socket disappears; every other exit (connection thread end, server
+    //  teardown) funnels through here or checks the flag itself.
+    if (client.listening)
+    {
+        client.listening = false;
+        processor.audioTap().removeListener();
+    }
+
     //  Close, mark it, keep the object: the thread that serves this connection
     //  tests isOpen() and walks away, and the destructor still has a valid
     //  unique_ptr to let go of.
@@ -1446,6 +1467,9 @@ juce::String ControlServer::runFamilies (const Json& request, const Json& envelo
     if (auto r = handleDiagnostics (request, envelope); r.isNotEmpty()) return r;
     if (auto r = handleSkin        (request, envelope); r.isNotEmpty()) return r;
     if (auto r = handleNote       (request, client, envelope); r.isNotEmpty()) return r;
+    //  Right after note/watch: the second push family, and the only one whose
+    //  events carry PCM rather than changed values.
+    if (auto r = handleListen     (request, client, envelope); r.isNotEmpty()) return r;
     // `pattern` is claimed by no other family (its cmd is not one of theirs), so
     // its position is free; it sits here because that is where the piano roll
     // sits in the router's own list above.
