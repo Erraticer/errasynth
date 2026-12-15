@@ -2566,6 +2566,11 @@ namespace osui
                     {
                         grabStart_  = connections_[(size_t) grabIndex_].amount;
                         grabAmount_ = grabStart_;
+
+                        //  The hand has chosen the vertical axis, so the cursor
+                        //  may say so for as long as that drag runs; mouseUp
+                        //  puts the bar's own left-right arrow back.
+                        setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
                     }
                 }
                 else
@@ -2606,14 +2611,15 @@ namespace osui
             {
                 setAmount (connections_[(size_t) grabIndex_].slot, grabAmount_, true);
                 grabIndex_ = -1;
+                updateCursor();
             }
 
             dragging_ = false;
             repaint();
         }
 
-        void mouseMove (const juce::MouseEvent& e) override { updateCursor (e.position); }
-        void mouseEnter (const juce::MouseEvent& e) override { updateCursor (e.position); repaint(); }
+        void mouseMove (const juce::MouseEvent&) override { updateCursor(); }
+        void mouseEnter (const juce::MouseEvent&) override { updateCursor(); repaint(); }
         void mouseExit (const juce::MouseEvent&) override
         {
             setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
@@ -2651,10 +2657,26 @@ namespace osui
             return -1;
         }
 
-        void updateCursor (juce::Point<float> p)
+        //  One cursor for the whole bar - its own axis. The modulation band
+        //  shares the track's pixels, and a press on it is not yet the vertical
+        //  gesture: until the hand moves, a sideways or diagonal drag on that
+        //  same pixel still sets the value (see moddrag::BarPress). An up-down
+        //  arrow over the band promised the one outcome the pixel had not
+        //  decided; it now appears only once a drag has actually gone vertical
+        //  (mouseDrag), and mouseUp puts the bar's arrow back.
+        void updateCursor()
         {
-            setMouseCursor (bandAt (p) >= 0 ? juce::MouseCursor::UpDownResizeCursor
-                                            : juce::MouseCursor::LeftRightResizeCursor);
+            if (grabIndex_ < 0)
+                setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
+        }
+
+        //  Aiming source for the drag tests, published on every sync rather
+        //  than from resized() for the reason WaveFrameBar::publishRect is.
+        void publishRect() const
+        {
+            if (moddrag::traceEnabled() && isShowing())
+                moddrag::trace ("parambar  param " + juce::String (param_)
+                                + "  screen " + getScreenBounds().toString());
         }
 
     private:
@@ -2970,6 +2992,11 @@ namespace osui
                     {
                         grabStart_  = connections_[(size_t) grabIndex_].amount;
                         grabAmount_ = grabStart_;
+
+                        //  The hand has chosen the vertical axis, so the cursor
+                        //  may say so for as long as that drag runs; mouseUp
+                        //  puts the bar's own arrow back.
+                        setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
                     }
                 }
                 else
@@ -3017,6 +3044,7 @@ namespace osui
             {
                 setAmount (connections_[(size_t) grabIndex_].slot, grabAmount_, true);
                 grabIndex_ = -1;
+                updateCursor();
             }
 
             dragging_ = false;
@@ -3063,19 +3091,21 @@ namespace osui
             return -1;
         }
 
-        void mouseEnter (const juce::MouseEvent& e) override { hover_ = true; repaint(); updateCursor (e.position); }
+        void mouseEnter (const juce::MouseEvent&) override { hover_ = true; repaint(); updateCursor(); }
         void mouseExit (const juce::MouseEvent&) override { hover_ = false; repaint(); }
 
-        void mouseMove (const juce::MouseEvent& e) override { updateCursor (e.position); }
+        void mouseMove (const juce::MouseEvent&) override { updateCursor(); }
 
-        //  What a drag here will do, in the cursor: the frame is horizontal, the
-        //  modulation band at the foot is vertical (up = deeper). One arrow for
-        //  the whole bar said "drag sideways" over the one strip that does not.
-        void updateCursor (juce::Point<float> p)
+        //  One cursor for the whole bar - its own axis. The modulation band
+        //  shares the track's pixels, and a press on it is not yet the vertical
+        //  gesture: until the hand moves, a sideways or diagonal drag on that
+        //  same pixel still sets the frame (see moddrag::BarPress). An up-down
+        //  arrow over the band promised the one outcome the pixel had not
+        //  decided; it now appears only once a drag has actually gone vertical
+        //  (mouseDrag), and mouseUp puts the bar's arrow back.
+        void updateCursor()
         {
-            if (bandAt (p) >= 0)
-                setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
-            else
+            if (grabIndex_ < 0)
                 setMouseCursor (horizontal_ ? juce::MouseCursor::LeftRightResizeCursor
                                             : juce::MouseCursor::UpDownResizeCursor);
         }
