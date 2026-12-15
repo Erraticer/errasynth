@@ -647,11 +647,10 @@ namespace osui
             if (on != compact_)
             {
                 compact_ = on;
-                //  No cursor of its own: zoneAt decides one per zone on every
-                //  move. Parking LeftRight here was the idle horizontal double
-                //  arrow every readout bar wore before the pointer had moved at
-                //  all - and on a bar with nothing driving it, that arrow is a
-                //  promise of a drag that does not exist.
+                //  The cursor is the zone's on every move (zoneAt -> cursorFor):
+                //  left-right across the bar and its band, up-down on the
+                //  number. Nothing is parked here, so until the pointer moves
+                //  the plain arrow stays, as before.
                 setMouseCursor (juce::MouseCursor::NormalCursor);
                 resized();
 
@@ -1283,20 +1282,24 @@ namespace osui
             return p.x >= getWidth() - 30 ? Zone::valueVertical : Zone::valueAcross;
         }
 
-        //  The horizontal double arrow is the modulation's cursor - the same one a
-        //  dial wears over its collar - so it belongs to the amount band and
-        //  nowhere else. It used to cover the whole strip whenever the pointer was
-        //  off the number, which on an idle bar read as "drag me sideways" over a
-        //  control that is mostly a number, and left the one place it means
-        //  something (the band) indistinguishable from the one place it does not.
+        //  Every zone wears the axis of the drag it actually starts: left-right
+        //  across the bar (the value) and across its modulation band (the
+        //  amount), up-down on the number. The band and the value share the
+        //  horizontal arrow on purpose - for one release the arrow was kept for
+        //  the band alone and the rest of the bar wore the plain arrow while a
+        //  sideways drag there still changed the value, which is the same
+        //  promise-versus-gesture mismatch UX-001 fixed on the two long bars.
+        //  What separates the band from the value is the band being drawn and
+        //  lit, not the arrow over it.
         static juce::MouseCursor cursorFor (Zone zone)
         {
             switch (zone)
             {
-                case Zone::amount:        return juce::MouseCursor::LeftRightResizeCursor;
                 case Zone::valueVertical: return juce::MouseCursor::UpDownResizeCursor;
-                default:                  return juce::MouseCursor::NormalCursor;
+                case Zone::amount:
+                case Zone::valueAcross:   return juce::MouseCursor::LeftRightResizeCursor;
             }
+            return juce::MouseCursor::LeftRightResizeCursor;
         }
 
         void refreshCursor()
