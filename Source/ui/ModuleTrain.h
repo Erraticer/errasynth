@@ -1441,7 +1441,10 @@ namespace osui
             }
 
             if (cutoffBar_ != nullptr)
+            {
                 cutoffBar_->syncFromEngine();
+                cutoffBar_->publishRect();
+            }
 
             if (onSwitch_ != nullptr)
             {
