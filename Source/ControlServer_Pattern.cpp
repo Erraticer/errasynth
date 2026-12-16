@@ -51,6 +51,10 @@ namespace
         b["swing"]       = p.clampedSwing();
         b["count"]       = p.count;
         b["units"]       = "ticks";
+        //  Per-request accounting, filled in by `set` below; 0 for the other
+        //  actions so every reply has the same shape.
+        b["droppedOver"] = 0;
+        b["droppedFull"] = 0;
 
         Json notes = Json::array();
         for (int i = 0; i < p.count; ++i)
@@ -87,20 +91,31 @@ namespace
     // `step` and `steps` are always steps whatever `units` says, and `start` and
     // `length` follow `units`. `start` wins over `step`, `length` over `steps`,
     // so feeding a reply of `get` back in is exact rather than approximate.
-    void fillFromRequest (const Json& request, errasynth::NotePattern& p)
+    // What `set` had to discard. A request that asks for more than the pattern
+    // can hold used to lose notes without saying so: the caller saw a smaller
+    // `count` and had to work out why. These two counts name the reason.
+    struct FillReport
+    {
+        int droppedOver = 0;   // start at or past the final pattern length
+        int droppedFull = 0;   // no room left (kMaxNotes)
+    };
+
+    FillReport fillFromRequest (const Json& request, errasynth::NotePattern& p)
     {
         using NP = errasynth::NotePattern;
+        FillReport report;
 
         const bool inSteps = (request.value ("units", std::string ("steps")) != "ticks");
         const int  unit    = inSteps ? NP::kTicksPerStep : 1;
 
         p.clear();
+        const bool lengthGiven = request.count ("length") > 0;
         p.length = juce::jlimit (1, NP::kMaxTicks,
                                  (int) request.value ("length", NP::kDefaultSteps * NP::kTicksPerStep / unit) * unit);
         p.swing  = (float) juce::jlimit (0.0, 1.0, (double) request.value ("swing", 0.0));
 
         if (! request.count ("notes") || ! request["notes"].is_array())
-            return;
+            return report;
 
         for (const auto& n : request["notes"])
         {
@@ -128,9 +143,29 @@ namespace
                 continue;
             }
 
-            p.place (note);        // place() sanitises; normalise() below drops dups
+            // place() sanitises; normalise() below drops dups. A false here
+            // means the pattern is full, not that the note was malformed.
+            if (! p.place (note))
+                ++report.droppedFull;
         }
+
+        //  No `length` in the request: the notes themselves say how long the
+        //  pattern has to be. A fresh default is four bars, and a caller that
+        //  writes eight bars of notes without saying `length` used to lose the
+        //  last four in normalise() - silently. An empty pattern still keeps
+        //  the default length; growToFitNotes() only grows.
+        if (! lengthGiven)
+            p.growToFitNotes();
+
+        //  Notes at or past the final length are what normalise() will drop.
+        //  Count them before it does, so the reply can say how many.
+        const int finalLength = p.clampedLength();
+        for (int i = 0; i < p.count; ++i)
+            if (NP::sanitised (p.notes[i]).start >= finalLength)
+                ++report.droppedOver;
+
         p.normalise();
+        return report;
     }
 }
 
@@ -185,7 +220,7 @@ juce::String ControlServer::handlePattern (const Json& request, const Json& enve
             // replace, not a merge, so `length` and `swing` omitted mean their
             // defaults rather than "whatever was there".
             errasynth::NotePattern p;
-            fillFromRequest (request, p);
+            const FillReport fill = fillFromRequest (request, p);
 
             Json b;
             if (! onMessageThread ([this, &p, &b]
@@ -194,6 +229,8 @@ juce::String ControlServer::handlePattern (const Json& request, const Json& enve
                     b = patternView (processor.notePattern());
                 }))
                 return fail ("pattern set timed out");
+            b["droppedOver"] = fill.droppedOver;
+            b["droppedFull"] = fill.droppedFull;
             return reply (b, envelope);
         }
 

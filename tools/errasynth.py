@@ -187,12 +187,14 @@ def build_parser() -> argparse.ArgumentParser:
                    help="get reads it (default); set replaces it; clear empties it; "
                         "load puts back a string get returned; export writes a .mid")
     p.add_argument("--length", type=int,
-                   help="for set: pattern length in --unit (steps 1-32, ticks 1-768; "
-                        "default 16 steps)")
+                   help="for set: pattern length in --unit (steps 1-1024, ticks 1-24576, "
+                        "i.e. up to 64 bars; default 64 steps = 4 bars, or grows to fit "
+                        "the last note when omitted)")
     p.add_argument("--swing", type=float, help="for set: 0 = straight, up to 1 = off-beats a half step late")
     p.add_argument("--notes", metavar="JSON",
                    help='for set: a JSON array - [[start,pitch,velocity,length], ...] or '
-                        '[{"start":0,"pitch":36,"velocity":1.0,"length":4}, ...]')
+                        '[{"start":0,"pitch":36,"velocity":1.0,"length":4}, ...]; '
+                        'up to 2048 notes per pattern')
     p.add_argument("--unit", choices=["steps", "ticks"], default="steps",
                    help="for set: what --notes and --length count. steps (default) = "
                         "sixteenth notes; ticks = 96 to the quarter note, what `get` "

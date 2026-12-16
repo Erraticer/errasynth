@@ -1049,7 +1049,10 @@ namespace osui
             explicit DropMenu (PianoRollPage& owner) : owner_ (owner) {}
 
             // Sizes to the list (in `columns` row-major columns) and shows.
-            void openList (std::vector<Item> items, int columns);
+            // `rowsHint` pins the number of rows before a second column starts
+            // (column-major): the grid menu uses it so the length list fills
+            // its own column and the swing list sits beside it. 0 = balanced.
+            void openList (std::vector<Item> items, int columns, int rowsHint = 0);
 
             void paint (juce::Graphics&) override;
             void mouseDown (const juce::MouseEvent&) override;
@@ -1132,12 +1135,12 @@ namespace osui
         static constexpr int   kMoreClock       = 1202;
         // The two rows of choices the length and swing buttons used to be, kept
         // as data because the menu builds itself from them.
-        //  Six: half a bar, then 1 / 2 / 4 / 8 / 16. erra drew the line at sixteen
-        //  ("不用那么多"), and the drop menu's height draws one too - 22 a row, the
-        //  page 311 tall, so twelve rows (276) fit and fourteen (320) would be
-        //  clipped at the bottom.
-        static constexpr int   kGridLenCount    = 6;
-        static constexpr int   kGridLens [kGridLenCount]   { 8, 16, 32, 64, 128, 256 };
+        //  Eight: half a bar, then 1 / 2 / 4 / 8 / 16 / 32 / 64. The menu lays
+        //  them out in two columns (length on the left, swing on the right), so
+        //  the page-height limit that used to cap the single-column list at
+        //  twelve rows no longer bites: 9 rows either way.
+        static constexpr int   kGridLenCount    = 8;
+        static constexpr int   kGridLens [kGridLenCount]   { 8, 16, 32, 64, 128, 256, 512, 1024 };
         static constexpr int   kGridSwingCount  = 4;
         static constexpr float kGridSwings [kGridSwingCount] { 0.0f, 0.25f, 0.5f, 0.75f };
 
@@ -2157,6 +2160,7 @@ namespace osui
 
         std::vector<DropMenu::Item> items;
         int columns = 1;
+        int rowsHint = 0;
 
         if (which == 0)                                                  // snap
         {
@@ -2213,6 +2217,13 @@ namespace osui
                 items.push_back ({ kGridSwingBase + i,
                                    juce::String (juce::roundToInt (kGridSwings[i] * 100.0f)) + "%",
                                    std::abs (pat.clampedSwing() - kGridSwings[i]) < 0.01f });
+            // Two columns: length (1 heading + 8 choices) on the left, swing
+            // (1 heading + 4 choices) beside it. One column of 14 rows is
+            // taller than the page (311 px), and openList fills column-major,
+            // so 9 rows puts the length list in the first column and swing at
+            // the top of the second.
+            columns  = 2;
+            rowsHint = 1 + kGridLenCount;
         }
         else                                                             // more
         {
@@ -2231,7 +2242,7 @@ namespace osui
 
         dropOwner_ = which;
         dismisser_.setVisible (true);
-        drop_.openList (std::move (items), columns);
+        drop_.openList (std::move (items), columns, rowsHint);
 
         // Hung under its own button, clamped to the page the way the sheet is.
         juce::TextButton& btn = which == 0 ? snapBtn_
@@ -2317,11 +2328,16 @@ namespace osui
         updateButtons();
     }
 
-    inline void PianoRollPage::DropMenu::openList (std::vector<Item> items, int columns)
+    inline void PianoRollPage::DropMenu::openList (std::vector<Item> items, int columns, int rowsHint)
     {
         items_ = std::move (items);
         columns_ = juce::jmax (1, columns);
-        rows_ = (int) ((items_.size() + (size_t) columns_ - 1) / (size_t) columns_);
+        rows_ = rowsHint > 0 ? rowsHint
+                             : (int) ((items_.size() + (size_t) columns_ - 1) / (size_t) columns_);
+        rows_ = juce::jmax (1, rows_);
+        // How many columns the items actually need at this row count.
+        columns_ = juce::jmax (columns_,
+                               (int) ((items_.size() + (size_t) rows_ - 1) / (size_t) rows_));
         setSize (kPad * 2 + columns_ * kColW, kPad * 2 + rows_ * kRowH);
         hover_ = -1;
         setVisible (true);

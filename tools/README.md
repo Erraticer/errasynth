@@ -136,7 +136,7 @@ only when the server is started with `ERRASYNTH_HEARING=1` (see the hearing loop
 | `generate_sound` | AI audio into the sampler — slow, and it suspends audio while it runs |
 | `editor_settings` | read or set the editor preferences in `settings.json` |
 | `list_skin_colours` / `set_skin_colours` / `set_skin_style` / `load_skin` | the look |
-| `pattern` | the piano roll's notes: get, set, clear, or export a pass as `.mid` |
+| `pattern` | the piano roll's notes: get, set, clear, or export a pass as `.mid`. Up to 64 bars (1..1024 steps / 1..24576 ticks) and 2048 notes; omitting `length` on `set` grows the pattern to fit the last note, and the reply's `droppedOver` / `droppedFull` count anything discarded |
 | `play_note` / `all_notes_off` | audition what you changed |
 | `page` | bring a page forward; a snapshot comes back as an **image** the model can look at |
 | `watch` | sample control changes for N seconds, capped at 30 s / 500 events |
