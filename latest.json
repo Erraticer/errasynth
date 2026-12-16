@@ -1,5 +1,5 @@
 {
-  "version": "0.4.1",
-  "url": "https://github.com/Erraticer/errasynth/releases/latest",
-  "notes": "Keep version in step with the tag you publish. See docs/UPDATES.md."
+  "version": "0.4.3",
+  "url": "https://errasynth.pages.dev/",
+  "notes": "Read only by v0.4.0's update check (raw.githubusercontent.com/Erraticer/errasynth/main/latest.json); v0.4.1+ reads https://errasynth.pages.dev/version.json. Keep version in step with site/facts.json: site/build.py fails if they drift. See docs/UPDATES.md."
 }

@@ -213,6 +213,24 @@ def build(check_only):
                 "release_state=public but source_assets is empty -- a public "
                 "page that offers binaries must also name their source")
 
+    # `latest.json` at the repo root is not generated any more, but v0.4.0's
+    # update check still fetches it from main (that build predates version.json
+    # and hardcodes raw.githubusercontent.com/.../main/latest.json).  Guard it
+    # here so a release cannot leave the oldest installed copy announcing the
+    # version it happened to see last.
+    legacy_update = os.path.join(ROOT, "latest.json")
+    if os.path.exists(legacy_update):
+        try:
+            legacy = json.load(open(legacy_update, encoding="utf-8"))
+        except ValueError as exc:
+            problems.append(f"latest.json is not JSON: {exc}")
+        else:
+            if str(legacy.get("version", "")).strip() != str(facts["version"]):
+                problems.append(
+                    f"latest.json version={legacy.get('version')!r} but "
+                    f"facts.json version={facts['version']!r} -- v0.4.0's "
+                    f"update check reads latest.json from main")
+
     # Download mirrors are prepended verbatim to a GitHub asset URL, so a typo
     # is a dead download button that only shows up for Chinese-language
     # visitors.  Only the bare prefix shape is allowed: https, a host, and a

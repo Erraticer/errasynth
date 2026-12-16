@@ -55,8 +55,11 @@
 - 超时 `kTimeoutMs = 8000`，每个地址各自计时。冷启动那 8.7 s 会超时，这是**故意**的取舍：
   超时之后下一次是用户自己点的重试，而每次启动都盯着 `CHECKING` 十秒才是 bug。真出现在
   野外的冷启动频繁，把这个数提到 10000 —— 别往下调。
-- jsDelivr 那条已经移除。它本来是仓库根 `latest.json` 的镜像；现在版本号只有
-  `version.json` 一处，少一份副本就少一处会漂移的地方。
+- jsDelivr 那条已经移除。仓库根 `latest.json` 仍保留，但**只为 v0.4.0 的检查更新**：
+  那一版的二进制把主源硬编码成 `raw.githubusercontent.com/Erraticer/errasynth/main/latest.json`
+  （v0.4.1 起才是 `version.json`）。所以它是历史遗留的第二个版本号位置，`site/build.py`
+  会核对它与 `facts.json` 一致，发版时两处一起改 —— 否则 v0.4.0 的检查更新会一直报旧版本
+  （2026-12-16 实测它停在 0.4.1，已补到 0.4.3）。
 
 **一个必须记住的坑**：Cloudflare Pages 对**任何不存在的路径**都回 `200 + index.html`
 （实测 `/nonsense-xyz` 拿到的就是首页）。所以「文件在不在」不能看状态码 —— `version.json`
@@ -84,7 +87,8 @@ https://errasynth.pages.dev/version.json
 `deploy.py` 的三条断言（任一不过就不产出 `_dist`）：文件必须存在；`version` 必须等于
 `facts.json` 的版本；`url` 必须是绝对 `https://`。
 
-**发新版本时**：改 `facts.json` 的 `version` → 打包（安装包名里要带同一个版本号）→
+**发新版本时**：改 `facts.json` 的 `version`，并把仓库根 `latest.json` 的 `version` 一起改
+（后者只为 v0.4.0 旧客户端；漏改 `build.py` 会直接失败）→ 打包（安装包名里要带同一个版本号）→
 `python site/build.py` → `python site/deploy.py --root beta` → 上传。三者任一处没跟上，
 `build.py` / `deploy.py` 会直接失败，不会把不一致的东西发出去。
 
