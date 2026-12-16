@@ -152,7 +152,9 @@ shipped: clone the tag and apply this patch.
 predated the `juce_String.cpp` commit (`2026-12-06`), so it covered 2 of 3
 files; applying it produced a tree whose non-ASCII handling differed from the
 binaries that were shipped. Regenerated 2026-12-13, sha256 `9b3fd50e…`. Anything
-built from a patch older than that is not the build that was released.
+built from a patch older than that is not the build that was released. The stale
+copy is the one inside the `v0.4.0` and `v0.4.1` tags; if you rebuild either of
+those tags, use this patch (from `v0.4.2` on) instead of the tag's own copy.
 
 ```bash
 git clone --depth 1 --branch 8.0.6 https://github.com/juce-framework/JUCE.git JUCE
