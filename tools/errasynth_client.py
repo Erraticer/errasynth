@@ -1161,9 +1161,13 @@ class Client:
         `units`, and `start` wins over `step`.
 
         A note may be {"start","pitch","velocity","length"} or
-        [start, pitch, velocity, length]. Fields out of range are clamped, and a
-        note past the (clamped) pattern length is dropped - the plugin is the
-        one that decides, not the caller.
+        [start, pitch, velocity, length]. Fields out of range are clamped.
+        `length` runs 1..1024 steps / 1..24576 ticks (64 bars) and defaults to
+        64 steps (4 bars); when it is omitted the pattern grows to fit the last
+        note (an empty pattern keeps the default). A pattern holds at most 2048
+        notes. The reply's `droppedOver` counts notes dropped for starting at or
+        past the final length and `droppedFull` counts notes the capacity
+        refused - the plugin is the one that decides, not the caller.
         """
         request: dict = {"cmd": "pattern", "action": "set", "units": units}
         if notes is not None:

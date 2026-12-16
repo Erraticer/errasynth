@@ -1325,14 +1325,19 @@ TOOLS = [
                                          "mean. \"steps\" (default) = sixteenth notes; \"ticks\" = "
                                          "96 to the quarter note, what action=get returns"},
                 "notes": {"type": "array",
-                          "description": "for action=set: the whole pattern. Each note is "
-                                         "{start, pitch, velocity, length} or [start, pitch, "
-                                         "velocity, length], in `units`. Notes past the pattern "
-                                         "length are dropped and out-of-range values are clamped.",
+                          "description": "for action=set: the whole pattern (up to 2048 notes). "
+                                         "Each note is {start, pitch, velocity, length} or "
+                                         "[start, pitch, velocity, length], in `units`. "
+                                         "Out-of-range values are clamped; notes starting at or "
+                                         "past the pattern length are dropped and counted in "
+                                         "`droppedOver`; notes beyond the 2048-note capacity are "
+                                         "counted in `droppedFull`.",
                           "items": {"type": ["object", "array"]}},
                 "length": {"type": "integer",
                            "description": "for action=set: pattern length in `units` "
-                                          "(steps 1-32, or ticks 1-768; default one bar)"},
+                                          "(steps 1-1024, or ticks 1-24576; up to 64 bars). "
+                                          "Default 64 steps (4 bars); when omitted the pattern "
+                                          "grows to fit the last note."},
                 "swing": {"type": "number",
                           "description": "for action=set: 0 = straight, up to 1 = the off-beats a half step late"},
                 "data": {"type": "string",
