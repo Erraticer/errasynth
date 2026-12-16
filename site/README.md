@@ -1,5 +1,14 @@
 # site/ — 产品网站
 
+> **2026-12-16 第六轮：中文界面加备用中转链接**。
+> - **起因**：`ghfast.top` 偶尔会整段返回 403（短时连续请求触发限流），中文页面只有这一个
+>   前缀的链接可走；`download_mirrors` 里原本排第二的 `hk.gh-proxy.com` 页面根本引不到。
+> - **做法**：`build.py` 新增 `SYNTH_URL_ALT` / `FX_URL_ALT` / `SOURCE_URL_ALT` /
+>   `VITAL_SOURCE_URL_ALT`（= 第二个前缀 + 原资产 URL；只配一个前缀时退回 GitHub 原地址）；
+>   模板只在中文提示行后追加「中转挂了？备用中转：合成器 · FX · 项目源码 · vital 源码」，
+>   英文页不动（英文界面本来就直连 GitHub，且有主中转链接）。**只加链接，不写自动 fallback**。
+> - 校验：`build.py --check` → 0；生成物中四个备用链接都指向 `hk.gh-proxy.com/https://github.com/...`。
+
 > **2026-12-15 第五轮：下载按界面语言分流（中文走中转，英文直连 GitHub）**。
 > - **起因**：国内直连 GitHub 的 Release 资产实测 25 s 收到 0 字节（302 后卡在
 >   `objects.githubusercontent.com`），站内页面本身 1.1–1.6 s 正常。0.4.2 之后下载区是纯直链，

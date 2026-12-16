@@ -363,10 +363,19 @@ def build(check_only):
     mirror_prefixes = [m for m in (facts.get("download_mirrors") or []) if m]
     def mirrored(u):
         return mirror_prefixes[0] + u if mirror_prefixes and u else u
+    # The second prefix is only a fallback link printed beside the main one on
+    # the Chinese page (`*_URL_ALT`).  With a single prefix configured there is
+    # nothing else to offer, so the fallback stays on the GitHub URL itself.
+    def alternated(u):
+        return mirror_prefixes[1] + u if len(mirror_prefixes) > 1 and u else u
     synth_url_cn = mirrored(synth_url)
     fx_url_cn = mirrored(fx_url)
     source_url_cn = mirrored(source_url)
     vital_source_url_cn = mirrored(vital_source_url)
+    synth_url_alt = alternated(synth_url)
+    fx_url_alt = alternated(fx_url)
+    source_url_alt = alternated(source_url)
+    vital_source_url_alt = alternated(vital_source_url)
 
     # The one file the update check reads.  Generated here for the same reason
     # every other number is: `version` has to be the version of the package that
@@ -404,6 +413,10 @@ def build(check_only):
         "FX_URL_CN": fx_url_cn,
         "SOURCE_URL_CN": source_url_cn,
         "VITAL_SOURCE_URL_CN": vital_source_url_cn,
+        "SYNTH_URL_ALT": synth_url_alt,
+        "FX_URL_ALT": fx_url_alt,
+        "SOURCE_URL_ALT": source_url_alt,
+        "VITAL_SOURCE_URL_ALT": vital_source_url_alt,
         "SOURCE_ZH": src_zh,
         "SOURCE_EN": src_en,
         "SOURCE_LI": src_li,
