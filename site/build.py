@@ -354,7 +354,7 @@ def build(check_only):
     vital_source_url = asset_url(source_assets[1]) if len(source_assets) > 1 else ""
 
     # The Chinese page points downloads at a mirror prefix glued in front of
-    # the same GitHub asset URL (`https://ghfast.top/https://github.com/...`);
+    # the same GitHub asset URL (`https://hk.gh-proxy.com/https://github.com/...`);
     # the English page keeps GitHub itself.  Language is the visitor's own
     # explicit choice, not a guessed region.  Only the first prefix is used, so
     # there is exactly one link per file; `download_mirrors` is a list so a

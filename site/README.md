@@ -1,5 +1,16 @@
 # site/ — 产品网站
 
+> **2026-12-16 第七轮：主中转 ghfast.top 域名失效，换 hk.gh-proxy.com**。
+> - **起因**：`ghfast.top` 三个公共 DNS（223.5.5.5 / 119.29.29.29 / 8.8.8.8）全部 NXDOMAIN，
+>   域名已不可解析；中文界面主下载按钮原先全指向它。
+> - **做法**：只改 `facts.json` 的 `download_mirrors` 顺序 —— 主位 `hk.gh-proxy.com`
+>   （302 → hk.gh-proxy.org，`-r 0-511` 实测 206 / 512 B），备用位 `ghproxy.net`
+>   （本次实测 206 / 512 B）；`ghfast.top` 从列表移除。模板与 `build.py` 未动。
+> - 校验：`build.py --check` → 0；生成物里 0 处 `ghfast.top`，中文主链接 = `hk.gh-proxy.com` 前缀 ×4，
+>   备用链接 = `ghproxy.net` 前缀 ×4。
+
+# site/ — 产品网站
+
 > **2026-12-16 第六轮：中文界面加备用中转链接**。
 > - **起因**：`ghfast.top` 偶尔会整段返回 403（短时连续请求触发限流），中文页面只有这一个
 >   前缀的链接可走；`download_mirrors` 里原本排第二的 `hk.gh-proxy.com` 页面根本引不到。

@@ -44,10 +44,10 @@
   "_release_tag_comment": "public 档的下载区把每个文件链到 GitHub Release 的资产上，不是链到仓库首页。Release 的 tag 必须与 version 对得上（build.py 会挡），资产名必须是 Release 上的真名 —— 那两个源码包由 scripts/pack-vital-source.sh 与 git archive 产出，命名规则是 errasynth-source-<ver>.tar.gz / errasynth-vital-source-<ver>.tar.gz，2026-12-13 按 api.github.com 的资产列表核过。发新版时这三处一起改：version、installer_override、release_tag + source_assets。",
 
   "download_mirrors": [
-    "https://ghfast.top/",
-    "https://hk.gh-proxy.com/"
+    "https://hk.gh-proxy.com/",
+    "https://ghproxy.net/"
   ],
-  "_download_mirrors_comment": "下载加速中转的前缀，按优先级排，页面只用第一个（列表是为了换挂掉的域名时只改上面一行）。用法是前缀直接接在 GitHub 资产 URL 前面（<prefix>https://github.com/...）：中文界面把两个安装包和两个源码包的 href 换成中转，英文界面保持直连 GitHub —— 语言是用户自己选的显式信号，不做地域猜测（CF-IPCountry 只看边缘节点，国内流量落港/新会被误判）。英文路径始终是 HTML 里的默认 href，JS 关掉也还能下 GitHub。前缀必须 https、以 / 结尾、不带路径（build.py 会挡）。2026-12-14 从本机实测：直连资产 25 s 收到 0 字节；ghfast.top 整包 38,516,421 B / 318 KB/s / 2 min 01 s 下完且 sha256 与 GitHub 的 digest 一致；hk.gh-proxy.com 取样 402 KB/s；ghproxy.net、gh.llkk.cc 不可用。这些中转是第三方、能看到全部流量，所以页面两个界面都留了跳到另一条通道的链接，并写明下完要对 md5 / sha256。读者多数在 QQ 群（1098376974）。",
+  "_download_mirrors_comment": "下载加速中转的前缀，按优先级排，页面只用第一个（列表是为了换挂掉的域名时只改上面一行）。用法是前缀直接接在 GitHub 资产 URL 前面（<prefix>https://github.com/...）：中文界面把两个安装包和两个源码包的 href 换成中转，英文界面保持直连 GitHub —— 语言是用户自己选的显式信号，不做地域猜测（CF-IPCountry 只看边缘节点，国内流量落港/新会被误判）。英文路径始终是 HTML 里的默认 href，JS 关掉也还能下 GitHub。前缀必须 https、以 / 结尾、不带路径（build.py 会挡）。2026-12-14 从本机实测：直连资产 25 s 收到 0 字节；ghfast.top 整包 38,516,421 B / 318 KB/s / 2 min 01 s 下完且 sha256 与 GitHub 的 digest 一致；hk.gh-proxy.com 取样 402 KB/s；ghproxy.net、gh.llkk.cc 不可用。**2026-12-16 傍晚复测：ghfast.top 已 NXDOMAIN（阿里 / DNSPod / Google DNS 全都不解析），从主位撤下；hk.gh-proxy.com 仍可用（302 → hk.gh-proxy.org → 206 / 1 KB 取样成功），提为主位；备用位换成 ghproxy.net（本次 -r 0-511 实测 206，取样 512 B），gh-proxy.com 本次也 206 但和 hk.gh-proxy.com 疑似同一家，没排进来；gh.llkk.cc、ghproxy.cc、mirror.ghproxy.com 本次仍不可用。** 这些中转是第三方、能看到全部流量，所以页面两个界面都留了跳到另一条通道的链接，并写明下完要对 md5 / sha256。读者多数在 QQ 群（1098376974）。",
 
   "beta": {
     "_comment": "内测渠道。包不发在网站上，发在这个群里 —— 所以 channel/group 是页面 CTA 的唯一来源。build.py 会挡住非数字群号，也会挡住 macOS 格式里出现 VST2（README：Apple 端走 VST3 + AU，同时也把 Steinberg 的头文件挡在包外）。",
