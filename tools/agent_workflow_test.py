@@ -32,6 +32,12 @@ def legacy():
             assert e.code == "BAD_ARGUMENT"
         else:
             raise AssertionError("an ambiguous write passed validation")
+    try:
+        mcp.tool_wave_frame(dict(op="set", instance="pid:123", oscillator=1, position=0, morph="hold"))
+    except es.ErraSynthError as e:
+        assert e.code == "BAD_ARGUMENT"
+    else:
+        raise AssertionError("an unpinned frame write passed validation")
     print("PASS capped legacy search and write guards")
 
 
@@ -84,6 +90,60 @@ def test(probe, server, query):
     assert call("undo", action="redo")["changed"]
     assert call("wavetable")["oscillators"][0] == generated["readback"]
     print("PASS ranked search, generation validation, undo and redo")
+
+    def frame(position, op="get", **kwargs):
+        return call("wave_frame", oscillator=1, position=position, op=op, **kwargs)
+
+    base = frame(0, includeSamples=True)
+    assert len(base["samples"]) == 2048 and len(base["positions"]) == 16
+    assert 128 not in base["positions"]
+    rev = base["revision"]
+    for invalid in [{"partials": [{"bin": 1024, "amplitude": 1}]},
+                    {"partials": [{"bin": 1, "phaseDeg": 181}]},
+                    {"partials": [{"bin": 1, "phaseDeg": 0}]*2},
+                    {"samples": [1]}, {"insert": True}, {"morph": "unknown"}]:
+        reject("wave_frame", op="set", oscillator=1, position=0, revision=rev, **invalid)
+    reject("wave_frame", op="set", oscillator=1, position=128, revision=rev, samples=base["samples"])
+    reject("wave_frame", op="set", oscillator=1, position=0, morph="time")
+    edits = dict(insert=True, partials=[{"bin": 2, "amplitude": 0.25, "phaseDeg": 90}], morph="time")
+    original_mid = frame(128)
+    preview = frame(128, "preview", **edits)
+    assert frame(128) == original_mid and not preview["applied"]
+    assert call("wavetable")["oscillators"][0] == generated["readback"]
+    time.sleep(0.35)
+    written = frame(128, "set", revision=rev, **edits)
+    mid = frame(128)
+    assert mid["isKeyframe"] and mid["positions"] == written["positions"]
+    assert written["revision"] == mid["revision"] != rev
+    assert mid["spectrum"] == preview["spectrum"] and mid["morph"] == "time"
+    assert abs(mid["spectrum"][1]["amplitude"] - 0.25) < 1e-5
+    assert abs(mid["spectrum"][1]["phaseDeg"] - 90) < 1e-4
+    assert abs(mid["spectrum"][0]["amplitude"] - original_mid["spectrum"][0]["amplitude"]) < 1e-5
+    assert frame(0, includeSamples=True)["samples"] == base["samples"]
+    reject("wave_frame", op="set", oscillator=1, position=0, revision=rev, morph="hold")
+    assert frame(128) == mid
+    changed = call("wavetable")["oscillators"]
+    assert changed[0] != generated["readback"] and changed[1:] == before[1:]
+    time.sleep(0.35)
+    assert call("undo", action="undo")["changed"]
+    assert call("wavetable")["oscillators"][0] == generated["readback"]
+    assert call("undo", action="redo")["changed"]
+    assert call("wavetable")["oscillators"] == changed
+    with tempfile.TemporaryDirectory() as tmp:
+        path = str(Path(tmp) / "edited.errasynth")
+        c.save_preset(path)
+        phase = frame(128, "set", revision=frame(128)["revision"], partials=[{"bin": 2, "phaseDeg": -45}])
+        assert abs(phase["spectrum"][1]["amplitude"] - 0.25) < 1e-5
+        assert abs(frame(128)["spectrum"][1]["phaseDeg"] + 45) < 1e-4
+        c.import_preset(path)
+        assert frame(128) == mid
+        assert call("wavetable")["oscillators"] == changed
+    held = frame(128, "set", revision=frame(128)["revision"], morph="hold")
+    assert frame(129)["spectrum"] == mid["spectrum"]
+    replaced = frame(128, "set", revision=held["revision"], samples=base["samples"], morph="spectral")
+    assert replaced["morph"] == "spectral"
+    assert frame(128, includeSamples=True)["samples"] == base["samples"]
+    print("PASS source frames, preview, stale revisions, partials, phase, morph, undo and redo")
 
     curve = [[0, 0], [0.25, 1, -3], [1, 0]]
     original = call("lfo_shape", lfo=2)

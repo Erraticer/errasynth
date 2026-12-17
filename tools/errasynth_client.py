@@ -1046,6 +1046,19 @@ class Client:
             result["scope"] = "Only first 300 paths searched. Narrow path to a subfolder."
         return result
 
+    def wave_frame(self, oscillator, position, op="get", **options):
+        """Inspect, preview or set one Wave Source position. Use the returned revision for set."""
+        if type(oscillator) is not int or oscillator not in (1, 2, 3):
+            raise ErraSynthError("oscillator must be 1..3", "BAD_ARGUMENT")
+        if not self.hello().get("capabilities", {}).get("waveFrame"):
+            raise ErraSynthError("this plugin cannot edit wave frames", "UNSUPPORTED")
+        allowed = {"group", "revision", "insert", "morph", "firstBin", "bins",
+                   "includeSamples", "samples", "partials"}
+        if options.keys() - allowed:
+            raise ErraSynthError("unexpected wave_frame option", "BAD_ARGUMENT")
+        return self.call(cmd="library", action="wavetable_frame", slot=oscillator-1,
+                         position=position, op=op, **options)
+
     def generate_harmonics(self, oscillator, harmonics, end_harmonics=None, frames=None, name=None):
         """Replace OSC 1..3 using sine weights. A second spectrum creates a morph."""
         if type(oscillator) is not int or oscillator not in (1, 2, 3):

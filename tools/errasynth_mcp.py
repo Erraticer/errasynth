@@ -30,6 +30,7 @@ Tools
   analyze_preset             offline-render it and read back level / spectrum / stereo
   export_result              render once and write wav + preset + sidecar (portable)
   wavetable                  search, rank, generate, replace and verify OSC 1-3 tables
+  wave_frame                 inspect and edit wavetable keyframes and morph mode
   lfo_shape                  read, preview or set LFO points (separate from routing)
   library                    the four on-disk libraries: browse, load and save tables
   sample                     measure an audio file, or cut it into a playable zone kit
@@ -331,6 +332,8 @@ def tool_get_status(args: dict) -> str:
         "nativeListen": caps.get("listen", "audioListeners" in info),
         "tableReadback": bool(caps.get("wavetableStatus")),
     }
+    if caps.get("waveFrame"):
+        info["guide"]["edit"] = "wave_frame get position=0, preview partials, then set with revision."
     if caps.get("waveRank"):
         info["guide"]["search"] = "wavetable search rank=bright, dark or moving compares waveform spectra."
     if caps.get("harmonics"):
@@ -472,6 +475,16 @@ def tool_export(args: dict) -> str:
     # render is real and worth keeping, so this is reported rather than thrown
     # away. The agent sees the three paths and which one is missing.
     return _as_text(reply)
+
+
+def tool_wave_frame(args: dict) -> str:
+    opts = dict(args)
+    target = opts.pop("instance", None)
+    if opts.get("op") == "set" and (not isinstance(target, str) or parse_instance_spec(target)[0] != "port"):
+        raise osx.ErraSynthError("pin instance='port:...' before writing", "BAD_ARGUMENT")
+    _require(opts, "position")
+    _require(opts, "oscillator")
+    return _as_text(get_client(target).wave_frame(**opts))
 
 
 def tool_lfo_shape(args: dict) -> str:
@@ -1165,6 +1178,39 @@ TOOLS = [
         "handler": tool_export,
     },
     {
+        "name": "wave_frame",
+        "description": "Edit a Wave Source before modifiers. Pin instance='port:...'. get at timeline "
+                       "position 0..255 lists keyframe positions, revision and sine spectrum. "
+                       "preview or set partials=[{bin:2,amplitude:0.3,phaseDeg:90}] (omitted fields "
+                       "preserved), or replace 2048 samples. Use insert=true only between/outside keys. "
+                       "morph changes interpolation for the whole group. Preview describes source edits "
+                       "with current positions, not audio. set requires revision from get or preview. "
+                       "Read back the edited position and nearby interpolated positions.",
+        "inputSchema": {"type": "object", "additionalProperties": False,
+                        "required": ["oscillator", "position"], "properties": {
+            "oscillator": {"type": "integer", "minimum": 1, "maximum": 3},
+            "position": {"type": "integer", "minimum": 0, "maximum": 255},
+            "group": {"type": "integer", "minimum": 1, "maximum": 256, "default": 1},
+            "op": {"type": "string", "enum": ["get", "preview", "set"]},
+            "revision": {"type": "string"},
+            "insert": {"type": "boolean"},
+            "morph": {"type": "string", "enum": ["hold", "time", "spectral"],
+                      "description": "hold, linear time-domain or linear spectral interpolation"},
+            "firstBin": {"type": "integer", "minimum": 1, "maximum": 1023},
+            "bins": {"type": "integer", "minimum": 1, "maximum": 128, "default": 12},
+            "includeSamples": {"type": "boolean", "default": False},
+            "samples": {"type": "array", "minItems": 2048, "maxItems": 2048,
+                        "items": {"type": "number", "minimum": -1, "maximum": 1}},
+            "partials": {"type": "array", "minItems": 1, "maxItems": 128,
+                         "items": {"type": "object", "additionalProperties": False,
+                                   "required": ["bin"], "properties": {
+                "bin": {"type": "integer", "minimum": 1, "maximum": 1023},
+                "amplitude": {"type": "number", "minimum": 0, "maximum": 2},
+                "phaseDeg": {"type": "number", "minimum": -180, "maximum": 180}}}},
+        }},
+        "handler": tool_wave_frame,
+    },
+    {
         "name": "lfo_shape",
         "description": "LFO curve, separate from connect_modulation. get reads, preview evaluates "
                        "33 levels without writing, set replaces the curve (pin instance=port:...). "
@@ -1703,7 +1749,7 @@ for _tool in TOOLS:
 # Optional discovery profile for hosts with limited tool context. This changes
 # the catalogue, not permissions. The independent hearing gate always applies.
 SOUND_TOOLS = (
-    "list_instances", "get_status", "wavetable", "lfo_shape", "list_parameters", "get_parameter",
+    "list_instances", "get_status", "wavetable", "wave_frame", "lfo_shape", "list_parameters", "get_parameter",
     "set_parameters", "list_modulation_connections", "connect_modulation", "set_modulation",
     "disconnect_modulation", "play_note", "all_notes_off", "analyze_preset", "listen",
     "save_preset", "import_preset", "pattern", "undo", "watch",
@@ -1763,7 +1809,8 @@ def handle(message: dict):
                     "Start with list_instances, then get_status(instance='port:...') for the patch "
                     "and workflow. Pin that same port on every call; DAW instances may share a PID. "
                     "If ambiguous stay read-only. For oscillator material use wavetable search then "
-                    "load with oscillator 1..3, or generate from harmonics if available. Preview "
+                    "load with oscillator 1..3, or generate from harmonics if available. Use wave_frame get, "
+                    "preview and set with revision for keyframe and morph edits. Preview "
                     "lfo_shape then connect_modulation to osc_1_wave_frame for motion. "
                     "Back up preset and pattern separately before editing. watch reports controls; "
                     "analyze_preset measures offline audio; listen, when listed, captures live output."

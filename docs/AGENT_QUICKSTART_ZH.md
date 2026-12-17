@@ -4,7 +4,7 @@
 
 ## 推荐配置
 
-在 MCP 服务的环境变量中设置 ERRASYNTH_PROFILE=sound，重启服务后即可使用音色设计工具集。文本模型默认只看到 19 个工具，前三个是 list_instances、get_status、wavetable。删除该变量可恢复全量工具。该选项只精简工具发现列表，不改变访问权限。
+在 MCP 服务的环境变量中设置 ERRASYNTH_PROFILE=sound，重启服务后即可使用音色设计工具集。文本模型默认只看到 20 个工具，前三个是 list_instances、get_status、wavetable。删除该变量可恢复全量工具。该选项只精简工具发现列表，不改变访问权限。
 
 ## 可复制的首轮提示
 
@@ -60,6 +60,30 @@ list_modulation_connections(instance=T)
 harmonics 从基频开始，最多 128 项，每项取 −1 到 1。省略 endHarmonics 可创建静态表。渐变表支持 2–256 个源关键帧。验证时可先在没有位置调制的情况下将 osc_1_wave_frame 依次设为 0、128、255，用同一音符测量。再按上一节接线，已有同一路由时用 set_modulation 调整。
 
 LFO 1–8 支持 2–100 个点，格式为 [相位, 电平, 可选的出段曲率]。相位从 0 严格递增到 1，电平从 0 到 1，曲率从 −20 到 20。preview 只返回预览数据，可先检查 33 个采样值。确认后才用 set 写入。最后另存预设并回读。
+
+## 用 wave_frame 编辑已有波表
+
+先看 get_status 是否提供 waveFrame。下例使用已备份的 OSC 1，T 是固定的实例端口。position 是 0–255 的时间轴位置。group 从 1 开始。每次只编辑一个组的 Wave Source，保留其余组和后续处理器。File Source 和 Line Source 暂不支持。
+
+~~~text
+R = wave_frame(instance=T, oscillator=1, position=128)
+P = wave_frame(instance=T, oscillator=1, position=128, op="preview", revision=R.revision, insert=!R.isKeyframe, partials=[{"bin":2,"amplitude":0.25,"phaseDeg":90}])
+wave_frame(instance=T, oscillator=1, position=128, op="set", revision=P.revision, insert=!R.isKeyframe, partials=[{"bin":2,"amplitude":0.25,"phaseDeg":90}])
+wave_frame(instance=T, oscillator=1, position=128)
+~~~
+
+这是伪代码。把 !R.isKeyframe 换成实际布尔值，已有关键帧填 false，新增填 true。preview 显示拟写入的源频谱，positions 和 isKeyframe 仍描述当前时间轴。set 重新提交相同编辑内容。遇到版本冲突时先读回并检查变化，避免直接重试覆盖用户修改。
+
+- bin 从基频 1 到 1023，幅度 0–2，正弦参考相位 −180° 到 180°。省略幅度或相位即可保留另一项。每次最多改 128 个不同谐波。无明显能量的分量相位按 0 处理。编辑后源峰值超过 2 会被拒绝。
+- 默认读前 12 个谐波。用 firstBin 和 bins 指定频段。脚本可用 includeSamples=true 获取完整周期，或用 samples 写入 2048 个 −1 到 1 的采样点。samples 和 partials 互斥。源峰值可能超过 1，回写前检查范围。模型通常只需读取频谱。
+- morph 改变整组插值。hold 保持前一帧，time 做时域线性插值，spectral 做频域插值。显式选择模式会替换原来的三次插值设置。只改插值时选择已有关键帧。要验证变化，写入后在两个关键帧之间取样。预览只报告拟设置的模式和当前选定的源帧。
+- 波形读数取自处理器和归一化之前。用 wavetable 的 status 核对最终 renderId，再用 analyze_preset 检查音频输出。
+
+## 没有听觉能力时如何使用反馈
+
+先约定可测目标。对于“增大第二谐波”，优先检查源帧对应的 bin。对于“输出更亮”，固定音高、力度、时长和波表位置后比较频谱重心，同时报告 RMS 和峰值差。不要把电平提高直接当作音色改善。
+
+每个条件重复测量，若变化与自然波动相当就报告无法判断。对于扫表、随机相位、长释放或节奏音色，增加多个音高、位置和时长。需要评价音乐性、风格或在混音中的表现时，保留 A/B 版本供人试听。具备音频输入的模型可补充描述，但不应自动覆盖原预设。
 
 ## 连接方法
 

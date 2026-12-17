@@ -134,7 +134,7 @@ osc_1_wave_frame and check the route. Search returns at most 8 items by
 default. Follow nextOffset and treat a null total as unknown on older builds.
 
 
-`tools/errasynth_mcp.py` exposes the same thing as 38 registered tools, so an MCP-capable
+`tools/errasynth_mcp.py` exposes the same thing as 39 registered tools, so an MCP-capable
 agent can call them directly instead of shelling out. The list below is the whole
 registry — it said 18 for two releases after the count had grown, which is the same
 kind of drift that makes an agent skip a tool it was never told about.
@@ -148,6 +148,7 @@ only when the server is started with `ERRASYNTH_HEARING=1` (see the hearing loop
 | `list_instances` | every running instance (standalone, and each DAW instance) with pid, port and preset |
 | `get_status` | identity, patch overview, capabilities and next steps |
 | `wavetable` | status, search by path or rank (bright, dark, moving), load, generate from harmonics, verify and save. Writes require an explicit port and OSC 1..3 |
+| `wave_frame` | get, preview or set a Wave Source at position 0..255. Patch sine partials or replace 2048 samples. Set group interpolation with morph=hold/time/spectral. Writes require a pinned port and current source revision. |
 | `lfo_shape` | get, preview or set 2..100 points on LFO 1..8. Use [phase, level, optional power]. Pin the port to write. Routing is separate |
 | `list_parameters` | the control surface with ranges, units, enum labels and values |
 | `get_parameter` / `set_parameter` / `set_parameters` | read and write |

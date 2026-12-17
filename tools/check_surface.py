@@ -76,7 +76,7 @@ COVERAGE = {
     "analyze":     (["analyze_preset"], ["analyze"]),
     "export":      (["export_result"], ["export"]),
     "page":        (["page"], ["page"]),
-    "library":     (["library", "wavetable"], ["library"]),
+    "library":     (["library", "wavetable", "wave_frame"], ["library"]),
     "sample":      (["sample"], ["sample"]),
     "watch":       (["watch"], ["watch"]),
     "listen":      (["listen"], ["listen"]),

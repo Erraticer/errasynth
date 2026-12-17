@@ -31,7 +31,7 @@
 #include "synth_types.h"
 #include "sound_engine.h"
 #include "wavetable.h"
-#include "Audio/WaveDesign.h"
+#include "Audio/WaveFrameEdit.h"
 #include "synth_gui_interface.h"
 
 #include <algorithm>
@@ -60,6 +60,107 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
         //  which folder it is. The original spelling still goes back in the
         //  error, so a real typo is reported as the caller typed it.
         const juce::String lib (library);
+
+        if (action == "wavetable_frame")
+        {
+            using wave_design::integer;
+            if (! integer (request.value ("slot", Json()), 0, 2)
+                || ! integer (request.value ("position", Json()), 0, 255)
+                || ! integer (request.value ("group", Json (1)), 1, 256)
+                || ! integer (request.value ("firstBin", Json (1)), 1, 1023)
+                || ! integer (request.value ("bins", Json (12)), 1, 128)
+                || (request.count ("includeSamples") && ! request.at ("includeSamples").is_boolean())
+                || (request.count ("insert") && ! request.at ("insert").is_boolean()))
+                return fail ("invalid slot, group, position, spectrum range or flags");
+            const int slot = request.at ("slot").get<int>(), group = request.value ("group", 1);
+            const int pos = request.at ("position").get<int>();
+            const auto op = request.value ("op", std::string ("get"));
+            const bool insert = request.value ("insert", false);
+            const bool change = request.count ("samples") || request.count ("partials") || insert;
+            const auto morph = request.value ("morph", std::string());
+            if ((op != "get" && op != "preview" && op != "set")
+                || ((op == "get") != (! change && ! request.count ("morph")))
+                || (request.count ("morph") && morph != "time" && morph != "spectral" && morph != "hold"))
+                return fail ("get reads only; preview/set need samples, partials, insert or morph=time|spectral|hold");
+            Json result;
+            std::string error;
+            if (! onMessageThread ([&] {
+                auto* creator = processor.engine().getWavetableCreator (slot);
+                if (! creator || group > creator->numGroups()) { error = "no such source group"; return; }
+                auto* g = creator->getGroup (group-1);
+                if (! g->numComponents() || g->getComponent (0)->getType() != WavetableComponentFactory::kWaveSource)
+                { error = "group needs a Wave Source; file and line sources are not flattened"; return; }
+                auto& source = *static_cast<WaveSource*> (g->getComponent (0));
+                if (! source.numFrames()) { error = "empty wave source"; return; }
+                auto id = wave_design::revision (source, slot, group);
+                if ((op == "set" || request.count ("revision")) && request.value ("revision", Json()) != id)
+                { error = "missing or stale revision; get the frame again"; return; }
+                int index = -1;
+                Json positions = Json::array();
+                for (int i = 0; i < source.numFrames(); ++i)
+                {
+                    int p = source.getKeyframe (i)->position();
+                    positions.push_back (p);
+                    if (p == pos) index = i;
+                }
+                if (change && insert != (index < 0))
+                { error = insert ? "position already occupied" : "interpolated position requires insert=true"; return; }
+                auto style = source.getInterpolationStyle();
+                auto mode = source.getInterpolationMode();
+                if (! morph.empty())
+                {
+                    style = morph == "hold" ? WavetableComponent::kNone : WavetableComponent::kLinear;
+                    mode = morph == "spectral" ? WaveSource::kFrequency : WaveSource::kTime;
+                }
+                wave_design::Frame data {};
+                if (index >= 0)
+                    std::copy_n (source.getWaveFrame (index)->time_domain, data.size(), data.begin());
+                else
+                {
+                    vital::WaveFrame temp;
+                    source.render (&temp, (float) pos);
+                    std::copy_n (temp.time_domain, data.size(), data.begin());
+                }
+                result = Json{{"oscillator",slot+1},{"group",group},{"groups",creator->numGroups()},
+                              {"position",pos},{"positions",positions},{"isKeyframe",index>=0},
+                              {"revision",id},{"applied",false},
+                              {"morph",style == WavetableComponent::kNone ? "hold" :
+                                  mode == WaveSource::kTime ? "time" : "spectral"},
+                              {"cubic",style == WavetableComponent::kCubic}};
+                if (index < 0 && ! morph.empty() && ! change)
+                { error = "select a keyframe for a morph-only change"; return; }
+                error = wave_design::spectrum (request, data, result);
+                if (! error.empty() || op != "set") return;
+
+                processor.beginUndoGesture();
+                const bool suspended = processor.isSuspended();
+                processor.suspendProcessing (true);
+                if (change)
+                {
+                    auto* key = insert ? static_cast<WaveSourceKeyframe*> (source.insertNewKeyframe (pos))
+                                       : source.getKeyframe (index);
+                    auto* frame = key->wave_frame();
+                    std::copy (data.begin(), data.end(), frame->time_domain);
+                    frame->toFrequencyDomain();
+                }
+                source.setInterpolationMode (mode);
+                source.setInterpolationStyle (style);
+                creator->render();
+                processor.suspendProcessing (suspended);
+                processor.endUndoGesture();
+                result["revision"] = wave_design::revision (source, slot, group);
+                result["applied"] = true;
+                if (insert)
+                {
+                    result["isKeyframe"] = true;
+                    result["positions"].push_back (pos);
+                    std::sort (result["positions"].begin(), result["positions"].end());
+                }
+                processor.refreshGui();
+            })) return fail ("wave frame timed out");
+            if (! error.empty()) return fail (error);
+            return reply (result, envelope);
+        }
 
         if (action == "wavetable_generate")
         {
@@ -771,7 +872,7 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
                          + " as a serum 1 fxp, serum 2 fxp or vital preset");
         }
 
-        return fail ("unknown library action (list | wavetables | wavetable_status | wavetable_generate | wavetable_load | "
+        return fail ("unknown library action (list | wavetables | wavetable_status | wavetable_frame | wavetable_generate | wavetable_load | "
                      "wavetable_save | preset_read)");
     }
 
