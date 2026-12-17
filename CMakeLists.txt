@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 set(CMAKE_CXX_STANDARD 17)
-project(ErraSynth VERSION 0.4.5)
+project(ErraSynth VERSION 0.4.6)
 
 if(NOT DEFINED ENV{JUCE_PATH})
     set(ENV{JUCE_PATH} "${CMAKE_CURRENT_SOURCE_DIR}/../JUCE")
@@ -126,6 +126,7 @@ juce_add_plugin(ErraSynth
 # list per target would drift the first time a file is added.
 set(ERRA_APP_SOURCES
     Source/PluginProcessor.cpp
+    Source/Audio/AudioAnalyzer.cpp
     Source/PluginEditor.cpp
     # loopback TCP interface so an external program / AI agent can drive every
     # engine control by name (see ControlServer.h for the wire format). The
@@ -1366,14 +1367,18 @@ if(ERRA_FX_PLUGIN)
     endif()
 endif()
 
-# Explicit headless regression target, excluded from release packages.
-add_executable(ErraReliabilityTest EXCLUDE_FROM_ALL tools/reliability_test.cpp)
-target_link_libraries(ErraReliabilityTest PRIVATE ErraSynth)
-target_include_directories(ErraReliabilityTest PRIVATE
-    "$<TARGET_PROPERTY:ErraSynth,INCLUDE_DIRECTORIES>")
-target_compile_definitions(ErraReliabilityTest PRIVATE
-    "$<TARGET_PROPERTY:ErraSynth,COMPILE_DEFINITIONS>")
-target_compile_options(ErraReliabilityTest PRIVATE ${ERRA_SYNTH_LAYER_OPTIONS})
+# Headless probes share the exact processor and compile flags of the synth.
+function(erra_processor_probe name source)
+    add_executable(${name} EXCLUDE_FROM_ALL ${source})
+    target_link_libraries(${name} PRIVATE ErraSynth)
+    target_include_directories(${name} PRIVATE
+        "$<TARGET_PROPERTY:ErraSynth,INCLUDE_DIRECTORIES>")
+    target_compile_definitions(${name} PRIVATE
+        "$<TARGET_PROPERTY:ErraSynth,COMPILE_DEFINITIONS>")
+    target_compile_options(${name} PRIVATE ${ERRA_SYNTH_LAYER_OPTIONS})
+endfunction()
+erra_processor_probe(ErraReliabilityTest tools/reliability_test.cpp)
+erra_processor_probe(ErraAudioBenchmark tools/audio_benchmark.cpp)
 
 # JUCE 8.0.6 tracks the icon but not the version metadata read by rcfile.
 if(WIN32)

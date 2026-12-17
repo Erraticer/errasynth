@@ -1,10 +1,7 @@
 #include "PluginProcessor.h"
 #include <cstdio>
 
-namespace erra_analysis
-{
-    juce::String analysisToJson (const juce::AudioBuffer<float>&, double, double, int, float);
-}
+#include "Audio/AudioAnalyzer.h"
 
 #define CHECK(x) do { if (!(x)) { std::fprintf (stderr, "FAIL line %d: %s\n", __LINE__, #x); return 1; } } while (0)
 
