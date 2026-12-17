@@ -250,7 +250,18 @@ tEnv = 0.030;                 // 包络跟随 30 ms（原来是一个旋钮，�
 bandRaw(i, x)  = x : fi.resonbp(fc(i), Q, 1.0 / Q);
 bandEnv(i, x)  = bandRaw(i, x) : an.amp_follower_ar(tEnv, tEnv * 2.0);
 // ★ 振荡器相位: os.phasor(1.0, f) 是 (period, freq)，首参不是频率（踩过）
-bandMove(i, x) = bandEnv(i, x) * sin(2.0 * ma.PI * os.phasor(1.0, ftarget(i)));
+// Fold the unchanged phasor to [-pi/2, pi/2]. Evaluating the odd
+// polynomial in WASM avoids 54 host sinf calls per sample per channel.
+carrier(p) = z * (1.0 + u * (-1.0/6.0 + u * (1.0/120.0
+                + u * (-1.0/5040.0 + u * (1.0/362880.0 - u/39916800.0)))))
+with {
+    t = 4.0 * p;
+    z = (ma.PI * 0.5) * min(t, max(2.0 - t, t - 4.0));
+    // Prevent wasm-i from lowering z*z to an imported powf(z,2).
+    // min is an identity on the folded interval, including both endpoints.
+    u = z * min(z, 2.0);
+};
+bandMove(i, x) = bandEnv(i, x) * carrier(os.phasor(1.0, ftarget(i)));
 // 范围外的带乘 0 ⇒ 不出声，但库仍然挂着（Faust 没有数据依赖的控制流，
 // 54 条滤波器照跑；实测这组本来只有 0.3 pp）。
 bandSig(i, x)  = select2(bitOf(pcNum(i)),
