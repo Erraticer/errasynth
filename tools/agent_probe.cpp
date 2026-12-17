@@ -2,6 +2,8 @@
 // editor, saved standalone state or DAW project. Stop automatically after 90s.
 #include "PluginProcessor.h"
 #include <cstdio>
+#include "sample_source.h"
+#include "usermod/wasm_module_chain.h"
 #if JUCE_WINDOWS
 #include "ui/AgentPanel.h"
 #include "ui/AiPage.h"
@@ -14,6 +16,24 @@ int main (int argc, char** argv)
     p->setRateAndBufferSizeDetails (48000, 256);
     p->prepareToPlay (48000, 256);
     if (! p->getControlPort()) return 1;
+    if (argc == 2 && juce::String (argv[1]) == "--complex")
+    {
+        std::vector<float> l (48000 * 8), r (l.size());
+        for (size_t i = 0; i < l.size(); ++i)
+        {
+            l[i] = 0.3f * std::sin (float (i) * 0.04f);
+            r[i] = 0.3f * std::sin (float (i) * 0.05f);
+        }
+        p->engine().getSample()->loadSample (l.data(), r.data(), (int) l.size(), 48000);
+        p->setControlValue ("sample_on", 1);
+        const auto wasm = juce::File (__FILE__).getParentDirectory().getParentDirectory()
+                          .getChildFile ("faust/out/lofi_tape/lofi_tape.wasm");
+        auto host = std::make_unique<errasynth::UserModuleHost>();
+        if (! host->loadFromFile (wasm.getFullPathName().toStdString(),
+                                  wasm.withFileExtension ("json").getFullPathName().toStdString())
+            || ! p->getUserModuleChain()
+            || p->getUserModuleChain()->addModule (std::move (host)) < 0) return 5;
+    }
    #if JUCE_WINDOWS
     if (argc == 2 && juce::String (argv[1]) == "--handoff")
     {

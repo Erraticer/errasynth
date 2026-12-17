@@ -66,7 +66,8 @@
 #include <cstdlib>
 #include <cstring>
 
-#include "Audio/OfflineEngine.h"
+#include "Audio/AnalysisSnapshot.h"
+#include "usermod/wasm_module_chain.h"
 #include "Audio/NoteReport.h"
 #include <mutex>
 
@@ -81,7 +82,15 @@ namespace
         std::mutex mutex;
         std::unique_ptr<erra_analysis::OfflineEngine> engine;
         juce::String owner;
-        int rate = 0;
+        erra_analysis::AnalysisSnapshot::Tables tables;
+        void clear()
+        {
+            engine.reset();
+            tables = {};
+            bankVersion = -1;
+            owner.clear();
+        }
+        int rate = 0, bankVersion = -1;
         double lastUse = 0;
     };
     OfflineCache cache;
@@ -90,10 +99,10 @@ namespace
 void ControlServer::expireOfflineEngine (bool closing)
 {
     std::unique_lock<std::mutex> lease (cache.mutex, std::try_to_lock);
-    if (! lease || ! cache.engine) return;
+    if (! lease || cache.owner.isEmpty()) return;
     if (closing ? cache.owner == instanceId()
                 : juce::Time::getMillisecondCounterHiRes() - cache.lastUse >= 15000)
-        cache.engine.reset();
+        cache.clear();
 }
 
 juce::String ControlServer::handleAnalyze (const Json& request, const Json& envelope)
@@ -132,7 +141,12 @@ juce::String ControlServer::handleAnalyze (const Json& request, const Json& enve
         std::unique_lock<std::mutex> lease (cache.mutex, std::try_to_lock);
         if (! lease) return fail ("offline renderer busy", "PATCH_BUSY");
 
-        Json state;
+        // Retain scratch capacity only for this instance and lease.
+        if (cache.owner != instanceId()) cache.clear();
+        cache.owner = instanceId();
+        cache.lastUse = juce::Time::getMillisecondCounterHiRes();
+        erra_analysis::AnalysisSnapshot state (cache.tables);
+        int excludedModules = 0;
         juce::String name;
         int rate = 0, channels = 0;
         double bpm = 0, captureMs = 0;
@@ -146,11 +160,12 @@ juce::String ControlServer::handleAnalyze (const Json& request, const Json& enve
             if (bpm <= 0) bpm = processor.internalBpm();
             auto& engine = processor.engine();
             name = engine.getPresetName();
-            state = LoadSave::stateToJson (&engine, processor.getCallbackLock());
-            state["tuning"] = engine.getTuning()->stateToJson();
+            if (auto* chain = processor.getUserModuleChain()) excludedModules = chain->activeModuleCount();
+            const bool same = cache.engine && cache.owner == instanceId() && cache.rate == rate;
+            state.capture (engine, same ? cache.bankVersion : -1);
             captureMs = juce::Time::getMillisecondCounterHiRes() - began;
         })) return fail ("offline snapshot cancelled");
-        if (state.is_null() || rate <= 0 || channels < 1)
+        if (! state.ready || rate <= 0 || channels < 1)
             return fail ("instrument unavailable for snapshot", "PATCH_BUSY");
 
         const bool reused = cache.engine && cache.owner == instanceId() && cache.rate == rate;
@@ -165,18 +180,15 @@ juce::String ControlServer::handleAnalyze (const Json& request, const Json& enve
                 cache.engine->getEngine()->setSampleRate (rate);
                 cache.engine->initEngine();
             }
-            if (! cache.engine->restore (state))
-            {
-                cache.engine.reset();
-                return fail ("offline snapshot rejected");
-            }
+            state.apply (*cache.engine);
+            cache.bankVersion = state.bankVersion;
             cache.engine->getEngine()->setBpm ((float) bpm);
             juce::AudioBuffer<float> scratch;
             double clock = 0;
             if (! erra_analysis::renderNote (cache.engine.get(), rate, juce::roundToInt (seconds * rate),
                                             channels, note, velocity, clock, scratch))
             {
-                cache.engine.reset();
+                cache.clear();
                 return fail ("offline render cancelled");
             }
             auto result = erra_analysis::noteReport (scratch, rate, seconds, note, velocity);
@@ -186,12 +198,14 @@ juce::String ControlServer::handleAnalyze (const Json& request, const Json& enve
             result["bpm"] = bpm;
             result["captureMs"] = captureMs;
             result["includesUserRack"] = false;
+            result["excludedUserModules"] = excludedModules;
+            result["sampleReused"] = state.sample.is_null();
             cache.lastUse = juce::Time::getMillisecondCounterHiRes();
             return reply (result, envelope);
         }
         catch (...)
         {
-            cache.engine.reset();
+            cache.clear();
             return fail ("isolated analysis failed");
         }
        #endif

@@ -138,6 +138,31 @@ int main()
         CHECK (sequence == (length == 3 ? "++-" : "+-+-"));
     }
     std::puts ("PASS same-pitch gaps, boundaries and overlaps");
+    {
+        errasynth::InstrumentMidi scratch;
+        scratch.prepare();
+        juce::MidiBuffer host;
+        host.addEvent (juce::MidiMessage::noteOn (1, 33, 0.7f), 7);
+        const auto* initial = scratch.beginBlock (host).data.getRawDataPointer();
+        errasynth::NotePattern pat;
+        pat.count = errasynth::NotePattern::kMaxNotes;
+        for (int i = 0; i < pat.count; ++i)
+        {
+            pat.notes[i].start = i / 128;
+            pat.notes[i].length = 1;
+            pat.notes[i].pitch = i % 128;
+        }
+        errasynth::NoteSequencer seq;
+        seq.publish (pat);
+        for (int i = 0; i < 8; ++i)
+        {
+            auto& events = scratch.beginBlock (host);
+            seq.process (events, 4800, 0, 0.2, true);
+            CHECK (events.getNumEvents() >= 4097 && host.getNumEvents() == 1);
+            CHECK (events.data.getRawDataPointer() == initial);
+        }
+        std::puts ("PASS 2048-note MIDI bursts without scratch relocation or host mutation");
+    }
     auto processor = std::make_unique<ErraSynthAudioProcessor>();
     auto& p = *processor;
     p.setRateAndBufferSizeDetails (48000, 512);

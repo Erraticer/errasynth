@@ -524,6 +524,7 @@ def tool_analyze_preset(args: dict) -> str:
     return _as_text({"ok": True, "level": 2, "settings": settings, "warmupDiscarded": True,
                      "repeats": repeats, "metrics": stats,
                      "renderer": first.get("renderer", "live"), "bpm": first.get("bpm"),
+                     **({k: first[k] for k in ("includesUserRack", "excludedUserModules") if k in first}),
                      "guidance": "Compare matched settings and variation. Audition subjective changes."})
 
 

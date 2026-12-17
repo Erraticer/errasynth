@@ -2026,6 +2026,9 @@ void ErraSynthAudioProcessor::ensureVitalReady (double sampleRate)
 
 void ErraSynthAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
+   #if ! ERRA_FX_ONLY
+    instrumentMidi_.prepare();
+   #endif
     if (vital == nullptr)
         return;
 
@@ -6109,8 +6112,9 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
     vital->processModulationChanges();
 
     // the on-screen keyboard lives in the interface, not in MIDI
+    auto& events = instrumentMidi_.beginBlock (midi);
     if (totalSamples > 0)
-        vital->processKeyboardEvents (midi, totalSamples);
+        vital->processKeyboardEvents (events, totalSamples);
 
     // ---- the piano roll's notes ----
     //  The third writer of this buffer, right after the on-screen keyboard and
@@ -6206,7 +6210,7 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
         // while stopped is visible as a line that stays put.
         seqPpq_.store (playing ? ppq1 : ppq0, std::memory_order_relaxed);
 
-        noteSequencer_.process (midi, totalSamples, ppq0, ppq1, playing);
+        noteSequencer_.process (events, totalSamples, ppq0, ppq1, playing);
     }
 
     const double sampleTime = 1.0 / juce::jmax (1.0, AudioProcessor::getSampleRate());
@@ -6217,7 +6221,7 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
         const int numSamples = juce::jmin (totalSamples - offset, (int) vital::kMaxBufferSize);
 
         vital->getEngine()->correctToTime (lastSecondsTime);
-        vital->processMidi (midi, offset, offset + numSamples);
+        vital->processMidi (events, offset, offset + numSamples);
         vital->processAudio (&buffer, numChannels, numSamples, offset);
 
         lastSecondsTime += numSamples * sampleTime;

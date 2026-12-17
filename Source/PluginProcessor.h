@@ -35,6 +35,7 @@ class ControlServer;
 #include "TakeRecorder.h"        // errasynth::TakeRecorder — the REC page's buffer
 #include "AudioTap.h"            // errasynth::AudioTap — the `listen` stream's ring
 #include "SamplePreview.h"       // errasynth::SamplePreview — the SAMPLE page's audition
+#include "InstrumentMidi.h"
 #include "NoteSequencer.h"       // errasynth::NoteSequencer — the piano roll's scheduler
 #include "ai/AiSession.h"        // osai::AiSession — the AI page's conversation and undo
 
@@ -1403,6 +1404,8 @@ private:
     // it. Declared together and before the engine, so both die after the audio
     // thread has stopped using them.
     errasynth::NoteSequencer noteSequencer_;
+    // The instrument has no MIDI output. Keep the host buffer unmodified.
+    errasynth::InstrumentMidi instrumentMidi_;
     errasynth::NotePattern notePattern_;
     // The AI page's conversation and undo stack. Declared after the notes and
     // before the engine like everything else here, and touched only from the
