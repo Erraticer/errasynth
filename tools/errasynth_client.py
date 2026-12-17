@@ -804,7 +804,13 @@ class Client:
         return self.call(cmd="set", name=name, label=label)["value"]
 
     def set_many(self, values: dict) -> dict:
-        return self.call(cmd="setMany", values=values)["applied"]
+        result = self.call(cmd="setMany", values=values)
+        if result.get("errors"):
+            # Do not let an agent mistake a partial write for complete success.
+            raise ErraSynthError("setMany incomplete; read back before retrying: " +
+                                 json.dumps({"applied": result["applied"], "errors": result["errors"]}),
+                                 "PARTIAL_WRITE" if result["applied"] else "BAD_ARGUMENT")
+        return result["applied"]
 
     def reset(self, name: str | None = None, prefix: str | None = None) -> int:
         req = {"cmd": "reset"}

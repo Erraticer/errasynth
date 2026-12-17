@@ -1,5 +1,6 @@
 #pragma once
 #include <juce_audio_basics/juce_audio_basics.h>
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <thread>
@@ -132,6 +133,12 @@ namespace errasynth
 
             const int next = 1 - active_.load (std::memory_order_relaxed);
             slots_[next] = p;
+            // Playback order only. Sort off the audio thread, including swing.
+            auto& playback = slots_[next];
+            std::sort (playback.notes, playback.notes + playback.count,
+                       [&playback] (const Note& a, const Note& b) {
+                           return playback.noteStartTicks (a) < playback.noteStartTicks (b);
+                       });
             active_.store (next, std::memory_order_release);
             revision_.fetch_add (1, std::memory_order_release);
 
@@ -231,30 +238,17 @@ namespace errasynth
                 pendingCount_ = 0;
             }
 
-            // 1. note-offs for notes that started in an earlier block and end
-            //    in this one. On a jump they have already been silenced.
-            if (! jumped)
-                for (int i = 0; i < pendingCount_; )
-                {
-                    if (pending_[i].endPpq < ppq0)
-                    {
-                        // Stale (the playhead moved backwards past it without a
-                        // jump being detected). Drop it rather than fire a
-                        // note-off for a note that is no longer on.
-                        pending_[i] = pending_[--pendingCount_];
-                        continue;
-                    }
-                    if (pending_[i].endPpq < ppq1)
-                    {
-                        const int off = offsetFor (pending_[i].endPpq, ppq0, ppq1, numSamples);
-                        midi.addEvent (juce::MidiMessage::noteOff (1, pending_[i].pitch), off);
-                        pending_[i] = pending_[--pendingCount_];   // swap-erase
-                        continue;
-                    }
-                    ++i;
-                }
+            // Release a prior note before re-triggering its pitch. Overlapping
+            // notes retain the latest end through pushPending. Drain the rest
+            // after scheduling so notes can start and end in the same block.
+            auto release = [&] (int i)
+            {
+                const int off = offsetFor (pending_[i].endPpq, ppq0, ppq1, numSamples);
+                midi.addEvent (juce::MidiMessage::noteOff (1, pending_[i].pitch), off);
+                pending_[i] = pending_[--pendingCount_];
+            };
 
-            // 2. note-ons. The pattern repeats for as long as the host rolls,
+            // Note-ons. The pattern repeats for as long as the host rolls,
             //    so every repetition the block overlaps is walked - a block
             //    longer than the pattern catches more than one.
             const long long repFirst = (long long) std::floor (ppq0 / patLen);
@@ -269,10 +263,22 @@ namespace errasynth
                     if (start < ppq0 || start >= ppq1)
                         continue;                      // not this block
 
+                    for (int k = 0; k < pendingCount_; ++k)
+                        if (pending_[k].pitch == n.pitch && pending_[k].endPpq <= start)
+                        {
+                            release (k);
+                            break;
+                        }
                     const int on = offsetFor (start, ppq0, ppq1, numSamples);
                     midi.addEvent (juce::MidiMessage::noteOn (1, n.pitch, n.velocity), on);
                     pushPending (n.pitch, base + pat->noteEndPpq (n));
                 }
+            }
+
+            for (int k = 0; k < pendingCount_; )
+            {
+                if (pending_[k].endPpq < ppq1) release (k);
+                else ++k;
             }
 
             wasPlaying_ = true;

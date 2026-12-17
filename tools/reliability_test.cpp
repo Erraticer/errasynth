@@ -40,6 +40,54 @@ int main()
         CHECK ((double) result["stereoWidth"] == 1.0);
     }
     std::puts ("PASS silence, anti-phase and transient levels");
+    // At 120 bpm and 48 kHz, a one-tick note lasts 250 samples.
+    for (int block : { 64, 128, 250, 256, 512, 1024 })
+    {
+        errasynth::NoteSequencer seq;
+        errasynth::NotePattern pattern;
+        pattern.count = 1;
+        pattern.notes[0].pitch = 60;
+        pattern.notes[0].start = 0;
+        pattern.notes[0].length = 1;
+        seq.publish (pattern);
+        int ons = 0, offs = 0, end = -1;
+        for (int start = 0; start < 2048; start += block)
+        {
+            juce::MidiBuffer events;
+            seq.process (events, block, start / 24000.0, (start + block) / 24000.0, true);
+            for (auto event : events)
+            {
+                auto msg = event.getMessage();
+                if (msg.isNoteOn()) ++ons;
+                if (msg.isNoteOff()) { ++offs; end = start + event.samplePosition; }
+            }
+        }
+        std::printf ("block=%d on=%d off=%d end=%d\n", block, ons, offs, end);
+        CHECK (ons == 1 && offs == 1 && std::abs (end - 250) <= 1);
+    }
+    for (int length : { 1, 2, 3 })
+    {
+        errasynth::NoteSequencer seq;
+        errasynth::NotePattern pattern;
+        pattern.count = 2;
+        for (int i = 0; i < 2; ++i)
+        {
+            pattern.notes[i].start = i ? 0 : 2; // reversed entry order
+            pattern.notes[i].pitch = 64;
+            pattern.notes[i].length = length;
+        }
+        seq.publish (pattern);
+        juce::MidiBuffer events;
+        seq.process (events, 2048, 0, 2048 / 24000.0, true);
+        std::string sequence;
+        for (auto event : events)
+        {
+            if (event.getMessage().isNoteOn()) sequence += '+';
+            if (event.getMessage().isNoteOff()) sequence += '-';
+        }
+        CHECK (sequence == (length == 3 ? "++-" : "+-+-"));
+    }
+    std::puts ("PASS same-pitch gaps, boundaries and overlaps");
     auto processor = std::make_unique<ErraSynthAudioProcessor>();
     auto& p = *processor;
     p.setRateAndBufferSizeDetails (48000, 512);

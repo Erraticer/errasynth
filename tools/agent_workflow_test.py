@@ -92,6 +92,9 @@ def test(probe, server, query):
     assert sum(s["frames"] for s in segments) == 684000
     assert all(s["startSeconds"] == i and "fullRms" in s for i, s in enumerate(segments))
     print("PASS 14.25s continuous analysis with fractional tail")
+    current = c.get("osc_1_wave_frame")
+    reject("set_parameters", values={"osc_1_wave_frame": current, "not_a_synth_knob_123": 1})
+    assert c.get("osc_1_wave_frame") == current
     reject("analyze_preset", repeats=2)
     reject("listen", wav="disabled.wav")
     ranked = call("wavetable", action="search", rank="bright", limit=5)
