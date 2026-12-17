@@ -5901,177 +5901,184 @@ bool ErraSynthAudioProcessor::renderLoadedNote (double seconds, int note, float 
     // Unlike a preset load this touches no wavetables, so holding the callback
     // lock cannot deadlock on the engine's "wait for the audio thread to let go
     // of the old table" spins - there is nothing to let go of.
-    const bool wasSuspended = isSuspended();
-    struct ResumeAudio
+    // Resume processing and restore the rack before doing any filesystem I/O.
     {
-        ErraSynthAudioProcessor& owner;
-        bool suspended;
-        ~ResumeAudio() { owner.suspendProcessing (suspended); }
-    } resumeAudio { *this, wasSuspended };
-    suspendProcessing (true);
-
-    //  A measurement of the synth has to be a measurement of the synth.  The
-    //  user module rack sits on the whole output, so a project that carries
-    //  modules makes every number below a number about those modules: two
-    //  persistent ones (ColorMotion, saturator) turned a flat wavetable into a
-    //  -29 dB tilt at the eighth harmonic, and that tilt was chased through the
-    //  match path twice before it was attributed to something outside it.
-    //
-    //  Bypassed here and nowhere else: playing the patch back still goes through
-    //  the chain, which is what a render should do.  Only the diagnostic looks
-    //  past it, and the analysis reply says so.
-    //
-    //  ERRA_RACK_IN_RENDER=1 turns that off for one run.  Without it there is no
-    //  way to measure a user module at all: every render skips the rack, so a
-    //  module whose parameter does nothing and a module that is working sound
-    //  exactly alike, and "is the automation reaching the wasm" has no answer.
-    //  The default stays bypassed - the match path depends on these numbers
-    //  describing the synth and not whatever the project has loaded.
-    struct RackBypass
-    {
-        explicit RackBypass (vital::UserModuleRack* r) : rack (r)
+        const bool wasSuspended = isSuspended();
+        struct ResumeAudio
         {
-            const bool includeRack = std::getenv ("ERRA_RACK_IN_RENDER") != nullptr;
+            ErraSynthAudioProcessor& owner;
+            bool suspended;
+            ~ResumeAudio() { owner.suspendProcessing (suspended); }
+        } resumeAudio { *this, wasSuspended };
+        suspendProcessing (true);
 
-            if (rack != nullptr && ! includeRack)
-                rack->setBypassed (true);
-
-            //  ERRA_RACK_DIAG=<path>: say which rack the diagnostic found and
-            //  whether it is the one carrying a chain. A render that ignores the
-            //  bypass can only mean the message thread flagged an object the
-            //  audio path does not run.
-            if (const char* path = std::getenv ("ERRA_RACK_DIAG"))
+        //  A measurement of the synth has to be a measurement of the synth.  The
+        //  user module rack sits on the whole output, so a project that carries
+        //  modules makes every number below a number about those modules: two
+        //  persistent ones (ColorMotion, saturator) turned a flat wavetable into a
+        //  -29 dB tilt at the eighth harmonic, and that tilt was chased through the
+        //  match path twice before it was attributed to something outside it.
+        //
+        //  Bypassed here and nowhere else: playing the patch back still goes through
+        //  the chain, which is what a render should do.  Only the diagnostic looks
+        //  past it, and the analysis reply says so.
+        //
+        //  ERRA_RACK_IN_RENDER=1 turns that off for one run.  Without it there is no
+        //  way to measure a user module at all: every render skips the rack, so a
+        //  module whose parameter does nothing and a module that is working sound
+        //  exactly alike, and "is the automation reaching the wasm" has no answer.
+        //  The default stays bypassed - the match path depends on these numbers
+        //  describing the synth and not whatever the project has loaded.
+        struct RackBypass
+        {
+            explicit RackBypass (vital::UserModuleRack* r) : rack (r)
             {
-                if (FILE* f = std::fopen (path, "a"))
+                const bool includeRack = std::getenv ("ERRA_RACK_IN_RENDER") != nullptr;
+
+                if (rack != nullptr && ! includeRack)
+                    rack->setBypassed (true);
+
+                //  ERRA_RACK_DIAG=<path>: say which rack the diagnostic found and
+                //  whether it is the one carrying a chain. A render that ignores the
+                //  bypass can only mean the message thread flagged an object the
+                //  audio path does not run.
+                if (const char* path = std::getenv ("ERRA_RACK_DIAG"))
                 {
-#if ERRA_HAVE_MXCSR
-                    const unsigned int now = _mm_getcsr();
-                    const unsigned int boot = erraBootMxcsr();
-                    std::fprintf (f, "rack_bypass rack=%p chain=%p bypassed=%d mxcsr=%08x boot=%08x\n",
-                                  (void*) rack, (void*) (rack != nullptr ? rack->chain() : nullptr),
-                                  rack != nullptr ? 1 : 0, now, boot);
-#else
-                    std::fprintf (f, "rack_bypass rack=%p chain=%p bypassed=%d\n",
-                                  (void*) rack, (void*) (rack != nullptr ? rack->chain() : nullptr),
-                                  rack != nullptr ? 1 : 0);
-#endif
-                    std::fclose (f);
+                    if (FILE* f = std::fopen (path, "a"))
+                    {
+    #if ERRA_HAVE_MXCSR
+                        const unsigned int now = _mm_getcsr();
+                        const unsigned int boot = erraBootMxcsr();
+                        std::fprintf (f, "rack_bypass rack=%p chain=%p bypassed=%d mxcsr=%08x boot=%08x\n",
+                                      (void*) rack, (void*) (rack != nullptr ? rack->chain() : nullptr),
+                                      rack != nullptr ? 1 : 0, now, boot);
+    #else
+                        std::fprintf (f, "rack_bypass rack=%p chain=%p bypassed=%d\n",
+                                      (void*) rack, (void*) (rack != nullptr ? rack->chain() : nullptr),
+                                      rack != nullptr ? 1 : 0);
+    #endif
+                        std::fclose (f);
+                    }
                 }
             }
-        }
 
-        ~RackBypass()
-        {
-            if (rack != nullptr)
-                rack->setBypassed (false);
-        }
-
-        vital::UserModuleRack* rack;
-    };
-
-    const RackBypass rackBypass (vital::findUserModuleRack (vital->getEngine()));
-
-    //  The one window where a wavetable may be rebuilt during a measurement.
-    //  Parked above, unlocked below: rebuilding earlier races the audio thread's
-    //  read of the frames, rebuilding inside the lock deadlocks on the engine's
-    //  hand-over spin. Restoring the suspension on the way out matters - an
-    //  abandoned render must not leave the instance parked.
-    if (prepare != nullptr && ! prepare())
-    {
-        return false;
-    }
-
-    {
-        const juce::ScopedLock lock (getCallbackLock());
-
-        const int numChannels = juce::jmax (1, getTotalNumOutputChannels());
-
-        out.setSize (numChannels, wanted);
-        out.clear();
-
-        // Reach a state the next measurement can be compared against.
-        //
-        // Everything here was measured as a problem before it was written. Ten
-        // readings of the same patch gave levels 5.2 dB apart, crests 2.8 apart
-        // and attacks from 3 to 24 ms - wider than most of the changes a
-        // measurement exists to see, which made the before/after comparison the
-        // agent relies on worthless.
-        //
-        // allNotesOff() is not enough: it puts the voices into release, so the
-        // previous render is still sounding when the new note-on arrives. All
-        // eight of them, that is - and a C2 read right before a C4 put the C4's
-        // centroid at 69 Hz instead of 264, which is a reading of the note before
-        // it rather than of the patch.
-        //
-        // allSoundsOff() marks every voice dead and clears the effect chain, and
-        // after it the engine is run on silence until it really is quiet. The
-        // blocks are kMaxBufferSize, not more: the engine's internal buffers are
-        // sized for it, and handing it 256 samples per call is not a longer block
-        // but an overrun. Capped at three seconds so a long reverb tail cannot
-        // stall the call.
-        //
-        // Nothing here touches a parameter, so the patch after a measurement is
-        // the patch before it.
-        vital->getEngine()->allSoundsOff();
-        {
-            const int block = juce::jmin (256, (int) vital::kMaxBufferSize);
-            juce::AudioBuffer<float> quiet (numChannels, block);
-            const int maxBlocks = (int) ((rate * 3.0) / block);
-
-            for (int i = 0; i < maxBlocks; ++i)
+            ~RackBypass()
             {
-                quiet.clear();
-                vital->processAudio (&quiet, numChannels, block, 0);
-                if (quiet.getMagnitude (0, block) < 1.0e-4f)     // -80 dBFS
-                    break;
+                if (rack != nullptr)
+                    rack->setBypassed (false);
             }
+
+            vital::UserModuleRack* rack;
+        };
+
+        const RackBypass rackBypass (vital::findUserModuleRack (vital->getEngine()));
+
+        //  The one window where a wavetable may be rebuilt during a measurement.
+        //  Parked above, unlocked below: rebuilding earlier races the audio thread's
+        //  read of the frames, rebuilding inside the lock deadlocks on the engine's
+        //  hand-over spin. Restoring the suspension on the way out matters - an
+        //  abandoned render must not leave the instance parked.
+        if (prepare != nullptr && ! prepare())
+        {
+            return false;
         }
 
-        juce::MidiBuffer midi;
-        midi.addEvent (juce::MidiMessage::noteOn (1, juce::jlimit (0, 127, note),
-                                                  juce::jlimit (0.0f, 1.0f, velocity)), 0);
-
-        // Start the clock at zero: a free-running LFO would otherwise sit at a
-        // different phase on every call, and the fingerprint has to repeat.
-        lastSecondsTime = 0.0;
-        vital->getEngine()->correctToTime (0.0);
-        vital->processModulationChanges();
-
-        const double sampleTime = 1.0 / juce::jmax (1.0, rate);
-        for (int offset = 0; offset < wanted; )
         {
-            const int numSamples = juce::jmin (wanted - offset, (int) vital::kMaxBufferSize);
-            vital->getEngine()->correctToTime (lastSecondsTime);
-            vital->processMidi (midi, offset, offset + numSamples);
-            vital->processAudio (&out, numChannels, numSamples, offset);
-            lastSecondsTime += numSamples * sampleTime;
-            offset += numSamples;
-        }
+            const juce::ScopedLock lock (getCallbackLock());
 
-        // The rendered note never got a note-off (it would eat the very tail the
-        // measurement wants), so silence it here or it keeps sounding in the host.
-        vital->getEngine()->allNotesOff (wanted);
+            const int numChannels = juce::jmax (1, getTotalNumOutputChannels());
 
-        //  The audio the numbers above describe.  Written here rather than by a
-        //  second render elsewhere: identical arguments give identical numbers
-        //  (that was the whole point of correctToTime(0) above), but a second
-        //  call is a second chance to differ, and then the wav and the JSON no
-        //  longer describe the same sound.
-        if (dumpTo != juce::File())
-        {
-            dumpTo.deleteFile();
-            dumpTo.getParentDirectory().createDirectory();
+            out.setSize (numChannels, wanted);
+            out.clear();
 
-            juce::WavAudioFormat wav;
-            std::unique_ptr<juce::AudioFormatWriter> writer (
-                wav.createWriterFor (new juce::FileOutputStream (dumpTo),
-                                     rate, (unsigned int) numChannels, 24, {}, 0));
+            // Reach a state the next measurement can be compared against.
+            //
+            // Everything here was measured as a problem before it was written. Ten
+            // readings of the same patch gave levels 5.2 dB apart, crests 2.8 apart
+            // and attacks from 3 to 24 ms - wider than most of the changes a
+            // measurement exists to see, which made the before/after comparison the
+            // agent relies on worthless.
+            //
+            // allNotesOff() is not enough: it puts the voices into release, so the
+            // previous render is still sounding when the new note-on arrives. All
+            // eight of them, that is - and a C2 read right before a C4 put the C4's
+            // centroid at 69 Hz instead of 264, which is a reading of the note before
+            // it rather than of the patch.
+            //
+            // allSoundsOff() marks every voice dead and clears the effect chain, and
+            // after it the engine is run on silence until it really is quiet. The
+            // blocks are kMaxBufferSize, not more: the engine's internal buffers are
+            // sized for it, and handing it 256 samples per call is not a longer block
+            // but an overrun. Capped at three seconds so a long reverb tail cannot
+            // stall the call.
+            //
+            // Nothing here touches a parameter, so the patch after a measurement is
+            // the patch before it.
+            vital->getEngine()->allSoundsOff();
+            {
+                const int block = juce::jmin (256, (int) vital::kMaxBufferSize);
+                juce::AudioBuffer<float> quiet (numChannels, block);
+                const int maxBlocks = (int) ((rate * 3.0) / block);
 
-            if (writer != nullptr)
-                writer->writeFromAudioSampleBuffer (out, 0, out.getNumSamples());
+                for (int i = 0; i < maxBlocks; ++i)
+                {
+                    quiet.clear();
+                    vital->processAudio (&quiet, numChannels, block, 0);
+                    if (quiet.getMagnitude (0, block) < 1.0e-4f)     // -80 dBFS
+                        break;
+                }
+            }
+
+            juce::MidiBuffer midi;
+            midi.addEvent (juce::MidiMessage::noteOn (1, juce::jlimit (0, 127, note),
+                                                      juce::jlimit (0.0f, 1.0f, velocity)), 0);
+
+            // Start the clock at zero: a free-running LFO would otherwise sit at a
+            // different phase on every call, and the fingerprint has to repeat.
+            lastSecondsTime = 0.0;
+            vital->getEngine()->correctToTime (0.0);
+            vital->processModulationChanges();
+
+            const double sampleTime = 1.0 / juce::jmax (1.0, rate);
+            auto* renderThread = juce::Thread::getCurrentThread();
+            for (int offset = 0; offset < wanted; )
+            {
+                if (renderThread && renderThread->threadShouldExit())
+                {
+                    vital->getEngine()->allSoundsOff();
+                    return false;
+                }
+                const int numSamples = juce::jmin (wanted - offset, (int) vital::kMaxBufferSize);
+                vital->getEngine()->correctToTime (lastSecondsTime);
+                vital->processMidi (midi, offset, offset + numSamples);
+                vital->processAudio (&out, numChannels, numSamples, offset);
+                lastSecondsTime += numSamples * sampleTime;
+                offset += numSamples;
+            }
+
+            // The rendered note never got a note-off (it would eat the very tail the
+            // measurement wants), so silence it here or it keeps sounding in the host.
+            vital->getEngine()->allNotesOff (wanted);
         }
     }
 
+    if (dumpTo != juce::File())
+    {
+        if (dumpTo.getParentDirectory().createDirectory().failed()) return false;
+        juce::TemporaryFile temp (dumpTo);
+        {
+            juce::WavAudioFormat wav;
+            auto stream = temp.getFile().createOutputStream();
+            if (! stream || stream->failedToOpen()) return false;
+            std::unique_ptr<juce::AudioFormatWriter> writer (
+                wav.createWriterFor (stream.get(), rate, (unsigned int) out.getNumChannels(), 24, {}, 0));
+            if (! writer) return false;
+            auto* file = stream.release(); // now owned by writer
+            if (! writer->writeFromAudioSampleBuffer (out, 0, out.getNumSamples())
+                || ! writer->flush() || file->getStatus().failed()) return false;
+        }
+        if (! temp.overwriteTargetFileWithTemporary()) return false;
+    }
     return true;
 }
 
@@ -6087,7 +6094,7 @@ juce::String ErraSynthAudioProcessor::analyseLoadedPreset (double seconds, int n
 
     if (! renderLoadedNote (seconds, note, velocity, dumpTo, scratch, prepare))
     {
-        failure["error"] = "engine not ready";
+        failure["error"] = dumpTo == juce::File() ? "engine not ready" : "render or WAV write failed";
         return juce::String (Json (failure).dump());
     }
 

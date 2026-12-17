@@ -59,7 +59,9 @@ juce::String ControlServer::handleListen (const Json& request, Client& client,
         return reply (b, envelope);
     }
 
-    if (! tap.isPrepared())
+    const auto generation = tap.generation();
+    const auto sampleRate = tap.sampleRate();
+    if ((generation & 1) || ! tap.isPrepared() || generation != tap.generation())
         return fail ("audio is not running: the engine has not been prepared yet "
                      "(no audio device, or the host has not started it)");
 
@@ -86,6 +88,7 @@ juce::String ControlServer::handleListen (const Json& request, Client& client,
 
     const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
 
+    client.audioGeneration = generation;
     client.listening = true;
     client.listenHz = hz;
     client.listenChannels = channels;
@@ -94,7 +97,7 @@ juce::String ControlServer::handleListen (const Json& request, Client& client,
     client.lastAudioPush = 0.0;             // first push at the next tick
     client.audioCursor = tap.written();     // from now, not from the ring's history
     client.audioSeq = 0;
-    client.audioExpected = (int64_t) std::llround (seconds * tap.sampleRate());
+    client.audioExpected = (int64_t) std::llround (seconds * sampleRate);
     client.audioSent = client.audioDropped = 0;
 
     Json b;
@@ -103,7 +106,7 @@ juce::String ControlServer::handleListen (const Json& request, Client& client,
     b["hz"] = hz;
     b["channels"] = channels;
     b["format"] = format;
-    b["sampleRate"] = (int) std::lround (tap.sampleRate());
+    b["sampleRate"] = (int) std::lround (sampleRate);
     return reply (b, envelope);
 }
 
@@ -116,7 +119,8 @@ void ControlServer::pushAudio (Client& client, double now)
 
     // Flush the tail before sending audio_end. A normal push can precede
     // the deadline by a full interval even when the ring never overflowed.
-    const bool ending = now >= client.listenUntil;
+    const auto changed = [&] { return client.audioGeneration != tap.generation(); };
+    const bool ending = changed() || now >= client.listenUntil;
     auto push = [&]() -> bool
     {
         const double interval = 1.0 / juce::jmax (1.0, client.listenHz);
@@ -150,6 +154,7 @@ void ControlServer::pushAudio (Client& client, double now)
         const int got = tap.readInterleaved (client.audioCursor, outChannels,
                                              interleaved.data(), maxFrames, dropped);
 
+        if (changed()) return false;
         if (got <= 0 && dropped <= 0)
             return false;
 
@@ -212,13 +217,13 @@ void ControlServer::pushAudio (Client& client, double now)
         if (! push()) break;
     // Host block scheduling can trail wall time. Drain on subsequent ticks
     // without sleeping the connection thread or inventing samples on idle hosts.
-    if (client.audioSent > 0 && client.audioDropped == 0
+    if (! changed() && client.audioSent > 0 && client.audioDropped == 0
         && client.audioSent < client.audioExpected && now < client.listenUntil + 0.200)
         return;
 
     Json end;
     end["event"] = "audio_end";
-    end["reason"] = "seconds";
+    end["reason"] = changed() ? "format_changed" : "seconds";
     end["seq"] = client.audioSeq;
     end["expectedFrames"] = client.audioExpected;
     end["frames"] = client.audioSent;

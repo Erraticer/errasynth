@@ -705,36 +705,15 @@ ControlServer::~ControlServer()
     listener.close();                 // unblocks waitUntilReady
     ERRA_TRACE ("  ~control server listener closed");
 
-    // Release the sockets *before* waiting, not after - the ordering rule
-    // ~AiPage's destructor states, and the one this file still had backwards.
-    // A control thread parked in socket->write() (a client that stopped
-    // reading, which is what a crashed AI page or MCP tool leaves behind)
-    // cannot see a flag; the socket is the only handle that reaches it.
-    //
-    // The cost of getting it wrong is not a slow close but a forced one:
-    // juce::Thread::stopThread() kills the thread when the wait runs out, and
-    // its own source calls that "very bad karma ... bound to be locks and
-    // events left in silly states" (juce_Thread.cpp).  A thread killed while
-    // inside a command that talks to the host can strand a lock the host itself
-    // needs, and that is a permanent freeze rather than a slow shutdown.
-    releaseClientSockets();
-    ERRA_TRACE ("  ~control server client sockets released");
-
-    // BEGIN, not a completion line: if the 2 s is not enough the thread is
-    // killed where it stands.  The dt= on the next line is then the measurement
-    // - a dt at or above the timeout means it was killed, not joined.
-    ERRA_TRACE_BEGIN ("  ~control server stopThread (2000 ms, then it kills)");
-    stopThread (2000);
-    ERRA_TRACE ("  ~control server thread stopped");
-
-    //  Then the connections, one at a time, in the same order: close (done
-    //  above), signal, join. The control thread is already stopped, so nothing
-    //  is accepting or reaping while this runs.
+    // Only the acceptor mutates connections. Finish its iteration before
+    // walking the vector, then cancel all queued jobs before joining any one.
+    notify();
+    waitForThreadToExit (-1);
     for (auto& connection : connections)
-    {
         connection->signalThreadShouldExit();
-        connection->stopThread (2000);
-    }
+    releaseClientSockets();
+    for (auto& connection : connections)
+        connection->waitForThreadToExit (-1);
     connections.clear();
     ERRA_TRACE ("  ~control server connections joined");
 
@@ -1030,7 +1009,7 @@ void ControlServer::acceptNewClients()
     //  no accepts, no reaping, no card heartbeat - until the next client
     //  happened to connect. That is exactly the kind of silent stall this whole
     //  change is about.
-    while (true)
+    while (! threadShouldExit())
     {
         if (listener.waitUntilReady (true, 0) <= 0)
             break;
@@ -1099,7 +1078,7 @@ void ControlServer::reapFinishedConnections()
 
         //  run() has already returned; this only reaps the thread object. The
         //  join is bounded because the thread is finished by definition.
-        (*it)->stopThread (500);
+        (*it)->waitForThreadToExit (-1);
         it = connections.erase (it);
     }
 }
@@ -1184,7 +1163,7 @@ void ControlServer::serviceClient (Client& client)
         return;
     }
 
-    while (client.isOpen())
+    while (client.isOpen() && ! threadShouldExit())
     {
         const int newline = client.pending.indexOfChar ('\n');
         if (newline < 0)
@@ -1441,6 +1420,7 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
     if (heavy)
     {
         const juce::ScopedLock lock (heavyCommandLock);
+        if (threadShouldExit()) return fail ("instance closing");
         return runFamilies (request, envelope, client);
     }
 

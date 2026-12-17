@@ -20,6 +20,56 @@ int main()
     juce::MessageManager::getInstance()->runDispatchLoopUntil (40);
     CHECK (! dispatched && ! reached);
     std::puts ("PASS timed out callback skipped after queue resumes");
+    {
+        errasynth::AudioTap tap;
+        tap.prepare (512, 2);
+        tap.addListener();
+        constexpr int block = 37, total = 20000 * block;
+        std::atomic<bool> invalid { false };
+        std::atomic<int> ready { 0 };
+        auto read = [&] (int size)
+        {
+            float samples[256] {};
+            int64_t cursor = 0, skipped = 0;
+            ++ready;
+            while (cursor < total)
+            {
+                const auto before = cursor;
+                int64_t lost = 0;
+                int n = tap.readInterleaved (cursor, 2, samples, size, lost);
+                if (cursor != before + lost + n) invalid = true;
+                for (int i = 0; i < n; ++i)
+                {
+                    const float expected = (float) (before + lost + i + 1);
+                    if (samples[i*2] != expected || samples[i*2+1] != -expected) invalid = true;
+                }
+                skipped += lost;
+                if (! n) std::this_thread::yield();
+            }
+            std::printf ("reader %d, skipped %lld\n", size, (long long) skipped);
+        };
+        std::thread slow (read, 7), fast (read, 127);
+        while (ready.load() < 2) std::this_thread::yield();
+        float l[block], r[block];
+        const float* channels[] { l, r };
+        for (int i = 0; i < total; i += block)
+        {
+            for (int j = 0; j < block; ++j) { l[j] = (float) (i+j+1); r[j] = -l[j]; }
+            tap.write (channels, 2, block);
+        }
+        slow.join();
+        fast.join();
+        CHECK (! invalid);
+        const auto gen = tap.generation();
+        tap.prepare (8, 1);
+        CHECK (tap.generation() != gen && tap.written() == 0);
+        tap.write (channels, 1, block);
+        int64_t cursor = 0, lost = 0;
+        float result[32];
+        CHECK (tap.readInterleaved (cursor, 2, result, 16, lost) == 16);
+        CHECK (lost == 21 && result[0] == l[21] && result[31] == l[36]);
+        std::puts ("PASS two readers, wrap, format change, oversized block");
+    }
     juce::AudioBuffer<float> signal (2, 48000);
     auto analyse = [&] { return juce::JSON::parse (erra_analysis::analysisToJson (signal, 48000, 1, 60, 1)); };
     signal.clear();
@@ -92,6 +142,21 @@ int main()
     auto& p = *processor;
     p.setRateAndBufferSizeDetails (48000, 512);
     p.prepareToPlay (48000, 512);
+    {
+        juce::TemporaryFile dump (".wav");
+        juce::AudioBuffer<float> rendered;
+        CHECK (p.renderLoadedNote (0.25, 60, 0.8f, dump.getFile(), rendered));
+        CHECK (! p.isSuspended() && rendered.getNumSamples() == 12000);
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatReader> reader (
+            wav.createReaderFor (dump.getFile().createInputStream().release(), true));
+        CHECK (reader && reader->lengthInSamples == 12000 && reader->sampleRate == 48000);
+        p.suspendProcessing (true);
+        CHECK (! p.renderLoadedNote (0.1, 60, 0.8f, dump.getFile().getChildFile ("invalid.wav"), rendered));
+        CHECK (p.isSuspended() && dump.getFile().existsAsFile());
+        p.suspendProcessing (false);
+        std::puts ("PASS WAV export, failure handling and prior suspension");
+    }
     auto save = [&] { juce::MemoryBlock data; p.getStateInformation (data); return data; };
     auto load = [&] (const juce::MemoryBlock& data) {
         p.setStateInformation (data.getData(), (int) data.getSize());

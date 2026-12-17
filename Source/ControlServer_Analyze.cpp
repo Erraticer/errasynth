@@ -173,6 +173,7 @@ juce::String ControlServer::handleAnalyze (const Json& request, const Json& enve
             return fail (juce::String ("export rendered but the analysis failed: ") + e.what());
         }
 
+        if (! analysis.is_object() || ! analysis.value ("ok", false)) return fail ("export render or WAV write failed");
         if (! wavFile.existsAsFile())
             return fail ("export rendered but the wav was not written: "
                          + wavFile.getFullPathName());
@@ -278,7 +279,7 @@ juce::String ControlServer::handleAnalyze (const Json& request, const Json& enve
         return fail (juce::String ("analysis failed: ") + e.what());
     }
 
-    if (! analysis.is_object())
+    if (! analysis.is_object() || ! analysis.value ("ok", false))
         return fail ("analysis failed: the render returned no measurements");
 
     //  Report the dump only if it is really there.  A caller that asked for audio

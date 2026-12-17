@@ -60,10 +60,22 @@ int main (int argc, char** argv)
    #endif
     std::printf ("PORT %d\n", p->getControlPort());
     std::fflush (stdout);
+    if (argc == 2 && juce::String (argv[1]) == "--shutdown")
+    {
+        // Simulate a host unloading on a stalled message thread.
+        std::getchar();
+        auto began = juce::Time::getMillisecondCounterHiRes();
+        p.reset();
+        const double elapsed = juce::Time::getMillisecondCounterHiRes() - began;
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+        std::printf ("shutdown %.1f ms\n", elapsed);
+        return elapsed < 1500.0 ? 0 : 4;
+    }
     // Drive the processor locally so listen can distinguish idle and MIDI.
     juce::AudioBuffer<float> audio (2, 256);
     juce::MidiBuffer midi;
     const auto start = juce::Time::getMillisecondCounterHiRes();
+    bool changeFormat = argc == 2 && juce::String (argv[1]) == "--change-format";
     int blocks = 0;
     while (juce::Time::getMillisecondCounterHiRes() - start < 90000)
     {
@@ -72,6 +84,11 @@ int main (int argc, char** argv)
         while (blocks * 256.0 < elapsed * 48.0)
         {
             ++blocks;
+            if (changeFormat && p->audioTap().written() >= 8192)
+            {
+                p->audioTap().prepare (44100, 1);
+                changeFormat = false;
+            }
             audio.clear();
             midi.clear();
             if (! p->isSuspended()) p->processBlock (audio, midi);

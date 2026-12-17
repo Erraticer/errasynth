@@ -23,6 +23,7 @@
 #include "synth_types.h"
 
 #include <atomic>
+#include <cmath>
 #include <memory>
 #include <string>
 #include <vector>
@@ -181,11 +182,19 @@ namespace errasynth_control
             catch (...) { job->success = false; }
             job->done.signal();
         })) return false;
-        if (! job->done.wait (timeoutMs))
+        // A host can destroy the instance from the message thread itself.
+        // Observe the connection's stop signal even when that queue is stalled.
+        auto* worker = juce::Thread::getCurrentThread();
+        const auto deadline = juce::Time::getMillisecondCounterHiRes() + timeoutMs;
+        while (! (worker && worker->threadShouldExit()))
         {
-            if (! job->claimed.exchange (true)) return false;
-            job->done.wait();
+            const auto left = deadline - juce::Time::getMillisecondCounterHiRes();
+            if (left <= 0) break;
+            if (job->done.wait (juce::jlimit (1, 10, (int) std::ceil (left))))
+                return job->success;
         }
+        if (! job->claimed.exchange (true)) return false;
+        job->done.wait();
         return job->success;
     }
 }

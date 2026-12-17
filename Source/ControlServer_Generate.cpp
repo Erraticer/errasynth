@@ -178,10 +178,11 @@ juce::String ControlServer::handleGenerate (const Json& request, const Json& env
 
         // Wait for it, with the service's own generous timeout plus slack.
         const double began = juce::Time::getMillisecondCounterHiRes();
-        while (bridge->isRunning()
+        while (! threadShouldExit() && bridge->isRunning()
                && juce::Time::getMillisecondCounterHiRes() - began < 320000.0)
             juce::Thread::sleep (50);
 
+        if (threadShouldExit()) { bridge->cancel(); return fail ("instance closing"); }
         if (bridge->isRunning())
         {
             // Cutting the socket first is what the caller would expect from the

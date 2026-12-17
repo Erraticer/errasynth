@@ -210,6 +210,7 @@ private:
         double listenUntil = 0.0;          // HiRes seconds; when to send audio_end
         int listenChannels = 2;            // 1 = mono mix, 2 = stereo
         std::string listenFormat = "s16le"; // "s16le" or "f32le"
+        uint64_t audioGeneration = 0;
         int64_t audioCursor = 0;           // frames already read from the tap
         uint64_t audioSeq = 0;
         int64_t audioExpected = 0, audioSent = 0, audioDropped = 0;
