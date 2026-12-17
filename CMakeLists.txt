@@ -1374,3 +1374,14 @@ target_include_directories(ErraReliabilityTest PRIVATE
 target_compile_definitions(ErraReliabilityTest PRIVATE
     "$<TARGET_PROPERTY:ErraSynth,COMPILE_DEFINITIONS>")
 target_compile_options(ErraReliabilityTest PRIVATE ${ERRA_SYNTH_LAYER_OPTIONS})
+
+# JUCE 8.0.6 tracks the icon but not the version metadata read by rcfile.
+if(WIN32)
+    foreach(plugin IN ITEMS ErraSynth ErraSynthFX)
+        if(TARGET ${plugin}_rc_lib)
+            get_target_property(code_dir ${plugin} JUCE_GENERATED_SOURCES_DIRECTORY)
+            add_custom_command(OUTPUT "${code_dir}/${plugin}_resources.rc"
+                APPEND DEPENDS "${code_dir}/Info.txt")
+        endif()
+    endforeach()
+endif()

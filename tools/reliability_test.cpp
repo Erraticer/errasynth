@@ -93,10 +93,17 @@ int main()
     CHECK (save() == withRack && p.canUndo());
     load (project (engine, "{"));
     CHECK (save() == withRack && p.canUndo());
+    auto truncatedPattern = project (engine, "");
+    const char incomplete[] = "2;len=384;swing=0.000;n=2;0,60,0.800,24;";
+    truncatedPattern.append (incomplete, sizeof incomplete);
+    load (truncatedPattern);
+    CHECK (save() == withRack && p.canUndo());
+    p.suspendProcessing (true);
     auto future = juce::JSON::parse (engine);
     future.getDynamicObject()->setProperty ("synth_version", "999999.9.9");
     load (project (juce::JSON::toString (future), ""));
-    CHECK (save() == withRack && p.canUndo() && ! p.isSuspended());
+    CHECK (save() == withRack && p.canUndo() && p.isSuspended());
+    p.suspendProcessing (false);
     std::puts ("PASS live WASM rack retained after rejected states");
     p.releaseResources();
     std::puts ("PASS 100 alternating project restores");
