@@ -1422,6 +1422,9 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
     if (request.count ("id"))
         envelope["id"] = request["id"];
 
+    if (request.count ("expectedInstanceId") && request.at ("expectedInstanceId") != instanceId().toStdString())
+        return fail ("instance changed; copy a new prompt from the intended synth");
+
     //  The five commands that can take seconds - one renders and suspends audio
     //  for the duration, one waits on a remote service for up to 320 s, one runs
     //  a model, and export/render are the first one under another name - take

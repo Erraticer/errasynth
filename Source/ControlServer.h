@@ -51,6 +51,8 @@ public:
     bool start();
 
     int getPort() const noexcept { return port; }
+    // Public lifetime identity for pasted handoffs. Never used for authentication.
+    juce::String instanceId() const { return sessionId.toString(); }
 
     // Runs one request line through the same dispatcher the socket clients
     // use, from whatever thread called this. The AI page drives the model's
@@ -406,6 +408,7 @@ private:
     // page dispatches on a worker thread of its own on top of that.
     std::vector<std::pair<int, int>> heldNotes;
     juce::CriticalSection heldNotesLock;
+    const juce::Uuid sessionId;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ControlServer)
 };

@@ -10,6 +10,9 @@
 #include <juce_animation/juce_animation.h>
 
 #include "../ControlServer.h"
+#if JUCE_WINDOWS
+#include "AgentPanel.h"
+#endif
 #include "../FxBridge.h"
 #include "../ErraTrace.h"           // which teardown step froze the host
 #include "../ai/AIProvider.h"   // which dialect the configured endpoint speaks
@@ -2767,6 +2770,20 @@ public:
     {
         buildTools();
 
+       #if JUCE_WINDOWS
+        for (auto* b : { &inside_, &outside_ })
+        {
+            addAndMakeVisible (*b);
+            ostheme::skinColour (*b, juce::TextButton::buttonColourId, osui::kFieldBg);
+            ostheme::skinColour (*b, juce::TextButton::textColourOffId, osui::kHeadingText);
+        }
+        ostheme::skinColour (outside_, juce::TextButton::textColourOffId, osui::kAccentVoice.base);
+        inside_.onClick = [this] { setSettingsOpen (true); };
+        inside_.setTooltip ("Use your own API endpoint, model and key to chat in ErraSynth");
+        outside_.onClick = [this] { openAgent(); };
+        outside_.setTooltip ("Copy a prompt for your desktop agent or connect an MCP host. No API key here.");
+       #endif
+
         addAndMakeVisible (status_);
         status_.setFont (labelFont (11.5f));
         ostheme::skinColour (status_, juce::Label::textColourId, kOffText);
@@ -3396,6 +3413,20 @@ public:
     // folded line both toggle it, and each has to leave the other agreeing. The
     // caret owns the toggle state - it is what the caret is painted from - so it
     // is set here rather than in two click handlers that could drift apart.
+   #if JUCE_WINDOWS
+    void openAgent()
+    {
+        if (! external_)
+        {
+            external_ = std::make_unique<AgentPanel> (&server_);
+            addChildComponent (*external_);
+        }
+        external_->setBounds (getLocalBounds());
+        external_->setVisible (true);
+        external_->toFront (true);
+    }
+   #endif
+
     void setSettingsOpen (bool open)
     {
         settingsFold_.setToggleState (open, juce::dontSendNotification);
@@ -4157,6 +4188,14 @@ public:
     void resized() override
     {
         auto r = getLocalBounds().reduced (osui::metrics::kPageEdgeX);
+
+       #if JUCE_WINDOWS
+        auto routes = r.removeFromTop (34);
+        inside_.setBounds (routes.removeFromLeft (routes.getWidth() / 2).reduced (3, 0));
+        outside_.setBounds (routes.reduced (3, 0));
+        r.removeFromTop (8);
+        if (external_) external_->setBounds (getLocalBounds());
+       #endif
 
         // The block is seven rows tall open and one folded, and foldT_ decides
         // which: 0 folded, 1 open. Every row the fold covers is sized by it, so
@@ -7214,6 +7253,11 @@ private:
 
     // The disclosure for the connection rows and the line shown in their place
     // when they are folded away.
+   #if JUCE_WINDOWS
+    juce::TextButton inside_ { "CHAT IN ERRASYNTH    /    Set up your API" };
+    juce::TextButton outside_ { "EXTERNAL AGENT    /    Copy prompt or connect MCP" };
+    std::unique_ptr<AgentPanel> external_;
+   #endif
     FoldCaret settingsFold_;
     ConnSummary summary_;
 

@@ -6,7 +6,10 @@
 
 连接外部 Agent
 --------------
-打开 SETTINGS → AI AGENT，测试连接。复制 MCP 配置，把 errasynth 条目合并到
+在 AI 页面选择 CHAT IN ERRASYNTH 设置自己的 API，或选 EXTERNAL AGENT。
+若外部助手能运行本机命令，点 COPY PROMPT，把提示和需求一起发给它。
+重开插件后请重新复制。首次命令只读取当前实例，不会修改音色。
+长期接入可在同一面板测试连接。复制 MCP 配置，把 errasynth 条目合并到
 支持本地 stdio 的宿主中，重新连接。安装包内置 Python，无需单独安装。
 只有能读取 WAV 的模型才建议启用实时录音。面板可以查看指南和导出技能。
 安装程序不会修改第三方客户端的配置。

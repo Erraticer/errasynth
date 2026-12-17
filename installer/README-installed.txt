@@ -6,7 +6,10 @@ copy by hand - just restart your DAW and rescan plug-ins.
 
 Agent Bridge
 ------------
-Open SETTINGS > AI AGENT and test the connection. Copy the MCP configuration
+In AI, choose Chat in ErraSynth to use your own API. For a local desktop
+agent choose External Agent > Copy Prompt, paste it and add your request.
+This requires local command execution. Recopy when the instance restarts.
+For persistent MCP setup, test the connection in the same panel. Copy the MCP configuration
 and merge the errasynth server into a local stdio host, then reconnect.
 Python is included. Only enable audio capture for models that can open WAV
 files. The guide and optional skill are available from the same panel.

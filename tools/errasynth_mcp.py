@@ -86,7 +86,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import errasynth_client as osx  # noqa: E402
 
 SERVER_NAME = "errasynth"
-SERVER_VERSION = "1.3.0"
+SERVER_VERSION = "1.4.0"
 
 # Most recent first; we echo back whatever the client asks for when we know it.
 SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"]
@@ -112,6 +112,7 @@ def log(*parts):
 # probes every port the card folder has ever seen. Reuse is revalidated with
 # `hello` (~20 ms) instead of re-running discovery, and that still catches the
 # case where the instance was closed and its port has since been taken.
+_session_client = contextvars.ContextVar("errasynth_handoff", default=None)
 _instance_spec = contextvars.ContextVar("errasynth_instance", default=None)
 _clients: dict[str, osx.Client] = {}
 #  Tools now run on several workers (see main()), so the cache is touched from
@@ -199,6 +200,11 @@ def get_client(spec=None) -> osx.Client:
     """
     if spec is None:
         spec = _instance_spec.get()
+    pinned = _session_client.get()
+    if pinned is not None:
+        if spec != "port:%d" % pinned.port:
+            raise osx.ErraSynthError("session target mismatch", "BAD_ARGUMENT")
+        return pinned
 
     kind, value = "newest", None
     try:
@@ -1996,10 +2002,88 @@ def _worker_loop():
             log("worker died on a message:", traceback.format_exc())
 
 
+def run_session(argv):
+    """Single invocation from the AI page. No MCP registration or persistent config."""
+    try:
+        if len(argv) < 2:
+            raise ValueError("Copy the current prompt from AI > External Agent")
+        port, expected, *args = argv
+        if not port.isdecimal() or not 1 <= int(port) <= 65535 or not expected:
+            raise ValueError("invalid instance address")
+        spec = "port:%d" % int(port)
+        # Bind all handlers, including the ones that call get_client() without
+        # arguments. Never follow the newest instance or a recycled port.
+        client = osx.Client(int(port))
+        hello = client.hello()
+        if hello.get("instanceId") != expected:
+            raise ValueError("stale instance; copy a new prompt from the intended synth")
+        client.expected_instance_id = expected
+        _session_client.set(client)
+        _instance_spec.set(spec)
+        names = [name for name in SOUND_TOOLS if name not in ("listen", "list_instances")]
+        if not args:
+            result = {
+                "connected": True, "target": spec, "instanceId": expected,
+                "version": hello.get("version"), "preset": hello.get("preset"),
+                "usage": [
+                    "Reuse this exact command prefix including port and ID. Append get_status to read the patch.",
+                    "Append --describe TOOL for JSON arguments, or --guide frames|wavetable|feedback|full for instructions.",
+                    "Append TOOL --stdin and pipe one UTF-8 JSON object, or append TOOL --file PATH to a UTF-8 JSON file.",
+                    "PowerShell example: '{\"action\":\"status\"}' | & '...ErraSynthBridge.exe' --session PORT ID wavetable --stdin",
+                    "Instance is pinned automatically. Keep existing work; make changes only when requested. No live capture.",
+                ],
+                "tools": names,
+                "next": "Use wavetable search or generate, wave_frame get/preview/set, lfo_shape and connect_modulation. Verify with analyze_preset repeats=3.",
+            }
+        elif len(args) == 2 and args[0] == "--guide":
+            content = guide_text().get("errasynth://guide/" + args[1])
+            if not content:
+                raise ValueError("unknown or missing guide")
+            result = {"guide": content}
+        elif len(args) == 2 and args[0] == "--describe" and args[1] in names:
+            tool = TOOLS_BY_NAME[args[1]]
+            result = {k: tool[k] for k in ("name", "description", "inputSchema")}
+        else:
+            name, *options = args
+            if name not in names:
+                raise ValueError("unknown or unavailable tool; run the copied command for the list")
+            if options == ["--stdin"]:
+                payload = json.loads(sys.stdin.read().lstrip("\ufeff"))
+            elif len(options) == 2 and options[0] == "--file":
+                payload = json.loads(Path(options[1]).read_text(encoding="utf-8-sig"))
+            elif not options and name in ("get_status", "list_modulation_connections", "list_parameters", "wavetable"):
+                payload = {}
+            else:
+                raise ValueError("supply TOOL --stdin or TOOL --file PATH with a JSON object")
+            if not isinstance(payload, dict) or payload.get("instance", spec) != spec:
+                raise ValueError("expected an object for the current instance")
+            tool = TOOLS_BY_NAME[name]
+            schema = tool["inputSchema"]
+            unknown = payload.keys() - schema["properties"].keys()
+            if unknown and not schema.get("additionalProperties", True):
+                raise ValueError("unexpected fields: " + ", ".join(sorted(unknown)))
+            payload["instance"] = spec
+            for key in schema.get("required", []):
+                _require(payload, key)
+            result = json.loads(tool["handler"](payload))
+        print(json.dumps(result, ensure_ascii=False))
+        return 0
+    except (ValueError, KeyError, TypeError, OSError, osx.ErraSynthError) as error:
+        print(json.dumps({"ok": False, "error": str(error)}, ensure_ascii=False))
+        return 2
+
+
 def main() -> int:
     for stream in (sys.stdin, sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
+    if sys.argv[1:] in (["--help"], ["-h"]):
+        print("ErraSynth Agent Bridge. No arguments starts stdio MCP. "
+              "For temporary access open AI > External Agent > Copy Prompt. "
+              "Use --session PORT INSTANCE_ID to read the current target and discover tools.")
+        return 0
+    if sys.argv[1:2] == ["--session"]:
+        return run_session(sys.argv[2:])
     if len(sys.argv) == 3 and sys.argv[1] == "--check":
         try:
             port = int(sys.argv[2])

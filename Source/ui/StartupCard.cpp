@@ -19,6 +19,10 @@ StartupCard::StartupCard()
 {
     setInterceptsMouseClicks (true, true);
 
+   #if JUCE_WINDOWS
+    addAndMakeVisible (agent_);
+    agent_.onClick = [this] { if (onAgent) onAgent(); };
+   #endif
     addAndMakeVisible (continue_);
     continue_.onClick = [this]
     {
@@ -68,6 +72,7 @@ void StartupCard::begin()
     //  LnF's face is a Latin subset - a Chinese label on it would be squares
     //  unless the LnF picks the system face (it does, see
     //  ErraSynthLookAndFeel::getTextButtonFont).
+    agent_.setButtonText (zh_ ? facts::utf8 ("连接外部 Agent") : juce::String ("EXTERNAL AGENT"));
     continue_.setButtonText (zh_ ? facts::utf8 ("继续") : juce::String ("CONTINUE"));
 
     checker_.start ([safe = juce::Component::SafePointer<StartupCard> (this)]
@@ -160,6 +165,14 @@ void StartupCard::resized()
     auto bottom = body.removeFromBottom (26);
     continue_.setBounds (bottom.removeFromRight (96));
     bottom.removeFromRight (16);
+   #if JUCE_WINDOWS
+    agent_.setVisible ((bool) onAgent);
+    if (onAgent)
+    {
+        agent_.setBounds (bottom.removeFromRight (148));
+        bottom.removeFromRight (12);
+    }
+   #endif
     noteArea_ = bottom;
 
     body.removeFromBottom (12);

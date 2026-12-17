@@ -4,6 +4,7 @@
 #include <cstdio>
 #if JUCE_WINDOWS
 #include "ui/AgentPanel.h"
+#include "ui/AiPage.h"
 #endif
 
 int main (int argc, char** argv)
@@ -14,9 +15,28 @@ int main (int argc, char** argv)
     p->prepareToPlay (48000, 256);
     if (! p->getControlPort()) return 1;
    #if JUCE_WINDOWS
+    if (argc == 2 && juce::String (argv[1]) == "--handoff")
+    {
+        // Exercise the real AI page entry without touching the user's clipboard.
+        osui::AiPage page (*p, *p->getControlServer());
+        page.setSize (1220, 660);
+        for (auto* child : page.getChildren())
+            if (auto* b = dynamic_cast<juce::TextButton*> (child))
+                if (b->getButtonText().startsWith ("EXTERNAL AGENT")) b->triggerClick();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (180);
+        juce::String prompt;
+        for (auto* child : page.getChildren())
+            if (auto* panel = dynamic_cast<osui::AgentPanel*> (child))
+                if (panel->isVisible())
+                    for (auto* item : panel->getChildren())
+                        if (auto* t = dynamic_cast<juce::TextEditor*> (item))
+                            prompt = t->getText();
+        if (! prompt.contains (" --session ")) return 3;
+        std::printf ("%s\n", nlohmann::json (prompt.toStdString()).dump().c_str());
+    }
     if (argc == 3 && juce::String (argv[1]) == "--panel")
     {
-        osui::AgentPanel panel (p->getControlPort());
+        osui::AgentPanel panel (p->getControlServer());
         panel.setSize (1016, 648);
         for (auto* child : panel.getChildren())
             if (auto* b = dynamic_cast<juce::TextButton*> (child))

@@ -2,7 +2,16 @@
 
 ## Windows Agent Bridge
 
-In the installed synth choose SETTINGS > AI AGENT. Test the connection, then
+Choose AI > Chat in ErraSynth to configure an API connection. For an external
+desktop agent choose AI > External Agent > Copy Prompt and paste it along with
+your request. The command starts read-only, scoped to this running instance.
+It needs local command execution. Recopy after the plugin restarts. Session
+mode uses the sound tools without live recording. For a test, stage the
+AgentBridge folder next to ErraAgentProbe.exe and run
+python tools/agent_handoff_test.py PATH_TO_PROBE.
+
+For a persistent MCP connection open the same panel or SETTINGS > AI AGENT.
+Test the connection, then
 merge the copied errasynth entry into your local stdio MCP host and reconnect.
 The test checks the bridge and this synth instance. Your host starts the real
 server on demand. The installer leaves external host configurations alone.

@@ -52,6 +52,7 @@ juce::String ControlServer::handleIntrospect (const Json& request, const Json& e
         b["version"] = ERRA_VERSION;
         b["pid"] = currentProcessId();
         b["port"] = port;
+        b["instanceId"] = instanceId().toStdString();
         b["preset"] = processor.engine().getPresetName().toStdString();
         auto& controls = controlsOf (processor);
         b["controls"] = (int) controls.size();

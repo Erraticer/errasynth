@@ -1,6 +1,8 @@
 #pragma once
 #include <JuceHeader.h>
 #include "ErraSynthTheme.h"
+#include "UiSettings.h"
+#include "../ControlServer.h"
 
 namespace osui
 {
@@ -9,11 +11,13 @@ namespace osui
 class AgentPanel final : public juce::Component, private juce::Timer
 {
 public:
-    explicit AgentPanel (int port) : port_ (port), root_ (locate())
+    explicit AgentPanel (ControlServer* server)
+        : port_ (server ? server->getPort() : 0), id_ (server ? server->instanceId() : juce::String()),
+          root_ (locate())
     {
         setOpaque (true);
         addAndMakeVisible (title_);
-        title_.setText ("AI AGENT   /   ErraSynth Bridge", juce::dontSendNotification);
+        title_.setText ("EXTERNAL AGENT   /   ErraSynth Bridge", juce::dontSendNotification);
         title_.setFont (osui::labelFont (18.f));
         title_.setColour (juce::Label::textColourId, osui::kHeadingText);
         for (auto* l : { &state_, &hint_, &result_ })
@@ -22,14 +26,14 @@ public:
             l->setFont (osui::labelFont (13.f));
             l->setColour (juce::Label::textColourId, osui::kBodyText);
         }
-        for (auto* b : { &copy_, &test_, &guide_, &skill_, &back_ })
+        for (auto* b : { &prompt_, &copy_, &test_, &guide_, &skill_, &back_ })
         {
             addAndMakeVisible (*b);
             b->setColour (juce::TextButton::buttonColourId, osui::kFieldBg);
             b->setColour (juce::TextButton::textColourOffId, osui::kHeadingText);
         }
-        copy_.setColour (juce::TextButton::buttonColourId, osui::kAccentVoice.base);
-        copy_.setColour (juce::TextButton::textColourOffId, osui::kPageBg);
+        prompt_.setColour (juce::TextButton::buttonColourId, osui::kAccentVoice.base);
+        prompt_.setColour (juce::TextButton::textColourOffId, osui::kPageBg);
         addAndMakeVisible (hearing_);
         hearing_.setColour (juce::ToggleButton::textColourId, osui::kBodyText);
         addAndMakeVisible (text_);
@@ -41,15 +45,21 @@ public:
         text_.setColour (juce::TextEditor::textColourId, osui::kBodyText);
         text_.setColour (juce::TextEditor::outlineColourId, osui::kBorder);
         const bool installed = root_ != juce::File() && executable().existsAsFile();
-        state_.setText ((port > 0 ? "Control online   127.0.0.1:" + juce::String (port)
+        state_.setText ((port_ > 0 ? "Control online   127.0.0.1:" + juce::String (port_)
                                   : juce::String ("Control offline"))
                         + (installed ? "     /     Bridge installed" : "     /     Bridge missing"),
                         juce::dontSendNotification);
-        if (installed && port > 0) state_.setColour (juce::Label::textColourId, osui::kAccentVoice.base);
-        hint_.setText ("Add the copied stdio server to your MCP host, then reconnect. "
-                       "Use list_instances and get_status to select this synth.", juce::dontSendNotification);
+        if (installed && port_ > 0) state_.setColour (juce::Label::textColourId, osui::kAccentVoice.base);
+        hint_.setText ("Start now with a desktop agent that can run local commands. "
+                       "No API key or MCP setup needed for the prompt.", juce::dontSendNotification);
+        prompt_.setEnabled (installed && port_ > 0);
+        prompt_.onClick = [this] {
+            showPrompt();
+            juce::SystemClipboard::copyTextToClipboard (handoff());
+            message ("Prompt copied. Paste into your agent and add a sound request. Recopy after restarting this instance.");
+        };
         copy_.setEnabled (installed);
-        test_.setEnabled (installed && port > 0);
+        test_.setEnabled (installed && port_ > 0);
         skill_.setEnabled (installed && skillFile().existsAsFile());
         guide_.setEnabled (installed && guideFile().existsAsFile());
         hearing_.setEnabled (installed);
@@ -79,7 +89,8 @@ public:
             ticks_ = 0;
             startTimer (100);
         };
-        if (installed) showConfig();
+        if (installed && port_ > 0) showPrompt();
+        else if (installed) showConfig();
         else text_.setText ("Install ErraSynth Agent Bridge using the Windows synth installer.\n"
                             "For portable use, keep AgentBridge beside the standalone app.", false);
     }
@@ -119,8 +130,8 @@ public:
         hearing_.setBounds (body.removeFromTop (28));
         body.removeFromTop (10);
         auto row = body.removeFromTop (32);
-        int width = row.getWidth() / 4;
-        for (auto* button : { &copy_, &test_, &guide_, &skill_ })
+        int width = row.getWidth() / 5;
+        for (auto* button : { &prompt_, &copy_, &test_, &guide_, &skill_ })
             button->setBounds (row.removeFromLeft (width).reduced (3, 0));
         result_.setBounds (body.removeFromTop (36));
         levels_ = {};
@@ -167,6 +178,43 @@ private:
         root->setProperty ("mcpServers", juce::var (servers));
         return juce::JSON::toString (juce::var (root));
     }
+    juce::String handoff() const
+    {
+        const auto exe = executable().getFullPathName().replace ("'", "''");
+        const auto target = juce::String (port_) + " " + id_;
+        const auto command = "& '" + exe + "' --session " + target;
+        if (! UiSettings::get().factLanguage().equalsIgnoreCase ("zh"))
+            return "Use ErraSynth Agent Bridge for my open synth. Start read-only. "
+                   "Run this local PowerShell command to discover its tools:\n\n" + command
+                + "\n\nOr use a connected ErraSynth MCP server with get_status(instance=\"port:" + juce::String (port_)
+                + "\") and verify instanceId equals " + id_
+                + ". If the instance changed, stop and ask for a fresh prompt. If neither route works, "
+                  "ask me to connect using COPY MCP CONFIG. No DAW launch, source checkout or global changes. "
+                  "Preserve my work. Only edit as requested. Without a task, just report the connection and capabilities. "
+                  "Distinguish measurements from listening. Reply in my language.\n\nMy request: ";
+        const auto utf8 = [] (const char* s) { return juce::String::fromUTF8 (s); };
+        return utf8 ("请通过 ErraSynth Agent Bridge 连接当前打开的合成器。先只读检查。"
+                     "无需打开 DAW、查找源码、安装插件或修改全局设置。\n\n"
+                     "在本机 PowerShell 运行以下命令，读取当前实例、工具和用法：\n") + command
+            + utf8 ("\n\n若已连接 ErraSynth MCP，也可用 get_status(instance=\"port:") + juce::String (port_)
+            + utf8 ("\") 核对 instanceId 必须等于 ") + id_
+            + utf8 ("。若实例已变更，请停止并让我重新复制提示。"
+                    "如无法运行本地命令且未接入 MCP，请告诉我用 COPY MCP CONFIG 接入。"
+                    "只执行我明确要求的任务，保留原预设和工程。没有具体任务时仅报告连接状态和可以做什么。"
+                    "没有读取音频时请区分测量和听感。\n\n我的音色需求：");
+    }
+
+    void showPrompt()
+    {
+        showingGuide_ = false;
+        guide_.setButtonText ("VIEW GUIDE");
+        text_.setText (handoff(), false);
+        text_.setCaretPosition (0);
+        message ("Paste this into a local agent and add your request. For a permanent connection, copy MCP config.");
+        if (getWidth() > 0) resized();
+        repaint();
+    }
+
     void showConfig()
     {
         showingGuide_ = false;
@@ -205,10 +253,11 @@ private:
     juce::Rectangle<int> levels_;
     int port_, ticks_ = 0;
     bool showingGuide_ = false;
+    const juce::String id_;
     juce::File root_;
     juce::Label title_, state_, hint_, result_;
     juce::TextEditor text_;
-    juce::TextButton copy_ { "COPY MCP CONFIG" }, test_ { "TEST CONNECTION" }, guide_ { "VIEW GUIDE" },
+    juce::TextButton prompt_ { "COPY PROMPT" }, copy_ { "COPY MCP CONFIG" }, test_ { "TEST CONNECTION" }, guide_ { "VIEW GUIDE" },
                      skill_ { "EXPORT SKILL" }, back_ { "BACK" };
     juce::ToggleButton hearing_ { "Audio-capable model   /   enable live WAV capture in copied configuration" };
     juce::ChildProcess check_;

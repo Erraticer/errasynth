@@ -3280,7 +3280,7 @@ namespace osui
         // naming, not after it.
        #if JUCE_WINDOWS
         agentButton_.onClick = [this] {
-            agentPanel_ = std::make_unique<AgentPanel> (proc_.getControlPort());
+            agentPanel_ = std::make_unique<AgentPanel> (proc_.getControlServer());
             agentPanel_->setBounds (card_.reduced (2));
             addAndMakeVisible (*agentPanel_);
             agentPanel_->toFront (true);
@@ -8688,6 +8688,14 @@ void ErraSynthEditor::openStartupCard()
     {
         startupCard_ = std::make_unique<osui::StartupCard>();
         startupCard_->onClose = [this] { closeStartupCard(); };
+       #if JUCE_WINDOWS
+        if (aiPage_ != nullptr)
+            startupCard_->onAgent = [this] {
+                closeStartupCard();
+                showPage ("AI");
+                aiPage_->openAgent();
+            };
+       #endif
         body_.addChildComponent (*startupCard_);
     }
 

@@ -72,12 +72,14 @@ namespace osui
         void mouseExit (const juce::MouseEvent&) override;
 
         std::function<void()> onClose;
+        std::function<void()> onAgent;
 
     private:
         void setUpdate (const update::Result& r);
         bool statusIsLink() const;
         void openReleasePage();
 
+        juce::TextButton agent_ { "EXTERNAL AGENT" };
         juce::TextButton continue_ { "CONTINUE" };
         juce::Image logo_;
 

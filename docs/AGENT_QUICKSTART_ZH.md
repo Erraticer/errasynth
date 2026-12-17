@@ -4,7 +4,13 @@
 
 ## Windows 安装版快速连接
 
-安装含 Agent Bridge 的合成器后，在 SETTINGS → AI AGENT 点 TEST CONNECTION，确认 Bridge 可访问当前实例。用 COPY MCP CONFIG 复制配置，将 errasynth 条目合并到宿主的本地 stdio MCP 服务列表，保留已有服务。宿主格式不同可单独填写 command 和 env。重新连接后调用 list_instances，确认目标端口。无需另装 Python。Bridge 由宿主按需启动。测试成功只说明 Bridge 连通合成器。
+在 AI 页选择 CHAT IN ERRASYNTH，填写服务地址、模型和 API 密钥即可使用内置对话。要使用外部助手，在启动卡或 AI 页选 EXTERNAL AGENT，原有聊天内容会保留。也可以从 SETTINGS → AI AGENT 进入。
+
+**临时连接**  适用于可以执行本机命令的桌面助手。点击 COPY PROMPT，把完整提示粘贴给助手，末尾补充需求，例如“制作从柔和逐渐变亮的波表音色，另存新预设，验证后报告”。不需要给助手 API 密钥。单独发送提示只要求它读取状态。提示包含本机 Bridge 路径和当前实例标识，重开插件后请重新复制。临时命令不开放实时录音。
+
+**长期使用**  适用于支持本地 stdio MCP 的宿主。在外部面板点 TEST CONNECTION，确认 Bridge 可访问当前实例。用 COPY MCP CONFIG 复制配置，将 errasynth 条目合并到宿主的本地 stdio MCP 服务列表，保留已有服务。宿主格式不同可单独填写 command 和 env。重新连接后调用 list_instances，确认目标端口。无需另装 Python。Bridge 由宿主按需启动。测试成功只说明 Bridge 连通合成器。
+
+**仅聊天的模型**  若宿主既不能执行本机命令，也不支持本地 MCP，提示和 Skill 都无法直接控制合成器。可选择内置 API 对话。
 
 VIEW GUIDE 可直接查看本指南。EXPORT SKILL 把 errasynth/SKILL.md 导出到所选的技能父目录，已有同名文件时停止。技能提供操作说明，连接仍需单独配置。支持 Resources 的客户端可按需读取 errasynth://guide/start、wavetable、frames、feedback 和 full，后四项使用同一个 URI 前缀。
 

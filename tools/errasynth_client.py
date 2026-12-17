@@ -694,6 +694,7 @@ class Client:
 
     def __init__(self, port: int = DEFAULT_PORT, token: str | None = None):
         self.port = port
+        self.expected_instance_id = None
         #  The token the plugin publishes in its discovery card, looked up here
         #  rather than demanded from every caller: a port is the only handle a
         #  caller has, and the card is the only thing that maps port -> token.
@@ -706,6 +707,8 @@ class Client:
         #  Explicit, including the empty case: this Client has already decided
         #  what its token is, and a second lookup here would only be a second
         #  opinion that could differ after an instance restarted.
+        if self.expected_instance_id:
+            request = dict(request, expectedInstanceId=self.expected_instance_id)
         return _talk(self.port, request, timeout=timeout, token=self.token)
 
     def _refresh_token(self) -> bool:

@@ -1,11 +1,13 @@
 ---
 name: errasynth
-description: Design, edit, or verify ErraSynth patches, wavetable keyframes, LFO curves and modulation through the local ErraSynth MCP server. Use for ErraSynth tasks, including DAW instances.
+description: Design, edit, or verify ErraSynth patches, wavetable keyframes, LFO curves and modulation through ErraSynth Agent Bridge or MCP. Use for ErraSynth tasks, including DAW instances.
 ---
 
-Use the connected ErraSynth MCP tools. If unavailable, direct the user to Settings > AI Agent > Copy MCP Config and reconnect the host. A skill alone does not start the server.
+If given a copied ErraSynth prompt, verify the local bridge path and use its --session PORT ID command first. It returns read-only status and usage. Reuse that prefix with --describe TOOL, --guide frames or TOOL --stdin and a UTF-8 JSON object. The session pins the instance. Stop on a stale ID and request a new prompt. Only make requested changes.
 
-1. Call list_instances. Identify the intended preset and pin instance="port:NNNN" on every call. Multiple plugins may share a PID. When ambiguous, stay read-only. Check capabilities with get_status.
+Otherwise use connected MCP tools. If unavailable, ask the user to open AI > External Agent > Copy Prompt for a local desktop agent, or Copy MCP Config for persistent integration. A skill alone does not connect the host.
+
+1. With MCP, call list_instances. Identify the intended preset and pin instance="port:NNNN" on every call. Multiple plugins may share a PID. When ambiguous, stay read-only. Check capabilities with get_status.
 2. Before replacing existing work, save a new preset and preserve the pattern separately. Preserve unrelated routes. Parameter reset is partial.
 3. For material, use wavetable search with rank bright, dark or moving, then load its relative path into oscillator 1–3. Alternatively generate from harmonics and endHarmonics. Check renderId and frame count.
 4. To edit a Wave Source, call wave_frame get, preview then set with the returned revision. If stale, inspect again. Timeline positions are 0–255. Insert only at unoccupied positions. Morph applies to the whole group. Read back the source and rendered identity.
