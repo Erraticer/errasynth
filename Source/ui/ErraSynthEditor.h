@@ -1053,6 +1053,8 @@ namespace osui
         //  is one: it has to be selectable and copyable.
         juce::TextEditor controlPort_;
         juce::Label controlPortNote_;
+        juce::TextButton agentButton_ { "AI AGENT" };
+        std::unique_ptr<juce::Component> agentPanel_;
         juce::TextButton openLogs_ { "OPEN FOLDER" };
         juce::TextButton saveDiag_ { "SAVE BUNDLE..." };
         std::unique_ptr<juce::FileChooser> diagChooser_;

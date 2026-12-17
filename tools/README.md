@@ -1,5 +1,30 @@
 # ErraSynth external control
 
+## Windows Agent Bridge
+
+In the installed synth choose SETTINGS > AI AGENT. Test the connection, then
+merge the copied errasynth entry into your local stdio MCP host and reconnect.
+The test checks the bridge and this synth instance. Your host starts the real
+server on demand. The installer leaves external host configurations alone.
+A client with a different config format can use the command and env fields
+directly. Export Skill writes errasynth/SKILL.md into a selected parent folder.
+
+Read errasynth://guide/start, errasynth://guide/wavetable, errasynth://guide/frames,
+errasynth://guide/feedback or errasynth://guide/full via MCP resources. Clients
+without resources get short hints from initialize and get_status. Verify state
+first. For objective comparisons use analyze_preset with repeats=3 or 5 and
+seconds <= 5 to discard a warmup and report ranges and medians. Leave hearing
+off unless the target model can access WAV files. Subjective evaluation stays
+with the listener.
+
+Release builders use a 64-bit Windows Python environment with PyInstaller
+(tested with Python 3.14 and PyInstaller 6.22.3). Set ERRA_BRIDGE_PYTHON to
+its python.exe for pack-release.sh. pack-installer.sh --synth-only requires
+the resulting AgentBridge directory. End users need no Python installation.
+For portable use put AgentBridge beside the standalone executable. Run
+tools/agent_workflow_test.py with the probe executable and --bridge pointing
+to ErraSynthBridge.exe for an isolated protocol test.
+
 ErraSynth opens a loopback TCP port so a script — or an AI agent — can read and
 write every control by name, wire up the modulation matrix, load presets and play
 notes. This is the hook for "let something outside the synth drive it".

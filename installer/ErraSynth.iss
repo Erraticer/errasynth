@@ -318,7 +318,13 @@ chinesesimplified.RemovedMsg=ErraSynth 已卸载。%n%n你自己的文件被有�
 [Tasks]
 Name: "desktopicon"; Description: "{cm:DesktopIconTask}"; GroupDescription: "{cm:ShortcutsGroup}"
 
+[Registry]
+; VST2/VST3 can live on a different drive from the application.
+Root: HKA; Subkey: "Software\ErraSynth"; ValueType: string; ValueName: "AgentBridge"; ValueData: "{app}\AgentBridge"; Flags: uninsdeletevalue uninsdeletekeyifempty
+
 [Files]
+Source: "{#ReleaseDir}\AgentBridge\*"; DestDir: "{app}\AgentBridge"; Flags: ignoreversion recursesubdirs createallsubdirs
+
 ; The standalone app, with its factory modules in the Modules\ folder it looks
 ; for beside itself. The MSVC runtime DLLs come along unasked: this entry
 ; recurses into the release's Standalone\ folder, where they sit next to the exe.

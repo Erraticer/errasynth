@@ -69,6 +69,9 @@ config that only ever wants that instance should use.
 from __future__ import annotations
 
 import base64
+import math
+import statistics
+from pathlib import Path
 import contextvars
 import json
 import os
@@ -83,7 +86,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import errasynth_client as osx  # noqa: E402
 
 SERVER_NAME = "errasynth"
-SERVER_VERSION = "1.2.0"
+SERVER_VERSION = "1.3.0"
 
 # Most recent first; we echo back whatever the client asks for when we know it.
 SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"]
@@ -272,6 +275,42 @@ class RichContent(list):
 
 
 # ---------------------------------------------------------------- tools
+GUIDES = {
+    "errasynth://guide/start": ("Getting started / 快速接入", "", "## 先试这条波表路径"),
+    "errasynth://guide/wavetable": ("Wavetables and modulation / 波表与调制", "## 先试这条波表路径", "## 用 wave_frame"),
+    "errasynth://guide/frames": ("Frame editing / 单帧与 Morph", "## 用 wave_frame", "## 没有听觉能力"),
+    "errasynth://guide/feedback": ("Feedback levels / 三级反馈", "## 没有听觉能力", "## 连接方法"),
+    "errasynth://guide/full": ("Full guide / 完整指南", "", ""),
+}
+
+
+def guide_text():
+    base = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[1]
+    path = base / "docs" / "AGENT_QUICKSTART_ZH.md"
+    if not path.is_file():
+        return {}
+    full = path.read_text(encoding="utf-8-sig")
+    parts = {}
+    for uri, (_, start, end) in GUIDES.items():
+        left = full.find(start) if start else 0
+        right = full.find(end, left) if end else len(full)
+        if 0 <= left < right:
+            parts[uri] = full[left:right].strip()
+    return parts
+
+
+def feedback_levels(caps):
+    audio = hearing_enabled() and bool(caps.get("listen"))
+    return {
+        "level1": "Read back renderId, keyframes, parameters and modulation routes.",
+        "level2": "Use analyze_preset repeats=3 with matched note, velocity and duration. Compare ranges before attributing changes.",
+        "level3": ("Capture with listen only if you can open the returned WAV. Otherwise ask the user to audition."
+                   if audio else "User audition. Do not infer taste or claim to hear from numerical readings."),
+        "liveCapture": audio,
+        "guide": "errasynth://guide/feedback",
+    }
+
+
 def tool_list_instances(args: dict) -> str:
     """Every answering instance, and which one this server talks to by default.
 
@@ -316,7 +355,9 @@ def tool_get_status(args: dict) -> str:
         except osx.ErraSynthError as error:
             info[key] = None
             info.setdefault("unavailable", {})[key] = error.code
+    info["feedback"] = feedback_levels(caps)
     info["guide"] = {
+        "resources": list(guide_text()),
         "source": "wavetable search -> load using returned relative path and oscillator 1..3. "
                   "A single frame cannot morph. Init is not guaranteed to be a sine.",
         "motion": "list_parameters(prefix='osc_1_') for ranges. Move osc_1_wave_frame "
@@ -445,17 +486,34 @@ def tool_analyze_preset(args: dict) -> str:
     if path and not os.path.isfile(path):
         raise osx.ErraSynthError("no such file: %s" % path, "NOT_FOUND")
 
-    reading = client.analyze(
-        path=path,
-        seconds=float(args.get("seconds", 2.0)),
-        note=int(args.get("note", 60)),
-        velocity=float(args.get("velocity", 0.8)),
-    )
-    # A failed import reports itself in the same payload, so check before
-    # handing back numbers that describe whatever was loaded all along.
-    if not reading.get("ok"):
-        raise _reply_error(reading, "analysis failed")
-    return _as_text(reading)
+    repeats = args.get("repeats", 1)
+    if type(repeats) is not int or repeats not in (1, 3, 5):
+        raise osx.ErraSynthError("repeats must be 1, 3 or 5", "BAD_ARGUMENT")
+    settings = dict(seconds=float(args.get("seconds", 2.0)), note=int(args.get("note", 60)),
+                    velocity=float(args.get("velocity", 0.8)))
+    if repeats > 1 and not 0.05 <= settings["seconds"] <= 5:
+        raise osx.ErraSynthError("repeated measurements require 0.05..5 seconds", "BAD_ARGUMENT")
+
+    def measure(import_path=None):
+        reading = client.analyze(path=import_path, **settings)
+        if not reading.get("ok"):
+            raise _reply_error(reading, "analysis failed")
+        return reading
+
+    first = measure(path)
+    if repeats == 1:
+        return _as_text(first)
+    # Discard the first render after a change. Never reimport between trials.
+    trials = [measure() for _ in range(repeats)]
+    stats = {}
+    for key in ("fullPeak", "fullRms", "peakDb", "rmsDb", "centroidHz", "attackMs",
+                "bandwidthHz", "sideToMidDb", "correlation", "crest"):
+        values = [t.get(key) for t in trials]
+        if all(type(x) in (float, int) and math.isfinite(x) for x in values):
+            stats[key] = {"median": statistics.median(values), "min": min(values), "max": max(values)}
+    return _as_text({"ok": True, "level": 2, "settings": settings, "warmupDiscarded": True,
+                     "repeats": repeats, "metrics": stats,
+                     "guidance": "Compare matched settings and variation. Audition subjective changes."})
 
 
 def tool_export(args: dict) -> str:
@@ -1137,6 +1195,8 @@ TOOLS = [
                 "path": {"type": "string",
                          "description": "import this preset first; omit to measure whatever is "
                                         "already loaded"},
+                "repeats": {"type": "integer", "enum": [1, 3, 5],
+                            "description": "Default 1 returns the original reading. 3 or 5 discard a warmup and return median/min/max per metric, up to 5s each."},
                 "seconds": {"type": "number", "description": "render length 0.05-30, default 2"},
                 "note": {"type": "integer", "description": "MIDI note to render, default 60"},
                 "velocity": {"type": "number", "description": "0-1, default 0.8"},
@@ -1165,6 +1225,8 @@ TOOLS = [
                 "json_path": {"type": "string",
                               "description": "default: <wav stem>.match.json"},
                 "overwrite": {"type": "boolean", "description": "replace existing files"},
+                "repeats": {"type": "integer", "enum": [1, 3, 5],
+                            "description": "Default 1 returns the original reading. 3 or 5 discard a warmup and return median/min/max per metric, up to 5s each."},
                 "seconds": {"type": "number", "description": "render length 0.05-30, default 2"},
                 "note": {"type": "integer", "description": "MIDI note to render, default 60"},
                 "velocity": {"type": "number", "description": "0-1, default 0.8"},
@@ -1803,9 +1865,10 @@ def handle(message: dict):
             version = asked if asked in SUPPORTED_PROTOCOL_VERSIONS else DEFAULT_PROTOCOL_VERSION
             reply(msg_id, {
                 "protocolVersion": version,
-                "capabilities": {"tools": {"listChanged": False}},
+                "capabilities": {"tools": {"listChanged": False}, "resources": {"listChanged": False, "subscribe": False}},
                 "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
                 "instructions": (
+                    "Read errasynth://guide/start as needed. For wave_frame read errasynth://guide/frames. "
                     "Start with list_instances, then get_status(instance='port:...') for the patch "
                     "and workflow. Pin that same port on every call; DAW instances may share a PID. "
                     "If ambiguous stay read-only. For oscillator material use wavetable search then "
@@ -1876,9 +1939,21 @@ def handle(message: dict):
                 _instance_spec.reset(token)
             return
 
-        if method in ("resources/list", "prompts/list"):
+        if method == "resources/list":
+            reply(msg_id, {"resources": [{"uri": u, "name": GUIDES[u][0], "mimeType": "text/markdown"}
+                                         for u in guide_text()]})
+            return
+        if method == "resources/read":
+            uri = params.get("uri")
+            content = guide_text().get(uri) if isinstance(uri, str) else None
+            if content is None:
+                fail(msg_id, -32002, "Unknown ErraSynth guide resource")
+            else:
+                reply(msg_id, {"contents": [{"uri": uri, "mimeType": "text/markdown", "text": content}]})
+            return
+        if method in ("resources/templates/list", "prompts/list"):
             if not is_notification:
-                reply(msg_id, {"resources": []} if method.startswith("resources") else {"prompts": []})
+                reply(msg_id, {"resourceTemplates": []} if method.startswith("resources") else {"prompts": []})
             return
 
         if is_notification:
@@ -1922,6 +1997,17 @@ def _worker_loop():
 
 
 def main() -> int:
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
+    if len(sys.argv) == 3 and sys.argv[1] == "--check":
+        try:
+            port = int(sys.argv[2])
+            with osx.Client(port) as client:
+                hello = client.hello()
+                return 0 if hello.get("ok") and hello.get("pid") and len(guide_text()) == len(GUIDES) else 1
+        except Exception:
+            return 1
     log("ready; instances in", osx.instance_dir())
     workers = [threading.Thread(target=_worker_loop, name="errasynth-tool-%d" % i,
                                 daemon=True)

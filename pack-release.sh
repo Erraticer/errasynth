@@ -425,6 +425,10 @@ copy_licence "$SRC_TREE/third_party/onnxruntime/LICENSE"         "onnxruntime-MI
 copy_licence "$SRC_TREE/Source/third_party/zstd/LICENSE"         "zstd-BSD-Datadog.txt"
 copy_licence "$SRC_TREE/Source/third_party/zstd/ZSTD_LICENSE"    "zstd-BSD-Meta.txt"
 
+# Windows stdio MCP. Keep Python and its dependencies outside plugin scan paths.
+# Use the release interpreter from a venv with PyInstaller installed.
+"${ERRA_BRIDGE_PYTHON:-python}" "$SRC_TREE/tools/build_agent_bridge.py" "$DIR/AgentBridge"
+
 # ---- mascot authoring tools --------------------------------------------------
 # validate.py says whether a pack is legal; preview.py turns one into a single
 # self-contained HTML that plays in a browser.  Neither imports anything outside
@@ -478,6 +482,9 @@ mascots:    $MASCOT_COUNT factory character(s), in a mascots/ folder beside each
             format's binary. The plugin copies them into
             Documents\\ErraSynth\\Mascots\\ the first time it runs, and keeps
             them there as ordinary files you can edit or delete.
+Agent Bridge: AgentBridge/ contains the local MCP server, guide and exportable skill.
+              For portable use copy this folder beside the standalone executable.
+              In SETTINGS > AI AGENT copy the configuration to your MCP host.
 mascot tools: $TOOL_COUNT script(s) in tools/mascot/ - check or preview a
             character you drew. Python 3, no extra packages. See
             Documents\\ErraSynth\\Mascots\\README.txt

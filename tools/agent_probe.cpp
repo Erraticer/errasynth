@@ -2,14 +2,42 @@
 // editor, saved standalone state or DAW project. Stop automatically after 90s.
 #include "PluginProcessor.h"
 #include <cstdio>
+#if JUCE_WINDOWS
+#include "ui/AgentPanel.h"
+#endif
 
-int main()
+int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI gui;
     auto p = std::make_unique<ErraSynthAudioProcessor>();
     p->setRateAndBufferSizeDetails (48000, 256);
     p->prepareToPlay (48000, 256);
     if (! p->getControlPort()) return 1;
+   #if JUCE_WINDOWS
+    if (argc == 3 && juce::String (argv[1]) == "--panel")
+    {
+        osui::AgentPanel panel (p->getControlPort());
+        panel.setSize (1016, 648);
+        for (auto* child : panel.getChildren())
+            if (auto* b = dynamic_cast<juce::TextButton*> (child))
+                if (b->getButtonText() == "TEST CONNECTION" && b->isEnabled()) b->triggerClick();
+        bool connected = false;
+        for (int i = 0; i < 130 && ! connected; ++i)
+        {
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+            for (auto* child : panel.getChildren())
+                if (auto* label = dynamic_cast<juce::Label*> (child))
+                    connected |= label->getText().startsWith ("Bridge reached");
+        }
+        auto img = panel.createComponentSnapshot (panel.getLocalBounds());
+        juce::FileOutputStream stream (juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]));
+        stream.setPosition (0);
+        stream.truncate();
+        bool wrote = juce::PNGImageFormat().writeImageToStream (img, stream);
+        p->releaseResources();
+        return wrote && connected ? 0 : 2;
+    }
+   #endif
     std::printf ("PORT %d\n", p->getControlPort());
     std::fflush (stdout);
     // Drive the processor locally so listen can distinguish idle and MIDI.

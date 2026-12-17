@@ -4,6 +4,14 @@ ErraSynth - installed
 The installer has already put everything in place. There is nothing left to
 copy by hand - just restart your DAW and rescan plug-ins.
 
+Agent Bridge
+------------
+Open SETTINGS > AI AGENT and test the connection. Copy the MCP configuration
+and merge the errasynth server into a local stdio host, then reconnect.
+Python is included. Only enable audio capture for models that can open WAV
+files. The guide and optional skill are available from the same panel.
+The installer leaves third-party client settings unchanged.
+
 Where things went
 -----------------
   Standalone app    this folder (ErraSynth.exe). Keep the folder together:

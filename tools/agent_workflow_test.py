@@ -56,11 +56,25 @@ def test(probe, server, query):
         assert not result.get("isError"), result
         return json.loads(result["content"][0]["text"])
 
-    assert "wavetable" in rpc("initialize")["instructions"]
+    init = rpc("initialize")
+    assert "wavetable" in init["instructions"] and "resources" in init["capabilities"]
+    entries = rpc("resources/list")["resources"]
+    assert {r["uri"] for r in entries} == set(mcp.GUIDES)
+    for entry in entries:
+        data = rpc("resources/read", uri=entry["uri"])["contents"][0]
+        assert data["uri"] == entry["uri"] and data["text"].startswith("#")
+    assert not rpc("resources/templates/list")["resourceTemplates"]
     tools = {t["name"] for t in rpc("tools/list")["tools"]}
     assert tools == set(mcp.SOUND_TOOLS) - {"listen"}
     status = call("get_status")
     assert status["target"] == target and status["guide"]["tableReadback"]
+    assert not status["feedback"]["liveCapture"]
+    measured = call("analyze_preset", note=45, seconds=0.6, repeats=3)
+    assert measured["warmupDiscarded"] and measured["repeats"] == 3
+    hz = measured["metrics"]["centroidHz"]
+    assert hz["min"] <= hz["median"] <= hz["max"]
+    assert "centroidHz" in call("analyze_preset", note=45, seconds=0.6)
+    print("PASS resources, text-only feedback and repeat analysis")
     before = status["oscillators"]
     assert len(before) == 3
     page = call("wavetable", action="search", limit=1)
@@ -72,6 +86,8 @@ def test(probe, server, query):
         result = rpc("tools/call", name=name, arguments=dict(instance=target, **args))
         assert result.get("isError"), result
 
+    reject("analyze_preset", repeats=2)
+    reject("listen", wav="disabled.wav")
     ranked = call("wavetable", action="search", rank="bright", limit=5)
     scores = [ranked["features"][t]["centroidHarmonic"] for t in ranked["tables"]]
     assert scores == sorted(scores, reverse=True)
@@ -193,12 +209,16 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("probe", help="path to the ErraAgentProbe executable")
     parser.add_argument("--query", help="optional distinctive multi-frame table name")
+    parser.add_argument("--bridge", help="test the packaged Windows server instead of the source script")
     args = parser.parse_args()
     legacy()
     env = dict(os.environ, ERRASYNTH_HEARING="0", ERRASYNTH_PROFILE="sound", PYTHONUTF8="1")
     probe = subprocess.Popen([args.probe], stdout=subprocess.PIPE, text=True)
     try:
-        server = subprocess.Popen([sys.executable, "-B", mcp.__file__], stdin=subprocess.PIPE,
+        command = [args.bridge] if args.bridge else [sys.executable, "-B", mcp.__file__]
+        if args.bridge:
+            env["PATH"] = os.path.join(os.environ["SystemRoot"], "System32")
+        server = subprocess.Popen(command, stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, env=env, encoding="utf-8")
         try:
             test(probe, server, args.query)

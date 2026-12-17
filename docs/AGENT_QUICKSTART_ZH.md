@@ -2,6 +2,12 @@
 
 适合能调用 MCP 工具的模型。把下段放进模型的项目指令或首轮提示。具体模型能否连接本地 MCP、读取 WAV 取决于它的宿主。
 
+## Windows 安装版快速连接
+
+安装含 Agent Bridge 的合成器后，在 SETTINGS → AI AGENT 点 TEST CONNECTION，确认 Bridge 可访问当前实例。用 COPY MCP CONFIG 复制配置，将 errasynth 条目合并到宿主的本地 stdio MCP 服务列表，保留已有服务。宿主格式不同可单独填写 command 和 env。重新连接后调用 list_instances，确认目标端口。无需另装 Python。Bridge 由宿主按需启动。测试成功只说明 Bridge 连通合成器。
+
+VIEW GUIDE 可直接查看本指南。EXPORT SKILL 把 errasynth/SKILL.md 导出到所选的技能父目录，已有同名文件时停止。技能提供操作说明，连接仍需单独配置。支持 Resources 的客户端可按需读取 errasynth://guide/start、wavetable、frames、feedback 和 full，后四项使用同一个 URI 前缀。
+
 ## 推荐配置
 
 在 MCP 服务的环境变量中设置 ERRASYNTH_PROFILE=sound，重启服务后即可使用音色设计工具集。文本模型默认只看到 20 个工具，前三个是 list_instances、get_status、wavetable。删除该变量可恢复全量工具。该选项只精简工具发现列表，不改变访问权限。
@@ -81,11 +87,15 @@ wave_frame(instance=T, oscillator=1, position=128)
 
 ## 没有听觉能力时如何使用反馈
 
+一级核对状态和路由。二级用 analyze_preset(note=45, velocity=0.8, seconds=2, repeats=3, instance=T) 测量。repeats 支持 3 或 5 次，单次最长 5 秒，额外丢弃一次预热，返回各项的最小值、中位数和最大值。省略 repeats 保持原始单次读数。比较两组范围，重叠时谨慎下结论。
+
+三级由用户试听，能够读取 WAV 的模型也可参与。只在该模型的专用配置里勾选 Audio-capable model，重新复制配置并重连。该选项只控制 listen 接口的可用性，模型能力由用户确认。录制需要宿主播放。工具返回本地路径，无法打开文件时交给用户试听。
+
 先约定可测目标。对于“增大第二谐波”，优先检查源帧对应的 bin。对于“输出更亮”，固定音高、力度、时长和波表位置后比较频谱重心，同时报告 RMS 和峰值差。不要把电平提高直接当作音色改善。
 
 每个条件重复测量，若变化与自然波动相当就报告无法判断。对于扫表、随机相位、长释放或节奏音色，增加多个音高、位置和时长。需要评价音乐性、风格或在混音中的表现时，保留 A/B 版本供人试听。具备音频输入的模型可补充描述，但不应自动覆盖原预设。
 
-## 连接方法
+## 连接方法（源码开发版）
 
 在支持本地 stdio MCP 的宿主中，将服务命令设为 python，参数为本仓库 tools/errasynth_mcp.py 的绝对路径。更新脚本后重启 MCP 服务并刷新工具列表。默认不暴露 listen。仅对能读取实际音频的宿主配置 ERRASYNTH_HEARING=1。只提供文本的宿主无需设置。
 

@@ -1,4 +1,7 @@
 #include "ErraSynthEditor.h"
+#if JUCE_WINDOWS
+#include "AgentPanel.h"
+#endif
 #include "../ErraTrace.h"           // which teardown step froze the host
 #include "../WavetableFileFormat.h" // errawt::pickerPattern - what the browser counts
 #include <cmath>
@@ -2924,7 +2927,7 @@ namespace osui
         //  a raw pointer that outlives its target is not something to leave to
         //  declaration order alone.
         juce::Component* const owned[] = { &aiAudition_, &aiDeepThink_, &redact_, &importTrace_,
-                                           &instanceCards_, &close_, &openLogs_, &saveDiag_,
+                                           &instanceCards_, &close_, &agentButton_, &openLogs_, &saveDiag_,
                                            &bundleGo_, &bundleBack_,
                                            &startupCard_, &factsChinese_, &checkUpdates_ };
         for (auto* c : owned)
@@ -3244,7 +3247,7 @@ namespace osui
 
         refreshControlPort();
 
-        for (auto* b : { &openLogs_, &saveDiag_ })
+        for (auto* b : { &agentButton_, &openLogs_, &saveDiag_ })
         {
             ostheme::skinColour (*b, juce::TextButton::textColourOffId, osui::kHeadingText);
             b->setLookAndFeel (&controls_);
@@ -3275,6 +3278,14 @@ namespace osui
         // SAVE BUNDLE opens the preview rather than a file chooser: what would go
         // into the archive is the thing that has to be agreed to before the file
         // naming, not after it.
+       #if JUCE_WINDOWS
+        agentButton_.onClick = [this] {
+            agentPanel_ = std::make_unique<AgentPanel> (proc_.getControlPort());
+            agentPanel_->setBounds (card_.reduced (2));
+            addAndMakeVisible (*agentPanel_);
+            agentPanel_->toFront (true);
+        };
+       #endif
         saveDiag_.onClick = [this] { setBundleMode (true); };
 
         // ---- the bundle preview ----
@@ -3647,7 +3658,7 @@ namespace osui
         //  three is the one the row exists for. An accent-washed face and an
         //  accent label say "this is the action"; a plain face and a body-coloured
         //  label say "this is the way out".
-        for (auto* b : { &close_, &openLogs_, &saveDiag_, &bundleGo_, &bundleBack_,
+        for (auto* b : { &close_, &agentButton_, &openLogs_, &saveDiag_, &bundleGo_, &bundleBack_,
                          &checkUpdates_ })
         {
             const bool primary = (bool) b->getProperties().getWithDefault ("primary", false);
@@ -4006,6 +4017,7 @@ namespace osui
                     .withCentre (area.getCentre());
 
         auto body = card_.reduced (Layout::pad);
+        if (agentPanel_) agentPanel_->setBounds (card_.reduced (2));
         header_ = body.removeFromTop (Layout::header);
         body.removeFromTop (Layout::blockGap);
         //  A copy, not header_ itself: CLOSE is 72 wide and the title has to
@@ -4182,6 +4194,9 @@ namespace osui
             portRow.removeFromLeft (Layout::gutter + Layout::blockGap);
             controlPort_.setBounds (portRow.removeFromLeft (120));
             portRow.removeFromLeft (Layout::blockGap);
+           #if JUCE_WINDOWS
+            agentButton_.setBounds (portRow.removeFromRight (110));
+           #endif
             controlPortNote_.setBounds (portRow);
         }
 
@@ -4332,7 +4347,7 @@ namespace osui
                          (juce::Component*) &diagTitle_,
                          (juce::Component*) &logDir_,      (juce::Component*) &diagState_,
                          (juce::Component*) &controlPort_, (juce::Component*) &controlPortNote_,
-                         (juce::Component*) &openLogs_,    (juce::Component*) &saveDiag_,
+                         (juce::Component*) &agentButton_, (juce::Component*) &openLogs_, (juce::Component*) &saveDiag_,
                          (juce::Component*) &startupCard_, (juce::Component*) &checkUpdates_,
                          (juce::Component*) &setupTabs_ })
             c->setVisible (! on);

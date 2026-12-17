@@ -72,6 +72,10 @@ for f in "VST3/ErraSynth.vst3/Contents/x86_64-win/ErraSynth.vst3" \
          "VST3/ErraSynth.vst3/Contents/Resources/moduleinfo.json" \
          "VST/ErraSynth.dll" \
          "Standalone/ErraSynth.exe" \
+         "AgentBridge/ErraSynthBridge.exe" \
+         "AgentBridge/_internal/base_library.zip" \
+         "AgentBridge/errasynth/SKILL.md" \
+         "AgentBridge/docs/AGENT_QUICKSTART_ZH.md" \
          "Standalone/Modules" \
          "licences/GPLv3.txt" \
          "SOURCE.md" \
