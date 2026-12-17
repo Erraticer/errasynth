@@ -7106,7 +7106,7 @@
        Sample();
  
        void loadSample(const mono_float* buffer, int size, int sample_rate);
-@@ -54,61 +184,226 @@
+@@ -54,61 +184,234 @@
        void setLastBrowsedFile(const std::string& path) { last_browsed_file_ = path; }
        std::string getLastBrowsedFile() const { return last_browsed_file_; }
  
@@ -7233,6 +7233,14 @@
 +      // second ago, because setZoneGain does not bump it; one that used this for
 +      // both would rebuild the decoded waveform on every dragged handle.
 +      int getBankVersion() const { return bank_version_; }
++      // OpenSynth fork patch. Offline analysis owns its zone metadata and
++      // shares immutable PCM with the source. Capture on the editor thread,
++      // apply only on a private engine between renders.
++      std::unique_ptr<Bank> captureForAnalysis() const { return cloneBank(); }
++      void applyForAnalysis(std::unique_ptr<Bank> next) {
++        publishBank(std::move(next), 0, true);
++      }
++
 +
        force_inline int originalLength() const { return current_data_->length; }
        force_inline int upsampleLength() { return originalLength() * (1 << kUpsampleTimes); }
@@ -7366,7 +7374,7 @@
  
        JUCE_LEAK_DETECTOR(Sample)
    };
-@@ -122,6 +417,14 @@
+@@ -122,6 +425,14 @@
        static constexpr int kNumDownsampleTaps = 55;
        static constexpr int kNumUpsampleTaps = 52;
  
@@ -7381,7 +7389,7 @@
        enum {
          kReset,
          kMidi,
-@@ -135,6 +438,13 @@
+@@ -135,6 +446,13 @@
          kBounce,
          kPan,
          kNoteCount,
@@ -7395,7 +7403,7 @@
          kNumInputs
        };
  
-@@ -161,6 +471,14 @@
+@@ -161,6 +479,14 @@
        poly_float sample_fraction_;
        poly_float phase_inc_;
        poly_mask bounce_mask_;
@@ -7410,7 +7418,7 @@
        std::shared_ptr<cr::Output> phase_output_;
        utils::RandomGenerator random_generator_;
  
-@@ -169,4 +487,3 @@
+@@ -169,4 +495,3 @@
        JUCE_LEAK_DETECTOR(SampleSource)
    };
  } // namespace vital

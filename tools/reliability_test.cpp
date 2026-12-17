@@ -6,12 +6,44 @@
 #include "Audio/WaveFrameEdit.h"
 
 #include "Audio/AudioAnalyzer.h"
+#include "sample_source.h"
 
 #define CHECK(x) do { if (!(x)) { std::fprintf (stderr, "FAIL line %d: %s\n", __LINE__, #x); return 1; } } while (0)
 
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
+    {
+        vital::Sample offline;
+        std::weak_ptr<vital::Sample::SampleData> held;
+        {
+            vital::Sample live;
+            std::vector<float> pcm (48000, 0.25f);
+            live.loadSample (pcm.data(), (int) pcm.size(), 48000);
+            live.setZoneGain (0, 0.5f);
+            CHECK (live.splitZone (0, 64) == 1);
+            live.setZoneGain (1, 0.2f);
+            auto bank = live.captureForAnalysis();
+            CHECK (bank->data[0] == bank->data[1]);
+            held = bank->data[0];
+            CHECK (bank->data[0].use_count() >= 2);
+            live.setZoneGain (0, 0.75f);
+            CHECK (bank->zones[0].gain == 0.5f);
+            live.loadSample (pcm.data(), 24000, 48000);
+            offline.applyForAnalysis (std::move (bank));
+        }
+        CHECK (! held.expired() && offline.zoneSampleLength (0) == 48000);
+        CHECK (offline.zoneCount() == 2 && offline.zone (0).gain == 0.5f);
+        CHECK (offline.zone (1).low_key == 64 && offline.zone (1).gain == 0.2f);
+        auto* playback = offline.markUsed();
+        const bool splitOk = playback->key_to_zone[63] == 0 && playback->key_to_zone[64] == 1;
+        offline.markUnused();
+        CHECK (splitOk);
+        vital::Sample other;
+        offline.applyForAnalysis (other.captureForAnalysis());
+        CHECK (held.expired());
+        std::puts ("PASS shared PCM lifetime, independent zone edits and release");
+    }
     bool reached = false, dispatched = true;
     std::thread worker ([&] {
         dispatched = errasynth_control::onMessageThread ([&] { reached = true; }, 10);

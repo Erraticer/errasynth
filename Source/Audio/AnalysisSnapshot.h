@@ -64,7 +64,8 @@ struct RenderedTable
 // and rate are required before reusing a bank. Edits also bump bankVersion.
 struct AnalysisSnapshot
 {
-    json controls, mods, lfos, tuning, sample;
+    json controls, mods, lfos, tuning;
+    std::unique_ptr<vital::Sample::Bank> sample;
     using Tables = std::array<RenderedTable, vital::kNumOscillators>;
     explicit AnalysisSnapshot (Tables& buffers) : tables (buffers) {}
     Tables& tables;
@@ -87,7 +88,7 @@ struct AnalysisSnapshot
         tuning = src.getTuning()->stateToJson();
         auto* bank = src.getSample();
         bankVersion = bank->getBankVersion();
-        if (bankVersion != priorBank) sample = bank->stateToJson();
+        if (bankVersion != priorBank) sample = bank->captureForAnalysis();
         for (int i = 0; i < vital::kNumOscillators; ++i)
             tables[i].capture (*src.getWavetable (i));
         ready = true;
@@ -97,7 +98,7 @@ struct AnalysisSnapshot
     {
         LoadSave::loadControls (&dst, controls);
         LoadSave::loadModulations (&dst, mods);
-        if (! sample.is_null()) LoadSave::loadSample (&dst, sample);
+        if (sample) dst.getSample()->applyForAnalysis (std::move (sample));
         for (int i = 0; i < vital::kNumOscillators; ++i)
             tables[i].apply (*dst.getWavetable (i));
         LoadSave::loadLfos (&dst, lfos);

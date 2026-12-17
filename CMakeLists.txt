@@ -25,6 +25,15 @@ if(NOT DEFINED VITAL_SRC)
     endif()
 endif()
 
+# A checkout patched for 0.4.6 lacks the immutable sample handoff.
+set(ERRA_SAMPLE_HEADER "${VITAL_SRC}/src/synthesis/producers/sample_source.h")
+if(EXISTS "${ERRA_SAMPLE_HEADER}")
+    file(STRINGS "${ERRA_SAMPLE_HEADER}" ERRA_SAMPLE_API REGEX "captureForAnalysis[(]")
+    if(NOT ERRA_SAMPLE_API)
+        message(FATAL_ERROR "Outdated Vital fork at ${VITAL_SRC}. Prepare a fresh tree with scripts/setup-vital.sh and point VITAL_SRC to it. Preserve any local engine changes first.")
+    endif()
+endif()
+
 # ---- JUCE ----
 #   A plain JUCE source tree with `patches/juce-errasynth.patch` applied.  Three
 #   ways to point at one, in this order: the CMake variable (what the docs and

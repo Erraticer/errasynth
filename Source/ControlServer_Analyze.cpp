@@ -180,6 +180,7 @@ juce::String ControlServer::handleAnalyze (const Json& request, const Json& enve
                 cache.engine->getEngine()->setSampleRate (rate);
                 cache.engine->initEngine();
             }
+            const bool sampleReused = ! state.sample;
             state.apply (*cache.engine);
             cache.bankVersion = state.bankVersion;
             cache.engine->getEngine()->setBpm ((float) bpm);
@@ -199,7 +200,7 @@ juce::String ControlServer::handleAnalyze (const Json& request, const Json& enve
             result["captureMs"] = captureMs;
             result["includesUserRack"] = false;
             result["excludedUserModules"] = excludedModules;
-            result["sampleReused"] = state.sample.is_null();
+            result["sampleReused"] = sampleReused;
             cache.lastUse = juce::Time::getMillisecondCounterHiRes();
             return reply (result, envelope);
         }
