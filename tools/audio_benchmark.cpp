@@ -32,7 +32,9 @@ static double micros (Clock::time_point start)
     return std::chrono::duration<double, std::micro> (Clock::now() - start).count();
 }
 
-static bool run (int rate, int block, int notes, int instances, int blocks, int modules = 0)
+static const char* names[] = { "lofi_tape", "color_machine", "duck_shape", "glitch_crush" };
+
+static bool run (int rate, int block, int notes, int instances, int blocks, int modules = 0, int firstModule = 0)
 {
     juce::AudioBuffer<float> output (2, block);
     juce::MidiBuffer midi;
@@ -43,12 +45,11 @@ static bool run (int rate, int block, int notes, int instances, int blocks, int 
         auto p = std::make_unique<ErraSynthAudioProcessor>();
         p->setRateAndBufferSizeDetails (rate, block);
         p->prepareToPlay (rate, block);
-        const char* names[] = { "lofi_tape", "color_machine", "duck_shape", "glitch_crush" };
         for (int m = 0; m < modules; ++m)
         {
             const auto root = juce::File (__FILE__).getParentDirectory().getParentDirectory();
-            const auto wasm = root.getChildFile ("faust/out").getChildFile (names[m])
-                                  .getChildFile (juce::String (names[m]) + ".wasm");
+            const auto wasm = root.getChildFile ("faust/out").getChildFile (names[firstModule + m])
+                                  .getChildFile (juce::String (names[firstModule + m]) + ".wasm");
             auto host = std::make_unique<errasynth::UserModuleHost>();
             if (! host->loadFromFile (wasm.getFullPathName().toStdString(),
                                       wasm.withFileExtension ("json").getFullPathName().toStdString())
@@ -95,9 +96,10 @@ static bool run (int rate, int block, int notes, int instances, int blocks, int 
     }
     std::sort (elapsed.begin(), elapsed.end());
     const double avg = std::accumulate (elapsed.begin(), elapsed.end(), 0.0) / blocks;
-    std::printf ("%d,%d,%d,%d,%d,%.3f,%.3f,%.3f,%.3f,%d,%.7f,%d,%lld\n",
+    std::printf ("%d,%d,%d,%d,%d,%.3f,%.3f,%.3f,%.3f,%d,%.7f,%d,%lld,%s\n",
                  rate, block, notes, instances, blocks, avg, elapsed[(size_t) std::ceil (0.99 * blocks) - 1],
-                 elapsed.back(), avg * 100 / budget, late, energy / blocks, modules, memory);
+                 elapsed.back(), avg * 100 / budget, late, energy / blocks, modules, memory,
+                 modules == 0 ? "none" : modules == 1 ? names[firstModule] : "chain");
     return std::isfinite (energy) && energy > 0;
 }
 
@@ -105,7 +107,18 @@ int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI init;
     const bool full = argc == 2 && std::string (argv[1]) == "--full";
-    std::puts ("rate,block,notes,instances,blocks,mean_us,p99_us,max_us,budget_pct,late,last_instance_mean_rms,modules,process_private_kib");
+    std::puts ("rate,block,notes,instances,blocks,mean_us,p99_us,max_us,budget_pct,late,last_instance_mean_rms,modules,process_private_kib,module_name");
+    if (argc == 2 && std::string (argv[1]) == "--modules")
+    {
+        for (int pass = 0; pass < 3; ++pass)
+        {
+            if (! run (48000, 128, 8, 1, 1024)) return 1;
+            for (int i = 0; i < 4; ++i)
+                if (! run (48000, 128, 8, 1, 1024, 1, (i + pass) % 4)) return 1;
+            if (! run (48000, 128, 8, 1, 1024, 4)) return 1;
+        }
+        return 0;
+    }
     for (int rate : { 44100, 48000, 96000 })
         for (int block : { 32, 64, 128, 256, 512, 1024 })
             for (int notes : { 1, 8, 16, 32 })

@@ -10,3 +10,8 @@ The default run covers 48 kHz, six block sizes (32 through 1024) and one or eigh
 - process_private_kib samples Windows private bytes once before releasing the instances. It includes the runtime and allocator caches. Other platforms return -1.
 
 Compare identical builds and machine settings, alternate versions, and avoid compiling while timing. A single run is useful for finding candidates to profile. Repeated trials and a real host session are needed for release thresholds. Do not compare the offline analysis time with the audio callback deadline.
+
+Use --modules for three passes of the empty rack, four individual factory modules
+in rotated order, and the complete chain. Each row measures 1024 blocks at
+48 kHz, 128 frames, eight requested notes. Compare medians by module_name.
+These timings include the synth and module hosting, not just the DSP kernel.
