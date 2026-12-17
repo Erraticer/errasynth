@@ -240,6 +240,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("save", parents=[common],
                        help="write the live patch to disk (.vital / .errasynth / .fxp)")
     p.add_argument("path")
+    p.add_argument("--snapshot", action="store_true", help="back up to a new .errasynth without renaming")
     p.add_argument("--overwrite", action="store_true", help="replace an existing file")
     p.add_argument("--note", help="author note (.errasynth / .vital only - .fxp has no room)")
     p.add_argument("--style", help="preset style (.errasynth / .vital only)")
@@ -677,7 +678,7 @@ def main(argv=None) -> int:
 
         elif args.command == "save":
             r = client.save_preset(args.path, overwrite=args.overwrite, note=args.note,
-                                   style=args.style, author=args.author)
+                                   style=args.style, author=args.author, snapshot=args.snapshot)
             if not r.get("ok"):
                 emit(r, args.human, "error: " + (r.get("error") or "save failed"))
                 return 3

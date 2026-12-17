@@ -22,6 +22,8 @@
 #include "synth_parameters.h"
 #include "synth_types.h"
 
+#include <atomic>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -164,8 +166,26 @@ namespace errasynth_control
     template <typename Fn>
     bool onMessageThread (Fn fn, int timeoutMs = 15000)
     {
-        juce::WaitableEvent done;
-        juce::MessageManager::callAsync ([fn, &done]() mutable { fn(); done.signal(); });
-        return done.wait (timeoutMs);
+        // Callers borrow stack variables. Cancel queued work on timeout.
+        // Once started it must finish before those references can expire.
+        struct Dispatch
+        {
+            std::atomic<bool> claimed { false };
+            juce::WaitableEvent done;
+            bool success = false;
+        };
+        auto job = std::make_shared<Dispatch>();
+        if (! juce::MessageManager::callAsync ([fn, job]() mutable {
+            if (job->claimed.exchange (true)) return;
+            try { fn(); job->success = true; }
+            catch (...) { job->success = false; }
+            job->done.signal();
+        })) return false;
+        if (! job->done.wait (timeoutMs))
+        {
+            if (! job->claimed.exchange (true)) return false;
+            job->done.wait();
+        }
+        return job->success;
     }
 }

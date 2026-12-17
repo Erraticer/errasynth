@@ -861,13 +861,18 @@ class Client:
 
     def save_preset(self, path: str, overwrite: bool = False,
                     note: str | None = None, style: str | None = None,
-                    author: str | None = None) -> dict:
+                    author: str | None = None, snapshot: bool = False) -> dict:
         """Write the live state to a file; the extension picks the format.
 
         An existing file is refused unless `overwrite` is True - the refusal
         names the file so a second, deliberate call can succeed. `note` and
         `style` survive only in .errasynth/.vital (.fxp has no room for them).
         """
+        if snapshot:
+            if overwrite or any(x is not None for x in (note, style, author)):
+                raise ErraSynthError("snapshot cannot overwrite or edit metadata")
+            # A distinct command fails closed on older servers.
+            return self.call(cmd="saveSnapshot", path=path)
         request: dict = {"cmd": "save", "path": path}
         if overwrite:
             request["overwrite"] = True

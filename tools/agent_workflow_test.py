@@ -86,6 +86,12 @@ def test(probe, server, query):
         result = rpc("tools/call", name=name, arguments=dict(instance=target, **args))
         assert result.get("isError"), result
 
+    long = call("analyze_preset", seconds=14.25, note=45, repeats=1)
+    segments = long["segments"]
+    assert len(segments) == 15 and segments[-1]["frames"] == 12000
+    assert sum(s["frames"] for s in segments) == 684000
+    assert all(s["startSeconds"] == i and "fullRms" in s for i, s in enumerate(segments))
+    print("PASS 14.25s continuous analysis with fractional tail")
     reject("analyze_preset", repeats=2)
     reject("listen", wav="disabled.wav")
     ranked = call("wavetable", action="search", rank="bright", limit=5)
@@ -147,7 +153,17 @@ def test(probe, server, query):
     assert call("wavetable")["oscillators"] == changed
     with tempfile.TemporaryDirectory() as tmp:
         path = str(Path(tmp) / "edited.errasynth")
-        c.save_preset(path)
+        old = c.hello()["preset"]
+        assert c.hello()["capabilities"]["saveSnapshot"]
+        reject("save_preset", path=path, snapshot=True, author="unexpected")
+        reject("save_preset", path=path + ".vital", snapshot=True)
+        assert call("save_preset", path=path, snapshot=True)["snapshot"]
+        original_bytes = Path(path).read_bytes()
+        reject("save_preset", path=path, snapshot=True)
+        reject("save_preset", path=path, snapshot=True, overwrite=True)
+        assert c.hello()["preset"] == old and original_bytes == Path(path).read_bytes()
+        assert frame(128) == mid
+        print("PASS non-renaming snapshot and overwrite refusal")
         phase = frame(128, "set", revision=frame(128)["revision"], partials=[{"bin": 2, "phaseDeg": -45}])
         assert abs(phase["spectrum"][1]["amplitude"] - 0.25) < 1e-5
         assert abs(frame(128)["spectrum"][1]["phaseDeg"] + 45) < 1e-4

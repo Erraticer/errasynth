@@ -37,6 +37,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include "BridgeWaveEdit.h"
 #include <cstring>
 #include <utility>                   // std::move
 
@@ -132,22 +133,20 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
                 error = wave_design::spectrum (request, data, result);
                 if (! error.empty() || op != "set") return;
 
-                processor.beginUndoGesture();
-                const bool suspended = processor.isSuspended();
-                processor.suspendProcessing (true);
-                if (change)
-                {
-                    auto* key = insert ? static_cast<WaveSourceKeyframe*> (source.insertNewKeyframe (pos))
-                                       : source.getKeyframe (index);
-                    auto* frame = key->wave_frame();
-                    std::copy (data.begin(), data.end(), frame->time_domain);
-                    frame->toFrequencyDomain();
-                }
-                source.setInterpolationMode (mode);
-                source.setInterpolationStyle (style);
-                creator->render();
-                processor.suspendProcessing (suspended);
-                processor.endUndoGesture();
+                error = editWave (processor, *creator, [&] {
+                    if (change)
+                    {
+                        auto* key = insert ? static_cast<WaveSourceKeyframe*> (source.insertNewKeyframe (pos))
+                                           : source.getKeyframe (index);
+                        auto* frame = key->wave_frame();
+                        std::copy (data.begin(), data.end(), frame->time_domain);
+                        frame->toFrequencyDomain();
+                    }
+                    source.setInterpolationMode (mode);
+                    source.setInterpolationStyle (style);
+                    creator->render();
+                });
+                if (! error.empty()) return;
                 result["revision"] = wave_design::revision (source, slot, group);
                 result["applied"] = true;
                 if (insert)
@@ -156,8 +155,7 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
                     result["positions"].push_back (pos);
                     std::sort (result["positions"].begin(), result["positions"].end());
                 }
-                processor.refreshGui();
-            })) return fail ("wave frame timed out");
+            })) return fail ("wave frame failed or timed out");
             if (! error.empty()) return fail (error);
             return reply (result, envelope);
         }
@@ -172,23 +170,17 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
             if (! wave_design::generate (request, table))
                 return fail ("expected 1..128 nonzero spectrum weights in [-1,1]; use frames=1 or endHarmonics with 2..256 frames");
             Json b;
+            std::string generationError;
             if (! onMessageThread ([&] {
                 auto* creator = processor.engine().getWavetableCreator (slot);
                 if (! creator) return;
-                processor.beginUndoGesture();
-                const bool suspended = processor.isSuspended();
-                processor.suspendProcessing (true);
-                try
-                {
+                generationError = editWave (processor, *creator, [&] {
                     creator->jsonToState (table);
                     b = Json{{"generated", true}, {"oscillator", slot + 1}, {"name", table["name"]},
                              {"keyframes", (int) table["groups"][0]["components"][0]["keyframes"].size()}};
-                }
-                catch (...) { b = Json(); }
-                processor.suspendProcessing (suspended);
-                processor.endUndoGesture();
-                processor.refreshGui();
-            })) return fail ("wavetable generation timed out");
+                });
+            })) return fail ("wavetable generation failed or timed out");
+            if (! generationError.empty()) return fail (generationError);
             if (b.is_null()) return fail ("wavetable generation unavailable");
             return reply (b, envelope);
         }
@@ -217,7 +209,7 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
                                           {"renderId", juce::String::toHexString ((juce::int64) hash).toStdString()}});
                 }
             }))
-                return fail ("wavetable status timed out");
+                return fail ("wavetable status failed or timed out");
             return reply (Json{{"oscillators", slots}}, envelope);
         }
 
@@ -461,8 +453,7 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
             bool okLoad = false;
             std::string err, name;
             {
-                juce::WaitableEvent done;
-                juce::MessageManager::callAsync ([this, file, slot, &okLoad, &err, &name, &done]
+                if (! onMessageThread ([this, file, slot, &okLoad, &err, &name]
                 {
                     json wt;
                     if (errawt::isJsonTableExtension (file))
@@ -489,14 +480,12 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
                             err = "no wavetable slot " + std::to_string (slot);
                         else
                         {
-                            creator->jsonToState (wt);
-                            okLoad = true;
+                            err = editWave (processor, *creator, [&] { creator->jsonToState (wt); });
+                            okLoad = err.empty();
                         }
                     }
-                    done.signal();
-                });
-                if (! done.wait (15000))
-                    return fail ("wavetable load timed out");
+                }, 15000))
+                    return fail ("wavetable load failed or timed out");
             }
             if (! okLoad)
                 return fail (err);
@@ -534,14 +523,12 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
             juce::String tableName;
             std::string err;
             {
-                juce::WaitableEvent done;
-                juce::MessageManager::callAsync ([&]
+                if (! onMessageThread ([&]
                 {
                     auto* creator = processor.engine().getWavetableCreator (slot);
                     if (creator == nullptr)
                     {
                         err = "no wavetable slot " + std::to_string (slot);
-                        done.signal();
                         return;
                     }
 
@@ -555,10 +542,8 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
                     written = errawt::writeTable (
                         ErraSynthAudioProcessor::erraSynthWavetablesDir(),
                         tableName, state);
-                    done.signal();
-                });
-                if (! done.wait (15000))
-                    return fail ("wavetable save timed out");
+                }, 15000))
+                    return fail ("wavetable save failed or timed out");
             }
             if (! err.empty())
                 return fail (err);

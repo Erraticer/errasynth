@@ -13,11 +13,11 @@ Use the local ErraSynth control interface before operating the GUI for sound des
 - In PowerShell use & $bridge --session $port $id with the chosen port and instanceId from discovery. Reuse this prefix with get_status, --guide frames or --describe TOOL. Pass one UTF-8 JSON object using TOOL --file PATH or TOOL --stdin. Example: '{"action":"status"}' | & $bridge --session $port $id wavetable --stdin. Session mode pins the target. Never switch targets after a failed call.
 
 1. With MCP, call list_instances. Identify the intended preset and pin instance="port:NNNN" on every call. Multiple plugins may share a PID. When ambiguous, stay read-only. Check capabilities with get_status.
-2. Before replacing existing work, save a new preset and preserve the pattern separately. Preserve unrelated routes. Parameter reset is partial.
+2. Before replacing existing work, use save_preset(snapshot=true) to a fresh .errasynth path when saveSnapshot is supported and preserve the pattern separately. Preserve unrelated routes. Parameter reset is partial.
 3. For material, use wavetable search with rank bright, dark or moving, then load its relative path into oscillator 1–3. Alternatively generate from harmonics and endHarmonics. Check renderId and frame count.
 4. To edit a Wave Source, call wave_frame get, preview then set with the returned revision. If stale, inspect again. Timeline positions are 0–255. Insert only at unoccupied positions. Morph applies to the whole group. Read back the source and rendered identity.
 5. For motion, preview lfo_shape before set. Check existing routes before connecting lfo_1 to osc_1_wave_frame. Editing the curve affects all its destinations.
 
-Verify state first. For measurable changes use analyze_preset with repeats=3 and identical note, velocity and duration. Compare ranges. For subjective goals offer A/B listening. Only use listen if the model can actually open the captured WAV. Describe measurements as measurements.
+Verify state first. For measurable changes use analyze_preset with repeats=3 and identical note, velocity and duration. Compare ranges. For slow motion use repeats=1 and seconds=6..30, then inspect segments. For subjective goals offer A/B listening. Only use listen if the model can actually open the captured WAV. Describe measurements as measurements.
 
 Read MCP resources as needed. Use errasynth://guide/wavetable for source selection, errasynth://guide/frames for partials, errasynth://guide/feedback for evaluation and errasynth://guide/full for the complete Chinese reference.

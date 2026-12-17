@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <cstdlib>
 #include <cstring>
 
@@ -56,14 +57,11 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
         // from the message thread, so running the load there serialises them.
         bool okImport = false;
         {
-            juce::WaitableEvent done;
-            juce::MessageManager::callAsync ([this, &file, &okImport, &done]
+            if (! onMessageThread ([this, &file, &okImport]
             {
                 okImport = processor.importPreset (file);
-                done.signal();
-            });
-            if (! done.wait (30000))
-                return fail ("preset import timed out");
+            }, 30000))
+                return fail ("preset import failed or timed out");
         }
 
         Json b;
@@ -82,7 +80,7 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
     // format the extension names (.vital / .errasynth / .fxp Serum 1). Same
     // message-thread marshalling, for the same reason - a save reads the
     // engine state the editor also reads.
-    if (cmd == "save")
+    if (cmd == "save" || cmd == "saveSnapshot")
     {
         const juce::String path (request.value ("path", std::string()));
         if (path.isEmpty())
@@ -93,6 +91,12 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
         // and the path was chosen by whoever sent the request - so an existing
         // file is refused unless the caller said to replace it. The refusal
         // names the file, which is the whole of what a second attempt needs.
+        const bool snapshot = cmd == "saveSnapshot";
+        if (snapshot && (request.count ("overwrite") || request.count ("note")
+                         || request.count ("author") || request.count ("style")
+                         || ! juce::File (path).hasFileExtension ("errasynth")))
+            return fail ("snapshot requires a fresh .errasynth path and no save options");
+
         bool overwrite = false;
         if (request.count ("overwrite"))
         {
@@ -182,25 +186,50 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
             return fail ("'" + file.getFullPathName()
                          + "' already exists; pass overwrite:true to replace it");
 
+        if (snapshot)
+        {
+            juce::String state;
+            if (! onMessageThread ([&] { juce::String unused; state = processor.engine().stateToStringForFile ({}, unused); }, 30000)
+                || state.isEmpty())
+                return fail ("snapshot capture failed or timed out");
+
+            // Publish complete, embedded state without replacing a racing writer.
+            juce::TemporaryFile temp (file);
+            if (! temp.getFile().replaceWithText (state))
+                return fail ("cannot write snapshot temporary file");
+            std::error_code ec;
+            std::filesystem::create_hard_link (temp.getFile().getFullPathName().toWideCharPointer(),
+                                               file.getFullPathName().toWideCharPointer(), ec);
+            if (ec) return fail ("snapshot needs a new file on a volume supporting hard links");
+            return reply (Json{{"saved", true}, {"snapshot", true},
+                               {"file", file.getFullPathName().toStdString()}}, envelope);
+        }
+
         bool okSave = false;
         {
-            juce::WaitableEvent done;
-            //  Set before saving, not after: savePreset() reads the engine's
-            //  author / comments / style off the worker's thread while it writes
-            //  the document, so setting them afterwards would stamp the file
-            //  with whatever it had before.
-            juce::MessageManager::callAsync ([this, &file, &okSave, &done,
-                                              hasNote, note, hasStyle, style, hasAuthor, author]
+            if (! onMessageThread ([this, &file, &okSave,
+                                    hasNote, note, hasStyle, style, hasAuthor, author]
             {
-                if (hasNote)   processor.engine().setComments (note);
-                if (hasStyle)  processor.engine().setStyle (style);
-                if (hasAuthor) processor.engine().setAuthor (author);
-
-                okSave = processor.savePreset (file);
-                done.signal();
-            });
-            if (! done.wait (30000))
-                return fail ("preset save timed out");
+                auto& engine = processor.engine();
+                const auto previousNote = engine.getComments();
+                const auto previousStyle = engine.getStyle();
+                const auto previousAuthor = engine.getAuthor();
+                const auto rollback = [&] {
+                    if (hasNote) engine.setComments (previousNote);
+                    if (hasStyle) engine.setStyle (previousStyle);
+                    if (hasAuthor) engine.setAuthor (previousAuthor);
+                };
+                try
+                {
+                    if (hasNote) engine.setComments (note);
+                    if (hasStyle) engine.setStyle (style);
+                    if (hasAuthor) engine.setAuthor (author);
+                    okSave = processor.savePreset (file);
+                }
+                catch (...) { rollback(); throw; }
+                if (! okSave) rollback();
+            }, 30000))
+                return fail ("preset save failed or timed out");
         }
 
         Json b;
@@ -648,14 +677,11 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
                 // swap wavetables under the editor's poll thread.
                 bool okImport = false;
                 {
-                    juce::WaitableEvent done;
-                    juce::MessageManager::callAsync ([this, &file, &okImport, &done]
+                    if (! onMessageThread ([this, &file, &okImport]
                     {
                         okImport = processor.importPreset (file);
-                        done.signal();
-                    });
-                    if (! done.wait (30000))
-                        return fail ("preset load timed out");
+                    }, 30000))
+                        return fail ("preset load failed or timed out");
                 }
 
                 Json b;
@@ -722,8 +748,7 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
 
                 Json scanned = Json::array();
                 {
-                    juce::WaitableEvent done;
-                    juce::MessageManager::callAsync ([this, &entries, &scanned, &done]
+                    if (! onMessageThread ([this, &entries, &scanned]
                     {
                         juce::MemoryBlock snapshot;
                         processor.getStateInformation (snapshot);
@@ -768,10 +793,8 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
                         if ((int) snapshot.getSize() > 0)
                             processor.setStateInformation (snapshot.getData(),
                                                            (int) snapshot.getSize());
-                        done.signal();
-                    });
-                    if (! done.wait (60000))
-                        return fail ("preset scan timed out");
+                    }, 60000))
+                        return fail ("preset scan failed or timed out");
                 }
 
                 Json b;

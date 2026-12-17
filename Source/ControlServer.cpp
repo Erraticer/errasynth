@@ -1451,6 +1451,19 @@ juce::String ControlServer::runFamilies (const Json& request, const Json& envelo
 {
     const std::string cmd = request.value ("cmd", std::string());
 
+    // This guard covers only local bridge operations. It is never taken in
+    // processBlock. Avoid queueing stale edits behind a long measurement.
+    const auto action = request.count ("action") && request["action"].is_string()
+                          ? request["action"].get<std::string>() : std::string();
+    const bool patch = cmd == "analyze" || cmd == "render" || cmd == "export"
+        || cmd == "set" || cmd == "setMany" || cmd == "reset" || cmd == "mod"
+        || cmd == "undo" || cmd == "redo" || cmd == "save" || cmd == "saveSnapshot"
+        || cmd == "import" || (cmd == "preset" && action == "load")
+        || (cmd == "library" && action.find ("wavetable_") == 0);
+    const juce::ScopedTryLock reservation (patchCommandLock, false);
+    if (patch && ! reservation.retryLock())
+        return fail ("another patch edit or render is in progress; read back before retrying", "PATCH_BUSY");
+
     if (auto r = handleIntrospect (request, envelope); r.isNotEmpty()) return r;
     if (auto r = handleRead       (request, envelope); r.isNotEmpty()) return r;
     if (auto r = handleWrite      (request, envelope); r.isNotEmpty()) return r;

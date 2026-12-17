@@ -1,5 +1,9 @@
 #include "PluginProcessor.h"
 #include <cstdio>
+#include <thread>
+#include "ControlServerInternal.h"
+#include "BridgeWaveEdit.h"
+#include "Audio/WaveFrameEdit.h"
 
 #include "Audio/AudioAnalyzer.h"
 
@@ -8,6 +12,14 @@
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
+    bool reached = false, dispatched = true;
+    std::thread worker ([&] {
+        dispatched = errasynth_control::onMessageThread ([&] { reached = true; }, 10);
+    });
+    worker.join();
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (40);
+    CHECK (! dispatched && ! reached);
+    std::puts ("PASS timed out callback skipped after queue resumes");
     juce::AudioBuffer<float> signal (2, 48000);
     auto analyse = [&] { return juce::JSON::parse (erra_analysis::analysisToJson (signal, 48000, 1, 60, 1)); };
     signal.clear();
@@ -36,6 +48,21 @@ int main()
     auto load = [&] (const juce::MemoryBlock& data) {
         p.setStateInformation (data.getData(), (int) data.getSize());
     };
+    auto* creator = p.engine().getWavetableCreator (0);
+    CHECK (creator != nullptr);
+    const auto before = creator->stateToJson();
+    for (bool paused : { false, true })
+    {
+        p.suspendProcessing (paused);
+        auto error = errasynth_control::editWave (p, *creator, [&] {
+            creator->setName ("interrupted edit");
+            throw 1;
+        });
+        CHECK (error.find ("restored previous") != std::string::npos);
+        CHECK (p.isSuspended() == paused && creator->stateToJson() == before);
+    }
+    p.suspendProcessing (false);
+    std::puts ("PASS interrupted wave edit rollback and suspension");
     auto start = save();
     CHECK (start.getSize() > 0);
     load (start);

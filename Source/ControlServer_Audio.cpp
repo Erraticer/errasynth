@@ -210,6 +210,12 @@ void ControlServer::pushAudio (Client& client, double now)
     // wait for new samples after the requested wall-clock interval.
     for (int i = 0; i < 8 && client.audioCursor < tap.written(); ++i)
         if (! push()) break;
+    // Host block scheduling can trail wall time. Drain on subsequent ticks
+    // without sleeping the connection thread or inventing samples on idle hosts.
+    if (client.audioSent > 0 && client.audioDropped == 0
+        && client.audioSent < client.audioExpected && now < client.listenUntil + 0.200)
+        return;
+
     Json end;
     end["event"] = "audio_end";
     end["reason"] = "seconds";

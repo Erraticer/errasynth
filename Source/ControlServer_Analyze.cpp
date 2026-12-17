@@ -179,14 +179,10 @@ juce::String ControlServer::handleAnalyze (const Json& request, const Json& enve
 
         bool okSave = false;
         {
-            juce::WaitableEvent done;
-            juce::MessageManager::callAsync ([this, &presetFile, &okSave, &done]
+            if (! onMessageThread ([this, &presetFile, &okSave]
             {
                 okSave = processor.savePreset (presetFile);
-                done.signal();
-            });
-
-            if (! done.wait (30000))
+            }, 30000))
                 return fail ("export wrote the wav but the preset save timed out: "
                              + presetFile.getFullPathName());
         }

@@ -31,7 +31,7 @@ VIEW GUIDE 可直接查看本指南。EXPORT SKILL 把 errasynth/SKILL.md 导出
 
 先确定音源，再调运动。用 wavetable 的 search 搜素材，用返回的相对路径和同一个 library 加载到 oscillator=1、2 或 3。检查 readback、renderChanged 和 frames。只有一个渲染帧时，扫描位置不会产生帧间变化。确认振荡器开启、电平合适，再给 osc_1_wave_frame 接 lfo_1。接线不等于编辑 LFO 曲线。
 
-做变体保留现有路由。新建音色先用 save_preset 保存到新路径，另存 pattern(action="get") 的完整结果。reset_parameters 仅复位参数。导入约定的 Default 后重新读状态，不假定已清除采样、曲线、路由或旋律。未经要求不要替换 Pattern。
+做变体保留现有路由。新建音色先确认 capabilities.saveSnapshot，再用 save_preset(snapshot=true) 备份到全新 .errasynth 路径（支持硬链接的卷，如 NTFS）。备份内嵌采样，不改当前名称，不含用户模块架。旧版不支持时请勿自动退回普通保存，另存 pattern(action="get") 的完整结果。reset_parameters 仅复位参数。导入约定的 Default 后重新读状态，不假定已清除采样、曲线、路由或旋律。未经要求不要替换 Pattern。
 
 watch 看参数，analyze_preset 测离线单音，listen 收实时插件输出。仅当工具已提供且模型能处理音频时使用 listen。文本模型报告测量值，不声称听过。试听后由用户决定是否保留。保存前后都要核对波表和调制。
 
@@ -113,3 +113,7 @@ wave_frame(instance=T, oscillator=1, position=128)
 在支持本地 stdio MCP 的宿主中，将服务命令设为 python，参数为本仓库 tools/errasynth_mcp.py 的绝对路径。更新脚本后重启 MCP 服务并刷新工具列表。默认不暴露 listen。仅对能读取实际音频的宿主配置 ERRASYNTH_HEARING=1。只提供文本的宿主无需设置。
 
 工具列表没有 wavetable 时，先用 library(action="wavetables")，再用 library(action="wavetable_load",slot=0,path=返回的相对路径)。旧版插件没有内容回读时，明确说明身份未验证。
+
+## 0.4.6 长音与并发
+
+确认 capabilities.analysisSegments 后，慢 Pad 或 LFO 可用 analyze_preset(seconds=14, repeats=1)。segments 来自同一次持续按键，每秒一段，末段保留实际帧数。fullRms、fullPeak、stereoWidth、centroidHz 仅用于描述变化。离线渲染会暂停实例，请避开演出及录制。若收到 PATCH_BUSY，等待后重新获取状态和 revision，再决定是否重试。setMany 仍需核对 applied 与 errors。

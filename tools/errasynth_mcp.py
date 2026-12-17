@@ -86,7 +86,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import errasynth_client as osx  # noqa: E402
 
 SERVER_NAME = "errasynth"
-SERVER_VERSION = "1.5.0"
+SERVER_VERSION = "1.6.0"
 
 # Most recent first; we echo back whatever the client asks for when we know it.
 SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"]
@@ -309,7 +309,7 @@ def feedback_levels(caps):
     audio = hearing_enabled() and bool(caps.get("listen"))
     return {
         "level1": "Read back renderId, keyframes, parameters and modulation routes.",
-        "level2": "Use analyze_preset repeats=3 with matched note, velocity and duration. Compare ranges before attributing changes.",
+        "level2": "Use analyze_preset repeats=3 with matched note, velocity and duration. Compare ranges before attributing changes. For slow movement use one 6-30 s render and inspect segments.",
         "level3": ("Capture with listen only if you can open the returned WAV. Otherwise ask the user to audition."
                    if audio else "User audition. Do not infer taste or claim to hear from numerical readings."),
         "liveCapture": audio,
@@ -368,7 +368,7 @@ def tool_get_status(args: dict) -> str:
                   "A single frame cannot morph. Init is not guaranteed to be a sine.",
         "motion": "list_parameters(prefix='osc_1_') for ranges. Move osc_1_wave_frame "
                   "or connect_modulation from lfo_1. Wiring does not edit curve points.",
-        "start": "For a variation keep routes. For a new sound save_preset to a fresh path "
+        "start": "For a variation keep routes. For a new sound save_preset(snapshot=true) to a fresh .errasynth path "
                  "and archive pattern separately. reset_parameters is not a full init. "
                  "Verify oscillators, routes and pattern after importing a chosen Default.",
         "measure": "watch tracks parameters. analyze_preset measures an offline note. "
@@ -857,7 +857,8 @@ def tool_save_preset(args: dict) -> str:
     reply = get_client().save_preset(
         path,
         overwrite=bool(args.get("overwrite", False)),
-        note=args.get("note"), style=args.get("style"), author=args.get("author"))
+        note=args.get("note"), style=args.get("style"), author=args.get("author"),
+        snapshot=bool(args.get("snapshot", False)))
     if not reply.get("ok"):
         raise _reply_error(reply, "save failed")
     return _as_text(reply)
@@ -1642,6 +1643,7 @@ TOOLS = [
             "type": "object",
             "properties": {
                 "path": {"type": "string", "description": "destination path; extension picks the format"},
+                "snapshot": {"type": "boolean", "description": "Backup without renaming. Fresh .errasynth path only, no metadata or overwrite. Preserve pattern separately."},
                 "overwrite": {"type": "boolean", "description": "default false; allow replacing an existing file"},
                 "note": {"type": "string", "description": "author note (.fxp has no room for it)"},
                 "style": {"type": "string", "description": "preset style (.errasynth/.vital only)"},

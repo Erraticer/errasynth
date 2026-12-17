@@ -58,7 +58,7 @@ juce::String ControlServer::handleIntrospect (const Json& request, const Json& e
         b["controls"] = (int) controls.size();
         b["engineParams"] = vital::Parameters::getNumParameters();
         b["protocol"] = 1;
-        b["capabilities"] = Json{{"wavetableStatus", true}, {"wavetableSearch", true},
+        b["capabilities"] = Json{{"saveSnapshot", true}, {"analysisSegments", true}, {"wavetableStatus", true}, {"wavetableSearch", true},
                                  {"waveFrame", true}, {"harmonics", true}, {"waveRank", true}, {"lfoShape", true},
                                  {"listen", true}};
         //  How this connection was allowed in. Stated because the rule is
@@ -91,6 +91,7 @@ juce::String ControlServer::handleIntrospect (const Json& request, const Json& e
             Json{{"cmd", "undoInfo"}, {"does", "where the cursor stands without moving it: canUndo, canRedo, depth, position"}},
             Json{{"cmd", "mod"}, {"args", "action=lfo_shape|sources|destinations|list|connect|disconnect|set|curve, prefix?, slot?, source?, destination?, amount?, power?, bipolar?, stereo?, bypass?, index?, name?, axis?, op?, points?, smooth?, count?"}, {"does", "lfo_shape lfo=1..8 op=get|preview|set points=[[phase,level,power?],...] phase 0..1 increasing, level 0..1 up. The modulation matrix; sources/destinations take an optional name prefix, connect takes source+destination and an optional amount (0 makes it inert; omitting it uses the target's default), set changes amount/power/bipolar/stereo/bypass of an existing link (power bends the remap curve), and curve reads or rewrites one link's remap shape (op=get|set|preset|reset|flip|samples|probe|list)"}},
             Json{{"cmd", "import"}, {"args", "path"}, {"does", "load .errasynth / .fxp / .SerumPreset / .vital - dispatched on content, so a renamed file still loads"}},
+            Json{{"cmd", "saveSnapshot"}, {"args", "path"}, {"does", "backup to a new .errasynth file without renaming the patch"}},
             Json{{"cmd", "save"}, {"args", "path, overwrite?"}, {"does", "write the live state as .vital / .errasynth / .fxp (Serum 1); refuses an existing file unless overwrite is true. Every command that writes a path you name - this, export, analyze's wav, generate's path, diagnostics collect, page snapshot - writes only audio (wav aif aiff flac mp3 ogg), patch (fxp vital errasynth errawt) or data (json mid midi zip png) files, and only inside your home folder, the temp folder or the content tree. Anything else comes back PATH_REFUSED"}},
             Json{{"cmd", "generate"}, {"args", "prompt, seconds?, name?, path?, endpoint?, model?, key?"},
                                      {"does", "ask the sound-generation service for a short clip and load it into the sample oscillator. endpoint overrides the configured one for this call, and may name a machine on this network - loopback, a private address, or a local name like 'tts-box' - and nothing else; a service on the internet goes in SETTINGS first (`settings genEndpoint=...`), and anything else comes back ENDPOINT_REFUSED. Only http and https are reachable at all: file: is refused, and so is a download address the service hands back that is not http(s)"}},

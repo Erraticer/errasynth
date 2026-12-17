@@ -64,6 +64,7 @@ COVERAGE = {
                      "set_modulation", "disconnect_modulation"], ["mod"]),
     "import":      (["import_preset"], ["import"]),
     "save":        (["save_preset"], ["save"]),
+    "saveSnapshot": (["save_preset"], ["save"]),
     "generate":    (["generate_sound"], ["generate"]),
     "preset":      (["get_preset_name"], ["preset"]),
     "settings":    (["editor_settings"], ["settings"]),

@@ -409,6 +409,9 @@ private:
     std::vector<std::pair<int, int>> heldNotes;
     juce::CriticalSection heldNotesLock;
     const juce::Uuid sessionId;
+    // Serialise bridge patch mutations with offline measurement, without
+    // keeping editors out during a remote generation request.
+    juce::CriticalSection patchCommandLock;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ControlServer)
 };

@@ -212,14 +212,11 @@ juce::String ControlServer::handleGenerate (const Json& request, const Json& env
         // Into the slot, on the message thread.
         juce::String swapError;
         {
-            juce::WaitableEvent done;
-            juce::MessageManager::callAsync ([this, &r, &stem, &swapError, &done]
+            if (! onMessageThread ([this, &r, &stem, &swapError]
             {
                 swapError = processor.loadSampleFile (r.file, stem);
-                done.signal();
-            });
-            if (! done.wait (30000))
-                return fail ("loading the generated audio into the sample slot timed out");
+            }, 30000))
+                return fail ("loading the generated audio into the sample slot failed or timed out");
         }
         if (swapError.isNotEmpty())
             return fail (swapError);
