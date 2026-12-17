@@ -17,7 +17,7 @@ Tools
   get_parameter              read one
   set_parameter              write one (clamped; enum labels accepted by name)
   set_parameters             write many at once
-  reset_parameters           back to defaults
+  reset_parameters           parameter defaults only
   list_modulation_sources    what can drive a modulation
   list_modulation_destinations what can be modulated
   list_modulation_connections what is currently wired
@@ -29,6 +29,7 @@ Tools
   get_preset_name            current preset
   analyze_preset             offline-render it and read back level / spectrum / stereo
   export_result              render once and write wav + preset + sidecar (portable)
+  wavetable                  status, search, replace and verify OSC 1-3 tables
   library                    the four on-disk libraries: browse, load and save tables
   sample                     measure an audio file, or cut it into a playable zone kit
   transcribe                 audio file in, notes onto the piano roll (slow)
@@ -80,7 +81,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import errasynth_client as osx  # noqa: E402
 
 SERVER_NAME = "errasynth"
-SERVER_VERSION = "1.0.0"
+SERVER_VERSION = "1.1.0"
 
 # Most recent first; we echo back whatever the client asks for when we know it.
 SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"]
@@ -302,6 +303,33 @@ def tool_get_status(args: dict) -> str:
     info["instances"] = live
     info["otherInstances"] = [{"pid": i["pid"], "port": i["port"]}
                               for i in live if i["port"] != client.port]
+    caps = info.get("capabilities", {})
+    info["target"] = "port:%d" % client.port
+    # A busy editor or an older plugin must not hide the target identity.
+    for key, read in (("oscillators", lambda: client.oscillator_status(caps)),
+                      ("routes", lambda: len(client.mod_list())),
+                      ("patternNotes", lambda: client.pattern_get().get("count"))):
+        try:
+            info[key] = read()
+        except osx.ErraSynthError as error:
+            info[key] = None
+            info.setdefault("unavailable", {})[key] = error.code
+    info["guide"] = {
+        "source": "wavetable search -> load using returned relative path and oscillator 1..3. "
+                  "A single frame cannot morph. Init is not guaranteed to be a sine.",
+        "motion": "list_parameters(prefix='osc_1_') for ranges. Move osc_1_wave_frame "
+                  "or connect_modulation from lfo_1. Wiring does not edit curve points.",
+        "start": "For a variation keep routes. For a new sound save_preset to a fresh path "
+                 "and archive pattern separately. reset_parameters is not a full init. "
+                 "Verify oscillators, routes and pattern after importing a chosen Default.",
+        "measure": "watch tracks parameters. analyze_preset measures an offline note. "
+                   "Compare repeated fixed performances. Use fullPeak for short hits if present.",
+        "live": ("listen captures the plugin output while playing. Check frames, signalDetected, "
+                 "ended and dropped. Avoid concurrent offline renders."
+                 if hearing_enabled() else "listen hidden for text-only MCP. Use measurements; do not claim to hear."),
+        "nativeListen": caps.get("listen", "audioListeners" in info),
+        "tableReadback": bool(caps.get("wavetableStatus")),
+    }
     return _as_text(info)
 
 
@@ -401,8 +429,7 @@ def tool_get_preset_name(_args: dict) -> str:
 
 
 def tool_analyze_preset(args: dict) -> str:
-    # The only tool here that looks at the audio rather than the parameters, so
-    # it is what turns "I set the knob" into "the sound actually moved".
+    # Offline measurements complement live capture.
     client = get_client()
     path = args.get("path")
     if path and not os.path.isfile(path):
@@ -438,6 +465,46 @@ def tool_export(args: dict) -> str:
     # render is real and worth keeping, so this is reported rather than thrown
     # away. The agent sees the three paths and which one is missing.
     return _as_text(reply)
+
+
+def tool_wavetable(args: dict) -> str:
+    """UI oscillator numbers here, zero-based indices only on the wire."""
+    action = args.get("action", "status")
+    if action not in ("status", "search", "load", "save"):
+        raise osx.ErraSynthError("unknown wavetable action", "BAD_ARGUMENT")
+    if action in ("load", "save"):
+        target = args.get("instance")
+        if not isinstance(target, str) or parse_instance_spec(target)[0] != "port":
+            raise osx.ErraSynthError("Pass instance='port:...' from get_status before writing", "BAD_ARGUMENT")
+        osc = _require(args, "oscillator")
+        if type(osc) is not int or osc not in (1, 2, 3):
+            raise osx.ErraSynthError("oscillator must be 1, 2 or 3", "BAD_ARGUMENT")
+    client = get_client(args.get("instance"))
+    if action == "status":
+        return _as_text({"oscillators": client.oscillator_status()})
+    library = args.get("library", "errasynth")
+    if action == "search":
+        return _as_text(client.wavetable_search(args.get("query", ""), library=library,
+                        path=args.get("path"), offset=args.get("offset", 0), limit=args.get("limit", 8)))
+    if action == "save":
+        if library != "errasynth":
+            raise osx.ErraSynthError("save writes to the errasynth library only", "BAD_ARGUMENT")
+        return _as_text(client.library("wavetable_save", slot=osc-1, name=args.get("name")))
+    path = _require(args, "path")
+    if not path or path.startswith(("/", "\\")) or ":" in path or ".." in path.replace("\\", "/").split("/"):
+        raise osx.ErraSynthError("Use a relative path returned by search", "BAD_ARGUMENT")
+    before = client.oscillator_status()[osc-1]
+    result = client.library("wavetable_load", library=library, path=path, slot=osc-1)
+    result["oscillator"] = osc
+    try:
+        after = client.oscillator_status()[osc-1]
+        result["readback"] = after
+        old, new = before.get("renderId"), after.get("renderId")
+        result["renderChanged"] = old != new if old and new else None
+    except osx.ErraSynthError as error:
+        result["readbackError"] = str(error)
+        result["renderChanged"] = None
+    return _as_text(result)
 
 
 def tool_library(args: dict) -> str:
@@ -843,13 +910,13 @@ TOOLS = [
     {
         "name": "get_status",
         "description": "Which ErraSynth instance this session drives: pid, port, version, "
-                       "current preset, number of controls, and every live instance.",
+                       "read-only patch overview, wavetable workflow, routing, pattern count and audio options.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
         "handler": tool_get_status,
     },
     {
         "name": "list_parameters",
-        "description": "The control surface. Every parameter comes with min/max, units and - for "
+        "description": "Use wavetable for source replacement. Every parameter comes with min/max, units and - for "
                        "enum controls - the list of allowed labels, so you can pick meaningful "
                        "values instead of guessing numbers. Use 'prefix' to narrow (e.g. 'filter_1', "
                        "'osc_2', 'env_3', 'lfo_1', 'reverb', 'delay').",
@@ -911,7 +978,7 @@ TOOLS = [
     },
     {
         "name": "reset_parameters",
-        "description": "Restore factory defaults - everything, or one parameter ('name'), or a "
+        "description": "Restore parameter defaults only. Does not verify clean tables, routes, samples or pattern. All parameters, or one parameter ('name'), or a "
                        "whole section ('prefix', e.g. 'reverb').",
         "inputSchema": {
             "type": "object",
@@ -1013,12 +1080,10 @@ TOOLS = [
         "description": "Render the patch offline and read back what it actually sounds like: "
                        "rmsDb / peakDb / crest, zcr, attackMs, centroidHz / bandwidthHz, bandsDb "
                        "(8 log bands from 40 Hz up), and midRms / sideToMidDb / correlation for "
-                       "stereo, plus 'fingerprint', a coarse id over all of them. It is the only "
-                       "tool that sees the audio, so use it to confirm a change landed rather "
-                       "than assuming it did - and to tell two failures apart: right level but "
-                       "wrong shape usually means the wavetable did not load, right shape but "
-                       "wrong level usually means the master trim is off. It reports direction, "
-                       "not taste: higher centroidHz is brighter, longer attackMs is slower, "
+                       "stereo, plus 'fingerprint'. Offline measurements cannot identify a table "
+                       "or prove what is playing live. Use wavetable status for identity; "
+                       "listen, if listed, captures live output. For interpretation, "
+                       "higher centroidHz is brighter, longer attackMs is slower, "
                        "higher sideToMidDb is wider, and whether the result is any good is the "
                        "user's call - report the numbers, not a verdict. Read it more than once. "
                        "The first render after a parameter change is a step transient (half the "
@@ -1078,6 +1143,26 @@ TOOLS = [
             "additionalProperties": False,
         },
         "handler": tool_export,
+    },
+    {
+        "name": "wavetable",
+        "description": "OSC 1-3 source material. status reads name, rendered frames and renderId "
+                       "when available. search by query (8 matches by default); page using nextOffset. "
+                       "load replaces ONE oscillator using a returned relative path; read renderChanged "
+                       "(null = unknown). save writes .errawt; use rel to reload. Writes require "
+                       "instance='port:...' and oscillator 1..3. For motion inside a multi-frame "
+                       "table modulate osc_1_wave_frame, not the file path.",
+        "inputSchema": {"type": "object", "additionalProperties": False, "properties": {
+            "action": {"type": "string", "enum": ["status", "search", "load", "save"]},
+            "oscillator": {"type": "integer", "enum": [1, 2, 3]},
+            "library": {"type": "string", "enum": ["errasynth", "serum", "serum2", "vital"]},
+            "query": {"type": "string", "description": "case-insensitive substring in relative path"},
+            "path": {"type": "string", "description": "search folder or relative file to load"},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 300},
+            "offset": {"type": "integer", "minimum": 0},
+            "name": {"type": "string", "description": "save only"},
+        }},
+        "handler": tool_wavetable,
     },
     {
         "name": "library",
@@ -1515,7 +1600,7 @@ TOOLS = [
                        "fingerprint. Enabling listen without audio perception lowers accuracy and wastes "
                        "budget. Records the synth's LIVE output for seconds (1-30) and writes a standard "
                        "WAV to wav, returning its path and what arrived (sampleRate, channels, frames, "
-                       "seconds, dropped). Unlike analyze_preset (offline one-note render) and "
+                       "seconds, dropped, ended, signalDetected, zeroFrameRatio and shortfallFrames). Unlike analyze_preset (offline one-note render) and "
                        "export_result (portable wav+preset), this captures what is actually playing - "
                        "pattern playback, modulation movement, host transport. Loop: change parameters -> "
                        "listen(wav=...) -> hear the wav -> adjust -> repeat. Use short windows (1-3 s) and "
@@ -1567,9 +1652,22 @@ for _tool in TOOLS:
     _tool["inputSchema"].setdefault("properties", {}).setdefault("instance", INSTANCE_ARG)
 
 
+# Optional discovery profile for hosts with limited tool context. This changes
+# the catalogue, not permissions. The independent hearing gate always applies.
+SOUND_TOOLS = (
+    "list_instances", "get_status", "wavetable", "list_parameters", "get_parameter",
+    "set_parameters", "list_modulation_connections", "connect_modulation", "set_modulation",
+    "disconnect_modulation", "play_note", "all_notes_off", "analyze_preset", "listen",
+    "save_preset", "import_preset", "pattern", "undo", "watch",
+)
+
+
 def tools_list_payload():
+    registry = TOOLS
+    if os.environ.get("ERRASYNTH_PROFILE", "").strip().lower() == "sound":
+        registry = [TOOLS_BY_NAME[name] for name in SOUND_TOOLS]
     return [{"name": t["name"], "description": t["description"], "inputSchema": t["inputSchema"]}
-            for t in TOOLS
+            for t in registry
             if not t.get("requires_hearing") or hearing_enabled()]
 
 
@@ -1614,26 +1712,12 @@ def handle(message: dict):
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
                 "instructions": (
-                    "Controls a running ErraSynth synthesiser. Start with list_instances: if "
-                    "more than one is open (the standalone and a plugin inside a DAW, say), "
-                    "pass instance='pid:...' on the calls that matter, because the default is "
-                    "the newest one and editing the wrong instance looks exactly like success. "
-                    "Then get_status, then list_parameters (narrow it with a prefix) to see "
-                    "what the patch exposes. "
-                    "Enum parameters report their allowed labels, so prefer a label over a "
-                    "number. To make a sound move, wire a modulation source to a destination "
-                    "with connect_modulation rather than just setting a static value, and use "
-                    "play_note to audition the result. After changing anything that is supposed "
-                    "to alter the tone, call analyze_preset to confirm it actually did - it is "
-                    "the only tool that sees the audio. Throw away the first render (it is a "
-                    "step transient), then render a few more and compare medians: identical "
-                    "renders of one patch do not agree, so a single number proves nothing. It "
-                    "reports direction, not taste: leave the verdict on whether the sound is "
-                    "good to the user. When something looks wrong with the plugin itself rather "
-                    "than with the patch - it froze the host on removal, an import misbehaved, a "
-                    "control did not do anything - collect_diagnostics (dry_run first) gathers "
-                    "the build commit, the host and the plugin's own traces into one zip; its "
-                    "SUMMARY.txt and README-diagnostics.txt explain what each file is."
+                    "Start with list_instances, then get_status(instance='port:...') for the patch "
+                    "and workflow. Pin that same port on every call; DAW instances may share a PID. "
+                    "If ambiguous stay read-only. For oscillator material use wavetable search then "
+                    "load with oscillator 1..3. For motion use osc_1_wave_frame and connect_modulation. "
+                    "Back up preset and pattern separately before editing. watch reports controls; "
+                    "analyze_preset measures offline audio; listen, when listed, captures live output."
                 ),
             })
             return

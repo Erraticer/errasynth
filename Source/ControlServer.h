@@ -210,6 +210,7 @@ private:
         std::string listenFormat = "s16le"; // "s16le" or "f32le"
         int64_t audioCursor = 0;           // frames already read from the tap
         uint64_t audioSeq = 0;
+        int64_t audioExpected = 0, audioSent = 0, audioDropped = 0;
     };
 
     void run() override;

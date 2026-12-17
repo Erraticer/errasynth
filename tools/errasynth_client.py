@@ -25,6 +25,7 @@ takes one.
 from __future__ import annotations
 
 import base64
+import array
 import json
 import os
 import socket
@@ -1013,15 +1014,56 @@ class Client:
             request["genome"] = genome
         return self.call(**request)
 
+    def wavetable_search(self, query="", *, library="errasynth", path=None,
+                         offset=0, limit=8, capabilities=None):
+        """Compact pages, with an explicit unknown total on capped protocol-1 builds."""
+        if type(offset) is not int or type(limit) is not int or not (
+                0 <= offset <= 2147483647 and 1 <= limit <= 300):
+            raise ErraSynthError("offset >= 0, limit 1..300 required", "BAD_ARGUMENT")
+        caps = self.hello().get("capabilities", {}) if capabilities is None else capabilities
+        if caps.get("wavetableSearch"):
+            return self.library("wavetables", library, path, query=query,
+                                offset=offset, limit=limit)
+        raw = self.library("wavetables", library, path)
+        visible = raw["tables"]
+        matches = [t for t in visible if query.casefold() in t.casefold()]
+        page = matches[offset:offset + limit]
+        end = offset + len(page)
+        capped = len(visible) >= 300
+        result = dict(library=library, tables=page, count=len(page), offset=offset,
+                      total=None if capped else len(matches), truncated=capped or end < len(matches))
+        if end < len(matches):
+            result["nextOffset"] = end
+        if capped:
+            result["scope"] = "Only first 300 paths searched. Narrow path to a subfolder."
+        return result
+
+    def oscillator_status(self, capabilities=None):
+        """Read only. Parameter values are not proof of audible output."""
+        caps = self.hello().get("capabilities", {}) if capabilities is None else capabilities
+        tables = self.library("wavetable_status")["oscillators"] if caps.get("wavetableStatus") else []
+        names = ["osc_%d_%s" % (i, k) for i in range(1, 4)
+                 for k in ("on", "level", "wave_frame")]
+        values = self.get_many(names)
+        rows = []
+        for i in range(1, 4):
+            row = next((t for t in tables if t["oscillator"] == i), None)
+            item = dict(row or {"oscillator": i, "slot": i-1, "name": None})
+            item["controls"] = {k: values.get(k) for k in names if k.startswith("osc_%d_" % i)}
+            rows.append(item)
+        return rows
+
     def library(self, action: str = "list", library: str = "errasynth",
                 path: str | None = None, slot: int | None = None,
-                name: str | None = None) -> dict:
+                name: str | None = None, *, query=None, offset=None, limit=None) -> dict:
         """The four on-disk libraries: `serum` / `serum2` / `vital` / `errasynth`.
 
         action=list         folders and files at `path` (default: the root)
         action=wavetables   every table under `path`, relative to the library
                             root, capped at 300 with our own `.errawt` first -
                             the same strings `wavetable_load` takes back
+        action=wavetable_status  rendered identities on capable builds
+        Use wavetable_search() for compact pages and old-build fallback.
         action=wavetable_load  load `path` (relative to the root) into
                             `slot` 0-2; `.errawt` / `.vitaltable` / `.wav`
                             (2048-sample frames) all read
@@ -1035,6 +1077,9 @@ class Client:
         not loadable; use its `rel`.
         """
         request: dict = {"cmd": "library", "action": action, "library": library}
+        for key, value in (("query", query), ("offset", offset), ("limit", limit)):
+            if value is not None:
+                request[key] = value
         if path is not None:
             request["path"] = path
         if slot is not None:
@@ -1325,6 +1370,9 @@ class Client:
         dropped = 0
         events = 0
         end_reason = None
+        ended = False
+        expected = 0
+        peak = silent_frames = 0
         wf = None
         stream = self.listen(seconds=seconds, hz=hz, channels=channels, format="s16le")
         try:
@@ -1335,6 +1383,7 @@ class Client:
                         message = msg.get("error") or "listen failed"
                         raise ErraSynthError(message, msg.get("code") or classify(message))
                     sample_rate = int(msg.get("sampleRate") or 0)
+                    expected = round(float(msg.get("seconds", seconds)) * sample_rate)
                     channels = int(msg.get("channels") or channels)
                     wf = wave.open(full, "wb")
                     wf.setnchannels(channels)
@@ -1348,10 +1397,20 @@ class Client:
                     b64 = msg.get("b64")
                     if b64:
                         raw = base64.b64decode(b64)
-                        frames += int(msg.get("frames")
-                                      or len(raw) // (2 * channels))
+                        samples = array.array("h", raw)
+                        if sys.byteorder != "little":
+                            samples.byteswap()
+                        frames += len(samples) // channels
+                        peak = max(peak, max(map(abs, samples), default=0))
+                        if channels == 1:
+                            silent_frames += samples.count(0)
+                        else:
+                            silent_frames += sum(l == 0 and r == 0
+                                                 for l, r in zip(samples[::2], samples[1::2]))
                         wf.writeframes(raw)
                 elif event == "audio_end":
+                    ended = True
+                    expected = msg.get("expectedFrames", expected)
                     end_reason = msg.get("reason")
                     break
         finally:
@@ -1368,4 +1427,8 @@ class Client:
         return {"ok": True, "wav": full, "seconds": round(duration, 3),
                 "windowSeconds": seconds, "sampleRate": sample_rate,
                 "channels": channels, "frames": frames, "events": events,
-                "dropped": dropped, "reason": end_reason}
+                "dropped": dropped, "reason": end_reason, "ended": ended,
+                "receivedFrames": frames > 0, "signalDetected": peak > 0,
+                "peak": peak / 32768.0, "expectedFrames": expected,
+                "shortfallFrames": max(0, expected - frames),
+                "zeroFrameRatio": silent_frames / frames if frames else None}

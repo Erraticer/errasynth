@@ -30,6 +30,7 @@
 #include "synth_parameters.h"
 #include "synth_types.h"
 #include "sound_engine.h"
+#include "wavetable.h"
 #include "synth_gui_interface.h"
 
 #include <algorithm>
@@ -58,6 +59,34 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
         //  which folder it is. The original spelling still goes back in the
         //  error, so a real typo is reported as the caller typed it.
         const juce::String lib (library);
+
+        if (action == "wavetable_status")
+        {
+            // Hash rendered frames, independent of file names, on the same thread
+            // that edits them. This is a local comparison id, not a file digest.
+            Json slots = Json::array();
+            if (! onMessageThread ([&] {
+                for (int i = 0; i < 3; ++i)
+                {
+                    auto* table = processor.engine().getWavetable (i);
+                    if (table == nullptr)
+                        continue;
+                    juce::uint64 hash = 14695981039346656037ULL;
+                    for (int frame = 0; frame < table->numFrames(); ++frame)
+                    {
+                        const auto* data = table->getBuffer (frame);
+                        const auto* bytes = reinterpret_cast<const unsigned char*> (data);
+                        for (size_t j = 0; j < sizeof (*data) * vital::Wavetable::kWaveformSize; ++j)
+                            hash = (hash ^ bytes[j]) * 1099511628211ULL;
+                    }
+                    slots.push_back (Json{{"slot", i}, {"oscillator", i + 1},
+                                          {"name", table->getName()}, {"frames", table->numFrames()},
+                                          {"renderId", juce::String::toHexString ((juce::int64) hash).toStdString()}});
+                }
+            }))
+                return fail ("wavetable status timed out");
+            return reply (Json{{"oscillators", slots}}, envelope);
+        }
 
         const juce::File root = lib.equalsIgnoreCase ("serum")     ? ErraSynthAudioProcessor::serumPresetsDir()
                               : lib.equalsIgnoreCase ("serum2")    ? ErraSynthAudioProcessor::serum2PresetsDir()
@@ -190,20 +219,37 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
                 std::sort (tables.begin(), tables.end());
             }
 
-            if ((int) tables.size() > cap)
+            for (const auto* key : { "offset", "limit" })
+                if (request.count (key) && (! request[key].is_number_integer()
+                    || request[key] < 0 || request[key] > 2147483647))
+                    return fail ("expected nonnegative integer offset/limit");
+            if (request.count ("query") && ! request["query"].is_string())
+                return fail ("expected a text query");
+            const int offset = request.value ("offset", 0);
+            const int limit = request.value ("limit", cap);
+            if (limit < 1 || limit > cap)
+                return fail ("limit must be 1..300");
+            const juce::String query (request.value ("query", std::string()));
+            Json page = Json::array();
+            int total = 0;
+            for (const auto& t : tables)
             {
-                // Truncate rather than erase(): the vendored nlohmann predates
-                // some of the array-erase overloads.
-                Json trimmed = Json::array();
-                for (int i = 0; i < cap; ++i)
-                    trimmed.push_back (tables[(size_t) i]);
-                tables = std::move (trimmed);
+                if (query.isNotEmpty() && ! juce::String (t.get<std::string>()).containsIgnoreCase (query))
+                    continue;
+                if (total >= offset && (int) page.size() < limit)
+                    page.push_back (t);
+                ++total;
             }
-
+            const int next = offset + (int) page.size();
             Json b;
             b["library"] = library;
-            b["count"] = (int) tables.size();
-            b["tables"] = tables;
+            b["count"] = (int) page.size();
+            b["total"] = total;
+            b["offset"] = offset;
+            b["truncated"] = next < total;
+            if (next < total)
+                b["nextOffset"] = next;
+            b["tables"] = std::move (page);
             return reply (b, envelope);
         }
 
@@ -282,6 +328,9 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
 
             Json b;
             b["loaded"] = true;
+            b["library"] = library;
+            b["oscillator"] = slot + 1;
+            b["rel"] = request["path"];
             b["slot"] = slot;
             b["name"] = name;
             b["file"] = file.getFileName().toStdString();
@@ -648,7 +697,7 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
                          + " as a serum 1 fxp, serum 2 fxp or vital preset");
         }
 
-        return fail ("unknown library action (list | wavetables | wavetable_load | "
+        return fail ("unknown library action (list | wavetables | wavetable_status | wavetable_load | "
                      "wavetable_save | preset_read)");
     }
 

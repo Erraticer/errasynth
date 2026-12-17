@@ -1,0 +1,44 @@
+# ErraSynth 外部 Agent 快速接入
+
+适合能调用 MCP 工具的模型。把下段放进模型的项目指令或首轮提示。具体模型能否连接本地 MCP、读取 WAV 取决于它的宿主。
+
+## 推荐配置
+
+在 MCP 服务的环境变量中设置 ERRASYNTH_PROFILE=sound，重启服务后即可使用音色设计工具集。文本模型默认只看到 18 个工具，前三个是 list_instances、get_status、wavetable。删除该变量可恢复全量工具。该选项只精简工具发现列表，不改变访问权限。
+
+## 可复制的首轮提示
+
+先调用 list_instances，按预设和用户描述确认目标。宿主里的多个插件可能共用 PID，后续所有调用都传同一个 instance="port:实际端口"。无法分辨时保持只读。用 get_status 看三个 OSC、调制数量和 Pattern 音符数，不要一开始枚举所有参数。
+
+先确定音源，再调运动。用 wavetable 的 search 搜素材，用返回的相对路径和同一个 library 加载到 oscillator=1、2 或 3。检查 readback、renderChanged 和 frames。只有一个渲染帧时，扫描位置不会产生帧间变化。确认振荡器开启、电平合适，再给 osc_1_wave_frame 接 lfo_1。接线不等于编辑 LFO 曲线。
+
+做变体保留现有路由。新建音色先用 save_preset 保存到新路径，另存 pattern(action="get") 的完整结果。reset_parameters 仅复位参数。导入约定的 Default 后重新读状态，不假定已清除采样、曲线、路由或旋律。未经要求不要替换 Pattern。
+
+watch 看参数，analyze_preset 测离线单音，listen 收实时插件输出。仅当工具已提供且模型能处理音频时使用 listen。文本模型报告测量值，不声称听过。试听后由用户决定是否保留。保存前后都要核对波表和调制。
+
+## 先试这条波表路径
+
+以下是 MCP 调用示意。T 表示 get_status 返回的 target。写入步骤只在已确认、已备份的目标上执行。查询词是文件路径片段，不是语义搜索。
+
+~~~text
+list_instances()
+get_status(instance=T)
+wavetable(action="search", query="vowel", limit=5, instance=T)
+wavetable(action="load", library="errasynth", path=上一步返回的相对路径, oscillator=1, instance=T)
+list_parameters(prefix="osc_1_wave_frame", instance=T)
+list_modulation_connections(instance=T)
+connect_modulation(source="lfo_1", destination="osc_1_wave_frame", amount=0.2, instance=T)
+analyze_preset(note=33, velocity=0.8, seconds=2, instance=T)
+~~~
+
+- 搜索无结果时换词、换库或指定子目录。支持 errasynth、serum、serum2、vital。用 nextOffset 翻页，count 是当前页数量。旧版 total=null 表示可能只搜索了前 300 条。
+- 新工具 wavetable 用 1–3。底层 library 的 slot 用 0–2。保存波表后用 rel 回载。单独保存波表不能替代保存预设。
+- renderId 是当前引擎渲染帧的本地内容指纹。它不依赖文件名，也不保证跨平台稳定。frames 是引擎渲染后的数量，可能不同于源文件的帧数。renderChanged=null 表示未验证，false 表示渲染内容相同。
+- 先固定音高、力度、时长比较多次离线结果。短音用 fullPeak 和 fullRms。再比较同音高两档力度，检查包络和动态。已有同一路由时优先调整，避免叠加。
+- 实时录音要有宿主音频处理和演奏。receivedFrames、signalDetected、ended 分别表示收到帧、PCM 出现非零值、收到结束事件。非零值不代表可感知响度。shortfallFrames 是墙钟预期与收到帧数的差，dropped 是环形缓冲溢出。两者不等价，不能仅凭缺帧诊断宿主。监听时避免并行 analyze、export、transcribe、generate。
+
+## 连接方法
+
+在支持本地 stdio MCP 的宿主中，将服务命令设为 python，参数为本仓库 tools/errasynth_mcp.py 的绝对路径。更新脚本后重启 MCP 服务并刷新工具列表。默认不暴露 listen。仅对能读取实际音频的宿主配置 ERRASYNTH_HEARING=1。只提供文本的宿主无需设置。
+
+工具列表没有 wavetable 时，先用 library(action="wavetables")，再用 library(action="wavetable_load",slot=0,path=返回的相对路径)。旧版插件没有内容回读时，明确说明身份未验证。

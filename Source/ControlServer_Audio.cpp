@@ -94,6 +94,8 @@ juce::String ControlServer::handleListen (const Json& request, Client& client,
     client.lastAudioPush = 0.0;             // first push at the next tick
     client.audioCursor = tap.written();     // from now, not from the ring's history
     client.audioSeq = 0;
+    client.audioExpected = (int64_t) std::llround (seconds * tap.sampleRate());
+    client.audioSent = client.audioDropped = 0;
 
     Json b;
     b["listening"] = true;
@@ -112,92 +114,111 @@ void ControlServer::pushAudio (Client& client, double now)
 
     auto& tap = processor.audioTap();
 
-    //  The window ends on its own. The end marker is sent once and the
-    //  subscription is dropped whether or not the client reads it.
-    if (now >= client.listenUntil)
+    // Flush the tail before sending audio_end. A normal push can precede
+    // the deadline by a full interval even when the ring never overflowed.
+    const bool ending = now >= client.listenUntil;
+    auto push = [&]() -> bool
     {
-        Json end;
-        end["event"] = "audio_end";
-        end["reason"] = "seconds";
-        end["seq"] = client.audioSeq;
-        send (client, juce::String (end.dump()));
-        client.listening = false;
-        tap.removeListener();
-        return;
-    }
+        const double interval = 1.0 / juce::jmax (1.0, client.listenHz);
+        if (! ending && now - client.lastAudioPush < interval)
+            return false;
 
-    const double interval = 1.0 / juce::jmax (1.0, client.listenHz);
-    if (now - client.lastAudioPush < interval)
-        return;
+        const int rate = (int) std::lround (tap.sampleRate());
+        if (rate <= 0)
+            return false;
 
-    const int rate = (int) std::lround (tap.sampleRate());
-    if (rate <= 0)
-        return;
+        //  A push normally carries one interval's worth. The cap (a quarter second)
+        //  stops a client that stalled for a while from being handed one giant line
+        //  when it comes back; the rest stays queued and follows on the next ticks.
+        const int64_t left = client.audioExpected - client.audioSent - client.audioDropped;
+        if (client.audioExpected > 0 && left <= 0)
+            return false;
+        const int maxFrames = (int) juce::jmin<int64_t> (client.audioExpected > 0 ? left : rate, juce::jmax (1, rate / 4));
+        const int outChannels = juce::jlimit (1, 2, client.listenChannels);
 
-    //  A push normally carries one interval's worth. The cap (a quarter second)
-    //  stops a client that stalled for a while from being handed one giant line
-    //  when it comes back; the rest stays queued and follows on the next ticks.
-    const int maxFrames = juce::jmax (1, rate / 4);
-    const int outChannels = juce::jlimit (1, 2, client.listenChannels);
+        //  A client that has stopped reading would otherwise block this connection's
+        //  thread inside send()'s write loop. If the socket is not writable right
+        //  now, skip this push *before* reading the tap: reading advances the cursor,
+        //  and advancing it without sending would lose those frames with no trace in
+        //  `dropped`. Skipped here, the frames stay in the ring and the ring's own
+        //  overrun handling reports what was lost on the next push that does go out.
+        if (client.socket == nullptr || client.socket->waitUntilReady (false, 0) <= 0)
+            return false;
 
-    //  A client that has stopped reading would otherwise block this connection's
-    //  thread inside send()'s write loop. If the socket is not writable right
-    //  now, skip this push *before* reading the tap: reading advances the cursor,
-    //  and advancing it without sending would lose those frames with no trace in
-    //  `dropped`. Skipped here, the frames stay in the ring and the ring's own
-    //  overrun handling reports what was lost on the next push that does go out.
-    if (client.socket == nullptr || client.socket->waitUntilReady (false, 0) <= 0)
-        return;
+        std::vector<float> interleaved ((size_t) maxFrames * (size_t) outChannels);
+        int64_t dropped = 0;
+        const int got = tap.readInterleaved (client.audioCursor, outChannels,
+                                             interleaved.data(), maxFrames, dropped);
 
-    std::vector<float> interleaved ((size_t) maxFrames * (size_t) outChannels);
-    int64_t dropped = 0;
-    const int got = tap.readInterleaved (client.audioCursor, outChannels,
-                                         interleaved.data(), maxFrames, dropped);
+        if (got <= 0 && dropped <= 0)
+            return false;
 
-    if (got <= 0 && dropped <= 0)
-        return;
+        Json ev;
+        ev["event"] = "audio";
+        ev["seq"] = client.audioSeq++;
+        ev["t"] = now;
 
-    Json ev;
-    ev["event"] = "audio";
-    ev["seq"] = client.audioSeq++;
-    ev["t"] = now;
-
-    if (got > 0)
-    {
-        const bool s16 = client.listenFormat == "s16le";
-        juce::MemoryBlock raw;
-
-        if (s16)
+        if (got > 0)
         {
-            raw.setSize ((size_t) got * (size_t) outChannels * sizeof (int16_t));
-            auto* dst = static_cast<int16_t*> (raw.getData());
-            const size_t total = (size_t) got * (size_t) outChannels;
-            for (size_t i = 0; i < total; ++i)
+            const bool s16 = client.listenFormat == "s16le";
+            juce::MemoryBlock raw;
+
+            if (s16)
             {
-                const float v = juce::jlimit (-1.0f, 1.0f, interleaved[i]);
-                dst[i] = (int16_t) std::lround (v * 32767.0f);
+                raw.setSize ((size_t) got * (size_t) outChannels * sizeof (int16_t));
+                auto* dst = static_cast<int16_t*> (raw.getData());
+                const size_t total = (size_t) got * (size_t) outChannels;
+                for (size_t i = 0; i < total; ++i)
+                {
+                    const float v = juce::jlimit (-1.0f, 1.0f, interleaved[i]);
+                    dst[i] = (int16_t) std::lround (v * 32767.0f);
+                }
             }
+            else
+            {
+                raw.setSize ((size_t) got * (size_t) outChannels * sizeof (float));
+                std::memcpy (raw.getData(), interleaved.data(), raw.getSize());
+            }
+
+            ev["sampleRate"] = rate;
+            ev["channels"] = outChannels;
+            ev["format"] = client.listenFormat;
+            ev["frames"] = got;
+            ev["b64"] = juce::Base64::toBase64 (raw.getData(), raw.getSize()).toStdString();
         }
         else
         {
-            raw.setSize ((size_t) got * (size_t) outChannels * sizeof (float));
-            std::memcpy (raw.getData(), interleaved.data(), raw.getSize());
+            ev["frames"] = 0;
         }
 
-        ev["sampleRate"] = rate;
-        ev["channels"] = outChannels;
-        ev["format"] = client.listenFormat;
-        ev["frames"] = got;
-        ev["b64"] = juce::Base64::toBase64 (raw.getData(), raw.getSize()).toStdString();
-    }
-    else
+        if (dropped > 0)
+            ev["dropped"] = dropped;
+
+        send (client, juce::String (ev.dump()));
+        client.lastAudioPush = now;
+        client.audioSent += got;
+        client.audioDropped += dropped;
+        return got > 0;
+    };
+
+    if (! ending)
     {
-        ev["frames"] = 0;
+        push();
+        return;
     }
-
-    if (dropped > 0)
-        ev["dropped"] = dropped;
-
-    send (client, juce::String (ev.dump()));
-    client.lastAudioPush = now;
+    // A two-second ring holds at most eight quarter-second chunks. Never
+    // wait for new samples after the requested wall-clock interval.
+    for (int i = 0; i < 8 && client.audioCursor < tap.written(); ++i)
+        if (! push()) break;
+    Json end;
+    end["event"] = "audio_end";
+    end["reason"] = "seconds";
+    end["seq"] = client.audioSeq;
+    end["expectedFrames"] = client.audioExpected;
+    end["frames"] = client.audioSent;
+    end["dropped"] = client.audioDropped;
+    end["clock"] = "wall";
+    send (client, juce::String (end.dump()));
+    client.listening = false;
+    tap.removeListener();
 }

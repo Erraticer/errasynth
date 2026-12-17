@@ -1,0 +1,111 @@
+"""Run against our disposable headless probe, never a user's existing patch."""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import wave
+
+import errasynth_client as es
+import errasynth_mcp as mcp
+
+
+def legacy():
+    class Old:
+        def hello(self):
+            return {}
+
+        def library(self, action, library, path):
+            return {"tables": ["Wavetables/%03d.wav" % i for i in range(300)]}
+    result = es.Client.wavetable_search(Old(), "299")
+    assert result["total"] is None and result["truncated"] and result["count"] == 1
+    assert "nextOffset" not in result
+    for args in ({"action": "load", "oscillator": 1},
+                 {"action": "save", "instance": "pid:123", "oscillator": 2},
+                 {"action": "load", "instance": "port:123", "oscillator": 0}):
+        try:
+            mcp.tool_wavetable(args)
+        except es.ErraSynthError as e:
+            assert e.code == "BAD_ARGUMENT"
+        else:
+            raise AssertionError("an ambiguous write passed validation")
+    print("PASS capped legacy search and write guards")
+
+
+def test(probe, server, query):
+    port = int(probe.stdout.readline().strip().split()[-1])
+    target = "port:%d" % port
+    c = es.Client(port)
+    assert c.hello()["pid"] == probe.pid
+    def rpc(method, **params):
+        server.stdin.write(json.dumps(dict(jsonrpc="2.0", id=1, method=method, params=params)) + "\n")
+        server.stdin.flush()
+        return json.loads(server.stdout.readline())["result"]
+
+    def call(name, **args):
+        result = rpc("tools/call", name=name, arguments=dict(instance=target, **args))
+        assert not result.get("isError"), result
+        return json.loads(result["content"][0]["text"])
+
+    assert "wavetable" in rpc("initialize")["instructions"]
+    tools = {t["name"] for t in rpc("tools/list")["tools"]}
+    assert tools == set(mcp.SOUND_TOOLS) - {"listen"}
+    status = call("get_status")
+    assert status["target"] == target and status["guide"]["tableReadback"]
+    before = status["oscillators"]
+    assert len(before) == 3
+    page = call("wavetable", action="search", limit=1)
+    if page["truncated"]:
+        second = call("wavetable", action="search", offset=page["nextOffset"], limit=1)
+        assert second["tables"] != page["tables"] and second["total"] == page["total"]
+    print("PASS stdio discovery and pagination, library entries", page["total"])
+    if query:
+        matches = call("wavetable", action="search", query=query)
+        assert matches["tables"], "choose an existing multi-frame wavetable with --query"
+        args = dict(action="load", oscillator=1, path=matches["tables"][0])
+        first = call("wavetable", **args)
+        assert first["renderChanged"] and first["readback"]["frames"] > 1
+        assert call("wavetable", **args)["renderChanged"] is False
+        assert call("wavetable")["oscillators"][1:] == before[1:]
+        call("connect_modulation", source="lfo_1", destination="osc_1_wave_frame", amount=0.2)
+        assert call("get_status")["routes"] > status["routes"]
+        print("PASS load, repeat, sibling isolation, LFO routing")
+    with tempfile.TemporaryDirectory() as tmp:
+        for active in (False, True):
+            if active:
+                c.note_on(33)
+            try:
+                result = c.listen_to_wav(str(Path(tmp) / "probe.wav"), seconds=1)
+            finally:
+                if active:
+                    c.note_off(33)
+            with wave.open(result["wav"]) as audio:
+                assert audio.getnframes() == result["frames"]
+            assert result["ended"] and result["receivedFrames"]
+            assert result["signalDetected"] == active
+            assert result["expectedFrames"] == 48000
+            assert result["shortfallFrames"] <= 512 and not result["dropped"], result
+            print("PASS live", active, result["frames"], "peak", result["peak"])
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("probe", help="path to the ErraAgentProbe executable")
+    parser.add_argument("--query", help="optional distinctive multi-frame table name")
+    args = parser.parse_args()
+    legacy()
+    env = dict(os.environ, ERRASYNTH_HEARING="0", ERRASYNTH_PROFILE="sound", PYTHONUTF8="1")
+    probe = subprocess.Popen([args.probe], stdout=subprocess.PIPE, text=True)
+    try:
+        server = subprocess.Popen([sys.executable, "-B", mcp.__file__], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, env=env, encoding="utf-8")
+        try:
+            test(probe, server, args.query)
+        finally:
+            server.stdin.close()
+            server.wait(timeout=10)
+    finally:
+        probe.terminate()
+        probe.wait(timeout=10)

@@ -77,7 +77,7 @@ python tools/errasynth.py readout filter_1_cutoff        # why a knob is not mov
 python tools/errasynth.py page MATRIX --snapshot m.png    # look at the editor
 python tools/errasynth.py undo info
 python tools/errasynth.py skin list
-python tools/errasynth.py library wavetables                  # every table, library-relative
+python tools/errasynth.py library wavetables                  # up to 300 relative paths
 python tools/errasynth.py library wavetable_load "Wavetables/GrowlVowel 64F.errawt" --slot 1
 python tools/errasynth.py sample info "C:/.../kick.wav"        # what the analyser sees
 python tools/errasynth.py sample zones                        # what the engine holds
@@ -104,21 +104,50 @@ re-export shims, so scripts and MCP configs written against them keep working:
 `tools/opensynth.py`, `tools/opensynth_client.py`, `tools/opensynth_mcp.py`. The
 implementation is the `errasynth_*` modules; put the new names in anything new.
 
+## Testing external control
+
+Build ErraAgentProbe, then run python tools/agent_workflow_test.py PATH_TO_PROBE
+with an optional --query for a known multi-frame table in your local library.
+The test spawns its own in-memory instrument and MCP process. It never targets
+the newest DAW instance. The probe drives audio on a timer without a physical
+audio device. Its timing cannot validate DAW transport or real-time scheduling.
+
 ## The MCP server
 
-`tools/errasynth_mcp.py` exposes the same thing as 36 native tools, so an MCP-capable
+[中文 Agent 接入与波表工作流](../docs/AGENT_QUICKSTART_ZH.md)
+
+Set ERRASYNTH_PROFILE=sound in the MCP server environment for a smaller
+catalogue focused on patch design. Leave it unset for all tools. This is a
+discovery filter, not an access restriction. Restart the MCP server after changes.
+
+First call list_instances and pin the selected port on every call. Hosts can
+share a PID. get_status gives the three oscillator sources, modulation count,
+pattern count and audio options. For a variation keep the original routes.
+For a fresh sound, back up preset and pattern separately and verify any
+Default you import. Parameter reset is not proof of a clean patch.
+
+Use wavetable with action=search and query, then use a returned relative path
+and the same library for action=load. This tool uses OSC 1..3. The lower-level
+library tool uses slot 0..2. Compare renderId on the same build. A single
+rendered frame cannot morph. For a moving texture, route lfo_1 to
+osc_1_wave_frame and check the route. Search returns at most 8 items by
+default. Follow nextOffset and treat a null total as unknown on older builds.
+
+
+`tools/errasynth_mcp.py` exposes the same thing as 37 registered tools, so an MCP-capable
 agent can call them directly instead of shelling out. The list below is the whole
 registry — it said 18 for two releases after the count had grown, which is the same
 kind of drift that makes an agent skip a tool it was never told about.
 `tools/check_surface.py` compares this registry, the CLI subcommands and the
 plugin's own `help` table, so the drift now fails a check instead of a release.
-`listen` is the 36th and is **not listed by default**: it appears in `tools/list`
+`listen` is **not listed by default**: it appears in `tools/list`
 only when the server is started with `ERRASYNTH_HEARING=1` (see the hearing loop below).
 
 | tool | what it does |
 |---|---|
 | `list_instances` | every running instance (standalone, and each DAW instance) with pid, port and preset |
-| `get_status` | pid, port, preset, control count, every live instance |
+| `get_status` | identity, patch overview, capabilities and next steps |
+| `wavetable` | status, search, load and verify, save. Writes require an explicit port and OSC 1..3 |
 | `list_parameters` | the control surface with ranges, units, enum labels and values |
 | `get_parameter` / `set_parameter` / `set_parameters` | read and write |
 | `reset_parameters` | defaults, all or by prefix |
@@ -264,9 +293,9 @@ that only checks `ok` draws the wrong conclusion and keeps going.
 
 ## Closing the loop: `analyze_preset`
 
-Without it an agent can only act open-loop — write a parameter, assume it worked,
-report success. `analyze_preset` is the only tool that sees the audio, so it is
-what turns "I set the knob" into "the sound actually moved".
+Use watch for parameter events, analyze_preset for offline measurements and
+listen for live plugin output if available. A WAV with frames can be silent.
+Check receivedFrames, signalDetected, ended, shortfallFrames and dropped.
 
 It renders the loaded patch offline (or imports `path` first, so one call covers
 "load this and tell me what it sounds like") and returns `rmsDb` / `peakDb` /

@@ -1367,6 +1367,18 @@ if(ERRA_FX_PLUGIN)
     endif()
 endif()
 
+# Some localized MSVC/Ninja combinations miss /showIncludes dependencies.
+# ControlServer::Client is also constructed inline by the editor. Recompile
+# all app translation units together when this shared layout changes.
+if(MSVC AND CMAKE_GENERATOR MATCHES "Ninja")
+    foreach(source IN LISTS ERRA_APP_SOURCES)
+        if(source MATCHES "[.]cpp$")
+            set_property(SOURCE "${source}" APPEND PROPERTY OBJECT_DEPENDS
+                "${CMAKE_CURRENT_SOURCE_DIR}/Source/ControlServer.h")
+        endif()
+    endforeach()
+endif()
+
 # Headless probes share the exact processor and compile flags of the synth.
 function(erra_processor_probe name source)
     add_executable(${name} EXCLUDE_FROM_ALL ${source})
@@ -1379,6 +1391,7 @@ function(erra_processor_probe name source)
 endfunction()
 erra_processor_probe(ErraReliabilityTest tools/reliability_test.cpp)
 erra_processor_probe(ErraAudioBenchmark tools/audio_benchmark.cpp)
+erra_processor_probe(ErraAgentProbe tools/agent_probe.cpp)
 
 # JUCE 8.0.6 tracks the icon but not the version metadata read by rcfile.
 if(WIN32)
