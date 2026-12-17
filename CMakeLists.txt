@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 set(CMAKE_CXX_STANDARD 17)
-project(ErraSynth VERSION 0.4.4)
+project(ErraSynth VERSION 0.4.5)
 
 if(NOT DEFINED ENV{JUCE_PATH})
     set(ENV{JUCE_PATH} "${CMAKE_CURRENT_SOURCE_DIR}/../JUCE")
@@ -1365,3 +1365,12 @@ if(ERRA_FX_PLUGIN)
             sapi)
     endif()
 endif()
+
+# Explicit headless regression target, excluded from release packages.
+add_executable(ErraReliabilityTest EXCLUDE_FROM_ALL tools/reliability_test.cpp)
+target_link_libraries(ErraReliabilityTest PRIVATE ErraSynth)
+target_include_directories(ErraReliabilityTest PRIVATE
+    "$<TARGET_PROPERTY:ErraSynth,INCLUDE_DIRECTORIES>")
+target_compile_definitions(ErraReliabilityTest PRIVATE
+    "$<TARGET_PROPERTY:ErraSynth,COMPILE_DEFINITIONS>")
+target_compile_options(ErraReliabilityTest PRIVATE ${ERRA_SYNTH_LAYER_OPTIONS})

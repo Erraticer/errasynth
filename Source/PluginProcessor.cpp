@@ -344,7 +344,8 @@ bool VitalEngine::loadStateFromString (const juce::String& text)
     try
     {
         json json_data = json::parse (text.toStdString());
-        LoadSave::jsonToState (this, save_info_, json_data);
+        if (! LoadSave::jsonToState (this, save_info_, json_data))
+            return false;
         if (json_data.count ("tuning"))
             getTuning()->jsonToState (json_data["tuning"]);
         return true;
@@ -598,39 +599,81 @@ osundo::Snapshot ErraSynthAudioProcessor::snapshotNow()
     return state;
 }
 
-void ErraSynthAudioProcessor::applyProjectState (const juce::String& engine,
+bool ErraSynthAudioProcessor::applyProjectState (const juce::String& engine,
                                                  const juce::String& modules,
                                                  const juce::String& pattern,
                                                  const juce::String& aiId,
                                                  bool adoptAiSession)
 {
     if (vital == nullptr)
-        return;
+        return false;
 
-    //  Only the segments that actually differ are applied. An undo of a knob
-    //  changes the engine string and nothing else, and tearing the wasm rack
-    //  down to rebuild it byte for byte would add a module instantiation to
-    //  every step - the one genuinely expensive part of a restore.
-    const bool rackDiffers = (modules != userModulesToJson());
-    const bool patternDiffers = (pattern.isNotEmpty()
-                                 && pattern != juce::String (notePattern_.toString()));
+    // Legacy projects may omit the rack and pattern.
+    try
+    {
+        const auto doc = json::parse (engine.toStdString());
+        const auto& settings = doc.at ("settings");
+        if (! doc.at ("synth_version").is_string() || doc.at ("synth_version").get<std::string>().empty()
+            || ! settings.is_object() || ! settings.at ("modulations").is_array()
+            || ! settings.at ("lfos").is_array() || settings.at ("lfos").empty())
+            return false;
+        if (modules.isNotEmpty())
+        {
+            const auto rack = json::parse (modules.toStdString());
+            if (! rack.at ("modules").is_array()
+                || (rack.count ("version") && rack.at ("version") != 1))
+                return false;
+            for (const auto& mod : rack.at ("modules"))
+            {
+                if (! mod.at ("path").is_string() || mod.at ("path").get<std::string>().empty()
+                    || (mod.count ("slot") && ! mod.at ("slot").is_number_integer())
+                    || (mod.count ("params") && ! mod.at ("params").is_object()))
+                    return false;
+                if (mod.count ("params"))
+                    for (const auto& value : mod.at ("params"))
+                        if (! value.is_number())
+                            return false;
+            }
+        }
+        if (pattern.isNotEmpty())
+        {
+            const auto count = pattern.fromFirstOccurrenceOf (";n=", false, false)
+                                      .upToFirstOccurrenceOf (";", false, false);
+            const auto length = pattern.fromFirstOccurrenceOf (";len=", false, false)
+                                       .upToFirstOccurrenceOf (";", false, false);
+            if (! pattern.endsWithChar (';') || ! length.containsOnly ("0123456789")
+                || length.getIntValue() <= 0
+                || count.isEmpty() || ! count.containsOnly ("0123456789")
+                || errasynth::NotePattern::fromString (pattern.toStdString()).count != count.getIntValue())
+                return false;
+        }
+    }
+    catch (const json::exception&) { return false; }
 
-    inPresetLoad = true;
-    vital->pauseProcessing (true);
-
-    // Rebuild rather than merge, and do it inside the pause: clear() drops the
-    // hosts outright, which its contract allows only once audio has stopped -
-    // and the pause is the one place that can be promised.
-    if (rackDiffers)
-        if (auto* chain = getUserModuleChain())
-            chain->clear();
-
-    const bool ok = vital->loadStateFromString (engine);
-    vital->pauseProcessing (false);
-    inPresetLoad = false;
-
-    if (! ok)
-        return;
+    const bool rackDiffers = modules != userModulesToJson();
+    const bool patternDiffers = pattern.isNotEmpty()
+                             && pattern != juce::String (notePattern_.toString());
+    {
+        juce::ScopedValueSetter<bool> loading (inPresetLoad, true);
+        struct Resume
+        {
+            ErraSynthAudioProcessor& owner;
+            bool suspended;
+            ~Resume() { owner.suspendProcessing (suspended); }
+        } resume { *this, isSuspended() };
+        suspendProcessing (true);
+        const auto backup = vital->stateToString();
+        if (! vital->loadStateFromString (engine))
+        {
+            if (! vital->loadStateFromString (backup))
+                juce::Logger::writeToLog ("Project restore and rollback failed");
+            return false;
+        }
+        // Preserve live instances until the entire engine load succeeds.
+        if (rackDiffers)
+            if (auto* chain = getUserModuleChain())
+                chain->clear();
+    }
 
     attachUserModuleChain();   // idempotent; covers a load before the first prepare
 
@@ -657,11 +700,12 @@ void ErraSynthAudioProcessor::applyProjectState (const juce::String& engine,
         aiSession_.adoptId (aiId, juce::JUCEApplicationBase::isStandaloneApp());
 
     refreshGui();
+    return true;
 }
 
-void ErraSynthAudioProcessor::applySnapshot (const osundo::Snapshot& state)
+bool ErraSynthAudioProcessor::applySnapshot (const osundo::Snapshot& state)
 {
-    applyProjectState (state.engine, state.modules, state.pattern, {}, false);
+    return applyProjectState (state.engine, state.modules, state.pattern, {}, false);
 }
 
 void ErraSynthAudioProcessor::beginUndoGesture()
@@ -836,9 +880,14 @@ bool ErraSynthAudioProcessor::undo()
     //  written would be a dangling pointer waiting to happen.
     const osundo::Snapshot state = *target;
 
-    applyingUndoSnapshot_ = true;
-    applySnapshot (state);
-    applyingUndoSnapshot_ = false;
+    {
+        juce::ScopedValueSetter<bool> applying (applyingUndoSnapshot_, true);
+        if (! applySnapshot (state))
+        {
+            undoHistory_.redo();
+            return false;
+        }
+    }
 
     //  What the snapshot leaves behind is not exactly what it said: the chain is
     //  re-instantiated and its cards re-seed their slots. Give those a moment to
@@ -872,9 +921,14 @@ bool ErraSynthAudioProcessor::redo()
 
     const osundo::Snapshot state = *target;
 
-    applyingUndoSnapshot_ = true;
-    applySnapshot (state);
-    applyingUndoSnapshot_ = false;
+    {
+        juce::ScopedValueSetter<bool> applying (applyingUndoSnapshot_, true);
+        if (! applySnapshot (state))
+        {
+            undoHistory_.undo();
+            return false;
+        }
+    }
 
     settleAfterUndoApply();
     return true;
@@ -5574,7 +5628,7 @@ ErraSynthAudioProcessor::sliceBufferToKit (juce::AudioBuffer<float> audio, doubl
 }
 
 // ================= offline analysis =================
-namespace
+namespace erra_analysis
 {
     // 2048 points is 46 ms at 44.1 kHz: long enough to tell a low note's harmonics
     // apart, short enough to sit inside a note rather than across its decay.
@@ -5631,53 +5685,73 @@ namespace
         // wide is worse than most of the changes a measurement exists to see, so
         // the statistics below skip it.
         //
-        // attackMs stays the one number read from sample zero, because that is
-        // what it is for.
+        // Silence, full-window levels and attack include the onset.
         // ------------------------------------------------------------------
         const int settle = juce::jmin (numSamples / 4,
                                        (int) std::lround (sampleRate * 0.25));
         const int from = juce::jlimit (0, juce::jmax (0, numSamples - 1), settle);
         const int counted = juce::jmax (1, numSamples - from);
 
-        // the two channels are averaged: a stereo-spread preset should not look
-        // louder than the same patch in mono
-        std::vector<float> mono ((size_t) numSamples, 0.0f);
+        // Keep the mid signal for spectral analysis. Measure power per channel.
+        const auto* leftData = buffer.getReadPointer (0);
+        const auto* rightData = buffer.getReadPointer (numChannels > 1 ? 1 : 0);
+        auto power = [&] (int i) {
+            const double l = leftData[i], r = rightData[i];
+            return (l*l + r*r) * 0.5;
+        };
+        std::vector<float> mono ((size_t) numSamples);
+        double l2 = 0, r2 = 0, mid2 = 0, side2 = 0, steady = 0;
+        double lp = 0, rp = 0, peak = 0, onset = 0;
+        int crossings = 0;
         for (int i = 0; i < numSamples; ++i)
         {
-            float mixed = 0.0f;
-            for (int ch = 0; ch < numChannels; ++ch)
-                mixed += buffer.getSample (ch, i);
-            mono[(size_t) i] = mixed / (float) numChannels;
+            const double l = leftData[i], r = rightData[i];
+            const double m = (l + r) * 0.5, side = (l - r) * 0.5;
+            mono[(size_t) i] = (float) m;
+            l2 += l*l;
+            r2 += r*r;
+            mid2 += m*m;
+            side2 += side*side;
+            lp = juce::jmax (lp, std::abs (l));
+            rp = juce::jmax (rp, std::abs (r));
+            const double magnitude = juce::jmax (std::abs (l), std::abs (r));
+            if (i < from)
+                onset = juce::jmax (onset, magnitude);
+            else
+            {
+                steady += power (i);
+                peak = juce::jmax (peak, magnitude);
+                if (i > from && ((mono[(size_t) (i - 1)] < 0) != (m < 0)))
+                    ++crossings;
+            }
         }
 
-        double sumSquares = 0.0;
-        float peak = 0.0f;
-        int crossings = 0;
-        for (int i = from; i < numSamples; ++i)
-        {
-            const double value = (double) mono[(size_t) i];
-            sumSquares += value * value;
-            peak = juce::jmax (peak, (float) std::abs (value));
-
-            if (i > from && ((mono[(size_t) (i - 1)] < 0.0f) != (value < 0.0f)))
-                ++crossings;
-        }
-
-        const double rms = std::sqrt (sumSquares / (double) counted);
+        const double rms = std::sqrt (steady / counted);
+        const double fullPeak = juce::jmax (lp, rp);
+        out["rmsLeft"] = std::sqrt (l2 / numSamples);
+        out["rmsRight"] = std::sqrt (r2 / numSamples);
+        out["peakLeft"] = lp;
+        out["peakRight"] = rp;
+        out["fullPeak"] = fullPeak;
+        out["fullRms"] = std::sqrt ((l2 + r2) / (2.0 * numSamples));
+        out["midEnergy"] = mid2 / numSamples;
+        out["sideEnergy"] = side2 / numSamples;
+        out["stereoWidth"] = mid2 + side2 > 0 ? std::sqrt (side2 / (mid2 + side2)) : 0.0;
+        out["transientPeak"] = onset;
+        out["clipping"] = fullPeak >= 1.0;
+        out["settledRms"] = rms;
         out["rms"] = rms;
         out["rmsDb"] = analysisDb (rms);
-        out["peak"] = (double) peak;
-        out["peakDb"] = analysisDb ((double) peak);
-        out["crest"] = rms > 1.0e-9 ? (double) peak / rms : 0.0;
+        out["peak"] = peak;
+        out["peakDb"] = analysisDb (peak);
+        out["crest"] = rms > 1.0e-9 ? peak / rms : 0.0;
         out["zcr"] = counted > 1 ? crossings * sampleRate / (double) (counted - 1) : 0.0;
-        out["silent"] = peak < 1.0e-5f;
+        out["silent"] = fullPeak < 1.0e-5f;
         out["settledMs"] = 1000.0 * (double) from / sampleRate;
         out["analysedMs"] = 1000.0 * (double) counted / sampleRate;
 
         // ---- stereo: how much of the signal the two channels do not share ----
-        // The mono mix above is deliberately deaf to this, which is right for
-        // loudness but means a width, spread or stereo-shifting control measures
-        // as a no-op. Side-to-mid in dB is the number that moves when the edges
+        // Side-to-mid in dB is the number that moves when the edges
         // move: a mono signal has no side at all, and 0 dB is as much side as
         // mid. Correlation says the same thing between -1 and 1.
         if (numChannels >= 2)
@@ -5718,7 +5792,7 @@ namespace
             {
                 double sum = 0.0;
                 for (int i = start; i < start + hop; ++i)
-                    sum += (double) mono[(size_t) i] * mono[(size_t) i];
+                    sum += power (i);
                 const double value = std::sqrt (sum / hop);
                 envelope.push_back (value);
                 loudestHop = juce::jmax (loudestHop, value);
@@ -6302,7 +6376,7 @@ juce::String ErraSynthAudioProcessor::analyseLoadedPreset (double seconds, int n
 
     const double rate = getSampleRate() > 0.0 ? getSampleRate() : 44100.0;
 
-    Json out = Json::parse (analysisToJson (scratch, rate, seconds, note, velocity).toStdString());
+    Json out = Json::parse (erra_analysis::analysisToJson (scratch, rate, seconds, note, velocity).toStdString());
     out["ok"] = true;
     out["preset"] = vital->getPresetName().toStdString();
     return juce::String (Json (out).dump());
@@ -6990,7 +7064,7 @@ void ErraSynthAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
     // while saving a project, and a throw takes the host down with it
     try
     {
-        juce::MemoryOutputStream stream (destData, false);
+        juce::MemoryOutputStream stream;
         stream.writeString (vital->stateToString());
         stream.writeString (userModulesToJson());
         // Third segment: the piano roll's pattern. Not a host parameter (it
@@ -7009,6 +7083,7 @@ void ErraSynthAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
         // by a build that did not have this", and that has to stay
         // distinguishable from "this project has a session, it is just empty".
         stream.writeString (aiSession_.id());
+        destData = stream.getMemoryBlock();
     }
     catch (...)
     {
@@ -7020,10 +7095,12 @@ void ErraSynthAudioProcessor::setStateInformation (const void* data, int sizeInB
     if (vital == nullptr || data == nullptr || sizeInBytes <= 0)
         return;
 
+    if (static_cast<const char*> (data)[sizeInBytes - 1] != 0)
+        return;
     juce::MemoryInputStream stream (data, (size_t) sizeInBytes, false);
 
     // readString() four times, not readEntireStreamAsString(): the blob now
-    // carries four length-prefixed strings, and handing the engine the state
+    // carries four NUL-terminated strings, and handing the engine the state
     // with JSON stuck to the end would fail its own parse. The shape has to
     // stay exactly this - a project saved before the pattern existed simply has
     // no third string, and readString() on an exhausted stream returns empty,
@@ -7038,7 +7115,8 @@ void ErraSynthAudioProcessor::setStateInformation (const void* data, int sizeInB
     //  a project load and an undo must not be two slightly different rebuilds,
     //  or "undo sounds right but a saved project does not" becomes a bug class
     //  nobody can bisect.
-    applyProjectState (text, modules, pattern, session, true);
+    if (! applyProjectState (text, modules, pattern, session, true))
+        return;
 
     //  A host restore replaces the engine wholesale, so every snapshot taken
     //  before it points at state that no longer exists - and undoing into it

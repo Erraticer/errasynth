@@ -23,17 +23,11 @@ if ($BuildTree) {
     Write-Output "      this test links nothing from a build."
 }
 
-if (-not (Test-Path (Join-Path $root 'docs\TRANSCRIBE.md'))) {
-    $alt = Get-ChildItem -Path (Join-Path $root 'docs') -Filter '*TRANSCRIBE*' -ErrorAction SilentlyContinue
-    if (-not $alt) {
-        Write-Output "ABORT: no docs/*TRANSCRIBE* above $PSScriptRoot - wrong repo root?"
-        exit 1
-    }
+if (-not (Test-Path (Join-Path $root 'Source/NotePattern.h'))) {
+    throw 'Missing Source/NotePattern.h'
 }
 
-$msvc = "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\MSVC\14.44.35207"
-$sdk  = "C:\Program Files (x86)\Windows Kits\10"
-$sdkv = "10.0.26100.0"
+. "$PSScriptRoot/test-toolchain.ps1"
 
 $env:INCLUDE = "$msvc\include;$sdk\Include\$sdkv\ucrt;$sdk\Include\$sdkv\shared;$sdk\Include\$sdkv\um;$sdk\Include\$sdkv\winrt;$sdk\Include\$sdkv\cppwinrt"
 $env:LIB     = "$msvc\lib\x64;$sdk\Lib\$sdkv\ucrt\x64;$sdk\Lib\$sdkv\um\x64"

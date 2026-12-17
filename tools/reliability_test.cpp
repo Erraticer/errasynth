@@ -1,0 +1,103 @@
+#include "PluginProcessor.h"
+#include <cstdio>
+
+namespace erra_analysis
+{
+    juce::String analysisToJson (const juce::AudioBuffer<float>&, double, double, int, float);
+}
+
+#define CHECK(x) do { if (!(x)) { std::fprintf (stderr, "FAIL line %d: %s\n", __LINE__, #x); return 1; } } while (0)
+
+int main()
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    juce::AudioBuffer<float> signal (2, 48000);
+    auto analyse = [&] { return juce::JSON::parse (erra_analysis::analysisToJson (signal, 48000, 1, 60, 1)); };
+    signal.clear();
+    CHECK ((bool) analyse()["silent"]);
+    for (int ms : { 10, 50, 80, 100, 1000 })
+    {
+        signal.clear();
+        for (int i = 0; i < ms * 48; ++i)
+        {
+            signal.setSample (0, i, 0.5f);
+            signal.setSample (1, i, -0.5f);
+        }
+        auto result = analyse();
+        CHECK (! (bool) result["silent"]);
+        CHECK ((double) result["fullPeak"] == 0.5);
+        CHECK (std::abs ((double) result["fullRms"] - 0.5 * std::sqrt (ms / 1000.0)) < 1e-6);
+        CHECK ((double) result["settledRms"] == (ms == 1000 ? 0.5 : 0.0));
+        CHECK ((double) result["stereoWidth"] == 1.0);
+    }
+    std::puts ("PASS silence, anti-phase and transient levels");
+    auto processor = std::make_unique<ErraSynthAudioProcessor>();
+    auto& p = *processor;
+    p.setRateAndBufferSizeDetails (48000, 512);
+    p.prepareToPlay (48000, 512);
+    auto save = [&] { juce::MemoryBlock data; p.getStateInformation (data); return data; };
+    auto load = [&] (const juce::MemoryBlock& data) {
+        p.setStateInformation (data.getData(), (int) data.getSize());
+    };
+    auto start = save();
+    CHECK (start.getSize() > 0);
+    load (start);
+    start = save(); // baseline after initial engine normalisation
+    const int original = p.notePattern().length;
+    p.beginUndoGesture();
+    p.notePattern().length = original / 2;
+    p.endUndoGesture();
+    p.commitUndoPoint();
+    CHECK (p.canUndo());
+    auto edited = save();
+    const int pos = p.undoPosition();
+    auto broken = edited;
+    static_cast<char*> (broken.getData())[0] = '!';
+    load (broken);
+    CHECK (save() == edited && p.undoPosition() == pos && p.canUndo());
+    broken = edited;
+    broken.setSize (broken.getSize() - 1);
+    load (broken);
+    CHECK (save() == edited && p.canUndo());
+    CHECK (p.undo() && p.notePattern().length == original);
+    CHECK (p.redo() && p.notePattern().length == original / 2);
+    std::puts ("PASS failed restores and undo/redo");
+    for (int i = 0; i < 100; ++i)
+    {
+        const auto& expected = (i % 2 == 0 ? start : edited);
+        load (expected);
+        CHECK (save() == expected);
+        CHECK (! p.canUndo() && ! p.canRedo() && ! p.isSuspended());
+    }
+    auto project = [] (const juce::String& engine, const juce::String& rack) {
+        juce::MemoryOutputStream out;
+        out.writeString (engine);
+        out.writeString (rack);
+        return out.getMemoryBlock();
+    };
+    juce::MemoryInputStream input (edited, false);
+    const auto engine = input.readString();
+    const auto wasm = juce::File (__FILE__).getParentDirectory().getParentDirectory()
+                      .getChildFile ("faust/out/lofi_tape/lofi_tape.wasm");
+    CHECK (wasm.existsAsFile());
+    const auto rack = juce::String ("{\"version\":1,\"modules\":[{\"path\":")
+                    + juce::JSON::toString (juce::var (wasm.getFullPathName())) + "}]}";
+    load (project (engine, rack));
+    p.notePattern().length = original;
+    p.commitUndoPoint();
+    const auto withRack = save();
+    juce::MemoryInputStream checkRack (withRack, false);
+    checkRack.readString();
+    CHECK (checkRack.readString().contains ("lofi_tape"));
+    load (project ("{", ""));
+    CHECK (save() == withRack && p.canUndo());
+    load (project (engine, "{"));
+    CHECK (save() == withRack && p.canUndo());
+    auto future = juce::JSON::parse (engine);
+    future.getDynamicObject()->setProperty ("synth_version", "999999.9.9");
+    load (project (juce::JSON::toString (future), ""));
+    CHECK (save() == withRack && p.canUndo() && ! p.isSuspended());
+    std::puts ("PASS live WASM rack retained after rejected states");
+    p.releaseResources();
+    std::puts ("PASS 100 alternating project restores");
+}

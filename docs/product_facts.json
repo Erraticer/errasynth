@@ -1,5 +1,5 @@
 {
-  "_comment": "机器可读的产品事实卡。给自动回复机器人 / 客服系统直接注入用。语义与 docs/PRODUCT_BRIEF.md 一致，数字与 site/facts.json 对齐。锚定 2026-10-24 / main @ 64e2161 / 内测包 b33fad9。",
+  "_comment": "版本与发布渠道核对于 2026-12-17。其余功能条目保留历史核对日期，发布信息以 site/facts.json 为准。",
   "_anchored_at": "2026-10-24",
   "_source_of_truth": {
     "counts": "scripts/_acceptance.py 里的期望值",
@@ -11,13 +11,14 @@
   "product": {
     "name": "ErraSynth",
     "vendor": "Erraticer",
-    "version": "0.4.0",
+    "version": "0.4.4",
+    "development_version": "0.4.5",
     "one_line": "基于 vital 引擎的软件合成器，能直接读 Serum 预设，每个参数都能从外部程序控制。",
     "category": "software synthesizer (VST3 / VST2 / AU / standalone)",
     "price": "free",
     "licence": "GPLv3",
-    "stage": "closed beta",
-    "distribution": "QQ 群文件（群号以群公告为准）；公开发布尚未开始"
+    "stage": "public",
+    "distribution": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.4"
   },
 
   "platforms": {
@@ -25,7 +26,7 @@
       "supported": true,
       "versions": "Windows 10 / 11 (x64)",
       "formats": ["Standalone", "VST3", "VST2"],
-      "status": "内测可装"
+      "status": "公开下载"
     },
     "macos": {
       "supported": "build-from-source-only",
@@ -185,7 +186,7 @@
       "menu": ["Character ▸", "Size ▸", "隐藏"],
       "size_steps": [1.0, 1.25, 1.5, 2.0],
       "size_available_in_current_beta": false,
-      "size_note": "四档窗口尺寸已在 main（2026-10-24），但当前内测包 b33fad9 里没有"
+      "size_note": "四档窗口尺寸于 2026-10-24 加入 main"
     },
     "skins": {
       "shipped": ["NeuLight（浅色新拟态）", "default（原始深色）"],

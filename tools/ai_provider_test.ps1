@@ -32,9 +32,7 @@ if (-not (Test-Path (Join-Path $agentDir 'prompts\system.md'))) {
     exit 1
 }
 
-$msvc = "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\MSVC\14.44.35207"
-$sdk  = "C:\Program Files (x86)\Windows Kits\10"
-$sdkv = "10.0.26100.0"
+. "$PSScriptRoot/test-toolchain.ps1"
 
 $env:INCLUDE = "$msvc\include;$sdk\Include\$sdkv\ucrt;$sdk\Include\$sdkv\shared;$sdk\Include\$sdkv\um;$sdk\Include\$sdkv\winrt;$sdk\Include\$sdkv\cppwinrt"
 $env:LIB     = "$msvc\lib\x64;$sdk\Lib\$sdkv\ucrt\x64;$sdk\Lib\$sdkv\um\x64"
@@ -56,7 +54,7 @@ if (Test-Path $exe) { Remove-Item -Force $exe }
 # shipped-document assertion while still reporting PASS.
 $src = (Resolve-Path "$PSScriptRoot\ai_provider_test.cpp").Path
 & cl.exe /nologo /std:c++17 /EHsc /W3 /utf-8 `
-    /I "$PSScriptRoot\..\Source" /I "D:\vital\third_party" `
+    /I "$PSScriptRoot\..\Source" /I "$vital\third_party" `
     /Fo"$tmp\" /Fe"$exe" $src *>&1 |
     Out-File -Append -Encoding ascii $log
 "compile exit=$LASTEXITCODE" | Out-File -Append -Encoding ascii $log

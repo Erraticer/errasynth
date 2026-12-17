@@ -543,20 +543,10 @@ Result slice (const juce::AudioBuffer<float>& audio, double sampleRate, const Op
     {
         const int windows = juce::jmax (1, options.maxSlices);
         cutAt = thinOnePerWindow (onsets, length, windows);
-        result.forcedPieces = (int) cutAt.size();
+        // The offered key count is only known after filtering and grouping.
         windowSeconds = (double) juce::jmax (1, length / windows) / sampleRate;
 
-        if (! options.force)
-        {
-            result.note = "this is continuous sound, not hits: "
-                        + juce::String (result.onsetsFound) + " cuts in "
-                        + juce::String (seconds, 1) + " s ("
-                        + juce::String (result.density, 1) + " per second). A kit needs "
-                          "gaps between the sounds - try a shorter excerpt of one hit at a time";
-            return result;
-        }
-
-        result.forced = true;
+        result.forced = options.force;
     }
 
     //  No key shorter than minKeyMs, while every key is a hit.
@@ -823,6 +813,20 @@ Result slice (const juce::AudioBuffer<float>& audio, double sampleRate, const Op
     {
         result.droppedOver = (int) audible.size() - juce::jmax (1, options.maxSlices);
         audible.resize ((size_t) juce::jmax (1, options.maxSlices));
+    }
+
+    if (result.density > options.maxDensityPerSecond)
+    {
+        result.forcedPieces = (int) audible.size();
+        if (! options.force)
+        {
+            result.note = "this is continuous sound, not hits: "
+                        + juce::String (result.onsetsFound) + " cuts in "
+                        + juce::String (seconds, 1) + " s ("
+                        + juce::String (result.density, 1) + " per second). A kit needs "
+                          "gaps between the sounds - try a shorter excerpt of one hit at a time";
+            return result;
+        }
     }
 
     if (audible.empty())

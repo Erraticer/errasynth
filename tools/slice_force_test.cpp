@@ -20,7 +20,7 @@
 // F5 measures exactly that - so the interesting number is not the count, it is
 // how far into the material the last key reaches.
 //
-// 12 checks, no PASS/FAIL notion beyond "the numbers match".
+// 13 checks, no PASS/FAIL notion beyond "the numbers match".
 
 #include "Slicer.h"
 
@@ -125,6 +125,7 @@ int main()
 
     osslice::Options options;
     options.maxSlices = kMaxKeys;
+    options.onePerSound = false; // Time coverage is a property of hit mode.
 
     try
     {
@@ -133,6 +134,17 @@ int main()
         // (280 cuts, 10.9/s). If this ever stops refusing, the offer below has
         // nothing to be an offer to.
         const auto dense = makePulses (kRate, 25.6, 10.9, 0.055, 0.7);
+        auto sounds = options;
+        sounds.onePerSound = true;
+        const auto offer = osslice::slice (dense, kRate, sounds);
+        sounds.force = true;
+        const auto grouped = osslice::slice (dense, kRate, sounds);
+        check ("sound mode offers the post-grouping count",
+               ! offer.ok && offer.pieces.empty() && grouped.ok && grouped.forced
+               && offer.forcedPieces == (int) grouped.pieces.size()
+               && grouped.forcedPieces == offer.forcedPieces && offer.forcedPieces < kMaxKeys,
+               "offered " + str (offer.forcedPieces) + ", delivered " + str ((int) grouped.pieces.size()));
+
         const auto refused = osslice::slice (dense, kRate, options);
 
         const bool refusedOk = ! refused.ok && refused.pieces.empty();

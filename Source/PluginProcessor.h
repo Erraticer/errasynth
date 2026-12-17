@@ -1337,12 +1337,12 @@ private:
     //  Write one snapshot back into the engine. Segment by segment: an undo of
     //  a knob must not tear down and re-instantiate the wasm rack, because that
     //  is the one expensive part of a restore.
-    void applySnapshot (const osundo::Snapshot& state);
+    bool applySnapshot (const osundo::Snapshot& state);
     //  The rebuild setStateInformation() does, lifted out so the host's project
     //  load and an undo cannot drift apart. `modules` and `pattern` are only
     //  applied when they actually differ from what is in the engine now; `aiId`
     //  empty means "leave the conversation alone".
-    void applyProjectState (const juce::String& engine,
+    bool applyProjectState (const juce::String& engine,
                             const juce::String& modules,
                             const juce::String& pattern,
                             const juce::String& aiId,

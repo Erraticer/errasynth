@@ -47,9 +47,7 @@ if (-not (Test-Path (Join-Path $BuildTree 'ErraSynthData.lib'))) {
     exit 1
 }
 
-$msvc = "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\MSVC\14.44.35207"
-$sdk  = "C:\Program Files (x86)\Windows Kits\10"
-$sdkv = "10.0.26100.0"
+. "$PSScriptRoot/test-toolchain.ps1"
 
 $env:INCLUDE = "$msvc\include;$sdk\Include\$sdkv\ucrt;$sdk\Include\$sdkv\shared;$sdk\Include\$sdkv\um;$sdk\Include\$sdkv\winrt;$sdk\Include\$sdkv\cppwinrt"
 $env:LIB     = "$msvc\lib\x64;$sdk\Lib\$sdkv\ucrt\x64;$sdk\Lib\$sdkv\um\x64"
@@ -59,8 +57,6 @@ if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
 New-Item -ItemType Directory -Path $tmp | Out-Null
 if (Test-Path $exe) { Remove-Item -Force $exe }
 
-$vital  = 'D:\vital'
-$juce   = Join-Path $root '..\JUCE\modules'
 $osb    = $BuildTree
 
 $includes = @(
