@@ -4,7 +4,7 @@
 
 ## 推荐配置
 
-在 MCP 服务的环境变量中设置 ERRASYNTH_PROFILE=sound，重启服务后即可使用音色设计工具集。文本模型默认只看到 18 个工具，前三个是 list_instances、get_status、wavetable。删除该变量可恢复全量工具。该选项只精简工具发现列表，不改变访问权限。
+在 MCP 服务的环境变量中设置 ERRASYNTH_PROFILE=sound，重启服务后即可使用音色设计工具集。文本模型默认只看到 19 个工具，前三个是 list_instances、get_status、wavetable。删除该变量可恢复全量工具。该选项只精简工具发现列表，不改变访问权限。
 
 ## 可复制的首轮提示
 
@@ -36,6 +36,30 @@ analyze_preset(note=33, velocity=0.8, seconds=2, instance=T)
 - renderId 是当前引擎渲染帧的本地内容指纹。它不依赖文件名，也不保证跨平台稳定。frames 是引擎渲染后的数量，可能不同于源文件的帧数。renderChanged=null 表示未验证，false 表示渲染内容相同。
 - 先固定音高、力度、时长比较多次离线结果。短音用 fullPeak 和 fullRms。再比较同音高两档力度，检查包络和动态。已有同一路由时优先调整，避免叠加。
 - 实时录音要有宿主音频处理和演奏。receivedFrames、signalDetected、ended 分别表示收到帧、PCM 出现非零值、收到结束事件。非零值不代表可感知响度。shortfallFrames 是墙钟预期与收到帧数的差，dropped 是环形缓冲溢出。两者不等价，不能仅凭缺帧诊断宿主。监听时避免并行 analyze、export、transcribe、generate。
+
+## 按频谱选波表，或直接生成
+
+以下功能需要配套的 0.4.6 开发版插件和 MCP 服务。先看 get_status 返回的能力和提示。缺少 waveRank 时按路径搜索，缺少 harmonics 或 lfoShape 时跳过对应操作。T 为已确认的 port:端口号。
+
+~~~text
+wavetable(action="search", rank="moving", limit=5, instance=T)
+~~~
+
+bright 和 dark 按频谱重心排序，moving 优先找帧间频谱变化大的表。每个文件最多抽查 5 个关键帧。复杂源、静音和不支持的格式可能被跳过，普通路径搜索仍可找到这些文件。只想加载现有波表时沿用上面的 load 步骤。
+
+自建波表时，可在已备份的目标上执行下列步骤。先检查现有路由，编辑 LFO 1 会影响所有使用它的目标。
+
+~~~text
+wavetable(action="generate", oscillator=1, harmonics=[1], endHarmonics=[1,0.8,0.67,0.5,0.4], frames=32, name="Sweep", instance=T)
+lfo_shape(op="get", lfo=1, instance=T)
+lfo_shape(op="preview", lfo=1, points=[[0,0],[0.2,1],[1,0]], smooth=true, instance=T)
+lfo_shape(op="set", lfo=1, points=[[0,0],[0.2,1],[1,0]], smooth=true, instance=T)
+list_modulation_connections(instance=T)
+~~~
+
+harmonics 从基频开始，最多 128 项，每项取 −1 到 1。省略 endHarmonics 可创建静态表。渐变表支持 2–256 个源关键帧。验证时可先在没有位置调制的情况下将 osc_1_wave_frame 依次设为 0、128、255，用同一音符测量。再按上一节接线，已有同一路由时用 set_modulation 调整。
+
+LFO 1–8 支持 2–100 个点，格式为 [相位, 电平, 可选的出段曲率]。相位从 0 严格递增到 1，电平从 0 到 1，曲率从 −20 到 20。preview 只返回预览数据，可先检查 33 个采样值。确认后才用 set 写入。最后另存预设并回读。
 
 ## 连接方法
 

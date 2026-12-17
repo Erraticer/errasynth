@@ -31,6 +31,7 @@
 #include "synth_types.h"
 #include "sound_engine.h"
 #include "wavetable.h"
+#include "Audio/WaveDesign.h"
 #include "synth_gui_interface.h"
 
 #include <algorithm>
@@ -59,6 +60,37 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
         //  which folder it is. The original spelling still goes back in the
         //  error, so a real typo is reported as the caller typed it.
         const juce::String lib (library);
+
+        if (action == "wavetable_generate")
+        {
+            if (! request.count ("slot") || ! request["slot"].is_number_integer()
+                || request["slot"] < 0 || request["slot"] > 2)
+                return fail ("slot 0..2 required");
+            const int slot = request["slot"].get<int>();
+            Json table;
+            if (! wave_design::generate (request, table))
+                return fail ("expected 1..128 nonzero spectrum weights in [-1,1]; use frames=1 or endHarmonics with 2..256 frames");
+            Json b;
+            if (! onMessageThread ([&] {
+                auto* creator = processor.engine().getWavetableCreator (slot);
+                if (! creator) return;
+                processor.beginUndoGesture();
+                const bool suspended = processor.isSuspended();
+                processor.suspendProcessing (true);
+                try
+                {
+                    creator->jsonToState (table);
+                    b = Json{{"generated", true}, {"oscillator", slot + 1}, {"name", table["name"]},
+                             {"keyframes", (int) table["groups"][0]["components"][0]["keyframes"].size()}};
+                }
+                catch (...) { b = Json(); }
+                processor.suspendProcessing (suspended);
+                processor.endUndoGesture();
+                processor.refreshGui();
+            })) return fail ("wavetable generation timed out");
+            if (b.is_null()) return fail ("wavetable generation unavailable");
+            return reply (b, envelope);
+        }
 
         if (action == "wavetable_status")
         {
@@ -230,6 +262,37 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
             if (limit < 1 || limit > cap)
                 return fail ("limit must be 1..300");
             const juce::String query (request.value ("query", std::string()));
+            const auto rank = request.value ("rank", std::string());
+            if (! rank.empty() && rank != "bright" && rank != "dark" && rank != "moving")
+                return fail ("rank must be bright, dark or moving");
+            Json metrics = Json::object();
+            int skipped = 0;
+            if (! rank.empty())
+            {
+                juce::AudioFormatManager formats;
+                formats.registerBasicFormats();
+                juce::dsp::FFT fft (11);
+                std::vector<std::pair<double, std::string>> ranked;
+                for (const auto& t : tables)
+                {
+                    const auto rel = t.get<std::string>();
+                    if (query.isNotEmpty() && ! juce::String (rel).containsIgnoreCase (query)) continue;
+                    wave_design::Features f;
+                    bool measured = false;
+                    try { measured = wave_design::measure (resolve (rel), formats, fft, f); }
+                    catch (const std::exception&) {}
+                    if (! measured) { ++skipped; continue; }
+                    if (rank == "moving" && f.movement < 1e-6) continue;
+                    const double score = rank == "moving" ? -f.movement
+                                       : rank == "dark" ? f.centroid : -f.centroid;
+                    ranked.emplace_back (score, rel);
+                    metrics[rel] = Json{{"centroidHarmonic", f.centroid}, {"movement", f.movement},
+                                        {"sourceFrames", f.frames}};
+                }
+                std::sort (ranked.begin(), ranked.end());
+                tables = Json::array();
+                for (const auto& item : ranked) tables.push_back (item.second);
+            }
             Json page = Json::array();
             int total = 0;
             for (const auto& t : tables)
@@ -249,6 +312,17 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
             b["truncated"] = next < total;
             if (next < total)
                 b["nextOffset"] = next;
+            if (! rank.empty())
+            {
+                b["rank"] = rank;
+                b["skipped"] = skipped;
+                b["features"] = Json::object();
+                for (const auto& t : page)
+                {
+                    const auto key = t.get<std::string>();
+                    b["features"][key] = metrics[key];
+                }
+            }
             b["tables"] = std::move (page);
             return reply (b, envelope);
         }
@@ -697,7 +771,7 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
                          + " as a serum 1 fxp, serum 2 fxp or vital preset");
         }
 
-        return fail ("unknown library action (list | wavetables | wavetable_status | wavetable_load | "
+        return fail ("unknown library action (list | wavetables | wavetable_status | wavetable_generate | wavetable_load | "
                      "wavetable_save | preset_read)");
     }
 

@@ -1015,12 +1015,20 @@ class Client:
         return self.call(**request)
 
     def wavetable_search(self, query="", *, library="errasynth", path=None,
-                         offset=0, limit=8, capabilities=None):
+                         offset=0, limit=8, capabilities=None, rank=None):
         """Compact pages, with an explicit unknown total on capped protocol-1 builds."""
         if type(offset) is not int or type(limit) is not int or not (
                 0 <= offset <= 2147483647 and 1 <= limit <= 300):
             raise ErraSynthError("offset >= 0, limit 1..300 required", "BAD_ARGUMENT")
         caps = self.hello().get("capabilities", {}) if capabilities is None else capabilities
+        if rank:
+            if rank not in ("bright", "dark", "moving"):
+                raise ErraSynthError("rank must be bright, dark or moving", "BAD_ARGUMENT")
+            if not caps.get("waveRank"):
+                raise ErraSynthError("this plugin cannot rank by spectrum; use query", "UNSUPPORTED")
+            return self.call(cmd="library", action="wavetables", library=library,
+                             query=query, rank=rank, offset=offset, limit=limit,
+                             **({"path": path} if path else {}))
         if caps.get("wavetableSearch"):
             return self.library("wavetables", library, path, query=query,
                                 offset=offset, limit=limit)
@@ -1037,6 +1045,23 @@ class Client:
         if capped:
             result["scope"] = "Only first 300 paths searched. Narrow path to a subfolder."
         return result
+
+    def generate_harmonics(self, oscillator, harmonics, end_harmonics=None, frames=None, name=None):
+        """Replace OSC 1..3 using sine weights. A second spectrum creates a morph."""
+        if type(oscillator) is not int or oscillator not in (1, 2, 3):
+            raise ErraSynthError("oscillator must be 1..3", "BAD_ARGUMENT")
+        if not self.hello().get("capabilities", {}).get("harmonics"):
+            raise ErraSynthError("this plugin cannot generate harmonics", "UNSUPPORTED")
+        options = {"endHarmonics": end_harmonics, "frames": frames, "name": name}
+        return self.call(cmd="library", action="wavetable_generate", slot=oscillator-1,
+                         harmonics=harmonics, **{k: v for k, v in options.items() if v is not None})
+
+    def lfo_shape(self, lfo, op="get", points=None, smooth=False):
+        """Read, preview or set [phase, level, optional outgoing power] points."""
+        if not self.hello().get("capabilities", {}).get("lfoShape"):
+            raise ErraSynthError("this plugin cannot edit LFO points", "UNSUPPORTED")
+        return self.call(cmd="mod", action="lfo_shape", lfo=lfo, op=op,
+                         **({"points": points, "smooth": smooth} if op != "get" else {}))
 
     def oscillator_status(self, capabilities=None):
         """Read only. Parameter values are not proof of audible output."""

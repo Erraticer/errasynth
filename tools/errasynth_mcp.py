@@ -29,7 +29,8 @@ Tools
   get_preset_name            current preset
   analyze_preset             offline-render it and read back level / spectrum / stereo
   export_result              render once and write wav + preset + sidecar (portable)
-  wavetable                  status, search, replace and verify OSC 1-3 tables
+  wavetable                  search, rank, generate, replace and verify OSC 1-3 tables
+  lfo_shape                  read, preview or set LFO points (separate from routing)
   library                    the four on-disk libraries: browse, load and save tables
   sample                     measure an audio file, or cut it into a playable zone kit
   transcribe                 audio file in, notes onto the piano roll (slow)
@@ -81,7 +82,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import errasynth_client as osx  # noqa: E402
 
 SERVER_NAME = "errasynth"
-SERVER_VERSION = "1.1.0"
+SERVER_VERSION = "1.2.0"
 
 # Most recent first; we echo back whatever the client asks for when we know it.
 SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"]
@@ -330,6 +331,12 @@ def tool_get_status(args: dict) -> str:
         "nativeListen": caps.get("listen", "audioListeners" in info),
         "tableReadback": bool(caps.get("wavetableStatus")),
     }
+    if caps.get("waveRank"):
+        info["guide"]["search"] = "wavetable search rank=bright, dark or moving compares waveform spectra."
+    if caps.get("harmonics"):
+        info["guide"]["create"] = "wavetable generate with harmonics=[1] for sine; add endHarmonics=[1,0.5,0.25] for a morph."
+    if caps.get("lfoShape"):
+        info["guide"]["curve"] = "lfo_shape preview before set. [phase,level,power] uses 0 low, 1 high."
     return _as_text(info)
 
 
@@ -467,12 +474,20 @@ def tool_export(args: dict) -> str:
     return _as_text(reply)
 
 
+def tool_lfo_shape(args: dict) -> str:
+    op = args.get("op", "get")
+    if op == "set" and parse_instance_spec(args.get("instance"))[0] != "port":
+        raise osx.ErraSynthError("pin instance='port:...' before writing", "BAD_ARGUMENT")
+    return _as_text(get_client(args.get("instance")).lfo_shape(
+        _require(args, "lfo"), op, args.get("points"), args.get("smooth", False)))
+
+
 def tool_wavetable(args: dict) -> str:
     """UI oscillator numbers here, zero-based indices only on the wire."""
     action = args.get("action", "status")
-    if action not in ("status", "search", "load", "save"):
+    if action not in ("status", "search", "load", "save", "generate"):
         raise osx.ErraSynthError("unknown wavetable action", "BAD_ARGUMENT")
-    if action in ("load", "save"):
+    if action in ("load", "save", "generate"):
         target = args.get("instance")
         if not isinstance(target, str) or parse_instance_spec(target)[0] != "port":
             raise osx.ErraSynthError("Pass instance='port:...' from get_status before writing", "BAD_ARGUMENT")
@@ -485,16 +500,21 @@ def tool_wavetable(args: dict) -> str:
     library = args.get("library", "errasynth")
     if action == "search":
         return _as_text(client.wavetable_search(args.get("query", ""), library=library,
-                        path=args.get("path"), offset=args.get("offset", 0), limit=args.get("limit", 8)))
+                        path=args.get("path"), offset=args.get("offset", 0), limit=args.get("limit", 8),
+                        rank=args.get("rank")))
     if action == "save":
         if library != "errasynth":
             raise osx.ErraSynthError("save writes to the errasynth library only", "BAD_ARGUMENT")
         return _as_text(client.library("wavetable_save", slot=osc-1, name=args.get("name")))
-    path = _require(args, "path")
-    if not path or path.startswith(("/", "\\")) or ":" in path or ".." in path.replace("\\", "/").split("/"):
-        raise osx.ErraSynthError("Use a relative path returned by search", "BAD_ARGUMENT")
     before = client.oscillator_status()[osc-1]
-    result = client.library("wavetable_load", library=library, path=path, slot=osc-1)
+    if action == "generate":
+        result = client.generate_harmonics(osc, _require(args, "harmonics"),
+                                           args.get("endHarmonics"), args.get("frames"), args.get("name"))
+    else:
+        path = _require(args, "path")
+        if not path or path.startswith(("/", "\\")) or ":" in path or ".." in path.replace("\\", "/").split("/"):
+            raise osx.ErraSynthError("Use a relative path returned by search", "BAD_ARGUMENT")
+        result = client.library("wavetable_load", library=library, path=path, slot=osc-1)
     result["oscillator"] = osc
     try:
         after = client.oscillator_status()[osc-1]
@@ -1145,22 +1165,50 @@ TOOLS = [
         "handler": tool_export,
     },
     {
+        "name": "lfo_shape",
+        "description": "LFO curve, separate from connect_modulation. get reads, preview evaluates "
+                       "33 levels without writing, set replaces the curve (pin instance=port:...). "
+                       "Use 2..100 points [phase,level,optional outgoing power]. Phase strictly "
+                       "increases from 0 to 1, level 0 low to 1 high, power -20..20. Example "
+                       "[[0,0],[0.2,1],[1,0]]. Requires lfoShape capability.",
+        "inputSchema": {"type": "object", "additionalProperties": False, "required": ["lfo"],
+                        "properties": {
+            "lfo": {"type": "integer", "minimum": 1, "maximum": 8},
+            "op": {"type": "string", "enum": ["get", "preview", "set"]},
+            "points": {"type": "array", "minItems": 2, "maxItems": 100,
+                       "items": {"type": "array", "minItems": 2, "maxItems": 3,
+                                 "items": {"type": "number"}}},
+            "smooth": {"type": "boolean"},
+        }},
+        "handler": tool_lfo_shape,
+    },
+    {
         "name": "wavetable",
         "description": "OSC 1-3 source material. status reads name, rendered frames and renderId "
                        "when available. search by query (8 matches by default); page using nextOffset. "
+                       "rank=bright/dark/moving measures up to 5 source frames. generate replaces "
+                       "a slot with additive sine partials [fundamental, second, ...]; add "
+                       "endHarmonics to morph. Check capabilities waveRank and harmonics. "
                        "load replaces ONE oscillator using a returned relative path; read renderChanged "
                        "(null = unknown). save writes .errawt; use rel to reload. Writes require "
                        "instance='port:...' and oscillator 1..3. For motion inside a multi-frame "
                        "table modulate osc_1_wave_frame, not the file path.",
         "inputSchema": {"type": "object", "additionalProperties": False, "properties": {
-            "action": {"type": "string", "enum": ["status", "search", "load", "save"]},
+            "action": {"type": "string", "enum": ["status", "search", "load", "save", "generate"]},
+            "rank": {"type": "string", "enum": ["bright", "dark", "moving"]},
+            "harmonics": {"type": "array", "minItems": 1, "maxItems": 128,
+                          "items": {"type": "number", "minimum": -1, "maximum": 1}},
+            "endHarmonics": {"type": "array", "minItems": 1, "maxItems": 128,
+                             "items": {"type": "number", "minimum": -1, "maximum": 1}},
+            "frames": {"type": "integer", "minimum": 1, "maximum": 256,
+                       "description": "1 for static, 2..256 for morph (default 16)"},
             "oscillator": {"type": "integer", "enum": [1, 2, 3]},
             "library": {"type": "string", "enum": ["errasynth", "serum", "serum2", "vital"]},
             "query": {"type": "string", "description": "case-insensitive substring in relative path"},
             "path": {"type": "string", "description": "search folder or relative file to load"},
             "limit": {"type": "integer", "minimum": 1, "maximum": 300},
             "offset": {"type": "integer", "minimum": 0},
-            "name": {"type": "string", "description": "save only"},
+            "name": {"type": "string", "description": "save or generate"},
         }},
         "handler": tool_wavetable,
     },
@@ -1655,7 +1703,7 @@ for _tool in TOOLS:
 # Optional discovery profile for hosts with limited tool context. This changes
 # the catalogue, not permissions. The independent hearing gate always applies.
 SOUND_TOOLS = (
-    "list_instances", "get_status", "wavetable", "list_parameters", "get_parameter",
+    "list_instances", "get_status", "wavetable", "lfo_shape", "list_parameters", "get_parameter",
     "set_parameters", "list_modulation_connections", "connect_modulation", "set_modulation",
     "disconnect_modulation", "play_note", "all_notes_off", "analyze_preset", "listen",
     "save_preset", "import_preset", "pattern", "undo", "watch",
@@ -1715,7 +1763,8 @@ def handle(message: dict):
                     "Start with list_instances, then get_status(instance='port:...') for the patch "
                     "and workflow. Pin that same port on every call; DAW instances may share a PID. "
                     "If ambiguous stay read-only. For oscillator material use wavetable search then "
-                    "load with oscillator 1..3. For motion use osc_1_wave_frame and connect_modulation. "
+                    "load with oscillator 1..3, or generate from harmonics if available. Preview "
+                    "lfo_shape then connect_modulation to osc_1_wave_frame for motion. "
                     "Back up preset and pattern separately before editing. watch reports controls; "
                     "analyze_preset measures offline audio; listen, when listed, captures live output."
                 ),

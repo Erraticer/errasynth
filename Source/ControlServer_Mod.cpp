@@ -23,6 +23,7 @@
 #include "SerumTables.h"
 
 #include "synth_parameters.h"
+#include "line_generator.h"
 #include "synth_types.h"
 #include "sound_engine.h"
 #include "synth_gui_interface.h"
@@ -65,6 +66,75 @@ juce::String ControlServer::handleMod (const Json& request, const Json& envelope
     if (cmd == "mod")
     {
         const std::string action = request.value ("action", std::string ("list"));
+
+        if (action == "lfo_shape")
+        {
+            if (! request.count ("lfo") || ! request["lfo"].is_number_integer()
+                || request["lfo"] < 1 || request["lfo"] > 8)
+                return fail ("lfo must be 1..8");
+            const int index = request["lfo"].get<int>() - 1;
+            const auto op = request.value ("op", std::string ("get"));
+            if (op != "get" && op != "preview" && op != "set")
+                return fail ("op must be get, preview or set");
+            Json state;
+            if (op != "get")
+            {
+                if (! request.count ("points") || ! request["points"].is_array()
+                    || request["points"].size() < 2 || request["points"].size() > LineGenerator::kMaxPoints)
+                    return fail ("expected 2..100 points [phase, level, optional power]");
+                Json xy = Json::array(), powers = Json::array();
+                float last = -1;
+                for (const auto& point : request["points"])
+                {
+                    if (! point.is_array() || point.size() < 2 || point.size() > 3
+                        || ! point[0].is_number() || ! point[1].is_number()
+                        || (point.size() == 3 && ! point[2].is_number()))
+                        return fail ("expected numeric [phase, level, optional power]");
+                    const float x = point[0].get<float>(), y = point[1].get<float>();
+                    const float power = point.size() == 3 ? point[2].get<float>() : 0;
+                    if (! (x >= 0 && x <= 1 && x > last && y >= 0 && y <= 1 && std::abs (power) <= 20))
+                        return fail ("phase must increase, phase and level in 0..1, power in -20..20");
+                    last = x;
+                    xy.push_back (x);
+                    xy.push_back (1.0f - y); // Vital stores screen Y, not output level.
+                    powers.push_back (power);
+                }
+                if (xy[0].get<float>() != 0 || last != 1)
+                    return fail ("include endpoints 0 and 1");
+                if (request.count ("smooth") && ! request["smooth"].is_boolean())
+                    return fail ("smooth must be boolean");
+                state = Json{{"points", xy}, {"powers", powers}, {"num_points", (int) powers.size()},
+                             {"name", "Custom"}, {"smooth", request.value ("smooth", false)}};
+            }
+            if (op != "preview" && ! onMessageThread ([&] {
+                auto* line = processor.engine().getLfoSource (index);
+                if (! line) { state = Json(); return; }
+                if (op == "set")
+                {
+                    processor.beginUndoGesture();
+                    {
+                        const juce::ScopedLock lock (processor.getCallbackLock());
+                        line->jsonToState (state);
+                    }
+                    processor.endUndoGesture();
+                    processor.refreshGui();
+                }
+                state = line->stateToJson();
+            })) return fail ("LFO operation timed out");
+            if (state.is_null()) return fail ("LFO unavailable");
+            LineGenerator preview;
+            preview.jsonToState (state);
+            Json points = Json::array(), levels = Json::array();
+            for (int i = 0; i < preview.getNumPoints(); ++i)
+            {
+                const auto point = preview.getPoint (i);
+                points.push_back (Json::array ({point.first, 1.0f - point.second, state["powers"][i]}));
+            }
+            for (int i = 0; i <= 32; ++i)
+                levels.push_back (1.0f - preview.getValueAtPhase (i / 32.0f));
+            return reply (Json{{"lfo", index + 1}, {"op", op}, {"points", points},
+                               {"smooth", state["smooth"]}, {"levels", levels}}, envelope);
+        }
 
         // Both lists can be narrowed by `prefix`, and the destination one is
         // the reason it exists: 505 mono plus 344 poly targets is more than

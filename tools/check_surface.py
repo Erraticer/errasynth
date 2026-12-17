@@ -59,7 +59,7 @@ COVERAGE = {
     "reset":       (["reset_parameters"], ["reset"]),
     "undo|redo":   (["undo"], ["undo"]),
     "undoInfo":    (["undo"], ["undo"]),
-    "mod":         (["list_modulation_sources", "list_modulation_destinations",
+    "mod":         (["lfo_shape", "list_modulation_sources", "list_modulation_destinations",
                      "list_modulation_connections", "connect_modulation",
                      "set_modulation", "disconnect_modulation"], ["mod"]),
     "import":      (["import_preset"], ["import"]),

@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import wave
 
 import errasynth_client as es
@@ -61,6 +62,44 @@ def test(probe, server, query):
         second = call("wavetable", action="search", offset=page["nextOffset"], limit=1)
         assert second["tables"] != page["tables"] and second["total"] == page["total"]
     print("PASS stdio discovery and pagination, library entries", page["total"])
+    def reject(name, **args):
+        result = rpc("tools/call", name=name, arguments=dict(instance=target, **args))
+        assert result.get("isError"), result
+
+    ranked = call("wavetable", action="search", rank="bright", limit=5)
+    scores = [ranked["features"][t]["centroidHarmonic"] for t in ranked["tables"]]
+    assert scores == sorted(scores, reverse=True)
+    assert call("wavetable")["oscillators"] == before
+    reject("wavetable", action="generate", oscillator=1, harmonics=[0])
+    reject("wavetable", action="generate", oscillator=1, harmonics=[1], frames=8)
+    assert call("wavetable")["oscillators"] == before
+    generated = call("wavetable", action="generate", oscillator=1, harmonics=[1],
+                     endHarmonics=[1, 0.7, 0.45, 0.35], frames=16)
+    assert generated["renderChanged"] and generated["keyframes"] == 16
+    assert generated["readback"]["frames"] > 1
+    assert call("wavetable")["oscillators"][1:] == before[1:]
+    time.sleep(0.35)
+    assert call("undo", action="undo")["changed"]
+    assert call("wavetable")["oscillators"] == before
+    assert call("undo", action="redo")["changed"]
+    assert call("wavetable")["oscillators"][0] == generated["readback"]
+    print("PASS ranked search, generation validation, undo and redo")
+
+    curve = [[0, 0], [0.25, 1, -3], [1, 0]]
+    original = call("lfo_shape", lfo=2)
+    reject("lfo_shape", op="set", lfo=2, points=[[0, 0], [0, 1], [1, 0]])
+    reject("lfo_shape", op="set", lfo=2, points=[[0, 0], [1, 1.1]])
+    preview = call("lfo_shape", op="preview", lfo=2, points=curve)
+    assert call("lfo_shape", lfo=2) == original
+    assert preview["levels"][0] == 0 and preview["levels"][8] == 1
+    actual = call("lfo_shape", op="set", lfo=2, points=curve)
+    assert preview["levels"] == actual["levels"] == call("lfo_shape", lfo=2)["levels"]
+    time.sleep(0.35)
+    assert call("undo", action="undo")["changed"]
+    assert call("lfo_shape", lfo=2) == original
+    assert call("undo", action="redo")["changed"]
+    assert call("lfo_shape", lfo=2)["levels"] == preview["levels"]
+    print("PASS LFO bounds, preview isolation, axis, readback, undo and redo")
     if query:
         matches = call("wavetable", action="search", query=query)
         assert matches["tables"], "choose an existing multi-frame wavetable with --query"
