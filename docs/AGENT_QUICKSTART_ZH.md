@@ -4,6 +4,13 @@
 
 ## Windows 安装版快速连接
 
+安装时可勾选为当前用户注册 ErraSynth 技能，默认关闭。使用 ~/.agents/skills/errasynth。
+支持技能和本机命令的助手可以通过 --discover 只读查找实例。无需修改 PATH 或 MCP 配置。
+在安装目录打开 PowerShell，用 .\AgentBridge\ErraSynthBridge.exe --skill status 检查注册。
+把 status 换成 install 或 remove 即可注册或移除。已有同名或用户修改过的文件会保留。
+取消升级时的勾选不会移除旧技能。换账号卸载前请先在原账号执行 remove。
+若新对话没有发现技能，重启宿主后重试。能否自动选择技能取决于宿主和模型。
+
 在 AI 页选择 CHAT IN ERRASYNTH，填写服务地址、模型和 API 密钥即可使用内置对话。要使用外部助手，在启动卡或 AI 页选 EXTERNAL AGENT，原有聊天内容会保留。也可以从 SETTINGS → AI AGENT 进入。
 
 **临时连接**  适用于可以执行本机命令的桌面助手。点击 COPY PROMPT，把完整提示粘贴给助手，末尾补充需求，例如“制作从柔和逐渐变亮的波表音色，另存新预设，验证后报告”。不需要给助手 API 密钥。单独发送提示只要求它读取状态。提示包含本机 Bridge 路径和当前实例标识，重开插件后请重新复制。临时命令不开放实时录音。

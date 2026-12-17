@@ -45,6 +45,12 @@ def test(probe):
         second = subprocess.Popen([probe], stdout=subprocess.PIPE, text=True, env=env)
         second_port = int(second.stdout.readline().split()[-1])
         assert second_port != int(port)
+        found = subprocess.run([bridge, "--discover"], capture_output=True, text=True,
+                               encoding="utf-8", env=env, timeout=15, check=True)
+        instances = json.loads(found.stdout)["instances"]
+        assert {int(port), second_port} <= {i["port"] for i in instances}
+        assert any(i["port"] == int(port) and i["instanceId"] == identity for i in instances)
+        assert all("token" not in i for i in instances)
         with es.Client(second_port) as sibling:
             sibling_before = sibling.oscillator_status()
             assert sibling.hello()["instanceId"] != identity

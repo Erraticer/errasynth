@@ -6,6 +6,13 @@ copy by hand - just restart your DAW and rescan plug-ins.
 
 Agent Bridge
 ------------
+Optional setup task registers the ErraSynth skill in ~/.agents/skills/errasynth for the current user.
+In PowerShell from the installation directory run .\AgentBridge\ErraSynthBridge.exe --skill status
+or replace status with install or remove. Unchecking on upgrade leaves the previous skill in place.
+Remove it from the original account before uninstalling under another account. Modified and
+unmanaged skills are preserved. Restart the host if necessary. Skill selection depends on the host.
+The skill uses --discover for read-only instance discovery. No PATH or MCP edits are required.
+
 In AI, choose Chat in ErraSynth to use your own API. For a local desktop
 agent choose External Agent > Copy Prompt, paste it and add your request.
 This requires local command execution. Recopy when the instance restarts.

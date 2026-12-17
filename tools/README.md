@@ -2,6 +2,13 @@
 
 ## Windows Agent Bridge
 
+Optional setup task registers the ErraSynth skill in ~/.agents/skills/errasynth for the current user.
+In PowerShell from the installation directory run .\AgentBridge\ErraSynthBridge.exe --skill status
+or replace status with install or remove. Unchecking on upgrade leaves the previous skill in place.
+Remove it from the original account before uninstalling under another account. Modified and
+unmanaged skills are preserved. Restart the host if necessary. Skill selection depends on the host.
+The skill uses --discover for read-only instance discovery. No PATH or MCP edits are required.
+
 Choose AI > Chat in ErraSynth to configure an API connection. For an external
 desktop agent choose AI > External Agent > Copy Prompt and paste it along with
 your request. The command starts read-only, scoped to this running instance.

@@ -1,11 +1,16 @@
 ---
 name: errasynth
-description: Design, edit, or verify ErraSynth patches, wavetable keyframes, LFO curves and modulation through ErraSynth Agent Bridge or MCP. Use for ErraSynth tasks, including DAW instances.
+description: Use ErraSynth to make, edit, save or verify sounds, presets, wavetables and modulation in the standalone app or a DAW. ErraSynth 音色设计、波表编辑、预设制作。Skip unrelated synthesis and source development.
 ---
 
-If given a copied ErraSynth prompt, verify the local bridge path and use its --session PORT ID command first. It returns read-only status and usage. Reuse that prefix with --describe TOOL, --guide frames or TOOL --stdin and a UTF-8 JSON object. The session pins the instance. Stop on a stale ID and request a new prompt. Only make requested changes.
+Use the local ErraSynth control interface before operating the GUI for sound design. Respect explicit requests for mouse-only work. A request to design a sound does not authorize installing tools or changing global settings.
 
-Otherwise use connected MCP tools. If unavailable, ask the user to open AI > External Agent > Copy Prompt for a local desktop agent, or Copy MCP Config for persistent integration. A skill alone does not connect the host.
+<!-- installed-bridge -->
+
+- If the user pasted an ErraSynth session prompt, use its specified target and verify its instanceId. Stop on a stale ID.
+- If MCP tools are connected, use list_instances and get_status. Otherwise run the installed Bridge with --discover, a read-only operation. Use the installed path above as a literal filename after decoding the JSON string. For an exported copy, look up the AgentBridge directory under HKCU or HKLM Software\ErraSynth and append ErraSynthBridge.exe. Avoid guessing the port or using an arbitrary copy from PATH.
+- Match the intended instance by port, process and preset. If ambiguous, ask. No instances means open the synth first. If the client cannot run local programs, use AI > External Agent > Copy MCP Config. A desktop agent with an older Bridge can use Copy Prompt if available.
+- In PowerShell use & $bridge --session $port $id with the chosen port and instanceId from discovery. Reuse this prefix with get_status, --guide frames or --describe TOOL. Pass one UTF-8 JSON object using TOOL --file PATH or TOOL --stdin. Example: '{"action":"status"}' | & $bridge --session $port $id wavetable --stdin. Session mode pins the target. Never switch targets after a failed call.
 
 1. With MCP, call list_instances. Identify the intended preset and pin instance="port:NNNN" on every call. Multiple plugins may share a PID. When ambiguous, stay read-only. Check capabilities with get_status.
 2. Before replacing existing work, save a new preset and preserve the pattern separately. Preserve unrelated routes. Parameter reset is partial.

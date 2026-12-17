@@ -258,6 +258,12 @@ english.ReadyLabel2b=Click Install to continue with the installation.%n%nIf a DA
 chinesesimplified.ReadyLabel2b=点击「安装」继续此安装程序。%n%n如果有宿主（DAW）正在工程里加载着 ErraSynth，请先保存那个工程并关闭宿主。Setup 不会强行替换被程序占着的文件 —— 遇到这种情况会停下来，并告诉你是哪一个。
 
 [CustomMessages]
+english.AgentGroup=External agents
+chinesesimplified.AgentGroup=外部助手
+english.AgentSkillTask=Register ErraSynth Skill for this user in Codex and compatible agents (.agents)
+chinesesimplified.AgentSkillTask=为当前用户注册 ErraSynth 技能，供 Codex 和兼容助手使用（.agents）
+english.AgentSkillFailed=ErraSynth installed. Skill registration was skipped or failed. Check for an existing or modified skill. See README.txt for manual registration.
+chinesesimplified.AgentSkillFailed=ErraSynth 已安装。技能注册已跳过或未成功，请检查是否有同名或已修改的技能。手动注册方法见 README.txt。
 english.DesktopIconTask=Create a desktop shortcut for the standalone app
 chinesesimplified.DesktopIconTask=为独立版程序创建桌面快捷方式
 
@@ -316,6 +322,7 @@ english.RemovedMsg=ErraSynth has been removed.%n%nYour own material was left whe
 chinesesimplified.RemovedMsg=ErraSynth 已卸载。%n%n你自己的文件被有意保留在原处：%n   Documents\ErraSynth     预设、波表、模块、AI 技能%n   %%APPDATA%%\ErraSynth     设置与日志%n%n如果你确实想清掉，请自行删除这两个目录。
 
 [Tasks]
+Name: "agentskill"; Description: "{cm:AgentSkillTask}"; GroupDescription: "{cm:AgentGroup}"; Flags: unchecked
 Name: "desktopicon"; Description: "{cm:DesktopIconTask}"; GroupDescription: "{cm:ShortcutsGroup}"
 
 [Registry]
@@ -416,6 +423,9 @@ Source: "README-installed.zh-CN.txt"; DestDir: "{app}"; DestName: "README.txt"; 
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"
 Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
 Name: "{code:DesktopBase}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: desktopicon
+
+[UninstallRun]
+Filename: "{app}\AgentBridge\ErraSynthBridge.exe"; Parameters: "--skill remove"; Tasks: agentskill; Flags: runhidden waituntilterminated skipifdoesntexist; RunOnceId: "ErraSynthSkill"
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchApp}"; \
@@ -867,7 +877,18 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Vst2Line: String;
+  SkillExit: Integer;
 begin
+  if (CurStep = ssPostInstall) and WizardIsTaskSelected('agentskill') then
+  begin
+    if not ExecAsOriginalUser(ExpandConstant('{app}\AgentBridge\ErraSynthBridge.exe'),
+         '--skill install', '', SW_HIDE, ewWaitUntilTerminated, SkillExit) or (SkillExit <> 0) then
+    begin
+      Log('ErraSynth Skill registration failed or skipped ' + IntToStr(SkillExit));
+      if not WizardSilent then
+        MsgBox(CustomMessage('AgentSkillFailed'), mbInformation, MB_OK);
+    end;
+  end;
   if (CurStep = ssPostInstall) and (not WizardSilent) then
   begin
     // The folder the VST2 copy actually landed in, handed back to the user on

@@ -86,7 +86,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import errasynth_client as osx  # noqa: E402
 
 SERVER_NAME = "errasynth"
-SERVER_VERSION = "1.4.0"
+SERVER_VERSION = "1.5.0"
 
 # Most recent first; we echo back whatever the client asks for when we know it.
 SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"]
@@ -2077,8 +2077,23 @@ def main() -> int:
     for stream in (sys.stdin, sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
+    if sys.argv[1:] == ["--discover"]:
+        instances = [{"port": i.port, "pid": i.pid, "version": i.info.get("version"),
+                      "preset": i.info.get("preset"), "instanceId": i.info.get("instanceId")}
+                     for i in osx.discover(clean_stale=False)]
+        print(json.dumps({"instances": instances, "count": len(instances),
+                          "usage": "Verify the target, then --session PORT INSTANCE_ID. "
+                                   "If ambiguous ask which instance. Missing ID requires a newer synth."}))
+        return 0
+    if len(sys.argv) == 3 and sys.argv[1] == "--skill" and sys.argv[2] in ("install", "remove", "status"):
+        import agent_skill
+        return agent_skill.main(sys.argv[2])
+    if sys.argv[1:] and sys.argv[1] in ("--skill", "--discover"):
+        print("Use --discover or --skill install|status|remove", file=sys.stderr)
+        return 2
     if sys.argv[1:] in (["--help"], ["-h"]):
         print("ErraSynth Agent Bridge. No arguments starts stdio MCP. "
+              "Use --discover to list instances, --skill install|status|remove for Codex. "
               "For temporary access open AI > External Agent > Copy Prompt. "
               "Use --session PORT INSTANCE_ID to read the current target and discover tools.")
         return 0

@@ -6,6 +6,13 @@
 
 连接外部 Agent
 --------------
+安装时可勾选为当前用户注册 ErraSynth 技能，默认关闭。使用 ~/.agents/skills/errasynth。
+支持技能和本机命令的助手可以通过 --discover 只读查找实例。无需修改 PATH 或 MCP 配置。
+在安装目录打开 PowerShell，用 .\AgentBridge\ErraSynthBridge.exe --skill status 检查注册。
+把 status 换成 install 或 remove 即可注册或移除。已有同名或用户修改过的文件会保留。
+取消升级时的勾选不会移除旧技能。换账号卸载前请先在原账号执行 remove。
+若新对话没有发现技能，重启宿主后重试。能否自动选择技能取决于宿主和模型。
+
 在 AI 页面选择 CHAT IN ERRASYNTH 设置自己的 API，或选 EXTERNAL AGENT。
 若外部助手能运行本机命令，点 COPY PROMPT，把提示和需求一起发给它。
 重开插件后请重新复制。首次命令只读取当前实例，不会修改音色。
