@@ -1390,6 +1390,7 @@ function(erra_processor_probe name source)
     target_compile_options(${name} PRIVATE ${ERRA_SYNTH_LAYER_OPTIONS})
 endfunction()
 erra_processor_probe(ErraReliabilityTest tools/reliability_test.cpp)
+erra_processor_probe(ErraOfflineProbe tools/offline_probe.cpp)
 erra_processor_probe(ErraAudioBenchmark tools/audio_benchmark.cpp)
 erra_processor_probe(ErraAgentProbe tools/agent_probe.cpp)
 
