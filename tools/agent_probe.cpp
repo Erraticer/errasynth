@@ -58,7 +58,26 @@ int main (int argc, char** argv)
         return wrote && connected ? 0 : 2;
     }
    #endif
-    std::printf ("PORT %d\n", p->getControlPort());
+    struct Clock final : juce::AudioPlayHead
+    {
+        juce::Optional<PositionInfo> getPosition() const override
+        {
+            PositionInfo pos;
+            pos.setBpm (137.0);
+            pos.setIsPlaying (true);
+            return pos;
+        }
+    } host;
+    std::unique_ptr<ErraSynthAudioProcessor> sibling;
+    if (argc == 2 && juce::String (argv[1]) == "--pair")
+    {
+        sibling = std::make_unique<ErraSynthAudioProcessor>();
+        sibling->setRateAndBufferSizeDetails (44100, 256);
+        sibling->prepareToPlay (44100, 256);
+        p->setPlayHead (&host);
+        std::printf ("PAIR %d %d\n", p->getControlPort(), sibling->getControlPort());
+    }
+    else std::printf ("PORT %d\n", p->getControlPort());
     std::fflush (stdout);
     if (argc == 2 && juce::String (argv[1]) == "--shutdown")
     {
@@ -91,8 +110,10 @@ int main (int argc, char** argv)
             }
             audio.clear();
             midi.clear();
+            const juce::ScopedLock lock (p->getCallbackLock());
             if (! p->isSuspended()) p->processBlock (audio, midi);
         }
     }
+    if (sibling) { p->setPlayHead (nullptr); sibling->releaseResources(); }
     p->releaseResources();
 }

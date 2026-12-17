@@ -86,7 +86,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import errasynth_client as osx  # noqa: E402
 
 SERVER_NAME = "errasynth"
-SERVER_VERSION = "1.6.0"
+SERVER_VERSION = "1.7.0"
 
 # Most recent first; we echo back whatever the client asks for when we know it.
 SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"]
@@ -309,7 +309,7 @@ def feedback_levels(caps):
     audio = hearing_enabled() and bool(caps.get("listen"))
     return {
         "level1": "Read back renderId, keyframes, parameters and modulation routes.",
-        "level2": "Use analyze_preset repeats=3 with matched note, velocity and duration. Compare ranges before attributing changes. For slow movement use one 6-30 s render and inspect segments.",
+        "level2": "When isolatedAnalysis is supported use isolated=true for the loaded instrument without its user rack. Use analyze_preset repeats=3 with matched note, velocity and duration. Compare ranges before attributing changes. For slow movement use one 6-30 s render and inspect segments.",
         "level3": ("Capture with listen only if you can open the returned WAV. Otherwise ask the user to audition."
                    if audio else "User audition. Do not infer taste or claim to hear from numerical readings."),
         "liveCapture": audio,
@@ -497,6 +497,10 @@ def tool_analyze_preset(args: dict) -> str:
         raise osx.ErraSynthError("repeats must be 1, 3 or 5", "BAD_ARGUMENT")
     settings = dict(seconds=float(args.get("seconds", 2.0)), note=int(args.get("note", 60)),
                     velocity=float(args.get("velocity", 0.8)))
+    if args.get("isolated", False):
+        if path or args["isolated"] is not True:
+            raise osx.ErraSynthError("isolated=true requires the loaded patch", "BAD_ARGUMENT")
+        settings["isolated"] = True
     if repeats > 1 and not 0.05 <= settings["seconds"] <= 5:
         raise osx.ErraSynthError("repeated measurements require 0.05..5 seconds", "BAD_ARGUMENT")
 
@@ -519,6 +523,7 @@ def tool_analyze_preset(args: dict) -> str:
             stats[key] = {"median": statistics.median(values), "min": min(values), "max": max(values)}
     return _as_text({"ok": True, "level": 2, "settings": settings, "warmupDiscarded": True,
                      "repeats": repeats, "metrics": stats,
+                     "renderer": first.get("renderer", "live"), "bpm": first.get("bpm"),
                      "guidance": "Compare matched settings and variation. Audition subjective changes."})
 
 
@@ -1202,6 +1207,7 @@ TOOLS = [
                 "path": {"type": "string",
                          "description": "import this preset first; omit to measure whatever is "
                                         "already loaded"},
+                "isolated": {"type": "boolean", "description": "With isolatedAnalysis capability use true to measure the loaded synth in a separate engine. No path, no user rack. Snapshot briefly locks audio. Default false suspends the instance."},
                 "repeats": {"type": "integer", "enum": [1, 3, 5],
                             "description": "Default 1 returns the original reading. 3 or 5 discard a warmup and return median/min/max per metric, up to 5s each."},
                 "seconds": {"type": "number", "description": "render length 0.05-30, default 2"},

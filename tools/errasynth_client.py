@@ -495,20 +495,17 @@ def stale_cards() -> list[str]:
 
 
 def _read_card(pid: int) -> Instance | None:
-    """Read `instances/<pid>.json` directly, without scanning the folder.
-
-    A pid is enough to name the file, so a caller that already knows it should
-    never pay for discovery: `discover()` has to TCP-probe every distinct port it
-    finds to tell a live card from a stale one, which is O(#cards) - and O(2s per
-    unreachable port) whenever the allocator's range contains a port that drops
-    SYNs instead of refusing them. Probing here is a single extra round trip
-    against an instance we have already been told about, and it is what keeps a
-    recycled pid from silently pointing at somebody else's instance.
-    """
+    """Resolve legacy and per-instance cards. A shared PID is ambiguous."""
+    matches = {}
+    paths = []
     for d in instance_dirs():
-        path = os.path.join(d, "%d.json" % pid)
-        if not os.path.exists(path):
+        try:
+            paths.extend(os.path.join(d, name) for name in os.listdir(d)
+                         if name == f"{pid}.json" or
+                         (name.startswith(f"{pid}-") and name.endswith(".json")))
+        except OSError:
             continue
+    for path in paths:
         try:
             with open(path, "r", encoding="utf-8") as fh:
                 meta = json.load(fh)
@@ -526,17 +523,15 @@ def _read_card(pid: int) -> Instance | None:
             continue
         if not info.get("ok"):
             continue
-        return Instance(int(info.get("pid", pid)), port, info)
-    return None
+        if int(info.get("pid", 0)) == pid:
+            matches[port] = Instance(pid, port, info)
+    if len(matches) > 1:
+        raise ErraSynthError("multiple instances share this PID; select port:NNNN", "AMBIGUOUS_INSTANCE")
+    return next(iter(matches.values()), None)
 
 
 def instance_for_pid(pid: int) -> "Instance | None":
-    """The live instance whose card names this pid, or None.
-
-    Public spelling of the single-card lookup: a caller that has a pid should
-    never pay for discovery, and should never have to reach for a private name
-    to say so.
-    """
+    """Resolve a unique live instance using only this PID's cards."""
     return _read_card(pid)
 
 
@@ -976,7 +971,7 @@ class Client:
         return self.call(**request)
 
     def analyze(self, path: str | None = None, seconds: float = 2.0, note: int = 60,
-                velocity: float = 0.8) -> dict:
+                velocity: float = 0.8, isolated: bool = False) -> dict:
         """Offline-render the loaded preset and return its acoustic fingerprint.
 
         Keys: rmsDb, peakDb, crest, zcr, attackMs, centroidHz, bandwidthHz,
@@ -991,7 +986,9 @@ class Client:
         parameter dump cannot see: right level + wrong shape means the wavetable
         did not load, right shape + wrong level means the master trim is off.
         """
-        request = {"cmd": "analyze", "seconds": seconds, "note": note, "velocity": velocity}
+        if isolated and path:
+            raise ErraSynthError("isolated analysis measures only the loaded patch", "BAD_ARGUMENT")
+        request = {"cmd": "analyzeIsolated" if isolated else "analyze", "seconds": seconds, "note": note, "velocity": velocity}
         if path:
             request["path"] = path
         return self.call(**request)

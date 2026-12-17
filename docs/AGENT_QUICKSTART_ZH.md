@@ -117,3 +117,7 @@ wave_frame(instance=T, oscillator=1, position=128)
 ## 0.4.6 长音与并发
 
 确认 capabilities.analysisSegments 后，慢 Pad 或 LFO 可用 analyze_preset(seconds=14, repeats=1)。segments 来自同一次持续按键，每秒一段，末段保留实际帧数。fullRms、fullPeak、stereoWidth、centroidHz 仅用于描述变化。离线渲染会暂停实例，请避开演出及录制。若收到 PATCH_BUSY，等待后重新获取状态和 revision，再决定是否重试。setMany 仍需核对 applied 与 errors。
+
+## 0.4.7 独立分析
+
+在 get_status 确认 capabilities.isolatedAnalysis 后，优先指定实例端口，调用 analyze_preset(isolated=true, seconds=2, repeats=3)。CLI 对应 analyze --isolated。只测当前乐器，不传 path，不写 WAV，不包含外部用户模块架。采样快照会短暂占用音频锁，避免在正式录制中频繁分析。返回 renderer、bpm，单次测量还包含 captureMs 和 engineReused。遇到 PATCH_BUSY 稍后重新确认实例再试，禁止自动回退到会暂停演奏的普通分析。同一宿主有多个实例时按端口选择。

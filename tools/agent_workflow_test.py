@@ -86,7 +86,11 @@ def test(probe, server, query):
         result = rpc("tools/call", name=name, arguments=dict(instance=target, **args))
         assert result.get("isError"), result
 
-    long = call("analyze_preset", seconds=14.25, note=45, repeats=1)
+    assert c.hello()["capabilities"]["isolatedAnalysis"]
+    isolated = call("analyze_preset", seconds=0.6, note=45, repeats=3, isolated=True)
+    assert isolated["renderer"] == "isolated" and isolated["bpm"] == 120
+    print("PASS isolated MCP repeat analysis")
+    long = call("analyze_preset", seconds=14.25, note=45, repeats=1, isolated=True)
     segments = long["segments"]
     assert len(segments) == 15 and segments[-1]["frames"] == 12000
     assert sum(s["frames"] for s in segments) == 684000
@@ -146,6 +150,9 @@ def test(probe, server, query):
     assert abs(mid["spectrum"][0]["amplitude"] - original_mid["spectrum"][0]["amplitude"]) < 1e-5
     assert frame(0, includeSamples=True)["samples"] == base["samples"]
     reject("wave_frame", op="set", oscillator=1, position=0, revision=rev, morph="hold")
+    assert frame(128) == mid
+    check = call("analyze_preset", seconds=1, isolated=True)
+    assert check["renderer"] == "isolated" and check["fullPeak"] > 0
     assert frame(128) == mid
     changed = call("wavetable")["oscillators"]
     assert changed[0] != generated["readback"] and changed[1:] == before[1:]

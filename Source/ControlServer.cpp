@@ -715,6 +715,7 @@ ControlServer::~ControlServer()
     for (auto& connection : connections)
         connection->waitForThreadToExit (-1);
     connections.clear();
+    expireOfflineEngine (true);
     ERRA_TRACE ("  ~control server connections joined");
 
     if (discoveryFile.existsAsFile())
@@ -786,8 +787,17 @@ bool ControlServer::start()
     //  guessable-token attack would have to reach the port first.
     token = juce::Uuid().toString();
 
-    discoveryFile = instanceFileFor (currentProcessId());
-    writeDiscoveryCard();
+    // Preserve the legacy single-instance path. A sibling in the same host
+    // must not replace that card or remove it when the sibling closes.
+    {
+        static juce::CriticalSection registration;
+        const juce::ScopedLock lock (registration);
+        discoveryFile = instanceFileFor (currentProcessId());
+        if (discoveryFile.existsAsFile())
+            discoveryFile = instanceDir().getChildFile (juce::String (currentProcessId()) + "-"
+                                                       + juce::String (port) + "-" + instanceId() + ".json");
+        writeDiscoveryCard();
+    }
 
     startThread();
     return true;
@@ -845,7 +855,7 @@ static bool portAnswers (int p)
 
 int ControlServer::pruneStaleCards()
 {
-    const auto self = instanceFileFor (currentProcessId());
+    const auto self = discoveryFile;
     const auto now = juce::Time::getCurrentTime();
     const auto cutoff = now - juce::RelativeTime::seconds ((double) kCardStaleSeconds);
 
@@ -936,6 +946,7 @@ void ControlServer::run()
 
         const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
         heartbeatCard (now);
+        expireOfflineEngine (false);
 
         wait ((int) (kTickSeconds * 1000.0));
     }
@@ -1313,7 +1324,7 @@ juce::String ControlServer::authenticate (const Json& request, Client& client)
         client.closeAfterReply = true;
 
     return fail ("this port needs its token: send \"token\" with any request "
-                 "(the value is in " + instanceFileFor (currentProcessId()).getFullPathName()
+                 "(the value is in " + discoveryFile.getFullPathName()
                  + ", or use tools/errasynth_client.py, which reads it for you)",
                  "UNAUTHORIZED");
 }
@@ -1414,7 +1425,7 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
     //  Order matters inside the lock only for the engine: two renders at once
     //  would both suspend audio, and a generate that loads its result while a
     //  render is measuring would measure a patch that changed under it.
-    const bool heavy = cmd == "analyze" || cmd == "render" || cmd == "export"
+    const bool heavy = cmd == "analyze" || cmd == "analyzeIsolated" || cmd == "render" || cmd == "export"
                         || cmd == "transcribe" || cmd == "generate";
 
     if (heavy)
@@ -1435,7 +1446,7 @@ juce::String ControlServer::runFamilies (const Json& request, const Json& envelo
     // processBlock. Avoid queueing stale edits behind a long measurement.
     const auto action = request.count ("action") && request["action"].is_string()
                           ? request["action"].get<std::string>() : std::string();
-    const bool patch = cmd == "analyze" || cmd == "render" || cmd == "export"
+    const bool patch = cmd == "analyze" || cmd == "analyzeIsolated" || cmd == "render" || cmd == "export"
         || cmd == "set" || cmd == "setMany" || cmd == "reset" || cmd == "mod"
         || cmd == "undo" || cmd == "redo" || cmd == "save" || cmd == "saveSnapshot"
         || cmd == "import" || (cmd == "preset" && action == "load")

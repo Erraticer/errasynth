@@ -277,6 +277,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("analyze", parents=[common],
                        help="render the patch offline and read back what it actually sounds like")
+    p.add_argument("--isolated", action="store_true", help="measure the current synth in a separate engine")
     p.add_argument("path", nargs="?", help="import this preset first, then measure it")
     p.add_argument("--seconds", type=float, default=2.0)
     p.add_argument("--note", type=int, default=60, help="MIDI note to hold (default 60)")
@@ -734,7 +735,7 @@ def main(argv=None) -> int:
                     print(json.dumps({"ok": False, "code": "NOT_FOUND",
                                       "error": "no such file: %s" % args.path}))
                 return 3
-            r = client.analyze(args.path, args.seconds, args.note, args.velocity)
+            r = client.analyze(args.path, args.seconds, args.note, args.velocity, isolated=args.isolated)
             if not r.get("ok"):
                 emit(r, args.human, "error: " + (r.get("error") or "analysis failed"))
                 return 3

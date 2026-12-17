@@ -19,6 +19,7 @@
 #include "Serum2Converter.h"
 #include "sound_engine.h"
 #include "Audio/RenderNote.h"
+#include "Audio/NoteReport.h"
 #include "synth_constants.h"
 #include "synth_gui_interface.h"
 #include "synth_parameters.h"
@@ -6033,28 +6034,7 @@ juce::String ErraSynthAudioProcessor::analyseLoadedPreset (double seconds, int n
 
     const double rate = getSampleRate() > 0.0 ? getSampleRate() : 44100.0;
 
-    Json out = Json::parse (erra_analysis::analysisToJson (scratch, rate, seconds, note, velocity).toStdString());
-    if (seconds > 5.0)
-    {
-        // One uninterrupted note. Full-window levels include the start of
-        // each slice; spectral measurements use the normal settled window.
-        Json segments = Json::array();
-        const int step = juce::jmax (1, (int) std::lround (rate));
-        for (int start = 0; start < scratch.getNumSamples(); start += step)
-        {
-            const int count = juce::jmin (step, scratch.getNumSamples() - start);
-            juce::AudioBuffer<float> view (scratch.getArrayOfWritePointers(),
-                                           scratch.getNumChannels(), start, count);
-            const auto stats = Json::parse (erra_analysis::analysisToJson (
-                view, rate, count / rate, note, velocity).toStdString());
-            Json segment {{"startSeconds", start / rate}, {"frames", count}};
-            for (const auto* key : { "fullRms", "fullPeak", "stereoWidth", "centroidHz", "silent" })
-                if (stats.count (key)) segment[key] = stats[key];
-            segments.push_back (std::move (segment));
-        }
-        out["segments"] = std::move (segments);
-    }
-    out["ok"] = true;
+    auto out = erra_analysis::noteReport (scratch, rate, seconds, note, velocity);
     out["preset"] = vital->getPresetName().toStdString();
     return juce::String (Json (out).dump());
 }

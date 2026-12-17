@@ -66,13 +66,41 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "Audio/OfflineEngine.h"
+#include "Audio/NoteReport.h"
+#include <mutex>
+
 using namespace errasynth_control;
+
+namespace
+{
+    // One bounded cache per loaded plugin binary. Never share mutable synth
+    // state across instance identities. No audio callback takes this mutex.
+    struct OfflineCache
+    {
+        std::mutex mutex;
+        std::unique_ptr<erra_analysis::OfflineEngine> engine;
+        juce::String owner;
+        int rate = 0;
+        double lastUse = 0;
+    };
+    OfflineCache cache;
+}
+
+void ControlServer::expireOfflineEngine (bool closing)
+{
+    std::unique_lock<std::mutex> lease (cache.mutex, std::try_to_lock);
+    if (! lease || ! cache.engine) return;
+    if (closing ? cache.owner == instanceId()
+                : juce::Time::getMillisecondCounterHiRes() - cache.lastUse >= 15000)
+        cache.engine.reset();
+}
 
 juce::String ControlServer::handleAnalyze (const Json& request, const Json& envelope)
 {
     const std::string cmd = request.value ("cmd", std::string());
 
-    if (cmd != "analyze" && cmd != "render" && cmd != "export")
+    if (cmd != "analyzeIsolated" && cmd != "analyze" && cmd != "render" && cmd != "export")
         return {};
 
     // A `path` used to import a preset first, on the message thread. It is gone
@@ -92,6 +120,82 @@ juce::String ControlServer::handleAnalyze (const Json& request, const Json& enve
     const double seconds  = juce::jlimit (0.05, 30.0, request.value ("seconds", 2.0));
     const int    note     = juce::jlimit (0, 127, (int) std::lround (request.value ("note", 60.0)));
     const float  velocity = (float) juce::jlimit (0.0, 1.0, request.value ("velocity", 0.8));
+
+    if (cmd == "analyzeIsolated")
+    {
+       #if ERRA_FX_ONLY
+        return fail ("isolated notes require the instrument");
+       #else
+        if (request.count ("wav") || request.count ("warpH") || request.count ("warpV")
+            || request.count ("fold") || request.count ("smooth"))
+            return fail ("isolated analysis measures the current instrument only");
+        std::unique_lock<std::mutex> lease (cache.mutex, std::try_to_lock);
+        if (! lease) return fail ("offline renderer busy", "PATCH_BUSY");
+
+        Json state;
+        juce::String name;
+        int rate = 0, channels = 0;
+        double bpm = 0, captureMs = 0;
+        if (! onMessageThread ([&] {
+            const juce::ScopedTryLock guard (processor.getCallbackLock());
+            if (! guard.isLocked() || processor.isSuspended()) return;
+            const auto began = juce::Time::getMillisecondCounterHiRes();
+            rate = juce::roundToInt (processor.getSampleRate());
+            channels = processor.getTotalNumOutputChannels();
+            bpm = processor.uiBpm();
+            if (bpm <= 0) bpm = processor.internalBpm();
+            auto& engine = processor.engine();
+            name = engine.getPresetName();
+            state = LoadSave::stateToJson (&engine, processor.getCallbackLock());
+            state["tuning"] = engine.getTuning()->stateToJson();
+            captureMs = juce::Time::getMillisecondCounterHiRes() - began;
+        })) return fail ("offline snapshot cancelled");
+        if (state.is_null() || rate <= 0 || channels < 1)
+            return fail ("instrument unavailable for snapshot", "PATCH_BUSY");
+
+        const bool reused = cache.engine && cache.owner == instanceId() && cache.rate == rate;
+        try
+        {
+            if (! reused)
+            {
+                cache.engine.reset();
+                cache.owner = instanceId();
+                cache.rate = rate;
+                cache.engine = std::make_unique<erra_analysis::OfflineEngine>();
+                cache.engine->getEngine()->setSampleRate (rate);
+                cache.engine->initEngine();
+            }
+            if (! cache.engine->restore (state))
+            {
+                cache.engine.reset();
+                return fail ("offline snapshot rejected");
+            }
+            cache.engine->getEngine()->setBpm ((float) bpm);
+            juce::AudioBuffer<float> scratch;
+            double clock = 0;
+            if (! erra_analysis::renderNote (cache.engine.get(), rate, juce::roundToInt (seconds * rate),
+                                            channels, note, velocity, clock, scratch))
+            {
+                cache.engine.reset();
+                return fail ("offline render cancelled");
+            }
+            auto result = erra_analysis::noteReport (scratch, rate, seconds, note, velocity);
+            result["preset"] = name.toStdString();
+            result["renderer"] = "isolated";
+            result["engineReused"] = reused;
+            result["bpm"] = bpm;
+            result["captureMs"] = captureMs;
+            result["includesUserRack"] = false;
+            cache.lastUse = juce::Time::getMillisecondCounterHiRes();
+            return reply (result, envelope);
+        }
+        catch (...)
+        {
+            cache.engine.reset();
+            return fail ("isolated analysis failed");
+        }
+       #endif
+    }
 
     //  `wav=<path>` keeps the render that produced the measurements.  A `path`
     //  argument cannot carry this: that one means "import this preset first" and

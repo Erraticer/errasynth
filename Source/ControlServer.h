@@ -371,6 +371,7 @@ private:
     // only - see ~ControlServer for why the order matters: a reset here would
     // pull the unique_ptr out from under the thread that is reading it.
     void releaseClientSockets();
+    void expireOfflineEngine (bool closing);
 
     ErraSynthAudioProcessor& processor;
     juce::StreamingSocket listener;

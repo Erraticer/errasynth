@@ -36,22 +36,8 @@ static double micros (Clock::time_point start)
 #include "load_save.h"
 #include <thread>
 
-class OfflineEngine final : public HeadlessSynth
-{
-public:
-    using SynthBase::processAudio;
-    using SynthBase::processMidi;
-    using SynthBase::processModulationChanges;
-    ~OfflineEngine() override { midi_manager_ = nullptr; keyboard_state_ = nullptr; }
-
-    bool restore (const juce::String& snapshot)
-    {
-        auto state = json::parse (snapshot.toStdString());
-        if (! LoadSave::jsonToState (this, save_info_, state)) return false;
-        if (state.count ("tuning")) getTuning()->jsonToState (state["tuning"]);
-        return true;
-    }
-};
+#include "Audio/OfflineEngine.h"
+using erra_analysis::OfflineEngine;
 
 #define REQUIRE(x) do { if (!(x)) { std::fprintf (stderr, "FAIL %d: %s\n", __LINE__, #x); return 1; } } while (0)
 
