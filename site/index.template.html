@@ -959,6 +959,22 @@ ninja -C build ErraSynth_All    <span class="c"># standalone + VST3 + VST2</span
     </div>
   </div>
 
+  <div class="note" id="release-notes">
+    <h3 data-zh="{{VERSION}} 更新日志">{{VERSION}} release notes</h3>
+    <ul class="ticks">
+      <li data-zh="工程重新保存时会保留缺失的 WASM 模块条目和参数。找回模块后可以重新定位。">
+        Resaving a project preserves missing WASM rack entries and their settings so you can relink them later.</li>
+      <li data-zh="Agent Bridge {{AGENT_BRIDGE_VERSION}} 改进了实例发现与 LFO 编辑失败后的恢复，并新增可选的严格批量写入。">
+        Agent Bridge {{AGENT_BRIDGE_VERSION}} improves instance discovery and LFO edit recovery, and adds optional strict batch edits.</li>
+      <li data-zh="隔离分析现在可以对同一实例的音色编辑做 A/B 测量。测量范围不含用户机架。">
+        Isolated analysis can now compare repeated measurements before and after a preset edit on the same instance. Measurements exclude the user rack.</li>
+      <li data-zh="MIDI 事件改为单次遍历，并新增可选的音频回调耗时监测。实际 DAW 压测仍待完成。">
+        MIDI events are processed in one pass, and an optional meter tracks the audio callback's time budget. DAW stress testing is pending.</li>
+    </ul>
+    <p data-zh="升级前请保存工程，并关闭 DAW 和独立版。">Save your projects and close your DAW and the standalone app before upgrading.</p>
+    <a href="{{RELEASE_URL}}" data-zh="查看完整发布说明">Read the full release notes</a>
+  </div>
+
   <div class="note" data-zh="<b>两个包都没签名，系统会拦。</b>Windows：SmartScreen 显示“Windows protected your PC”，选 <b>More info → Run anyway</b>。macOS：首次打开被 Gatekeeper 拦下，到<b>系统设置 → 隐私与安全性</b>点“仍要打开”。签名在计划里，做好后这两条会删掉。">
     <b>Neither build is signed, so both platforms warn.</b> Windows: SmartScreen shows "Windows
     protected your PC" — choose <b>More info → Run anyway</b>. macOS: Gatekeeper blocks the first
