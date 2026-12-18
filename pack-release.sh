@@ -63,10 +63,46 @@ if [ -e "$DIR" ]; then
   exit 1
 fi
 
-for f in "$ART/VST3/ErraSynth.vst3/Contents/x86_64-win/ErraSynth.vst3" \
-         "$ART/VST/ErraSynth.dll" "$ART/Standalone/ErraSynth.exe"; do
-  [ -f "$f" ] || { echo "MISSING artefact: $f (build first)"; exit 1; }
-done
+FX_ART="${ERRA_BUILD_TREE:-C:/osb}/ErraSynthFX_artefacts/Release"
+FX_EXE_SRC="$FX_ART/Standalone/ErraSynth FX.exe"
+FX_VST3_SRC="$FX_ART/VST3/ErraSynth FX.vst3"
+FX_VST3_BIN="$FX_VST3_SRC/Contents/x86_64-win/ErraSynth FX.vst3"
+FX_VST2_SRC="$FX_ART/VST/ErraSynth FX.dll"
+
+# auto (default) packs whatever was built. Stated rather than guessed, because a
+# package that silently grows a second product the day a build tree happens to
+# hold one is not a release decision this script gets to make on its own.
+PACK_FX="${ERRA_PACK_FX:-auto}"
+case "$PACK_FX" in
+  auto)
+    if [ -f "$FX_VST3_BIN" ]; then
+      PACK_FX=1
+    else
+      PACK_FX=0
+      echo "NOTE: no FX artefacts in $FX_ART - packing the synth alone."
+      echo "      (build with -Target ErraSynthFX_All, or pass ERRA_PACK_FX=0 to say so)"
+    fi ;;
+  0|off|OFF|false|no) PACK_FX=0 ;;
+  *)                  PACK_FX=1 ;;
+esac
+
+# An incremental configure can update the header without relinking the products.
+# Validate every selected binary before creating the release directory.
+check_artifact() {
+  [ -f "$1" ] || { echo "MISSING artefact: $1" >&2; exit 1; }
+  if [ "$1" -ot "$STAMP_HEADER" ]; then
+    echo "REFUSING to pack: $1 predates $STAMP_HEADER. Rebuild all selected formats." >&2
+    exit 1
+  fi
+}
+check_artifact "$ART/VST3/ErraSynth.vst3/Contents/x86_64-win/ErraSynth.vst3"
+check_artifact "$ART/VST/ErraSynth.dll"
+check_artifact "$ART/Standalone/ErraSynth.exe"
+if [ "$PACK_FX" = "1" ]; then
+  check_artifact "$FX_EXE_SRC"
+  check_artifact "$FX_VST3_BIN"
+  check_artifact "$FX_VST2_SRC"
+fi
 
 # ---- transcribe deps, checked before anything is written --------------------
 #  TRANSCRIBE stays a dead tab without these, and a dead tab reports no error
@@ -141,54 +177,12 @@ cp "$ART/Standalone/ErraSynth.exe" "$DIR/Standalone/"
 #  FX carries no models/ and no onnxruntime.dll: TRANSCRIBE is behind
 #  `#if !ERRA_FX_ONLY` in ErraSynthEditor.cpp, so the page does not exist in this
 #  product and the 19 MB runtime would be loaded by nothing.
-FX_ART="${ERRA_BUILD_TREE:-C:/osb}/ErraSynthFX_artefacts/Release"
-FX_EXE_SRC="$FX_ART/Standalone/ErraSynth FX.exe"
-FX_VST3_SRC="$FX_ART/VST3/ErraSynth FX.vst3"
-FX_VST3_BIN="$FX_VST3_SRC/Contents/x86_64-win/ErraSynth FX.vst3"
-FX_VST2_SRC="$FX_ART/VST/ErraSynth FX.dll"
-
-# auto (default) packs whatever was built. Stated rather than guessed, because a
-# package that silently grows a second product the day a build tree happens to
-# hold one is not a release decision this script gets to make on its own.
-PACK_FX="${ERRA_PACK_FX:-auto}"
-case "$PACK_FX" in
-  auto)
-    if [ -f "$FX_VST3_BIN" ]; then
-      PACK_FX=1
-    else
-      PACK_FX=0
-      echo "NOTE: no FX artefacts in $FX_ART - packing the synth alone."
-      echo "      (build with -Target ErraSynthFX_All, or pass ERRA_PACK_FX=0 to say so)"
-    fi ;;
-  0|off|OFF|false|no) PACK_FX=0 ;;
-  *)                  PACK_FX=1 ;;
-esac
-
 # Which format folders receive the shared payload (CRT, Modules, mascots). The
 # synth's three stay first and in the same order as before, so ERRA_PACK_FX=0
 # produces byte-for-byte the package this script has always produced.
 FORMAT_DIRS=("VST3/ErraSynth.vst3/Contents/x86_64-win" "VST" "Standalone")
 
 if [ "$PACK_FX" = "1" ]; then
-  for f in "$FX_EXE_SRC" "$FX_VST3_BIN" "$FX_VST2_SRC"; do
-    [ -f "$f" ] || { echo "MISSING FX artefact: $f"; \
-      echo "  build it: powershell -File scripts/build-line.ps1 -Target ErraSynthFX_All"; exit 1; }
-  done
-
-  # A stale FX beside a fresh synth is the failure worth naming out loud: the two
-  # are configured together, so one configure stamp covers both, and an FX binary
-  # older than that stamp means this build tree's FX was not rebuilt after the
-  # last commit. Warned rather than refused, because the two mtimes are minutes
-  # apart on a normal full build and a hard stop there would train everyone to
-  # pass a flag.
-  if [ -f "$STAMP_HEADER" ] && [ "$FX_VST3_BIN" -ot "$STAMP_HEADER" ]; then
-    echo "WARNING: the FX binary is older than the build stamp"
-    echo "         fx:    $(date -r "$FX_VST3_BIN" '+%Y-%m-%d %H:%M')  ($(basename "$FX_VST3_BIN"))"
-    echo "         stamp: $(date -r "$STAMP_HEADER" '+%Y-%m-%d %H:%M')  (erra_build_stamp.h)"
-    echo "         Usually means ErraSynthFX_All was not rebuilt. The package still"
-    echo "         packs - check the FX before shipping it."
-  fi
-
   FX_VST3_DST="$DIR/VST3/ErraSynth FX.vst3"
   mkdir -p "$FX_VST3_DST/Contents/x86_64-win" "$FX_VST3_DST/Contents/Resources"
   cp "$FX_VST3_BIN" "$FX_VST3_DST/Contents/x86_64-win/"
