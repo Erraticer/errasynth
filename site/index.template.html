@@ -863,10 +863,10 @@ positional arguments:
       <li data-zh="每个发布包附带其中第三方组件的完整许可文本">Every release package carries the full licence texts for its third-party components</li>
       <li data-zh="界面字体 MiSans 和 Lato 单独授权，不在 GPLv3 的授权范围内；各自的许可文本随包附带">The interface fonts, MiSans and Lato, are licensed separately and are not covered by the GPLv3 grant; their licence texts ship with the package</li>
       <li data-zh="{{SOURCE_ZH}}">{{SOURCE_EN}}</li>
-      <li data-zh="这一版的 Release 上还放着两个源码包：<a href=&quot;{{SOURCE_URL}}&quot; data-href-en=&quot;{{SOURCE_URL}}&quot; data-href-zh=&quot;{{SOURCE_URL_CN}}&quot;><code>errasynth-source-…</code></a> 是项目自身，<a href=&quot;{{VITAL_SOURCE_URL}}&quot; data-href-en=&quot;{{VITAL_SOURCE_URL}}&quot; data-href-zh=&quot;{{VITAL_SOURCE_URL_CN}}&quot;><code>errasynth-vital-source-…</code></a> 是编出这两个二进制的 vital 快照加补丁">
-        This release also carries two source archives:
-        <a href="{{SOURCE_URL}}" data-href-en="{{SOURCE_URL}}" data-href-zh="{{SOURCE_URL_CN}}"><code>errasynth-source-…</code></a> is the project itself, and
-        <a href="{{VITAL_SOURCE_URL}}" data-href-en="{{VITAL_SOURCE_URL}}" data-href-zh="{{VITAL_SOURCE_URL_CN}}"><code>errasynth-vital-source-…</code></a> is the vital
+      <li data-zh="要取得这一版的完整源码，请下载两个包：<a href=&quot;{{SOURCE_URL}}&quot; data-href-en=&quot;{{SOURCE_URL}}&quot; data-href-zh=&quot;{{SOURCE_URL_CN}}&quot;><code>errasynth-source-{{VERSION}}.tar.gz</code></a> 是项目自身，<a href=&quot;{{VITAL_SOURCE_URL}}&quot; data-href-en=&quot;{{VITAL_SOURCE_URL}}&quot; data-href-zh=&quot;{{VITAL_SOURCE_URL_CN}}&quot;><code>errasynth-vital-source-{{VERSION}}.tar.gz</code></a> 是编出这两个二进制的 vital 快照加补丁">
+        For the complete source for this release, download both archives:
+        <a href="{{SOURCE_URL}}" data-href-en="{{SOURCE_URL}}" data-href-zh="{{SOURCE_URL_CN}}"><code>errasynth-source-{{VERSION}}.tar.gz</code></a> is the project itself, and
+        <a href="{{VITAL_SOURCE_URL}}" data-href-en="{{VITAL_SOURCE_URL}}" data-href-zh="{{VITAL_SOURCE_URL_CN}}"><code>errasynth-vital-source-{{VERSION}}.tar.gz</code></a> is the vital
         snapshot plus patch the binaries were compiled from</li>
     </ul>
   </div>
@@ -921,9 +921,8 @@ ninja -C build ErraSynth_All    <span class="c"># standalone + VST3 + VST2</span
 <section id="download"><div class="wrap">
   <p class="kick"><span class="no">08</span><span class="nm" data-zh="下载">Download</span></p>
   <h2 data-zh="下载">Download</h2>
-  <p class="lead" data-zh="两个 Windows 安装包，直链到 GitHub Release 上对应的资产。文件名里有 commit，对得上就是这一版。">
-    Two Windows installers, linked straight to their GitHub Release assets. The commit is in each
-    file name, so a match is the version.
+  <p class="lead" data-zh="两个 Windows x64 安装包。文件名包含本版的构建提交号。">
+    Two Windows x64 installers. Each filename includes the commit used to build this release.
   </p>
 
   <div class="dl">
@@ -932,7 +931,7 @@ ninja -C build ErraSynth_All    <span class="c"># standalone + VST3 + VST2</span
         <p class="name">{{INSTALLER_NAME}}</p>
         <p class="meta">{{INSTALLER_SIZE}} · md5 {{INSTALLER_MD5}}</p>
         <a class="btn primary" href="{{SYNTH_URL}}" data-href-en="{{SYNTH_URL}}" data-href-zh="{{SYNTH_URL_CN}}" data-zh="下载合成器 {{VERSION}}">Download the synth {{VERSION}}</a>
-        <p class="cap" data-zh="Standalone、VST3、VST2，装的时候可以只挑其中几个。">Standalone, VST3 and VST2 — pick which ones at install time.</p>
+        <p class="cap" data-zh="安装时可选 Standalone、VST3 和 VST2。合成器包含 Agent Bridge {{AGENT_BRIDGE_VERSION}}。">Choose Standalone, VST3 and VST2 at install time. The synth includes Agent Bridge {{AGENT_BRIDGE_VERSION}}.</p>
       </div>
       <div class="pkg">
         <p class="name">{{FX_INSTALLER_NAME}}</p>
@@ -970,10 +969,10 @@ ninja -C build ErraSynth_All    <span class="c"># standalone + VST3 + VST2</span
     <b>The first launch shows one card.</b> Which build this is, whether there is a newer one, and one
     fact. Click to dismiss it, or switch it off in SETTINGS.
   </div>
-  <div class="note" data-zh="<b>先对一遍摘要。</b>上面两串 md5 是这一版两个包的；GitHub 在 <a href=&quot;{{RELEASE_URL}}&quot;>Release 页</a>每个资产旁边还写了它自己算的 sha256，两种都能用。对不上说明文件不完整，或者不是我们发的。{{PLATFORMS_UNAVAILABLE}} 还没有构建。">
-    <b>Check a digest first.</b> The two md5 strings above are this build's; the
-    <a href="{{RELEASE_URL}}">Release page</a> also shows GitHub's own sha256 beside each asset, so
-    either works. A mismatch means the file is incomplete or did not come from us.
+  <div class="note" data-zh="<b>运行安装包前，请先校验 SHA-256。</b><a href=&quot;{{CHECKSUMS_URL}}&quot;>SHA256SUMS.txt</a> 列有两个安装包和两个源码包的摘要。上方也列出了安装包的 MD5。{{PLATFORMS_UNAVAILABLE}} 还没有构建。">
+    <b>Verify the SHA-256 digest before running the installer.</b>
+    <a href="{{CHECKSUMS_URL}}">SHA256SUMS.txt</a> lists digests for both installers and both source
+    archives. Installer MD5 values are shown above.
     {{PLATFORMS_UNAVAILABLE}} has no build yet.
   </div>
   <div class="note" data-zh="<b>Serum 是 Xfer Records 的商标。</b>{{PRODUCT}} 与 Xfer Records 没有关联，也未获其背书，不附带任何 Xfer 的代码或内容。预设导入是独立的互操作性功能；预设仍归其作者所有。">

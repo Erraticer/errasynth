@@ -405,6 +405,8 @@ def build(check_only):
         "RELEASE_TAG": release_tag,
         "RELEASE_URL": release_url,
         "RELEASES_URL": releases_url,
+        "CHECKSUMS_URL": asset_url("SHA256SUMS.txt"),
+        "AGENT_BRIDGE_VERSION": facts.get("agent_bridge_version", ""),
         "SYNTH_URL": synth_url,
         "FX_URL": fx_url,
         "SOURCE_URL": source_url,
