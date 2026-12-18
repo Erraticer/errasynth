@@ -31,7 +31,7 @@
 #include "synth_types.h"
 #include "sound_engine.h"
 #include "wavetable.h"
-#include "Audio/WaveFrameEdit.h"
+#include "Audio/WaveAudition.h"
 #include "synth_gui_interface.h"
 
 #include <algorithm>
@@ -66,13 +66,13 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
         {
             using wave_design::integer;
             if (! integer (request.value ("slot", Json()), 0, 2)
-                || ! integer (request.value ("position", Json()), 0, 255)
+                || ! integer (request.value ("position", Json()), 0, vital::kNumOscillatorWaveFrames - 1)
                 || ! integer (request.value ("group", Json (1)), 1, 256)
                 || ! integer (request.value ("firstBin", Json (1)), 1, 1023)
                 || ! integer (request.value ("bins", Json (12)), 1, 128)
                 || (request.count ("includeSamples") && ! request.at ("includeSamples").is_boolean())
                 || (request.count ("insert") && ! request.at ("insert").is_boolean()))
-                return fail ("invalid slot, group, position, spectrum range or flags");
+                return fail ("invalid slot, group, position (0..256), spectrum range or flags");
             const int slot = request.at ("slot").get<int>(), group = request.value ("group", 1);
             const int pos = request.at ("position").get<int>();
             const auto op = request.value ("op", std::string ("get"));
@@ -160,18 +160,47 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
             return reply (result, envelope);
         }
 
-        if (action == "wavetable_generate")
+        const bool apply = action == "wavetable_apply";
+        if (action == "wavetable_generate" || apply)
         {
             if (! request.count ("slot") || ! request["slot"].is_number_integer()
                 || request["slot"] < 0 || request["slot"] > 2)
                 return fail ("slot 0..2 required");
             const int slot = request["slot"].get<int>();
             Json table;
-            if (! wave_design::generate (request, table))
+            const Json* recipe = &request;
+            if (apply)
+            {
+                if (! pendingAudition.is_object() || pendingAudition.at ("slot") != slot
+                    || ! request.count ("auditionId") || request.at ("auditionId") != pendingAudition.at ("id"))
+                    return fail ("unknown or superseded audition", "STALE_AUDITION");
+                const auto& recipes = pendingAudition.at ("recipes");
+                if (! request.count ("index") || ! request.at ("index").is_number_integer()
+                    || request.at ("index") < 1 || request.at ("index") > (int) recipes.size())
+                    return fail ("choose a candidate index from the audition", "BAD_ARGUMENT");
+                recipe = &recipes.at (request.at ("index").get<int>() - 1);
+            }
+            if (! wave_design::generate (*recipe, table))
                 return fail ("expected 1..128 nonzero spectrum weights in [-1,1]; use frames=1 or endHarmonics with 2..256 frames");
             Json b;
             std::string generationError;
+            bool stale = false, busy = false;
             if (! onMessageThread ([&] {
+                if (apply)
+                {
+                    auto& src = processor.engine();
+                    const auto sources = erra_analysis::sourceIds (src);
+                    erra_analysis::AnalysisSnapshot::Tables buffers;
+                    erra_analysis::AnalysisSnapshot current (buffers);
+                    const juce::ScopedTryLock guard (processor.getCallbackLock());
+                    if (! guard.isLocked() || processor.isSuspended()) { busy = true; return; }
+                    current.captureControls (src);
+                    double bpm = processor.uiBpm();
+                    if (bpm <= 0) bpm = processor.internalBpm();
+                    stale = pendingAudition.at ("guard") != erra_analysis::auditionGuard (
+                        current, sources, src.getPresetName(), juce::roundToInt (processor.getSampleRate()), bpm);
+                    if (stale) return;
+                }
                 auto* creator = processor.engine().getWavetableCreator (slot);
                 if (! creator) return;
                 generationError = editWave (processor, *creator, [&] {
@@ -180,7 +209,11 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
                              {"keyframes", (int) table["groups"][0]["components"][0]["keyframes"].size()}};
                 });
             })) return fail ("wavetable generation failed or timed out");
+            if (busy) return fail ("instrument busy", "PATCH_BUSY");
+            if (apply) pendingAudition = nullptr;
+            if (stale) return fail ("instrument changed; audition again", "STALE_AUDITION");
             if (! generationError.empty()) return fail (generationError);
+            if (apply && ! b.is_null()) b["applied"] = true;
             if (b.is_null()) return fail ("wavetable generation unavailable");
             return reply (b, envelope);
         }

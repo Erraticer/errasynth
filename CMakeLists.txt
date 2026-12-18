@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 set(CMAKE_CXX_STANDARD 17)
-project(ErraSynth VERSION 0.4.9)
+project(ErraSynth VERSION 0.4.11)
 
 if(NOT DEFINED ENV{JUCE_PATH})
     set(ENV{JUCE_PATH} "${CMAKE_CURRENT_SOURCE_DIR}/../JUCE")
@@ -32,6 +32,19 @@ if(EXISTS "${ERRA_SAMPLE_HEADER}")
     if(NOT ERRA_SAMPLE_API)
         message(FATAL_ERROR "Outdated Vital fork at ${VITAL_SRC}. Prepare a fresh tree with scripts/setup-vital.sh and point VITAL_SRC to it. Preserve any local engine changes first.")
     endif()
+endif()
+
+# The engine is built outside this repository.
+file(STRINGS "${VITAL_SRC}/src/synthesis/producers/spectral_morph.h"
+    ERRA_HARMONIC_TAIL REGEX "clearHarmonicTail[(]wave_start")
+if(NOT ERRA_HARMONIC_TAIL)
+    message(FATAL_ERROR "Vital fork lacks the 0.4.11 harmonic cutoff fix. Use scripts/setup-vital.sh with a fresh VITAL_DST and configure VITAL_SRC to match.")
+endif()
+
+file(STRINGS "${VITAL_SRC}/src/synthesis/producers/synth_oscillator.cpp"
+    ERRA_FRAME_BLEND REGEX "input[(]kFrameBlend[)]")
+if(NOT ERRA_FRAME_BLEND)
+    message(FATAL_ERROR "Vital fork lacks Frame Blend. Refresh the patched Vital source before building.")
 endif()
 
 # ---- JUCE ----

@@ -414,6 +414,8 @@ private:
     // Serialise bridge patch mutations with offline measurement, without
     // keeping editors out during a remote generation request.
     juce::CriticalSection patchCommandLock;
+    // Protected by patchCommandLock. Only recipes, never PCM or live pointers.
+    nlohmann::json pendingAudition;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ControlServer)
 };

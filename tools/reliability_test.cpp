@@ -11,12 +11,42 @@
 
 #include "Audio/AudioAnalyzer.h"
 #include "sample_source.h"
+#include "synth_oscillator.h"
+
+template<int Width>
+struct TestGroup
+{
+    static constexpr int kSize = Width;
+    float values[Width];
+    void set (int i, float v) { values[i] = v; }
+    float operator[] (int i) const { return values[i]; }
+};
+
+template<class Group>
+bool harmonicTailTest()
+{
+    for (int last = 0; last < vital::WaveFrame::kWaveformSize / 2; ++last)
+    {
+        Group group;
+        const int width = (int) Group::kSize;
+        const int start = (2 * last / width) * width;
+        for (int i = 0; i < width; ++i) group.set (i, (float) (i + 1));
+        vital::clearHarmonicTail (group, last);
+        for (int i = 0; i < width; ++i)
+            if (group[i] != ((start + i) / 2 <= last ? (float) (i + 1) : 0.0f)) return false;
+    }
+    return true;
+}
 
 #define CHECK(x) do { if (!(x)) { std::fprintf (stderr, "FAIL line %d: %s\n", __LINE__, #x); return 1; } } while (0)
 
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
+    CHECK (harmonicTailTest<TestGroup<4>>());
+    CHECK (harmonicTailTest<TestGroup<8>>());
+    CHECK (harmonicTailTest<vital::poly_float>());
+    std::puts ("PASS harmonic cutoff 0..1023, real and imaginary lanes, widths 4/8 and native SIMD");
     {
         for (int frames : { 1, 64, 128, 129, 250, 256, 511, 1024, 4097 })
         {

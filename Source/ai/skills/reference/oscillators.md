@@ -48,6 +48,7 @@ the two are not interchangeable through `set`.
 | control | range |
 |---|---|
 | `osc_1_wave_frame` | an index into the table's frames |
+| `osc_1_frame_blend` | Off by default. On blends adjacent frames at fractional positions with spectral morph off. Opposite phases can cancel. |
 | `osc_1_frame_spread` | how far that index spreads across the unison voices |
 | `osc_1_smooth_interpolation` | 0..1, enum `Off` / `On` |
 | `osc_1_spectral_unison` | 0..1, enum `Off` / `On` |

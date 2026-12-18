@@ -84,6 +84,7 @@ namespace osui
             { "chain_order",        "CHAIN"      },
             { "beats_per_minute",   "PER MIN"    },
             { "random_phase",       "RND PHS"    },
+            { "frame_blend",        "FRAME BLEND"      },
             { "frame_spread",       "SPREAD"     },
             { "wave_frame",         "FRAME"      },
             { "keytrack_transpose", "KTRK TRANS" },

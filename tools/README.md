@@ -186,6 +186,16 @@ metadata and both update feeds without comparing local SHA-256 digests.
 python -B -X utf8 tools/check_release.py --published --downloads "$ASSETS"
 ```
 
+### LFO changes in tracked comparisons
+
+With Bridge 1.10.0 and the 0.4.10 engine, `capabilities.lfoShapes` enables
+a single read of eight LFOs per tracked snapshot. The wire request is
+`{"cmd":"mod","action":"lfo_shapes"}`. A tracked comparison reports only
+changed curves under `comparison.changes.lfoShapes`. Each entry includes
+before/after points, smoothing, and active, non-bypassed targets. An
+empty object means no changes. Null means one or both snapshots lack
+curve data. Ordinary analysis does not read LFOs.
+
 ### Grouped control reads
 
 Bridge 1.9.5 sends one list request with up to eight prefixes.
@@ -210,11 +220,34 @@ Set ERRASYNTH_PROFILE=sound in the MCP server environment for a smaller
 catalogue focused on patch design. Leave it unset for all tools. This is a
 discovery filter, not an access restriction. Restart the MCP server after changes.
 
+Use `ErraSynthBridge.exe --version` to identify the CLI build without connecting.
+With multiple targets, `--discover` lists per-instance capabilities. Run the
+selected sessionArgs with `--help` for supported read-only examples.
 First call list_instances and pin the selected port on every call. Hosts can
 share a PID. get_status gives the three oscillator sources, modulation count,
 pattern count and audio options. For a variation keep the original routes.
+Bridge 1.10.0 adds read-only `get_status(preflight=true)`, also included in
+`design=true`. It compares reported defaults and checks sampler zones. Review
+`missing` before edits. Even `defaultsOnly` can include edited tables and curves.
+This is advisory. It cannot establish saved state or guarantee complete recovery.
 For a fresh sound, back up preset and pattern separately and verify any
 Default you import. Parameter reset is not proof of a clean patch.
+
+When `noteGrid` is available, `analyze_preset` with `{"grid":{}}` checks 15
+single notes from one isolated snapshot. Override `grid.notes` (1–5 pitches)
+and `grid.velocitiesMidi` (1–3 velocities, 1–127) with ascending MIDI integers.
+Optional top-level `seconds` (0.05–5), `raw` and `wavDir` control duration,
+full readings and float WAV output. Inspect full-scale and near-silent points
+and same-velocity RMS spread. Recheck suspect points with repeated isolated
+notes using velocityMidi/127. No user rack, chord or release measurement.
+
+On engines advertising `waveAudition`, call the pinned `wavetable` tool with
+`{"action":"audition","oscillator":1,"candidates":[{"harmonics":[1]}]}`.
+Compare renders[0] with up to three additive or morph candidates. Optional
+`wavDir` writes unique float WAVs in an existing absolute directory. The
+instrument snapshot excludes the user rack. Random voices can vary. No live
+edit occurs. Use `action=apply` with the same oscillator, latest auditionId
+and selected one-based index for one undoable edit. Re-audition on stale state.
 
 Use wavetable with action=search and query, then use a returned relative path
 and the same library for action=load. This tool uses OSC 1..3. The lower-level
@@ -257,7 +290,7 @@ only when the server is started with `ERRASYNTH_HEARING=1` (see the hearing loop
 | `list_instances` | every running instance (standalone, and each DAW instance) with pid, port and preset |
 | `get_status` | identity, patch overview, capabilities and next steps |
 | `wavetable` | status, search by path or rank (bright, dark, moving), load, generate from harmonics, verify and save. Writes require an explicit port and OSC 1..3 |
-| `wave_frame` | get, preview or set a Wave Source at position 0..255. Patch sine partials or replace 2048 samples. Set group interpolation with morph=hold/time/spectral. Writes require a pinned port and current source revision. |
+| `wave_frame` | get, preview or set a Wave Source at position 0..256 (0..255 without waveFrameEndpoint). Patch sine partials or replace 2048 samples. Set group interpolation with morph=hold/time/spectral. Writes require a pinned port and current source revision. |
 | `lfo_shape` | get, preview or set 2..100 points on LFO 1..8. Use [phase, level, optional power]. Pin the port to write. Routing is separate |
 | `list_parameters` | the control surface with ranges, units, enum labels and values |
 | `get_parameter` / `set_parameter` / `set_parameters` | read and write |
@@ -830,3 +863,21 @@ be added without writing any DSP at all.
 - Control writes are per-value, so this drives parameters at UI rates (~tens to
   hundreds of Hz). Audio-rate movement is what the LFOs and the modulation matrix
   are for — use `connect_modulation` to make the engine do that work.
+
+### Oscillator cutoff regression
+
+Run `python -B tools/harmonic_cutoff_test.py BUILD/ErraAgentProbe.exe` or use
+`check_release.py --smoke`. Disposable probes render MIDI 105 at 44.1, 48,
+88.2 and 96 kHz for each requested oversampling setting. The second and
+sixth partials must retain their levels within 0.5 dB. The seventh must
+stay below -80 dBc at its alias frequency or, for double host rates, at
+its actual frequency. This checks the existing oscillator bandwidth policy.
+Use `--standard-only` for older probes and `--output FILE` for JSON results.
+
+### Wavetable endpoint regression
+
+Run `python -B tools/wave_endpoint_test.py BUILD/ErraAgentProbe.exe` to test
+positions 255 and 256 independently at 48 and 44.1 kHz. Two source keys at
+0 and 255 render 256 frames. Inserting a key at 256 yields 257 rendered
+frames. The test checks preview, revision guards, undo/redo, snapshot
+reload and the actual output frequencies using temporary instances.

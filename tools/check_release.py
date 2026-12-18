@@ -173,7 +173,9 @@ def main():
             if (bridge.parent / dst).read_bytes() != (ROOT / src).read_bytes():
                 raise ValueError(f"Stale packaged Bridge file: {dst}")
         run(build / "ErraReliabilityTest.exe")
-        for test in ("agent_shutdown_test", "isolated_analysis_test", "complex_analysis_test"):
+        run(probe, "--frame-editor")
+        for test in ("agent_shutdown_test", "isolated_analysis_test", "complex_analysis_test",
+                     "harmonic_cutoff_test", "wave_endpoint_test", "frame_blend_test"):
             run(*python, f"tools/{test}.py", probe)
         run(*python, "tools/agent_workflow_test.py", probe, "--query", "GrowlVowel", "--bridge", bridge)
         run(*python, "tools/agent_skill_test.py", bridge)

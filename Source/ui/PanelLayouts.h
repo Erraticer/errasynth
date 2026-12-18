@@ -290,13 +290,13 @@ namespace osui
     //  and no controls (see samplePageLayout).
     //
     //  Grouped by family so that a reader who came for one thing finds it where
-    //  it lives: the wavetable's own two, the unison engine's five, and the two
+    //  it lives: the wavetable's own three, the unison engine's five, and the two
     //  spectrum spreads.
     inline Layout oscAdvancedLayout (int index)
     {
         const std::string p = "osc_" + std::to_string (index) + "_";
         return {
-            { "WAVETABLE", { p + "frame_spread", p + "midi_track" }, 2 },
+            { "WAVETABLE", { p + "frame_spread", p + "frame_blend", p + "midi_track" }, 3 },
             { "UNISON",    { p + "detune_range", p + "stack_style",
                              p + "unison_blend", p + "stereo_spread",
                              p + "spectral_unison" }, 3 },

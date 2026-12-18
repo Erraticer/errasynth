@@ -7,6 +7,7 @@
 #if JUCE_WINDOWS
 #include "ui/AgentPanel.h"
 #include "ui/AiPage.h"
+#include "ui/WavetableEditorPage.h"
 #endif
 
 #include "CallbackBenchmark.h"
@@ -15,8 +16,10 @@ int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI gui;
     auto p = std::make_unique<ErraSynthAudioProcessor>();
-    p->setRateAndBufferSizeDetails (48000, 256);
-    p->prepareToPlay (48000, 256);
+    const bool highRate = argc == 2 && juce::String (argv[1]) == "--pair-high";
+    const int rate = highRate ? 96000 : 48000;
+    p->setRateAndBufferSizeDetails (rate, 256);
+    p->prepareToPlay (rate, 256);
     if (! p->getControlPort()) return 1;
     if (argc == 2 && juce::String (argv[1]) == "--benchmark")
     {
@@ -51,6 +54,54 @@ int main (int argc, char** argv)
             || p->getUserModuleChain()->addModule (std::move (host)) < 0) return 5;
     }
    #if JUCE_WINDOWS
+    if ((argc == 2 || argc == 3) && juce::String (argv[1]) == "--frame-editor")
+    {
+        osui::WavetableEditorPage page (*p, 0);
+        page.setSize (1140, 760);
+        auto poll = [&] {
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (450);
+            page.syncFromEngine();
+        };
+        auto snapshot = [&] (const char* name) {
+            if (argc != 3) return true;
+            auto file = juce::File (argv[2]).getChildFile (name);
+            if (file.exists()) return false;
+            juce::FileOutputStream out (file);
+            return out.openedOk() && juce::PNGImageFormat().writeImageToStream (
+                page.createComponentSnapshot ({ 0, 0, page.getWidth(), 70 }), out);
+        };
+        poll();
+        juce::TextButton* button = nullptr;
+        for (auto* child : page.getChildren())
+            if (child->getName() == "Frame Blend")
+                button = dynamic_cast<juce::TextButton*> (child);
+        if (! button || ! button->isVisible() || button->getToggleState()) return 10;
+        auto source = [&] { return p->engine().getWavetableCreator (0)->stateToJson().dump(); };
+        const auto before = source();
+        button->triggerClick();
+        poll();
+        if (! button->getToggleState() || osui::engineRawValue (*p, "osc_1_frame_blend") != 1
+            || osui::engineRawValue (*p, "osc_2_frame_blend") != 0 || source() != before) return 11;
+        if (! p->undo()) return 12;
+        poll();
+        if (button->getToggleState() || ! p->redo()) return 13;
+        poll();
+        if (! button->getToggleState() || ! button->getButtonText().contains ("SINGLE")
+            || ! snapshot ("single.png")) return 14;
+        p->engine().getWavetableCreator (0)->initPredefinedWaves();
+        p->setControlValue ("osc_1_wave_frame", 1.25f);
+        poll();
+        if (! button->getButtonText().endsWith ("ON") || ! snapshot ("active.png")) return 15;
+        page.setSize (800, 760);
+        p->setControlValue ("osc_1_spectral_morph_type", 9);
+        poll();
+        if (! button->getButtonText().contains ("PAUSED") || ! snapshot ("paused.png")) return 16;
+        p->setControlValue ("osc_1_frame_blend", 0);
+        poll();
+        if (button->getToggleState() || ! snapshot ("off.png")) return 17;
+        std::puts ("PASS editor Frame Blend click, isolation, undo/redo and spectral fallback");
+        return 0;
+    }
     if (argc == 2 && juce::String (argv[1]) == "--handoff")
     {
         // Exercise the real AI page entry without touching the user's clipboard.
@@ -105,11 +156,11 @@ int main (int argc, char** argv)
         }
     } host;
     std::unique_ptr<ErraSynthAudioProcessor> sibling;
-    if (argc == 2 && juce::String (argv[1]) == "--pair")
+    if (highRate || (argc == 2 && juce::String (argv[1]) == "--pair"))
     {
         sibling = std::make_unique<ErraSynthAudioProcessor>();
-        sibling->setRateAndBufferSizeDetails (44100, 256);
-        sibling->prepareToPlay (44100, 256);
+        sibling->setRateAndBufferSizeDetails (highRate ? 88200 : 44100, 256);
+        sibling->prepareToPlay (highRate ? 88200 : 44100, 256);
         p->setPlayHead (&host);
         std::printf ("PAIR %d %d\n", p->getControlPort(), sibling->getControlPort());
     }
@@ -138,7 +189,7 @@ int main (int argc, char** argv)
     {
         if (! juce::MessageManager::getInstance()->runDispatchLoopUntil (4)) break;
         const double elapsed = juce::Time::getMillisecondCounterHiRes() - start;
-        while (blocks * 256.0 < elapsed * 48.0)
+        while (blocks * 256.0 < elapsed * rate / 1000.0)
         {
             ++blocks;
             if (changeFormat && p->audioTap().written() >= 8192)

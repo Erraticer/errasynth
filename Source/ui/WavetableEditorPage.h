@@ -98,6 +98,21 @@ namespace osui
               frameParam_ ("osc_" + std::to_string (osc_ + 1) + "_wave_frame")
         {
             setWantsKeyboardFocus (true);
+            if (proc_.engine().getControls().count (blendParam_))
+            {
+                blendButton_.setName ("Frame Blend");
+                blendButton_.setClickingTogglesState (true);
+                blendButton_.setColour (juce::TextButton::buttonColourId, kWidgetBg);
+                blendButton_.setColour (juce::TextButton::buttonOnColourId, kAccentOsc.base);
+                blendButton_.setColour (juce::TextButton::textColourOffId, kHeadingText);
+                blendButton_.setColour (juce::TextButton::textColourOnId, kTextBg);
+                blendButton_.onClick = [this]
+                {
+                    proc_.setControlValue (blendParam_, blendButton_.getToggleState() ? 1.0f : 0.0f);
+                    syncFromEngine();
+                };
+                addAndMakeVisible (blendButton_);
+            }
         }
 
         // ---- callbacks the editor installs ----------------------------------
@@ -130,6 +145,32 @@ namespace osui
             const float driven = engineDrivenValue (proc_, frameParam_, raw);
             const int frame = frames > 0
                 ? juce::jlimit (0, frames - 1, juce::roundToInt (driven)) : 0;
+
+            // Keep discrete edits separate from the fractional playback position.
+            if (blendButton_.isVisible())
+            {
+                const bool enabled = engineRawValue (proc_, blendParam_) >= 0.5f;
+                const bool morph = engineRawValue (proc_, morphParam_) >= 0.5f;
+                const int state = ! enabled ? 0 : morph ? 1 : frames < 2 ? 2 : 3;
+                blendButton_.setToggleState (enabled, juce::dontSendNotification);
+                if (state != blendState_)
+                {
+                    blendState_ = state;
+                    blendButton_.setButtonText (state == 0 ? "FRAME BLEND  OFF" :
+                                                state == 1 ? "BLEND  PAUSED" :
+                                                state == 2 ? "BLEND  SINGLE" : "FRAME BLEND  ON");
+                    blendButton_.setTooltip (state == 1 ? "Frame Blend is on. Set Spectral Morph to None to hear it." :
+                                             state == 2 ? "Frame Blend is on. Add another frame to hear it." :
+                                             "Blend adjacent frames with Spectral Morph off. Opposite phases can cancel. Editing still targets one keyframe.");
+                    repaint (headerR_);
+                }
+                const int pos = state == 3 ? juce::roundToInt (100.0f * juce::jlimit (0.0f, (float) (frames - 1), driven)) : -1;
+                if (pos != playbackHundredths_)
+                {
+                    playbackHundredths_ = pos;
+                    repaint (headerR_);
+                }
+            }
 
             const bool dataChanged = (version != version_ || frames != frames_
                                       || name != tableName_);
@@ -284,7 +325,9 @@ namespace osui
             gridR_ = timelineR_.withTrimmedLeft (276).withTrimmedRight (10);
 
             closeR_ = { titleR_.getRight() - 40, titleR_.getY() + 7, 30, 30 };
-            pillR_  = { titleR_.getCentreX() - 150, titleR_.getY() + 9, 300, 26 };
+            const int width = juce::jlimit (0, 300, titleR_.getWidth() - 420);
+            pillR_ = { titleR_.getCentreX() - width / 2, titleR_.getY() + 9, width, 26 };
+            blendButton_.setBounds (closeR_.getX() - 158, pillR_.getY(), 144, 26);
 
             updateDerivedGeometry();
             publishGeometry();
@@ -1129,7 +1172,7 @@ namespace osui
             const int value = juce::jlimit (0, frames_ - 1, frame);
             frame_ = value;
             shownFrame_ = -1;   // force the picture to follow on the next sync
-            // The one write this page makes, through the same path the
+            // Scrub through the same path the
             // oscillator's own picture uses to scrub. Nothing here holds engine
             // state of its own, so the write does not have to be mirrored into a
             // member to be seen - the next sync reads it back.
@@ -1551,6 +1594,18 @@ namespace osui
             // whole point of showing it at all.
             cursor -= 4;
             push (kSegNorm, 46, "NORM");
+
+            if (cursor > track.getRight() + 112 && blendState_ > 0)
+            {
+                g.setFont (osui::labelFont (10.0f));
+                g.setColour (blendState_ == 3 ? kAccentOsc.base : kOffText);
+                const juce::String status = blendState_ == 1 ? juce::String ("SPECTRAL MORPH") :
+                    blendState_ == 2 ? juce::String ("ONE FRAME") :
+                    "PLAY POS  " + juce::String (playbackHundredths_ / 100.0, 2);
+                g.drawText (status, track.getRight() + 12, headerR_.getY(),
+                            cursor - track.getRight() - 16, headerR_.getHeight(),
+                            juce::Justification::centredLeft, false);
+            }
         }
 
         bool segmentOn (int id) const
@@ -2735,6 +2790,10 @@ namespace osui
         ErraSynthAudioProcessor& proc_;
         int osc_ = 0;
         std::string frameParam_;
+        const std::string blendParam_ = "osc_" + std::to_string (osc_ + 1) + "_frame_blend";
+        const std::string morphParam_ = "osc_" + std::to_string (osc_ + 1) + "_spectral_morph_type";
+        juce::TextButton blendButton_;
+        int blendState_ = -1, playbackHundredths_ = -1;
 
         juce::Rectangle<int> titleR_, headerR_, waveR_, contextR_, ampR_, phaseR_,
                              rulerR_, timelineR_, sliderR_, plotR_, listR_, gridR_,

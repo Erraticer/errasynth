@@ -10,6 +10,9 @@
 
 #include "usermod/wasm_module_chain.h"
 #if JUCE_WINDOWS
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
  #include <windows.h>
  #include <psapi.h>
  #pragma comment(lib, "psapi.lib")
@@ -36,7 +39,8 @@ static double micros (Clock::time_point start)
 #include "load_save.h"
 #include <thread>
 
-#include "Audio/OfflineEngine.h"
+#include "Audio/AnalysisSnapshot.h"
+#include "Audio/WaveFrameEdit.h"
 using erra_analysis::OfflineEngine;
 
 #define REQUIRE(x) do { if (!(x)) { std::fprintf (stderr, "FAIL %d: %s\n", __LINE__, #x); return 1; } } while (0)
@@ -61,6 +65,55 @@ int main (int argc, char** argv)
     for (int i = 1; i <= 3; ++i)
         live->setControlValue ("osc_" + std::to_string (i) + "_random_phase", 0);
     tick();
+    if (argc == 2 && juce::String (argv[1]) == "--candidate")
+    {
+        // A/B/A on one cached renderer. Only the disposable instrument is
+        // read here. No live edit, undo or renderLoadedNote fallback.
+        const auto before = live->engine().stateToString();
+        erra_analysis::AnalysisSnapshot::Tables tables;
+        erra_analysis::AnalysisSnapshot state (tables);
+        state.capture (live->engine(), -1);
+        REQUIRE (state.ready);
+        auto synth = std::make_unique<OfflineEngine>();
+        synth->getEngine()->setSampleRate (rate);
+        synth->initEngine();
+        json candidate;
+        REQUIRE (wave_design::generate (json {{"harmonics", {1.0}}}, candidate));
+        double rms[3] {}, hz[3] {};
+        for (int pass = 0; pass < 3; ++pass)
+        {
+            // apply moves the sample bank once, then reuses that same bank.
+            state.apply (*synth);
+            synth->getEngine()->setBpm (120.0f);
+            if (pass == 1)
+            {
+                auto* creator = synth->getWavetableCreator (0);
+                REQUIRE (creator);
+                creator->jsonToState (candidate);
+            }
+            for (int slot = 0; slot < 3; ++slot)
+            {
+                erra_analysis::RenderedTable actual;
+                actual.capture (*synth->getWavetable (slot));
+                REQUIRE ((actual.bytes != tables[slot].bytes) == (pass == 1 && slot == 0));
+            }
+            double clock = 0;
+            REQUIRE (erra_analysis::renderNote (synth.get(), rate, rate * seconds, 2,
+                                                60, 0.8f, clock, rendered));
+            auto stats = juce::JSON::parse (erra_analysis::analysisToJson (rendered, rate, seconds, 60, 0.8f));
+            rms[pass] = (double) stats["fullRms"];
+            hz[pass] = (double) stats["centroidHz"];
+            REQUIRE (rms[pass] > 0 && hz[pass] > 0);
+            std::printf ("pass %d rms %.6f centroid %.2f\n", pass, rms[pass], hz[pass]);
+            REQUIRE (before == live->engine().stateToString());
+        }
+        REQUIRE (std::abs (hz[1] / hz[0] - 1) > 0.1);
+        REQUIRE (std::abs (hz[2] / hz[0] - 1) < 0.01);
+        REQUIRE (std::abs (20 * std::log10 (rms[2] / rms[0])) < 0.1);
+        live->releaseResources();
+        std::puts ("PASS offline OSC1 candidate, restored tables and unchanged live state");
+        return 0;
+    }
     auto start = Clock::now();
     auto snapshot = live->engine().stateToString();
     const double capture = micros (start);

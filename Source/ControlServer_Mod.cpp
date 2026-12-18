@@ -68,6 +68,34 @@ juce::String ControlServer::handleMod (const Json& request, const Json& envelope
     {
         const std::string action = request.value ("action", std::string ("list"));
 
+        if (action == "lfo_shapes")
+        {
+            // One message-thread read for all eight sources, including unrouted ones.
+            // Keep the point convention identical to lfo_shape get. No preview samples.
+            Json states = Json::array();
+            if (! onMessageThread ([&] {
+                for (int i = 0; i < 8; ++i)
+                {
+                    auto* line = processor.engine().getLfoSource (i);
+                    if (! line) return;
+                    states.push_back (line->stateToJson());
+                }
+            })) return fail ("LFO snapshot timed out");
+            if (states.size() != 8) return fail ("LFO unavailable");
+
+            Json shapes = Json::object();
+            for (int i = 0; i < 8; ++i)
+            {
+                const auto& state = states[i];
+                Json points = Json::array();
+                for (int n = 0; n < state["num_points"].get<int>(); ++n)
+                    points.push_back (Json::array ({state["points"][2 * n],
+                        1.0f - state["points"][2 * n + 1].get<float>(), state["powers"][n]}));
+                shapes["lfo_" + std::to_string (i + 1)] = Json{{"points", points}, {"smooth", state["smooth"]}};
+            }
+            return reply (Json{{"shapes", shapes}}, envelope);
+        }
+
         if (action == "lfo_shape")
         {
             if (! request.count ("lfo") || ! request["lfo"].is_number_integer()

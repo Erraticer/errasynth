@@ -903,10 +903,9 @@ int ControlServer::pruneStaleCards()
 
         if (cardPort > 0 && portAnswers (cardPort))
         {
-            //  Alive but not heartbeating: keep it findable by refreshing it on
-            //  its owner's behalf. The cost of being wrong here (a port some
-            //  other app has since taken) is one card that outlives its owner.
-            card.setLastModificationTime (now);
+            // A listener only proves the port is occupied. Its owner may
+            // have changed. Only the owner may refresh its registration,
+            // otherwise an obsolete record can hide the current instance.
             continue;
         }
 

@@ -60,6 +60,59 @@ def compare_cases():
     print("PASS equivalent JSON numbers, precision and undefined stereo ratio")
 
 
+def grid_cases():
+    class Fixture:
+        def hello(self):
+            return dict(instanceId="same", capabilities={"noteGrid": True})
+
+        def call(self, grid, seconds, **kwargs):
+            readings = [dict(note=n, velocityMidi=64, velocity=64/127, fullPeak=p, fullRms=p / 2,
+                             requestedSeconds=seconds, sampleRate=48000)
+                        for n, p in [(36, 0), (48, .5), (60, 1)]]
+            return dict(grid=grid, renderer="isolated", includesUserRack=False, instanceId="same", warmupDiscarded=True,
+                        sampleRate=48000, renders=readings)
+
+    args = dict(grid=dict(notes=[36, 48, 60], velocitiesMidi=[64]))
+    summary = mcp.feedback.note_grid(Fixture(), args)["summary"]
+    assert summary["nearSilent"] == [[36, 64]] and summary["atOrAboveFullScale"] == [[60, 64]]
+    assert summary["byVelocity"] == [dict(velocityMidi=64, sounding=2, spreadDb=6.02,
+                                           lowestRmsNote=48, highestRmsNote=60)]
+    with patch.object(Fixture, "hello", return_value={}):
+        try:
+            mcp.feedback.note_grid(Fixture(), args)
+        except es.ErraSynthError as error:
+            assert error.code == "UNSUPPORTED"
+        else:
+            raise AssertionError("legacy engine accepted a grid")
+    print("PASS grid full-scale and silence thresholds, spread and legacy refusal")
+
+
+def preflight_cases():
+    class ReadOnly:
+        def schema(self):
+            return [dict(name="sample_on", default=0, value=0)]
+
+        def sample(self, action):
+            assert action == "zones"
+            return {"count": 2}
+
+    info = dict(preset="Init", routes=0, patternNotes=0,
+                oscillators=[dict(renderId=str(i)) for i in range(3)])
+    report = mcp._preflight(ReadOnly(), {}, info)
+    assert report["initialization"] == "defaultsOnly" and report["sampleZones"] == 2
+    assert report["unsavedChanges"] == report["fullRestore"] == "unknown"
+    assert report["snapshotSupported"] is None
+    info.update(patternNotes=3, routes=1)
+    report = mcp._preflight(ReadOnly(), {}, info)
+    assert report["observed"] == ["routes", "patternNotes"] and report["initialization"] == "contentObserved"
+    with patch.object(ReadOnly, "schema", return_value=[{}]), patch.object(
+            ReadOnly, "sample", side_effect=es.ErraSynthError("busy", "PATCH_BUSY")):
+        report = mcp._preflight(ReadOnly(), {}, info)
+        assert report["action"] == "inspectBeforeEditing" and report["sampleZones"] is None
+        assert info["unavailable"] == dict(parameterDefaults="PROTOCOL", sampleZones="PATCH_BUSY")
+    print("PASS partial reads, Init label, pattern, routes and disabled sample zones")
+
+
 def legacy():
     class Old:
         def hello(self):
@@ -179,7 +232,15 @@ def test(probe, server, query, command):
     assert tools == set(mcp.SOUND_TOOLS) - {"listen"}
     status = call("get_status")
     assert status["target"] == target and status["guide"]["tableReadback"]
-    assert "design" not in status
+    assert "design" not in status and "preflight" not in status
+    undo_before = c.undo("info")
+    check = call("get_status", preflight=True)["preflight"]
+    assert not check["missing"], check
+    assert check["sampleZones"] == c.sample("zones")["count"]
+    assert check["nonDefaultCount"] == sum(r["value"] != r["default"] for r in c.schema())
+    assert check == call("get_status", design=True)["preflight"]
+    assert c.undo("info") == undo_before and status["oscillators"] == c.oscillator_status()
+    print("PASS read-only preflight", check)
     prefixes = ["osc_1_", "filter_1_", "lfo_1_", "osc_1_wave_"]
     all_rows = call("list_parameters")["parameters"]
     grouped = call("list_parameters", prefixes=prefixes)["parameters"]
@@ -246,6 +307,22 @@ def test(probe, server, query, command):
     reject("analyze_preset", compareTo=measured)
     reject("analyze_preset", compareTo=isolated, path="never-import")
     print("PASS isolated MCP repeat analysis and A/B guards")
+    if status["capabilities"].get("noteGrid"):
+        for bad in ({"notes": []}, {"notes": [60, 60]}, {"notes": [False]}, {"notes": [128]},
+                    {"velocitiesMidi": [0]}, {"velocitiesMidi": [80, 40]}, {"velocitiesMidi": [1, 2, 3, 4]}):
+            reject("analyze_preset", grid=bad)
+            assert c.raw(dict(cmd="analyzeIsolated", grid=dict({"notes": [60], "velocitiesMidi": [80]}, **bad))).get("code") == "BAD_ARGUMENT"
+        for bad in (dict(note=60), dict(isolated=False), dict(path="never-import"), dict(compareTo=isolated),
+                    dict(repeats=3), dict(seconds=6), dict(velocity=.8)):
+            reject("analyze_preset", grid={}, **bad)
+        history = c.undo("info")
+        sweep = call("analyze_preset", grid={}, seconds=.25)
+        assert [(r["note"], r["velocityMidi"]) for r in sweep["renders"]] == [
+            (n, v) for n in (36, 48, 60, 72, 84) for v in (40, 80, 120)]
+        assert sweep["renderer"] == "isolated" and not sweep["includesUserRack"]
+        assert not sweep["summary"]["nearSilent"] and len(sweep["summary"]["byVelocity"]) == 3
+        assert c.undo("info") == history and c.oscillator_status() == before
+        print("PASS 15 isolated notes, grid ordering, bounds and read-only history")
     reject("analyze_preset", trackChanges=True, repeats=1, isolated=True)
     reject("analyze_preset", trackChanges=True, repeats=3)
     reject("analyze_preset", compareTo=isolated, directions={"taste": "higher"})
@@ -262,6 +339,16 @@ def test(probe, server, query, command):
         assert quiet["comparison"]["directions"]["rmsDb"]["outcome"] == "matched"
         c.set("osc_1_level", 0)
         silent = call("analyze_preset", compareTo=quiet, directions={"rmsDb": "lower"})
+        if status["capabilities"].get("noteGrid"):
+            silence = call("analyze_preset", grid=dict(notes=[45, 69], velocitiesMidi=[64]), seconds=.25)
+            assert silence["summary"]["nearSilent"] == [[45, 64], [69, 64]]
+            assert silence["summary"]["byVelocity"][0]["spreadDb"] is None
+            muted = call("wavetable", action="audition", oscillator=1, seconds=.05,
+                         candidates=[dict(harmonics=[1])])
+            assert muted["warmupDiscarded"] and all(r["fullPeak"] < 1e-5 for r in muted["renders"])
+            cold = call("analyze_preset", isolated=True, seconds=.05)
+            assert not cold["engineReused"] and cold["fullPeak"] < 1e-5
+            print("PASS silent grid, muted 50 ms audition and cold single note after warmup")
         assert silent["comparison"]["status"] == "no_signal"
         assert silent["comparison"]["directions"]["rmsDb"]["outcome"] == "inconclusive"
     finally:
@@ -325,10 +412,67 @@ def test(probe, server, query, command):
     reject("wavetable", action="generate", oscillator=1, harmonics=[0])
     reject("wavetable", action="generate", oscillator=1, harmonics=[1], frames=8)
     assert call("wavetable")["oscillators"] == before
+    if status["capabilities"].get("waveAudition"):
+        options = dict(action="audition", oscillator=1, seconds=0.5, note=60, velocity=0.8)
+        recipes = [dict(harmonics=[1]), dict(harmonics=[1, 0.6], endHarmonics=[1, 0, 0.8], frames=8)]
+        for bad in ([], recipes * 2, [{"harmonics": [0]}], [{"harmonics": [1], "typo": 1}]):
+            reject("wavetable", **options, candidates=bad)
+        time.sleep(.4)
+        history = c.undo("info")
+        with tempfile.TemporaryDirectory() as tmp:
+            batch = call("wavetable", **options, candidates=recipes, wavDir=tmp)
+            assert not batch["applied"] and not batch["includesUserRack"]
+            assert [r["index"] for r in batch["renders"]] == [0, 1, 2]
+            for render in batch["renders"]:
+                path = Path(render["wav"])
+                data = path.read_bytes()
+                assert path.parent == Path(tmp) and data[:4] == b"RIFF" and data[8:12] == b"WAVE"
+                fmt = data.index(b"fmt ") + 8
+                assert int.from_bytes(data[fmt+4:fmt+8], "little") == 48000
+                assert int.from_bytes(data[fmt+14:fmt+16], "little") == 32
+                start = data.index(b"data", fmt) + 8
+                assert len(data[start:]) == 24000 * 2 * 4
+                assert render["fullRms"] > 0
+            assert len(set(r["wav"] for r in batch["renders"])) == 3
+            assert abs(batch["renders"][1]["centroidHz"] - 261.63) < 12
+            if status["capabilities"].get("noteGrid"):
+                grid = call("analyze_preset", grid=dict(notes=[57], velocitiesMidi=[1, 127]),
+                            raw=True, seconds=.5, wavDir=tmp)
+                assert len(grid["renders"]) == 2 and grid["renders"][1]["velocity"] == 1
+                assert all(r["samples"] == 24000 and Path(r["wav"]).is_file() for r in grid["renders"])
+                assert len(list(Path(tmp).glob("*.wav"))) == 5
+                print("PASS grid raw metrics and WAV files alongside audition")
+        assert call("wavetable")["oscillators"] == before and history == c.undo("info")
+        pick = dict(action="apply", oscillator=1, auditionId=batch["auditionId"], index=2)
+        for change in (dict(index=0), dict(index=3), dict(oscillator=2), dict(auditionId="other")):
+            reject("wavetable", **dict(pick, **change))
+        applied = call("wavetable", **pick)
+        assert applied["applied"] and applied["keyframes"] == 8 and applied["renderChanged"]
+        reject("wavetable", **pick)
+        time.sleep(.4)
+        assert call("undo", action="undo")["changed"] and call("wavetable")["oscillators"] == before
+        assert call("undo", action="redo")["changed"]
+        assert call("wavetable")["oscillators"][0] == applied["readback"]
+        assert call("undo", action="undo")["changed"]
+        pick["auditionId"] = call("wavetable", **options, candidates=recipes)["auditionId"]
+        call("set_parameters", strict=True, values={"osc_1_wave_frame": alternate})
+        reject("wavetable", **pick)
+        assert c.get("osc_1_wave_frame") == alternate
+        assert call("undo", action="undo")["changed"]
+        assert call("wavetable")["oscillators"] == before
+        pick["auditionId"] = call("wavetable", **options, candidates=recipes)["auditionId"]
+        print("PASS isolated multi-candidate float WAVs, one undo/redo, instance ticket and parameter guard")
     generated = call("wavetable", action="generate", oscillator=1, harmonics=[1],
                      endHarmonics=[1, 0.7, 0.45, 0.35], frames=16)
+    if status["capabilities"].get("waveAudition"):
+        reject("wavetable", **pick)
+        print("PASS changed wave source blocks stale audition")
     assert generated["renderChanged"] and generated["keyframes"] == 16
     assert generated["readback"]["frames"] > 1
+    edited = call("get_status", preflight=True)
+    assert edited["oscillators"][0]["renderId"] == generated["readback"]["renderId"]
+    assert edited["preflight"]["factoryInit"] == "unknown"
+    assert edited["preflight"]["action"] == "preserveBeforeReplacing"
     assert call("wavetable")["oscillators"][1:] == before[1:]
     time.sleep(0.35)
     assert call("undo", action="undo")["changed"]
@@ -406,6 +550,27 @@ def test(probe, server, query, command):
 
     curve = [[0, 0], [0.25, 1, -3], [1, 0]]
     original = call("lfo_shape", lfo=2)
+    curve_tracking = status["capabilities"].get("lfoShapes")
+    if curve_tracking:
+        curve_ref = call("analyze_preset", isolated=True, repeats=3, seconds=.3, trackChanges=True)
+        shapes = curve_ref["patchState"]["lfoShapes"]
+        assert len(shapes) == 8
+        unchanged = call("analyze_preset", compareTo=curve_ref)
+        assert unchanged["comparison"]["changes"]["lfoShapes"] == {}
+        legacy_ref = json.loads(json.dumps(curve_ref))
+        del legacy_ref["patchState"]["lfoShapes"]
+        legacy_ref["reportId"] = mcp.feedback.report_id(legacy_ref)
+        assert call("analyze_preset", compareTo=legacy_ref)["comparison"]["changes"]["lfoShapes"] is None
+        partial = json.loads(json.dumps(curve_ref))
+        del partial["patchState"]["lfoShapes"]["lfo_8"]
+        partial["reportId"] = mcp.feedback.report_id(partial)
+        reject("analyze_preset", compareTo=partial)
+        print("PASS unchanged LFOs, older baseline and incomplete report refusal")
+        for n in range(1, 9):
+            single = call("lfo_shape", lfo=n)
+            assert shapes[f"lfo_{n}"] == {key: single[key] for key in ("points", "smooth")}
+    else:
+        assert quiet["comparison"]["changes"]["lfoShapes"] is None
     reject("lfo_shape", op="set", lfo=2, points=[[0, 0], [0, 1], [1, 0]])
     reject("lfo_shape", op="set", lfo=2, points=[[0, 0], [1, 1.1]])
     preview = call("lfo_shape", op="preview", lfo=2, points=curve)
@@ -418,6 +583,14 @@ def test(probe, server, query, command):
     assert call("lfo_shape", lfo=2) == original
     assert call("undo", action="redo")["changed"]
     assert call("lfo_shape", lfo=2)["levels"] == preview["levels"]
+    if curve_tracking:
+        changes = call("analyze_preset", compareTo=curve_ref)["comparison"]["changes"]
+        assert set(changes["lfoShapes"]) == {"lfo_2"}, changes
+        delta = changes["lfoShapes"]["lfo_2"]
+        assert delta["before"]["points"] == original["points"] and delta["after"]["points"] == actual["points"]
+        assert delta["targetsBefore"] == delta["targetsAfter"] == []
+        assert not changes["routesBySlot"]
+        print("PASS full precision LFO snapshot, unrouted curve and redo")
     print("PASS LFO bounds, preview isolation, axis, readback, undo and redo")
     if query:
         matches = call("wavetable", action="search", query=query)
@@ -435,6 +608,7 @@ def test(probe, server, query, command):
         time.sleep(0.4)
         undo = c.undo("info")
         state = call("get_status", design=True)
+        assert "routes" in state["preflight"]["observed"]
         design = state["design"]
         assert design["connections"] == routes and state["routes"] == len(routes)
         assert {"osc_1_wave_frame", "filter_1_cutoff"} <= set(design["sharedSources"]["lfo_1"])
@@ -449,6 +623,19 @@ def test(probe, server, query, command):
         assert undo == after, (undo, after)
         assert routes == c.mod_list(), (routes, c.mod_list())
         print("PASS load, repeat, sibling isolation, LFO routing and read-only design context")
+        if curve_tracking:
+            a = call("analyze_preset", isolated=True, repeats=3, seconds=.3, trackChanges=True)
+            call("lfo_shape", op="set", lfo=1, points=curve, smooth=True)
+            b = call("analyze_preset", compareTo=a)
+            changes = b["comparison"]["changes"]
+            assert set(changes["lfoShapes"]) == {"lfo_1"}
+            delta = changes["lfoShapes"]["lfo_1"]
+            assert delta["targetsBefore"] == delta["targetsAfter"] == ["filter_1_cutoff", "osc_1_wave_frame"]
+            assert delta["after"]["smooth"] is True
+            call("lfo_shape", op="set", lfo=1, points=curve, smooth=False)
+            d = call("analyze_preset", compareTo=b)["comparison"]["changes"]["lfoShapes"]["lfo_1"]
+            assert d["before"]["points"] == d["after"]["points"] and not d["after"]["smooth"]
+            print("PASS shared LFO destinations and smoothing-only change")
     with tempfile.TemporaryDirectory() as tmp:
         for active in (False, True):
             if active:
@@ -473,6 +660,8 @@ if __name__ == "__main__":
     parser.add_argument("--query", help="optional distinctive multi-frame table name")
     parser.add_argument("--bridge", help="test the packaged Windows server instead of the source script")
     args = parser.parse_args()
+    grid_cases()
+    preflight_cases()
     legacy()
     registration_cases()
     compare_cases()

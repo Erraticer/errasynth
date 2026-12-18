@@ -72,7 +72,7 @@ struct AnalysisSnapshot
     int bankVersion = -1;
     bool ready = false;
 
-    void capture (SynthBase& src, int priorBank)
+    void captureControls (SynthBase& src)
     {
         for (auto& item : src.getControls()) controls[item.first] = item.second->value();
         for (int i = 0; i < vital::kMaxModulationConnections; ++i)
@@ -86,8 +86,13 @@ struct AnalysisSnapshot
         for (int i = 0; i < vital::kNumLfos; ++i)
             lfos.push_back (src.getLfoSource (i)->stateToJson());
         tuning = src.getTuning()->stateToJson();
+        bankVersion = src.getSample()->getBankVersion();
+    }
+
+    void capture (SynthBase& src, int priorBank)
+    {
+        captureControls (src);
         auto* bank = src.getSample();
-        bankVersion = bank->getBankVersion();
         if (bankVersion != priorBank) sample = bank->captureForAnalysis();
         for (int i = 0; i < vital::kNumOscillators; ++i)
             tables[i].capture (*src.getWavetable (i));

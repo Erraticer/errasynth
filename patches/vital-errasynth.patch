@@ -570,6 +570,16 @@
    };
  
    const ValueDetails ValueDetailsLookup::env_parameter_list[] = {
+@@ -487,6 +714,9 @@
+       ValueDetails::kIndexed, false, "", "Midi Track", strings::kOffOnNames },
+     { "smooth_interpolation", 0x000000, 0.0, 1.0, 0.0, 0.0, 1.0,
+       ValueDetails::kIndexed, false, "", "Smooth Interpolation", strings::kOffOnNames },
++    // OpenSynth fork patch: append to host order, never opt old patches in.
++    { "frame_blend", 0x000904, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kIndexed, false, "", "Frame Blend", strings::kOffOnNames },
+     { "spectral_unison", 0x000500, 0.0, 1.0, 1.0, 0.0, 1.0,
+       ValueDetails::kIndexed, false, "", "Spectral Unison", strings::kOffOnNames },
+     { "wave_frame", 0x000000, 0.0, kNumOscillatorWaveFrames - 1, 0.0, 0.0, 1.0,
 --- a/src/common/wavetable/pitch_detector.cpp
 +++ b/src/common/wavetable/pitch_detector.cpp
 @@ -71,7 +71,29 @@
@@ -4847,6 +4857,16 @@
        const Output* beats_per_second_;
  
        JUCE_LEAK_DETECTOR(LfoModule)
+--- a/src/synthesis/modules/oscillator_module.cpp
++++ b/src/synthesis/modules/oscillator_module.cpp
+@@ -69,6 +69,7 @@
+     oscillator_->plug(wave_frame, SynthOscillator::kWaveFrame);
+     oscillator_->plug(midi_track, SynthOscillator::kMidiTrack);
+     oscillator_->plug(smooth_interpolation, SynthOscillator::kSmoothlyInterpolate);
++    oscillator_->plug(createBaseControl(prefix_ + "_frame_blend"), SynthOscillator::kFrameBlend);
+     oscillator_->plug(spectral_unison, SynthOscillator::kSpectralUnison);
+     oscillator_->plug(transpose_quantize, SynthOscillator::kTransposeQuantize);
+     oscillator_->plug(transpose, SynthOscillator::kTranspose);
 --- a/src/synthesis/modules/producers_module.cpp
 +++ b/src/synthesis/modules/producers_module.cpp
 @@ -50,6 +50,10 @@
@@ -7251,16 +7271,10 @@
 -
        force_inline const mono_float* buffer() const { return current_data_->left_buffers[kUpsampleTimes].get() + 1; }
 -      void init();
--
+ 
 -      int getActiveIndex(mono_float delta) {
 -        int octaves = utils::ilog2(std::max<int>(delta, 1));
 -        return std::min(octaves, (int)active_audio_data_.load()->left_buffers.size() - 1);
--      }
- 
--      force_inline const mono_float* getActiveLeftBuffer(int index) {
--        VITAL_ASSERT(index >= 0 && index < active_audio_data_.load()->left_buffers.size());
--
--        return active_audio_data_.load()->left_buffers[index].get();
 +      // OpenSynth fork patch. The selected zone's PCM, unedited, at its own
 +      // sample rate - the audio the drag-out gesture carries.
 +      //
@@ -7287,6 +7301,12 @@
        }
 +      force_inline bool selectedStereo() const { return current_data_->stereo; }
  
+-      force_inline const mono_float* getActiveLeftBuffer(int index) {
+-        VITAL_ASSERT(index >= 0 && index < active_audio_data_.load()->left_buffers.size());
+-
+-        return active_audio_data_.load()->left_buffers[index].get();
+-      }
+-
 -      force_inline const mono_float* getActiveLeftLoopBuffer(int index) {
 -        VITAL_ASSERT(index >= 0 && index < active_audio_data_.load()->left_loop_buffers.size());
 +      void init();
@@ -7423,6 +7443,127 @@
    };
  } // namespace vital
 -
+--- a/src/synthesis/producers/spectral_morph.h
++++ b/src/synthesis/producers/spectral_morph.h
+@@ -50,7 +50,19 @@
+     transformAndWrapBuffer(transform, (mono_float*)buffer);
+   }
+ 
+-  static void passthroughMorph(const Wavetable::WavetableData* wavetable_data,
++  // OpenSynth fork patch: the cutoff is inclusive, but a SIMD group
++  // contains multiple complex bins. Preserve both lanes of each valid bin.
++  template<class Vector>
++  static force_inline void clearHarmonicTail(Vector& group, int last_harmonic) {
++    constexpr int width = Vector::kSize;
++    static_assert(width % 2 == 0, "Expected packed real/imaginary pairs");
++    const int used = 2 * (last_harmonic % (width / 2) + 1);
++    for (int lane = used; lane < width; ++lane)
++      group.set(lane, 0.0f);
++  }
++
++  template<bool blend>
++  static void renderPlainFrame(const Wavetable::WavetableData* wavetable_data,
+                                int wavetable_index, poly_float* dest, FourierTransform* transform,
+                                float shift, int last_harmonic, const poly_float* data_buffer) {
+     const poly_float* frequency_amplitudes = wavetable_data->frequency_amplitudes[wavetable_index];
+@@ -59,8 +71,22 @@
+     poly_float* wave_start = dest + 1;
+     int last_index = 2 * last_harmonic / poly_float::kSize;
+ 
+-    for (int i = 0; i <= last_index; ++i)
+-      wave_start[i] = frequency_amplitudes[i] * normalized_frequencies[i];
++    if (blend && shift > 0.0f && wavetable_index + 1 < wavetable_data->num_frames) {
++      const auto* amps = wavetable_data->frequency_amplitudes[wavetable_index + 1];
++      const auto* phases = wavetable_data->normalized_frequencies[wavetable_index + 1];
++      for (int i = 0; i <= last_index; ++i) {
++        auto a = frequency_amplitudes[i] * normalized_frequencies[i];
++        wave_start[i] = a + (amps[i] * phases[i] - a) * shift;
++      }
++    }
++    else {
++      for (int i = 0; i <= last_index; ++i)
++        wave_start[i] = frequency_amplitudes[i] * normalized_frequencies[i];
++    }
++
++    // The Nyquist slot belongs to the FFT's special end storage.
++    if (last_index < kMaxPolyIndex)
++      clearHarmonicTail(wave_start[last_index], last_harmonic);
+ 
+     for (int i = last_index + 1; i < kMaxPolyIndex; ++i)
+       wave_start[i] = 0.0f;
+@@ -68,6 +94,12 @@
+     transformAndWrapBuffer(transform, dest);
+   }
+ 
++  static void passthroughMorph(const Wavetable::WavetableData* wavetable_data,
++                               int wavetable_index, poly_float* dest, FourierTransform* transform,
++                               float shift, int last_harmonic, const poly_float* data_buffer) {
++    renderPlainFrame<false>(wavetable_data, wavetable_index, dest, transform, shift, last_harmonic, data_buffer);
++  }
++
+   static void shepardMorph(const Wavetable::WavetableData* wavetable_data,
+                            int wavetable_index, poly_float* dest, FourierTransform* transform,
+                            float shift, int last_harmonic, const poly_float* data_buffer) {
+--- a/src/synthesis/producers/synth_oscillator.cpp
++++ b/src/synthesis/producers/synth_oscillator.cpp
+@@ -756,6 +756,8 @@
+       setFourierWaveBuffers<phaseMorph>(phase_inc, index, false);
+     else if (voice_block_.spectral_morph == kSkew)
+       setFourierWaveBuffers<wavetableSkewMorph>(phase_inc, index, false);
++    else if (voice_block_.spectral_morph == kNoSpectralMorph && input(kFrameBlend)->at(0)[0] >= 0.5f)
++      setFourierWaveBuffers<renderPlainFrame<true>>(phase_inc, index, false);
+     else
+       setFourierWaveBuffers<passthroughMorph>(phase_inc, index, false);
+ 
+@@ -806,6 +808,20 @@
+                                 FourierTransform*, float, int, const poly_float*)>
+   void SynthOscillator::setFourierWaveBuffers(poly_float phase_inc, int index, bool formant_shift) {
+     poly_float wave_frame = input(kWaveFrame)->at(0);
++    // OpenSynth fork patch: only the plain path can reuse the morph amount
++    // as a fraction. Include it in the existing stereo buffer reuse check.
++    auto selectFrame = [](poly_float frame, poly_float& amount) {
++      auto position = utils::clamp(frame, 0.0f, kNumOscillatorWaveFrames - 1);
++      auto index = utils::toInt(position);
++      if constexpr (spectralMorph == renderPlainFrame<true>) {
++        for (int lane = 0; lane < poly_float::kSize; ++lane) {
++          int base = (int)position[lane];
++          index.set(lane, base);
++          amount.set(lane, position[lane] - base);
++        }
++      }
++      return index;
++    };
+     poly_float frame_spread = input(kUnisonFrameSpread)->at(0);
+     phase_inc = utils::max(0.0f, phase_inc);
+     float phase_inc_adjustment = getPhaseIncAdjustment();
+@@ -836,7 +852,7 @@
+         poly_float voice_increment = phase_inc * detunings_[v] * frequency_mult;
+         poly_float t = v * t_inc;
+         poly_float frame = wave_frame + t * frame_spread;
+-        poly_int wave_index = utils::toInt(utils::clamp(frame, 0.0f, kNumOscillatorWaveFrames - 1));
++        poly_int wave_index = selectFrame(frame, morph_amount);
+ 
+         computeSpectralWaveBufferPair<spectralMorph>(v, index, formant_shift, phase_inc_adjustment,
+                                                      wave_index, voice_increment, morph_amount);
+@@ -848,7 +864,7 @@
+ 
+       poly_float morph_amount = spectral_morph_values_[0];
+       poly_float voice_increment = phase_inc * detunings_[0] * frequency_mult;
+-      poly_int wave_index = utils::toInt(utils::clamp(wave_frame, 0.0f, kNumOscillatorWaveFrames - 1));
++      poly_int wave_index = selectFrame(wave_frame, morph_amount);
+ 
+       computeSpectralWaveBufferPair<spectralMorph>(0, index, formant_shift, phase_inc_adjustment,
+                                                    wave_index, voice_increment, morph_amount);
+--- a/src/synthesis/producers/synth_oscillator.h
++++ b/src/synthesis/producers/synth_oscillator.h
+@@ -88,6 +88,7 @@
+         kActiveVoices,
+         kReset,
+         kRetrigger,
++        kFrameBlend,
+         kNumInputs
+       };
+ 
 --- a/src/synthesis/synth_engine/sound_engine.cpp
 +++ b/src/synthesis/synth_engine/sound_engine.cpp
 @@ -16,6 +16,9 @@

@@ -7,11 +7,27 @@
 MCP 先用 `list_instances()`。命令行先用 `ErraSynthBridge.exe --discover`。两者都只读。Bridge 1.8 起按返回的 state 选择下一步。
 
 - `ready` 表示只找到一个可用实例。核对预设名后直接查看 patch 里的三个振荡器、调制数量、Pattern 音符数和 workflow，省去重复调用 get_status。
-- `choose` 表示找到多个实例。请按用户指定的预设和端口确认目标，不要按 PID 或最新启动时间猜。MCP 每次都传选中项的 target 作为 instance，命令行复用该项 sessionArgs。
+- `choose` 表示找到多个实例。核对用户指定的预设和端口。用户明确给出的 PID 只有在唯一匹配时才能定位目标，同一宿主有多个实例时需确认端口。开发版 Bridge 1.10.0 可用 `--version` 查看自身版本，在选中目标的 sessionArgs 后加 `--help` 查看可用的只读示例。MCP 每次都传选中项的 target 作为 instance，命令行复用该项 sessionArgs。
 - `no_instance` 时先打开独立版或在宿主中加载插件。`busy` 时释放闲置连接。`partial`、`verify`、`retry` 或身份变化时先重新核对目标，暂停写入。
 - 旧 Bridge 没有 state 时用 get_status 补齐信息。旧插件缺少实例 ID 时不能使用绑定身份的命令行会话。
 
 仅当 capabilities.strictBatch 为 true 时使用 set_parameters(strict=true, values=...)。严格写入失败后先读回，不能自动降级成部分写入。波表先读 wave_frame 再预览，修改时带上 revision。试听和测量分开描述。
+
+## 替换音色前的只读检查
+
+Bridge 1.10.0 开发版先绑定目标，再调 `get_status(instance=T, preflight=true)`。命令行在绑定会话后用 `get_status --stdin` 输入 `{"preflight":true}`。已有 `design=true` 的结果可直接复用。
+
+- 查看顶层 oscillators、routes、patternNotes 和 preflight 内的非默认参数数量、采样开关、分区数。关掉采样仍可能保留分区。
+- initialization 为 defaultsOnly 只说明所查参数匹配默认值且未发现路由和 Pattern 音符。波表、曲线和采样仍可能经过编辑。contentObserved 表示发现参数差异、路由或音符。unknown 时检查 missing 和 unavailable，先补齐信息。
+- factoryInit、unsavedChanges 和 fullRestore 为 unknown 时无法确认出厂状态、未保存修改和完整恢复能力。即便名称为 Init 也要保留现有工作。按 beforeReplace 备份音色，另存 Pattern 和效果架，核实后再替换。检查不会自动保存或拦截写入。
+
+## 开发版 0.4.10 与 Bridge 1.10.0 的 LFO 曲线对照
+
+在 `get_status` 中确认 `capabilities.lfoShapes`。用 `analyze_preset` 的 `isolated=true, repeats=3, trackChanges=true` 建立基准，再将原报告作为 `compareTo` 传入。每次快照在一次只读请求中取回八条曲线，不使用预览采样估算控制点。
+
+- `comparison.changes.lfoShapes` 仅列变化的曲线。空对象表示未变，null 表示至少一份报告缺少曲线数据。
+- `before` 和 `after` 保留完整的相位、电平、弯曲度和 smooth。未连接的 LFO 也会被记录。
+- `targetsBefore` 与 `targetsAfter` 是未旁路的活动连接目标。修改共享 LFO 前请核对这些目标。连接存在不代表听得见，仍需检查深度、振荡器、滤波器开关和测量结果。
 
 ## Bridge 1.9.5 与 0.4.9 分组读取
 
@@ -142,9 +158,30 @@ harmonics 从基频开始，最多 128 项，每项取 −1 到 1。省略 endHa
 
 LFO 1–8 支持 2–100 个点，格式为 [相位, 电平, 可选的出段曲率]。相位从 0 严格递增到 1，电平从 0 到 1，曲率从 −20 到 20。preview 只返回预览数据，可先检查 33 个采样值。确认后才用 set 写入。最后另存预设并回读。
 
+### 先试听，再选择是否应用
+
+开发版 Bridge 1.10.0 和引擎都支持时，首次发现会显示 `waveAudition=true`。确认目标后，在同一绑定会话调用 `wavetable`。MCP 每次另传 `instance=T`。以下示例比较当前 OSC 1、正弦波和一个可变波表。
+
+```json
+{"action":"audition","oscillator":1,"note":60,"velocity":0.8,"seconds":2,
+ "candidates":[{"harmonics":[1]},{"harmonics":[1,0.5],"endHarmonics":[1,0,0.8],"frames":16}]}
+```
+
+可选 `wavDir` 填已有目录的绝对路径，按返回的 wav 路径试听 32 位浮点 WAV。省略时只返回测量。每批 1–3 个候选，单音 0.05–5 秒。原版为 renders[0]，候选从 1 开始。保留原始电平，注意响度差。各版本共享乐器快照和演奏条件，独立渲染，不包含用户效果架。随机相位可能引入差异，静态帧不会自动扫遍整个波表。没有听觉时只描述测量并请用户选。
+
+保留原版无需操作。确认替换前检查备份。以下调用将最近一次成功试听的第 2 个候选应用到同一振荡器，需换入真实 auditionId。
+
+```json
+{"action":"apply","oscillator":1,"auditionId":"REPLACE_WITH_RETURNED_ID","index":2}
+```
+
+应用后核对 readback，可一次撤销。实例变化、试听被替代、乐器参数或源数据变化时重新试听。若提示忙，先核对当前状态。不要自动回退到 generate。旧版本无此能力时保留原音色。
+
 ## 用 wave_frame 编辑已有波表
 
-先看 get_status 是否提供 waveFrame。下例使用已备份的 OSC 1，T 是固定的实例端口。position 是 0–255 的时间轴位置。group 从 1 开始。每次只编辑一个组的 Wave Source，保留其余组和后续处理器。File Source 和 Line Source 暂不支持。
+若 get_status 返回的 capabilities.frameBlend 为 true，窄幅慢扫可试 `osc_1_frame_blend=1`。OSC 2、3 可独立设置。默认关闭，仅在对应的 `osc_1_spectral_morph_type=0` 时生效。保留已有频谱变形设置。反相帧混合可能导致音量下降，先备份，再对比开关前后的渲染。可在波表编辑器右上角或 Settings → OSC ADV → WAVETABLE 切换 FRAME BLEND。SINGLE 表示只有一帧，PAUSED 表示频谱变形正在生效。PLAY POS 显示从 0 开始的调制后位置，左侧 FRAME 帧号从 1 开始。编辑仍写入单个关键帧。
+
+先看 get_status 是否提供 waveFrame。下例使用已备份的 OSC 1，T 是固定的实例端口。有 waveFrameEndpoint 时 position 支持 0–256，旧版仅支持 0–255。生成器的 frames 仍是 1–256。末端可能只是最后一个关键帧的延续，先检查 isKeyframe 和 positions。group 从 1 开始。每次只编辑一个组的 Wave Source，保留其余组和后续处理器。File Source 和 Line Source 暂不支持。
 
 ~~~text
 R = wave_frame(instance=T, oscillator=1, position=128)
@@ -162,13 +199,23 @@ wave_frame(instance=T, oscillator=1, position=128)
 
 ## 没有听觉能力时如何使用反馈
 
+### 0.4.10 多音区和力度检查
+
+确认绑定实例支持 `noteGrid` 后，对 `analyze_preset` 传入 `{"grid":{}}`。默认从同一份乐器快照分别渲染 MIDI 36、48、60、72、84，每个音高测力度 40、80、120，各 2 秒。每个组合使用独立引擎，不含用户效果架。音区检查和波表试听每次会先丢弃 0.5 秒的预热渲染，WAV 和统计只包含正式演奏。检查不会应用或取消已有的波表候选。
+
+可以按音色的实际使用范围缩小检查，例如贝斯用 `{"grid":{"notes":[28,36,43,48],"velocitiesMidi":[50,110]},"seconds":1.5}`。音高取 0–127 的 1–5 个整数，力度取 1–127 的 1–3 个整数，分别严格递增。单音时长 0.05–5 秒。顶层可加 `raw=true` 获取完整读数，或加 `wavDir` 指向已有绝对目录，每个组合输出一个浮点 WAV。没有指定目录时不写文件。
+
+- summary.nearSilent 列出全段峰值低于 0.00001 的组合，atOrAboveFullScale 列出达到或超过 1 的组合。两者均用 [音高, MIDI 力度] 标记。浮点满刻度不能证明已发生削波。
+- byVelocity 按同一力度比较有声点的全段 RMS，spreadDb 是最大和最小值之差。可比较 renders 中同一音高不同力度的 fullRmsDb。少于两个有声点时不计算跨度。
+- 单次读数适合初筛。慢起音、分区、随机相位和力度映射都可能影响结果。复查单点用 `{"isolated":true,"repeats":3,"note":60,"velocity":0.6299212598425197,"seconds":2}`，其中 velocity 为 MIDI 力度 80 除以 127。不要将这些单音测量当作和弦、松键尾音或听感结论。
+
 ### Bridge 1.9.2 的修改前后对照
 
 1. 在已绑定的同一实例上，修改前给 `analyze_preset` 传 `{"isolated":true,"repeats":3,"note":45,"seconds":2,"trackChanges":true}`，保存完整 JSON 报告 A。必须是当前音色，不能传 path。每次对照都排除用户效果架。跟踪会额外读取两次完整参数表，按需开启。
 2. 修改后把 A 作为对象传入 `compareTo`。例如目标是提高频谱重心，可同时传 `"directions":{"centroidHz":"higher"}`。不要手抄、四舍五入或删改报告字段。Bridge 会话可分别用 --stdin 或 --file 传入请求，跨进程无须保存服务器状态。旧报告只能比较原有测量值。
 3. 查看 comparison.changes 中的 parameters、wavetables、routesBySlot。它们对应基础参数、渲染后的波表身份、按槽编号的调制连接。null 表示该侧没有此连接。恢复默认值也会显示。patchState 仅存偏离默认值的参数及默认表摘要，不降低精度。测量起止状态不一致时先等编辑结束，再重新测量。
 4. 查看 comparison.signal 和 metrics。directions 只判断用户明确指定的数值方向，higher 或 lower。matched 表示方向符合，opposite 表示反向，inconclusive 表示证据不足。rmsDb 是稳定段电平，不能等同于感知响度。crest 是峰均幅度比。静音、间歇信号和重叠区间不能证明达到了目标。
-5. 不把同时发生的变化说成因果关系。读取是分步的，不能捕捉期间改动后又恢复的状态。LFO 曲线点、采样内容、节奏及用户效果架未纳入此差异表。主观要求仍需同条件试听；无听觉能力时交给用户确认。
+5. 不把同时发生的变化说成因果关系。读取是分步的，不能捕捉期间改动后又恢复的状态。采样内容、节奏及用户效果架未纳入此差异表。主观要求仍需同条件试听；无听觉能力时交给用户确认。
 
 
 一级核对状态和路由。二级用 analyze_preset(note=45, velocity=0.8, seconds=2, repeats=3, instance=T) 测量。repeats 支持 3 或 5 次，单次最长 5 秒，额外丢弃一次预热，返回各项的最小值、中位数和最大值。省略 repeats 保持原始单次读数。比较两组范围，重叠时谨慎下结论。

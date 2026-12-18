@@ -66,7 +66,7 @@
 #include <cstdlib>
 #include <cstring>
 
-#include "Audio/AnalysisSnapshot.h"
+#include "Audio/WaveAudition.h"
 #include "usermod/wasm_module_chain.h"
 #include "Audio/NoteReport.h"
 #include <mutex>
@@ -94,6 +94,20 @@ namespace
         double lastUse = 0;
     };
     OfflineCache cache;
+
+    bool writeAudition (const juce::File& file, const juce::AudioBuffer<float>& audio, int rate)
+    {
+        if (file.exists()) return false;
+        auto stream = file.createOutputStream();
+        if (! stream || stream->failedToOpen()) return false;
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatWriter> writer (
+            wav.createWriterFor (stream.get(), rate, (unsigned) audio.getNumChannels(), 32, {}, 0));
+        if (! writer) return false;
+        auto* out = stream.release();
+        return writer->writeFromAudioSampleBuffer (audio, 0, audio.getNumSamples())
+            && writer->flush() && out->getStatus().wasOk();
+    }
 }
 
 void ControlServer::expireOfflineEngine (bool closing)
@@ -138,19 +152,86 @@ juce::String ControlServer::handleAnalyze (const Json& request, const Json& enve
         if (request.count ("wav") || request.count ("warpH") || request.count ("warpV")
             || request.count ("fold") || request.count ("smooth"))
             return fail ("isolated analysis measures the current instrument only");
+        const bool audition = request.count ("candidates") != 0;
+        const bool grid = request.count ("grid") != 0;
+        std::vector<std::pair<int, int>> playing;
+        if (grid)
+        {
+            const auto& axes = request.at ("grid");
+            auto validAxis = [&axes] (const char* key, size_t limit, int low)
+            {
+                if (! axes.count (key)) return false;
+                const auto& values = axes.at (key);
+                if (! values.is_array() || values.empty() || values.size() > limit) return false;
+                int previous = low - 1;
+                for (const auto& x : values)
+                {
+                    if (! x.is_number_integer() || x <= previous || x > 127) return false;
+                    previous = x.get<int>();
+                }
+                return true;
+            };
+            if (audition || request.count ("slot") || request.count ("note") || request.count ("velocity")
+                || ! axes.is_object() || axes.size() != 2 || ! validAxis ("notes", 5, 0)
+                || ! validAxis ("velocitiesMidi", 3, 1)
+                || seconds > 5 || seconds != request.value ("seconds", 2.0))
+                return fail ("grid requires ascending notes (1..5) and velocitiesMidi (1..3), 0.05..5 seconds", "BAD_ARGUMENT");
+            for (const auto& n : axes.at ("notes"))
+                for (const auto& v : axes.at ("velocitiesMidi"))
+                    playing.emplace_back (n.get<int>(), v.get<int>());
+        }
+        int slot = -1;
+        juce::File directory;
+        if (audition)
+        {
+            const auto& list = request.at ("candidates");
+            if (! list.is_array() || list.empty() || list.size() > 3
+                || ! request.count ("slot") || ! request.at ("slot").is_number_integer()
+                || request.at ("slot") < 0 || request.at ("slot") > 2
+                || seconds > 5 || seconds != request.value ("seconds", 2.0)
+                || note != request.value ("note", 60.0)
+                || request.value ("velocity", 0.8) < 0 || request.value ("velocity", 0.8) > 1)
+                return fail ("expected slot 0..2, 1..3 candidates and a 0.05..5 second note", "BAD_ARGUMENT");
+            slot = request.at ("slot").get<int>();
+            for (const auto& recipe : list)
+            {
+                Json table;
+                if (! recipe.is_object() || ! wave_design::generate (recipe, table))
+                    return fail ("invalid candidate harmonics or morph", "BAD_ARGUMENT");
+                for (auto it = recipe.begin(); it != recipe.end(); ++it)
+                    if (it.key() != "harmonics" && it.key() != "endHarmonics"
+                        && it.key() != "frames" && it.key() != "name")
+                        return fail ("unexpected candidate property", "BAD_ARGUMENT");
+            }
+        }
+        if (audition || grid)
+        {
+            if (request.count ("wavDir"))
+            {
+                const juce::String path (request.value ("wavDir", std::string()));
+                if (! juce::File::isAbsolutePath (path) || ! juce::File (path).isDirectory())
+                    return fail ("wavDir must be an existing absolute directory", "BAD_ARGUMENT");
+                directory = juce::File (path);
+            }
+        }
+        else if (request.count ("slot") || request.count ("wavDir"))
+            return fail ("audition requires candidates", "BAD_ARGUMENT");
+
         std::unique_lock<std::mutex> lease (cache.mutex, std::try_to_lock);
         if (! lease) return fail ("offline renderer busy", "PATCH_BUSY");
 
         // Retain scratch capacity only for this instance and lease.
-        if (cache.owner != instanceId()) cache.clear();
+        if (audition || grid || cache.owner != instanceId()) cache.clear();
         cache.owner = instanceId();
         cache.lastUse = juce::Time::getMillisecondCounterHiRes();
         erra_analysis::AnalysisSnapshot state (cache.tables);
+        Json sources;
         int excludedModules = 0;
         juce::String name;
         int rate = 0, channels = 0;
         double bpm = 0, captureMs = 0;
         if (! onMessageThread ([&] {
+            if (audition) sources = erra_analysis::sourceIds (processor.engine());
             const juce::ScopedTryLock guard (processor.getCallbackLock());
             if (! guard.isLocked() || processor.isSuspended()) return;
             const auto began = juce::Time::getMillisecondCounterHiRes();
@@ -171,6 +252,71 @@ juce::String ControlServer::handleAnalyze (const Json& request, const Json& enve
         const bool reused = cache.engine && cache.owner == instanceId() && cache.rate == rate;
         try
         {
+            if (audition || grid)
+            {
+                const auto& list = request.at (grid ? "grid" : "candidates");
+                const int count = grid ? (int) playing.size() : 1 + (int) list.size();
+                const auto ticket = juce::Uuid().toString().toStdString();
+                Json reports = Json::array();
+                // Independent voices, effects and tails. Reuse the captured
+                // immutable sample payload, not a prior candidate's engine.
+                const auto bank = std::move (state.sample);
+                if (! bank) return fail ("sample snapshot unavailable");
+                for (int index = 0; index < count; ++index)
+                {
+                    auto engine = std::make_unique<erra_analysis::OfflineEngine>();
+                    engine->getEngine()->setSampleRate (rate);
+                    engine->initEngine();
+                    state.sample = std::make_unique<vital::Sample::Bank> (*bank);
+                    state.apply (*engine);
+                    engine->getEngine()->setBpm ((float) bpm);
+                    if (audition && index)
+                    {
+                        Json table;
+                        if (! wave_design::generate (list.at (index - 1), table))
+                            return fail ("candidate unavailable");
+                        engine->getWavetableCreator (slot)->jsonToState (table);
+                    }
+                    const int pitch = grid ? playing[index].first : note;
+                    const float strength = grid ? playing[index].second / 127.0f : velocity;
+                    juce::AudioBuffer<float> scratch;
+                    double clock = 0;
+                    // A fresh voice interpolates from engine defaults. Without
+                    // this discarded pass even a muted oscillator has a loud
+                    // first block. renderNote clears voices and FX before each
+                    // pass. Only the second pass is measured or written.
+                    if (! erra_analysis::renderNote (engine.get(), rate, juce::roundToInt (0.5 * rate),
+                                                    channels, pitch, strength, clock, scratch))
+                        return fail ("isolated warmup cancelled");
+                    if (! erra_analysis::renderNote (engine.get(), rate, juce::roundToInt (seconds * rate),
+                                                    channels, pitch, strength, clock, scratch))
+                        return fail ("isolated batch cancelled");
+                    auto stats = erra_analysis::noteReport (scratch, rate, seconds, pitch, strength);
+                    if (grid) stats["velocityMidi"] = playing[index].second;
+                    stats["index"] = index;
+                    if (directory != juce::File())
+                    {
+                        const auto file = directory.getChildFile ("ErraSynth-" + juce::String (ticket)
+                                                                  + "-" + juce::String (index) + ".wav");
+                        if (! writeAudition (file, scratch, rate))
+                            return fail ("WAV write failed; earlier files may remain");
+                        stats["wav"] = file.getFullPathName().toStdString();
+                    }
+                    reports.push_back (std::move (stats));
+                }
+                // A read-only grid never consumes or supersedes a wave audition.
+                if (grid)
+                    return reply (Json {{"grid", list}, {"warmupDiscarded", true}, {"renders", reports}, {"sampleRate", rate},
+                                        {"renderer", "isolated"}, {"includesUserRack", false},
+                                        {"excludedUserModules", excludedModules}, {"bpm", bpm},
+                                        {"preset", name.toStdString()}, {"instanceId", instanceId().toStdString()}}, envelope);
+                pendingAudition = Json {{"id", ticket}, {"slot", slot}, {"recipes", list},
+                    {"guard", erra_analysis::auditionGuard (state, sources, name, rate, bpm)}};
+                return reply (Json {{"auditionId", ticket}, {"warmupDiscarded", true}, {"oscillator", slot + 1}, {"renders", reports},
+                                    {"renderer", "isolated"}, {"includesUserRack", false},
+                                    {"excludedUserModules", excludedModules}, {"bpm", bpm},
+                                    {"preset", name.toStdString()}, {"applied", false}}, envelope);
+            }
             if (! reused)
             {
                 cache.engine.reset();
@@ -186,6 +332,14 @@ juce::String ControlServer::handleAnalyze (const Json& request, const Json& enve
             cache.engine->getEngine()->setBpm ((float) bpm);
             juce::AudioBuffer<float> scratch;
             double clock = 0;
+            // The cold single-note path has the same default-to-patch ramp.
+            // Repeated analysis still discards its own first trial after edits.
+            if (! reused && ! erra_analysis::renderNote (cache.engine.get(), rate, juce::roundToInt (0.5 * rate),
+                                                         channels, note, velocity, clock, scratch))
+            {
+                cache.clear();
+                return fail ("offline warmup cancelled");
+            }
             if (! erra_analysis::renderNote (cache.engine.get(), rate, juce::roundToInt (seconds * rate),
                                             channels, note, velocity, clock, scratch))
             {

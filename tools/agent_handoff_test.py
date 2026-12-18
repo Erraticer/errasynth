@@ -6,6 +6,8 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
+import uuid
 
 import errasynth_client as es
 
@@ -37,6 +39,7 @@ def test(probe):
             return json.loads(result.stdout)
 
         start = run()
+        assert run("--version", cmd=[bridge])["bridgeVersion"] == start["bridgeVersion"]
         assert start["connected"] and start["instanceId"] == identity and "listen" not in start["tools"]
         assert "wave_frame" in run("--guide", "frames")["guide"]
         assert "design.sharedSources" in run("--guide", "design")["guide"]
@@ -48,7 +51,16 @@ def test(probe):
         assert run("get_status", data={"design": "false"}, fail=True)["code"] == "BAD_ARGUMENT"
         print("PASS session design guide, schema, routing and boolean validation")
         assert run("--describe", "wavetable")["name"] == "wavetable"
-        assert "Pad" in run("--help")["styles"] and "exit code 0" in run("--help")["usage"]
+        help_info = run("--help")
+        assert "Pad" in help_info["styles"] and "exit code 0" in help_info["usage"]
+        assert help_info["bridgeVersion"] == start["bridgeVersion"] and help_info["version"] == start["version"]
+        examples = help_info["examples"]
+        assert run(examples["preflight"]["tool"], data=examples["preflight"]["stdin"])["preflight"] == detail["preflight"]
+        if start["patch"]["capabilities"].get("waveAudition"):
+            assert not run(examples["audition"]["tool"], data=examples["audition"]["stdin"])["applied"]
+        if start["patch"]["capabilities"].get("noteGrid"):
+            assert len(run(examples["keyboard"]["tool"], data=examples["keyboard"]["stdin"])["renders"]) == 15
+        print("PASS executable read-only help examples for this engine")
         assert "without an ok" in run("--describe", "set_parameters")["description"]
         assert run("set_parameters", data={"strict": True, "values": {"osc_1_wave_frame": 0}}) == {"osc_1_wave_frame": 0}
         assert "Pad" in run("--describe", "save_preset")["inputSchema"]["properties"]["style"]["enum"]
@@ -69,8 +81,32 @@ def test(probe):
             assert first["state"] == "ready" and first["patch"]["oscillators"] == before
             assert first["instances"][0]["sessionArgs"] == prefix[1:]
         print("PASS first-call patch matches full status")
-        second = subprocess.Popen([probe], stdout=subprocess.PIPE, text=True, env=env)
-        second_port = int(second.stdout.readline().split()[-1])
+        assert start["patch"]["capabilities"]["frameBlend"]
+        assert run("--describe", "wave_frame")["inputSchema"]["properties"]["position"]["maximum"] == 256
+        assert "PLAY POS" in run("--guide", "frames")["guide"]
+        key = "osc_1_frame_blend"
+        assert before[0]["controls"][key] == 0
+        for value in (1, 0):
+            run("set_parameters", data={"strict": True, "values": {key: value}})
+            observed = run("get_status")["oscillators"]
+            assert observed[0]["controls"][key] == value and observed[1:] == before[1:]
+        print("PASS packaged Frame Blend discovery, readback and oscillator isolation")
+        # A stale registration on the first port must never become newer
+        # than its owner when a sibling starts and sweeps old records.
+        stale = Path(es.instance_dir()) / ("test-" + uuid.uuid4().hex + ".json")
+        with stale.open("x", encoding="utf-8") as f:
+            json.dump({"port": int(port), "pid": 0}, f)
+        try:
+            old = time.time() - 3600
+            os.utime(stale, (old, old))
+            stamp = stale.stat().st_mtime_ns
+            second = subprocess.Popen([probe], stdout=subprocess.PIPE, text=True, env=env)
+            second_port = int(second.stdout.readline().split()[-1])
+            time.sleep(.4)
+            assert stale.exists() and stale.stat().st_mtime_ns == stamp, "sibling refreshed stale registration"
+            print("PASS stale peer registration does not mask live instance")
+        finally:
+            stale.unlink(missing_ok=True)
         assert second_port != int(port)
         # PORT is printed before the probe enters its dispatch loop.
         with es.Client(second_port) as ready:
@@ -82,6 +118,9 @@ def test(probe):
         instances = response["instances"]
         assert {int(port), second_port} <= {i["port"] for i in instances}
         assert any(i["port"] == int(port) and i["instanceId"] == identity for i in instances)
+        card = next(i for i in instances if i["port"] == int(port))
+        for cap in ("waveAudition", "noteGrid", "saveSnapshot"):
+            assert card["capabilities"][cap] == start["patch"]["capabilities"][cap]
         assert all("token" not in i for i in instances)
         with es.Client(second_port) as sibling:
             sibling_before = sibling.oscillator_status()

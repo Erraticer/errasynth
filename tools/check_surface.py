@@ -77,7 +77,7 @@ COVERAGE = {
     "skin":        (["list_skin_colours", "set_skin_colours", "set_skin_style",
                      "load_skin"], ["skin"]),
     "analyze":     (["analyze_preset"], ["analyze"]),
-    "analyzeIsolated": (["analyze_preset"], ["analyze"]),
+    "analyzeIsolated": (["analyze_preset", "wavetable"], ["analyze"]),
     "export":      (["export_result"], ["export"]),
     "page":        (["page"], ["page"]),
     "library":     (["library", "wavetable", "wave_frame"], ["library"]),

@@ -12,7 +12,7 @@
     "name": "ErraSynth",
     "vendor": "Erraticer",
     "version": "0.4.9",
-    "development_version": "0.4.9",
+    "development_version": "0.4.11",
     "one_line": "基于 vital 引擎的软件合成器，能直接读 Serum 预设，每个参数都能从外部程序控制。",
     "category": "software synthesizer (VST3 / VST2 / AU / standalone)",
     "price": "free",
@@ -51,6 +51,13 @@
     "signing_note": "未签名。Windows SmartScreen 会警告：更多信息 → 仍要运行。"
   },
 
+  "development_counts": {
+    "version": "0.4.11",
+    "controls_runtime": 855,
+    "engine_parameters": 877,
+    "windows_synth_juce_parameters": 855,
+    "delta": "osc_1_frame_blend, osc_2_frame_blend, osc_3_frame_blend"
+  },
   "counts": {
     "controls_runtime": 852,
     "engine_parameters": 874,
@@ -66,7 +73,7 @@
     "fx_pedals": 10,
     "ui_scale_steps": 5,
     "mascot_size_steps": 4,
-    "counts_note": "对外说 852 个控制项；宿主可见参数是 874。不要使用 772 或 ~770（旧文档里的过时数字）。"
+    "counts_note": "对外说 852 个控制项；引擎静态参数定义数是 874。不要使用 772 或 ~770（旧文档里的过时数字）。"
   },
 
   "engine": {
@@ -200,7 +207,7 @@
   "accounting_notes": {
     "controls": "852 = 786 引擎本体 + 64 用户模块槽 + 2 零散控制（eq_mix、mpe_bend_range）",
     "engine_parameters": "874 = 808 引擎静态参数 + 64 槽 + 2 零散控制",
-    "why_two_numbers": "宿主自动化看到的是静态参数表 874；外部控制口能寻址的是运行期活控件 852"
+    "why_two_numbers": "引擎静态参数表有 874 项，宿主注册数需单独核对；外部控制口能寻址的是运行期活控件 852"
   },
 
   "do_not_say": [

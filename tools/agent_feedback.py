@@ -1,5 +1,6 @@
 """Stateless, lossless base-control and routing comparisons across Bridge processes."""
 import hashlib
+import math
 import json
 
 from errasynth_client import ErraSynthError
@@ -50,7 +51,22 @@ def capture(client, identity):
              "routes": {str(r["slot"]): r for r in routes}}
     if len(state["routes"]) != len(routes) or len(state["wavetables"]) != 3:
         raise ErraSynthError("Ambiguous route or oscillator identity", "PROTOCOL")
+    if hello["capabilities"].get("lfoShapes"):
+        shapes = client.call(cmd="mod", action="lfo_shapes").get("shapes")
+        if not valid_shapes(shapes):
+            raise ErraSynthError("Incomplete LFO snapshot", "PROTOCOL")
+        state["lfoShapes"] = shapes
     return state, defaults
+
+
+def valid_shapes(shapes):
+    return (isinstance(shapes, dict) and set(shapes) == {f"lfo_{i}" for i in range(1, 9)}
+            and all(isinstance(shape, dict) and type(shape.get("smooth")) is bool
+                    and isinstance(shape.get("points"), list) and len(shape["points"]) >= 2
+                    and all(isinstance(point, list) and len(point) == 3
+                            and all(type(n) in (float, int) for n in point)
+                            for point in shape["points"])
+                    for shape in shapes.values()))
 
 
 def diff(before, after, defaults):
@@ -62,17 +78,27 @@ def diff(before, after, defaults):
                 result[key] = {"before": old, "after": new}
         return result
 
-    return {"parameters": changes(before["nonDefault"], after["nonDefault"], defaults),
+    tracked = "lfoShapes" in before and "lfoShapes" in after
+    curves = changes(before["lfoShapes"], after["lfoShapes"], {}) if tracked else None
+    if curves:
+        for source, change in curves.items():
+            for label, state in (("targetsBefore", before), ("targetsAfter", after)):
+                change[label] = sorted({r["destination"] for r in state["routes"].values()
+                                        if r["source"] == source and r.get("active") and not r.get("bypass")})
+    scope = ("Includes LFO points, powers and smoothing. Targets are active assignments, not proof of audible change. "
+             if tracked else "LFO curves unavailable in one or both reports. ")
+    return {"lfoShapes": curves,
+            "parameters": changes(before["nonDefault"], after["nonDefault"], defaults),
             "wavetables": changes(before["wavetables"], after["wavetables"], {}),
             "routesBySlot": changes(before["routes"], after["routes"], {}),
-            "scope": "Base controls, rendered table identities and route slots only. "
-                     "Does not cover LFO shape points, sample contents, pattern or user rack. "
+            "scope": scope + "Excludes sample contents, pattern and user rack. "
                      "Changes do not establish causality."}
 
 
 def validate_baseline(report, current):
     state = report.get("patchState")
     if (not isinstance(state, dict) or report.get("reportId") != report_id(report)
+            or ("lfoShapes" in state and not valid_shapes(state["lfoShapes"]))
             or state.get("defaultsId") != current["defaultsId"]
             or any(not isinstance(state.get(k), dict) for k in ("nonDefault", "wavetables", "routes"))):
         raise ErraSynthError("Incomplete or changed report or incompatible defaults. "
@@ -92,3 +118,81 @@ def add_feedback(comparison, goals, before, after):
         comparison["directions"] = results
     comparison["signal"] = {"before": before.get("signal", "unknown"), "after": after["signal"]}
     comparison["audition"] = "Measurements only. Audition matched A/B audio for taste or style. No audio was heard."
+
+
+def note_grid(client, args):
+    axes = args["grid"]
+    if (not isinstance(axes, dict) or axes.keys() - {"notes", "velocitiesMidi"}
+            or args.keys() - {"grid", "seconds", "isolated", "wavDir", "raw", "instance"}
+            or args.get("isolated", True) is not True or type(args.get("raw", False)) is not bool):
+        raise ErraSynthError("Use grid with seconds, raw or wavDir only. Grid is isolated.", "BAD_ARGUMENT")
+    seconds = args.get("seconds", 2)
+    if type(seconds) not in (int, float) or not 0.05 <= seconds <= 5:
+        raise ErraSynthError("Grid requires 0.05..5 seconds", "BAD_ARGUMENT")
+
+    def axis(key, default, minimum):
+        values = axes.get(key, default)
+        if (not isinstance(values, list) or not 1 <= len(values) <= len(default)
+                or any(type(x) is not int or not minimum <= x <= 127 for x in values)
+                or sorted(set(values)) != values):
+            raise ErraSynthError("Expected ascending unique MIDI integers for " + key, "BAD_ARGUMENT")
+        return values
+
+    notes = axis("notes", [36, 48, 60, 72, 84], 0)
+    velocities = axis("velocitiesMidi", [40, 80, 120], 1)
+    grid = dict(notes=notes, velocitiesMidi=velocities)
+    hello = client.hello()
+    identity = hello.get("instanceId")
+    if not identity or not hello.get("capabilities", {}).get("noteGrid"):
+        raise ErraSynthError("This engine lacks isolated note grids", "UNSUPPORTED")
+    if "wavDir" in args and (not isinstance(args["wavDir"], str) or not args["wavDir"]):
+        raise ErraSynthError("Expected an existing absolute WAV directory", "BAD_ARGUMENT")
+    options = {"wavDir": args["wavDir"]} if "wavDir" in args else {}
+    batch = client.call(cmd="analyzeIsolated", timeout=120, seconds=seconds, grid=grid, **options)
+    rows = batch.get("renders")
+    expected = [(n, v) for n in notes for v in velocities]
+    if (batch.get("instanceId") != identity or batch.get("grid") != grid
+            or batch.get("renderer") != "isolated" or batch.get("includesUserRack") is not False
+            or batch.get("warmupDiscarded") is not True
+            or not isinstance(rows, list) or len(rows) != len(expected)):
+        raise ErraSynthError("Incomplete grid or different instance", "PROTOCOL")
+
+    summary = {"nearSilent": [], "atOrAboveFullScale": [], "byVelocity": []}
+    points = []
+    for row, (note, velocity) in zip(rows, expected):
+        if (not isinstance(row, dict) or row.get("note") != note or row.get("velocityMidi") != velocity
+                or type(row.get("velocity")) not in (float, int)
+                or not math.isclose(row["velocity"], velocity / 127, abs_tol=1e-7)
+                or ("wavDir" in args and not row.get("wav"))
+                or row.get("sampleRate") != batch.get("sampleRate") or row.get("requestedSeconds") != seconds
+                or any(type(row.get(k)) not in (float, int) or not math.isfinite(row[k]) or row[k] < 0
+                       for k in ("fullPeak", "fullRms"))):
+            raise ErraSynthError("Invalid grid measurement", "PROTOCOL")
+        point = {k: row[k] for k in ("note", "velocityMidi", "fullPeak", "fullRms", "centroidHz",
+                                      "attackMs", "stereoWidth", "wav") if k in row}
+        peak, rms = row["fullPeak"], row["fullRms"]
+        point["fullRmsDb"] = round(20 * math.log10(rms), 2) if rms else None
+        if peak < 1e-5:
+            summary["nearSilent"].append([note, velocity])
+        if peak >= 1:
+            summary["atOrAboveFullScale"].append([note, velocity])
+        points.append(point)
+
+    for v in velocities:
+        sounding = [p for p in points if p["velocityMidi"] == v and p["fullPeak"] >= 1e-5 and p["fullRms"]]
+        item = {"velocityMidi": v, "sounding": len(sounding), "spreadDb": None}
+        if len(sounding) >= 2:
+            ordered = sorted(sounding, key=lambda p: p["fullRms"])
+            lo, hi = ordered[0], ordered[-1]
+            item.update(lowestRmsNote=lo["note"], highestRmsNote=hi["note"],
+                        spreadDb=round(20 * math.log10(hi["fullRms"] / lo["fullRms"]), 2))
+        summary["byVelocity"].append(item)
+
+    batch.update(seconds=seconds, summary=summary, level=2,
+                 guidance="One held note per point from one snapshot, no user rack. Flags are [note, velocityMidi]. "
+                          "Peak below 1e-5 or >=1 warrants review. Spread excludes near silence. "
+                          "Recheck with isolated=true repeats=3 and velocity=velocityMidi/127. "
+                          "Random phase, envelopes and key zones can affect readings. No taste verdict.")
+    if not args.get("raw"):
+        batch["renders"] = points
+    return batch

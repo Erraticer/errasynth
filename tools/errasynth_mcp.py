@@ -88,7 +88,7 @@ import errasynth_client as osx  # noqa: E402
 import agent_feedback as feedback  # noqa: E402
 
 SERVER_NAME = "errasynth"
-SERVER_VERSION = "1.9.5"
+SERVER_VERSION = "1.10.0"
 
 # Most recent first; we echo back whatever the client asks for when we know it.
 SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"]
@@ -362,15 +362,77 @@ def _read_patch(client, caps, info, design=False):
             info.setdefault("unavailable", {})["signalPath"] = error.code
 
 
+def _preflight(client, caps, info):
+    """Sequential observations only. No saved-state baseline is available."""
+    result = {
+        "factoryInit": "unknown", "unsavedChanges": "unknown", "fullRestore": "unknown", "rack": "unknown",
+        "snapshotSupported": caps.get("saveSnapshot"),
+        "parameterDefaults": "unknown", "nonDefaultCount": None,
+        "sampleZones": None, "sampleEnabled": None,
+        "resetScope": "Parameter values only. Does not clear routes, wave sources, LFO curves, sample data, pattern or rack.",
+        "beforeReplace": ["save_preset snapshot=true to a fresh .errasynth path"
+                          if caps.get("saveSnapshot") else "Back up the instrument manually",
+                          "Preserve pattern and rack separately. Verify backups before replacing."],
+    }
+    missing = []
+    evidence = []
+    for key in ("routes", "patternNotes"):
+        count = info.get(key)
+        if type(count) is not int or count < 0:
+            missing.append(key)
+        elif count:
+            evidence.append(key)
+    tables = info.get("oscillators") or []
+    if len(tables) != 3 or not all(t.get("renderId") for t in tables):
+        missing.append("waveIdentities")
+    try:
+        rows = client.schema()
+        if not rows or any(not isinstance(r, dict) or not r.get("name") or
+                           any(type(r.get(k)) not in (int, float) for k in ("default", "value"))
+                           for r in rows):
+            raise osx.ErraSynthError("Incomplete parameter schema", "PROTOCOL")
+        changed = [r["name"] for r in rows if r["value"] != r["default"]]
+        result.update(parameterDefaults="different" if changed else "match",
+                      checkedCount=len(rows), nonDefaultCount=len(changed), examples=changed[:6])
+        if changed:
+            evidence.append("nonDefaultParameters")
+        for row in rows:
+            if row["name"] == "sample_on":
+                result["sampleEnabled"] = bool(row["value"])
+                break
+    except osx.ErraSynthError as error:
+        missing.append("parameterDefaults")
+        info.setdefault("unavailable", {})["parameterDefaults"] = error.code
+    try:
+        count = client.sample("zones").get("count")
+        if type(count) is not int or count < 0:
+            raise osx.ErraSynthError("Missing zone count", "PROTOCOL")
+        result["sampleZones"] = count
+    except osx.ErraSynthError as error:
+        missing.append("sampleZones")
+        info.setdefault("unavailable", {})["sampleZones"] = error.code
+    if result["sampleEnabled"] is None:
+        missing.append("sampleEnabled")
+    # Even a factory patch can have sample zones, non-default controls or routes.
+    # Never infer provenance, saved state or permission to replace from these.
+    result.update(observed=evidence, missing=missing,
+                  initialization="unknown" if missing else ("contentObserved" if evidence else "defaultsOnly"),
+                  action="inspectBeforeEditing" if missing else "preserveBeforeReplacing",
+                  scope="Sequential reads. Defaults alone cannot verify factory init or a saved project.")
+    return result
+
+
 def _first_patch(client, hello):
     caps = hello.get("capabilities", {})
     patch = {"target": "port:%d" % client.port, "preset": hello.get("preset"),
              "capabilities": {k: bool(caps.get(k)) for k in (
                  "saveSnapshot", "wavetableStatus", "wavetableSearch", "waveRank",
-                 "waveFrame", "harmonics", "lfoShape", "strictBatch", "isolatedAnalysis", "callbackMeter")}}
+                 "waveFrame", "waveFrameEndpoint", "frameBlend", "harmonics", "waveAudition", "lfoShape", "lfoShapes", "strictBatch", "isolatedAnalysis", "noteGrid", "callbackMeter")}}
     _read_patch(client, caps, patch)
-    steps = ["Before replacing work, save_preset snapshot=true to a new path. Archive pattern and rack separately."
-             if caps.get("saveSnapshot") else "Preserve existing work before editing. Snapshot unavailable."]
+    steps = ["Before replacing work, get_status preflight=true, then save_preset snapshot=true to a new path. Archive pattern and rack separately."
+             if caps.get("saveSnapshot") else "Use get_status preflight=true. Preserve existing work before editing. Snapshot unavailable."]
+    if caps.get("waveAudition"):
+        steps.append("wavetable action=audition with candidates before replacing. Optional wavDir writes float WAVs. Compare renders[0] with 1..3. Apply by auditionId and index only after selection.")
     if caps.get("waveRank"):
         steps.append("wavetable search rank=bright|dark|moving, then load by returned path into oscillator 1..3.")
     if caps.get("waveFrame"):
@@ -381,6 +443,8 @@ def _first_patch(client, hello):
         steps.append("Legacy parameter batches can partially apply. Read back before retrying.")
     steps.append("analyze_preset isolated=true repeats=3 excludes the user rack. Add trackChanges=true for edit diffs. Pass the intact report as compareTo after editing." if caps.get("isolatedAnalysis")
                  else "Read settings first. Offline analysis may interrupt playback.")
+    if caps.get("noteGrid"):
+        steps.append("For keyboard coverage use analyze_preset grid={} (15 isolated single notes).")
     if caps.get("callbackMeter"):
         steps.append("performance action=read checks callback timing. Pin port before start (resets) or stop.")
     patch["workflow"] = steps
@@ -391,6 +455,17 @@ def _first_patch(client, hello):
     return patch
 
 
+def _read_examples(caps):
+    # Only surface requests that work on the selected engine. No implicit writes.
+    examples = {"preflight": {"tool": "get_status", "stdin": {"preflight": True}}}
+    if caps.get("waveAudition"):
+        examples["audition"] = {"tool": "wavetable", "stdin": {
+            "action": "audition", "oscillator": 1, "candidates": [{"harmonics": [1]}]}}
+    if caps.get("noteGrid"):
+        examples["keyboard"] = {"tool": "analyze_preset", "stdin": {"grid": {}}}
+    return examples
+
+
 def _discovery(cli=False, minimal=False):
     found = osx.discover(clean_stale=False)
     cards = []
@@ -399,7 +474,8 @@ def _discovery(cli=False, minimal=False):
         card = {"port": item.port, "pid": item.pid, "preset": hello.get("preset", ""),
                 "version": hello.get("version", ""), "instanceId": hello.get("instanceId"),
                 "capabilities": {k: bool(hello.get("capabilities", {}).get(k))
-                                 for k in ("strictBatch", "callbackMeter", "waveRank", "waveFrame")},
+                                 for k in ("strictBatch", "callbackMeter", "waveRank", "waveFrame", "waveFrameEndpoint", "frameBlend",
+                                           "waveAudition", "noteGrid", "saveSnapshot")},
                 "target": "port:%d" % item.port}
         if hello.get("code") == "TOO_MANY_CLIENTS":
             card["busy"] = True
@@ -418,7 +494,7 @@ def _discovery(cli=False, minimal=False):
     if not cards:
         result.update(state="no_instance", next="Open ErraSynth standalone or load the instrument in your DAW, then retry discovery. If already open, check External Agent in AI.")
     elif len(cards) > 1:
-        result.update(state="choose", next="Match the requested preset and port. Ask if ambiguous. Do not select by PID or recency.")
+        result.update(state="choose", next="Match the requested target. A user-specified PID must match exactly one instance. If shared or ambiguous, confirm the port. Never select by recency.")
     else:
         card = cards[0]
         if card.get("busy"):
@@ -441,7 +517,7 @@ def _discovery(cli=False, minimal=False):
                 result.update(state="retry", next="Target unavailable. Repeat discovery before editing.")
     if cli:
         if cards:
-            result["usage"] = "Verify target. Reuse sessionArgs, append --help, --describe TOOL or --guide frames. Pass TOOL --stdin with a JSON object. Check exit code 0 for success, not an ok field."
+            result["usage"] = "Verify target. Run its sessionArgs alone for patch and workflow, or append --help for examples, --describe TOOL or --guide frames. Pass TOOL --stdin with a JSON object. Check exit code 0 for success, not an ok field."
         if result["state"] == "ready" and result["patch"]["capabilities"]["waveRank"]:
             result["example"] = {"tool": "wavetable", "stdin": {"action": "search", "rank": "moving", "limit": 5}}
         for card in cards:
@@ -472,6 +548,9 @@ def tool_get_status(args: dict) -> str:
     caps = info.get("capabilities", {})
     info["target"] = "port:%d" % client.port
     design = args.get("design", False)
+    preflight = args.get("preflight", False)
+    if not isinstance(preflight, bool):
+        raise osx.ErraSynthError("preflight must be boolean", "BAD_ARGUMENT")
     if not isinstance(design, bool):
         raise osx.ErraSynthError("design must be boolean", "BAD_ARGUMENT")
     if design:
@@ -481,6 +560,8 @@ def tool_get_status(args: dict) -> str:
             "guide": "errasynth://guide/design",
         }
     _read_patch(client, caps, info, design)
+    if design or preflight:
+        info["preflight"] = _preflight(client, caps, info)
     info["feedback"] = feedback_levels(caps)
     info["guide"] = {
         "resources": list(guide_text()),
@@ -503,10 +584,16 @@ def tool_get_status(args: dict) -> str:
         info["guide"]["batch"] = "Use set_parameters strict=true to preflight all controls and group undo."
     if caps.get("callbackMeter"):
         info["guide"]["performance"] = "Read by default. Pin port before start (resets) or stop."
+    if caps.get("frameBlend"):
+        info["guide"]["motion"] += " Optional osc_1_frame_blend=1 for narrow sweeps with spectral_morph_type=0. Opposite phases can cancel."
     if caps.get("waveFrame"):
-        info["guide"]["edit"] = "wave_frame get position=0, preview partials, then set with revision."
+        info["guide"]["edit"] = "wave_frame get position=0, preview partials, then set with revision. Positions 0..%d." % (256 if caps.get("waveFrameEndpoint") else 255)
     if caps.get("waveRank"):
         info["guide"]["search"] = "wavetable search rank=bright, dark or moving compares waveform spectra."
+    if caps.get("noteGrid"):
+        info["guide"]["grid"] = "analyze_preset grid={} for notes 36..84 in octaves at MIDI velocities 40,80,120. Optional wavDir or raw=true."
+    if caps.get("waveAudition"):
+        info["guide"]["audition"] = "wavetable audition candidates=[{harmonics:[1]}] with optional wavDir. Original is 0. Apply selected index with auditionId, or leave unchanged."
     if caps.get("harmonics"):
         info["guide"]["create"] = "wavetable generate with harmonics=[1] for sine; add endHarmonics=[1,0.5,0.25] for a morph."
     if caps.get("lfoShape"):
@@ -688,6 +775,10 @@ def comparison_args(args, baseline, client):
 def tool_analyze_preset(args: dict) -> str:
     # Offline measurements complement live capture.
     client = get_client()
+    if "grid" in args:
+        return _as_text(feedback.note_grid(client, args))
+    if "raw" in args or "wavDir" in args:
+        raise osx.ErraSynthError("raw and wavDir require grid", "BAD_ARGUMENT")
     baseline = args.get("compareTo")
     if "compareTo" in args:
         args = comparison_args(args, baseline, client)
@@ -809,9 +900,9 @@ def tool_lfo_shape(args: dict) -> str:
 def tool_wavetable(args: dict) -> str:
     """UI oscillator numbers here, zero-based indices only on the wire."""
     action = args.get("action", "status")
-    if action not in ("status", "search", "load", "save", "generate"):
+    if action not in ("status", "search", "load", "save", "generate", "audition", "apply"):
         raise osx.ErraSynthError("unknown wavetable action", "BAD_ARGUMENT")
-    if action in ("load", "save", "generate"):
+    if action in ("load", "save", "generate", "audition", "apply"):
         target = args.get("instance")
         if not isinstance(target, str) or parse_instance_spec(target)[0] != "port":
             raise osx.ErraSynthError("Pass instance='port:...' from get_status before writing", "BAD_ARGUMENT")
@@ -830,8 +921,28 @@ def tool_wavetable(args: dict) -> str:
         if library != "errasynth":
             raise osx.ErraSynthError("save writes to the errasynth library only", "BAD_ARGUMENT")
         return _as_text(client.library("wavetable_save", slot=osc-1, name=args.get("name")))
+    if action in ("audition", "apply"):
+        if not client.hello().get("capabilities", {}).get("waveAudition"):
+            raise osx.ErraSynthError("Engine does not support isolated auditions", "UNSUPPORTED")
+        allowed = ({"candidates", "wavDir", "note", "seconds", "velocity"} if action == "audition"
+                   else {"auditionId", "index"})
+        if args.keys() - allowed - {"action", "instance", "oscillator"}:
+            raise osx.ErraSynthError("Unexpected audition or apply option", "BAD_ARGUMENT")
+        if action == "audition":
+            options = {key: args[key] for key in allowed if key in args}
+            _require(options, "candidates")
+            result = client.call(cmd="analyzeIsolated", slot=osc-1, timeout=90, **options)
+            if not result.get("auditionId") or not result.get("renders"):
+                raise osx.ErraSynthError("No audition returned", "PROTOCOL")
+            result["guide"] = ("0 is original. Compare raw levels and timbre. Random phases may vary. "
+                               "Keep original by doing nothing. Apply a chosen index with this auditionId "
+                               "on the same oscillator. On stale state audition again.")
+            return _as_text(result)
     before = client.oscillator_status()[osc-1]
-    if action == "generate":
+    if action == "apply":
+        result = client.call(cmd="library", action="wavetable_apply", slot=osc-1,
+                             auditionId=_require(args, "auditionId"), index=_require(args, "index"))
+    elif action == "generate":
         result = client.generate_harmonics(osc, _require(args, "harmonics"),
                                            args.get("endHarmonics"), args.get("frames"), args.get("name"))
     else:
@@ -1263,8 +1374,10 @@ TOOLS = [
         "description": "Which ErraSynth instance this session drives: pid, port, version, "
                        "read-only patch overview, wavetable workflow, routing, pattern count and audio options.",
         "inputSchema": {"type": "object", "properties": {
+            "preflight": {"type": "boolean", "default": False,
+                          "description": "Read defaults, sample use and backup scope before replacing a patch. Never resets."},
             "design": {"type": "boolean", "default": False,
-                       "description": "Include oscillator destinations, filter switches, full routes and shared sources."}
+                       "description": "Include preflight, oscillator destinations, filter switches, full routes and shared sources."}
         }, "additionalProperties": False},
         "handler": tool_get_status,
     },
@@ -1416,7 +1529,7 @@ TOOLS = [
     },
     {
         "name": "import_preset",
-        "description": "Load a preset file: Serum 1 (.fxp), Serum 2 (.SerumPreset) or Vital "
+        "description": "Load a native .errasynth preset, Serum 1 (.fxp), Serum 2 (.SerumPreset) or Vital "
                        "(.vital). Good starting point before tweaking - then adjust with "
                        "set_parameter / connect_modulation.",
         "inputSchema": {
@@ -1470,7 +1583,16 @@ TOOLS = [
                 "path": {"type": "string",
                          "description": "import this preset first; omit to measure whatever is "
                                         "already loaded"},
-                "trackChanges": {"type": "boolean", "description": "Optional on an isolated repeats=3 or 5 baseline. Keep the report intact. compareTo then includes base control, rendered wavetable and modulation slot changes."},
+                "grid": {"type": "object", "additionalProperties": False,
+                         "description": "With noteGrid use {} for 5 pitches x 3 MIDI velocities from one isolated snapshot. Optional seconds 0.05..5. Ascending axes. No path, repeats or comparison.",
+                         "properties": {
+                             "notes": {"type": "array", "minItems": 1, "maxItems": 5, "uniqueItems": True,
+                                       "items": {"type": "integer", "minimum": 0, "maximum": 127}},
+                             "velocitiesMidi": {"type": "array", "minItems": 1, "maxItems": 3, "uniqueItems": True,
+                                                "items": {"type": "integer", "minimum": 1, "maximum": 127}}}},
+                "raw": {"type": "boolean", "description": "Grid only. Include all measurement fields."},
+                "wavDir": {"type": "string", "description": "Grid only. Existing absolute directory for float WAVs."},
+                "trackChanges": {"type": "boolean", "description": "Optional on an isolated repeats=3 or 5 baseline. Keep the report intact. compareTo then includes base control, rendered wavetable, modulation slot and supported LFO curve changes. Null lfoShapes means unavailable."},
                 "directions": {"type": "object", "description": "Optional with compareTo only. Check explicit numerical trends, not perceived quality.",
                                "properties": {k: {"type": "string", "enum": ["higher", "lower"]} for k in AB_FLOORS},
                                "additionalProperties": False},
@@ -1502,7 +1624,7 @@ TOOLS = [
                 "wav": {"type": "string",
                         "description": "where to render the audio; the other two default to "
                                        "this name with .vital and .match.json"},
-                "preset": {"type": "string", "description": "default: <wav stem>.vital"},
+                "preset": {"type": "string", "description": "Use a fresh .errasynth path for native output. Default: <wav stem>.vital"},
                 "json_path": {"type": "string",
                               "description": "default: <wav stem>.match.json"},
                 "overwrite": {"type": "boolean", "description": "replace existing files"},
@@ -1521,7 +1643,7 @@ TOOLS = [
     {
         "name": "wave_frame",
         "description": "Edit a Wave Source before modifiers. Pin instance='port:...'. get at timeline "
-                       "position 0..255 lists keyframe positions, revision and sine spectrum. "
+                       "position 0..256 (0..255 without waveFrameEndpoint) lists keyframe positions, revision and sine spectrum. "
                        "preview or set partials=[{bin:2,amplitude:0.3,phaseDeg:90}] (omitted fields "
                        "preserved), or replace 2048 samples. Use insert=true only between/outside keys. "
                        "morph changes interpolation for the whole group. Preview describes source edits "
@@ -1530,7 +1652,7 @@ TOOLS = [
         "inputSchema": {"type": "object", "additionalProperties": False,
                         "required": ["oscillator", "position"], "properties": {
             "oscillator": {"type": "integer", "minimum": 1, "maximum": 3},
-            "position": {"type": "integer", "minimum": 0, "maximum": 255},
+            "position": {"type": "integer", "minimum": 0, "maximum": 256},
             "group": {"type": "integer", "minimum": 1, "maximum": 256, "default": 1},
             "op": {"type": "string", "enum": ["get", "preview", "set"]},
             "revision": {"type": "string"},
@@ -1573,6 +1695,8 @@ TOOLS = [
         "name": "wavetable",
         "description": "OSC 1-3 source material. status reads name, rendered frames and renderId "
                        "when available. search by query (8 matches by default); page using nextOffset. "
+                       "With waveAudition, audition compares original (0) and 1..3 candidates without edits. "
+                       "apply uses the latest auditionId and candidate index once. "
                        "rank=bright/dark/moving measures up to 5 source frames. generate replaces "
                        "a slot with additive sine partials [fundamental, second, ...]; add "
                        "endHarmonics to morph. Check capabilities waveRank and harmonics. "
@@ -1581,7 +1705,21 @@ TOOLS = [
                        "instance='port:...' and oscillator 1..3. For motion inside a multi-frame "
                        "table modulate osc_1_wave_frame, not the file path.",
         "inputSchema": {"type": "object", "additionalProperties": False, "properties": {
-            "action": {"type": "string", "enum": ["status", "search", "load", "save", "generate"]},
+            "action": {"type": "string", "enum": ["status", "search", "load", "save", "generate", "audition", "apply"]},
+            "candidates": {"type": "array", "minItems": 1, "maxItems": 3,
+                           "items": {"type": "object", "required": ["harmonics"], "additionalProperties": False,
+                                     "properties": {
+                                         **{k: {"type": "array", "minItems": 1, "maxItems": 128,
+                                                "items": {"type": "number", "minimum": -1, "maximum": 1}}
+                                            for k in ("harmonics", "endHarmonics")},
+                                         "frames": {"type": "integer", "minimum": 1, "maximum": 256},
+                                         "name": {"type": "string", "maxLength": 128}}}},
+            "note": {"type": "integer", "minimum": 0, "maximum": 127},
+            "velocity": {"type": "number", "minimum": 0, "maximum": 1},
+            "seconds": {"type": "number", "minimum": 0.05, "maximum": 5},
+            "wavDir": {"type": "string", "description": "Existing absolute directory for optional float WAVs"},
+            "auditionId": {"type": "string"},
+            "index": {"type": "integer", "minimum": 1, "maximum": 3},
             "rank": {"type": "string", "enum": ["bright", "dark", "moving"]},
             "harmonics": {"type": "array", "minItems": 1, "maxItems": 128,
                           "items": {"type": "number", "minimum": -1, "maximum": 1}},
@@ -2329,6 +2467,11 @@ def run_session(argv):
             result = {"tools": names, "styles": PRESET_STYLES, "usage": "--guide design for sound design. get_status --stdin with design=true for routing. --monitor SECONDS for live callback budgets. --describe TOOL for schema. TOOL --stdin or TOOL --file PATH for JSON. Offline WAV via export_result (pauses audio). No live capture. Check exit code 0 for success. set_parameters returns a map without ok.",
                       "read": {"list_parameters": {"prefixes": ["osc_1_", "filter_1_"], "names_only": True}},
                       "compare": "analyze_preset isolated=true repeats=3 trackChanges=true. After editing pass that report as compareTo."}
+            result["examples"] = _read_examples(hello.get("capabilities", {}))
+            result["bridgeVersion"] = SERVER_VERSION
+            result["version"] = hello.get("version")
+            if len(result["examples"]) > 1:
+                result["isolatedWav"] = "Add wavDir (existing absolute directory) to audition or grid when shown below. These exclude the user rack."
         elif not args:
             result = {
                 "connected": True, "target": spec, "instanceId": expected,
@@ -2339,7 +2482,7 @@ def run_session(argv):
                     "Append --describe TOOL for JSON arguments, or --guide design|frames|wavetable|feedback|full for instructions.",
                     "Append TOOL --stdin and pipe one UTF-8 JSON object, or append TOOL --file PATH to a UTF-8 JSON file.",
                     "PowerShell example: '{\"action\":\"status\"}' | & '...ErraSynthBridge.exe' --session PORT ID wavetable --stdin",
-                    "For an offline WAV use export_result with fresh wav and preset (.errasynth) paths. Pauses audio. No hearing capability required.",
+                    "For WAVs from supported audition or grid calls, add wavDir (existing absolute directory). For a WAV plus preset use export_result (pauses audio).",
                     "Success is exit code 0. Instance is pinned automatically. Keep existing work; make changes only when requested. No live capture.",
                 ],
                 "tools": names,
@@ -2390,6 +2533,9 @@ def main() -> int:
     for stream in (sys.stdin, sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
+    if sys.argv[1:] == ["--version"]:
+        print(json.dumps({"bridgeVersion": SERVER_VERSION}))
+        return 0
     if sys.argv[1:] == ["--discover"]:
         print(json.dumps(_discovery(cli=True)))
         return 0
@@ -2400,7 +2546,7 @@ def main() -> int:
         print("Use --discover or --skill install|status|remove", file=sys.stderr)
         return 2
     if sys.argv[1:] in (["--help"], ["-h"]):
-        print("ErraSynth Agent Bridge. No arguments starts stdio MCP. "
+        print(f"ErraSynth Agent Bridge {SERVER_VERSION}. No arguments starts stdio MCP. --version prints Bridge version. "
               "Start with --discover for instances and the single-target patch, --skill install|status|remove for Codex. "
               "For temporary access open AI > External Agent > Copy Prompt. "
               "Use --session PORT INSTANCE_ID to inspect the target. Append --monitor 30 to time callbacks.")

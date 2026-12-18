@@ -49,16 +49,18 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
         const bool wantUndo = (cmd == "undo");
         const bool wantRedo = (cmd == "redo");
 
-        const bool moved = wantUndo ? processor.undo()
-                         : wantRedo ? processor.redo()
-                                    : false;
-
+        // The editor and its settle timer own the history on the message
+        // thread. Move the cursor and read its result in one dispatch.
+        bool moved = false;
         Json out;
-        out["changed"]  = moved;
-        out["canUndo"]  = processor.canUndo();
-        out["canRedo"]  = processor.canRedo();
-        out["depth"]    = processor.undoDepth();
-        out["position"] = processor.undoPosition();
+        if (! onMessageThread ([&] {
+            moved = wantUndo ? processor.undo() : wantRedo ? processor.redo() : false;
+            out["changed"]  = moved;
+            out["canUndo"]  = processor.canUndo();
+            out["canRedo"]  = processor.canRedo();
+            out["depth"]    = processor.undoDepth();
+            out["position"] = processor.undoPosition();
+        })) return fail ("history operation did not complete; inspect undoInfo before retrying");
 
         if (cmd == "undoInfo")
             return ok (out);

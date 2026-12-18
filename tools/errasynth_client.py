@@ -1101,7 +1101,12 @@ class Client:
         """Inspect, preview or set one Wave Source position. Use the returned revision for set."""
         if type(oscillator) is not int or oscillator not in (1, 2, 3):
             raise ErraSynthError("oscillator must be 1..3", "BAD_ARGUMENT")
-        if not self.hello().get("capabilities", {}).get("waveFrame"):
+        if type(position) is not int or not 0 <= position <= 256:
+            raise ErraSynthError("position must be an integer in 0..256", "BAD_ARGUMENT")
+        caps = self.hello().get("capabilities", {})
+        if position == 256 and caps.get("waveFrame") and not caps.get("waveFrameEndpoint"):
+            raise ErraSynthError("this plugin supports wave_frame positions 0..255 only; update for 256", "UNSUPPORTED")
+        if not caps.get("waveFrame"):
             raise ErraSynthError("this plugin cannot edit wave frames", "UNSUPPORTED")
         allowed = {"group", "revision", "insert", "morph", "firstBin", "bins",
                    "includeSamples", "samples", "partials"}
@@ -1132,7 +1137,8 @@ class Client:
         caps = self.hello().get("capabilities", {}) if capabilities is None else capabilities
         tables = self.library("wavetable_status")["oscillators"] if caps.get("wavetableStatus") else []
         names = ["osc_%d_%s" % (i, k) for i in range(1, 4)
-                 for k in ("on", "level", "wave_frame")]
+                 for k in (("on", "level", "wave_frame", "frame_blend", "spectral_morph_type")
+                           if caps.get("frameBlend") else ("on", "level", "wave_frame"))]
         values = self.get_many(names)
         rows = []
         for i in range(1, 4):
