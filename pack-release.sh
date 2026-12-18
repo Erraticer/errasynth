@@ -40,36 +40,9 @@ else
   DIRTY=""
 fi
 
-# The binary now says which revision it was built from: CMake stamps it into
-# <build>/generated/erra_build_stamp.h at configure time and the SETUP page's
-# diagnostics export reports it. So a folder may only be labelled with a
-# revision the binary agrees with.
-#
-# The failure this catches is real and silent otherwise - commit, rebuild without
-# re-running configure, pack: the folder is named after the new commit and holds
-# the old one's code, and the diagnostics bundle a user sends back would confirm
-# the wrong revision.
-STAMP_HEADER="$(dirname "$ART")/../generated/erra_build_stamp.h"
-if [ -f "$STAMP_HEADER" ]; then
-  STAMPED=""
-  while IFS= read -r line; do
-    case "$line" in
-      '#define ERRA_GIT_COMMIT'*) STAMPED="${line#*\"}"; STAMPED="${STAMPED%%\"*}"; break ;;
-    esac
-  done < "$STAMP_HEADER"
-
-  if [ "$STAMPED" != "$HASH" ]; then
-    echo "REFUSING to pack: the built binaries say commit '${STAMPED:-?}'," >&2
-    echo "  but this release folder would be labelled '$HASH'." >&2
-    echo "  CMake writes that stamp at configure time, so re-run the configure" >&2
-    echo "  step (source '$SRC_TREE' into '$(dirname "$ART")/..') and build again." >&2
-    echo "  stamp file: $STAMP_HEADER" >&2
-    exit 1
-  fi
-else
-  echo "NOTE: no build stamp at $STAMP_HEADER - these artefacts predate it." >&2
-  echo "      Packing anyway; the next configure + build will start stamping." >&2
-fi
+# Validate the configure stamp before creating any release files.
+STAMP_HEADER="${ERRA_BUILD_TREE:-C:/osb}/generated/erra_build_stamp.h"
+"${ERRA_BRIDGE_PYTHON:-python}" -B -X utf8 "$SRC_TREE/tools/check_release.py" --build-dir "${ERRA_BUILD_TREE:-C:/osb}"
 
 # Which editor got built into these artefacts. Two builds of the same commit
 # differ only by this, so the folder has to say which one it is or the two are

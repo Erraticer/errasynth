@@ -58,7 +58,7 @@ juce::String ControlServer::handleIntrospect (const Json& request, const Json& e
         b["controls"] = (int) controls.size();
         b["engineParams"] = vital::Parameters::getNumParameters();
         b["protocol"] = 1;
-        b["capabilities"] = Json{{"callbackMeter", true}, {"strictBatch", true}, {"saveSnapshot", true}, {"analysisSegments", true}, {"wavetableStatus", true}, {"wavetableSearch", true},
+        b["capabilities"] = Json{{"parameterPrefixes", true}, {"callbackMeter", true}, {"strictBatch", true}, {"saveSnapshot", true}, {"analysisSegments", true}, {"wavetableStatus", true}, {"wavetableSearch", true},
                                  {"waveFrame", true}, {"harmonics", true}, {"waveRank", true}, {"lfoShape", true},
                                  {"listen", true}};
        #if ! ERRA_FX_ONLY
@@ -84,7 +84,7 @@ juce::String ControlServer::handleIntrospect (const Json& request, const Json& e
         Json b;
         b["commands"] = Json::array({
             Json{{"cmd", "hello|info"}, {"args", "token"}, {"does", "identity, port, preset, control count. Every request on a socket must carry \"token\" - the value in this instance's discovery card (%APPDATA%/ErraSynth/instances/<pid>*.json) - until that connection has been let in once; tools/errasynth_client.py reads the card for you, and the in-process AI page does not need it"}},
-            Json{{"cmd", "list"}, {"args", "prefix?, names?"}, {"does", "every control with range/units/enum labels/current value"}},
+            Json{{"cmd", "list"}, {"args", "prefix? or prefixes[1..8]?"}, {"does", "every control with range/units/enum labels/current value"}},
             Json{{"cmd", "get"}, {"args", "name | names[]"}, {"does", "read one or more"}},
             Json{{"cmd", "readout"}, {"args", "name"}, {"does", "diagnose why a driven read differs from its slider: raw, readout state, driven value"}},
             Json{{"cmd", "set"}, {"args", "name, value|label"}, {"does", "write one (clamped to its range)"}},

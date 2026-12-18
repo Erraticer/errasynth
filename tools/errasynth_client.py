@@ -96,6 +96,9 @@ class ErraSynthError(RuntimeError):
         super().__init__(message)
         self.code = code or "COMMAND_FAILED"
 
+    def as_dict(self):
+        return {"ok": False, "code": self.code, "error": str(self), **getattr(self, "details", {})}
+
     def as_text(self) -> str:
         return "[%s] %s" % (self.code, self)
 
@@ -337,15 +340,15 @@ def _port_cards() -> dict[int, list[tuple[str, int, float, str]]]:
     return by_port
 
 
-def token_for_port(port: int) -> str:
-    """The token the newest card naming this port publishes.
+def _matching_cards(cards, pid):
+    # A peer's housekeeping can touch an old card on a reused port.
+    # After hello, modification time alone cannot identify the live process.
+    return [card for card in cards if card[1] == pid] if pid else cards
 
-    Newest rather than any: a port has one listener, so only the latest card can
-    describe it. Empty when no card mentions the port, or when the card was
-    written by a build that predates the token - in which case the server does
-    not want one either.
-    """
-    cards = _port_cards().get(port) or []
+
+def token_for_port(port: int, pid: int | None = None) -> str:
+    """Resolve the current local registration, scoped to hello's PID when known."""
+    cards = _matching_cards(_port_cards().get(port, []), pid)
     if not cards:
         return ""
     return max(cards, key=lambda c: c[2])[3]
@@ -418,12 +421,8 @@ def card_count() -> int:
 def prune_cards() -> dict[str, int]:
     """Delete cards that cannot describe a live instance.
 
-    Every launch writes instances/<pid>.json and nothing removes it on exit, so
-    the folder gains a card per launch: this machine reached 3158 cards across
-    60 ports, and discovery paid a file read for every one of them before it
-    could probe anything. A card whose port answers nothing is stale; among the
-    cards that share a live port only the newest can be the live one, because a
-    port has a single listener.
+    A live port may have multiple registrations after an unclean exit.
+    Keep the confirmed owner's records. Without a PID preserve ambiguous cards.
 
     Returns {"removed": n, "kept": n}.
     """
@@ -450,9 +449,11 @@ def prune_cards() -> dict[str, int]:
     for port, info in replies:
         cards = sorted(by_port[port], key=lambda c: c[2], reverse=True)
         if info is not None:
-            # the newest card is the live one; a port has a single listener
-            doomed.extend(c[0] for c in cards[1:])
-            kept += 1
+            pid = info.get("pid")
+            owners = _matching_cards(cards, pid)
+            if pid and owners:
+                doomed.extend(c[0] for c in cards if c[1] != pid)
+            kept += len(owners or cards)
         else:
             # nothing answers, so these cards describe instances that are gone -
             # except a card written moments ago, which is what an instance still
@@ -690,6 +691,8 @@ class Client:
     def __init__(self, port: int = DEFAULT_PORT, token: str | None = None):
         self.port = port
         self.expected_instance_id = None
+        self._owner_pid = None
+        self._uses_registration = token is None
         #  The token the plugin publishes in its discovery card, looked up here
         #  rather than demanded from every caller: a port is the only handle a
         #  caller has, and the card is the only thing that maps port -> token.
@@ -714,7 +717,7 @@ class Client:
         one file read, and the retry works. That is cheaper than either giving
         up or requiring callers to reconnect by hand.
         """
-        fresh = token_for_port(self.port)
+        fresh = token_for_port(self.port, self._owner_pid)
         if fresh and fresh != self.token:
             self.token = fresh
             return True
@@ -774,6 +777,10 @@ class Client:
         where a version mismatch is caught before any tool acts on the reply.
         """
         info = self.call(cmd="hello")
+        pid = info.get("pid")
+        if self._uses_registration and pid and pid != self._owner_pid:
+            self._owner_pid = pid
+            self.token = token_for_port(self.port, pid)
         theirs = info.get("protocol")
         if isinstance(theirs, int) and theirs > PROTOCOL_VERSION:
             raise ErraSynthError(
@@ -788,6 +795,20 @@ class Client:
             req["prefix"] = prefix
         return self.call(**req)["params"]
 
+    def schema_groups(self, prefixes: list[str]) -> list[dict]:
+        """One read. Older engines ignore prefixes and send the full schema."""
+        if (not isinstance(prefixes, list) or not 1 <= len(prefixes) <= 8
+                or any(not isinstance(p, str) or not p.strip() for p in prefixes)):
+            raise ErraSynthError("Expected 1..8 nonempty prefixes", "BAD_ARGUMENT")
+        rows = self.call(cmd="list", prefixes=prefixes)["params"]
+        # Retain caller group order and the full original row for each first match.
+        selected = {}
+        for prefix in dict.fromkeys(prefixes):
+            for row in rows:
+                if row["name"].startswith(prefix):
+                    selected.setdefault(row["name"], row)
+        return list(selected.values())
+
     def get(self, name: str) -> float:
         return self.call(cmd="get", name=name)["value"]
 
@@ -801,16 +822,30 @@ class Client:
         return self.call(cmd="set", name=name, label=label)["value"]
 
     def set_many(self, values: dict, *, strict: bool = False) -> dict:
+        return self.batch_reply(values, strict=strict)["applied"]
+
+    def performance(self, action="read"):
+        if action not in ("read", "start", "stop"):
+            raise ErraSynthError("Use start, read or stop", "BAD_ARGUMENT")
+        if not self.hello().get("capabilities", {}).get("callbackMeter"):
+            raise ErraSynthError("This instance has no callback meter", "UNSUPPORTED")
+        return self.call(cmd="performance", action=action)
+
+    def batch_reply(self, values: dict, *, strict: bool = False) -> dict:
         """Strict batches preflight all values and never fall back to legacy writes."""
         if not isinstance(strict, bool):
             raise ErraSynthError("strict must be boolean", "BAD_ARGUMENT")
+        if strict and not self.hello().get("capabilities", {}).get("strictBatch"):
+            raise ErraSynthError("Strict batches unavailable. No controls written. Check strictBatch.", "UNSUPPORTED")
         result = self.call(cmd="setManyStrict" if strict else "setMany", values=values)
         if result.get("errors"):
             # Do not let an agent mistake a partial write for complete success.
-            raise ErraSynthError("setMany incomplete; read back before retrying: " +
-                                 json.dumps({"applied": result["applied"], "errors": result["errors"]}),
-                                 "PARTIAL_WRITE" if result["applied"] else "BAD_ARGUMENT")
-        return result["applied"]
+            details = {"applied": result["applied"], "errors": result["errors"]}
+            code = "PARTIAL_WRITE" if details["applied"] else "BAD_ARGUMENT"
+            error = ErraSynthError("Batch incomplete. Read back before retrying. " + json.dumps(details), code)
+            error.details = details
+            raise error
+        return result
 
     def reset(self, name: str | None = None, prefix: str | None = None) -> int:
         req = {"cmd": "reset"}

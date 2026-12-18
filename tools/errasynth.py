@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 import time
@@ -143,6 +144,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("setmany", parents=[common], help="write several controls, NAME=VALUE ...")
     p.add_argument("pairs", nargs="+")
+    p.add_argument("--strict", action="store_true", help="require strictBatch, validate all before writing")
+
+    p = sub.add_parser("performance", parents=[common], help="read callback timings (callbackMeter)")
+    p.add_argument("action", nargs="?", default="read", choices=["read", "start", "stop"],
+                   help="start resets timings, stop freezes them. Both require --port")
 
     p = sub.add_parser("reset", parents=[common], help="back to factory defaults")
     p.add_argument("--name")
@@ -372,6 +378,11 @@ def main(argv=None) -> int:
     args.human = getattr(args, "human", False)
     args.timeout = getattr(args, "timeout", 20.0)
 
+    if args.command == "performance" and args.action != "read" and not args.port:
+        error = osx.ErraSynthError("Pin the target with --port before starting or stopping measurement", "BAD_ARGUMENT")
+        emit(error.as_dict(), args.human, error.as_text())
+        return 2
+
     if args.command == "instances":
         live = osx.discover(clean_stale=args.clean)
         stale = [] if args.clean else osx.stale_cards()
@@ -395,15 +406,22 @@ def main(argv=None) -> int:
 
     try:
         client = osx.connect(port=args.port, pid=args.pid, index=args.index)
-    except osx.NotFound as e:
-        print(json.dumps({"ok": False, "code": e.code, "error": str(e)}))
+    except osx.ErraSynthError as e:
+        emit(e.as_dict(), args.human, e.as_text())
         return 2
 
     try:
         if args.command == "info":
             r = client.hello()
+            caps = r.get("capabilities", {})
+            guide = {}
+            if caps.get("strictBatch"):
+                guide["batch"] = "setmany --strict NAME=VALUE ..."
+            if caps.get("callbackMeter"):
+                guide["performance"] = "performance [read|start|stop] --port %d (start resets)" % client.port
+            r["cli"] = guide
             emit(r, args.human, "ErraSynth %s   pid %s   port %s   preset %s   %s controls"
-                 % (r.get("version"), r.get("pid"), r.get("port"), r.get("preset"), r.get("controls")))
+                 % (r.get("version"), r.get("pid"), r.get("port"), r.get("preset"), r.get("controls")) + "".join("\n" + v for v in guide.values()))
 
         elif args.command == "help":
             r = client.call(cmd="help")
@@ -508,16 +526,23 @@ def main(argv=None) -> int:
         elif args.command == "setmany":
             values = {}
             for pair in args.pairs:
-                if "=" not in pair:
-                    print(json.dumps({"ok": False, "error": "expected NAME=VALUE, got %r" % pair}))
-                    return 2
-                name, _, raw = pair.partition("=")
+                name, sep, raw = pair.partition("=")
+                if not sep or not name.strip() or not raw.strip() or (args.strict and name in values):
+                    raise osx.ErraSynthError("Expected distinct NAME=VALUE pairs, got %r" % pair, "BAD_ARGUMENT")
                 try:
-                    values[name] = float(raw)
+                    value = float(raw)
                 except ValueError:
-                    values[name] = raw
-            r = client.raw({"cmd": "setMany", "values": values})
-            emit(r, args.human, ", ".join("%s = %s" % (k, _fmt(v)) for k, v in r.get("applied", {}).items()))
+                    value = raw
+                else:
+                    if not math.isfinite(value):
+                        raise osx.ErraSynthError("Expected a finite value for " + name, "BAD_ARGUMENT")
+                values[name] = value
+            r = client.batch_reply(values, strict=args.strict)
+            emit(r, args.human, ", ".join("%s = %s" % (k, _fmt(v)) for k, v in r["applied"].items()))
+
+        elif args.command == "performance":
+            r = client.performance(args.action)
+            emit(r, args.human, json.dumps(r, indent=2))
 
         elif args.command == "reset":
             count = client.reset(args.name, args.prefix)
@@ -918,13 +943,7 @@ def main(argv=None) -> int:
                 return 3
 
     except osx.ErraSynthError as e:
-        # `code` is the machine-readable half; a script branches on it instead
-        # of matching words in `error`. --human gets the sentence alone.
-        if args.human:
-            print("error: %s" % e)
-        else:
-            print(json.dumps({"ok": False, "code": getattr(e, "code", "COMMAND_FAILED"),
-                              "error": str(e)}))
+        emit(e.as_dict(), args.human, e.as_text())
         return 3
     except (ConnectionError, OSError) as e:
         print(json.dumps({"ok": False, "error": "lost the connection to port %s: %s" % (client.port, e)}))

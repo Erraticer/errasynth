@@ -56,6 +56,8 @@ COVERAGE = {
     "readout":     (["readout"], ["readout"]),
     "set":         (["set_parameter"], ["set"]),
     "setMany":     (["set_parameters"], ["setmany"]),
+    "setManyStrict": (["set_parameters"], ["setmany"]),
+    "performance": (["performance"], ["performance"]),
     "reset":       (["reset_parameters"], ["reset"]),
     "undo|redo":   (["undo"], ["undo"]),
     "undoInfo":    (["undo"], ["undo"]),

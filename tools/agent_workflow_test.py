@@ -8,9 +8,33 @@ import sys
 import tempfile
 import time
 import wave
+from unittest.mock import patch
 
 import errasynth_client as es
 import errasynth_mcp as mcp
+
+
+def registration_cases():
+    # Simulate a peer touching an obsolete registration on the same port.
+    with tempfile.TemporaryDirectory() as tmp, patch.object(es, "instance_dirs", return_value=[tmp]):
+        current, stale = Path(tmp) / "11.json", Path(tmp) / "22.json"
+        for path, pid, stamp in ((current, 11, 100), (stale, 22, 200)):
+            path.write_text(json.dumps(dict(port=9876, pid=pid, token=f"fixture-{pid}")))
+            os.utime(path, (stamp, stamp))
+        with patch.object(es.Client, "call", return_value={"ok": True, "pid": 11}):
+            client = es.Client(9876)
+            client.hello()
+            assert client.token == "fixture-11"
+            assert not client._refresh_token()
+            explicit = es.Client(9876, token="explicit")
+            explicit.hello()
+            assert explicit.token == "explicit"
+        with patch.object(es, "_probe", return_value={"code": "TOO_MANY_CLIENTS"}):
+            assert es.prune_cards()["removed"] == 0
+        with patch.object(es, "_probe", return_value={"ok": True, "pid": 11}):
+            assert es.prune_cards()["removed"] == 1
+        assert current.exists() and not stale.exists()
+    print("PASS newer stale card, confirmed owner, explicit client and ambiguous cleanup")
 
 
 def compare_cases():
@@ -26,6 +50,14 @@ def compare_cases():
     assert mcp.compare_reports(ref, report(0, 0, "none"))["status"] == "no_signal"
     assert mcp.compare_reports(ref, report(0, 90, "mixed"))["status"] == "inconclusive"
     print("PASS A/B overlap, small gap, separated ranges, silence and intermittent signal")
+    assert mcp.feedback.digest({"a": 48000.0, "b": 0.125}) == mcp.feedback.digest({"b": 0.125, "a": 48000})
+    assert mcp.feedback.digest(0.125) != mcp.feedback.digest(0.125000000000001)
+    changed = report(-20, -18)
+    for row in (ref, changed):
+        row["metrics"]["sideToMidDb"] = row["metrics"].pop("centroidHz")
+    ref["metrics"]["sideToMidDb"] = dict(min=-120, max=-120, median=-120)
+    assert mcp.compare_reports(ref, changed)["metrics"]["sideToMidDb"]["status"] == "inconclusive"
+    print("PASS equivalent JSON numbers, precision and undefined stereo ratio")
 
 
 def legacy():
@@ -35,6 +67,15 @@ def legacy():
 
         def library(self, action, library, path):
             return {"tables": ["Wavetables/%03d.wav" % i for i in range(300)]}
+    # No call() on Old. Any attempt to send a fallback write fails this test.
+    for request in (lambda: es.Client.batch_reply(Old(), {"osc_1_wave_frame": 42}, strict=True),
+                    lambda: es.Client.performance(Old(), "start")):
+        try:
+            request()
+        except es.ErraSynthError as error:
+            assert error.code == "UNSUPPORTED"
+        else:
+            raise AssertionError("Missing capability was ignored")
     result = es.Client.wavetable_search(Old(), "299")
     assert result["total"] is None and result["truncated"] and result["count"] == 1
     assert "nextOffset" not in result
@@ -56,7 +97,61 @@ def legacy():
     print("PASS capped legacy search and write guards")
 
 
-def test(probe, server, query):
+def check_batch_surfaces(client, rpc, command):
+    target = "port:%d" % client.port
+    session = command + ["--session", str(client.port), client.hello()["instanceId"]]
+    cli = [sys.executable, "-B", str(Path(__file__).with_name("errasynth.py"))]
+    address = ["--port", str(client.port)]
+    env = dict(os.environ, PYTHONUTF8="1")
+    env.pop("ERRA_SYNTH_PORT", None)
+
+    def invoke(cmd, expected=0, payload=None):
+        proc = subprocess.run(cmd, input=json.dumps(payload), encoding="utf-8", env=env,
+                              capture_output=True, timeout=15)
+        assert proc.returncode == expected, (cmd, proc.stdout, proc.stderr)
+        return json.loads(proc.stdout)
+
+    guide = invoke(cli + ["info"] + address)["cli"]
+    assert "--strict" in guide["batch"] and "performance" in guide
+    assert invoke(cli + ["performance", "start"], 2)["code"] == "BAD_ARGUMENT"
+    assert not invoke(cli + ["performance"] + address)["enabled"]
+    assert invoke(cli + ["performance", "start"] + address)["enabled"]
+    try:
+        assert invoke(session + ["performance"])["enabled"]
+    finally:
+        assert not invoke(cli + ["performance", "stop"] + address)["enabled"]
+
+    name = "osc_1_wave_frame"
+    original = client.get(name)
+    value = 42 if original != 42 else 43
+    pairs = [f"{name}={value}", "zz_bad_control=1"]
+    values = {name: value, "zz_bad_control": 1}
+    def failures(strict):
+        flags = ["--strict"] if strict else []
+        args = dict(strict=strict, values=values)
+        yield invoke(cli + ["setmany"] + flags + pairs + address, 3)
+        yield invoke(session + ["set_parameters", "--stdin"], 2, args)
+        reply = rpc("tools/call", name="set_parameters", arguments=dict(instance=target, **args))
+        assert reply["isError"]
+        yield reply["structuredContent"]
+
+    before = client.undo("info")
+    for failure in failures(True):
+        assert failure["code"] == "BAD_ARGUMENT" and not failure["applied"] and failure["errors"], failure
+        assert client.get(name) == original and client.undo("info") == before
+    for failure in failures(False):
+        assert failure["code"] == "PARTIAL_WRITE" and failure["applied"][name] == value, failure
+        assert failure["errors"] and client.get(name) == value
+        client.set(name, original)
+    batch = cli + ["setmany", "--strict"] + address
+    for bad in ([pairs[0], pairs[0]], [name + "=NaN"]):
+        assert invoke(batch + bad, 3)["code"] == "BAD_ARGUMENT" and client.get(name) == original
+    assert invoke(batch + pairs[:1])["applied"][name] == value and client.get(name) == value
+    client.set(name, original)
+    print("PASS CLI, session and MCP batch errors, strict writes and callback timing")
+
+
+def test(probe, server, query, command):
     port = int(probe.stdout.readline().strip().split()[-1])
     target = "port:%d" % port
     c = es.Client(port)
@@ -72,6 +167,7 @@ def test(probe, server, query):
         return json.loads(result["content"][0]["text"])
 
     init = rpc("initialize")
+    assert init["serverInfo"]["version"] == mcp.SERVER_VERSION
     assert "wavetable" in init["instructions"] and "resources" in init["capabilities"]
     entries = rpc("resources/list")["resources"]
     assert {r["uri"] for r in entries} == set(mcp.GUIDES)
@@ -83,6 +179,22 @@ def test(probe, server, query):
     assert tools == set(mcp.SOUND_TOOLS) - {"listen"}
     status = call("get_status")
     assert status["target"] == target and status["guide"]["tableReadback"]
+    assert "design" not in status
+    prefixes = ["osc_1_", "filter_1_", "lfo_1_", "osc_1_wave_"]
+    all_rows = call("list_parameters")["parameters"]
+    grouped = call("list_parameters", prefixes=prefixes)["parameters"]
+    expected = {r["name"]: r for r in all_rows if r["name"].startswith(tuple(prefixes))}
+    assert len(grouped) == len(expected) and {r["name"]: r for r in grouped} == expected
+    assert "osc_1_wave_frame" in expected
+    assert grouped == list({r["name"]: r for p in prefixes for r in all_rows if r["name"].startswith(p)}.values())
+    if status["capabilities"].get("parameterPrefixes"):
+        reply = c.call(cmd="list", prefixes=prefixes)
+        assert reply["count"] == len(expected) and reply["params"] == list(expected.values())
+        for invalid in ([], [""], [1], ["osc_"] * 9):
+            assert c.raw(dict(cmd="list", prefixes=invalid)).get("code") == "BAD_ARGUMENT"
+        assert c.raw(dict(cmd="list", prefix="osc_", prefixes=prefixes)).get("code") == "BAD_ARGUMENT"
+        print("PASS grouped wire query, ordering and invalid prefixes")
+    print("PASS exact parameter metadata and values", len(grouped), "of", len(all_rows))
     discovery = call("list_instances")
     if discovery["count"] == 1:
         assert discovery["state"] == "ready", discovery
@@ -120,6 +232,7 @@ def test(probe, server, query):
         assert result["windowLoadPct"]["p99"] <= result["peakLoadPct"]
         assert not result["midiBufferMoves"]
         print("PASS per-instance MCP callback meter")
+        check_batch_surfaces(c, rpc, command)
     assert c.hello()["capabilities"]["isolatedAnalysis"]
     isolated = call("analyze_preset", seconds=0.6, note=45, repeats=3, isolated=True)
     assert isolated["renderer"] == "isolated" and isolated["bpm"] == 120
@@ -133,6 +246,47 @@ def test(probe, server, query):
     reject("analyze_preset", compareTo=measured)
     reject("analyze_preset", compareTo=isolated, path="never-import")
     print("PASS isolated MCP repeat analysis and A/B guards")
+    reject("analyze_preset", trackChanges=True, repeats=1, isolated=True)
+    reject("analyze_preset", trackChanges=True, repeats=3)
+    reject("analyze_preset", compareTo=isolated, directions={"taste": "higher"})
+    reject("analyze_preset", compareTo=isolated, trackChanges=True)
+    tracking = call("analyze_preset", isolated=True, seconds=.6, repeats=3, trackChanges=True)
+    reject("analyze_preset", compareTo=dict(tracking, reportId="stale"))
+    assert tracking["patchState"]["controlCount"] == len(all_rows)
+    level = c.get("osc_1_level")
+    try:
+        c.set("osc_1_level", 0.2)
+        quiet = call("analyze_preset", compareTo=tracking, directions={"rmsDb": "lower"})
+        diff = quiet["comparison"]["changes"]
+        assert diff["parameters"]["osc_1_level"] == {"before": level, "after": c.get("osc_1_level")}
+        assert quiet["comparison"]["directions"]["rmsDb"]["outcome"] == "matched"
+        c.set("osc_1_level", 0)
+        silent = call("analyze_preset", compareTo=quiet, directions={"rmsDb": "lower"})
+        assert silent["comparison"]["status"] == "no_signal"
+        assert silent["comparison"]["directions"]["rmsDb"]["outcome"] == "inconclusive"
+    finally:
+        c.set("osc_1_level", level)
+    restored = call("analyze_preset", compareTo=quiet, directions={"rmsDb": "lower"})
+    assert restored["comparison"]["changes"]["parameters"]["osc_1_level"]["after"] == level
+    assert restored["comparison"]["directions"]["rmsDb"]["outcome"] == "opposite"
+    print("PASS tracked control precision, return to default, chained reports and silence")
+    # Simulate a competing edit immediately after the warmup on the disposable probe.
+    analyze = c.analyze
+    def concurrent_edit(**kwargs):
+        result = analyze(**kwargs)
+        c.set("osc_1_level", .3)
+        return result
+    try:
+        with patch.object(mcp, "get_client", return_value=c), patch.object(c, "analyze", concurrent_edit):
+            try:
+                mcp.tool_analyze_preset(dict(isolated=True, seconds=.3, repeats=3, trackChanges=True))
+            except es.ErraSynthError as error:
+                assert error.code == "PATCH_BUSY", error
+            else:
+                raise AssertionError("A mid-analysis edit went undetected")
+    finally:
+        c.set("osc_1_level", level)
+    print("PASS rejected an edit during measurement")
     long = call("analyze_preset", seconds=14.25, note=45, repeats=1, isolated=True)
     segments = long["segments"]
     assert len(segments) == 15 and segments[-1]["frames"] == 12000
@@ -275,7 +429,26 @@ def test(probe, server, query):
         assert call("wavetable")["oscillators"][1:] == before[1:]
         call("connect_modulation", source="lfo_1", destination="osc_1_wave_frame", amount=0.2)
         assert call("get_status")["routes"] > status["routes"]
-        print("PASS load, repeat, sibling isolation, LFO routing")
+        call("connect_modulation", source="lfo_1", destination="filter_1_cutoff", amount=0.1)
+        routes = c.mod_list()
+        # Mod edits commit after the processor's 150 ms quiet period.
+        time.sleep(0.4)
+        undo = c.undo("info")
+        state = call("get_status", design=True)
+        design = state["design"]
+        assert design["connections"] == routes and state["routes"] == len(routes)
+        assert {"osc_1_wave_frame", "filter_1_cutoff"} <= set(design["sharedSources"]["lfo_1"])
+        assert state["oscillators"] == c.oscillator_status()
+        path = design["signalPath"]
+        for name, dest in path["destinations"].items():
+            row = c.call(cmd="get", name=name)
+            assert dest["value"] == row["value"] and dest["label"] == row["labels"][int(row["value"])]
+        assert path["filters"] == c.get_many(list(path["filters"]))
+        time.sleep(0.4)  # Detect an unintended deferred edit from design reads too.
+        after = c.undo("info")
+        assert undo == after, (undo, after)
+        assert routes == c.mod_list(), (routes, c.mod_list())
+        print("PASS load, repeat, sibling isolation, LFO routing and read-only design context")
     with tempfile.TemporaryDirectory() as tmp:
         for active in (False, True):
             if active:
@@ -301,6 +474,7 @@ if __name__ == "__main__":
     parser.add_argument("--bridge", help="test the packaged Windows server instead of the source script")
     args = parser.parse_args()
     legacy()
+    registration_cases()
     compare_cases()
     env = dict(os.environ, ERRASYNTH_HEARING="0", ERRASYNTH_PROFILE="sound", PYTHONUTF8="1")
     probe = subprocess.Popen([args.probe], stdout=subprocess.PIPE, text=True)
@@ -311,7 +485,7 @@ if __name__ == "__main__":
         server = subprocess.Popen(command, stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, env=env, encoding="utf-8")
         try:
-            test(probe, server, args.query)
+            test(probe, server, args.query, command)
         finally:
             server.stdin.close()
             server.wait(timeout=10)

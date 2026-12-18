@@ -62,6 +62,10 @@ fi
 # file at a time; the synth's `Standalone\*` glob hid it by matching nothing.
 REL="$(cd "$REL" && pwd)"
 
+CHECK_ARGS=(--package "$REL")
+if [ "$WANT_SYNTH" = 0 ]; then CHECK_ARGS+=(--fx-only); fi
+"${ERRA_BRIDGE_PYTHON:-python}" -B -X utf8 "$ROOT/tools/check_release.py" "${CHECK_ARGS[@]}"
+
 # Refuse a payload that predates the bundle change. An older release shipped
 # VST3 as a bare file, and installing that would drop the factory Modules/ into
 # Common Files\VST3 - a folder shared with every other vendor on the machine.

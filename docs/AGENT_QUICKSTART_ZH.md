@@ -13,11 +13,21 @@ MCP 先用 `list_instances()`。命令行先用 `ErraSynthBridge.exe --discover`
 
 仅当 capabilities.strictBatch 为 true 时使用 set_parameters(strict=true, values=...)。严格写入失败后先读回，不能自动降级成部分写入。波表先读 wave_frame 再预览，修改时带上 revision。试听和测量分开描述。
 
+## Bridge 1.9.5 与 0.4.9 分组读取
+
+用 `list_parameters` 传 `{"prefixes":["osc_1_","osc_2_","filter_1_","env_1_"]}`。支持 1 到 8 个非空前缀，不与 prefix 混用。返回顺序按分组排列，重叠项只出现一次。支持 parameterPrefixes 的引擎只需一次读取，旧版 0.4.8 在客户端筛选。需要全部定义时省略前缀。多实例先核对预设并绑定目标，实例重启后重新发现。
+
+## Bridge 1.9.3 导出真实试听
+
+绑定会话和 sound 配置均可调用 `export_result`。离线渲染一个音符时会暂停实例音频，避开录音和演出。用全新路径一次写出 WAV、预设及 .match.json。示例输入为 `{"wav":"C:/.../Demo.wav","preset":"C:/.../Demo.errasynth","note":48,"velocity":0.8,"seconds":8}`。替换为实际路径，不传 preset 时默认 .vital。无需开启 listen。导出文件不代表模型已经听过。需要真实和弦时应另行录制，不能把外部重建当作实机试听。
+
 ## Bridge 1.8.2 性能监测
 
 Windows 合成器安装版可在 AgentBridge 目录用 PowerShell 7 运行 `./monitor_errasynth.ps1 -Seconds 30`。多实例时追加 `-Port 实际端口`。
 
 在 --discover 返回 callbackMeter=true 后，核对实例。命令行使用已绑定会话追加 `--monitor 30`，一秒刷新一次，30 秒结束时停止本次监测并输出 JSON。支持 1 到 3600 秒。已有监测运行时不会重置它。若进程被强制关闭，可重新连接同一实例并手动 stop。
+
+源码 CLI（开发版 0.4.9 起）可用 `python tools/errasynth.py info --port PORT` 查看该实例支持的调用示例。将 PORT 替换为目标端口。用 `setmany --strict osc_1_wave_frame=64 osc_2_wave_frame=32 --port PORT` 做严格批量写入。省略 --strict 时可能部分成功，遇到 PARTIAL_WRITE 先核对 applied 和 errors，再读回参数。用 `performance --port PORT` 只读报告，明确需要测量时才使用 `performance start --port PORT` 和 `performance stop --port PORT`。
 
 MCP 使用 performance(instance=T, action="start") 开始新一轮并清零，read 读取，stop 停止并保留结果。仅在用户要求测量时开启。保持音频设备或宿主播放引擎运行，blocks 为零表示尚未收到回调。
 
@@ -64,6 +74,29 @@ VIEW GUIDE 可直接查看本指南。EXPORT SKILL 把 errasynth/SKILL.md 导出
 
 watch 看参数，analyze_preset 测离线单音，listen 收实时插件输出。仅当工具已提供且模型能处理音频时使用 listen。文本模型报告测量值，不声称听过。试听后由用户决定是否保留。保存前后都要核对波表和调制。
 
+## 音色设计决策
+
+先区分保留原音色做变体和从零设计。已确认实例后，若要改动波表、滤波或调制，用 MCP 的 `get_status(design=true, instance=T)`。Bridge 1.9.1 起，在已绑定会话后追加 `--guide design` 可读本节，追加 `get_status --stdin` 并输入 `{"design":true}` 可读设计状态。旧版用 get_status 加 list_modulation_connections 和分组参数查询。替换前保存快照，另存节奏和效果架。不要用 reset 代替完整初始化。
+
+### 先判断需要什么信息
+
+- 已有首次返回的 patch 时，先用它核对实例、预设、各振荡器的波表身份、帧数、开关、音量和基础帧位置。涉及共享调制、实例切换或用户同时编辑时重新读取。检查 unavailable，读取失败不能当作零条路由。
+- 用 `list_parameters` 输入 `{"prefixes":["osc_1_","filter_1_","lfo_1_"]}` 获取相关组的完整参数说明。根据实际路由补查包络、其他振荡器、效果等。未知音色需要全面排查时，可以无前缀读取全部参数。不要用 names_only 猜测范围和枚举。
+- 核对已知值用 `get_parameter` 输入 `{"names":["osc_1_level","osc_1_wave_frame"]}`。需完整定义时传单个 name。不要沿用修改前的数值或 revision。
+
+### 选择波表路线
+
+- 人声、粗糙纹理、复杂 Growl 可先检索素材。rank=moving 可找变化明显的候选，但频谱排序无法判断风格匹配。按返回路径载入，核对 renderId 和帧数。
+- 要控制基频和各次谐波，可用 harmonics 生成，配合 endHarmonics 构建过渡。低频需要稳定时，可比较保留现有基音和独立低频层两种方案，检查叠加后的峰值与相位影响。
+- 保留已有质感、只改变局部过渡时，优先 wave_frame get、preview、set。需要原始样点时用 includeSamples=true。单帧表无法靠扫描产生帧间变化。Morph 影响整组，修改前检查其他关键帧。
+- 慢速 Pad 可先选多帧材料，再决定是改变源帧还是调制扫描轨迹。以上是可选路线，按用户的声音目标选择。
+
+### 理解信号路径与联动
+
+design.signalPath 给出振荡器目标和两个滤波器的开关、互相输入设置。目标指向关闭的滤波器不代表静音。design.connections 保留完整的调制连接。design.sharedSources 列出连到多个目标的源，包括旁路连接。比如同一个 lfo_1 同时控制帧位置和截止频率，只想改变扫描深度时应优先调整对应连接，不要改动整条 LFO 曲线。
+
+逐条核对 active、bypass、amount、bipolar 和 stereo。基础帧位置和调制深度无法证明实际运动范围。修改后检查目标参数、路由、波表身份和未涉及的层。用相同演奏条件比较，慢变化按反馈指南做长音分析。听感由试听确认。
+
 ## 先试这条波表路径
 
 以下是 MCP 调用示意。T 表示选中实例的 target。写入步骤只在已确认、已备份的目标上执行。查询词是文件路径片段，不是语义搜索。
@@ -87,7 +120,7 @@ analyze_preset(note=33, velocity=0.8, seconds=2, instance=T)
 
 ## 按频谱选波表，或直接生成
 
-以下功能需要配套的 0.4.6 开发版插件和 MCP 服务。先看 get_status 返回的能力和提示。缺少 waveRank 时按路径搜索，缺少 harmonics 或 lfoShape 时跳过对应操作。T 为已确认的 port:端口号。
+以下功能自 0.4.6 起提供，需要配套的插件和 MCP 服务。先看 get_status 返回的能力和提示。缺少 waveRank 时按路径搜索，缺少 harmonics 或 lfoShape 时跳过对应操作。T 为已确认的 port:端口号。
 
 ~~~text
 wavetable(action="search", rank="moving", limit=5, instance=T)
@@ -128,6 +161,15 @@ wave_frame(instance=T, oscillator=1, position=128)
 - 波形读数取自处理器和归一化之前。用 wavetable 的 status 核对最终 renderId，再用 analyze_preset 检查音频输出。
 
 ## 没有听觉能力时如何使用反馈
+
+### Bridge 1.9.2 的修改前后对照
+
+1. 在已绑定的同一实例上，修改前给 `analyze_preset` 传 `{"isolated":true,"repeats":3,"note":45,"seconds":2,"trackChanges":true}`，保存完整 JSON 报告 A。必须是当前音色，不能传 path。每次对照都排除用户效果架。跟踪会额外读取两次完整参数表，按需开启。
+2. 修改后把 A 作为对象传入 `compareTo`。例如目标是提高频谱重心，可同时传 `"directions":{"centroidHz":"higher"}`。不要手抄、四舍五入或删改报告字段。Bridge 会话可分别用 --stdin 或 --file 传入请求，跨进程无须保存服务器状态。旧报告只能比较原有测量值。
+3. 查看 comparison.changes 中的 parameters、wavetables、routesBySlot。它们对应基础参数、渲染后的波表身份、按槽编号的调制连接。null 表示该侧没有此连接。恢复默认值也会显示。patchState 仅存偏离默认值的参数及默认表摘要，不降低精度。测量起止状态不一致时先等编辑结束，再重新测量。
+4. 查看 comparison.signal 和 metrics。directions 只判断用户明确指定的数值方向，higher 或 lower。matched 表示方向符合，opposite 表示反向，inconclusive 表示证据不足。rmsDb 是稳定段电平，不能等同于感知响度。crest 是峰均幅度比。静音、间歇信号和重叠区间不能证明达到了目标。
+5. 不把同时发生的变化说成因果关系。读取是分步的，不能捕捉期间改动后又恢复的状态。LFO 曲线点、采样内容、节奏及用户效果架未纳入此差异表。主观要求仍需同条件试听；无听觉能力时交给用户确认。
+
 
 一级核对状态和路由。二级用 analyze_preset(note=45, velocity=0.8, seconds=2, repeats=3, instance=T) 测量。repeats 支持 3 或 5 次，单次最长 5 秒，额外丢弃一次预热，返回各项的最小值、中位数和最大值。省略 repeats 保持原始单次读数。比较两组范围，重叠时谨慎下结论。
 

@@ -145,6 +145,55 @@ re-export shims, so scripts and MCP configs written against them keep working:
 `tools/opensynth.py`, `tools/opensynth_client.py`, `tools/opensynth_mcp.py`. The
 implementation is the `errasynth_*` modules; put the new names in anything new.
 
+## Release checks
+
+Run these offline from the repository root with Python 3 (or set
+`ERRA_BRIDGE_PYTHON` for the two Git Bash packers).
+
+```sh
+python -B -X utf8 tools/check_release.py
+python -B -X utf8 tools/test_check_release.py
+```
+
+The development version follows CMake. Update `docs/product_facts.json`
+and the development fields in `docs/PRODUCT_BRIEF.md` together. The public
+fields follow `site/facts.json`, `site/version.json` and `latest.json` until
+the next release goes public. Keep the brief's version labels stable.
+The offline check also runs `check_surface.py` against the source.
+
+* `pack-release.sh` runs the offline check with `--build-dir` before copying
+  files. A missing configure stamp or a version or HEAD mismatch requires
+  a fresh CMake configure and rebuild.
+* `pack-installer.sh` runs it with `--package` before invoking Inno Setup.
+  The folder name and VERSION.txt must agree on version, commit and dirty
+  marker. FX-only builds skip the Bridge file check.
+* Before publishing, run the Windows probes with a matching build and
+  unpacked release folder. Smoke mode compares the stamp to the package
+  commit so the pair can be retested after a website commit. It still
+  requires the current CMake version. The stamp identifies the configure
+  step and cannot prove that every binary was rebuilt.
+
+```sh
+python -B -X utf8 tools/check_release.py --build-dir "$BUILD" --package "$REL" --smoke
+```
+
+After the GitHub release and website deployment, run the online check
+manually. Point ASSETS at a folder holding both installers, both source
+archives and SHA256SUMS.txt. Omit `--downloads "$ASSETS"` to check GitHub
+metadata and both update feeds without comparing local SHA-256 digests.
+
+```sh
+python -B -X utf8 tools/check_release.py --published --downloads "$ASSETS"
+```
+
+### Grouped control reads
+
+Bridge 1.9.5 sends one list request with up to eight prefixes.
+ErraSynth 0.4.9 advertises `parameterPrefixes` and filters on the engine
+side. Version 0.4.8 ignores the new field and returns all rows. The
+client selects matching rows in group order in both cases. Values,
+metadata and the unfiltered query are unchanged.
+
 ## Testing external control
 
 Build ErraAgentProbe, then run python tools/agent_workflow_test.py PATH_TO_PROBE
@@ -175,12 +224,31 @@ osc_1_wave_frame and check the route. Search returns at most 8 items by
 default. Follow nextOffset and treat a null total as unknown on older builds.
 
 
-`tools/errasynth_mcp.py` exposes the same thing as 39 registered tools, so an MCP-capable
-agent can call them directly instead of shelling out. The list below is the whole
-registry — it said 18 for two releases after the count had grown, which is the same
-kind of drift that makes an agent skip a tool it was never told about.
-`tools/check_surface.py` compares this registry, the CLI subcommands and the
-plugin's own `help` table, so the drift now fails a check instead of a release.
+`tools/errasynth_mcp.py` lets an MCP client call the synth directly. Query
+`tools/list` for the tools available in the active profile. For example,
+`set_parameters(strict=true)` validates a batch and `performance` measures
+callback budgets. The Python CLI's `info` returns available commands in
+`cli`. Use `setmany --strict` when `capabilities.strictBatch` is true.
+A rejected strict request never falls back to legacy writes. Default
+`setmany` still applies valid entries individually. On partial success it
+now exits 3 with `PARTIAL_WRITE`, `applied` and `errors`. Read back before
+retrying. MCP includes these fields in structuredContent.
+
+```sh
+python tools/errasynth.py info --port "$PORT"
+python tools/errasynth.py setmany --strict osc_1_wave_frame=64 osc_2_wave_frame=32 --port "$PORT"
+python tools/errasynth.py performance --port "$PORT"
+```
+
+With `callbackMeter`, `performance` defaults to read. Only when requested,
+use `performance start --port "$PORT"` to reset and start timing and
+`performance stop --port "$PORT"` to freeze the report. An explicit
+`ERRA_SYNTH_PORT` also pins the target. Timing covers audio callbacks,
+not overall CPU usage.
+
+
+`tools/check_surface.py` compares the registry, CLI subcommands and plugin
+help table. It checks declarations. The probe tests verify runtime behavior.
 `listen` is **not listed by default**: it appears in `tools/list`
 only when the server is started with `ERRASYNTH_HEARING=1` (see the hearing loop below).
 

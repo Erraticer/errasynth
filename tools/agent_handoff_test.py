@@ -39,6 +39,14 @@ def test(probe):
         start = run()
         assert start["connected"] and start["instanceId"] == identity and "listen" not in start["tools"]
         assert "wave_frame" in run("--guide", "frames")["guide"]
+        assert "design.sharedSources" in run("--guide", "design")["guide"]
+        assert "design" in run("--describe", "get_status")["inputSchema"]["properties"]
+        assert "design" in start["patch"]["shortcuts"]
+        detail = run("get_status", data={"design": True})
+        assert detail["routes"] == len(detail["design"]["connections"])
+        assert len(detail["design"]["signalPath"]["destinations"]) == 3
+        assert run("get_status", data={"design": "false"}, fail=True)["code"] == "BAD_ARGUMENT"
+        print("PASS session design guide, schema, routing and boolean validation")
         assert run("--describe", "wavetable")["name"] == "wavetable"
         assert "Pad" in run("--help")["styles"] and "exit code 0" in run("--help")["usage"]
         assert "without an ok" in run("--describe", "set_parameters")["description"]
@@ -64,10 +72,13 @@ def test(probe):
         second = subprocess.Popen([probe], stdout=subprocess.PIPE, text=True, env=env)
         second_port = int(second.stdout.readline().split()[-1])
         assert second_port != int(port)
+        # PORT is printed before the probe enters its dispatch loop.
+        with es.Client(second_port) as ready:
+            assert ready.hello()["pid"] == second.pid
         found = subprocess.run([bridge, "--discover"], capture_output=True, text=True,
                                encoding="utf-8", env=env, timeout=15, check=True)
         response = json.loads(found.stdout)
-        assert response["state"] == "choose" and "patch" not in response
+        assert response["state"] == "choose" and "patch" not in response, (response["state"], response["count"])
         instances = response["instances"]
         assert {int(port), second_port} <= {i["port"] for i in instances}
         assert any(i["port"] == int(port) and i["instanceId"] == identity for i in instances)
@@ -102,9 +113,31 @@ def test(probe):
                 raise AssertionError("server accepted stale instance")
         assert run("get_status")["oscillators"] == before
         print("PASS stale handoff, alternate target and capture refused without mutation")
+        baseline = run("analyze_preset", data=dict(isolated=True, repeats=3, seconds=.6, trackChanges=True))
         assert run("wavetable", data=patch)["renderChanged"]
         run("connect_modulation", data=dict(source="lfo_1", destination="osc_1_wave_frame", amount=.2))
+        measured = run("analyze_preset", data=dict(compareTo=baseline, directions={"centroidHz": "higher"}))
+        delta = measured["comparison"]["changes"]
+        assert set(delta["wavetables"]) == {"1"}
+        assert delta["wavetables"]["1"]["before"]["renderId"] == before[0]["renderId"]
+        assert any(not item["before"] and item["after"]["source"] == "lfo_1"
+                   for item in delta["routesBySlot"].values())
+        assert measured["comparison"]["directions"]["centroidHz"]["requested"] == "higher"
+        print("PASS cross-process tracked wavetable and modulation comparison")
+        assert "export_result" in start["tools"]
+        assert "repeats" not in run("--describe", "export_result")["inputSchema"]["properties"]
         with tempfile.TemporaryDirectory() as temp:
+            demo = Path(temp) / "原生 demo.wav"
+            render = dict(wav=str(demo), preset=str(demo.with_suffix(".errasynth")), seconds=.6)
+            run("export_result", data=dict(render, overwrite="false"), fail=True)
+            assert not demo.exists()
+            assert run("export_result", data=render)["ok"]
+            assert demo.with_suffix(".errasynth").is_file() and demo.with_suffix(".match.json").is_file()
+            original = demo.read_bytes()
+            assert original[:4] == b"RIFF" and len(original) > 1024
+            run("export_result", data=render, fail=True)
+            assert demo.read_bytes() == original
+            print("PASS pinned offline WAV, native preset, sidecar and overwrite refusal")
             path = str(Path(temp) / "试音 one.errasynth")
             request = Path(temp) / "request.json"
             request.write_text(json.dumps({"path": path}, ensure_ascii=False), encoding="utf-8-sig")

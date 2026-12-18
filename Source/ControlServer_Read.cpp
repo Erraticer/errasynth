@@ -39,11 +39,36 @@ juce::String ControlServer::handleRead (const Json& request, const Json& envelop
     if (cmd == "list" || cmd == "schema")
     {
         const juce::String prefix = juce::String (request.value ("prefix", std::string()));
+        juce::StringArray prefixes;
+        if (request.count ("prefixes"))
+        {
+            const auto& groups = request["prefixes"];
+            if (request.count ("prefix") || ! groups.is_array() || groups.empty() || groups.size() > 8)
+                return fail ("use 1..8 prefixes instead of prefix", "BAD_ARGUMENT");
+            for (const auto& group : groups)
+            {
+                if (! group.is_string())
+                    return fail ("prefixes must be strings", "BAD_ARGUMENT");
+                const juce::String part (group.get<std::string>());
+                if (part.trim().isEmpty())
+                    return fail ("empty parameter prefix", "BAD_ARGUMENT");
+                prefixes.addIfNotAlreadyThere (part);
+            }
+        }
+        else if (prefix.isNotEmpty())
+            prefixes.add (prefix);
+
         Json params = Json::array();
         for (auto& c : controlsOf (processor))
         {
-            if (prefix.isNotEmpty() && ! juce::String (c.first).startsWith (prefix))
-                continue;
+            if (! prefixes.isEmpty())
+            {
+                const juce::String name (c.first);
+                bool matched = false;
+                for (const auto& part : prefixes)
+                    if (name.startsWith (part)) { matched = true; break; }
+                if (! matched) continue;
+            }
             params.push_back (describe (processor, c.first));
         }
         Json b;
