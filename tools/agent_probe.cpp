@@ -54,6 +54,181 @@ int main (int argc, char** argv)
             || p->getUserModuleChain()->addModule (std::move (host)) < 0) return 5;
     }
    #if JUCE_WINDOWS
+    if ((argc == 2 || argc == 3) && juce::String (argv[1]) == "--wave-chain")
+    {
+        namespace chain = osui::wavechain;
+        using Factory = WavetableComponentFactory;
+        auto creator = [&] { return p->engine().getWavetableCreator (0); };
+        auto state = [&] { return creator()->stateToJson(); };
+        auto wait = [] (int ms) { juce::MessageManager::getInstance()->runDispatchLoopUntil (ms); };
+        osui::WavetableEditorPage page (*p, 0);
+        page.setSize (1140, 701);
+        page.syncFromEngine();
+        auto click = [&] (float x, float y, bool right = false) {
+            const juce::Point<float> pt (x, y);
+            auto now = juce::Time::getCurrentTime();
+            juce::MouseEvent e (juce::Desktop::getInstance().getMainMouseSource(), pt,
+                right ? juce::ModifierKeys::rightButtonModifier : juce::ModifierKeys::leftButtonModifier,
+                0, 0, 0, 0, 0, &page, &page, now, pt, now, 1, false);
+            page.mouseDown (e);
+        };
+        auto choose = [&] (int action) {
+            auto* popup = juce::Component::getCurrentlyModalComponent();
+            if (! popup) return false;
+            popup->exitModalState (action);
+            wait (400);
+            page.syncFromEngine();
+            return true;
+        };
+        auto spectrum = [&] {
+            auto image = page.createComponentSnapshot ({ 10, 404, 1120, 138 });
+            juce::MemoryOutputStream bytes;
+            juce::PNGImageFormat().writeImageToStream (image, bytes);
+            return bytes.getMemoryBlock();
+        };
+        const auto originalSpectrum = spectrum();
+        const auto initial = state();
+        const auto sibling = p->engine().getWavetableCreator (1)->stateToJson();
+        if (chain::allowed (*creator(), {0, 0, 0}, chain::remove)) return 20;
+        click (70, 688);
+        if (! choose (chain::addFirst) || creator()->getGroup (0)->numComponents() != 2) return 21;
+        auto first = state();
+        if (! p->undo()) return 22;
+        wait (400);
+        page.syncFromEngine();
+        if (state() != initial || ! p->redo()) return 23;
+        wait (400);
+        page.syncFromEngine();
+        if (state() != first) return 24;
+        click (80, 600, true);
+        if (! choose (chain::presetFirst + 2) || state() == first) return 25;
+        auto adjust = [&] (int type) {
+            auto* panel = page.findChildWithID ("modifier");
+            if (! panel || ! panel->isVisible()) return false;
+            for (int i = 0; i < 2; ++i)
+            {
+                auto* s = dynamic_cast<juce::Slider*> (panel->findChildWithID ("value" + juce::String (i)));
+                if (! s || s->isVisible() != (i == 0 || type != 4)) return false;
+                if (! s->isVisible()) continue;
+                auto old = state();
+                auto now = juce::Time::getCurrentTime();
+                auto event = [&] (float x) {
+                    return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), { x, 14 },
+                        juce::ModifierKeys::leftButtonModifier, 0, 0, 0, 0, 0, s, s, now, { 15, 14 }, now, 1, true);
+                };
+                s->mouseDown (event (15));
+                const float end = (s->getWidth() - 62) * (i ? 0.72f : 0.32f);
+                s->mouseDrag (event (end));
+                page.syncFromEngine();
+                if (state() != old) return false;
+                s->mouseUp (event (end));
+                if (state() == old) return false;
+                if (! type && ! i)
+                {
+                    if (! p->undo()) return false;
+                    wait (400);
+                    page.syncFromEngine();
+                    if (state() != old || ! p->redo()) return false;
+                    wait (400);
+                    page.syncFromEngine();
+                    if (state() == old) return false;
+                }
+            }
+            for (int i = 0; i < 2; ++i)
+            {
+                auto* button = dynamic_cast<juce::TextButton*> (panel->findChildWithID ("mode" + juce::String (i)));
+                const bool expected = type == 2 || type == 5 || (! i && type < 2);
+                if (! button || button->isVisible() != expected) return false;
+                if (! expected) continue;
+                auto old = state();
+                button->onClick();
+                if (state() == old) return false;
+            }
+            return true;
+        };
+        if (! adjust (0)) return 50;
+        // A competing edit must win over the unfinished slider gesture.
+        auto* panel = page.findChildWithID ("modifier");
+        auto* draft = dynamic_cast<juce::Slider*> (panel->findChildWithID ("value0"));
+        if (! draft) return 56;
+        draft->onDragStart();
+        draft->setValue (12.5, juce::dontSendNotification);
+        chain::Target competing {0, 1, 0};
+        if (! chain::apply (*p, *creator(), competing, chain::presetFirst)) return 57;
+        const auto external = state();
+        page.syncFromEngine();
+        draft->onDragEnd();
+        if (state() != external || std::abs (draft->getValue() - 45.0) > 0.001) return 58;
+        auto modifiedSpectrum = spectrum();
+        click (80, 578);
+        if (spectrum() != originalSpectrum || modifiedSpectrum == originalSpectrum) return 40;
+        click (236, 600);
+        if (! choose (chain::duplicate) || creator()->getGroup (0)->numComponents() != 3) return 26;
+        click (236, 622);
+        if (! choose (chain::remove) || creator()->getGroup (0)->numComponents() != 2) return 27;
+        for (int i = 1; i < Factory::numModifierTypes(); ++i)
+        {
+            click (70, 688);
+            if (! choose (chain::addFirst + i)) return 28;
+            auto* g = creator()->getGroup (0);
+            if (g->numComponents() != i + 2 || g->getComponent (i + 1)->getType() != Factory::getModifierType (i)) return 29;
+            if (! adjust (i)) return 50 + i;
+        }
+        if (chain::allowed (*creator(), {0, 1, 0}, chain::moveUp)) return 30;
+        click (80, 644, true);
+        if (! choose (chain::moveUp) || creator()->getGroup (0)->getComponent (5)->getType() != Factory::kWaveWarp) return 31;
+        click (80, 622, true);
+        if (! choose (chain::moveDown) || creator()->getGroup (0)->getComponent (6)->getType() != Factory::kWaveWarp) return 32;
+        click (70, 688);
+        if (! choose (chain::newSource) || creator()->numGroups() != 2) return 33;
+        click (70, 688);
+        if (! choose (chain::addFirst + 4) || creator()->getGroup (1)->numComponents() != 2) return 34;
+        if (argc == 3)
+        {
+            click (80, 600); // Show both Warp axes and global switches.
+            juce::File file (argv[2]);
+            if (file.exists()) return 35;
+            juce::FileOutputStream stream (file);
+            if (! stream.openedOk() || ! juce::PNGImageFormat().writeImageToStream (
+                page.createComponentSnapshot (page.getLocalBounds()), stream)) return 36;
+        }
+        std::puts ("PASS 11 slider drags, 6 mode controls, gesture undo and conflicting edit");
+        auto both = state();
+        auto rendered = [&] {
+            auto* table = p->engine().getWavetable (0);
+            std::vector<float> samples;
+            for (int i = 0; i < table->numFrames(); ++i)
+            {
+                const auto* start = table->getBuffer (i);
+                samples.insert (samples.end(), start, start + vital::Wavetable::kWaveformSize);
+            }
+            return samples;
+        };
+        const auto output = rendered();
+        if (output.empty() || ! std::all_of (output.begin(), output.end(), [] (float x) { return std::isfinite (x); })
+            || ! std::any_of (output.begin(), output.end(), [] (float x) { return std::abs (x) > 0.01f; })) return 42;
+        juce::TemporaryFile preset (".errasynth");
+        if (! p->savePreset (preset.getFile())) return 43;
+        juce::MemoryBlock project;
+        p->getStateInformation (project);
+        click (80, 622, true);
+        if (! choose (chain::remove) || creator()->numGroups() != 1) return 37;
+        click (70, 688);
+        p->setStateInformation (project.getData(), (int) project.getSize());
+        if (! choose (chain::newSource) || state() != both) return 38;
+        if (p->engine().getWavetableCreator (1)->stateToJson() != sibling) return 39;
+        click (191, 688); click (191, 688); // Page back to the first group.
+        click (80, 578, true);
+        if (! choose (chain::duplicate) || creator()->numGroups() != 3 ||
+            creator()->getGroup (0)->stateToJson() != creator()->getGroup (2)->stateToJson()) return 41;
+        std::string loadError;
+        if (! p->engine().loadPresetFile (preset.getFile(), loadError)) return 44;
+        if (state() != both) return 45;
+        if (rendered() != output) return 46;
+        std::puts ("PASS native preset reload, identical component data and rendered samples");
+        std::puts ("PASS component menus, six modifiers, reorder, undo, redo, source guard, stale popup and project reload");
+        return 0;
+    }
     if ((argc == 2 || argc == 3) && juce::String (argv[1]) == "--frame-editor")
     {
         osui::WavetableEditorPage page (*p, 0);

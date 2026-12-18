@@ -20,6 +20,7 @@
 #include "wavetable_component_factory.h"
 #include "wavetable_keyframe.h"
 #include "synth_constants.h"          // vital::kNumOscillatorWaveFrames - the frame axis
+#include "WaveModifierPanel.h"
 #include "wave_source.h"             // WaveSource / WaveSourceKeyframe - the first editable picture
 
 // ============================================================================
@@ -61,13 +62,7 @@
 //  table is *for* - a Wave Source's own waveform - so selecting that component
 //  turns the plot into its canvas and a drag draws into it.
 //
-//  The rule the first stage set still holds for everything else: a control that
-//  looks live and is not is worse than no control at all. Adding, removing,
-//  reordering and re-parameterising *components* is therefore still absent; a
-//  row's action button is still drawn only when the editor installed a handler
-//  for it (`onRowMenu`); and the plot only draws when the selection is something
-//  it can actually store - on any other component it stays a picture, and says
-//  so rather than swallowing the drag.
+//  Row actions edit the selected group. Only Wave Sources have a drawing canvas.
 //
 //  The write is direct: the keyframe's time domain is edited and the creator is
 //  re-rendered, which is exactly how Vital's own editor does it
@@ -97,6 +92,8 @@ namespace osui
               osc_ (juce::jlimit (0, 3, oscIndex)),
               frameParam_ ("osc_" + std::to_string (osc_ + 1) + "_wave_frame")
         {
+            addChildComponent (panel_);
+            panel_.onEdited = [this] { version_ = -1; syncFromEngine(); repaint(); };
             setWantsKeyboardFocus (true);
             if (proc_.engine().getControls().count (blendParam_))
             {
@@ -120,11 +117,6 @@ namespace osui
         //  calls whatever destroys it, so it cannot delete itself inside its own
         //  event handler (the same rule the overlay documents).
         std::function<void()> onClose;
-
-        // Stage two. Null until the editor wires them, and the controls that
-        // would use them are not drawn while they are null.
-        std::function<void (int groupIndex)> onAddComponent;
-        std::function<void (int groupIndex, int componentIndex)> onRowMenu;
 
         // ---- engine -> screen ------------------------------------------------
         void syncFromEngine()
@@ -172,11 +164,16 @@ namespace osui
                 }
             }
 
-            const bool dataChanged = (version != version_ || frames != frames_
+            rebuildRows();
+            const int history = proc_.undoPosition();
+            const bool dataChanged = (history != historyPosition_ || rowsChanged_ ||
+                                      version != version_ || frames != frames_
                                       || name != tableName_);
 
             frames_ = frames;
-            frame_ = frames > 0 ? juce::jlimit (0, frames - 1, frame_) : 0;
+            historyPosition_ = history;
+            frame_ = frame;
+            panel_.sync (selGroup_, selComp_, frame_, dataChanged);
             version_ = version;
             tableName_ = name;
 
@@ -195,10 +192,6 @@ namespace osui
                 shownFrame_ = frame;
             }
 
-            if (frame != frame_)
-                frame_ = frames > 0 ? frame : 0;
-
-            rebuildRows();
             publishGeometry();
 
             if (dataChanged || frame != lastPaintedFrame_ || rowsChanged_)
@@ -236,7 +229,7 @@ namespace osui
                                      + kSpectrumH + kSpectrumGap + kSpectrumH + kRulerH;
         static constexpr int kTimelineH = osui::metrics::kHeight - kFixedH;
 
-        // Five component rows (5 x 22) and five rows of grid cells (5 x 21 plus
+        // Four component rows and the action bar (4 x 22 + 22) and five rows of grid cells (5 x 21 plus
         // the gaps, which is 118) have to fit inside the timeline with the two
         // panels' own margins. Below this the list is one row and the grid is
         // unreadable, so it is a floor rather than a preference.
@@ -308,6 +301,7 @@ namespace osui
             headerR_   = r.removeFromTop (kHeaderH);
             waveR_     = r.removeFromTop (kWaveH);
             contextR_  = r.removeFromTop (kContextH);
+            panel_.setBounds (contextR_.withTrimmedLeft (358).withTrimmedRight (12));
             // The two spectra are panels, so they take the same side margin the
             // waveform's content does - a panel that ran edge to edge would make
             // the page read as three different widths.
@@ -477,12 +471,14 @@ namespace osui
             {
                 if (const int row = rowAt (p); row >= 0)
                 {
+                    const bool menu = e.mods.isPopupMenu() || p.x >= rowRect (row - firstRow_).getRight() - 28;
                     selectRow (row);
+                    if (menu) componentMenu (false, e.getScreenPosition());
                     return;
                 }
-                if (! addR_.isEmpty() && addR_.contains (p)
-                    && onAddComponent != nullptr && addGroup_ >= 0)
-                    onAddComponent (addGroup_);
+                if (addR_.contains (p)) componentMenu (true, e.getScreenPosition());
+                else if (upR_.contains (p)) scrollList (-visibleRows_);
+                else if (downR_.contains (p)) scrollList (visibleRows_);
                 return;
             }
 
@@ -829,6 +825,16 @@ namespace osui
             if (data == nullptr || frame < 0 || frame >= data->num_frames)
                 return;
 
+            // The spectrum editor writes the entire bin set. Feeding it the
+            // combined output would bake other groups and modifiers into the key.
+            if (rows_.size() > 1)
+                if (auto* key = editKeyframe())
+                {
+                    const auto* samples = key->wave_frame()->time_domain;
+                    wave_.assign (samples, samples + vital::Wavetable::kWaveformSize);
+                    return;
+                }
+
             const vital::mono_float* buffer = table->getBuffer (frame);
             if (buffer == nullptr)
                 return;
@@ -1052,7 +1058,7 @@ namespace osui
                     row.component = ci;
                     row.type = (int) component->getType();
                     row.keyframes = component->numFrames();
-                    row.isSource = row.type < (int) WavetableComponentFactory::kNumSourceTypes;
+                    row.isSource = ci == 0;
                     row.name = juce::String (WavetableComponentFactory::getComponentName (
                                                 component->getType()));
                     if (row.name.isEmpty())
@@ -1061,9 +1067,11 @@ namespace osui
                 }
             }
 
-            const bool changed = rows.size() != rows_.size();
-            if (changed)
-                rowsChanged_ = true;
+            const bool changed = rows.size() != rows_.size() ||
+                ! std::equal (rows.begin(), rows.end(), rows_.begin(), [] (const Row& a, const Row& b) {
+                    return a.group == b.group && a.component == b.component && a.type == b.type && a.keyframes == b.keyframes;
+                });
+            if (changed) rowsChanged_ = true;
 
             rows_ = std::move (rows);
 
@@ -1147,20 +1155,111 @@ namespace osui
         // a paint drew - and a click that misses by one row is invisible.
         void updateDerivedGeometry()
         {
-            visibleRows_ = juce::jlimit (0, juce::jmax (0, (listR_.getHeight() - 8) / kRowH),
-                                         (int) rows_.size());
-
-            addR_ = {};
-            addGroup_ = -1;
-            if (onAddComponent != nullptr && ! rows_.empty())
+            visibleRows_ = juce::jlimit (0, juce::jmax (0, (listR_.getHeight() - 30) / kRowH), (int) rows_.size());
+            firstRow_ = juce::jlimit (0, (int) rows_.size() - visibleRows_, firstRow_);
+            auto footer = listR_.reduced (2, 3).removeFromBottom (20);
+            upR_ = downR_ = {};
+            if ((int) rows_.size() > visibleRows_)
             {
-                const int y = listR_.getY() + 4 + visibleRows_ * kRowH;
-                if (y + 20 <= listR_.getBottom() - 2)
-                {
-                    addR_ = { listR_.getX() + 2, y, listR_.getWidth() - 4, 20 };
-                    addGroup_ = rows_.back().group;
-                }
+                downR_ = footer.removeFromRight (40);
+                upR_ = footer.removeFromRight (30);
             }
+            addR_ = footer;
+        }
+
+        void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override
+        {
+            if (! listR_.contains (e.getPosition()) || wheel.deltaY == 0.0f)
+                return juce::Component::mouseWheelMove (e, wheel);
+            scrollList (wheel.deltaY > 0 ? -1 : 1);
+        }
+
+        void scrollList (int delta)
+        {
+            firstRow_ = juce::jlimit (0, (int) rows_.size() - visibleRows_, firstRow_ + delta);
+            hoverRow_ = -1;
+            repaint (listR_);
+        }
+
+        // Menu callbacks can outlive the editor or the selected source. Capture
+        // a snapshot only on opening, never in the audio or UI polling loop.
+        void showEditMenu (juce::PopupMenu& menu, juce::Point<int> point, std::function<void (int)> action)
+        {
+            auto* creator = proc_.engine().getWavetableCreator (osc_);
+            if (! creator) return;
+            juce::Component::SafePointer<WavetableEditorPage> safe (this);
+            osui::menu::showAt (menu, *this, point,
+                [safe, before = creator->stateToJson(), group = selGroup_, component = selComp_,
+                 action = std::move (action)] (int result)
+                {
+                    if (! result || ! safe || group != safe->selGroup_ || component != safe->selComp_) return;
+                    auto* current = safe->proc_.engine().getWavetableCreator (safe->osc_);
+                    if (current && current->stateToJson() == before) action (result);
+                });
+        }
+
+        void componentMenu (bool add, juce::Point<int> point)
+        {
+            using namespace wavechain;
+            auto* creator = proc_.engine().getWavetableCreator (osc_);
+            auto* c = selectedComponent();
+            if (! creator || (! add && ! c)) return;
+            Target target { selGroup_, selComp_, -1 };
+            juce::PopupMenu menu;
+            if (add)
+            {
+                if (c)
+                {
+                    menu.addSectionHeader ("Add to group " + juce::String (selGroup_ + 1));
+                    for (int i = 0; i < Factory::numModifierTypes(); ++i)
+                        menu.addItem (addFirst + i, juce::String (Factory::getComponentName (Factory::getModifierType (i))));
+                    menu.addSeparator();
+                }
+                menu.addItem (newSource, "New Wave Source group (saw)");
+            }
+            else
+            {
+                menu.addSectionHeader ("Group " + juce::String (selGroup_ + 1) + " / " + selName_);
+                if (selComp_ > 0 && c->getType() >= Factory::kBeginModifierTypes)
+                {
+                    int distance = kMaxFrames;
+                    for (int i = 0; i < c->numFrames(); ++i)
+                    {
+                        const int d = std::abs (c->getFrameAt (i)->position() - frame_);
+                        if (d < distance) { target.key = i; distance = d; }
+                    }
+                    if (target.key >= 0)
+                    {
+                        menu.addSectionHeader ("Edit key at position " + juce::String (c->getFrameAt (target.key)->position()));
+                        for (int i = 0; i < 3; ++i)
+                            menu.addItem (presetFirst + i, presetName (c->getType(), i));
+                        menu.addSeparator();
+                    }
+                    menu.addItem (moveUp, "Move up", allowed (*creator, target, moveUp));
+                    menu.addItem (moveDown, "Move down", allowed (*creator, target, moveDown));
+                }
+                const bool source = selComp_ == 0;
+                menu.addItem (duplicate, source ? "Duplicate source group" : "Duplicate at end", allowed (*creator, target, duplicate));
+                menu.addItem (wavechain::remove, source ? "Remove group and modifiers" : "Remove modifier",
+                              allowed (*creator, target, wavechain::remove));
+            }
+            // A preset, undo or Agent edit may replace the whole table while the popup is open.
+            juce::Component::SafePointer<WavetableEditorPage> safe (this);
+            showEditMenu (menu, point, [safe, target] (int choice) mutable {
+                if (! safe || ! choice) return;
+                auto* current = safe->proc_.engine().getWavetableCreator (safe->osc_);
+                if (! current) return;
+                if (! wavechain::apply (safe->proc_, *current, target, choice) || ! safe) return;
+                safe->selGroup_ = target.group;
+                safe->selComp_ = target.component;
+                safe->version_ = -1;
+                safe->published_.clear();
+                safe->syncFromEngine();
+                int index = safe->selIndex();
+                if (index < safe->firstRow_) safe->scrollList (index - safe->firstRow_);
+                else if (index >= safe->firstRow_ + safe->visibleRows_)
+                    safe->scrollList (index - safe->firstRow_ - safe->visibleRows_ + 1);
+            });
         }
 
         // ---- writes ---------------------------------------------------------
@@ -1172,8 +1271,7 @@ namespace osui
             const int value = juce::jlimit (0, frames_ - 1, frame);
             frame_ = value;
             shownFrame_ = -1;   // force the picture to follow on the next sync
-            // Scrub through the same path the
-            // oscillator's own picture uses to scrub. Nothing here holds engine
+            // Use the oscillator view's scrub path. Nothing here holds engine
             // state of its own, so the write does not have to be mirrored into a
             // member to be seen - the next sync reads it back.
             proc_.setControlValue (frameParam_, (vital::mono_float) value);
@@ -1319,14 +1417,14 @@ namespace osui
             const bool has = keyframeAtCell (component, cell) != nullptr;
 
             juce::PopupMenu menu;
-            menu.addItem (1, "Create Keyframe");
+            menu.addItem (1, "Create Keyframe", ! has);
             menu.addItem (2, "Remove Keyframe", has && component->numFrames() > 1);
             menu.addSeparator();
             menu.addItem (3, "What can be done here");
 
             //  At the click: the page is the whole overlay, so anchoring here put
             //  every right-click menu in the page's own top-left corner.
-            osui::menu::showAt (menu, *this, screenAt,
+            showEditMenu (menu, screenAt,
                                 [this, cell] (int result)
                                 {
                                     if (result == 1 || result == 2)
@@ -1355,7 +1453,8 @@ namespace osui
 
             selGroup_ = rows_[(size_t) row].group;
             selComp_ = rows_[(size_t) row].component;
-            selName_ = rows_[(size_t) row].name;
+            shownFrame_ = -1;
+            syncFromEngine();
             published_.clear();
             repaint();
         }
@@ -1365,7 +1464,7 @@ namespace osui
         {
             for (int i = 0; i < visibleRows_; ++i)
                 if (rowRect (i).contains (p))
-                    return i;
+                    return i + firstRow_;
             return -1;
         }
 
@@ -1824,12 +1923,7 @@ namespace osui
             g.drawText (row->name, contextR_.getX() + 34, contextR_.getY() + 6, 420, 18,
                         juce::Justification::centredLeft, false);
 
-            // One line of facts, each read from the component itself: its
-            // classification, its place in the chain, how many keyframes it owns
-            // and how it interpolates between them. Nothing here is a control,
-            // and that is deliberate - a component's parameters live in the
-            // component rather than in the engine's parameter table, and wiring
-            // those is stage two.
+            // Component settings live in the table, outside the host parameter list.
             juce::StringArray facts;
             facts.add (row->isSource ? juce::String ("SOURCE")
                                      : "MODIFIER " + juce::String (row->component));
@@ -1846,6 +1940,14 @@ namespace osui
                         contextR_.getX() + 34, contextR_.getY() + 26, 700, 16,
                         juce::Justification::centredLeft, false);
 
+            if (panel_.isVisible())
+            {
+                g.setColour (kAccentOsc.tip);
+                g.drawText ("OUTPUT PREVIEW   /   RELEASE TO APPLY", contextR_.getX() + 34,
+                            contextR_.getY() + 44, 315, 16, juce::Justification::centredLeft);
+                return;
+            }
+
             // The right end reports this component's actual status rather than a
             // fixed caption, which would be a lie one way or the other: a Wave
             // Source has a canvas and says which keyframe it is drawing, and
@@ -1859,7 +1961,7 @@ namespace osui
                 const int shown = editKeyframeIndex();
 
                 g.setColour (kAccentOsc.base.withAlpha (0.9f));
-                g.drawText ("DRAWING KEYFRAME " + juce::String (shown + 1)
+                g.drawText ((rows_.size() > 1 ? "SOURCE KEYFRAME " : "DRAWING KEYFRAME ") + juce::String (shown + 1)
                                 + " OF " + juce::String (total)
                                 + "  \u00b7  DRAG THE WAVEFORM, RIGHT-CLICK FOR MORE",
                             contextR_.reduced (20, 0), juce::Justification::centredRight, false);
@@ -1869,7 +1971,7 @@ namespace osui
                 g.setColour (kOffText.withAlpha (0.7f));
                 g.drawText (row->isSource
                                 ? "READ-ONLY - THIS SOURCE TYPE HAS NO CANVAS YET"
-                                : "READ-ONLY - COMPONENT CONTROLS LAND NEXT",
+                                : "OUTPUT PREVIEW - RIGHT-CLICK ROW TO EDIT",
                             contextR_.reduced (20, 0), juce::Justification::centredRight, false);
             }
         }
@@ -1886,8 +1988,8 @@ namespace osui
         WavetableComponent* componentFor (const Row& row) const
         {
             auto* creator = proc_.engine().getWavetableCreator (osc_);
-            auto* group = creator != nullptr ? creator->getGroup (row.group) : nullptr;
-            return group != nullptr ? group->getComponent (row.component) : nullptr;
+            auto* group = creator && row.group >= 0 && row.group < creator->numGroups() ? creator->getGroup (row.group) : nullptr;
+            return group && row.component >= 0 && row.component < group->numComponents() ? group->getComponent (row.component) : nullptr;
         }
 
         // The component a grid click acts on. `selectedWaveSource()` below asks
@@ -2289,7 +2391,7 @@ namespace osui
             menu.addItem (5, "Clear Even");
             menu.addItem (6, "Randomize");
 
-            osui::menu::showAt (menu, *this, screenAt,
+            showEditMenu (menu, screenAt,
                                 [this, phase] (int result)
                                 {
                                     if (result != 0)
@@ -2358,7 +2460,7 @@ namespace osui
             menu.addSeparator();
             menu.addItem (4, "What can be drawn here");
 
-            osui::menu::showAt (menu, *this, screenAt,
+            showEditMenu (menu, screenAt,
                                 [this] (int result)
                                 {
                                     if (result == 0)
@@ -2562,7 +2664,7 @@ namespace osui
                         rulerR_.getX() + 92, rulerR_.getY(), 30, rulerR_.getHeight(),
                         juce::Justification::centredLeft, false);
             g.setColour (kOffText);
-            g.drawText (juce::String ((int) keyframeFrames_.size()) + " KEYFRAMES",
+            g.drawText (juce::String ((int) keyframeFrames_.size()) + (keyframeFrames_.size() == 1 ? " KEYFRAME" : " KEYFRAMES"),
                         rulerR_.getX() + 120, rulerR_.getY(), 130, rulerR_.getHeight(),
                         juce::Justification::centredRight, false);
 
@@ -2628,10 +2730,10 @@ namespace osui
 
             for (int i = 0; i < visibleRows_; ++i)
             {
-                const auto row = rows_[(size_t) i];
+                const auto row = rows_[(size_t) (i + firstRow_)];
                 const auto rect = rowRect (i);
                 const bool isSelected = (row.group == selGroup_ && row.component == selComp_);
-                const bool hot = (hoverRow_ == i);
+                const bool hot = (hoverRow_ == i + firstRow_);
                 const auto accent = row.isSource ? kAccentOsc.base : kAccentOsc.tip;
 
                 if (isSelected)
@@ -2659,7 +2761,7 @@ namespace osui
 
                 g.setFont (isSelected ? osui::valueFont (10.0f) : osui::labelFont (10.0f));
                 g.setColour (isSelected ? kHeadingText : kBodyText);
-                g.drawText (row.name, rect.getX() + 24, rect.getY(), rect.getWidth() - 62,
+                g.drawText (juce::String (row.group + 1) + "   " + row.name, rect.getX() + 24, rect.getY(), rect.getWidth() - 62,
                             rect.getHeight(), juce::Justification::centredLeft, false);
 
                 g.setFont (osui::labelFont (9.0f));
@@ -2668,9 +2770,6 @@ namespace osui
                             rect.getRight() - 46, rect.getY(), 18, rect.getHeight(),
                             juce::Justification::centredRight, false);
 
-                // The row's action button, drawn only when there is something
-                // behind it (stage two). See the class banner.
-                if (onRowMenu != nullptr)
                 {
                     g.setFont (osui::valueFont (11.0f));
                     g.setColour (hot ? kBodyText : kOffText);
@@ -2680,24 +2779,21 @@ namespace osui
                 }
             }
 
-            // Clipped: the panel shows six rows and a table can hold more, so
-            // the count of what is not on screen is stated rather than silently
-            // dropped.
-            if ((int) rows_.size() > visibleRows_)
+            if (! upR_.isEmpty())
             {
-                g.setFont (osui::labelFont (9.0f));
-                g.setColour (kOffText);
-                g.drawText ("+" + juce::String ((int) rows_.size() - visibleRows_) + " MORE",
-                            listR_.reduced (8, 4), juce::Justification::bottomRight, false);
+                g.setFont (osui::valueFont (12.0f));
+                g.setColour (firstRow_ > 0 ? kHeadingText : kOffText);
+                g.drawText ("Up", upR_, juce::Justification::centred, false);
+                g.setColour (firstRow_ + visibleRows_ < (int) rows_.size() ? kHeadingText : kOffText);
+                g.drawText ("Down", downR_, juce::Justification::centred, false);
             }
-
             if (! addR_.isEmpty())
             {
                 g.setColour (kBody.withAlpha (0.7f));
                 g.drawRoundedRectangle (addR_.toFloat().reduced (0.5f), 2.0f, 1.0f);
                 g.setFont (osui::labelFont (9.5f));
                 g.setColour (kOffText);
-                g.drawText ("+ ADD COMPONENT", addR_, juce::Justification::centred, false);
+                g.drawText (selGroup_ < 0 ? juce::String ("+ ADD SOURCE") : "+ ADD TO GROUP " + juce::String (selGroup_ + 1), addR_, juce::Justification::centred, false);
             }
 
             // ---- the frame grid ----------------------------------------------
@@ -2792,6 +2888,7 @@ namespace osui
         std::string frameParam_;
         const std::string blendParam_ = "osc_" + std::to_string (osc_ + 1) + "_frame_blend";
         const std::string morphParam_ = "osc_" + std::to_string (osc_ + 1) + "_spectral_morph_type";
+        wavechain::ModifierPanel panel_ {proc_, osc_};
         juce::TextButton blendButton_;
         int blendState_ = -1, playbackHundredths_ = -1;
 
@@ -2818,7 +2915,9 @@ namespace osui
         int lastPaintedFrame_ = -2;
         int selGroup_ = -1;
         int selComp_ = -1;
-        int addGroup_ = -1;
+        int firstRow_ = 0;
+        int historyPosition_ = -1;
+        juce::Rectangle<int> upR_, downR_;
         int visibleRows_ = 0;
         int zoom_ = 1;
         bool ampPowerScale_ = true;

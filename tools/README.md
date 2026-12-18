@@ -881,3 +881,15 @@ positions 255 and 256 independently at 48 and 44.1 kHz. Two source keys at
 0 and 255 render 256 frames. Inserting a key at 256 yields 257 rendered
 frames. The test checks preview, revision guards, undo/redo, snapshot
 reload and the actual output frequencies using temporary instances.
+
+### Wavetable component editor
+
+Run `ErraAgentProbe.exe --wave-chain` in a Windows desktop session.
+The test opens temporary JUCE menus, simulates mouse events and returns
+menu action IDs through the modal loop. It checks the source spectrum,
+modifier and group order, removal guards, undo/redo, a stale menu and
+project state reload. It also drags all 11 modifier controls, exercises
+six mode switches, checks that a competing edit wins during a drag,
+and compares all wavetable samples after native preset reload.
+An optional second argument is a new absolute PNG
+path for a snapshot of the editor. The test uses an in-memory processor.
