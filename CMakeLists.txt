@@ -449,7 +449,7 @@ configure_file ("${CMAKE_CURRENT_SOURCE_DIR}/cmake/ErraBuildStamp.h.in"
 # stamp an explicit dependency of the translation units that report it.
 set_property(SOURCE Source/ControlServer_Introspect.cpp Source/ControlServer_Diagnostics.cpp
     Source/ControlServer_Library.cpp Source/PluginProcessor.cpp
-    Source/ui/ErraSynthEditor.cpp Source/ui/UpdateCheck.cpp
+    Source/ui/ErraSynthEditor.cpp Source/ui/StartupCard.cpp Source/ui/UpdateCheck.cpp
     APPEND PROPERTY OBJECT_DEPENDS "${ERRA_BUILD_STAMP_HEADER}")
 message (STATUS "ErraSynth build stamp: ${ERRA_GIT_COMMIT}${ERRA_GIT_DIRTY_NAME} at ${ERRA_BUILD_STAMP}")
 target_include_directories(ErraSynth PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
