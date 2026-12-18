@@ -69,7 +69,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ErraSynth — a free, open-source synthesizer</title>
-<meta name="description" content="ErraSynth is a free, open-source (GPLv3) synthesizer built on a fork of vital's engine: ten pages, 852 controls addressable over a local socket, local audio-to-MIDI, and a wasm module rack." data-zh-content="ErraSynth 是免费开源的合成器（GPLv3），基于 vital 引擎的一个 fork：十个页面，852 个控制项可从本地 socket 寻址，本地音频转 MIDI，带 wasm 模块机架。">
+<meta name="description" content="ErraSynth is a free, open-source (GPLv3) synthesizer built on a fork of vital's engine: ten pages, 855 controls addressable over a local socket, local audio-to-MIDI, and a wasm module rack." data-zh-content="ErraSynth 是免费开源的合成器（GPLv3），基于 vital 引擎的一个 fork：十个页面，855 个控制项可从本地 socket 寻址，本地音频转 MIDI，带 wasm 模块机架。">
 <meta name="color-scheme" content="light">
 <!-- .ico 先给旧浏览器 / Windows 快捷方式 / QQ，PNG 给现代浏览器各自挑最合适的 -->
 <link rel="icon" href="assets/favicon.ico" sizes="16x16 32x32 48x48">
@@ -85,7 +85,7 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="ErraSynth">
 <meta property="og:title" content="ErraSynth — 免费开源的合成器">
-<meta property="og:description" content="十个页面，852 个控制项可从本地 socket 寻址，本地音频转 MIDI，wasm 模块机架。GPLv3，Windows 与 macOS。">
+<meta property="og:description" content="十个页面，855 个控制项可从本地 socket 寻址，本地音频转 MIDI，wasm 模块机架。GPLv3，Windows 与 macOS。">
 <meta property="og:url" content="https://errasynth.pages.dev/">
 <meta property="og:image" content="https://errasynth.pages.dev/assets/og.png">
 <meta property="og:image:width" content="1200">
@@ -476,14 +476,14 @@ footer a:hover{color:var(--ink)}
   <div class="hero-grid">
     <div>
       <p class="eyebrow" data-zh="免费 · 开源 · GPLv3 · Windows 10 / 11 · macOS (Intel / Apple Silicon)">Free · open source · GPLv3 · Windows 10 / 11 · macOS (Intel / Apple Silicon)</p>
-      <h1 data-zh="免费开源的合成器。<br>852 个参数都能脚本控制。">A free, open-source synthesizer.<br>All 852 parameters are scriptable.</h1>
-      <p class="sub" data-zh="引擎是 vital 的一个 fork。三个振荡器、两个滤波器、六个包络、八个 LFO、采样层、十块踏板，分在十个页面里。Windows 和 macOS 都有独立版和插件版。852 个控制项挂在本地 socket 上，脚本或 agent 可以按名字读写。">
+      <h1 data-zh="免费开源的合成器。<br>855 个参数都能脚本控制。">A free, open-source synthesizer.<br>All 855 parameters are scriptable.</h1>
+      <p class="sub" data-zh="引擎是 vital 的一个 fork。三个振荡器、两个滤波器、六个包络、八个 LFO、采样层、十块踏板，分在十个页面里。Windows 和 macOS 都有独立版和插件版。855 个控制项挂在本地 socket 上，脚本或 agent 可以按名字读写。">
         A fork of vital's engine: three oscillators, two filters, six envelopes, eight LFOs, a sample layer
-        and ten pedals, over ten pages. Standalone and plugin on Windows and macOS. All 852 controls
+        and ten pedals, over ten pages. Standalone and plugin on Windows and macOS. All 855 controls
         sit on a local socket; a script or an agent can read and write them by name.
       </p>
       <div class="cta-row">
-        <a class="btn primary" href="#download" data-zh="下载 0.4.9 · Windows">Download 0.4.9 · Windows</a>
+        <a class="btn primary" href="#download" data-zh="下载 0.4.11 · Windows">Download 0.4.11 · Windows</a>
         <a class="btn" href="https://github.com/Erraticer/errasynth" data-zh="源码在 GitHub">Source on GitHub</a>
       </div>
     </div>
@@ -493,8 +493,8 @@ footer a:hover{color:var(--ink)}
          first row is the version a visitor can download right now, which is
          the one number that changes with every release. -->
     <aside class="readout">
-      <div class="ro"><span class="v">0.4.9</span><span class="l" data-zh="当前发布版本">current release</span></div>
-      <div class="ro"><span class="v">852</span><span class="l" data-zh="个控制项，按名字读写">controls, set by name</span></div>
+      <div class="ro"><span class="v">0.4.11</span><span class="l" data-zh="当前发布版本">current release</span></div>
+      <div class="ro"><span class="v">855</span><span class="l" data-zh="个控制项，按名字读写">controls, set by name</span></div>
       <div class="ro"><span class="v">10</span><span class="l" data-zh="个页面">pages</span></div>
       <div class="ro"><span class="v">GPLv3</span><span class="l" data-zh="免费，无账号">free, no account</span></div>
     </aside>
@@ -539,8 +539,8 @@ footer a:hover{color:var(--ink)}
     <div class="card">
       <span class="tag">control</span>
       <h3 data-zh="参数按名字寻址">All parameters, by name</h3>
-      <p data-zh="852 个控制项按名字寻址，走本地 socket。附一个 Python 客户端（只用标准库）和一个 MCP 封装。">
-        852 controls addressed by name over a local socket, plus a standard-library Python
+      <p data-zh="855 个控制项按名字寻址，走本地 socket。附一个 Python 客户端（只用标准库）和一个 MCP 封装。">
+        855 controls addressed by name over a local socket, plus a standard-library Python
         client and an MCP wrapper.
       </p>
     </div>
@@ -816,8 +816,8 @@ positional arguments:
       The TRANSCRIBE page: local model, polyphonic</td></tr>
     <tr><th data-zh="预设">Presets</th><td data-zh="<code>.errapreset</code>；可读 <code>.fxp</code> / <code>.SerumPreset</code> / <code>.vital</code>；往返检查 22/22">
       <code>.errapreset</code>; reads <code>.fxp</code> / <code>.SerumPreset</code> / <code>.vital</code>; round-trip 22/22</td></tr>
-    <tr><th data-zh="控制">Control</th><td data-zh="852 个运行期控制项（786 引擎 + 64 模块槽 + 2 零散），本地 socket，JSON">
-      852 at runtime (786 engine + 64 module slots + 2 loose), over a local socket in JSON</td></tr>
+    <tr><th data-zh="控制">Control</th><td data-zh="855 个运行期控制项（789 引擎 + 64 模块槽 + 2 零散），本地 socket，JSON。引擎有 877 个静态参数定义。">
+      855 at runtime (789 engine + 64 module slots + 2 loose), over a local socket in JSON. The engine has 877 static parameter definitions.</td></tr>
     <tr><th data-zh="界面">Interface</th><td data-zh="10 页；5 档缩放（100%–200%）；撤销/重做（Ctrl+Z，一步一个手势）；皮肤是纯文本 <code>.erratheme</code>，59 个颜色槽">
       10 pages; 5 zoom steps (100%–200%); undo/redo (Ctrl+Z, one step per gesture); skins are plain-text
       <code>.erratheme</code> files with 59 colour slots</td></tr>
@@ -863,10 +863,10 @@ positional arguments:
       <li data-zh="每个发布包附带其中第三方组件的完整许可文本">Every release package carries the full licence texts for its third-party components</li>
       <li data-zh="界面字体 MiSans 和 Lato 单独授权，不在 GPLv3 的授权范围内；各自的许可文本随包附带">The interface fonts, MiSans and Lato, are licensed separately and are not covered by the GPLv3 grant; their licence texts ship with the package</li>
       <li data-zh="源码在 GitHub 公开：<a href=&quot;https://github.com/Erraticer/errasynth&quot;>Erraticer/errasynth</a>（GPLv3 §6）">The source is public at <a href="https://github.com/Erraticer/errasynth">Erraticer/errasynth</a>, as GPLv3 §6 requires</li>
-      <li data-zh="要取得这一版的完整源码，请下载两个包：<a href=&quot;https://github.com/Erraticer/errasynth/releases/download/v0.4.9/errasynth-source-0.4.9.tar.gz&quot; data-href-en=&quot;https://github.com/Erraticer/errasynth/releases/download/v0.4.9/errasynth-source-0.4.9.tar.gz&quot; data-href-zh=&quot;https://hk.gh-proxy.com/https://github.com/Erraticer/errasynth/releases/download/v0.4.9/errasynth-source-0.4.9.tar.gz&quot;><code>errasynth-source-0.4.9.tar.gz</code></a> 是项目自身，<a href=&quot;https://github.com/Erraticer/errasynth/releases/download/v0.4.9/errasynth-vital-source-0.4.9.tar.gz&quot; data-href-en=&quot;https://github.com/Erraticer/errasynth/releases/download/v0.4.9/errasynth-vital-source-0.4.9.tar.gz&quot; data-href-zh=&quot;https://hk.gh-proxy.com/https://github.com/Erraticer/errasynth/releases/download/v0.4.9/errasynth-vital-source-0.4.9.tar.gz&quot;><code>errasynth-vital-source-0.4.9.tar.gz</code></a> 是编出这两个二进制的 vital 快照加补丁">
+      <li data-zh="要取得这一版的完整源码，请下载两个包：<a href=&quot;https://github.com/Erraticer/errasynth/releases/download/v0.4.11/errasynth-source-0.4.11.tar.gz&quot; data-href-en=&quot;https://github.com/Erraticer/errasynth/releases/download/v0.4.11/errasynth-source-0.4.11.tar.gz&quot; data-href-zh=&quot;https://hk.gh-proxy.com/https://github.com/Erraticer/errasynth/releases/download/v0.4.11/errasynth-source-0.4.11.tar.gz&quot;><code>errasynth-source-0.4.11.tar.gz</code></a> 是项目自身，<a href=&quot;https://github.com/Erraticer/errasynth/releases/download/v0.4.11/errasynth-vital-source-0.4.11.tar.gz&quot; data-href-en=&quot;https://github.com/Erraticer/errasynth/releases/download/v0.4.11/errasynth-vital-source-0.4.11.tar.gz&quot; data-href-zh=&quot;https://hk.gh-proxy.com/https://github.com/Erraticer/errasynth/releases/download/v0.4.11/errasynth-vital-source-0.4.11.tar.gz&quot;><code>errasynth-vital-source-0.4.11.tar.gz</code></a> 是编出这两个二进制的 vital 快照加补丁">
         For the complete source for this release, download both archives:
-        <a href="https://github.com/Erraticer/errasynth/releases/download/v0.4.9/errasynth-source-0.4.9.tar.gz" data-href-en="https://github.com/Erraticer/errasynth/releases/download/v0.4.9/errasynth-source-0.4.9.tar.gz" data-href-zh="https://hk.gh-proxy.com/https://github.com/Erraticer/errasynth/releases/download/v0.4.9/errasynth-source-0.4.9.tar.gz"><code>errasynth-source-0.4.9.tar.gz</code></a> is the project itself, and
-        <a href="https://github.com/Erraticer/errasynth/releases/download/v0.4.9/errasynth-vital-source-0.4.9.tar.gz" data-href-en="https://github.com/Erraticer/errasynth/releases/download/v0.4.9/errasynth-vital-source-0.4.9.tar.gz" data-href-zh="https://hk.gh-proxy.com/https://github.com/Erraticer/errasynth/releases/download/v0.4.9/errasynth-vital-source-0.4.9.tar.gz"><code>errasynth-vital-source-0.4.9.tar.gz</code></a> is the vital
+        <a href="https://github.com/Erraticer/errasynth/releases/download/v0.4.11/errasynth-source-0.4.11.tar.gz" data-href-en="https://github.com/Erraticer/errasynth/releases/download/v0.4.11/errasynth-source-0.4.11.tar.gz" data-href-zh="https://hk.gh-proxy.com/https://github.com/Erraticer/errasynth/releases/download/v0.4.11/errasynth-source-0.4.11.tar.gz"><code>errasynth-source-0.4.11.tar.gz</code></a> is the project itself, and
+        <a href="https://github.com/Erraticer/errasynth/releases/download/v0.4.11/errasynth-vital-source-0.4.11.tar.gz" data-href-en="https://github.com/Erraticer/errasynth/releases/download/v0.4.11/errasynth-vital-source-0.4.11.tar.gz" data-href-zh="https://hk.gh-proxy.com/https://github.com/Erraticer/errasynth/releases/download/v0.4.11/errasynth-vital-source-0.4.11.tar.gz"><code>errasynth-vital-source-0.4.11.tar.gz</code></a> is the vital
         snapshot plus patch the binaries were compiled from</li>
     </ul>
   </div>
@@ -895,7 +895,7 @@ positional arguments:
         <code>patches/</code>, <code>scripts/</code>, <code>tools/</code>.</p>
       <div class="cta-row" style="margin-top:18px">
         <a class="btn" href="https://github.com/Erraticer/errasynth" data-zh="打开仓库">Open the repo</a>
-        <a class="btn" href="https://github.com/Erraticer/errasynth/releases/tag/v0.4.9" data-zh="v0.4.9 的资产">v0.4.9 assets</a>
+        <a class="btn" href="https://github.com/Erraticer/errasynth/releases/tag/v0.4.11" data-zh="v0.4.11 的资产">v0.4.11 assets</a>
       </div>
     </div>
     <div class="card">
@@ -928,18 +928,18 @@ ninja -C build ErraSynth_All    <span class="c"># standalone + VST3 + VST2</span
   <div class="dl">
     <div class="dl-main">
       <div class="pkg">
-        <p class="name">ErraSynth_Setup_v0.4.9_35793dc.exe</p>
-        <p class="meta">44.2 MB · md5 bc624fd415702838261a2687d06f6f27</p>
-        <a class="btn primary" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.9/ErraSynth_Setup_v0.4.9_35793dc.exe" data-href-en="https://github.com/Erraticer/errasynth/releases/download/v0.4.9/ErraSynth_Setup_v0.4.9_35793dc.exe" data-href-zh="https://hk.gh-proxy.com/https://github.com/Erraticer/errasynth/releases/download/v0.4.9/ErraSynth_Setup_v0.4.9_35793dc.exe" data-zh="下载合成器 0.4.9">Download the synth 0.4.9</a>
-        <p class="cap" data-zh="安装时可选 Standalone、VST3 和 VST2。合成器包含 Agent Bridge 1.9.5。">Choose Standalone, VST3 and VST2 at install time. The synth includes Agent Bridge 1.9.5.</p>
+        <p class="name">ErraSynth_Setup_v0.4.11_253d706.exe</p>
+        <p class="meta">44.3 MB · md5 4d1f233cc70408900eef66228ae7526c</p>
+        <a class="btn primary" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.11/ErraSynth_Setup_v0.4.11_253d706.exe" data-href-en="https://github.com/Erraticer/errasynth/releases/download/v0.4.11/ErraSynth_Setup_v0.4.11_253d706.exe" data-href-zh="https://hk.gh-proxy.com/https://github.com/Erraticer/errasynth/releases/download/v0.4.11/ErraSynth_Setup_v0.4.11_253d706.exe" data-zh="下载合成器 0.4.11">Download the synth 0.4.11</a>
+        <p class="cap" data-zh="安装时可选 Standalone、VST3 和 VST2。合成器包含 Agent Bridge 1.10.0。">Choose Standalone, VST3 and VST2 at install time. The synth includes Agent Bridge 1.10.0.</p>
       </div>
       <div class="pkg">
-        <p class="name">ErraSynth_FX_Setup_v0.4.9_35793dc.exe</p>
-        <p class="meta">23.6 MB · md5 7ca0b603e99cab2a7bffed726e406353</p>
-        <a class="btn" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.9/ErraSynth_FX_Setup_v0.4.9_35793dc.exe" data-href-en="https://github.com/Erraticer/errasynth/releases/download/v0.4.9/ErraSynth_FX_Setup_v0.4.9_35793dc.exe" data-href-zh="https://hk.gh-proxy.com/https://github.com/Erraticer/errasynth/releases/download/v0.4.9/ErraSynth_FX_Setup_v0.4.9_35793dc.exe" data-zh="下载 ErraSynth FX 0.4.9">Download ErraSynth FX 0.4.9</a>
+        <p class="name">ErraSynth_FX_Setup_v0.4.11_253d706.exe</p>
+        <p class="meta">23.6 MB · md5 0772014350901e895c993d3c4e5ded80</p>
+        <a class="btn" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.11/ErraSynth_FX_Setup_v0.4.11_253d706.exe" data-href-en="https://github.com/Erraticer/errasynth/releases/download/v0.4.11/ErraSynth_FX_Setup_v0.4.11_253d706.exe" data-href-zh="https://hk.gh-proxy.com/https://github.com/Erraticer/errasynth/releases/download/v0.4.11/ErraSynth_FX_Setup_v0.4.11_253d706.exe" data-zh="下载 ErraSynth FX 0.4.11">Download ErraSynth FX 0.4.11</a>
         <p class="cap" data-zh="效果器版，自己的安装器和 Add/Remove 条目，装完与合成器互不影响。">The effect build: its own installer and Add/Remove entry, independent of the synth.</p>
       </div>
-      <p class="cap" style="margin-top:20px" data-zh="中文界面默认走国内中转（这些中转是第三方，不是官方地址）。<a href=&quot;https://github.com/Erraticer/errasynth/releases/download/v0.4.9/ErraSynth_Setup_v0.4.9_35793dc.exe&quot;>打不开就用 GitHub 原地址</a>，下完先对一遍 md5 / sha256。<br>中转挂了？备用中转：<a href=&quot;https://ghproxy.net/https://github.com/Erraticer/errasynth/releases/download/v0.4.9/ErraSynth_Setup_v0.4.9_35793dc.exe&quot;>合成器</a> · <a href=&quot;https://ghproxy.net/https://github.com/Erraticer/errasynth/releases/download/v0.4.9/ErraSynth_FX_Setup_v0.4.9_35793dc.exe&quot;>FX</a> · <a href=&quot;https://ghproxy.net/https://github.com/Erraticer/errasynth/releases/download/v0.4.9/errasynth-source-0.4.9.tar.gz&quot;>项目源码</a> · <a href=&quot;https://ghproxy.net/https://github.com/Erraticer/errasynth/releases/download/v0.4.9/errasynth-vital-source-0.4.9.tar.gz&quot;>vital 源码</a>">The English page links straight to GitHub. <a href="https://hk.gh-proxy.com/https://github.com/Erraticer/errasynth/releases/download/v0.4.9/ErraSynth_Setup_v0.4.9_35793dc.exe">In China and it is slow? Try a mirror</a> — a third party, not official; check the digest before running it.</p>
+      <p class="cap" style="margin-top:20px" data-zh="中文界面默认使用第三方中转。下载后请核对 SHA-256。<br>也可以从 GitHub 下载：<a href=&quot;https://github.com/Erraticer/errasynth/releases/download/v0.4.11/ErraSynth_Setup_v0.4.11_253d706.exe&quot;>合成器</a> · <a href=&quot;https://github.com/Erraticer/errasynth/releases/download/v0.4.11/ErraSynth_FX_Setup_v0.4.11_253d706.exe&quot;>FX</a> · <a href=&quot;https://github.com/Erraticer/errasynth/releases/download/v0.4.11/errasynth-source-0.4.11.tar.gz&quot;>项目源码</a> · <a href=&quot;https://github.com/Erraticer/errasynth/releases/download/v0.4.11/errasynth-vital-source-0.4.11.tar.gz&quot;>vital 源码</a>">The English page links straight to GitHub. <a href="https://hk.gh-proxy.com/https://github.com/Erraticer/errasynth/releases/download/v0.4.11/ErraSynth_Setup_v0.4.11_253d706.exe">In China and it is slow? Try a mirror</a> — a third party, not official; check the digest before running it.</p>
     </div>
 
     <div>
@@ -960,19 +960,17 @@ ninja -C build ErraSynth_All    <span class="c"># standalone + VST3 + VST2</span
   </div>
 
   <div class="note" id="release-notes">
-    <h3 data-zh="0.4.9 更新日志">0.4.9 release notes</h3>
+    <h3 data-zh="0.4.11 更新日志">0.4.11 release notes</h3>
     <ul class="ticks">
-      <li data-zh="Agent Bridge 1.9.5 可按需查看振荡器输出、滤波器状态和共享调制源，改进了多实例和端口复用时的识别。">
-        Agent Bridge 1.9.5 can inspect oscillator outputs, filter state and shared modulation sources on demand. Instance selection is more reliable when multiple instances are open or a port is reused.</li>
-      <li data-zh="隔离音色 A/B 可记录参数、波表渲染标识和调制槽的变化。用 <code>trackChanges</code> 保存基准，再用 <code>compareTo</code> 对照。听感仍需试听。">
-        Isolated patch comparisons can track changes to parameters, wavetable render IDs and modulation slots. Save a baseline with <code>trackChanges</code>, then compare with <code>compareTo</code>. Listen to judge the result.</li>
-      <li data-zh="绑定到指定实例的会话可用 <code>export_result</code> 一次导出 WAV、预设和测量报告。离线渲染会暂停实例音频，请避开录音和演出。">
-        Use <code>export_result</code> in a pinned session to export a WAV, preset and measurement report together. Offline rendering pauses audio in that instance, so avoid using it during recording or performance.</li>
-      <li data-zh="多组参数可合并请求，保留完整定义与原始精度。源码 CLI 增加严格批量写入和性能查询，部分写入会返回非零退出码。">
-        Grouped parameter reads preserve full definitions and native precision. The source CLI adds strict batch writes and performance queries, and exits with a nonzero status on partial writes.</li>
+      <li data-zh="每个振荡器现在可以单独开启 Frame Blend。默认关闭，适合普通波表的窄幅慢扫。启用频谱变形时会暂停帧混合，反相波形混合时可能相消。">
+        Frame Blend is off by default and can be enabled for each oscillator. It smooths slow sweeps over a narrow range on regular wavetables. Blending pauses during spectral morphing, and opposite-phase waveforms can cancel.</li>
+      <li data-zh="修复了普通波表振荡器在很高的音区可能引入截止线外谐波的问题。波表编辑器现在会显示调制后的位置。">
+        The wavetable oscillator now excludes harmonics above the cutoff at very high notes. The wavetable editor shows the position after modulation.</li>
+      <li data-zh="Agent 可以读写波表时间轴的末端位置 256，按振荡器查询和切换 Frame Blend，并在隔离渲染中试听候选波表后应用选中的结果。">
+        Agents can read and edit wavetable timeline endpoint 256, inspect and toggle Frame Blend per oscillator, and audition wavetable candidates in an isolated render before applying the selection.</li>
     </ul>
     <p data-zh="升级前请保存工程，并关闭 DAW 和独立版。">Save your projects and close your DAW and the standalone app before upgrading.</p>
-    <a href="https://github.com/Erraticer/errasynth/releases/tag/v0.4.9" data-zh="查看完整发布说明">Read the full release notes</a>
+    <a href="https://github.com/Erraticer/errasynth/releases/tag/v0.4.11" data-zh="查看完整发布说明">Read the full release notes</a>
   </div>
 
   <div class="note" data-zh="<b>两个包都没签名，系统会拦。</b>Windows：SmartScreen 显示“Windows protected your PC”，选 <b>More info → Run anyway</b>。macOS：首次打开被 Gatekeeper 拦下，到<b>系统设置 → 隐私与安全性</b>点“仍要打开”。签名在计划里，做好后这两条会删掉。">
@@ -985,9 +983,9 @@ ninja -C build ErraSynth_All    <span class="c"># standalone + VST3 + VST2</span
     <b>The first launch shows one card.</b> Which build this is, whether there is a newer one, and one
     fact. Click to dismiss it, or switch it off in SETTINGS.
   </div>
-  <div class="note" data-zh="<b>运行安装包前，请先校验 SHA-256。</b><a href=&quot;https://github.com/Erraticer/errasynth/releases/download/v0.4.9/SHA256SUMS.txt&quot;>SHA256SUMS.txt</a> 列有两个安装包和两个源码包的摘要。上方也列出了安装包的 MD5。Linux 还没有构建。">
+  <div class="note" data-zh="<b>运行安装包前，请先校验 SHA-256。</b><a href=&quot;https://github.com/Erraticer/errasynth/releases/download/v0.4.11/SHA256SUMS.txt&quot;>SHA256SUMS.txt</a> 列有两个安装包和两个源码包的摘要。上方也列出了安装包的 MD5。Linux 还没有构建。">
     <b>Verify the SHA-256 digest before running the installer.</b>
-    <a href="https://github.com/Erraticer/errasynth/releases/download/v0.4.9/SHA256SUMS.txt">SHA256SUMS.txt</a> lists digests for both installers and both source
+    <a href="https://github.com/Erraticer/errasynth/releases/download/v0.4.11/SHA256SUMS.txt">SHA256SUMS.txt</a> lists digests for both installers and both source
     archives. Installer MD5 values are shown above.
     Linux has no build yet.
   </div>
@@ -1003,7 +1001,7 @@ ninja -C build ErraSynth_All    <span class="c"># standalone + VST3 + VST2</span
 <footer><div class="wrap">
   <div class="row">
     <img class="footmark" src="assets/logo.png" width="57" height="30" alt="">
-    <span data-zh="ErraSynth 0.4.9 · 构建于 2026-12-18 · 35793dc">ErraSynth 0.4.9 · built 2026-12-18 · 35793dc</span>
+    <span data-zh="ErraSynth 0.4.11 · 构建于 2026-12-19 · 253d706">ErraSynth 0.4.11 · built 2026-12-19 · 253d706</span>
     <a href="#licence" data-zh="许可证">Licence</a>
     <a href="#control" data-zh="控制接口">Control interface</a>
     <a href="https://github.com/Erraticer/errasynth" data-zh="GitHub 仓库">Source</a>

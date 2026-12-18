@@ -38,7 +38,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ErraSynth — closed beta</title>
-<meta name="description" content="ErraSynth is a free, open-source synthesizer whose 852 controls sit on a local socket, so a script or an agent can play it. It is in closed beta; the Windows and macOS builds are handed out in a QQ group." data-zh-content="ErraSynth 是一款免费开源的合成器，852 个控制项挂在本地 socket 上，脚本或 agent 可以演奏它。目前处于小范围内测：Windows 和 macOS 的包在 QQ 群里发。">
+<meta name="description" content="ErraSynth is a free, open-source synthesizer whose 855 controls sit on a local socket, so a script or an agent can play it. It is in closed beta; the Windows and macOS builds are handed out in a QQ group." data-zh-content="ErraSynth 是一款免费开源的合成器，855 个控制项挂在本地 socket 上，脚本或 agent 可以演奏它。目前处于小范围内测：Windows 和 macOS 的包在 QQ 群里发。">
 <meta name="color-scheme" content="light">
 <!-- .ico 先给旧浏览器 / Windows 快捷方式 / QQ，PNG 给现代浏览器各自挑最合适的 -->
 <link rel="icon" href="assets/favicon.ico" sizes="16x16 32x32 48x48">
@@ -54,7 +54,7 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="ErraSynth">
 <meta property="og:title" content="ErraSynth — AI 能演奏的合成器，正在内测">
-<meta property="og:description" content="852 个控制项全在本地 socket 上，脚本和 agent 都能直接演奏它。内测群号 QQ 1098376974。">
+<meta property="og:description" content="855 个控制项全在本地 socket 上，脚本和 agent 都能直接演奏它。内测群号 QQ 1098376974。">
 <meta property="og:url" content="https://errasynth.pages.dev/">
 <meta property="og:image" content="https://errasynth.pages.dev/assets/og.png">
 <meta property="og:image:width" content="1200">
@@ -340,9 +340,9 @@ footer a:hover{color:var(--ink)}
   <div>
   <p class="chip"><i></i><span data-zh="内测中 · Windows 10 / 11 · macOS (Intel / Apple Silicon) · GPLv3">Closed beta · Windows 10 / 11 · macOS (Intel / Apple Silicon) · GPLv3</span></p>
   <h1 data-zh="免费开源的合成器，<br>正在内测。">A free, open-source synthesizer,<br>in closed beta.</h1>
-  <p class="sub" data-zh="三个振荡器、采样层、十块踏板、调制矩阵、钢琴卷帘，另有 64 个槽放自己写的 wasm 模块。852 个控制项都能从本地 socket 改。同一份源码还有一个纯效果器版 ErraSynth FX。Windows 和 macOS 的包在 QQ 群里。">
+  <p class="sub" data-zh="三个振荡器、采样层、十块踏板、调制矩阵、钢琴卷帘，另有 64 个槽放自己写的 wasm 模块。855 个控制项都能从本地 socket 改。同一份源码还有一个纯效果器版 ErraSynth FX。Windows 和 macOS 的包在 QQ 群里。">
     Three oscillators, a sample layer, ten pedals, a modulation matrix and a piano roll, plus
-    64 slots for your own wasm modules. All 852 controls are addressable over a
+    64 slots for your own wasm modules. All 855 controls are addressable over a
     local socket. The same source also builds ErraSynth FX, the effects-only version. Windows and
     macOS packages are in the QQ group.
   </p>
@@ -355,8 +355,8 @@ footer a:hover{color:var(--ink)}
   <!-- Build facts, not marketing ones: what this page can prove about the
        binary it is pointing at. -->
   <aside class="readout">
-    <div class="ro"><span class="v">0.4.9</span><span class="l" data-zh="当前构建">current build</span></div>
-    <div class="ro"><span class="v">852</span><span class="l" data-zh="个控制项，按名字读写">controls, set by name</span></div>
+    <div class="ro"><span class="v">0.4.11</span><span class="l" data-zh="当前构建">current build</span></div>
+    <div class="ro"><span class="v">855</span><span class="l" data-zh="个控制项，按名字读写">controls, set by name</span></div>
     <div class="ro"><span class="v">2</span><span class="l" data-zh="个安装器：合成器与 FX">installers: synth and FX</span></div>
     <div class="ro"><span class="v">GPLv3</span><span class="l" data-zh="免费，无账号">free, no account</span></div>
   </aside>
@@ -391,8 +391,8 @@ footer a:hover{color:var(--ink)}
     <div class="card">
       <span class="tag">control</span>
       <h3 data-zh="脚本控制">Scriptable</h3>
-      <p data-zh="852 个控制项在本地 socket 上，带一套有文档的命令。脚本或 agent 可以开预设、调平衡、接 LFO、弹一个音。">
-        852 controls on a local socket behind a documented command set. A script, or an agent
+      <p data-zh="855 个控制项在本地 socket 上，带一套有文档的命令。脚本或 agent 可以开预设、调平衡、接 LFO、弹一个音。">
+        855 controls on a local socket behind a documented command set. A script, or an agent
         through MCP, can open a preset, change levels, wire an LFO and play a note.
       </p>
     </div>
@@ -649,15 +649,15 @@ footer a:hover{color:var(--ink)}
     source is already public on GitHub under GPLv3, tag and source archives included; the installers
     are handed out in the group, and join them on the Release once signing is done.
   </p>
-  <p class="cap" data-zh="ErraSynth 0.4.9 · 内测中 · 本页构建于 2026-12-18">
-    ErraSynth 0.4.9 · closed beta · this page built 2026-12-18</p>
+  <p class="cap" data-zh="ErraSynth 0.4.11 · 内测中 · 本页构建于 2026-12-19">
+    ErraSynth 0.4.11 · closed beta · this page built 2026-12-19</p>
 </div></section>
 
 </main>
 
 <footer><div class="wrap">
   <div class="row">
-    <span data-zh="ErraSynth 0.4.9 · 内测中 · 35793dc">ErraSynth 0.4.9 · closed beta · 35793dc</span>
+    <span data-zh="ErraSynth 0.4.11 · 内测中 · 253d706">ErraSynth 0.4.11 · closed beta · 253d706</span>
     <a href="#beta" data-zh="内测">Beta</a>
     <a href="#status" data-zh="状态">Status</a>
     <a href="#licence" data-zh="许可证">Licence</a>

@@ -1,5 +1,5 @@
 {
-  "_comment": "版本与发布渠道核对于 2026-12-18。其余功能条目保留历史核对日期，发布信息以 site/facts.json 为准。",
+  "_comment": "版本与发布渠道核对于 2026-12-19。其余功能条目保留历史核对日期，发布信息以 site/facts.json 为准。",
   "_anchored_at": "2026-10-24",
   "_source_of_truth": {
     "counts": "scripts/_acceptance.py 里的期望值",
@@ -11,14 +11,14 @@
   "product": {
     "name": "ErraSynth",
     "vendor": "Erraticer",
-    "version": "0.4.9",
+    "version": "0.4.11",
     "development_version": "0.4.11",
     "one_line": "基于 vital 引擎的软件合成器，能直接读 Serum 预设，每个参数都能从外部程序控制。",
     "category": "software synthesizer (VST3 / VST2 / AU / standalone)",
     "price": "free",
     "licence": "GPLv3",
     "stage": "public",
-    "distribution": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.9"
+    "distribution": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.11"
   },
 
   "platforms": {
@@ -59,21 +59,21 @@
     "delta": "osc_1_frame_blend, osc_2_frame_blend, osc_3_frame_blend"
   },
   "counts": {
-    "controls_runtime": 852,
-    "engine_parameters": 874,
+    "controls_runtime": 855,
+    "engine_parameters": 877,
     "controls_composition": {
-      "engine_base": 786,
+      "engine_base": 789,
       "module_slots": 64,
       "extra_standalone_controls": 2
     },
-    "engine_static_base": 808,
+    "engine_static_base": 811,
     "module_slots": 64,
     "skin_colour_slots": 59,
     "pages": 10,
     "fx_pedals": 10,
     "ui_scale_steps": 5,
     "mascot_size_steps": 4,
-    "counts_note": "对外说 852 个控制项；引擎静态参数定义数是 874。不要使用 772 或 ~770（旧文档里的过时数字）。"
+    "counts_note": "对外说 855 个控制项；引擎静态参数定义数是 877。不要使用 772 或 ~770（旧文档里的过时数字）。"
   },
 
   "engine": {
@@ -205,13 +205,13 @@
   },
 
   "accounting_notes": {
-    "controls": "852 = 786 引擎本体 + 64 用户模块槽 + 2 零散控制（eq_mix、mpe_bend_range）",
-    "engine_parameters": "874 = 808 引擎静态参数 + 64 槽 + 2 零散控制",
-    "why_two_numbers": "引擎静态参数表有 874 项，宿主注册数需单独核对；外部控制口能寻址的是运行期活控件 852"
+    "controls": "855 = 789 引擎本体 + 64 用户模块槽 + 2 零散控制（eq_mix、mpe_bend_range）",
+    "engine_parameters": "877 = 811 引擎静态参数 + 64 槽 + 2 零散控制",
+    "why_two_numbers": "引擎静态参数表有 877 项，宿主注册数需单独核对；外部控制口能寻址的是运行期活控件 855"
   },
 
   "do_not_say": [
-    "不要说 772 或 ~770 个参数（旧文档里的过时数字，真值是 852 / 874）",
+    "不要说 772 或 ~770 个参数（旧文档里的过时数字，真值是 855 / 877）",
     "不要说 Linux 有构建（untested，从未构建）",
     "不要说 macOS 安装包可以发（只有构建脚本，未在真机验证）",
     "不要把端口写死成 9765 当唯一答案（多开会变）",
