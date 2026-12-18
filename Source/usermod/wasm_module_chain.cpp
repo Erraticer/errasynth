@@ -167,6 +167,9 @@ int WasmModuleChain::addModule(std::unique_ptr<UserModuleHost> host, int insert_
     error_ = "command queue full (audio thread not consuming?), try again";
     return -1;
   }
+  // Match the queued insertion in the UI/project order only after push succeeds.
+  if (insert_index >= 0 && insert_index < static_cast<int>(owned_.size()) - 1)
+    std::rotate(owned_.begin() + insert_index, owned_.end() - 1, owned_.end());
   return id;
 }
 

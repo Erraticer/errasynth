@@ -26,6 +26,7 @@ def build(dest):
             src = root / name if name.startswith("docs/") else root / "tools/skills" / name
             (bridge / name).parent.mkdir(exist_ok=True)
             shutil.copyfile(src, bridge / name)
+        shutil.copyfile(root / "tools/monitor_errasynth.ps1", bridge / "monitor_errasynth.ps1")
         shutil.copyfile(Path(sys.base_prefix) / "LICENSE.txt", bridge / "Python-LICENSE.txt")
         shutil.copytree(bridge, dest)
 

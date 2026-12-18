@@ -3,6 +3,10 @@
 #include <thread>
 #include "ControlServerInternal.h"
 #include "BridgeWaveEdit.h"
+#include "BridgeLfoEdit.h"
+#include "BridgeParameterEdit.h"
+#include "line_generator.h"
+#include "FxpVitalConverter.h"
 #include "Audio/WaveFrameEdit.h"
 
 #include "Audio/AudioAnalyzer.h"
@@ -13,6 +17,74 @@
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
+    {
+        for (int frames : { 1, 64, 128, 129, 250, 256, 511, 1024, 4097 })
+        {
+            juce::MidiBuffer input;
+            for (int at : { -1, 0, 1, 127, 128, 129, 255, 256, frames - 1, frames, frames + 1 })
+            {
+                input.addEvent (juce::MidiMessage::noteOff (1, 60), at);
+                input.addEvent (juce::MidiMessage::noteOn (1, 60, 0.8f), at);
+            }
+            for (int i = 0; i < 2048; ++i)
+                input.addEvent (juce::MidiMessage::controllerEvent (1, 7, i % 128), i * frames / 2048);
+            errasynth::MidiChunkCursor cursor (input);
+            for (int start = 0; start < frames; start += 128)
+            {
+                const int size = std::min (128, frames - start);
+                std::vector<std::pair<const juce::uint8*, int>> reference, actual;
+                for (auto e : input)
+                    if (e.samplePosition >= start && e.samplePosition < start + size)
+                        reference.emplace_back (e.data, e.samplePosition - start);
+                cursor.dispatch (start, size, [&] (auto e, int pos) { actual.emplace_back (e.data, pos); });
+                CHECK (reference == actual);
+            }
+        }
+        std::puts ("PASS single-pass MIDI matches full scans at boundaries and simultaneous events");
+    }
+    {
+        errasynth::CallbackMeter meter;
+        { errasynth::CallbackMeter::Block off (meter, 48, 48000); }
+        CHECK (! meter.read().enabled && meter.read().count == 0);
+        const auto firstEpoch = meter.start();
+        { errasynth::CallbackMeter::Block empty (meter, 0, 48000); }
+        CHECK (meter.read().count == 0);
+        // Exact budget is not an overrun.
+        meter.record (firstEpoch, 48, 48000, 1000000, 4, 27, false);
+        meter.record (firstEpoch, 96, 48000, 2500000, 8, 54, true);
+        auto r = meter.read();
+        CHECK (r.count == 2 && r.budgetNs == 3000000 && r.elapsedNs == 3500000);
+        CHECK (r.over == 1 && r.p50 == 100 && r.p99 == 125 && r.peakVoices == 8);
+        CHECK (r.growths == 1 && r.maxMidiBytes == 54);
+        { errasynth::CallbackMeter::Block pending (meter, 64, 44100); meter.stop(); }
+        CHECK (! meter.read().enabled && meter.read().count == 2);
+        const auto nextEpoch = meter.start();
+        CHECK (meter.start (true) == 0);
+        meter.stop (firstEpoch);
+        CHECK (meter.read().enabled && meter.read().epoch == nextEpoch);
+        CHECK (meter.read().count == 0);
+        std::atomic<bool> done { false };
+        std::thread producer ([&] {
+            for (int i = 0; i < 50000; ++i)
+                meter.record (nextEpoch, 48, 48000, 250000, 3, 0, false);
+            done.store (true);
+        });
+        bool valid = true;
+        while (! done.load())
+        {
+            auto snap = meter.read();
+            valid &= snap.elapsedNs == snap.count * 250000 && snap.over == 0;
+            std::this_thread::yield();
+        }
+        producer.join();
+        for (int i = 0; i < 2048; ++i)
+            meter.record (nextEpoch, 48, 48000, 500000, 2, 0, false);
+        r = meter.read();
+        CHECK (valid && r.count == 52048 && r.window == 2048 && r.p50 == 50 && r.p99 == 50);
+        CHECK (r.peakVoices == 3 && r.lastVoices == 2);
+        std::puts ("PASS callback budgets, epochs, concurrent reports and rolling percentiles");
+    }
+
     {
         vital::Sample offline;
         std::weak_ptr<vital::Sample::SampleData> held;
@@ -220,6 +292,81 @@ int main()
     };
     auto* creator = p.engine().getWavetableCreator (0);
     CHECK (creator != nullptr);
+    {
+        auto& controls = errasynth_control::controlsOf (p);
+        std::vector<errasynth_control::ParameterChange> edits;
+        for (auto key : { "osc_1_wave_frame", "osc_2_wave_frame" })
+            edits.push_back ({key, controls.at (key)->value(), 97, 0});
+        for (bool throws : { false, true })
+        {
+            int calls = 0;
+            auto failure = errasynth_control::editParameters (p, edits,
+                [&] (const std::string& key, float v, float& out) {
+                    const bool ok = errasynth_control::writeControl (p, key, v, out);
+                    if (++calls != 2) return ok;
+                    if (throws) throw 1;
+                    return false;
+                });
+            CHECK (calls == 4 && failure.find ("restored") != std::string::npos);
+            for (const auto& item : edits)
+                CHECK (controls.at (item.name)->value() == item.before);
+        }
+        std::puts ("PASS strict batch rollback after false return and exception");
+    }
+    {
+        auto* line = p.engine().getLfoSource (0);
+        CHECK (line != nullptr);
+        auto previous = line->stateToJson();
+        auto changed = previous;
+        changed["name"] = "interrupted";
+        auto error = errasynth_control::editLfo (p, *line, [&] {
+            line->jsonToState (changed);
+            throw 1;
+        });
+        CHECK (error.find ("restored previous") != std::string::npos);
+        CHECK (previous == line->stateToJson());
+        std::puts ("PASS interrupted LFO edit rollback");
+    }
+    {
+        const auto clean = save();
+        juce::TemporaryFile originalWav (".wav");
+        juce::AudioBuffer<float> audio;
+        CHECK (p.renderLoadedNote (0.25, 64, 0.8f, originalWav.getFile(), audio));
+        CHECK (audio.getMagnitude (0, audio.getNumSamples()) > 0.001f);
+        CHECK (p.loadSampleFile (originalWav.getFile(), "Embedded048").isEmpty());
+        nlohmann::json table;
+        CHECK (fxp2vital::wavetableToJson (originalWav.getFile(), "Table048", table));
+        creator->jsonToState (table);
+        const auto sampleState = p.engine().getSample()->stateToJson();
+        const auto waveState = creator->stateToJson();
+        const auto imported = save();
+        load (clean);
+        CHECK (creator->stateToJson() != waveState && p.engine().getSample()->stateToJson() != sampleState);
+        CHECK (originalWav.getFile().deleteFile());
+        load (imported);
+        CHECK (creator->stateToJson() == waveState);
+        auto reloaded = p.engine().getSample()->stateToJson();
+        auto expected = sampleState;
+        for (auto key : { "samples", "samples_stereo" })
+        {
+            juce::MemoryOutputStream a, b;
+            CHECK (juce::Base64::convertFromBase64 (a, expected.at (key).get<std::string>()));
+            CHECK (juce::Base64::convertFromBase64 (b, reloaded.at (key).get<std::string>()));
+            CHECK (a.getDataSize() == b.getDataSize() && a.getDataSize() == 2u * audio.getNumSamples());
+            juce::MemoryInputStream left (a.getData(), a.getDataSize(), false);
+            juce::MemoryInputStream right (b.getData(), b.getDataSize(), false);
+            int peakError = 0;
+            while (! left.isExhausted())
+                peakError = std::max (peakError, std::abs (left.readShort() - right.readShort()));
+            std::printf ("%s peak PCM difference %d\n", key, peakError);
+            CHECK (peakError <= 1); // Re-encoding float PCM truncates toward zero.
+            expected.erase (key);
+            reloaded.erase (key);
+        }
+        CHECK (expected == reloaded);
+        load (clean);
+        std::puts ("PASS embedded sample and wavetable without original WAV");
+    }
     const auto before = creator->stateToJson();
     for (bool paused : { false, true })
     {
@@ -299,6 +446,46 @@ int main()
     CHECK (save() == withRack && p.canUndo() && p.isSuspended());
     p.suspendProcessing (false);
     std::puts ("PASS live WASM rack retained after rejected states");
+    const auto absent = wasm.getSiblingFile ("__missing_048__.wasm").getFullPathName();
+    const auto mixed = juce::String (R"({"version":1,"modules":[{"path":)")
+        + juce::JSON::toString (juce::var (absent))
+        + R"(,"name":"Lost","slot":3,"params":{"/test":0.375},"extra":42},{"path":)"
+        + juce::JSON::toString (juce::var (wasm.getFullPathName())) + R"(,"slot":1}]})";
+    load (project (engine, mixed));
+    auto pending = p.missingUserModules();
+    CHECK (pending.size() == 1 && pending.front().slot == 3);
+    const auto partial = save();
+    load (project (engine, ""));
+    CHECK (p.missingUserModules().empty());
+    load (partial);
+    pending = p.missingUserModules();
+    CHECK (pending.size() == 1 && pending.front().position == 0);
+    CHECK (pending.front().params.size() == 1 && pending.front().params.front().second == 0.375f);
+    CHECK (pending.front().savedEntry.contains (R"("extra":42)") && save() == partial);
+    CHECK (p.relocateMissingUserModule (absent, wasm).startsWith ("relocated"));
+    CHECK (p.missingUserModules().empty());
+    const auto fixed = save();
+    juce::MemoryInputStream fixedStream (fixed, false);
+    fixedStream.readString();
+    const auto fixedRack = fixedStream.readString();
+    CHECK (! fixedRack.contains ("__missing_048__"));
+    CHECK (fixedRack.contains (R"("slot":3)") && fixedRack.contains (R"("slot":1)"));
+    CHECK (fixedRack.indexOf (R"("slot":3)") < fixedRack.indexOf (R"("slot":1)"));
+    load (partial);
+    p.discardMissingUserModule (absent);
+    const auto discarded = save();
+    load (partial);
+    CHECK (p.missingUserModules().size() == 1);
+    load (discarded);
+    CHECK (p.missingUserModules().empty());
+    const auto twins = mixed.replace (juce::JSON::toString (juce::var (wasm.getFullPathName())),
+                                      juce::JSON::toString (juce::var (absent)));
+    load (project (engine, twins));
+    CHECK (p.missingUserModules().size() == 2);
+    p.discardMissingUserModule (absent, 1);
+    CHECK (p.missingUserModules().size() == 1 && p.missingUserModules().front().slot == 3);
+    CHECK (p.relocateMissingUserModule (absent, wasm, 1) == "no such missing module");
+    std::puts ("PASS missing rack round-trip, relocation order, slot and discard");
     p.releaseResources();
     std::puts ("PASS 100 alternating project restores");
 }

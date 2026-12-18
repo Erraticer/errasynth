@@ -741,6 +741,8 @@ class Client:
             message = reply.get("error") or "command failed"
             # A code from the plugin wins: it knows why it refused. Otherwise
             # fall back to reading the sentence it sent.
+            if reply.get("code") == "PATCH_BUSY":
+                message += ". Wait for the active operation to finish. Retry reads serially. Check current state before retrying a write."
             raise ErraSynthError(message, reply.get("code") or classify(message))
         return reply
 
@@ -798,8 +800,11 @@ class Client:
     def set_label(self, name: str, label: str) -> float:
         return self.call(cmd="set", name=name, label=label)["value"]
 
-    def set_many(self, values: dict) -> dict:
-        result = self.call(cmd="setMany", values=values)
+    def set_many(self, values: dict, *, strict: bool = False) -> dict:
+        """Strict batches preflight all values and never fall back to legacy writes."""
+        if not isinstance(strict, bool):
+            raise ErraSynthError("strict must be boolean", "BAD_ARGUMENT")
+        result = self.call(cmd="setManyStrict" if strict else "setMany", values=values)
         if result.get("errors"):
             # Do not let an agent mistake a partial write for complete success.
             raise ErraSynthError("setMany incomplete; read back before retrying: " +

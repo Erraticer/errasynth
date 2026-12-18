@@ -1447,7 +1447,7 @@ juce::String ControlServer::runFamilies (const Json& request, const Json& envelo
     const auto action = request.count ("action") && request["action"].is_string()
                           ? request["action"].get<std::string>() : std::string();
     const bool patch = cmd == "analyze" || cmd == "analyzeIsolated" || cmd == "render" || cmd == "export"
-        || cmd == "set" || cmd == "setMany" || cmd == "reset" || cmd == "mod"
+        || cmd == "set" || cmd == "setMany" || cmd == "setManyStrict" || cmd == "reset" || cmd == "mod"
         || cmd == "undo" || cmd == "redo" || cmd == "save" || cmd == "saveSnapshot"
         || cmd == "import" || (cmd == "preset" && action == "load")
         || (cmd == "library" && action.find ("wavetable_") == 0);

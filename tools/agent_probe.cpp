@@ -1,5 +1,5 @@
 // Temporary in-memory instance for external client smoke tests. No audio device,
-// editor, saved standalone state or DAW project. Stop automatically after 90s.
+// editor, saved standalone state or DAW project. Default lifetime 90s.
 #include "PluginProcessor.h"
 #include <cstdio>
 #include "sample_source.h"
@@ -9,6 +9,8 @@
 #include "ui/AiPage.h"
 #endif
 
+#include "CallbackBenchmark.h"
+
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI gui;
@@ -16,6 +18,20 @@ int main (int argc, char** argv)
     p->setRateAndBufferSizeDetails (48000, 256);
     p->prepareToPlay (48000, 256);
     if (! p->getControlPort()) return 1;
+    if (argc == 2 && juce::String (argv[1]) == "--benchmark")
+    {
+        const int result = erra_probe::benchmark (*p);
+        p->releaseResources();
+        return result;
+    }
+   #if JUCE_WINDOWS
+    if (argc == 2 && juce::String (argv[1]) == "--trace-peaks")
+    {
+        const int result = erra_probe::tracePeaks (*p);
+        p->releaseResources();
+        return result;
+    }
+   #endif
     if (argc == 2 && juce::String (argv[1]) == "--complex")
     {
         std::vector<float> l (48000 * 8), r (l.size());
@@ -116,7 +132,9 @@ int main (int argc, char** argv)
     const auto start = juce::Time::getMillisecondCounterHiRes();
     bool changeFormat = argc == 2 && juce::String (argv[1]) == "--change-format";
     int blocks = 0;
-    while (juce::Time::getMillisecondCounterHiRes() - start < 90000)
+    // Allow a real agent to inspect, edit and verify an in-memory patch.
+    const int lifetimeMs = argc == 2 && juce::String (argv[1]) == "--workflow" ? 1800000 : 90000;
+    while (juce::Time::getMillisecondCounterHiRes() - start < lifetimeMs)
     {
         if (! juce::MessageManager::getInstance()->runDispatchLoopUntil (4)) break;
         const double elapsed = juce::Time::getMillisecondCounterHiRes() - start;

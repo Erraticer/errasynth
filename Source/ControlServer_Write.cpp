@@ -10,6 +10,7 @@
 // shared through ControlServerInternal.h.
 
 #include "ControlServer.h"
+#include "BridgeParameterEdit.h"
 #include "ControlServerInternal.h"
 #include "PluginProcessor.h"
 #include "ui/UiSettings.h"           // the editor preferences (settings command)
@@ -27,6 +28,7 @@
 #include "synth_gui_interface.h"
 
 #include <algorithm>
+#include <map>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -154,11 +156,18 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
         return reply (b, envelope);
     }
 
-    if (cmd == "setMany")
+    if (cmd == "setMany" || cmd == "setManyStrict")
     {
         Json applied = Json::object();
         Json appliedHz = Json::object();
         Json errors = Json::array();
+
+        // A distinct command prevents an older server silently ignoring strict mode.
+        const bool strict = cmd == "setManyStrict";
+        if (strict && (! request.count ("values") || ! request["values"].is_object()
+                       || request["values"].empty() || request.count ("pairs")))
+            return fail ("setManyStrict needs a nonempty values object only");
+        std::map<std::string, float> pending;
 
         auto one = [&] (const juce::String& askedName, const Json& v)
         {
@@ -186,6 +195,11 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
                 const vital::ValueDetails* d = detailsFor (name);
                 if (d != nullptr && valueFromLabel (*d, text, value))
                 { }
+                else if (strict)
+                {
+                    errors.push_back ("use a JSON number or a known label: " + name);
+                    return;
+                }
                 else if (text.containsOnly ("0123456789+-.eE"))
                     value = text.getFloatValue();
                 else
@@ -204,6 +218,16 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
                 return;
             }
 
+            if (strict)
+            {
+                const auto* d = detailsFor (name);
+                const double raw = v.is_number() ? v.get<double>() : value;
+                if (! d || ! std::isfinite (raw) || raw < d->min || raw > d->max)
+                    errors.push_back ("unknown range or value out of range: " + name);
+                else if (! pending.emplace (name, value).second)
+                    errors.push_back ("duplicate control: " + name);
+                return;
+            }
             float out = 0.0f;
             if (! writeControl (processor, name, value, out))
                 errors.push_back ((juce::String ("could not write ") + askedName).toStdString());
@@ -235,7 +259,7 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
             int position = 0;
             for (auto& pair : request["pairs"])
             {
-                if (! pair.is_array() || pair.size() != 2)
+                if (! pair.is_array() || pair.size() != 2 || ! pair[0].is_string())
                     errors.push_back ("pairs[" + std::to_string (position)
                                       + "]: expected [name, value]");
                 else
@@ -245,6 +269,32 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
         }
         else
             return fail ("setMany needs 'values' or 'pairs'");
+
+        if (strict && errors.empty())
+        {
+            std::string failure;
+            if (! onMessageThread ([&] {
+                auto& controls = controlsOf (processor);
+                std::vector<ParameterChange> changes;
+                for (const auto& kv : pending)
+                {
+                    const auto it = controls.find (kv.first);
+                    if (it == controls.end() || ! it->second)
+                        errors.push_back ("unavailable control: " + kv.first);
+                    else
+                        changes.push_back ({kv.first, it->second->value(), kv.second, 0});
+                }
+                if (! errors.empty()) return;
+                failure = editParameters (processor, changes,
+                    [&] (const std::string& key, float value, float& out) {
+                        return writeControl (processor, key, value, out);
+                    });
+                if (failure.empty())
+                    for (const auto& item : changes)
+                        applied[item.name] = item.actual;
+            })) return fail ("strict batch did not complete; read back before retrying");
+            if (! failure.empty()) return fail (failure);
+        }
 
         Json b;
         b["applied"] = applied;

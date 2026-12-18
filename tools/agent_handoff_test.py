@@ -40,20 +40,52 @@ def test(probe):
         assert start["connected"] and start["instanceId"] == identity and "listen" not in start["tools"]
         assert "wave_frame" in run("--guide", "frames")["guide"]
         assert run("--describe", "wavetable")["name"] == "wavetable"
+        assert "Pad" in run("--help")["styles"] and "exit code 0" in run("--help")["usage"]
+        assert "without an ok" in run("--describe", "set_parameters")["description"]
+        assert run("set_parameters", data={"strict": True, "values": {"osc_1_wave_frame": 0}}) == {"osc_1_wave_frame": 0}
+        assert "Pad" in run("--describe", "save_preset")["inputSchema"]["properties"]["style"]["enum"]
+        for typo, expected in (("listen", "analyze_preset"), ("set_parameter", "set_parameters"),
+                               ("render_preset", "analyze_preset"), ("list_modulations", "list_modulation_connections")):
+            assert expected in run("--describe", typo, fail=True)["error"]
+        groups = run("list_parameters", data={"prefixes": ["osc_1_", "osc_1_wave_", "env_1_"], "names_only": True})
+        assert "osc_1_wave_frame" in groups and "env_1_attack" in groups and len(groups) == len(set(groups))
+        run("list_parameters", data={"prefixes": [""]}, fail=True)
+        print("PASS session help, style enum, tool suggestions and merged parameter groups")
         print("PASS AI page to packaged Bridge, pinned identity and on-demand help")
-        before = run("get_status")["oscillators"]
+        status = run("get_status")
+        before = status["oscillators"]
+        assert start["patch"]["oscillators"] == before
+        assert start["patch"]["capabilities"]["strictBatch"] and "batch" in status["guide"]
+        first = run("--discover", cmd=[bridge])
+        if first["count"] == 1:
+            assert first["state"] == "ready" and first["patch"]["oscillators"] == before
+            assert first["instances"][0]["sessionArgs"] == prefix[1:]
+        print("PASS first-call patch matches full status")
         second = subprocess.Popen([probe], stdout=subprocess.PIPE, text=True, env=env)
         second_port = int(second.stdout.readline().split()[-1])
         assert second_port != int(port)
         found = subprocess.run([bridge, "--discover"], capture_output=True, text=True,
                                encoding="utf-8", env=env, timeout=15, check=True)
-        instances = json.loads(found.stdout)["instances"]
+        response = json.loads(found.stdout)
+        assert response["state"] == "choose" and "patch" not in response
+        instances = response["instances"]
         assert {int(port), second_port} <= {i["port"] for i in instances}
         assert any(i["port"] == int(port) and i["instanceId"] == identity for i in instances)
         assert all("token" not in i for i in instances)
         with es.Client(second_port) as sibling:
             sibling_before = sibling.oscillator_status()
             assert sibling.hello()["instanceId"] != identity
+        assert not run("performance")["enabled"]
+        run("--monitor", "0", fail=True)
+        run("performance", data={"action": "start"})
+        assert run("--monitor", "1", fail=True)["code"] == "MONITOR_BUSY"
+        with es.Client(second_port) as sibling:
+            assert not sibling.call(cmd="performance")["enabled"]
+        assert run("performance", data={"action": "stop"})["blocks"] > 0
+        timed = run("--monitor", "1")
+        assert timed["blocks"] > 0 and not timed["enabled"] and timed["blockSize"] == 256
+        assert run("performance")["blocks"] == timed["blocks"]
+        print("PASS timed monitor, ownership, frozen report and per-instance isolation")
         patch = dict(action="generate", oscillator=1, harmonics=[1], endHarmonics=[1, .6, .3], frames=12)
         stale = prefix[:-1] + ["0" * 32]
         run("wavetable", cmd=stale, data=patch, fail=True)

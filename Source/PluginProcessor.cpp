@@ -612,6 +612,9 @@ bool ErraSynthAudioProcessor::applyProjectState (const juce::String& engine,
     if (vital == nullptr)
         return false;
 
+    const bool rackDiffers = modules != userModulesToJson()
+                          || (adoptAiSession && ! missingUserModules().empty());
+    std::vector<MissingUserModule> entries;
     // Legacy projects may omit the rack and pattern.
     try
     {
@@ -637,6 +640,19 @@ bool ErraSynthAudioProcessor::applyProjectState (const juce::String& engine,
                     for (const auto& value : mod.at ("params"))
                         if (! value.is_number())
                             return false;
+
+                if (! rackDiffers)
+                    continue;
+                auto& entry = entries.emplace_back();
+                entry.position = (int) entries.size() - 1;
+                entry.savedEntry = juce::String (mod.dump());
+                entry.path = juce::String (mod.at ("path").get<std::string>());
+                if (mod.count ("name") && mod.at ("name").is_string())
+                    entry.name = juce::String (mod.at ("name").get<std::string>());
+                entry.slot = mod.value ("slot", -1);
+                if (mod.count ("params"))
+                    for (auto it = mod.at ("params").begin(); it != mod.at ("params").end(); ++it)
+                        entry.params.emplace_back (juce::String (it.key()), it.value().get<float>());
             }
         }
         if (pattern.isNotEmpty())
@@ -654,7 +670,6 @@ bool ErraSynthAudioProcessor::applyProjectState (const juce::String& engine,
     }
     catch (const json::exception&) { return false; }
 
-    const bool rackDiffers = modules != userModulesToJson();
     const bool patternDiffers = pattern.isNotEmpty()
                              && pattern != juce::String (notePattern_.toString());
     {
@@ -682,7 +697,7 @@ bool ErraSynthAudioProcessor::applyProjectState (const juce::String& engine,
     attachUserModuleChain();   // idempotent; covers a load before the first prepare
 
     if (rackDiffers)
-        userModulesFromJson (modules);
+        userModulesFromJson (std::move (entries));
 
     //  Empty means the project predates the piano roll: keep whatever the page
     //  is showing rather than silently blanking it.
@@ -6047,6 +6062,7 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
 {
     juce::ScopedNoDenormals noDenormals;
 
+    errasynth::CallbackMeter::Block timing (callbackMeter_, buffer.getNumSamples(), AudioProcessor::getSampleRate());
     // One relaxed add per block.  The stall watchdog reports this counter next
     // to its thread table, so "the audio thread is gone" stops looking like
     // "the audio thread is alive and the message thread is still waiting".
@@ -6112,6 +6128,7 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
     vital->processModulationChanges();
 
     // the on-screen keyboard lives in the interface, not in MIDI
+    const auto* scratch = timing.active() ? instrumentMidi_.storage() : nullptr;
     auto& events = instrumentMidi_.beginBlock (midi);
     if (totalSamples > 0)
         vital->processKeyboardEvents (events, totalSamples);
@@ -6214,6 +6231,7 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
     }
 
     const double sampleTime = 1.0 / juce::jmax (1.0, AudioProcessor::getSampleRate());
+    errasynth::MidiChunkCursor cursor (events);
     for (int offset = 0; offset < totalSamples; )
     {
         // the engine renders fixed 128-sample blocks; chunk the host block to match
@@ -6221,7 +6239,7 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
         const int numSamples = juce::jmin (totalSamples - offset, (int) vital::kMaxBufferSize);
 
         vital->getEngine()->correctToTime (lastSecondsTime);
-        vital->processMidi (events, offset, offset + numSamples);
+        vital->processMidiChunk (cursor, offset, numSamples);
         vital->processAudio (&buffer, numChannels, numSamples, offset);
 
         lastSecondsTime += numSamples * sampleTime;
@@ -6263,6 +6281,12 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
     audioTap_.write (buffer.getArrayOfReadPointers(),
                      juce::jmin (numChannels, buffer.getNumChannels()),
                      totalSamples);
+    if (timing.active())
+    {
+        timing.voices = vital->getEngine()->getNumActiveVoices();
+        timing.midiBytes = events.data.size();
+        timing.moved = scratch != instrumentMidi_.storage();
+    }
 }
 
 #if ERRA_FX_ONLY
@@ -6345,6 +6369,7 @@ void ErraSynthAudioProcessor::processBlockFx (juce::AudioBuffer<float>& buffer,
 
     const double sampleTime = 1.0 / juce::jmax (1.0, AudioProcessor::getSampleRate());
 
+    errasynth::MidiChunkCursor cursor (midi);
     for (int offset = 0; offset < totalSamples; )
     {
         // the engine renders fixed 128-sample blocks; chunk the host block to match
@@ -6364,7 +6389,7 @@ void ErraSynthAudioProcessor::processBlockFx (juce::AudioBuffer<float>& buffer,
         }
 
         vital->getEngine()->correctToTime (lastSecondsTime);
-        vital->processMidi (midi, offset, offset + numSamples);
+        vital->processMidiChunk (cursor, offset, numSamples);
         vital->processAudioWithInput (&buffer, fxInput_.data(), numChannels, numSamples, offset);
 
         //  Push the slot table before the chain runs, and after the engine has
@@ -6447,6 +6472,18 @@ juce::String ErraSynthAudioProcessor::userModulesToJson() const
 
     juce::String out ("{\"version\":1,\"modules\":[");
     bool firstModule = true;
+    const auto pending = missingUserModules();
+    size_t next = 0;
+    int position = 0;
+    auto emitPending = [&] (bool flush) {
+        while (next < pending.size() && (flush || pending[next].position <= position))
+        {
+            if (! firstModule) out << ',';
+            firstModule = false;
+            out << pending[next++].savedEntry;
+            ++position;
+        }
+    };
 
     for (auto& entry : chain->modules())
     {
@@ -6456,6 +6493,8 @@ juce::String ErraSynthAudioProcessor::userModulesToJson() const
         if (host == nullptr || host->sourcePath().empty())
             continue;
 
+        emitPending (false);
+        ++position;
         if (! firstModule) out << ',';
         firstModule = false;
 
@@ -6490,11 +6529,12 @@ juce::String ErraSynthAudioProcessor::userModulesToJson() const
         out << "}}";
     }
 
+    emitPending (true);
     out << "]}";
     return out;
 }
 
-void ErraSynthAudioProcessor::userModulesFromJson (const juce::String& json)
+void ErraSynthAudioProcessor::userModulesFromJson (std::vector<MissingUserModule> entries)
 {
     // A project states its whole rack, so this call restates the list of things
     // it could not find as well: entries from the previously loaded project must
@@ -6504,58 +6544,22 @@ void ErraSynthAudioProcessor::userModulesFromJson (const juce::String& json)
         missingModules.clear();
     }
 
-    if (json.isEmpty())
-        return;   // a project saved before the rack existed
-
     auto* chain = getUserModuleChain();
     if (chain == nullptr)
-        return;   // engine not up yet: nothing to attach modules to
-
-    minijson::Value root;
-    std::string err;
-    if (! minijson::parse (json.toStdString(), root, &err) || ! root.isObj())
-    {
-        traceImport ("user modules: state JSON did not parse, rack left empty");
         return;
-    }
-
-    const minijson::Value* modules = root.find ("modules");
-    if (modules == nullptr || ! modules->isArr())
-        return;
-
-    // Everything the project asked for and did not get, with enough of the claim
-    // kept to offer it back: where it was, what it was called, and the knob
-    // values, keyed by address so they stay meaningful across a recompile.
-    auto remember = [this] (const minijson::Value& mod, const juce::String& path,
-                            const juce::String& reason)
-    {
-        MissingUserModule m;
-        m.path   = path;
-        m.name   = juce::String (mod.strOr ("name", ""));
-        if (m.name.isEmpty())
-            m.name = juce::File (path).getFileNameWithoutExtension();
-        m.reason = reason;
-
-        if (const minijson::Value* params = mod.find ("params"))
-            if (params->isObj())
-                for (const auto& kv : params->fields)
-                    if (kv.second != nullptr && kv.second->isNum())
-                        m.params.emplace_back (juce::String (kv.first), (float) kv.second->number);
-
-        const juce::ScopedLock sl (missingModulesLock);
-        missingModules.push_back (std::move (m));
-    };
 
     int restored = 0, missing = 0;
-
-    for (const auto& mod : modules->items)
+    for (auto& entry : entries)
     {
-        if (mod == nullptr || ! mod->isObj())
-            continue;
-
-        const juce::String path (mod->strOr ("path", ""));
-        if (path.isEmpty())
-            continue;
+        const auto path = entry.path;
+        auto remember = [&] (const juce::String& reason)
+        {
+            entry.reason = reason;
+            if (entry.name.isEmpty())
+                entry.name = juce::File (path).getFileNameWithoutExtension();
+            const juce::ScopedLock sl (missingModulesLock);
+            missingModules.push_back (std::move (entry));
+        };
 
         juce::File wasm (path);
         juce::File meta (wasm.withFileExtension ("json"));
@@ -6583,7 +6587,7 @@ void ErraSynthAudioProcessor::userModulesFromJson (const juce::String& json)
         if (! wasm.existsAsFile() || ! meta.existsAsFile())
         {
             ++missing;
-            remember (*mod, path, "file not found");
+            remember ("file not found");
             traceImport ("user modules: missing " + path);
             continue;
         }
@@ -6596,17 +6600,14 @@ void ErraSynthAudioProcessor::userModulesFromJson (const juce::String& json)
             // the user's seat both mean "this slot needs a working module", and
             // the reason line is what tells the two apart.
             ++missing;
-            remember (*mod, path, juce::String (host->lastError()));
+            remember (juce::String (host->lastError()));
             traceImport ("user modules: load failed " + path + " - "
                          + juce::String (host->lastError()));
             continue;
         }
 
-        if (const minijson::Value* params = mod->find ("params"))
-            if (params->isObj())
-                for (const auto& kv : params->fields)
-                    if (kv.second != nullptr && kv.second->isNum())
-                        host->setParameterByName (kv.first, (float) kv.second->number);
+        for (const auto& kv : entry.params)
+            host->setParameterByName (kv.first.toStdString(), kv.second);
 
         //  The slot this module owned when the project was saved, so its
         //  automation lanes find it again after a reorder.
@@ -6619,8 +6620,13 @@ void ErraSynthAudioProcessor::userModulesFromJson (const juce::String& json)
         //  rack, so it never took a position, and the next module moved up.  So
         //  an old project reproduces its old layout bit for bit, and a new one
         //  is exact even when something is missing.
-        if (chain->addModule (std::move (host), -1, mod->intOr ("slot", restored)) >= 0)
+        if (chain->addModule (std::move (host), -1, entry.slot < 0 ? restored : entry.slot) >= 0)
             ++restored;
+        else
+        {
+            ++missing;
+            remember (juce::String (chain->lastError()));
+        }
     }
 
     if (restored > 0 || missing > 0)
@@ -6635,19 +6641,20 @@ ErraSynthAudioProcessor::missingUserModules() const
     return missingModules;
 }
 
-void ErraSynthAudioProcessor::discardMissingUserModule (const juce::String& path)
+void ErraSynthAudioProcessor::discardMissingUserModule (const juce::String& path, int position)
 {
     const juce::ScopedLock sl (missingModulesLock);
     for (auto it = missingModules.begin(); it != missingModules.end(); ++it)
-        if (it->path == path)
+        if (it->path == path && (position < 0 || it->position == position))
         {
-            missingModules.erase (it);
+            for (auto later = missingModules.erase (it); later != missingModules.end(); ++later)
+                --later->position;
             return;
         }
 }
 
 juce::String ErraSynthAudioProcessor::relocateMissingUserModule (const juce::String& path,
-                                                                 const juce::File& wasm)
+                                                                 const juce::File& wasm, int position)
 {
     auto* chain = getUserModuleChain();
     if (chain == nullptr)
@@ -6663,16 +6670,19 @@ juce::String ErraSynthAudioProcessor::relocateMissingUserModule (const juce::Str
     // Take the claim out under the lock, but build the new module outside it -
     // wasmtime instantiation is slow, and the UI's timer reads this list.
     MissingUserModule claim;
+    int precedingMissing = 0;
     {
         const juce::ScopedLock sl (missingModulesLock);
         bool found = false;
         for (const auto& m : missingModules)
-            if (m.path == path)
+            if (m.path == path && (position < 0 || m.position == position))
             {
                 claim = m;
                 found = true;
                 break;
             }
+            else
+                ++precedingMissing;
         if (! found)
             return "no such missing module";
     }
@@ -6691,14 +6701,14 @@ juce::String ErraSynthAudioProcessor::relocateMissingUserModule (const juce::Str
         if (host->setParameterByName (kv.first.toStdString(), kv.second))
             ++applied;
 
-    const int id = chain->addModule (std::move (host));
+    const int id = chain->addModule (std::move (host), claim.position - precedingMissing, claim.slot);
     if (id < 0)
         return "add failed: " + juce::String (chain->lastError());
 
     {
         const juce::ScopedLock sl (missingModulesLock);
         for (auto it = missingModules.begin(); it != missingModules.end(); ++it)
-            if (it->path == path)
+            if (it->path == path && (position < 0 || it->position == position))
             {
                 missingModules.erase (it);
                 break;

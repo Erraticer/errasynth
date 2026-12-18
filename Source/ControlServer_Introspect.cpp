@@ -58,7 +58,7 @@ juce::String ControlServer::handleIntrospect (const Json& request, const Json& e
         b["controls"] = (int) controls.size();
         b["engineParams"] = vital::Parameters::getNumParameters();
         b["protocol"] = 1;
-        b["capabilities"] = Json{{"saveSnapshot", true}, {"analysisSegments", true}, {"wavetableStatus", true}, {"wavetableSearch", true},
+        b["capabilities"] = Json{{"callbackMeter", true}, {"strictBatch", true}, {"saveSnapshot", true}, {"analysisSegments", true}, {"wavetableStatus", true}, {"wavetableSearch", true},
                                  {"waveFrame", true}, {"harmonics", true}, {"waveRank", true}, {"lfoShape", true},
                                  {"listen", true}};
        #if ! ERRA_FX_ONLY
@@ -88,9 +88,11 @@ juce::String ControlServer::handleIntrospect (const Json& request, const Json& e
             Json{{"cmd", "get"}, {"args", "name | names[]"}, {"does", "read one or more"}},
             Json{{"cmd", "readout"}, {"args", "name"}, {"does", "diagnose why a driven read differs from its slider: raw, readout state, driven value"}},
             Json{{"cmd", "set"}, {"args", "name, value|label"}, {"does", "write one (clamped to its range)"}},
+            Json{{"cmd", "setManyStrict"}, {"args", "values{}"}, {"does", "validate all names and ranges before writing a single undo group"}},
             Json{{"cmd", "setMany"}, {"args", "values{} | pairs[][name,value]"}, {"does", "write many"}},
             Json{{"cmd", "reset"}, {"args", "name? | prefix?"}, {"does", "back to the parameter default"}},
             Json{{"cmd", "undo|redo"}, {"does", "step the editor's undo stack; a drag is one step, a preset switch is one step, and the whole state (LFO shapes, routes, module rack) comes back with it"}},
+            Json{{"cmd", "performance"}, {"args", "action=start|read|stop"}, {"does", "default off. start resets per-instance callback timings. stop freezes the report"}},
             Json{{"cmd", "undoInfo"}, {"does", "where the cursor stands without moving it: canUndo, canRedo, depth, position"}},
             Json{{"cmd", "mod"}, {"args", "action=lfo_shape|sources|destinations|list|connect|disconnect|set|curve, prefix?, slot?, source?, destination?, amount?, power?, bipolar?, stereo?, bypass?, index?, name?, axis?, op?, points?, smooth?, count?"}, {"does", "lfo_shape lfo=1..8 op=get|preview|set points=[[phase,level,power?],...] phase 0..1 increasing, level 0..1 up. The modulation matrix; sources/destinations take an optional name prefix, connect takes source+destination and an optional amount (0 makes it inert; omitting it uses the target's default), set changes amount/power/bipolar/stereo/bypass of an existing link (power bends the remap curve), and curve reads or rewrites one link's remap shape (op=get|set|preset|reset|flip|samples|probe|list)"}},
             Json{{"cmd", "import"}, {"args", "path"}, {"does", "load .errasynth / .fxp / .SerumPreset / .vital - dispatched on content, so a renamed file still loads"}},

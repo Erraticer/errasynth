@@ -74,6 +74,7 @@ import statistics
 from pathlib import Path
 import contextvars
 import json
+import difflib
 import os
 import queue
 import sys
@@ -86,7 +87,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import errasynth_client as osx  # noqa: E402
 
 SERVER_NAME = "errasynth"
-SERVER_VERSION = "1.7.0"
+SERVER_VERSION = "1.8.2"
 
 # Most recent first; we echo back whatever the client asks for when we know it.
 SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"]
@@ -317,24 +318,105 @@ def feedback_levels(caps):
     }
 
 
-def tool_list_instances(args: dict) -> str:
-    """Every answering instance, and which one this server talks to by default.
-
-    Discovery only - it does not connect to any of them, so it works before the
-    caller has decided which one it wants.
-    """
-    live = live_instances()
-    current_port = None
-    if not args.get("no_current"):
+def _read_patch(client, caps, info):
+    # A busy editor or an older plugin must not hide the target identity.
+    for key, read in (("oscillators", lambda: client.oscillator_status(caps)),
+                      ("routes", lambda: len(client.mod_list())),
+                      ("patternNotes", lambda: client.pattern_get().get("count"))):
         try:
-            current_port = get_client().port
-        except osx.ErraSynthError:
-            current_port = None
+            info[key] = read()
+        except osx.ErraSynthError as error:
+            info[key] = None
+            info.setdefault("unavailable", {})[key] = error.code
 
-    for i in live:
-        i["current"] = (i["port"] == current_port)
-    return _as_text({"count": len(live), "instances": live,
-                     "instanceDir": osx.instance_dir()})
+
+def _first_patch(client, hello):
+    caps = hello.get("capabilities", {})
+    patch = {"target": "port:%d" % client.port, "preset": hello.get("preset"),
+             "capabilities": {k: bool(caps.get(k)) for k in (
+                 "saveSnapshot", "wavetableStatus", "wavetableSearch", "waveRank",
+                 "waveFrame", "harmonics", "lfoShape", "strictBatch", "isolatedAnalysis", "callbackMeter")}}
+    _read_patch(client, caps, patch)
+    steps = ["Before replacing work, save_preset snapshot=true to a new path. Archive pattern and rack separately."
+             if caps.get("saveSnapshot") else "Preserve existing work before editing. Snapshot unavailable."]
+    if caps.get("waveRank"):
+        steps.append("wavetable search rank=bright|dark|moving, then load by returned path into oscillator 1..3.")
+    if caps.get("waveFrame"):
+        steps.append("wave_frame get then preview. Use returned revision for set and read back.")
+    if caps.get("strictBatch"):
+        steps.append("set_parameters strict=true validates the entire batch before writing.")
+    else:
+        steps.append("Legacy parameter batches can partially apply. Read back before retrying.")
+    steps.append("analyze_preset isolated=true repeats=3 excludes the user rack. After editing pass the report as compareTo." if caps.get("isolatedAnalysis")
+                 else "Read settings first. Offline analysis may interrupt playback.")
+    patch["workflow"] = steps
+    patch["shortcuts"] = {"groups": "list_parameters prefixes=[osc_1_,filter_1_] or get_parameter names=[...]",
+                          "routes": "list_modulation_connections", "styles": PRESET_STYLES,
+                          "writes": "set_parameters returns applied name/value pairs without an ok flag."}
+    return patch
+
+
+def _discovery(cli=False, minimal=False):
+    found = osx.discover(clean_stale=False)
+    cards = []
+    for item in found:
+        hello = item.info
+        card = {"port": item.port, "pid": item.pid, "preset": hello.get("preset", ""),
+                "version": hello.get("version", ""), "instanceId": hello.get("instanceId"),
+                "target": "port:%d" % item.port}
+        if hello.get("code") == "TOO_MANY_CLIENTS":
+            card["busy"] = True
+        cards.append(card)
+    result = {"bridgeVersion": SERVER_VERSION, "instances": cards, "count": len(cards)}
+    current = None
+    if not cli:
+        result["instanceDir"] = osx.instance_dir()
+        if not minimal and cards:
+            try:
+                current = get_client().port
+            except osx.ErraSynthError:
+                pass
+        for card in cards:
+            card["current"] = card["port"] == current
+    if not cards:
+        result.update(state="no_instance", next="Open ErraSynth standalone or load the instrument in your DAW, then retry discovery. If already open, check External Agent in AI.")
+    elif len(cards) > 1:
+        result.update(state="choose", next="Match the requested preset and port. Ask if ambiguous. Do not select by PID or recency.")
+    else:
+        card = cards[0]
+        if card.get("busy"):
+            result.update(state="busy", next="Close an unused Bridge connection, then retry discovery.")
+        elif not card["instanceId"]:
+            result.update(state="legacy", next="No instance ID. Use get_status in MCP to inspect, or update the synth for pinned CLI sessions.")
+        elif not cli and not minimal and current != card["port"]:
+            result.update(state="verify", next="Configured target unavailable or changed. Check the requested port before editing.")
+        elif minimal:
+            result.update(state="listed", next="Read get_status for the selected port.")
+        else:
+            result.update(state="ready", next="Verify the preset and target. Reuse this session for subsequent calls.")
+            try:
+                with osx.Client(card["port"]) as client:
+                    client.expected_instance_id = card["instanceId"]
+                    result["patch"] = _first_patch(client, found[0].info)
+                if result["patch"].get("unavailable"):
+                    result.update(state="partial", next="Some reads failed. Verify the target with get_status before editing.")
+            except (OSError, osx.ErraSynthError):
+                result.update(state="retry", next="Target unavailable. Repeat discovery before editing.")
+    if cli:
+        if cards:
+            result["usage"] = "Verify target. Reuse sessionArgs, append --help, --describe TOOL or --guide frames. Pass TOOL --stdin with a JSON object. Check exit code 0 for success, not an ok field."
+        if result["state"] == "ready" and result["patch"]["capabilities"]["waveRank"]:
+            result["example"] = {"tool": "wavetable", "stdin": {"action": "search", "rank": "moving", "limit": 5}}
+        for card in cards:
+            if card["instanceId"] and not card.get("busy"):
+                card["sessionArgs"] = ["--session", str(card["port"]), card["instanceId"]]
+    elif cards:
+        result["usage"] = "Use the selected target as instance on every call. get_status returns full details."
+    return result
+
+
+def tool_list_instances(args: dict) -> str:
+    return _as_text(_discovery(minimal=bool(args.get("no_current"))))
 
 
 def tool_get_status(args: dict) -> str:
@@ -352,15 +434,7 @@ def tool_get_status(args: dict) -> str:
                               for i in live if i["port"] != client.port]
     caps = info.get("capabilities", {})
     info["target"] = "port:%d" % client.port
-    # A busy editor or an older plugin must not hide the target identity.
-    for key, read in (("oscillators", lambda: client.oscillator_status(caps)),
-                      ("routes", lambda: len(client.mod_list())),
-                      ("patternNotes", lambda: client.pattern_get().get("count"))):
-        try:
-            info[key] = read()
-        except osx.ErraSynthError as error:
-            info[key] = None
-            info.setdefault("unavailable", {})[key] = error.code
+    _read_patch(client, caps, info)
     info["feedback"] = feedback_levels(caps)
     info["guide"] = {
         "resources": list(guide_text()),
@@ -379,6 +453,8 @@ def tool_get_status(args: dict) -> str:
         "nativeListen": caps.get("listen", "audioListeners" in info),
         "tableReadback": bool(caps.get("wavetableStatus")),
     }
+    if caps.get("strictBatch"):
+        info["guide"]["batch"] = "Use set_parameters strict=true to preflight all controls and group undo."
     if caps.get("waveFrame"):
         info["guide"]["edit"] = "wave_frame get position=0, preview partials, then set with revision."
     if caps.get("waveRank"):
@@ -390,10 +466,36 @@ def tool_get_status(args: dict) -> str:
     return _as_text(info)
 
 
+PRESET_STYLES = ["Bass", "Keys", "Pad", "Percussion", "Sequence", "SFX", "Experiment", "Template", "Lead"]
+
+
+def tool_hint(name, names):
+    hints = {"list_modulations": "list_modulation_connections", "set_parameter": "set_parameters",
+             "render_preset": "analyze_preset", "listen": "analyze_preset"}
+    suggestions = difflib.get_close_matches(str(name), names, n=2, cutoff=0.55)
+    if hints.get(name) in names:
+        suggestions = [hints[name]]
+    return "Unavailable tool %r. " % name + ("Try " + ", ".join(suggestions) + "." if suggestions else
+                                            "Check the available tools before retrying.")
+
+
 def tool_list_parameters(args: dict) -> str:
     client = get_client()
     prefix = args.get("prefix") or None
-    params = client.schema(prefix)
+    if "prefixes" in args:
+        prefixes = args["prefixes"]
+        if (prefix or not isinstance(prefixes, list) or not 1 <= len(prefixes) <= 8
+                or any(not isinstance(x, str) or not x.strip() for x in prefixes)):
+            raise osx.ErraSynthError("Specify 1..8 nonempty prefixes instead of prefix", "BAD_ARGUMENT")
+        params = []
+        seen = set()
+        for part in dict.fromkeys(prefixes):
+            for row in client.schema(part):
+                if row["name"] not in seen:
+                    params.append(row)
+                    seen.add(row["name"])
+    else:
+        params = client.schema(prefix)
     if args.get("names_only"):
         return _as_text([p["name"] for p in params])
     # Default to the compact form: an agent rarely needs all 785 values up front,
@@ -430,7 +532,7 @@ def tool_set_parameters(args: dict) -> str:
     values = _require(args, "values")
     if not isinstance(values, dict):
         raise osx.ErraSynthError("'values' must be an object of name -> value", "BAD_ARGUMENT")
-    return _as_text(client.set_many(values))
+    return _as_text(client.set_many(values, strict=args.get("strict", False)))
 
 
 def tool_reset_parameters(args: dict) -> str:
@@ -485,9 +587,66 @@ def tool_get_preset_name(_args: dict) -> str:
     return _as_text({"preset": get_client().preset()})
 
 
+# Minimum differences for reporting a trend. These are engineering guards,
+# not hearing thresholds or estimates of statistical significance.
+AB_FLOORS = {"centroidHz": 10.0, "bandwidthHz": 10.0, "peakDb": 0.5,
+             "rmsDb": 0.5, "attackMs": 2.0, "sideToMidDb": 0.5, "correlation": 0.02}
+
+
+def compare_reports(before, after):
+    for key in ("settings", "repeats", "renderer", "bpm", "sampleRate", "includesUserRack", "instanceId"):
+        if key not in before or after.get(key) != before[key]:
+            raise osx.ErraSynthError("A/B mismatch: " + key, "BAD_ARGUMENT")
+    if before.get("signal") == "none" or after.get("signal") == "none":
+        return {"status": "no_signal", "metrics": {}}
+    if before.get("signal") != "all" or after.get("signal") != "all":
+        return {"status": "inconclusive", "reason": "intermittent or unknown signal", "metrics": {}}
+    metrics = {}
+    for key, floor in AB_FLOORS.items():
+        a, b = before["metrics"].get(key), after["metrics"].get(key)
+        if a is None or b is None:
+            continue
+        for row in (a, b):
+            if (not isinstance(row, dict) or not all(type(row.get(k)) in (int, float)
+                    and math.isfinite(row[k]) for k in ("min", "median", "max"))
+                    or not row["min"] <= row["median"] <= row["max"]):
+                raise osx.ErraSynthError("Invalid metric: " + key, "BAD_ARGUMENT")
+        delta = b["median"] - a["median"]
+        gap = max(b["min"] - a["max"], a["min"] - b["max"])
+        spread = max(a["max"] - a["min"], b["max"] - b["min"])
+        clear = gap >= floor and abs(delta) > spread
+        metrics[key] = {"status": "clear_change" if clear else "inconclusive",
+                        "medianDelta": delta, "before": [a["min"], a["max"]],
+                        "after": [b["min"], b["max"]]}
+    return {"metrics": metrics, "guidance": "Interpret each metric separately. Overlap or small changes are inconclusive. No judgement of taste or statistical confidence."}
+
+
+def comparison_args(args, baseline, client):
+    if (not isinstance(baseline, dict) or baseline.get("renderer") != "isolated"
+            or baseline.get("includesUserRack") is not False or baseline.get("warmupDiscarded") is not True
+            or baseline.get("repeats") not in (3, 5) or not isinstance(baseline.get("metrics"), dict)
+            or not isinstance(baseline.get("settings"), dict) or not baseline.get("instanceId")
+            or baseline["instanceId"] != client.hello().get("instanceId")
+            or baseline.get("sampleRate") is None or baseline.get("bpm") is None or "path" in args):
+        raise osx.ErraSynthError("Use an isolated repeated report from this instance without a path", "BAD_ARGUMENT")
+    settings = baseline["settings"]
+    if (set(settings) != {"note", "velocity", "seconds", "isolated"} or settings["isolated"] is not True
+            or type(settings["note"]) is not int or not 0 <= settings["note"] <= 127
+            or type(settings["velocity"]) not in (int, float) or not 0 <= settings["velocity"] <= 1
+            or type(settings["seconds"]) not in (int, float) or not 0.05 <= settings["seconds"] <= 5):
+        raise osx.ErraSynthError("Invalid A/B performance settings", "BAD_ARGUMENT")
+    matched = dict(settings, repeats=baseline["repeats"])
+    for key, value in matched.items():
+        if key in args and (type(args[key]) is bool and key != "isolated" or args[key] != value):
+            raise osx.ErraSynthError("A/B mismatch: " + key, "BAD_ARGUMENT")
+    return dict(args, **matched)
+
+
 def tool_analyze_preset(args: dict) -> str:
     # Offline measurements complement live capture.
     client = get_client()
+    if "compareTo" in args:
+        args = comparison_args(args, args["compareTo"], client)
     path = args.get("path")
     if path and not os.path.isfile(path):
         raise osx.ErraSynthError("no such file: %s" % path, "NOT_FOUND")
@@ -510,6 +669,7 @@ def tool_analyze_preset(args: dict) -> str:
             raise _reply_error(reading, "analysis failed")
         return reading
 
+    identity = client.hello().get("instanceId") if repeats > 1 and settings.get("isolated") else None
     first = measure(path)
     if repeats == 1:
         return _as_text(first)
@@ -521,11 +681,23 @@ def tool_analyze_preset(args: dict) -> str:
         values = [t.get(key) for t in trials]
         if all(type(x) in (float, int) and math.isfinite(x) for x in values):
             stats[key] = {"median": statistics.median(values), "min": min(values), "max": max(values)}
-    return _as_text({"ok": True, "level": 2, "settings": settings, "warmupDiscarded": True,
-                     "repeats": repeats, "metrics": stats,
-                     "renderer": first.get("renderer", "live"), "bpm": first.get("bpm"),
-                     **({k: first[k] for k in ("includesUserRack", "excludedUserModules") if k in first}),
-                     "guidance": "Compare matched settings and variation. Audition subjective changes."})
+    for trial in trials:
+        if any(trial.get(k) != first.get(k) for k in ("sampleRate", "renderer", "bpm", "includesUserRack")):
+            raise osx.ErraSynthError("Measurement conditions changed; repeat after playback settles", "PATCH_BUSY")
+    if identity and client.hello().get("instanceId") != identity:
+        raise osx.ErraSynthError("Instance changed during measurement", "NO_INSTANCE")
+    peaks = stats.get("fullPeak")
+    signal = ("unknown" if not peaks else "none" if peaks["max"] < 1e-5 else
+              "all" if peaks["min"] >= 1e-5 else "mixed")
+    report = {"ok": True, "level": 2, "settings": settings, "warmupDiscarded": True,
+              "repeats": repeats, "metrics": stats, "sampleRate": first.get("sampleRate"),
+              "signal": signal, "instanceId": identity,
+              "renderer": first.get("renderer", "live"), "bpm": first.get("bpm"),
+              **({k: first[k] for k in ("includesUserRack", "excludedUserModules") if k in first}),
+              "guidance": "Compare matched settings and variation. Audition subjective changes."}
+    if "compareTo" in args:
+        report["comparison"] = compare_reports(args["compareTo"], report)
+    return _as_text(report)
 
 
 def tool_export(args: dict) -> str:
@@ -815,6 +987,19 @@ def tool_pattern(args: dict) -> str:
                              "BAD_ARGUMENT")
 
 
+def tool_performance(args):
+    action = args.get("action", "read")
+    if action not in ("start", "read", "stop"):
+        raise osx.ErraSynthError("Use start, read or stop", "BAD_ARGUMENT")
+    target = args.get("instance")
+    if action != "read" and (not isinstance(target, str) or parse_instance_spec(target)[0] != "port"):
+        raise osx.ErraSynthError("Pin the target port before starting or stopping measurement", "BAD_ARGUMENT")
+    client = get_client(target)
+    if not client.hello().get("capabilities", {}).get("callbackMeter"):
+        raise osx.ErraSynthError("This instance has no callback meter", "UNSUPPORTED")
+    return _as_text(client.call(cmd="performance", action=action))
+
+
 def tool_collect_diagnostics(args: dict) -> str:
     # The SETTINGS page's SAVE BUNDLE, for an agent that has no hand to click it.
     # dry_run defaults to True and is the call to make first: it answers "what is
@@ -994,13 +1179,8 @@ PARAM_NAME = {
 TOOLS = [
     {
         "name": "list_instances",
-        "description": "Every running ErraSynth instance - the standalone and each plugin "
-                       "instance inside a DAW - with its pid, port, version and preset, and a "
-                       "flag on the one this session talks to by default. Call this first when "
-                       "more than one may be open: every other tool accepts `instance` "
-                       "('pid:16332' or 'port:9766') to aim at a specific one, and without it "
-                       "they all go to the newest. Editing the wrong instance is silent - both "
-                       "answer ok:true - so check before changing anything when two are open.",
+        "description": "Start here. Read-only discovery. One instance includes a patch overview and supported workflow. "
+                       "For several instances confirm the requested target before calling get_status. Pin instance=target on every call.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1027,6 +1207,8 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
+                "prefixes": {"type": "array", "items": {"type": "string", "minLength": 1},
+                             "minItems": 1, "maxItems": 8, "description": "Read multiple groups together instead of prefix."},
                 "prefix": {"type": "string", "description": "only names starting with this"},
                 "names_only": {"type": "boolean", "description": "just the names, no metadata"},
                 "values": {"type": "boolean", "description": "include current values (default true)"},
@@ -1069,10 +1251,12 @@ TOOLS = [
     {
         "name": "set_parameters",
         "description": "Write several parameters in one call - much better than a burst of "
-                       "set_parameter calls when shaping a sound.",
+                       "set_parameter calls when shaping a sound. Success returns a name/value map without an ok field.",
         "inputSchema": {
             "type": "object",
             "properties": {
+                "strict": {"type": "boolean", "default": False,
+                           "description": "0.4.8+: validate every control and range before any write, then group undo. Use JSON numbers, booleans or known labels. Older plugins reject this command."},
                 "values": {"type": "object", "description": "object of control name -> value"},
             },
             "required": ["values"],
@@ -1180,6 +1364,14 @@ TOOLS = [
         "handler": tool_get_preset_name,
     },
     {
+        "name": "performance",
+        "description": "On demand processBlock wall time as % of each block budget. start resets, read samples, stop freezes. Default off. Pin instance for start/stop. Not system CPU or audible dropouts. Percentiles use up to 2048 recent blocks.",
+        "inputSchema": {"type": "object", "properties": {
+            "action": {"type": "string", "enum": ["start", "read", "stop"], "default": "read"}
+        }, "additionalProperties": False},
+        "handler": tool_performance,
+    },
+    {
         "name": "analyze_preset",
         "description": "Render the patch offline and read back what it actually sounds like: "
                        "rmsDb / peakDb / crest, zcr, attackMs, centroidHz / bandwidthHz, bandsDb "
@@ -1208,6 +1400,7 @@ TOOLS = [
                 "path": {"type": "string",
                          "description": "import this preset first; omit to measure whatever is "
                                         "already loaded"},
+                "compareTo": {"type": "object", "description": "Pass a previous isolated repeats=3 or 5 report from this instance. Reuses its settings, measures current patch and compares each metric. No path."},
                 "isolated": {"type": "boolean", "description": "With isolatedAnalysis capability use true to measure the loaded synth in a separate engine. No path, no user rack. Snapshot briefly locks audio. Default false suspends the instance."},
                 "repeats": {"type": "integer", "enum": [1, 3, 5],
                             "description": "Default 1 returns the original reading. 3 or 5 discard a warmup and return median/min/max per metric, up to 5s each."},
@@ -1653,7 +1846,7 @@ TOOLS = [
                 "snapshot": {"type": "boolean", "description": "Backup without renaming. Fresh .errasynth path only, no metadata or overwrite. Preserve pattern separately."},
                 "overwrite": {"type": "boolean", "description": "default false; allow replacing an existing file"},
                 "note": {"type": "string", "description": "author note (.fxp has no room for it)"},
-                "style": {"type": "string", "description": "preset style (.errasynth/.vital only)"},
+                "style": {"type": "string", "enum": PRESET_STYLES, "description": "Use Pad for Ambient Pad. Put details in note."},
                 "author": {"type": "string", "description": "author field"},
             },
             "required": ["path"],
@@ -1816,8 +2009,8 @@ def hearing_enabled() -> bool:
 # the tool the agent needs it on.
 INSTANCE_ARG = {
     "type": "string",
-    "description": "which running instance to talk to, from list_instances: 'pid:16332' "
-                   "or 'port:9766'. Omit for the newest one.",
+    "description": "Use target from list_instances, e.g. 'port:9766'. "
+                   "A DAW may share one PID across several instances.",
 }
 for _tool in TOOLS:
     _tool["inputSchema"].setdefault("properties", {}).setdefault("instance", INSTANCE_ARG)
@@ -1828,7 +2021,7 @@ for _tool in TOOLS:
 SOUND_TOOLS = (
     "list_instances", "get_status", "wavetable", "wave_frame", "lfo_shape", "list_parameters", "get_parameter",
     "set_parameters", "list_modulation_connections", "connect_modulation", "set_modulation",
-    "disconnect_modulation", "play_note", "all_notes_off", "analyze_preset", "listen",
+    "disconnect_modulation", "play_note", "all_notes_off", "analyze_preset", "listen", "performance",
     "save_preset", "import_preset", "pattern", "undo", "watch",
 )
 
@@ -1884,8 +2077,8 @@ def handle(message: dict):
                 "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
                 "instructions": (
                     "Read errasynth://guide/start as needed. For wave_frame read errasynth://guide/frames. "
-                    "Start with list_instances, then get_status(instance='port:...') for the patch "
-                    "and workflow. Pin that same port on every call; DAW instances may share a PID. "
+                    "Start with list_instances. When ready use patch.workflow. Otherwise use get_status for a confirmed port "
+                    "to verify. Pin that same port on every call; DAW instances may share a PID. "
                     "If ambiguous stay read-only. For oscillator material use wavetable search then "
                     "load with oscillator 1..3, or generate from harmonics if available. Use wave_frame get, "
                     "preview and set with revision for keyframe and morph edits. Preview "
@@ -1913,7 +2106,7 @@ def handle(message: dict):
             arguments = params.get("arguments") or {}
             tool = TOOLS_BY_NAME.get(name)
             if tool is None:
-                fail(msg_id, -32602, "unknown tool: %s" % name)
+                fail(msg_id, -32602, tool_hint(name, [t["name"] for t in tools_list_payload()]))
                 return
             if tool.get("requires_hearing") and not hearing_enabled():
                 reply(msg_id, {
@@ -2011,6 +2204,33 @@ def _worker_loop():
             log("worker died on a message:", traceback.format_exc())
 
 
+def monitor_session(client, hello, seconds):
+    if not seconds.isdecimal() or not 1 <= int(seconds) <= 3600:
+        raise ValueError("Monitor duration must be 1..3600 seconds")
+    if not hello.get("capabilities", {}).get("callbackMeter"):
+        raise ValueError("No callback meter on this instance")
+    epoch = client.call(cmd="performance", action="start", onlyIfIdle=True)["startedEpoch"]
+    try:
+        until = time.monotonic() + int(seconds)
+        print("Block   Avg load   P99 load   Worst ms   Over budget   Voices", file=sys.stderr, flush=True)
+        while time.monotonic() < until:
+            time.sleep(max(0, min(1, until - time.monotonic())))
+            r = client.call(cmd="performance", action="read")
+            if r["epoch"] != epoch or not r["enabled"]:
+                raise ValueError("Monitor stopped or reset by another client")
+            if r["blocks"]:
+                print("%5d   %7.2f%%   %7.2f%%   %8.3f   %11d   %s" %
+                      (r["blockSize"], r["loadPct"], r["windowLoadPct"]["p99"],
+                       r["worstMs"], r["overBudget"], r.get("voices", "-")), file=sys.stderr, flush=True)
+            else:
+                print("Waiting for audio callbacks...", file=sys.stderr, flush=True)
+    finally:
+        final = client.call(cmd="performance", action="stop", epoch=epoch)
+    if final["epoch"] != epoch:
+        raise ValueError("Monitor was reset by another client")
+    return final
+
+
 def run_session(argv):
     """Single invocation from the AI page. No MCP registration or persistent config."""
     try:
@@ -2030,37 +2250,46 @@ def run_session(argv):
         _session_client.set(client)
         _instance_spec.set(spec)
         names = [name for name in SOUND_TOOLS if name not in ("listen", "list_instances")]
-        if not args:
+        if len(args) == 2 and args[0] == "--monitor":
+            result = monitor_session(client, hello, args[1])
+        elif args in (["--help"], ["-h"]):
+            result = {"tools": names, "styles": PRESET_STYLES, "usage": "--monitor SECONDS for live callback budgets. --describe TOOL for schema. TOOL --stdin or TOOL --file PATH for JSON. No live capture. Check exit code 0 for success. set_parameters returns a map without ok.",
+                      "read": {"list_parameters": {"prefixes": ["osc_1_", "filter_1_"], "names_only": True}},
+                      "compare": "analyze_preset isolated=true repeats=3. After editing pass that report as compareTo."}
+        elif not args:
             result = {
                 "connected": True, "target": spec, "instanceId": expected,
+                "bridgeVersion": SERVER_VERSION, "patch": _first_patch(client, hello),
                 "version": hello.get("version"), "preset": hello.get("preset"),
                 "usage": [
-                    "Reuse this exact command prefix including port and ID. Append get_status to read the patch.",
+                    "Reuse this exact command prefix including port and ID. The patch is included. Append get_status for full details.",
                     "Append --describe TOOL for JSON arguments, or --guide frames|wavetable|feedback|full for instructions.",
                     "Append TOOL --stdin and pipe one UTF-8 JSON object, or append TOOL --file PATH to a UTF-8 JSON file.",
                     "PowerShell example: '{\"action\":\"status\"}' | & '...ErraSynthBridge.exe' --session PORT ID wavetable --stdin",
-                    "Instance is pinned automatically. Keep existing work; make changes only when requested. No live capture.",
+                    "Success is exit code 0. Instance is pinned automatically. Keep existing work; make changes only when requested. No live capture.",
                 ],
                 "tools": names,
-                "next": "Use wavetable search or generate, wave_frame get/preview/set, lfo_shape and connect_modulation. Verify with analyze_preset repeats=3.",
+                "next": "Check patch.workflow and patch.capabilities. If reads failed, verify with get_status before editing.",
             }
         elif len(args) == 2 and args[0] == "--guide":
             content = guide_text().get("errasynth://guide/" + args[1])
             if not content:
                 raise ValueError("unknown or missing guide")
             result = {"guide": content}
-        elif len(args) == 2 and args[0] == "--describe" and args[1] in names:
+        elif len(args) == 2 and args[0] == "--describe":
+            if args[1] not in names:
+                raise ValueError(tool_hint(args[1], names) + " Use --help for the list.")
             tool = TOOLS_BY_NAME[args[1]]
             result = {k: tool[k] for k in ("name", "description", "inputSchema")}
         else:
             name, *options = args
             if name not in names:
-                raise ValueError("unknown or unavailable tool; run the copied command for the list")
+                raise ValueError(tool_hint(name, names) + " Use --help for the list.")
             if options == ["--stdin"]:
                 payload = json.loads(sys.stdin.read().lstrip("\ufeff"))
             elif len(options) == 2 and options[0] == "--file":
                 payload = json.loads(Path(options[1]).read_text(encoding="utf-8-sig"))
-            elif not options and name in ("get_status", "list_modulation_connections", "list_parameters", "wavetable"):
+            elif not options and name in ("performance", "get_status", "list_modulation_connections", "list_parameters", "wavetable"):
                 payload = {}
             else:
                 raise ValueError("supply TOOL --stdin or TOOL --file PATH with a JSON object")
@@ -2078,7 +2307,7 @@ def run_session(argv):
         print(json.dumps(result, ensure_ascii=False))
         return 0
     except (ValueError, KeyError, TypeError, OSError, osx.ErraSynthError) as error:
-        print(json.dumps({"ok": False, "error": str(error)}, ensure_ascii=False))
+        print(json.dumps({"ok": False, "error": str(error), "code": getattr(error, "code", "BAD_ARGUMENT")}, ensure_ascii=False))
         return 2
 
 
@@ -2087,12 +2316,7 @@ def main() -> int:
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
     if sys.argv[1:] == ["--discover"]:
-        instances = [{"port": i.port, "pid": i.pid, "version": i.info.get("version"),
-                      "preset": i.info.get("preset"), "instanceId": i.info.get("instanceId")}
-                     for i in osx.discover(clean_stale=False)]
-        print(json.dumps({"instances": instances, "count": len(instances),
-                          "usage": "Verify the target, then --session PORT INSTANCE_ID. "
-                                   "If ambiguous ask which instance. Missing ID requires a newer synth."}))
+        print(json.dumps(_discovery(cli=True)))
         return 0
     if len(sys.argv) == 3 and sys.argv[1] == "--skill" and sys.argv[2] in ("install", "remove", "status"):
         import agent_skill
@@ -2102,9 +2326,9 @@ def main() -> int:
         return 2
     if sys.argv[1:] in (["--help"], ["-h"]):
         print("ErraSynth Agent Bridge. No arguments starts stdio MCP. "
-              "Use --discover to list instances, --skill install|status|remove for Codex. "
+              "Start with --discover for instances and the single-target patch, --skill install|status|remove for Codex. "
               "For temporary access open AI > External Agent > Copy Prompt. "
-              "Use --session PORT INSTANCE_ID to read the current target and discover tools.")
+              "Use --session PORT INSTANCE_ID to inspect the target. Append --monitor 30 to time callbacks.")
         return 0
     if sys.argv[1:2] == ["--session"]:
         return run_session(sys.argv[2:])

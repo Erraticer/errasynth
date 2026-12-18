@@ -24,6 +24,7 @@
 
 #include "synth_parameters.h"
 #include "line_generator.h"
+#include "BridgeLfoEdit.h"
 #include "synth_types.h"
 #include "sound_engine.h"
 #include "synth_gui_interface.h"
@@ -106,21 +107,18 @@ juce::String ControlServer::handleMod (const Json& request, const Json& envelope
                 state = Json{{"points", xy}, {"powers", powers}, {"num_points", (int) powers.size()},
                              {"name", "Custom"}, {"smooth", request.value ("smooth", false)}};
             }
+            std::string editError;
             if (op != "preview" && ! onMessageThread ([&] {
                 auto* line = processor.engine().getLfoSource (index);
                 if (! line) { state = Json(); return; }
                 if (op == "set")
                 {
-                    processor.beginUndoGesture();
-                    {
-                        const juce::ScopedLock lock (processor.getCallbackLock());
-                        line->jsonToState (state);
-                    }
-                    processor.endUndoGesture();
-                    processor.refreshGui();
+                    editError = editLfo (processor, *line, [&] { line->jsonToState (state); });
+                    if (! editError.empty()) return;
                 }
                 state = line->stateToJson();
             })) return fail ("LFO operation timed out");
+            if (! editError.empty()) return fail (editError);
             if (state.is_null()) return fail ("LFO unavailable");
             LineGenerator preview;
             preview.jsonToState (state);

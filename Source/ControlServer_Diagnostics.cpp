@@ -206,6 +206,45 @@ juce::String ControlServer::handleDiagnostics (const Json& request, const Json& 
 {
     const std::string cmd = request.value ("cmd", std::string());
 
+    if (cmd == "performance")
+    {
+        auto& meter = processor.callbackMeter();
+        const auto op = request.value ("action", std::string ("read"));
+        std::uint64_t started = 0;
+        if (op == "start")
+        {
+            started = meter.start (request.value ("onlyIfIdle", false));
+            if (! started) return fail ("monitor already running", "MONITOR_BUSY");
+        }
+        else if (op == "stop") meter.stop (request.value ("epoch", std::uint64_t (0)));
+        else if (op != "read") return fail ("performance action must be start, read or stop");
+        const auto r = meter.read();
+        Json report {{"enabled", r.enabled}, {"epoch", r.epoch}, {"blocks", r.count},
+                     {"windowBlocks", r.window}, {"overBudget", r.over}};
+        if (started) report["startedEpoch"] = started;
+        if (r.count)
+        {
+            report["sampleRate"] = r.rate;
+            report["blockSize"] = r.frames;
+            report["lastBudgetMs"] = 1000.0 * r.frames / r.rate;
+            report["lastMs"] = r.lastNs / 1e6;
+            report["meanMs"] = r.elapsedNs / 1e6 / r.count;
+            report["worstMs"] = r.worstNs / 1e6;
+            report["audioSeconds"] = r.budgetNs / 1e9;
+            report["loadPct"] = 100.0 * r.elapsedNs / r.budgetNs;
+            report["peakLoadPct"] = r.peakPpm / 10000.0;
+            report["windowLoadPct"] = Json{{"p50", r.p50}, {"p95", r.p95}, {"p99", r.p99}};
+           #if ! ERRA_FX_ONLY
+            report["voices"] = r.lastVoices;
+            report["peakVoices"] = r.peakVoices;
+            report["midiBufferMoves"] = r.growths;
+            report["maxMidiBytes"] = r.maxMidiBytes;
+           #endif
+        }
+        report["scope"] = "processBlock wall time / audio budget. Not host CPU or an xrun counter.";
+        return reply (report, envelope);
+    }
+
     if (cmd != "diagnostics")
         return {};
 

@@ -6801,10 +6801,10 @@ namespace osui
             {
                 auto card = std::make_unique<MissingCard> (
                     m,
-                    [this] (const juce::String& path) { relocateMissing (path); },
-                    [this] (const juce::String& path)
+                    [this, pos = m.position] (const juce::String& path) { relocateMissing (path, pos); },
+                    [this, pos = m.position] (const juce::String& path)
                     {
-                        proc_.discardMissingUserModule (path);
+                        proc_.discardMissingUserModule (path, pos);
                         hold ("forgotten: " + juce::File (path).getFileName());
                         rebuild();
                     });
@@ -6858,9 +6858,8 @@ namespace osui
         // outcome is always shown, including the partial one: a replacement that
         // matched none of the saved addresses loaded fine and silently kept none
         // of the user's settings, and that is worth knowing.
-        void relocateMissing (const juce::String& path)
+        void relocateMissing (const juce::String& path, int position)
         {
-            relocateTarget_ = path;
 
             relocateChooser_ = std::make_unique<juce::FileChooser> (
                 "Point this slot at a module (.wasm beside .json)",
@@ -6869,13 +6868,13 @@ namespace osui
 
             relocateChooser_->launchAsync (juce::FileBrowserComponent::openMode |
                                            juce::FileBrowserComponent::canSelectFiles,
-                                           [this] (const juce::FileChooser& fc)
+                                           [this, path, position] (const juce::FileChooser& fc)
             {
                 const juce::File file = fc.getResult();
                 if (file == juce::File())
                     return;
 
-                hold (proc_.relocateMissingUserModule (relocateTarget_, file));
+                hold (proc_.relocateMissingUserModule (path, file, position));
                 rebuild();
             });
         }
@@ -7158,7 +7157,6 @@ namespace osui
 
         std::unique_ptr<juce::FileChooser> chooser_;
         std::unique_ptr<juce::FileChooser> relocateChooser_;   // why: the two pickers answer different questions
-        juce::String                       relocateTarget_;    // the missing entry the picker is for
         std::vector<std::unique_ptr<ModuleCard>>  cards_;
         std::vector<std::unique_ptr<MissingCard>> missingCards_;
         std::vector<AvailableModule> available_;   // what the Modules folders hold now

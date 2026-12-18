@@ -2,6 +2,35 @@
 
 适合能调用 MCP 工具的模型。把下段放进模型的项目指令或首轮提示。具体模型能否连接本地 MCP、读取 WAV 取决于它的宿主。
 
+## 第一次调用
+
+MCP 先用 `list_instances()`。命令行先用 `ErraSynthBridge.exe --discover`。两者都只读。Bridge 1.8 起按返回的 state 选择下一步。
+
+- `ready` 表示只找到一个可用实例。核对预设名后直接查看 patch 里的三个振荡器、调制数量、Pattern 音符数和 workflow，省去重复调用 get_status。
+- `choose` 表示找到多个实例。请按用户指定的预设和端口确认目标，不要按 PID 或最新启动时间猜。MCP 每次都传选中项的 target 作为 instance，命令行复用该项 sessionArgs。
+- `no_instance` 时先打开独立版或在宿主中加载插件。`busy` 时释放闲置连接。`partial`、`verify`、`retry` 或身份变化时先重新核对目标，暂停写入。
+- 旧 Bridge 没有 state 时用 get_status 补齐信息。旧插件缺少实例 ID 时不能使用绑定身份的命令行会话。
+
+仅当 capabilities.strictBatch 为 true 时使用 set_parameters(strict=true, values=...)。严格写入失败后先读回，不能自动降级成部分写入。波表先读 wave_frame 再预览，修改时带上 revision。试听和测量分开描述。
+
+## Bridge 1.8.2 性能监测
+
+Windows 合成器安装版可在 AgentBridge 目录用 PowerShell 7 运行 `./monitor_errasynth.ps1 -Seconds 30`。多实例时追加 `-Port 实际端口`。
+
+在 --discover 返回 callbackMeter=true 后，核对实例。命令行使用已绑定会话追加 `--monitor 30`，一秒刷新一次，30 秒结束时停止本次监测并输出 JSON。支持 1 到 3600 秒。已有监测运行时不会重置它。若进程被强制关闭，可重新连接同一实例并手动 stop。
+
+MCP 使用 performance(instance=T, action="start") 开始新一轮并清零，read 读取，stop 停止并保留结果。仅在用户要求测量时开启。保持音频设备或宿主播放引擎运行，blocks 为零表示尚未收到回调。
+
+loadPct 是累计回调耗时占音频时长的百分比。windowLoadPct 给出最近最多 2048 条样本的 P50、P95、P99，peakLoadPct、worstMs 和 overBudget 覆盖整轮。每块预算按实际帧数和采样率计算。超预算不能证明宿主出现爆音。复音取每块结束时的值，midiBufferMoves 只检查乐器 MIDI 工作缓冲地址变化，不统计所有内存分配。FX 无这两项。
+
+## Bridge 1.8.1 快捷操作
+
+- 命令行以退出码 0 为成功，PowerShell 中调用后立即检查 $LASTEXITCODE。set_parameters 返回已应用的键值表，没有 ok 字段。MCP 检查 isError。
+- 命令行会话追加 `--help` 查看工具和预设分类，追加 `--describe save_preset` 查看合法值。氛围 Pad 选择 Pad，细节写进 note。
+- 一次调用 `list_parameters(prefixes=["osc_1_", "env_1_"])` 合并参数组，最多八组。已知参数名时直接用 get_parameter 的 names。机架读写和测量依次执行，遇到 PATCH_BUSY 等待后读回，不要自动重放写入。
+- 改动前用 `analyze_preset(isolated=true, repeats=3, seconds=4)` 保存返回对象 A。改动后用 `analyze_preset(compareTo=A)`。只读当前实例，不导入预设，不测用户机架。CLI 可将完整对象包在 compareTo 字段内通过 --stdin 传入。
+- 按指标检查 comparison.metrics。clear_change 表示在本次样本中区间分离且超过工程阈值。inconclusive 表示不能确认。no_signal 表示一侧全程无有效信号。不要据此评价审美或推断统计置信度。慢速扫表另用单次长音查看 segments。
+
 ## Windows 安装版快速连接
 
 安装时可勾选为当前用户注册 ErraSynth 技能，默认关闭。使用 ~/.agents/skills/errasynth。
@@ -23,11 +52,11 @@ VIEW GUIDE 可直接查看本指南。EXPORT SKILL 把 errasynth/SKILL.md 导出
 
 ## 推荐配置
 
-在 MCP 服务的环境变量中设置 ERRASYNTH_PROFILE=sound，重启服务后即可使用音色设计工具集。文本模型默认只看到 20 个工具，前三个是 list_instances、get_status、wavetable。删除该变量可恢复全量工具。该选项只精简工具发现列表，不改变访问权限。
+在 MCP 服务的环境变量中设置 ERRASYNTH_PROFILE=sound，重启服务后即可使用音色设计工具集。文本模型默认只看到 21 个工具，前三个是 list_instances、get_status、wavetable。删除该变量可恢复全量工具。该选项只精简工具发现列表，不改变访问权限。
 
 ## 可复制的首轮提示
 
-先调用 list_instances，按预设和用户描述确认目标。宿主里的多个插件可能共用 PID，后续所有调用都传同一个 instance="port:实际端口"。无法分辨时保持只读。用 get_status 看三个 OSC、调制数量和 Pattern 音符数，不要一开始枚举所有参数。
+先调用 list_instances，按预设和用户描述确认目标。宿主里的多个插件可能共用 PID，后续所有调用都传同一个 instance="port:实际端口"。无法分辨时保持只读。优先读 patch，缺少信息再用 get_status 看三个 OSC、调制数量和 Pattern 音符数，不要一开始枚举所有参数。
 
 先确定音源，再调运动。用 wavetable 的 search 搜素材，用返回的相对路径和同一个 library 加载到 oscillator=1、2 或 3。检查 readback、renderChanged 和 frames。只有一个渲染帧时，扫描位置不会产生帧间变化。确认振荡器开启、电平合适，再给 osc_1_wave_frame 接 lfo_1。接线不等于编辑 LFO 曲线。
 
@@ -37,11 +66,11 @@ watch 看参数，analyze_preset 测离线单音，listen 收实时插件输出�
 
 ## 先试这条波表路径
 
-以下是 MCP 调用示意。T 表示 get_status 返回的 target。写入步骤只在已确认、已备份的目标上执行。查询词是文件路径片段，不是语义搜索。
+以下是 MCP 调用示意。T 表示选中实例的 target。写入步骤只在已确认、已备份的目标上执行。查询词是文件路径片段，不是语义搜索。
 
 ~~~text
 list_instances()
-get_status(instance=T)
+get_status(instance=T)  # 仅在需要完整详情时调用
 wavetable(action="search", query="vowel", limit=5, instance=T)
 wavetable(action="load", library="errasynth", path=上一步返回的相对路径, oscillator=1, instance=T)
 list_parameters(prefix="osc_1_wave_frame", instance=T)

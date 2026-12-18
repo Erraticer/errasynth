@@ -33,6 +33,7 @@ class ControlServer;
 // ErraSynth stays free to layer preset import on top.
 #include "wasm_module_chain.h"   // errasynth::WasmModuleChain — the user module DSP
 #include "TakeRecorder.h"        // errasynth::TakeRecorder — the REC page's buffer
+#include "Audio/CallbackMeter.h"
 #include "AudioTap.h"            // errasynth::AudioTap — the `listen` stream's ring
 #include "SamplePreview.h"       // errasynth::SamplePreview — the SAMPLE page's audition
 #include "InstrumentMidi.h"
@@ -53,6 +54,12 @@ public:
     using SynthBase::processAudioWithInput;
 #endif
     using SynthBase::processMidi;
+    void processMidiChunk (errasynth::MidiChunkCursor& cursor, int offset, int count)
+    {
+        cursor.dispatch (offset, count, [this] (const juce::MidiMessageMetadata& event, int position) {
+            midi_manager_->processMidiMessage (event.getMessage(), position);
+        });
+    }
     using SynthBase::processKeyboardEvents;
     using SynthBase::processModulationChanges;
     using SynthBase::loadFromJson;
@@ -575,6 +582,7 @@ public:
     //  threading rules as recorder(): filled at the end of processBlock on the
     //  audio thread, read by the Connection that asked for the stream. See
     //  AudioTap.h.
+    errasynth::CallbackMeter& callbackMeter() { return callbackMeter_; }
     errasynth::AudioTap& audioTap() { return audioTap_; }
 
     // ---- the piano roll ----
@@ -1044,18 +1052,20 @@ public:
     {
         juce::String path;    // where the module was when the project was saved
         juce::String name;
+        juce::String savedEntry; // Complete v1 entry, including unknown fields.
+        int position = 0, slot = -1;
         juce::String reason;  // "file not found" / the loader's own complaint
         std::vector<std::pair<juce::String, float>> params;   // keyed by address
     };
 
     std::vector<MissingUserModule> missingUserModules() const;   // message thread
     // Forgets one entry, so it is not written back on the next save.
-    void discardMissingUserModule (const juce::String& path);
+    void discardMissingUserModule (const juce::String& path, int position = -1);
     // Points a missing entry at a file the user chose, loads it, and re-applies
     // whatever saved addresses the new module actually has.  Returns a line to
     // show the user - always, because "loaded but matched none of the saved
     // settings" is an outcome, not a success.
-    juce::String relocateMissingUserModule (const juce::String& path, const juce::File& wasm);
+    juce::String relocateMissingUserModule (const juce::String& path, const juce::File& wasm, int position = -1);
 
     // Where a module of this name lives, per the folder layout - checked in the
     // user folder first, then the factory one, since that is the order a scan
@@ -1316,7 +1326,7 @@ private:
     // two length-prefixed strings rather than one, so a project saved before the
     // rack existed still reads back byte for byte as it always did.
     juce::String userModulesToJson() const;
-    void userModulesFromJson (const juce::String& json);   // message thread
+    void userModulesFromJson (std::vector<MissingUserModule> entries);   // message thread
     bool failImport (const juce::String& why);
     bool succeedImport (const juce::String& what);
     //  The one door that writes lastImportMessage, so the bar's copy of it cannot
@@ -1387,6 +1397,7 @@ private:
     // The live-output ring behind `listen`. Declared next to the recorder for
     // the same reason: filled at the same point of processBlock, read by the
     // control server's connection threads rather than the page.
+    errasynth::CallbackMeter callbackMeter_;
     errasynth::AudioTap audioTap_;
     // The SAMPLE page's audition, declared beside the recorder because it is
     // the second thing processBlock mixes into the block and the same rules

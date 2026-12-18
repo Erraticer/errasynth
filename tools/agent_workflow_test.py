@@ -13,6 +13,21 @@ import errasynth_client as es
 import errasynth_mcp as mcp
 
 
+def compare_cases():
+    def report(low, high, signal="all"):
+        return dict(signal=signal, renderer="isolated", sampleRate=48000, instanceId="same",
+                    repeats=3, bpm=120, settings={}, includesUserRack=False,
+                    metrics={"centroidHz": dict(min=low, max=high, median=(low + high) / 2)})
+    ref = report(265, 288)
+    for low, high, expected in [(264, 287, "inconclusive"), (289, 290, "inconclusive"),
+                                (340, 360, "clear_change"), (120, 156, "clear_change")]:
+        result = mcp.compare_reports(ref, report(low, high))
+        assert result["metrics"]["centroidHz"]["status"] == expected
+    assert mcp.compare_reports(ref, report(0, 0, "none"))["status"] == "no_signal"
+    assert mcp.compare_reports(ref, report(0, 90, "mixed"))["status"] == "inconclusive"
+    print("PASS A/B overlap, small gap, separated ranges, silence and intermittent signal")
+
+
 def legacy():
     class Old:
         def hello(self):
@@ -68,6 +83,15 @@ def test(probe, server, query):
     assert tools == set(mcp.SOUND_TOOLS) - {"listen"}
     status = call("get_status")
     assert status["target"] == target and status["guide"]["tableReadback"]
+    discovery = call("list_instances")
+    if discovery["count"] == 1:
+        assert discovery["state"] == "ready", discovery
+        assert discovery["patch"]["oscillators"] == status["oscillators"]
+        assert discovery["patch"]["capabilities"]["strictBatch"]
+    else:
+        assert discovery["state"] == "choose" and "patch" not in discovery
+    assert "patch" not in call("list_instances", no_current=True)
+    print("PASS first-call MCP discovery and minimal mode")
     assert not status["feedback"]["liveCapture"]
     measured = call("analyze_preset", note=45, seconds=0.6, repeats=3)
     assert measured["warmupDiscarded"] and measured["repeats"] == 3
@@ -86,10 +110,29 @@ def test(probe, server, query):
         result = rpc("tools/call", name=name, arguments=dict(instance=target, **args))
         assert result.get("isError"), result
 
+    if status["capabilities"].get("callbackMeter"):
+        assert not call("performance")["enabled"]
+        assert call("performance", action="start")["enabled"]
+        time.sleep(0.15)
+        result = call("performance", action="stop")
+        assert result["blocks"] > 0 and result["sampleRate"] == 48000
+        assert result["blockSize"] == 256 and result["windowBlocks"] == result["blocks"]
+        assert result["windowLoadPct"]["p99"] <= result["peakLoadPct"]
+        assert not result["midiBufferMoves"]
+        print("PASS per-instance MCP callback meter")
     assert c.hello()["capabilities"]["isolatedAnalysis"]
     isolated = call("analyze_preset", seconds=0.6, note=45, repeats=3, isolated=True)
     assert isolated["renderer"] == "isolated" and isolated["bpm"] == 120
-    print("PASS isolated MCP repeat analysis")
+    ab = call("analyze_preset", compareTo=isolated)
+    assert ab["settings"] == isolated["settings"] and ab["sampleRate"] == 48000
+    assert ab["comparison"]["metrics"]["centroidHz"]["status"] in ("clear_change", "inconclusive")
+    reject("analyze_preset", compareTo=isolated, note=46)
+    reject("analyze_preset", compareTo=dict(isolated, instanceId="stale"))
+    reject("analyze_preset", compareTo=dict(isolated, sampleRate=44100))
+    reject("analyze_preset", compareTo=dict(isolated, bpm=90))
+    reject("analyze_preset", compareTo=measured)
+    reject("analyze_preset", compareTo=isolated, path="never-import")
+    print("PASS isolated MCP repeat analysis and A/B guards")
     long = call("analyze_preset", seconds=14.25, note=45, repeats=1, isolated=True)
     segments = long["segments"]
     assert len(segments) == 15 and segments[-1]["frames"] == 12000
@@ -97,6 +140,26 @@ def test(probe, server, query):
     assert all(s["startSeconds"] == i and "fullRms" in s for i, s in enumerate(segments))
     print("PASS 14.25s continuous analysis with fractional tail")
     current = c.get("osc_1_wave_frame")
+    alternate = 91 if current != 91 else 92
+    other = c.get("osc_2_wave_frame")
+    undo_before = c.undo("info")
+    for bad in ({"zz_bad_control": 1}, {"osc_2_wave_frame": 9999}, {"osc_2_wave_frame": "1e-"},
+                {"osc_2_wave_frame": None}):
+        reject("set_parameters", strict=True, values={"osc_1_wave_frame": alternate, **bad})
+        assert c.get("osc_1_wave_frame") == current and c.get("osc_2_wave_frame") == other
+        assert c.undo("info") == undo_before
+    values = {"osc_1_wave_frame": alternate, "osc_2_wave_frame": 74 if other != 74 else 75}
+    assert call("set_parameters", strict=True, values=values) == values
+    second_batch = {"osc_1_wave_frame": alternate + 1}
+    assert call("set_parameters", strict=True, values=second_batch) == second_batch
+    assert call("undo", action="undo")["changed"]
+    assert all(c.get(k) == v for k, v in values.items())
+    assert call("undo", action="undo")["changed"]
+    assert c.get("osc_1_wave_frame") == current and c.get("osc_2_wave_frame") == other
+    assert call("undo", action="redo")["changed"]
+    assert all(c.get(k) == v for k, v in values.items())
+    assert call("undo", action="undo")["changed"]
+    print("PASS strict batch rejects without changes, grouped undo and redo")
     reject("set_parameters", values={"osc_1_wave_frame": current, "not_a_synth_knob_123": 1})
     assert c.get("osc_1_wave_frame") == current
     reject("analyze_preset", repeats=2)
@@ -238,6 +301,7 @@ if __name__ == "__main__":
     parser.add_argument("--bridge", help="test the packaged Windows server instead of the source script")
     args = parser.parse_args()
     legacy()
+    compare_cases()
     env = dict(os.environ, ERRASYNTH_HEARING="0", ERRASYNTH_PROFILE="sound", PYTHONUTF8="1")
     probe = subprocess.Popen([args.probe], stdout=subprocess.PIPE, text=True)
     try:
