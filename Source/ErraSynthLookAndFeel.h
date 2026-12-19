@@ -212,6 +212,14 @@ public:
         const juce::Colour accent2 = slider.findColour (juce::Slider::thumbColourId);
         const juce::Rectangle<float> area ((float) x, (float) y, (float) width, (float) height);
 
+        drawDial (g, area, sliderPos, rotaryStartAngle, rotaryEndAngle, accent, accent2,
+                  slider.isMouseOverOrDragging (true) || slider.isMouseButtonDown(), true);
+    }
+
+    static void drawDial (juce::Graphics& g, juce::Rectangle<float> area, float sliderPos,
+                          float rotaryStartAngle, float rotaryEndAngle, juce::Colour accent,
+                          juce::Colour accent2, bool live, bool showHand)
+    {
         // Clamp the drawn size so every knob renders the same diameter no matter
         // how wide its layout cell happens to be.
         const float size = juce::jmin (juce::jmin (area.getWidth(), area.getHeight()), 94.0f);
@@ -220,7 +228,6 @@ public:
 
         const float centreX = area.getCentreX();
         const float centreY = area.getCentreY();
-        const bool live = slider.isMouseOverOrDragging (true) || slider.isMouseButtonDown();
 
         // ---- neumorphic path ------------------------------------------------
         //  A raised disc with the value arc outside it, instead of a dark ball
@@ -276,9 +283,10 @@ public:
             // 4. the hand. It takes the module's colour while the knob is live,
             //    which is the only hover feedback the style allows - a highlight
             //    drawn as a lighting change would look like the light moved.
+            if (showHand)
             {
                 const float inner = bodyR * 0.20f;
-                const float outer = bodyR * 0.66f;
+                const float outer = bodyR * 0.76f;
                 juce::Path hand;
                 hand.startNewSubPath (centreX + inner * std::sin (angle), centreY - inner * std::cos (angle));
                 hand.lineTo          (centreX + outer * std::sin (angle), centreY - outer * std::cos (angle));
@@ -335,7 +343,7 @@ public:
         {
             juce::ColourGradient body (oslaf::kRotaryBody.brighter (live ? 0.26f : 0.10f),
                                        centreX, centreY - bodyRadius,
-                                       oslaf::kRotaryBody.darker (0.42f),
+                                       oslaf::kRotaryBody.darker (juce::Colour (oslaf::kRotaryBody).getPerceivedBrightness() > 0.5f ? 0.06f : 0.26f),
                                        centreX, centreY + bodyRadius, false);
             g.setGradientFill (body);
             g.fillEllipse (centreX - bodyRadius, centreY - bodyRadius,
@@ -355,14 +363,15 @@ public:
         //    to tell apart. Shortening the hand costs nothing - what it points at
         //    is still unambiguous at 0.68 of the radius - and buys the bands a
         //    collar of their own. See osui::moddrag::paintModulationRing.
+        if (showHand)
         {
             const float inner = bodyRadius * 0.22f;
-            const float outer = bodyRadius * 0.68f;
+            const float outer = bodyRadius * 0.76f;
             juce::Path hand;
             hand.startNewSubPath (centreX + inner * std::sin (angle), centreY - inner * std::cos (angle));
             hand.lineTo          (centreX + outer * std::sin (angle), centreY - outer * std::cos (angle));
-            g.setColour (oslaf::kHand.withAlpha (live ? 1.0f : 0.86f));
-            g.strokePath (hand, juce::PathStrokeType (juce::jmax (1.6f, size * 0.050f),
+            g.setColour (live ? accent : juce::Colour (oslaf::kHand));
+            g.strokePath (hand, juce::PathStrokeType (juce::jmax (1.8f, size * 0.060f),
                                                       juce::PathStrokeType::curved,
                                                       juce::PathStrokeType::rounded));
         }
@@ -442,7 +451,7 @@ public:
             if ((juce::uint32) c >= 0x2E80)
                 return juce::Font (juce::FontOptions ("Microsoft YaHei", h, juce::Font::bold));
 
-        return osui::uifont::font (h, true);
+        return osui::uifont::font (h, b.getProperties().getWithDefault ("barFace", "").toString() != "quiet");
     }
 
     // ------------------------------------------------------------------
@@ -564,70 +573,95 @@ public:
         return 6.0f;
     }
 
-    //  Sized with the same face that drawTooltip draws with.  JUCE's own
-    //  version measures the string at 13px bold and this skin draws it at 11px,
-    //  so a long note got a box roughly a third taller than its text and the
-    //  remainder sat there empty.  Both halves now come from one layout.
-    //
-    //  One helper for both, because sizing with TextLayout and then drawing
-    //  with Graphics::drawFittedText gives two different line counts: measured
-    //  one box at 400x125 for a string that drawFittedText then wanted twelve
-    //  lines for.
-    static juce::TextLayout layoutTooltip (const juce::String& text, juce::Colour colour)
+    // The editor owns this LookAndFeel. Positions are in editor coordinates,
+    // outside the transformed body, just like the TooltipWindow itself.
+    void setTipAnchor (juce::Rectangle<int> control, juce::Rectangle<int> readout)
     {
-        juce::AttributedString s;
-        s.setJustification (juce::Justification::topLeft);
-        s.append (text, juce::Font (osui::uifont::font (11.0f)), colour);
-
-        juce::TextLayout tl;
-        tl.createLayoutWithBalancedLineLengths (s, 400.0f);
-        return tl;
+        tipAnchor_ = control;
+        tipAvoid_ = readout;
     }
 
-    juce::Rectangle<int> getTooltipBounds (const juce::String& tipText,
-                                           juce::Point<int> screenPos,
-                                           juce::Rectangle<int> parentArea) override
+    struct TipLayout
     {
-        const auto tl = layoutTooltip (tipText, findColour (juce::TooltipWindow::textColourId));
-        const int w = (int) tl.getWidth() + 14;
-        const int h = (int) tl.getHeight() + 8;
+        juce::TextLayout title, detail, value;
+        int width = 0, height = 0;
+        static constexpr int shade = 3, padX = 8, padY = 5;
 
-        return juce::Rectangle<int> (screenPos.x > parentArea.getCentreX() ? screenPos.x - (w + 12)
-                                                                          : screenPos.x + 24,
-                                     screenPos.y > parentArea.getCentreY() ? screenPos.y - (h + 6)
-                                                                          : screenPos.y + 6,
-                                     w, h)
-                 .constrainedWithin (parentArea);
+        explicit TipLayout (const juce::String& text)
+        {
+            const auto first = text.upToFirstOccurrenceOf ("\n", false, false);
+            const bool heading = first.length() <= 54;
+            const bool field = heading && (first.startsWith ("LFO ") || first.startsWith ("RND "))
+                             && first.containsChar ('\t');
+            auto layout = [] (juce::TextLayout& out, const juce::String& str, float size,
+                              bool bold, juce::Colour colour)
+            {
+                if (str.isEmpty()) return;
+                juce::AttributedString line;
+                line.setJustification (juce::Justification::topLeft);
+                line.append (str, osui::uifont::font (size, bold), colour);
+                out.createLayoutWithBalancedLineLengths (line, 400.0f);
+            };
+            if (heading)
+                layout (title, field ? first.upToFirstOccurrenceOf ("\t", false, false) : first,
+                        11.5f, true, oslaf::kHeadingText);
+            if (field)
+                layout (value, first.fromFirstOccurrenceOf ("\t", false, false), 11.5f, true,
+                        ostheme::colourFor (first.startsWith ("LFO") ? ostheme::ColorId::accentLfo
+                                                                     : ostheme::ColorId::accentRandom));
+            layout (detail, heading ? text.fromFirstOccurrenceOf ("\n", false, false) : text,
+                    11.0f, false, oslaf::kBodyText);
+            const float top = juce::jmax (title.getHeight(), value.getHeight());
+            width = (int) std::ceil (juce::jmax (detail.getWidth(), title.getWidth()
+                    + (field ? 16.0f + value.getWidth() : 0.0f))) + 2 * (padX + shade);
+            height = (int) std::ceil (top + detail.getHeight()
+                    + (top > 0 && detail.getHeight() > 0 ? 2.0f : 0.0f)) + 2 * (padY + shade);
+        }
+    };
+
+    juce::Rectangle<int> getTooltipBounds (const juce::String& text, juce::Point<int> pos,
+                                           juce::Rectangle<int> parent) override
+    {
+        const TipLayout tip (text);
+        const auto target = tipAnchor_.isEmpty() ? juce::Rectangle<int> (pos.x, pos.y, 1, 1) : tipAnchor_;
+        int x = target.getCentreX() - tip.width / 2;
+        if (tip.value.getWidth() > 0)
+            x = target.getCentreX() < parent.getCentreX() ? target.getX() : target.getRight() - tip.width;
+        const int above = target.getY() - tip.height - 2;
+        const int below = target.getBottom() + 3;
+        auto area = juce::Rectangle<int> (tip.width, tip.height);
+        for (int y : { above, below, tipAvoid_.getY() - tip.height - 2, tipAvoid_.getBottom() + 2 })
+        {
+            auto candidate = area.withPosition (x, y).constrainedWithin (parent);
+            if (candidate.getY() == y && ! candidate.intersects (tipAvoid_)
+                && ! candidate.contains (pos)) return candidate;
+        }
+        return area.withPosition (x, pos.y > parent.getCentreY() ? pos.y - tip.height - 6 : pos.y + 14)
+                   .constrainedWithin (parent);
     }
 
-    //  drawTooltip rather than a font getter, because JUCE has no
-    //  getTooltipFont() hook: LookAndFeel_V2::drawTooltip builds its own
-    //  FontOptions(13, bold) through detail::LookAndFeelHelpers, so laying the
-    //  text out here is the only place the family can be named. The colours
-    //  already came from the skin - a TooltipWindow is a *child* of the editor,
-    //  so it does inherit this LookAndFeel, which is why only the font was off.
-    //
-    //  getTooltipBounds keeps sizing the window from JUCE's 13px, so an 11px
-    //  face leaves a little air at the edges rather than needing its own
-    //  measurement.
-    void drawTooltip (juce::Graphics& g, const juce::String& text,
-                      int width, int height) override
+    void drawTooltip (juce::Graphics& g, const juce::String& text, int width, int height) override
     {
-        g.fillAll (findColour (juce::TooltipWindow::backgroundColourId));
-
-       #if ! JUCE_MAC
-        g.setColour (findColour (juce::TooltipWindow::outlineColourId));
-        g.drawRect (0, 0, width, height, 1);
-       #endif
-
-        g.setColour (findColour (juce::TooltipWindow::textColourId));
-        g.setFont (osui::uifont::font (11.0f));
-
-        //  同一个 layout 决定框多大、也决定往里画什么。旧的 drawFittedText
-        //  另算一遍行数（还限死 4 行），于是 737 字符的预设注释只画出四行、
-        //  末尾挂省略号，下面空着一大块——正是"不美观"的来源。
-        layoutTooltip (text, findColour (juce::TooltipWindow::textColourId))
-            .draw (g, juce::Rectangle<float> ((float) width, (float) height));
+        TipLayout tip (text);
+        const auto plate = juce::Rectangle<float> ((float) width, (float) height).reduced (TipLayout::shade);
+        juce::Path shape;
+        shape.addRoundedRectangle (plate, 4.0f);
+        juce::DropShadow (juce::Colours::black.withAlpha (0.16f), 3, { 0, 1 }).drawForPath (g, shape);
+        g.setColour (findColour (juce::TooltipWindow::backgroundColourId).withAlpha (1.0f));
+        g.fillPath (shape);
+        g.setColour (oslaf::kBodyText.withAlpha (0.30f));
+        g.drawRoundedRectangle (plate.reduced (0.5f), 4.0f, 1.0f);
+        auto body = plate.reduced (TipLayout::padX, TipLayout::padY);
+        const float top = juce::jmax (tip.title.getHeight(), tip.value.getHeight());
+        if (top > 0)
+        {
+            auto line = body.removeFromTop (top);
+            tip.title.draw (g, line);
+            if (tip.value.getWidth() > 0)
+                tip.value.draw (g, line.removeFromRight (tip.value.getWidth()));
+            body.removeFromTop (2.0f);
+        }
+        if (! body.isEmpty()) tip.detail.draw (g, body);
     }
 
     void drawButtonBackground (juce::Graphics& g, juce::Button& button,
@@ -750,59 +784,34 @@ public:
                         bool isMouseOver, bool isMouseDown) override
     {
         ostheme::SectionScope sectionScope (button);   // this paint's region (Theme.h)
-        // ---- neumorphic path ------------------------------------------------
-        //  The selected tab is the only raised thing in the bar; the bottom edge
-        //  keeps its accent underline because that underline is the one piece of
-        //  the old drawing that already said "selected" without a border.
-        if (osui::neu::on())
-        {
-            auto r = button.getLocalBounds().toFloat().reduced (2.0f, 3.0f);
-            const bool selected = button.getToggleState();
-
-            if (selected)
-            {
-                auto pill = r;
-                const auto underline = pill.removeFromBottom (2.5f);
-                osui::neu::raised (g, pill, 6.0f, oslaf::kWidgetBg, 0.65f);
-                g.setColour (oslaf::kOsc);
-                g.fillRoundedRectangle (underline.withWidth (juce::jmin (underline.getWidth(), 28.0f))
-                                            .withCentre (underline.getCentre()), 1.25f);
-            }
-
-            g.setColour (selected ? oslaf::kHeadingText
-                                  : oslaf::kBodyText.withAlpha (isMouseOver ? 0.95f : 0.62f));
-            g.setFont (getTabButtonFont (button, (float) button.getHeight()));
-            g.drawText (button.getButtonText().toUpperCase(),
-                        r.reduced (6.0f, 0.0f).toNearestInt(), juce::Justification::centred);
-            return;
-        }
-
-        auto r = button.getLocalBounds().toFloat().reduced (0.5f);
         const bool selected = button.getToggleState();
-
+        const bool hot = isMouseOver || isMouseDown;
+        const bool raised = osui::neu::on();
+        const auto area = button.getLocalBounds().toFloat().reduced (2.0f, 2.0f);
+        if (selected && raised)
+            osui::neu::raised (g, area, 5.0f, oslaf::kWidgetBg, 0.65f);
+        if (selected || hot)
+        {
+            g.setColour (oslaf::kOsc.withAlpha (selected ? 0.13f : 0.07f));
+            g.fillRoundedRectangle (area, 5.0f);
+        }
         if (selected)
         {
-            g.setColour (oslaf::kWidgetBg);
-            g.fillRoundedRectangle (r, 4.0f);
+            const float width = juce::jmin (area.getWidth() * 0.65f, 48.0f);
             g.setColour (oslaf::kOsc);
-            g.fillRoundedRectangle (r.removeFromBottom (2.5f), 1.0f);
+            g.fillRoundedRectangle (area.getCentreX() - width * 0.5f, area.getBottom() - 2.0f,
+                                    width, 2.5f, 1.25f);
         }
-        else if (isMouseOver || isMouseDown)
-        {
-            g.setColour (oslaf::kWidgetBg.withAlpha (0.5f));
-            g.fillRoundedRectangle (r, 4.0f);
-        }
-
-        g.setColour (selected ? oslaf::kHeadingText
-                              : oslaf::kBodyText.withAlpha (isMouseOver ? 0.95f : 0.62f));
+        g.setColour (selected || hot ? juce::Colour (oslaf::kHeadingText)
+                                     : oslaf::kBodyText.withAlpha (0.84f));
         g.setFont (getTabButtonFont (button, (float) button.getHeight()));
-        g.drawText (button.getButtonText().toUpperCase(),
-                    r.reduced (6, 0).toNearestInt(), juce::Justification::centred);
+        g.drawText (button.getButtonText().toUpperCase(), area.reduced (4, 0).toNearestInt(),
+                    juce::Justification::centred);
     }
 
-    juce::Font getTabButtonFont (juce::TabBarButton&, float height) override
+    juce::Font getTabButtonFont (juce::TabBarButton& button, float height) override
     {
-        return osui::uifont::font (juce::jmin (kTabLabelHeight, height * 0.52f), true);
+        return osui::uifont::font (juce::jmin (kTabLabelHeight, height * 0.52f), button.getToggleState());
     }
 
     int getTabButtonBestWidth (juce::TabBarButton& button, int tabDepth) override
@@ -832,8 +841,10 @@ public:
         //  the bar asks for widths while it is laying out, and a height that is
         //  still zero there would collapse the font and make every label
         //  measure as nothing.
-        const auto tabFont = getTabButtonFont (button, (float) kTabLabelHeight);
-        const int labelWidth = tabFont.getStringWidth (button.getButtonText().toUpperCase()) + 16;
+        // Reserve both weights up front so selection never moves a neighbouring tab.
+        const auto text = button.getButtonText().toUpperCase();
+        const int labelWidth = 16 + juce::jmax (osui::uifont::font (kTabLabelHeight, false).getStringWidth (text),
+                                                osui::uifont::font (kTabLabelHeight, true).getStringWidth (text));
 
         if (auto* bar = dynamic_cast<juce::TabbedButtonBar*> (button.getParentComponent()))
         {
@@ -941,5 +952,6 @@ public:
     }
 
 private:
+    juce::Rectangle<int> tipAnchor_, tipAvoid_;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ErraSynthLookAndFeel)
 };

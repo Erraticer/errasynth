@@ -73,3 +73,5 @@ vital 的一个分支（GPLv3）之上，另含 licences\ 里列出的字体与�
   licences\NOTICE.md      其余全部，按组件列出
   SOURCE.md               这个具体构建对应的源码从哪里取
 分发本目录就等于要连同这些授权文本一起分发 —— licences\ 目录请留在原处。
+
+在顶部 SKIN 菜单切换皮肤。若缺少 Mist、Porcelain 或 Graphite，可从安装目录的 Skins 文件夹复制缺少的皮肤到当前用户的 ErraSynth 皮肤目录。

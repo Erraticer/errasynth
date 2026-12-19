@@ -168,6 +168,8 @@ chinesesimplified.RemovedMsg=ErraSynth FX 已卸载。%n%n如果你装了合成�
 Name: "desktopicon"; Description: "{cm:DesktopIconTask}"; GroupDescription: "{cm:ShortcutsGroup}"
 
 [Files]
+Source: "Skins\*.erratheme"; DestDir: "{app}\Skins"; Flags: ignoreversion
+Source: "Skins\*.erratheme"; DestDir: "{userdocs}\ErraSynth\Skins"; Flags: onlyifdoesntexist uninsneveruninstall
 ; The standalone app. Named, not `Standalone\*`: that folder also holds the
 ; synth's ErraSynth.exe since the payload is shared.
 Source: "{#ReleaseDir}\Standalone\ErraSynth FX.exe"; DestDir: "{app}"; \

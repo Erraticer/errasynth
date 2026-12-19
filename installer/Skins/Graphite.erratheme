@@ -1,0 +1,111 @@
+{
+  "format": "erratheme",
+  "version": 1,
+  "revision": 1,
+  "name": "Graphite",
+  "author": "ErraSynth",
+  "description": "Dark graphite surfaces, cool teal waveforms and muted routing colours.",
+  "palette": {
+    "background": "#101315",
+    "widgetBg": "#1d2225",
+    "headingBg": "#252c30",
+    "body": "#343d42",
+    "bodyText": "#bcc8ce",
+    "headingText": "#f1f5f6",
+    "border": "#443e4a50",
+    "textBg": "#262e32",
+    "rotaryBody": "#293137",
+    "rotaryBorder": "#4b555c",
+    "hand": "#f4f8fa",
+    "arcUnselect": "#414a50"
+  },
+  "editor": {
+    "pageBg": "#111517",
+    "offText": "#9baab1",
+    "danger": "#ff716f",
+    "fieldBg": "#20272a",
+    "fieldBgDeep": "#161b1e",
+    "plotBg": "#141a1d",
+    "cardBg": "#22292c",
+    "minor": "#f7c780",
+    "warning": "#ffc076",
+    "remove": "#ff716f",
+    "keyWhite": "#dbe0df",
+    "keyBlack": "#22282b",
+    "keyLabel": "#454e51"
+  },
+  "accents": {
+    "osc": [
+      "#62ddc0",
+      "#9eeacb"
+    ],
+    "env": [
+      "#79cfaf",
+      "#9fe5c7"
+    ],
+    "filter": [
+      "#e9b36a",
+      "#fad295"
+    ],
+    "fx": [
+      "#80b9dd",
+      "#a3cfee"
+    ],
+    "reverb": [
+      "#95a8ee",
+      "#bac4f4"
+    ],
+    "delay": [
+      "#da97b6",
+      "#edbed3"
+    ],
+    "voice": [
+      "#b2a2de",
+      "#cdbeed"
+    ],
+    "lfo": [
+      "#67bde7",
+      "#93d6f1"
+    ],
+    "random": [
+      "#b0c681",
+      "#cbe39a"
+    ],
+    "matrix": [
+      "#ae9eda",
+      "#d3c7f2"
+    ],
+    "distort": [
+      "#eb8871",
+      "#ffa185"
+    ],
+    "eq": [
+      "#67cbbd",
+      "#96ded4"
+    ],
+    "comp": [
+      "#88aac0",
+      "#accbd8"
+    ],
+    "chorus": [
+      "#90c491",
+      "#b6dfb6"
+    ],
+    "phaser": [
+      "#cab1df",
+      "#e2c6ed"
+    ],
+    "shift": [
+      "#72b5cf",
+      "#95d5e0"
+    ],
+    "engine": [
+      "#82b6cc",
+      "#abdaeb"
+    ]
+  },
+  "style": {
+    "shape": "flat",
+    "font": "misans"
+  }
+}

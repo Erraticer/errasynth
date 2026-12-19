@@ -893,3 +893,21 @@ six mode switches, checks that a competing edit wins during a drag,
 and compares all wavetable samples after native preset reload.
 An optional second argument is a new absolute PNG
 path for a snapshot of the editor. The test uses an in-memory processor.
+
+### Preset toolbar regression
+
+Run `ErraAgentProbe.exe --preset-bar` on Windows to check the text buttons'
+centre hit targets, the settings and report callbacks, and a minimum preset
+field width of 220 logical pixels at the editor's design width.
+
+### FX editor regression
+
+Run `ErraAgentProbe.exe --fx-editor` in a Windows desktop session.
+It checks all ten cards against the full control map, verifies that selecting
+a card preserves undo history, and tests the power switch and double-click.
+
+### Knob readout regression
+
+Run `ErraAgentProbe.exe --knob-readout` on Windows to check drag ownership,
+edge placement, stable readout width and compact controls. An optional new
+absolute PNG path captures the OSC page with oscillator 1's level held.

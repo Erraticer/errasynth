@@ -75,17 +75,7 @@ namespace osui
         // the panel is showing - see MatrixPage::resized().
         std::function<void()> onClose;
 
-        // How much height the panel wants; the page gives it this much and keeps
-        // the rest for the table (MatrixPage::resized()). Written as the sum of
-        // the parts rather than as a number, because "108" and "the title plus
-        // the plot plus a line of hint" agree only by coincidence - and at 108
-        // they did not: 18 + 84 left the hint four pixels, under its own ten-pixel
-        // gate, so the one place the gestures are written down was never drawn.
-        // A constant derived from its parts cannot drift that way.
-        static constexpr int kTitleH = 18;
-        static constexpr int kPlotH  = 84;
-        static constexpr int kHintH  = 26;     // two lines of 9pt, plus the seam
-        static constexpr int preferredHeight = kTitleH + kPlotH + kHintH + 2;
+        static constexpr int preferredHeight = 130;
 
         void setSlot (int slot)
         {
@@ -143,80 +133,47 @@ namespace osui
 
         void resized() override
         {
-            auto r = getLocalBounds();
-            auto title = r.removeFromTop (kTitleH);
-            close_.setBounds (title.removeFromRight (kCloseW).reduced (0, 1));
-
-            // The plot keeps a fixed width and height rather than filling the
-            // panel. A transfer curve is read by comparing its slope against the
-            // identity diagonal, and a line stretched 1000px wide and 80 tall
-            // reads as a slope change of almost nothing.
-            r = r.reduced (kPad, 0);
-            plot_ = r.removeFromTop (juce::jmin (kPlotH, r.getHeight())).toFloat();
-            plot_ = plot_.withWidth (juce::jmin ((float) kPlotW, plot_.getWidth()));
-            hint_ = r.withTrimmedTop (2);
+            // Keep the ratio close to 3.6:1 so the identity line stays legible.
+            auto r = getLocalBounds().reduced (12, 11);
+            close_.setBounds (r.getRight() - 64, r.getY(), 64, 24);
+            plot_ = r.removeFromLeft (juce::jmin (390, r.getWidth() / 2)).toFloat();
+            hint_ = r.withTrimmedLeft (22);
         }
 
         void paint (juce::Graphics& g) override
         {
+            ostheme::SectionScope scope (*this);
             g.fillAll (osui::kTextBg);
-
-            auto full = getLocalBounds().toFloat().reduced (0.5f);
-            g.setColour (osui::kBody.withAlpha (0.55f));
-            g.drawRoundedRectangle (full, 4.0f, 1.0f);
-
-            // ---- the title strip ----
-            {
-                auto title = getLocalBounds().removeFromTop (kTitleH).reduced (kPad, 0);
-                title.removeFromRight (kCloseW);
-
-                const juce::String number = curve_.slot > 0
-                    ? juce::String (curve_.slot).paddedLeft ('0', 2)
-                    : juce::String ("--");
-                g.setColour (osui::kAccentMatrix.base.withAlpha (curve_.slot > 0 ? 0.95f : 0.45f));
-                g.setFont (osui::uifont::font (osui::metrics::kFontTiny, true));
-                g.drawText ("MOD REMAP " + number, title, juce::Justification::centredLeft, false);
-
-                // What the engine is actually doing with the curve, in the
-                // engine's own words: `linear` is the flag that decides whether
-                // the remap path runs at all, so "still linear" is worth saying
-                // rather than leaving to be guessed from the shape.
-                const juce::String state = curve_.slot == 0
-                    ? juce::String ("no connection")
-                    : juce::String (curve_.linear ? "LINEAR - engine is not remapping"
-                                                  : "CURVED")
-                          + (curve_.smooth ? "  SMOOTH" : "")
-                          + "  " + juce::String ((int) curve_.points.size()) + " PTS";
-                g.setColour (osui::kBodyText.withAlpha (0.72f));
-                g.setFont (osui::labelFont (9.0f));
-                g.drawText (state, title, juce::Justification::centredRight, false);
-            }
-
+            g.setColour (osui::kBodyText.withAlpha (0.16f));
+            g.fillRect (0, 0, getWidth(), 1);
             if (curve_.slot == 0 || plot_.getWidth() < 20.0f || plot_.getHeight() < 20.0f)
                 return;
 
-            g.setColour (osui::kPageBg);
+            g.setColour (osui::kWidgetBg);
             g.fillRoundedRectangle (plot_, 3.0f);
-
             drawGrid (g);
             drawCurve (g);
             drawHandles (g);
 
-            // The line that says what can be done here. It is not a caption for
-            // the picture - it is the only place the gestures are written down,
-            // so it is drawn whenever there is room rather than only on hover.
-            if (hint_.getWidth() > 40.0f && hint_.getHeight() > 10.0f)
-            {
-                g.setColour (osui::kOffText);
-                g.setFont (osui::labelFont (9.0f));
-                g.drawFittedText ("Drag a point to move it.  Drag a segment's dot to bend it.\n"
-                                  "Double-click to add or remove a point.  Right-click for the "
-                                  "standard shapes, the flips and Smooth.",
-                                  hint_.toNearestInt(), juce::Justification::centredLeft, 2);
-            }
+            auto info = hint_.toNearestInt();
+            auto title = info.removeFromTop (24).withTrimmedRight (76);
+            g.setColour (osui::kHeadingText);
+            g.setFont (osui::valueFont (14.0f));
+            g.drawText (getName(), title, juce::Justification::centredLeft, true);
+            const auto mode = juce::String (curve_.linear ? "LINEAR" : "CURVED")
+                            + (curve_.smooth ? "   SMOOTH" : "")
+                            + "   /   " + juce::String ((int) curve_.points.size()) + " POINTS";
+            g.setColour (osui::kBodyText);
+            g.setFont (osui::valueFont (11.5f));
+            g.drawText (mode, info.removeFromTop (20), juce::Justification::centredLeft, false);
+            info.removeFromTop (5);
+            g.setFont (osui::labelFont (13.0f));
+            for (const auto* line : { "Drag a point to move it or a midpoint to bend the segment.",
+                                      "Double-click the curve to add a point or an interior point to remove it.",
+                                      "Right-click for shapes, flips and smoothing." })
+                g.drawFittedText (line, info.removeFromTop (19), juce::Justification::centredLeft, 1);
         }
 
-        // ---- the mouse ------------------------------------------------------
         void mouseMove (const juce::MouseEvent& e) override
         {
             const int point = pointAt (e.position);
@@ -303,9 +260,6 @@ namespace osui
         }
 
     private:
-        static constexpr int kCloseW = 54;
-        static constexpr int kPad    = 6;
-        static constexpr int kPlotW  = 300;
         static constexpr int kMaxPointPower = 20;      // SynthLfo::kMaxPower
         static constexpr int kSamples = 64;
         // How much power one pixel of vertical travel is worth. Vital's number

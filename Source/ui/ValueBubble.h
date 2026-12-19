@@ -35,8 +35,8 @@
 //    plate   kWidgetBg    the popup surface - what PopupMenu and the tooltip
 //                         already use, so a bubble sits with the rest of the
 //                         window's floating furniture
-//    name    kHeadingText the primary text slot
-//    number  the accent   the module's own, so a dial and its value agree
+//    name    kBodyText    parameter label
+//    number  kHeadingText primary reading, with a module-coloured mark
 //    shape   neu::raised  corner, rim, and whether there is a rim at all come
 //                         from the skin: flat draws a flat box with an outline,
 //                         neu draws a plate standing off the surface, at
@@ -50,8 +50,8 @@ namespace osui
     public:
         // Local ids, deliberately outside the 0x1000xxx range JUCE's own
         // widgets use: a colour id that collides with a LookAndFeel entry is a
-        // colour a parent can answer for us, and these three are ours.
-        enum ColourIds { plateColourId = 0x6501, nameColourId, edgeColourId };
+        // colour a parent can answer for us, and these four are ours.
+        enum ColourIds { plateColourId = 0x6501, nameColourId, edgeColourId, valueColourId };
 
         ValueBubble()
         {
@@ -74,7 +74,8 @@ namespace osui
         void refreshSkinColours() override
         {
             ostheme::skinColour (*this, plateColourId, kWidgetBg);
-            ostheme::skinColour (*this, nameColourId,  kHeadingText);
+            ostheme::skinColour (*this, nameColourId,  kBodyText);
+            ostheme::skinColour (*this, valueColourId, kHeadingText);
             ostheme::skinColour (*this, edgeColourId,  kBodyText);
             repaint();
         }
@@ -213,14 +214,16 @@ namespace osui
             r.removeFromLeft (juce::jmin (r.getWidth(), kGapText));
 
             g.setColour (findColour (nameColourId));
-            g.setFont (labelFont (10.0f));
+            g.setFont (labelFont (10.5f));
             g.drawText (name_, nameArea, juce::Justification::centredLeft, false);
 
             g.setColour ((juce::Colour) accent_);
-            g.setFont (valueFont (11.0f));
+            g.fillRoundedRectangle (plate.getX() + 4.0f, plate.getY() + 5.0f,
+                                    2.5f, plate.getHeight() - 10.0f, 1.25f);
+            g.setColour (findColour (valueColourId));
             //  The same advance measure() sized the plate with, so the number
             //  cannot outgrow the box it was measured into.
-            osui::drawTabular (g, value_, r, valueFont (11.0f),
+            osui::drawTabular (g, value_, r, valueFont (12.0f),
                                juce::Justification::centredRight);
         }
 
@@ -234,14 +237,14 @@ namespace osui
 
         void measure()
         {
-            const int nameW  = (int) std::ceil (labelFont (10.0f).getStringWidthFloat (name_));
+            const int nameW  = (int) std::ceil (labelFont (10.5f).getStringWidthFloat (name_));
             //  At one advance per figure, which is what paint() draws it with.
             //  Measured proportionally, the plate grew when the number happened to
-            //  contain wide digits - "0.111" is 3px narrower than "0.888" at 11pt -
+            //  contain wide digits - "0.111" is 3px narrower than "0.888" at 12pt -
             //  so a drag stepped the whole bubble wider on some values and not on
             //  others.
             const int valueW = (int) std::ceil (osui::tabularWidth (value_,
-                                                                    valueFont (11.0f)));
+                                                                    valueFont (12.0f)));
 
             nameW_ = nameW;
 
@@ -269,7 +272,7 @@ namespace osui
         // Deeper than a card on purpose: this is the one shape in the editor
         // that is genuinely in front of everything else.
         static constexpr float kDepth = 1.6f;
-        static constexpr int kPadX = 9;
+        static constexpr int kPadX = 11;
         static constexpr int kGapText = 10;
         static constexpr int kGap = 1;        // plate top off the caption's floor
         static constexpr int kPlateH = 22;

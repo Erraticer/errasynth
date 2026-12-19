@@ -1158,11 +1158,12 @@ namespace osui
             visibleRows_ = juce::jlimit (0, juce::jmax (0, (listR_.getHeight() - 30) / kRowH), (int) rows_.size());
             firstRow_ = juce::jlimit (0, (int) rows_.size() - visibleRows_, firstRow_);
             auto footer = listR_.reduced (2, 3).removeFromBottom (20);
-            upR_ = downR_ = {};
+            upR_ = rangeR_ = downR_ = {};
             if ((int) rows_.size() > visibleRows_)
             {
-                downR_ = footer.removeFromRight (40);
-                upR_ = footer.removeFromRight (30);
+                downR_ = footer.removeFromRight (25);
+                rangeR_ = footer.removeFromRight (66);
+                upR_ = footer.removeFromRight (25);
             }
             addR_ = footer;
         }
@@ -1230,7 +1231,7 @@ namespace osui
                     }
                     if (target.key >= 0)
                     {
-                        menu.addSectionHeader ("Edit key at position " + juce::String (c->getFrameAt (target.key)->position()));
+                        menu.addSectionHeader ("Edit key at frame " + juce::String (c->getFrameAt (target.key)->position() + 1));
                         for (int i = 0; i < 3; ++i)
                             menu.addItem (presetFirst + i, presetName (c->getType(), i));
                         menu.addSeparator();
@@ -1433,8 +1434,8 @@ namespace osui
                                         juce::AlertWindow::showMessageBoxAsync (
                                             juce::MessageBoxIconType::InfoIcon,
                                             "Frame grid",
-                                            "Each cell is a position on the frame axis, 0 to 256, "
-                                            "not a frame the table is required to have - a table "
+                                            "Each cell maps to a frame from 1 to 257. The table "
+                                            "may use only part of that range and "
                                             "can hold up to 257 keyframes.\n\n"
                                             "Click a cell to move the oscillator's frame there. "
                                             "Double click to put a keyframe at that position, or "
@@ -1700,7 +1701,7 @@ namespace osui
                 g.setColour (blendState_ == 3 ? kAccentOsc.base : kOffText);
                 const juce::String status = blendState_ == 1 ? juce::String ("SPECTRAL MORPH") :
                     blendState_ == 2 ? juce::String ("ONE FRAME") :
-                    "PLAY POS  " + juce::String (playbackHundredths_ / 100.0, 2);
+                    "PLAY FRAME  " + juce::String (1.0 + playbackHundredths_ / 100.0, 2);
                 g.drawText (status, track.getRight() + 12, headerR_.getY(),
                             cursor - track.getRight() - 16, headerR_.getHeight(),
                             juce::Justification::centredLeft, false);
@@ -1963,6 +1964,7 @@ namespace osui
                 g.setColour (kAccentOsc.base.withAlpha (0.9f));
                 g.drawText ((rows_.size() > 1 ? "SOURCE KEYFRAME " : "DRAWING KEYFRAME ") + juce::String (shown + 1)
                                 + " OF " + juce::String (total)
+                                + "  /  EDIT FRAME " + juce::String (keyframe->position() + 1)
                                 + "  \u00b7  DRAG THE WAVEFORM, RIGHT-CLICK FOR MORE",
                             contextR_.reduced (20, 0), juce::Justification::centredRight, false);
             }
@@ -2781,18 +2783,32 @@ namespace osui
 
             if (! upR_.isEmpty())
             {
-                g.setFont (osui::valueFont (12.0f));
-                g.setColour (firstRow_ > 0 ? kHeadingText : kOffText);
-                g.drawText ("Up", upR_, juce::Justification::centred, false);
-                g.setColour (firstRow_ + visibleRows_ < (int) rows_.size() ? kHeadingText : kOffText);
-                g.drawText ("Down", downR_, juce::Justification::centred, false);
+                const int last = firstRow_ + visibleRows_;
+                auto arrow = [&] (juce::Rectangle<int> box, int direction, bool enabled) {
+                    g.setColour (enabled ? kHeadingText : kOffText.withAlpha (0.45f));
+                    const auto centre = box.toFloat().getCentre();
+                    const float x = centre.x, y = centre.y;
+                    for (float offset : { -2.5f, 2.5f })
+                    {
+                        const float tip = x + offset + direction * 2.0f;
+                        g.drawLine (tip - direction * 4, y - 4, tip, y, 1.5f);
+                        g.drawLine (tip - direction * 4, y + 4, tip, y, 1.5f);
+                    }
+                };
+                arrow (upR_, -1, firstRow_ > 0);
+                arrow (downR_, 1, last < (int) rows_.size());
+                g.setFont (osui::labelFont (11.0f));
+                g.setColour (kHeadingText);
+                g.drawFittedText (juce::String (firstRow_ + 1) + "-" + juce::String (last)
+                                  + " / " + juce::String ((int) rows_.size()),
+                                  rangeR_, juce::Justification::centred, 1);
             }
             if (! addR_.isEmpty())
             {
-                g.setColour (kBody.withAlpha (0.7f));
-                g.drawRoundedRectangle (addR_.toFloat().reduced (0.5f), 2.0f, 1.0f);
-                g.setFont (osui::labelFont (9.5f));
-                g.setColour (kOffText);
+                g.setColour (kAccentOsc.base.withAlpha (0.15f));
+                g.fillRoundedRectangle (addR_.toFloat(), 4.0f);
+                g.setFont (osui::labelFont (11.0f));
+                g.setColour (kHeadingText);
                 g.drawText (selGroup_ < 0 ? juce::String ("+ ADD SOURCE") : "+ ADD TO GROUP " + juce::String (selGroup_ + 1), addR_, juce::Justification::centred, false);
             }
 
@@ -2917,7 +2933,7 @@ namespace osui
         int selComp_ = -1;
         int firstRow_ = 0;
         int historyPosition_ = -1;
-        juce::Rectangle<int> upR_, downR_;
+        juce::Rectangle<int> upR_, rangeR_, downR_;
         int visibleRows_ = 0;
         int zoom_ = 1;
         bool ampPowerScale_ = true;

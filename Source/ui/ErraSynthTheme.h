@@ -238,7 +238,6 @@ namespace osui
         //  taken out of it, and every one of those pixels went back to the pages
         //  (kPageHeight above). The header row's 15 came off the same way.
         constexpr int kDockPad         = 6;
-        constexpr int kDockGap         = 5;
 
         constexpr int kDockBlocks      = 3;    // ENV | LFO | RND
         constexpr int kDockBlockPad    = 4;
@@ -249,7 +248,7 @@ namespace osui
         //  36px of the block's 218. The name and the tabs share the row now, and
         //  the member is whichever tab is lit.
         constexpr int kDockBlockHeaderH = 18;  // family name + its member tabs
-        constexpr int kDockNameW        = 44;  // the name column, same in all three
+        constexpr int kDockNameW        = 50;  // the name column, same in all three
         constexpr int kDockBlockTabGap  = 3;
         //  78 -> 93, and the 15 came from the page.
         //
@@ -412,6 +411,15 @@ namespace osui
         constexpr int kGapRow        = 6;    // the commonest: two controls, one row
         constexpr int kGapRowWide    = 7;
         constexpr int kGapGroup      = 8;    // between two groups
+
+        // Share integer rounding between the upper modules and the source dock.
+        inline juce::Rectangle<int> moduleColumn (juce::Rectangle<int> area, int i, int count)
+        {
+            const int available = juce::jmax (0, area.getWidth() - (count - 1) * kGapGroup);
+            const int left = i * available / count;
+            return { area.getX() + left + i * kGapGroup, area.getY(),
+                     (i + 1) * available / count - left, area.getHeight() };
+        }
         constexpr int kGapField      = 10;   // across a field boundary
         constexpr int kGapSection    = 12;   // section to section
         constexpr int kGapBand       = 14;   // two groups that far apart

@@ -69,7 +69,7 @@ First launch creates your content folders automatically.
                             message. This folder starts empty on purpose.
     Generated\              audio the AI wrote for you. Created the first
                             time it writes any.
-    Skins\                  reserved. Not read by this version yet.
+    Skins\                  Interface skins.
 
 Everything the synth reads or writes for you stays inside those two trees.
 
@@ -120,3 +120,5 @@ are compiled into the binaries.
 
 Distributing this folder means distributing those licences with it - leave
 the licences\ folder where it is.
+
+Select a theme from SKIN. If Mist, Porcelain or Graphite is missing, copy the missing themes from the installation Skins folder to your ErraSynth skins folder.

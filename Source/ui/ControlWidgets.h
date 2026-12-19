@@ -418,7 +418,7 @@ namespace osui
 
         const std::string& paramName() const { return name_; }
 
-        void syncFromEngine()
+        void syncFromEngine (bool baseOnly = false)
         {
             const float raw = engineRawValue (proc_, name_);
             baseValue_ = raw;
@@ -435,11 +435,12 @@ namespace osui
             // that case, so a readout that cannot be resolved can no longer pull
             // the dial off its value.
             float shown = raw;
-            if (! isMouseButtonDown())
+            if (! baseOnly && ! isMouseButtonDown())
                 shown = engineDrivenValue (proc_, name_, raw);
             const bool live = std::abs (shown - raw) > 1.0e-5f;
 
-            if (std::abs ((double) shown - getValue()) >= 1.0e-5 || live != live_)
+            if ((baseOnly ? (double) shown != getValue() : std::abs ((double) shown - getValue()) >= 1.0e-5)
+                || live != live_)
             {
                 syncing_ = true;
                 setValue ((double) shown, juce::dontSendNotification);
@@ -720,6 +721,7 @@ namespace osui
         // One whole unit of amount per this many pixels of drag. Deliberately the
         // same order as the dial's own travel, so the hand does not have to learn
         // a second sensitivity for the same knob.
+        float collarLanePosition() const { return collarLane_; }
         static constexpr float kCollarPixelsPerUnit = 100.0f;
 
         void mouseDown (const juce::MouseEvent& e) override
@@ -793,6 +795,7 @@ namespace osui
                 if (collarApply_)
                     collarApply_ (collarGrabbedIndex_, collarAmount_, true);
                 collarGrabbedIndex_ = -1;
+                updateHover (e.getPosition());
                 return;
             }
 
@@ -847,7 +850,7 @@ namespace osui
 
         void mouseExit (const juce::MouseEvent& e) override
         {
-            setHoverIndex (-1);
+            if (! collarGrabbed_) setHoverIndex (-1);
             juce::Slider::mouseExit (e);
         }
 
@@ -1164,7 +1167,10 @@ namespace osui
                 return false;
 
             const float r = (local.toFloat() - geo.centre).getDistanceFromOrigin();
-            return r <= geo.body && r >= moddrag::collarGrabInner (geo);
+            const float outer = moddrag::collarGrabOuter (geo);
+            const float inner = moddrag::collarGrabInner (geo);
+            collarLane_ = (outer - r) / (outer - inner);
+            return r <= outer && r >= inner;
         }
 
         // Where a point sits across the dial's sweep, 0..1. The collar picks a
@@ -1207,7 +1213,7 @@ namespace osui
             moddrag::trace ("collarGrab " + juce::String (name_)
                             + "  size " + juce::String (geo.size, 1)
                             + "  band " + juce::String (moddrag::collarGrabInner (geo), 2)
-                            + " " + juce::String (geo.body, 2)
+                            + " " + juce::String (moddrag::collarGrabOuter (geo), 2)
                             + "  r " + juce::String (r, 2)
                             + "  inside " + juce::String (inside ? 1 : 0)
                             + "  sweep " + juce::String (sweep01, 3)
@@ -1216,6 +1222,7 @@ namespace osui
             if (! inside || ! hit.found())
                 return false;
 
+            setHoverIndex (hit.index);
             collarGrabbed_ = true;
             collarGrabbedIndex_ = hit.index;
             collarStart_ = hit.amount;
@@ -1271,6 +1278,7 @@ namespace osui
         std::function<moddrag::CollarHit (float)> collarProbe_;
         std::function<void (int)> collarHover_;       // -1 = nothing under the pointer
         std::function<void (int, double, bool)> collarApply_;
+        float collarLane_ = 0.0f;
         bool collarGrabbed_ = false;
         int collarGrabbedIndex_ = -1;
         int collarHoverIndex_ = -1;
@@ -1651,7 +1659,7 @@ namespace osui
         //  because the matrix's column header has to be centred over the rail
         //  and not over the rail plus its number, and that is a piece of
         //  geometry the header has no way to derive on its own.
-        static constexpr int kReadoutWidth = 44;
+        static constexpr int kReadoutWidth = 62;
 
         AmountBar (ErraSynthAudioProcessor& p, const std::string& name, ostheme::ThemeColour accent)
             : proc_ (p), name_ (name), accent_ (accent)
@@ -1704,7 +1712,7 @@ namespace osui
         {
             //  The readout is a label, not the right-hand end of the rail.
             //  Without this a click on the number sets the amount to +1: the
-            //  last 44px of a slider and "past the end of the track" were the
+            //  last few pixels of a slider and "past the end of the track" were the
             //  same rectangle.
             if (numArea_.contains (e.getPosition()))
                 return;
@@ -1826,21 +1834,22 @@ namespace osui
                 g.fillRect (xFor ((float) base_) - 0.5f, track.getY() - 2.0f, 1.0f, h + 4.0f);
             }
 
-            //  The number sits beside the rail, not on it. It used to be centred
-            //  over the whole cell, which put it exactly where the zero line is:
-            //  a 1px tick through the middle of "0.250", on every seated row,
-            //  reading as a rendering fault. The rail says how much and the
-            //  number says exactly how much, so they are two objects side by
-            //  side.
+            // Reserve one extra figure for fine amounts. The decimal point
+            // stays put when the sign changes or a fourth digit appears.
+            const auto font = osui::valueFont (13.0f);
+            auto box = numArea_.withTrimmedRight (2);
+            const auto text = amountText (value_);
+            if (text.fromFirstOccurrenceOf (".", false, false).length() == 3)
+                box.removeFromRight (juce::roundToInt (osui::tabularDigitWidth (font)));
             g.setColour (osui::kHeadingText);
-            g.setFont (osui::valueFont (11.0f));
-            //  At one advance per figure. Centred in 44px, "-0.250" and "-0.750"
-            //  are two different widths in MiSans (the 2 is narrower than the 7),
-            //  so dragging an amount slid the whole number sideways by a pixel or
-            //  two per step - which at 11pt reads as the readout vibrating rather
-            //  than as the value changing. See osui::drawTabular (UiFont.h).
-            osui::drawTabular (g, formatNumber (value_), numArea_,
-                               osui::valueFont (11.0f), juce::Justification::centred);
+            osui::drawTabular (g, text, box, font, juce::Justification::centredRight);
+        }
+
+        static juce::String amountText (double v)
+        {
+            if (! std::isfinite (v)) return "-";
+            if (std::abs (v) < 0.00005) return "0.000";
+            return (v > 0.0 ? "+" : "-") + juce::String (std::abs (v), std::abs (v) < 0.01 ? 4 : 3);
         }
 
     private:

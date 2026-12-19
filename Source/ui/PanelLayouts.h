@@ -416,9 +416,9 @@ namespace osui
             // chips. Each flips the filter's bit in a source's destination
             // (osc 1..3 and the sample), so the routing the MIX panel used to
             // own is readable and editable right on the train.
-            { { "OSC1", "osc_1_destination" },
-              { "OSC2", "osc_2_destination" },
-              { "OSC3", "osc_3_destination" },
+            { { "OSC 1", "osc_1_destination" },
+              { "OSC 2", "osc_2_destination" },
+              { "OSC 3", "osc_3_destination" },
               { "SMP",  "sample_destination" } },
             // The tabs own the index: the first is filter 1, the second filter 2.
             { { "FILTER 1", "filter_1_" }, { "FILTER 2", "filter_2_" } },
@@ -503,33 +503,6 @@ namespace osui
     {
         return { oscColumn (1), oscColumn (2), oscColumn (3),
                  filterPairColumn() };
-    }
-
-    // The train is a fixed 1054px wide at the window's design size, and these
-    // are the widths before the leftover is shared out, so the arithmetic that
-    // matters is "sketch total + slack = 1054". The oscillators are the only
-    // columns wideCount() counts, so they take every spare pixel; the filter
-    // column keeps whatever it is given here.
-    //
-    // The filter's width is set by its header, not its knobs. Its strip packs
-    // two module tabs (FILTER 1 / FILTER 2) and, inside the active one, the
-    // TYPE | FORMANT group pills, so it needs about twice what an oscillator's
-    // strip needs. Measured (2026-10-01, labelFont 10/11px): each tab asks
-    // gmin + pad, where gmin = 2 * (widest group name + 2*4) = 98 for
-    // TYPE/FORMANT, giving 130px per tab, so ("FILTER 1" + gap + "FILTER 2")
-    // = 130 + 4 + 130 = 264. The column hands the strip w - 2, so the column
-    // has to be 266 - at the old 214 the two tabs came to 268 and tabRects()
-    // clipped the second one, which is the overlap this width exists to stop.
-    //
-    // 266 * 3 would leave nothing for the oscillators, so the three of them
-    // share what is left: 246 * 3 + 266 + 3 gaps * 4 = 1016, leaving 38 to
-    // split three ways, so each oscillator lands on 258 (down from 276). The
-    // oscillators' own strips are single-row (WAVETABLE | UNISON | MORPH with
-    // no group line), so they need far less header width than the filter does
-    // and can afford the trade.
-    inline std::vector<int> sourceColumnWidths()
-    {
-        return { 246, 246, 246, 266 };
     }
 
     // The MIX page is where the routing controls live once the train takes the

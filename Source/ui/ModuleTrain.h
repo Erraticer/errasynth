@@ -13,10 +13,10 @@
 #include "Visualisers.h"
 
 // ============================================================================
-//  ModuleTrain - the OSC page's seven vertical columns, Serum-style.
+//  ModuleTrain - the OSC page's four vertical columns.
 //
 //  The page is a name strip (one chip per module, carrying the module's enable
-//  switch) over seven columns, all visible at once. A column is one fixed row
+//  switch) over four columns, all visible at once. A column is one fixed row
 //  of primary knobs, one chip-selected row of secondary knobs and the module's
 //  picture above both; the chips at the bottom choose which group of secondary
 //  parameters the row shows.
@@ -34,13 +34,46 @@ namespace osui
     {
         // How much shorter the unison ladder is than the chip's own box, 3px of
         // air top and bottom. It was 6 when chips were 24px; when the strip band
-        // dropped to 16 (see ModuleColumn::kTrainChipH) 6 left the ladder about
+        // dropped to 16, 6 left the ladder about
         // 9px tall and its five bars read as one smudge. 4 keeps the top bar
         // near 11px - the height the ladder was drawn at in the taller band -
         // without welding it to the pill's outline.
         static constexpr float kChipLadderInset = 4.0f;
 
-        // One selectable chip at the bottom of a column, or in the name strip.
+        // TONE/SHAPE and the four independent filter inputs share one row style.
+        inline void paintTrack (juce::Graphics& g, juce::Rectangle<float> r, juce::Colour accent)
+        {
+            const float radius = r.getHeight() * 0.5f;
+            if (neu::on())
+                neu::inset (g, r, radius, osui::kWidgetBg, 0.45f);
+            else
+            {
+                g.setColour (accent.withAlpha (0.10f));
+                g.fillRoundedRectangle (r, radius);
+            }
+        }
+
+        inline void paintSegment (juce::Graphics& g, juce::Rectangle<int> bounds,
+                                  const juce::String& label, juce::Colour accent,
+                                  bool selected, bool emphasise)
+        {
+            if (selected)
+            {
+                const float radius = bounds.getHeight() * 0.5f;
+                const auto body = bounds.toFloat().reduced (0.5f);
+                if (neu::on())
+                    neu::raised (g, body, radius, accent.withAlpha (0.30f), 0.55f);
+                else
+                {
+                    g.setColour (accent.withAlpha (0.30f));
+                    g.fillRoundedRectangle (body, radius);
+                }
+            }
+            g.setColour (selected ? osui::kHeadingText : (emphasise ? osui::kBodyText : osui::kOffText));
+            g.setFont (selected && emphasise ? osui::valueFont (10.0f) : osui::labelFont (10.0f));
+            g.drawText (label, bounds, juce::Justification::centred, true);
+        }
+
         class Chip : public juce::Component,
                      public juce::SettableTooltipClient
         {
@@ -50,6 +83,8 @@ namespace osui
             {
                 setInterceptsMouseClicks (toggleable_, false);
             }
+
+            void setRoutingSegment() { routing_ = true; }
 
             void setSelected (bool on)
             {
@@ -102,9 +137,9 @@ namespace osui
             void paint (juce::Graphics& g) override
             {
                 ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
+                if (routing_)
+                    return paintSegment (g, getLocalBounds(), text_, accent_, selected_, true);
                 auto r = getLocalBounds().toFloat().reduced (0.5f);
-                // Pill, not a rounded rect: the corner radius is half the height,
-                // so the ends are true semicircles however tall the row gets.
                 const float pill = r.getHeight() * 0.5f;
 
                 // The selected chip is filled and outlined; the rest are flat
@@ -174,6 +209,7 @@ namespace osui
             juce::String text_;
             ostheme::ThemeColour accent_;
             bool toggleable_;
+            bool routing_ = false;
             bool selected_ = false;
             int stack_ = 0;
 
@@ -386,8 +422,9 @@ namespace osui
             // segment, the others are labels waiting to be picked, exactly the
             // language the outer row uses. `labels` empty means "no second
             // line", which is what a column with a single group gets.
-            void setGroups (const juce::StringArray& labels)
+            void setGroups (const juce::StringArray& labels, bool oscillator = false)
             {
+                oscillatorGroups_ = oscillator;
                 groups_ = labels;
                 if (groupActive_ >= (int) groups_.size())
                     groupActive_ = 0;
@@ -601,44 +638,7 @@ namespace osui
                         const auto row = rects[(size_t) i];
                         const bool lit = i == active_;
 
-                        // Drawn at tabRects()' own rectangle, so the block and
-                        // the press that answers it are the same area. They
-                        // were not: the block used to be only as wide as the
-                        // label - about 86 of the half's 132 - and only the
-                        // chosen half had one, so most of the header was a
-                        // press that selected with nothing drawn to say so, and
-                        // the 4px bands top and bottom answered nothing at all.
-                        const auto body = row.toFloat().reduced (0.5f, 0.5f);
-                        const float pill = body.getHeight() * 0.5f;
-
-                        if (lit)
-                        {
-                            if (neu::on())
-                                neu::raised (g, body, pill, accent_.withAlpha (0.22f), 0.6f);
-                            else
-                            {
-                                g.setColour (accent_.withAlpha (0.22f));
-                                g.fillRoundedRectangle (body, pill);
-                                g.setColour (accent_.withAlpha (0.80f));
-                                g.drawRoundedRectangle (body, pill, 1.0f);
-                            }
-                        }
-                        else
-                        {
-                            // The half that is not in use still has to look
-                            // like the other end of the same bar rather than
-                            // like a hole where a block would go - a row with
-                            // one block and one blank reads as a button, not
-                            // as a choice - so it keeps the row's surface and
-                            // is cut in rather than left out.
-                            if (neu::on())
-                                neu::inset (g, body, pill, osui::kWidgetBg, 0.35f);
-                            else
-                            {
-                                g.setColour (osui::kWidgetBg);
-                                g.fillRoundedRectangle (body, pill);
-                            }
-                        }
+                        WavetableBar::paintHeader (g, row.toFloat().reduced (0.6f, 0.0f), accent_, lit);
 
                         // The lamp, INSIDE the block and at its left end: same
                         // size and same offset the name strip gives its own
@@ -678,7 +678,7 @@ namespace osui
                         const auto textRow = row.withTrimmedLeft (lampCol)
                                                 .withTrimmedRight (lampCol);
                         g.setColour (lit ? osui::kHeadingText : osui::kBodyText);
-                        g.setFont (f);
+                        g.setFont (lit ? osui::valueFont (10.0f) : f);
                         g.drawText (tabs_[i], textRow, juce::Justification::centred, true);
                     }
                     return;
@@ -847,54 +847,14 @@ namespace osui
                 if (row.getHeight() < 6 || row.getWidth() < 12)
                     return;
 
-                auto track = row.toFloat();
-                const float corner = track.getHeight() * 0.5f;
-
-                // The groove the segments sit in, and the block that stands out
-                // of it. Under neu both are drawn with the same two lighting
-                // primitives every other recess and ledge on the page uses
-                // (NeuStyle.h), so a chooser reads as cut into the surface like
-                // the wells and sockets beside it rather than as a flat wash of
-                // accent - which is what it was, and what made it the fourth
-                // way of saying "one of these" on one page. Flat keeps the wash
-                // it always had, to the pixel.
-                if (neu::on())
-                    neu::inset (g, track, corner, osui::kWidgetBg, 0.45f);
-                else
-                {
-                    g.setColour (accent_.withAlpha (0.10f));
-                    g.fillRoundedRectangle (track, corner);
-                }
-
+                paintTrack (g, row.toFloat(), accent_);
                 const int n = juce::jmax (1, (int) groups_.size());
                 const int w = row.getWidth() / n;
-                const juce::Font f = osui::labelFont (10.0f);
                 for (int i = 0; i < (int) groups_.size(); ++i)
                 {
-                    auto seg = juce::Rectangle<int> (
-                        row.getX() + i * w, row.getY(), w, row.getHeight());
-                    const bool lit = i == groupActive_;
-                    if (lit)
-                    {
-                        if (neu::on())
-                            neu::raised (g, seg.toFloat().reduced (0.5f),
-                                         seg.getHeight() * 0.5f,
-                                         accent_.withAlpha (0.30f), 0.55f);
-                        else
-                        {
-                            g.setColour (accent_.withAlpha (0.30f));
-                            g.fillRoundedRectangle (seg.toFloat().reduced (0.5f),
-                                                    seg.getHeight() * 0.5f);
-                        }
-                    }
-                    //  The group's name, whether or not it is the one showing.
-                    //  An unlit tab is still a tab you have to be able to read to
-                    //  know there is anything to switch to; 0.60 of kBodyText put
-                    //  it at 3.0:1, i.e. below the floor the tier system exists
-                    //  to hold.
-                    g.setColour (lit ? osui::kHeadingText : osui::kOffText);
-                    g.setFont (f);
-                    g.drawText (groups_[i], seg, juce::Justification::centred, true);
+                    auto segment = row.withX (row.getX() + i * w).withWidth (w);
+                    if (i == n - 1) segment.setRight (row.getRight());
+                    paintSegment (g, segment, groups_[i], accent_, i == groupActive_, oscillatorGroups_);
                 }
             }
 
@@ -1123,6 +1083,7 @@ namespace osui
             // The second line. Empty means the strip is a single row, which is
             // every column with one group.
             juce::StringArray groups_;
+            bool oscillatorGroups_ = false;
             int groupActive_ = 0;
             // The group line is drawn by another strip, not by this one. See
             // setGroupsExternal(). Kept separate from groups_ being empty so the
@@ -1250,6 +1211,7 @@ namespace osui
                 //  laid out by layoutStrip() in the TRAIN, beside the name chip,
                 //  because the strip is what owns that row's geometry.
                 wave->handOffNameBar (*this);
+                wave->setCaptionVisible (false); // WT POS displays the frame below the plot.
                 nameBar_ = &wave->nameBar();
 
                 // ---- the strip IS the module's lamp (U2) --------------------
@@ -1598,11 +1560,7 @@ namespace osui
                 auto compact = r.removeFromTop (kCompactH);
                 if (nameBarInStripe_ && nameBar_ != nullptr)
                 {
-                    //  The filter's model strip takes this row (see the
-                    //  FilterResponseView branch in the constructor). 1px top
-                    //  and bottom keeps it off the row's edges, the way the
-                    //  readout capsules below keep their own inset.
-                    nameBar_->setBounds (compact.reduced (0, 1));
+                    nameBar_->setBounds (compact.reduced (1, 0));
                 }
                 else if (compactRow_ && ! primary_.cells.empty())
                 {
@@ -1632,173 +1590,35 @@ namespace osui
                 r.removeFromTop (kTrainGap);
             }
 
-            // The picture is placed first, from the top, at a capped height.
-            //
-            // It used to be placed last and take every pixel left over, which is
-            // what made it a 1:1.2 slab taller than the three rows under it put
-            // together. A wavetable is read for its shape, and a wide flat
-            // rectangle is a better home for a wave than a tall one is: the
-            // picture's own furniture is a strip of bar and caption across the
-            // top, so a taller box is a taller box of empty air around the wave.
-            //
-            // It is also what sets the column's height. Everything below this is
-            // a fixed number of rows, so the picture is the only part that can
-            // flex, and capping it is what stops a column from being as tall as
-            // whatever page it was handed. kPictureMaxH is that cap.
-            //
-            // Placing it first also means the rows below stack straight onto its
-            // bottom edge, and the spare room ends up under the last row, where
-            // an empty strip reads as margin rather than as a hole in the middle
-            // of the column.
-            //
-            // The frame bar is not placed here: it takes the strip band below,
-            // with the filter's routing chips, so an oscillator's frame axis and
-            // the filter's OSC1..SMP share one line (see kTrainChipH).
-            // Everything under the picture is a fixed stack of rows, so the
-            // picture is the only part that can flex - and the part that pays
-            // when one of them grows. The secondary row did grow, to give its
-            // dials the room a modulation collar needs (see kTrainSecondaryH),
-            // and the page did not grow with it. The cap is therefore computed
-            // from what the stack below actually asks for rather than being a
-            // flat constant, which keeps the trade to the columns that have the
-            // row: a column without one still caps at kPictureMaxH and its
-            // picture does not move at all.
-            //
-            // Asked for here, before the picture, because the answer is what
-            // sets the cap. Neither answer depends on the layout: the group and
-            // the column's width are both settled before anything is placed,
-            // and removeFromTop only ever takes height, never width.
             auto& group = currentGroup();
             auto* groupSpec = currentGroupSpec();
             const int wantedColumns = groupSpec != nullptr ? groupSpec->columns : 0;
-            //  Two rows on every column, and both of them are used:
-            //
-            //  - an oscillator: the selected group alone (TONE 6 -> 3+3,
-            //    SHAPE 5 -> 3+2), three columns;
-            //  - the filter: its own five dials plus the selected group's three,
-            //    one grid of eight across four columns = 4+4. Its first row used
-            //    to be laid out above, on the stripe; the filter has no stripe,
-            //    so that row is here instead - and eight is exactly four by two.
-            const int secondaryRows = juce::jmax (2, rowsNeeded (group, r.getWidth(),
-                                                                wantedColumns));
+            const int secondaryRows = juce::jmax (2, rowsNeeded (group, r.getWidth(), wantedColumns));
+            const int dialHeight = secondaryRows * kTrainSecondaryH + (secondaryRows - 1) * kRowGap;
 
+            // Keep all four columns on the same grid. On a short page shrink
+            // the plot first so the bottom labels and modulation rings still fit.
             if (view_ != nullptr)
             {
-                // The secondary row grew (kTrainSecondaryH) so its dials could
-                // carry a modulation collar. The page did not grow with it and
-                // the rest of the stack is fixed, so the picture is what pays.
-                //
-                // Paying out of the cap rather than out of the column's spare
-                // room is the whole point: the group row then moves up by the 8
-                // the picture gave back while its own bottom edge stays put, and
-                // the primary row below it does not move at all. Spending the
-                // spare room instead would have pushed the primary row 2px down
-                // - small, but it would have moved a row that was already right,
-                // on columns that were already working. A column with no
-                // secondary row is not touched: its cap is still kPictureMaxH.
-                //
-                // Clamped at zero because the row is 34 now, below the 38 the
-                // cap was measured against. "How much taller than the baseline
-                // this row is" is a question with no negative answer - a row that
-                // shrank owes the picture nothing, and without the clamp the
-                // subtraction would hand the picture +4 and quietly make every
-                // wave box in the train taller than the ceiling that was chosen
-                // for it.
-                const int paid = 0;
-                const int pictureH = juce::jmin (r.getHeight(), kPictureMaxH - paid);
-
-                // Below this the picture is a sliver; hide it and spend the room
-                // on the rows instead.
+                const int reserved = kPlotGap + kFrameBarH + kTrainGroupH + 2 * kRowGap + dialHeight;
+                const int pictureH = juce::jmin (kPictureMaxH, r.getHeight() - reserved);
                 view_->setVisible (pictureH >= 56);
                 if (pictureH >= 56)
                 {
                     view_->setBounds (r.removeFromTop (pictureH));
-                    r.removeFromTop (kTrainGap);
+                    r.removeFromTop (kPlotGap);
                 }
             }
 
-            // The strip band: one row every column reserves, claimed by
-            // exactly one thing per column.
-            //
-            // It used to be the filter's alone, and privately: its OSC1..SMP sat
-            // on a 16px row of their own with a 3px gap above, and those 19px put
-            // every row under them - the TYPE | FORMANT strip and both knob rows
-            // - out of step with the oscillators'. Two halves of one train, out
-            // of step by a fifth of a row. Raising the routing chips into this
-            // band (which every column already reserved anyway) put the four
-            // columns' rows back on one grid; kTrainChipH is that band, a slot
-            // the bottom of which holds the bar and the chips (see kFrameBarH).
-            //
-            // What claims it depends on the column, never both:
-            //   - an oscillator spends it on its frame bar - the wavetable frame
-            //     axis, which belongs on the same line as the routing chips it
-            //     answers to;
-            //   - the filter spends it on its OSC1..SMP routing chips, with a
-            //     plain group chip sharing the line when the column has one;
-            //   - a column with neither (the oscillators' second axis is a tab
-            //     strip, which lives in the name row) leaves it blank.
-            // The band is reserved exactly once on every column, which is what
-            // keeps the group strip and the knob rows below at the same y across
-            // all four.
-            auto chips = r.removeFromTop (kTrainChipH);
-
+            auto bar = r.removeFromTop (kFrameBarH);
             if (frameBar_ != nullptr)
-            {
-                // The bar takes the band's *bottom*, with a hairline under it.
-                // Centring it in a 16px band would float it - the frame axis of
-                // a wavetable sits on the picture's floor, and the floor is the
-                // band's bottom edge. Two pixels of pad keep it from welding to
-                // the row below, which the chips on the filter column do not
-                // need (they are pills, and read apart from that row by their
-                // own outline). The rest of the band above the bar is blank by
-                // design: an oscillator with a picture always has its second
-                // axis as a tab strip, which lives in the name row, so there is
-                // no plain chip competing for these pixels. The guard is what
-                // makes that safe rather than merely true today.
-                auto bar = chips;
-                bar.removeFromBottom (kFrameBarGap);
-                frameBar_->setBounds (bar.removeFromBottom (kFrameBarH));
-            }
+                frameBar_->setBounds (bar);
             else if (cutoffBar_ != nullptr)
-            {
-                //  The filter's band: the cutoff bar takes it, on the same line
-                //  and with the same geometry as an oscillator's frame bar, so
-                //  the two columns' bars are one horizontal band across the
-                //  train.
-                auto bar = chips;
-                bar.removeFromBottom (kFrameBarGap);
-                cutoffBar_->setBounds (bar.removeFromBottom (kFrameBarH));
-            }
+                cutoffBar_->setBounds (bar);
             else if (groupTabs_ == nullptr && groupChip_ != nullptr)
-            {
-                // The band is otherwise the plain chip's row, exactly as it was.
-                // A column whose second axis is a tab strip has no plain chip -
-                // the strip takes the name row - and lays nothing here, but the
-                // band stays reserved so the grid holds.
-                //
-                // The filter's routing chips are NOT here: they moved down to
-                // the group row (see layoutInputChips), because this band is now
-                // where its CUTOFF bar goes.
-                layoutChips (chips);
-            }
+                layoutChips (bar);
 
-            // The group strip, on the row directly under the picture.
-            //
-            // Every column with a second axis draws it here: an oscillator's
-            // WAVETABLE | UNISON | MORPH and the filter's TYPE | FORMANT are the
-            // same kind of thing - the second question the picture raises - and
-            // they belong on the same line, under the picture, so the four
-            // columns read as one grid. They used to live in the header, one
-            // line under the name, which is what made a column's picture start
-            // lower whenever it had one and left the two halves of the train
-            // visibly out of step.
-            //
-            // The row is reserved for *every* column, shown or not: a column
-            // with a single group has no strip and would otherwise hang its
-            // knobs one row higher than its neighbours', and the four columns
-            // would stop reading as one grid. A blank row on the left, a strip
-            // on the right, everything below still level.
-            r.removeFromTop (kTrainGap);
+            r.removeFromTop (kRowGap);
             auto groupRow = r.removeFromTop (kTrainGroupH);
             if (! inputChips_.isEmpty())
             {
@@ -1811,18 +1631,8 @@ namespace osui
             {
                 gs->setBounds (groupRow);
             }
-
-            // `group`, `groupSpec`, `wantedColumns` and `secondaryRows` were
-            // settled at the top of this function: they are the same stack the
-            // picture's cap is computed from, so they have to be asked for
-            // before it is placed.
-            //  No primary row down here any more: it is the compact stripe under
-            //  the name (see the top of this function). What is left at the
-            //  bottom is the selected group's dial row and nothing else, which is
-            //  also why this column no longer hangs off the page edge.
-            if (secondaryRows > 0)
-                r.removeFromTop (kTrainGap);
-            auto secondary = r.removeFromTop (secondaryRows * kTrainSecondaryH);
+            r.removeFromTop (kRowGap);
+            auto secondary = r.removeFromTop (dialHeight);
 
             if (secondaryRows > 0)
             {
@@ -1856,8 +1666,10 @@ namespace osui
                     };
 
                     place ("spectral_morph_amount", left.removeFromTop (kTrainSecondaryH));
+                    left.removeFromTop (kRowGap);
                     place ("spectral_morph_type",   left);
                     place ("distortion_amount",     right.removeFromTop (kTrainSecondaryH));
+                    right.removeFromTop (kRowGap);
                     place ("distortion_type",       right);
                     place ("distortion_phase",      rail);
                 }
@@ -2001,7 +1813,7 @@ namespace osui
                     neu::inset (g, full, osui::shapes::r_card, osui::kWidgetBg, 0.55f,
                                 neu::Corner::Card);
 
-                paintPitchBracket (g);
+                paintRowDetails (g);
                 return;
             }
 
@@ -2016,7 +1828,7 @@ namespace osui
             g.setColour (accent_.base.withAlpha (moduleOn_ ? 0.35f : 0.12f));
             g.drawRoundedRectangle (full, rCard, 1.0f);
 
-            paintPitchBracket (g);
+            paintRowDetails (g);
         }
 
         // The bracket around an oscillator's two pitch knobs.
@@ -2028,8 +1840,13 @@ namespace osui
         // for the pair. So the strip is replaced by one caption spanning both
         // cells, with a tick dropping from each end. The two knobs then read as
         // the single pitch control they are.
-        void paintPitchBracket (juce::Graphics& g)
+        void paintRowDetails (juce::Graphics& g)
         {
+            if (! inputChips_.isEmpty())
+            {
+                auto track = inputChips_.getFirst()->getBounds().getUnion (inputChips_.getLast()->getBounds());
+                train::paintTrack (g, track.toFloat(), accent_.base);
+            }
             if (pitchGroup_.isEmpty())
                 return;
 
@@ -2564,7 +2381,7 @@ namespace osui
                     // groups_, which is the list paintGroups()/hitGroup() read.
                     groupTabs_ = std::make_unique<train::PairTabs> (accent_.base,
                                                                     juce::StringArray());
-                    groupTabs_->setGroups (labels);
+                    groupTabs_->setGroups (labels, waveView_ != nullptr);
                     groupTabs_->setDotsVisible (false);
                     // Groups-as-content: the labels ARE this strip. Wired
                     // through onSelectGroup (not onSelect) so it takes the same
@@ -2674,7 +2491,7 @@ namespace osui
 
                 groupTabs_ = std::make_unique<train::PairTabs> (accent_.base,
                                                                 juce::StringArray());
-                groupTabs_->setGroups (labels);
+                groupTabs_->setGroups (labels, waveView_ != nullptr);
                 groupTabs_->setDotsVisible (false);
                 groupTabs_->setGroupsExternal (true);
                 groupTabs_->onSelectGroup = [this] (int i) { selectGroup (i); };
@@ -2786,11 +2603,11 @@ namespace osui
                 return;
             const int cols = columnsFor (row, area.getWidth(), wanted);
             const int w = area.getWidth() / cols;
-            const int h = juce::jmin (cellH, juce::jmax (1, area.getHeight()
-                                    / juce::jmax (1, (n + cols - 1) / cols)));
+            const int rows = (n + cols - 1) / cols;
+            const int h = juce::jlimit (1, cellH, (area.getHeight() - (rows - 1) * kRowGap) / rows);
             for (int i = 0; i < n; ++i)
                 row.cells[(size_t) i].comp->setBounds (
-                    area.getX() + (i % cols) * w, area.getY() + (i / cols) * h, w, h);
+                    area.getX() + (i % cols) * w, area.getY() + (i / cols) * (h + kRowGap), w, h);
         }
 
         //  The filter's dial area, as six fixed slots (3 x 2). Slot 1 - the
@@ -2814,12 +2631,11 @@ namespace osui
             constexpr int kCols = 3;
             constexpr int kRows = 2;
             const int w = area.getWidth() / kCols;
-            const int h = juce::jmin (cellH, juce::jmax (1, area.getHeight() / kRows));
-
+            const int h = juce::jmin (cellH, juce::jmax (1, (area.getHeight() - kRowGap) / kRows));
             auto slot = [&] (int i)
             {
                 return juce::Rectangle<int> (area.getX() + (i % kCols) * w,
-                                             area.getY() + (i / kCols) * h, w, h);
+                                             area.getY() + (i / kCols) * (h + kRowGap), w, h);
             };
 
             if (! slot1IsDial && formantFlip_ != nullptr && formantOffered_)
@@ -2912,33 +2728,12 @@ namespace osui
                 strip.removeFromRight (gw + kInputGroupGap);
             }
 
-            // Widths are proportional to what each chip's label needs, not an
-            // equal split. An equal split gave every chip the same share and
-            // welded the outer two to the column's edges, which read as one long
-            // bar rather than as four buttons.
-            const int n = juce::jmax (1, inputChips_.size());
-            auto widthOf = [] (juce::Component* c)
-            {
-                return juce::jmax (1, static_cast<train::Chip*> (c)->preferredWidth());
-            };
-            int want = 0;
-            for (auto* c : inputChips_)
-                want += widthOf (c);
-
-            const int avail = strip.getWidth() - (n - 1) * kChipGap;
-            int x = strip.getX();
+            const int n = inputChips_.size();
             for (int i = 0; i < n; ++i)
             {
-                // The last chip takes whatever is left, so rounding never leaves
-                // a stray pixel at the right edge of the row.
-                const int w = (i == n - 1)
-                                ? (strip.getRight() - x)
-                                : juce::roundToInt ((double) avail
-                                                    * (double) widthOf (inputChips_[i])
-                                                    / (double) want);
-                inputChips_[i]->setBounds (x, strip.getY(), juce::jmax (1, w),
-                                           strip.getHeight());
-                x += w + kChipGap;
+                const int left = i * strip.getWidth() / n;
+                const int right = (i + 1) * strip.getWidth() / n;
+                inputChips_[i]->setBounds (strip.getX() + left, strip.getY(), right - left, strip.getHeight());
             }
         }
 
@@ -2960,9 +2755,9 @@ namespace osui
             for (const auto& toggle : spec_.inputToggles)
             {
                 auto* chip = new train::Chip (toggle.first, accent_.base);
-                chip->setTooltip ("Route " + juce::String (toggle.second)
-                                          .replace ("_destination", "")
-                                  + " into the active FILTER");
+                chip->setRoutingSegment();
+                const auto input = juce::String (toggle.first).replace ("SMP", "Sample");
+                chip->setTooltip ("Route " + input + " to the active filter");
                 chip->onClick = [this, toggle]
                 {
                     const int filterIndex = activeFilterIndex();
@@ -3083,16 +2878,11 @@ namespace osui
 
         void applyAlpha()
         {
-            //  Two reasons a cell can be quiet: the module is switched off, or
-            //  nothing is reading that particular control (see controlIsDead -
-            //  the filter's cutoff/resonance/drive/keytrack under the formant
-            //  model). They multiply, because they are independent statements.
             auto alphaFor = [this] (const Cell& c)
             {
-                float a = moduleOn_ ? 1.0f : 0.42f;
                 if (controlIsDead (proc_, c.name))
-                    a *= 0.5f;
-                return a;
+                    return kDormantAlpha;
+                return moduleOn_ ? 1.0f : kModuleOffAlpha;
             };
 
             for (auto& c : primary_.cells)
@@ -3101,11 +2891,17 @@ namespace osui
                 for (auto& c : group.row.cells)
                     c.comp->setAlpha (alphaFor (c));
 
+            if (waveView_ != nullptr)
+            {
+                waveView_->setAlpha (moduleOn_ ? 1.0f : kModuleOffAlpha);
+                frameBar_->setAlpha (moduleOn_ ? 1.0f : kModuleOffAlpha);
+            }
+
             //  The cutoff strip is the same parameter as the CUTOFF dial, so it
             //  cannot read live while the dial reads dead.
             if (cutoffBar_ != nullptr)
                 cutoffBar_->setAlpha (controlIsDead (proc_, activePrefix() + "cutoff")
-                                          ? 0.45f : 1.0f);
+                                          ? kDormantAlpha : (moduleOn_ ? 1.0f : kModuleOffAlpha));
         }
 
         ErraSynthAudioProcessor& proc_;
@@ -3246,56 +3042,9 @@ namespace osui
         //  9pt label over a 10.5pt value fits with 2px above and below.
         static constexpr int kCompactH = 18;
         static constexpr int kTrainSecondaryH = 49;
-        // What kTrainSecondaryH measured when kPictureMaxH was set. The picture
-        // gives back the difference, on the columns that carry the row - see
-        // resized() for why it is the picture that pays.
-        //
-        // Re-baselined with the row, and it has to be: left at 38 it would have
-        // charged the picture 11 of the 12 the strip gave up, so the dials would
-        // have grown by a smaller wave box - the trade the page has been making
-        // since the row grew the first time. This time the room came from the
-        // strip and the spare and the picture was not asked for anything, and
-        // the baseline is how that is stated: paid comes out 0, and
-        // 30 + 131 + 3 + 16 + 3 + 22 + 3 + 49 + 3 + 49 is 309 exactly - the
-        // column is full with nothing left over for the first time.
-        static constexpr int kTrainSecondaryBaseH = 49;
-        // The strip band: the filter's routing chips on the column that has
-        // them, empty on the ones that do not.
-        //
-        // This is the row the filter's OSC1..SMP used to sit *under*: they had
-        // a 16px kTrainInputH row of their own, plus the 3px gap above it, and
-        // those 19px put every row under them - the TYPE | FORMANT strip and
-        // both knob rows - out of step with the oscillators'. One band, every
-        // column, same line: that is what makes four columns read as one grid.
-        // 16 and not 24: the band is a strip you read *across* - one frame axis
-        // on the oscillators, one routing row on the filter - and neither needs
-        // a full chip's height to say what it is. Taking 8px off it is what pays
-        // for the taller pictures below (see kPictureMaxH), and the two things
-        // it holds are built to shrink with it rather than merely fit: the
-        // chip's pill radius is half its height, and the unison ladder is
-        // measured from its own box (see kChipLadderInset), so a shorter band
-        // reads as the same two controls drawn tighter, not as two controls
-        // squashed into a row too small for them.
-        //  20, not 16: the frame bar's band has to be bar(18) + gap(2). At 16
-        //  with kFrameBarH raised to 22 the bar asked for more height than the
-        //  band had and was laid out at zero - "the bottom bar disappeared".
-        static constexpr int kTrainChipH = 20;
-        // What the band's bottom row is: the frame bar on an oscillator, the
-        // routing chips on the filter. Both are laid to this height so the two
-        // halves of the train sit on one line, and both are lifted by
-        // kFrameBarGap so they clear the row below them.
-        //
-        // kFrameBarH is deliberately shorter than kTrainChipH rather than equal
-        // to it: the band is the *slot*, and a 16px slot with a 14px control in
-        // it is what leaves the 2px of air that keeps the control off the group
-        // strip. Naming the two separately also means a chip drawn here and a
-        // bar drawn here can never be asked for different heights.
-        //  22, not 14: the modulation lane lives below the bar rather than
-        //  inside it. At 14 the band had to share the control's own rectangle
-        //  and read as a piece of chrome laid over it; 14 for the bar + 8 for
-        //  the lane is the version that stops competing with the thumb.
-        static constexpr int kFrameBarH   = 18;
-        static constexpr int kFrameBarGap = 2;
+        static constexpr int kPlotGap = 1;
+        static constexpr int kFrameBarH = 21;
+        static constexpr int kRowGap = 5;
         // The group strip's row, under the picture.
         //
         // *Every* column with a second axis draws it here now: the oscillators'
@@ -3363,76 +3112,13 @@ namespace osui
         // happen to sit at the same height.
         static constexpr int kInputGroupGap = 10;
 
-        // The column's picture, at most. This is the column's only flexible
-        // part, so it is what decides how tall a column is and therefore how
-        // much page the train needs:
-        //
-        //   3 margin + 17 bar + 2 gap + 11 caption + 2 margin-top
-        //   + 70 plot + 2 margin + 1+12+1 frame bar + 3 margin       = 104
-        //   ... and 131 - 104 = 27 of headroom the box hands to the plot.
-        //
-        // The bar and the caption are the picture's own furniture and are paid
-        // first, because at this height the strip is a real part of the cost -
-        // 31 of the 104 - and leaving it out is how a "70px picture" quietly
-        // becomes a 70px box with 39px of waveform in it. 70 is what is left,
-        // and it is the smallest the waveform can be at this width and still be
-        // read as a shape: a full cycle across 167px - 45 for a 4096-sample
-        // frame at the top of the range - is a flat line at 40 and a wave at 70.
-        //
-        // 123 and not 104: the routing chips used to own a 16px row plus its
-        // 3px gap on the filter column alone, and giving that row back to the
-        // strip band every column shares (see kTrainChipH) frees 19px under
-        // each picture. Spending them here - on the picture, which is the one
-        // part of a column with something to show in its spare room - is what
-        // keeps the strip row and the two knob rows where they were instead of
-        // floating them upward, and what makes the filter's picture and the
-        // oscillators' grow by the same amount, so their bottom edges stay
-        // level. 104 + 19 = 123, and the plot under the furniture grows 70 ->
-        // 89: a taller wave is the whole point of taking the row away from a
-        // chip strip.
-        //
-        // It is a cap and not a request, so a column that is not given even this
-        // much shrinks with the box instead of overflowing, and the two 56s
-        // below are the floor it will not go under.
-        // 131 and not 123: the strip band lost 8px of its own (see
-        // kTrainChipH), and that 8px is spent here, on the one part of a column
-        // with something to show in its spare room. The filter's picture and the
-        // oscillators' grow by the same amount because they are handed the same
-        // band from the same rectangle, so their bottom edges stay level - which
-        // is the property the whole grid rests on. 123 + 8 = 131, and the plot
-        // under the furniture grows 89 -> 97: a taller wave is the whole point
-        // of taking the height off a chip strip.
-        //
-        // 2026-10-05: this is a ceiling now, not the height every picture gets.
-        // kTrainSecondaryH grew by 8 so its dials could carry a modulation
-        // collar, and a column's stack already filled the page exactly - so the
-        // picture is what hands the 8 back. resized() works the cap out from
-        // what the stack below actually asks for, which is why only a column
-        // with a secondary row gives anything up: 131 stays 131 without one and
-        // becomes 123 with one. Raising this constant will not make those
-        // pictures taller; it only lifts the ceiling they are measured against.
-        // 131 stays 131. The bar's 17px moved out of the picture and into the
-        // name row, so the picture is free to grow - but NOT by raising this
-        // ceiling: the column's budget is already spent. 279 of column height,
-        // minus the 140 the rows below the picture ask for (16 + 4 + 22 + 49 +
-        // 49), leaves 139 - and at 139 the PITCH row loses the last 8px it had.
-        // Measured: at 139 the picture is 239x139 and the PITCH captions are cut
-        // in half; that cut is pre-existing at the page's bottom edge and this
-        // change does not get to make it worse for a wave that has already
-        // gained 30px from the bar alone.
-        // 103: the second dial row is back, and it is paid for out of the
-        // picture. 309 = 30 (name) + 24 + 4 (stripe) + 103 + 4 + 16 (strip band)
-        // + 4 + 22 (group) + 4 + 98 (two dial rows). It was 156 when there was
-        // one row; 49 of the 53 lost went to the row, 4 to the gap above it.
-        static constexpr int kPictureMaxH = 109;
+        // Leave the last row on its original baseline at the standard page height.
+        static constexpr int kPictureMaxH = 101;
 
-        // Space around and between the group pills. Without it the row read as
-        // one continuous bar rather than as separate buttons.
-        static constexpr int kChipGap = 6;
         static constexpr int kChipPad = 3;
     };
 
-    // The OSC page: a name strip of module chips over the seven columns. Same
+    // The OSC page: a name strip over four equal columns. Same
     // surface as ModulePage so the editor can hold both behind one tab strip.
     class ModuleTrainPage : public juce::Component
     {
@@ -3440,7 +3126,6 @@ namespace osui
         explicit ModuleTrainPage (ErraSynthAudioProcessor& proc) : proc_ (proc)
         {
             auto specs = sourceColumns();
-            widths_ = sourceColumnWidths();
 
             auto viewsOff = viewsDisabled();
             for (size_t i = 0; i < specs.size(); ++i)
@@ -3558,28 +3243,11 @@ namespace osui
             // systems disagree by the height of the header.
             auto colArea = getLocalBounds().reduced (osui::metrics::kPageEdgeX, 0);
 
-            // The sketch's widths, with any leftover pixel spread over the
-            // widest columns rather than left as a ragged gap on the right.
-            //
-            // The columns go down FIRST: the name row's strip of a column is a
-            // child of that column, so laying it out needs the column's own
-            // position already set. Doing it the other way round gave the strip
-            // last frame's y, which on the first pass is zero.
+            // All four columns have the same three-dial grid. Divide the
+            // available space once, including any remainder at this zoom.
             const int n = (int) columns_.size();
-            const int gapTotal = (n - 1) * kTrainGap;
-            int widthsTotal = 0;
-            for (int w : widths_)
-                widthsTotal += w;
-            const int slack = juce::jmax (0, colArea.getWidth() - gapTotal - widthsTotal);
-            int x = colArea.getX();
             for (int i = 0; i < n; ++i)
-            {
-                const int wide = wideCount();
-                const int w = widths_[(size_t) i] + (i < wide ? slack / wide : 0);
-                columns_[(size_t) i]->setBounds (x, colArea.getY(), w, colArea.getHeight());
-                x += w + kTrainGap;
-            }
-
+                columns_[(size_t) i]->setBounds (osui::metrics::moduleColumn (colArea, i, n));
             layoutStrip (strip, groupRow);
         }
 
@@ -3677,14 +3345,10 @@ namespace osui
             juce::ignoreUnused (groupRow);
 
             const int n = (int) columns_.size();
-            // Same widths the columns get below, computed from the same numbers
-            // rather than from getBoundsInParent: resized() lays the strip out
-            // before it lays the columns down, and a strip measured off last
-            // frame's bounds would draw nothing at all on the first pass.
-            int x = area.getX();
             for (int i = 0; i < n; ++i)
             {
-                const int w = widths_[(size_t) i] + (i < wideCount() ? slackPerWide() : 0);
+                const int x = columns_[(size_t) i]->getX();
+                const int w = columns_[(size_t) i]->getWidth();
                 stripChips_[i]->setBounds (x, area.getY() + 1, w - 2, area.getHeight() - 2);
 
                 // The name row's strip, for the one column whose strip belongs
@@ -3772,41 +3436,14 @@ namespace osui
                     stripChips_[i]->setBounds (x + 2 + d + 3, area.getY() + 1,
                                                chipW, area.getHeight() - 2);
                 }
-                x += w + kTrainGap;
             }
-        }
-
-        // The slack the column row hands the widest columns; the strip has to
-        // agree with it or the switches drift off their chips.
-        int slackPerWide() const
-        {
-            int widthsTotal = 0;
-            for (int w : widths_)
-                widthsTotal += w;
-            const int gapTotal = ((int) columns_.size() - 1) * kTrainGap;
-            auto r = getLocalBounds().reduced (osui::metrics::kPageEdgeX, 0);
-            const int slack = juce::jmax (0, r.getWidth() - gapTotal - widthsTotal);
-            return wideCount() > 0 ? slack / wideCount() : 0;
-        }
-
-        // How many leading columns take a share of the leftover width. The
-        // oscillators are the ones that can use it (their rows have the most
-        // knobs); everything after them keeps its sketch width.
-        int wideCount() const
-        {
-            int n = 0;
-            for (const auto& spec : sourceColumns())
-                if (spec.title.startsWith ("OSC"))
-                    ++n;
-            return juce::jmax (1, n);
         }
 
         ErraSynthAudioProcessor& proc_;
         std::vector<std::unique_ptr<ModuleColumn>> columns_;
         juce::OwnedArray<juce::Component> stripChips_;
-        std::vector<int> widths_;
 
-        static constexpr int kTrainGap = 4;
+        static constexpr int kTrainGap = osui::metrics::kGapGroup;
         static constexpr int kTrainNameH = 26;
         // Two header lines at the top of every column: the name chip's line and
         // the group tab strip's. See resized(). This is the height the strip is

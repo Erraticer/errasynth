@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 set(CMAKE_CXX_STANDARD 17)
-project(ErraSynth VERSION 0.4.12)
+project(ErraSynth VERSION 0.4.13)
 
 if(NOT DEFINED ENV{JUCE_PATH})
     set(ENV{JUCE_PATH} "${CMAKE_CURRENT_SOURCE_DIR}/../JUCE")
@@ -1399,13 +1399,14 @@ endif()
 # ControlServer::Client is also constructed inline by the editor. Recompile
 # all app translation units together when this shared layout changes.
 if(MSVC AND CMAKE_GENERATOR MATCHES "Ninja")
-    # Both targets instantiate the inline wavetable editor. A stale copy
-    # can pass probe tests while the plug-in still displays the old UI.
+    # Localised MSVC can leave Ninja with zero detected includes. Rebuild
+    # consumers of the editor layout together, including its allocating TU.
+    file(GLOB ERRA_UI_HEADERS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Source/ui/*.h")
     set_property(SOURCE Source/ui/ErraSynthEditor.cpp tools/agent_probe.cpp
+        Source/PluginProcessor.cpp Source/ControlServer_Page.cpp Source/ControlServer_Skin.cpp
         APPEND PROPERTY OBJECT_DEPENDS
-            "${CMAKE_CURRENT_SOURCE_DIR}/Source/ui/WavetableEditorPage.h"
-            "${CMAKE_CURRENT_SOURCE_DIR}/Source/ui/WaveChainEdit.h"
-            "${CMAKE_CURRENT_SOURCE_DIR}/Source/ui/WaveModifierPanel.h"
+            ${ERRA_UI_HEADERS}
+            "${CMAKE_CURRENT_SOURCE_DIR}/Source/ErraSynthLookAndFeel.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/Source/BridgeWaveEdit.h")
     foreach(source IN LISTS ERRA_APP_SOURCES)
         if(source MATCHES "[.]cpp$")

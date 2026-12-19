@@ -1595,12 +1595,14 @@ namespace osui
         ostheme::skinSlot (*this, osui::kHeadingBg, 1);
 
         ostheme::skinColour (import_, juce::TextButton::textColourOffId, osui::kHeadingText);
+        import_.setTooltip ("Import a preset");
         import_.onClick = [this] { if (onImport != nullptr) onImport(); };
         addAndMakeVisible (import_);
 
         // SAVE writes the live state; the popup picks the format. Serum (.fxp)
         // is the hand-assembled writer - see ErraSynthAudioProcessor::savePreset.
         ostheme::skinColour (save_, juce::TextButton::textColourOffId, osui::kHeadingText);
+        save_.setTooltip ("Save the current preset or choose an export format");
         save_.onClick = [this] { showSaveMenu(); };
         addAndMakeVisible (save_);
 
@@ -1609,6 +1611,8 @@ namespace osui
         // because voice management, routing and output are not about one page
         // - they are the patch as a whole.
         ostheme::skinColour (setup_, juce::TextButton::textColourOffId, osui::kHeadingText);
+        setup_.setTooltip ("Open settings");
+        setup_.getProperties().set ("barFace", "quiet");
         setup_.onClick = [this] { if (onSetup != nullptr) onSetup(); };
         addAndMakeVisible (setup_);
 
@@ -1616,6 +1620,7 @@ namespace osui
         // window it controls is not on any page - it is not even in this editor
         // - so there is nowhere inside the pages for a control over it to live.
         ostheme::skinColour (mascot_, juce::TextButton::textColourOffId, osui::kHeadingText);
+        mascot_.setTooltip ("Show or hide the mascot window");
         mascot_.onClick = [this] { if (onMascot != nullptr) onMascot(); };
         addAndMakeVisible (mascot_);
 
@@ -1636,6 +1641,7 @@ namespace osui
         //  they light a face the moment the pointer arrives.
         ostheme::skinColour (size_, juce::TextButton::textColourOffId, osui::kHeadingText, 0.90f);
         size_.getProperties().set ("barFace", "quiet");
+        size_.setTooltip ("Change the interface scale");
         size_.onClick = [this] { showSizeMenu(); };
         addAndMakeVisible (size_);
         updateSizeButton();
@@ -1675,9 +1681,7 @@ namespace osui
         // the value it reports. setControlValue() is also what pushes the flag
         // across to MidiManager (PluginProcessor::syncMpeFromControls).
         ostheme::skinColour (mpe_, juce::TextButton::textColourOffId, osui::kHeadingText);
-        mpe_.setTooltip ("MPE: read the MIDI input as an MPE controller "
-                         "(per-note bend, slide and pressure). It used to live in "
-                         "SETTINGS \xe2\x96\xb8 OUTPUT & ROUTING \xe2\x96\xb8 SYSTEM.");
+        mpe_.setTooltip ("Enable per-note pitch bend, slide and pressure for MPE controllers.");
         mpe_.onClick = [this] { toggleMpe(); };
         addAndMakeVisible (mpe_);
 
@@ -1709,7 +1713,9 @@ namespace osui
             b->getProperties().set ("barFace", "segment");
             addAndMakeVisible (*b);
         }
+        prev_.setTooltip ("Previous preset");
         prev_.onClick = [this] { stepPreset (-1); };
+        next_.setTooltip ("Next preset");
         next_.onClick = [this] { stepPreset (1); };
 
         //  The stack's two controls. Same call the shortcuts make, so there is
@@ -1736,10 +1742,8 @@ namespace osui
                              "when there is none, write and load the factory patch (undoable)");
         addAndMakeVisible (default_);
 
-        // Sits next to IMPORT because it is about the last import, and it is on
-        // the bar rather than on a tab because a preset that lost half its
-        // modulation should be able to say so wherever you happen to be.
         ostheme::skinColour (report_, juce::TextButton::textColourOffId, osui::kBodyText, 0.8f);
+        report_.setTooltip ("Review the last import for missing or changed sounds");
         report_.onClick = [this] { if (onReport != nullptr) onReport(); };
         addAndMakeVisible (report_);
 
@@ -1777,7 +1781,8 @@ namespace osui
         // spells out the file name as well, so the name does not have to be
         // squashed to make room for it.
         preset_.setMinimumHorizontalScale (0.8f);
-        preset_.setBorderSize (juce::BorderSize<int> (0, 8, 0, 16));
+        preset_.setJustificationType (juce::Justification::centred);
+        preset_.setBorderSize (juce::BorderSize<int> (0, 16, 0, 16));
         preset_.setTooltip ("Preset: click the name to browse the library in a page; the chevron opens the quick menu; the arrows step through it");
         preset_.setInterceptsMouseClicks (true, false);
         preset_.addMouseListener (this, false);
@@ -2378,6 +2383,7 @@ namespace osui
         const bool speak = osui::UiSettings::get().flagImportGaps() && ! report.empty();
         const bool lost = report.worst == importreport::Severity::major;
 
+        report_.getProperties().set ("barFace", speak ? "alert" : "quiet");
         report_.setButtonText (speak ? ("! " + juce::String (report.total))
                                      : juce::String ("REPORT"));
         report_.setColour (juce::TextButton::buttonColourId,
@@ -2391,138 +2397,47 @@ namespace osui
     {
         auto r = getLocalBounds().reduced (osui::metrics::kPageEdgeX,
                                            osui::metrics::kPageEdgeY);
-        //  IMPORT gave up 6 of its 80 for the button beside it: "IMPORT" is six
-        //  characters on a face of 11.44px and its own padding is 14, so 74 still
-        //  fits it without shrinking, while 80 was slack nobody could see.
-        import_.setBounds (r.removeFromLeft (74));
-        r.removeFromLeft (osui::metrics::kGapGroup);
-        save_.setBounds (r.removeFromLeft (64));
-        r.removeFromLeft (osui::metrics::kGapGroup);
-        //  SETTINGS is the one word on this bar that did not fit its own name.
-        //  At this face eight capitals measure about 61px and the button spends
-        //  14 on padding, so 64 held "SETUP" and would have left "SETTINGS" to
-        //  drawFittedText - which answers by shrinking the type, and a label 3%
-        //  smaller than its neighbours reads as a different kind of control (the
-        //  same argument that keeps SKIN and MPE at one face). 84 is 61 + 14 + 9.
-        setup_.setBounds (r.removeFromLeft (84));
-        r.removeFromLeft (osui::metrics::kGapSection);
-        // From the right end: the report button. The control port used to come
-        // out of this end first and took 96 of it; that 96 is now the status
-        // line's, which is the only thing on this row that can grow into it -
-        // the preset field is already clamped at its own 220 (see below), so
-        // the width lands where a long import message actually needs it.
-        report_.setBounds (r.removeFromRight (74));
-        r.removeFromRight (osui::metrics::kGapField);
-        // The mascot switch takes the right end of what is left, and the status
-        // text keeps a floor of its own. This strip is the widest slack in the
-        // bar, so it is the only place a new button fits without taking width
-        // off the preset name.
-        mascot_.setBounds (r.removeFromRight (juce::jmin (64, juce::jmax (0, r.getWidth() - 80))));
-        r.removeFromRight (osui::metrics::kGapRow);
-        // SIZE sits to the left of MASCOT, in the same slack: this strip is the
-        // only place in the bar with width to give that is not the preset name,
-        // and the status text it comes out of is empty on a normal launch. 76
-        // is the widest step's own text ("SIZE 200%") plus the button's padding,
-        // so the label never shrinks to a scale the button does not know.
-        size_.setBounds (r.removeFromRight (juce::jmin (76, juce::jmax (0, r.getWidth() - 80))));
-        r.removeFromRight (osui::metrics::kGapRow);
-        // SKIN takes its width from the same slack SIZE does, and for the same
-        // reason: this strip is the only place in the bar with width to give
-        // that is not the preset name.
-        //
-        // 60 was a measured ceiling, not a preference. The preset name below is
-        // clamped by what is left of this row, and the status text keeps a floor
-        // of its own, so a wider SKIN does not come out of empty space - it comes
-        // out of the preset name, and the two preset arrows slide left with it.
-        // Measured at 96: the name went 220 -> 208 and both arrows moved 12px.
-        //
-        // It reads 54 now, not 60, because MPE took the row 2026-10-24 and this
-        // is one of the two buttons that had room to give: "SKIN" is four
-        // characters on a face whose widest neighbour is "SIZE 200%", and 54
-        // still holds all four. The 6px came off here rather than off the preset
-        // name - which is the thing this whole paragraph exists to protect.
-        skin_.setBounds (r.removeFromRight (juce::jmin (54, juce::jmax (0, r.getWidth() - 80))));
-        r.removeFromRight (osui::metrics::kGapRow);
+        using namespace osui::metrics;
+        setup_.setBounds (r.removeFromLeft (80));
+        r.removeFromLeft (kGapSection);
+        import_.setBounds (r.removeFromLeft (68));
+        r.removeFromLeft (kGapRow);
+        save_.setBounds (r.removeFromLeft (56));
 
-        // MPE, immediately left of SKIN - the position the user asked for, and
-        // the one that reads: the three window-level controls (SKIN, SIZE,
-        // MASCOT) keep their run, and the one patch-level switch on this bar
-        // sits at the inner end of it, next to the status line it is not part of.
-        //
-        // 46 is "MPE" at the same face and padding as SKIN's four characters,
-        // rounded up: three letters are 0.75 of the word SKIN, and a button that
-        // is visibly narrower than its neighbour reads as a different *kind* of
-        // control rather than as a shorter one.
-        mpe_.setBounds (r.removeFromRight (juce::jmin (46, juce::jmax (0, r.getWidth() - 80))));
-        r.removeFromRight (osui::metrics::kGapRow);
+        mascot_.setBounds (r.removeFromRight (68));
+        r.removeFromRight (kGapRow);
+        size_.setBounds (r.removeFromRight (76));
+        r.removeFromRight (kGapRow);
+        skin_.setBounds (r.removeFromRight (50));
+        r.removeFromRight (kGapSection);
+        mpe_.setBounds (r.removeFromRight (46));
+        r.removeFromRight (kGapSection);
 
-        // The preset group, left to right: step back, the name, step forward.
-        // The two arrows used to come out of the right end of the bar, past the
-        // name and past the status text - about 300px from the thing they step
-        // through, which is far enough that nothing said what they were for.
-        // Against the field they read as one control, and the field is what they
-        // act on.
-        const int arrowW = 22, gap = 4;
-        //  DEF's cell: three letters at the bar's smallest face. Kept beside
-        //  arrowW because the two are the same group's width budget, and the
-        //  field's clamp below has to subtract both.
-        const int defW = 26;
-        //  The history run's own width, taken off the field's ceiling rather
-        //  than off anything on the right: the bar's right-hand controls have
-        //  fixed widths, and the one thing that may shrink is the name.
-        //  DEF leads the run and the two arrows follow flush: the arrows are one
-        //  control in two halves and the only thing that says so is their being
-        //  adjacent, while DEF is a jump of a different kind. A group gap
-        //  between DEF and them, and the inner 4px the arrows' own, is that
-        //  hierarchy in spacing - and it is 4px wider than the three-in-a-row it
-        //  replaces, which comes off the empty strip, not the name.
-        const int undoRun = osui::metrics::kGapGroup + defW
-                          + osui::metrics::kGapGroup + arrowW + gap + arrowW;
-        prev_.setBounds (r.removeFromLeft (arrowW));
-        r.removeFromLeft (gap);
-        // 220 is the width the name had before and it fits the longest preset
-        // names; the floor keeps the field on screen - with its chevron, which
-        // is what makes it look like a control - even in a bar squeezed by a
-        // large scale. Whatever is left goes to the status text, which after
-        // the 2026-10-08 change carries the import's damage and not the file
-        // name, so it needs far less than it used to.
-        presetField_ = r.removeFromLeft (juce::jmin (220, juce::jmax (0, r.getWidth() - arrowW - gap - 90 - undoRun)));
-        // The label covers the field rather than sitting inside it, so a click
-        // on the chevron counts as a click on the name. Its padding is the
-        // border set in the constructor.
+        // Centre on the window, including the arrow pair. Transient notices
+        // use the space beside REPORT without shifting the preset.
+        constexpr int arrow = 22, def = 26, report = 66;
+        constexpr int history = 2 * kGapGroup + def + 2 * arrow + kGap;
+        const int centre = getWidth() / 2;
+        const int half = juce::jmax (0, juce::jmin (156, centre - r.getX() - 64 - report - kGapGroup,
+                                                    r.getRight() - centre - history));
+        auto left = r.removeFromLeft (centre - half - r.getX());
+        left.removeFromRight (kGapGroup);
+        report_.setBounds (left.removeFromRight (report));
+        notice_.setBounds (left);
+
+        presetGroup_ = r.removeFromLeft (2 * half);
+        presetField_ = presetGroup_;
+        prev_.setBounds (presetField_.removeFromLeft (arrow));
+        next_.setBounds (presetField_.removeFromRight (arrow));
+        presetField_.reduce (kGap, 0);
         preset_.setBounds (presetField_);
-        r.removeFromLeft (gap);
-        next_.setBounds (r.removeFromLeft (arrowW));
 
-        // One body around all three, worked out next to the setBounds it unions
-        // so the strip and the hit targets cannot disagree about where they are.
-        // paint() draws it; the two arrows are told (barFace = "segment") not to
-        // draw faces of their own inside it.
-        presetGroup_ = prev_.getBounds().getUnion (next_.getBounds());
-
-        //  The factory patch, then the pair. DEF is next to the preset group
-        //  because it *is* a preset load - Default.errasynth, through the same
-        //  importPreset() every other load uses - and undo/redo are the only
-        //  three cells here that are about history. It used to sit between them,
-        //  which read as "something, something else, something" and broke the
-        //  one pair on the bar that is unmistakably a pair.
-        //
-        //  Pass them the field's own clamp: each of the three keeps a floor of
-        //  80 for whatever is left after it, which is the strip the message
-        //  underneath lands in.
-        r.removeFromLeft (osui::metrics::kGapGroup);
-        default_.setBounds (r.removeFromLeft (juce::jmin (defW, juce::jmax (0, r.getWidth() - 80))));
-        r.removeFromLeft (osui::metrics::kGapGroup);
-        undo_.setBounds (r.removeFromLeft (juce::jmin (arrowW, juce::jmax (0, r.getWidth() - 80))));
-        r.removeFromLeft (gap);
-        redo_.setBounds (r.removeFromLeft (juce::jmin (arrowW, juce::jmax (0, r.getWidth() - 80))));
-
-        //  And whatever is left: 88 px at the default window, 228 at 1200, and
-        //  empty on a normal launch. This is the whole of what a load that
-        //  failed has to say itself, so it takes the lot rather than a fixed
-        //  cell - the label is right-aligned inside it, which keeps the word
-        //  against REPORT instead of floating mid-row.
-        notice_.setBounds (r);
+        r.removeFromLeft (kGapGroup);
+        default_.setBounds (r.removeFromLeft (def));
+        r.removeFromLeft (kGapGroup);
+        undo_.setBounds (r.removeFromLeft (arrow));
+        r.removeFromLeft (kGap);
+        redo_.setBounds (r.removeFromLeft (arrow));
     }
 
     void PresetBar::showSizeMenu()
@@ -2701,6 +2616,7 @@ namespace osui
         //  #C4CDDC, so "the mascot is off" was spelled in a grey you can barely
         //  see, and a control you cannot see is not a control you can switch on.
         //  0.72 of the heading text lands on the grey REPORT already uses.
+        mascot_.getProperties().set ("barFace", up ? "active" : "quiet");
         mascot_.getProperties().set ("barPressed", up);
         mascot_.setColour (juce::TextButton::textColourOffId,
                            up ? osui::kHeadingText
@@ -2746,12 +2662,11 @@ namespace osui
         // The accent, and on this bar now the accent alone: MASCOT stopped using
         // it when it became a pressed body (updateMascotButton), which leaves one
         // colour saying one thing - "this belongs to the patch you are editing".
-        // The dark state is the heading background with the body text dimmed, the
-        // same as every other unlit face here.
+        // Keep the unlit caption legible against the heading background.
         mpe_.setColour (juce::TextButton::buttonColourId,
                         on ? osui::kAccentVoice.base.withAlpha (0.45f) : osui::kHeadingBg);
         mpe_.setColour (juce::TextButton::textColourOffId,
-                        on ? osui::kHeadingText : osui::kBody.withAlpha (0.65f));
+                        on ? osui::kHeadingText : osui::kBodyText);
         mpe_.repaint();
     }
 
@@ -2774,6 +2689,16 @@ namespace osui
         //  field around the name, a body under each arrow - so nothing on screen
         //  said the arrows act on the name. They are 4px apart and always have
         //  been; what was missing was something for the 4px to be *inside*.
+        auto divider = [&] (const juce::Component& left, const juce::Component& right)
+        {
+            if (left.getBounds().isEmpty() || right.getBounds().isEmpty()) return;
+            g.setColour (osui::kBorder.withAlpha (0.55f));
+            g.fillRect ((left.getRight() + right.getX()) / 2, left.getY() + 4,
+                        1, juce::jmax (0, left.getHeight() - 8));
+        };
+        divider (setup_, import_);
+        divider (mpe_, skin_);
+
         if (! presetGroup_.isEmpty())
         {
             const auto body = presetGroup_.toFloat();
@@ -4624,47 +4549,42 @@ namespace osui
     // ========================================================================
     //  MatrixPage
     // ========================================================================
+    // The host parameter is bypass. The visible state describes the route.
+    class MatrixRouteSwitch final : public ControlSwitch
+    {
+    public:
+        using ControlSwitch::ControlSwitch;
+
+        juce::String getTooltip() override
+        {
+            return getToggleState() ? "Enable this route" : "Bypass this route";
+        }
+
+        void paintButton (juce::Graphics& g, bool over, bool down) override
+        {
+            ostheme::SectionScope scope (*this);
+            const bool active = ! getToggleState();
+            const auto ink = active ? kAccentMatrix.base : kOffText;
+            const auto face = getLocalBounds().toFloat().reduced (1.0f, 3.0f);
+            g.setColour (ink.withAlpha (down ? 0.32f : over ? 0.23f : active ? 0.14f : 0.07f));
+            g.fillRoundedRectangle (face, 3.0f);
+            g.setColour (active ? kHeadingText : kOffText);
+            g.setFont (valueFont (11.5f));
+            g.drawText (active ? "ON" : "OFF", face, juce::Justification::centred, false);
+        }
+    };
+
     MatrixPage::MatrixPage (ErraSynthAudioProcessor& proc) : proc_ (proc), curvePanel_ (proc)
     {
-        // The column strip sits on the page, above the scrolling rows, so the
-        // names stay put while the connections scroll under them.
-        //
-        // The order is the sentence the row reads: the source at the head, the
-        // switches and the amount in the middle, the destination at the tail.
-        // Vital's order is the same with its bypass folded into the leading
-        // index cell (modulation_matrix.cpp:379-414); ours has a real bypass
-        // switch, so it sits with the other two flags.
-        //
-        //  Four of these were spelled out in full - BIPOLAR, STEREO, BYPASS,
-        //  POWER - in columns 28 to 40px wide. At 9pt every one of them was
-        //  wider than its own column, so setMinimumHorizontalScale (0.6) below
-        //  squeezed them to roughly half width: a header nobody could read, over
-        //  controls whose whole job is to be told apart at a glance. The names
-        //  are now short enough to be drawn at their own width - BIP, STEREO,
-        //  BYP, PWR - which is also how the dock already labels its members
-        //  (ENV/LFO/RND/TRIG). The full names live in the tooltips.
-        const char* columns[] = { "#", "SOURCE", "BIP", "STEREO", "BYP",
+        const char* columns[] = { "#", "SOURCE", "BIP", "STEREO", "ROUTE",
                                   "PWR", "AMOUNT", "DESTINATION" };
         constexpr int kNumColumns = 8;
         for (int i = 0; i < kNumColumns; ++i)
         {
             auto* l = columnHeaders_.add (new juce::Label (juce::String(), columns[i]));
-            //  Tracked out slightly: these are eight isolated words, not a
-            //  sentence, and at 9pt the default spacing makes STEREO read as one
-            //  blob against the tint behind it.
-            l->setFont (osui::labelFont (9.0f).withExtraKerningFactor (0.06f));
-            //  Recorded, not just set. This row is eight labels whose only colour
-            //  is their text, so a frozen one is eight frozen words - and they
-            //  were: 1 846 px on MATRIX after a NeuLight -> stock switch, spread
-            //  over 68 fragments along one line of 9pt text, the old skin's
-            //  kOffText still under the new skin's glyphs. It read as a subpixel
-            //  shift until the fragments were counted, because a wrong grey at
-            //  9pt is a wrong grey everywhere in the word at once.
-            //
-            //  kBodyText rather than kOffText since 2026-11-22: this is the one
-            //  row of the page that has to be read before anything else is
-            //  legible, and kOffText is the rank that is *allowed* to sit at the
-            //  4.5:1 floor. A header is not off-text.
+            l->setFont (osui::valueFont (11.5f));
+            l->setTooltip (i == 2 ? "Bipolar modulation" : i == 5 ? "Modulation power"
+                           : i == 4 ? "Enable or bypass a route" : "");
             ostheme::skinColour (*l, juce::Label::textColourId, osui::kBodyText);
             l->setJustificationType (juce::Justification::centredLeft);
             l->setMinimumHorizontalScale (0.6f);
@@ -4701,7 +4621,7 @@ namespace osui
             // this row's way into its remap curve.
             {
                 auto* cell = new osui::MenuCell();
-                cell->setFont (osui::labelFont (10.0f));
+                cell->setFont (osui::valueFont (12.0f));
                 cell->setMinimumHorizontalScale (0.6f);
                 cell->setJustificationType (juce::Justification::centredLeft);
                 cell->setTextColour (osui::kOffText);
@@ -4720,7 +4640,7 @@ namespace osui
             auto choiceInit = [this, i] (osui::MenuCell*& cell, bool isSource)
             {
                 cell = new osui::MenuCell();
-                cell->setFont (osui::labelFont (10.0f));
+                cell->setFont (isSource ? osui::valueFont (13.0f) : osui::labelFont (13.5f));
                 cell->setMinimumHorizontalScale (0.6f);
                 cell->setJustificationType (juce::Justification::centredLeft);
                 cell->setAccent (osui::kAccentMatrix.base);
@@ -4744,6 +4664,7 @@ namespace osui
                 if (hasEngineControl (proc_, name))
                 {
                     auto* bar = new AmountBar (proc_, name, osui::kAccentMatrix.base);
+                    bar->setTooltip ("Modulation amount\nDrag left or right. Double-click to reset.");
                     controls_.add (bar);
                     content_.addAndMakeVisible (*bar);
                     row->amount = bar;
@@ -4766,7 +4687,9 @@ namespace osui
                 const std::string name = base + field;
                 if (! hasEngineControl (proc_, name))
                     return nullptr;
-                auto* s = new ControlSwitch (proc_, name, osui::kAccentMatrix.base, mark);
+                ControlSwitch* s = mark == SwitchMark::bypass
+                    ? new MatrixRouteSwitch (proc_, name, kAccentMatrix.base, mark)
+                    : new ControlSwitch (proc_, name, kAccentMatrix.base, mark);
                 controls_.add (s);
                 content_.addAndMakeVisible (*s);
                 return s;
@@ -4788,6 +4711,7 @@ namespace osui
         }
 
         refreshCaptions();
+        syncFromEngine();
         startTimerHz (2);              // slow poll: only the captions change
     }
 
@@ -4930,17 +4854,24 @@ namespace osui
                 //  about a row rather than as the verb that fills it - in a grey
                 //  light enough (kOffText at 0.55) that the one clickable thing
                 //  on the page was also the least legible thing on it.
-                : juce::String ("pick a source");
+                : juce::String ("Choose source");
             const juce::String destination = has
                 ? juce::String (proc_.modulationDestinationLabel (pairs[(size_t) i].second))
                 : juce::String();
 
+            if (curveRow_ == i)
+            {
+                curvePanel_.setName ("REMAP #" + juce::String (i + 1).paddedLeft ('0', 2)
+                                     + "     " + source + "  " + juce::String::charToString (0x2192)
+                                     + "  " + destination);
+                curvePanel_.repaint();
+            }
             row.src->setText (source);
             // Slot only, no alpha: setTextColour's second argument multiplies the
             // token, so `kOffText` at 0.55 came out at 2.5:1 - below the floor
             // the token itself was chosen to clear. The skin's alpha argument is
             // for fills and strokes; text takes the rank as it is.
-            row.src->setTextColour (has ? osui::kBodyText : osui::kOffText);
+            row.src->setTextColour (has ? osui::kHeadingText : osui::kOffText);
             // An empty row's source cell is the table's only way in, so on hover
             // it says so rather than reading as a placeholder nobody can use.
             row.src->setTooltip (has ? "Source:  " + source
@@ -5313,44 +5244,34 @@ namespace osui
             if (row->power != nullptr)   row->power->syncFromEngine();
             if (row->bipolar != nullptr) row->bipolar->syncFromEngine();
             if (row->stereo != nullptr)  row->stereo->syncFromEngine();
-            if (row->bypass != nullptr)  row->bypass->syncFromEngine();
+            if (row->bypass != nullptr)
+            {
+                row->bypass->syncFromEngine();
+                // A muted route can still be edited. Follow the parameter even
+                // when the host changes it without changing either endpoint.
+                const bool off = row->bypass->isVisible() && row->bypass->getToggleState();
+                const float alpha = off ? 0.70f : 1.0f;
+                if (std::abs (row->num->getAlpha() - alpha) > 0.005f)
+                {
+                    row->num->setAlpha (alpha);
+                    row->src->setAlpha (alpha);
+                    row->dst->setAlpha (alpha);
+                    juce::Component* parts[] = { row->power, row->bipolar, row->stereo, row->amount };
+                    for (auto* part : parts)
+                        if (part) part->setAlpha (off ? 0.54f : 1.0f);
+                }
+            }
         }
     }
 
     void MatrixPage::resized()
     {
-        // One column walk, shared by the header and by every row, so the two
-        // cannot come to disagree about where a column starts. The header used
-        // to be the only thing that said which of the three identical dots was
-        // which, which is a lot to ask of a label 34px above its cell.
-        //
-        //  The order and the widths are Vital's (modulation_matrix.cpp:379-414):
-        //  the source and the destination each take a fixed 20% of the row and
-        //  the amount takes everything between them. A row is a sentence - this
-        //  source modulates this destination by this much - so the pair goes at
-        //  the two ends, and the one control whose value is a *size* is the one
-        //  drawn at a size. Ours gave the destination every pixel the fixed
-        //  columns did not claim, which was about half the row, and left the
-        //  amount a 64px dial that could not fit the row it was in.
-        constexpr int kPad     = 6;
-        //  A header row is 24 rather than 20 since 2026-11-22. At 20 the 9pt
-        //  words sat hard against the rule below them and read as clipped; the
-        //  four pixels come off the table's own blank tail, not off a row.
-        constexpr int kHeaderH = kHeaderHeight;
-        constexpr int kNumW    = 40;
-        constexpr int kRowH    = 36;      // Vital: size_ratio * 34; +2 for the rule
-        constexpr int kFlagSide = 28;     // Vital's component_height = height - 2*y_padding
-        //  Wide enough for the word that heads them. The four were 34/40/40/36
-        //  with BIPOLAR/STEREO/BYPASS/POWER over them; the words are now short
-        //  enough to be drawn at their natural width, and the columns are sized
-        //  from the words rather than the words squeezed into the columns.
-        constexpr int kBipW    = 44;      // "BIP"
-        constexpr int kLRW     = 58;      // "STEREO"
-        constexpr int kBypassW = 46;      // "BYP"
-        constexpr int kPowerW  = 46;      // "PWR"
-        //  0.21 rather than 0.20: the pair is what a row is read for, and the
-        //  amount was taking every pixel the fixed columns did not claim.
-        constexpr float kEndFraction = 0.21f;
+        // One layout for the fixed header and the scrolling rows. Give
+        // destinations more space for module names and parameter units.
+        constexpr int kPad = 6, kHeaderH = kHeaderHeight;
+        constexpr int kNumW = 44, kRowH = 36, kFlagSide = 28;
+        constexpr int kBipW = 44, kLRW = 58, kBypassW = 58, kPowerW = 46;
+        constexpr float kEndFraction = 0.20f;
 
         auto area = getLocalBounds();
         auto header = area.removeFromTop (kHeaderH);
@@ -5404,7 +5325,7 @@ namespace osui
         {
             Columns c;
             c.num     = r.removeFromLeft (kNumW);
-            c.source  = r.removeFromLeft (endW);
+            c.source  = r.removeFromLeft (endW - 16);
             c.bipolar = r.removeFromLeft (kBipW);
             c.stereo  = r.removeFromLeft (kLRW);
             c.bypass  = r.removeFromLeft (kBypassW);
@@ -5412,7 +5333,7 @@ namespace osui
             // The destination is taken from the right of what is left, so the
             // amount is exactly the space between the power dial and it, and
             // both ends stay put whatever the width.
-            c.destination = r.removeFromRight (endW);
+            c.destination = r.removeFromRight (endW + 16);
             c.amount = r;
             return c;
         };
@@ -5470,7 +5391,7 @@ namespace osui
             if (row.stereo != nullptr)
                 row.stereo->setBounds (c.stereo.withSizeKeepingCentre (kFlagSide, kFlagSide));
             if (row.bypass != nullptr)
-                row.bypass->setBounds (c.bypass.withSizeKeepingCentre (kFlagSide, kFlagSide));
+                row.bypass->setBounds (c.bypass.withSizeKeepingCentre (44, kFlagSide));
 
             y += kRowH;
         }
@@ -5633,14 +5554,14 @@ namespace osui
                                     1.5f);
 
             g.setColour (osui::kHeadingText);
-            g.setFont (osui::labelFont (13.0f));
-            g.drawText ("Nothing routed yet",
+            g.setFont (osui::valueFont (15.0f));
+            g.drawText ("No modulation routes",
                         juce::Rectangle<int> (0, cy - 22, w, 20),
                         juce::Justification::centred, false);
 
             g.setColour (osui::kOffText);
-            g.setFont (osui::labelFont (10.0f));
-            g.drawText ("Click a SOURCE cell, or drag a modulator out of the dock below",
+            g.setFont (osui::labelFont (13.0f));
+            g.drawText ("Choose a source above, then select a destination.",
                         juce::Rectangle<int> (0, cy + 2, w, 18),
                         juce::Justification::centred, false);
         }
@@ -6002,7 +5923,7 @@ namespace osui
         //  whether the cell beside it is Hz, a division, or a keytrack offset
         //  (TempoChooser::process). The two it does not select are dropped
         //  outright - see withLiveRate.
-        if (kind == "LFO")
+        if (kind == "LFO" || kind == "RND")
         {
             const std::string syncName = source + "_sync";
             if (proc_.engine().getControls().count (syncName) > 0)
@@ -6035,23 +5956,15 @@ namespace osui
             }
         }
 
-        // The main tier is the continuous controls. A block's cell is 56px across
-        // and a dropdown in one shows the first letter of whatever it contains -
-        // measured: "Tempo" comes out as "T..." - so a choice or a switch in the
-        // main row spends a cell to say nothing. They go in the dim band with the
-        // secondary parameters, and that reads as a rule rather than as a loss:
-        // the dials are the things you turn, and the modes decide what the dials
-        // mean, so they sit together underneath them.
-        //  The rate cell is a dial even when the live parameter behind it is a
-        //  beat division: same control, same slot, whatever the source says. A
-        //  pill here would be the one thing that moved when the source did.
+        // Rate stays in the first slot across sync modes. RND has room beside
+        // it for the full style name, including Sample & Hold.
         const std::string rateParam = rateSeen_ >= 0
                                         ? source + "_" + osui::liveRateTail (rateSeen_)
                                         : std::string();
 
-        auto isContinuous = [&rateParam] (const std::string& name)
+        auto mainControl = [&] (const std::string& name)
         {
-            if (! rateParam.empty() && name == rateParam)
+            if ((! rateParam.empty() && name == rateParam) || (kind == "RND" && name == source + "_style"))
                 return true;
 
             const auto* d = detailsFor (name);
@@ -6060,13 +5973,13 @@ namespace osui
 
         const int mainCols = osui::dockMainColumns (kind);
 
-        const Layout main = splitSourceTier (source, kind, layout, true, isContinuous, mainCols);
+        const Layout main = splitSourceTier (source, kind, layout, true, mainControl, mainCols);
         // The same veto on the dim pass, so a name the main row refused lands
         // here instead of falling off both tiers - see splitSourceTier.
-        const Layout rest = splitSourceTier (source, kind, layout, false, isContinuous, mainCols);
+        const Layout rest = splitSourceTier (source, kind, layout, false, mainControl, mainCols);
 
         // fitColumns is off and an explicit column count is supplied instead. The
-        // block's width is fixed at a third of the dock, so there is nothing for
+        // block's width follows the module grid, so there is nothing for
         // the panel's "pick the count that keeps a cell readable" search to
         // decide - and it would decide against this layout, spending a row of a
         // two-row band to reach six columns of 56px.
@@ -6080,6 +5993,11 @@ namespace osui
                                           false, false, dim);
             panel->setShowInMatrixHandler (matrixHandler_);
             panel->setDimmed (dim);
+            // Match the caption baseline of the neighbouring dials.
+            if (! dim)
+                for (auto* child : panel->getChildren())
+                    if (auto* choice = dynamic_cast<ChoiceCell*> (child))
+                        choice->setDockMain();
             addAndMakeVisible (*panel);
             panels_.add (panel);
         };
@@ -6146,7 +6064,7 @@ namespace osui
         //  glyph to read as a line, narrow enough that eight LFO tabs still fit.
         static constexpr int kSmoothW = 26;
 
-        auto r = getLocalBounds().reduced (3, osui::metrics::kDockBlockPad);
+        auto r = getLocalBounds().reduced (5, osui::metrics::kDockBlockPad);
 
         //  One row for the family's name and its member tabs - see
         //  kDockBlockHeaderH. The name column is a fixed width in all three
@@ -6158,7 +6076,7 @@ namespace osui
         auto tabStrip = header.withTrimmedLeft (osui::metrics::kDockNameW);
         if (smoothBtn_ != nullptr)
         {
-            smoothBtn_->setBounds (tabStrip.removeFromRight (kSmoothW).reduced (0, 3));
+            smoothBtn_->setBounds (tabStrip.removeFromRight (kSmoothW));
             //  A gap, because the last tab and the switch are two different
             //  controls on one line: touching, they read as one pill split in
             //  two. Eight LFO tabs leave about 2px of slack on their own.
@@ -6172,22 +6090,16 @@ namespace osui
         if (tabCount > 0)
         {
             const int gaps = osui::metrics::kDockBlockTabGap * (tabCount - 1);
-            const int share = juce::jmax (14, (tabArea_.getWidth() - gaps) / tabCount);
-            int x = tabArea_.getX()
-                  + juce::jmax (0, (tabArea_.getWidth() - (share * tabCount + gaps)) / 2);
-
-            for (auto* tab : tabs_)
+            const int available = juce::jmax (0, tabArea_.getWidth() - gaps);
+            for (int i = 0; i < tabCount; ++i)
             {
-                tab->setBounds (x, tabArea_.getY(), share, tabArea_.getHeight());
-                x += share + osui::metrics::kDockBlockTabGap;
+                const int left = available * i / tabCount;
+                const int right = available * (i + 1) / tabCount;
+                tabs_[i]->setBounds (tabArea_.getX() + left + i * osui::metrics::kDockBlockTabGap,
+                                     tabArea_.getY(), right - left, tabArea_.getHeight());
             }
         }
 
-        // Laid out from the bottom, so the knobs keep the height they were sized
-        // for and the curve takes whatever is left of the block. A curve that
-        // loses ten pixels is still a curve; a knob cell that loses ten is a dial
-        // with its caption cut off, which is the failure this editor has produced
-        // twice already.
         mainArea_ = dimArea_ = juce::Rectangle<int>();
 
         if (dimRows_ > 0)
@@ -6240,7 +6152,8 @@ namespace osui
         }
         else
         {
-            g.setColour (osui::kWidgetBg.darker (0.22f));
+            const juce::Colour surface = osui::kWidgetBg;
+            g.setColour (surface.getPerceivedBrightness() > 0.5f ? surface : surface.darker (0.22f));
             g.fillRoundedRectangle (full, 5.0f);
             g.setColour (family_.colour.withAlpha (0.28f));
             g.drawRoundedRectangle (full, 5.0f, 1.0f);
@@ -6254,10 +6167,11 @@ namespace osui
         //
         // The caption is the family's own key ("ENV", "LFO", "RND") rather than
         // the plural it used to spell out. "ENVELOPES" is 66px at this weight,
-        // and the column is 44: the plural would run into the tab strip. The
+        // and the column is 50: the plural would run into the tab strip. The
         // coloured dot and the member count carry the rest.
-        g.setColour (family_.colour);
-        g.setFont (osui::uifont::font (osui::metrics::kFontCaption, true));
+        // Keep the family dot coloured even when the light accent is too pale for text.
+        g.setColour (neuOn ? juce::Colour (osui::kHeadingText) : juce::Colour (family_.colour));
+        g.setFont (osui::valueFont (10.0f));
         g.drawText (family_.title,
                     titleArea_.withWidth (osui::metrics::kDockNameW)
                              .withTrimmedLeft (neuOn ? 14 : 3),
@@ -6626,15 +6540,17 @@ namespace osui
         if (n <= 0)
             return;
 
-        const int gaps = osui::metrics::kDockGap * (n - 1);
-        const int width = juce::jmax (140, (area.getWidth() - gaps) / n);
-        int x = area.getX() + juce::jmax (0, (area.getWidth() - (width * n + gaps)) / 2);
-
-        for (auto* block : blocks_)
+        // RND shares FILTER's exact edges. Split the three oscillator columns
+        // equally between ENV and LFO, retaining the same gutter.
+        if (n == 3)
         {
-            block->setBounds (x, area.getY(), width, area.getHeight());
-            x += width + osui::metrics::kDockGap;
+            const auto filter = metrics::moduleColumn (area, 3, 4);
+            blocks_[2]->setBounds (filter);
+            area.setRight (filter.getX() - metrics::kGapGroup);
         }
+        const int count = n == 3 ? 2 : n;
+        for (int i = 0; i < count; ++i)
+            blocks_[i]->setBounds (metrics::moduleColumn (area, i, count));
     }
 
     void ModSourceDock::layoutChips (juce::Rectangle<int> area)
@@ -6692,7 +6608,7 @@ namespace osui
         if (! chips_.isEmpty())
             r.removeFromBottom (osui::metrics::kDockBlockGap);
 
-        layoutBlocks (r);
+        layoutBlocks (r.withX (metrics::kPageEdgeX).withWidth (getWidth() - 2 * metrics::kPageEdgeX));
         layoutChips (chipArea);
     }
 
@@ -6710,7 +6626,8 @@ namespace osui
             return;
         }
 
-        g.fillAll (osui::kWidgetBg.darker (0.35f));
+        const juce::Colour surface = osui::kWidgetBg;
+        g.fillAll (surface.getPerceivedBrightness() > 0.5f ? juce::Colour (osui::kPageBg) : surface.darker (0.35f));
 
         // A hairline along the top, so the dock reads as a rail the pages sit on
         // rather than as the last band of the page above it.
@@ -6848,8 +6765,7 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
       proc_ (proc),
       bar_ (proc),
       dock_ (proc),
-      keyboard_ (*proc.engine().getKeyboardState(),
-                 juce::MidiKeyboardComponent::horizontalKeyboard)
+      keyboard_ (*proc.engine().getKeyboardState())
 {
     jassert (proc.engine().getKeyboardState() != nullptr);
 
@@ -6979,13 +6895,6 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
 
     // The engine owns the keyboard state and processKeyboardEvents() turns it
     // into notes, so this component makes sound without going through the host.
-    //
-    // The six colours, the section tag and the key width all come from
-    // osui::dressKeyboard: the sampler's zone overlay hosts a second keyboard in
-    // the same window, and one list is what keeps the two from disagreeing about
-    // what a black key is.
-    osui::dressKeyboard (keyboard_);
-    keyboard_.setLowestVisibleKey (36);            // C2, where most patches sit
     body_.addAndMakeVisible (keyboard_);
 
     buildPages();

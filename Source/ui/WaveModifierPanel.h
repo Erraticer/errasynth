@@ -120,7 +120,7 @@ namespace osui::wavechain
             g.setColour (kHeadingText);
             g.setFont (labelFont (10.5f));
             for (auto& s : sliders_)
-                if (s.isVisible()) g.drawText (s.getName() + "  /  KEY " + juce::String (position_),
+                if (s.isVisible()) g.drawText (s.getName() + "  /  EDIT FRAME " + juce::String (position_ + 1),
                     s.getX() + 6, 4, s.getWidth(), 18, juce::Justification::centredLeft);
             if (modes_[0].isVisible())
                 g.drawText ("ALL KEYS", modes_[0].getX(), 4, getWidth() - modes_[0].getX(), 18,

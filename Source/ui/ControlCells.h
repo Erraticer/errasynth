@@ -65,6 +65,15 @@ namespace osui
 
     inline juce::String shortParamName (const std::string& name)
     {
+        // Keep adjacent controls distinct before applying the generic suffix rules.
+        if (name == "pitch_bend_range") return "BEND";
+        if (name == "mpe_bend_range")   return "MPE BEND";
+        if (name == "pitch_wheel")      return "PITCH";
+        if (name == "mod_wheel")        return "MOD";
+        if (name == "eq_band_mode") return "MID MODE";
+        if (name == "eq_band_cutoff") return "MID CUTOFF";
+        if (name == "eq_band_resonance") return "MID RESO";
+        if (name == "eq_band_gain") return "MID GAIN";
         juce::String full (name);
 
         // Ten captions were still wider than the cell the word table above
@@ -443,10 +452,11 @@ namespace osui
     //  a modulation drop, still writes its parameter, and the mode above it may
     //  switch it back on in a click. What is wrong is the panel saying "this
     //  does something now". So they are dimmed rather than hidden or disabled -
-    //  the same half-alpha this editor already uses for a source's second tier
-    //  (ParamPanel::applyAlpha), because it is the same statement: still
-    //  reachable, not the half you are working in.
-    //
+    //  use the same levels across panels. Apply just one level so that a
+    //  dormant parameter in a switched-off module remains readable.
+    inline constexpr float kModuleOffAlpha = 0.68f;
+    inline constexpr float kDormantAlpha = 0.57f;
+
     //  `deadWhen` is a bit per driver value, so a set of values costs one word
     //  and the rule stays readable: 0b10001 is "dead at 0 and at 4".
     struct DeadRule
@@ -470,6 +480,9 @@ namespace osui
             { "resonance",          "model", 1u << vital::constants::kFormant },
             { "drive",              "model", 1u << vital::constants::kFormant },
             { "keytrack",           "model", 1u << vital::constants::kFormant },
+            { "_low_gain",          "_low_mode",  0b10u },
+            { "_band_gain",         "_band_mode", 0b10u },
+            { "_high_gain",         "_high_mode", 0b10u },
         };
 
         for (const auto& rule : rules)
@@ -557,24 +570,19 @@ namespace osui
             caption_.setText (shortParamName (name), juce::dontSendNotification);
             caption_.setJustificationType (juce::Justification::centred);
             ostheme::skinColour (caption_, juce::Label::textColourId, osui::kBodyText);
-            caption_.setFont (osui::labelFont (10.0f));
+            caption_.setFont (osui::labelFont (oscIndexFromParamName (name) >= 0 ? 11.0f : 10.0f));
             caption_.setMinimumHorizontalScale (0.5f);
             caption_.setInterceptsMouseClicks (false, false);
             addAndMakeVisible (caption_);
 
             if (const auto* d = detailsFor (name))
             {
-                //  paramNote wins where it exists: for a handful of controls the
-                //  name and the number can be read two ways, and the engine's
-                //  description adds nothing (it is the display name again, for
-                //  all 852 parameters). See the table above.
-                const juce::String note = paramNote (name);
-                setTooltip (note.isNotEmpty()
-                                ? juce::String (d->display_name) + " - " + note
-                                : juce::String (d->display_name)
-                                      + (d->local_description.empty()
-                                             ? juce::String()
-                                             : juce::String (" - ") + d->local_description));
+                const juce::String title (d->display_name);
+                auto note = paramNote (name);
+                const juce::String local (d->local_description);
+                if (note.isEmpty() && local.isNotEmpty() && ! title.endsWithIgnoreCase (local))
+                    note = local;
+                setTooltip (note.isEmpty() ? title : title + "\n" + note);
             }
         }
 
@@ -676,6 +684,7 @@ namespace osui
         }
 
         bool isReadoutBar() const { return compact_; }
+        bool isOscReadout() const { return compact_ && oscIndexFromParamName (knob_.paramName()) >= 0; }
 
         //  The chip's second line: the name above the number instead of beside
         //  it. Independent of the bar itself, because the pair is a width
@@ -719,6 +728,15 @@ namespace osui
         //  numbers, so those decimals are noise.
         juce::String formattedReadout()
         {
+            // One conversion and one rounding step. Parsing the fitted slider
+            // string rounded 25.49% to 25.5 and then to 26.
+            if (isOscReadout())
+                if (const auto* details = detailsFor (knob_.paramName()))
+                {
+                    const double shown = toDisplayed (knob_.getValue(), *details);
+                    return std::isfinite (shown) ? juce::String ((int) std::round (shown)) : juce::String ("-");
+                }
+
             //  Budgeted against the bar, not against the (hidden, zero-width)
             //  dial: readoutText() asks the slider for its width.
             auto value = knob_.readoutTextFor (juce::jmax (12, getWidth() * 7 / 12));
@@ -867,18 +885,6 @@ namespace osui
 
         void syncFromEngine()
         {
-            //  A readout bar has no visible dial to repaint itself, so the cell
-            //  has to redraw when the number moves - otherwise a modulated
-            //  parameter's value sits at whatever it was when the bar was last
-            //  painted while the sound moves underneath it.
-            const auto before = knob_.getValue();
-            knob_.syncFromEngine();
-
-            if (compact_ && std::abs (before - knob_.getValue()) > 1.0e-6)
-                repaint();
-
-            syncEnumCaption();
-
             // Only the connections themselves are cached. Where each band
             // starts is worked out at paint time, from where the dial is at that
             // instant - a band that waited for this 20Hz tick would visibly trail
@@ -894,6 +900,19 @@ namespace osui
                                      moddrag::colourForSource (link.source), link.amount,
                                      link.bipolar, link.bypassed });
             }
+
+            // With no live route the host value is authoritative. In particular,
+            // the phase output can still be slewing after automation has stopped.
+            const bool baseOnly = isOscReadout() && ((pressed_ && amountSlot_ < 0) || knob_.isEditing()
+                || std::none_of (pending.begin(), pending.end(), [] (const Pending& link) {
+                    return ! link.bypassed && link.amount != 0.0f;
+                }));
+            const auto before = knob_.getValue();
+            const auto base = knob_.baseValue();
+            knob_.syncFromEngine (baseOnly);
+            if (compact_ && (before != knob_.getValue() || base != knob_.baseValue()))
+                repaint();
+            syncEnumCaption();
 
             if (pending != pending_)
             {
@@ -939,7 +958,14 @@ namespace osui
         void paint (juce::Graphics& g) override
         {
             if (! compact_)
+            {
+                if (readoutUp_ && caption_.isVisible())
+                {
+                    g.setColour (knob_.accent().withAlpha (0.14f));
+                    g.fillRoundedRectangle (caption_.getBounds().toFloat().reduced (1.0f, 0.0f), 3.0f);
+                }
                 return;
+            }
 
             auto r = getLocalBounds().toFloat().reduced (0.5f);
             g.setColour (osui::kWidgetBg);
@@ -976,6 +1002,33 @@ namespace osui
                 bandColour = p.colour;
                 modulated = true;
                 break;
+            }
+
+            if (isOscReadout())
+            {
+                // Keep the same baseline when a route is added, muted or removed.
+                auto line = getLocalBounds().reduced (4, 0);
+                const auto label = osui::labelFont (9.0f);
+                const auto number = osui::valueFont (10.0f);
+                const int labelWidth = (int) std::ceil (label.getStringWidthFloat (compactLabel_)) + 1;
+                g.setColour (osui::kBodyText);
+                g.setFont (label);
+                g.drawText (compactLabel_, line.removeFromLeft (labelWidth), juce::Justification::centredLeft, false);
+                line.removeFromLeft (2);
+                g.setColour (osui::kHeadingText);
+                osui::drawTabular (g, formattedReadout() + unit_, line, number, juce::Justification::centredRight);
+                if (modulated)
+                {
+                    const float y = (float) getHeight() - 3.0f;
+                    const float span = (float) getWidth() - 8.0f;
+                    const float left = 4.0f + span * juce::jmin (band.from, band.to);
+                    g.setColour (bandColour);
+                    g.fillRoundedRectangle (left, y, juce::jmax (1.0f, span * std::abs (band.to - band.from)),
+                                            2.0f, 1.0f);
+                    g.setColour (osui::kHeadingText);
+                    g.fillRect (3.25f + span * (float) basePosition(), y - 0.5f, 1.5f, 2.75f);
+                }
+                return;
             }
 
             //  The value's mark, and only when there is a connection to be
@@ -1074,13 +1127,14 @@ namespace osui
                 auto unitPart  = valuePart.removeFromRight (unitW);
 
                 g.setColour (osui::kHeadingText);
-                g.setFont (osui::labelFont (8.0f));
+                const auto numberFont = osui::labelFont (8.0f);
+                g.setFont (numberFont);
                 //  Right-aligned, so the jitter is at the left edge rather than
                 //  in the middle - but twelve chips in a grid are read down the
                 //  column, and a column of numbers that start at twelve different
                 //  x positions is not a column. (PresetBrowserPage's date column
                 //  made the same argument for the same reason.)
-                osui::drawTabular (g, value, valuePart, osui::labelFont (8.0f),
+                osui::drawTabular (g, value, valuePart, numberFont,
                                    juce::Justification::centredRight);
 
                 if (unitW > 0)
@@ -1207,6 +1261,13 @@ namespace osui
                 if (compact_)
                 {
                     dragY_ = e.getPosition().y;
+                    // The bar receives mouse events instead of the hidden knob.
+                    // Never fold a live modulation offset into the base value.
+                    if (isOscReadout() && zoneAt (e.getPosition()) != Zone::amount)
+                    {
+                        knob_.syncFromEngine (true);
+                        repaint();
+                    }
 
                     //  Only the first click of a burst records the value. The
                     //  second press of a double-click arrives here too, a pixel
@@ -1437,6 +1498,7 @@ namespace osui
                 bubble->hideFor (caption_);
 
             ValueEntry::Spec spec;
+            if (isOscReadout()) knob_.syncFromEngine (true);
             spec.name     = knob_.entryName();
             spec.units    = knob_.entryUnits();
             spec.text     = knob_.entryText();
@@ -1505,6 +1567,7 @@ namespace osui
             if (e.eventComponent == &knob_)
                 return;
 
+            if (isOscReadout()) knob_.syncFromEngine (true);
             knob_.applyWheel (wheel, e.mods);
 
             updateReadoutBubble();
@@ -1544,6 +1607,14 @@ namespace osui
         ControlKnob& knob() { return knob_; }
 
     private:
+        void setReadoutVisible (bool visible)
+        {
+            if (readoutUp_ == visible)
+                return;
+            readoutUp_ = visible;
+            repaint (caption_.getBounds());
+        }
+
         // Puts the reading up, or takes it down, from the state the hand is in
         // rather than from which event arrived. Asked as a question rather than
         // tracked as a flag because the events overlap: moving from a dial to
@@ -1559,7 +1630,7 @@ namespace osui
             {
                 if (auto* bubble = findValueBubble (*this))
                     bubble->hideFor (caption_);
-                readoutUp_ = false;
+                setReadoutVisible (false);
                 return;
             }
 
@@ -1582,8 +1653,11 @@ namespace osui
                 //  is the same contradiction the PITCH bracket used to cause.
                 const auto bubbleName = compactLabel_.isNotEmpty() ? compactLabel_
                                                                    : readoutName();
-                const bool taken = bubble->showFor (caption_, bubbleName,
-                                                    formattedReadout(), knob_.accent());
+                const auto* link = collarHover_ >= 0 && collarHover_ < (int) pending_.size()
+                                 ? &pending_[(size_t) collarHover_] : nullptr;
+                const bool taken = bubble->showFor (caption_,
+                    link ? moddrag::sourceLabel (link->source) : bubbleName,
+                    link ? moddrag::depthText (link->amount) : formattedReadout(), knob_.accent());
 
                 // `taken`, not `want`: during a drag on another dial this cell
                 // can be under the pointer and still not get the bubble, and a
@@ -1592,7 +1666,7 @@ namespace osui
                 if (taken && ! readoutUp_)
                     traceReadout ("readout     ", *bubble);
 
-                readoutUp_ = taken;
+                setReadoutVisible (taken);
                 return;
             }
 
@@ -1600,7 +1674,7 @@ namespace osui
                 traceReadout ("readout off ", *bubble);
 
             bubble->hideFor (caption_);
-            readoutUp_ = false;
+            setReadoutVisible (false);
         }
 
         // The name the readout goes out under - which is not always the
@@ -1709,6 +1783,7 @@ namespace osui
             const double anchor = basePosition();
 
             float best = 0.0f;
+            float laneDistance = 2.0f;
             bool have = false;
             for (int i = 0; i < (int) pending_.size(); ++i)
             {
@@ -1721,8 +1796,12 @@ namespace osui
                                + juce::jmax (ring.from, ring.to) * span;
                 const float d = press < lo ? lo - press : (press > hi ? press - hi : 0.0f);
 
-                if (! have || d < best)
+                if (p.bypassed) continue;
+                const float lane = (i + 0.5f) / (float) pending_.size();
+                const float radial = std::abs (knob_.collarLanePosition() - lane);
+                if (! have || d < best || (d == best && radial < laneDistance))
                 {
+                    laneDistance = radial;
                     have = true;
                     best = d;
                     hit.index = i;
@@ -1751,6 +1830,7 @@ namespace osui
             auto& p = pending_[(size_t) index];
             p.amount = juce::jlimit (-1.0, 1.0, amount);
             setAmount (p.slot, p.amount, commit);
+            updateReadoutBubble();
             repaint();
         }
 
@@ -1759,6 +1839,7 @@ namespace osui
             if (index == collarHover_)
                 return;
             collarHover_ = index;
+            updateReadoutBubble();
             repaint();
 
             // Refreshed on the way in, because a dial that has scrolled or been
@@ -1798,7 +1879,7 @@ namespace osui
             // is biased outward and is wider than the ink - and aiming at the
             // drawn band's centre put the published point half a pixel inside the
             // grab, which is enough to miss when it is rounded to whole pixels.
-            const float r = (grabInner + geo.body) * 0.5f;
+            const float outer = moddrag::collarGrabOuter (geo);
 
             juce::String line ("collar     " + juce::String (destination())
                                + "  size " + juce::String (geo.size, 1)
@@ -1808,7 +1889,7 @@ namespace osui
                                + " " + juce::String (localDial.getWidth())
                                + " " + juce::String (localDial.getHeight())
                                + "  grab " + juce::String (grabInner, 2)
-                               + " " + juce::String (geo.body, 2)
+                               + " " + juce::String (outer, 2)
                                + "  rings " + juce::String ((int) pending_.size()));
 
             for (int i = 0; i < (int) pending_.size(); ++i)
@@ -1826,6 +1907,7 @@ namespace osui
                 // from the band it is supposed to be aiming at. It lands inside
                 // the collar, which is why the press still looks plausible, and
                 // then finds no band.
+                const float r = outer - (outer - grabInner) * (i + 0.5f) / (float) pending_.size();
                 const auto point = geo.centre.getPointOnCircumference (r, a);
                 const auto screen = knob_.localPointToGlobal (point.roundToInt());
 
@@ -1917,10 +1999,7 @@ namespace osui
                 const juce::String full = enumLabelText (*d, enumParam_, index)
                                               .replace ("Osc", "OSC")
                                               .replace ("Sample", "SAMPLE");
-                setTooltip (juce::String (d->display_name) + ":  " + full
-                            + (d->local_description.empty()
-                                   ? juce::String()
-                                   : juce::String (" - ") + juce::String (d->local_description)));
+                setTooltip (juce::String (d->display_name) + "  " + full);
             }
         }
 
@@ -1950,7 +2029,7 @@ namespace osui
         }
     };
     // ---- one dropdown with a caption ---------------------------------------
-    class ChoiceCell : public juce::Component, public SyncCell, public moddrag::ModDropTarget
+    class ChoiceCell : public juce::Component, public juce::TooltipClient, public SyncCell, public moddrag::ModDropTarget
     {
     public:
         ChoiceCell (ErraSynthAudioProcessor& proc, const std::string& name, ostheme::ThemeColour accent)
@@ -2010,6 +2089,14 @@ namespace osui
 
             caption_.setVisible (true);
 
+            if (dockMain_)
+            {
+                caption_.setBounds (r.removeFromBottom (osui::metrics::kKnobLabel));
+                choice_.setBounds (r.withSizeKeepingCentre (juce::jmin (r.getWidth(), r.getHeight()), r.getHeight()));
+                moddrag::traceFit (caption_, juce::String (destination()));
+                return;
+            }
+
             // A caption sits under its control, the same as a knob's and a
             // switch's. On a page a choice's caption goes above it, where a tall
             // row reads the line as a header for the box beneath; in the dock's
@@ -2033,9 +2120,12 @@ namespace osui
             // on the same footing, and 82 still holds the longest value on the
             // FX page ("Notch Blend" measures ~58 at the 10pt face).
             constexpr int kChoiceMaxW = 240;
-            constexpr int kChoiceInset = 7;
+            // Leave space for Tempo Triplets in the narrower RND source row.
+            const juce::String param (destination());
+            const bool sourceMenu = compact_ && (param.startsWith ("lfo_") || param.startsWith ("random_"));
+            const int inset = sourceMenu ? 1 : 7;
             const int boxW = juce::jmin (kChoiceMaxW,
-                                         juce::jmax (60, r.getWidth() - 2 * kChoiceInset));
+                                         juce::jmax (60, r.getWidth() - 2 * inset));
 
             //  Sits on its caption, not centred in the space above it.
             //
@@ -2061,9 +2151,35 @@ namespace osui
             moddrag::traceFit (caption_, juce::String (destination()));
         }
 
-        // The dock's dim tier. Nothing comes out of the cell here - a dropdown has
-        // no dial to lose - so the only thing that changes is which edge its
-        // caption hangs off.
+        // Keep the original ComboBox for its menu, keyboard and parameter binding.
+        void setDockMain()
+        {
+            if (dockMain_) return;
+            dockMain_ = true;
+            choice_.onChange = [this, apply = choice_.onChange]
+            {
+                apply();
+                refreshDial();
+            };
+            styleDial_ = juce::String (destination()).endsWith ("_style");
+            choice_.setAlpha (0.0f);
+            choice_.setInterceptsMouseClicks (false, false);
+            refreshDial();
+            resized();
+        }
+
+        juce::String getTooltip() override
+        {
+            if (! dockMain_) return choice_.getTooltip();
+            const auto name = juce::String (destination());
+            const auto number = name.fromFirstOccurrenceOf ("_", false, false)
+                                    .upToFirstOccurrenceOf ("_", false, false);
+            return (name.startsWith ("lfo_") ? "LFO " : "RND ") + number
+                + (styleDial_ ? " Style" : " Rate") + "\t" + choice_.getText()
+                + "\nDrag or scroll to adjust. Click for options.";
+        }
+
+        // Secondary tier choices keep their ordinary dropdown.
         void setCompact (bool on)
         {
             if (on == compact_)
@@ -2119,12 +2235,52 @@ namespace osui
             //  the chosen word moves - the same reason a readout bar repaints.
             const auto before = choice_.getText();
             choice_.syncFromEngine();
-            if (chip_ && choice_.getText() != before)
-                repaint();
+            if ((chip_ || dockMain_) && choice_.getText() != before)
+                refreshDial();
         }
 
         void paint (juce::Graphics& g) override
         {
+            if (dockMain_)
+            {
+                const auto area = choice_.getBounds().toFloat();
+                const float size = area.getWidth();
+                if (size < 14.0f) return;
+                const auto centre = area.getCentre();
+                const int index = juce::jmax (0, choice_.getSelectedItemIndex());
+                const float value = (float) index / (float) juce::jmax (1, choice_.getNumItems() - 1);
+                const auto pi = juce::MathConstants<float>::pi;
+                const bool live = hover_ || choice_.isPopupActive() || choice_.hasKeyboardFocus (true);
+                const auto accent = dropAccent();
+                ErraSynthLookAndFeel::drawDial (g, area, value, pi * 1.2f, pi * 2.8f,
+                                                 accent, accent, live, false);
+                g.setColour (live ? accent : juce::Colour (osui::kHeadingText));
+                if (styleDial_)
+                {
+                    juce::Path wave;
+                    wave.startNewSubPath (0, 8);
+                    switch (index)
+                    {
+                        case 0: wave.cubicTo (6, -10, 10, 22, 20, 2); break;
+                        case 1: wave.lineTo (6, 8); wave.lineTo (6, 1); wave.lineTo (14, 1);
+                                wave.lineTo (14, 6); wave.lineTo (20, 6); break;
+                        case 2: wave.cubicTo (5, 8, 5, 1, 10, 1); wave.cubicTo (15, 1, 15, 8, 20, 8); break;
+                        default: wave.cubicTo (8, -14, 18, 21, 20, 3);
+                                 wave.cubicTo (12, 20, 5, -9, 0, 8); break;
+                    }
+                    wave.applyTransform (juce::AffineTransform::translation (-10, -4.5f)
+                                            .scaled (size / 44).translated (centre));
+                    g.strokePath (wave, juce::PathStrokeType (1.9f, juce::PathStrokeType::curved,
+                                                             juce::PathStrokeType::rounded));
+                }
+                else
+                {
+                    g.setFont (osui::valueFont (11.5f));
+                    g.drawFittedText (choice_.getText(), area.reduced (size * 0.16f, 0).toNearestInt(),
+                                      juce::Justification::centred, 1, 0.65f);
+                }
+                return;
+            }
             if (! chip_)
                 return;
 
@@ -2150,6 +2306,29 @@ namespace osui
         {
             if (e.mods.isPopupMenu())
                 showMenu (this);
+            else if (dockMain_ && e.mods.isLeftButtonDown())
+                dragStart_ = choice_.getSelectedItemIndex();
+        }
+
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            if (dragStart_ >= 0 && e.mouseWasDraggedSinceMouseDown())
+                selectStep (dragStart_ - juce::roundToInt (e.getDistanceFromDragStartY() / 12.0f));
+        }
+
+        void mouseUp (const juce::MouseEvent& e) override
+        {
+            if (dragStart_ < 0) return;
+            dragStart_ = -1;
+            if (! e.mouseWasDraggedSinceMouseDown())
+                choice_.showPopup();
+        }
+
+        void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override
+        {
+            if (! dockMain_ || wheel.deltaY == 0 || choice_.isPopupActive())
+                return juce::Component::mouseWheelMove (e, wheel);
+            selectStep (choice_.getSelectedItemIndex() + (wheel.deltaY > 0 ? 1 : -1));
         }
 
         void paintOverChildren (juce::Graphics& g) override
@@ -2183,9 +2362,27 @@ namespace osui
         }
 
     private:
+        void selectStep (int index)
+        {
+            if (choice_.getNumItems() == 0) return;
+            index = juce::jlimit (0, choice_.getNumItems() - 1, index);
+            if (index == choice_.getSelectedItemIndex()) return;
+            choice_.setSelectedItemIndex (index, juce::sendNotificationSync);
+        }
+
+        void refreshDial()
+        {
+            if (styleDial_)
+                caption_.setText (choice_.getText(), juce::dontSendNotification);
+            repaint();
+        }
+
+        bool styleDial_ = false;
+        int dragStart_ = -1;
         ControlChoice choice_;
         juce::Label caption_;
         bool compact_ = false;
+        bool dockMain_ = false;
         bool captionless_ = false;
         bool chip_ = false;     // see setChipMode
         bool hover_ = false;    // pointer is over the cell (see mouseEnter)
@@ -2200,13 +2397,8 @@ namespace osui
     //  isChoice() both decline it and it used to be drawn as a knob reading
     //  0..8191. A dial cannot express "snap to these four notes"; this can.
     //
-    //  Vital draws the same parameter the same way - twelve dots in the cell
-    //  that open a call-out holding a twelve-key keyboard and a Global Snap
-    //  pill (transpose_quantize.{h,cpp}). Only the key *positions* are taken
-    //  from it. The classes are not: they inherit SynthSection and paint their
-    //  colours from a FullInterface parent, which does not exist in this host -
-    //  the same coupling the render anchor patch exists to survive. The geometry
-    //  is shared between the preview and the call-out, so the two agree.
+    //  Both views use the same semitone indices. OSC shows one piano octave,
+    //  while the sample editor retains the staggered dot layout.
     inline constexpr int kQuantizeKeys = 12;
     inline constexpr int kQuantizeGlobalBit = kQuantizeKeys;               // bit 12
     inline constexpr int kQuantizeMax = (1 << (kQuantizeKeys + 1)) - 1;    // 8191
@@ -2290,6 +2482,71 @@ namespace osui
         return (mask & (1 << index)) != 0;
     }
 
+    namespace quantPiano
+    {
+        // Natural keys run from C to B. Each accidental straddles a white-key boundary.
+        inline constexpr int naturals[] = { 0, 2, 4, 5, 7, 9, 11 };
+        inline constexpr int accidentals[] = { 1, 3, 6, 8, 10 };
+
+        inline void layout (juce::Rectangle<float>* keys, juce::Rectangle<float> area)
+        {
+            const float w = area.getWidth() / 7.0f;
+            for (int i = 0; i < 7; ++i)
+                keys[naturals[i]] = { area.getX() + i * w, area.getY(), w, area.getHeight() };
+            for (int i : accidentals)
+                keys[i] = { keys[i - 1].getRight() - w * 0.31f, area.getY(),
+                            w * 0.62f, area.getHeight() * 0.60f };
+        }
+
+        inline int hit (const juce::Rectangle<float>* keys, juce::Point<float> p)
+        {
+            for (int i : accidentals)
+                if (keys[i].contains (p)) return i;
+            for (int i : naturals)
+                if (keys[i].contains (p)) return i;
+            return -1;
+        }
+
+        inline void paint (juce::Graphics& g, const juce::Rectangle<float>* keys,
+                           int mask, juce::Colour accent, int hover = -1)
+        {
+            const juce::Colour white = kKeyWhite, black = kKeyBlack;
+            const auto body = keys[0].getUnion (keys[11]);
+            const bool large = keys[0].getWidth() > 16.0f;
+            g.setColour (kBodyText.withAlpha (0.32f));
+            g.fillRoundedRectangle (body, 2.0f);
+
+            auto draw = [&] (int i, bool sharp)
+            {
+                const auto key = sharp ? keys[i] : keys[i].reduced (0.5f, 0.8f);
+                const bool selected = quantizeBit (mask, i);
+                auto colour = sharp ? black : white;
+                if (selected)
+                    colour = sharp ? accent : white.interpolatedWith (accent, 0.48f);
+                if (hover == i)
+                    colour = colour.contrasting (0.16f);
+                g.setColour (colour);
+                g.fillRoundedRectangle (key, sharp ? 1.4f : 1.0f);
+                // The transpose mask is relative until GLOBAL SNAP is enabled.
+                // Keep labels in the popover, where a key is wide enough to read.
+                if (large)
+                {
+                    static constexpr const char* notes[] = {
+                        "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"
+                    };
+                    const auto label = quantizeBit (mask, kQuantizeGlobalBit)
+                        ? juce::String (notes[i]) : juce::String (i);
+                    g.setColour (colour.contrasting (0.88f));
+                    g.setFont (osui::valueFont (sharp ? 10.0f : 11.0f));
+                    g.drawText (label, key.withTop (key.getBottom() - (sharp ? 23.0f : 29.0f)),
+                                juce::Justification::centred, false);
+                }
+            };
+            for (int i : naturals) draw (i, false);
+            for (int i : accidentals) draw (i, true);
+        }
+    }
+
     // The keyboard you actually edit on. A call-out because the cell cannot
     // offer the room: twelve keys that can be aimed at need far more than the
     // ~43px a train cell is given, which is why vital opens one too rather than
@@ -2305,6 +2562,16 @@ namespace osui
                 selected_[i] = quantizeBit (mask, i);
             global_ = quantizeBit (mask, kQuantizeGlobalBit);
 
+            // The sample callout keeps the original dot geometry. Leave enough
+            // space below the OSC black keys for the white-key labels.
+            constexpr float keyArea = 7.0f * kQuantizeCallOutKeySize
+                                    / (1.0f - 6.0f * kQuantizeKeyPaddingRatio);
+            constexpr float dotBand = kQuantizeCallOutKeySize + kQuantizeKeyHeightMult
+                                    * (kQuantizeCallOutKeySize + keyArea * kQuantizeKeyPaddingRatio);
+            setSize (juce::roundToInt (keyArea + 2.0f * (kQuantizeCallOutPad + kQuantizeCallOutInset)),
+                     juce::roundToInt (2.0f * kQuantizeCallOutInset + kQuantizeCallOutTitleH
+                                       + (piano_ ? 76.0f : dotBand) + kQuantizeCallOutPillGap
+                                       + kQuantizeCallOutPillH));
             setMouseCursor (juce::MouseCursor::PointingHandCursor);
             setWantsKeyboardFocus (false);
         }
@@ -2328,7 +2595,10 @@ namespace osui
             globalPill_ = column.removeFromBottom (kQuantizeCallOutPillH);
             column.removeFromBottom (kQuantizeCallOutPillGap);
 
-            layoutQuantizeKeys (keys_, column, 0.0f);
+            if (piano_)
+                quantPiano::layout (keys_, column);
+            else
+                layoutQuantizeKeys (keys_, column, 0.0f);
             publishPending_ = true;
             repaint();
         }
@@ -2344,29 +2614,29 @@ namespace osui
             //  produced a second, smaller plate inside the first with two rims
             //  4.5px apart. See ErraSynthLookAndFeel::drawCallOutBoxBackground.
 
-            // Vital's own title, so the same control reads the same in both.
             g.setColour (osui::kHeadingText);
             g.setFont (osui::labelFont (11.0f));
-            g.drawText ("TRANSPOSE SNAP", title_.toNearestInt(), juce::Justification::centred, false);
+            const char* title = piano_ ? (global_ ? "SNAP TO NOTES" : "TRANSPOSE IN SEMITONES")
+                                       : "TRANSPOSE SNAP";
+            g.drawText (title, title_.toNearestInt(), juce::Justification::centred, false);
 
             const juce::Colour on = global_ ? accent_.brighter (0.35f) : accent_;
-            for (int i = 0; i < kQuantizeKeys; ++i)
+            if (piano_)
+                quantPiano::paint (g, keys_, selectionMask(), on, hover_);
+            else
             {
-                g.setColour (selected_[i] ? on : osui::kArcUnselect);
-                g.fillEllipse (keys_[i]);
+                for (int i = 0; i < kQuantizeKeys; ++i)
+                {
+                    g.setColour (selected_[i] ? on : osui::kArcUnselect);
+                    g.fillEllipse (keys_[i]);
+                }
+                if (hover_ >= 0)
+                {
+                    g.setColour (juce::Colours::white.withAlpha (0.4f));
+                    g.fillEllipse (keys_[hover_]);
+                }
             }
 
-            // The key under the pointer, lit by brightening its own fill rather
-            // than by a colour of its own - the same way hover reads elsewhere.
-            if (hover_ >= 0)
-            {
-                g.setColour (juce::Colours::white.withAlpha (0.4f));
-                g.fillEllipse (keys_[hover_]);
-            }
-
-            // Global Snap as the pill every switch in this file is drawn as. A
-            // TextButton here would be the one LookAndFeel in the window that is
-            // not ours, and it would have to be styled back to this anyway.
             const float corner = globalPill_.getHeight() * 0.5f;
             juce::Colour fill = global_ ? accent_ : osui::kArcUnselect;
             if (globalHot_)
@@ -2377,7 +2647,8 @@ namespace osui
             g.setColour (global_ ? accent_.brighter (0.6f) : osui::kBody);
             g.drawRoundedRectangle (globalPill_, corner, 1.2f);
 
-            g.setColour (global_ ? osui::kPageBg : osui::kBodyText);
+            g.setColour (piano_ ? fill.contrasting (0.9f)
+                                : juce::Colour (global_ ? osui::kPageBg : osui::kBodyText));
             g.setFont (osui::labelFont (juce::jmin (11.0f, globalPill_.getHeight() * 0.62f)));
             g.drawText (global_ ? "GLOBAL SNAP ON" : "GLOBAL SNAP OFF",
                         globalPill_.toNearestInt(), juce::Justification::centred, false);
@@ -2466,10 +2737,10 @@ namespace osui
                             + "  screen " + getScreenBounds().toString());
         }
 
-        // Vital's hit test: a key answers only inside its own dot, so the gap
-        // between keys is not a target (transpose_quantize.cpp:203-217).
         int keyAt (juce::Point<float> p) const
         {
+            if (piano_)
+                return quantPiano::hit (keys_, p);
             const float r2 = keys_[0].getWidth() * keys_[0].getWidth() * 0.25f;
             for (int i = 0; i < kQuantizeKeys; ++i)
                 if (p.getDistanceSquaredFrom (keys_[i].getCentre()) <= r2)
@@ -2477,7 +2748,7 @@ namespace osui
             return -1;
         }
 
-        void write()
+        int selectionMask() const
         {
             int mask = 0;
             for (int i = 0; i < kQuantizeKeys; ++i)
@@ -2485,7 +2756,12 @@ namespace osui
                     mask |= 1 << i;
             if (global_)
                 mask |= 1 << kQuantizeGlobalBit;
+            return mask;
+        }
 
+        void write()
+        {
+            const int mask = selectionMask();
             proc_.setControlValue (name_, (vital::mono_float) mask);
 
             if (moddrag::traceEnabled())
@@ -2500,6 +2776,7 @@ namespace osui
         ErraSynthAudioProcessor& proc_;
         std::string name_;
         ostheme::ThemeColour accent_;
+        const bool piano_ = oscIndexFromParamName (name_) >= 0;
         bool selected_[kQuantizeKeys] = {};
         bool global_ = false;
         bool paintingOn_ = true;
@@ -2660,12 +2937,14 @@ namespace osui
             caption_.setText (shortParamName (name), juce::dontSendNotification);
             caption_.setJustificationType (juce::Justification::centred);
             ostheme::skinColour (caption_, juce::Label::textColourId, osui::kBodyText);
-            caption_.setFont (osui::labelFont (10.0f));
+            caption_.setFont (osui::labelFont (oscIndexFromParamName (name) >= 0 ? 11.0f : 10.0f));
             caption_.setMinimumHorizontalScale (0.5f);
             caption_.setInterceptsMouseClicks (false, false);
             addAndMakeVisible (caption_);
 
-            if (const auto* d = detailsFor (name))
+            if (oscIndexFromParamName (name) >= 0)
+                setTooltip ("Click to choose transpose steps or notes. Drag across the keys to select several.");
+            else if (const auto* d = detailsFor (name))
                 setTooltip (juce::String (d->display_name) + ": snap TRANSPOSE to the "
                             "semitones you pick, and open the keyboard to choose them");
             else
@@ -2678,7 +2957,15 @@ namespace osui
         {
             auto r = getLocalBounds();
             caption_.setBounds (r.removeFromBottom (osui::metrics::kKnobLabel));
-            layoutQuantizeKeys (keys_, r.toFloat().reduced (1.0f, 0.0f));
+            if (oscIndexFromParamName (name_) >= 0)
+            {
+                // Match the neighbouring dial arcs, with room above the caption.
+                const float h = r.getHeight() * 0.93f;
+                const float w = juce::jmin (r.getWidth() * 0.80f, h * 1.8f);
+                quantPiano::layout (keys_, r.toFloat().withSizeKeepingCentre (w, h).withY (0.0f));
+            }
+            else
+                layoutQuantizeKeys (keys_, r.toFloat().reduced (1.0f, 0.0f));
 
             moddrag::traceFit (caption_, juce::String (destination()));
         }
@@ -2728,47 +3015,7 @@ namespace osui
         //  mouseDown.
         void openKeyboard()
         {
-            //  Sized by what is in it, not by the cell that opened it.
-            //
-            //  This used to be vital's proportions (transpose_quantize.cpp:222-226):
-            //  four times the cell's width, 0.6 of that in height. Those are the
-            //  proportions of a *keyboard* - tall white keys that want to be
-            //  looked at - but this panel draws the twelve keys as dots, so every
-            //  one of those pixels went to the band above and below the two rows
-            //  and the dots ended up centred in a large empty plate. Measured at
-            //  a 43px train cell: 340x204 for content that needs 263x94.
-            //
-            //  So the width is derived from the key size the layout will produce,
-            //  which is the one number that decides how the panel reads.
-            //
-            //  layoutQuantizeKeys gives each of the seven white keys 1/7 of the
-            //  area minus the six gaps between them, the gaps being 0.03 of the
-            //  area; inverting that gives the area width for a wanted key size.
-            //  The area *is* the key band here (outer padding 0) - vital's 0.11
-            //  outer margin is what left the keys floating in the middle of a
-            //  271-wide plate. The pad below is the only margin they get.
-            //
-            //  Measured before this: content 263 wide, but the keys only spanned
-            //  200 of it - 28px of plate on each side - while the pill ran the
-            //  full 257. A narrow deck on a wider bar. Now both span 188.
-            constexpr float kKeySize = kQuantizeCallOutKeySize;
-
-            const float keyArea = (7.0f * kKeySize)
-                                / (1.0f - 6.0f * kQuantizeKeyPaddingRatio);
-            const float inner = keyArea * kQuantizeKeyPaddingRatio;
-            const float keyBand = kKeySize + kQuantizeKeyHeightMult * (kKeySize + inner);
-
-            const int w = juce::roundToInt (keyArea + 2.0f * (kQuantizeCallOutPad
-                                                              + kQuantizeCallOutInset));
-            const int h = juce::roundToInt (2.0f * kQuantizeCallOutInset
-                                            + kQuantizeCallOutTitleH
-                                            + keyBand
-                                            + kQuantizeCallOutPillGap
-                                            + kQuantizeCallOutPillH);
-
             auto* callout = new QuantizeCallOut (proc_, name_, accent_);
-            callout->setSize (w, h);
-
             juce::Component::SafePointer<QuantizeCell> safe (this);
             callout->onChanged = [safe] { if (safe != nullptr) safe->syncFromEngine(); };
 
@@ -2796,6 +3043,12 @@ namespace osui
             juce::Colour on = global ? accent_.brighter (0.35f) : accent_;
             if (dropHot())
                 on = on.brighter (0.3f);
+
+            if (oscIndexFromParamName (name_) >= 0)
+            {
+                quantPiano::paint (g, keys_, mask_, on);
+                return;
+            }
 
             for (int i = 0; i < kQuantizeKeys; ++i)
             {
@@ -2842,6 +3095,8 @@ namespace osui
               accent_ (accent),
               sw_ (proc, name, accent)
         {
+            eqMode_ = name == "eq_low_mode" || name == "eq_band_mode" || name == "eq_high_mode";
+            midMode_ = name == "eq_band_mode";
             addAndMakeVisible (sw_);
             // The pill is drawn by this cell (paintOverChildren) and so is the
             // click: a hidden child is skipped by JUCE's hit testing, so the
@@ -2868,6 +3123,12 @@ namespace osui
             setMouseCursor (juce::MouseCursor::PointingHandCursor);
         }
 
+        void setDockOutline (bool enabled)
+        {
+            dockOutline_ = enabled;
+            repaint();
+        }
+
         void resized() override
         {
             auto r = getLocalBounds();
@@ -2890,9 +3151,12 @@ namespace osui
 
         void syncFromEngine()
         {
+            // The button is hidden. Its repaint cannot refresh the visible tick
+            // or chip when a preset or external parameter write changes it.
+            const bool before = sw_.getToggleState();
             sw_.syncFromEngine();
-            // The label inside the pill is the button's own text, so a state
-            // change has to reach the paint - which repaint() above covers.
+            if (before != sw_.getToggleState())
+                repaint();
         }
 
         void mouseDown (const juce::MouseEvent& e) override
@@ -3008,7 +3272,7 @@ namespace osui
             //  be, and the size is capped rather than derived from the cell, so
             //  a switch in a settled row, one in a group row and one in the
             //  dock all read as the same control at the same weight.
-            if (neu::on())
+            if (neu::on() && ! eqMode_)
             {
                 const float side = juce::jmin (r.getWidth(), r.getHeight());
                 const float boxSide = juce::jlimit (14.0f, 26.0f, side * 0.62f);
@@ -3050,6 +3314,11 @@ namespace osui
                         well = well.brighter (0.06f);
 
                     neu::inset (g, box, boxCorner, well, 0.45f);
+                    if (dockOutline_)
+                    {
+                        g.setColour (hot ? accent_.withAlpha (0.72f) : osui::kBodyText.withAlpha (0.36f));
+                        g.drawRoundedRectangle (box.reduced (0.5f), boxCorner, 1.0f);
+                    }
                 }
 
                 moddrag::paintDropMark (g, getLocalBounds(), dropHot(), dropHint(), dropAccent());
@@ -3073,7 +3342,7 @@ namespace osui
             const juce::String word = stateWord (on);
             if (word.isNotEmpty())
             {
-                g.setColour (on ? osui::kPageBg : osui::kBodyText);
+                g.setColour (on ? (eqMode_ ? ostheme::inkOn (fill, juce::Colours::white) : juce::Colour (osui::kPageBg)) : juce::Colour (osui::kBodyText));
                 g.setFont (osui::labelFont (juce::jmin (11.0f, pill.getHeight() * 0.62f)));
                 g.drawFittedText (word, pill.toNearestInt(), juce::Justification::centred, 1, 0.6f);
             }
@@ -3114,6 +3383,8 @@ namespace osui
         juce::String stateWord (bool on) const
         {
             const int index = on ? 1 : 0;
+            if (midMode_ && ! on)
+                return "Bell";
             if (details_ != nullptr && details_->string_lookup != nullptr
                 && index <= juce::roundToInt (details_->max - details_->min))
                 return juce::String (details_->string_lookup[index]);
@@ -3122,9 +3393,11 @@ namespace osui
         }
 
         ostheme::ThemeColour accent_;
+        bool eqMode_ = false, midMode_ = false;
         ControlSwitch sw_;
         juce::Label caption_;
         const vital::ValueDetails* details_ = nullptr;
+        bool dockOutline_ = false;
         bool chip_ = false;     // see setChipMode
         bool hover_ = false;    // pointer is over the cell (see mouseEnter)
     };

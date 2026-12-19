@@ -14,7 +14,7 @@
 #include "MascotPack.h"
 #include "ModDock.h"
 #include "ModuleTrain.h"
-#include "NeuKeyboard.h"
+#include "PerformanceKeyboard.h"
 #include "ParamPanel.h"
 #include "RemapCurvePanel.h"
 #include "SkinDesigner.h"
@@ -1773,11 +1773,60 @@ private:
     // (see applyUiScale), which is the other half: a transform alone would draw
     // the picture bigger inside an unchanged window and leave a margin.
     //
-    // Two things deliberately stay outside it: the tooltip window and the
-    // mascot, because both are desktop windows rather than parts of this one.
+    // Detail tips are editor children, so their text stays readable at small UI scales.
     juce::Component body_;
 
-    juce::TooltipWindow tooltips_ { this, 700 };
+    // JUCE normally skips the delay when moving between tooltips. Gate the
+    // text itself so a fast sweep always leaves the immediate value visible.
+    class DetailTip final : public juce::TooltipWindow
+    {
+    public:
+        DetailTip (juce::Component& host, ErraSynthLookAndFeel& style)
+            : juce::TooltipWindow (&host, 0), owner (host), theme (style)
+        {
+            setOpaque (false);
+            setInterceptsMouseClicks (false, false);
+        }
+
+        juce::String getTipFor (juce::Component& c) override
+        {
+            auto& desktop = juce::Desktop::getInstance();
+            const auto pos = desktop.getMainMouseSource().getScreenPosition().roundToInt();
+            auto* target = &c;
+            if (auto* cell = c.findParentComponentOfClass<osui::KnobCell>())
+                target = cell;
+            const auto now = juce::Time::getMillisecondCounter();
+            if (last != target || pos.getDistanceFrom (origin) > 4
+                || juce::ModifierKeys::currentModifiers.isAnyMouseButtonDown())
+            {
+                last = target;
+                origin = pos;
+                since = now;
+                return {};
+            }
+            // JUCE polls at 123 ms and waits one more poll after the
+            // text becomes non-empty. Account for that final poll here.
+            if (now - since < 700 - 123) return {};
+            auto text = juce::TooltipWindow::getTipFor (*target);
+            if (text.isEmpty()) return {};
+            auto bounds = owner.getLocalArea (target, target->getLocalBounds());
+            if (bounds.getHeight() > 90 || bounds.getWidth() > 400) bounds = {};
+            juce::Rectangle<int> avoid;
+            if (auto* bubble = osui::findValueBubble (*target); bubble && bubble->isVisible())
+                avoid = owner.getLocalArea (bubble, bubble->getLocalBounds());
+            theme.setTipAnchor (bounds, avoid);
+            return text;
+        }
+
+    private:
+        juce::Component& owner;
+        ErraSynthLookAndFeel& theme;
+        juce::Component::SafePointer<juce::Component> last;
+        juce::Point<int> origin;
+        juce::uint32 since = 0;
+    };
+
+    DetailTip tooltips_ { *this, laf_ };
     osui::PresetBar bar_;
     // The source dock sits above the keyboard, outside the tabs: dragging a
     // source onto a control is the gesture the whole editor is arranged
@@ -1785,13 +1834,7 @@ private:
     // you drag onto goes past on a page.
     osui::ModSourceDock dock_;
     juce::TabbedComponent tabs_ { juce::TabbedButtonBar::TabsAtTop };
-    // osui::NeuKeyboard rather than juce::MidiKeyboardComponent for one reason:
-    // the two per-key draw virtuals are the only way in, and a skin that cannot
-    // reach the keys leaves a seventy-key row in the old style along the bottom
-    // of a window that is otherwise not. Everything the editor does with it -
-    // colour ids, key width, lowest visible key - is the base class API and is
-    // unchanged.
-    osui::NeuKeyboard keyboard_;
+    osui::PerformanceKeyboard keyboard_;
     std::vector<osui::ParamPage*> pages_;      // tab-owned, plus the SETTINGS overlay's page
     std::vector<osui::ModulePage*> modulePages_;   // owned by the tabs
     std::vector<osui::ModuleTrainPage*> trainPages_;   // owned by the tabs

@@ -524,6 +524,7 @@ namespace osui
         //  the on state is drawn with buttonOnColourId, so on and off are visible
         //  without reading the label.
         addAndMakeVisible (showSerum2_);
+        showSerum2_.setTooltip ("Serum 2 presets are hidden by default. Import support is partial, so some sounds may differ.");
         showSerum2_.setClickingTogglesState (true);
         showSerum2_.setToggleState (false, juce::dontSendNotification);
         showSerum2_.onClick = [this] { refilter(); };
@@ -876,7 +877,7 @@ namespace osui
                      + (serum2Hidden_ == 1 ? " match is serum 2" : " matches are all serum 2")
                      + " - turn on \"show serum 2\"";
             else
-                text << "  ·  " << serum2Hidden_ << " serum 2 hidden";
+                text << "  ·  " << serum2Hidden_ << " Serum 2 hidden (partial support)";
         }
 
         statusText_ = text;

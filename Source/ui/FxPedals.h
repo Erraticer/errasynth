@@ -9,6 +9,7 @@
 #include <vector>
 #include "PluginProcessor.h"
 #include "ControlCells.h"
+#include "ParamPanel.h"
 #include "PanelLayouts.h"
 #include "SerumTables.h"
 #include "ErraSynthTheme.h"
@@ -446,137 +447,64 @@ namespace fxpedals
     };
 
     // ---- the LED ------------------------------------------------------------
-    //  A pedal's power light is the effect's on/off control: click it and the
-    //  effect leaves the sound, exactly like the switch the module panel used
-    //  to carry. Drawn as a lamp because a full toggle switch does not fit a
-    //  12px circle and reads wrong there anyway.
-    class FxLed : public juce::Component,
-                  public juce::SettableTooltipClient
+    // Power is independent of selection. The rest of the card remains a drag handle.
+    class FxLed : public juce::Button
     {
     public:
         FxLed (ErraSynthAudioProcessor& p, const std::string& onParam, ostheme::ThemeColour accent)
-            : proc_ (p), name_ (onParam), accent_ (accent)
+            : juce::Button (onParam), proc_ (p), name_ (onParam), accent_ (accent)
         {
             if (const auto* d = detailsFor (name_))
-                setTooltip (juce::String (d->display_name));
-
-            //  The lamp is the pedal's accent in its purest form, and it is the
-            //  one place on the card a click lands on the lamp and nothing else.
-            //  Without this the LED's own rectangle answered `pageBg` too.
+                setName (juce::String (d->display_name));
+            setTooltip ("Enable or bypass this effect without changing the selection");
+            setMouseCursor (juce::MouseCursor::PointingHandCursor);
+            setClickingTogglesState (true);
+            onClick = [this] { writePower (getToggleState()); };
             ostheme::skinSlot (*this, accent_, 0);
+            syncFromEngine();
         }
 
-        bool isOn() const { return on_; }
-
-        // How big the lamp is *drawn*. The component it lives in is wider than
-        // this on purpose - see FxPedal::kLedHitW - because drawing size and
-        // target size are answers to different questions, and only one of them
-        // is about how a lamp looks.
-        static constexpr int kLampSize = 16;
-
+        bool isOn() const { return getToggleState(); }
         void syncFromEngine()
         {
-            const bool on = engineRawValue (proc_, name_) >= 0.5f;
-            if (on == on_)
-                return;
-            on_ = on;
-            repaint();
+            setToggleState (engineRawValue (proc_, name_) >= 0.5f, juce::dontSendNotification);
         }
 
-        void paint (juce::Graphics& g) override
+        void toggle() { writePower (engineRawValue (proc_, name_) < 0.5f); }
+
+        void paintButton (juce::Graphics& g, bool over, bool down) override
         {
-            ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
-
-            // Centred rather than filling the component: the bounds are the hit
-            // shape, which is wider than the lamp (see kLampSize). Painting the
-            // whole rectangle would make the widening visible - a lamp the width
-            // of the target is a lamp that changed size.
-            auto socket = juce::Rectangle<float> ((float) kLampSize, (float) kLampSize)
-                              .withCentre (getLocalBounds().toFloat().getCentre())
-                              .reduced (0.5f);
-
-            // A socket first, then the lamp inside it. The socket is what keeps
-            // a bypassed pedal reading as a pedal whose light is out rather
-            // than as one with a hole where a light should be - and a chain
-            // with the last few effects off is mostly this case, so it has to
-            // still look like hardware.
-            if (neu::on())
+            ostheme::SectionScope scope (*this);
+            const auto track = getLocalBounds().toFloat().reduced (1.0f, 1.5f);
+            const auto ink = juce::Colour (osui::kHeadingText);
+            const auto colour = juce::Colour (accent_);
+            const auto surface = isOn() ? colour : juce::Colour (osui::kWidgetBg).overlaidWith (ink.withAlpha (0.10f));
+            const auto text = isOn() ? ostheme::inkOn (surface, juce::Colours::white) : ink;
+            g.setColour (surface);
+            g.fillRoundedRectangle (track, track.getHeight() * 0.5f);
+            if (over || down || hasKeyboardFocus (true))
             {
-                // The same two objects, lit the other way: the socket is pressed
-                // into the card and the lamp stands up out of it. That is what
-                // makes a row of these read as hardware rather than as discs
-                // printed on a surface. `insetDisc` and not `inset`: the lamp is
-                // round, so a rounded-square socket would let its light run out
-                // of the corners.
-                neu::insetDisc (g, socket, osui::kPageBg, 0.45f);
-
-                const auto lamp = socket.reduced (2.5f);
-                if (on_)
-                    neu::raisedDisc (g, lamp, accent_, 0.5f);
-                else
-                {
-                    g.setColour (osui::kWidgetBg);
-                    g.fillEllipse (lamp);
-                }
-                return;
+                g.setColour (ink.withAlpha (down ? 1.0f : 0.6f));
+                g.drawRoundedRectangle (track, track.getHeight() * 0.5f, 1.2f);
             }
-
-            g.setColour (osui::kPageBg.darker (0.45f));
-            g.fillEllipse (socket);
-            g.setColour (osui::kBody.withAlpha (0.40f));
-            g.drawEllipse (socket, 1.0f);
-
-            const auto lamp = socket.reduced (2.0f);
-            g.setColour (on_ ? accent_ : osui::kWidgetBg.brighter (0.18f));
-            g.fillEllipse (lamp);
-
-            if (on_)
-            {
-                // One highlight in the top left. It is the whole difference
-                // between a lit lamp and a flat coloured disc.
-                g.setColour (juce::Colours::white.withAlpha (0.38f));
-                g.fillEllipse (lamp.getX() + lamp.getWidth() * 0.20f,
-                               lamp.getY() + lamp.getHeight() * 0.16f,
-                               lamp.getWidth() * 0.32f,
-                               lamp.getHeight() * 0.32f);
-            }
-
-            g.setColour (on_ ? accent_.brighter (0.20f) : accent_.withAlpha (0.30f));
-            g.drawEllipse (lamp, 1.0f);
+            const auto knob = track.reduced (3.0f);
+            const float d = knob.getHeight();
+            g.setColour (text);
+            g.fillEllipse (isOn() ? knob.getRight() - d : knob.getX(), knob.getY(), d, d);
+            g.setFont (osui::valueFont (11.0f));
+            g.drawText (isOn() ? "ON" : "OFF", track.translated (isOn() ? -6.0f : 6.0f, 0),
+                        juce::Justification::centred, false);
         }
-
-        // Elliptical, because the component is wider than the lamp it draws:
-        // the four corners the widening added stay with the card. A press aimed
-        // at a pedal's upper corner is a press meant for the pedal, not for its
-        // lamp, and the card is where "select this" lives.
-        bool hitTest (int x, int y) override
-        {
-            const float rx = getWidth() * 0.5f;
-            const float ry = getHeight() * 0.5f;
-            const float dx = ((float) x + 0.5f - rx) / rx;
-            const float dy = ((float) y + 0.5f - ry) / ry;
-            return dx * dx + dy * dy <= 1.0f;
-        }
-
-        // One act with two callers: this component, and a double-click anywhere
-        // on the card (FxPedal::togglePower, from PedalStrip). It lives here
-        // rather than in FxPedal because `on_` is this component's own copy of
-        // the switch, and a second place that wrote the parameter would be a
-        // second thing that could get out of step with it.
-        void toggle()
-        {
-            on_ = ! on_;
-            proc_.setControlValue (name_, on_ ? 1.0f : 0.0f);
-            repaint();
-        }
-
-        void mouseDown (const juce::MouseEvent&) override { toggle(); }
 
     private:
+        void writePower (bool on)
+        {
+            proc_.setControlValue (name_, on ? 1.0f : 0.0f);
+            syncFromEngine();
+        }
         ErraSynthAudioProcessor& proc_;
         std::string name_;
         ostheme::ThemeColour accent_;
-        bool on_ = true;
     };
 
     // ---- the mix bar --------------------------------------------------------
@@ -874,6 +802,13 @@ namespace fxpedals
             apply (default_);
         }
 
+        void setPedalOn (bool on)
+        {
+            if (pedalOn_ == on) return;
+            pedalOn_ = on;
+            repaint();
+        }
+
         void paint (juce::Graphics& g) override
         {
             ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
@@ -893,12 +828,12 @@ namespace fxpedals
             // groove all stop at the same two columns.
             auto head = r.removeFromTop (kHeadH);
             g.setColour (osui::kBodyText);
-            g.setFont (osui::labelFont (9.5f));
+            g.setFont (osui::labelFont (10.5f));
             g.drawText ("MIX", head.removeFromLeft (24),
                         juce::Justification::centredLeft, false);
 
             g.setColour (osui::kHeadingText);
-            g.setFont (osui::valueFont (10.5f));
+            g.setFont (osui::valueFont (11.5f));
             g.drawText (readout(), head, juce::Justification::centredRight, false);
 
             const auto track = trackFor (r);
@@ -913,6 +848,9 @@ namespace fxpedals
             // right: 0 is dry, the whole track is wet. No centre line, because
             // there is nothing on this control that zero means.
             const float at = xFor ((float) value_);
+            const auto fillInk = pedalOn_ || railHot || grabbing_
+                               ? juce::Colour (accent_)
+                               : juce::Colour (osui::kBodyText).withMultipliedSaturation (0.25f);
 
             if (neu::on())
             {
@@ -926,7 +864,7 @@ namespace fxpedals
                 neu::inset (g, track, h * 0.5f, osui::kArcUnselect, 0.4f, neu::Corner::Pill);
                 if (at > track.getX() + 0.5f)
                 {
-                    g.setColour (accent_.withAlpha (railHot ? 1.0f : 0.85f));
+                    g.setColour (fillInk.withAlpha (railHot ? 1.0f : (pedalOn_ || grabbing_ ? 0.88f : 0.40f)));
                     g.fillRoundedRectangle (track.withRight (at).reduced (1.2f, 1.2f),
                                             (h - 2.4f) * 0.5f);
                 }
@@ -938,7 +876,7 @@ namespace fxpedals
 
                 if (at > track.getX() + 0.5f)
                 {
-                    g.setColour (accent_.withAlpha (railHot ? 0.95f : 0.80f));
+                    g.setColour (fillInk.withAlpha (railHot ? 0.95f : (pedalOn_ || grabbing_ ? 0.88f : 0.40f)));
                     g.fillRoundedRectangle (track.withRight (at), h * 0.5f);
                 }
             }
@@ -1034,7 +972,7 @@ namespace fxpedals
         }
 
     private:
-        static constexpr int kHeadH = 13;
+        static constexpr int kHeadH = 15;
 
         //  How far the bar's own ink stops from the cell's edge. It used to be
         //  1, which is inside the well's hairline rather than inside the well:
@@ -1391,6 +1329,7 @@ namespace fxpedals
         ErraSynthAudioProcessor& proc_;
         std::string name_;
         ostheme::ThemeColour accent_;
+        bool pedalOn_ = true;
         const vital::ValueDetails* details_ = nullptr;
         double min_ = 0.0, max_ = 1.0, default_ = 1.0;
         double value_ = 0.0, base_ = 0.0;
@@ -1587,20 +1526,8 @@ namespace fxpedals
 
         void applyNameColour()
         {
-            //  The name is the largest type on the page and the thing a chain is
-            //  read across, so it has to be legible in *both* states - and the
-            //  default preset has all ten effects off, which makes the off state
-            //  the one the page is actually seen in.
-            //
-            //  It was 0.45 of kBodyText, which lands on #a2aab6 over the plate's
-            //  #e2e7ef: 1.89:1, measured off the shipped build. That is under
-            //  even the 3:1 a *large* text is allowed, so the ten names read as
-            //  grey smudges - and since the plate is also what says "off", the
-            //  page's headline information was the least legible thing on it.
-            //  0.75 lands on 3.2:1: still clearly quieter than an effect that is
-            //  on (kHeadingText, 7.4:1), but a name you can read.
             name_.setColour (juce::Label::textColourId,
-                             on_ ? osui::kHeadingText : osui::kBodyText.withAlpha (0.75f));
+                             selected_ || on_ ? osui::kHeadingText : osui::kBodyText);
         }
 
         FxPedal (ErraSynthAudioProcessor& p, const fxpedals::PedalSpec& spec)
@@ -1619,7 +1546,7 @@ namespace fxpedals
             // is a heading, and "DIST" set at the same 10-11px as the "MIX" and
             // "DRIVE" captions underneath it is what made the strip read as ten
             // columns of small print rather than ten named pedals.
-            name_.setFont (osui::labelFont (16.0f));
+            name_.setFont (osui::valueFont (12.5f));
             name_.setMinimumHorizontalScale (0.5f);
             name_.setInterceptsMouseClicks (false, false);
             addAndMakeVisible (name_);
@@ -1677,7 +1604,7 @@ namespace fxpedals
             //  The label is an abbreviation; the gloss is what it stands for.
             //  See pedalGloss for why it is keyed by the engine name.
             setTooltip (juce::String (fxpedals::pedalGloss (spec.vitalName))
-                        + " - click to select, drag to reorder");
+                        + "\nClick to select. Drag to reorder. Double-click to switch on or off.");
 
             // The full grid starts hidden; the detail band turns on the cells of
             // whichever pedal is selected. Hidden cells are cheap - they are
@@ -1755,6 +1682,7 @@ namespace fxpedals
             if (s == selected_)
                 return;
             selected_ = s;
+            applyNameColour();
 
             // The band has just been handed this pedal's picture, and the tick
             // that fills it in is up to 50ms away. A curve that arrives blank
@@ -1775,13 +1703,9 @@ namespace fxpedals
             {
                 on_ = on;
 
-                // "Off" used to be setAlpha (0.55f) on the whole card. That is
-                // gone: it dimmed the picture and the mix bar along with the
-                // name, so a chain with several effects off read as a page that
-                // was grey rather than as effects that were off - and the whole
-                // point of a picture is that you can see which effect it is at a
-                // glance, dimmed or not. The state is said by the name plate
-                // now, which is where a pedal reads its own name anyway.
+                // Only mute the level fill. Readouts and modulation marks remain live.
+                if (mixBar_ != nullptr)
+                    mixBar_->setPedalOn (on);
                 applyNameColour();
                 repaint();
             }
@@ -1825,116 +1749,42 @@ namespace fxpedals
                         matrix (cell.comp, fn);
         }
 
+        void mouseEnter (const juce::MouseEvent&) override { repaint(); }
+        void mouseExit (const juce::MouseEvent&) override { repaint(); }
+
         void paint (juce::Graphics& g) override
         {
-            ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
-            // ---- neumorphic path --------------------------------------------
+            ostheme::SectionScope scope (*this);
+            const auto card = getLocalBounds().toFloat().reduced (neu::on() ? 2.0f : 0.75f);
+            const auto colour = juce::Colour (spec_.accent.base);
             if (neu::on())
             {
-                const auto card = getLocalBounds().toFloat().reduced (2.0f);
-                //  Ten cards at 0.8 shade with six layers while the selected
-                //  one gets seven - a difference of one layer is not a
-                //  difference you can see. At 1.0/1.15 the strip has one
-                //  consistent depth and selection is a step above it, which is
-                //  what the neu language uses instead of a border.
-                neu::raised (g, card, 6.0f, osui::kWidgetBg, selected_ ? 1.15f : 1.0f);
-
-                // The well the picture and the mix bar sit in. The recess is the
-                // whole reason ten boxes read as a board of pedals rather than as
-                // a table, so it is the one part of this card that has to stay a
-                // recess - pressed into the face rather than drawn on it.
+                neu::raised (g, card, 6.0f, osui::kWidgetBg, 1.0f);
                 if (! body_.isEmpty())
-                    neu::inset (g, body_.toFloat(), 4.0f, osui::kPageBg, 0.85f);
-
-                // The name plate, which is also the pedal's state readout.
-                if (! plate_.isEmpty())
-                {
-                    g.setColour (on_ ? spec_.accent.base.withAlpha (selected_ ? 0.34f : 0.24f)
-                                     : osui::kPageBg.withAlpha (0.85f));
-                    g.fillRoundedRectangle (plate_.toFloat(), 3.0f);
-
-                    // Selection is carried by the card standing *higher* and by
-                    // the accent on the name. A 2px ring was the first thing
-                    // tried here and it was the one mark in the whole skin that
-                    // read as a border - this style has no borders, and selection
-                    // is not the exception. A hairline *under a name* is the one
-                    // rule still allowed, because it reads as an underline rather
-                    // than as a box around something.
-                    if (selected_)
-                    {
-                        const auto plate = plate_.toFloat();
-                        g.setColour (spec_.accent.base.withAlpha (0.85f));
-                        g.fillRoundedRectangle (plate.reduced (plate.getWidth() * 0.28f, 0.0f)
-                                                     .withHeight (2.0f)
-                                                     .withY (plate.getBottom() - 2.0f), 1.0f);
-                    }
-                }
-                return;
+                    neu::inset (g, body_.toFloat(), 4.0f, osui::kPageBg, 0.75f);
             }
-
-            //  A card has to sit *above* the page. Measured off the shipped
-            //  build: kWidgetBg is #e8ecf4 and the page behind it is #e0e6ef,
-            //  which is 1.06:1 - ten cards at that step read as one field of
-            //  colour rather than as ten objects on a board. Lifting the face
-            //  toward white is the cheapest separator there is, and it is the
-            //  only one this style allows: flat draws no borders it did not
-            //  already draw, so depth has to come from value.
-            auto full = getLocalBounds().toFloat().reduced (0.5f);
-            g.setColour (osui::kWidgetBg.brighter (0.80f));
-            g.fillRoundedRectangle (full, 6.0f);
-
-            if (selected_)
+            else
             {
-                g.setColour (spec_.accent.base.withAlpha (0.10f));
-                g.fillRoundedRectangle (full, 6.0f);
+                g.setColour (osui::kWidgetBg.brighter (0.08f));
+                g.fillRoundedRectangle (card, 6.0f);
+                const juce::Colour page = osui::kPageBg;
+                g.setColour (page.getPerceivedBrightness() > 0.5f ? juce::Colour (osui::kTextBg) : page.darker (0.12f));
+                g.fillRoundedRectangle (body_.toFloat(), 4.0f);
             }
 
-            // The well the picture and the mix bar sit in. Ten equal cards in a
-            // row read as a table; ten boxes with a recessed face in them read
-            // as a board of pedals, and this recess is the whole of the
-            // difference. Drawn from the same rectangle resized() laid its two
-            // children into, so the face and the frame around it cannot drift
-            // apart.
-            if (! body_.isEmpty())
+            const auto grip = getLocalBounds().removeFromBottom (kGripH).toFloat();
+            g.setColour (isMouseOver() ? colour : osui::kBodyText.withAlpha (0.32f));
+            g.fillRoundedRectangle (grip.withSizeKeepingCentre (23.0f, 2.4f), 1.2f);
+
+            // The name plate identifies the editor target even when power is off.
+            const auto plate = plate_.toFloat();
+            if (selected_ || isMouseOver())
             {
-                const auto well = body_.toFloat();
-                g.setColour (osui::kPageBg.darker (0.30f));
-                g.fillRoundedRectangle (well, 4.0f);
-                g.setColour (osui::kBody.withAlpha (0.28f));
-                g.drawRoundedRectangle (well, 4.0f, 1.0f);
-
-                //  The pressed edge has to be *drawn*, not left to the fill.
-                //  Most of this rectangle is covered by the picture and the mix
-                //  bar, both of which paint their own backgrounds - so the
-                //  darker fill above survives only as a 6px sliver between
-                //  them, and the face reads flush with the card. A ring just
-                //  outside the boundary is the one part no child can cover,
-                //  and it is what makes the well a recess at a glance.
-                g.setColour (osui::kPageBg.darker (0.18f));
-                g.drawRoundedRectangle (well.expanded (1.0f), 5.0f, 1.5f);
+                g.setColour (colour.withAlpha (selected_ ? 0.12f : 0.06f));
+                g.fillRoundedRectangle (plate, 4.0f);
+                g.setColour (colour.withAlpha (selected_ ? 0.95f : 0.5f));
+                g.drawRoundedRectangle (card, 6.0f, selected_ ? 1.6f : 1.0f);
             }
-
-            // The name plate, which is now also the pedal's state readout -
-            // the card itself is no longer dimmed (see syncFromEngine). An
-            // effect that is on gets its own accent behind the name, one that
-            // is off gets the page showing through and a quieter name; the LED
-            // says the same thing a second time, in the one place a chain is
-            // read across. Painted here rather than by the label so the plate
-            // and the frame around it come from one rectangle.
-            if (! plate_.isEmpty())
-            {
-                g.setColour (on_ ? spec_.accent.base.withAlpha (0.22f)
-                                 : osui::kPageBg.darker (0.12f));
-                g.fillRoundedRectangle (plate_.toFloat(), 3.0f);
-            }
-
-            // An effect that is off is a quieter outline than one that is on,
-            // and one that is selected is loudest of all - the three states
-            // have to be told apart on a card whose only other mark is a 16px
-            // lamp.
-            g.setColour (spec_.accent.base.withAlpha (selected_ ? 0.95f
-                                                               : (on_ ? 0.35f : 0.14f)));
-            g.drawRoundedRectangle (full, 6.0f, selected_ ? 1.5f : 1.0f);
         }
 
         void resized() override
@@ -1945,12 +1795,9 @@ namespace fxpedals
                                      .withX (r.getCentreX() - kLedHitW / 2)
                                      .withY (kLedTop));
 
-            // The name plate, 24 of the card's 168. It carries the largest type
-            // on the page: "DRIVE" and "MIX" are 9-10px captions and this is the
-            // heading they sit under, so it has to out-weigh them - which it did
-            // not while both were 11px. 16px in a 20px plate leaves a pixel of
-            // slack; 17 is where the descenders start to clip.
-            plate_ = r.removeFromBottom (kNameH).reduced (3, 2);
+            // Keep the heading beside the switch and the MIX readout beside its rail.
+            r.removeFromTop (kWellTop);
+            plate_ = r.removeFromTop (kNameH).reduced (3, 1);
             name_.setBounds (plate_);
 
             // The largest type on the page, so it is also the one whose fit is
@@ -1961,18 +1808,8 @@ namespace fxpedals
             // It is the same rectangle paint() draws the well from, not a second
             // guess at it, so the face and the frame around it cannot drift
             // apart after a resize.
-            body_ = r.withTrimmedTop (kWellTop).reduced (kWellPad, 0);
+            body_ = r.withTrimmedBottom (kGripH).reduced (kWellPad, 0);
 
-            // The well, cut in two: the picture above, the mix below. 124 = 84
-            // + 6 + 34. The bar takes the bottom because it is the one control
-            // that has to be reachable without selecting the pedal first, and a
-            // hand aiming at a bar does not care how tall it is - while the
-            // picture is happy at whatever height is left over.
-            //
-            // All ten pedals are cut this way, the equalizer included. Its bar
-            // is a fixed 100% reading rather than a control, but the face is the
-            // same face - which is the point: a card that is cut differently is
-            // a card that looks like a different kind of thing.
             auto well = body_;
             if (! cardCells_.empty() && well.getHeight() > kMixH + kMixGap)
             {
@@ -1988,7 +1825,7 @@ namespace fxpedals
         // The card takes no presses of its own - PedalStrip listens in on it
         // (addMouseListener, below) to do the selecting and the reordering - so
         // this is the one gesture handed back, and it is handed back because
-        // the alternative is aiming at a 16px lamp in the top band. Forwards to
+        // the alternative is using the switch in the top band. Forwards to
         // the lamp rather than writing the parameter, so the double-click and
         // the lamp cannot disagree about what is on.
         void togglePower()
@@ -2023,30 +1860,20 @@ namespace fxpedals
         // ---- the pedal's own vertical budget ---------------------------------
         //  Stated once so resized() and paint() agree: the LED band on top,
         //  the control well in the middle, the name plate at the bottom.
-        //  16 rather than 14 because the lamp is the only mark a powered pedal
-        //  carries besides its plate, and at 14 it read as a dot. The top band
-        //  is kWellTop 20, so 3 + 16 = 19 still fits with a pixel to spare -
-        //  this is the ceiling, not a step on the way to a bigger one.
-        static constexpr int kLedSize   = 16;
-
-        //  ...and the lamp's own component is wider than the lamp. The band has
-        //  no height to give (above), so the extra target area is spent
-        //  sideways, where the card is empty: 28x16 is an ellipse ~1.75x the
-        //  area of the 16px circle a hand was aiming at before, with the lamp
-        //  itself unchanged. FxLed::hitTest cuts the corners off so a press
-        //  that overshoots upwards still belongs to the card.
-        static constexpr int kLedHitW   = 28;
-        static constexpr int kLedTop    = 3;    // LED centre sits in the top band
-        static constexpr int kWellTop   = 20;   // top of the inset face
+        static constexpr int kLedSize = 20;
+        static constexpr int kLedHitW = 56;
+        static constexpr int kLedTop = 1;
+        static constexpr int kWellTop = kLedSize + 2;
+        static constexpr int kGripH = 14; // Preserve the bottom drag target below the MIX rail.
         static constexpr int kWellPad   = 5;    // horizontal inset of the face
-        static constexpr int kNameH     = 24;   // the name plate
+        static constexpr int kNameH     = 21;   // the name plate
         //  The well is 89x124 and holds the picture above the mix bar. The bar's
         //  34 is not a preference: FxMixBar needs 13 for its caption and number
         //  and leaves the track 11, which is the thinnest a bar can be drawn and
         //  still be a target; the 6 between them is what keeps the accent fill
         //  from touching the curve above it.
         static constexpr int kMixH      = 34;
-        static constexpr int kMixGap    = 6;
+        static constexpr int kMixGap    = 4;
 
         // The pedal's one always-on control, built by hand rather than through
         // buildCell: the mix is a bar, not a dial, and a dial in a 34px strip
@@ -2069,6 +1896,8 @@ namespace fxpedals
                     return;
                 c = new FxMixBar (proc_, name, spec_.accent.base);
             }
+            cells_.add (c);
+            mixBar_ = c;
             cardCells_.push_back ({ c, c, -1, name != nullptr });
             addAndMakeVisible (c);
         }
@@ -2156,6 +1985,7 @@ namespace fxpedals
             else if (isSwitch (*d))
             {
                 auto* c = new SwitchCell (proc_, name, spec_.accent.base);
+                c->setDockOutline (true);
                 cell.comp = c;
                 cell.sync = c;
                 //  A switch's chip form says its state in words; see SwitchCell.
@@ -2393,14 +2223,9 @@ namespace fxpedals
         std::unique_ptr<EngineView> view_;         // the card's mini map
         std::unique_ptr<EngineView> detailView_;   // the band's, draggable
         juce::Label name_;
+        FxMixBar* mixBar_ = nullptr;  // owned by cells_
         juce::Rectangle<int> body_;    // the well, set in resized(), read in paint()
         juce::Rectangle<int> plate_;   // the name plate, same
-        // What the card shows besides the picture: the mix bar, on all ten -
-        // live on the nine that have a mix parameter, fixed on the equalizer. A
-        // vector rather than a single pointer so the two walks that fan out over
-        // a pedal's controls (drop hint, show-in-matrix) cover it without a
-        // special case; the fixed bar carries modulatable=false and is skipped
-        // by both.
         std::vector<Cell> cardCells_;
         std::vector<Cell> fullCells_;
         juce::OwnedArray<juce::Component> cells_;
@@ -2498,11 +2323,21 @@ namespace fxpedals
             //  One caret, not a chevron pair: closed it points at the drawer,
             //  open it points back at the picture.
             const float cx = r.getCentreX();
-            const float cy = r.getCentreY();
+            const bool labelled = r.getHeight() >= 85.0f;
+            const float cy = r.getCentreY() - (labelled ? 28.0f : 0.0f);
+            if (labelled)
+            {
+                juce::Graphics::ScopedSaveState save (g);
+                g.addTransform (juce::AffineTransform::rotation (-juce::MathConstants<float>::halfPi)
+                                    .translated (cx, r.getCentreY() + 8.0f));
+                g.setColour (osui::kHeadingText);
+                g.setFont (osui::valueFont (10.0f));
+                g.drawText (open_ ? "HIDE" : "PARAMS", -26, -8, 52, 16, juce::Justification::centred, false);
+            }
             const float d  = 4.0f;
 
             juce::Path p;
-            if (open_)
+            if (! open_)
             {
                 p.startNewSubPath (cx + 1.5f, cy - d);
                 p.lineTo (cx - d + 1.5f, cy);
@@ -2872,7 +2707,7 @@ namespace fxpedals
             repaint();
         }
 
-        //  A dial whose parameter nothing is reading right now gets half alpha
+        //  A dial whose parameter nothing is reading right now uses kDormantAlpha
         //  - the same language ParamPanel::applyAlpha uses for the same fact,
         //  and the reason both call osui::controlIsDead rather than each
         //  carrying a list. On this page the case that matters is the chorus's
@@ -2906,7 +2741,7 @@ namespace fxpedals
                     continue;
 
                 c.dead = dead;
-                c.comp->setAlpha (dead ? 0.5f : 1.0f);
+                c.comp->setAlpha (dead ? kDormantAlpha : 1.0f);
             }
 
             //  Which cells were retired, and for which parameter. The alpha is
@@ -3085,8 +2920,10 @@ namespace fxpedals
                     return;
                 }
 
-                auto drawer = area.removeFromRight (measureDrawer (area.getWidth()));
+                // The disclosure stays at the same edge across all drawer widths.
+                const int drawerWidth = measureDrawer (area.getWidth());
                 tab_.setBounds (area.removeFromRight (kDrawerTabW));
+                auto drawer = area.removeFromRight (drawerWidth);
 
                 if (view_ != nullptr)
                     view_->setBounds (area);
@@ -3355,23 +3192,15 @@ namespace fxpedals
             //  after. The pitch is fitted rather than fixed so a four-letter
             //  pedal (DIST, F.FX) does not float at the top of a five-letter
             //  column's spacing.
-            const int lines = juce::jmax (1, title_.length());
-            const int pitch = juce::jlimit (9, 15, (plate_.getHeight() - 6) / lines);
-            g.setFont (osui::labelFont ((float) juce::jmin (12, pitch - 2)));
-
-            int nameY = plate_.getCentreY() - (pitch * lines) / 2;
-            for (int i = 0; i < lines; ++i)
             {
-                g.drawText (juce::String::charToString (title_[i]),
-                            plate_.withTrimmedLeft (3).withY (nameY).withHeight (pitch),
-                            juce::Justification::centred, false);
-                nameY += pitch;
+                juce::Graphics::ScopedSaveState save (g);
+                g.addTransform (juce::AffineTransform::rotation (-juce::MathConstants<float>::halfPi)
+                                    .translated (plate_.getCentreX() + 1.5f, (float) plate_.getCentreY()));
+                g.setFont (osui::valueFont (12.0f));
+                g.drawFittedText (title_, -plate_.getHeight() / 2 + 4, -10,
+                                  plate_.getHeight() - 8, 20, juce::Justification::centred, 1);
             }
 
-            //  The group names, where the band is deep enough to have them. Ten
-            //  pixels, centred over the group's own columns, in the same grey an
-            //  off caption uses - a header is a label, not a control, and the
-            //  only thing it must not do is look clickable.
             if (headers_ && ! header_.isEmpty())
             {
                 g.setFont (osui::labelFont (10.0f));
@@ -3400,7 +3229,8 @@ namespace fxpedals
             if (usesDrawer_ && drawerOpen_)
             {
                 auto drawer = getLocalBounds().toFloat().reduced (2.0f);
-                drawer.setLeft ((float) tab_.getRight());
+                drawer.setRight ((float) tab_.getX());
+                drawer.setLeft ((float) (view_ != nullptr ? view_->getRight() : plate_.getRight()));
                 g.setColour (osui::kBody.withAlpha (0.06f));
                 g.fillRoundedRectangle (drawer, 5.0f);
             }
@@ -3567,6 +3397,11 @@ namespace fxpedals
                                         (int) chain.size());
             if (chain != chain_)
             {
+                // A preset or host edit may have moved the pressed slot.
+                // Never commit a drag against a different chain.
+                dragFrom_ = dragTo_ = -1;
+                dragging_ = false;
+                repaint();
                 chain_ = chain;
                 layoutPedals();
             }
@@ -3595,16 +3430,29 @@ namespace fxpedals
             auto full = getLocalBounds().toFloat();
             g.fillRect (full.getX() + 2.0f, 10.0f, full.getWidth() - 4.0f, 2.0f);
 
-            if (dragging_ && dragTo_ >= 0)
-            {
-                const auto* spec = &fxpedals::pedalSpecs()[(size_t) chain_[(size_t) dragFrom_]];
-                g.setColour (spec->accent.base);
-                const float mx = markerX ((float) dragTo_);
-                // The marker belongs to the face band: it says where in the
-                // chain the pedal lands, and the detail band is not the chain.
-                const int band = pedalBandH_ > 0 ? pedalBandH_ : getHeight();
-                g.fillRect (mx - 1.0f, 4.0f, 2.0f, (float) band - 8.0f);
-            }
+        }
+
+        void paintOverChildren (juce::Graphics& g) override
+        {
+            if (! dragging_ || dragFrom_ < 0 || dragTo_ < 0 || slots_.size() != chain_.size())
+                return;
+
+            ostheme::SectionScope scope (*this);
+            // Effect IDs use engine order, not the order of the UI spec list.
+            auto& source = pedalAt (chain_[(size_t) dragFrom_]);
+            const juce::Colour ink = source.accent();
+            const auto bounds = source.getBounds().toFloat().reduced (2.0f);
+            g.setColour (ink.withAlpha (0.12f));
+            g.fillRoundedRectangle (bounds, 5.0f);
+            g.setColour (ink);
+            g.drawRoundedRectangle (bounds, 5.0f, 2.0f);
+
+            if (dragTo_ == dragFrom_ || dragTo_ == dragFrom_ + 1) return;
+            const float x = markerX ((float) dragTo_);
+            const float bottom = (float) pedalBandH_ - 2.0f;
+            g.fillRoundedRectangle (x - 1.5f, 2.0f, 3.0f, bottom - 2.0f, 1.5f);
+            for (const float y : { 5.0f, bottom - 3.0f })
+                g.fillEllipse (x - 3.0f, y - 3.0f, 6.0f, 6.0f);
         }
 
         void mouseDown (const juce::MouseEvent& e) override
@@ -3668,8 +3516,14 @@ namespace fxpedals
             // slot actually holds. Handing the slot to pedalAt (which wants an
             // effect index) selected the wrong pedal the moment the chain had
             // been reordered - the reported "click a pedal, another one opens".
+            if (dragging_)
+            {
+                // The engine may have changed since the last UI timer tick.
+                syncFromEngine();
+                if (dragFrom_ < 0) return;
+            }
             FxPedal& ped = pedalAt (chain_[(size_t) dragFrom_]);
-            if (dragging_ && dragTo_ >= 0 && dragTo_ != dragFrom_)
+            if (dragging_ && dragTo_ >= 0 && dragTo_ != dragFrom_ && dragTo_ != dragFrom_ + 1)
             {
                 movePedal (dragFrom_, dragTo_);
             }
@@ -3754,7 +3608,7 @@ namespace fxpedals
             const int n = (int) chain_.size();
             if (n == 0)
                 return;
-            const int gap = 5;
+            const int gap = 7;
             const int pad = 4;
             const int taken = pad * 2 + gap * (n - 1);
             const int pedalW = juce::jmax (kPedalW, (getWidth() - taken) / n);
@@ -3831,8 +3685,8 @@ namespace fxpedals
         float markerX (float m) const
         {
             if (m >= (int) chain_.size())
-                return slots_.back().x + slots_.back().w + 2.5f;
-            return slots_[(size_t) m].x - 2.5f;
+                return slots_.back().x + slots_.back().w + 1.0f;
+            return slots_[(size_t) m].x - (m == 0.0f ? 1.0f : 3.5f);
         }
 
         void movePedal (int from, int marker)

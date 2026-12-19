@@ -175,6 +175,7 @@ def main():
         run(build / "ErraReliabilityTest.exe")
         run(probe, "--frame-editor")
         run(probe, "--wave-chain")
+        run(probe, "--fx-editor")
         for test in ("agent_shutdown_test", "isolated_analysis_test", "complex_analysis_test",
                      "harmonic_cutoff_test", "wave_endpoint_test", "frame_blend_test"):
             run(*python, f"tools/{test}.py", probe)

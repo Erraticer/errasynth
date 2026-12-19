@@ -121,14 +121,14 @@ namespace osui
                 : source_ (std::move (source)), label_ (std::move (label)), accent_ (accent)
             {
                 setMouseCursor (juce::MouseCursor::DraggingHandCursor);
-                setTooltip (label_ + "   click to edit it, drag onto any control to modulate");
+                setTooltip (moddrag::sourceLabel (source_) + " - Click to edit, drag to a parameter to modulate");
 #if ERRA_FX_ONLY
                 //  Same fact as the ENV curve's caption, said in full where there
                 //  is room for it: in an effect the envelope is driven by notes
                 //  the host forwards, so "I dragged it and nothing moved" is the
                 //  expected answer until a key is pressed.
                 if (moddrag::familyOf (source_) == "ENV")
-                    setTooltip (label_ + "   needs MIDI notes from the host - "
+                    setTooltip (moddrag::sourceLabel (source_) + "   needs MIDI notes from the host - "
                                          "drag it onto a control, then play a note");
 #endif
             }
@@ -159,6 +159,9 @@ namespace osui
             // into "these are the candidates" for its duration.
             std::function<void (const std::string&)> onPick;
             std::function<void (const std::string&)> onDragChanged;
+
+            void mouseEnter (const juce::MouseEvent&) override { repaint(); }
+            void mouseExit (const juce::MouseEvent&) override { repaint(); }
 
             void mouseDown (const juce::MouseEvent&) override
             {
@@ -230,52 +233,22 @@ namespace osui
                 ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
                 auto r = getLocalBounds().toFloat().reduced (0.5f);
                 const bool used = count_ > 0;
-                const bool neuOn = neu::on();
-
-                // The selected member keeps its family's colour in both skins.
-                // What changes in neu is what that colour *is*: a surface stand-
-                // ing proud of the block rather than a box painted onto it, with
-                // the unselected ones as grooves. Which is also the reading the
-                // strip wants, because "which member am I looking at" is the one
-                // question it is answering.
-                if (neuOn)
+                const bool hot = isMouseOver();
+                const auto colour = juce::Colour (accent_);
+                g.setColour (selected_ ? colour : (hot || used ? colour.withAlpha (hot ? 0.16f : 0.10f)
+                                                               : osui::kTextBg.withAlpha (0.55f)));
+                g.fillRoundedRectangle (r, 3.0f);
+                // A short underline means this source already has a destination.
+                if (used && ! selected_)
                 {
-                    if (selected_)
-                        neu::raised (g, r, 3.0f, accent_.withAlpha (0.92f), 0.45f);
-                    else
-                        neu::inset (g, r, 3.0f, osui::kTextBg.withAlpha (used ? 0.90f : 0.55f), 0.35f);
+                    g.setColour (colour);
+                    g.fillRoundedRectangle (r.withSizeKeepingCentre (r.getWidth() * 0.56f, 2.0f)
+                                             .withY (r.getBottom() - 2.0f), 1.0f);
                 }
-                else
-                {
-                    g.setColour (selected_ ? accent_.withAlpha (0.88f)
-                                           : osui::kTextBg.withAlpha (used ? 0.95f : 0.62f));
-                    g.fillRoundedRectangle (r, 3.0f);
-                }
-
-                // A raised accent wants light text on it and a flat one has
-                // always taken dark - but which one *reads* is a fact about the
-                // accent, not about the style: a pale family colour under white
-                // text is illegible either way. inkOn keeps the preferred end
-                // while it still reads (3:1), so on the shipped skin this paints
-                // exactly the colour it painted before and only moves when a
-                // skin has turned the accent too pale to hold white.
-                g.setColour (selected_ ? ostheme::inkOn (accent_,
-                                                        neuOn ? juce::Colours::white
-                                                              : juce::Colours::black,
-                                                        neuOn ? 0.96f : 0.85f)
-                                       : (used ? osui::kBodyText : osui::kOffText));
-                g.setFont (osui::uifont::font (osui::metrics::kFontCaption, ((int) (selected_ ? juce::Font::bold : juce::Font::plain) != 0)));
+                g.setColour (selected_ ? ostheme::inkOn (colour, juce::Colours::white)
+                                       : (used || hot ? osui::kHeadingText : osui::kBodyText));
+                g.setFont (selected_ || used ? osui::valueFont (10.0f) : osui::labelFont (10.0f));
                 g.drawText (label_, getLocalBounds(), juce::Justification::centred, false);
-
-                // A source that is driving something keeps a hairline of its
-                // family's colour whether or not it is the selected one: a tab
-                // strip is a list of what is in use, and a count badge does not
-                // fit in 39px.
-                if (! selected_)
-                {
-                    g.setColour (accent_.withAlpha (used ? 0.85f : 0.22f));
-                    g.fillRoundedRectangle (r.withHeight (2.0f), 1.0f);
-                }
             }
         };
 
@@ -292,83 +265,151 @@ namespace osui
                         ostheme::ThemeColour accent, bool withKnob)
                 : SourceChip (std::move (source), std::move (label), accent)
             {
-                if (! withKnob || osui::viewsDisabled())
-                    return;
-
-                knob_ = std::make_unique<ControlKnob> (proc, source_, accent_, accent_);
-                knob_->setCompact (true);
-                addAndMakeVisible (*knob_);
+                const auto title = fullName();
+                setTooltip (title + "\nDrag to a parameter to modulate.");
+                if (withKnob && ! osui::viewsDisabled())
+                {
+                    knob_ = std::make_unique<MacroKnob> (proc, source_, accent_, accent_);
+                    knob_->setCompact (true);
+                    knob_->setTooltip (title + "\nDrag or scroll to adjust.");
+                    addAndMakeVisible (*knob_);
+                }
             }
 
             void syncKnob()
             {
                 if (knob_ != nullptr)
+                {
                     knob_->syncFromEngine();
+                    knob_->refreshReading();
+                }
             }
 
             void resized() override
             {
                 if (knob_ != nullptr)
-                    knob_->setBounds (getLocalBounds().removeFromRight (30).reduced (1, 2));
+                {
+                    // Keep the dial beside its label even when the count changes.
+                    const int x = juce::jmin (61, getWidth() - 50);
+                    knob_->setBounds (x, 0, 30, getHeight());
+                }
             }
 
             void paint (juce::Graphics& g) override
             {
-                ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
+                ostheme::SectionScope sectionScope (*this);
                 auto r = getLocalBounds().toFloat().reduced (0.5f);
                 const bool used = count_ > 0;
-                const bool neuOn = neu::on();
-
-                if (neuOn)
-                {
-                    // A chip is draggable, so it is raised - a groove would say
-                    // "something goes in here", and what goes in here is a
-                    // modulation drag coming *out*.
-                    neu::raised (g, r, 3.0f, osui::kTextBg.withAlpha (used ? 0.95f : 0.72f), 0.5f);
-                }
+                const bool hot = isMouseOver (true);
+                const auto fill = kTextBg.withAlpha (0.72f);
+                if (neu::on())
+                    neu::raised (g, r, 3.0f, fill, 0.5f);
                 else
                 {
-                    g.setColour (osui::kTextBg.withAlpha (used ? 0.95f : 0.7f));
+                    g.setColour (fill);
                     g.fillRoundedRectangle (r, 3.0f);
-
-                    g.setColour (accent_.withAlpha (used ? 0.9f : 0.3f));
-                    g.fillRoundedRectangle (r.withWidth (2.0f), 1.0f);
+                }
+                if (used || hot)
+                {
+                    g.setColour (accent_.withAlpha (hot ? 0.18f : 0.11f));
+                    g.fillRoundedRectangle (r, 3.0f);
                 }
 
-                // In use is said with a dot in neu and with the flat skin's 2px
-                // left stripe before it. The stripe cannot survive here - a
-                // stripe along an edge is a border, and this skin has no borders
-                // - so the family's colour becomes a mark beside the name, which
-                // is also the shape the reference gives a section's identity.
-                if (neuOn)
+                auto text = getLocalBounds().reduced (3, 0);
+                if (used)
                 {
-                    g.setColour (accent_.withAlpha (used ? 0.95f : 0.38f));
-                    g.fillEllipse (r.getX() + 4.0f, r.getCentreY() - 2.5f, 5.0f, 5.0f);
-                }
-
-                g.setColour (used ? osui::kBodyText : osui::kOffText);
-                g.setFont (osui::uifont::font (osui::metrics::kFontTiny, true));
-                auto text = getLocalBounds().withTrimmedLeft (neuOn ? 12 : 6);
-                if (knob_ != nullptr)
-                    text = text.withTrimmedRight (32);
-                else if (used)
-                    text = text.withTrimmedRight (20);
-                g.drawText (label_, text, juce::Justification::centredLeft, false);
-
-                if (knob_ == nullptr && used)
-                {
-                    auto badge = juce::Rectangle<float> ((float) getWidth() - 18.0f, 5.0f,
-                                                         13.0f, (float) juce::jmax (1, getHeight() - 10));
-                    g.setColour (accent_.withAlpha (0.9f));
-                    g.fillRoundedRectangle (badge, 2.0f);
-                    g.setColour (juce::Colours::black.withAlpha (0.8f));
-                    g.setFont (osui::labelFont (8.5f));
+                    auto badge = text.removeFromRight (17).withSizeKeepingCentre (17, 16);
+                    g.setColour (accent_);
+                    g.fillRoundedRectangle (badge.toFloat(), 3.0f);
+                    g.setColour (ostheme::inkOn (accent_, juce::Colours::white));
+                    g.setFont (valueFont (10.0f));
                     g.drawText (juce::String (count_), badge, juce::Justification::centred, false);
                 }
+
+                if (knob_ != nullptr) text.setRight (knob_->getX());
+                g.setColour (used || hot ? kHeadingText : kBodyText);
+                g.setFont (valueFont (knob_ != nullptr ? 11.5f : 10.5f));
+                g.drawText (knob_ != nullptr && text.getWidth() >= 52 ? fullName() : label_,
+                            text, juce::Justification::centred, false);
             }
 
         private:
-            std::unique_ptr<ControlKnob> knob_;
+            juce::String fullName() const
+            {
+                if (source_ == "mod_wheel") return "Mod Wheel";
+                if (source_ == "pitch_wheel") return "Pitch Wheel";
+                if (source_ == "aftertouch") return "Aftertouch";
+                if (source_ == "velocity") return "Velocity";
+                if (source_ == "note_in_octave") return "Note in Octave";
+                return moddrag::sourceLabel (source_);
+            }
+
+            // A macro is a bare slider, so it has no KnobCell to own the readout.
+            struct MacroKnob final : ControlKnob
+            {
+                using ControlKnob::ControlKnob;
+
+                void refreshReading()
+                {
+                    if (held || (hover && isShowing()))
+                        if (auto* bubble = findValueBubble (*this))
+                            bubble->showFor (*this, moddrag::sourceLabel (paramName()), readoutTextFor (100), accent());
+                }
+
+                void mouseEnter (const juce::MouseEvent& e) override
+                {
+                    ControlKnob::mouseEnter (e);
+                    hover = true;
+                    refreshReading();
+                }
+
+                void mouseExit (const juce::MouseEvent& e) override
+                {
+                    ControlKnob::mouseExit (e);
+                    hover = false;
+                    if (! held)
+                        if (auto* bubble = findValueBubble (*this)) bubble->hideFor (*this);
+                }
+
+                void mouseDown (const juce::MouseEvent& e) override
+                {
+                    ControlKnob::mouseDown (e);
+                    if (! e.mods.isLeftButtonDown()) return;
+                    held = true;
+                    if (auto* bubble = findValueBubble (*this)) bubble->beginHold (*this);
+                    refreshReading();
+                }
+
+                void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override
+                {
+                    ControlKnob::mouseWheelMove (e, wheel);
+                    refreshReading();
+                }
+
+                void mouseDrag (const juce::MouseEvent& e) override
+                {
+                    ControlKnob::mouseDrag (e);
+                    refreshReading();
+                }
+
+                void mouseUp (const juce::MouseEvent& e) override
+                {
+                    ControlKnob::mouseUp (e);
+                    if (! held) return;
+                    held = false;
+                    hover = getLocalBounds().contains (e.getPosition());
+                    if (auto* bubble = findValueBubble (*this))
+                    {
+                        bubble->endHold();
+                        if (! hover) bubble->hideFor (*this);
+                    }
+                    refreshReading();
+                }
+
+                bool hover = false, held = false;
+            };
+
+            std::unique_ptr<MacroKnob> knob_;
         };
 
         // ---- the LFO's interpolation switch ------------------------------------
@@ -402,15 +443,12 @@ namespace osui
             {
                 ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
                 const bool on = isOn != nullptr && isOn();
-                auto box = getLocalBounds().toFloat().reduced (1.0f, 2.0f);
-
-                g.setColour (on ? accent_.withAlpha (0.20f) : osui::kTextBg);
-                g.fillRoundedRectangle (box, 2.5f);
-                g.setColour ((on ? accent_ : juce::Colour (osui::kBody))
-                                 .withAlpha (on ? 0.95f : (hover_ ? 0.60f : 0.42f)));
-                g.drawRoundedRectangle (box, 2.5f, 1.0f);
-
-                const auto curve = box.reduced (4.0f, 2.5f);
+                const auto box = getLocalBounds().toFloat().reduced (0.5f);
+                g.setColour (on || hover_ ? accent_.withAlpha (on ? 0.18f : 0.10f)
+                                          : osui::kTextBg.withAlpha (0.55f));
+                g.fillRoundedRectangle (box, 3.0f);
+                g.setColour (on || hover_ ? accent_ : juce::Colour (osui::kBodyText));
+                const auto curve = box.reduced (5.0f, 4.0f);
                 constexpr int kSteps = 18;
                 juce::Path p;
                 for (int i = 0; i <= kSteps; ++i)

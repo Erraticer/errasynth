@@ -1,0 +1,111 @@
+{
+  "format": "erratheme",
+  "version": 1,
+  "revision": 1,
+  "name": "Porcelain",
+  "author": "ErraSynth",
+  "description": "Low-shadow light surfaces, ink labels and cobalt controls.",
+  "palette": {
+    "background": "#dce1e7",
+    "widgetBg": "#f4f6f8",
+    "headingBg": "#e4eaf0",
+    "body": "#bbc5cf",
+    "bodyText": "#354456",
+    "headingText": "#152537",
+    "border": "#33121b23",
+    "textBg": "#e5eaf0",
+    "rotaryBody": "#f9fbfc",
+    "rotaryBorder": "#b4bfcc",
+    "hand": "#243648",
+    "arcUnselect": "#c6d1dc"
+  },
+  "editor": {
+    "pageBg": "#d8dfe6",
+    "offText": "#526173",
+    "danger": "#b62c32",
+    "fieldBg": "#e8eef3",
+    "fieldBgDeep": "#d5dde7",
+    "plotBg": "#f4f7fa",
+    "cardBg": "#ffffff",
+    "minor": "#825119",
+    "warning": "#984310",
+    "remove": "#b62c32",
+    "keyWhite": "#f9fafb",
+    "keyBlack": "#273648",
+    "keyLabel": "#425066"
+  },
+  "accents": {
+    "osc": [
+      "#2764bf",
+      "#467bdb"
+    ],
+    "env": [
+      "#147966",
+      "#249578"
+    ],
+    "filter": [
+      "#b06116",
+      "#c67b2b"
+    ],
+    "fx": [
+      "#855ca6",
+      "#9675bd"
+    ],
+    "reverb": [
+      "#5558a6",
+      "#717ac4"
+    ],
+    "delay": [
+      "#a74673",
+      "#bf608a"
+    ],
+    "voice": [
+      "#635296",
+      "#826baf"
+    ],
+    "lfo": [
+      "#156f91",
+      "#3487a7"
+    ],
+    "random": [
+      "#4e752c",
+      "#709445"
+    ],
+    "matrix": [
+      "#854f8d",
+      "#a76aad"
+    ],
+    "distort": [
+      "#b34031",
+      "#d05e46"
+    ],
+    "eq": [
+      "#186d6c",
+      "#218989"
+    ],
+    "comp": [
+      "#416379",
+      "#648399"
+    ],
+    "chorus": [
+      "#36794a",
+      "#479964"
+    ],
+    "phaser": [
+      "#784b91",
+      "#9868af"
+    ],
+    "shift": [
+      "#266aa6",
+      "#438dcb"
+    ],
+    "engine": [
+      "#3d6383",
+      "#6285a2"
+    ]
+  },
+  "style": {
+    "shape": "flat",
+    "font": "lato"
+  }
+}

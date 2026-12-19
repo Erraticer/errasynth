@@ -469,6 +469,13 @@ namespace moddrag
                 return;
             }
 
+            if (existingSlot (source.toStdString(), dest) > 0)
+            {
+                clearIncoming();
+                trace ("  dropped    unchanged " + source + " -> " + juce::String (dest));
+                return;
+            }
+
             // How deep it lands is the base unless the hand kept travelling
             // after the source arrived; then it is what that travel asked for.
             // See kAmountArmPixels.
@@ -518,9 +525,19 @@ namespace moddrag
             if (dest.empty() || ! proc_.isModulationDestination (dest))
                 return 0;
 
+            // Re-dropping an existing route must not initialise its slot again.
+            if (const int existing = existingSlot (source, dest); existing > 0)
+                return existing;
+
+            // Flush the preceding edit. connectModulation records the topology
+            // immediately, so fold the initial slot values into that same entry.
+            proc_.beginUndoGesture();
             const int slot = proc_.connectModulation (source, dest);
             if (slot <= 0)
+            {
+                proc_.endUndoGesture();
                 return 0;
+            }
 
             const std::string slotName = "modulation_" + std::to_string (slot);
 
@@ -538,6 +555,8 @@ namespace moddrag
             // place to make it is the control's own menu, not a side effect of
             // having dragged something onto it.
             proc_.setControlValue (slotName + "_bipolar", 0.0f);
+            proc_.absorbUndoTop();
+            proc_.endUndoGesture();
             return slot;
         }
 
@@ -799,6 +818,11 @@ namespace moddrag
     private:
         bool isDestination() { return proc_.isModulationDestination (paramName_); }
 
+        int existingSlot (const std::string& source, const std::string& dest) const
+        {
+            return proc_.engine().getConnectionIndex (source, dest) + 1;
+        }
+
         // ---- the drag in the air over this control --------------------------
         void beginIncoming (const SourceDetails& d)
         {
@@ -806,6 +830,9 @@ namespace moddrag
             if (source.isEmpty() || ! isDestination())
                 return;
 
+            // The existing ring already shows exactly what will survive the drop.
+            if (existingSlot (source.toStdString(), paramName_) > 0)
+                return;
             incoming_ = true;
             incomingSource_ = source.toStdString();
             incomingBase_ = defaultAmountFor();
@@ -1044,10 +1071,6 @@ namespace moddrag
     // 22 admits the 23 tier and still refuses the 15 one.
     static constexpr float kCollarMinDialSize = 22.0f;
 
-    // Where the grabbable part of the collar starts, as a fraction of the way in
-    // from its outer edge. See collarGrabInner.
-    static constexpr float kCollarGrabInnerFraction = 0.25f;
-
     // How far off a band a press may land and still count as aimed at it -
     // held as a length along the ring, not as an angle.
     //
@@ -1077,19 +1100,16 @@ namespace moddrag
                              kCollarAimArcPixels / bandRadius);
     }
 
-    // How far inside the collar a press may land and still be a grab.
-    //
-    // Biased outward, because the hand comes at a ring from outside it. The
-    // innermost quarter of the band is skipped, and that is a bigger deal than
-    // the pixel count suggests: hub is 0.78 of the body, so the collar covers
-    // 1 - 0.78^2, about 39% of a dial's *area*, and every one of those square
-    // pixels is a press that deepens the modulation instead of turning the
-    // knob. Trimming the quarters that are furthest from where the hand aims is
-    // the only budget available - the band itself has to stay covered, or
-    // pressing on the band drawn right there would fall through to the dial.
+    // Give both sides of the fine stroke some tolerance while reserving
+    // the central two thirds of the radius for base-value editing.
     inline float collarGrabInner (const CollarGeometry& c)
     {
-        return c.hub + (c.rim - c.hub) * kCollarGrabInnerFraction;
+        return juce::jmax (c.body * 0.66f, c.hub - 1.5f);
+    }
+
+    inline float collarGrabOuter (const CollarGeometry& c)
+    {
+        return juce::jmin (c.size * 0.5f, c.body + 1.5f);
     }
 
     // Where each band sits across the collar. Outermost first, so a band's index
@@ -1175,10 +1195,46 @@ namespace moddrag
     //  Nothing is drawn at all when there is no connection. That matters: this
     //  is the only thing on the control that comes and goes, so a quiet empty
     //  band left behind would read as a connection that had been switched off.
+    inline juce::String depthText (double amount)
+    {
+        return (amount > 0.0 ? "+" : "") + juce::String (amount * 100.0, 1) + "%";
+    }
+
+    inline int bandAtPoint (const std::vector<ModConnection>& links, double anchor,
+                            juce::Rectangle<float> track, juce::Point<float> p)
+    {
+        if (! track.contains (p) || track.getWidth() <= 2.0f) return -1;
+        const float at = (p.x - track.getX()) / track.getWidth();
+        const float row = (p.y - track.getY()) / track.getHeight();
+        const int count = (int) std::count_if (links.begin(), links.end(),
+                                               [] (const auto& c) { return ! c.bypassed; });
+        int lane = 0, best = -1;
+        float distance = 2.0f;
+        for (int i = 0; i < (int) links.size(); ++i)
+        {
+            const auto& c = links[(size_t) i];
+            if (c.bypassed) continue;
+            const auto ring = makeModRing (c.colour, anchor, c.amount, c.bipolar, false);
+            const float d = std::abs (row - (lane++ + 0.5f) / count);
+            if (at >= juce::jmin (ring.from, ring.to) - 0.02f
+                && at <= juce::jmax (ring.from, ring.to) + 0.02f && d < distance)
+            {
+                best = i;
+                distance = d;
+            }
+        }
+        return best;
+    }
+
     inline void paintModBands (juce::Graphics& g, juce::Rectangle<float> track,
                                const std::vector<ModConnection>& connections,
                                double anchor01)
     {
+        const int count = (int) std::count_if (connections.begin(), connections.end(),
+                                               [] (const auto& c) { return ! c.bypassed; });
+        if (count == 0) return;
+        const float height = track.getHeight() / count;
+        int lane = 0;
         for (const auto& c : connections)
         {
             if (c.bypassed)
@@ -1190,8 +1246,8 @@ namespace moddrag
 
             g.setColour (c.colour.withAlpha (0.30f));
             g.fillRoundedRectangle (juce::Rectangle<float> (
-                juce::jmin (x0, x1), track.getY(),
-                juce::jmax (2.0f, std::abs (x1 - x0)), track.getHeight()), 1.5f);
+                juce::jmin (x0, x1), track.getY() + lane++ * height,
+                juce::jmax (2.0f, std::abs (x1 - x0)), height), 1.5f);
         }
     }
 

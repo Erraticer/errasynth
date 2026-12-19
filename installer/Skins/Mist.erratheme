@@ -1,0 +1,117 @@
+{
+  "format": "erratheme",
+  "version": 1,
+  "revision": 1,
+  "name": "Mist",
+  "author": "ErraSynth",
+  "description": "Soft neutral surfaces with shallow relief, blue teal controls and ink labels.",
+  "palette": {
+    "background": "#e3ebed",
+    "widgetBg": "#f1f6f7",
+    "headingBg": "#d4e0e4",
+    "body": "#a9bbc2",
+    "bodyText": "#354854",
+    "headingText": "#172e3b",
+    "border": "#33121b23",
+    "textBg": "#dfe9ec",
+    "rotaryBody": "#f2f7f8",
+    "rotaryBorder": "#b4bfcc",
+    "hand": "#264250",
+    "arcUnselect": "#bfced4"
+  },
+  "editor": {
+    "pageBg": "#e3ebed",
+    "offText": "#4c6069",
+    "danger": "#b62c32",
+    "fieldBg": "#dce7e9",
+    "fieldBgDeep": "#d4e2e6",
+    "plotBg": "#edf4f5",
+    "cardBg": "#f7fbfc",
+    "minor": "#825119",
+    "warning": "#984310",
+    "remove": "#b62c32",
+    "keyWhite": "#f9fafb",
+    "keyBlack": "#273a44",
+    "keyLabel": "#425066"
+  },
+  "accents": {
+    "osc": [
+      "#087884",
+      "#1896a1"
+    ],
+    "env": [
+      "#14755a",
+      "#29896e"
+    ],
+    "filter": [
+      "#a45717",
+      "#b56819"
+    ],
+    "fx": [
+      "#855ca6",
+      "#9675bd"
+    ],
+    "reverb": [
+      "#5558a6",
+      "#717ac4"
+    ],
+    "delay": [
+      "#a74673",
+      "#bf608a"
+    ],
+    "voice": [
+      "#635296",
+      "#826baf"
+    ],
+    "lfo": [
+      "#336bb2",
+      "#5485c5"
+    ],
+    "random": [
+      "#57752a",
+      "#719342"
+    ],
+    "matrix": [
+      "#854f8d",
+      "#a76aad"
+    ],
+    "distort": [
+      "#b34031",
+      "#d05e46"
+    ],
+    "eq": [
+      "#186d6c",
+      "#218989"
+    ],
+    "comp": [
+      "#416379",
+      "#648399"
+    ],
+    "chorus": [
+      "#36794a",
+      "#479964"
+    ],
+    "phaser": [
+      "#784b91",
+      "#9868af"
+    ],
+    "shift": [
+      "#266aa6",
+      "#438dcb"
+    ],
+    "engine": [
+      "#3d6383",
+      "#6285a2"
+    ]
+  },
+  "style": {
+    "shape": "neu",
+    "radius": 7,
+    "shadow": 4,
+    "depth": 1.55,
+    "lightBias": 0.8,
+    "light": "#ffffff",
+    "dark": "#acbac4",
+    "font": "misans"
+  }
+}

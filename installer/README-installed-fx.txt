@@ -81,3 +81,5 @@ listed in licences\. See:
   SOURCE.md               where the source for this exact build comes from
 Distributing this folder means distributing those licences with it - leave the
 licences\ folder where it is.
+
+Select a theme from SKIN. If Mist, Porcelain or Graphite is missing, copy the missing themes from the installation Skins folder to your ErraSynth skins folder.

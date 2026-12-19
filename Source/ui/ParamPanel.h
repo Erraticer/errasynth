@@ -254,6 +254,9 @@ namespace osui
                 return;
 
             dimmed_ = on;
+            for (auto* cell : cells_)
+                if (auto* sw = dynamic_cast<SwitchCell*> (cell))
+                    sw->setDockOutline (on);
             applyAlpha();
         }
 
@@ -508,11 +511,22 @@ namespace osui
                 const int cellW = block.getWidth() / juce::jmax (1, cols[i]);
                 const int cellH = juce::jmax (1, block.getHeight() / gridRows_[i]);
 
+                // The extra FINE dial in LFO Keytrack mode leaves the trigger
+                // menu too narrow for Sustain Envelope. Take its extra width
+                // equally from the two small dials at the end of this row.
+                const auto* first = row.comps.empty() ? nullptr : dynamic_cast<ChoiceCell*> (row.comps.front());
+                const bool keytrackRow = compact_ && cols[i] == 5 && row.comps.size() == 5 && first
+                                       && juce::String (first->destination()).endsWith ("_sync_type");
+                const int spare = keytrackRow ? juce::jlimit (0, 9, (90 - cellW + 1) / 2) : 0;
+                int x = block.getX();
                 for (size_t c = 0; c < row.comps.size(); ++c)
-                    row.comps[c]->setBounds (block.getX() + (int) (c % (size_t) cols[i]) * cellW,
-                                             block.getY() + (int) (c / (size_t) cols[i]) * cellH,
-                                             cellW, cellH);
-
+                {
+                    if (c % (size_t) cols[i] == 0) x = block.getX();
+                    const int width = cellW + (c == 0 ? spare * 2 : c >= 3 ? -spare : 0);
+                    row.comps[c]->setBounds (x, block.getY() + (int) (c / (size_t) cols[i]) * cellH,
+                                             width, cellH);
+                    x += width;
+                }
                 y = block.getBottom();
                 dividers_.push_back (y - 1);
             }
@@ -704,18 +718,13 @@ namespace osui
                 const bool mode = dynamic_cast<SwitchCell*> (c) != nullptr
                                || dynamic_cast<ChoiceCell*> (c) != nullptr;
 
-                float a = dimmed_ ? (mode ? 1.0f : 0.5f)
-                                  : (moduleOn_ ? 1.0f : 0.42f);
-
-                //  A control nothing is reading right now (see controlIsDead):
-                //  half of whatever it would otherwise be. It stays reachable -
-                //  the mode above it may switch it back on - but it stops
-                //  looking like a control that will do something. This is the
-                //  third use of one alpha language, and the same one: "not the
-                //  half you are working in".
+                // Active secondary dials should stay clearer than bypassed modules.
+                constexpr float dockDialAlpha = 0.86f;
+                float a = dimmed_ ? (mode ? 1.0f : dockDialAlpha)
+                                  : (moduleOn_ ? 1.0f : kModuleOffAlpha);
                 if (i < (int) cellNames_.size()
                     && controlIsDead (proc_, cellNames_[(size_t) i]))
-                    a *= 0.5f;
+                    a = kDormantAlpha;
 
                 c->setAlpha (a);
             }
