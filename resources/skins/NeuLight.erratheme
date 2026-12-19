@@ -1,7 +1,7 @@
 {
   "format": "erratheme",
   "version": 1,
-  "revision": 2,
+  "revision": 3,
   "name": "NeuLight",
   "author": "erra",
   "description": "Neumorphic light. Surfaces carry the page's own colour and are read by soft shading rather than by borders. The three text ranks are solved against the darkest surface each one lands on (headingText 8.1:1, bodyText 5.5:1, offText 4.5:1 on fieldBg/pageBg) and are meant to be drawn at full alpha - a mid grey at 0.80 alpha tops out near 3:1 on this ground no matter how dark the token is.",
@@ -23,7 +23,7 @@
 
   "editor": {
     "pageBg":      "#e0e6ef",
-    "offText":     "#5c687b",
+    "offText":     "#5c677b",
     "danger":      "#c72626",
     "fieldBg":     "#d9dfea",
     "fieldBgDeep": "#d0d7e4",
@@ -34,7 +34,7 @@
     "remove":      "#c72626",
     "keyWhite":    "#f6f9fd",
     "keyBlack":    "#3a4353",
-    "keyLabel":    "#687486"
+    "keyLabel":    "#687386"
   },
 
   "accents": {

@@ -1117,9 +1117,14 @@ namespace moddrag
     inline float collarLaneRadius (const CollarGeometry& c, int index, int count)
     {
         const int lanes = juce::jlimit (1, 3, count);
-        const float laneW = (c.rim - c.hub) / (float) lanes;
-        const float bandW = juce::jmax (1.4f, juce::jmin (laneW * 0.62f, c.thickness * 0.86f));
-        return juce::jmax (c.hub + bandW * 0.5f, c.rim - ((float) index + 0.5f) * laneW);
+        const float centre = c.rim - c.hub < lanes * 1.55f
+                           ? (collarGrabOuter (c) + collarGrabInner (c)) * 0.5f
+                           : (c.rim + c.hub) * 0.5f;
+        // Leave enough separation for integer pointer coordinates on small dials.
+        const float spacing = juce::jmax (1.55f, (c.rim - c.hub) / (float) lanes);
+        const float offset = (lanes - 1) * 0.5f - (float) juce::jmin (index, lanes - 1);
+        return juce::jlimit (collarGrabInner (c) + 0.25f, collarGrabOuter (c) - 0.25f,
+                             centre + offset * spacing);
     }
 
     // ---- A: which connection a press in the collar takes hold of ------------
@@ -1195,6 +1200,35 @@ namespace moddrag
     //  Nothing is drawn at all when there is no connection. That matters: this
     //  is the only thing on the control that comes and goes, so a quiet empty
     //  band left behind would read as a connection that had been switched off.
+    // Use the same radii as paintModulationRing. The grab area extends
+    // past both edges of the painted lanes, so equal slices miss the inner arcs.
+    template <typename Links>
+    inline CollarHit pickCollar (const Links& links, double anchor, float sweep01,
+                                 float radius, const CollarGeometry& geo,
+                                 ErraSynthAudioProcessor& proc)
+    {
+        CollarHit hit;
+        float bestGap = 2.f, bestRadius = 0.f;
+        for (int i = 0; i < (int) links.size(); ++i)
+        {
+            const auto& link = links[(size_t) i];
+            if (link.bypassed) continue;
+            const auto ring = makeModRing (link.colour, anchor, link.amount, link.bipolar, false,
+                                           staticSourceLevel (proc, link.source));
+            const float gap = std::abs (sweep01 - juce::jlimit (juce::jmin (ring.from, ring.to),
+                                                                juce::jmax (ring.from, ring.to), sweep01));
+            const float distance = std::abs (radius - collarLaneRadius (geo, i, (int) links.size()));
+            if (gap < bestGap || (gap == bestGap && distance < bestRadius))
+            {
+                bestGap = gap;
+                bestRadius = distance;
+                hit.index = i;
+                hit.amount = link.amount;
+            }
+        }
+        return hit;
+    }
+
     inline juce::String depthText (double amount)
     {
         return (amount > 0.0 ? "+" : "") + juce::String (amount * 100.0, 1) + "%";
@@ -1335,14 +1369,15 @@ namespace moddrag
         const float centreY = geo.centre.y;
         const float span = endAngle - startAngle;
 
-        // Resolved before the lanes are counted, so every band drawn is the
-        // same width. A connection clamped hard against an end of the travel
+        // Keep lane indices stable even when a clipped arc disappears.
+        // A connection clamped hard against an end of the travel
         // has nothing left to say, and a two-pixel stub for it would read as a
         // rendering fault rather than as a limit.
         struct Band
         {
             float a0 = 0.0f, a1 = 0.0f;
             const ModRing* ring = nullptr;
+            int lane = 0;
 
             //  Leaving the source where it is pushes the value nowhere: a macro
             //  at zero, or a bipolar one at the middle of its range. Still
@@ -1353,8 +1388,9 @@ namespace moddrag
         std::vector<Band> bands;
         bands.reserve (rings.size());
 
-        for (const auto& ring : rings)
+        for (int lane = 0; lane < (int) rings.size(); ++lane)
         {
+            const auto& ring = rings[(size_t) lane];
             const float a0 = startAngle + juce::jlimit (0.0f, 1.0f, ring.from) * span;
             const float a1 = startAngle + juce::jlimit (0.0f, 1.0f, ring.to) * span;
             if (std::abs (a1 - a0) < 0.02f)
@@ -1367,11 +1403,11 @@ namespace moddrag
                 if (ring.drive < 0.0f)
                     continue;
 
-                bands.push_back ({ a0 - 0.16f, a0 + 0.16f, &ring, true });
+                bands.push_back ({ a0 - 0.16f, a0 + 0.16f, &ring, lane, true });
                 continue;
             }
 
-            bands.push_back ({ juce::jmin (a0, a1), juce::jmax (a0, a1), &ring, false });
+            bands.push_back ({ juce::jmin (a0, a1), juce::jmax (a0, a1), &ring, lane, false });
         }
 
         if (bands.empty())
@@ -1382,7 +1418,7 @@ namespace moddrag
         // uses - comes from collarOf(), so the two can only agree.
         const float rim   = geo.rim;
         const float hub   = geo.hub;
-        const int   lanes = juce::jlimit (1, 3, (int) bands.size());
+        const int   lanes = juce::jlimit (1, 3, (int) rings.size());
 
         // Thin enough to leave the recess showing between lanes, thick enough to
         // read as a mark rather than as a seam.
@@ -1411,7 +1447,7 @@ namespace moddrag
             // Outermost first. Anything past the cap stacks against the hub
             // rather than running off the dial: nothing is hidden, and a count
             // that high is what the matrix page is for.
-            const float r = collarLaneRadius (geo, i, (int) bands.size());
+            const float r = collarLaneRadius (geo, band.lane, (int) rings.size());
 
             juce::Path p;
             p.addCentredArc (centreX, centreY, r, r, 0.0f, band.a0, band.a1, true);

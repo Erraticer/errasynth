@@ -170,10 +170,8 @@ void StartupCard::resized()
     if (onAgent)
     {
         agent_.setBounds (bottom.removeFromRight (148));
-        bottom.removeFromRight (12);
     }
    #endif
-    noteArea_ = bottom;
 
     body.removeFromBottom (12);
     statusArea_ = body.removeFromBottom (18);
@@ -370,20 +368,6 @@ void StartupCard::paint (juce::Graphics& g)
         }
     }
 
-    //  The one line on the card that says how to get rid of it. It exists because
-    //  a card with no visible way out except a button invites the question "is
-    //  this every time?", and the honest answer names the switch.
-    //
-    //  It is written in the *other* language of the card (erra, 2026-12-07): a
-    //  Chinese card reads an English hint and an English card a Chinese one,
-    //  so the line doubles as the visible reminder that the language - and
-    //  everything on this card - has a switch in SETTINGS at all.
-    const juce::String note = zh_
-        ? juce::String ("shown once per session - switch it off in SETTINGS")
-        : facts::utf8 ("每次启动只显示一次 - 可在 SETTINGS 里关闭");
-    g.setFont (faceFor (note, osui::metrics::kFontTiny, false));
-    g.setColour (osui::kOffText.withMultipliedAlpha (0.75f));
-    g.drawText (note, noteArea_, juce::Justification::centredLeft, false);
 }
 
 void StartupCard::mouseDown (const juce::MouseEvent& e)

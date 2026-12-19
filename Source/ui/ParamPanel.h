@@ -172,12 +172,37 @@ namespace osui
         // four rows of dials spends the one dimension that page does not have.
         enum class HeaderSide { Top, Left };
 
+        void setSampleMapping (bool active)
+        {
+            sampleMapping_ = active;
+            if (! globals_)
+            {
+                globals_ = std::make_unique<juce::TextButton>();
+                globals_->setTooltip ("Show or hide global sample controls");
+                globals_->onClick = [this] { expanded_ = ! expanded_; resized(); repaint(); };
+                addChildComponent (*globals_);
+            }
+            resized();
+            repaint();
+        }
+
         void setHeaderView (std::unique_ptr<EngineView> view, int extent,
                             HeaderSide side = HeaderSide::Top)
         {
             headerView_ = std::move (view);
             headerHeight_ = extent;
             headerSide_ = side;
+            if (side == HeaderSide::Left)
+                for (auto& row : rows_)
+                {
+                    if (row.label)
+                    {
+                        row.label->setFont (osui::valueFont (11.0f));
+                        ostheme::skinColour (*row.label, juce::Label::textColourId, osui::kHeadingText);
+                    }
+                    for (auto* cell : row.comps)
+                        if (auto* sw = dynamic_cast<SwitchCell*> (cell)) sw->setDockOutline (true);
+                }
 
             if (headerView_ != nullptr)
                 addAndMakeVisible (*headerView_);
@@ -352,6 +377,35 @@ namespace osui
             }
 
             auto content = r.reduced (osui::metrics::kCellPad, 2);
+            if (globals_)
+            {
+                const bool wide = sampleMapping_ && content.getWidth() >= 920;
+                globals_->setVisible (wide);
+                int count = 0;
+                for (auto& row : rows_)
+                {
+                    if (row.label) row.label->setVisible (! wide);
+                    for (auto* cell : row.comps)
+                    {
+                        cell->setVisible (! wide || expanded_);
+                        ++count;
+                    }
+                }
+                if (wide)
+                {
+                    globals_->setButtonText (expanded_ ? "Hide controls" : "Show controls");
+                    globals_->setBounds (header.removeFromRight (118).reduced (5, 2));
+                    dividers_.clear();
+                    auto strip = content.removeFromBottom (expanded_ ? 52 : 0);
+                    headerView_->setVisible (true);
+                    headerView_->setBounds (content);
+                    if (expanded_)
+                        for (auto& row : rows_)
+                            for (auto* cell : row.comps)
+                                cell->setBounds (strip.removeFromLeft (strip.getWidth() / count--));
+                    return;
+                }
+            }
 
             if (headerView_ != nullptr)
             {
@@ -861,6 +915,8 @@ namespace osui
 
         std::unique_ptr<EngineView> headerView_;
         int headerHeight_ = 0;
+        std::unique_ptr<juce::TextButton> globals_;
+        bool sampleMapping_ = false, expanded_ = false;
         HeaderSide headerSide_ = HeaderSide::Top;
         bool moduleOn_ = true;
         bool dumpedLayout_ = false;

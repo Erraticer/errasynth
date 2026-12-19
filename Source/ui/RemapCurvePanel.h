@@ -73,6 +73,8 @@ namespace osui
 
         // Called by the page. It also owns the height, so it must be told when
         // the panel is showing - see MatrixPage::resized().
+        ~RemapCurvePanel() override { finishDrag(); }
+
         std::function<void()> onClose;
 
         static constexpr int preferredHeight = 130;
@@ -81,6 +83,7 @@ namespace osui
         {
             if (slot == slot_)
                 return;
+            finishDrag();
             slot_ = slot;
             lastRevision_ = -1;
             hoverPoint_ = -1;
@@ -113,6 +116,7 @@ namespace osui
             const ErraSynthAudioProcessor::ModulationCurve fresh = proc_.modulationCurve (slot_);
             if (fresh.slot == 0)
             {
+                finishDrag();
                 curve_ = {};
                 samples_.clear();
                 if (onClose != nullptr)
@@ -125,7 +129,11 @@ namespace osui
 
             lastRevision_ = fresh.revision;
             curve_ = fresh;
-            samples_ = proc_.modulationCurveSamples (slot_, kSamples);
+            // The modulation processor bypasses its lookup table for identity.
+            if (curve_.linear)
+                samples_ = { 0.0f, 1.0f };
+            else
+                samples_ = proc_.modulationCurveSamples (slot_, kSamples);
             clampHover();
             repaint();
             traceState();
@@ -133,10 +141,10 @@ namespace osui
 
         void resized() override
         {
-            // Keep the ratio close to 3.6:1 so the identity line stays legible.
+            // Leave the route name and mode beside the curve at narrow widths.
             auto r = getLocalBounds().reduced (12, 11);
             close_.setBounds (r.getRight() - 64, r.getY(), 64, 24);
-            plot_ = r.removeFromLeft (juce::jmin (390, r.getWidth() / 2)).toFloat();
+            plot_ = r.removeFromLeft (juce::jmin (570, r.getWidth() * 11 / 20)).toFloat();
             hint_ = r.withTrimmedLeft (22);
         }
 
@@ -155,7 +163,7 @@ namespace osui
             drawCurve (g);
             drawHandles (g);
 
-            auto info = hint_.toNearestInt();
+            auto info = hint_.toNearestInt().withSizeKeepingCentre (hint_.getWidth(), 44);
             auto title = info.removeFromTop (24).withTrimmedRight (76);
             g.setColour (osui::kHeadingText);
             g.setFont (osui::valueFont (14.0f));
@@ -166,12 +174,6 @@ namespace osui
             g.setColour (osui::kBodyText);
             g.setFont (osui::valueFont (11.5f));
             g.drawText (mode, info.removeFromTop (20), juce::Justification::centredLeft, false);
-            info.removeFromTop (5);
-            g.setFont (osui::labelFont (13.0f));
-            for (const auto* line : { "Drag a point to move it or a midpoint to bend the segment.",
-                                      "Double-click the curve to add a point or an interior point to remove it.",
-                                      "Right-click for shapes, flips and smoothing." })
-                g.drawFittedText (line, info.removeFromTop (19), juce::Justification::centredLeft, 1);
         }
 
         void mouseMove (const juce::MouseEvent& e) override
@@ -224,6 +226,12 @@ namespace osui
 
         void mouseDrag (const juce::MouseEvent& e) override
         {
+            if (dragPoint_ < 0 && dragPower_ < 0) return;
+            if (! dragGesture_)
+            {
+                proc_.beginUndoGesture();
+                dragGesture_ = true;
+            }
             if (dragPoint_ >= 0)
             {
                 movePoint (dragPoint_, e.position);
@@ -237,8 +245,7 @@ namespace osui
 
         void mouseUp (const juce::MouseEvent&) override
         {
-            dragPoint_ = -1;
-            dragPower_ = -1;
+            finishDrag();
             repaint();
         }
 
@@ -256,12 +263,15 @@ namespace osui
             if (point >= 0)
                 return;                        // an endpoint cannot be removed
 
-            addPointAt (e.position.x);
+            if (plot_.contains (e.position))
+                addPointAt (e.position.x);
         }
 
     private:
         static constexpr int kMaxPointPower = 20;      // SynthLfo::kMaxPower
-        static constexpr int kSamples = 64;
+        // Include both endpoints of the 2048-interval LineGenerator table.
+        // An even sample count interpolates across the square wave's midpoint.
+        static constexpr int kSamples = 2049;
         // How much power one pixel of vertical travel is worth. Vital's number
         // (line_editor.h:44): 9 powers per plot-height of travel, so the full
         // -20..20 range takes a little over four heights of drag - which is the
@@ -332,13 +342,19 @@ namespace osui
             return -1;
         }
 
-        // Which segment's power dot is under the pointer. The dot is drawn on
-        // the curve at the segment's midpoint, so this asks the same question
-        // the eye does.
+        // A flat segment or vertical step cannot be bent with the power control.
+        bool canBend (int segment) const
+        {
+            const auto& a = curve_.points[(size_t) segment];
+            const auto& b = curve_.points[(size_t) segment + 1];
+            return a.y != b.y && a.x != b.x;
+        }
+
         int powerAt (juce::Point<float> p) const
         {
             for (int i = 0; i + 1 < (int) curve_.points.size(); ++i)
             {
+                if (! canBend (i)) continue;
                 const juce::Point<float> d = powerDot (i);
                 if (d.getDistanceFrom (p) <= kGrabRadius)
                     return i;
@@ -416,6 +432,7 @@ namespace osui
         {
             for (int i = 0; i + 1 < (int) curve_.points.size(); ++i)
             {
+                if (! canBend (i)) continue;
                 const juce::Point<float> d = powerDot (i);
                 const bool hot = (i == hoverPower_ || i == dragPower_);
                 g.setColour (osui::kBodyText.withAlpha (hot ? 0.85f : 0.30f));
@@ -497,11 +514,7 @@ namespace osui
             if (phase <= 0.0f || phase >= 1.0f)
                 return;
 
-            // The new point lands *on* the curve, so adding one never changes
-            // the sound. Anything else and a double-click would be an edit the
-            // user did not ask for. The output is taken from the engine's own
-            // samples rather than from an interpolation written here, and the
-            // stored y is its complement - the relation stated at the top.
+            // Place the new point on the rendered curve.
             const float output = sampleAt (phase);
 
             ErraSynthAudioProcessor::ModulationCurvePoint p;
@@ -533,12 +546,24 @@ namespace osui
         // renders once at the end of the write, so there is exactly one place
         // that can be wrong, and a refusal leaves the previous curve in place
         // rather than half of the new one.
+        void finishDrag()
+        {
+            dragPoint_ = dragPower_ = -1;
+            if (dragGesture_)
+            {
+                dragGesture_ = false;
+                proc_.endUndoGesture();
+            }
+        }
+
         void commit()
         {
             if (slot_ <= 0)
                 return;
 
+            if (! dragGesture_) proc_.beginUndoGesture();
             const bool ok = proc_.setModulationCurve (slot_, curve_.points, curve_.smooth);
+            if (! dragGesture_) proc_.endUndoGesture();
             if (! ok && moddrag::traceEnabled())
                 moddrag::trace ("remap      refused  slot " + juce::String (slot_)
                                 + "  n " + juce::String ((int) curve_.points.size()));
@@ -591,9 +616,11 @@ namespace osui
 
         void applyMenuChoice (int choice, int point)
         {
+            if (! alive()) return;
+            if (choice == kRemovePoint) { removePoint (point); return; }
+            proc_.beginUndoGesture();
             switch (choice)
             {
-                case kRemovePoint:      removePoint (point); return;
                 case kFlipH:            proc_.flipModulationCurve (slot_, true); break;
                 case kFlipV:            proc_.flipModulationCurve (slot_, false); break;
                 case kReset:            proc_.resetModulationCurve (slot_); break;
@@ -614,6 +641,7 @@ namespace osui
             // The engine owns the shape after a shape operation, so the points
             // are re-read rather than kept: a flip or a preset rewrites every
             // point and a local copy would be a second, wrong answer.
+            proc_.endUndoGesture();
             lastRevision_ = -1;
             syncFromEngine();
             repaint();
@@ -663,6 +691,7 @@ namespace osui
         int lastRevision_ = -1;
         int hoverPoint_ = -1;
         int hoverPower_ = -1;
+        bool dragGesture_ = false;
         int dragPoint_ = -1;
         int dragPower_ = -1;
         juce::Point<int> lastMouse_;

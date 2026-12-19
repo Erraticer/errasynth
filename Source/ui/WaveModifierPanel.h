@@ -8,7 +8,7 @@
 
 namespace osui::wavechain
 {
-    class ModifierPanel final : public juce::Component
+    class ModifierPanel final : public juce::Component, public juce::SettableTooltipClient
     {
         struct Field { const char* name; const char* key; double low, high, scale = 1; };
         static const Field& field (int type, int i)
@@ -28,6 +28,7 @@ namespace osui::wavechain
         ModifierPanel (ErraSynthAudioProcessor& owner, int osc) : owner_ (owner), osc_ (osc)
         {
             setComponentID ("modifier");
+            setTooltip ("Gray shows the input to this stage. Color shows its output at the editing key, before group mixing and normalization.");
             for (int i = 0; i < 2; ++i)
             {
                 auto& s = sliders_[i];
@@ -35,14 +36,19 @@ namespace osui::wavechain
                 s.setSliderStyle (juce::Slider::LinearHorizontal);
                 s.setTextBoxStyle (juce::Slider::TextBoxRight, false, 62, 22);
                 s.setScrollWheelEnabled (false);
+                s.setColour (juce::Slider::backgroundColourId, kBodyText.withAlpha (0.18f));
                 s.setColour (juce::Slider::thumbColourId, kAccentOsc.tip);
                 s.setColour (juce::Slider::trackColourId, kAccentOsc.base);
                 s.setColour (juce::Slider::textBoxOutlineColourId, kWidgetBg);
+                s.onValueChange = [this, i] {
+                    if (dragging_ == i) updatePreview();
+                };
                 s.onDragStart = [this, i] {
                     if (auto* w = creator())
                     {
                         before_ = w->stateToJson();
                         dragging_ = i;
+                        repaint();
                     }
                 };
                 s.onDragEnd = [this, i] {
@@ -52,6 +58,7 @@ namespace osui::wavechain
                     if (w && w->stateToJson() == before_) change (i);
                     else onEdited();
                     before_ = nullptr;
+                    repaint();
                 };
                 addChildComponent (s);
                 auto& b = modes_[i];
@@ -81,6 +88,8 @@ namespace osui::wavechain
             }
             if (! dirty && isVisible() && target_.group == group && target_.component == component
                 && target_.key == next.key && type_ == c->getType()) return;
+            const bool rebuild = dirty || ! isVisible() || target_.group != group
+                || target_.component != component || type_ != c->getType();
             target_ = next;
             type_ = c->getType();
             auto* key = c->getFrameAt (next.key);
@@ -94,6 +103,10 @@ namespace osui::wavechain
                 if (f.key)
                 {
                     s.setName (f.name);
+                    s.setTooltip (type_ == Factory::kFrequencyFilter && i == 0
+                        ? juce::String ("Cutoff in log2 bins. A value of 3 targets harmonic 8. Release to apply.")
+                        : juce::String (f.name) + " at frame " + juce::String (position_ + 1)
+                            + ". Drag or type a value. Release to apply.");
                     s.setRange (f.low, f.high, 0.001);
                     s.setValue (data[f.key].get<double>() * f.scale, juce::dontSendNotification);
                     values_[i] = s.getValue();
@@ -101,33 +114,141 @@ namespace osui::wavechain
                 modes_[i].setVisible (false);
             }
             options (*c, -1);
+            if (rebuild) preparePreview (*w->getGroup (group));
+            if (stage_)
+            {
+                input_ = std::make_unique<vital::WaveFrame>();
+                upstream_->render (input_.get(), (float) position_);
+                updatePreview();
+            }
             setVisible (true);
             resized();
             repaint();
         }
 
+        int editingFrame() const { return position_ + 1; }
+
         void resized() override
         {
-            auto r = getLocalBounds().reduced (6, 0).withTrimmedTop (22).withHeight (28);
+            auto r = getLocalBounds().reduced (4, 0);
+            graph_ = r.removeFromLeft (stage_ ? (getWidth() < 700 ? 104 : 158) : 0).reduced (1, 6);
+            r = r.withTrimmedTop (25).withHeight (30);
+            const int width = getWidth() < 700 ? 94 : 132;
             for (int i = 1; i >= 0; --i)
-                if (modes_[i].isVisible()) modes_[i].setBounds (r.removeFromRight (146).reduced (5, 2));
-            if (sliders_[1].isVisible()) sliders_[1].setBounds (r.removeFromRight (r.getWidth() / 2).reduced (9, 0));
-            sliders_[0].setBounds (r.reduced (9, 0));
+                if (modes_[i].isVisible()) modes_[i].setBounds (r.removeFromRight (width).reduced (3, 1));
+            if (sliders_[1].isVisible()) sliders_[1].setBounds (r.removeFromRight (r.getWidth() / 2).reduced (5, 0));
+            sliders_[0].setBounds (r.reduced (5, 0));
         }
 
         void paint (juce::Graphics& g) override
         {
             g.setColour (kHeadingText);
-            g.setFont (labelFont (10.5f));
+            g.setFont (valueFont (11.5f));
             for (auto& s : sliders_)
-                if (s.isVisible()) g.drawText (s.getName() + "  /  EDIT FRAME " + juce::String (position_ + 1),
-                    s.getX() + 6, 4, s.getWidth(), 18, juce::Justification::centredLeft);
+                if (s.isVisible())
+                {
+                    auto label = s.getName();
+                    if (type_ == Factory::kFrequencyFilter && &s == &sliders_[0])
+                        label = "Cutoff (log2)   H" + juce::String (std::exp2 (s.getValue()), 1);
+                    g.drawText (label, s.getX() + 5, 5, s.getWidth() - 5, 19, juce::Justification::centredLeft);
+                }
             if (modes_[0].isVisible())
-                g.drawText ("ALL KEYS", modes_[0].getX(), 4, getWidth() - modes_[0].getX(), 18,
+            {
+                g.setColour (kBodyText);
+                g.setFont (labelFont (11.0f));
+                g.drawText ("ALL KEYS", modes_[0].getX(), 5, getWidth() - modes_[0].getX(), 19,
                             juce::Justification::centredLeft);
+            }
+            if (! stage_ || graph_.getWidth() < 12) return;
+            g.setColour (kPlotBg);
+            g.fillRoundedRectangle (graph_.toFloat(), 3);
+            auto area = graph_.reduced (5, 3);
+            auto title = area.removeFromTop (14);
+            g.setFont (labelFont (10.5f));
+            g.setColour (kBodyText);
+            g.drawText ("IN", title, juce::Justification::centredLeft);
+            g.setColour (kAccentOsc.base);
+            g.drawText (dragging_ >= 0 ? "PREVIEW" : "OUT", title, juce::Justification::centredRight);
+            const float centre = area.getCentreY();
+            g.setColour (kBody.withAlpha (0.32f));
+            g.drawHorizontalLine ((int) centre, (float) area.getX(), (float) area.getRight());
+            const int n = vital::WaveFrame::kWaveformSize;
+            float peak = 0.001f;
+            for (int i = 0; i < n; ++i)
+                peak = juce::jmax (peak, std::abs (input_->time_domain[i]), std::abs (output_.time_domain[i]));
+            auto trace = [&] (const float* samples, juce::Colour colour, float thickness)
+            {
+                juce::Path path;
+                const int steps = area.getWidth() * 2;
+                for (int j = 0; j < steps; ++j)
+                {
+                    const float x = area.getX() + j * 0.5f;
+                    const float v = samples[j * (n - 1) / (steps - 1)] / peak;
+                    const float y = centre - (std::isfinite (v) ? v : 0.0f) * (area.getHeight() * 0.46f);
+                    if (j == 0) path.startNewSubPath (x, y);
+                    else path.lineTo (x, y);
+                }
+                g.setColour (colour);
+                g.strokePath (path, juce::PathStrokeType (thickness, juce::PathStrokeType::curved));
+            };
+            trace (input_->time_domain, kBodyText.withAlpha (0.54f), 1.0f);
+            trace (output_.time_domain, kAccentOsc.base, 1.6f);
         }
 
     private:
+        // Keep transient rendering off the live creator. Cache the upstream
+        // components across frame changes and render only this stage on drag.
+        void preparePreview (WavetableGroup& group)
+        {
+            stage_.reset();
+            upstream_.reset();
+            input_.reset();
+            const auto source = group.getComponent (0)->getType();
+            if (source != Factory::kWaveSource && source != Factory::kLineSource) return;
+            upstream_ = std::make_unique<WavetableGroup>();
+            for (int i = 0; i <= target_.component; ++i)
+            {
+                auto* c = group.getComponent (i);
+                std::unique_ptr<WavetableComponent> copy (Factory::createComponent (c->getType()));
+                if (! copy) return;
+                copy->jsonToState (c->stateToJson());
+                if (i == target_.component) stage_ = std::move (copy);
+                else upstream_->addComponent (copy.release());
+            }
+            upstream_->prerender();
+        }
+
+        void writeField (WavetableComponent& c, int index)
+        {
+            auto* key = c.getFrameAt (target_.key);
+            auto data = key->stateToJson();
+            auto& f = field (type_, index);
+            float value = float (sliders_[index].getValue() / f.scale);
+            if (type_ == Factory::kWaveWindow)
+                value = index ? std::max (value, data["left_position"].get<float>())
+                              : std::min (value, data["right_position"].get<float>());
+            data[f.key] = value;
+            key->jsonToState (data);
+        }
+
+        void updatePreview()
+        {
+            if (stage_)
+            {
+                if (dragging_ >= 0) writeField (*stage_, dragging_);
+                output_.copy (input_.get());
+                output_.index = position_;
+                stage_->render (&output_, (float) position_);
+            }
+            repaint();
+        }
+
+        juce::Rectangle<int> graph_;
+        std::unique_ptr<WavetableGroup> upstream_;
+        std::unique_ptr<WavetableComponent> stage_;
+        std::unique_ptr<vital::WaveFrame> input_;
+        vital::WaveFrame output_;
+
         WavetableCreator* creator() { return owner_.engine().getWavetableCreator (osc_); }
 
         void change (int index)
@@ -136,21 +257,15 @@ namespace osui::wavechain
             if (! w || ! allowed (*w, target_, presetFirst)) return onEdited();
             auto* c = w->getGroup (target_.group)->getComponent (target_.component);
             if (type_ != c->getType() || c->getFrameAt (target_.key)->position() != position_) return onEdited();
-            if (index < 2 && sliders_[index].getValue() == values_[index]) return;
+            if (index < 2 && sliders_[index].getValue() == values_[index])
+            {
+                if (stage_) writeField (*stage_, index);
+                updatePreview();
+                return;
+            }
             errasynth_control::editWave (owner_, *w, [&] {
                 if (index >= 2) options (*c, index - 2);
-                else
-                {
-                    auto* key = c->getFrameAt (target_.key);
-                    auto data = key->stateToJson();
-                    auto& f = field (type_, index);
-                    float value = float (sliders_[index].getValue() / f.scale);
-                    if (type_ == Factory::kWaveWindow)
-                        value = index ? std::max (value, data["left_position"].get<float>())
-                                      : std::min (value, data["right_position"].get<float>());
-                    data[f.key] = value;
-                    key->jsonToState (data);
-                }
+                else writeField (*c, index);
                 w->render();
             });
             onEdited();
@@ -160,6 +275,7 @@ namespace osui::wavechain
         {
             auto show = [this] (int i, const char* text) {
                 modes_[i].setButtonText (text);
+                modes_[i].setTooltip (juce::String (text) + ". Click to cycle this setting for all keys in this modifier.");
                 modes_[i].setVisible (true);
             };
             if (type_ == Factory::kPhaseModifier)

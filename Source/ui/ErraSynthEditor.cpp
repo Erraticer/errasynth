@@ -2523,7 +2523,10 @@ namespace osui
         // Same shape as the size menu, and the list is read the same way: from
         // disk, every time it is opened, so a skin dropped into the folder shows
         // up without restarting the plugin.
-        const auto names = ostheme::listSkins (ErraSynthAudioProcessor::erraSynthSkinsDir());
+        auto names = ostheme::listSkins (ErraSynthAudioProcessor::erraSynthSkinsDir());
+        // Keep Classic as the legacy loader fallback, outside the file-based picker.
+        if (names.size() > 1)
+            names.removeString (ostheme::kStockSkinName);
         const auto current = ostheme::canonicalSkinName (osui::UiSettings::get().themeName());
 
         juce::PopupMenu menu;
@@ -2538,7 +2541,7 @@ namespace osui
         menu.addItem (kSkinMenuOpenFolder,   "Open skin folder");
 
         osui::menu::show (menu, skin_,
-                          [safe = juce::Component::SafePointer (this)] (int choice)
+                          [safe = juce::Component::SafePointer (this), names] (int choice)
         {
             if (safe == nullptr || choice <= 0)
                 return;
@@ -2562,11 +2565,10 @@ namespace osui
                 return;
             }
 
-            const auto list = ostheme::listSkins (ErraSynthAudioProcessor::erraSynthSkinsDir());
-            if (choice > list.size())
+            if (choice > names.size())
                 return;
 
-            const auto chosen = list[(std::size_t) (choice - 1)];
+            const auto chosen = names[(std::size_t) (choice - 1)];
 
             // Loaded and applied to the window that is up, not written down for
             // the next launch. The bar cannot do this itself - what has to be
@@ -3036,7 +3038,7 @@ namespace osui
         ostheme::skinColour (aiAuditionNote_, juce::Label::textColourId, osui::kOffText);
         aiAuditionNote_.setJustificationType (juce::Justification::centredLeft);
         aiAuditionNote_.setInterceptsMouseClicks (false, false);
-        aiAuditionNote_.setText ("off = it keeps measure, which renders offline and plays nothing",
+        aiAuditionNote_.setText ("Off keeps offline measurement available",
                                  juce::dontSendNotification);
         addAndMakeVisible (aiAuditionNote_);
 
@@ -3063,7 +3065,7 @@ namespace osui
         ostheme::skinColour (aiDeepThinkNote_, juce::Label::textColourId, osui::kOffText);
         aiDeepThinkNote_.setJustificationType (juce::Justification::centredLeft);
         aiDeepThinkNote_.setInterceptsMouseClicks (false, false);
-        aiDeepThinkNote_.setText ("on = slower, and it can reason while it uses a tool",
+        aiDeepThinkNote_.setText ("Slower tool calls with reasoning",
                                   juce::dontSendNotification);
         addAndMakeVisible (aiDeepThinkNote_);
 
@@ -3166,7 +3168,7 @@ namespace osui
         //  footer line (`buildLine() + "   ·   "`) was always right: it is
         //  written this way.
         controlPortNote_.setText (juce::String ("loopback only") + "  ·  "
-                                      + "a second instance takes the next port",
+                                      + "next port per instance",
                                   juce::dontSendNotification);
         addAndMakeVisible (controlPortNote_);
 
@@ -3496,21 +3498,9 @@ namespace osui
         g.drawText ("PRESET NOTES", header_.withWidth (140),
                     juce::Justification::centredLeft, false);
 
-        //  The two destinations, said once, where the limit is about to matter:
-        //  this is the only screen that can tell a user that SAVE on the bar is
-        //  what puts the note into a file, and how much of it Serum will show.
-        //
-        //  Wrapped rather than clipped: at this face the sentence is about 20 px
-        //  wider than the row, and drawText's ellipsis cut it at "first line ..."
-        //  - a hint that trails off before its point is worse than none.
-        g.setFont (osui::labelFont (10.0f));
-        //  A two-line hint, already wrapped because it is too long for the row -
-        //  and then drawn at 0.62 of kOffText, which is 2.9:1. A sentence that
-        //  has been made to fit has to be legible once it does; the floor tier is
-        //  what "secondary" means here, not a fraction of it.
+        g.setFont (osui::labelFont (11.0f));
         g.setColour (osui::kOffText);
-        g.drawFittedText ("SAVE on the bar writes this into the preset. "
-                          "A Serum .fxp keeps the first line only.",
+        g.drawFittedText ("Save with preset. Serum .fxp keeps line 1 only.",
                           hint_, juce::Justification::centredLeft, 2, 1.0f);
 
         //  Live byte count for that first line. Counting what will actually be
@@ -4712,7 +4702,7 @@ namespace osui
 
         refreshCaptions();
         syncFromEngine();
-        startTimerHz (2);              // slow poll: only the captions change
+        startTimerHz (8);              // match live rack changes without polling every frame
     }
 
     MatrixPage::~MatrixPage()
@@ -4722,6 +4712,7 @@ namespace osui
 
     void MatrixPage::timerCallback()
     {
+        if (! isVisible()) return;
         refreshCaptions();
 
         // After the captions, not before: a connection that went away closes the
@@ -4785,6 +4776,47 @@ namespace osui
         refreshCaptions();
     }
 
+    struct MatrixModuleTarget
+    {
+        std::string name;
+        juce::String caption;
+        int instance;
+    };
+
+    // Rows and the chooser use rack order for display only. Routes and host
+    // automation always address the persistent slot, even after a move.
+    static std::vector<MatrixModuleTarget> matrixModuleTargets (ErraSynthAudioProcessor& proc)
+    {
+        std::vector<MatrixModuleTarget> result;
+        auto* chain = proc.getUserModuleChain();
+        if (chain == nullptr) return result;
+        int position = 0;
+        for (const auto& entry : chain->modules())
+        {
+            const auto& host = *entry.second;
+            if (host.isRemoveRequested()) continue;
+            auto title = juce::String (host.info().name).trim();
+            if (title.isEmpty())
+                title = juce::File (juce::String (host.sourcePath())).getFileNameWithoutExtension();
+            if (title.isEmpty()) title = "Module";
+            const auto prefix = juce::String (++position) + " " + juce::String::charToString (0xb7)
+                              + " " + title + " / ";
+            for (int i = 0; i < kUserModSlotsPerModule && i < host.numParameters(); ++i)
+            {
+                const auto& info = host.parameterInfo (i);
+                auto label = juce::String (info.label).trim();
+                if (label.isEmpty()) label = juce::String (info.address).fromLastOccurrenceOf ("/", false, false);
+                if (label.isEmpty()) label = "Param " + juce::String (i + 1);
+                if (label == "eqFreq") label = "EQ Freq";
+                else if (label == "eqGain") label = "EQ Gain";
+                else if (label == "eqQ") label = "EQ Q";
+                else if (label == label.toLowerCase()) label = label.toUpperCase();
+                result.push_back ({ userModSlotName (host.slot(), i), prefix + label, entry.first });
+            }
+        }
+        return result;
+    }
+
     void MatrixPage::refreshCaptions()
     {
         const int numSlots = vital::kMaxModulationConnections;
@@ -4809,6 +4841,17 @@ namespace osui
         juce::String joined;
         for (const auto& p : pairs)
             joined += juce::String (p.first) + '\n' + juce::String (p.second) + '|';
+        // A move or instance replacement can leave every slot name unchanged.
+        const bool hasModule = std::any_of (pairs.begin(), pairs.end(), [] (const auto& pair)
+        {
+            return pair.second.rfind ("user_mod_", 0) == 0;
+        });
+        if (hasModule)
+            if (auto* chain = proc_.getUserModuleChain())
+                for (const auto& entry : chain->modules())
+                    if (! entry.second->isRemoveRequested())
+                        joined += "/" + juce::String (entry.first);
+
         // The row the remap panel is on is part of the key, not a detail of the
         // pass: it decides which row number is lit, so a change of selection has
         // to invalidate the layout even though no name moved. Without it, picking
@@ -4819,6 +4862,8 @@ namespace osui
         if (joined == lastCaptionText_)
             return;
         lastCaptionText_ = joined;
+        const auto modules = hasModule ? matrixModuleTargets (proc_) : std::vector<MatrixModuleTarget> {};
+
 
         connected_.assign (rows_.size(), false);
         for (int i = 0; i < (int) rows_.size(); ++i)
@@ -4855,9 +4900,21 @@ namespace osui
                 //  light enough (kOffText at 0.55) that the one clickable thing
                 //  on the page was also the least legible thing on it.
                 : juce::String ("Choose source");
-            const juce::String destination = has
-                ? juce::String (proc_.modulationDestinationLabel (pairs[(size_t) i].second))
-                : juce::String();
+            const auto& key = pairs[(size_t) i].second;
+            const auto slotLabel = has ? juce::String (proc_.modulationDestinationLabel (key)) : juce::String();
+            auto destination = slotLabel;
+            auto detail = slotLabel;
+            if (key.rfind ("user_mod_", 0) == 0)
+            {
+                destination = "Unavailable / " + slotLabel;
+                for (const auto& target : modules)
+                    if (target.name == key)
+                    {
+                        destination = target.caption;
+                        break;
+                    }
+                detail = destination + "  (" + slotLabel + ")";
+            }
 
             if (curveRow_ == i)
             {
@@ -4880,7 +4937,7 @@ namespace osui
             row.dst->setTextColour (osui::kBodyText);
             // A 209px cell can only show part of "Filter 1 Resonance"; the
             // tooltip is where the whole name always is.
-            row.dst->setTooltip (has ? "Destination:  " + destination : juce::String());
+            row.dst->setTooltip (has ? "Destination:  " + detail : juce::String());
         }
 
         // Two passes, because how many rows there are to show decides which of
@@ -5097,11 +5154,7 @@ namespace osui
         // a SafePointer to it rather than a raw `this`.
         juce::Component::SafePointer<MatrixPage> safe (this);
 
-        // Which prefix gathers which group, and what the group is called. Vital's
-        // own table (modulation_matrix.cpp:52-73), with this fork's two extra
-        // modules appended: SHIFT and the S4 module slots are ours, so vital had
-        // nowhere to put them and without those two rows everything they own
-        // would sit in "Global" beside the bend and voice controls.
+        // Fixed groups follow engine prefixes. The module group is dynamic.
         struct Group { const char* prefix; const char* name; };
         static const Group kGroups[] = {
             { "osc_1_",             "Oscillator 1" },
@@ -5124,20 +5177,20 @@ namespace osui
             { "reverb_",            "Reverb"       },
             { "eq_",                "Equalizer"    },
             { "frequency_shifter_", "Freq Shifter" },
-            { "user_mod_",          "Modules"      },
         };
         constexpr int kNumGroups = (int) (sizeof (kGroups) / sizeof (kGroups[0]));
-        constexpr int kGlobal = -1;
+        constexpr int kGlobal = -1, kModules = -2;
 
         // The names and their captions, looked up once: there are several hundred
         // of them and each caption is a walk of the parameter table, so doing it
         // per group would walk that table twice over.
-        struct Entry { std::string name; juce::String label; int group; };
+        struct Entry { std::string name; juce::String label; int group; int instance = -1; };
         std::vector<Entry> entries;
         entries.reserve (256);
 
         for (const auto& name : proc_.modulationDestinations())
         {
+            if (name.rfind ("user_mod_", 0) == 0) continue;
             int group = kGlobal;
             for (int g = 0; g < kNumGroups; ++g)
                 if (juce::String (name).startsWith (kGroups[g].prefix))
@@ -5149,6 +5202,11 @@ namespace osui
                                  group });
         }
 
+        // Do not offer unused slot parameters as working destinations.
+        for (const auto& target : matrixModuleTargets (proc_))
+            if (proc_.isModulationDestination (target.name))
+                entries.push_back ({ target.name, target.caption, kModules, target.instance });
+
         auto actions = std::make_shared<MenuActions>();
         auto fill = [&] (juce::PopupMenu& parent, int wanted)
         {
@@ -5158,10 +5216,17 @@ namespace osui
                     const std::string chosen = entry.name;   // by value: must outlive this
                     addMenuItem (parent, actions, entry.label, true,
                                  chosen == oldDestination,
-                                 [safe, row, source, chosen]
+                                 [safe, row, source, chosen, instance = entry.instance]
                                  {
-                                     if (safe != nullptr)
-                                         safe->assignDestination (row, source, chosen);
+                                     if (safe == nullptr) return;
+                                     if (instance >= 0)
+                                     {
+                                         const auto current = matrixModuleTargets (safe->proc_);
+                                         if (std::none_of (current.begin(), current.end(), [&] (const auto& t)
+                                             { return t.instance == instance && t.name == chosen; }))
+                                             return;
+                                     }
+                                     safe->assignDestination (row, source, chosen);
                                  });
                 }
         };
@@ -5183,6 +5248,11 @@ namespace osui
             if (sub.getNumItems() > 0)
                 menu.addSubMenu (kGroups[g].name, sub);
         }
+
+        juce::PopupMenu modules;
+        fill (modules, kModules);
+        if (modules.getNumItems() > 0)
+            menu.addSubMenu ("Modules", modules);
 
         if (! oldDestination.empty())
         {
@@ -5533,20 +5603,10 @@ namespace osui
 
         // ---- the empty state -----------------------------------------------
         //
-        //  A matrix with nothing in it is one 36px row and two hundred pixels of
-        //  page. That blank was the loudest thing on the tab: it does not say
-        //  "nothing is routed", it says the page failed to load. So the blank
-        //  part carries the sentence, in the two ranks this page already uses -
-        //  a heading in headingText and the instruction in offText - with one
-        //  accent tick above it so the block has a top edge to hang from.
-        //
-        //  Only when nothing at all is seated. With a single connection the
-        //  table is a table again, and a hint under it would be a caption for
-        //  nothing.
         if (tableEmpty_ && spareArea_.getHeight() >= 96)
         {
             const int cx = w / 2;
-            const int cy = spareArea_.getCentreY() - 6;
+            const int cy = spareArea_.getCentreY() + 8;
 
             g.setColour (osui::kAccentMatrix.base.withAlpha (0.70f));
             g.fillRoundedRectangle (juce::Rectangle<float> ((float) cx - 16.0f,
@@ -5559,11 +5619,6 @@ namespace osui
                         juce::Rectangle<int> (0, cy - 22, w, 20),
                         juce::Justification::centred, false);
 
-            g.setColour (osui::kOffText);
-            g.setFont (osui::labelFont (13.0f));
-            g.drawText ("Choose a source above, then select a destination.",
-                        juce::Rectangle<int> (0, cy + 2, w, 18),
-                        juce::Justification::centred, false);
         }
     }
 
@@ -6641,6 +6696,12 @@ namespace osui
 // ============================================================================
 ErraSynthSkinBootstrap::ErraSynthSkinBootstrap()
 {
+    if (++openWindows > 1)
+    {
+        drawnFamily = osui::uifont::currentId();
+        return;
+    }
+    ostheme::resetToDefaults();
     const auto& skinsDir = ErraSynthAudioProcessor::erraSynthSkinsDir();
 
     // A skin that is missing or unreadable leaves the stock table in place and
@@ -6676,12 +6737,9 @@ ErraSynthSkinBootstrap::ErraSynthSkinBootstrap()
     if (const char* want = std::getenv ("ERRA_SYNTH_SKIN"))
         loaded = ostheme::applyByName (juce::String (want), skinsDir);
 
-    // The family the window draws with is settled here, with the colours and
-    // for the same reason: this runs before a single widget exists, so there is
-    // nothing to put back later. Doing it *after* the ERRA_SYNTH_SKIN override
-    // means the flag carries its font as well as its palette - and reopening
-    // the window is what makes a family picked in the designer take effect.
+    // Initialise the font before creating widgets. Live changes sync it again.
     osui::uifont::syncActiveFromSkin();
+    drawnFamily = osui::uifont::currentId();
 
     // Which skin *this* process resolved, and what shape it asked for.
     //
@@ -7577,7 +7635,8 @@ void ErraSynthEditor::buildPages()
         skinDesigner_ = std::make_unique<osui::SkinDesigner> (
             ErraSynthAudioProcessor::erraSynthSkinsDir());
         skinDesigner_->onClose = [this] { closeSkinDesigner(); };
-        skinDesigner_->onChanged = [this] { applySkinChange(); };
+        skinDesigner_->onChanged = [this] { ++skinRevision; };
+        skinDesigner_->onSaved = [this] { ++skinRevision; bar_.updateSkinButton(); };
         //  The regions the designer can show, in the order the window stacks
         //  them. Built here because this is the only place that knows what the
         //  tab strip is holding this launch - the AI page is absent when there
@@ -7835,6 +7894,13 @@ void ErraSynthEditor::buildPages()
     //  owns (see applySkinChange): the two have to cover the same components, or
     //  one of them could move something the other cannot put back.
     body_.sendLookAndFeelChange();
+    // Widgets were constructed before their parents received section tags.
+    for (const auto& section : ostheme::sections())
+        if (section.colours != decltype (section.colours) {})
+        {
+            ostheme::refreshSkinTree (*this);
+            break;
+        }
 }
 
 // ERRA_SYNTH_SKIN_PROBE="x,y" - which components are at that point, after a
@@ -7892,6 +7958,10 @@ static void dumpSkinProbe (juce::Component& root, juce::Point<int> local)
 
 void ErraSynthEditor::timerCallback()
 {
+    // Coalesce picker events and refresh each sibling once, without rebroadcast.
+    if (seenSkinRevision != skinRevision)
+        refreshWindowSkin();
+
     // ERRA_SYNTH_SKIN_SWITCH. Counted down rather than fired on the first tick:
     // one tick can still land before the host has set a size, and the point of
     // the flag is a window that is laid out and already drawn (see the ctor).
@@ -8056,7 +8126,12 @@ void ErraSynthEditor::changeListenerCallback (juce::ChangeBroadcaster* source)
     // Only one thing is listened to, and it fires on every tab click: the band
     // at the bottom changes with the page, so the layout has to be re-run.
     if (source == &tabs_.getTabbedButtonBar())
+    {
+        // JUCE detaches inactive pages. Restore their colours on reattachment.
+        if (auto* page = tabs_.getCurrentContentComponent())
+            ostheme::refreshSkinTree (*page);
         resized();
+    }
 }
 
 //  Undo / redo, claimed for the plugin. See the declaration for why it is
@@ -8114,6 +8189,9 @@ bool ErraSynthEditor::keyPressed (const juce::KeyPress& key)
         if (dynamic_cast<juce::TextEditor*> (c) != nullptr)
             return false;
     }
+
+    if (skinDesigner_ != nullptr && skinDesigner_->isVisible())
+        return skinDesigner_->keyPressed (key);
 
     //  Ctrl+Y is what Windows applications have used for redo for thirty years,
     //  and Ctrl+Shift+Z is what the piano roll already uses; both arrive here.
@@ -8688,6 +8766,7 @@ void ErraSynthEditor::closeSkinDesigner()
         return;
 
     skinDesigner_->setVisible (false);
+    bar_.updateSkinButton();
     repaint();
 }
 
@@ -8754,31 +8833,16 @@ void ErraSynthEditor::closeSkinDesigner()
 // reached the other way, has to render the same") is what says they agree,
 // rather than the argument that they should.
 //
-// Failure is undone, not reported against a broken window. `applyByName`
-// validates a file before it touches anything, so the four ordinary failures
-// (missing, not JSON, not an erratheme, written for a newer version) leave the
-// table exactly as it was. But a file that parses and then names nothing usable
-// would leave the window on the stock table while the settings file still asked
-// for the skin that used to be there. Reading the previous name again is one
-// call and puts the two back in agreement - and the tree is walked either way,
-// because a partial load has already moved colours by then.
+// applyByName validates before changing the table. Reloading the previous
+// file on failure would discard edits that only exist in the designer.
 juce::String ErraSynthEditor::switchSkin (const juce::String& name)
 {
     const auto& skinsDir = ErraSynthAudioProcessor::erraSynthSkinsDir();
-    const auto previous = osui::UiSettings::get().themeName();
-
     const auto r = ostheme::applyByName (name, skinsDir);
 
     if (! r.ok)
     {
-        const auto back = ostheme::applyByName (previous, skinsDir);
-        applySkinChange();
-
-        auto problem = r.detail;
-        if (! back.ok)
-            problem << "  (and \"" << previous << "\" could not be reloaded either: "
-                    << back.detail << ")";
-
+        const auto& problem = r.detail;
         osui::moddrag::trace ("skinswitch  refused \"" + name + "\"  " + problem
                               + "  wearing=\"" + ostheme::loadedName() + "\"");
         return problem;
@@ -8796,6 +8860,53 @@ juce::String ErraSynthEditor::switchSkin (const juce::String& name)
 
 void ErraSynthEditor::applySkinChange()
 {
+    ++skinRevision;
+    refreshWindowSkin();
+}
+
+namespace
+{
+    // Only replace the bundled UI faces. Keep custom, symbol and monospace
+    // labels intact, and preserve each label's nominal size and tracking.
+    void refreshFamilyLabels (juce::Component& root, const osui::uifont::detail::Faces& old)
+    {
+        auto* label = dynamic_cast<juce::Label*> (&root);
+        auto* field = dynamic_cast<juce::TextEditor*> (&root);
+        if (label != nullptr || (field != nullptr && ! field->isMultiLine()))
+        {
+            const auto f = label != nullptr ? label->getFont() : field->getFont();
+            const auto face = f.getTypefacePtr();
+            if (face != nullptr && (face == old.regular || face == old.bold))
+            {
+                auto updated = osui::uifont::font (f.getHeight() / old.scale, face == old.bold);
+                updated.setHorizontalScale (f.getHorizontalScale());
+                updated.setExtraKerningFactor (f.getExtraKerningFactor());
+                updated.setUnderline (f.isUnderlined());
+                if (label != nullptr) label->setFont (updated);
+                else field->applyFontToAllText (updated);
+            }
+        }
+        for (auto* child : root.getChildren())
+            refreshFamilyLabels (*child, old);
+    }
+}
+
+void ErraSynthEditor::refreshWindowSkin()
+{
+    seenSkinRevision = skinRevision;
+    osui::uifont::syncActiveFromSkin();
+    const auto family = osui::uifont::currentId();
+    if (drawnFamily != family)
+    {
+        const auto& old = osui::uifont::detail::storage()[osui::uifont::indexOf (drawnFamily)];
+        refreshFamilyLabels (*this, old);
+        for (int i = 0; i < tabs_.getNumTabs(); ++i)
+            if (auto* page = tabs_.getTabContentComponent (i))
+                if (page->getParentComponent() == nullptr)
+                    refreshFamilyLabels (*page, old);
+        drawnFamily = family;
+    }
+    bar_.updateSkinButton();
     laf_.refresh();
 
     // The one paint in the window that a table write cannot reach.
@@ -8969,39 +9080,17 @@ juce::String ErraSynthEditor::saveSkinAs (const juce::String& name,
                                           const juce::String& author,
                                           const juce::String& description)
 {
-    auto clean = name.trim();
-    if (clean.isEmpty())
-        return "a skin needs a name";
-
-    // The two refusals the designer makes, in the same order and for the same
-    // reasons (SkinDesigner::save). Writing over the stock name would produce a
-    // file the loader never reads: applyByName answers that name from the table
-    // and never opens one.
-    if (ostheme::canonicalSkinName (clean) == ostheme::kStockSkinName)
-        return "\"" + clean + "\" is the stock table's name; pick another one "
-                              "(the loader answers that name without opening a file)";
-
-    clean = juce::File::createLegalFileName (clean);
-    if (clean.isEmpty())
-        return "that name has no characters a file name can hold";
-
-    auto dir = ErraSynthAudioProcessor::erraSynthSkinsDir();
-    dir.createDirectory();
-
+    auto clean = name;
     juce::String detail;
-    const auto file = dir.getChildFile (ostheme::skinFileName (clean));
-    if (! ostheme::writeFile (file, clean, author, description, detail))
-        return detail;
-
-    // The window is now wearing this file, so the loader's name moves with the
-    // save - otherwise the SKIN menu would tick whatever was loaded before this
-    // one existed, and the next launch would open the wrong skin.
+    const auto error = ostheme::saveCurrentSkin (ErraSynthAudioProcessor::erraSynthSkinsDir(),
+        ostheme::SaveIntent::named, clean, detail, author, description);
+    if (error.isNotEmpty())
+        return error;
     osui::UiSettings::get().setThemeName (clean);
-    ostheme::loadedName_() = clean;
     bar_.updateSkinButton();
     applySkinChange();
 
-    osui::moddrag::trace ("skinsave    \"" + clean + "\"  " + file.getFullPathName());
+    osui::moddrag::trace ("skinsave    \"" + clean + "\"");
     return {};
 }
 
@@ -9277,6 +9366,8 @@ void ErraSynthEditor::openZoneView()
 
     sampleView_->setZoneView (zoneOverlay_.get());
     sampleView_->setZoneViewOn (true);
+    if (auto* panel = sampleView_->findParentComponentOfClass<osui::ParamPanel>())
+        panel->setSampleMapping (true);
 
     //  Focus, so that + / - / Delete and the up and down arrows reach the
     //  table. Those are the gestures a 17px row cannot be aimed at, and they
@@ -9308,6 +9399,8 @@ void ErraSynthEditor::closeZoneView()
     if (sampleView_ != nullptr)
     {
         sampleView_->setZoneViewOn (false);
+        if (auto* panel = sampleView_->findParentComponentOfClass<osui::ParamPanel>())
+            panel->setSampleMapping (false);
 
         //  Detached before it is destroyed, not after: the view holds a bare
         //  pointer to it, and that pointer has to be cleared while the thing it

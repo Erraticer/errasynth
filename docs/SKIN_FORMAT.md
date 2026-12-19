@@ -1,5 +1,14 @@
 # 皮肤格式 `.erratheme` —— 设计与落地
 
+## 制作第一套皮肤
+
+1. 从 [Studio Light 示例](Studio-Light.erratheme) 复制一份，修改文件名和 `name`。在设计器中选择 `OPEN FOLDER` 打开当前使用的皮肤目录，把副本放进去。
+2. 先改 `accents.osc` 的两个颜色，再试 `sections.rec.palette.bodyText`。前者改变振荡器强调色，后者只改变录音页中使用正文色槽的控件。删除分区键会恢复继承。顶层缺省色槽从 Classic 取值，制作浅色皮肤时建议保留完整的浅色底表。
+3. 在源码根目录运行 `python tools/check_skin.py "路径/我的皮肤.erratheme"`，不传文件时检查五套出厂主题。错误会返回非零退出码，警告供作者判断。脚本检查格式、色值、分区、样式及五组文字和背景的对比度，无法代替悬停、禁用态和半透明叠层的实机检查。
+4. 在 SKIN 菜单载入副本，切换页面检查效果。留空名称按 SAVE 更新当前个人皮肤，SAVE AS 需要未被占用的新名字。分享时只需发送 `.erratheme` 文件。
+
+当前格式共有 **59 个颜色槽、15 个分区**。下文早期开发记录中的数量和截图数据仅描述当时的版本。
+
 > **状态：已实现。** 读在 `Source/ui/Theme.h`（解析、校验、扫描皮肤目录），写在内置设计器
 > `Source/ui/SkinDesigner.h`，控制口另有一套皮肤命令（`Source/ControlServer_Skin.cpp`）。
 > 本文是这份格式的唯一规格；数字从代码里抽出来，改动后重跑即可更新。
@@ -22,14 +31,14 @@
 | 我们的 18 个模块色 | vital 一个 family 一色，chorus/flanger/phaser/shift **共用** flanger 的黄 ⇒ 拆不开 | 17 个 accent 各一对，本来就是拆开的 |
 | 我们独有的界面（dock / train / pedal / 键盘 / AI 页） | vital 没有键，皮肤改不到 | 有自己的键 |
 | 社区皮肤 | 拿来就能用（基础色 + 6 个模块色） | 需要作者为我们做 |
-| 键名数量 | 沿用别人的 86 + 我们的补丁 | 41 条，全是我们的语义 |
+| 键名数量 | 沿用别人的 86 + 我们的补丁 | 42 条，采用 ErraSynth 的键名 |
 
 代价是**放弃直接吃社区皮肤**。补救办法见 §8：**可选**读 `.vitalskin` 当"基础色板"，我们的键
 优先。**这条路留着，但不是第一阶段。**
 
 ---
 
-## 1 现状（2026-10-08 实测）
+## 1 历史基线（2026-10-08 实测，尚未增加 cardBg）
 
 | 项 | 数 |
 |---|---|
@@ -167,11 +176,12 @@ inline const ThemeColour kBodyText { ThemeId::bodyText };   // 名字、写法�
 
   "editor": {                      // osui：只有编辑器画的东西
     "pageBg":          "#202427",
-    "offText":         "#7b8083",
+    "offText":         "#868b8f",
     "danger":          "#ff6e6e",
     "fieldBg":         "#1b1e21",
     "fieldBgDeep":     "#14171a",
     "plotBg":          "#181b1e",
+    "cardBg":          "#2b3036",
     "minor":           "#ffb74d",
     "warning":         "#e8a33d",
     "remove":          "#e64a19",
@@ -214,7 +224,7 @@ inline const ThemeColour kBodyText { ThemeId::bodyText };   // 名字、写法�
 }
 ```
 
-**41 条条目**（12 + 12 + 17）覆盖 **58 个颜色槽**。键名表与 C++ 常量的对应：
+**42 条条目**（12 + 13 + 17）覆盖 **59 个颜色槽**。键名表与 C++ 常量的对应：
 
 | 皮肤路径 | C++ 常量 |
 |---|---|
@@ -287,10 +297,7 @@ inline const ThemeColour kBodyText { ThemeId::bodyText };   // 名字、写法�
 于是回落到 `misans`，和写错一个颜色槽的待遇一样。这是刻意的：一个能点名系统字体的字段，
 在别人的机器上就会变成"有时生效、有时不生效"，而皮肤文件是要被复制和分享的。
 
-**设计器里也有入口**（2026-10-17 加）：`SKIN` → `Open skin designer`，`flat`/`neu` 下面那一行
-就是它。它**只在 `Whole window` 范围下可用** —— 一个窗口只能有一个字族，所以 section 不参与
-（`sections` 里写 `font` 读不到；writer 也不会把它写进 section）。改完要 `SAVE` 才落进文件，
-并且**重开窗口**才看得到（理由见下面"生效时机"）。
+修改顶层 `style.font` 后在 SKIN 菜单重新载入皮肤。分区不支持独立字体。
 
 **为什么只有两档。** 界面里只有两个字体出口（`labelFont()` 和 `valueFont()`），分别对应
 regular 与 bold；没有 italic。`AiPage` 的 markdown 斜体因此显示为正体，这是接字体时就记录下的
@@ -299,9 +306,7 @@ regular 与 bold；没有 italic。`AiPage` 的 markdown 斜体因此显示为�
 **不受 `shape` 影响。** 这一段其余键都只在 `shape: "neu"` 下被绘制代码读取，`font` 不是 ——
 它跟 `shape` 无关，flat 皮肤同样能换字体。
 
-**生效时机：重开窗口。** 和颜色表一样，在建窗时读一次。不是因为做不到热切换（`paint()` 里那
-一百多处 `g.setFont()` 会自动跟上），而是因为在构造期缓存了 `Font` 的 Label 与 TextEditor 不会，
-半扇窗一个字体比"请重开"更糟。SKIN 菜单本来就已经这么说了，字体跟着走，不额外发明规矩。
+载入后，使用内置字族绘制的内容、标签和单行输入框会随皮肤刷新。多行富文本保留自己的字体。
 
 **中文不在这里解决。** 两套族都是 Latin 子集，汉字由 JUCE 的 fallback 链交给系统
 （Windows 雅黑 / macOS 苹方）。要统一中英文就必须内嵌 CJK 字体，那是 +10 MB 的另一个决定。
@@ -314,8 +319,8 @@ regular 与 bold；没有 italic。`AiPage` 的 markdown 斜体因此显示为�
 
 ### 3.4 `sections` 段：同一张皮肤，按区域（2026-10-09 加）
 
-顶层 58 个槽是"整窗一个值"。那是调色板，不是**风格** ——
-"dock 沉进页面里，而卡片浮在它上面"这句话用 58 个全局颜色说不出来。`sections` 按区域说。
+顶层 59 个槽是"整窗一个值"。那是调色板，不是**风格** ——
+"dock 沉进页面里，而卡片浮在它上面"这句话用 59 个全局颜色说不出来。`sections` 按区域说。
 
 ```json
 "sections": {
@@ -329,12 +334,13 @@ regular 与 bold；没有 italic。`AiPage` 的 markdown 斜体因此显示为�
 这些键覆盖全局值"；**没写的键继承全局**（不是继承出厂）。解析器是同一份代码
 （`applyColours` / `applyStyle`），这是"读到的东西 = 写出来的东西"（D6）能成立的原因。
 
-**粒度 = 区域，12 节**（决定见 `_notes/docs/SKIN_ECOSYSTEM.md` D2）：
+可用的 15 个分区如下。
 
 | 节 | 是什么 |
 |---|---|
 | `bar` `tabs` | 顶栏（PresetBar）/ 页签条 |
-| `osc` `sample` `fx` `matrix` `modules` `ai` `rec` | 七个页签各自的页面 |
+| `osc` `sample` `fx` `matrix` `modules` `ai` `rec` | 乐器、效果和录音等页面 |
+| `roll` `presets` `transcribe` | 钢琴卷帘、预设浏览器和转录页 |
 | `dock` | 常驻的调制源 dock |
 | `keyboard` | MIDI 键盘 |
 | `plots` | **绘制层**，不是区域：全编辑器每一块绘图板（`EngineView`） |
@@ -344,21 +350,11 @@ regular 与 bold；没有 italic。`AiPage` 的 markdown 斜体因此显示为�
 多一个要维护的键。`plots` 是唯一的例外，因为它是**层**而不是区域 —— 层嵌在区域里面，
 所以两者**组合**而不是二选一：dock 里的包络磁贴拿到的是 `plots`，包络磁贴之外的 dock 拿到 `dock`。
 
-#### ⚠ `sections` 的作用范围（已量化的边界，不是未知风险）
+#### 分区生效范围
 
-**它到不了 `findColour` 那条路。** `LookAndFeel::findColour` 在 JUCE 里**不是虚函数**
-（`juce_LookAndFeel.h:162`，`const noexcept`），而 LAF 表里的颜色是在 `refresh()` 时由
-`ThemeColour` **当场解析成全局值**存下来的。同理，那 101 处构造期的
-`Component::setColour(...)` 也缓存了全局值。所以：
+每个控件优先使用所在分区的颜色，缺省时继承全局值。自绘控件需要进入 `SectionScope`。通过 `skinColour` 登记的控件和实现 `SkinAware` 的控件在刷新时重新解析分区颜色。切回隐藏的主标签页时会再次刷新。
 
-| 能被 `sections` 影响 | 不能被影响 |
-|---|---|
-| 编辑器**自己绘制**的一切：读 `osui::kXxx` 的每一处 `paint`、`NeuStyle` 的全部原语 | 走 LAF `findColour` 的控件颜色（旋钮体、按钮底、下拉、文本框） |
-| 页面底 / 卡片面 / 绘图板 / 键盘键面 / dock / 顶栏 / 页签 | 构造期用 `setColour` 缓存下来的实例级颜色（101 处） |
-
-这不是取舍，是一条**分工**：accent 那 17 对管"每个模块是谁"，`sections` 管"每个区域长什么样"，
-而 gadget 的颜色停在全局那一层。要越过这条线，得给控件加一条"重新解析"的路（P4 的设计器
-正在做这件事：`refreshSkinColours()`），那是另一条独立的路。
+只从全局 LookAndFeel 取色的控件，以及直接用 `setColour` 缓存且未注册刷新逻辑的控件，仍可能沿用全局颜色。分区测试需要覆盖首次打开、切换主题、切回后台页和清除覆盖。
 
 #### 怎么实现的（对照，因为最容易想错）
 
@@ -391,28 +387,27 @@ regular 与 bold；没有 italic。`AiPage` 的 markdown 斜体因此显示为�
   会让"目录里有别的皮肤"的作者静默回落到 `Classic`）。代价：删掉这个示例文件后它会回来。
 
 - **回落粒度是"键"，不是"文件"**：皮肤只写它想改的 3 个颜色也是合法的，其余保持默认。
-- **默认值就是今天的常量值**（`Theme` 的静态初始化表 = 当前硬编码的那 58 个颜色）。
+- **默认值就是今天的常量值**（`Theme` 的静态初始化表 = 当前硬编码的那 59 个颜色）。
   ⇒ 这是"实现完画面零变化"的判据：不带皮肤启动，截图与今天**逐像素相同**。
 - 设置里存**文件名**而不是绝对路径：皮肤文件住在固定目录（§5），换机器不会失联。
+- 设计器留空名称按 `SAVE` 时，个人皮肤原位保存，Classic、NeuLight、Mist、Graphite 和 Porcelain 自动生成独立副本。副本重名时自动编号。
+- `SAVE AS` 或填写新名称后按 `SAVE` 都要求名称未占用。要更新已有个人皮肤，先载入它，编辑后留空名称按 `SAVE`。
+- 外部调用 `skin('save', name=...)` 后以返回的 `name` 为准。当前文件型出厂皮肤按原名保存会生成副本，Classic 和 Default 为保留名。切换失败保留尚未保存的颜色。
+- 启动时保留没有正数 revision 的旧版 NeuLight 文件。更新带旧修订号的文件前，必须先成功备份。
+- 设计器内可用 `Ctrl+Z` 撤销调色，`Ctrl+Y` 或 `Ctrl+Shift+Z` 重做。连续调同一色槽时，间隔小于 300 毫秒的操作合并。保留最近 128 步，保存、恢复或重新打开设计器会清空历史。
+- 同一进程中同一插件模块的编辑器共享实时预览。切换皮肤时同步内置字体，保留多行文本自身的排版。不同宿主进程之间不广播。
 
 ---
 
 ## 5 文件位置
 
 ```
-Documents/ErraSynth/Skins/          ← erraSynthSkinsDir()，已存在、空的
-    Midnight.erratheme
-    ...
+Documents/ErraSynth/Skins/
+    NeuLight.erratheme
+    Studio-Light.erratheme
 ```
 
-- 与 `Presets` / `Wavetables` / `Samples` / `Modules` 并列。这个目录**已经建好了**
-  （`PluginProcessor.cpp:1142` 的子目录列表），也已经有 `erraSynthSkinsDir()`，只是**至今没有一个
-  调用者**。
-- 内置默认**不**从这个目录读：默认值在 C++ 里（编译期就存在，坏文件影响不到）。同时用脚本从
-  C++ 表生成一份 `resources/skins/default.erratheme` 随二进制发布，作用是**示例 + 文档**。
-  ⚠ 2026-10-09 实况：**写出侧已经有了**（`ostheme::writeFile`，写的就是读的那套键表，D6），
-  设计器的 SAVE / SAVE AS 走的正是它；但 `resources/skins/default.erratheme` **仍未生成**。
-  它现在是一条命令的事，却仍然没人跑 —— 记在这里，别当成"已经有了"。
+以设计器的 OPEN FOLDER 打开的目录为准。Classic 内置在程序中，NeuLight 来自 `resources/skins/NeuLight.erratheme`，其他随包文件在 `installer/Skins`。个人皮肤不要沿用出厂文件名或 revision 字段。
 
 ### 5.1 顺带修掉的 bug：`"Vial"`
 

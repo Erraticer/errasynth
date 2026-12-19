@@ -361,9 +361,7 @@ namespace ostheme
         //  table or falls back to the default row, which is the same contract a
         //  mistyped colour already has.
         //
-        //  Resolved once, while the window is built, alongside the colour table
-        //  it travels with. See UiFont.h for why a late switch is the wrong
-        //  direction rather than merely an unfinished one.
+        //  Synchronised by the editor on startup and on live skin changes.
         juce::String font       { "misans" };
     };
 
@@ -508,7 +506,7 @@ namespace ostheme
 
             // ---- editor ----
             put (ColorId::pageBg,       0xff202427);
-            put (ColorId::offText,      0xff7b8083);
+            put (ColorId::offText,      0xff868b8f);
             put (ColorId::danger,       0xffff6e6e);
             put (ColorId::fieldBg,      0xff1b1e21);
             put (ColorId::fieldBgDeep,  0xff14171a);
@@ -604,7 +602,7 @@ namespace ostheme
     // stock look" rather than three.
     inline juce::String canonicalSkinName (const juce::String& name)
     {
-        if (name.isEmpty() || name.equalsIgnoreCase ("Default"))
+        if (name.isEmpty() || name.equalsIgnoreCase ("Default") || name.equalsIgnoreCase (kStockSkinName))
             return juce::String (kStockSkinName);
         return name;
     }
@@ -765,8 +763,8 @@ namespace ostheme
 
             const auto id   = (ColorId) slot;
             const auto tail = rec.fromFirstOccurrenceOf (":", false, false);
-            const juce::Colour v = tail.isEmpty() ? colour (id)
-                                                  : colour (id).withAlpha (tail.getFloatValue());
+            const juce::Colour v = tail.isEmpty() ? colourFor (id)
+                                                  : colourFor (id).withAlpha (tail.getFloatValue());
 
             c.setColour (k.toString().fromFirstOccurrenceOf (kSkinColourPropPrefix, false, false)
                            .getIntValue(), v);
@@ -794,6 +792,11 @@ namespace ostheme
     // next to the setColour calls it is counting.
     inline int refreshSkinTree (juce::Component& c)
     {
+        // Inherit the parent scope unless this node starts its own section.
+        const auto tag = (int) c.getProperties().getWithDefault ("erraSection", 0);
+        SectionScope scope (tag > 0 && tag < (int) SectionId::count
+                              ? (SectionId) tag : currentSection());
+
         // Children first, then this node. The order is not cosmetic: a
         // SkinAware component is allowed to recompute colours *onto its own
         // children* - PresetBar::refreshSkinColours calls updateMascotButton,
@@ -824,12 +827,8 @@ namespace ostheme
         // of "Available modules (7)" and nothing else, under a background and an
         // outline that were already correct.
         //
-        // Pushing the LookAndFeel's current value *onto the combo* is what runs
-        // `colourChanged()`: setColour fires it whenever the value really moved,
-        // and stays a no-op when it did not. Reading `getLookAndFeel()` rather
-        // than `findColour()` is deliberate - after the first push the combo has
-        // an explicit value of its own, and findColour would then keep handing
-        // that stale copy back to itself forever.
+        // Follow the section's body text unless the box registered a specific
+        // colour slot of its own, which reapplySkinColours already restored.
         //
         // Deliberately not `sendLookAndFeelChange()` on the whole tree, which is
         // the obvious version of this and is measurably wrong here: it re-applies
@@ -839,8 +838,11 @@ namespace ostheme
         // the note above applySkinChange. A colour change must not smuggle in a
         // font change, so the repair is this narrow.
         if (auto* box = dynamic_cast<juce::ComboBox*> (&c))
-            box->setColour (juce::ComboBox::textColourId,
-                            box->getLookAndFeel().findColour (juce::ComboBox::textColourId));
+        {
+            const auto textId = juce::ComboBox::textColourId;
+            if (! box->getProperties().contains (juce::String (kSkinColourPropPrefix) + juce::String (textId)))
+                box->setColour (textId, colourFor (ColorId::bodyText));
+        }
 
         return reached;
     }
@@ -852,7 +854,9 @@ namespace ostheme
 
     inline juce::String normaliseHex (juce::String s)
     {
-        s = s.trim().removeCharacters ("#");
+        s = s.trim();
+        if (s.startsWithChar ('#')) s = s.substring (1);
+        if (! s.containsOnly ("0123456789abcdefABCDEF")) return {};
         if (s.length() == 6)  s = "ff" + s;
         if (s.length() != 8)  return {};
         return "#" + s;
@@ -1234,7 +1238,9 @@ namespace ostheme
         if (r.name.isEmpty())
             r.name = file.getFileNameWithoutExtension();
 
-        loadedName_() = r.name;
+        // The menu and REVERT identify a file by its stem, even after a
+        // downloaded skin has been renamed outside the editor.
+        loadedName_() = file.getFileNameWithoutExtension();
 
         if (refused > 0)
             r.detail = juce::String (applied) + " colours applied, "
@@ -1365,6 +1371,15 @@ namespace ostheme
         return (contrastRatio (surface, juce::Colours::white)
                     >= contrastRatio (surface, juce::Colours::black)
                 ? juce::Colours::white : juce::Colours::black).withAlpha (alpha);
+    }
+
+    // Small captions need stronger contrast than decorative marks.
+    inline juce::Colour captionOn (juce::Colour surface, juce::Colour preferred)
+    {
+        if (contrastRatio (surface, surface.overlaidWith (preferred)) >= 4.5f)
+            return preferred;
+        return contrastRatio (surface, juce::Colours::black) >= contrastRatio (surface, juce::Colours::white)
+            ? juce::Colours::black : juce::Colours::white;
     }
 
     // The file's own spelling: "#aarrggbb", hash included, lower case.
@@ -1532,4 +1547,55 @@ namespace ostheme
         detail = juce::String (text.length()) + " chars, " + juce::String (used) + " sections";
         return true;
     }
+    enum class SaveIntent { current, copy, named };
+
+    inline bool isFactorySkin (const juce::String& name)
+    {
+        return canonicalSkinName (name) == kStockSkinName
+            || name.equalsIgnoreCase ("NeuLight") || name.equalsIgnoreCase ("Mist")
+            || name.equalsIgnoreCase ("Graphite") || name.equalsIgnoreCase ("Porcelain");
+    }
+
+    // The designer and the control port must agree on the file that a save
+    // selects. Only an explicit save of the current personal skin may replace it.
+    inline juce::String saveCurrentSkin (const juce::File& dir, SaveIntent intent,
+                                         juce::String& name, juce::String& detail,
+                                         juce::String author = {}, juce::String description = {})
+    {
+        const auto current = loadedName();
+        name = name.trim();
+        if (name.endsWithIgnoreCase (".erratheme"))
+            name = name.dropLastCharacters (10).trimEnd();
+        if (name.isEmpty() || name.containsAnyOf ("\r\n\t") || name.endsWithChar ('.') || name.endsWithIgnoreCase (".erratheme")
+            || name != juce::File::createLegalFileName (name))
+            return "Enter a valid skin name.";
+
+        const bool same = name.equalsIgnoreCase (current);
+        const bool fromFactory = intent == SaveIntent::current
+            || (intent == SaveIntent::named && canonicalSkinName (name) != kStockSkinName);
+        if (fromFactory && same && isFactorySkin (name))
+            name = dir.getNonexistentChildFile (current + " Copy", ".erratheme", true)
+                      .getFileNameWithoutExtension();
+        else if (isFactorySkin (name))
+            return "Reserved skin name. Choose a new name.";
+
+        const auto file = dir.getChildFile (skinFileName (name));
+        if (file.exists())
+        {
+            if (intent == SaveIntent::copy || name != current)
+                return "Name in use. Choose a new name.";
+            const auto old = juce::JSON::parse (file.loadFileAsString());
+            if (old.getProperty ("format", {}).toString() != "erratheme"
+                || (int) old.getProperty ("version", 0) > kFormatVersion)
+                return "File changed. Save under a new name.";
+            if (author.isEmpty()) author = old.getProperty ("author", {}).toString();
+            if (description.isEmpty()) description = old.getProperty ("description", {}).toString();
+        }
+
+        if (! writeFile (file, name, author, description, detail))
+            return detail;
+        loadedName_() = name;
+        return {};
+    }
+
 }

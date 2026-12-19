@@ -307,7 +307,7 @@ namespace osui
         // decision: the three groups beside it need about 390 to keep PLAYBACK's
         // four switches on one line, so the rest of the content's 1017 goes to
         // the picture.
-        constexpr int kSamplePictureW = 620;
+        constexpr int kSamplePictureW = 728;
         constexpr int kShapeView     = 46;   // LFO / envelope shape
 
         // Preferred knob diameter. This is not a free parameter: it is what the

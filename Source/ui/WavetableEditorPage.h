@@ -84,7 +84,7 @@
 // ============================================================================
 namespace osui
 {
-    class WavetableEditorPage : public juce::Component
+    class WavetableEditorPage : public juce::Component, public juce::SettableTooltipClient
     {
     public:
         WavetableEditorPage (ErraSynthAudioProcessor& proc, int oscIndex)
@@ -95,6 +95,33 @@ namespace osui
             addChildComponent (panel_);
             panel_.onEdited = [this] { version_ = -1; syncFromEngine(); repaint(); };
             setWantsKeyboardFocus (true);
+            for (auto* button : { &undo_, &redo_, &locate_, &keyButton_, &tools_ })
+            {
+                addAndMakeVisible (*button);
+                button->setColour (juce::TextButton::buttonColourId, kWidgetBg);
+                button->setColour (juce::TextButton::textColourOffId, kHeadingText);
+            }
+            tools_.setTooltip ("Flip or clear the waveform at the editing keyframe");
+            tools_.onClick = [this] { showWaveMenu (tools_.getScreenBounds().getBottomLeft()); };
+            undo_.setTooltip ("Undo last synth edit");
+            redo_.setTooltip ("Redo last synth edit");
+            undo_.onClick = [this] { proc_.undo(); syncFromEngine(); };
+            redo_.onClick = [this] { proc_.redo(); syncFromEngine(); };
+            locate_.setTooltip ("Go to the source keyframe being edited");
+            locate_.onClick = [this] { if (auto* k = editKeyframe()) writeFrame (k->position()); };
+            keyButton_.onClick = [this]
+            {
+                auto* src = selectedWaveSource();
+                auto* key = editKeyframe();
+                if (! src || ! key || frame_ < 0 || frame_ >= frames_) return;
+                const bool remove = key->position() == frame_;
+                if (remove && src->numFrames() < 2) return;
+                proc_.beginUndoGesture();
+                if (remove) src->remove (key);
+                else src->insertNewKeyframe (frame_);
+                commitKeyframeEdit();
+                proc_.endUndoGesture();
+            };
             if (proc_.engine().getControls().count (blendParam_))
             {
                 blendButton_.setName ("Frame Blend");
@@ -116,6 +143,8 @@ namespace osui
         //  Close through the editor, not from inside this class: this object
         //  calls whatever destroys it, so it cannot delete itself inside its own
         //  event handler (the same rule the overlay documents).
+        ~WavetableEditorPage() override { finishStroke(); }
+
         std::function<void()> onClose;
 
         // ---- engine -> screen ------------------------------------------------
@@ -135,8 +164,11 @@ namespace osui
             // swept. Same read the oscillator's own WaveView makes.
             const float raw = engineRawValue (proc_, frameParam_);
             const float driven = engineDrivenValue (proc_, frameParam_, raw);
+            // Keep one pen stroke on the key where it started. The engine's
+            // driven position remains live and is followed again on release.
+            const bool drawing = paintIndex_ >= 0 || barDragPanel_ >= 0;
             const int frame = frames > 0
-                ? juce::jlimit (0, frames - 1, juce::roundToInt (driven)) : 0;
+                ? juce::jlimit (0, frames - 1, drawing ? frame_ : juce::roundToInt (driven)) : 0;
 
             // Keep discrete edits separate from the fractional playback position.
             if (blendButton_.isVisible())
@@ -192,6 +224,11 @@ namespace osui
                 shownFrame_ = frame;
             }
 
+            syncKeyActions();
+            undo_.setEnabled (proc_.canUndo() && ! stroke_);
+            redo_.setEnabled (proc_.canRedo() && ! stroke_);
+            const int nextView = frames_ <= 1 ? 0 : preferredView_;
+            if (view_ != nextView) { view_ = nextView; resized(); repaint(); }
             publishGeometry();
 
             if (dataChanged || frame != lastPaintedFrame_ || rowsChanged_)
@@ -221,12 +258,12 @@ namespace osui
         static constexpr int kHeaderH     = 22;
         static constexpr int kWaveH       = 270;
         static constexpr int kContextH    = 68;
-        static constexpr int kSpectrumH   = 66;
+        static constexpr int kSpectrumH   = 138;
         static constexpr int kSpectrumGap = 6;
         static constexpr int kRulerH      = 22;
 
         static constexpr int kFixedH = kTitleH + kHeaderH + kWaveH + kContextH
-                                     + kSpectrumH + kSpectrumGap + kSpectrumH + kRulerH;
+                                     + kSpectrumH + kRulerH;
         static constexpr int kTimelineH = osui::metrics::kHeight - kFixedH;
 
         // Four component rows and the action bar (4 x 22 + 22) and five rows of grid cells (5 x 21 plus
@@ -280,9 +317,9 @@ namespace osui
         // drift apart.
         static constexpr int kSpectrumBins = (int) vital::WaveFrame::kWaveformSize / 2;
         static constexpr float kSpectrumPadX = 10.0f;
-        static constexpr float kSpectrumAmpH = 40.0f;      // full-scale bar height
-        static constexpr float kSpectrumPhaseH = 26.0f;    // full-scale tick height
-        static constexpr float kSpectrumBarGap = 4.6f;     // gap between bars
+        static constexpr float kSpectrumAmpH = 105.0f;      // full-scale bar height
+        static constexpr float kSpectrumPhaseH = 56.0f;    // full-scale tick height
+        static constexpr float kSpectrumBarGap = 2.0f;     // gap between bars
         // The amplitude axis: a peak-hold magnitude in dB, tilted 3 dB/octave so
         // the top octaves are not a flat line of stubs. barToAmplitude() undoes
         // exactly this, and it has to stay undone in step with these numbers.
@@ -301,28 +338,44 @@ namespace osui
             headerR_   = r.removeFromTop (kHeaderH);
             waveR_     = r.removeFromTop (kWaveH);
             contextR_  = r.removeFromTop (kContextH);
-            panel_.setBounds (contextR_.withTrimmedLeft (358).withTrimmedRight (12));
+            panel_.setBounds (contextR_.withTrimmedLeft (207).withTrimmedRight (12));
             // The two spectra are panels, so they take the same side margin the
             // waveform's content does - a panel that ran edge to edge would make
             // the page read as three different widths.
-            ampR_      = r.removeFromTop (kSpectrumH).reduced (kSideMargin, 0);
-            r.removeFromTop (kSpectrumGap);
-            phaseR_    = r.removeFromTop (kSpectrumH).reduced (kSideMargin, 0);
+            auto spectra = r.removeFromTop (kSpectrumH).reduced (kSideMargin, 0);
+            ampR_ = spectra.removeFromLeft ((spectra.getWidth() - kSpectrumGap) / 2);
+            phaseR_ = spectra.withTrimmedLeft (kSpectrumGap);
             rulerR_    = r.removeFromTop (kRulerH);
             timelineR_ = r;
 
             const auto content = waveR_.reduced (kSideMargin, 10);
             sliderR_ = content.withWidth (14);
-            plotR_   = content.withTrimmedLeft (42);
+            plotR_ = content.withTrimmedLeft (42);
+            stackR_ = {};
+            if (view_ == 1)
+            {
+                stackR_ = plotR_.removeFromRight (plotR_.getWidth() * 27 / 100);
+                plotR_.removeFromRight (8);
+            }
+            else if (view_ == 2)
+            {
+                stackR_ = plotR_;
+                plotR_ = {};
+            }
 
             listR_ = timelineR_.withWidth (260).reduced (kSideMargin, 0);
             gridR_ = timelineR_.withTrimmedLeft (276).withTrimmedRight (10);
 
             closeR_ = { titleR_.getRight() - 40, titleR_.getY() + 7, 30, 30 };
-            const int width = juce::jlimit (0, 300, titleR_.getWidth() - 420);
+            const int width = juce::jlimit (0, 300, titleR_.getWidth() - 550);
             pillR_ = { titleR_.getCentreX() - width / 2, titleR_.getY() + 9, width, 26 };
             blendButton_.setBounds (closeR_.getX() - 158, pillR_.getY(), 144, 26);
 
+            undo_.setBounds (160, 9, 52, 26);
+            redo_.setBounds (216, 9, 52, 26);
+            keyButton_.setBounds (getWidth() - 120, contextR_.getY() + 18, 108, 30);
+            tools_.setBounds (228, contextR_.getY() + 18, 96, 30);
+            locate_.setBounds (getWidth() - 224, contextR_.getY() + 18, 98, 30);
             updateDerivedGeometry();
             publishGeometry();
         }
@@ -335,16 +388,61 @@ namespace osui
             paintFrameHeader (g);
             paintWaveform (g);
             paintContextBar (g);
+            paintStack (g);
             paintSpectrum (g, ampR_, false);
             paintSpectrum (g, phaseR_, true);
             paintRuler (g);
             paintTimeline (g);
         }
 
+        juce::String helpAt (juce::Point<int> p, int seg, int row, int cell) const
+        {
+            if (seg >= 0)
+                switch (segmentRects_[(size_t) seg].first)
+                {
+                    case kSeg2D: return "Show the waveform in 2D";
+                    case kSegSplit: return "Edit the source on the left and browse the output on the right";
+                    case kSeg3D: return "Browse the rendered table. Drag up for later frames";
+                    case kSegNorm: return "Normalize the entire table after edits. This changes output level";
+                    case kSegPower: return "Expand quiet bars on the amplitude display";
+                    case kSegLinear: return "Use the linear bar height scale";
+                    default: return "Zoom the waveform vertically without changing the sound";
+                }
+            if (closeR_.contains (p)) return "Close the editor and keep edits (Esc)";
+            if (pillR_.contains (p)) return tableName_;
+            if (addR_.contains (p)) return "Add a modifier to this group or start a new wave source";
+            if (upR_.contains (p)) return "Previous components";
+            if (downR_.contains (p)) return "Next components";
+            if (row >= 0) return rows_[(size_t) row].name + "  /  Right-click for component actions";
+            if (rulerHit (p)) return "Click a key marker or drag along the ticks to browse frames";
+            if (sliderR_.contains (p) && frames_ > 1) return "Drag up for later frames. Left and right arrows step one frame";
+            if (cell >= 0 && selectedComponent() && selectedComponent()->hasKeyframes())
+            {
+                if (isKeyframeCell (cell))
+                    return keyframeFrames_.size() == 1 ? "The last keyframe is protected"
+                        : "Double-click to remove the key at frame " + juce::String (gridFrame (cell, frames_) + 1);
+                return "Double-click to add a key at frame " + juce::String (positionForCell (cell) + 1);
+            }
+            return {};
+        }
+
         // ---- mouse ----------------------------------------------------------
         void mouseMove (const juce::MouseEvent& e) override
         {
             const auto p = e.getPosition();
+            const int target = stackR_.contains (p) && frames_ > 1 ? stackFrameAt (p.y) : -1;
+            if (target != stackHover_)
+            {
+                stackHover_ = target;
+                repaint (stackR_);
+            }
+            const int ruler = rulerHit (p) ? rulerFrame (p) : -1;
+            if (ruler != hoverFrame_)
+            {
+                hoverFrame_ = ruler;
+                repaint (contextR_);
+                repaint (rulerR_);
+            }
             const bool close = closeR_.contains (p);
             const int seg = segmentedAt (p);
             const int row = rowAt (p);
@@ -375,15 +473,25 @@ namespace osui
             // A canvas that can be drawn on says so with the cursor, the way a
             // text field does - and the plot and the two spectra are the regions
             // on the page whose cursor is not the generic hand.
+            setTooltip (plotR_.contains (p) && drawable ? juce::String ("Drag to draw")
+                        : stackR_.contains (p) && frames_ > 1 ? juce::String ("Drag vertically to browse frames")
+                        : helpAt (p, seg, row, cell));
             setMouseCursor (plotR_.contains (p) && drawable
                             ? juce::MouseCursor::CrosshairCursor
-                            : (close || seg >= 0 || row >= 0 || cell >= 0 || barPanel >= 0
+                             : (stackR_.contains (p) || (sliderR_.contains (p) && frames_ > 1)
+                                   ? juce::MouseCursor::UpDownResizeCursor
+                                   : (ruler >= 0 ? juce::MouseCursor::LeftRightResizeCursor
+                                   : (close || seg >= 0 || row >= 0 || cell >= 0 || barPanel >= 0
+                                      || addR_.contains (p) || upR_.contains (p) || downR_.contains (p)
                                    ? juce::MouseCursor::PointingHandCursor
-                                   : juce::MouseCursor::NormalCursor));
+                                   : juce::MouseCursor::NormalCursor))));
         }
 
         void mouseExit (const juce::MouseEvent&) override
         {
+            setTooltip ({});
+            if (hoverFrame_ >= 0) { hoverFrame_ = -1; repaint (rulerR_); repaint (contextR_); }
+            if (stackHover_ >= 0) { stackHover_ = -1; repaint (stackR_); }
             if (hoverClose_ || hoverSeg_ >= 0 || hoverRow_ >= 0 || hoverCell_ >= 0
                 || barHoverPanel_ >= 0)
             {
@@ -417,6 +525,22 @@ namespace osui
             // The frame slider is a drag, not a click: the press jumps to the
             // pointer and the drag tracks it, the way every position bar behaves
             // (WaveFrameBar does the same).
+            if (rulerHit (p))
+            {
+                if (e.mods.isPopupMenu()) return;
+                draggingRuler_ = true;
+                hoverFrame_ = -1;
+                writeFrame (rulerFrame (p));
+                return;
+            }
+            if (stackR_.contains (p))
+            {
+                if (e.mods.isPopupMenu()) return;
+                stackHover_ = -1;
+                draggingStack_ = true;
+                scrubStack (p.y);
+                return;
+            }
             if (sliderR_.contains (p))
             {
                 draggingSlider_ = true;
@@ -437,6 +561,7 @@ namespace osui
                     return;
                 }
 
+                beginStroke();
                 paintIndex_ = waveIndexAt (p.x);
                 paintValue_ = waveValueAt (p.y);
                 paintTo (paintIndex_, paintIndex_, paintValue_, paintValue_);
@@ -460,6 +585,7 @@ namespace osui
                     return;
                 }
 
+                beginStroke();
                 barDragPanel_ = phase ? 1 : 0;
                 barDragIndex_ = barAt (panel, p.x);
                 barDragValue_ = barValueAt (panel, p.y, phase);
@@ -506,7 +632,7 @@ namespace osui
         void mouseDoubleClick (const juce::MouseEvent& e) override
         {
             const auto p = e.getPosition();
-            if (! gridR_.contains (p))
+            if (e.mods.isPopupMenu() || ! gridR_.contains (p))
                 return;
 
             if (const int cell = cellAt (p); cell >= 0)
@@ -515,6 +641,13 @@ namespace osui
 
         void mouseDrag (const juce::MouseEvent& e) override
         {
+            if (draggingRuler_)
+            {
+                const int next = rulerFrame (e.getPosition());
+                if (next != frame_) writeFrame (next);
+                return;
+            }
+            if (draggingStack_) { scrubStack (e.getPosition().y); return; }
             if (draggingSlider_)
             {
                 applySlider (e.getPosition().y);
@@ -530,6 +663,8 @@ namespace osui
                 const auto panel = phase ? phaseR_ : ampR_;
                 const auto p = e.getPosition();
                 const int index = barAt (panel, p.x);
+                barHoverPanel_ = barDragPanel_;
+                barHover_ = index;
                 const float value = barValueAt (panel, p.y, phase);
 
                 if (index != barDragIndex_)
@@ -576,16 +711,20 @@ namespace osui
                     paintIndex_ = index;
                 }
 
+                else if (value != paintValue_)
+                    paintTo (index, index, value, value);
                 paintValue_ = value;
             }
         }
 
         void mouseUp (const juce::MouseEvent&) override
         {
+            draggingRuler_ = draggingStack_ = false;
             draggingSlider_ = false;
 
             if (barDragPanel_ >= 0)
             {
+                barHover_ = barHoverPanel_ = -1;
                 barDragPanel_ = -1;
                 barDragIndex_ = -1;
 
@@ -629,6 +768,7 @@ namespace osui
                 published_.clear();    // and republish, so a probe sees the curve
                 repaint();
             }
+            finishStroke();
         }
 
         bool keyPressed (const juce::KeyPress& key) override
@@ -642,6 +782,7 @@ namespace osui
 
             // Left/right walk the frame. That is the one axis this page owns,
             // and the write is the same one the slider makes.
+            if (stroke_ || draggingRuler_ || draggingStack_ || draggingSlider_) return false;
             if (key == juce::KeyPress::leftKey)
             {
                 writeFrame (frame_ - 1);
@@ -820,29 +961,23 @@ namespace osui
         void readFrame (vital::Wavetable* table, int frame)
         {
             wave_.clear();
+            output_.clear();
 
             const auto* data = table != nullptr ? table->getAllData() : nullptr;
             if (data == nullptr || frame < 0 || frame >= data->num_frames)
                 return;
 
-            // The spectrum editor writes the entire bin set. Feeding it the
-            // combined output would bake other groups and modifiers into the key.
-            if (rows_.size() > 1)
-                if (auto* key = editKeyframe())
-                {
-                    const auto* samples = key->wave_frame()->time_domain;
-                    wave_.assign (samples, samples + vital::Wavetable::kWaveformSize);
-                    return;
-                }
-
-            const vital::mono_float* buffer = table->getBuffer (frame);
-            if (buffer == nullptr)
-                return;
-
-            // Same discipline as WaveView: read on the message thread, and take
-            // the engine's own rendered frame rather than re-rendering it - what
-            // the oscillators play is what the picture has to show.
-            wave_.assign (buffer, buffer + (size_t) vital::Wavetable::kWaveformSize);
+            // Keep the rendered frame distinct from the key the pen and FFT edit.
+            const auto* buffer = table->getBuffer (frame);
+            if (! buffer) return;
+            output_.assign (buffer, buffer + vital::Wavetable::kWaveformSize);
+            if (auto* key = editKeyframe(); key && (rows_.size() > 1 || key->position() != frame))
+            {
+                const auto* samples = key->wave_frame()->time_domain;
+                wave_.assign (samples, samples + vital::Wavetable::kWaveformSize);
+            }
+            else
+                wave_ = output_;
         }
 
         // Thumbnails for the whole table, cached against the version. A 257
@@ -852,11 +987,26 @@ namespace osui
         void rebuildFrameData (vital::Wavetable* table, int frames)
         {
             thumbs_.clear();
+            layers_.clear();
+            stackImage_ = {};
 
             if (table == nullptr || frames <= 0)
                 return;
 
             thumbs_.resize ((size_t) kGridCells);
+            if (frames > 1)
+            {
+                const int count = juce::jmin (33, frames);
+                layers_.resize ((size_t) count);
+                for (int j = 0; j < count; ++j)
+                {
+                    const int pos = juce::roundToInt ((float) j * (frames - 1) / (count - 1));
+                    auto& layer = layers_[(size_t) j];
+                    if (const auto* buffer = table->getBuffer (pos))
+                        for (size_t i = 0; i < layer.size(); ++i)
+                            layer[i] = buffer[i * (vital::Wavetable::kWaveformSize - 1) / (layer.size() - 1)];
+                }
+            }
 
             for (int cell = 0; cell < kGridCells; ++cell)
                 fillThumb (table, cell, frames);
@@ -875,7 +1025,7 @@ namespace osui
             auto& points = thumbs_[(size_t) cell];
             points.fill (0.0f);
 
-            const vital::mono_float* buffer = table->getBuffer (frameForCell (cell, frames));
+            const vital::mono_float* buffer = table->getBuffer (gridFrame (cell, frames));
             if (buffer == nullptr)
                 return;
 
@@ -915,7 +1065,7 @@ namespace osui
                 return;
 
             for (int cell = 0; cell < (int) thumbs_.size(); ++cell)
-                if (frameForCell (cell, frames_) == frame)
+                if (gridFrame (cell, frames_) == frame)
                     fillThumb (table, cell, frames_);
         }
 
@@ -1264,6 +1414,24 @@ namespace osui
         }
 
         // ---- writes ---------------------------------------------------------
+        void syncKeyActions()
+        {
+            auto* target = editKeyframe();
+            const bool editing = target != nullptr && ! panel_.isVisible() && frames_ > 0;
+            tools_.setVisible (editing);
+            locate_.setVisible (editing);
+            keyButton_.setVisible (editing);
+            if (editing)
+            {
+                const bool exact = target->position() == frame_;
+                keyButton_.setTooltip (exact ? "Remove the key at this frame (keep at least one)"
+                                              : "Insert a key at this exact frame");
+                locate_.setEnabled (! exact && target->position() < frames_);
+                keyButton_.setButtonText (exact ? "REMOVE KEY" : "ADD KEY");
+                keyButton_.setEnabled (! exact || selectedWaveSource()->numFrames() > 1);
+            }
+        }
+
         void writeFrame (int frame)
         {
             if (frames_ <= 0)
@@ -1271,7 +1439,15 @@ namespace osui
 
             const int value = juce::jlimit (0, frames_ - 1, frame);
             frame_ = value;
-            shownFrame_ = -1;   // force the picture to follow on the next sync
+            // Keep the trace, spectra and frame number together even before the next timer tick.
+            shownFrame_ = -1;
+            if (auto* table = proc_.engine().getWavetable (osc_))
+            {
+                readFrame (table, value);
+                rebuildSpectra();
+                shownFrame_ = value;
+            }
+            syncKeyActions();
             // Use the oscillator view's scrub path. Nothing here holds engine
             // state of its own, so the write does not have to be mirrored into a
             // member to be seen - the next sync reads it back.
@@ -1292,11 +1468,19 @@ namespace osui
             writeFrame (juce::roundToInt ((1.0f - t) * (float) (frames_ - 1)));
         }
 
+        // The same marked key drives its thumbnail, click, menu and deletion.
+        int gridFrame (int cell, int count) const
+        {
+            for (int pos : keyframeFrames_)
+                if (cellForPosition (pos) == cell && pos < count) return pos;
+            return frameForCell (cell, count);
+        }
+
         void applyCell (int cell)
         {
             // frameForCell clamps to the table's last frame, so a cell past the
             // end of the table moves the frame to that end rather than failing.
-            writeFrame (frameForCell (cell, juce::jmax (1, frames_)));
+            writeFrame (gridFrame (cell, frames_));
         }
 
         // ---- the keyframe layer ---------------------------------------------
@@ -1327,6 +1511,7 @@ namespace osui
                 // that state, so it declines instead.
                 if (component->numFrames() <= 1)
                     return;
+                beginStroke();
                 component->remove (hit);
             }
             else
@@ -1336,11 +1521,13 @@ namespace osui
                 // createKeyframe renders into the fresh wave_frame), so it
                 // sounds like what was already audible there.
                 const int target = positionForCell (cell);
+                beginStroke();
                 component->insertNewKeyframe (target);
                 landOn = target;
             }
 
             commitKeyframeEdit (landOn);
+            finishStroke();
         }
 
         // The keyframe a cell means: the one whose position lands on that cell,
@@ -1395,9 +1582,7 @@ namespace osui
                 const int value = juce::jlimit (0, frames_ - 1, landOn);
                 if (value != frame_)
                 {
-                    frame_ = value;
-                    proc_.setControlValue (frameParam_, (vital::mono_float) value);
-                    shownFrame_ = -1;
+                    writeFrame (value);
                     published_.clear();
                 }
             }
@@ -1418,10 +1603,11 @@ namespace osui
             const bool has = keyframeAtCell (component, cell) != nullptr;
 
             juce::PopupMenu menu;
-            menu.addItem (1, "Create Keyframe", ! has);
-            menu.addItem (2, "Remove Keyframe", has && component->numFrames() > 1);
+            menu.addSectionHeader ("Frame " + juce::String (1 + (has ? gridFrame (cell, frames_) : positionForCell (cell))));
+            menu.addItem (1, "Add keyframe", ! has && component->hasKeyframes());
+            menu.addItem (2, "Remove keyframe", has && component->numFrames() > 1);
             menu.addSeparator();
-            menu.addItem (3, "What can be done here");
+            menu.addItem (3, "Frame grid help");
 
             //  At the click: the page is the whole overlay, so anchoring here put
             //  every right-click menu in the page's own top-left corner.
@@ -1434,16 +1620,8 @@ namespace osui
                                         juce::AlertWindow::showMessageBoxAsync (
                                             juce::MessageBoxIconType::InfoIcon,
                                             "Frame grid",
-                                            "Each cell maps to a frame from 1 to 257. The table "
-                                            "may use only part of that range and "
-                                            "can hold up to 257 keyframes.\n\n"
-                                            "Click a cell to move the oscillator's frame there. "
-                                            "Double click to put a keyframe at that position, or "
-                                            "to remove the one already on it. Right click for the "
-                                            "same two actions by name.\n\n"
-                                            "The marks on the ruler are the keyframes of the "
-                                            "component selected in the list, because that is the "
-                                            "one a click here would edit.");
+                                            "Click a marked cell to visit its key. Double-click to add or remove a key. The last key is protected.\n\n"
+                                            "Each thumbnail covers several frames. Use the ruler or the left and right arrows to reach an exact frame.");
                                 });
         }
 
@@ -1454,6 +1632,7 @@ namespace osui
 
             selGroup_ = rows_[(size_t) row].group;
             selComp_ = rows_[(size_t) row].component;
+            version_ = -1;
             shownFrame_ = -1;
             syncFromEngine();
             published_.clear();
@@ -1461,6 +1640,31 @@ namespace osui
         }
 
         // ---- hit testing ----------------------------------------------------
+        bool rulerHit (juce::Point<int> p) const
+        {
+            return frames_ > 1 && rulerR_.contains (p) && p.x >= gridR_.getX();
+        }
+
+        int rulerFrame (juce::Point<int> p) const
+        {
+            const auto axis = gridR_.reduced (20, 0);
+            const float units = (float) (kMaxFrames - 1) / juce::jmax (1, axis.getWidth());
+            const float pos = (p.x - axis.getX()) * units;
+            int result = juce::roundToInt (pos);
+            // Snap only within the key markers. The lower ticks keep single-frame precision.
+            if (p.y >= rulerR_.getY() && p.y < rulerR_.getY() + 12)
+            {
+                float best = 4.0f * units;
+                for (int key : keyframeFrames_)
+                    if (std::abs (key - pos) < best)
+                    {
+                        best = std::abs (key - pos);
+                        result = key;
+                    }
+            }
+            return juce::jlimit (0, juce::jmax (0, frames_ - 1), result);
+        }
+
         int rowAt (juce::Point<int> p) const
         {
             for (int i = 0; i < visibleRows_; ++i)
@@ -1497,6 +1701,10 @@ namespace osui
             {
                 case kSegPower:  ampPowerScale_ = true;  break;
                 case kSegLinear: ampPowerScale_ = false; break;
+                case kSeg2D: case kSegSplit: case kSeg3D:
+                    preferredView_ = view_ = segmentRects_[(size_t) seg].first - kSeg2D;
+                    resized();
+                    break;
                 case kSegZoom1:  zoom_ = 1;  break;
                 case kSegZoom4:  zoom_ = 4;  break;
                 case kSegZoom16: zoom_ = 16; break;
@@ -1508,7 +1716,7 @@ namespace osui
             repaint();
         }
 
-        enum Segment { kSegPower = 0, kSegLinear, kSegZoom1, kSegZoom4, kSegZoom16, kSegNorm };
+        enum Segment { kSegPower = 0, kSegLinear, kSegZoom1, kSegZoom4, kSegZoom16, kSegNorm, kSeg2D, kSegSplit, kSeg3D };
 
         // ---- the table's own normalisation ----------------------------------
         //  WavetableCreator scales the whole table by 2 / max_span at the end of
@@ -1532,6 +1740,7 @@ namespace osui
             if (creator == nullptr || creator->getFullNormalize() == on)
                 return;
 
+            beginStroke();
             creator->setFullNormalize (on);
 
             // The scaling happens inside the render, never in the keyframes:
@@ -1542,6 +1751,7 @@ namespace osui
             creator->render();
 
             refreshFramePreview (true, true);
+            finishStroke();
             published_.clear();     // norm rides on the wtedit line
             repaint();
         }
@@ -1650,7 +1860,7 @@ namespace osui
             // number is already there, and the bar is the part that still reads
             // while a modulator moves it.
             const auto track = juce::Rectangle<int> (headerR_.getX() + 176,
-                                                     headerR_.getCentreY() - 2, 100, 4);
+                                                     headerR_.getCentreY() - 2, getWidth() < 900 ? 38 : 100, 4);
             g.setColour (kTextBg);
             g.fillRoundedRectangle (track.toFloat(), 2.0f);
             if (frames_ > 1)
@@ -1668,8 +1878,8 @@ namespace osui
             //  drawn in one place and clickable in another.
             segmentRects_.clear();
 
-            const int segY = headerR_.getY() + 4;
-            constexpr int kSegH = 15;
+            const int segY = headerR_.getY() + 2;
+            constexpr int kSegH = 18;
             int cursor = headerR_.getRight() - 30;
 
             auto push = [&] (int id, int width, const juce::String& label)
@@ -1680,9 +1890,14 @@ namespace osui
                 drawSegment (g, rect, label, segmentOn (id));
             };
 
-            push (kSegZoom16, 30, "16x");
-            push (kSegZoom4, 30, "4x");
-            push (kSegZoom1, 30, "1x");
+            if (view_ != 2)
+            {
+                push (kSegZoom16, 30, "16x");
+                push (kSegZoom4, 30, "4x");
+                push (kSegZoom1, 30, "1x");
+            }
+            else
+                cursor -= 102; // Keep the view selector stationary.
             cursor -= 4;
             push (kSegLinear, 54, "LINEAR");
             push (kSegPower, 54, "POWER");
@@ -1694,8 +1909,15 @@ namespace osui
             // whole point of showing it at all.
             cursor -= 4;
             push (kSegNorm, 46, "NORM");
+            if (frames_ > 1)
+            {
+                cursor -= 6;
+                push (kSeg3D, 32, "3D");
+                push (kSegSplit, 52, "2D + 3D");
+                push (kSeg2D, 32, "2D");
+            }
 
-            if (cursor > track.getRight() + 112 && blendState_ > 0)
+            if (cursor > track.getRight() + 85 && blendState_ > 0)
             {
                 g.setFont (osui::labelFont (10.0f));
                 g.setColour (blendState_ == 3 ? kAccentOsc.base : kOffText);
@@ -1712,6 +1934,7 @@ namespace osui
         {
             switch (id)
             {
+                case kSeg2D: case kSegSplit: case kSeg3D: return view_ == id - kSeg2D;
                 case kSegPower:  return ampPowerScale_;
                 case kSegLinear: return ! ampPowerScale_;
                 case kSegZoom1:  return zoom_ == 1;
@@ -1731,114 +1954,277 @@ namespace osui
             g.setColour (on ? kAccentOsc.base.withAlpha (0.22f)
                             : kWidgetBg.brighter (hot ? 0.14f : 0.0f));
             g.fillRoundedRectangle (rect.toFloat(), 2.0f);
-            g.setColour (on ? kAccentOsc.base.withAlpha (0.85f) : kBody);
+            g.setColour (on || hot ? kAccentOsc.base.withAlpha (0.85f) : kBody);
             g.drawRoundedRectangle (rect.toFloat().reduced (0.5f), 2.0f, 0.8f);
-            g.setFont (osui::labelFont (9.0f));
-            g.setColour (on ? kAccentOsc.base : kOffText);
+            g.setFont (osui::labelFont (11.5f));
+            g.setColour (on || hot ? kHeadingText : kBodyText);
             g.drawText (label, rect, juce::Justification::centred, false);
         }
 
         // ---- painting: the waveform ----------------------------------------
+        void beginStroke()
+        {
+            if (! stroke_) { proc_.beginUndoGesture(); stroke_ = true; }
+        }
+
+        void finishStroke()
+        {
+            if (stroke_) { stroke_ = false; proc_.endUndoGesture(); }
+        }
+
+        int stackFrameAt (int y) const
+        {
+            const float t = (stackR_.getY() + stackR_.getHeight() * 0.81f - y)
+                          / (stackR_.getHeight() * 0.62f);
+            return juce::roundToInt (juce::jlimit (0.0f, 1.0f, t) * (frames_ - 1));
+        }
+
+        void scrubStack (int y)
+        {
+            if (frames_ < 2 || stackR_.isEmpty()) return;
+            const int next = stackFrameAt (y);
+            if (frame_ != next) writeFrame (next);
+        }
+
+        void paintStack (juce::Graphics& g)
+        {
+            if (stackR_.isEmpty() || frames_ < 2 || layers_.size() < 2) return;
+            juce::Graphics::ScopedSaveState save (g);
+            g.reduceClipRegion (stackR_);
+            auto r = stackR_.toFloat();
+            g.setColour (kPlotBg);
+            g.fillRoundedRectangle (r, 4.0f);
+            auto layer = [&] (juce::Graphics& ink, const auto& points, float t, bool current)
+            {
+                if (points.empty()) return;
+                const float x = r.getX() + r.getWidth() * (0.04f + 0.20f * t);
+                const float y = r.getY() + r.getHeight() * (0.81f - t * 0.62f);
+                const int n = (int) points.size();
+                const int steps = juce::jmin (n, juce::jmax (2, (int) r.getWidth()));
+                juce::Path path;
+                for (int j = 0; j < steps; ++j)
+                {
+                    const float px = x + r.getWidth() * 0.72f * j / (steps - 1);
+                    const float py = y - points[(size_t) (j * (n - 1) / (steps - 1))] * r.getHeight() * 0.134f;
+                    if (j == 0) path.startNewSubPath (px, py);
+                    else path.lineTo (px, py);
+                }
+                // Mask the traces behind each ridge. Keep the selected slice
+                // legible across the whole cycle even when it sits at the back.
+                if (! current)
+                {
+                    auto face = path;
+                    face.lineTo (x + r.getWidth() * 0.72f, r.getBottom());
+                    face.lineTo (x, r.getBottom());
+                    face.closeSubPath();
+                    ink.setColour (kPlotBg.withAlpha (0.86f));
+                    ink.fillPath (face);
+                }
+                else
+                {
+                    auto wash = path;
+                    wash.lineTo (x + r.getWidth() * 0.72f, y);
+                    wash.lineTo (x, y);
+                    wash.closeSubPath();
+                    ink.setColour (kAccentOsc.base.withAlpha (0.13f));
+                    ink.fillPath (wash);
+                    ink.setColour (kPlotBg.withAlpha (0.94f));
+                    ink.strokePath (path, juce::PathStrokeType (4.5f, juce::PathStrokeType::curved));
+                }
+                ink.setColour (kAccentOsc.base.withAlpha (current ? 1.0f : 0.48f - 0.28f * t));
+                ink.strokePath (path, juce::PathStrokeType (current ? 2.1f : 1.0f, juce::PathStrokeType::curved));
+            };
+
+            // Only the selected slice changes while scrubbing.
+            const float scale = juce::jlimit (1.0f, 3.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
+            if (stackImage_.isNull() || stackBounds_ != stackR_ || stackScale_ != scale
+                || stackInk_ != kAccentOsc.base || stackPaper_ != kPlotBg)
+            {
+                stackBounds_ = stackR_;
+                stackScale_ = scale;
+                stackInk_ = kAccentOsc.base;
+                stackPaper_ = kPlotBg;
+                stackImage_ = juce::Image (juce::Image::ARGB, (int) std::ceil (r.getWidth() * scale),
+                                           (int) std::ceil (r.getHeight() * scale), true);
+                juce::Graphics bg (stackImage_);
+                bg.addTransform (juce::AffineTransform::translation (-r.getX(), -r.getY()).scaled (scale));
+                for (int i = (int) layers_.size() - 1; i >= 0; --i)
+                {
+                    const int pos = juce::roundToInt ((float) i * (frames_ - 1) / (layers_.size() - 1));
+                    layer (bg, layers_[(size_t) i], (float) pos / (frames_ - 1), false);
+                }
+            }
+            g.drawImageTransformed (stackImage_, juce::AffineTransform::scale (1.0f / scale)
+                                                    .translated (r.getX(), r.getY()));
+            const float depth = (float) frame_ / (frames_ - 1);
+            layer (g, output_, depth, true);
+            const float edge = r.getRight() - 6.0f;
+            auto level = [&] (float t) { return r.getY() + r.getHeight() * (0.81f - 0.62f * t); };
+            g.setColour (kBody.withAlpha (0.28f));
+            for (int i = 0; i <= 16; ++i)
+                g.drawHorizontalLine (juce::roundToInt (level (i / 16.0f)), edge - (i % 4 ? 3 : 6), edge);
+            if (stackHover_ >= 0 && stackHover_ < frames_ && stackHover_ != frame_)
+            {
+                g.setColour (kHeadingText);
+                g.drawHorizontalLine (juce::roundToInt (level ((float) stackHover_ / (frames_ - 1))), edge - 10, edge);
+                g.setFont (osui::valueFont (11.5f));
+                g.drawText ("GO TO   " + juce::String (stackHover_ + 1), stackR_.reduced (10, 6),
+                            juce::Justification::bottomRight, false);
+            }
+            g.setColour (kAccentOsc.base);
+            g.fillRoundedRectangle (edge - 11, level (depth) - 1.5f, 12, 3, 1.5f);
+            g.setFont (osui::valueFont (11.5f));
+            g.setColour (kHeadingText);
+            g.drawText ("OUTPUT   " + juce::String (frame_ + 1), stackR_.reduced (10, 6),
+                        juce::Justification::topLeft, false);
+        }
+
+        bool outputDiffers() const
+        {
+            if (wave_.size() != output_.size() || wave_.empty()) return false;
+            const float threshold = 2.0f / juce::jmax (1, plotR_.getHeight() * zoom_);
+            for (size_t i = 0; i < wave_.size(); ++i)
+                if (std::abs (wave_[i] - output_[i]) > threshold) return true;
+            return false;
+        }
+
         void paintWaveform (juce::Graphics& g)
         {
             const auto area = plotR_.toFloat();
-            g.setColour (osui::kPlotBg);
-            g.fillRoundedRectangle (area, 3.0f);
-
-            // Grid: eighths across, plus the zero line. Thin enough to sit under
-            // the trace rather than beside it.
-            g.setColour (kBody.withAlpha (0.20f));
-            for (int i = 1; i < 8; ++i)
-                g.drawVerticalLine ((int) (area.getX() + area.getWidth() * i / 8.0f),
-                                    area.getY() + 1.0f, area.getBottom() - 1.0f);
-            g.setColour (kBody.withAlpha (0.55f));
-            g.drawHorizontalLine ((int) area.getCentreY(), area.getX() + 1.0f, area.getRight() - 1.0f);
-
-            if (wave_.empty())
+            if (! area.isEmpty())
             {
-                g.setFont (osui::labelFont (11.0f));
-                g.setColour (kOffText);
-                g.drawText ("NO WAVETABLE", plotR_, juce::Justification::centred, false);
-            }
-            else
-            {
-                // An envelope, not a polyline through every sample: 2048 samples
-                // on ~988 px is four samples per column, and joining them draws
-                // a shape that depends on where the samples happened to land.
-                // Each column keeps the min and the max of the samples under it,
-                // which is what a waveform is supposed to show.
-                const int columns = juce::jmax (1, (int) area.getWidth());
-                const int count = (int) wave_.size();
-                const float half = area.getHeight() * 0.5f;
-                const float gain = (float) zoom_;
+                g.setColour (osui::kPlotBg);
+                g.fillRoundedRectangle (area, 3.0f);
 
-                std::vector<float> top ((size_t) columns), bottom ((size_t) columns);
+                // Grid: eighths across, plus the zero line. Thin enough to sit under
+                // the trace rather than beside it.
+                g.setColour (kBody.withAlpha (0.20f));
+                for (int i = 1; i < 8; ++i)
+                    g.drawVerticalLine ((int) (area.getX() + area.getWidth() * i / 8.0f),
+                                        area.getY() + 1.0f, area.getBottom() - 1.0f);
+                g.setColour (kBody.withAlpha (0.55f));
+                g.drawHorizontalLine ((int) area.getCentreY(), area.getX() + 1.0f, area.getRight() - 1.0f);
 
-                // A column whose every sample is past the +-1 clamp lands on the
-                // plot edge - and the edge is exactly where this drawing has
-                // nothing to show: the envelope collapses to zero height, so the
-                // fill covers no pixels, and the 1.2px stroke sits in the ring
-                // reduceClipRegion(reduced(1)) below removes. The run then draws
-                // nowhere at all and the picture reads as a broken trace rather
-                // than as an excursion past full scale. Measured 2026-10-25: a
-                // drag taken below the plot (waveValueAt clamps to exactly -1)
-                // left a 303px band with no fill and no stroke, and the same
-                // shape appeared in the user's own scribble.
-                //
-                // So a fully pinned column is pulled just inside instead: the
-                // run still draws as a line held against the edge, which is what
-                // "past full scale" looks like on a scope. Columns that straddle
-                // the range are left alone - their own envelope still has an
-                // in-range part, and clamping that part would be a lie.
-                //
-                // 3px, not 1: the clip below is `reduced(1)`, so a vertex on the
-                // edge minus one still has half its 1.2px stroke shaved off. The
-                // inset has to clear the clip ring *and* the stroke's own radius.
-                const float pinned = 1.0f - 3.0f / juce::jmax (4.0f, half);
-
-                for (int x = 0; x < columns; ++x)
+                if (wave_.empty())
                 {
-                    const int from = (int) ((int64_t) x * count / columns);
-                    const int to = juce::jmax (from + 1, (int) ((int64_t) (x + 1) * count / columns));
-                    float lo = 1.0e9f, hi = -1.0e9f;
-                    for (int i = from; i < to && i < count; ++i)
+                    g.setFont (osui::labelFont (11.0f));
+                    g.setColour (kOffText);
+                    g.drawText ("NO WAVETABLE", plotR_, juce::Justification::centred, false);
+                }
+                else
+                {
+                    // An envelope, not a polyline through every sample: 2048 samples
+                    // on ~988 px is four samples per column, and joining them draws
+                    // a shape that depends on where the samples happened to land.
+                    // Each column keeps the min and the max of the samples under it,
+                    // which is what a waveform is supposed to show.
+                    const int columns = juce::jmax (1, (int) area.getWidth());
+                    const int count = (int) wave_.size();
+                    const float half = area.getHeight() * 0.5f;
+                    const float gain = (float) zoom_;
+
+                    std::vector<float> top ((size_t) columns), bottom ((size_t) columns);
+
+                    // A column whose every sample is past the +-1 clamp lands on the
+                    // plot edge - and the edge is exactly where this drawing has
+                    // nothing to show: the envelope collapses to zero height, so the
+                    // fill covers no pixels, and the 1.2px stroke sits in the ring
+                    // reduceClipRegion(reduced(1)) below removes. The run then draws
+                    // nowhere at all and the picture reads as a broken trace rather
+                    // than as an excursion past full scale. Measured 2026-10-25: a
+                    // drag taken below the plot (waveValueAt clamps to exactly -1)
+                    // left a 303px band with no fill and no stroke, and the same
+                    // shape appeared in the user's own scribble.
+                    //
+                    // So a fully pinned column is pulled just inside instead: the
+                    // run still draws as a line held against the edge, which is what
+                    // "past full scale" looks like on a scope. Columns that straddle
+                    // the range are left alone - their own envelope still has an
+                    // in-range part, and clamping that part would be a lie.
+                    //
+                    // 3px, not 1: the clip below is `reduced(1)`, so a vertex on the
+                    // edge minus one still has half its 1.2px stroke shaved off. The
+                    // inset has to clear the clip ring *and* the stroke's own radius.
+                    const float pinned = 1.0f - 3.0f / juce::jmax (4.0f, half);
+
+                    for (int x = 0; x < columns; ++x)
                     {
-                        lo = juce::jmin (lo, wave_[(size_t) i]);
-                        hi = juce::jmax (hi, wave_[(size_t) i]);
+                        const int from = (int) ((int64_t) x * count / columns);
+                        const int to = juce::jmax (from + 1, (int) ((int64_t) (x + 1) * count / columns));
+                        float lo = 1.0e9f, hi = -1.0e9f;
+                        for (int i = from; i < to && i < count; ++i)
+                        {
+                            lo = juce::jmin (lo, wave_[(size_t) i]);
+                            hi = juce::jmax (hi, wave_[(size_t) i]);
+                        }
+
+                        float t = juce::jlimit (-1.0f, 1.0f, hi * gain);
+                        float b = juce::jlimit (-1.0f, 1.0f, lo * gain);
+
+                        if (t >= 1.0f && b >= 1.0f)
+                            t = b = pinned;
+                        else if (t <= -1.0f && b <= -1.0f)
+                            t = b = -pinned;
+
+                        top[(size_t) x] = t;
+                        bottom[(size_t) x] = b;
                     }
 
-                    float t = juce::jlimit (-1.0f, 1.0f, hi * gain);
-                    float b = juce::jlimit (-1.0f, 1.0f, lo * gain);
+                    juce::Path shape;
+                    shape.startNewSubPath (area.getX(), area.getCentreY() - top[0] * half);
+                    for (int x = 1; x < columns; ++x)
+                        shape.lineTo (area.getX() + (float) x, area.getCentreY() - top[(size_t) x] * half);
+                    for (int x = columns - 1; x >= 0; --x)
+                        shape.lineTo (area.getX() + (float) x, area.getCentreY() - bottom[(size_t) x] * half);
+                    shape.closeSubPath();
 
-                    if (t >= 1.0f && b >= 1.0f)
-                        t = b = pinned;
-                    else if (t <= -1.0f && b <= -1.0f)
-                        t = b = -pinned;
-
-                    top[(size_t) x] = t;
-                    bottom[(size_t) x] = b;
+                    g.saveState();
+                    g.reduceClipRegion (area.toNearestInt().reduced (1));
+                    juce::Path wash;
+                    const float zero = area.getCentreY();
+                    wash.startNewSubPath (area.getX(), zero);
+                    for (int x = 0; x < columns; ++x)
+                        wash.lineTo (area.getX() + x, zero - (top[(size_t) x] + bottom[(size_t) x]) * half * 0.5f);
+                    wash.lineTo (area.getRight(), zero);
+                    wash.closeSubPath();
+                    g.setColour (kAccentOsc.base.withAlpha (0.10f));
+                    g.fillPath (wash);
+                    if (outputDiffers())
+                    {
+                        juce::Path output, dotted;
+                        for (int x = 0; x < columns; ++x)
+                        {
+                            const float y = zero - output_[(size_t) x * output_.size() / columns] * half * gain;
+                            if (x == 0) output.startNewSubPath (area.getX(), y);
+                            else output.lineTo (area.getX() + x, y);
+                        }
+                        const float dash[] = { 5.0f, 4.0f };
+                        juce::PathStrokeType (1.4f).createDashedStroke (dotted, output, dash, 2);
+                        g.setColour (kHeadingText.withAlpha (0.56f));
+                        g.fillPath (dotted);
+                    }
+                    juce::ColourGradient fill (kAccentOsc.base.withAlpha (0.30f),
+                                               area.getCentreX(), area.getY(),
+                                               kAccentOsc.tip.withAlpha (0.10f),
+                                               area.getCentreX(), area.getBottom(), false);
+                    g.setGradientFill (fill);
+                    g.fillPath (shape);
+                    g.setColour (kAccentOsc.base);
+                    g.strokePath (shape, juce::PathStrokeType (1.55f, juce::PathStrokeType::curved,
+                                                               juce::PathStrokeType::rounded));
+                    if (paintIndex_ >= 0 && count > 1)
+                    {
+                        const float x = area.getX() + area.getWidth() * paintIndex_ / (count - 1);
+                        const float y = area.getCentreY() - half * gain * wave_[(size_t) paintIndex_];
+                        g.setColour (kAccentOsc.base.withAlpha (0.4f));
+                        g.drawVerticalLine (juce::roundToInt (x), area.getY(), area.getBottom());
+                        g.setColour (kPlotBg);
+                        g.fillEllipse (x - 4, y - 4, 8, 8);
+                        g.setColour (kAccentOsc.base);
+                        g.drawEllipse (x - 4, y - 4, 8, 8, 1.7f);
+                    }
+                    g.restoreState();
                 }
-
-                juce::Path shape;
-                shape.startNewSubPath (area.getX(), area.getCentreY() - top[0] * half);
-                for (int x = 1; x < columns; ++x)
-                    shape.lineTo (area.getX() + (float) x, area.getCentreY() - top[(size_t) x] * half);
-                for (int x = columns - 1; x >= 0; --x)
-                    shape.lineTo (area.getX() + (float) x, area.getCentreY() - bottom[(size_t) x] * half);
-                shape.closeSubPath();
-
-                g.saveState();
-                g.reduceClipRegion (area.toNearestInt().reduced (1));
-                juce::ColourGradient fill (kAccentOsc.base.withAlpha (0.30f),
-                                           area.getCentreX(), area.getY(),
-                                           kAccentOsc.tip.withAlpha (0.10f),
-                                           area.getCentreX(), area.getBottom(), false);
-                g.setGradientFill (fill);
-                g.fillPath (shape);
-                g.setColour (kAccentOsc.base);
-                g.strokePath (shape, juce::PathStrokeType (1.2f, juce::PathStrokeType::curved,
-                                                           juce::PathStrokeType::rounded));
-                g.restoreState();
             }
 
             // ---- the frame slider --------------------------------------------
@@ -1882,15 +2268,11 @@ namespace osui
             //  actually store something. The alternative - a plot that looks the
             //  same either way - is how a page teaches people that dragging does
             //  nothing, which is the defect this whole rewrite exists to undo.
-            if (editKeyframe() != nullptr)
+            if (! plotR_.isEmpty() && editKeyframe() != nullptr)
             {
                 g.setColour (kAccentOsc.base.withAlpha (0.75f));
                 g.drawRoundedRectangle (area.reduced (0.5f), 3.0f, 1.0f);
 
-                g.setFont (osui::labelFont (9.0f));
-                g.setColour (kAccentOsc.base.withAlpha (0.9f));
-                g.drawText ("DRAG TO DRAW", plotR_.reduced (7, 5),
-                            juce::Justification::bottomRight, false);
             }
         }
 
@@ -1907,7 +2289,7 @@ namespace osui
             {
                 g.setFont (osui::labelFont (10.0f));
                 g.setColour (kOffText);
-                g.drawText ("SELECT A COMPONENT FROM THE LIST BELOW",
+                g.drawText ("Select a component",
                             contextR_.reduced (20, 0), juce::Justification::centredLeft, false);
                 return;
             }
@@ -1919,72 +2301,68 @@ namespace osui
                                                             (float) contextR_.getY() + 12.0f,
                                                             8.0f, 8.0f), 1.0f);
 
-            g.setFont (osui::valueFont (10.0f));
-            g.setColour (accent);
-            g.drawText (row->name, contextR_.getX() + 34, contextR_.getY() + 6, 420, 18,
-                        juce::Justification::centredLeft, false);
-
-            // Component settings live in the table, outside the host parameter list.
-            juce::StringArray facts;
-            facts.add (row->isSource ? juce::String ("SOURCE")
-                                     : "MODIFIER " + juce::String (row->component));
-            facts.add ("CHAIN " + juce::String (row->component + 1) + " OF "
-                       + juce::String (rowsInGroup (row->group)));
-            facts.add (juce::String (row->keyframes) + " KEYFRAME"
-                       + (row->keyframes == 1 ? "" : "S"));
-            if (auto* component = componentFor (*row); component != nullptr)
-                facts.add (interpolationName (component->getInterpolationStyle()));
-
-            g.setFont (osui::labelFont (9.5f));
-            g.setColour (kOffText);
-            g.drawText (facts.joinIntoString ("   \u00b7   "),
-                        contextR_.getX() + 34, contextR_.getY() + 26, 700, 16,
-                        juce::Justification::centredLeft, false);
-
+            g.setFont (osui::valueFont (13.0f));
+            g.setColour (kHeadingText);
+            g.drawText (row->name, 34, contextR_.getY() + 5, panel_.isVisible() ? 170 : (tools_.isVisible() ? 188 : 310), 22,
+                        juce::Justification::centredLeft, true);
+            juce::String facts = "Group " + juce::String (row->group + 1)
+                + "    /    " + juce::String (row->keyframes) + (row->keyframes == 1 ? " key" : " keys");
+            if (auto* component = componentFor (*row))
+                facts += "    /    " + interpolationName (component->getInterpolationStyle());
+            g.setFont (osui::labelFont (11.5f));
+            g.setColour (kBodyText);
+            g.drawText (facts, 34, contextR_.getY() + 25, 188, 17, juce::Justification::centredLeft);
             if (panel_.isVisible())
             {
-                g.setColour (kAccentOsc.tip);
-                g.drawText ("OUTPUT PREVIEW   /   RELEASE TO APPLY", contextR_.getX() + 34,
-                            contextR_.getY() + 44, 315, 16, juce::Justification::centredLeft);
+                g.setColour (kAccentOsc.base);
+                g.setFont (valueFont (11.0f));
+                g.drawText ("EDIT FRAME  " + juce::String (panel_.editingFrame()), 34, contextR_.getY() + 43,
+                            168, 18, juce::Justification::centredLeft);
                 return;
             }
-
-            // The right end reports this component's actual status rather than a
-            // fixed caption, which would be a lie one way or the other: a Wave
-            // Source has a canvas and says which keyframe it is drawing, and
-            // anything else says why the plot will not take a drag.
-            g.setFont (osui::labelFont (9.0f));
-
-            if (auto* keyframe = editKeyframe(); keyframe != nullptr)
+            if (auto* key = editKeyframe())
             {
-                auto* source = selectedWaveSource();
-                const int total = source != nullptr ? juce::jmax (1, source->numFrames()) : 1;
-                const int shown = editKeyframeIndex();
-
-                g.setColour (kAccentOsc.base.withAlpha (0.9f));
-                g.drawText ((rows_.size() > 1 ? "SOURCE KEYFRAME " : "DRAWING KEYFRAME ") + juce::String (shown + 1)
-                                + " OF " + juce::String (total)
-                                + "  /  EDIT FRAME " + juce::String (keyframe->position() + 1)
-                                + "  \u00b7  DRAG THE WAVEFORM, RIGHT-CLICK FOR MORE",
-                            contextR_.reduced (20, 0), juce::Justification::centredRight, false);
+                const auto rect = contextR_.withTrimmedLeft (330).withTrimmedRight (230);
+                const bool exact = key->position() == frame_;
+                juce::String hint;
+                if (paintIndex_ >= 0 || barDragPanel_ >= 0)
+                    hint = normalizeOn() ? "Release to normalize the table" : "Release to update the table";
+                else if (hoverFrame_ >= 0 && hoverFrame_ < frames_)
+                    hint = "Go to frame " + juce::String (hoverFrame_ + 1);
+                else if (hoverCell_ >= 0)
+                {
+                    const bool marked = isKeyframeCell (hoverCell_);
+                    const int pos = marked ? gridFrame (hoverCell_, frames_) : positionForCell (hoverCell_);
+                    hint = "Frame " + juce::String (pos + 1) + "   /   "
+                        + (marked ? (row->keyframes == 1 ? "Last key protected" : "Double-click to remove key")
+                                  : "Double-click to add key");
+                }
+                else if (! exact)
+                    hint = "Add Key to edit frame " + juce::String (frame_ + 1) + " separately";
+                g.setFont (osui::valueFont (13.0f));
+                g.setColour (kAccentOsc.base);
+                g.drawText ("EDIT FRAME  " + juce::String (key->position() + 1)
+                         + "     /     KEY  " + juce::String (editKeyframeIndex() + 1) + " OF "
+                         + juce::String (row->keyframes), rect,
+                            juce::Justification::centred);
+                if (hint.isNotEmpty())
+                {
+                    g.setFont (osui::labelFont (12.0f));
+                    g.setColour (kBodyText);
+                    g.drawText (hint, rect.withTrimmedTop (43), juce::Justification::centred);
+                }
+                if (barHoverPanel_ >= 0 || barDragPanel_ >= 0 || (view_ != 2 && outputDiffers()))
+                {
+                    g.setColour (kBodyText);
+                    g.setFont (osui::labelFont (11.5f));
+                    g.drawText (barHoverPanel_ >= 0 || barDragPanel_ >= 0 ? "Right-click for tools"
+                                : "Solid source   /   Dashed output",
+                                34, contextR_.getY() + 42, 188, 18, juce::Justification::centredLeft);
+                }
             }
             else
-            {
-                g.setColour (kOffText.withAlpha (0.7f));
-                g.drawText (row->isSource
-                                ? "READ-ONLY - THIS SOURCE TYPE HAS NO CANVAS YET"
-                                : "OUTPUT PREVIEW - RIGHT-CLICK ROW TO EDIT",
-                            contextR_.reduced (20, 0), juce::Justification::centredRight, false);
-            }
-        }
-
-        int rowsInGroup (int group) const
-        {
-            int n = 0;
-            for (const auto& row : rows_)
-                if (row.group == group)
-                    ++n;
-            return n;
+                g.drawText ("Output preview", contextR_.withTrimmedLeft (350).withTrimmedRight (20),
+                            juce::Justification::centredRight);
         }
 
         WavetableComponent* componentFor (const Row& row) const
@@ -2386,22 +2764,27 @@ namespace osui
         void showSpectrumMenu (bool phase, juce::Point<int> screenAt)
         {
             juce::PopupMenu menu;
-            menu.addItem (1, "Clear");
-            menu.addItem (2, "Clear Left");
-            menu.addItem (3, "Clear Right");
-            menu.addItem (4, "Clear Odd");
-            menu.addItem (5, "Clear Even");
-            menu.addItem (6, "Randomize");
-
-            showEditMenu (menu, screenAt,
-                                [this, phase] (int result)
-                                {
-                                    if (result != 0)
-                                        applySpectrumCommand (phase, result);
-                                });
+            const int pivot = juce::jlimit (0, kNumBars - 1, barHover_);
+            auto* key = editKeyframe();
+            if (! key) return;
+            menu.addSectionHeader ((phase ? juce::String ("Phase") : juce::String ("Amplitude"))
+                                   + "   /   Frame " + juce::String (key->position() + 1)
+                                   + "   /   Bar " + juce::String (pivot + 1));
+            menu.addItem (1, "Clear all bars");
+            menu.addItem (2, "Clear bars to the left", pivot > 0);
+            menu.addItem (3, "Clear bars to the right", pivot < kNumBars - 1);
+            menu.addItem (4, "Clear bars 2, 4, 6...");
+            menu.addItem (5, "Clear bars 1, 3, 5...");
+            menu.addSeparator();
+            menu.addItem (6, "Randomize all bars");
+            showEditMenu (menu, screenAt, [this, phase, pivot, pos = key->position()] (int result)
+            {
+                if (auto* target = editKeyframe(); target && target->position() == pos)
+                    applySpectrumCommand (phase, result, pivot);
+            });
         }
 
-        void applySpectrumCommand (bool phase, int command)
+        void applySpectrumCommand (bool phase, int command, int pivot)
         {
             auto* keyframe = editKeyframe();
             if (keyframe == nullptr)
@@ -2413,10 +2796,6 @@ namespace osui
 
             const int n = (int) bars.size();
             const float zero = 0.0f;   // amplitude 0 / phase 0 - each axis's own zero
-            // Left/Right are relative to where the pointer last was: Vital reads
-            // its own last_edit_position_ the same way.
-            const int pivot = juce::jlimit (0, n - 1, barHover_ >= 0 ? barHover_ : 0);
-
             auto fill = [&bars, n] (int from, int to, float value)
             {
                 for (int i = juce::jmax (0, from); i <= juce::jmin (n - 1, to); ++i)
@@ -2444,26 +2823,31 @@ namespace osui
                 default: return;
             }
 
+            beginStroke();
             applyBarsToFrame (keyframe->wave_frame());
 
             if (auto* creator = proc_.engine().getWavetableCreator (osc_); creator != nullptr)
                 creator->render();
 
-            refreshFramePreview (false);
+            refreshFramePreview (false, true);
+            finishStroke();
             repaint();
         }
 
         void showWaveMenu (juce::Point<int> screenAt)
         {
             juce::PopupMenu menu;
-            menu.addItem (1, "Clear");
+            auto* key = editKeyframe();
+            if (! key) return;
+            menu.addSectionHeader ("Waveform   /   Frame " + juce::String (key->position() + 1));
+            menu.addItem (1, "Clear waveform");
             menu.addItem (2, "Flip vertical");
             menu.addItem (3, "Flip horizontal");
             menu.addSeparator();
-            menu.addItem (4, "What can be drawn here");
+            menu.addItem (4, "Drawing help");
 
             showEditMenu (menu, screenAt,
-                                [this] (int result)
+                                [this, pos = key->position()] (int result)
                                 {
                                     if (result == 0)
                                         return;
@@ -2473,17 +2857,14 @@ namespace osui
                                         juce::AlertWindow::showMessageBoxAsync (
                                             juce::MessageBoxIconType::InfoIcon,
                                             "Wave source canvas",
-                                            "Drag to draw this Wave Source's waveform; the samples "
-                                            "between two drag events are filled in, so the curve "
-                                            "follows the path your hand took.\n\n"
-                                            "Only a Wave Source can be drawn on - its waveform is "
-                                            "the one thing in the chain this page can store. "
-                                            "Select any other component and the plot goes back to "
-                                            "being a picture of what the oscillators play.");
+                                            "Drag in 2D to draw on the nearest source key. Use Add Key to edit an intermediate frame separately.\n\n"
+                                            "The dashed line shows the processed output when it differs from the source. "
+                                            "NORM rescales the table on release. Use Undo to restore the previous edit.");
                                         return;
                                     }
 
-                                    applyWaveCommand (result);
+                                    if (auto* target = editKeyframe(); target && target->position() == pos)
+                                        applyWaveCommand (result);
                                 });
         }
 
@@ -2501,6 +2882,7 @@ namespace osui
             if (frame == nullptr)
                 return;
 
+            beginStroke();
             const int size = vital::WaveFrame::kWaveformSize;
 
             if (command == 1)
@@ -2524,7 +2906,7 @@ namespace osui
             }
             else
             {
-                return;
+                finishStroke(); return;
             }
 
             frame->toFrequencyDomain();
@@ -2532,7 +2914,8 @@ namespace osui
             if (auto* creator = proc_.engine().getWavetableCreator (osc_); creator != nullptr)
                 creator->render();
 
-            shownFrame_ = -1;
+            refreshFramePreview (true, true);
+            finishStroke();
             published_.clear();
             repaint();
         }
@@ -2556,23 +2939,36 @@ namespace osui
             g.setColour (kBody);
             g.drawRoundedRectangle (area.reduced (0.5f), 3.0f, 1.0f);
 
-            g.setFont (osui::labelFont (9.0f));
+            g.setFont (osui::labelFont (11.0f));
             g.setColour (kOffText);
             g.drawText (phase ? "PHASE" : "AMPLITUDE",
                         panel.getX() + 10, panel.getY(), 160, 16,
                         juce::Justification::centredLeft, false);
 
-            // The caption says what was aggregated, because the ratio is the
-            // whole reason this picture is readable: 1024 bins on 64 bars is the
-            // fix, and a reader who cannot see the ratio cannot tell whether the
-            // picture is honest.
-            g.setColour (kOffText.withAlpha (0.8f));
-            g.drawText (juce::String ((int) vital::WaveFrame::kWaveformSize / 2) + " BINS \u2192 "
-                        + juce::String (kNumBars) + " BARS"
-                        + (phase ? juce::String()
-                                 : juce::String (ampPowerScale_ ? "  POWER" : "  LINEAR")),
-                        panel.getX(), panel.getY(), panel.getWidth() - 10, 16,
-                        juce::Justification::centredRight, false);
+            // Both panels use the same harmonic range. A bar can span many bins.
+            const int selectedBar = barDragPanel_ >= 0 ? barDragIndex_ : barHover_;
+            juce::String info = phase ? "Degrees" : (ampPowerScale_ ? "Power scale" : "Linear scale");
+            if (panel.getWidth() >= 440)
+                info = "H1 - H" + juce::String (kSpectrumBins - 1) + "    /    " + info;
+            if (selectedBar >= 0 && selectedBar < (int) ampBars_.size() && selectedBar < (int) phaseBars_.size())
+            {
+                int first, last;
+                barBinRange (selectedBar, first, last);
+                info = "Bar " + juce::String (selectedBar + 1) + "    /    H" + juce::String (first);
+                if (last != first) info += "-" + juce::String (last);
+                const size_t i = (size_t) selectedBar;
+                if (phase)
+                    info += "    " + juce::String (phaseBars_[i] * 180.0f, 1) + " deg";
+                else
+                {
+                    const float v = ampBars_[i];
+                    info += juce::String (v <= 0.0f ? "   <= " : v >= 1.0f ? "   >= " : "    ")
+                          + juce::String (v * kSpectrumDbRange + kSpectrumMinDb
+                                         - barTiltDb (selectedBar), 1) + " dB";
+                }
+            }
+            g.setColour (selectedBar >= 0 ? kAccentOsc.base : kOffText);
+            g.drawText (info, panel.reduced (10, 0).withHeight (16), juce::Justification::centredRight, false);
 
             const auto& bars = phase ? phaseBars_ : ampBars_;
             if (bars.empty())
@@ -2587,10 +2983,10 @@ namespace osui
             // rather than as a taller bar: the picture has to say what the pointer
             // is over without ever looking like a value. Same slot arithmetic
             // barAt() uses, so what lights up is exactly what a press would take.
-            if (barHoverPanel_ == (phase ? 1 : 0) && barHover_ >= 0)
+            if (selectedBar >= 0 && selectedBar < kNumBars)
             {
                 g.setColour (kAccentOsc.base.withAlpha (0.14f));
-                g.fillRoundedRectangle (x0 + barHover_ * slot + kSpectrumBarGap * 0.5f,
+                g.fillRoundedRectangle (x0 + selectedBar * slot + kSpectrumBarGap * 0.5f,
                                         area.getY() + 14.0f, barW,
                                         juce::jmax (1.0f, area.getBottom() - 6.0f
                                                               - (area.getY() + 14.0f)), 1.0f);
@@ -2657,8 +3053,8 @@ namespace osui
             g.setColour (kBody.withAlpha (0.35f));
             g.fillRect (rulerR_.getX(), rulerR_.getY(), rulerR_.getWidth(), 1);
 
-            g.setFont (osui::labelFont (9.0f));
-            g.setColour (kOffText);
+            g.setFont (osui::labelFont (11.0f));
+            g.setColour (kBodyText);
             g.drawText ("COMPONENTS", rulerR_.getX() + 10, rulerR_.getY(), 80, rulerR_.getHeight(),
                         juce::Justification::centredLeft, false);
             g.setColour (kHeadingText);
@@ -2670,29 +3066,24 @@ namespace osui
                         rulerR_.getX() + 120, rulerR_.getY(), 130, rulerR_.getHeight(),
                         juce::Justification::centredRight, false);
 
-            // The frame axis, drawn once and shared with the grid below it: the
-            // ticks are the grid's column rules, so a mark on the ruler and the
-            // cell under it are the same position by construction.
-            //
-            // Drawn even for a one-frame table. The axis is a coordinate system,
-            // not a read-out of how long the table is, and the keyframe marks on
-            // it are the only thing on this page that says a table can be longer
-            // than what is on screen. Hiding it until the table had two frames
-            // concealed it in exactly the state where it was the only way out.
+            // A continuous position ruler above a wrapped grid. The same
+            // column in two different rows represents two different frames.
             const float y1 = (float) rulerR_.getBottom();
-            for (int col = 0; col <= kGridCols; ++col)
+            const auto axis = gridR_.reduced (20, 0);
+            auto axisX = [axis] (int pos)
             {
-                const auto cell = cellRect (juce::jmin (kGridCells - 1, col * kGridRows));
-                const float x = (col == kGridCols) ? (float) cell.getRight() + 1.0f
-                                                   : (float) cell.getX();
-                const bool tall = (col % 4 == 0);
-                g.setColour (kBody.withAlpha (tall ? 0.55f : 0.30f));
-                g.drawLine (x, y1 - (tall ? 8.0f : 5.0f), x, y1, 1.0f);
+                return (float) axis.getX() + (float) axis.getWidth()
+                     * (float) pos / (float) (kMaxFrames - 1);
+            };
+            for (int i = 0; i <= kGridCols; ++i)
+            {
+                const float x = axis.getX() + (float) axis.getWidth() * i / kGridCols;
+                g.setColour (kBody.withAlpha (0.55f));
+                g.drawLine (x, y1 - (i % 4 == 0 ? 8.0f : 4.0f), x, y1, 1.0f);
             }
-
-            for (int cell : keyframeCells_)
+            for (int pos : keyframeFrames_)
             {
-                const float x = (float) cellRect (cell).getCentreX();
+                const float x = axisX (pos);
                 g.setColour (kAccentOsc.tip);
                 g.fillRoundedRectangle (juce::Rectangle<float> (x - 3.5f,
                                                                 (float) rulerR_.getY() + 4.0f,
@@ -2701,8 +3092,12 @@ namespace osui
                 g.drawLine (x, (float) rulerR_.getY() + 11.0f, x, y1, 1.0f);
             }
 
-            const auto here = cellRect (cellForPosition (frames_ > 0 ? frame_ : 0));
-            const float x = (float) here.getCentreX();
+            if (hoverFrame_ >= 0 && hoverFrame_ < frames_ && hoverFrame_ != frame_)
+            {
+                g.setColour (kHeadingText.withAlpha (0.6f));
+                g.drawVerticalLine (juce::roundToInt (axisX (hoverFrame_)), y1 - 18, y1);
+            }
+            const float x = axisX (frame_);
             g.setColour (kAccentOsc.base);
             g.drawLine (x, (float) rulerR_.getY() + 2.0f, x, y1, 1.6f);
 
@@ -2751,20 +3146,25 @@ namespace osui
                     g.fillRoundedRectangle (rect.toFloat(), 2.0f);
                 }
 
-                // A dot per row, and it means exactly one thing: a source or a
-                // modifier. There is no per-component enable in the model - the
-                // "power" in Vital's section menu is Power *Scale*, the
-                // amplitude axis switch that lives in this page's frame header -
-                // so a switch drawn here would be a control with nothing behind
-                // it, which is the defect this page exists to remove.
+                // Sources start a group. The branch identifies the processing order
+                // even if scrolling places the source above the visible rows.
+                const int x = rect.getX() + 12, y = rect.getCentreY();
                 g.setColour (accent);
-                g.fillEllipse ((float) rect.getX() + 10.0f, (float) rect.getCentreY() - 3.5f,
-                               7.0f, 7.0f);
-
-                g.setFont (isSelected ? osui::valueFont (10.0f) : osui::labelFont (10.0f));
+                if (row.isSource)
+                    g.fillEllipse ((float) x - 3.5f, (float) y - 3.5f, 7, 7);
+                else
+                {
+                    g.setColour (kBodyText.withAlpha (0.52f));
+                    const bool more = i + firstRow_ + 1 < (int) rows_.size()
+                        && rows_[(size_t) (i + firstRow_ + 1)].group == row.group;
+                    g.drawVerticalLine (x, (float) rect.getY() - 1, more ? rect.getBottom() + 1.0f : y + 1.0f);
+                    g.drawHorizontalLine (y, (float) x, x + 8.0f);
+                }
+                g.setFont (row.isSource || isSelected ? osui::valueFont (11.5f) : osui::labelFont (11.5f));
                 g.setColour (isSelected ? kHeadingText : kBodyText);
-                g.drawText (juce::String (row.group + 1) + "   " + row.name, rect.getX() + 24, rect.getY(), rect.getWidth() - 62,
-                            rect.getHeight(), juce::Justification::centredLeft, false);
+                const auto prefix = row.isSource ? juce::String (row.group + 1) : juce::String (row.group + 1) + "." + juce::String (row.component);
+                g.drawText (prefix + "   " + row.name, rect.getX() + 25, rect.getY(), rect.getWidth() - 72,
+                            rect.getHeight(), juce::Justification::centredLeft, true);
 
                 g.setFont (osui::labelFont (9.0f));
                 g.setColour (kOffText);
@@ -2831,10 +3231,10 @@ namespace osui
                 // as a frame the table does not have.
                 const bool isBeyond = cellBeyondTable (c, frames_);
 
-                g.setColour (isHot ? osui::kPlotBg.brighter (0.12f) : osui::kPlotBg);
+                g.setColour (isHot ? juce::Colour (kPlotBg).interpolatedWith (kAccentOsc.base, 0.12f) : juce::Colour (kPlotBg));
                 g.fillRoundedRectangle (cell.toFloat(), 2.0f);
 
-                if (! thumbs_.empty())
+                if (! thumbs_.empty() && (! isBeyond || isHere || isKey))
                 {
                     const auto& points = thumbs_[(size_t) c];
                     const float w = (float) cell.getWidth();
@@ -2851,16 +3251,18 @@ namespace osui
                             shape.lineTo (x, y);
                     }
                     g.setColour (kAccentOsc.base.withAlpha (isHere ? 0.85f
-                                                                   : (isBeyond ? 0.22f : 0.42f)));
-                    g.strokePath (shape, juce::PathStrokeType (1.0f));
+                                                                   : (isBeyond ? 0.22f : 0.56f)));
+                    g.strokePath (shape, juce::PathStrokeType (isHere ? 1.6f : 1.0f));
                 }
 
-                g.setColour (isHere ? kAccentOsc.base
+                g.setColour (isHere || isHot ? kAccentOsc.base
                                     : isKey ? kAccentOsc.tip
                                             : kBody.withAlpha (isBeyond ? 0.35f : 0.6f));
                 g.drawRoundedRectangle (cell.toFloat().reduced (0.5f), 2.0f,
                                         isHere ? 1.6f : (isKey ? 1.0f : 0.6f));
 
+                if (isKey)
+                    g.fillRoundedRectangle ((float) cell.getX() + 1, (float) cell.getY() + 1, 6, 2.5f, 0.8f);
                 if (isHere)
                 {
                     g.setColour (kAccentOsc.base.withAlpha (0.10f));
@@ -2870,7 +3272,7 @@ namespace osui
                 if (isKey)
                 {
                     g.setColour (kAccentOsc.tip.withAlpha (0.8f));
-                    g.fillRect (cell.getX(), cell.getY(), cell.getWidth(), 2);
+                    g.fillRect (cell.getX(), cell.getY(), cell.getWidth(), 3);
                 }
 
                 // The one thing this grid can do that is not a single click - a
@@ -2905,7 +3307,20 @@ namespace osui
         const std::string blendParam_ = "osc_" + std::to_string (osc_ + 1) + "_frame_blend";
         const std::string morphParam_ = "osc_" + std::to_string (osc_ + 1) + "_spectral_morph_type";
         wavechain::ModifierPanel panel_ {proc_, osc_};
-        juce::TextButton blendButton_;
+        juce::TextButton blendButton_, undo_ { "UNDO" }, redo_ { "REDO" };
+        juce::TextButton tools_ { "WAVE TOOLS" };
+        bool draggingRuler_ = false;
+        int hoverFrame_ = -1;
+        juce::TextButton locate_ { "GO TO KEY" }, keyButton_ { "ADD KEY" };
+        int preferredView_ = 1, view_ = 0;
+        bool draggingStack_ = false, stroke_ = false;
+        juce::Rectangle<int> stackR_, stackBounds_;
+        juce::Image stackImage_;
+        juce::Colour stackInk_, stackPaper_;
+        float stackScale_ = 0;
+        int stackHover_ = -1;
+        std::vector<std::array<float, 160>> layers_;
+        std::vector<float> output_;
         int blendState_ = -1, playbackHundredths_ = -1;
 
         juce::Rectangle<int> titleR_, headerR_, waveR_, contextR_, ampR_, phaseR_,

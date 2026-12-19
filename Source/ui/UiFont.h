@@ -32,13 +32,8 @@
 //  for one process, so two families can be photographed without editing a skin
 //  and without touching settings.json.
 //
-//  The choice is read once, as the window is built, exactly like the colour
-//  table it travels with - the SKIN menu already answers "reopen this window to
-//  see it", so a font that needed a different ritual would be the odd one out.
-//  It is also the safer direction: every `g.setFont()` inside a paint() would
-//  follow a late switch for free, but the Label and TextEditor objects that
-//  cache a Font at construction time would not, and a window half in one family
-//  is worse than a window that tells you to reopen it.
+//  The first editor selects the family at startup. Live skin changes refresh
+//  the active family and cached labels and single-line fields in each editor.
 //
 //  Why no CJK face
 //  ---------------
@@ -220,18 +215,7 @@ namespace osui::uifont
 
     /** Take the skin's choice as the family to draw with.
 
-        Called once per window, from the editor's skin bootstrap, right after
-        applyByName() - i.e. after the skin has been parsed and before a single
-        widget exists. **Not** called when the designer writes a new name: a
-        family picked inside a window that is already on screen would reach only
-        the strings a paint() draws, because a Label caches its Font at
-        setFont() time; the window would end up in two families at once. The
-        designer therefore says "reopen to see it", which is the same rule the
-        SKIN menu already follows, and reopening runs this function again.
-
-        The distinction matters because the alternative - reading baseStyle()
-        on every call - is a half-switched window, and this one is the reason
-        the *snapshot* is a variable rather than a `static const`.
+        Called at bootstrap and on skin refresh, outside the paint path.
     */
     inline void syncActiveFromSkin()
     {

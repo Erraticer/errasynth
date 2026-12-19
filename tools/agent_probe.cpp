@@ -8,7 +8,11 @@
 #include "ui/AgentPanel.h"
 #include "ui/AiPage.h"
 #include "ui/WavetableEditorPage.h"
+#include "ui/PresetBrowserPage.h"
 #include "ui/Visualisers.h"
+#include "ui/SampleZoneOverlay.h"
+#include "ui/ParamPanel.h"
+#include "ui/PanelLayouts.h"
 #include "ui/FxPedals.h"
 #include "ui/ErraSynthEditor.h"
 #endif
@@ -134,6 +138,29 @@ int main (int argc, char** argv)
         cell.mouseDown (e);
         if (bubble.isVisible()) return 86;
         cell.mouseUp (e);
+        auto& dial = cell.knob();
+        const int normalDistance = dial.getMouseDragSensitivity();
+        juce::MouseEvent fine (juce::Desktop::getInstance().getMainMouseSource(), pt,
+            juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::shiftModifier,
+            0, 0, 0, 0, 0, &cell, &cell, now, pt, now, 1, false);
+        auto dialEvent = fine.getEventRelativeTo (&dial);
+        dial.mouseDown (dialEvent);
+        if (dial.getMouseDragSensitivity() != normalDistance * 10) return 146;
+        dial.mouseUp (dialEvent);
+        if (dial.getMouseDragSensitivity() != normalDistance) return 147;
+        auto drag = [&] (const juce::MouseEvent& press) {
+            dial.setValue ((dial.getMinimum() + dial.getMaximum()) * 0.5, juce::sendNotificationSync);
+            const auto old = dial.getValue();
+            cell.mouseDown (press);
+            auto moved = press.withNewPosition (press.position.translated (12.0f, -12.0f));
+            cell.mouseDrag (moved);
+            cell.mouseUp (moved);
+            return dial.getValue() - old;
+        };
+        const auto coarse = drag (e);
+        const auto precise = drag (fine);
+        if (coarse <= 0 || std::abs (precise * 10 - coarse) > 0.001) return 148;
+        dial.setValue (before, juce::sendNotificationSync);
         if (argc == 3)
         {
             juce::File file (argv[2]);
@@ -167,6 +194,456 @@ int main (int argc, char** argv)
         std::puts ("PASS dial hold, handoff, edge placement, stable width and compact readout");
         return 0;
     }
+    if (argc == 3 && juce::String (argv[1]) == "--sample-ux")
+    {
+        ErraSynthSkinBootstrap skin;
+        ErraSynthLookAndFeel style;
+        const auto dir = juce::File (argv[2]);
+        auto* sample = p->engine().getSample();
+        if (! dir.isDirectory() || ! sample) return 100;
+        std::vector<float> a (48000), b (48000), silence (48000);
+        for (int i = 0; i < 48000; ++i)
+        {
+            const float t = i / 48000.f;
+            a[i] = 0.85f * std::sin (i * 0.08f) * std::exp (-6.0f * std::fmod (t, 0.25f));
+            b[i] = t * std::sin (i * 0.12f);
+        }
+        sample->loadSample (a.data(), 48000, 48000);
+        sample->setName ("Studio kit");
+        sample->setZoneName (0, "Studio percussion");
+        sample->setZoneRange (0, 0, 59);
+        sample->setZoneRoot (0, 48);
+        const int z = sample->addZone (vital::Sample::Zone {});
+        sample->setZoneSample (z, silence.data(), b.data(), 48000, 48000);
+        sample->setZoneName (z, "Studio percussion");
+        sample->setZoneRange (z, 60, 127);
+        sample->setZoneRoot (z, 72);
+        sample->selectZone (0);
+        osui::SampleView view (*p);
+        view.setLookAndFeel (&style);
+        view.setVisible (true);
+        view.setZonesDotVisible (true);
+        view.setEditActionsVisible (true);
+        view.setSize (620, 300);
+        view.syncFromEngine();
+        auto snapshot = [&] {
+            juce::Image image (juce::Image::RGB, view.getWidth(), view.getHeight(), true);
+            juce::Graphics g (image);
+            g.fillAll (osui::kPlotBg);
+            view.paintEntireComponent (g, true);
+            return image;
+        };
+        auto save = [&] (const char* name) {
+            auto file = dir.getChildFile (name);
+            if (file.exists()) return false;
+            juce::FileOutputStream out (file);
+            return out.openedOk() && juce::PNGImageFormat().writeImageToStream (snapshot(), out);
+        };
+        if (! save ("wave.png") || ! view.selectZone (z) || ! save ("right.png")) return 101;
+        auto graph = [&] {
+            auto bounds = view.waveArea().toNearestInt().reduced (20);
+            return view.createComponentSnapshot (bounds);
+        };
+        const auto right = graph();
+        sample->setZoneSample (z, b.data(), 48000, 48000);
+        view.syncFromEngine();
+        const auto mono = graph();
+        for (int y = 0; y < right.getHeight(); ++y)
+            for (int x = 0; x < right.getWidth(); ++x)
+                if (right.getPixelAt (x, y) != mono.getPixelAt (x, y)) return 115;
+        std::puts ("PASS right-only stereo matches mono after same-length zone switch");
+        if (! view.selectZone (0)) return 102;
+        auto w = view.waveArea();
+        auto event = [&] (float x, float y) {
+            const auto now = juce::Time::getCurrentTime();
+            const juce::Point<float> pt (x, y);
+            return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), pt,
+                juce::ModifierKeys::leftButtonModifier, 0, 0, 0, 0, 0, &view, &view, now, pt, now, 1, false);
+        };
+        juce::Component& mouse = view;
+        auto start = event (w.getX() + 2, w.getCentreY());
+        auto end = event (w.getX() + 100, w.getCentreY());
+        mouse.mouseMove (start);
+        mouse.mouseDown (start);
+        mouse.mouseDrag (end);
+        if (! save ("trim.png")) return 103;
+        mouse.mouseUp (end);
+        mouse.mouseExit (end);
+        const auto listen = event (w.getCentreX(), w.getCentreY() + 36);
+        mouse.mouseDown (listen);
+        juce::AudioBuffer<float> audio (2, 256);
+        juce::MidiBuffer midi;
+        for (int i = 0; i < 75; ++i) { audio.clear(); midi.clear(); p->processBlock (audio, midi); view.syncFromEngine(); }
+        if (! save ("play.png")) return 104;
+        const auto playing = snapshot();
+        const float phase = p->samplePreviewPhase();
+        if (phase < 0.5f || phase > 0.65f || p->samplePreviewPeak() <= 0.0f) return 116;
+        const int x = juce::roundToInt (w.getX() + phase * w.getWidth());
+        const int y = (int) w.getY() + 15;
+        if (playing.getPixelAt (x, y) == playing.getPixelAt (x + 6, y)) return 117;
+        std::printf ("Preview phase %.3f, peak %.3f\n", p->samplePreviewPhase(), p->samplePreviewPeak());
+        mouse.mouseUp (listen);
+        p->setControlValue ("sample_loop", 1);
+        p->setControlValue ("sample_bounce", 1);
+        view.syncFromEngine();
+        if (! save ("loop.png")) return 118;
+        if (snapshot().getPixelAt (x, y) == playing.getPixelAt (x, y)) return 119;
+        for (int i = 0; i < 10; ++i) { audio.clear(); midi.clear(); p->processBlock (audio, midi); }
+        if (p->samplePreviewPhase() >= 0) return 120;
+        p->setControlValue ("sample_on", 1);
+        p->setControlValue ("sample_random_phase", 0);
+        auto* keys = p->engine().getKeyboardState();
+        keys->noteOn (1, 48, 0.7f);
+        float lastPhase = -1;
+        int rises = 0, falls = 0;
+        for (int i = 0; i < 560; ++i)
+        {
+            audio.clear(); midi.clear(); p->processBlock (audio, midi);
+            if (i % 5 != 0) continue;
+            view.syncFromEngine();
+            const float current = p->samplePhase();
+            if (current > 0 && lastPhase > 0 && std::abs (current - lastPhase) < 0.1f)
+            {
+                if (current > lastPhase) ++rises;
+                if (current < lastPhase && ++falls == 5 && ! save ("bounce.png")) return 121;
+            }
+            lastPhase = current;
+        }
+        keys->noteOff (1, 48, 0.0f);
+        std::printf ("Bounce forward %d, reverse %d\n", rises, falls);
+        if (rises < 5 || falls < 5) return 122;
+        for (int i = 0; i < 120; ++i) { audio.clear(); midi.clear(); p->processBlock (audio, midi); view.syncFromEngine(); }
+        juce::FileDragAndDropTarget& drop = view;
+        juce::TemporaryFile wav (".wav"), text (".txt");
+        if (! text.getFile().replaceWithText ("not audio")) return 108;
+        {
+            juce::WavAudioFormat format;
+            auto stream = wav.getFile().createOutputStream();
+            if (! stream) return 109;
+            std::unique_ptr<juce::AudioFormatWriter> writer (format.createWriterFor (
+                stream.get(), 48000, 1, 16, {}, 0));
+            if (! writer) return 110;
+            stream.release();
+            juce::AudioBuffer<float> clip (1, 24000);
+            clip.copyFrom (0, 0, b.data(), 24000);
+            if (! writer->writeFromAudioSampleBuffer (clip, 0, 24000)) return 111;
+        }
+        const juce::StringArray files { text.getFile().getFullPathName(), wav.getFile().getFullPathName() };
+        if (! drop.isInterestedInFileDrag (files)) return 105;
+        drop.fileDragEnter (files, 50, 90);
+        if (! save ("drop.png")) return 106;
+        drop.fileDragExit (files);
+        osui::SampleZoneOverlay zones (*p);
+        zones.setCompact (true);
+        view.setZoneView (&zones);
+        view.setZoneViewOn (true);
+        if (! save ("zones.png")) return 107;
+        view.setZoneViewOn (false);
+        view.setZoneView (nullptr);
+        drop.fileDragEnter (files, 50, 90);
+        if (! view.selectZone (z)) return 112;
+        drop.filesDropped (files, 50, 90);
+        if (sample->zoneSampleLength (z) != 48000) return 123;
+        drop.filesDropped (files, 50, 90);
+        view.syncFromEngine();
+        if (sample->zoneSampleLength (0) != 48000 || sample->zoneSampleLength (z) != 24000) return 113;
+        const int empty = sample->addZone (vital::Sample::Zone {});
+        if (! view.selectZone (empty) || ! save ("empty.png")) return 114;
+        sample->setZoneName (0, "Felt piano - lower register - close microphone");
+        sample->setZoneName (z, "Upper harmonics");
+        sample->selectZone (0);
+        osui::SampleZoneOverlay bank (*p);
+        bank.setCompact (true);
+        view.setZoneView (&bank);
+        view.setZoneViewOn (true);
+        auto zoneEvent = [&] (juce::Point<int> pos) {
+            const auto now = juce::Time::getCurrentTime();
+            return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), pos.toFloat(),
+                juce::ModifierKeys::leftButtonModifier, 0, 0, 0, 0, 0, &bank, &bank, now, pos.toFloat(), now, 1, false);
+        };
+        auto action = [&] (juce::Point<int> pos) {
+            auto e = zoneEvent (pos);
+            bank.mouseMove (e);
+            bank.mouseDown (e);
+            bank.mouseUp (e);
+            bank.mouseExit (e);
+            view.syncFromEngine();
+        };
+        auto table = bank.tableBand();
+        action ({table.getX() + 22, table.getY() + 55});
+        if (sample->selectedZone() != z || ! save ("select.png")) return 124;
+        auto edge = zoneEvent ({table.getX() + 1, table.getY() + 40});
+        auto moved = zoneEvent ({table.getX() + 95, table.getY() + 40});
+        bank.mouseDown (edge);
+        if (sample->selectedZone() != 0) return 130;
+        view.syncFromEngine();
+        const auto original = snapshot();
+        bank.mouseDrag (moved);
+        const auto preview = snapshot();
+        const auto probePoint = bank.getPosition() + bank.keysPlot().getTopLeft() + juce::Point<int> (45, 1);
+        if (sample->zone (0).low_key != 0 || original.getPixelAt (probePoint.x, probePoint.y)
+            == preview.getPixelAt (probePoint.x, probePoint.y) || ! save ("drag.png")) return 131;
+        bank.mouseUp (moved);
+        if (sample->zone (0).low_key < 15 || sample->zone (0).high_key != 59) return 132;
+        action (bank.plusRect().getCentre());
+        if (sample->zoneCount() != 4 || sample->selectedZone() != 3) return 125;
+        action (bank.minusRect().getCentre());
+        if (sample->zoneCount() != 3) return 126;
+        action (bank.autoMapRect().getCentre());
+        if (sample->zone (0).low_key != 0 || sample->zone (2).high_key != 127
+            || sample->zone (0).high_key + 1 != sample->zone (1).low_key
+            || sample->zone (1).high_key + 1 != sample->zone (2).low_key) return 127;
+        if (! save ("auto.png")) return 128;
+        view.setSize (1036, 270);
+        view.syncFromEngine();
+        const auto keyArea = bank.keysPlot();
+        table = bank.tableBand();
+        if (keyArea.getX() <= table.getCentreX() - 100 || ! save ("wide-three.png")) return 133;
+        auto startRange = zoneEvent ({keyArea.getX() + 1, table.getY() + 25});
+        auto endRange = zoneEvent ({keyArea.getX() + 39, table.getY() + 25});
+        bank.mouseDown (startRange);
+        bank.mouseDrag (endRange);
+        bank.mouseUp (endRange);
+        if (sample->zone (0).low_key <= 0) return 134;
+        action (bank.plusRect().getCentre());
+        if (sample->zoneCount() != 4) return 135;
+        action (bank.minusRect().getCentre());
+        action (bank.autoMapRect().getCentre());
+        if (sample->zoneCount() != 3 || sample->zone (0).low_key != 0) return 136;
+        bank.seedZones (16);
+        view.syncFromEngine();
+        if (sample->zoneCount() != 16 || ! save ("dense.png")) return 129;
+        view.setSize (1036, 218);
+        view.syncFromEngine();
+        if (! save ("wide-controls.png")) return 137;
+        juce::MouseWheelDetails wheel {};
+        wheel.deltaY = -1.0f;
+        for (int step = 0; step < 18; ++step) bank.mouseWheelMove (startRange, wheel);
+        if (! save ("wide-end.png")) return 138;
+        action ({bank.tableBand().getX() + 22, bank.tableBand().getY() + 110});
+        if (sample->selectedZone() != 15) return 139;
+        for (auto* child : bank.getChildren())
+            if (auto* keyboard = dynamic_cast<osui::NeuKeyboard*> (child))
+                keyboard->onKeyTap (121);
+        if (sample->zone (15).root != 121) return 140;
+        view.setZoneViewOn (false);
+        view.setZoneView (nullptr);
+        osui::ParamPanel panel (*p, "SAMPLE", osui::samplePageLayout(), osui::kAccentOsc, "sample_on");
+        panel.setLookAndFeel (&style);
+        panel.setVisible (true);
+        // Startup may enter ZONES before the editor receives its first bounds.
+        auto picture = std::make_unique<osui::SampleView> (*p);
+        auto* face = picture.get();
+        face->setZonesDotVisible (true);
+        face->setEditActionsVisible (true);
+        panel.setHeaderView (std::move (picture), osui::metrics::kSamplePictureW, osui::ParamPanel::HeaderSide::Left);
+        face->setZoneView (&bank);
+        face->setZoneViewOn (true);
+        panel.setSampleMapping (true);
+        panel.setSize (1044, 297);
+        if (! face->isVisible()) return 149;
+        auto capturePanel = [&] (const char* filename) {
+            panel.syncFromEngine();
+            juce::FileOutputStream out (dir.getChildFile (filename));
+            return out.openedOk() && juce::PNGImageFormat().writeImageToStream (
+                panel.createComponentSnapshot (panel.getLocalBounds()), out);
+        };
+        if (! capturePanel ("panel.png")) return 141;
+        for (auto* c : panel.getChildren())
+            if (auto* btn = dynamic_cast<juce::TextButton*> (c); btn && btn->getButtonText() == "Show controls")
+                btn->onClick();
+        if (! capturePanel ("expanded.png") || face->getHeight() > 230) return 142;
+        action ({bank.tableBand().getX() + 22, bank.tableBand().getY() + 110});
+        if (sample->selectedZone() != 15) return 144;
+        for (int scale : {75, 100, 125, 150})
+        {
+            auto img = panel.createComponentSnapshot (panel.getLocalBounds(), true, scale / 100.0f);
+            juce::FileOutputStream out (dir.getChildFile ("panel-" + juce::String (scale) + ".png"));
+            if (img.getWidth() != panel.getWidth() * scale / 100 || ! out.openedOk()
+                || ! juce::PNGImageFormat().writeImageToStream (img, out)) return 145;
+        }
+        face->setZoneViewOn (false);
+        face->setZoneView (nullptr);
+        panel.setSampleMapping (false);
+        if (face->getWidth() != osui::metrics::kSamplePictureW || ! capturePanel ("restored.png")) return 143;
+        std::puts ("PASS zone selection, add, remove, auto mapping and dense bank");
+        std::puts ("PASS sample view, zone switching, trim, playback, mixed-file drop to selected zone and empty zone");
+        return 0;
+    }
+
+    if (argc == 3 && juce::String (argv[1]) == "--browser-ux")
+    {
+        const auto dir = juce::File (argv[2]);
+        if (! dir.isDirectory() || osui::UiSettings::folder() != dir.getChildFile ("settings")
+            || dir.getChildFile ("settings/preset-favorites.json").exists()) return 180;
+        ErraSynthSkinBootstrap skin;
+        ErraSynthLookAndFeel style;
+        osui::PresetBrowserPage page (*p);
+        page.setLookAndFeel (&style);
+        page.setVisible (true);
+        page.setSize (1140, 701);
+        auto button = [&] (juce::String name) {
+            for (auto* child : page.getChildren())
+                if (auto* b = dynamic_cast<juce::TextButton*> (child); b && b->getButtonText() == name)
+                    return b;
+            return (juce::TextButton*) nullptr;
+        };
+        auto* search = dynamic_cast<juce::TextEditor*> (page.findChildWithID ("presetSearch"));
+        if (! search || ! button ("REFRESH") || ! button ("FAVORITES")) return 181;
+        button ("REFRESH")->onClick();
+        auto query = [&] (juce::String s) {
+            search->setText (s, false);
+            search->onTextChange();
+        };
+        auto save = [&] (const char* name) {
+            const auto file = dir.getChildFile (name);
+            if (file.exists()) return false;
+            juce::FileOutputStream out (file);
+            return out.openedOk() && juce::PNGImageFormat().writeImageToStream (
+                page.createComponentSnapshot (page.getLocalBounds()), out);
+        };
+        query ("AuroraLab");
+        auto* list = page.getComponentAt (255, 74);
+        if (! list || list->getComponentID() != "presetResults" || list->getHeight() < 100) return 182;
+        auto click = [&] (int row, int x) {
+            const auto now = juce::Time::getCurrentTime();
+            const juce::Point<float> pt ((float) x, row * 25.0f + 12);
+            list->mouseDown (juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), pt,
+                juce::ModifierKeys::leftButtonModifier, 0, 0, 0, 0, 0, list, list, now, pt, now, 1, false));
+        };
+        const auto initial = p->engine().getPresetName();
+        click (0, 16); click (2, 16);
+        if (initial != p->engine().getPresetName()) return 183;
+        search->onReturnKey();
+        const auto first = p->engine().getPresetName();
+        if (first == initial || ! list->keyPressed (juce::KeyPress (juce::KeyPress::downKey))
+            || first == p->engine().getPresetName()) return 184;
+        if (! list->keyPressed (juce::KeyPress (juce::KeyPress::upKey)) || first != p->engine().getPresetName()) return 185;
+        if (! save ("library.png")) return 186;
+        auto* fav = button ("FAVORITES");
+        fav->setToggleState (true, juce::dontSendNotification);
+        fav->onClick();
+        if (list->getHeight() != 50 || ! save ("favorites.png")) return 187;
+        click (0, 16);
+        if (list->getHeight() != 25 || first != p->engine().getPresetName()) return 188;
+        button ("RESET")->onClick();
+        query ("AuroraLab Drift");
+        if (list->getHeight() != 50) return 189;
+        click (1, 85);
+        page.syncFromEngine();
+        if (! save ("duplicate.png")) return 190;
+        page.setSize (800, 701);
+        query ("AuroraLab");
+        if (! save ("compact.png")) return 191;
+        query ("AuroraLab ZzzNothing");
+        if (! save ("empty.png")) return 192;
+        page.setSize (1140, 701);
+        query ("AuroraLab");
+        auto toggle = [&] (const char* label) {
+            auto* b = button (label);
+            if (! b || ! b->onClick) return false;
+            b->setToggleState (! b->getToggleState(), juce::dontSendNotification);
+            b->onClick();
+            return true;
+        };
+        if (! toggle ("Styles") || ! save ("styles.png")) return 193;
+        auto* rail = page.getComponentAt (32, 110);
+        if (! rail || rail == &page) return 194;
+        const auto now = juce::Time::getCurrentTime();
+        auto railClick = [&] (int row) {
+            const juce::Point<float> pt (30, row * 25.0f + 12);
+            rail->mouseDown (juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), pt,
+                juce::ModifierKeys::leftButtonModifier, 0, 0, 0, 0, 0, rail, rail, now, pt, now, 1, false));
+        };
+        railClick (1);
+        if (list->getHeight() != 125 || ! save ("category.png")) return 195;
+        railClick (0);
+        if (! toggle ("Folders")) return 196;
+        railClick (1);
+        if (list->getHeight() != 125) return 197;
+        railClick (0);
+        if (! toggle ("Recent") || list->getHeight() != 75 || ! save ("recent.png")) return 198;
+        click (0, 85);
+        const auto newest = p->engine().getPresetName();
+        list->keyPressed (juce::KeyPress (juce::KeyPress::downKey));
+        list->keyPressed (juce::KeyPress (juce::KeyPress::downKey));
+        if (newest != "Drift" || p->engine().getPresetName() != "Bloom") return 199;
+        if (! toggle ("FAVORITES") || list->getHeight() != 25) return 200;
+        button ("RESET")->onClick();
+        auto* play = button ("PLAY");
+        auto* keyboard = p->engine().getKeyboardState();
+        if (! play || ! keyboard) return 201;
+        play->setState (juce::Button::buttonDown);
+        if (! keyboard->isNoteOn (1, 60)) return 202;
+        juce::AudioBuffer<float> audio (2, 256);
+        juce::MidiBuffer midi;
+        auto renderPeak = [&] (int blocks) {
+            float peak = 0.0f;
+            for (int i = 0; i < blocks; ++i)
+            {
+                midi.clear();
+                audio.clear();
+                p->processBlock (audio, midi);
+                peak = juce::jmax (peak, audio.getMagnitude (0, 256));
+            }
+            return peak;
+        };
+        const float peak = renderPeak (60);
+        if (! std::isfinite (peak) || peak < 0.0001f) return 206;
+        play->setState (juce::Button::buttonNormal);
+        if (keyboard->isNoteOn (1, 60)) return 203;
+        renderPeak (480);
+        const float tail = renderPeak (12);
+        std::printf ("Audition peak %.6f, test preset tail %.6f after release\n", peak, tail);
+        if (! std::isfinite (tail) || tail > peak * 0.01f) return 207;
+        const auto playBounds = play->getBounds();
+        query ("AuroraLab");
+        auto* lower = button ("-");
+        auto* higher = button ("+");
+        auto* resetPitch = button ("C4");
+        auto* prev = button ("PREV");
+        auto* next = button ("NEXT");
+        if (! lower || ! higher || ! resetPitch || ! prev || ! next) return 208;
+        click (0, 85);
+        if (prev->isEnabled() || ! next->isEnabled() || play->getBounds() != playBounds) return 209;
+        next->onClick();
+        if (p->engine().getPresetName() != "Bloom" || play->getBounds() != playBounds) return 210;
+        prev->onClick();
+        if (p->engine().getPresetName() != first) return 211;
+        lower->onClick();
+        lower->onClick();
+        play->setState (juce::Button::buttonDown);
+        if (! keyboard->isNoteOn (1, 36) || ! resetPitch->getToggleState() || ! save ("bass.png")) return 212;
+        if (renderPeak (60) < 0.0001f) return 213;
+        next->onClick();
+        if (keyboard->isNoteOn (1, 36) || resetPitch->getToggleState()) return 214;
+        play->setState (juce::Button::buttonNormal);
+        lower->onClick();
+        if (lower->isEnabled() || resetPitch->getButtonText() != "C1") return 215;
+        for (int i = 0; i < 5; ++i) higher->onClick();
+        if (higher->isEnabled() || resetPitch->getButtonText() != "C6") return 216;
+        play->setState (juce::Button::buttonDown);
+        if (! keyboard->isNoteOn (1, 84)) return 217;
+        play->setState (juce::Button::buttonNormal);
+        if (keyboard->isNoteOn (1, 84) || resetPitch->getToggleState()) return 218;
+        resetPitch->onClick();
+        query ("AuroraLab ZzzNothing");
+        if (prev->isEnabled() || next->isEnabled()) return 219;
+        std::puts ("PASS stationary controls, filtered steps, C1-C6 bounds, pitch reset and change during audition");
+        keyboard->noteOn (1, 60, 0.5f);
+        play->setState (juce::Button::buttonDown);
+        if (resetPitch->getToggleState()) return 220;
+        play->setState (juce::Button::buttonNormal);
+        if (! keyboard->isNoteOn (1, 60)) return 204;
+        keyboard->noteOff (1, 60, 0.0f);
+        play->setState (juce::Button::buttonDown);
+        page.setVisible (false);
+        if (keyboard->isNoteOn (1, 60)) return 205;
+        std::puts ("PASS style and folder navigation, recent order, favorites intersection, note release, held key and tab exit");
+        std::puts ("PASS preset search, result stepping, favorites without loading, reload, reset and duplicate names");
+        return 0;
+    }
+
     if (argc == 2 && juce::String (argv[1]) == "--preset-bar")
     {
         osui::PresetBar bar (*p);
@@ -260,6 +737,20 @@ int main (int argc, char** argv)
             }
             if (raw (cutoff) != 60 || std::abs (raw (field (first, "amount")) - (i % 2 ? 0.375 : 0.275)) > 0.001
                 || std::abs (raw (field (second, "amount")) - (i % 2 ? 0.275 : 0.375)) > 0.001) return 162 + i;
+        }
+        const int third = dial.connect ("macro_control_1", 0.375);
+        if (third <= 0 || third == first || third == second) return 167;
+        p->setControlValue ("macro_control_1", 1.0f);
+        const int ids[] = { first, second, third };
+        for (int lane = 0; lane < 3; ++lane)
+        {
+            for (int id : ids) p->setControlValue (field (id, "amount"), 0.375f);
+            p->setControlValue (field (first, "bypass"), lane == 2 ? 1.0f : 0.0f);
+            dial.syncFromEngine();
+            drag (knob, geo.centre.getPointOnCircumference (osui::moddrag::collarLaneRadius (geo, lane, 3), 0.55f).roundToInt().toFloat());
+            for (int j = 0; j < 3; ++j)
+                if (raw (cutoff) != 60 || std::abs (raw (field (ids[j], "amount")) - (j == lane ? 0.275 : 0.375)) > 0.001)
+                    return 168 + lane;
         }
         std::puts ("PASS duplicate drop, single-step undo/redo, reused slots, overlapping rings and bar lanes");
         return 0;
@@ -984,7 +1475,7 @@ int main (int argc, char** argv)
         const auto now = juce::Time::getCurrentTime();
         auto event = [&] (float x)
         {
-            juce::Point<float> start (eq->getWidth() * 0.5f, eq->getHeight() - 10.0f);
+            juce::Point<float> start (eq->getWidth() * 0.5f, 10.0f);
             return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(),
                 { x - eq->getX(), start.y }, juce::ModifierKeys::leftButtonModifier,
                 0, 0, 0, 0, 0, eq, eq, now, start, now, 1, false);
@@ -1002,6 +1493,18 @@ int main (int argc, char** argv)
             juce::FileOutputStream stream (file);
             return stream.openedOk() && juce::PNGImageFormat().writeImageToStream (image, stream);
         };
+        auto* pad = dynamic_cast<osui::FxLed*> (eq->getComponentAt (eq->getWidth() / 2, eq->getHeight() - 15));
+        if (! pad || pad->getTooltip().isEmpty()) return 231;
+        const bool wasOn = pad->isOn();
+        for (int clicks : { 1, 2 })
+        {
+            const auto at = pad->getLocalBounds().getCentre().toFloat();
+            juce::MouseEvent click (juce::Desktop::getInstance().getMainMouseSource(), at,
+                juce::ModifierKeys::leftButtonModifier, 0, 0, 0, 0, 0, pad, pad, now, at, now, clicks, false);
+            pad->mouseDown (click);
+            pad->mouseUp (click);
+            if (pad->isOn() == wasOn) return 232;
+        }
         const float initial = order();
         auto* view = dynamic_cast<osui::FxSectionStackView*> (eq->viewComponent());
         if (! view) return 208;
@@ -1062,6 +1565,51 @@ int main (int argc, char** argv)
         ErraSynthSkinBootstrap skin;
         ErraSynthLookAndFeel style;
         int selected = -1;
+        // A fractional automation value must not round up or be written back.
+        // Count live delay groups independently of the UI via the audio engine.
+        {
+            osui::ControlKnob pairs (*p, "chorus_voices", osui::kBody, osui::kHeadingText);
+            osui::FxChorusView plot (*p, { osui::kBody, osui::kHeadingText }, "chorus_");
+            const auto oldOn = osui::engineRawValue (*p, "chorus_on");
+            const auto oldCount = osui::engineRawValue (*p, "chorus_voices");
+            p->setControlValue ("chorus_on", 1.0f);
+            juce::AudioBuffer<float> audio (2, 256);
+            juce::MidiBuffer midi;
+            midi.addEvent (juce::MidiMessage::noteOn (1, 60, 0.8f), 0);
+            auto render = [&]
+            {
+                for (int i = 0; i < 12; ++i)
+                {
+                    audio.clear();
+                    p->processBlock (audio, midi);
+                    midi.clear();
+                }
+                std::array<float, 4> delays {};
+                for (int i = 0; i < 4; ++i)
+                    if (auto* tap = p->engine().getEngine()->getStatusOutput ("chorus_delays" + std::to_string (i + 1)))
+                        delays[i] = tap->value()[0];
+                return delays;
+            };
+            for (float value : { 4.0f, 3.688f, 2.99f, 1.2f, 4.0f })
+            {
+                p->setControlValue ("chorus_voices", value);
+                const auto start = render();
+                const auto end = render();
+                int moving = 0;
+                for (int i = 0; i < 4; ++i)
+                    if (start[i] != end[i]) ++moving;
+                pairs.syncFromEngine();
+                plot.syncFromEngine();
+                std::cout << "chorus raw " << value << " DSP " << moving << " plot " << plot.displayedVoicePairs()
+                          << " dial " << pairs.getValue() << " entry " << pairs.entryText() << std::endl;
+                if (moving != (int) value || plot.displayedVoicePairs() != moving || pairs.getValue() != moving
+                    || pairs.entryText() != juce::String (moving) || pairs.readoutText().getIntValue() != moving
+                    || std::abs (osui::engineRawValue (*p, "chorus_voices") - value) > 0.00001f) return 223;
+            }
+            p->setControlValue ("chorus_voices", oldCount);
+            p->setControlValue ("chorus_on", oldOn);
+            render();
+        }
         osui::PedalStrip strip (*p, [&] (int index) { selected = index; });
         strip.setLookAndFeel (&style);
         strip.setVisible (true);
@@ -1081,8 +1629,7 @@ int main (int argc, char** argv)
             for (auto* child : card->getChildren())
                 if (auto* led = dynamic_cast<osui::FxLed*> (child)) power = led;
             if (! power || power->getWidth() < 50) return 70;
-            // Both the relocated title and the original footer must select the
-            // pedal. Only the rail itself should edit MIX.
+            // The pad owns power, the rail owns MIX, and the body selects the card.
             osui::FxMixBar* mix = nullptr;
             juce::Label* heading = nullptr;
             for (auto* child : card->getChildren())
@@ -1090,12 +1637,13 @@ int main (int argc, char** argv)
                 if (auto* bar = dynamic_cast<osui::FxMixBar*> (child)) mix = bar;
                 if (auto* label = dynamic_cast<juce::Label*> (child)) heading = label;
             }
-            if (! mix || ! heading || card->getComponentAt (heading->getBounds().getCentre()) != card
+            if (! mix || ! heading || heading->isVisible() || power->getButtonText() != card->title()
+                || power->getWidth() != 86 || power->getHeight() != 38
                 || card->getComponentAt (mix->getBounds().getCentre()) != mix
-                || heading->getBottom() > mix->getY()) return 218;
+                || power->getY() < mix->getBottom()) return 218;
             const auto before = values();
             const int history = p->undoPosition();
-            const juce::Point<float> pt (card->getWidth() * 0.5f, card->getHeight() - 10.0f);
+            const juce::Point<float> pt (card->getWidth() * 0.5f, 3.0f);
             if (card->getComponentAt (pt) != card || card->getComponentAt (power->getBounds().getCentre()) != power) return 71;
             auto now = juce::Time::getCurrentTime();
             juce::MouseEvent event (juce::Desktop::getInstance().getMainMouseSource(), pt,
@@ -1110,10 +1658,11 @@ int main (int argc, char** argv)
             if (! before.count (param)) return 76;
             auto expected = before;
             expected[param] = before.at (param) >= 0.5f ? 0.0f : 1.0f;
-            power->triggerClick();
+            selected = -1;
+            if (! static_cast<juce::Component*> (power)->keyPressed (juce::KeyPress (juce::KeyPress::returnKey))) return 233;
             juce::MessageManager::getInstance()->runDispatchLoopUntil (180);
             strip.syncFromEngine();
-            if (values() != expected || power->isOn() != (expected[param] > 0)) return 73;
+            if (selected != -1 || values() != expected || power->isOn() != (expected[param] > 0)) return 73;
             if (argc == 3)
             {
                 const auto file = juce::File (argv[2]).getChildFile (juce::String (card->title()) + ".png");
@@ -1122,12 +1671,81 @@ int main (int argc, char** argv)
                 juce::FileOutputStream stream (file);
                 if (! stream.openedOk() || ! juce::PNGImageFormat().writeImageToStream (image, stream)) return 220;
             }
+            const juce::String title (card->title());
+            if (title == "CHORUS" || title == "DELAY" || title == "PHASER" || title == "FLANGER" || title == "DIST")
+            {
+                auto* view = card->viewComponent();
+                if (! view || ! view->isVisible() || view->getBounds().isEmpty()) return 235;
+                auto capture = [&] (juce::Component& c, juce::String suffix)
+                {
+                    if (argc != 3) return true;
+                    const auto target = juce::File (argv[2]).getChildFile (title + suffix + ".png");
+                    if (target.exists()) return false;
+                    juce::FileOutputStream out (target);
+                    return out.openedOk() && juce::PNGImageFormat().writeImageToStream (
+                        c.createComponentSnapshot (c.getLocalBounds(), false, 1.5f), out);
+                };
+                const auto previous = values();
+                const juce::Point<float> hit (title == "DIST" ? 62.0f : 23.0f, 10.0f);
+                juce::MouseEvent click (juce::Desktop::getInstance().getMainMouseSource(), hit,
+                    juce::ModifierKeys::leftButtonModifier, 0, 0, 0, 0, 0, view, view, now, hit, now, 1, false);
+                view->mouseMove (click);
+                if (! capture (*view, "-hover")) return 236;
+                view->mouseDown (click);
+                auto* popup = juce::Component::getCurrentlyModalComponent();
+                if (! popup) { std::printf ("Missing popup %s\n", title.toRawUTF8()); return 237; }
+                const bool saved = capture (*popup, "-menu");
+                popup->exitModalState (0);
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (40);
+                view->mouseUp (click);
+                if (! saved || values() != previous) return 238;
+                const auto parameter = param.substr (0, param.size() - 2) + (title == "DIST" ? "type" : "sync");
+                const auto old = previous.at (parameter);
+                const int next = title == "DIST" ? 1 : 0;
+                view->mouseDown (click);
+                popup = juce::Component::getCurrentlyModalComponent();
+                if (! popup) return 239;
+                popup->exitModalState (next + 1);
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (40);
+                view->mouseUp (click);
+                strip.syncFromEngine();
+                if (osui::engineRawValue (*p, parameter) != next || ! capture (*view, "-changed")) return 240;
+                p->setControlValue (parameter, old);
+                strip.syncFromEngine();
+                if (title == "DELAY" || title == "DIST")
+                {
+                    const std::string mode = title == "DELAY" ? "delay_style" : "distortion_filter_order";
+                    const float x = title == "DELAY" ? 190.0f : view->getWidth() - 62.0f;
+                    const juce::Point<float> point (x, 10.0f);
+                    juce::MouseEvent segment (juce::Desktop::getInstance().getMainMouseSource(), point,
+                        juce::ModifierKeys::leftButtonModifier, 0, 0, 0, 0, 0, view, view, now, point, now, 1, false);
+                    view->mouseDown (segment);
+                    view->mouseUp (segment);
+                    strip.syncFromEngine();
+                    if (osui::engineRawValue (*p, mode) != 1 || ! capture (*view, "-segment")) return 241;
+                    p->setControlValue (mode, previous.at (mode));
+                    strip.syncFromEngine();
+                }
+                if (values() != previous) return 242;
+            }
             strip.mouseDoubleClick (event);
             strip.syncFromEngine();
             if (values() != before) return 74;
             ++count;
         }
         if (count != 10) return 75;
+        if (argc == 3)
+        {
+            for (auto name : { "chorus_on", "delay_on", "filter_fx_on", "reverb_on" })
+                if (osui::hasEngineControl (*p, name)) p->setControlValue (name, 1.0f);
+            strip.syncFromEngine();
+            juce::FileOutputStream out (juce::File (argv[2]).getChildFile ("pads.png"));
+            if (! out.openedOk() || ! juce::PNGImageFormat().writeImageToStream (
+                strip.createComponentSnapshot (strip.getLocalBounds()), out)) return 234;
+            for (auto name : { "chorus_on", "delay_on", "filter_fx_on", "reverb_on" })
+                if (osui::hasEngineControl (*p, name)) p->setControlValue (name, 0.0f);
+            strip.syncFromEngine();
+        }
         for (const auto* band : { "eq_low_", "eq_band_", "eq_high_" })
         {
             const std::string prefix (band);
@@ -1138,7 +1756,7 @@ int main (int argc, char** argv)
                     || osui::controlIsDead (*p, prefix + "cutoff")) return 221;
             }
         }
-        std::cout << "PASS FX title, footer and MIX targets, EQ band mode feedback\n";
+        std::cout << "PASS FX pad, body and MIX targets, EQ band mode feedback\n";
         // Compare two fresh processors running the same deterministic note. Only
         // the second changes the detail pane between audio blocks.
         auto render = [] (bool browse) {
@@ -1191,6 +1809,8 @@ int main (int argc, char** argv)
     }
     if ((argc == 2 || argc == 3) && juce::String (argv[1]) == "--wave-chain")
     {
+        ErraSynthSkinBootstrap skin;
+        ErraSynthLookAndFeel style;
         namespace chain = osui::wavechain;
         using Factory = WavetableComponentFactory;
         auto creator = [&] { return p->engine().getWavetableCreator (0); };
@@ -1246,6 +1866,15 @@ int main (int argc, char** argv)
         }
         std::puts ("PASS long names, arrows, power, browse and Edit routing for three oscillators");
         osui::WavetableEditorPage page (*p, 0);
+        page.setLookAndFeel (&style);
+        auto snapshot = [&] (int type, const char* suffix) {
+            if (argc != 3 || ! juce::File (argv[2]).isDirectory()) return true;
+            auto file = juce::File (argv[2]).getChildFile (juce::String (type) + suffix + ".png");
+            if (file.exists()) return false;
+            juce::FileOutputStream out (file);
+            return out.openedOk() && juce::PNGImageFormat().writeImageToStream (
+                page.createComponentSnapshot (page.getLocalBounds()), out);
+        };
         page.setSize (1140, 701);
         page.syncFromEngine();
         auto click = [&] (float x, float y, bool right = false) {
@@ -1304,9 +1933,17 @@ int main (int argc, char** argv)
                 const float end = (s->getWidth() - 62) * (i ? 0.72f : 0.32f);
                 s->mouseDrag (event (end));
                 page.syncFromEngine();
+                if (! i && ! snapshot (type, "-drag")) return false;
                 if (state() != old) return false;
+                // Compare the graph, excluding the PREVIEW / OUT legend.
+                const juce::Rectangle<int> graph { 10, 24, 144, 34 };
+                const auto draftGraph = panel->createComponentSnapshot (graph);
                 s->mouseUp (event (end));
                 if (state() == old) return false;
+                const auto appliedGraph = panel->createComponentSnapshot (graph);
+                for (int y = 0; y < graph.getHeight(); ++y)
+                    for (int x = 0; x < graph.getWidth(); ++x)
+                        if (draftGraph.getPixelAt (x, y) != appliedGraph.getPixelAt (x, y)) return false;
                 if (! type && ! i)
                 {
                     if (! p->undo()) return false;
@@ -1328,6 +1965,10 @@ int main (int argc, char** argv)
                 button->onClick();
                 if (state() == old) return false;
             }
+            if (! snapshot (type, "-wide")) return false;
+            page.setSize (800, 701);
+            if (! snapshot (type, "-compact")) return false;
+            page.setSize (1140, 701);
             return true;
         };
         if (! adjust (0)) return 50;
@@ -1367,7 +2008,7 @@ int main (int argc, char** argv)
         if (! choose (chain::newSource) || creator()->numGroups() != 2) return 33;
         click (70, 688);
         if (! choose (chain::addFirst + 4) || creator()->getGroup (1)->numComponents() != 2) return 34;
-        if (argc == 3)
+        if (argc == 3 && ! juce::File (argv[2]).isDirectory())
         {
             click (80, 600); // Show both Warp axes and global switches.
             juce::File file (argv[2]);
@@ -1416,6 +2057,183 @@ int main (int argc, char** argv)
         std::puts ("PASS component menus, six modifiers, reorder, undo, redo, source guard, stale popup and project reload");
         return 0;
     }
+    if ((argc == 2 || argc == 3) && juce::String (argv[1]) == "--wave-views")
+    {
+        ErraSynthSkinBootstrap skin;
+        ErraSynthLookAndFeel style;
+        osui::WavetableEditorPage page (*p, 0);
+        page.setLookAndFeel (&style);
+        page.setVisible (true);
+        page.setSize (1140, 701);
+        auto poll = [&] {
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (400);
+            page.syncFromEngine();
+        };
+        auto save = [&] (const char* name) {
+            auto image = page.createComponentSnapshot (page.getLocalBounds());
+            if (argc != 3) return true;
+            auto file = juce::File (argv[2]).getChildFile (name);
+            if (file.exists()) return false;
+            juce::FileOutputStream out (file);
+            return out.openedOk() && juce::PNGImageFormat().writeImageToStream (image, out);
+        };
+        auto canPress = [&] (const char* label) {
+            for (auto* child : page.getChildren())
+                if (auto* b = dynamic_cast<juce::TextButton*> (child);
+                    b && b->isVisible() && b->isEnabled() && b->getButtonText() == label) return true;
+            return false;
+        };
+        juce::Image heldFrame;
+        auto drag = [&] (float x, float y, float x2, float y2, const char* held = nullptr) {
+            const auto now = juce::Time::getCurrentTime();
+            auto event = [&] (float xx, float yy) {
+                return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(),
+                    { xx, yy }, juce::ModifierKeys::leftButtonModifier, 0, 0, 0, 0, 0,
+                    &page, &page, now, { x, y }, now, 1, false);
+            };
+            if (held) page.mouseMove (event (x, y));
+            const bool scrub = held != nullptr && juce::String (held) == "held.png";
+            const bool preview = ! scrub || save ("hover.png");
+            page.mouseDown (event (x, y));
+            page.mouseDrag (event (x2, y2));
+            if (scrub && canPress ("ADD KEY") && canPress ("GO TO KEY") && ! canPress ("REMOVE KEY"))
+                heldFrame = page.createComponentSnapshot (page.getLocalBounds());
+            const bool captured = ! held || save (held);
+            page.mouseUp (event (x2, y2));
+            poll();
+            return preview && captured;
+        };
+        auto state = [&] { return p->engine().getWavetableCreator (0)->stateToJson().dump(); };
+        auto position = [&] { return osui::engineRawValue (*p, "osc_1_wave_frame"); };
+        poll();
+        if (! save ("init.png")) return 201;
+        for (int j = 0; j < 3; ++j)
+        {
+            const auto before = state();
+            const float x = j == 2 ? 640.0f : 60.0f;
+            const float y = j == 0 ? 150.0f : 430.0f;
+            if (! drag (x, y, x + 25, y + 48, j == 0 ? "pen.png" : nullptr)) return 222;
+            const auto after = state();
+            if (after == before || ! p->undo()) return 202 + j;
+            poll();
+            if (state() != before || ! p->redo()) return 205 + j;
+            poll();
+            if (state() != after) return 208 + j;
+        }
+        std::puts ("PASS wave, amplitude and phase strokes with undo/redo");
+        p->engine().getWavetableCreator (0)->initPredefinedWaves();
+        p->setControlValue ("osc_1_wave_frame", 0);
+        poll();
+        if (! save ("split.png")) return 211;
+        const auto before = state();
+        drag (1000, 240, 1000, 108);
+        if (state() != before || position() <= 0) return 212;
+        drag (1000, 108, 1000, 180);
+        if (state() != before || ! save ("browse.png")) return 213;
+        auto press = [&] (const char* label) {
+            for (auto* child : page.getChildren())
+                if (auto* b = dynamic_cast<juce::TextButton*> (child);
+                    b && b->isEnabled() && b->isVisible() && b->getButtonText() == label)
+                {
+                    b->triggerClick();
+                    poll();
+                    return true;
+                }
+            return false;
+        };
+        if (! press ("ADD KEY") || state() == before) return 215;
+        if (! press ("UNDO") || state() != before) return 216;
+        if (! press ("REDO") || ! press ("REMOVE KEY") || state() != before) return 217;
+        if (! press ("GO TO KEY") || state() != before) return 218;
+        std::puts ("PASS exact key insert, undo, redo, remove and locate");
+        drag (812, 55, 812, 55); // 3D
+        if (! save ("stack.png")) return 219;
+        const float previous = position();
+        if (! drag (350, 110, 350, 240, "held.png")) return 223;
+        if (std::abs (position() - 53.0f) > 0.01f) return 224;
+        if (! save ("released.png")) return 225;
+        const auto settled = page.createComponentSnapshot (page.getLocalBounds());
+        // No timer tick between the drag and the first snapshot. Check the trace,
+        // key actions and spectra against the same position after the timer runs.
+        if (heldFrame.isNull() || ! canPress ("ADD KEY") || ! canPress ("GO TO KEY")) return 226;
+        for (int y = 76; y < 542; ++y)
+        {
+            if (y >= 336 && y < 404) continue; // Check buttons by state above, independent of their animation.
+            for (int x = 0; x < settled.getWidth(); ++x)
+                if (heldFrame.getPixelAt (x, y) != settled.getPixelAt (x, y)) return 227;
+        }
+        std::puts ("PASS 3D drag matches settled waveform, key actions and spectra");
+        if (position() == previous || state() != before) return 220;
+        drag (716, 55, 716, 55); // 2D
+        if (! save ("flat.png")) return 221;
+        drag (751, 55, 751, 55); // split
+        page.setSize (800, 701);
+        if (! save ("compact.png")) return 214;
+        std::puts ("PASS 3D frame navigation preserves wave source");
+        page.setSize (1140, 701);
+        auto pointer = [&] (int x, int y, bool right = false) {
+            const auto now = juce::Time::getCurrentTime();
+            const juce::Point<float> pt ((float) x, (float) y);
+            return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), pt,
+                right ? juce::ModifierKeys::rightButtonModifier : juce::ModifierKeys::leftButtonModifier,
+                0, 0, 0, 0, 0, &page, &page, now, pt, now, 1, false);
+        };
+        page.mouseMove (pointer (728, 633));
+        if (! page.getTooltip().contains ("129") || ! save ("grid.png")) return 228;
+        drag (728, 633, 728, 633);
+        if (position() != 128 || ! canPress ("REMOVE KEY")) return 229;
+        page.mouseMove (pointer (431, 550));
+        if (! save ("ruler.png")) return 230;
+        drag (431, 550, 431, 550);
+        if (position() != 42 || ! canPress ("REMOVE KEY")) return 231;
+        drag (431, 560, 703, 560);
+        if (position() != 128 || state() != before) return 232;
+        page.mouseMove (pointer (125, 478));
+        if (! save ("spectrum.png")) return 233;
+        std::puts ("PASS exact marked key, ruler snap, continuous scrub and hover hints");
+        auto finishMenu = [&] (int choice) {
+            auto* menu = juce::Component::getCurrentlyModalComponent();
+            if (! menu) return false;
+            menu->exitModalState (choice);
+            poll();
+            return true;
+        };
+        // Complete the popup before dispatching timers, as in the chain tests.
+        auto* tools = dynamic_cast<juce::TextButton*> (page.getComponentAt (270, 369));
+        if (! tools || tools->getButtonText() != "WAVE TOOLS" || ! tools->onClick) return 234;
+        tools->onClick();
+        if (! finishMenu (2)) return 240;
+        if (state() == before || ! p->undo()) return 241;
+        poll();
+        if (state() != before) return 235;
+        page.mouseDown (pointer (125, 478, true));
+        page.mouseExit (pointer (125, 478));
+        if (! finishMenu (2) || state() == before || ! p->undo()) return 236;
+        poll();
+        if (state() != before) return 237;
+        page.mouseDown (pointer (125, 478, true));
+        p->setControlValue ("osc_1_wave_frame", 0);
+        page.syncFromEngine();
+        if (! finishMenu (1) || state() != before) return 238;
+        std::puts ("PASS wave tools, spectrum menu after exit, undo and stale key guard");
+        auto sample = [&] (int k) {
+            auto* src = static_cast<WaveSource*> (p->engine().getWavetableCreator (0)->getGroup (0)->getComponent (0));
+            return src->getKeyframe (k)->wave_frame()->time_domain[0];
+        };
+        const float last = sample (5);
+        page.mouseDown (pointer (52, 140));
+        const float start = sample (0);
+        p->setControlValue ("osc_1_wave_frame", 214);
+        page.syncFromEngine();
+        page.mouseDrag (pointer (52, 250));
+        const bool locked = sample (0) != start && sample (5) == last;
+        page.mouseUp (pointer (52, 250));
+        poll();
+        if (! locked || position() != 214 || ! canPress ("REMOVE KEY")) return 239;
+        std::puts ("PASS vertical stroke stays on its source during frame writes");
+        return 0;
+    }
+
     if ((argc == 2 || argc == 3) && juce::String (argv[1]) == "--frame-editor")
     {
         osui::WavetableEditorPage page (*p, 0);

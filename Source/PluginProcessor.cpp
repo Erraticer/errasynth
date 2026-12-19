@@ -4418,44 +4418,24 @@ void ErraSynthAudioProcessor::ensureFactorySkin()
     // resolve to nothing, the loader would fall back to the stock table, and
     // nothing on screen would say why.
     //
-    // The cost is stated rather than hidden: deleting this example is no longer a
-    // permanent deletion - it comes back on the next load. Nothing else changes:
-    // picking another skin, or writing your own NeuLight.erratheme, is untouched,
-    // because this only ever writes when there is nothing at that path.
-    //
-    // ---- and the half that was missing (2026-11-22) ------------------------
-    //
-    //  "Only writes when there is nothing at that path" made every later
-    //  correction to the shipped tuning unreachable: a machine that had ever run
-    //  the plugin kept the first copy it was given, for good, and the retuned
-    //  contrast ratios stopped at the author's own disk. The file is not a
-    //  document the user edits - it is the default - so it has to be able to
-    //  arrive.
-    //
-    //  The rule is now a comparison of the content revision:
-    //
-    //      disk revision >= built-in revision   ->  leave it alone
-    //      disk revision <  built-in revision   ->  back it up, write ours
-    //
-    //  Two consequences worth stating. A user who edited the shipped file
-    //  without bumping its "revision" loses that edit to the next retune - so
-    //  the old copy is kept beside it as NeuLight.erratheme.bak-<stamp>, and
-    //  that is the safety net rather than a promise. And a skin the designer
-    //  exports over this filename has no "revision" at all, which reads as 0 and
-    //  is therefore also backed up and replaced; if that is not wanted, export
-    //  it under another name - which is what picking a skin does anyway.
+    // A missing example is restored. Existing versioned factory files may
+    // be upgraded, with a backup alongside the original.
+    // Older designers did not write a revision. Preserve those user files.
+    // Only replace an older revision after a successful backup.
     if (target.existsAsFile())
     {
         const int shipped = skinRevision (factorySkinText());
         const int onDisk  = skinRevision (target.loadFileAsString());
 
-        if (onDisk >= shipped)
+        if (onDisk <= 0 || onDisk >= shipped)
             return;
 
         //  copyFileTo rather than moveFileTo: the backup is a courtesy, and a
         //  courtesy that fails must not take the original with it.
         const auto stamp = juce::Time::getCurrentTime().formatted ("%Y%m%d-%H%M%S");
-        target.copyFileTo (target.getSiblingFile (target.getFileName() + ".bak-" + stamp));
+        const auto backup = target.getSiblingFile (target.getFileName() + ".bak-" + stamp);
+        if (backup.exists() || ! target.copyFileTo (backup))
+            return;
     }
 
     if (! dir.isDirectory() && dir.createDirectory().failed())
@@ -6490,7 +6470,8 @@ juce::String ErraSynthAudioProcessor::userModulesToJson() const
         auto* host = entry.second;
         // Loaded straight from bytes with no file behind it: there is nothing a
         // project could point back at, so it is not saved.
-        if (host == nullptr || host->sourcePath().empty())
+        // A fading host is still owned for audio cleanup, but has left the project.
+        if (host == nullptr || host->isRemoveRequested() || host->sourcePath().empty())
             continue;
 
         emitPending (false);

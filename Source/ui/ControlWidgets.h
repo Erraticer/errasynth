@@ -348,6 +348,19 @@ namespace osui
             : proc_ (p), name_ (name)
         {
             details_ = detailsFor (name);
+            // The chorus graph counts delay pairs. Keep its units local to this
+            // dial; Vital's generic display multiplier counts individual taps.
+            if (name == "chorus_voices" && details_ != nullptr)
+            {
+                static const auto pairs = [] (vital::ValueDetails d)
+                {
+                    d.display_multiply = 1.0f;
+                    d.display_name = "Chorus Voice Pairs";
+                    return d;
+                } (*details_);
+                details_ = &pairs;
+                setMouseDragSensitivity (120);
+            }
             accent_ = accent;
 
             setSliderStyle (juce::Slider::RotaryVerticalDrag);
@@ -371,7 +384,7 @@ namespace osui
             setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
 
             if (details_ != nullptr)
-                setRange ((double) details_->min, (double) details_->max, 0.0);
+                setRange ((double) details_->min, (double) details_->max, name == "chorus_voices" ? 1.0 : 0.0);
 
             textFromValueFunction = [this] (double raw) { return displayText (raw); };
             valueFromTextFunction = [this] (const juce::String& t) { return parseText (t); };
@@ -420,7 +433,11 @@ namespace osui
 
         void syncFromEngine (bool baseOnly = false)
         {
-            const float raw = engineRawValue (proc_, name_);
+            const bool pairs = name_ == "chorus_voices";
+            float raw = engineRawValue (proc_, name_);
+            // getNextNumVoicePairs truncates fractional host values. Never
+            // write the effective count back during display synchronisation.
+            if (pairs) raw = std::trunc (raw);
             baseValue_ = raw;
 
             // What the modulators have made it worth *right now*. While a hand
@@ -435,7 +452,7 @@ namespace osui
             // that case, so a readout that cannot be resolved can no longer pull
             // the dial off its value.
             float shown = raw;
-            if (! baseOnly && ! isMouseButtonDown())
+            if (! baseOnly && ! pairs && ! isMouseButtonDown())
                 shown = engineDrivenValue (proc_, name_, raw);
             const bool live = std::abs (shown - raw) > 1.0e-5f;
 
@@ -721,7 +738,7 @@ namespace osui
         // One whole unit of amount per this many pixels of drag. Deliberately the
         // same order as the dial's own travel, so the hand does not have to learn
         // a second sensitivity for the same knob.
-        float collarLanePosition() const { return collarLane_; }
+        float collarPressRadius() const { return collarRadius_; }
         static constexpr float kCollarPixelsPerUnit = 100.0f;
 
         void mouseDown (const juce::MouseEvent& e) override
@@ -749,13 +766,19 @@ namespace osui
 
             // Left only. A right press in the collar is still the modulation
             // menu, which the cell opens from its own listener.
-            if (e.mods.isLeftButtonDown() && claimCollar (e.getPosition()))
+            if (e.mods.isLeftButtonDown() && claimCollar (e.position))
                 return;
 
             //  The baseline for the step this drag is about to become. Bracketed
             //  here rather than at the first value write so that one sweep is
             //  one undo no matter how many values it produces - which is what
             //  Serum 2 does, measured: 20 short drags stayed 20 steps.
+            // Latch Shift at press so releasing it mid-drag cannot jump the value.
+            if (e.mods.isShiftDown() && e.mods.isLeftButtonDown() && normalDragDistance_ == 0)
+            {
+                normalDragDistance_ = getMouseDragSensitivity();
+                setMouseDragSensitivity (normalDragDistance_ * 10);
+            }
             proc_.beginUndoGesture();
             juce::Slider::mouseDown (e);
         }
@@ -795,10 +818,15 @@ namespace osui
                 if (collarApply_)
                     collarApply_ (collarGrabbedIndex_, collarAmount_, true);
                 collarGrabbedIndex_ = -1;
-                updateHover (e.getPosition());
+                updateHover (e.position);
                 return;
             }
 
+            if (normalDragDistance_ > 0)
+            {
+                setMouseDragSensitivity (normalDragDistance_);
+                normalDragDistance_ = 0;
+            }
             juce::Slider::mouseUp (e);
 
             //  Pairs with the beginUndoGesture() in mouseDown. The two early
@@ -812,7 +840,7 @@ namespace osui
             // The collar is the modulation's: a double-click in the band is a
             // miss aimed at a connection, not a request to type a value.
             moddrag::CollarGeometry geo;
-            if (e.eventComponent == this && inCollar (e.getPosition(), &geo))
+            if (e.eventComponent == this && inCollar (e.position, &geo))
                 return;
 
             // Everything else - the dial, the readout box, the padding around
@@ -844,7 +872,7 @@ namespace osui
                 return;
             }
 
-            updateHover (e.getPosition());
+            updateHover (e.position);
             juce::Slider::mouseMove (e);
         }
 
@@ -1157,7 +1185,7 @@ namespace osui
         // Whether a point lands in the collar, and where the collar is. Answers
         // the geometry question alone, so the press, the hover and the
         // double-click can all ask it without any of them claiming anything.
-        bool inCollar (juce::Point<int> local, moddrag::CollarGeometry* out)
+        bool inCollar (juce::Point<float> local, moddrag::CollarGeometry* out)
         {
             const auto geo = moddrag::collarOf (
                                  getLookAndFeel().getSliderLayout (*this).sliderBounds);
@@ -1166,10 +1194,10 @@ namespace osui
             if (! geo.valid || geo.size < moddrag::kCollarMinDialSize)
                 return false;
 
-            const float r = (local.toFloat() - geo.centre).getDistanceFromOrigin();
+            const float r = (local - geo.centre).getDistanceFromOrigin();
             const float outer = moddrag::collarGrabOuter (geo);
             const float inner = moddrag::collarGrabInner (geo);
-            collarLane_ = (outer - r) / (outer - inner);
+            collarRadius_ = r;
             return r <= outer && r >= inner;
         }
 
@@ -1182,7 +1210,7 @@ namespace osui
         // getPointOnCircumference that every arc in this project is drawn with.
         // A hand-rolled atan2 here reads a quarter turn out from the band the
         // user is looking at.
-        float sweepPosition (const moddrag::CollarGeometry& geo, juce::Point<int> local) const
+        float sweepPosition (const moddrag::CollarGeometry& geo, juce::Point<float> local) const
         {
             const auto sweep = getRotaryParameters();
             const float span = std::abs (sweep.endAngleRadians - sweep.startAngleRadians);
@@ -1190,12 +1218,12 @@ namespace osui
                 return 0.0f;
 
             const float twoPi = juce::MathConstants<float>::twoPi;
-            float a = geo.centre.getAngleToPoint (local.toFloat()) - sweep.startAngleRadians;
+            float a = geo.centre.getAngleToPoint (local) - sweep.startAngleRadians;
             a = std::fmod (a + twoPi * 4.0f, twoPi);
             return juce::jlimit (0.0f, 1.0f, a / span);
         }
 
-        bool claimCollar (juce::Point<int> local)
+        bool claimCollar (juce::Point<float> local)
         {
             moddrag::CollarGeometry geo;
             const bool inside = inCollar (local, &geo);
@@ -1203,7 +1231,7 @@ namespace osui
             // Published for the same reason the collar's own geometry is: the
             // band is a couple of pixels wide and whether a press landed in it
             // is not something a screenshot can answer.
-            const float r = (local.toFloat() - geo.centre).getDistanceFromOrigin();
+            const float r = (local - geo.centre).getDistanceFromOrigin();
             const float sweep01 = inside ? sweepPosition (geo, local) : -1.0f;
 
             moddrag::CollarHit hit;
@@ -1230,7 +1258,7 @@ namespace osui
             return true;
         }
 
-        void updateHover (juce::Point<int> local)
+        void updateHover (juce::Point<float> local)
         {
             if (collarProbe_ == nullptr || collarGrabbed_)
                 return;
@@ -1273,12 +1301,13 @@ namespace osui
         std::function<void()> entryRequest_; // the cell's "open the plate" action
         // The value the first press of a click found, so a double-click can put
         // it back before the plate opens - see mouseDown / mouseDoubleClick.
+        int normalDragDistance_ = 0;
         double valueOnPress_ = 0.0;
 
         std::function<moddrag::CollarHit (float)> collarProbe_;
         std::function<void (int)> collarHover_;       // -1 = nothing under the pointer
         std::function<void (int, double, bool)> collarApply_;
-        float collarLane_ = 0.0f;
+        float collarRadius_ = 0.0f;
         bool collarGrabbed_ = false;
         int collarGrabbedIndex_ = -1;
         int collarHoverIndex_ = -1;

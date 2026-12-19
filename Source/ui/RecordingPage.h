@@ -75,7 +75,7 @@ namespace osui
             // exactly one writer, applyRollingState(), so the button cannot
             // disagree with the recorder about whether it is rolling.
             ostheme::skinColour (rec_, juce::TextButton::buttonOnColourId, kDanger, 0.78f);
-            rec_.setColour (juce::TextButton::textColourOnId,   juce::Colours::white);
+            refreshRecordInk();
             rec_.onClick = [this] { toggleRecording(); };
             rec_.setTooltip ("Record the synth's own output, up to " + juce::String (kMaxLimit) + " seconds");
 
@@ -89,7 +89,7 @@ namespace osui
             // make the state untestable, and "the button is there" is not the
             // same claim as "the button explains itself".
             ostheme::skinColour (srcIn_, juce::TextButton::textColourOffId, kOffText, 0.7f);
-            srcIn_.setTooltip ("Recording the input needs the standalone audio bus - second stage");
+            srcIn_.setTooltip ("Input recording is unavailable");
             srcIn_.onClick = [this] { setSource (RecordSource::in); };
 
             lim3_.setTooltip ("Record for at most 3 seconds");
@@ -132,14 +132,12 @@ namespace osui
             {
                 if (! file.existsAsFile())
                 {
-                    info_.setText ("could not save the take: " + whyNot,
-                                   juce::dontSendNotification);
+                    setInfo ("could not save the take: " + whyNot);
                     return;
                 }
 
-                info_.setText ("saved  " + file.getFileName() + "   ->   "
-                                   + file.getParentDirectory().getFullPathName(),
-                               juce::dontSendNotification);
+                setInfo ("saved  " + file.getFileName() + "   ->   "
+                                   + file.getParentDirectory().getFullPathName());
             };
 
             setSource (RecordSource::out);
@@ -359,8 +357,13 @@ namespace osui
 
             auto bar = r.removeFromTop (kBarH);
             r.removeFromTop (kGap);
-            info_.setBounds (r.removeFromTop (kInfoH));
-            r.removeFromTop (kGap);
+            if (info_.getText().isNotEmpty())
+            {
+                info_.setBounds (r.removeFromTop (kInfoH));
+                r.removeFromTop (kGap);
+            }
+            else
+                info_.setBounds ({});
             view_->setBounds (r);
 
             auto b = bar.reduced (4, 4);
@@ -425,13 +428,15 @@ namespace osui
             // answers it with a puzzle.
             if (s == RecordSource::in)
             {
-                info_.setText ("recording the input needs the standalone audio bus - second stage",
-                               juce::dontSendNotification);
+                setInfo ("Input recording is unavailable");
+                inputNotice_ = true;
                 if (moddrag::traceEnabled())
                     moddrag::trace ("recsrc in refused");
                 return;
             }
 
+            if (inputNotice_)
+                updateInfo();
             source_ = s;
             dress (srcOut_, true);
             ostheme::skinColour (srcIn_, juce::TextButton::textColourOffId, kOffText, 0.7f);
@@ -456,8 +461,15 @@ namespace osui
         // table. This re-runs the same paths the state setters use, and
         // deliberately not the constructor's blanket `dress (b, false)`: that is
         // a starting point, not the state the page is in.
+        void refreshRecordInk()
+        {
+            const auto face = juce::Colour (kWidgetBg).overlaidWith (kDanger.withAlpha (0.78f));
+            rec_.setColour (juce::TextButton::textColourOnId, ostheme::captionOn (face, juce::Colours::white));
+        }
+
         void refreshSkinColours() override
         {
+            refreshRecordInk();
             dress (srcOut_, true);
             dress (srcIn_, false);
             ostheme::skinColour (srcIn_, juce::TextButton::textColourOffId, kOffText, 0.7f);
@@ -482,7 +494,7 @@ namespace osui
         {
             if (! recorder_.start (limit_))
             {
-                info_.setText ("the engine is not prepared for recording yet", juce::dontSendNotification);
+                setInfo ("the engine is not prepared for recording yet");
                 return;
             }
 
@@ -517,8 +529,7 @@ namespace osui
                 // be a finished recording's picture still claiming to be running.
                 view_->clearLiveTake();
 
-                info_.setText ("nothing recorded - the synth was silent, or the engine was bypassed",
-                               juce::dontSendNotification);
+                setInfo ("nothing recorded - the synth was silent, or the engine was bypassed");
                 if (moddrag::traceEnabled())
                     moddrag::trace ("recdone take=" + juce::String (takeNumber_ + 1)
                                     + " samples=0 auto=" + juce::String (recorder_.autoStopped() ? 1 : 0));
@@ -552,7 +563,7 @@ namespace osui
         {
             if (! view_->hasTake())
             {
-                info_.setText ("record something first", juce::dontSendNotification);
+                setInfo ("record something first");
                 return;
             }
 
@@ -569,7 +580,7 @@ namespace osui
 
             if (! out.existsAsFile())
             {
-                info_.setText ("could not write the take: " + whyNot, juce::dontSendNotification);
+                setInfo ("could not write the take: " + whyNot);
                 if (moddrag::traceEnabled())
                     moddrag::trace ("recload ok=0 why=" + whyNot);
                 return;
@@ -578,8 +589,7 @@ namespace osui
             const juce::String error = proc_.loadSampleFile (out, view_->takeName());
             if (error.isNotEmpty())
             {
-                info_.setText ("written, but the sample slot refused it: " + error,
-                               juce::dontSendNotification);
+                setInfo ("written, but the sample slot refused it: " + error);
                 if (moddrag::traceEnabled())
                     moddrag::trace ("recload ok=0 why=" + error + " file=" + out.getFullPathName());
                 return;
@@ -616,19 +626,25 @@ namespace osui
             saveAs_.setEnabled (false);
 
             if (rolling_)
-                info_.setText ("recording " + juce::String (limit_) + " seconds of the synth's own output",
-                               juce::dontSendNotification);
+                setInfo ("Recording output   /   " + juce::String (limit_) + " s max");
 
             repaint();
+        }
+
+        void setInfo (const juce::String& text)
+        {
+            inputNotice_ = false;
+            const bool layoutChanged = info_.getText().isEmpty() != text.isEmpty();
+            info_.setText (text, juce::dontSendNotification);
+            if (layoutChanged && getWidth() > 0)
+                resized();
         }
 
         void updateInfo()
         {
             if (! takeLive_)
             {
-                info_.setText ("REC captures what the synth is playing, up to the limit; "
-                               "STOP early and the clip appears here to trim and drag out",
-                               juce::dontSendNotification);
+                setInfo ({});
                 return;
             }
 
@@ -648,7 +664,7 @@ namespace osui
             if (lastFile_.isNotEmpty())
                 text << "   -> " << lastFile_;
 
-            info_.setText (text, juce::dontSendNotification);
+            setInfo (text);
         }
 
         // The one shape every button on the row is drawn with. A member rather
@@ -695,6 +711,7 @@ namespace osui
         RecordSource source_ = RecordSource::out;
         int limit_ = 5;
         bool rolling_ = false;
+        bool inputNotice_ = false;
         bool takeLive_ = false;
         int takeNumber_ = 0;
         float peakDb_ = -100.0f;

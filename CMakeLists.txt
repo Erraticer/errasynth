@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 set(CMAKE_CXX_STANDARD 17)
-project(ErraSynth VERSION 0.4.13)
+project(ErraSynth VERSION 0.4.14)
 
 if(NOT DEFINED ENV{JUCE_PATH})
     set(ENV{JUCE_PATH} "${CMAKE_CURRENT_SOURCE_DIR}/../JUCE")
@@ -1402,7 +1402,7 @@ if(MSVC AND CMAKE_GENERATOR MATCHES "Ninja")
     # Localised MSVC can leave Ninja with zero detected includes. Rebuild
     # consumers of the editor layout together, including its allocating TU.
     file(GLOB ERRA_UI_HEADERS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Source/ui/*.h")
-    set_property(SOURCE Source/ui/ErraSynthEditor.cpp tools/agent_probe.cpp
+    set_property(SOURCE Source/ui/ErraSynthEditor.cpp tools/agent_probe.cpp tools/skin_save_probe.cpp
         Source/PluginProcessor.cpp Source/ControlServer_Page.cpp Source/ControlServer_Skin.cpp
         APPEND PROPERTY OBJECT_DEPENDS
             ${ERRA_UI_HEADERS}
@@ -1430,6 +1430,9 @@ erra_processor_probe(ErraReliabilityTest tools/reliability_test.cpp)
 erra_processor_probe(ErraOfflineProbe tools/offline_probe.cpp)
 erra_processor_probe(ErraAudioBenchmark tools/audio_benchmark.cpp)
 erra_processor_probe(ErraAgentProbe tools/agent_probe.cpp)
+if(WIN32)
+    erra_processor_probe(ErraSkinSaveProbe tools/skin_save_probe.cpp)
+endif()
 
 # JUCE 8.0.6 tracks the icon but not the version metadata read by rcfile.
 if(WIN32)

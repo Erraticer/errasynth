@@ -1,0 +1,123 @@
+{
+  "format": "erratheme",
+  "version": 1,
+  "name": "Studio-Light",
+  "author": "",
+  "description": "Light starting point with teal oscillator controls and a recording page example.",
+  "palette": {
+    "background": "#e0e6ef",
+    "widgetBg": "#e8ecf4",
+    "headingBg": "#d7dde9",
+    "body": "#bcc6d6",
+    "bodyText": "#4d5667",
+    "headingText": "#353e4e",
+    "border": "#33000000",
+    "textBg": "#dce2ec",
+    "rotaryBody": "#edf1f8",
+    "rotaryBorder": "#ffffff",
+    "hand": "#4a576d",
+    "arcUnselect": "#cbd3e1"
+  },
+  "editor": {
+    "pageBg": "#e0e6ef",
+    "offText": "#5c677b",
+    "danger": "#c72626",
+    "fieldBg": "#d9dfea",
+    "fieldBgDeep": "#d0d7e4",
+    "plotBg": "#e2e7f0",
+    "cardBg": "#f0f4fa",
+    "minor": "#8a5f20",
+    "warning": "#a94b1c",
+    "remove": "#c72626",
+    "keyWhite": "#f6f9fd",
+    "keyBlack": "#3a4353",
+    "keyLabel": "#687386"
+  },
+  "accents": {
+    "osc": [
+      "#176f76",
+      "#33949b"
+    ],
+    "env": [
+      "#3ba98f",
+      "#57c6aa"
+    ],
+    "filter": [
+      "#d5942f",
+      "#ecb358"
+    ],
+    "fx": [
+      "#c9a126",
+      "#e0bd45"
+    ],
+    "reverb": [
+      "#7183e0",
+      "#8f9ff2"
+    ],
+    "delay": [
+      "#d472b4",
+      "#e993cc"
+    ],
+    "voice": [
+      "#8f6fd8",
+      "#ac8ae8"
+    ],
+    "lfo": [
+      "#2f9cb8",
+      "#4fb8d2"
+    ],
+    "random": [
+      "#6fae46",
+      "#8cc663"
+    ],
+    "matrix": [
+      "#9a5cbc",
+      "#b57ed2"
+    ],
+    "distort": [
+      "#d4504b",
+      "#e87470"
+    ],
+    "eq": [
+      "#3a9484",
+      "#57ae9d"
+    ],
+    "comp": [
+      "#5c7889",
+      "#8299a8"
+    ],
+    "chorus": [
+      "#459a55",
+      "#63b972"
+    ],
+    "phaser": [
+      "#9a5cbc",
+      "#b57ed2"
+    ],
+    "shift": [
+      "#2b8ed4",
+      "#4fabe8"
+    ],
+    "engine": [
+      "#5f88b4",
+      "#7fa5cc"
+    ]
+  },
+  "style": {
+    "shape": "neu",
+    "radius": 11,
+    "shadow": 7,
+    "depth": 3.0,
+    "lightBias": 1.0,
+    "light": "#ffffff",
+    "dark": "#aab8cc",
+    "font": "misans"
+  },
+  "sections": {
+    "rec": {
+      "palette": {
+        "bodyText": "#294256"
+      }
+    }
+  }
+}

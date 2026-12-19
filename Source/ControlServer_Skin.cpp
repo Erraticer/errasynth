@@ -51,10 +51,7 @@
 // style but as a rendering fault. Measured on the shipped NeuLight: `light` is
 // #ffffff and `depth` is 3, and no list of 59 colours says so.
 //
-// `font` is the eighth key in the file and is deliberately not writable here: the
-// family is resolved once, while the window is built (UiFont.h), so a write would
-// store a value nothing reads until the next launch. It is reported and refused
-// by name rather than silently kept.
+// The style patch API keeps font read-only. Load a skin to change its family.
 //
 // The names are osui::skinSlotItems() - the same ones the designer's grid and
 // ERRA_SYNTH_SKIN_EDIT use, through the same lookup (skinSlotIndex), so there is
@@ -360,8 +357,7 @@ namespace
             { "type",     "string" },
             { "readOnly", true },
             { "use",      "the typeface family, as an id from this build's own table. "
-                          "Resolved while the window is built, so it cannot change live: "
-                          "save the skin and load it back to wear a different one" } });
+                          "Load a skin with a different style.font to change it." } });
 
         return keys;
     }
@@ -552,8 +548,7 @@ juce::String ControlServer::handleSkin (const Json& request, const Json& envelop
 
             if (k == ostheme::StyleKey::font)
             {
-                rejected[it.key()] = "read only: the family is resolved while the window "
-                                     "is built. Save the skin and load it back to change it.";
+                rejected[it.key()] = "read only: load a skin with a different style.font.";
                 continue;
             }
 

@@ -182,7 +182,7 @@ TranscribePage::TranscribePage (ErraSynthAudioProcessor& p)
     choose_.setButtonText ("Choose...");
     dress (choose_, false);
     choose_.onClick = [this] { openChooser(); };
-    choose_.setTooltip ("Pick an audio file to transcribe");
+    choose_.setTooltip ("Choose audio (WAV, MP3, FLAC, OGG, AIFF, M4A)");
     addAndMakeVisible (choose_);
 
     clear_.setButtonText ("Clear");
@@ -1638,19 +1638,15 @@ void TranscribePage::paintDropArea (juce::Graphics& g)
 
     g.setColour (kBodyText);
     g.setFont (osui::labelFont (14.0f));
-    g.drawText ("Drop audio here, or click to choose",
-                r.withY (midY - 22.0f).withHeight (20.0f),
+    g.drawText ("Drop audio or click to browse",
+                r.withY (midY - 20.0f).withHeight (20.0f),
                 juce::Justification::centred);
 
     g.setColour (kOffText);
     g.setFont (osui::labelFont (11.0f));
-    g.drawText ("wav  mp3  flac  ogg  aiff  m4a",
+    g.drawText ("Roll length  " + juce::String (barsSeconds(), 1) + " s at "
+                    + juce::String (currentBpm(), 0) + " BPM",
                 r.withY (midY + 2.0f).withHeight (16.0f),
-                juce::Justification::centred);
-
-    g.drawText ("Transcribes " + juce::String (barsSeconds(), 1) + " s at "
-                    + juce::String (currentBpm(), 0) + " BPM - the whole roll",
-                r.withY (midY + 22.0f).withHeight (16.0f),
                 juce::Justification::centred);
 }
 
@@ -1965,7 +1961,7 @@ void TranscribePage::paintStatus (juce::Graphics& g)
 
         g.setColour (kOffText.withAlpha (0.8f));
         g.setFont (osui::labelFont (11.0f));
-        g.drawText ("On the piano roll now. Switch to ROLL to edit or play it.",
+        g.drawText ("Added to ROLL",
                     r.removeFromTop (16), juce::Justification::centredLeft);
 
         return;

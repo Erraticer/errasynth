@@ -173,6 +173,7 @@ namespace osui
                 auto& r = table_.rows[(size_t) table_.selected];
                 r.lowKey = lo;
                 r.highKey = hi;
+                repaint();
             };
 
             bar_.onCommit = [this] (int, int)
@@ -200,7 +201,7 @@ namespace osui
             edit_.setMultiLine (false);
             edit_.setJustification (juce::Justification::centredLeft);
             edit_.setIndents (3, 1);
-            edit_.setFont (labelFont (10.5f));
+            edit_.setFont (valueFont (12.0f));
             edit_.setBorder (juce::BorderSize<int> (1));
             edit_.addKeyListener (this);
 
@@ -284,6 +285,7 @@ namespace osui
                 return;
 
             compact_ = shouldBeCompact;
+            keyboard_.externalLabels = compact_;
             scroll_ = 0;                  // the band just changed height
             resized();
             repaint();
@@ -322,7 +324,7 @@ namespace osui
             //  window, so it gets a margin. The bands stay inset by the same
             //  amount as each other, which is what keeps the strip's axis and
             //  the keyboard's the same axis after the margin moves either.
-            return compact_ ? b.reduced (kPad, kPad) : b;
+            return compact_ ? b.reduced (kPad, wide() ? 2 : kPad) : b;
         }
 
         //  The map scales with the window; the keyboard does not, because it is
@@ -371,7 +373,7 @@ namespace osui
 
             return juce::jlimit (kDenseMapH, 170, bodyBand().getHeight() * 28 / 100);
         }
-        int keysH() const { return compact_ ? kCompactKeysH : (kBandLabelH + osui::metrics::kKeyboardHeight); }
+        int keysH() const { return wide() ? 43 : compact_ ? kCompactKeysH : (kBandLabelH + osui::metrics::kKeyboardHeight); }
 
         // The map's drawing area, below its own little label strip. It is a
         // window onto the keyboard band: same x for the same key, so a block
@@ -389,8 +391,11 @@ namespace osui
             //  keyboard, and at this height it would be taking 15 of the 61
             //  pixels the band has for a word.
             auto b = keysBand();
+            if (wide()) b.setLeft (mapStart() - kPad);
             if (! compact_)
                 b = b.withTrimmedTop (kBandLabelH);
+            else
+                b = b.withTrimmedBottom (kScaleH);
 
             return b.reduced (kPad, 0);
         }
@@ -558,8 +563,8 @@ namespace osui
 
                 line += "  table=" + juce::String (bandX) + "," + juce::String (bandY)
                       + "," + juce::String (tb.getWidth())
-                      + "," + juce::String (kHeadH) + "," + juce::String (kRowH)
-                      + "," + juce::String (kPitch) + "," + juce::String (kSpinW);
+                      + "," + juce::String (kHeadH) + "," + juce::String (cellHeight())
+                      + "," + juce::String (rowPitch()) + "," + juce::String (kSpinW);
 
                 for (int i = kColRoot; i <= kColGain; ++i)
                     line += "  c" + juce::String (i) + "="
@@ -648,7 +653,7 @@ namespace osui
             //  200px band has nowhere to go rather than that the wheel is dead.
             line += "  scroll=" + juce::String (scroll_)
                   + " maxscroll=" + juce::String (maxScroll())
-                  + " rows=" + juce::String (tableRowsH() / juce::jmax (1, kPitch));
+                  + " rows=" + juce::String (tableRowsH() / juce::jmax (1, rowPitch()));
 
             moddrag::trace (line);
         }
@@ -819,7 +824,7 @@ namespace osui
             // sheet laid on top rather than as a page: one flat fill here (no
             // per-band panel colour) and the bands separated by hairlines, so
             // the eye groups the three rows without three boxing frames.
-            g.setColour (kWidgetBg.darker (0.35f));
+            g.setColour (compact_ ? juce::Colour (kPlotBg) : kWidgetBg.darker (0.35f));
             g.fillRect (bounds);
 
             //  Compact drops the title band and the map band - see setCompact()
@@ -834,6 +839,16 @@ namespace osui
             else
             {
                 paintActions (g);
+                // Octave names need more room than one key at 128 notes across.
+                const auto scale = keysBand().removeFromBottom (kScaleH);
+                g.setFont (labelFont (11.0f));
+                g.setColour (kBodyText);
+                for (int key = 0; key <= kMidiMax; key += 12)
+                {
+                    const int x = juce::roundToInt (mapKeyX (key, zonebar::KeyEdge::centre));
+                    g.drawText (noteLabel (key), juce::jmax (0, x - 12), scale.getY(), 24, kScaleH,
+                                juce::Justification::centred, false);
+                }
             }
 
             paintTable (g);
@@ -918,6 +933,11 @@ namespace osui
             //  changes - the wheel is the first - so the clamp belongs here
             //  rather than in the one handler that happens to move it.
             scroll_ = juce::jlimit (0, maxScroll(), scroll_);
+            if (wide())
+            {
+                scroll_ -= scroll_ % rowPitch();
+                ensureRowVisible (editRow_ >= 0 ? editRow_ : table_.selected);
+            }
 
             // A field on a cell is placed by the same geometry the number was
             // drawn with, so a window resize keeps it over the cell it is
@@ -1195,6 +1215,7 @@ namespace osui
                 default:
                     break;
             }
+            pushZoneToBar();
         }
 
         void mouseUp (const juce::MouseEvent&) override
@@ -1251,7 +1272,7 @@ namespace osui
 
             const int before = scroll_;
             scroll_ = juce::jlimit (0, maxScroll(),
-                                    scroll_ + (delta > 0.0f ? -kPitch : kPitch));
+                                    scroll_ + (delta > 0.0f ? -rowPitch() : rowPitch()));
 
             if (scroll_ != before)
             {
@@ -1423,7 +1444,8 @@ namespace osui
         //  it is about the smallest height at which juce::MidiKeyboardComponent
         //  still puts a note name on a key, and below it the band degrades into
         //  a black and white pattern that no longer says which key it is.
-        static constexpr int kCompactKeysH = 46;
+        static constexpr int kCompactKeysH = 51;
+        static constexpr int kScaleH = 12;
         //  The one band compact keeps, because its buttons are not captions.
         //  24 fits the same 18px discs the sheet draws (26 wide, reduced by 3
         //  each side) with 3px to spare, and costs the table 24px of height -
@@ -2368,15 +2390,26 @@ namespace osui
         //  turned a latent bug into a visible one.
 
         //  How many pixels of rows the band can show: the band, minus its header.
+        bool wide() const { return compact_ && getWidth() >= 900; }
+        int mapStart() const { return tableBand().getX() + tableBand().getWidth() * 46 / 100; }
+        int rowPitch() const
+        {
+            if (! wide()) return kPitch;
+            const int available = tableBand().getHeight() - kHeadH;
+            return juce::jlimit (17, 23, available / (available >= 136 ? 8 : 6));
+        }
+        int cellHeight() const { return wide() ? rowPitch() : kRowH; }
+
         int tableRowsH() const
         {
             const auto b = tableBand();
-            return juce::jmax (0, b.getHeight() - kHeadH);
+            const int h = juce::jmax (0, b.getHeight() - kHeadH);
+            return wide() ? h / rowPitch() * rowPitch() : h;
         }
 
         int maxScroll() const
         {
-            return juce::jmax (0, table_.count() * kPitch - tableRowsH());
+            return juce::jmax (0, table_.count() * rowPitch() - tableRowsH());
         }
 
         //  The y a row's numbers start at. Everything that needs a row's
@@ -2385,7 +2418,7 @@ namespace osui
         //  and the hit test cannot come to disagree about which row is where.
         int rowTop (int row) const
         {
-            return tableBand().getY() + kHeadH + row * kPitch - scroll_;
+            return tableBand().getY() + kHeadH + row * rowPitch() - scroll_;
         }
 
         //  Whether a row is whole on screen. A half-row is not a row - the same
@@ -2399,7 +2432,7 @@ namespace osui
             const auto band = tableBand();
             const int top = rowTop (row);
             return top >= band.getY() + kHeadH
-                && top + kPitch <= band.getBottom();
+                && top + rowPitch() <= band.getBottom();
         }
 
         //  Brings a row into view, the way ensureZoneVisible() brings a zone's
@@ -2411,13 +2444,13 @@ namespace osui
             if (index < 0 || index >= table_.count())
                 return;
 
-            const int top = index * kPitch;
+            const int top = index * rowPitch();
             const int h = tableRowsH();
 
             if (top < scroll_)
                 scroll_ = top;
-            else if (top + kPitch > scroll_ + h)
-                scroll_ = top + kPitch - h;
+            else if (top + rowPitch() > scroll_ + h)
+                scroll_ = top + rowPitch() - h;
 
             scroll_ = juce::jlimit (0, maxScroll(), scroll_);
         }
@@ -2427,6 +2460,8 @@ namespace osui
         juce::Range<int> stripTrackX() const
         {
             const auto band = tableBand();
+            if (compact_)
+                return { wide() ? mapStart() : band.getX(), band.getRight() };
             return { band.getX() + kStripInset, band.getRight() - kStripInset };
         }
 
@@ -2436,13 +2471,15 @@ namespace osui
                 return {};
 
             const auto band = tableBand();
-            return { band.getX(), rowTop (row) + kRowH, band.getWidth(), kStripH };
+            if (wide()) return { mapStart(), rowTop (row), band.getRight() - mapStart(), rowPitch() };
+            return { band.getX(), rowTop (row) + cellHeight(), band.getWidth(), kStripH };
         }
 
         juce::Rectangle<int> stripTrack (int row) const
         {
             const auto strip = stripRect (row);
-            return strip.isEmpty() ? strip : strip.reduced (kStripInset, kStripInset);
+            const auto span = stripTrackX();
+            return strip.isEmpty() ? strip : strip.reduced (0, kStripInset).withX (span.getStart()).withWidth (span.getLength());
         }
 
         //  Where a row's range ends are drawn: the low key's left edge and the
@@ -2492,7 +2529,8 @@ namespace osui
                 return false;
 
             const auto vis = stripVisibleX();
-            return x >= vis.getStart() && x <= vis.getEnd();
+            return juce::roundToInt (x) >= juce::roundToInt (vis.getStart())
+                && juce::roundToInt (x) <= juce::roundToInt (vis.getEnd());
         }
 
         //  A handle as drawn: kStripGripW wide and centred on the end it moves,
@@ -2530,7 +2568,7 @@ namespace osui
             if (y < 0)
                 return -1;
 
-            const int row = y / kPitch;
+            const int row = y / rowPitch();
             return rowShown (row) ? row : -1;
         }
 
@@ -2555,6 +2593,10 @@ namespace osui
             if (row < 0)
                 return out;
 
+            if (compact_ && stripGripShown (row, true) && gripBounds (row, true).contains (p))
+                return { row, Grab::lowEdge };
+            if (compact_ && stripGripShown (row, false) && gripBounds (row, false).contains (p))
+                return { row, Grab::highEdge };
             if (! stripTrack (row).contains (p))
                 return out;
 
@@ -2613,7 +2655,7 @@ namespace osui
             return { cols[(size_t) col].getX(),
                      rowTop (row),
                      cols[(size_t) col].getWidth(),
-                     kRowH };
+                     cellHeight() };
         }
 
         //  What the field is filled with when a cell opens, which is now the
@@ -2809,6 +2851,25 @@ namespace osui
             g.setColour (kHeadingBg.withAlpha (0.85f));
             g.fillRect (band);
 
+            auto info = band.withRight (autoMapRect().getX()).reduced (kPad + 3, 0);
+            g.setColour (kHeadingText);
+            g.setFont (valueFont (12.0f));
+            if (titleHot_ != TitleHot::none)
+            {
+                g.drawText (titleHot_ == TitleHot::autoMap ? "Distribute all ranges and roots evenly"
+                            : titleHot_ == TitleHot::plus ? "Add an empty zone"
+                            : "Remove the selected zone", info, juce::Justification::centredLeft);
+            }
+            else if (juce::isPositiveAndBelow (table_.selected, table_.count()))
+            {
+                const auto& z = table_.rows[(size_t) table_.selected];
+                auto range = info.removeFromRight (juce::jmin (160, info.getWidth() / 2));
+                g.drawText (z.name.isEmpty() ? "Unnamed zone" : z.name, info, juce::Justification::centredLeft);
+                g.setFont (labelFont (12.0f));
+                g.drawText (noteLabel (z.lowKey) + " - " + noteLabel (z.highKey)
+                            + "     Root " + noteLabel (z.root), range, juce::Justification::centredRight);
+            }
+
             paintRoundButton (g, plusRect(), "+", table_.count() < vital::Sample::kMaxZones,
                               titleHot_ == TitleHot::plus);
             paintRoundButton (g, minusRect(), "-", table_.count() > 1,
@@ -2997,7 +3058,13 @@ namespace osui
             // The list is a plate like every other grouping in this UI, rather
             // than a table floated on the sheet. Its header row is the name
             // plate, so the plate costs no height the rows did not already have.
-            paintPlate (g, band.withTrimmedBottom (kPad / 2));
+            if (compact_)
+            {
+                g.setColour (kWidgetBg);
+                g.fillRect (band);
+            }
+            else
+                paintPlate (g, band.withTrimmedBottom (kPad / 2));
 
             const auto cols = tableColumns (band);
 
@@ -3012,13 +3079,14 @@ namespace osui
             //  column or the column is a guess; 0.55 of kBodyText (2.5:1) named
             //  nothing.
             g.setColour (kOffText);
-            g.setFont (labelFont (9.5f));
+            g.setFont (valueFont (11.0f));
             drawCell (g, head, cols[0], "NAME");
             drawCell (g, head, cols[1], "ROOT",  juce::Justification::centred, kSpinW);
-            drawCell (g, head, cols[2], "L-KEY", juce::Justification::centred, kSpinW);
-            drawCell (g, head, cols[3], "H-KEY", juce::Justification::centred, kSpinW);
+            drawCell (g, head, cols[2], "LOW", juce::Justification::centred, kSpinW);
+            drawCell (g, head, cols[3], "HIGH", juce::Justification::centred, kSpinW);
             drawCell (g, head, cols[4], "GAIN",  juce::Justification::centred, kSpinW);
-            drawCell (g, head, cols[5], "AUDIO");
+            drawCell (g, head, cols[5], "LENGTH");
+            if (wide()) g.drawText ("KEY RANGE", head.withLeft (mapStart()), juce::Justification::centred);
 
             g.setColour (kBorder.withAlpha (0.45f));
             g.fillRect (band.getX(), head.getBottom(), band.getWidth(), 1);
@@ -3053,7 +3121,7 @@ namespace osui
 
                 const int top = rowTop (i);
 
-                auto line = juce::Rectangle<int> (band.getX(), top, band.getWidth(), kPitch);
+                auto line = juce::Rectangle<int> (band.getX(), top, band.getWidth(), rowPitch());
 
                 const bool sel = (i == table_.selected);
                 const auto& r = table_.rows[(size_t) i];
@@ -3067,10 +3135,10 @@ namespace osui
                     // across a whole row was the loudest thing on the sheet, and
                     // the row still has to read as one of sixteen.
                     const auto hl = line.toFloat().reduced (2.0f, 1.0f);
-                    g.setColour (kAccentOsc.base.withAlpha (0.16f));
+                    g.setColour (kAccentOsc.base.withAlpha (0.11f));
                     g.fillRoundedRectangle (hl, 4.0f);
                     g.setColour (kAccentOsc.base);
-                    g.fillRoundedRectangle (hl.withWidth (3.0f), 1.5f);
+                    g.fillRoundedRectangle (hl.withWidth (3.0f).withHeight ((float) cellHeight() - 2), 1.5f);
                 }
                 else if (i % 2 == 1)
                 {
@@ -3083,20 +3151,23 @@ namespace osui
                 // through the same stripRect() the hit test asks, so that the strip
                 // a press can take hold of and the strip that was drawn are one
                 // rectangle rather than two that agree today.
-                auto row = line.removeFromTop (kRowH);
+                auto row = line.removeFromTop (cellHeight());
 
                 const auto textCol = sel ? kHeadingText : kBodyText.withAlpha (0.9f);
 
                 // The row's own colour swatch, so the table and the map are
                 // obviously the same seven zones and not two lists.
-                auto swatch = row.removeFromLeft (10).reduced (2, 5);
-                g.setColour (zoneColour (i));
-                g.fillRoundedRectangle (swatch.toFloat(), 2.0f);
+                if (! compact_ && ! sel)
+                {
+                    g.setColour (zoneColour (i));
+                    g.fillRoundedRectangle (row.withWidth (7).reduced (2, 5).toFloat(), 1.5f);
+                }
 
                 g.setColour (textCol);
-                g.setFont (labelFont (10.5f));
+                g.setFont (sel ? valueFont (12.0f) : labelFont (12.0f));
 
-                drawCell (g, row, cols[0], r.name.isEmpty() ? "-" : r.name);
+                g.drawText (r.name.isEmpty() ? "Unnamed zone" : r.name, cellRect (row, cols[0]).reduced (3, 0),
+                            juce::Justification::centredLeft, true);
 
                 //  Centred in what is left of the cell after the arrows, so the
                 //  column reads as a value with a stepper rather than as a value
@@ -3120,7 +3191,7 @@ namespace osui
                 //  word is the only thing that explains the empty row. 0.35 of
                 //  kBodyText was 1.9:1.
                 g.setColour (r.hasSample ? textCol : kOffText);
-                drawCell (g, row, cols[5], (r.hasSample && r.pcmRate > 0)
+                drawCell (g, row, cols[5].withWidth (juce::jmin (60, cols[5].getWidth())), (r.hasSample && r.pcmRate > 0)
                                             ? juce::String (audioSecs (r), 2) + " s"
                                             : juce::String ("no audio"));
 
@@ -3270,10 +3341,8 @@ namespace osui
             //  The groove is the whole window the strip can show, so a range that
             //  covers less than all of it reads as a position and not only as a
             //  bar of colour.
-            g.setColour (kWidgetBg.darker (0.22f));
-            g.fillRoundedRectangle (tf, 3.0f);
-            g.setColour (kBorder.withAlpha (0.30f));
-            g.drawRoundedRectangle (tf.reduced (0.5f), 3.0f, 1.0f);
+            g.setColour (kBodyText.withAlpha (0.09f));
+            g.fillRoundedRectangle (tf.reduced (0.0f, 2.0f), 2.0f);
 
             //  The range, on the keys' own axis: mapKeyX is the function the map
             //  above draws its blocks with and the handle below is positioned by,
@@ -3309,21 +3378,6 @@ namespace osui
                 g.setColour (sel ? kHeadingText : col);
                 g.fillRect (juce::Rectangle<float> (rx - 0.75f, tf.getY() + 1.0f, 1.5f,
                                                     tf.getHeight() - 2.0f));
-
-                //  The spelling, where it fits: "D#-1 - C1" is the whole row at a
-                //  glance. Plain ASCII for the dash on purpose - a raw U+2013 in a
-                //  juce::String literal arrives on screen as three characters
-                //  (tools/scan_utf8_literals.py), and the same goes for the middle
-                //  dot the panel hint had to encode.
-                if (x1 - x0 > 76.0f)
-                {
-                    g.setColour (sel ? kHeadingText : kBodyText.withAlpha (0.85f));
-                    g.setFont (labelFont (9.0f));
-                    g.drawText (noteLabel (r.lowKey) + " - " + noteLabel (r.highKey),
-                                juce::Rectangle<float> (x0, tf.getY(), x1 - x0, tf.getHeight())
-                                    .reduced (4.0f, 0.0f).toNearestInt(),
-                                juce::Justification::centred, false);
-                }
             }
 
             //  The two ends, drawn last and outside the clip, because a handle has
@@ -3376,21 +3430,21 @@ namespace osui
         {
             auto area = cell.withTrimmedRight (3);
 
-            //  The band the number owns, in px: "1.00 s" at 10.5pt is 38, plus
+            //  The band the number owns reserves space for longer times, plus
             //  the gap that keeps the bar from reading as part of the number.
             //  The bar takes what is left, up to a cap - past ~96px a longer bar
             //  says nothing a 96px one did not, and the extra is better spent on
             //  NAME. Below 24px the bar would be a stub, so it is not drawn and
             //  the column reads as the number alone, which is what it was before
             //  there were bars.
-            const int barW = juce::jlimit (0, 96, area.getWidth() - 46);
+            const int barW = juce::jlimit (0, 96, area.getWidth() - 60);
             if (barW < 24)
                 return;
 
             auto track = area.removeFromRight (barW).toFloat();
             track = track.withSizeKeepingCentre ((float) barW, 5.0f);
 
-            g.setColour (kWidgetBg.darker (0.30f));
+            g.setColour (kBodyText.withAlpha (0.11f));
             g.fillRoundedRectangle (track, 2.5f);
 
             if (longest <= 0.0)
@@ -3538,23 +3592,22 @@ namespace osui
         //  width - keeps whatever is left. At the compact width that is
         //  610 - 4*87 - 130 = 132px, enough for "White Noise" and its swatch;
         //  at the sheet width it is 1048 - 4*100 - 170 = 478.
-        static std::array<juce::Rectangle<int>, 6> tableColumns (juce::Rectangle<int> band)
+        std::array<juce::Rectangle<int>, 6> tableColumns (juce::Rectangle<int> band) const
         {
+            if (wide()) band.setRight (mapStart());
             auto r = band.reduced (kPad, 0);
             std::array<juce::Rectangle<int>, 6> c {};
 
-            const int numW   = juce::jlimit (84, 100, r.getWidth() / 7);
-            const int audioW = juce::jlimit (130, 170, r.getWidth() / 6);
+            const int numW   = juce::jlimit (58, 100, r.getWidth() / 8);
+            const int audioW = juce::jlimit (62, 170, r.getWidth() / 5);
 
             c[5] = r.removeFromRight (audioW);                               // AUDIO
-            c[4] = r.removeFromRight (numW);                                 // GAIN
+            c[4] = r.removeFromRight (juce::jmax (77, numW));                                 // GAIN
             c[3] = r.removeFromRight (numW);                                 // H-KEY
             c[2] = r.removeFromRight (numW);                                 // L-KEY
             c[1] = r.removeFromRight (numW);                                 // ROOT
             c[0] = r;                                                        // NAME, the remainder
 
-            // The swatch takes 10px off NAME in paint; kept out of the column
-            // maths so the header and the rows lay out identically.
             return c;
         }
 
@@ -3619,7 +3672,15 @@ namespace osui
         // the keys, and the range handle above them that takes the mouse only
         // where it draws something (ZoneRangeBar::hitTest). Declared after
         // keyboard_ because it is built from it.
-        osui::NeuKeyboard keyboard_;
+        struct ZoneKeyboard final : osui::NeuKeyboard
+        {
+            using NeuKeyboard::NeuKeyboard;
+            bool externalLabels = false;
+            juce::String getWhiteNoteText (int note) override
+            {
+                return externalLabels ? juce::String() : NeuKeyboard::getWhiteNoteText (note);
+            }
+        } keyboard_;
         osui::ZoneRangeBar bar_;
 
         Grab grab_ = Grab::none;

@@ -50,13 +50,12 @@ public:
                         + (installed ? "     /     Bridge installed" : "     /     Bridge missing"),
                         juce::dontSendNotification);
         if (installed && port_ > 0) state_.setColour (juce::Label::textColourId, osui::kAccentVoice.base);
-        hint_.setText ("Start now with a desktop agent that can run local commands. "
-                       "No API key or MCP setup needed for the prompt.", juce::dontSendNotification);
+        hint_.setText ("Local agent prompt requires no API key or MCP setup.", juce::dontSendNotification);
         prompt_.setEnabled (installed && port_ > 0);
         prompt_.onClick = [this] {
             showPrompt();
             juce::SystemClipboard::copyTextToClipboard (handoff());
-            message ("Prompt copied. Paste into your agent and add a sound request. Recopy after restarting this instance.");
+            message ("Prompt copied. Copy again after restarting this instance.");
         };
         copy_.setEnabled (installed);
         test_.setEnabled (installed && port_ > 0);
@@ -100,9 +99,9 @@ public:
         g.fillAll (osui::kPageBg);
         if (levels_.isEmpty()) return;
         const char* names[] = { "01    VERIFY", "02    MEASURE", "03    AUDITION" };
-        const char* details[] = { "Check the selected oscillator, keyframes and modulation routes.",
-                                  "Compare repeated offline notes at the same pitch and velocity.",
-                                  "Listen yourself, or share live output with a model that can read WAV files." };
+        const char* details[] = { "Oscillator, keyframes and modulation routes",
+                                  "Compare offline notes at fixed pitch and velocity",
+                                  "Listen or share live WAV audio with a compatible model" };
         auto row = levels_;
         for (int i = 0; i < 3; ++i)
         {
@@ -126,7 +125,7 @@ public:
         title_.setBounds (top);
         body.removeFromTop (10);
         state_.setBounds (body.removeFromTop (24));
-        hint_.setBounds (body.removeFromTop (36));
+        hint_.setBounds (body.removeFromTop (24));
         hearing_.setBounds (body.removeFromTop (28));
         body.removeFromTop (10);
         auto row = body.removeFromTop (32);
@@ -210,7 +209,7 @@ private:
         guide_.setButtonText ("VIEW GUIDE");
         text_.setText (handoff(), false);
         text_.setCaretPosition (0);
-        message ("Paste this into a local agent and add your request. For a permanent connection, copy MCP config.");
+        message ("Paste into your agent with a sound request.");
         if (getWidth() > 0) resized();
         repaint();
     }

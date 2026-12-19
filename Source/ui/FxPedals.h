@@ -94,7 +94,7 @@ namespace fxpedals
     // one under an editor of its own - an idealised filter section, a stack of
     // bands summed into one line, and a shaper's transfer curve; three more are
     // the same curve-of-a-shape idea applied to feedback - the comb a flanger
-    // makes, the notches a phaser makes, and the stone circle a chorus makes;
+    // makes, the notches a phaser makes, and the phase offsets of a chorus;
     // the compressor's own editor is three of the same curve down a narrow
     // rectangle; and the frequency shifter's subject is not a curve at all but
     // a *pair* of offsets, which is what it gets.
@@ -122,11 +122,7 @@ namespace fxpedals
         // see the comment on the view itself - `width` pulls one channel from
         // +shift through zero to -shift, so at width 0.5 the two channels agree.
         shift,
-        // FxChorusView: eight read heads on a ring of floor. It used to borrow
-        // the band picture, which drew the one-pole filter inside the chorus's
-        // feedback path - and `chorus_spread` is that filter's band *half
-        // width* (spread * 8 octaves, delay.h:35-37), neither a stereo quantity
-        // nor the width of the chorus. See the view's own comment.
+        // Two phase traces per delay pair and a separate feedback filter.
         chorus
     };
 
@@ -382,7 +378,7 @@ namespace fxpedals
 
             //  ...and the lists that live on a face rather than in its drawer.
             //  Same argument: `chorus_sync` / `chorus_tempo` are the two chips
-            //  at the top-left of the ring (FxChorusView), not Layout entries,
+            //  above the phase traces (FxChorusView), not Layout entries,
             //  so nothing above claims them. A chip is a control - it opens the
             //  parameter's own list and writes it - which is exactly what makes
             //  it a duplicate if the catch-all offers a dial for it too.
@@ -472,31 +468,99 @@ namespace fxpedals
 
         void toggle() { writePower (engineRawValue (proc_, name_) < 0.5f); }
 
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (e.getNumberOfClicks() == 1) juce::Button::mouseDown (e);
+        }
+        void mouseUp (const juce::MouseEvent& e) override
+        {
+            if (e.getNumberOfClicks() == 1) juce::Button::mouseUp (e);
+        }
+        // Draw on the card so the falloff extends beyond the button without
+        // enlarging its hit target. Only the normal card repaint is needed.
+        void paintHalo (juce::Graphics& g) const
+        {
+            if (! isOn() || ! g.clipRegionIntersects (getBounds().expanded (5))) return;
+            const auto pad = getBounds().toFloat().reduced (2.0f);
+            const auto colour = luminousAccent();
+            const float falloff = juce::Colour (osui::kWidgetBg).getBrightness() < 0.5f ? 1.15f : 1.55f;
+            for (int i = 1; i <= 5; ++i)
+            {
+                const float strength = (6 - i) * 0.1f;
+                g.setColour (colour.withAlpha (strength * strength * falloff));
+                g.drawRoundedRectangle (pad.expanded (i - 0.5f), 5.5f + i, 1.35f);
+            }
+        }
+
         void paintButton (juce::Graphics& g, bool over, bool down) override
         {
             ostheme::SectionScope scope (*this);
-            const auto track = getLocalBounds().toFloat().reduced (1.0f, 1.5f);
+            const auto pad = getLocalBounds().toFloat().reduced (2.0f).translated (0, down ? 1.5f : 0.0f);
             const auto ink = juce::Colour (osui::kHeadingText);
-            const auto colour = juce::Colour (accent_);
-            const auto surface = isOn() ? colour : juce::Colour (osui::kWidgetBg).overlaidWith (ink.withAlpha (0.10f));
-            const auto text = isOn() ? ostheme::inkOn (surface, juce::Colours::white) : ink;
-            g.setColour (surface);
-            g.fillRoundedRectangle (track, track.getHeight() * 0.5f);
-            if (over || down || hasKeyboardFocus (true))
+            const auto white = juce::Colours::white;
+            const auto black = juce::Colours::black;
+            const bool lit = isOn();
+            const auto light = luminousAccent();
+            auto face = lit ? light : juce::Colour (osui::kWidgetBg).overlaidWith (ink.withAlpha (0.09f));
+            if (down) face = face.darker (0.11f);
+            if (! down)
             {
-                g.setColour (ink.withAlpha (down ? 1.0f : 0.6f));
-                g.drawRoundedRectangle (track, track.getHeight() * 0.5f, 1.2f);
+                g.setColour (black.withAlpha (lit ? 0.12f : 0.21f));
+                g.fillRoundedRectangle (pad.translated (0, lit ? 1.0f : 1.75f), 6.0f);
             }
-            const auto knob = track.reduced (3.0f);
-            const float d = knob.getHeight();
-            g.setColour (text);
-            g.fillEllipse (isOn() ? knob.getRight() - d : knob.getX(), knob.getY(), d, d);
-            g.setFont (osui::valueFont (11.0f));
-            g.drawText (isOn() ? "ON" : "OFF", track.translated (isOn() ? -6.0f : 6.0f, 0),
-                        juce::Justification::centred, false);
+            const auto top = face.interpolatedWith (white, lit ? 0.42f : 0.09f);
+            juce::ColourGradient wash (top, 0, pad.getY(), face, 0, pad.getBottom(), false);
+            wash.addColour (0.73, face);
+            g.setGradientFill (wash);
+            g.fillRoundedRectangle (pad, 6.0f);
+
+            // Bounded vector strokes follow display scale and live theme changes.
+            if (lit)
+                for (int i = 1; i <= 4; ++i)
+                {
+                    g.setColour (white.withAlpha (0.32f / (i * i)));
+                    g.drawRoundedRectangle (pad.reduced ((float) i), 6.0f - i, 1.8f);
+                }
+            g.setGradientFill (juce::ColourGradient (white.withAlpha (lit ? 0.61f : 0.42f),
+                0, pad.getY(), white.withAlpha (lit ? 0.32f : 0.0f), 0, pad.getCentreY(), false));
+            g.drawRoundedRectangle (pad.reduced (1.1f), 4.9f, 1.0f);
+            g.setColour (over || hasKeyboardFocus (true) ? ink : lit ? light : ink.withAlpha (0.2f));
+            g.drawRoundedRectangle (pad.reduced (0.35f), 5.65f, hasKeyboardFocus (true) ? 1.5f : 0.8f);
+
+            const float lampWidth = lit ? 26.0f : 16.0f;
+            const juce::Rectangle<float> lamp (pad.getCentreX() - lampWidth * 0.5f,
+                                                pad.getY() + 7.0f, lampWidth, 3.0f);
+            if (lit)
+            {
+                for (int i = 4; i > 0; --i)
+                {
+                    g.setColour (white.withAlpha (0.045f * (5 - i)));
+                    g.fillRoundedRectangle (lamp.expanded ((float) i), 1.5f + i);
+                }
+                g.setColour (white);
+            }
+            else
+                g.setGradientFill (juce::ColourGradient (ink.withAlpha (0.56f), 0, lamp.getY(),
+                                                         ink.withAlpha (0.36f), 0, lamp.getBottom(), false));
+            g.fillRoundedRectangle (lamp, 1.5f);
+            const auto caption = pad.withTop (lamp.getBottom() + 3.0f).withHeight (15.0f);
+            g.setColour (ostheme::captionOn (face, lit ? juce::Colour (0xff112330) : ink.withAlpha (0.78f)));
+            g.setFont (osui::valueFont (12.5f));
+            g.drawFittedText (getButtonText(), caption.toNearestInt().reduced (2, 0), juce::Justification::centred, 1);
         }
 
     private:
+        juce::Colour luminousAccent() const
+        {
+            const auto colour = juce::Colour (accent_);
+            // Preserve theme hue and neutral accents, lifting dark inks for backlighting.
+            const auto base = colour.withBrightness (0.97f).withSaturation (
+                juce::jmin (0.56f, colour.getSaturation() * 1.12f));
+            // Keep saturated blues light enough for the same dark legend as other pads.
+            return ostheme::contrastRatio (base, juce::Colour (0xff112330)) < 5.0f
+                ? base.interpolatedWith (juce::Colours::white, 0.24f) : base;
+        }
+
         void writePower (bool on)
         {
             proc_.setControlValue (name_, on ? 1.0f : 0.0f);
@@ -1537,7 +1601,10 @@ namespace fxpedals
             if (hasEngineControl (p, onParam))
                 led_ = std::make_unique<FxLed> (p, onParam, spec.accent.base);
             if (led_ != nullptr)
+            {
+                led_->setButtonText (spec.title);
                 addAndMakeVisible (*led_);
+            }
 
             name_.setText (spec.title, juce::dontSendNotification);
             name_.setJustificationType (juce::Justification::centred);
@@ -1756,7 +1823,6 @@ namespace fxpedals
         {
             ostheme::SectionScope scope (*this);
             const auto card = getLocalBounds().toFloat().reduced (neu::on() ? 2.0f : 0.75f);
-            const auto colour = juce::Colour (spec_.accent.base);
             if (neu::on())
             {
                 neu::raised (g, card, 6.0f, osui::kWidgetBg, 1.0f);
@@ -1772,44 +1838,23 @@ namespace fxpedals
                 g.fillRoundedRectangle (body_.toFloat(), 4.0f);
             }
 
-            const auto grip = getLocalBounds().removeFromBottom (kGripH).toFloat();
-            g.setColour (isMouseOver() ? colour : osui::kBodyText.withAlpha (0.32f));
-            g.fillRoundedRectangle (grip.withSizeKeepingCentre (23.0f, 2.4f), 1.2f);
-
-            // The name plate identifies the editor target even when power is off.
-            const auto plate = plate_.toFloat();
+            if (led_) led_->paintHalo (g);
             if (selected_ || isMouseOver())
             {
-                g.setColour (colour.withAlpha (selected_ ? 0.12f : 0.06f));
-                g.fillRoundedRectangle (plate, 4.0f);
-                g.setColour (colour.withAlpha (selected_ ? 0.95f : 0.5f));
-                g.drawRoundedRectangle (card, 6.0f, selected_ ? 1.6f : 1.0f);
+                g.setColour (osui::kHeadingText.withAlpha (selected_ ? 0.90f : 0.38f));
+                g.drawRoundedRectangle (card, 6.0f, selected_ ? 1.35f : 1.0f);
             }
         }
 
         void resized() override
         {
-            auto r = getLocalBounds();
-            if (led_ != nullptr)
-                led_->setBounds (juce::Rectangle<int> (kLedHitW, kLedSize)
-                                     .withX (r.getCentreX() - kLedHitW / 2)
-                                     .withY (kLedTop));
-
-            // Keep the heading beside the switch and the MIX readout beside its rail.
-            r.removeFromTop (kWellTop);
-            plate_ = r.removeFromTop (kNameH).reduced (3, 1);
-            name_.setBounds (plate_);
-
-            // The largest type on the page, so it is also the one whose fit is
-            // worth measuring rather than eyeballing. See moddrag::traceFit.
-            moddrag::traceFit (name_, juce::String (spec_.title));
-
-            // The inset face both children sit in - the picture and the mix bar.
-            // It is the same rectangle paint() draws the well from, not a second
-            // guess at it, so the face and the frame around it cannot drift
-            // apart after a resize.
-            body_ = r.withTrimmedBottom (kGripH).reduced (kWellPad, 0);
-
+            auto r = getLocalBounds().reduced (5, 5);
+            auto plate = r.removeFromBottom (38).expanded (2, 0);
+            plate = plate.withSizeKeepingCentre (juce::jmin (86, plate.getWidth()), 38);
+            if (led_) led_->setBounds (plate);
+            name_.setVisible (! led_);
+            name_.setBounds (plate);
+            body_ = r.withTrimmedBottom (3);
             auto well = body_;
             if (! cardCells_.empty() && well.getHeight() > kMixH + kMixGap)
             {
@@ -1860,13 +1905,6 @@ namespace fxpedals
         // ---- the pedal's own vertical budget ---------------------------------
         //  Stated once so resized() and paint() agree: the LED band on top,
         //  the control well in the middle, the name plate at the bottom.
-        static constexpr int kLedSize = 20;
-        static constexpr int kLedHitW = 56;
-        static constexpr int kLedTop = 1;
-        static constexpr int kWellTop = kLedSize + 2;
-        static constexpr int kGripH = 14; // Preserve the bottom drag target below the MIX rail.
-        static constexpr int kWellPad   = 5;    // horizontal inset of the face
-        static constexpr int kNameH     = 21;   // the name plate
         //  The well is 89x124 and holds the picture above the mix bar. The bar's
         //  34 is not a preference: FxMixBar needs 13 for its caption and number
         //  and leaves the track 11, which is the thinnest a bar can be drawn and
@@ -2225,7 +2263,7 @@ namespace fxpedals
         juce::Label name_;
         FxMixBar* mixBar_ = nullptr;  // owned by cells_
         juce::Rectangle<int> body_;    // the well, set in resized(), read in paint()
-        juce::Rectangle<int> plate_;   // the name plate, same
+
         std::vector<Cell> cardCells_;
         std::vector<Cell> fullCells_;
         juce::OwnedArray<juce::Component> cells_;
@@ -2713,14 +2751,9 @@ namespace fxpedals
         //  carrying a list. On this page the case that matters is the chorus's
         //  FREQ: `createTempoSyncSwitch` reads `chorus_frequency` only while
         //  `chorus_sync` is 0 (Seconds), and the chip at the top-left of the
-        //  ring sits one row above the dial it retires. Measured 2026-11-21:
-        //  the shipped default is sync = 1, so FREQ is dead until that chip is
-        //  switched - which is why it looked like a knob that did nothing.
-        //
-        //  Dimmed, not disabled: the dial still turns, still takes a modulation
-        //  drop, still writes its value, and switching the chip back makes the
-        //  number mean something again. Only the claim that it *is* meaningful
-        //  is withdrawn.
+        //  plot switches the clock. Lock this dial when synced so a drag
+        //  cannot silently edit the stored free rate. Other dormant knobs
+        //  retain their existing dimmed, editable state.
         //
         //  Walks `all_`, not `cells_`. `cells_` is a *copy* of the cells that
         //  passed their gate (applyGates pushes it), so a flag written there is
@@ -2741,6 +2774,8 @@ namespace fxpedals
                     continue;
 
                 c.dead = dead;
+                if (c.param == "chorus_frequency")
+                    c.comp->setEnabled (! dead);
                 c.comp->setAlpha (dead ? kDormantAlpha : 1.0f);
             }
 
@@ -3231,8 +3266,10 @@ namespace fxpedals
                 auto drawer = getLocalBounds().toFloat().reduced (2.0f);
                 drawer.setRight ((float) tab_.getX());
                 drawer.setLeft ((float) (view_ != nullptr ? view_->getRight() : plate_.getRight()));
-                g.setColour (osui::kBody.withAlpha (0.06f));
-                g.fillRoundedRectangle (drawer, 5.0f);
+                g.setColour (accent_.withAlpha (0.045f));
+                g.fillRoundedRectangle (drawer, 4.0f);
+                g.setColour (accent_.withAlpha (0.18f));
+                g.drawVerticalLine ((int) drawer.getX(), drawer.getY() + 6, drawer.getBottom() - 6);
             }
 
             // neu has no borders: the band is raised off the page instead.

@@ -874,7 +874,9 @@ class Client:
         get      the same values for names you already have (plus the shape)
         set      one slot; setMany writes a map with a single apply
         reset    the stock table
-        save     write the table out as a .erratheme and wear it
+        save     write a new .erratheme or update the current personal skin.
+                 Use the returned name: saving a current factory file under its
+                 own name creates a copy. Classic and Default are reserved.
         load     wear an existing skin (the SKIN menu's pick)
         style    the shape block alone: shape / radius / shadow / depth /
                  lightBias / light / dark, and the keys it accepts

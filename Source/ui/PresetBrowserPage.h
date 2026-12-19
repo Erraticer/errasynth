@@ -2,6 +2,8 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "Menu.h"                  // osui::menu: one way to open a popup
 #include <map>
+#include <set>
+#include "UiSettings.h"
 #include <memory>
 #include <vector>
 
@@ -77,6 +79,7 @@ namespace osui
     {
     public:
         explicit PresetBrowserPage (ErraSynthAudioProcessor& p);
+        ~PresetBrowserPage() override { stopAudition(); }
 
         // The editor's timer. Re-reads the loaded preset name - it can change
         // from the top bar, from `<`/`>`, from the AI or from a project load,
@@ -112,7 +115,6 @@ namespace osui
         static constexpr int kHeadH    = 16;   // the column titles over the list
         static constexpr int kRailW    = 180;  // the folder rail on the left
         static constexpr int kChipW    = 64;   // one library chip
-        static constexpr int kChipGap  = 4;
         static constexpr int kLibW     = 66;   // the library column, right of the folder
         static constexpr int kDateW    = 76;   // "2026-10-17" - last modified
 
@@ -198,10 +200,24 @@ namespace osui
         };
 
         // ---- the list --------------------------------------------------------
-        class List : public juce::Component
+        class List : public juce::Component, public juce::SettableTooltipClient
         {
         public:
-            explicit List (PresetBrowserPage& owner) : owner_ (owner) {}
+            explicit List (PresetBrowserPage& owner) : owner_ (owner)
+            {
+                setComponentID ("presetResults");
+                setWantsKeyboardFocus (true);
+            }
+            void clearHover() { hover_ = -1; }
+            bool keyPressed (const juce::KeyPress& key) override
+            {
+                if (key == juce::KeyPress::upKey || key == juce::KeyPress::downKey)
+                {
+                    owner_.step (key == juce::KeyPress::upKey ? -1 : 1);
+                    return true;
+                }
+                return false;
+            }
             void paint (juce::Graphics&) override;
             void mouseDown (const juce::MouseEvent&) override;
             void mouseMove (const juce::MouseEvent&) override;
@@ -265,6 +281,7 @@ namespace osui
         int detailHeight() const;
         void loadRow (int row);        // the only caller of importPreset here
         void keepLoadedRowVisible();
+        void sizeResults();
 
         //  Whether the Serum 2 entries are allowed into the list at all.  True
         //  when the switch is on, and true whenever the Serum 2 chip is the one
@@ -334,6 +351,127 @@ namespace osui
         static juce::String dateText (juce::int64 ms);
 
         ErraSynthAudioProcessor& proc_;
+
+        juce::TextButton folderMode_ { "Folders" }, styleMode_ { "Styles" }, recent_ { "Recent" };
+        juce::TextButton previous_ { "PREV" }, audition_ { "PLAY" }, next_ { "NEXT" };
+        juce::TextButton lower_ { "-" }, pitch_ { "C4" }, higher_ { "+" };
+        int auditionPitch_ = 60, heldPitch_ = -1;
+        void setAuditionPitch (int note)
+        {
+            stopAudition();
+            auditionPitch_ = juce::jlimit (24, 84, note);
+            const auto name = juce::MidiMessage::getMidiNoteName (auditionPitch_, true, true, 4);
+            pitch_.setButtonText (name);
+            lower_.setEnabled (auditionPitch_ > 24);
+            higher_.setEnabled (auditionPitch_ < 84);
+            audition_.setTooltip ("Hold to audition " + name + ". Release to stop.");
+        }
+        juce::StringArray history_, recentOrder_, styles_;
+        std::map<juce::String, int> styleCounts_;
+        int unstyled_ = 0;
+
+        void stopAudition()
+        {
+            if (heldPitch_ < 0) return;
+            const auto note = heldPitch_;
+            heldPitch_ = -1;
+            pitch_.setToggleState (false, juce::dontSendNotification);
+            if (auto* keys = proc_.engine().getKeyboardState())
+                keys->noteOff (1, note, 0.0f);
+        }
+
+        void audition()
+        {
+            if (! audition_.isDown()) return stopAudition();
+            if (heldPitch_ >= 0 || ! isVisible()) return;
+            auto* keys = proc_.engine().getKeyboardState();
+            if (! keys || keys->isNoteOnForChannels (0xffff, auditionPitch_)) return;
+            heldPitch_ = auditionPitch_;
+            keys->noteOn (1, heldPitch_, 0.65f);
+            pitch_.setToggleState (true, juce::dontSendNotification);
+        }
+
+        juce::TextButton favoritesOnly_ { "FAVORITES" }, reset_ { "RESET" };
+        std::set<juce::String> favorites_;
+        juce::String loadedPath_, error_;
+        int loadedIndex_ = -1;
+
+        static juce::File favoritesFile() { return UiSettings::folder().getChildFile ("preset-favorites.json"); }
+        bool readFavorites()
+        {
+            const auto file = favoritesFile();
+            std::set<juce::String> next;
+            if (file.existsAsFile())
+            {
+                const auto data = juce::JSON::parse (file);
+                if (! data.isArray()) return false;
+                for (const auto& path : *data.getArray())
+                {
+                    if (! path.isString()) return false;
+                    next.insert (path.toString());
+                }
+            }
+            favorites_.swap (next);
+            return true;
+        }
+
+        bool toggleFavorite (const juce::String& path)
+        {
+            juce::InterProcessLock lock ("ErraSynthPresetFavorites");
+            if (! lock.enter (100)) return false;
+            const juce::ScopeGuard unlock { [&] { lock.exit(); } };
+            if (! readFavorites()) return false;
+            auto next = favorites_;
+            if (! next.erase (path)) next.insert (path);
+            juce::Array<juce::var> paths;
+            for (const auto& item : next) paths.add (item);
+            const auto file = favoritesFile();
+            if (file.getParentDirectory().createDirectory().failed()) return false;
+            juce::TemporaryFile tmp (file);
+            if (! tmp.getFile().replaceWithText (juce::JSON::toString (juce::var (paths)))
+                || ! tmp.overwriteTargetFileWithTemporary()) return false;
+            favorites_.swap (next);
+            return true;
+        }
+
+        bool matchesSearch (const Entry& e, const juce::StringArray& terms) const
+        {
+            if (recent_.getToggleState() && ! recentOrder_.contains (e.file.getFullPathName())) return false;
+            if (favoritesOnly_.getToggleState() && ! favorites_.count (e.file.getFullPathName())) return false;
+            for (const auto& term : terms)
+                if (! e.name.containsIgnoreCase (term) && ! e.author.containsIgnoreCase (term)
+                    && ! e.style.containsIgnoreCase (term) && ! e.description.containsIgnoreCase (term)
+                    && ! e.relPath.containsIgnoreCase (term) && ! e.tags.contains (term, true))
+                    return false;
+            return true;
+        }
+
+        void resolveLoaded()
+        {
+            loadedIndex_ = -1;
+            int match = -1;
+            for (int i = 0; i < (int) all_.size(); ++i)
+            {
+                const auto& e = all_[(size_t) i];
+                if (loadedPath_.isNotEmpty())
+                {
+                    if (e.file.getFullPathName() == loadedPath_) { loadedIndex_ = i; return; }
+                }
+                else if (loadedName_.isNotEmpty() && (e.name.equalsIgnoreCase (loadedName_)
+                         || leafName (e.name).equalsIgnoreCase (loadedName_)))
+                    match = match == -1 ? i : -2;
+            }
+            if (match >= 0) loadedIndex_ = match;
+        }
+
+        void step (int delta)
+        {
+            if (shown_.empty()) return;
+            const auto it = std::find (shown_.begin(), shown_.end(), loadedIndex_);
+            const int row = it == shown_.end() ? (delta > 0 ? 0 : (int) shown_.size() - 1)
+                                               : (int) (it - shown_.begin()) + delta;
+            loadRow (row);
+        }
 
         juce::TextEditor    search_;
         juce::TextButton    chips_[5];
@@ -463,7 +601,67 @@ namespace osui
         : proc_ (p)
     {
         addAndMakeVisible (search_);
-        search_.setTextToShowWhenEmpty ("search", kBodyText.withAlpha (0.7f));
+        search_.setComponentID ("presetSearch");
+        search_.setTooltip ("Search name, folder, style, author or description. Enter loads the first result. Esc clears search.");
+        search_.onEscapeKey = [this] { search_.clear(); };
+        search_.onReturnKey = [this] {
+            if (! shown_.empty()) { loadRow (0); if (list_->isShowing()) list_->grabKeyboardFocus(); }
+        };
+        for (auto* b : { &folderMode_, &styleMode_, &recent_, &audition_ })
+            addAndMakeVisible (*b);
+        for (auto* b : { &folderMode_, &styleMode_ })
+        {
+            b->setClickingTogglesState (true);
+            b->setRadioGroupId (0x6f730002);
+            b->onClick = [this] { railView_.setViewPosition (0, 0); refilter(); };
+        }
+        folderMode_.setToggleState (true, juce::dontSendNotification);
+        styleMode_.setTooltip ("Browse by style within the current folder and filters");
+        recent_.setClickingTogglesState (true);
+        recent_.setTooltip ("Last 32 presets loaded here during this editor session. Reopen Recent to refresh the order.");
+        recent_.onClick = [this] {
+            // Freeze order while browsing so the arrow keys do not chase a moving row.
+            recentOrder_ = history_;
+            refilter();
+        };
+        for (auto* b : { &previous_, &next_, &lower_, &pitch_, &higher_ })
+        {
+            addAndMakeVisible (*b);
+            b->setMouseClickGrabsKeyboardFocus (false);
+        }
+        previous_.setTooltip ("Previous filtered result (Up)");
+        next_.setTooltip ("Next filtered result (Down)");
+        lower_.setTooltip ("Audition one octave lower");
+        higher_.setTooltip ("Audition one octave higher");
+        pitch_.setTooltip ("Reset audition pitch to middle C (C4)");
+        previous_.onClick = [this] { step (-1); };
+        next_.onClick = [this] { step (1); };
+        lower_.onClick = [this] { setAuditionPitch (auditionPitch_ - 12); };
+        higher_.onClick = [this] { setAuditionPitch (auditionPitch_ + 12); };
+        pitch_.onClick = [this] { setAuditionPitch (60); };
+        setAuditionPitch (60);
+        audition_.setMouseClickGrabsKeyboardFocus (false);
+        audition_.onStateChange = [this] { audition(); };
+        addAndMakeVisible (favoritesOnly_);
+        favoritesOnly_.setClickingTogglesState (true);
+        favoritesOnly_.setTooltip ("Show starred presets. Click a row star to save a favorite without loading it.");
+        favoritesOnly_.onClick = [this] { readFavorites(); refilter(); };
+        addAndMakeVisible (reset_);
+        reset_.setTooltip ("Clear filters and search. Keep saved favorites.");
+        reset_.onClick = [this] {
+            search_.setText ({}, false);
+            query_.clear();
+            folderFilter_.clear();
+            libraryFilter_.clear();
+            chips_[0].setToggleState (true, juce::dontSendNotification);
+            recent_.setToggleState (false, juce::dontSendNotification);
+            folderMode_.setToggleState (true, juce::dontSendNotification);
+            favoritesOnly_.setToggleState (false, juce::dontSendNotification);
+            showSerum2_.setToggleState (false, juce::dontSendNotification);
+            hideDups_.setToggleState (true, juce::dontSendNotification);
+            setStyleFilter ({});
+        };
+        search_.setTextToShowWhenEmpty ("Search presets", kBodyText.withAlpha (0.7f));
         search_.setFont (labelFont (metrics::kFontTitle));
         search_.onTextChange = [this]
         {
@@ -527,7 +725,14 @@ namespace osui
         showSerum2_.setTooltip ("Serum 2 presets are hidden by default. Import support is partial, so some sounds may differ.");
         showSerum2_.setClickingTogglesState (true);
         showSerum2_.setToggleState (false, juce::dontSendNotification);
-        showSerum2_.onClick = [this] { refilter(); };
+        showSerum2_.onClick = [this] {
+            if (! showSerum2_.getToggleState() && libraryFilter_ == kSerum2Library)
+            {
+                chips_[0].setToggleState (true, juce::dontSendNotification);
+                libraryFilter_.clear();
+            }
+            refilter();
+        };
 
         //  The style menu. Populated on click from the entries in hand, not
         //  once at startup: the library it describes is whatever the other four
@@ -582,7 +787,7 @@ namespace osui
         //  Without this the word "search" kept the previous skin's placeholder
         //  colour (266 px on a NeuLight -> stock switch, and the only thing left
         //  on the page).
-        search_.setTextToShowWhenEmpty ("search", kBodyText.withAlpha (0.7f));
+        search_.setTextToShowWhenEmpty ("Search presets", kBodyText.withAlpha (0.7f));
 
         //  The toggled chips. A TextButton in the on state is drawn from
         //  `buttonOnColourId` (juce_TextButton.cpp:60), and nothing in this page
@@ -604,7 +809,7 @@ namespace osui
         //  face was the first try and was measurably wrong: on the light skin
         //  the selected chip came out 10 levels from the unselected ones and the
         //  state disappeared.
-        for (auto* b : { &hideDups_, &showSerum2_ })
+        for (auto* b : { &hideDups_, &showSerum2_, &favoritesOnly_, &folderMode_, &styleMode_, &recent_, &pitch_ })
         {
             ostheme::skinColour (*b, juce::TextButton::buttonOnColourId, kHeadingText);
             ostheme::skinColour (*b, juce::TextButton::textColourOnId, kHeadingBg);
@@ -625,6 +830,7 @@ namespace osui
 
     inline void PresetBrowserPage::visibilityChanged()
     {
+        if (! isShowing()) stopAudition();
         //  The scan is 750 ms, so it is paid where a user asked for the page
         //  rather than on a timer. Switching tabs hides and shows the content
         //  component, so this fires on every return to the tab - which is also
@@ -632,6 +838,11 @@ namespace osui
         //  from the top bar, an import that converted a Serum file).
         if (isShowing() && stale_)
             rescan();
+        else if (isShowing())
+        {
+            const auto previous = favorites_;
+            if (readFavorites() && previous != favorites_) refilter();
+        }
     }
 
     inline void PresetBrowserPage::rescan()
@@ -640,7 +851,10 @@ namespace osui
         stale_ = false;
         scanned_ = true;
 
+        readFavorites();
+        resolveLoaded();
         markDuplicates();
+        if (getWidth() > 0 && detailHeight() != detailH_) resized();
 
         //  A preset that is no longer there must not stay selected, or the rail
         //  would filter to nothing and the page would look broken.
@@ -720,8 +934,14 @@ namespace osui
 
     inline void PresetBrowserPage::refilter()
     {
-        const juce::String needle = query_.toLowerCase();
+        const auto terms = juce::StringArray::fromTokens (query_, true);
+        if (list_) list_->clearHover();
+        hoverDetail_.clear();
+        error_.clear();
 
+        styles_.clear();
+        styleCounts_.clear();
+        unstyled_ = 0;
         folders_.clear();
         shown_.clear();
         serum2Hidden_ = 0;
@@ -732,38 +952,23 @@ namespace osui
 
             if (libraryFilter_.isNotEmpty() && e.library != libraryFilter_)
                 continue;
-            //  Style sits next to the library: both describe the patch itself,
-            //  while the search describes what the user typed.  "none" is a
-            //  value of its own - 2228 of 4388 entries have no style, and a
-            //  filter that could not ask for exactly those would be telling the
-            //  user their library is smaller than it is.
-            if (styleFilter_.isNotEmpty())
-            {
-                if (styleFilter_.equalsIgnoreCase ("none"))
-                {
-                    if (e.styleFrom != Entry::styleNone)
-                        continue;
-                }
-                else if (! e.style.equalsIgnoreCase (styleFilter_))
-                {
-                    continue;
-                }
-            }
             //  Folded away when the switch is on. Skipped here rather than at the
             //  scan so that turning the switch off is instant, and so the rail is
             //  built from what is actually on screen - otherwise it would list
             //  the junction's folders beside their originals with nothing in them.
             if (hideDups_.getToggleState() && (size_t) i < dupOf_.size() && dupOf_[(size_t) i] >= 0)
                 continue;
-            //  Four fields, because the row shows four. A search that matched
-            //  only the column it happened to check would make "bass" find
-            //  Bass Folder but not a patch whose style is Bass, and the user has
-            //  no way to know which rule ran.
-            if (needle.isNotEmpty()
-                && ! (e.name.toLowerCase().contains (needle)
-                   || e.author.toLowerCase().contains (needle)
-                   || e.style.toLowerCase().contains (needle)
-                   || e.description.toLowerCase().contains (needle)))
+            if (! matchesSearch (e, terms)) continue;
+
+            const auto folder = folderOf (e.relPath);
+            const bool matchesFolder = folderFilter_.isEmpty() || folder == folderFilter_;
+            if (matchesFolder && (e.library != kSerum2Library || showsSerum2()))
+            {
+                if (e.styleFrom == Entry::styleNone) ++unstyled_;
+                else ++styleCounts_[e.style];
+            }
+            if (styleFilter_.isNotEmpty() && (styleFilter_.equalsIgnoreCase ("none")
+                    ? e.styleFrom != Entry::styleNone : ! e.style.equalsIgnoreCase (styleFilter_)))
                 continue;
 
             //  Serum 2 last of the three filters, because it has to be counted
@@ -776,8 +981,6 @@ namespace osui
                 ++serum2Hidden_;
                 continue;
             }
-
-            const auto folder = folderOf (e.relPath);
 
             //  The rail is built from the library and the search alone, never
             //  from the folder that happens to be selected. Built after the
@@ -795,6 +998,13 @@ namespace osui
         //  Sorted so the rail reads as a table of contents rather than in scan
         //  order, which follows the filesystem.
         folders_.sort (true);
+        for (const auto& entry : styleCounts_) styles_.add (entry.first);
+        if (unstyled_ > 0) styles_.add ("none");
+        if (recent_.getToggleState())
+            std::stable_sort (shown_.begin(), shown_.end(), [this] (int a, int b) {
+                return recentOrder_.indexOf (all_[(size_t) a].file.getFullPathName())
+                     < recentOrder_.indexOf (all_[(size_t) b].file.getFullPathName());
+            });
 
         //  The folder the selection pointed at can have been filtered away by a
         //  library change; fall back to every folder rather than showing none.
@@ -812,20 +1022,26 @@ namespace osui
         //  The foot line, not a corner of the tool row: it has to be able to
         //  spell out a whole path, which is what hovering a row puts there.
         updateStatus();
+        sizeResults();
+    }
 
+    inline void PresetBrowserPage::sizeResults()
+    {
         if (rail_ != nullptr)
         {
-            rail_->setSize (kRailW - (railView_.isVerticalScrollBarShown() ? railView_.getScrollBarThickness() : 0),
+            rail_->setSize (kRailW - (rail_->rows() * kRowH > railView_.getHeight() ? railView_.getScrollBarThickness() : 0),
                             juce::jmax (1, rail_->rows()) * kRowH);
             rail_->repaint();
         }
         if (list_ != nullptr)
         {
-            list_->setSize (listView_.getWidth() - (listView_.isVerticalScrollBarShown() ? listView_.getScrollBarThickness() : 0),
+            list_->setSize (listView_.getWidth() - (list_->rows() * kRowH > listView_.getHeight() ? listView_.getScrollBarThickness() : 0),
                             juce::jmax (1, list_->rows()) * kRowH);
             list_->repaint();
         }
         keepLoadedRowVisible();
+        repaint (headerArea_);
+        repaint (kEdge, getHeight() - kEdge - kDetailTall, kRailW, 20);
     }
 
     inline void PresetBrowserPage::setLibraryFilter (const juce::String& library)
@@ -901,7 +1117,7 @@ namespace osui
                                               juce::Rectangle<int>& dateCell,
                                               juce::Rectangle<int>& libCell)
     {
-        auto cells = strip.reduced (8, 0);
+        auto cells = strip.reduced (8, 0).withTrimmedLeft (24);
         libCell  = cells.removeFromRight (kLibW);
         //  The date sits between the folder and the library, right-aligned like
         //  the library: a column of numbers reads as a magnitude only when the
@@ -910,11 +1126,11 @@ namespace osui
         //  left over.  Size used to sit beside it and no longer does: "278 KB"
         //  is a file property, not a patch property, and it answered a question
         //  nobody asks while choosing a sound.  The foot line carries it now.
-        dateCell = cells.removeFromRight (kDateW);
+        dateCell = cells.removeFromRight (strip.getWidth() < 730 ? 0 : kDateW);
         //  The author goes next to the folder rather than next to the numbers:
         //  both are text about the preset, and a name reads as a caption to the
         //  path it was written under.
-        authorCell = cells.removeFromRight (kAuthorW);
+        authorCell = cells.removeFromRight (strip.getWidth() < 730 ? 88 : kAuthorW);
         //  The name is a fixed width and comes first, because it is what the
         //  row is filed under; style follows it, in front of the folder.  Both
         //  orders were tried: style first read as a prefix to the name, which it
@@ -1100,25 +1316,8 @@ namespace osui
         //  Counted through the other filters but not through this one, so the
         //  menu describes the library as it stands and never collapses to the
         //  single entry already chosen - the same rule the rail follows.
-        std::map<juce::String, int> tally;
-        int unstyled = 0;
-
-        for (int i = 0; i < (int) all_.size(); ++i)
-        {
-            const auto& e = all_[(size_t) i];
-
-            if (libraryFilter_.isNotEmpty() && e.library != libraryFilter_)
-                continue;
-            if (hideDups_.getToggleState() && (size_t) i < dupOf_.size() && dupOf_[(size_t) i] >= 0)
-                continue;
-            if (e.library == kSerum2Library && ! showsSerum2())
-                continue;
-
-            if (e.styleFrom == Entry::styleNone)
-                ++unstyled;
-            else
-                ++tally[e.style];
-        }
+        const auto& tally = styleCounts_;
+        const int unstyled = unstyled_;
 
         juce::PopupMenu menu;
         menu.addItem (1, "all styles", true, styleFilter_.isEmpty());
@@ -1176,26 +1375,7 @@ namespace osui
 
     inline const ErraSynthAudioProcessor::PresetEntry* PresetBrowserPage::loadedEntry() const
     {
-        if (loadedName_.isEmpty())
-            return nullptr;
-
-        //  Same match loadRow and the list use: the engine reports the bare
-        //  name, the entry carries "Library/Folder/Name".
-        //
-        //  Case-insensitively, because the two names do not come from the same
-        //  place: the entry is built from the *file name*, the engine reports
-        //  what the file says about itself.  "Horror of Melbourne 1.vital"
-        //  arrives from a Vital pack as "horror of melbourne 1", and the strict
-        //  compare this used to do turned that into "no preset is loaded" -
-        //  which silently cost the foot line its whole description block for
-        //  every imported preset.  Names differing only in case are the same
-        //  preset to everyone except operator==.
-        for (const auto& e : all_)
-            if (e.name.equalsIgnoreCase (loadedName_)
-                || leafName (e.name).equalsIgnoreCase (loadedName_))
-                return &e;
-
-        return nullptr;
+        return loadedIndex_ >= 0 ? &all_[(size_t) loadedIndex_] : nullptr;
     }
 
     inline int PresetBrowserPage::detailHeight() const
@@ -1221,8 +1401,24 @@ namespace osui
         //  hitch of the message thread, plus a refilter that could move the
         //  list under the user's scroll, for a click that changed nothing about
         //  the library. REFRESH is still how a new file is picked up on demand.
-        proc_.importPreset (all_[(size_t) shown_[(size_t) row]].file);
+        const int index = shown_[(size_t) row];
+        const auto file = all_[(size_t) index].file;
+        stopAudition();
+        if (! proc_.importPreset (file))
+        {
+            error_ = "Could not load " + file.getFileName() + ". Check the file or refresh the library.";
+            detail_->repaint();
+            return;
+        }
+        error_.clear();
+        loadedPath_ = file.getFullPathName();
+        history_.removeString (loadedPath_);
+        history_.insert (0, loadedPath_);
+        if (history_.size() > 32) history_.remove (32);
+        loadedIndex_ = index;
         loadedName_ = proc_.engine().getPresetName();
+        if (detailHeight() != detailH_) resized();
+        keepLoadedRowVisible();
 
         if (list_ != nullptr)
             list_->repaint();
@@ -1234,22 +1430,17 @@ namespace osui
 
     inline void PresetBrowserPage::keepLoadedRowVisible()
     {
-        if (list_ == nullptr || listView_.getHeight() <= 0 || loadedName_.isEmpty())
+        const auto it = std::find (shown_.begin(), shown_.end(), loadedIndex_);
+        previous_.setEnabled (! shown_.empty() && it != shown_.begin());
+        next_.setEnabled (! shown_.empty() && (it == shown_.end() || it + 1 != shown_.end()));
+        if (list_ == nullptr || listView_.getHeight() <= 0 || it == shown_.end())
             return;
 
-        for (int r = 0; r < (int) shown_.size(); ++r)
-        {
-            const auto& e = all_[(size_t) shown_[(size_t) r]];
-            if (e.name != loadedName_ && leafName (e.name) != loadedName_)
-                continue;
-
-            const int y = r * kRowH;
-            if (y >= listView_.getViewPositionY() && y + kRowH <= listView_.getViewPositionY() + listView_.getHeight())
-                return;   // already on screen - do not fight the user's scroll
-
-            listView_.setViewPosition (0, juce::jmax (0, y - listView_.getHeight() / 2));
-            return;
-        }
+        const int y = (int) (it - shown_.begin()) * kRowH;
+        const int top = listView_.getViewPositionY();
+        if (y < top) listView_.setViewPosition (0, y);
+        else if (y + kRowH > top + listView_.getHeight())
+            listView_.setViewPosition (0, y + kRowH - listView_.getHeight());
     }
 
     inline void PresetBrowserPage::syncFromEngine()
@@ -1272,7 +1463,12 @@ namespace osui
         if (now == loadedName_)
             return;
 
+        stopAudition();
         loadedName_ = now;
+        loadedPath_.clear();
+        error_.clear();
+        resolveLoaded();
+        keepLoadedRowVisible();
 
         //  The foot line is taller when the new preset has something to say, so
         //  a change of preset can change the page's layout and not just its
@@ -1297,7 +1493,14 @@ namespace osui
     {
         ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
 
-        const auto tool = juce::Rectangle<int> (kEdge, kEdge, getWidth() - 2 * kEdge, kToolH).toFloat();
+        g.fillAll (kPageBg);
+        auto count = juce::Rectangle<int> (kEdge + 4, getHeight() - kEdge - kDetailTall, kRailW - 8, 20);
+        g.setColour (kBodyText);
+        g.setFont (labelFont (11.5f));
+        g.drawText (juce::String ((int) shown_.size()) + " of " + juce::String ((int) all_.size()),
+                    count, juce::Justification::centredRight);
+        g.drawText ("RESULTS", count.removeFromLeft (60), juce::Justification::centredLeft);
+        const auto tool = juce::Rectangle<int> (kEdge, kEdge, getWidth() - 2 * kEdge, getWidth() < 1060 ? 60 : kToolH).toFloat();
 
         //  The search row is the same neu channel the REC page's toolbar is: the
         //  strip is pressed into the page and the controls stand out of it. See
@@ -1317,16 +1520,9 @@ namespace osui
         if (! headerArea_.isEmpty())
         {
             juce::Rectangle<int> nameCell, styleCell, folderCell, authorCell, dateCell, libCell;
-            columnsOf (headerArea_, nameCell, styleCell, folderCell, authorCell, dateCell, libCell);
+            columnsOf (headerArea_.withWidth (list_->getWidth()), nameCell, styleCell, folderCell, authorCell, dateCell, libCell);
 
-            //  Nine pixels and half a pixel of air between the capitals, not the
-            //  body size. A rank carried by size lets the colour stop carrying
-            //  it: at 11.5 these were the largest text on the page *and* the
-            //  dimmest (1.6:1 against the page, measured - effectively
-            //  invisible), because alpha was doing the job of telling a label
-            //  from data and had been pushed to where nothing was left. At 9px
-            //  size already says "label", so the ink can go up to 4.4:1.
-            const auto titleFont = labelFont (metrics::kFontTiny);
+            const auto titleFont = labelFont (10.5f);
             const float track = 0.5f;
 
             g.setColour (kBodyText.withAlpha (0.95f));
@@ -1356,28 +1552,19 @@ namespace osui
         auto tool = r.removeFromTop (kToolH);
         tool.removeFromLeft (6);
         tool.removeFromRight (6);
-        search_.setBounds (tool.removeFromLeft (juce::jmax (160, tool.getWidth() / 3)));
-
-        //  Left of the gap: the controls that act on the library as a whole - a
-        //  re-walk and the two switches. Right: the five chips, which are the
-        //  filter, so the two groups are not mixed.
-        tool.removeFromLeft (8);
-        refresh_.setBounds (tool.removeFromLeft (78).reduced (0, 5));
-        tool.removeFromLeft (kChipGap);
-        hideDups_.setBounds (tool.removeFromLeft (86).reduced (0, 5));
-        tool.removeFromLeft (kChipGap);
-        showSerum2_.setBounds (tool.removeFromLeft (kSerum2W).reduced (0, 5));
-        tool.removeFromLeft (kChipGap);
-        //  After the switches and before the chips: it filters the list the
-        //  chips already narrowed, so it belongs on the filter side of the row
-        //  rather than with REFRESH.
-        styleButton_.setBounds (tool.removeFromLeft (kStyleBtnW).reduced (0, 5));
-
-        for (int i = 4; i >= 0; --i)
-        {
-            chips_[i].setBounds (tool.removeFromRight (kChipW).reduced (0, 5));
-            tool.removeFromRight (kChipGap);
-        }
+        const bool narrow = getWidth() < 1060;
+        auto filters = narrow ? r.removeFromTop (kToolH).reduced (6, 0) : tool;
+        if (! narrow) tool.removeFromRight (720);
+        reset_.setBounds (tool.removeFromRight (56).reduced (2, 3));
+        favoritesOnly_.setBounds (tool.removeFromRight (88).reduced (2, 3));
+        search_.setBounds (tool.reduced (2, 2));
+        if (! narrow) filters = filters.withTrimmedLeft (filters.getWidth() - 720);
+        styleButton_.setBounds (filters.removeFromLeft (kStyleBtnW).reduced (2, 3));
+        for (auto& chip : chips_)
+            chip.setBounds (filters.removeFromLeft (kChipW).reduced (1, 3));
+        refresh_.setBounds (filters.removeFromRight (78).reduced (2, 3));
+        showSerum2_.setBounds (filters.removeFromRight (kSerum2W).reduced (2, 3));
+        hideDups_.setBounds (filters.removeFromRight (86).reduced (2, 3));
 
         r.removeFromTop (8);
 
@@ -1393,16 +1580,32 @@ namespace osui
             detail_->setBounds (foot);
         r.removeFromBottom (4);
 
-        railView_.setBounds (r.removeFromLeft (kRailW));
+        auto rail = r.removeFromLeft (kRailW);
+        auto tabs = rail.removeFromTop (28);
+        folderMode_.setBounds (tabs.removeFromLeft (62).reduced (1, 2));
+        styleMode_.setBounds (tabs.removeFromLeft (56).reduced (1, 2));
+        recent_.setBounds (tabs.reduced (1, 2));
+        // Keep all six targets stationary when a description appears or disappears.
+        railView_.setBounds (rail.withTrimmedBottom (kDetailTall - detailH_));
+        auto controls = foot.withTop (foot.getBottom() - kDetailTall).withWidth (kRailW);
+        auto buttons = controls.removeFromBottom (29);
+        previous_.setBounds (buttons.removeFromLeft (56).reduced (1, 1));
+        next_.setBounds (buttons.removeFromRight (56).reduced (1, 1));
+        audition_.setBounds (buttons.reduced (2, 1));
+        auto pitch = controls.removeFromBottom (25);
+        lower_.setBounds (pitch.removeFromLeft (30).reduced (1, 1));
+        higher_.setBounds (pitch.removeFromRight (30).reduced (1, 1));
+        pitch_.setBounds (pitch.reduced (2, 1));
         r.removeFromLeft (8);
 
         headerArea_ = r.removeFromTop (kHeadH);
+        // Keep the last result fully readable at rest, including with the tall detail pane.
+        if (r.getHeight() >= kRowH)
+            r.setHeight (r.getHeight() / kRowH * kRowH);
         listView_.setBounds (r);
 
-        //  Both children size themselves from their own content, so a change in
-        //  the viewport's width has to be told to them - the scrollbar takes a
-        //  few pixels that the row layout has to know about.
-        refilter();
+        // A description changing height must not re-run the library search.
+        sizeResults();
     }
 
     // ------------------------------------------------------------------------
@@ -1411,7 +1614,7 @@ namespace osui
     // ------------------------------------------------------------------------
     inline int PresetBrowserPage::Rail::rows() const
     {
-        return owner_.folders_.size() + 1;
+        return (owner_.styleMode_.getToggleState() ? owner_.styles_ : owner_.folders_).size() + 1;
     }
 
     inline void PresetBrowserPage::Rail::paint (juce::Graphics& g)
@@ -1422,18 +1625,23 @@ namespace osui
         g.setFont (rowFont);
 
         const int count = rows();
-        for (int i = 0; i < count; ++i)
+        const auto clip = g.getClipBounds();
+        for (int i = juce::jmax (0, clip.getY() / kRowH); i < juce::jmin (count, clip.getBottom() / kRowH + 1); ++i)
         {
             const bool isAll = (i == 0);
-            const auto folder = isAll ? juce::String ("ALL FOLDERS") : owner_.folders_[i - 1];
-            const bool selected = isAll ? owner_.folderFilter_.isEmpty()
-                                        : (owner_.folderFilter_ == folder);
+            const bool byStyle = owner_.styleMode_.getToggleState();
+            const auto& filter = byStyle ? owner_.styleFilter_ : owner_.folderFilter_;
+            const auto& entries = byStyle ? owner_.styles_ : owner_.folders_;
+            const auto key = isAll ? juce::String() : entries[i - 1];
+            const auto folder = isAll ? juce::String (byStyle ? "ALL STYLES" : "ALL FOLDERS")
+                                      : (byStyle && key == "none" ? juce::String ("No style") : key);
+            const bool selected = filter == key;
 
             juce::Rectangle<int> row (0, i * kRowH, getWidth(), kRowH);
 
             if (selected)
             {
-                g.setColour (kTextBg.withAlpha (0.55f));
+                g.setColour (kAccentOsc.base.withAlpha (0.14f));
                 g.fillRect (row);
                 g.setColour (kBodyText);
             }
@@ -1456,6 +1664,11 @@ namespace osui
             auto text = row.reduced (8, 0);
             if (! isAll)
                 text.removeFromLeft (10);
+            if (byStyle && ! isAll)
+            {
+                const int total = key == "none" ? owner_.unstyled_ : owner_.styleCounts_.at (key);
+                g.drawText (juce::String (total), text.removeFromRight (40), juce::Justification::centredRight);
+            }
 
             //  Cut in the middle rather than at the end, and drawn whole rather
             //  than left to drawText's end ellipsis: the tail of a folder path is
@@ -1473,7 +1686,10 @@ namespace osui
         if (i < 0 || i >= rows())
             return;
 
-        owner_.setFolderFilter (i == 0 ? juce::String() : owner_.folders_[i - 1]);
+        if (owner_.styleMode_.getToggleState())
+            owner_.setStyleFilter (i == 0 ? juce::String() : owner_.styles_[i - 1]);
+        else
+            owner_.setFolderFilter (i == 0 ? juce::String() : owner_.folders_[i - 1]);
         repaint();
     }
 
@@ -1490,6 +1706,12 @@ namespace osui
         //  the same foot line spells it out - with the library in front of it when
         //  a chip is narrowing the list, because then the folder alone does not
         //  say which tree it is in.
+        setMouseCursor (hover_ >= 0 ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+        if (owner_.styleMode_.getToggleState())
+        {
+            owner_.setHoverDetail ({});
+            return;
+        }
         const bool onAFolder = (hover_ > 0 && hover_ <= owner_.folders_.size());
         owner_.setHoverDetail (onAFolder
                                  ? (owner_.libraryFilter_.isNotEmpty()
@@ -1528,22 +1750,23 @@ namespace osui
         {
             g.setFont (labelFont (metrics::kFontCaption));
             g.setColour (kBodyText.withAlpha (0.86f));
-            g.drawText (owner_.scanned_ ? "no preset matches" : "opening the library...",
+            g.drawText (! owner_.scanned_ ? "Opening the library..." : owner_.recent_.getToggleState() && owner_.recentOrder_.isEmpty() ? "No recent presets. Turn off Recent and load a preset here." : owner_.favoritesOnly_.getToggleState() && owner_.favorites_.empty() ? "No favorites yet. Turn off Favorites and click a star to save a preset." : "No matches. Reset filters or try another search.",
                         getLocalBounds(), juce::Justification::centred, false);
             return;
         }
 
-        for (int i = 0; i < count; ++i)
+        const auto clip = g.getClipBounds();
+        for (int i = juce::jmax (0, clip.getY() / kRowH); i < juce::jmin (count, clip.getBottom() / kRowH + 1); ++i)
         {
-            const auto& e = owner_.all_[(size_t) owner_.shown_[(size_t) i]];
-            const bool loaded = (e.name == owner_.loadedName_)
-                             || (leafName (e.name) == owner_.loadedName_);
+            const int index = owner_.shown_[(size_t) i];
+            const auto& e = owner_.all_[(size_t) index];
+            const bool loaded = index == owner_.loadedIndex_;
 
             juce::Rectangle<int> row (0, i * kRowH, getWidth(), kRowH);
 
             if (loaded)
             {
-                g.setColour (kTextBg.withAlpha (0.55f));
+                g.setColour (kAccentOsc.base.withAlpha (0.14f));
                 g.fillRect (row);
             }
             else if (i == hover_)
@@ -1557,20 +1780,26 @@ namespace osui
             //  left and a mark in the middle of a column would be read as text.
             if (loaded)
             {
-                g.setColour (kBodyText);
-                g.fillRect (juce::Rectangle<int> (0, i * kRowH, 2, kRowH));
+                g.setColour (kAccentOsc.base);
+                g.fillRect (juce::Rectangle<int> (0, i * kRowH, 3, kRowH));
             }
 
             juce::Rectangle<int> nameCell, styleCell, folderCell, authorCell, dateCell, libCell;
+            juce::Path star;
+            star.addStar ({ 16.0f, row.getCentreY() + 0.5f }, 5, 3.6f, 7.0f);
+            if (owner_.favorites_.count (e.file.getFullPathName()))
+            {
+                g.setColour (kAccentOsc.base);
+                g.fillPath (star);
+            }
+            else
+            {
+                g.setColour (kBodyText.withAlpha (i == hover_ ? 0.9f : 0.36f));
+                g.strokePath (star, juce::PathStrokeType (1.0f));
+            }
             columnsOf (row, nameCell, styleCell, folderCell, authorCell, dateCell, libCell);
 
-            //  Two ranks in one row, where there used to be one. Every field here
-            //  was 11.5 like the name, and the only thing separating them was
-            //  alpha - which had put the fields at 2.2:1 against the page, well
-            //  under the 4.5 a small face needs. Ten pixels for the fields and
-            //  11.5 for the name restores the rank the colour was being asked to
-            //  fake, and raises the fields to 3.6:1 on the way.
-            const auto fieldFont = labelFont (metrics::kFontCaption);
+            const auto fieldFont = labelFont (11.5f);
             const auto fieldInk  = kBodyText.withAlpha (0.86f);
 
             g.setFont (fieldFont);
@@ -1636,7 +1865,22 @@ namespace osui
 
     inline void PresetBrowserPage::List::mouseDown (const juce::MouseEvent& e)
     {
-        owner_.loadRow (rowAt (e.getPosition()));
+        const int row = rowAt (e.getPosition());
+        if (row < 0 || row >= rows()) return;
+        if (isShowing()) grabKeyboardFocus();
+        if (e.x < 30)
+        {
+            const auto path = owner_.all_[(size_t) owner_.shown_[(size_t) row]].file.getFullPathName();
+            if (! owner_.toggleFavorite (path))
+            {
+                owner_.error_ = "Could not save favorites. Check the settings folder.";
+                owner_.detail_->repaint();
+            }
+            else if (owner_.favoritesOnly_.getToggleState()) owner_.refilter();
+            else { owner_.error_.clear(); owner_.detail_->repaint(); repaint(); }
+            return;
+        }
+        owner_.loadRow (row);
     }
 
     inline void PresetBrowserPage::List::mouseMove (const juce::MouseEvent& e)
@@ -1648,6 +1892,9 @@ namespace osui
             repaint();
         }
 
+        setTooltip (hover_ < 0 ? "" : e.x < 30 ? "Toggle favorite without loading"
+                                              : "Click to load. Use Up and Down to step through results.");
+        setMouseCursor (hover_ >= 0 ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
         //  What is under the pointer, in full, on the foot line. The row cannot
         //  show it: the folder column is 466px against a 122 character worst case
         //  and the name is whatever the file is called. The absolute path is the
@@ -1686,27 +1933,17 @@ namespace osui
         //  The slot on the left is the rail's width, so the eye finds the seam
         //  without a divider being drawn: the counts belong to the library, the
         //  rest belongs to one patch.
-        auto slot = area.removeFromLeft (kRailW);
+        area.removeFromLeft (kRailW);
         area.removeFromLeft (8);
 
-        const auto* e = owner_.loadedEntry();
-
+        if (owner_.error_.isNotEmpty())
         {
-            auto s = slot.reduced (8, 0);
-
-            //  The same label treatment as the column titles above it, because it
-            //  is the same kind of thing - a word that names a block of values.
-            g.setColour (kBodyText.withAlpha (0.95f));
-            PresetBrowserPage::drawTracked (g, e != nullptr ? "LOADED" : "LIBRARY",
-                                            s.removeFromTop (s.getHeight() / 2),
-                                            labelFont (metrics::kFontTiny), 0.5f);
-
-            g.setFont (labelFont (metrics::kFontTitle));
-            g.setColour (kBodyText.withAlpha (0.9f));
-            g.drawText (juce::String ((int) owner_.shown_.size()) + " of "
-                          + juce::String ((int) owner_.all_.size()),
-                        s, juce::Justification::centredLeft, false);
+            g.setColour (kHeadingText);
+            g.setFont (labelFont (13.0f));
+            g.drawText (owner_.error_, area.reduced (10, 0), juce::Justification::centredLeft);
+            return;
         }
+        const auto* e = owner_.loadedEntry();
 
         //  Nothing loaded: the counts and the hover path, which is what this
         //  strip did before it had a patch to describe.
@@ -1724,6 +1961,17 @@ namespace osui
         //  (13.0, which ErraSynthTheme.h reserves for exactly this - "preset
         //  readout"), and 13px of type in a 17px box would sit against both edges.
         auto row1 = area.removeFromTop (20);
+        g.setColour (kBodyText);
+        g.setFont (labelFont (10.5f));
+        g.drawText ("LOADED", row1.removeFromLeft (55), juce::Justification::centredLeft);
+        const bool starred = owner_.favorites_.count (e->file.getFullPathName()) != 0;
+        if (starred)
+        {
+            juce::Path star;
+            star.addStar (row1.removeFromLeft (20).toFloat().getCentre(), 5, 3.6f, 7.0f);
+            g.setColour (kAccentOsc.base);
+            g.fillPath (star);
+        }
 
         if (! e->tags.isEmpty())
         {
@@ -1764,7 +2012,6 @@ namespace osui
         //  which is worse than a wide measure.
         auto hoverCol = area.removeFromRight (juce::jmax (0, area.getWidth() - kDescW));
 
-        // ---- row 2: one line of every field ---------------------------------
         auto row2 = area.removeFromTop (16);
 
         //  A middle dot between the fields rather than the three spaces this
@@ -1780,6 +2027,8 @@ namespace osui
             meta << (e->styleFrom == Entry::styleFromPath ? "~" : "") << e->style << sep;
 
         meta << e->library;
+        if (const auto folder = folderOf (e->relPath); folder.isNotEmpty())
+            meta << sep << elideMiddle (labelFont (metrics::kFontCaption), folder, 158);
 
         if (e->author.isNotEmpty())
             meta << sep << e->author;
@@ -1790,7 +2039,7 @@ namespace osui
 
         g.setFont (labelFont (metrics::kFontCaption));
         g.setColour (kBodyText.withAlpha (0.86f));
-        g.drawText (meta, row2.removeFromLeft (juce::jmin (row2.getWidth(), 300)),
+        g.drawText (meta, row2.withTrimmedRight (8),
                     juce::Justification::centredLeft, true);
 
         //  The hovered path, in the column reserved for it above.  It used to

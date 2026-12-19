@@ -1495,6 +1495,14 @@ namespace osui
 struct ErraSynthSkinBootstrap
 {
     ErraSynthSkinBootstrap();
+    ~ErraSynthSkinBootstrap() { --openWindows; }
+
+    // The theme table is shared within this plug-in module, on the UI thread.
+    inline static int openWindows = 0;
+    inline static juce::uint64 skinRevision = 0;
+    juce::uint64 seenSkinRevision = skinRevision;
+    juce::String drawnFamily;
+
 };
 
 class ErraSynthEditor : public juce::AudioProcessorEditor,
@@ -1690,6 +1698,7 @@ private:
     // into two different definitions of "applied". The .cpp carries the measured
     // split between its two halves and the size of what it does *not* reach.
     void applySkinChange();
+    void refreshWindowSkin();
 
     // Choosing a skin while the window is up: load the file, then the same
     // applySkinChange the designer's every edit goes through.

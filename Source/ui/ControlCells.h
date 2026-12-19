@@ -174,7 +174,7 @@ namespace osui
             { "chorus_mod_depth",          "DEPTH"        },
             { "flanger_mod_depth",         "DEPTH"        },
             { "phaser_mod_depth",          "DEPTH"        },
-            { "chorus_voices",             "VOICES"       },
+            { "chorus_voices",             "PAIRS"        },
             { "compressor_low_gain",       "LOW"          },
             { "compressor_high_gain",      "HIGH"         },
             { "compressor_band_gain",      "BAND"         },
@@ -1260,7 +1260,7 @@ namespace osui
                 //  cell's own: remember where it started and what the value was.
                 if (compact_)
                 {
-                    dragY_ = e.getPosition().y;
+                    fineDrag_ = e.mods.isShiftDown();
                     // The bar receives mouse events instead of the hidden knob.
                     // Never fold a live modulation offset into the base value.
                     if (isOscReadout() && zoneAt (e.getPosition()) != Zone::amount)
@@ -1443,7 +1443,7 @@ namespace osui
                                        :  (float) e.getDistanceFromDragStartX();
 
                     knob_.setValue (juce::jlimit (knob_.getMinimum(), knob_.getMaximum(),
-                                                  dragV_ + delta / travel * span),
+                                                  dragV_ + delta / travel * span * (fineDrag_ ? 0.1 : 1.0)),
                                     juce::sendNotificationSync);
 
                     //  The bar has no dial to repaint itself, and syncFromEngine
@@ -1751,65 +1751,12 @@ namespace osui
 
         // ---- A: the collar, i.e. the band a connection is drawn in, as a
         //         control in its own right -------------------------------------
-        //  Which connection a press at this point along the sweep would take
-        //  hold of. Picked by angle rather than by radius, because three lanes
-        //  live inside two pixels and a press cannot be aimed at one of them -
-        //  but it can be aimed at a place on the sweep, which is what the hand
-        //  has to go on anyway. Nearest wins, ties going to the one drawn
-        //  outermost, which the iteration order already gives us.
-        //
-        //  The whole ring claims the grab, not just the arcs a connection
-        //  happens to draw: a press on the empty stretch takes the nearest
-        //  connection instead of falling through to the dial. That trade was
-        //  a deliberate call - with a connection on the knob the ring means
-        //  "amount" and the hub disc means "value", one gesture surface each -
-        //  and it makes the flat case trivial: a connection at amount zero
-        //  draws nothing, so under the old aim-tolerance rule it was only
-        //  reachable where its band would have been, while now any point on
-        //  the ring finds it. The collar is still the only way back up from
-        //  zero without a trip to the matrix.
-        //
-        //  A knob with no connection at all returns "nothing here" and the
-        //  dial keeps the press, exactly as before.
+        // Pick the closest arc, then use its painted radius to resolve overlaps.
         moddrag::CollarHit collarProbe (float angle01)
         {
-            moddrag::CollarHit hit;
-            if (pending_.empty())
-                return hit;
-
-            const auto sweep = knob_.getRotaryParameters();
-            const float span = sweep.endAngleRadians - sweep.startAngleRadians;
-            const float press = sweep.startAngleRadians + angle01 * span;
-            const double anchor = basePosition();
-
-            float best = 0.0f;
-            float laneDistance = 2.0f;
-            bool have = false;
-            for (int i = 0; i < (int) pending_.size(); ++i)
-            {
-                const auto& p = pending_[(size_t) i];
-                const auto ring = moddrag::makeModRing (p.colour, anchor, p.amount,
-                                                        p.bipolar, p.bypassed);
-                const float lo = sweep.startAngleRadians
-                               + juce::jmin (ring.from, ring.to) * span;
-                const float hi = sweep.startAngleRadians
-                               + juce::jmax (ring.from, ring.to) * span;
-                const float d = press < lo ? lo - press : (press > hi ? press - hi : 0.0f);
-
-                if (p.bypassed) continue;
-                const float lane = (i + 0.5f) / (float) pending_.size();
-                const float radial = std::abs (knob_.collarLanePosition() - lane);
-                if (! have || d < best || (d == best && radial < laneDistance))
-                {
-                    laneDistance = radial;
-                    have = true;
-                    best = d;
-                    hit.index = i;
-                    hit.amount = p.amount;
-                }
-            }
-
-            return hit;
+            const auto bounds = knob_.getLookAndFeel().getSliderLayout (knob_).sliderBounds;
+            return moddrag::pickCollar (pending_, basePosition(), angle01,
+                                        knob_.collarPressRadius(), moddrag::collarOf (bounds), processor());
         }
 
         // The drag that follows the grab. Written to the engine, and to the local
@@ -1922,11 +1869,11 @@ namespace osui
         juce::Label caption_;
 
         //  Compact: the cell draws a readout bar instead of a dial (see
-        //  setCompact). dragY_/dragV_ are the press point of the vertical drag
+        //  setCompact). fineDrag_/dragV_ capture the precision mode
         //  this mode has to do itself, because the dial that used to do it is
         //  not on screen.
         bool compact_ = false;
-        int dragY_ = 0;
+        bool fineDrag_ = false;
         double dragV_ = 0.0;
         //  The bar's stacked form: name above, number below (see
         //  setStackedReadout). Only the FX pilot's chip row asks for it.
@@ -2284,22 +2231,23 @@ namespace osui
             if (! chip_)
                 return;
 
-            auto r = getLocalBounds().toFloat().reduced (0.5f);
-            g.setColour (osui::kWidgetBg);
-            g.fillRoundedRectangle (r, 3.0f);
-            g.setColour (dropAccent().withAlpha ((dropHot() || hover_) ? 0.60f : 0.34f));
-            g.drawRoundedRectangle (r, 3.0f, 1.0f);
-
-            auto box = getLocalBounds().reduced (4, 2);
-            auto nameRow = box.removeFromTop (11);
-
-            g.setColour (osui::kBodyText);
-            g.setFont (osui::labelFont (7.0f));
-            g.drawText (caption_.getText(), nameRow, juce::Justification::centred, false);
-
+            const bool hot = dropHot() || hover_ || choice_.isPopupActive() || choice_.hasKeyboardFocus (true);
+            const auto box = getLocalBounds().toFloat();
+            const auto accent = dropAccent();
+            ErraSynthLookAndFeel::selectorPlate (g, box, accent, hot);
+            ErraSynthLookAndFeel::selectorCaret (g, box.getRight() - 7.0f, box.getCentreY(), accent, hot);
+            auto text = getLocalBounds().withTrimmedLeft (4).withTrimmedRight (13).reduced (0, 1);
+            const auto value = choice_.getText();
+            const auto title = caption_.getText();
+            if (title.isNotEmpty() && ! title.equalsIgnoreCase (value) && text.getHeight() >= 21)
+            {
+                g.setColour (osui::kBodyText);
+                g.setFont (osui::labelFont (9.0f));
+                g.drawFittedText (title, text.removeFromTop (10), juce::Justification::centred, 1);
+            }
             g.setColour (osui::kHeadingText);
-            g.setFont (osui::valueFont (9.5f));
-            g.drawText (choice_.getText(), box, juce::Justification::centred, false);
+            g.setFont (osui::valueFont (10.5f));
+            g.drawFittedText (value, text, juce::Justification::centred, 1);
         }
 
         void mouseDown (const juce::MouseEvent& e) override
@@ -2647,8 +2595,8 @@ namespace osui
             g.setColour (global_ ? accent_.brighter (0.6f) : osui::kBody);
             g.drawRoundedRectangle (globalPill_, corner, 1.2f);
 
-            g.setColour (piano_ ? fill.contrasting (0.9f)
-                                : juce::Colour (global_ ? osui::kPageBg : osui::kBodyText));
+            g.setColour (ostheme::captionOn (fill, piano_ ? fill.contrasting (0.9f)
+                                : juce::Colour (global_ ? osui::kPageBg : osui::kBodyText)));
             g.setFont (osui::labelFont (juce::jmin (11.0f, globalPill_.getHeight() * 0.62f)));
             g.drawText (global_ ? "GLOBAL SNAP ON" : "GLOBAL SNAP OFF",
                         globalPill_.toNearestInt(), juce::Justification::centred, false);
@@ -3342,7 +3290,9 @@ namespace osui
             const juce::String word = stateWord (on);
             if (word.isNotEmpty())
             {
-                g.setColour (on ? (eqMode_ ? ostheme::inkOn (fill, juce::Colours::white) : juce::Colour (osui::kPageBg)) : juce::Colour (osui::kBodyText));
+                g.setColour (ostheme::captionOn (fill, on
+                    ? (eqMode_ ? juce::Colours::white : juce::Colour (osui::kPageBg))
+                    : juce::Colour (osui::kBodyText)));
                 g.setFont (osui::labelFont (juce::jmin (11.0f, pill.getHeight() * 0.62f)));
                 g.drawFittedText (word, pill.toNearestInt(), juce::Justification::centred, 1, 0.6f);
             }

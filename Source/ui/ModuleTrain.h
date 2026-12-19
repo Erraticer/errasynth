@@ -2893,7 +2893,7 @@ namespace osui
 
             if (waveView_ != nullptr)
             {
-                waveView_->setAlpha (moduleOn_ ? 1.0f : kModuleOffAlpha);
+                waveView_->setAlpha (moduleOn_ ? 1.0f : kDormantAlpha);
                 frameBar_->setAlpha (moduleOn_ ? 1.0f : kModuleOffAlpha);
             }
 

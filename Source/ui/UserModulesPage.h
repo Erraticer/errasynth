@@ -80,6 +80,20 @@ namespace osui
              + "_param_" + std::to_string (paramIndex + 1);
     }
 
+    // pendingValue is the instantaneous DSP value for a routed parameter.
+    // Never promote it to the automation base when constructing a control.
+    inline void seedModuleBase (ErraSynthAudioProcessor& proc, errasynth::UserModuleHost& host, int param)
+    {
+        const auto name = userModSlotName (host.slot(), param);
+        for (const auto& link : proc.modulationLinks())
+            if (link.destination == name)
+                return;
+        const auto base = host.parameterInfo (param).toNormalized (host.pendingValue (param));
+        if (engineRawValue (proc, name) != base)
+            proc.setControlValue (name, base);
+    }
+
+
     //  ★ 2026-11-16：把一颗控件拖出来的值写进模块。
     //
     //  必须写**两处**，跟 ModuleCard::configureSlotKnob 的 onValueChange 是
@@ -159,8 +173,8 @@ namespace osui
 
             //  contrasting() rather than a hard-coded white: the skins put
             //  everything from amber to near-black in this slot.
-            g.setColour (fill.contrasting (0.92f));
-            g.setFont (osui::uifont::font (osui::metrics::kFontCaption, true));
+            g.setColour (ostheme::inkOn (fill, juce::Colours::white));
+            g.setFont (valueFont (11.f));
             g.drawText (getButtonText(), r.toNearestInt(), juce::Justification::centred, false);
         }
     };
@@ -187,8 +201,8 @@ namespace osui
             g.setColour (osui::kBodyText.withAlpha (! isEnabled() ? 0.30f
                                                   : down         ? 0.95f
                                                   : over         ? 0.85f
-                                                                 : 0.60f));
-            g.setFont (osui::uifont::font (osui::metrics::kFontCaption, true));
+                                                                 : 0.80f));
+            g.setFont (valueFont (11.f));
             g.drawText (getButtonText(), r.toNearestInt(), juce::Justification::centred, false);
         }
     };
@@ -212,7 +226,7 @@ namespace osui
         //  arrow is what says "there is a list behind this".
         static juce::Font menuFont()
         {
-            return osui::uifont::font (osui::metrics::kFontCaption, true);
+            return valueFont (11.f);
         }
 
         void paintButton (juce::Graphics& g, bool over, bool down) override
@@ -329,7 +343,7 @@ namespace osui
             empty_.setFont (osui::labelFont (12.0f));
             ostheme::skinColour (empty_, juce::Label::textColourId, osui::kOffText);
             empty_.setJustificationType (juce::Justification::centred);
-            empty_.setText ("No user modules loaded.  Use LOAD .WASM to add one.", juce::dontSendNotification);
+            empty_.setText ("No modules loaded", juce::dontSendNotification);
             content_.addAndMakeVisible (empty_);
 
             viewport_.setViewedComponent (&content_, false);
@@ -456,7 +470,8 @@ namespace osui
             area.removeFromTop (osui::metrics::kGapHair);
 
             viewport_.setBounds (area);
-            content_.setSize (juce::jmax (100, viewport_.getMaximumVisibleWidth()), contentHeight());
+            content_.setSize (juce::jmax (100, viewport_.getMaximumVisibleWidth()),
+                              juce::jmax (viewport_.getHeight(), contentHeight()));
 
             // lay the cards out inside the (possibly wider) content component
             auto inner = content_.getLocalBounds().reduced (2);
@@ -657,7 +672,7 @@ namespace osui
                 {
                     const auto& p = pending_[(size_t) i];
                     auto ring = moddrag::makeModRing (p.colour, anchor, p.amount,
-                                                      p.bipolar, p.bypassed);
+                                                      p.bipolar, p.bypassed, p.drive);
                     ring.hot = (i == collarHover_);   // the band a press would take
                     rings.push_back (ring);
                 }
@@ -781,7 +796,8 @@ namespace osui
                         continue;
                     pending.push_back ({ link.slot, link.source,
                                          moddrag::colourForSource (link.source), link.amount,
-                                         link.bipolar, link.bypassed });
+                                         link.bipolar, link.bypassed,
+                                         moddrag::staticSourceLevel (processor(), link.source) });
                 }
 
                 if (pending != pending_)
@@ -811,12 +827,13 @@ namespace osui
                 double amount = 0.0;
                 bool bipolar = false;
                 bool bypassed = false;
+                float drive = -1.f;
 
                 bool operator== (const Pending& o) const
                 {
                     return slot == o.slot && source == o.source && colour == o.colour
                         && amount == o.amount
-                        && bipolar == o.bipolar && bypassed == o.bypassed;
+                        && bipolar == o.bipolar && bypassed == o.bypassed && drive == o.drive;
                 }
                 bool operator!= (const Pending& o) const { return ! (*this == o); }
             };
@@ -846,59 +863,12 @@ namespace osui
             }
 
             // ---- the collar: retuning a connection on the dial itself ----------
-            //  Which connection a press at this point along the sweep would take
-            //  hold of. Picked by angle rather than by radius, because three
-            //  lanes live inside two pixels and a press cannot be aimed at one
-            //  of them - but it can be aimed at a place on the sweep, which is
-            //  what the hand has to go on anyway. Nearest wins, ties going to
-            //  the one drawn outermost, which the iteration order gives us.
-            //
-            //  The whole ring claims the grab, not just the arcs a connection
-            //  draws: a press on the empty stretch takes the nearest connection
-            //  instead of falling through to the dial - the same call KnobCell
-            //  made, ring means "amount" and the hub disc means "value". This
-            //  also makes a flat connection (amount zero, nothing drawn)
-            //  reachable from anywhere on the ring, and the collar remains the
-            //  only way back up from zero without a trip to the matrix.
-            //
-            //  Same body as KnobCell::collarProbe, and deliberately so: the cell
-            //  half of the collar is the half this knob has to be its own. It works
-            //  off pending_, which is refreshed from the engine's own link table,
-            //  so a connection made anywhere else is grabbable here too.
+            // Pick the closest arc, then use its painted radius to resolve overlaps.
             moddrag::CollarHit collarProbe (float angle01)
             {
-                moddrag::CollarHit hit;
-                if (pending_.empty())
-                    return hit;
-
-                const auto sweep = getRotaryParameters();
-                const float span = sweep.endAngleRadians - sweep.startAngleRadians;
-                const float press = sweep.startAngleRadians + angle01 * span;
-                const double anchor = basePosition();
-
-                float best = 0.0f;
-                bool have = false;
-                for (int i = 0; i < (int) pending_.size(); ++i)
-                {
-                    const auto& p = pending_[(size_t) i];
-                    const auto ring = moddrag::makeModRing (p.colour, anchor, p.amount,
-                                                            p.bipolar, p.bypassed);
-                    const float lo = sweep.startAngleRadians
-                                   + juce::jmin (ring.from, ring.to) * span;
-                    const float hi = sweep.startAngleRadians
-                                   + juce::jmax (ring.from, ring.to) * span;
-                    const float d = press < lo ? lo - press : (press > hi ? press - hi : 0.0f);
-
-                    if (! have || d < best)
-                    {
-                        have = true;
-                        best = d;
-                        hit.index = i;
-                        hit.amount = p.amount;
-                    }
-                }
-
-                return hit;
+                const auto bounds = getLookAndFeel().getSliderLayout (*this).sliderBounds;
+                return moddrag::pickCollar (pending_, basePosition(), angle01,
+                                            collarPressRadius(), moddrag::collarOf (bounds), processor());
             }
 
             // The drag that follows the grab. Written to the engine, and to the
@@ -1288,7 +1258,7 @@ namespace osui
             //     下标顺序由各自的 .dsp 决定（duck 是 shape, depth, shift）。
             //     只跟一条参数的话，窗口里选档不动、拧 depth 也不动，
             //     那就不是"看得见"，只是"有块东西"。
-            enum class Style { bits, fold, duck };
+            enum class Style { bits, fold, duck, tape, sampleRate, waveFold };
 
             //  `inputs` 是 (参数序号, 调制槽名) 的列表；下标 0 是主参数
             //  （bits/fold 只用它，duck 用它当 shape）。
@@ -1298,6 +1268,7 @@ namespace osui
                 : proc_ (proc), host_ (host), watch_ (std::move (inputs)),
                   style_ (style)
             {
+                hostId_ = host.id();
                 shown_.assign (watch_.size(), -1.0f);
 
                 //  ★ `draggable` 由 sidecar 的 `owns` 决定，不是由 style 决定：
@@ -1322,13 +1293,30 @@ namespace osui
                 //     的 12 Hz tick 在参数变化时重画（见 sync()）。
                 if (style_ == Style::duck)
                     startTimerHz (60);
+                if (style_ == Style::tape)
+                {
+                    tape_ = std::make_unique<TapeDisplay>();
+                    tape_->bypass = host_.findParameter ("bypass");
+                    startTimerHz (30);
+                }
             }
 
             //  ★ 60 Hz 只负责这一个窗。`isShowing()` 挡住"卡片被滚到看不见"
             //    或页面切走的情况 —— 否则后台每秒 60 次矢量重绘，白烧 CPU。
+            // Scope timers and paints can run before the page's next 12 Hz sync.
+            bool hasLiveHost() const
+            {
+                if (auto* chain = proc_.getUserModuleChain())
+                    for (const auto& entry : chain->modules())
+                        if (entry.first == hostId_) return true;
+                return false;
+            }
+
+            int hostId_ = -1;
+
             void timerCallback() override
             {
-                if (isShowing())
+                if (isShowing() && (! tape_ || (hasLiveHost() && tape_->advance (host_, tapeMix() > 0.0f))))
                     repaint();
             }
 
@@ -1364,6 +1352,7 @@ namespace osui
 
             void paint (juce::Graphics& g) override
             {
+                if (! hasLiveHost()) return;
                 const auto r = getLocalBounds().toFloat();
                 if (r.getWidth() < 8.0f || r.getHeight() < 8.0f)
                     return;
@@ -1374,13 +1363,25 @@ namespace osui
                 const float t = juce::jlimit (0.0f, 1.0f,
                                               shown_.empty() ? 0.0f : shown_[0]);
 
+                if (style_ == Style::sampleRate || style_ == Style::waveFold)
+                {
+                    ostheme::SectionScope scope (*this);
+                    paintCrushStage (g, r, value01At (0), watch_.size() > 1 ? value01At (1) : 1.f);
+                    return;
+                }
+
                 juce::Path clip;
-                clip.addRoundedRectangle (r, juce::jmin (9.0f, r.getHeight() * 0.12f));
+                clip.addRoundedRectangle (r, tape_ ? 5.0f : style_ == Style::duck ? 4.0f : juce::jmin (9.0f, r.getHeight() * 0.12f));
 
                 juce::Graphics::ScopedSaveState save (g);
                 g.reduceClipRegion (clip);
 
-                if (style_ == Style::bits)
+                if (tape_)
+                {
+                    ostheme::SectionScope scope (*this);
+                    tape_->draw (g, r, tapeMix());
+                }
+                else if (style_ == Style::bits)
                     paintBits (g, r, t);
                 else if (style_ == Style::fold)
                     paintFold (g, r, t);
@@ -1444,6 +1445,220 @@ namespace osui
                     return 0.0f;
 
                 return host_.parameterInfo (watch_[k].first).fromNormalized (value01At (k));
+            }
+
+            // Stage illustrations for GlitchCrush. Mix changes their emphasis,
+            // not the stage shapes (the dry path is added after both stages).
+            void paintCrushStage (juce::Graphics& g, juce::Rectangle<float> r,
+                                  float amount, float mix) const
+            {
+                const auto plot = r.reduced (juce::jmin (12.f, r.getWidth() * 0.06f),
+                                             juce::jmin (13.f, r.getHeight() * 0.12f));
+                const juce::Colour ink = kHeadingText;
+                const juce::Colour accent = kAccentMatrix.base;
+                const auto line = ink.interpolatedWith (accent, mix).withAlpha (0.44f + 0.56f * mix);
+                g.setColour (kPlotBg);
+                g.fillRoundedRectangle (r, 5.f);
+                g.setColour (ink.withAlpha (0.12f));
+                g.drawRoundedRectangle (r.reduced (0.5f), 5.f, 1.f);
+                const auto x = [plot] (float u) { return plot.getX() + u * plot.getWidth(); };
+                const auto y = [plot] (float v) { return plot.getCentreY() - v * plot.getHeight() * 0.5f; };
+                for (int i = 0; i <= 4; ++i)
+                {
+                    g.setColour (ink.withAlpha (i == 2 ? 0.14f : 0.065f));
+                    g.drawLine (x (i * 0.25f), y (-1), x (i * 0.25f), y (1));
+                    g.drawLine (x (0), y (i * 0.5f - 1), x (1), y (i * 0.5f - 1));
+                }
+
+                juce::Path reference, curve;
+                float width = 1.85f;
+                if (style_ == Style::sampleRate)
+                {
+                    // Two cycles of a reference signal. Show evenly spaced ideal
+                    // sampling instants with linear reconstruction between them.
+                    constexpr float span = 160.f;
+                    const float interval = std::pow (64.f, amount);
+                    const auto signal = [] (float u) { return 0.9f * std::sin (juce::MathConstants<float>::twoPi * 2.f * u); };
+                    reference.startNewSubPath (x (0), y (0));
+                    curve.startNewSubPath (x (0), y (0));
+                    for (int i = 1; i <= 160; ++i)
+                        reference.lineTo (x (i / span), y (signal (i / span)));
+                    for (int i = 0; i * interval < span; ++i)
+                    {
+                        const float a = i * interval / span, b = (i + 1) * interval / span;
+                        const float end = juce::jmin (1.f, b);
+                        curve.lineTo (x (end), y (juce::jmap ((end - a) / (b - a), signal (a), signal (b))));
+                        if (x (b) - x (a) >= 2.f)
+                        {
+                            const float px = x (a), py = y (signal (a));
+                            g.setColour (line.withMultipliedAlpha (0.28f));
+                            g.drawLine (px, y (0), px, py, 1.f);
+                            if (x (b) - px > 8.f)
+                            {
+                                g.setColour (line);
+                                g.fillEllipse (px - 2.4f, py - 2.4f, 4.8f, 4.8f);
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    // Exact breakpoints of sfold(x * gain) for x in [-1, 1].
+                    const float gain = 1.f + amount * 38.f;
+                    const auto fold = [] (float v) {
+                        return 1.f - std::abs (1.f - (v - 4.f * std::floor ((v + 1.f) * 0.25f)));
+                    };
+                    reference.startNewSubPath (x (0), y (-1));
+                    reference.lineTo (x (1), y (1));
+                    curve.startNewSubPath (x (0), y (fold (-gain)));
+                    for (int v = -39; v <= 39; v += 2)
+                        if (std::abs (v) < gain)
+                            curve.lineTo (x (0.5f + v * 0.5f / gain), y (fold ((float) v)));
+                    curve.lineTo (x (1), y (fold (gain)));
+                    width -= amount * 0.65f;
+                }
+                g.setColour (ink.withAlpha (0.26f));
+                g.strokePath (reference, juce::PathStrokeType (1.1f));
+                g.setColour (line);
+                g.strokePath (curve, juce::PathStrokeType (width, juce::PathStrokeType::curved,
+                                                           juce::PathStrokeType::rounded));
+            }
+
+            // The scope is the module input. Reel speed illustrates activity,
+            // not a transport position or a measurement of wow.
+            struct TapeDisplay
+            {
+                std::array<float, errasynth::UserModuleHost::kScopeSize> samples {};
+                uint32_t generation = 0;
+                double lastTime = 0.0, lastInput = 0.0;
+                float phase = 0, speed = 0;
+                int count = 0;
+                int bypass = -1;
+
+                bool advance (errasynth::UserModuleHost& host, bool enabled)
+                {
+                    const double now = juce::Time::getMillisecondCounterHiRes();
+                    const float dt = (float) juce::jlimit (0.0, 0.12, (now - lastTime) * 0.001);
+                    lastTime = now;
+                    const auto next = host.scopeGeneration();
+                    const bool fresh = next != generation;
+                    const bool hadTrace = count != 0;
+                    if (fresh)
+                    {
+                        generation = next;
+                        count = host.readScope (samples.data(), (int) samples.size());
+                        float peak = 0.0f;
+                        for (int i = 0; i < count; ++i)
+                            peak = juce::jmax (peak, std::abs (samples[(size_t) i]));
+                        if (peak < 0.0001f) count = 0;
+                        else lastInput = now;
+                    }
+                    if (now - lastInput > 135.0) count = 0;
+                    const bool moving = speed > 0.0f;
+                    const float target = count > 0 ? 1.0f : 0.0f;
+                    speed = enabled ? speed + (target - speed) * (1.0f - std::exp (-dt * 12.f)) : 0.0f;
+                    if (speed < 0.01f) speed = 0.0f;
+                    phase = std::fmod (phase + dt * speed * 2.1f, juce::MathConstants<float>::twoPi);
+                    return moving || speed > 0 || (count && fresh) || hadTrace != (count != 0);
+                }
+
+                void draw (juce::Graphics& g, juce::Rectangle<float> r, float mix) const
+                {
+                    const juce::Colour ink = kHeadingText, bg = kPlotBg;
+                    const auto accent = ink.interpolatedWith (kAccentMatrix.base, mix);
+                    const float radius = juce::jmin (r.getHeight() * 0.355f, r.getWidth() * 0.155f);
+                    if (radius < 8.0f) return;
+                    const float cy = r.getY() + r.getHeight() * 0.414f;
+                    const float left = r.getX() + radius * 1.33f, right = r.getRight() - radius * 1.33f;
+                    const float mid = r.getCentreX();
+                    const float guideY = r.getBottom() - radius * 0.36f;
+                    g.setColour (bg);
+                    g.fillRoundedRectangle (r, 5.f);
+                    g.setColour (ink.withAlpha (0.12f));
+                    g.drawRoundedRectangle (r.reduced (0.5f), 5.f, 1.f);
+
+                    // Tape travels from the outside of each pack to the guides.
+                    juce::Path tape;
+                    tape.startNewSubPath (left - radius * 0.78f, cy);
+                    tape.lineTo (left - radius * 0.36f, guideY);
+                    tape.quadraticTo (left - radius * 0.32f, guideY + 4, left - radius * 0.22f, guideY + 4);
+                    tape.lineTo (right + radius * 0.22f, guideY + 4);
+                    tape.quadraticTo (right + radius * 0.32f, guideY + 4, right + radius * 0.36f, guideY);
+                    tape.lineTo (right + radius * 0.78f, cy);
+                    g.setColour (ink.withAlpha (0.65f));
+                    g.strokePath (tape, juce::PathStrokeType (1.4f));
+                    for (float side : { -1.f, 1.f })
+                    {
+                        const float cx = side < 0 ? left : right;
+                        auto disc = [=] (float f) {
+                            return juce::Rectangle<float> (2*radius*f, 2*radius*f).withCentre ({cx,cy});
+                        };
+                        const float guideX = cx + side * radius * 0.24f;
+                        g.setColour (ink.withAlpha (0.65f));
+                        g.fillEllipse (guideX - 5, guideY - 5, 10.f, 10.f);
+                        g.setColour (bg);
+                        g.fillEllipse (guideX - 2, guideY - 2, 4.f, 4.f);
+                        g.setColour (bg);
+                        g.fillEllipse (disc (1));
+                        g.setColour (ink.withAlpha (0.20f));
+                        g.drawEllipse (disc (1), 1.2f);
+                        g.setColour (ink.withAlpha (0.10f));
+                        g.fillEllipse (disc (.94f));
+                        g.setColour (accent.withAlpha (.84f));
+                        g.fillEllipse (disc (.80f));
+                        g.setColour (ink.withAlpha (.36f));
+                        g.drawEllipse (disc (.80f), 1.1f);
+                        for (int i = 0; i < 3; ++i)
+                        {
+                            const float angle = phase + side * 0.32f + (float) i * juce::MathConstants<float>::twoPi / 3.f;
+                            juce::Path spoke;
+                            spoke.addRoundedRectangle (cx - radius * .115f, cy - radius * .94f,
+                                                       radius * .23f, radius * .72f, radius * .09f);
+                            g.setColour (bg);
+                            g.fillPath (spoke, juce::AffineTransform::rotation (angle, cx, cy));
+                        }
+                        g.setColour (bg);
+                        g.fillEllipse (disc (.39f));
+                        g.setColour (ink.withAlpha (.65f));
+                        g.drawEllipse (disc (.29f), 1.2f);
+                        g.fillEllipse (disc (.13f));
+                    }
+                    g.setColour (ink.withAlpha (.58f));
+                    g.fillRoundedRectangle (mid - 18.f, guideY - 6.f, 36.f, 10.f, 2.f);
+                    g.setColour (bg);
+                    g.fillRect (mid - 1.f, guideY - 6.f, 2.f, 7.f);
+
+                    const float x0 = left + radius * 1.18f, width = right - radius * 1.18f - x0;
+                    if (width < 12.f) return;
+                    g.setColour (ink.withAlpha (.19f));
+                    g.drawLine (x0, cy, x0 + width, cy);
+                    for (int i = 0; i <= 8; ++i)
+                    {
+                        const float x = x0 + width * i / 8.f;
+                        const float h = i % 4 == 0 ? 5.f : 2.5f;
+                        g.drawLine (x, cy - radius * .62f, x, cy - radius * .62f + h);
+                        g.drawLine (x, cy + radius * .62f, x, cy + radius * .62f - h);
+                    }
+                    if (count < 2) return;
+                    juce::Path wave;
+                    const int n = juce::jmin (count, 512);
+                    for (int i = 0; i < n; ++i)
+                    {
+                        const float x = x0 + width * i / (float) (n - 1);
+                        const float y = cy - radius * .60f * juce::jlimit (-1.f, 1.f, samples[(size_t) (count - n + i)]);
+                        if (i == 0) wave.startNewSubPath (x, y);
+                        else wave.lineTo (x, y);
+                    }
+                    g.setColour (accent);
+                    g.strokePath (wave, juce::PathStrokeType (1.25f, juce::PathStrokeType::curved));
+                }
+            };
+
+            std::unique_ptr<TapeDisplay> tape_;
+
+            float tapeMix() const
+            {
+                return tape_->bypass >= 0 && host_.pendingValue (tape_->bypass) >= 0.5f ? 0.0f : value01At (0);
             }
 
             //  ---- 两块图形共用的调色板 -------------------------------
@@ -1858,7 +2073,7 @@ namespace osui
                 {
                     const float hx = r.getX()
                                        + r.getWidth() * juce::jlimit (0.0f, 1.0f, head);
-                    g.setColour (inkHi().withAlpha (0.30f));
+                    g.setColour (kHeadingText.withAlpha (0.42f));
                     g.fillRect (juce::Rectangle<float> (hx, r.getY(), 1.0f, r.getHeight()));
                 };
 
@@ -2039,7 +2254,7 @@ namespace osui
                             gap.lineTo (xAt (i), yAt (wetS, i));
                         gap.closeSubPath();
 
-                        g.setColour (inkHi().withAlpha (0.13f));
+                        g.setColour (kBodyText.withAlpha (0.08f));
                         g.fillPath (gap);
                     }
                 }
@@ -2061,9 +2276,9 @@ namespace osui
 
                 //  ★ 中性墨色，不给紫：紫色是"可操作"的色，波形是读数。
                 //    0.17 填充 / 0.40 上边，明显低于曲线的 0.92。
-                g.setColour (inkHi().withAlpha (0.17f));
+                g.setColour (kBodyText.withAlpha (0.12f));
                 g.fillPath (body);
-                g.setColour (inkHi().withAlpha (0.40f));
+                g.setColour (kBodyText.withAlpha (0.40f));
                 g.strokePath (top, juce::PathStrokeType (1.0f));
 
                 //  ★ 播放头：轴不动之后，唯一还在动的就是这一条线（见函数开头那个
@@ -2093,7 +2308,9 @@ namespace osui
             //    透明度跟着 depth 走 —— "压得多深"在读出曲线之前就能看到。
             void paintDuck (juce::Graphics& g, juce::Rectangle<float> r)
             {
-                g.setColour (screenBg());
+                ostheme::SectionScope scope (*this);
+                const juce::Colour accent = kAccentMatrix.base;
+                g.setColour (kPlotBg);
                 g.fillRect (r);
 
                 //  顺序由解析处定死：0=shape 1=depth 2=shift 3=mix。
@@ -2126,33 +2343,28 @@ namespace osui
                         return;
                 }
 
-                const float x0   = r.getX() + 5.0f;
-                const float span = juce::jmax (2.0f, r.getWidth() - 10.0f);
-
-                //  拍点竖线（0/25/50/75%）：shift 一滑，下陷相对这些线的位置
-                //  就变了，这是"对齐小节"唯一看得见的证据。极淡，不参与读数。
-                g.setColour (inkHi().withAlpha (0.055f));
-                for (int q = 0; q < 4; ++q)
+                const float x0 = r.getX() + 6.0f;
+                const float span = juce::jmax (2.0f, r.getWidth() - 12.0f);
+                for (int q = 0; q <= 8; ++q)
                 {
-                    const float x = x0 + span * (float) q * 0.25f;
-                    g.fillRect (juce::Rectangle<float> (x, top, 1.0f, bot - top));
+                    const float x = x0 + span * (float) q / 8.0f;
+                    g.setColour (kBodyText.withAlpha (q % 2 == 0 ? 0.115f : 0.052f));
+                    g.drawVerticalLine (juce::roundToInt (x), top, bot);
+                }
+                for (int q = 0; q <= 4; ++q)
+                {
+                    const float y = top + (bot - top) * (float) q / 4.0f;
+                    g.setColour (kBodyText.withAlpha (q == 0 ? 0.16f : 0.07f));
+                    g.drawHorizontalLine (juce::roundToInt (y), x0, x0 + span);
                 }
 
-                //  unity 线：没有 duck 时音量在哪。曲线到它的距离就是被压掉的量。
-                g.setColour (inkHi().withAlpha (0.13f));
-                g.fillRect (juce::Rectangle<float> (x0, top, span, 1.0f));
-
-                //  ★★ 2026-11-21：实测波形**不再**画在这里。
-                //
-                //    第一版把它垫在最底下（"证据不该抢主角"），结果被下一段
-                //    "被压掉的面积"那层紫整个盖住 —— 13% 的近白压在 20% 的紫
-                //    底下等于没有。用户看不到波形是必然的，不是信号没进来。
-                //    现在的顺序：面积（紫）→ **干湿之差**（13% 近白，见 paintWave）
-                //    → 波形（白 0.17 填充 / 0.40 描边）→ 曲线（白 0.92，压在最上）。
-                //    波形仍然是配角（比曲线暗），但不再是"被埋掉的那一个"。
-
-                //  采样数跟宽度走：起音斜坡只有周期的 2%，固定 64 个点在
-                //  500 px 的窗口里会把它画成一条斜线，看着像"慢慢压下去"。
+                const float hold = DuckCurve::holdFor (shapeIdx);
+                const float dip = hold > 0.0f ? (0.02f + hold) * 0.5f : 1.0f / 51.0f;
+                const float dipX = dip - shift - std::floor (dip - shift);
+                const float peakX = shift == 0.0f ? 0.0f : 1.0f - shift;
+                auto yAt = [&] (float d, float phase) {
+                    return bot - (bot - top) * DuckCurve::gain (shapeIdx, d, phase);
+                };
                 const int steps = juce::jlimit (48, 480, (int) std::round (span));
 
                 //  一条包络。抽成 lambda 是因为下面要画**两遍**：一遍是听到的
@@ -2160,19 +2372,21 @@ namespace osui
                 auto envelope = [&] (float d)
                 {
                     juce::Path p;
+                    // Include the attack and trough exactly, even between samples.
+                    auto addPoint = [&] (float f, float ph) { p.lineTo (x0 + span * f, yAt (d, ph)); };
                     for (int i = 0; i <= steps; ++i)
                     {
                         const float f  = (float) i / (float) steps;
                         const float ph = f + shift;
-                        const float gain = DuckCurve::gain (shapeIdx, d, ph - std::floor (ph));
-
-                        const float x = x0 + span * f;
-                        const float y = bot - (bot - top) * gain;
-
                         if (i == 0)
-                            p.startNewSubPath (x, y);
+                            p.startNewSubPath (x0, yAt (d, shift));
                         else
-                            p.lineTo (x, y);
+                        {
+                            const float prev = (float) (i - 1) / (float) steps;
+                            if (peakX > prev && peakX < f) addPoint (peakX, 0.0f);
+                            if (dipX > prev && dipX < f) addPoint (dipX, dip);
+                            addPoint (f, ph - std::floor (ph));
+                        }
                     }
                     return p;
                 };
@@ -2187,7 +2401,7 @@ namespace osui
                 area.lineTo (x0, bot);
                 area.closeSubPath();
 
-                g.setColour (juce::Colour (0xffc686e6).withAlpha (0.07f + 0.16f * heard));
+                g.setColour (accent.withAlpha (0.045f + 0.095f * heard));
                 g.fillPath (area);
 
                 //  ★ 实测波形画在这层面积的**上面**、曲线的**下面** ——
@@ -2204,12 +2418,12 @@ namespace osui
                 //    读成"这里有两件事"，而实际只有一件。
                 if (mix < 0.985f)
                 {
-                    g.setColour (inkHi().withAlpha (0.22f));
+                    g.setColour (kBodyText.withAlpha (0.43f));
                     g.strokePath (envelope (depth), juce::PathStrokeType (1.0f));
                 }
 
-                g.setColour (inkHi().withAlpha (0.92f));
-                g.strokePath (heardCurve, juce::PathStrokeType (1.6f,
+                g.setColour (accent);
+                g.strokePath (heardCurve, juce::PathStrokeType (1.85f,
                                                                 juce::PathStrokeType::curved,
                                                                 juce::PathStrokeType::rounded));
 
@@ -2230,52 +2444,18 @@ namespace osui
                 //    mix=1 时两者重合，所以平常看不出这个区别。
                 if (interactive_)
                 {
-                    //  谷底所在的相位：u 最大的那一处。没有平顶的档位是 1/51
-                    //  （起音斜坡 50·phS 与 1−t 的交点），有平顶的档位整段
-                    //  [0.02, hold] 都是谷底，取中点 —— 否则点在平顶状态下会
-                    //  贴着左边沿，和 shift=0 时的边界情况混在一起。
-                    const float holdPh = DuckCurve::holdFor (shapeIdx);
-                    const float phDip  = holdPh > 0.0f ? (0.02f + holdPh) * 0.5f
-                                                       : (1.0f / 51.0f);
-
-                    const float fd = phDip - shift;
-                    const float xd = fd - std::floor (fd);
-
-                    const bool  hot = hover_ || dragging_;
-                    const float rad = hot ? 4.6f : 3.6f;
-                    const float pad = rad + 2.0f;
-
-                    //  ★ 夹进窗内：depth=1 时谷底正落在底边、shift≈0 时贴着左边，
-                    //    不夹就会被圆角裁掉一半，读成"点没画出来"。
-                    const juce::Point<float> dot {
-                        juce::jlimit (x0 + pad, x0 + span - pad, x0 + span * xd),
-                        juce::jlimit (top + pad, bot - pad,
-                                      bot - (bot - top) * (1.0f - depth))
-                    };
-
-                    //  十字刻度只在悬停/拖动时出现：它是在说"两个方向都能动"，
-                    //  而常驻的话窗里就有三样线（拍点、unity、刻度）抢曲线。
+                    const bool hot = hover_ || dragging_;
+                    const auto dot = juce::Point<float> (x0 + span * dipX, yAt (depth, dip));
+                    const auto disc = juce::Rectangle<float> (8.6f, 8.6f).withCentre (dot);
                     if (hot)
                     {
-                        const float tick = 8.0f;
-                        g.setColour (inkHi().withAlpha (0.20f));
-                        g.fillRect (juce::Rectangle<float> (dot.x - tick, dot.y - 0.5f,
-                                                            tick * 2.0f, 1.0f));
-                        g.fillRect (juce::Rectangle<float> (dot.x - 0.5f, dot.y - tick,
-                                                            1.0f, tick * 2.0f));
+                        g.setColour (accent.withAlpha (0.19f));
+                        g.fillEllipse (disc.expanded (3.0f));
                     }
-
-                    //  紫色光环 = "能动"（这套界面里紫色只给可操作的东西）。
-                    g.setColour (juce::Colour (0xffc686e6).withAlpha (hot ? 0.62f : 0.34f));
-                    g.drawEllipse (dot.x - rad - 1.6f, dot.y - rad - 1.6f,
-                                   (rad + 1.6f) * 2.0f, (rad + 1.6f) * 2.0f, 1.1f);
-
-                    //  点本身：近白填充 + **屏幕色描边**。曲线从这里穿过去，
-                    //  描边把它切断，这一点才读成"把手"而不是"曲线上的一个结"。
-                    g.setColour (inkHi());
-                    g.fillEllipse (dot.x - rad, dot.y - rad, rad * 2.0f, rad * 2.0f);
-                    g.setColour (screenBg());
-                    g.drawEllipse (dot.x - rad, dot.y - rad, rad * 2.0f, rad * 2.0f, 1.5f);
+                    g.setColour (accent);
+                    g.fillEllipse (disc);
+                    g.setColour (kPlotBg);
+                    g.drawEllipse (disc, 1.35f);
                 }
             }
 
@@ -2459,28 +2639,7 @@ namespace osui
                 //  ★ 主题要在**这一段**的 section 里取：皮肤可以只给某个区域
                 //    换一套色，没进 scope 就会读到全局表（别处都对、这里不对）。
                 ostheme::SectionScope sectionScope (*this);
-
-                //  ★★ 2026-11-16 第四版（用户："下方的线在白色皮肤下显示不出来"）：
-                //    这一排原来把**卡片底色**当底、墨色写死成 #f7f5fa。深色皮肤上
-                //    刚好，浅色皮肤上就是白底白线 —— 一排格子和它们的缩略曲线
-                //    整个消失，只剩选中那格的一圈紫边。
-                //
-                //    现在底板自己填：主题的 plotBg 再压 12%，和谱窗 / EQ 窗 /
-                //    消息底板是同一条"凹槽"配方（见 ModuleCard::paintCanvasPanel），
-                //    所以在任何皮肤上它都是"一块比卡片深/浅一档的面"。
-                //
-                //    墨色**由底板亮度反推**（浅底给深墨、深底给浅墨），不另找主题槽：
-                //    皮肤只要把 plotBg 写对，控件自己就知道该用哪一侧的墨。
-                const auto plate = juce::Colour (osui::kPlotBg).darker (0.12f);
-                const auto ink   = inkOn (plate);
-
-                juce::Path platePath;
-                platePath.addRoundedRectangle (r, 5.0f);
-                g.setColour (plate);
-                g.fillPath (platePath);
-                g.setColour (ink.withAlpha (0.14f));
-                g.strokePath (platePath, juce::PathStrokeType (1.0f));
-
+                const juce::Colour ink = kBodyText;
                 const int sel = selectedIndex ();
 
                 //  ★ 间隙 3 px 而不是 0：这几格是**可点的独立目标**，挨在一起
@@ -2574,35 +2733,14 @@ namespace osui
                             int index, bool selected, juce::Colour ink)
             {
                 const bool hot = (index == hover_);
-                const auto accent = juce::Colour (0xffc686e6);
-
-                //  ★ 配色沿用 2026-11-11 那条：紫色只给"可操作"的东西。
-                //    这里每一格都可点，所以紫是选中态的正确用法；未选中只是
-                //    几乎看不见的一层底 + 一圈描边，让曲线自己说话。
-                //    ★ 文字档位（1/16 … 1/1）反过来：选中是**实心紫 + 深字**，
-                //      因为一排短标签读的是"哪个被选中"，而曲线的选中读的是
-                //      "哪条线被画亮" —— 两者要的强调方式不一样。
-                if (icons_)
+                const juce::Colour accent = kAccentMatrix.base;
+                g.setColour (selected ? accent.withAlpha (icons_ ? 0.13f : 1.0f)
+                                      : ink.withAlpha (hot ? 0.105f : 0.052f));
+                g.fillRoundedRectangle (cell, 3.0f);
+                if (icons_ && (selected || hot))
                 {
-                    g.setColour (selected ? accent.withAlpha (0.16f)
-                                          : ink.withAlpha (hot ? 0.10f : 0.04f));
-                    g.fillRoundedRectangle (cell, 4.0f);
-
-                    g.setColour (selected ? accent.withAlpha (0.85f)
-                                          : ink.withAlpha (hot ? 0.34f : 0.16f));
-                    g.drawRoundedRectangle (cell.reduced (0.5f), 4.0f,
-                                            selected ? 1.2f : 0.9f);
-                }
-                else
-                {
-                    g.setColour (selected ? accent.withAlpha (0.88f)
-                                          : ink.withAlpha (hot ? 0.12f : 0.05f));
-                    g.fillRoundedRectangle (cell, 4.0f);
-
-                    g.setColour (selected ? accent.brighter (0.20f)
-                                          : ink.withAlpha (hot ? 0.34f : 0.16f));
-                    g.drawRoundedRectangle (cell.reduced (0.5f), 4.0f,
-                                            selected ? 1.2f : 0.9f);
+                    g.setColour (accent.withAlpha (selected ? 0.86f : 0.45f));
+                    g.drawRoundedRectangle (cell.reduced (0.5f), 3.0f, 1.0f);
                 }
 
                 auto inner = cell.reduced (5.0f, 3.0f);
@@ -2638,7 +2776,7 @@ namespace osui
                     else        p.lineTo (x, y);
                 }
 
-                g.setColour (ink.withAlpha (selected ? 0.97f : 0.62f));
+                g.setColour (selected ? juce::Colour (kAccentMatrix.base) : ink.withAlpha (0.76f));
                 g.strokePath (p, juce::PathStrokeType (selected ? 1.5f : 1.2f,
                                                        juce::PathStrokeType::curved,
                                                        juce::PathStrokeType::rounded));
@@ -2651,10 +2789,8 @@ namespace osui
                                               ? labels_[index]
                                               : juce::String (index);
 
-                //  选中格是实心紫，字就得用**深**色：紫底浅字在 9 px 上读不清。
-                g.setColour (selected ? juce::Colour (0xff1a1220)
-                                      : ink.withAlpha (0.74f));
-                g.setFont (osui::labelFont (9.5f));
+                g.setColour (selected ? ostheme::inkOn (kAccentMatrix.base, juce::Colours::white) : ink);
+                g.setFont (selected ? osui::valueFont (11.0f) : osui::labelFont (11.0f));
                 g.drawText (text, r, juce::Justification::centred, false);
             }
 
@@ -2667,17 +2803,6 @@ namespace osui
 
             int shown_ = -2;   // 强制首拍重绘
             int hover_ = -1;
-
-            //  ★ 浅底给深墨、深底给浅墨。判据是底色的**感知亮度**，不是
-            //    "皮肤是不是浅色的" —— 控件看不到皮肤，只看得到自己站的那块底。
-            //    阈值 0.5 正好是白底/黑底的分界；中间灰落进深墨那一侧，因为
-            //    8~10 px 的字在中间灰上深墨比浅墨清楚。
-            static juce::Colour inkOn (juce::Colour plate)
-            {
-                return plate.getPerceivedBrightness () > 0.5f
-                           ? juce::Colour (0xff14171a)
-                           : juce::Colour (0xfff7f5fa);
-            }
         };
 
         // ---- a bargraph the module itself drives -------------------------------
@@ -2972,18 +3097,94 @@ namespace osui
         };
 
         // ---- one loaded module -------------------------------------------------
+        // The module parameter is bypass (1 = dry). The UI shows processing state.
+        class ModulePower final : public juce::Button
+        {
+        public:
+            explicit ModulePower (const juce::String& name) : juce::Button (name + " power")
+            {
+                setClickingTogglesState (true);
+                setTooltip ("Enable or bypass " + name);
+                setMouseCursor (juce::MouseCursor::PointingHandCursor);
+            }
+
+            void paintButton (juce::Graphics& g, bool over, bool down) override
+            {
+                ostheme::SectionScope scope (*this);
+                const bool on = getToggleState();
+                auto track = getLocalBounds().toFloat().reduced (1.0f, 1.5f);
+                const auto ink = juce::Colour (kHeadingText);
+                const auto bg = on ? juce::Colour (kAccentMatrix.base)
+                                   : juce::Colour (kWidgetBg).overlaidWith (ink.withAlpha (0.10f));
+                g.setColour (bg);
+                g.fillRoundedRectangle (track, 9.0f);
+                if (over || down || hasKeyboardFocus (true))
+                {
+                    g.setColour (ink.withAlpha (down ? 1.0f : 0.6f));
+                    g.drawRoundedRectangle (track, 9.0f, 1.2f);
+                }
+                g.setColour (on ? ostheme::inkOn (bg, juce::Colours::white) : ink);
+                const auto dot = track.reduced (3.0f);
+                const float d = dot.getHeight();
+                g.fillEllipse (on ? dot.getRight() - d : dot.getX(), dot.getY(), d, d);
+                g.setFont (valueFont (11.0f));
+                g.drawText (on ? "ON" : "OFF", track.translated (on ? -7.0f : 7.0f, 0),
+                            juce::Justification::centred, false);
+            }
+        };
+
+        class RackAction final : public juce::TextButton
+        {
+        public:
+            void paintButton (juce::Graphics& g, bool over, bool down) override
+            {
+                ostheme::SectionScope scope (*this);
+                const auto bounds = getLocalBounds().toFloat().reduced (0.5f);
+                const bool enabled = isEnabled();
+                const bool lit = enabled && (over || down || hasKeyboardFocus (true));
+                const auto text = getButtonText();
+                const bool arrow = text.length() == 1;
+                const bool destructive = text == "REMOVE" || text == "DISCARD";
+                const juce::Colour ink = kHeadingText;
+                const auto accent = destructive ? juce::Colour (kRemove) : juce::Colour (kAccentMatrix.base);
+                g.setColour (lit ? accent.withAlpha (down ? 0.25f : 0.14f)
+                                 : ink.withAlpha (enabled ? 0.065f : 0.024f));
+                g.fillRoundedRectangle (bounds, 4.f);
+                if (enabled && hasKeyboardFocus (true))
+                {
+                    g.setColour (accent);
+                    g.drawRoundedRectangle (bounds, 4.f, 1.f);
+                }
+                g.setColour (ink.withAlpha (enabled || text == "REMOVING" ? 0.96f : 0.32f));
+                if (arrow)
+                {
+                    const float x = bounds.getCentreX(), y = bounds.getCentreY();
+                    const float dy = text[0] == 0x25b2 ? 1.65f : -1.65f;
+                    juce::Path chevron;
+                    chevron.startNewSubPath (x - 3.6f, y + dy);
+                    chevron.lineTo (x, y - dy);
+                    chevron.lineTo (x + 3.6f, y + dy);
+                    g.strokePath (chevron, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved,
+                                                                juce::PathStrokeType::rounded));
+                    return;
+                }
+                g.setFont (valueFont (11.f));
+                g.drawText (text, getLocalBounds(), juce::Justification::centred, false);
+            }
+        };
+
         class ModuleCard : public juce::Component
         {
         public:
             ModuleCard (ErraSynthAudioProcessor& proc,
-                        errasynth::UserModuleHost& host, int position, int chainSize,
+                        errasynth::UserModuleHost& host, int position, int chainSize, bool initialiseBases,
                         std::function<void (int)> onRemove,
                         std::function<void (int, int)> onNudge)
                 : proc_ (proc),
                   host_ (host),
                   onRemove_ (std::move (onRemove)),
                   onNudge_ (std::move (onNudge)),
-                  id_ (host.id())
+                  id_ (host.id()), initialiseBases_ (initialiseBases)
             {
                 // Behind everything: the picture slot is the card's background
                 // panel, and the header and the dials sit on top of it.
@@ -3069,9 +3270,9 @@ namespace osui
                     meta << juce::String (position + 1) << "/" << juce::String (chainSize);
 
                 meta_.setText (meta, juce::dontSendNotification);
-                meta_.setFont (osui::labelFont (9.5f));
+                meta_.setFont (osui::valueFont (11.5f));
                 ostheme::skinColour (meta_, juce::Label::textColourId, osui::kOffText);
-                meta_.setJustificationType (juce::Justification::centredRight);
+                meta_.setJustificationType (juce::Justification::centred);
                 addAndMakeVisible (meta_);
 
                 // The loader reports non-fatal problems: an env symbol the host
@@ -3101,7 +3302,13 @@ namespace osui
                     hasWarnings_ = true;
                 }
 
-                remove_.setButtonText ("REMOVE");
+                remove_.setButtonText (host_.isRemoveRequested() ? "REMOVING" : "REMOVE");
+                remove_.setTooltip ("Remove " + name + " from the chain");
+                if (host_.isRemoveRequested())
+                {
+                    setEnabled (false);
+                    setAlpha (0.55f);
+                }
                 remove_.onClick = [this] { if (onRemove_) onRemove_ (id_); };
                 addAndMakeVisible (remove_);
 
@@ -3115,6 +3322,7 @@ namespace osui
                 {
                     b.setButtonText (juce::String (juce::CharPointer_UTF8 (glyph)));
                     b.setEnabled (enabled);
+                    b.setTooltip (delta < 0 ? "Move earlier in the chain" : "Move later in the chain");
                     b.onClick = [this, delta] { if (onNudge_) onNudge_ (id_, delta); };
                     addAndMakeVisible (b);
                 };
@@ -3137,51 +3345,21 @@ namespace osui
                 if (bypassParam_ >= 0)
                 {
                     const auto& bp = host_.parameterInfo (bypassParam_);
-                    const std::string bypassSlot = userModSlotName (host_.slot(), bypassParam_);
-
-                    bypass_ = std::make_unique<ControlSwitch> (proc_, bypassSlot,
-                                                               osui::kDanger,
-                                                               osui::SwitchMark::bypass);
-                    //  The slot's engine name is deliberately not in this
-                    //  tooltip any more.  It used to read "... - user_mod_3_param_1
-                    //  (on = bypassed)", which was fine while the number was also
-                    //  the card's position; now that a slot travels with its
-                    //  module, the number would disagree with the card the user
-                    //  is looking at, and there is nothing they can do with it.
-                    bypass_->setTooltip (juce::String (bp.label.empty() ? bp.address : bp.label)
-                                             + "   (on = bypassed)");
-
-                    // ControlSwitch's own click handler goes through the
-                    // engine's ValueDetails table to find what to write, and a
-                    // chain slot is a parameter the module brought with it
-                    // rather than one this build declares - detailsFor() returns
-                    // null there.  The switch would then do nothing at all,
-                    // silently, which is the worst of the three possible
-                    // outcomes.  So the click is taken over here and aimed at
-                    // the module's own parameter, the same way the dials are.
+                    bypass_ = std::make_unique<ModulePower> (name);
                     bypass_->onClick = [this, bp]
                     {
                         const bool on = bypass_->getToggleState();
-                        const float v = on ? bp.max : bp.min;
+                        const float v = on ? bp.min : bp.max;
 
                         host_.setParameter (bypassParam_, v);
                         proc_.setControlValue (userModSlotName (host_.slot(), bypassParam_),
                                                (vital::mono_float) bp.toNormalized (v));
                     };
-                    bypass_->setToggleState (host_.pendingValue (bypassParam_) >= 0.5f,
+                    bypass_->setToggleState (host_.pendingValue (bypassParam_) < 0.5f,
                                              juce::dontSendNotification);
-                    addAndMakeVisible (*bypass_);
+                    addChildComponent (*bypass_);
+                    bypass_->setVisible (! host_.isRemoveRequested());
 
-                    // The mark says on/off, not which switch it is, so the word
-                    // has to be next to it.  A label this narrow, on a card that
-                    // already carries the module's name, is cheaper than a
-                    // tooltip nobody hovers.
-                    bypassLabel_.setText ("BYPASS", juce::dontSendNotification);
-                    bypassLabel_.setFont (osui::labelFont (9.0f));
-                    ostheme::skinColour (bypassLabel_, juce::Label::textColourId, osui::kBodyText);
-                    bypassLabel_.setJustificationType (juce::Justification::centredRight);
-                    bypassLabel_.setInterceptsMouseClicks (false, false);
-                    addAndMakeVisible (bypassLabel_);
                 }
 
                 // One rotary per Faust UI parameter.  The dial itself is left at
@@ -3218,7 +3396,7 @@ namespace osui
 
                     auto caption = std::make_unique<juce::Label>();
                     caption->setText (juce::String (p.label.empty() ? p.address : p.label), juce::dontSendNotification);
-                    caption->setFont (osui::labelFont (9.5f));
+                    caption->setFont (osui::labelFont (11.5f));
                     //  Recorded, not set. This card is rebuilt whenever the user
                     //  picks a module, and a raw setColour freezes the caption at
                     //  the skin that was loaded when the card was built - which
@@ -3318,28 +3496,11 @@ namespace osui
                 if (bypass_ != nullptr)
                 {
                     header.removeFromRight (osui::metrics::kGapRow);
-                    bypass_->setBounds (header.removeFromRight (22).reduced (0, 1));
-                    bypassLabel_.setBounds (header.removeFromRight (50));
+                    bypass_->setBounds (header.removeFromRight (52));
                 }
 
-                //  The numbers sit left of the switches - they belong to the
-                //  module, not to the controls - and take exactly what their text
-                //  needs, capped at half the row so a narrow card still shows the
-                //  name: the name identifies the card, the numbers are footnotes
-                //  to it.  Placed after the switches because the row is consumed
-                //  from the right; placed before, the footnotes would own the
-                //  right edge and push REMOVE off the card.
                 if (meta_.getText().isNotEmpty())
-                {
-                    const int w = juce::jlimit (0, header.getWidth() / 2,
-                                                juce::roundToInt (meta_.getFont()
-                                                                      .getStringWidth (meta_.getText())) + 4);
-                    if (w > 0)
-                    {
-                        header.removeFromRight (osui::metrics::kGapRow);
-                        meta_.setBounds (header.removeFromRight (w));
-                    }
-                }
+                    meta_.setBounds (header.removeFromLeft (40));
 
                 title_.setBounds (header);
 
@@ -3647,7 +3808,7 @@ namespace osui
                 juce::Path p;
                 p.addRoundedRectangle (canvasEqPanel_, 6.0f);
 
-                g.setColour (juce::Colour (osui::kPlotBg).darker (0.12f));
+                g.setColour (juce::Colour (osui::kPlotBg));
                 g.fillPath (p);
                 g.setColour (juce::Colour (osui::kBodyText).withAlpha (0.13f));
                 g.strokePath (p, juce::PathStrokeType (1.0f));
@@ -3680,7 +3841,7 @@ namespace osui
                     paintBackdrop (g, r, corner);
                     paintCanvasPanel (g);
 
-                    if (host_.isRemoveRequested())
+                    if (! isEnabled())
                     {
                         g.setColour (osui::kRemove);
                         g.drawRoundedRectangle (r, corner, 1.0f);
@@ -3700,7 +3861,7 @@ namespace osui
 
                 // A removed module is still draining its fade, so say so rather
                 // than leaving a card that looks live but is silent.
-                g.setColour (host_.isRemoveRequested() ? osui::kRemove
+                g.setColour (! isEnabled() ? osui::kRemove
                                                        : osui::kBody.withAlpha (0.35f));
                 g.drawRoundedRectangle (r, 5.0f, 1.0f);
             }
@@ -3744,13 +3905,8 @@ namespace osui
                                            (vital::mono_float) info.toNormalized (value));
                 };
 
-                //  Seed the base from the value the module initialised the
-                //  parameter to, so the first drop swings around the sound the
-                //  user already has instead of snapping it to 0.  Harmless while
-                //  nothing is connected: pushSlotValues() skips a slot with no
-                //  connection, so this alone changes no audio.
-                proc_.setControlValue (slotName,
-                                       (vital::mono_float) p.toNormalized ((float) host_.pendingValue (param)));
+                if (initialiseBases_)
+                    seedModuleBase (proc_, host_, param);
             }
 
             // The editor lights every reachable drop target for the duration of a
@@ -3801,7 +3957,7 @@ namespace osui
                 // module, not from the engine - so a bypass restored with a
                 // project reads as on before anyone touches it.
                 if (bypass_ != nullptr)
-                    bypass_->setToggleState (host_.pendingValue (bypassParam_) >= 0.5f,
+                    bypass_->setToggleState (host_.pendingValue (bypassParam_) < 0.5f,
                                              juce::dontSendNotification);
 
                 // What each dial draws a band from.  Read before the values are
@@ -4079,6 +4235,12 @@ namespace osui
 
             int moduleId() const { return id_; }
 
+            void disablePendingMoves (bool previousPending, bool nextPending)
+            {
+                if (previousPending) up_.setEnabled (false);
+                if (nextPending) down_.setEnabled (false);
+            }
+
             // ---- the fixed frame (see resized) ----------------------------------
             //  Every number a dial's position depends on is here, so the slot
             //  the artwork goes in and the cells the dials sit in cannot drift
@@ -4114,7 +4276,7 @@ namespace osui
             static constexpr int kCaptionH   = 12;   // the name under a dial
             static constexpr int kCellPad    = 5;
 
-            static constexpr int kHeaderH    = 16;
+            static constexpr int kHeaderH    = 22;
             static constexpr int kHeaderGap  = 4;
             static constexpr int kWarnH      = 13;
             static constexpr int kWarnGap    = 2;
@@ -4221,6 +4383,7 @@ namespace osui
 
                 void paint (juce::Graphics& g) override
                 {
+                    ostheme::SectionScope scope (*this);
                     auto r = getLocalBounds().toFloat();
 
                     if (r.getWidth() < 28.0f || r.getHeight() < 24.0f)
@@ -4348,93 +4511,44 @@ namespace osui
                 void paintWhiteKey (juce::Graphics& g, juce::Rectangle<float> key, int pc)
                 {
                     const bool on = isLit (pc);
-                    const auto accent = (juce::Colour) osui::kAccentMatrix.base;
-                    const auto ivory  = (juce::Colour) osui::kKeyWhite;
-
-                    //  点亮 = accent，没点亮 = 皮肤的白键色。
-                    //  ★ 不走 neu::raised：它按"短边 30%"给圆角，44 px 宽的键会
-                    //    被修成 11 px 圆角，一排看过去是胶囊而不是琴键。这里只
-                    //    需要"上亮下暗"一句，厚度靠底边那条压暗表达。
-                    const auto fill = on ? accent : ivory;
-
+                    const juce::Colour ivory = kKeyWhite;
+                    const juce::Colour accent = kAccentMatrix.base;
+                    const auto fill = ivory.interpolatedWith (accent, on ? 0.17f : 0.0f);
                     g.setColour (fill);
                     g.fillRect (key);
-
-                    g.setGradientFill (
-                        juce::ColourGradient (juce::Colours::white.withAlpha (on ? 0.18f : 0.40f),
-                                              key.getX(), key.getY(),
-                                              juce::Colours::transparentWhite,
-                                              key.getX(), key.getY() + key.getHeight() * 0.45f,
-                                              false));
-                    g.fillRect (key);
-
-                    const float front = juce::jmin (10.0f, key.getHeight() * 0.14f);
-
-                    g.setGradientFill (
-                        juce::ColourGradient (juce::Colours::transparentBlack,
-                                              key.getX(), key.getBottom() - front,
-                                              juce::Colours::black.withAlpha (on ? 0.16f : 0.10f),
-                                              key.getX(), key.getBottom(), false));
-                    g.fillRect (key.withTop (key.getBottom() - front));
-
-                    //  音名贴底写。只有白键写：黑键再各写一串，一整排就是 12 个
-                    //  标签，密得看不清（真琴也只标 C）。
-                    drawNoteName (g, key, pc, fill, key.getBottom() - 16.0f,
-                                  key.getBottom() - 5.0f);
+                    if (on)
+                    {
+                        g.setColour (accent);
+                        g.fillRect (key.removeFromBottom (3.0f).reduced (1.0f, 0.0f));
+                    }
+                    const auto ink = ostheme::inkOn (fill, kKeyLabel);
+                    g.setColour (ink.withAlpha (on ? 1.0f : 0.78f));
+                    const auto size = juce::jmin (13.0f, key.getWidth() * 0.55f);
+                    g.setFont (on ? valueFont (size) : labelFont (size));
+                    const float height = juce::jmin (22.0f, getHeight() * 0.30f);
+                    g.drawText (kNoteName[pc], key.withBottom ((float) getHeight() - 4.0f)
+                                                  .removeFromBottom (height),
+                                juce::Justification::centred, false);
                 }
 
                 void paintBlackKey (juce::Graphics& g, juce::Rectangle<float> key, int pc)
                 {
-                    const bool on = isLit (pc);
-                    const auto accent = (juce::Colour) osui::kAccentMatrix.base;
-                    const auto black  = (juce::Colour) osui::kKeyBlack;
-
-                    //  黑键永远是"更深的那个"：点亮时是深紫而不是亮紫，否则
-                    //  黑白两档在满屏紫里分不出来。
-                    const auto fill = on ? accent.darker (0.34f) : black;
-
-                    //  上沿方、下沿圆：真琴的黑键是从琴面里长出来的，头朝下。
-                    juce::Path cap;
-                    cap.addRoundedRectangle (key, 3.0f);
-
-                    g.setColour (fill);
-                    g.fillPath (cap);
+                    const juce::Colour black = kKeyBlack;
+                    const juce::Colour accent = kAccentMatrix.base;
+                    const auto face = isLit (pc) ? black.interpolatedWith (accent, 0.80f) : black;
+                    g.setColour (face);
+                    g.fillRoundedRectangle (key, 3.0f);
                     g.fillRect (key.withHeight (3.0f));
-
-                    //  顶面高光。黑键立在一块浅色键面上，上沿不亮就是个洞。
-                    g.setColour (juce::Colours::white.withAlpha (on ? 0.20f : 0.11f));
-                    g.fillRect (key.withHeight (1.0f).reduced (1.5f, 0.0f));
-
-                    //  右侧压一道暗边，和右边的白键分开。
-                    g.setColour (juce::Colours::black.withAlpha (0.28f));
-                    g.fillRect (juce::Rectangle<float> (key.getRight() - 1.0f, key.getY() + 3.0f,
-                                                        1.0f, key.getHeight() - 3.0f));
+                    if (isLit (pc))
+                    {
+                        g.setColour (ostheme::inkOn (face, kKeyWhite));
+                        g.fillRoundedRectangle (key.removeFromBottom (7.0f).reduced (4.0f, 2.0f), 1.0f);
+                    }
                 }
 
                 bool isLit (int pc) const
                 {
                     return (size_t) pc < lit_.size() && lit_[(size_t) pc];
-                }
-
-                //  音名。颜色按**实际填充**的明度挑，而不是按"黑白键"挑 ——
-                //  换皮肤时白键可能是深色的（这套皮肤就是），写死深字会消失。
-                void drawNoteName (juce::Graphics& g, juce::Rectangle<float> key, int pc,
-                                   juce::Colour fill, float top, float bottom)
-                {
-                    if (bottom - top < 7.0f)
-                        return;
-
-                    const auto dark = (juce::Colour) osui::kBodyText;
-
-                    g.setColour (fill.getPerceivedBrightness() > 0.55f
-                                     ? dark.withAlpha (0.55f)
-                                     : juce::Colours::white.withAlpha (0.72f));
-                    g.setFont (osui::labelFont (juce::jmin (10.0f, key.getWidth() * 0.46f)));
-
-                    g.drawText (kNoteName[pc],
-                                juce::Rectangle<float> (key.getX(), top,
-                                                        key.getWidth(), bottom - top),
-                                juce::Justification::centred, false);
                 }
 
                 errasynth::UserModuleHost& host_;
@@ -4479,7 +4593,7 @@ namespace osui
                 //    这个 App 里处处都是"拖到旋钮上"的零决策动作。留着 proc 是因为
                 //    右键菜单和基值回写仍然要拼槽名，而槽名取自 host_.slot()。
                 RangeAxis (ErraSynthAudioProcessor& proc,
-                           errasynth::UserModuleHost& host, int loParam, int hiParam,
+                           errasynth::UserModuleHost& host, bool initialiseBases, int loParam, int hiParam,
                            int eqFreqParam = -1, int eqGainParam = -1, int eqQParam = -1)
                     : ModDropTarget (proc, *this, std::string(), osui::kAccentEq.base),
                       host_ (host),
@@ -4526,7 +4640,7 @@ namespace osui
                     //    出厂值 0 上：EQ 的位置默认是 0.537，槽里却是 0，一旦挂上
                     //    LFO，base + sum 从 0 起算，节点会被一把拽到 40 Hz 那头
                     //    再也回不来（实测截图：节点钉在谱窗最左端）。
-                    seedBases();
+                    if (initialiseBases) seedBases();
 
                     //  ★ 2026-11-10 晚（用户："5 颗旋钮嵌在谱窗底部…开干吧"）：
                     //    落点交回给旋钮。谱窗下面那行（sidecar 的 `knobs`）每颗都是
@@ -4639,6 +4753,7 @@ namespace osui
 
                 void paint (juce::Graphics& g) override
                 {
+                    ostheme::SectionScope scope (*this);
                     const auto bounds = getLocalBounds().toFloat();
 
                     if (bounds.getWidth() < 60.0f || bounds.getHeight() < 34.0f)
@@ -4675,7 +4790,7 @@ namespace osui
                     //    要的恰恰是"图和旋钮是同一件事"。
                     if (ownPlate_)
                     {
-                        g.setColour (plate.darker (0.12f));
+                        g.setColour (plate);
                         g.fillPath (windowPath);
                         g.setColour (ink.withAlpha (0.15f));
                         g.strokePath (windowPath, juce::PathStrokeType (1.0f));
@@ -4689,31 +4804,47 @@ namespace osui
                         juce::Graphics::ScopedSaveState clip (g);
                         g.reduceClipRegion (windowPath);
 
+                        const auto axis = axisBounds();
+                        for (const float hz : { 250.f, 500.f, 1000.f, 2000.f, 4000.f, 8000.f })
+                        {
+                            if (hz <= hzMin_ || hz >= hzMax_) continue;
+                            g.setColour (ink.withAlpha (hz == 1000.f ? 0.14f : 0.085f));
+                            g.drawVerticalLine (juce::roundToInt (xOf (hz)), win.getY(), win.getBottom());
+                        }
+                        if (hasEq())
+                        {
+                            g.setColour (ink.withAlpha (0.075f));
+                            for (const float db : { -12.f, -6.f, 6.f, 12.f })
+                                g.drawHorizontalLine (juce::roundToInt (yOfGain (db, win)),
+                                                      axis.getX(), axis.getRight());
+                        }
                         const float baseY = win.getBottom() - 1.0f;
                         const float ampH  = win.getHeight() - 3.0f;
 
-                        juce::Path curve;
-                        curve.startNewSubPath (win.getX(), baseY);
-
+                        // Stroke only the spectrum, never the fill's closing edge.
+                        juce::Path spectrum;
+                        float peak = 0.0f;
                         for (int b = 0; b < kBins; ++b)
                         {
                             const float t = (float) b / (float) (kBins - 1);
-                            curve.lineTo (win.getX() + t * win.getWidth(),
-                                          baseY - bins_[b] * ampH);
+                            const float x = axis.getX() + t * axis.getWidth();
+                            const float y = baseY - bins_[b] * ampH;
+                            if (b == 0) spectrum.startNewSubPath (x, y);
+                            else        spectrum.lineTo (x, y);
+                            peak = juce::jmax (peak, bins_[b]);
+                        }
+                        if (peak * ampH > 0.5f)
+                        {
+                            g.setColour (accent.withAlpha (0.62f));
+                            g.strokePath (spectrum, juce::PathStrokeType (1.25f));
+                            spectrum.lineTo (axis.getRight(), baseY);
+                            spectrum.lineTo (axis.getX(), baseY);
+                            spectrum.closeSubPath();
+                            g.setColour (accent.withAlpha (0.17f));
+                            g.fillPath (spectrum);
                         }
 
-                        curve.lineTo (win.getRight(), baseY);
-                        curve.closeSubPath();
-
-                        g.setColour (accent.withAlpha (0.26f));
-                        g.fillPath (curve);
-                        g.setColour (accent.withAlpha (0.92f));
-                        g.strokePath (curve, juce::PathStrokeType (1.25f));
-
-                        //  ---- 范围外压暗 ----
-                        //  用底色盖，不用黑：盖一层底色之后谱还在，只是退到后面 ——
-                        //  用户仍然看得见"外面有声音，只是我不处理它"。
-                        g.setColour (plate.darker (0.12f).withAlpha (0.74f));
+                        g.setColour (ink.withAlpha (0.065f));
                         if (loX > win.getX() + 1.0f)
                             g.fillRect (win.withWidth (loX - win.getX()));
                         if (hiX < win.getRight() - 1.0f)
@@ -4739,6 +4870,15 @@ namespace osui
                     //    频谱的 0 dB 在顶边，EQ 的 +18 dB 会直接顶出窗口；而
                     //    "中线 = 0 dB、上下各占 42% 高度" 是图形 EQ 的惯例，
                     //    ±18 dB 正好都放得下。
+                    for (const float x : { loX, hiX })
+                    {
+                        const bool hot = (dragging_ == kLo && x == loX)
+                                          || (dragging_ == kHi && x == hiX);
+                        g.setColour (accent.withAlpha (hot ? 1.0f : 0.64f));
+                        g.fillRect (juce::Rectangle<float> (x - 0.8f, win.getY(),
+                                                            1.6f, win.getHeight()));
+                    }
+
                     if (hasEq())
                     {
                         juce::Graphics::ScopedSaveState clip (g);
@@ -4755,7 +4895,7 @@ namespace osui
                             || std::abs (eqCachedH_ - win.getHeight()) > 0.5f)
                             rebuildEqCurve (win);
 
-                        //  增益区做成一层很淡的底：曲线本身只有 1.4 px，
+                        //  增益区做成一层很淡的底：曲线本身较细，
                         //  在频谱的花纹上容易看丢，垫一层色块之后"提升了多少"
                         //  是一眼能量出来的面积。
                         juce::Path eqFill (eqPath_);
@@ -4768,8 +4908,8 @@ namespace osui
 
                         g.setColour (eqCol.withAlpha (0.14f));
                         g.fillPath (eqFill);
-                        g.setColour (eqCol.withAlpha (0.82f));
-                        g.strokePath (eqPath_, juce::PathStrokeType (1.4f));
+                        g.setColour (eqCol);
+                        g.strokePath (eqPath_, juce::PathStrokeType (1.85f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
                         //  ★ 影子曲线（用基值画到 ±amount 的极值）已经删掉，同上面
                         //    那条色带：它和"节点外套一圈源色"说的是同一件事，而
@@ -4781,7 +4921,7 @@ namespace osui
                         //    单一描边色总有一段看不见。底色圆 + 实心圆两笔，
                         //    在任何背景上都留得出一圈对比。
                         const auto  node = eqNode (win);
-                        const float r    = (dragging_ == kEq || hoverEq_) ? 5.6f : 4.4f;
+                        const float r    = 4.5f;
                         const auto  dot  = juce::Rectangle<float> (r * 2.0f, r * 2.0f)
                                                .withCentre (node);
 
@@ -4791,12 +4931,17 @@ namespace osui
                         const float eqHz    = eqHzOf (eqFreq_);
                         const bool  offView = eqHz < hzMin_ * 1.001f || eqHz > hzMax_ * 0.999f;
 
-                        g.setColour (plate.darker (0.12f).withAlpha (0.9f));
+                        if (dragging_ == kEq || hoverEq_)
+                        {
+                            g.setColour (eqCol.withAlpha (0.20f));
+                            g.fillEllipse (dot.expanded (3.0f));
+                        }
+                        g.setColour (plate);
                         g.fillEllipse (dot.expanded (1.6f));
 
                         if (offView)
                         {
-                            g.setColour (plate.darker (0.12f));
+                            g.setColour (plate);
                             g.fillEllipse (dot);
                             g.setColour (eqCol.withAlpha (0.65f));
                             g.drawEllipse (dot.reduced (0.5f), 1.8f);
@@ -4805,8 +4950,7 @@ namespace osui
                         {
                             g.setColour (eqCol);
                             g.fillEllipse (dot);
-                            g.setColour (ink.withAlpha (0.55f));
-                            g.drawEllipse (dot, 1.0f);
+
                         }
 
                         //  ---- 被调制的节点：外面套一圈源色 ----
@@ -4833,11 +4977,11 @@ namespace osui
                                 + (eqGain_ >= 0.05f ? "+" : "") + juce::String (eqGain_, 1)
                                 + " dB   Q " + juce::String (eqQOf (eqQ_), 2);
 
-                            g.setFont (osui::labelFont (9.0f));
+                            g.setFont (osui::valueFont (11.5f));
 
                             const float tw = juce::jmin (win.getWidth() - 8.0f,
                                                          g.getCurrentFont().getStringWidthFloat (txt) + 10.0f);
-                            const float th = 13.0f;
+                            const float th = juce::jmin (18.0f, win.getHeight() - 2.0f);
 
                             //  ★ 贴在节点**右侧**、垂直居中，放不下就翻到左侧。
                             //    上下贴那版在节点接近顶部时会掉到曲线里面
@@ -4853,31 +4997,20 @@ namespace osui
                             tag.setY (juce::jlimit (win.getY() + 1.0f,
                                                     win.getBottom() - th - 1.0f, tag.getY()));
 
-                            g.setColour (plate.darker (0.16f).withAlpha (0.92f));
+                            g.setColour (juce::Colour (kWidgetBg).withAlpha (0.98f));
                             g.fillRoundedRectangle (tag, 3.0f);
-                            g.setColour (ink.withAlpha (0.88f));
+                            g.setColour (kHeadingText);
                             g.drawText (txt, tag, juce::Justification::centred, false);
                         }
                     }
 
                     //  ---- 两条竖线 ----
-                    //  1.4 px、贯穿窗口、**没有把手**。把手会把"边界"读成一个零件，
-                    //  这两条线只是一把尺上的两个刻度；拖动仍然是整块命中。
-                    for (const float x : { loX, hiX })
-                    {
-                        const bool hot = (dragging_ == kLo && x == loX)
-                                          || (dragging_ == kHi && x == hiX);
-                        g.setColour (ink.withAlpha (hot ? 0.88f : 0.58f));
-                        g.fillRect (juce::Rectangle<float> (x - 0.8f, win.getY(),
-                                                            1.6f, win.getHeight()));
-                    }
-
                     //  ---- 读数 ----
                     //  ★ 贴着各自的线，不是居中对齐到线上。居中那版在默认 240 / 2.4k
                     //    时看着没问题，一旦把范围收窄（实测拖到 240~504 Hz）两串
                     //    数字就叠成 "240 Hz504 Hz"。贴线 + 互相避让在任何间距下都
                     //    读得出来：lo 优先占线的左边，放不下就翻到右边；hi 反过来。
-                    g.setFont (osui::labelFont (9.5f));
+                    g.setFont (osui::labelFont (11.0f));
 
                     const float rw = 78.0f;
                     const float rg = 6.0f;
@@ -4905,12 +5038,12 @@ namespace osui
 
                     //  翻到哪一侧，就朝那一侧对齐：不跟着翻的话，翻过去的那个
                     //  读数里线还有 78 px 的空位，看着像是忘了贴上去。
-                    g.setColour (ink.withAlpha (0.72f));
+                    g.setColour (ink.withAlpha (0.92f));
                     g.drawText (hzText (lo_), rLo,
                                 loFlipped ? juce::Justification::centredLeft
                                           : juce::Justification::centredRight, false);
 
-                    g.setColour (ink.withAlpha (0.55f));
+                    g.setColour (ink.withAlpha (0.92f));
                     g.drawText (hzText (hi_), rHi,
                                 hiFlipped ? juce::Justification::centredRight
                                           : juce::Justification::centredLeft, false);
@@ -5103,7 +5236,7 @@ namespace osui
                 {
                     for (const int param : targets())
                         if (param >= 0)
-                            writeBase (param, host_.pendingValue (param));
+                            seedModuleBase (processor(), host_, param);
                 }
 
                 // ---- EQ 三个参数的**基值** -----------------------------------
@@ -5902,7 +6035,7 @@ namespace osui
                         }
 
                         range_ = std::make_unique<RangeAxis> (proc_,
-                                                              host_, loIdx, hiIdx,
+                                                              host_, initialiseBases_, loIdx, hiIdx,
                                                               eqF, eqG, eqQ);
 
                         //  ★ 2026-11-11：图的实时值交给卡片按**旋钮那条判据**
@@ -5962,7 +6095,7 @@ namespace osui
 
                             auto caption = std::make_unique<juce::Label>();
                             caption->setText (text, juce::dontSendNotification);
-                            caption->setFont (osui::labelFont (10.0f));
+                            caption->setFont (osui::labelFont (11.5f));
                             //  ★ 0.95 而不是 0.8：这行名字现在坐在深色板上
                             //    （不再是卡片底色），同样的 alpha 会淡掉一档。
                             ostheme::skinColour (*caption, juce::Label::textColourId,
@@ -6093,7 +6226,17 @@ namespace osui
                             inputs.emplace_back (vi, userModSlotName (host_.slot(), vi));
                         }
 
-                        const auto style = wantDuck
+                        const bool rate = styleName.equalsIgnoreCase ("sampleRate");
+                        const bool transfer = styleName.equalsIgnoreCase ("waveFold");
+                        if (rate || transfer)
+                        {
+                            const int mix = host_.findParameter ("mix");
+                            if (mix >= 0)
+                                inputs.emplace_back (mix, userModSlotName (host_.slot(), mix));
+                        }
+                        const auto style = rate ? VizBlock::Style::sampleRate
+                                               : transfer ? VizBlock::Style::waveFold
+                                               : styleName.equalsIgnoreCase ("tape") ? VizBlock::Style::tape : wantDuck
                                                ? VizBlock::Style::duck
                                                : ((styleName.equalsIgnoreCase ("fold")
                                                    || styleName.equalsIgnoreCase ("gradient"))
@@ -6472,15 +6615,15 @@ namespace osui
             //  address this module's parameters asks host_.slot(), which does
             //  not move when the card does.
             int                        id_ = -1;
+            const bool                 initialiseBases_;
             bool                       hasWarnings_ = false;
             bool                       dumpedDests_ = false;
             bool                       tracedLayout_ = false;
             std::vector<bool>          slotWasConnected_;   // per parameter
 
-            juce::TextButton remove_;
-            juce::TextButton up_, down_;      // move within the chain
-            std::unique_ptr<ControlSwitch> bypass_;   // null when the module has none
-            juce::Label      bypassLabel_;
+            RackAction remove_;
+            RackAction up_, down_;      // move within the chain
+            std::unique_ptr<ModulePower> bypass_;   // null when the module has none
             int              bypassParam_ = -1;
             juce::Label      title_;
             juce::Label      meta_;           // chain position ("2/3"); empty on a one-module rack
@@ -6663,7 +6806,7 @@ namespace osui
             std::function<void (const juce::String&)> onRelocate_, onDiscard_;
 
             juce::Label      title_, detail_;
-            juce::TextButton relocate_, discard_;
+            RackAction relocate_, discard_;
         };
 
         // -----------------------------------------------------------------------
@@ -6722,7 +6865,7 @@ namespace osui
             // waits for the audio thread to confirm it detached, and only
             // collectGarbage() takes it off the chain after that.  Without the
             // call here a REMOVE leaves the module in the chain for ever: the
-            // owned count below never moves, so the cards are never rebuilt and
+            // ordered module list below never changes, so the cards are never rebuilt and
             // the card sits there looking like a failed delete, while the module
             // keeps occupying one of the eight slots although it stopped
             // running.  Cheap when there is nothing to collect - one lock and a
@@ -6730,16 +6873,16 @@ namespace osui
             if (c != nullptr)
                 c->collectGarbage();
 
-            // A module can leave the chain without this page asking (it faded out
-            // after a REMOVE), and a project load can change what the rack is
-            // missing.  Either count moving means the cards no longer describe
-            // the rack, so both are watched here rather than only where a change
-            // is expected.
-            const int owned = (c != nullptr) ? c->ownedModuleCount() : 0;
-            const int missing = (int) proc_.missingUserModules().size();
-
-            if (owned != lastOwnedCount_ || missing != lastMissingCount_)
+            // Undo can replace every host while keeping the same card count.
+            // Compare ordered instance IDs before dereferencing any cached host.
+            const auto list = c != nullptr ? c->modules() : decltype (c->modules()) {};
+            const bool sameRack = list.size() == cards_.size()
+                && std::equal (list.begin(), list.end(), cards_.begin(),
+                              [] (const auto& entry, const auto& card) { return entry.first == card->moduleId(); });
+            if (! sameRack || (int) proc_.missingUserModules().size() != lastMissingCount_)
             {
+                statusHoldUntil_ = 0;
+                status_.setText ({}, juce::dontSendNotification);
                 rebuild();
                 return;
             }
@@ -6752,13 +6895,17 @@ namespace osui
 
         void rebuild()
         {
+            // A reorder or refresh only recreates the views. Existing hosts
+            // may have a newer automation write than their last audio block.
+            std::vector<int> previousIds;
+            for (const auto& card : cards_)
+                previousIds.push_back (card->moduleId());
             cards_.clear();
             missingCards_.clear();
             content_.removeAllChildren();
             content_.addAndMakeVisible (empty_);
 
             auto* c = chain();
-            lastOwnedCount_ = (c != nullptr) ? c->ownedModuleCount() : 0;
 
             if (c != nullptr)
             {
@@ -6772,21 +6919,11 @@ namespace osui
                 {
                     auto card = std::make_unique<ModuleCard> (
                         proc_, *list[(size_t) i].second, i, size,
-                        [this] (int id)
-                        {
-                            //  One undo step per card removal: the rack is part
-                            //  of the project blob, so a snapshot already
-                            //  carries the order, the slots and every knob
-                            //  value keyed by address. begin/end is not a
-                            //  drag-only pair - it is "baseline before this
-                            //  call, step ends after it".
-                            proc_.beginUndoGesture();
-                            if (auto* ch = chain())
-                                ch->removeModule (id);
-                            proc_.endUndoGesture();
-                            rebuild();
-                        },
+                        std::find (previousIds.begin(), previousIds.end(), list[(size_t) i].first) == previousIds.end(),
+                        [this] (int id) { removeFromRack (id); },
                         [this] (int id, int delta) { nudge (id, delta); });
+                    card->disablePendingMoves (i > 0 && list[(size_t) i - 1].second->isRemoveRequested(),
+                                               i + 1 < size && list[(size_t) i + 1].second->isRemoveRequested());
                     card->setSize (juce::jmax (100, viewport_.getMaximumVisibleWidth()),
                                    card->getCardHeight());
                     content_.addAndMakeVisible (*card);
@@ -6821,6 +6958,44 @@ namespace osui
 
         // Move one step along the chain.  The index is read from the same list
         // the cards were built from, so the arrows act on the order on screen.
+        void removeFromRack (int id)
+        {
+            auto* c = chain();
+            if (c == nullptr) return;
+            for (const auto& entry : c->modules())
+            {
+                if (entry.first != id || entry.second->isRemoveRequested()) continue;
+
+                // Slot identity survives moves. Only detach this instance's
+                // incoming routes, including bypassed ones, on successful removal.
+                const int slot = entry.second->slot();
+                const auto links = proc_.modulationLinks();
+                proc_.beginUndoGesture();
+                // A host write need not have armed the UI undo timer. Preserve
+                // its latest base in the pre-removal state without adding a step.
+                proc_.absorbUndoTop();
+                if (c->removeModule (id))
+                {
+                    // The processor's single-link command commits an undo point
+                    // per connection. Group the engine operations in this gesture.
+                    for (const auto& link : links)
+                        for (int index = 0; index < kUserModSlotsPerModule; ++index)
+                            if (link.destination == userModSlotName (slot, index))
+                            {
+                                proc_.engine().disconnectModulation (link.source, link.destination);
+                                break;
+                            }
+                    statusHoldUntil_ = 0;
+                    status_.setText ({}, juce::dontSendNotification);
+                }
+                else
+                    hold ("Remove failed: " + juce::String (c->lastError()));
+                proc_.endUndoGesture();
+                rebuild();
+                return;
+            }
+        }
+
         void nudge (int id, int delta)
         {
             auto* c = chain();
@@ -6845,11 +7020,13 @@ namespace osui
 
             const juce::String name (list[(size_t) index].second->info().name);
 
-            if (! c->moveModule (id, target))
+            proc_.beginUndoGesture();
+            const bool moved = c->moveModule (id, target);
+            proc_.endUndoGesture();
+            if (! moved)
                 hold ("move failed: " + juce::String (c->lastError()));
             else
-                hold (name + " moved to position " + juce::String (target + 1)
-                      + " of " + juce::String ((int) list.size()));
+                hold (name + "   " + juce::String (target + 1) + "/" + juce::String ((int) list.size()));
 
             rebuild();
         }
@@ -6998,7 +7175,7 @@ namespace osui
             //  empty case keeps a short sentence because a greyed-out button
             //  that still says "Available" would read as a bug rather than as
             //  "the folder is empty".
-            availableButton_.setButtonText (available_.empty() ? juce::String ("No modules")
+            availableButton_.setButtonText (available_.empty() ? juce::String ("Library empty")
                                                               : juce::String ("Available"));
 
             availableButton_.setEnabled (! available_.empty());
@@ -7101,7 +7278,15 @@ namespace osui
             //  is taken ahead of addModule(). A failed add changes nothing and
             //  the commit drops it as unchanged.
             proc_.beginUndoGesture();
+            auto* added = host.get();
             const int id = (c != nullptr) ? c->addModule (std::move (host)) : -1;
+            if (id >= 0)
+            {
+                // Initialise the new instance's exposed slots, including controls
+                // without a knob (e.g. bypass). Never change host automation lanes.
+                for (int param = 0; param < kUserModSlotsPerModule && param < added->numParameters(); ++param)
+                    seedModuleBase (proc_, *added, param);
+            }
             proc_.endUndoGesture();
             if (id < 0)
                 hold ("add failed: " + juce::String (c ? c->lastError() : "no chain"));
@@ -7160,7 +7345,6 @@ namespace osui
         std::vector<std::unique_ptr<ModuleCard>>  cards_;
         std::vector<std::unique_ptr<MissingCard>> missingCards_;
         std::vector<AvailableModule> available_;   // what the Modules folders hold now
-        int lastOwnedCount_ = -1;
         int lastMissingCount_ = -1;
         juce::uint32 statusHoldUntil_ = 0;         // see hold() / statusFromChain()
 

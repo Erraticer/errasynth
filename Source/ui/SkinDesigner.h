@@ -374,11 +374,15 @@ namespace osui
             button (scopeAll_, "WHOLE",   [this] { setScope (ostheme::SectionId::none); });
             button (scopeSec_, "SECTION", [this] { setScope (sectionOfPage (page_)); });
             button (copy_,     "COPY",    [this] { copyCurrent(); });
+            scopeAll_.setTooltip ("Apply this colour across the skin");
+            scopeSec_.setTooltip ("Apply this colour to this section only");
             button (paste_,    "PASTE",   [this] { pasteIntoCurrent(); });
             button (reset_,    "RESET",   [this] { resetCurrent(); });
 
             button (save_,     "SAVE",         [this] { save(); });
+            save_.setTooltip ("Save edits. Factory skins create a personal copy.");
             button (saveAs_,   "SAVE AS",      [this] { saveAs(); });
+            saveAs_.setTooltip ("Enter a new name to save a separate skin");
             button (revert_,   "REVERT",       [this] { revert(); });
             button (folder_,   "OPEN FOLDER",  [this] { openFolder(); });
             //  Closing is the one verb that can throw away work, so it asks
@@ -417,7 +421,7 @@ namespace osui
         //  Hooks into the editor
         // --------------------------------------------------------------------
         std::function<void()> onClose;
-        std::function<void()> onChanged;
+        std::function<void()> onChanged, onSaved;
 
         //  Every region the designer can show. Built by the editor because only
         //  it knows what the tab strip is holding this launch (the AI page only
@@ -438,6 +442,7 @@ namespace osui
         // --------------------------------------------------------------------
         void onShown()
         {
+            pendingShot_ = false;
             buildPages();
             takeBaseline();
             refreshChanges();
@@ -529,15 +534,15 @@ namespace osui
                 {
                     ostheme::skinColour (b, juce::TextButton::buttonColourId,  osui::kAccentOsc.base);
                     ostheme::skinColour (b, juce::TextButton::buttonOnColourId, osui::kAccentOsc.base);
-                    ostheme::skinColour (b, juce::TextButton::textColourOffId,  osui::kHeadingText);
-                    ostheme::skinColour (b, juce::TextButton::textColourOnId,   osui::kHeadingText);
+                    b.setColour (juce::TextButton::textColourOffId, ostheme::captionOn (osui::kAccentOsc.base, osui::kHeadingText));
+                    b.setColour (juce::TextButton::textColourOnId, ostheme::captionOn (osui::kAccentOsc.base, osui::kHeadingText));
                 }
                 else
                 {
                     ostheme::skinColour (b, juce::TextButton::buttonColourId,  osui::kFieldBg);
                     ostheme::skinColour (b, juce::TextButton::buttonOnColourId, osui::kAccentOsc.base);
                     ostheme::skinColour (b, juce::TextButton::textColourOffId,  osui::kBodyText);
-                    ostheme::skinColour (b, juce::TextButton::textColourOnId,   osui::kHeadingText);
+                    b.setColour (juce::TextButton::textColourOnId, ostheme::captionOn (osui::kAccentOsc.base, osui::kHeadingText));
                 }
             };
 
@@ -990,9 +995,9 @@ namespace osui
                 auto r = pickedRow_;
                 const auto title = pickedTitle();
                 g.setColour (headT);
-                g.setFont (osui::labelFont (kFontHead).withExtraKerningFactor (0.02f));
-                const int tw = juce::roundToInt (
-                                   osui::labelFont (kFontHead).getStringWidthFloat (title)) + 2;
+                const auto font = osui::labelFont (kFontHead).withExtraKerningFactor (0.02f);
+                g.setFont (font);
+                const int tw = juce::roundToInt (std::ceil (font.getStringWidthFloat (title))) + 6;
                 g.drawText (title, r.removeFromLeft (std::min (r.getWidth(), tw)),
                             juce::Justification::centredLeft, false);
 
@@ -1088,16 +1093,6 @@ namespace osui
                 }
             }
 
-            if (chipRects_.empty())
-            {
-                g.setColour (offT);
-                g.setFont (osui::valueFont (kFontBody));
-                g.drawText ("click anywhere on the picture above",
-                            dockLeft_.withTrimmedTop (32).withHeight (24),
-                            juce::Justification::centredLeft, false);
-            }
-
-            // ---- this page's palette ----
             if (! palRects_.empty())
             {
                 g.setColour (offT);
@@ -1252,35 +1247,7 @@ namespace osui
                 {
                     g.setColour (offT);
                     g.setFont (osui::valueFont (kFontMeta));
-                    g.drawText ("nothing yet - every colour is the one the skin was loaded with",
-                                r.removeFromTop (18), juce::Justification::centredLeft, false);
-
-                    //  What the two scope buttons above the floor mean, in the
-                    //  flow under the answer. It used to be pinned 66 px above
-                    //  the dock's floor, which read as a caption floating in the
-                    //  middle of the column - and it was a position that moved
-                    //  the moment anything above it changed height. Only drawn
-                    //  while nothing has been changed: the first thing a person
-                    //  does with a skin is wonder whether a click repaints the
-                    //  window or the region, and by the time the list has rows
-                    //  in it that space belongs to the rows.
-                    const char* help[] =
-                    {
-                        "WHOLE paints it everywhere the window uses it; SECTION only on this region.",
-                        "Edits stay live while the panel is open; nothing reaches disk without SAVE."
-                    };
-                    for (const auto* line : help)
-                    {
-                        if (r.getHeight() < 16)
-                            break;
-                        //  Was 0.90 of offText (4.16:1). A hint that has been
-                        //  written out to explain the two buttons above it is
-                        //  not decoration; it takes the floor tier whole.
-                        g.setColour (offT);
-                        g.setFont (osui::valueFont (kFontMeta));
-                        g.drawFittedText (line, r.removeFromTop (16),
-                                          juce::Justification::centredLeft, 1, 0.85f);
-                    }
+                    g.drawText ("No changes", r.removeFromTop (18), juce::Justification::centredLeft, false);
                 }
                 else
                 {
@@ -1927,6 +1894,8 @@ namespace osui
             {
                 switch (key)
                 {
+                    case 26: case 'Z': case 'z': return stepHistory (mods.isShiftDown());
+                    case 25: case 'Y': case 'y': return stepHistory (true);
                     case 'S': case 's':
                         if (mods.isShiftDown())
                             saveAs();
@@ -2587,7 +2556,7 @@ namespace osui
         juce::String pickedTitle() const
         {
             if (picked_.empty())
-                return "nothing picked";
+                return "Pick a colour";
             if (picked_.size() == 1 && picked_[0] == (int) ostheme::ColorId::pageBg
                 && selectedRect_.isEmpty())
                 return "page background";
@@ -2597,7 +2566,7 @@ namespace osui
         juce::String pickedSubtitle() const
         {
             if (picked_.empty())
-                return "click anywhere on the picture above";
+                return {};
             const auto use = skinSlotUse (active_);
             juce::String s;
             const auto sep = juce::String ("  ") + dot() + "  ";
@@ -2686,21 +2655,84 @@ namespace osui
         // the table itself. Nothing else in this file touches either, so
         // "which of the two did that click go to" has exactly one answer, and
         // the section path is the only one that can ever set the sentinel.
+        struct ColourEdit
+        {
+            int slot;
+            ostheme::SectionId section;
+            juce::uint32 before, after;
+            double time;
+        };
+        std::vector<ColourEdit> undo_, redo_;
+
+        static juce::uint32 readSlot (int slot, ostheme::SectionId section)
+        {
+            return section == ostheme::SectionId::none
+                ? ostheme::table()[(std::size_t) slot].getARGB()
+                : ostheme::sections()[(std::size_t) section].colours[(std::size_t) slot];
+        }
+
+        static void writeSlot (const ColourEdit& edit, juce::uint32 value)
+        {
+            if (edit.section == ostheme::SectionId::none)
+                ostheme::table()[(std::size_t) edit.slot] = juce::Colour (value);
+            else
+                ostheme::sections()[(std::size_t) edit.section].colours[(std::size_t) edit.slot] = value;
+        }
+
+        bool stepHistory (bool redo)
+        {
+            auto& from = redo ? redo_ : undo_;
+            // Empty history must not fall through to synth undo.
+            if (from.empty() || closeConfirm_) return true;
+            auto edit = from.back();
+            if (historyName_ != ostheme::loadedName()
+                || readSlot (edit.slot, edit.section) != (redo ? edit.before : edit.after))
+            {
+                undo_.clear();
+                redo_.clear();
+                status_.setText ("Skin changed elsewhere. History cleared.", juce::dontSendNotification);
+                return true;
+            }
+            from.pop_back();
+            edit.time = -1;
+            (redo ? undo_ : redo_).push_back (edit);
+            writeSlot (edit, redo ? edit.after : edit.before);
+            picker_.setCurrentColour (valueOf (activeSlot()), juce::dontSendNotification);
+            edited();
+            return true;
+        }
+
+        void commitColour (juce::uint32 next, bool continuous)
+        {
+            const auto slot = activeSlot();
+            const auto before = readSlot (slot, range_);
+            if (before == next) return;
+            if (historyName_ != ostheme::loadedName())
+                takeBaseline();
+            const double now = juce::Time::getMillisecondCounterHiRes();
+            ColourEdit edit { slot, range_, before, next, continuous ? now : -1.0 };
+            if (continuous && redo_.empty() && ! undo_.empty())
+            {
+                const auto& last = undo_.back();
+                if (last.slot == slot && last.section == range_ && last.after == before
+                    && last.time >= 0 && now - last.time < 300.0)
+                {
+                    edit.before = last.before;
+                    undo_.pop_back();
+                }
+            }
+            redo_.clear();
+            if (undo_.size() >= 128) undo_.erase (undo_.begin());
+            if (edit.before != next) undo_.push_back (edit);
+            writeSlot (edit, next);
+            picker_.setCurrentColour (valueOf (slot), juce::dontSendNotification);
+            edited();
+        }
+
         void applyPickedColour()
         {
-            if (picked_.empty())
-                return;
-
-            const auto c = picker_.getCurrentColour();
-            const int slot = activeSlot();
-
-            if (range_ == ostheme::SectionId::none)
-                ostheme::table()[(std::size_t) slot] = c;
-            else
-                ostheme::sections()[(std::size_t) range_].colours[(std::size_t) slot]
-                    = (juce::uint32) c.getARGB();
-
-            edited();
+            if (! picked_.empty())
+                commitColour (picker_.getCurrentColour().getARGB(), true);
         }
 
         void copyCurrent()
@@ -2718,8 +2750,7 @@ namespace osui
         {
             if (! hasClip_ || picked_.empty())
                 return;
-            picker_.setCurrentColour (clip_, juce::dontSendNotification);
-            applyPickedColour();
+            commitColour (clip_.getARGB(), false);
         }
 
         //  Two different verbs that look alike, and the difference is the whole
@@ -2734,15 +2765,8 @@ namespace osui
             if (picked_.empty())
                 return;
 
-            const int slot = activeSlot();
-            if (range_ == ostheme::SectionId::none)
-                ostheme::table()[(std::size_t) slot]
-                    = ostheme::defaultTable()[(std::size_t) slot];
-            else
-                ostheme::sections()[(std::size_t) range_].colours[(std::size_t) slot] = 0;
-
-            picker_.setCurrentColour (valueOf (slot), juce::dontSendNotification);
-            edited();
+            commitColour (range_ == ostheme::SectionId::none
+                ? ostheme::defaultTable()[(std::size_t) activeSlot()].getARGB() : 0, false);
         }
 
         //  Every edit funnels through here: the editor walks the tree, the page
@@ -2755,12 +2779,9 @@ namespace osui
             if (onChanged != nullptr)
                 onChanged();
 
-            if (! allMode_ && page_ >= 0 && page_ < (int) pages_.size())
-                pages_[(std::size_t) page_].dirty = true;
+            for (auto& page : pages_) page.dirty = true;
 
-            pendingShot_ = true;
-            if (! isTimerRunning())
-                startTimer (kShotDelayMs);
+            schedulePreview();
 
             refreshChanges();
             refreshSkinColours();
@@ -2777,9 +2798,23 @@ namespace osui
             dumpTestState();
         }
 
+        void schedulePreview()
+        {
+            pendingShot_ = true;
+            // Accelerate the idle watcher once. Restarting on every picker
+            // event would postpone every preview until the drag ended.
+            if (! isTimerRunning() || getTimerInterval() > kShotDelayMs)
+                startTimer (kShotDelayMs);
+        }
+
         void timerCallback() override
         {
             stopTimer();
+            if (! isVisible())
+            {
+                pendingShot_ = false;
+                return;
+            }
 
             if (pendingShot_)
             {
@@ -2827,9 +2862,12 @@ namespace osui
             //  own or it sits there saying "nothing yet" over a skin it just
             //  watched change. Same timer as the shape watch, for the same
             //  reason: neither half of the skin belongs to this panel alone.
-            if (ostheme::table() != lastSeen_)
+            bool changed = historyName_ != ostheme::loadedName() || ostheme::table() != lastSeen_;
+            for (std::size_t i = 0; ! changed && i < lastSections_.size(); ++i)
+                changed = lastSections_[i] != ostheme::sections()[i].colours;
+            if (changed)
             {
-                lastSeen_ = ostheme::table();
+                if (historyName_ != ostheme::loadedName()) takeBaseline();
                 refreshChanges();
 
                 //  A colour that moved outside this panel moves the preview too.
@@ -2880,6 +2918,9 @@ namespace osui
 
         void takeBaseline()
         {
+            undo_.clear();
+            redo_.clear();
+            historyName_ = ostheme::loadedName();
             base_.table = ostheme::table();
             base_.sections = ostheme::sections();
         }
@@ -2906,6 +2947,8 @@ namespace osui
             //  what the next tick compares against, so a table that stops
             //  moving stops waking the panel.
             lastSeen_ = ostheme::table();
+            for (std::size_t i = 0; i < lastSections_.size(); ++i)
+                lastSections_[i] = ostheme::sections()[i].colours;
         }
 
         void jumpToChange (int i)
@@ -2948,46 +2991,32 @@ namespace osui
             return n.isNotEmpty() ? n : juce::String ("unsaved");
         }
 
-        //  SAVE writes the name in the box, or the name this window is already
-        //  wearing when the box is empty. SAVE AS is the same verb - the box is
-        //  how you say "a different one", and a separate mode would only be a
-        //  second way to type the same string.
-        //
-        //  Returns whether anything reached disk, because the close confirmation
-        //  is a chain: SAVE & CLOSE has to stop on the footer with the reason
-        //  ("name it in the box first") instead of closing over an unwritten
-        //  skin.
-        bool save()
+        bool save (bool asCopy = false)
         {
-            juce::String nm = name_.getText().trim();
-            if (nm.isEmpty())
+            auto nm = name_.getText().trim();
+            const bool useCurrent = nm.isEmpty() && ! asCopy;
+            if (useCurrent)
                 nm = ostheme::loadedName();
-            if (nm.isEmpty())
-            {
-                status_.setText ("name it in the box first", juce::dontSendNotification);
-                return false;
-            }
-
-            nm = juce::File::createLegalFileName (nm);
 
             juce::String detail;
-            const auto file = skinsDir.getChildFile (ostheme::skinFileName (nm));
-            if (! ostheme::writeFile (file, nm, {}, {}, detail))
+            const auto error = ostheme::saveCurrentSkin (skinsDir,
+                useCurrent ? ostheme::SaveIntent::current : ostheme::SaveIntent::copy, nm, detail);
+            if (error.isNotEmpty())
             {
-                status_.setText (detail, juce::dontSendNotification);
+                if (closeConfirm_)
+                    cancelClose();
+                status_.setText (error, juce::dontSendNotification);
+                name_.grabKeyboardFocus();
+                name_.selectAll();
                 return false;
             }
-
-            // The window is now wearing this file, so the loader's own name for
-            // it moves with the save - otherwise REVERT and the SKIN menu would
-            // still point at whatever was loaded before.
             osui::UiSettings::get().setThemeName (nm);
-            ostheme::loadedName_() = nm;
+            if (onSaved) onSaved();
             name_.setText ({}, juce::dontSendNotification);
 
             takeBaseline();
             refreshChanges();
-            status_.setText ("saved " + file.getFileName() + "   (" + detail + ")",
+            status_.setText ("Saved " + ostheme::skinFileName (nm),
                              juce::dontSendNotification);
 
             //  Ctrl+S while the close question is up answers it: nothing is
@@ -3004,7 +3033,7 @@ namespace osui
             return true;
         }
 
-        void saveAs() { save(); }
+        void saveAs() { save (true); }
 
         //  REVERT means "throw away what I did and go back to the file", not
         //  "go back to the table I happened to open with" - the latter would be
@@ -3013,7 +3042,12 @@ namespace osui
         void revert()
         {
             const auto r = ostheme::applyByName (currentName(), skinsDir);
-            status_.setText (r.ok ? ("reverted to " + r.name) : r.detail,
+            if (! r.ok)
+            {
+                status_.setText (r.detail, juce::dontSendNotification);
+                return; // Preserve the edit baseline when the file is unavailable.
+            }
+            status_.setText ("reverted to " + r.name,
                              juce::dontSendNotification);
 
             if (onChanged != nullptr)
@@ -3021,7 +3055,7 @@ namespace osui
 
             for (auto& pg : pages_)
                 pg.dirty = true;
-            shootCurrent();
+            schedulePreview();
 
             // the baseline moves with the file: a change list describing edits
             // that no longer exist is worse than no list
@@ -3047,7 +3081,7 @@ namespace osui
         //  closing loses is the *record*: the change list, and the ability to
         //  write the result to a file. That is still worth a question, because
         //  the alternative is a person re-deriving an hour of decisions from
-        //  memory, and the one thing this panel cannot offer is undo.
+        //  memory after the session history is cleared.
         //
         //  So: nothing changed -> close. Something changed -> the footer turns
         //  into the question. Never a modal, never a second window.
@@ -3287,7 +3321,9 @@ namespace osui
         juce::Colour  clip_ {};
         bool          hasClip_ = false;
 
+        juce::String historyName_;
         Baseline      base_ {};
+        std::array<decltype (ostheme::SectionOverride::colours), ostheme::kSectionCount> lastSections_ {};
         std::vector<Change> changes_;
         //  The table as of the last watch tick, so a change made from outside
         //  (the skin port, the AI) can be noticed without a notification path.

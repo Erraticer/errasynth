@@ -1136,9 +1136,7 @@ private:
             if (thinkingRunning)
                 return "thinking   " + n + " chars";
 
-            return "thought   " + n + " chars"
-                   + (thinkingOpen ? juce::String ("   click to hide")
-                                   : juce::String ("   click to show"));
+            return (thinkingOpen ? "Hide thought   " : "Show thought   ") + n + " chars";
         }
 
         // A hard question once produced 48,902 characters of thought, which is
@@ -2759,6 +2757,7 @@ private:
 };
 
 class AiPage : public juce::Component,
+               public ostheme::SkinAware,
                private juce::Thread,
                private juce::Timer,
                private juce::ComponentListener
@@ -2777,7 +2776,6 @@ public:
             ostheme::skinColour (*b, juce::TextButton::buttonColourId, osui::kFieldBg);
             ostheme::skinColour (*b, juce::TextButton::textColourOffId, osui::kHeadingText);
         }
-        ostheme::skinColour (outside_, juce::TextButton::textColourOffId, osui::kAccentVoice.base);
         inside_.onClick = [this] { setSettingsOpen (true); };
         inside_.setTooltip ("Use your own API endpoint, model and key to chat in ErraSynth");
         outside_.onClick = [this] { openAgent(); };
@@ -2831,7 +2829,6 @@ public:
         ostheme::skinColour (input_, juce::TextEditor::backgroundColourId, osui::kCardBg);
         ostheme::skinColour (input_, juce::TextEditor::textColourId, kBodyText);
         ostheme::skinColour (input_, juce::TextEditor::outlineColourId, kBorder);
-        input_.setTextToShowWhenEmpty ("ask the synth something...", kOffText);
         input_.onReturnKey = [this] { send(); };
 
         addAndMakeVisible (send_);
@@ -2959,14 +2956,10 @@ public:
             addAndMakeVisible (ed);
             ed->setMultiLine (false, false);
             ed->setFont (labelFont (13.0f));
-            ed->setColour (juce::TextEditor::backgroundColourId, osui::kFieldBg);
-            ed->setColour (juce::TextEditor::textColourId, kBodyText);
-            ed->setColour (juce::TextEditor::outlineColourId, kBorder);
+            ostheme::skinColour (*ed, juce::TextEditor::backgroundColourId, osui::kFieldBg);
+            ostheme::skinColour (*ed, juce::TextEditor::textColourId, kBodyText);
+            ostheme::skinColour (*ed, juce::TextEditor::outlineColourId, kBorder);
         }
-        endpointEditor_.setTextToShowWhenEmpty ("http://127.0.0.1:8080  (local / OpenAI-compatible)",
-                                                kOffText);
-        modelEditor_.setTextToShowWhenEmpty ("model name", kOffText);
-        keyEditor_.setTextToShowWhenEmpty ("api key (cloud only)", kOffText);
         keyEditor_.setPasswordCharacter (L'*');
 
         endpointEditor_.setText (UiSettings::get().aiEndpoint(), juce::dontSendNotification);
@@ -3004,14 +2997,11 @@ public:
             addAndMakeVisible (ed);
             ed->setMultiLine (false, false);
             ed->setFont (labelFont (13.0f));
-            ed->setColour (juce::TextEditor::backgroundColourId, osui::kFieldBg);
-            ed->setColour (juce::TextEditor::textColourId, kBodyText);
-            ed->setColour (juce::TextEditor::outlineColourId, kBorder);
+            ostheme::skinColour (*ed, juce::TextEditor::backgroundColourId, osui::kFieldBg);
+            ostheme::skinColour (*ed, juce::TextEditor::textColourId, kBodyText);
+            ostheme::skinColour (*ed, juce::TextEditor::outlineColourId, kBorder);
         }
-        genEndpointEditor_.setTextToShowWhenEmpty ("sound generation: endpoint (blank = off)",
-                                                   kOffText);
-        genModelEditor_.setTextToShowWhenEmpty ("model", kOffText);
-        genKeyEditor_.setTextToShowWhenEmpty ("api key (blank = off / local)", kOffText);
+        refreshSkinColours();
         genKeyEditor_.setPasswordCharacter (L'*');
 
         genEndpointEditor_.setText (UiSettings::get().genEndpoint(), juce::dontSendNotification);
@@ -3255,6 +3245,19 @@ public:
         refreshUndoBar();
 
         startTimerHz (15);
+    }
+
+    void refreshSkinColours() override
+    {
+        input_.setTextToShowWhenEmpty ("ask the synth something...", kOffText);
+        endpointEditor_.setTextToShowWhenEmpty ("http://127.0.0.1:8080  (local / OpenAI-compatible)",
+                                                kOffText);
+        modelEditor_.setTextToShowWhenEmpty ("model name", kOffText);
+        keyEditor_.setTextToShowWhenEmpty ("api key (cloud only)", kOffText);
+        genEndpointEditor_.setTextToShowWhenEmpty ("sound generation: endpoint (blank = off)",
+                                                   kOffText);
+        genModelEditor_.setTextToShowWhenEmpty ("model", kOffText);
+        genKeyEditor_.setTextToShowWhenEmpty ("api key (blank = off / local)", kOffText);
     }
 
     ~AiPage() override
@@ -3703,7 +3706,7 @@ public:
             e.label   = c.label;
             e.baseUrl = c.baseUrl;
             e.model   = c.model;
-            e.note    = "saved on this machine - right-click the list to forget it";
+            e.note    = "Saved locally. Right-click to remove.";
             entries.push_back (e);
         }
 

@@ -530,6 +530,58 @@ public:
                         + tickSlot + 2 * kMenuItemTextInset;
     }
 
+    void drawPopupMenuBackgroundWithOptions (juce::Graphics& g, int width, int height,
+                                             const juce::PopupMenu::Options&) override
+    {
+        g.fillAll (findColour (juce::PopupMenu::backgroundColourId));
+        g.setColour (oslaf::kHeadingText.withAlpha (0.22f));
+        g.drawRect (0, 0, width, height);
+    }
+
+    void drawPopupMenuItemWithOptions (juce::Graphics& g, const juce::Rectangle<int>& area,
+                                       bool highlighted, const juce::PopupMenu::Item& item,
+                                       const juce::PopupMenu::Options& options) override
+    {
+        // Keep JUCE's icon, shortcut, submenu and custom-colour layout intact.
+        if (item.isSectionHeader || item.customComponent || item.image || item.subMenu
+            || item.shortcutKeyDescription.isNotEmpty() || item.colour != juce::Colour())
+        {
+            juce::LookAndFeel_V4::drawPopupMenuItemWithOptions (g, area, highlighted, item, options);
+            return;
+        }
+        if (item.isSeparator)
+        {
+            g.setColour (oslaf::kHeadingText.withAlpha (0.15f));
+            g.drawHorizontalLine (area.getCentreY(), area.getX() + 8.0f, area.getRight() - 8.0f);
+            return;
+        }
+        const auto* owner = options.getTopLevelTargetComponent();
+        const auto accent = owner && owner->isColourSpecified (juce::ComboBox::arrowColourId)
+            ? owner->findColour (juce::ComboBox::arrowColourId) : juce::Colour (oslaf::kOsc);
+        const bool hot = highlighted && item.isEnabled;
+        if (hot || item.isTicked)
+        {
+            g.setColour (accent.withAlpha (hot ? 0.19f : 0.09f));
+            g.fillRoundedRectangle (area.toFloat().reduced (3.0f, 1.0f), 3.0f);
+        }
+        const float alpha = item.isEnabled ? 1.0f : 0.46f;
+        if (item.isTicked)
+        {
+            const float x = area.getX() + 8.0f, y = (float) area.getCentreY();
+            juce::Path check;
+            check.startNewSubPath (x, y);
+            check.lineTo (x + 2.5f, y + 2.5f);
+            check.lineTo (x + 7.5f, y - 3.0f);
+            g.setColour (ostheme::inkOn (oslaf::kWidgetBg, accent, alpha));
+            g.strokePath (check, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved,
+                                                       juce::PathStrokeType::rounded));
+        }
+        g.setColour (oslaf::kHeadingText.withAlpha (alpha));
+        g.setFont (getPopupMenuFont());
+        g.drawText (item.text, area.withTrimmedLeft (22).withTrimmedRight (8),
+                    juce::Justification::centredLeft, true);
+    }
+
     juce::Font getAlertWindowFont() override
     {
         return osui::uifont::font (12.0f);
@@ -860,68 +912,41 @@ public:
         return juce::jmax (96, labelWidth);
     }
 
-    void drawComboBox (juce::Graphics& g, int width, int height, bool,
-                       int, int, int, int, juce::ComboBox& box) override
+    static void selectorPlate (juce::Graphics& g, juce::Rectangle<float> box,
+                               juce::Colour accent, bool hot, float alpha = 1.0f)
     {
-        ostheme::SectionScope sectionScope (box);   // this paint's region (Theme.h)
-        const auto r = juce::Rectangle<float> (0.5f, 0.5f, (float) width - 1.0f, (float) height - 1.0f);
-        const bool hot = box.isEnabled() && box.isMouseOver();
-
-        if (osui::neu::on())
-        {
-            // Raised, and raised on purpose rather than by symmetry with the
-            // text fields: a combo is a thing you *press*, so it stands out of
-            // the surface, while a text field is a thing you type *into* and is
-            // a groove. Two readings for the two controls is the only place in
-            // this app where the pair can be told apart at a glance - the old
-            // drawing gave both the same 1px outline and neither state.
-            //
-            // It also matches the reference, which stands every dropdown out of
-            // the card it sits on ("Square", "Modern Saw", the LFO's Normal/8iG)
-            // and recesses nothing but the keys and the tabs.
-            //
-            // Hover moves the face toward the ink by one step (same currency as
-            // drawButtonBackground), so a dropdown answers the pointer the way
-            // the buttons next to it do.
-            auto fill = juce::Colour (box.findColour (juce::ComboBox::backgroundColourId));
-            if (hot)
-                fill = fill.interpolatedWith (juce::Colour (oslaf::kHeadingText), 0.07f);
-            osui::neu::raised (g, r.reduced (0.5f), 4.0f, fill, 0.55f);
-        }
-        else
-        {
-            auto bg = juce::Colour (box.findColour (juce::ComboBox::backgroundColourId));
-            if (hot)
-                bg = bg.interpolatedWith (juce::Colour (oslaf::kHeadingText), 0.06f);
-            g.setColour (bg);
-            g.fillRoundedRectangle (r, 5.0f);
-            g.setColour (box.findColour (juce::ComboBox::outlineColourId));
-            g.drawRoundedRectangle (r, 5.0f, 1.0f);
-        }
-
-        //  Nine from the right edge, not eleven. At eleven the triangle had a
-        //  measurable gap of its own to the rim, which made the box look wider
-        //  than it is - the same reason the text inset went to 6.
-        const float cx = (float) width - 9.0f;
-        const float cy = (float) height * 0.5f;
-        juce::Path arrow;
-        arrow.addTriangle (cx - 3.5f, cy - 2.0f, cx + 3.5f, cy - 2.0f, cx, cy + 2.4f);
-        g.setColour (box.findColour (juce::ComboBox::arrowColourId)
-                        .withAlpha (box.isEnabled() ? 0.9f : 0.35f));
-        g.fillPath (arrow);
+        const auto ink = juce::Colour (oslaf::kHeadingText);
+        const auto base = juce::Colour (oslaf::kWidgetBg).overlaidWith (ink.withAlpha (0.045f));
+        g.setColour ((hot ? base.overlaidWith (accent.withAlpha (0.13f)) : base).withMultipliedAlpha (alpha));
+        g.fillRoundedRectangle (box, 3.5f);
+        g.setColour ((hot ? accent.withAlpha (0.78f) : ink.withAlpha (0.18f)).withMultipliedAlpha (alpha));
+        g.drawRoundedRectangle (box.reduced (0.5f), 3.0f, 1.0f);
     }
 
-    // ------------------------------------------------------------------
-    //  Text editors. Neither of these was overridden, so every field in the
-    //  app - the AI page's seven, the preset name, the sample and wavetable
-    //  name boxes, every search box - was drawn by LookAndFeel_V4: a flat fill
-    //  and a one-pixel outline. That is a *border*, which is the single thing
-    //  this style is built without, and it showed worst on the AI page, whose
-    //  whole body is fields.
-    //
-    //  A field is a groove cut into whatever it is on. Like EngineView, this
-    //  class cannot know what that surface is, so it takes the fill it is given
-    //  - the editor's own backgroundColourId - and lets the rim do the work.
+    static void selectorCaret (juce::Graphics& g, float x, float y,
+                               juce::Colour accent, bool hot, float alpha = 1.0f)
+    {
+        juce::Path path;
+        path.startNewSubPath (x - 2.7f, y - 1.3f);
+        path.lineTo (x, y + 1.4f);
+        path.lineTo (x + 2.7f, y - 1.3f);
+        g.setColour ((hot ? accent : oslaf::kHeadingText.withAlpha (0.76f)).withMultipliedAlpha (alpha));
+        g.strokePath (path, juce::PathStrokeType (1.35f, juce::PathStrokeType::curved,
+                                                 juce::PathStrokeType::rounded));
+    }
+
+    void drawComboBox (juce::Graphics& g, int width, int height, bool down,
+                       int, int, int, int, juce::ComboBox& box) override
+    {
+        ostheme::SectionScope scope (box);
+        const bool hot = box.isEnabled() && (down || box.isMouseOver (true) || box.isPopupActive()
+                                              || box.hasKeyboardFocus (true));
+        const auto accent = box.findColour (juce::ComboBox::arrowColourId);
+        const float alpha = box.isEnabled() ? 1.0f : 0.48f;
+        selectorPlate (g, { 0, 0, (float) width, (float) height }, accent, hot, alpha);
+        selectorCaret (g, width - 8.0f, height * 0.5f, accent, hot, alpha);
+    }
+
     void fillTextEditorBackground (juce::Graphics& g, int width, int height,
                                    juce::TextEditor& ed) override
     {
