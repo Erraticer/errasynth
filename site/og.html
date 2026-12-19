@@ -18,7 +18,7 @@
 
      1200x630 is the size every platform crops from, and the 1.91:1 ratio is why
      this is composed separately instead of being a crop of shot-osc.webp
-     (1593x1094 is 1.46:1 -- cropping that to 1.91:1 decapitates the panel).
+     (2409x1600 is 1.51:1 -- cropping that to 1.91:1 decapitates the panel).
 
      Numbers come from build.py like everywhere else; nothing here is typed.
      =========================================================================== -->
@@ -98,24 +98,23 @@
   }
   .chip .n{font-family:var(--mono);color:var(--accent-ink);letter-spacing:.6px}
 
-  /* The screenshot sits on its own raised panel and bleeds past the right
-     edge, so it reads as "there is more window than the card shows" rather
-     than as a framed picture. */
+  /* Keep the entire oscillator panel within the share card. */
   .shot{
-    position:absolute;top:96px;left:660px;
-    width:660px;height:453px;
+    position:absolute;top:50%;left:640px;right:32px;
+    transform:translateY(-50%);
     border-radius:16px;
     overflow:hidden;
     box-shadow:18px 20px 44px rgba(45,56,74,.26), -10px -10px 26px rgba(255,255,255,.8);
     background:#fff;
   }
-  .shot img{display:block;width:100%;height:100%;object-fit:cover;object-position:22% 18%}
+  .shot img{display:block;width:100%;height:auto}
   /* A hairline of the page's own edge colour, so the panel reads as a window
      and not as a pasted rectangle. */
   .shot::after{
     content:"";position:absolute;inset:0;border-radius:16px;
     border:1px solid rgba(56,66,83,.16);pointer-events:none;
   }
+  .preview{position:absolute;top:510px;left:640px;right:32px;text-align:center;font-size:19px;color:#42566c}
 </style>
 </head>
 <body>
@@ -133,6 +132,7 @@
   </div>
 </div>
 
-<div class="shot"><img src="assets/shot-osc.webp" alt=""></div>
+<div class="shot"><img src="assets/shot-osc.webp?v=74744dd" alt=""></div>
+<div class="preview">0.4.14 界面预览 · 当前下载 0.4.13</div>
 </body>
 </html>

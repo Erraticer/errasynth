@@ -87,7 +87,7 @@
 <meta property="og:title" content="ErraSynth — 免费开源的合成器">
 <meta property="og:description" content="十个页面，855 个控制项可从本地 socket 寻址，本地音频转 MIDI，wasm 模块机架。GPLv3，Windows 与 macOS。">
 <meta property="og:url" content="https://errasynth.pages.dev/">
-<meta property="og:image" content="https://errasynth.pages.dev/assets/og.png">
+<meta property="og:image" content="https://errasynth.pages.dev/assets/og.png?v=74744dd">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="ErraSynth 分享卡：免费开源的合成器">
@@ -505,20 +505,12 @@ footer a:hover{color:var(--ink)}
 <div class="band"><div class="wrap">
   <div class="shot">
     <div class="frame">
-      <!-- Real capture of the built editor, OSC page, NeuLight skin -- the skin
-           this page is wearing. Shot at SIZE 150% and scaled to 2164 px, which
-           is 2x the 1082 the .frame hands it: the 75% shots this page used to
-           carry were 1196 wide, so a HiDPI screen had to stretch them by 1.5
-           and they read as soft. Regenerate with scripts/shoot-hero.py; the
-           recipe is in site/README.md. -->
-      <img src="assets/shot-osc.webp" width="2164" height="1437"
-           data-zh-alt="ErraSynth 编辑器在 OSC 页：三个振荡器带 wavetable 显示、两个滤波器、六个包络、八个 LFO、四个随机源、调制槽和 MIDI 键盘。"
-           alt="ErraSynth's editor on the OSC page: three oscillators with wavetable displays, two filters, six envelopes, eight LFOs, four random sources, modulation slots and a MIDI keyboard.">
+      <!-- Mist skin, live OSC capture with all three oscillators enabled. -->
+      <img src="assets/shot-osc.webp?v=74744dd" width="2409" height="1600"
+           data-zh-alt="ErraSynth 的 OSC 页中，三个振荡器均已开启，各自显示波表。右侧是滤波器，下方是调制源与键盘。"
+           alt="All three oscillators are on in ErraSynth, with their wavetables visible, filters on the right and modulation sources and keyboard below.">
     </div>
-    <!-- Do NOT hard-code a port number here. The server binds the first free port
-         from kDefaultPort (9765) upwards, so the number depends on how many
-         instances are already running. -->
-    <p class="cap" data-zh="OSC 页。窗口右上角显示的端口号就是控制接口。">The OSC page. The port shown at the top right of the window is the control interface.</p>
+    <p class="cap" data-zh="OSC · 0.4.14 界面预览。当前可下载版本为 0.4.13。">OSC · 0.4.14 preview. The current download is 0.4.13.</p>
   </div>
 </div></div>
 
@@ -596,11 +588,11 @@ footer a:hover{color:var(--ink)}
       </div>
     </div>
     <div class="pg">
-      <div class="shotbox"><img src="assets/pages/osc.webp" width="960" height="641" loading="lazy"
-        data-zh-alt="OSC 页：三个振荡器的波表显示与旋钮，右边是两个滤波器。"
-        alt="OSC page: three wavetable displays and their controls, with the two filters on the right."></div>
+      <div class="shotbox"><img src="assets/pages/osc.webp?v=74744dd" width="960" height="638" loading="lazy"
+        data-zh-alt="OSC 页：三个振荡器均已开启，显示波表与旋钮，右边是两个滤波器。"
+        alt="OSC page: three active oscillators with their wavetables and controls, with the two filters on the right."></div>
             <div class="body">
-        <span class="k">02 · OSC</span>
+        <span class="k" data-zh="02 · OSC · 0.4.14 预览">02 · OSC · 0.4.14 preview</span>
         <h3 data-zh="三个振荡器">Three oscillators</h3>
         <p data-zh="每个振荡器都有波表、morph、unison 和滤波器路由。">Each oscillator has wavetable, morph, unison and filter routing.</p>
       </div>
@@ -616,11 +608,11 @@ footer a:hover{color:var(--ink)}
       </div>
     </div>
     <div class="pg">
-      <div class="shotbox"><img src="assets/pages/fx.webp" width="960" height="641" loading="lazy"
-        data-zh-alt="FX 页：十块踏板排在一块板上，下面是选中踏板的参数与包络。"
-        alt="FX page: ten pedals on one board, with the selected pedal's parameters and envelopes below."></div>
+      <div class="shotbox"><img src="assets/pages/fx.webp?v=74744dd" width="960" height="638" loading="lazy"
+        data-zh-alt="FX 页：十块效果踏板均已开启，下方展开合唱参数与包络。"
+        alt="FX page: all ten pedals enabled, with chorus controls and envelopes below."></div>
             <div class="body">
-        <span class="k">04 · FX</span>
+        <span class="k" data-zh="04 · FX · 0.4.14 预览">04 · FX · 0.4.14 preview</span>
         <h3 data-zh="十块效果踏板">Ten pedals</h3>
         <p data-zh="chorus、compressor、delay、distortion、EQ、filter、flanger、phaser、reverb、shift，点一块就能调。">Chorus, compressor, delay, distortion, EQ, filter, flanger, phaser, reverb and shift; click a pedal to edit it.</p>
       </div>
@@ -725,12 +717,12 @@ footer a:hover{color:var(--ink)}
 
   <div class="shot" style="margin-top:clamp(32px,4vw,52px)">
     <div class="frame">
-      <img src="assets/shot-fx-product.webp" width="2164" height="1276"
-           data-zh-alt="ErraSynth FX 的独立版界面：只有 FX、MODULES、MATRIX、PRESETS 四页，十块踏板排在同一块板上。"
-           alt="ErraSynth FX running on its own: four tabs — FX, MODULES, MATRIX, PRESETS — with the ten pedals on one board.">
+      <img src="assets/shot-fx-product.webp?v=74744dd" width="2488" height="1467"
+           data-zh-alt="ErraSynth FX 的独立版界面：只有 FX、MODULES、MATRIX、PRESETS 四页，十块效果踏板均已开启。"
+           alt="ErraSynth FX running on its own: four tabs — FX, MODULES, MATRIX, PRESETS — with all ten pedals enabled.">
     </div>
-    <p class="cap" data-zh="ErraSynth FX 独立版。">
-      ErraSynth FX running standalone.</p>
+    <p class="cap" data-zh="ErraSynth FX 独立版 · 0.4.14 界面预览。当前可下载版本为 0.4.13。">
+      ErraSynth FX standalone · 0.4.14 preview. The current download is 0.4.13.</p>
   </div>
 </div></section>
 
@@ -836,12 +828,12 @@ positional arguments:
 
   <div class="shot" style="margin-top:clamp(32px,4vw,52px)">
     <div class="frame">
-      <img src="assets/shot-fx.png"
-           data-zh-alt="ErraSynth 编辑器在 FX 页：十块踏板，distortion 展开成详情面板，下面是包络、LFO、随机源和键盘。"
-           alt="ErraSynth's editor on the FX page: ten pedals, distortion expanded into a detail panel, with envelopes, LFOs, random sources and the keyboard below.">
+      <img src="assets/shot-fx.png?v=74744dd" width="2409" height="1600"
+           data-zh-alt="ErraSynth 编辑器在 FX 页：十块踏板均已开启，展开失真效果的详情面板，下面是包络、LFO、随机源和键盘。"
+           alt="ErraSynth's editor on the FX page: all ten pedals enabled, distortion expanded into a detail panel, with envelopes, LFOs, random sources and the keyboard below.">
     </div>
-    <p class="cap" data-zh="FX 页，distortion 展开成参数面板。">
-      The FX page, with distortion expanded.</p>
+    <p class="cap" data-zh="FX · 0.4.14 界面预览。十块踏板均已开启，当前展开失真参数。">
+      FX · 0.4.14 preview. All ten pedals are on, with the distortion controls open.</p>
   </div>
 </div></section>
 

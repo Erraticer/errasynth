@@ -149,7 +149,7 @@ def stage(root):
 
     # --- 3. assets, referenced ones only ------------------------------------
     refs = set(REF_RE.findall(html))
-    refs = {r for r in refs if not re.match(r"^[a-z]+://", r)}
+    refs = {r.partition("?")[0] for r in refs if not re.match(r"^[a-z]+://", r)}
 
     # og:image points at an absolute URL; take the path part and ship the file
     # it names.  A share card that 404s is worse than no card at all, because
@@ -161,7 +161,7 @@ def stage(root):
         m = re.match(r"^https://[^/]+(/.*)$", url)
         if not m:
             return fail(f"og:image is not an absolute https url: {url!r}")
-        og_rel = m.group(1).lstrip("/")
+        og_rel = m.group(1).partition("?")[0].lstrip("/")
         refs.add(og_rel)
 
     copied = []
