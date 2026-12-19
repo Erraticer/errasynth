@@ -962,12 +962,14 @@ ninja -C build ErraSynth_All    <span class="c"># standalone + VST3 + VST2</span
   <div class="note" id="release-notes">
     <h3 data-zh="{{VERSION}} 更新日志">{{VERSION}} release notes</h3>
     <ul class="ticks">
-      <li data-zh="在合成器 OSC 页双击波表，即可添加、复制或删除源组，也可以添加、复制、重排或删除链上的处理器。编辑器会保留至少一个源组。">
-        Double-click the wavetable on the instrument's OSC page to add, duplicate or remove source groups. You can also add, duplicate, reorder or remove modifiers in the chain. The editor protects the last source group.</li>
-      <li data-zh="选中处理器即可调节相位、窗函数、频域滤波、斜率限制、波形折叠或扭曲。滑杆松手后把更改应用到最近的关键帧，一次拖动可一步撤销。ALL KEYS 开关作用于该处理器的所有关键帧。">
-        Select a modifier to adjust phase, windowing, frequency-domain filtering, slew limiting, wave folding or wave warping. A slider applies to the nearest keyframe on release, and one undo reverts the whole drag. ALL KEYS switches apply across that modifier's keyframes.</li>
-      <li data-zh="若外部 Agent 在拖动时改写了波表，编辑器会丢弃过期的拖动值。FX 安装包也同步更新到 {{VERSION}}。">
-        If an external agent changes the wavetable mid-drag, the editor discards the stale slider value. The FX installer was also rebuilt for {{VERSION}}.</li>
+      <li data-zh="OSC 波表读数更清楚，点击 Edit 可打开波表编辑器。QUANT 用十二音键盘选择音高，随 GLOBAL SNAP 在相对半音和固定音名之间切换。">
+        The oscillator display makes the wavetable name easier to read. Click Edit to open the wavetable editor. QUANT uses a chromatic keyboard, with GLOBAL SNAP switching between relative semitones and fixed note names.</li>
+      <li data-zh="修正了 OSC 参数取整和宿主写入时的读数。调制深度可从旋钮环或参数条读取，再次拖入同一条路由会保留原设置。包络、LFO、随机源、宏、调制矩阵和演奏键盘也有易用性改进。">
+        OSC controls show rounded and host-written values more consistently. Modulation depth appears on knob rings and parameter strips, and dropping an existing route again preserves its settings. Envelopes, LFOs, random sources, macros, the matrix and the performance keyboard also received usability updates.</li>
+      <li data-zh="十个效果器更新了图形和控制点，选择、开关、MIX 和排序各有独立操作。EQ 显示当前模式，模式用不到的增益控件会变淡。">
+        All ten effects have updated graphics and controls, with separate actions for selection, bypass, mix and reordering. EQ shows the current mode and dims gain controls when that mode does not use them.</li>
+      <li data-zh="顶部 SKIN 菜单可选择新增的 Mist、Porcelain、Graphite，也可继续使用 NeuLight。安装时保留用户目录里的同名皮肤。">
+        Choose Mist, Porcelain, Graphite or NeuLight from the SKIN menu. Upgrading preserves same-named themes in your user folder.</li>
     </ul>
     <p data-zh="升级前请保存音色和工程，并关闭 DAW 和独立版。">Save your presets and projects and close the DAW and standalone app before upgrading.</p>
     <a href="{{RELEASE_URL}}" data-zh="查看完整发布说明">Read the full release notes</a>

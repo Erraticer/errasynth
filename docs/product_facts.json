@@ -11,14 +11,14 @@
   "product": {
     "name": "ErraSynth",
     "vendor": "Erraticer",
-    "version": "0.4.12",
+    "version": "0.4.13",
     "development_version": "0.4.13",
     "one_line": "基于 vital 引擎的软件合成器，能直接读 Serum 预设，每个参数都能从外部程序控制。",
     "category": "software synthesizer (VST3 / VST2 / AU / standalone)",
     "price": "free",
     "licence": "GPLv3",
     "stage": "public",
-    "distribution": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.12"
+    "distribution": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.13"
   },
 
   "platforms": {
@@ -96,7 +96,7 @@
 
   "pages": [
     { "index": 1, "name": "AI", "does": "接自己的 OpenAI 兼容端点；改参数、连调制、改皮肤、弹音符、生成音频" },
-    { "index": 2, "name": "OSC", "does": "三个 wavetable 振荡器；双击波表视图进入自研波表编辑器" },
+    { "index": 2, "name": "OSC", "does": "三个 wavetable 振荡器；双击波表视图或点击 Edit 进入自研波表编辑器" },
     { "index": 3, "name": "SAMPLE", "does": "采样层，波形视图与分区编辑" },
     { "index": 4, "name": "FX", "does": "十块踏板，点开各自的详情面板" },
     { "index": 5, "name": "MODULES", "does": "用户 wasm 模块机架，64 个槽" },
@@ -196,7 +196,7 @@
       "size_note": "四档窗口尺寸于 2026-10-24 加入 main"
     },
     "skins": {
-      "shipped": ["NeuLight（浅色新拟态）", "default（原始深色）"],
+      "shipped": ["NeuLight", "Mist", "Porcelain", "Graphite"],
       "format": "纯文本 .erratheme，59 个颜色槽",
       "ai_editable": true
     },
