@@ -962,14 +962,14 @@ ninja -C build ErraSynth_All    <span class="c"># standalone + VST3 + VST2</span
   <div class="note" id="release-notes">
     <h3 data-zh="{{VERSION}} 更新日志">{{VERSION}} release notes</h3>
     <ul class="ticks">
-      <li data-zh="每个振荡器现在可以单独开启 Frame Blend。默认关闭，适合普通波表的窄幅慢扫。启用频谱变形时会暂停帧混合，反相波形混合时可能相消。">
-        Frame Blend is off by default and can be enabled for each oscillator. It smooths slow sweeps over a narrow range on regular wavetables. Blending pauses during spectral morphing, and opposite-phase waveforms can cancel.</li>
-      <li data-zh="修复了普通波表振荡器在很高的音区可能引入截止线外谐波的问题。波表编辑器现在会显示调制后的位置。">
-        The wavetable oscillator now excludes harmonics above the cutoff at very high notes. The wavetable editor shows the position after modulation.</li>
-      <li data-zh="Agent 可以读写波表时间轴的末端位置 256，按振荡器查询和切换 Frame Blend，并在隔离渲染中试听候选波表后应用选中的结果。">
-        Agents can read and edit wavetable timeline endpoint 256, inspect and toggle Frame Blend per oscillator, and audition wavetable candidates in an isolated render before applying the selection.</li>
+      <li data-zh="在合成器 OSC 页双击波表，即可添加、复制或删除源组，也可以添加、复制、重排或删除链上的处理器。编辑器会保留至少一个源组。">
+        Double-click the wavetable on the instrument's OSC page to add, duplicate or remove source groups. You can also add, duplicate, reorder or remove modifiers in the chain. The editor protects the last source group.</li>
+      <li data-zh="选中处理器即可调节相位、窗函数、频域滤波、斜率限制、波形折叠或扭曲。滑杆松手后把更改应用到最近的关键帧，一次拖动可一步撤销。ALL KEYS 开关作用于该处理器的所有关键帧。">
+        Select a modifier to adjust phase, windowing, frequency-domain filtering, slew limiting, wave folding or wave warping. A slider applies to the nearest keyframe on release, and one undo reverts the whole drag. ALL KEYS switches apply across that modifier's keyframes.</li>
+      <li data-zh="若外部 Agent 在拖动时改写了波表，编辑器会丢弃过期的拖动值。FX 安装包也同步更新到 {{VERSION}}。">
+        If an external agent changes the wavetable mid-drag, the editor discards the stale slider value. The FX installer was also rebuilt for {{VERSION}}.</li>
     </ul>
-    <p data-zh="升级前请保存工程，并关闭 DAW 和独立版。">Save your projects and close your DAW and the standalone app before upgrading.</p>
+    <p data-zh="升级前请保存音色和工程，并关闭 DAW 和独立版。">Save your presets and projects and close the DAW and standalone app before upgrading.</p>
     <a href="{{RELEASE_URL}}" data-zh="查看完整发布说明">Read the full release notes</a>
   </div>
 

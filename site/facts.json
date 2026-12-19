@@ -2,7 +2,7 @@
   "_comment": "站点上出现的每个数字都从这里来。build.py 会把它与 scripts/_acceptance.py 里实际生效的断言交叉核对 —— 对不上就构建失败。",
 
   "product": "ErraSynth",
-  "version": "0.4.11",
+  "version": "0.4.12",
   "platforms": "Windows 10 / 11 · macOS (Intel / Apple Silicon)",
   "platforms_unavailable": "Linux",
   "formats": ["Standalone", "VST3", "VST2"],
@@ -19,27 +19,27 @@
   "_release_state_comment": "beta / source-open / public 三档，彼此独立，别合并：源码可见 ≠ 能公开下载（那由代码签名决定）≠ 允许被搜索引擎索引（那由 deploy.py --root 决定）。2026-12-13 白天进 source-open（公开仓 + tag v0.4.1 + 源码 Release，站点仍不出下载块）；当晚进 public —— 首页换成发布页、下载区直接指 GitHub Release 上的两个 exe、robots 改 Allow。**这一档的前提是三条同时成立**：仓库 public、Release 上有该版本的 exe、`installer_override` 与本文件 version 一致。签名仍未做，所以下载区保留了 SmartScreen / Gatekeeper 的两段说明，删不得。",
 
   "installer_override": {
-    "version": "0.4.11",
-    "commit": "253d706",
+    "version": "0.4.12",
+    "commit": "2ae4781",
     "fx": {
-      "name": "ErraSynth_FX_Setup_v0.4.11_253d706.exe",
+      "name": "ErraSynth_FX_Setup_v0.4.12_2ae4781.exe",
       "size": "23.6 MB",
-      "bytes": "24,729,440",
-      "md5": "0772014350901e895c993d3c4e5ded80"
+      "bytes": "24,734,543",
+      "md5": "20fad1338e27cdf5d7bdd8b3b687e44d"
     },
     "synth": {
-      "name": "ErraSynth_Setup_v0.4.11_253d706.exe",
+      "name": "ErraSynth_Setup_v0.4.12_2ae4781.exe",
       "size": "44.3 MB",
-      "bytes": "46,443,719",
-      "md5": "4d1f233cc70408900eef66228ae7526c"
+      "bytes": "46,470,995",
+      "md5": "1846e84117f663e67250017ee883fa26"
     }
   },
 
-  "release_tag": "v0.4.11",
+  "release_tag": "v0.4.12",
   "agent_bridge_version": "1.10.0",
   "source_assets": [
-    "errasynth-source-0.4.11.tar.gz",
-    "errasynth-vital-source-0.4.11.tar.gz"
+    "errasynth-source-0.4.12.tar.gz",
+    "errasynth-vital-source-0.4.12.tar.gz"
   ],
   "_release_tag_comment": "public 档的下载区把每个文件链到 GitHub Release 的资产上，不是链到仓库首页。Release 的 tag 必须与 version 对得上（build.py 会挡），资产名必须是 Release 上的真名 —— 那两个源码包由 scripts/pack-vital-source.sh 与 git archive 产出，命名规则是 errasynth-source-<ver>.tar.gz / errasynth-vital-source-<ver>.tar.gz，2026-12-13 按 api.github.com 的资产列表核过。发新版时这三处一起改：version、installer_override、release_tag + source_assets。",
 
