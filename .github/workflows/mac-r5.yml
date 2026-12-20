@@ -65,15 +65,16 @@ jobs:
           count = 0
           with open('build.log', errors='replace') as lines:
               for line in lines:
-                  if not re.search(r'(fatal error:| error:|CMake Error|undefined symbols|ld: |RuntimeError:|^Failed target:|^FAILED:|^curl:|^fatal:|^error:|^ninja:|^\w+Error:|^subprocess\.CalledProcessError:)', line, re.I):
+                  if not re.search(r'(fatal error:| error:|CMake Error|undefined symbols|^duplicate symbol|^\s+.*\.o[)\]]?\s*$|^\s+.*referenced from:|ld: |RuntimeError:|^Failed target:|^FAILED:|^curl:|^fatal:|^error:|^ninja:|^\w+Error:|^subprocess\.CalledProcessError:)', line, re.I):
                       continue
+                  line = re.sub(r'(?:/[^/\s]+)+/([^/\s]+\.a)\[\d+\]\(([^)]+\.o)\)', r'\1(\2)', line)
                   line = re.sub(r'/(?:Users|private|var)/[^\s]*?/((?:Source|JUCE|modules|vital/src|tools|scripts)/[^\s]+)', r'\1', line)
                   line = re.sub(r'(https?://|/Users/|/private/|/var/)[^\s]+', '<redacted>', line.strip())
                   if re.search(r'authorization|bearer|token|secret|password|keychain', line, re.I):
                       continue
                   print('diagnostic | ' + line[:240].replace('::', ': :'))
                   count += 1
-                  if count == 20:
+                  if count == 210:
                       break
           PY
             fi
