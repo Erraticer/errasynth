@@ -11,13 +11,13 @@ from pathlib import Path
 
 BASE = "f877c0d6b1e190b5e8f37360b784ccb8b6e3f45b"
 JUCE = "51a8a6d7aeae7326956d747737ccf1575e61e209"
-PATCH = "e8c678ee9bdacb9c9bbab8e35155220f19450ac2d7f5c1ef0e8cd7794d99bf0d"
+PATCH = "c1220c365a440b8ce457ab1fbd1ad128061453872ff41bf66d5c0ea2fc9763bc"
 VITAL = ("https://github.com/Erraticer/errasynth/releases/download/v0.4.15/errasynth-vital-source-0.4.15.tar.gz",
          9743863, "5dc413210b08af546e1b7ead03400aac5f99edd416eafc1c510e9647a6153434")
 ARM = ("https://github.com/bytecodealliance/wasmtime/releases/download/v49.0.1/wasmtime-v49.0.1-aarch64-macos-c-api.tar.xz",
        13008128, "5dd2eb69091572ff7d6cda38810dc63abd779e7de00025978541578931056de3")
 MODES = {"solo": [], "both": ["--fx"], "both-probes": ["--fx", "--probes"]}
-EXPECTED = "f2fbebf9037fa608515bf2cbaa0f0cce1895edc248cd5b4db6d35206a1ef0994"
+EXPECTED = "8071e385bd16c5c3695847d048b6586b0b5ef188c9fbe3ad8d8c6e7547f95097"
 
 
 def check(ok, reason):
@@ -115,12 +115,31 @@ def inspect(root, run, variant):
     import mac_build as mac
     products = ["ErraSynth"] if variant == "solo" else list(mac.PRODUCTS)
     formats = ["Standalone"] if variant == "solo" else list(mac.FORMATS)
+    class_ids = set()
     for product in products:
         for fmt in formats:
             name = mac.PRODUCTS[product][0] + "." + mac.FORMATS[fmt]
             bundle = run / "build" / (product + "_artefacts") / "Release" / fmt / name
             binary = mac.check_info(bundle, product, fmt, "0.4.15")
+            if fmt == "VST3":
+                cid = mac.vst3_audio_class(bundle)["CID"].upper()
+                check(cid not in class_ids, "instrument and effect share the same VST3 class")
+                class_ids.add(cid)
             check(subprocess.check_output(["lipo", "-archs", binary]).split() == [b"arm64"], "architecture")
+
+
+def set_frame(session, value):
+    session.set("osc_1_wave_frame", value)
+    check(abs(session.get("osc_1_wave_frame") - value) < 0.001, "OSC 1 test value was not applied")
+
+
+def reload_preset(session, path, expected):
+    set_frame(session, 193)
+    report = session.import_preset(str(path))
+    check(report.get("imported") is True and report.get("file") == path.name, "wrong preset imported")
+    for key in ("missing", "dropped", "ambiguous"):
+        check(report.get(key) == [], f"preset reload reported {key} resources")
+    check(abs(session.get("osc_1_wave_frame") - expected) < 0.001, "preset did not restore OSC 1")
 
 
 def test_standalone(root, staged, work, mark):
@@ -154,6 +173,13 @@ def test_standalone(root, staged, work, mark):
                       and hello["pluginKind"] == "instrument", "wrong standalone identity")
                 check(hello["controls"] == 855, f"unexpected control count {hello['controls']}")
                 print("checked: Standalone identity and 855 controls")
+                help_items = session.call(cmd="help")["commands"]
+                card = next(x["does"] for x in help_items if x.get("cmd") == "hello|info")
+                check("~/Library/ErraSynth/instances/" in card and "%APPDATA%" not in card, "Mac discovery hint")
+                mark("factory-themes")
+                skins = session.skin()["skins"]
+                check({"Mist", "Graphite", "NeuLight", "Porcelain"}.issubset(skins), "missing built-in skin")
+                print("checked: four factory skins listed")
                 mark("osc-read")
                 for osc in (1, 2, 3):
                     frame = session.wave_frame(osc, 0)
@@ -162,10 +188,26 @@ def test_standalone(root, staged, work, mark):
                 mark("unicode-save")
                 path = user / "CONTENT/Presets/第一组 测试.errasynth"
                 path.parent.mkdir(exist_ok=True)
+                set_frame(session, 37)
                 session.save_preset(str(path))
                 check(path.stat().st_size > 100, "saved preset")
-                session.import_preset(str(path))
+                reload_preset(session, path, 37)
                 print("checked: Unicode preset saved and reloaded")
+                mark("unicode-snapshot")
+                set_frame(session, 79)
+                snapshot = path.with_name(path.stem + " 02.errasynth")
+                session.save_preset(str(snapshot), snapshot=True)
+                check(snapshot.stat().st_size > 100, "saved snapshot")
+                digest = sha(snapshot)
+                try:
+                    session.save_preset(str(snapshot), snapshot=True)
+                except client.ErraSynthError as exc:
+                    check(exc.code == "ALREADY_EXISTS", "snapshot collision error")
+                else:
+                    raise RuntimeError("duplicate snapshot accepted")
+                check(sha(snapshot) == digest, "existing snapshot changed")
+                reload_preset(session, snapshot, 79)
+                print("checked: Unicode snapshot, same-name refusal, reload")
                 mark("app-audio")
                 for attempt in range(4):
                     try:
@@ -189,6 +231,28 @@ def test_standalone(root, staged, work, mark):
                     app.wait()
 
 
+def await_audio_units(products):
+    """Allow the disposable runner's AU registry to discover the finished bundles."""
+    import time
+    wanted = {(kind, code, "Erra") for _, _, kind, code, _ in products.values()}
+    for attempt in range(16):
+        scan = subprocess.run(["/usr/bin/auval", "-a"], capture_output=True, timeout=90)
+        found = {tuple(line.split()[:3]) for line in scan.stdout.decode("utf8", "replace").splitlines()}
+        if wanted <= found:
+            print("checked: both AU identities registered")
+            return
+        if attempt == 5:
+            # Only the current account on a new GitHub-hosted macOS VM.
+            check(os.environ.get("ERRA_RUNNER_KIND") == "github-hosted"
+                  and os.environ.get("GITHUB_ACTIONS") == "true", "hosted CI only")
+            user = subprocess.check_output(["id", "-un"], text=True).strip()
+            subprocess.run(["/usr/bin/killall", "-TERM", "-u", user, "AudioComponentRegistrar"],
+                           capture_output=True, timeout=15)
+        time.sleep(2)
+    # Keep auval -v as the decisive test even if the list format changes.
+    print("AU discovery missing:", sorted(wanted - found))
+
+
 def local_smoke(root, run, variant, mark):
     """No upload. Verify ad hoc staging, re-extract and recheck before use."""
     import mac_build as mac
@@ -206,12 +270,16 @@ def local_smoke(root, run, variant, mark):
             cmd("codesign", "--verify", "--strict", bundle)
             check(len(list((bundle / "Contents/Resources/Modules").rglob("*.wasm"))) >= 4,
                   "missing factory modules")
+    if all_products:
+        for sub in ("Components", "VST3"):
+            (Path.home() / "Library/Audio/Plug-Ins" / sub).mkdir(parents=True, exist_ok=True)
     app_failure = None
     try:
         test_standalone(root, staged, run, mark)
     except Exception as exc:
         app_failure = exc
-        print("FAIL Standalone check at", Path("phase").read_text(), type(exc).__name__)
+        failed_phase = Path("phase").read_text(encoding="ascii")
+        print("FAIL Standalone check at", failed_phase, type(exc).__name__)
     if all_products:
         mark("au-check")
         for product, (title, *_) in mac.PRODUCTS.items():
@@ -221,10 +289,17 @@ def local_smoke(root, run, variant, mark):
                 folder.mkdir(parents=True, exist_ok=True)
                 dest = folder / leaf
                 check(not dest.exists() and not dest.is_symlink(), "user plug-in already installed")
-                cmd("ditto", staged / leaf, dest)
+                # Move a complete bundle into the watched folder in one operation.
+                pending = folder.parent / ("ci-" + leaf)
+                check(not pending.exists() and not pending.is_symlink(), "unexpected staging path")
+                cmd("ditto", staged / leaf, pending)
+                pending.rename(dest)
+                os.utime(folder, None)
+        await_audio_units(mac.PRODUCTS)
         cmd("bash", root / "build-macos.sh", "--installed", staged, "--auval")
         print("checked: both AU validations and installed plug-in copies")
     if app_failure is not None:
+        mark(failed_phase)
         raise app_failure
 
 
@@ -248,6 +323,7 @@ def build(root, variant, mark):
         mark("probe-results")
         check(info["stages"]["probes"] == "passed", "probes failed or skipped")
         text = (run / "report/build.log").read_text(encoding="utf8", errors="replace")
+        check("P0 PASS - audio enters the effect chain" in text, "FX engine probe")
         check("PASS Mac beta update isolation" in text, "update isolation probe")
         check("PASS 4 factory modules x 3 sample rates x 3 block sizes" in text, "WASM probe")
     check(result.returncode == 0 and info["result"] == "passed", "build or probe failure")

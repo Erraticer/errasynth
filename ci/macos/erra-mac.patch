@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index f5343d7..7ad5512 100644
+index f5343d7..703368c 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -268,6 +268,14 @@ set(ERRA_APP_SOURCES
@@ -32,7 +32,22 @@ index f5343d7..7ad5512 100644
  if (NOT ERRA_GIT_COMMIT)
      set (ERRA_GIT_COMMIT "unknown")
  endif ()
-@@ -920,12 +936,25 @@ erra_add_engine_library(ErraSynthDsp "ErraSynthFilters;ErraSynthData"
+@@ -502,6 +518,14 @@ file(GLOB ERRA_SYNTH_RESOURCES
+     "${CMAKE_CURRENT_SOURCE_DIR}/resources/tunings/*"
+     "${CMAKE_CURRENT_SOURCE_DIR}/resources/skins/*")
+ 
++# macOS has no Windows installer to populate the optional factory skins.
++if(APPLE)
++    list(APPEND ERRA_SYNTH_RESOURCES
++        "${CMAKE_CURRENT_SOURCE_DIR}/installer/Skins/Graphite.erratheme"
++        "${CMAKE_CURRENT_SOURCE_DIR}/installer/Skins/Mist.erratheme"
++        "${CMAKE_CURRENT_SOURCE_DIR}/installer/Skins/Porcelain.erratheme")
++endif()
++
+ # ---- the AI agent's knowledge: its persona and the documents it can load ----
+ #
+ # Source/ai/prompts/system.md is the persona that goes in front of every request;
+@@ -920,12 +944,25 @@ erra_add_engine_library(ErraSynthDsp "ErraSynthFilters;ErraSynthData"
  # meet in one place.  lib.exe does not reject duplicate symbols, so both objects
  # are stored; which one the final link picks is decided by order, exactly as
  # before.  See landmine 2.
@@ -64,7 +79,7 @@ index f5343d7..7ad5512 100644
  
  # ---- ErraSynth FX: the P0 audio probe (opt-in, not a product) --------------
  # See _notes/docs/FX_PLUGIN_PLAN.md §4.  Two targets are added here and nothing that
-@@ -964,8 +993,9 @@ option(ERRA_FX_PLUGIN "Build the ErraSynth FX product (P1, in progress)" OFF)
+@@ -964,8 +1001,9 @@ option(ERRA_FX_PLUGIN "Build the ErraSynth FX product (P1, in progress)" OFF)
  # the archive is defined once so the two cannot drift apart.
  if(ERRA_FX_PROBE OR ERRA_FX_PLUGIN)
      erra_add_engine_library(ErraFxEngine
@@ -75,7 +90,7 @@ index f5343d7..7ad5512 100644
          ${ERRA_SYNTH_EFFECTS_ENGINE_SOURCES}
          Source/fx/FxEngineShim.cpp
          # This archive's common/ must construct *this* engine, so the effects
-@@ -1030,7 +1060,7 @@ if(ERRA_FX_PROBE)
+@@ -1030,7 +1068,7 @@ if(ERRA_FX_PROBE)
      # ErraFxEngine before ErraSynthEngine is the whole experiment - see above.
      target_link_libraries(ErraFxProbe PRIVATE
          ErraFxEngine
@@ -84,7 +99,7 @@ index f5343d7..7ad5512 100644
          ErraSynthDsp ErraSynthFilters ErraSynthProducers ErraSynthModulators ErraSynthData
          juce::juce_audio_utils juce::juce_audio_formats juce::juce_dsp
          juce::juce_gui_basics juce::juce_gui_extra juce::juce_opengl
-@@ -1231,7 +1261,7 @@ set(ERRA_TRANSCRIBE_MODEL  "${ERRA_TRANSCRIBE_MODELS}/basic_pitch.onnx")
+@@ -1231,7 +1269,7 @@ set(ERRA_TRANSCRIBE_MODEL  "${ERRA_TRANSCRIBE_MODELS}/basic_pitch.onnx")
  set(ERRA_ORT_BINARY        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/onnxruntime/lib/onnxruntime.dll")
  
  foreach (erra_format_target ErraSynth_Standalone ErraSynth_VST3 ErraSynth_VST)
@@ -93,7 +108,7 @@ index f5343d7..7ad5512 100644
          add_custom_command (TARGET ${erra_format_target} POST_BUILD
              COMMAND ${CMAKE_COMMAND} -E make_directory
                      "$<TARGET_FILE_DIR:${erra_format_target}>/models"
-@@ -1304,7 +1334,13 @@ if(ERRA_FX_PLUGIN)
+@@ -1304,7 +1342,13 @@ if(ERRA_FX_PLUGIN)
          list(APPEND ERRA_FX_FORMATS VST)
      endif()
  
@@ -107,7 +122,7 @@ index f5343d7..7ad5512 100644
          PRODUCT_NAME                "ErraSynth FX"
          COMPANY_NAME                "Erraticer"
          BUNDLE_ID                   "com.erraticer.errasynthfx"
-@@ -1321,6 +1357,9 @@ if(ERRA_FX_PLUGIN)
+@@ -1321,6 +1365,9 @@ if(ERRA_FX_PLUGIN)
          AU_MAIN_TYPE                kAudioUnitType_Effect
          ICON_BIG                    "${CMAKE_CURRENT_SOURCE_DIR}/resources/branding/ErraSynth.png")
  
@@ -117,7 +132,7 @@ index f5343d7..7ad5512 100644
      target_sources(ErraSynthFX PRIVATE
          ${ERRA_APP_SOURCES}
          # common/synth_gui_interface.cpp (inside ErraFxEngine) builds
-@@ -1448,6 +1487,10 @@ function(erra_processor_probe name source)
+@@ -1448,6 +1495,10 @@ function(erra_processor_probe name source)
  endfunction()
  erra_processor_probe(ErraReliabilityTest tools/reliability_test.cpp)
  erra_processor_probe(ErraOfflineProbe tools/offline_probe.cpp)
@@ -144,6 +159,95 @@ index f0fcfbb..b781241 100644
          o.importTraceTailKb    = opts.value ("importTraceTailKb", o.importTraceTailKb);
  
          o.logsPerFamily     = juce::jlimit (0, kMaxLogsPerFamily, o.logsPerFamily);
+diff --git a/Source/ControlServer_Introspect.cpp b/Source/ControlServer_Introspect.cpp
+index 83a2742..15309d8 100644
+--- a/Source/ControlServer_Introspect.cpp
++++ b/Source/ControlServer_Introspect.cpp
+@@ -92,7 +92,16 @@ juce::String ControlServer::handleIntrospect (const Json& request, const Json& e
+     {
+         Json b;
+         b["commands"] = Json::array({
+-            Json{{"cmd", "hello|info"}, {"args", "token"}, {"does", "identity, port, preset, control count. Every request on a socket must carry \"token\" - the value in this instance's discovery card (%APPDATA%/ErraSynth/instances/<pid>*.json) - until that connection has been let in once; tools/errasynth_client.py reads the card for you, and the in-process AI page does not need it"}},
++            Json{{"cmd", "hello|info"}, {"args", "token"}, {"does",
++               #if JUCE_MAC
++                "identity, port, preset, control count. Include the discovery card's token until the connection "
++                "is authenticated. The usual card location is ~/Library/ErraSynth/instances/<pid>*.json. "
++                "A sandboxed host may keep it in its own container. tools/errasynth_client.py reads the card "
++                "for you. The in-process AI page does not need it."
++               #else
++                "identity, port, preset, control count. Every request on a socket must carry \"token\" - the value in this instance's discovery card (%APPDATA%/ErraSynth/instances/<pid>*.json) - until that connection has been let in once; tools/errasynth_client.py reads the card for you, and the in-process AI page does not need it"
++               #endif
++            }},
+             Json{{"cmd", "list"}, {"args", "prefix? or prefixes[1..8]?"}, {"does", "every control with range/units/enum labels/current value"}},
+             Json{{"cmd", "get"}, {"args", "name | names[]"}, {"does", "read one or more"}},
+             Json{{"cmd", "readout"}, {"args", "name"}, {"does", "diagnose why a driven read differs from its slider: raw, readout state, driven value"}},
+@@ -112,7 +121,7 @@ juce::String ControlServer::handleIntrospect (const Json& request, const Json& e
+             Json{{"cmd", "preset"}, {"does", "current preset name"}},
+             Json{{"cmd", "settings"}, {"args", "flagImportGaps? | serumDir? | serum2Dir? | vitalDir? | contentDir? | generatedDir? | genEndpoint? | genModel? | genKey? | genMaxSeconds? | aiSettingsOpen? | themeName?"}, {"does", "read (and optionally set) the editor preferences in settings.json"}},
+             Json{{"cmd", "note"}, {"args", "action=on|off|allOff|chord|release, note, notes[], velocity, channel?"}, {"does", "play the built-in keyboard so you can audition; chord presses several notes at once; release lets go of every note still held from an earlier call and reports how many. There is no duration here: a hold is the caller's, so one that dies mid-hold is recovered with release or allOff"}},
+-            Json{{"cmd", "pattern"}, {"args", "action=get|set|clear|load|export, length?, swing?, notes[]?, data?, units?"}, {"does", "the piano roll's notes: read/replace/clear them, round-trip the serialised form, or export one pass as a .mid under MIDI\\; action=set takes units=steps (default, sixteenth notes) or units=ticks (96 per quarter, what get returns) - omitting units on set means steps, and passing 'beats' is treated as steps, not beats. length runs 1..1024 steps or 1..24576 ticks (64 bars) and defaults to 64 steps (4 bars), but when length is omitted the pattern grows to fit the last note; a pattern holds at most 2048 notes. The reply's droppedOver counts notes dropped for starting at or past the final length and droppedFull counts notes the capacity refused - neither is silent"}},
++            Json{{"cmd", "pattern"}, {"args", "action=get|set|clear|load|export, length?, swing?, notes[]?, data?, units?"}, {"does", "the piano roll's notes: read/replace/clear them, round-trip the serialised form, or export one pass as a .mid in the MIDI folder; action=set takes units=steps (default, sixteenth notes) or units=ticks (96 per quarter, what get returns) - omitting units on set means steps, and passing 'beats' is treated as steps, not beats. length runs 1..1024 steps or 1..24576 ticks (64 bars) and defaults to 64 steps (4 bars), but when length is omitted the pattern grows to fit the last note; a pattern holds at most 2048 notes. The reply's droppedOver counts notes dropped for starting at or past the final length and droppedFull counts notes the capacity refused - neither is silent"}},
+             Json{{"cmd", "transcribe"}, {"args", "path, bpm?, maxSeconds?, startSeconds?, clear?, mergeHarmonics?, requireOnset?, frameThreshold?, onsetThreshold?"}, {"does", "an audio file in, notes onto the piano roll: the only command that both reads a file from disk and writes the roll, and the slowest ordinary one because it decodes the whole file. clear (default true) replaces the roll first; bpm anchors the grid, maxSeconds caps how much source is decoded, startSeconds moves the read window. The reply counts what landed and carries a capped preview of the first notes. The decoder overrides exist for reproducing the official numbers, not for ordinary use"}},
+             Json{{"cmd", "diagnostics"}, {"args", "action=plan|collect|open, saveTo?, options{logsPerFamily, includeImportTrace, includeSettings, redactSecrets, includeInstanceCards, importTraceTailKb}"}, {"does", "what the SETTINGS page's SAVE BUNDLE does: plan lists every entry a bundle would carry (and writes nothing), collect writes it as a .zip, open reveals the log folder"}},
+             Json{{"cmd", "skin"}, {"args", "action=list|get|set|setMany|reset|save|load|style|setStyle, name, names[], value, values{}, author?, description?, key?"}, {"does", "the editor's 59 colour slots and the shape block: list returns every name with the colour it holds now, the skins this build can wear, the current style and the style keys with their ranges; set writes one live; setMany writes a map with one apply; reset returns the stock table; save writes a .erratheme and wears it; load picks one by name; style reads the shape alone; setStyle writes shape/radius/shadow/depth/lightBias/light/dark live (font is read only)"}},
+diff --git a/Source/ControlServer_Preset.cpp b/Source/ControlServer_Preset.cpp
+index e3b448f..a43b945 100644
+--- a/Source/ControlServer_Preset.cpp
++++ b/Source/ControlServer_Preset.cpp
+@@ -29,7 +29,11 @@
+ 
+ #include <algorithm>
+ #include <cmath>
+-#include <filesystem>
++#if JUCE_MAC
++ #include "MacPresetFiles.h"
++#else
++ #include <filesystem>
++#endif
+ #include <cstdlib>
+ #include <cstring>
+ 
+@@ -198,6 +202,16 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
+                 return fail ("snapshot capture failed or timed out");
+ 
+             // Publish complete, embedded state without replacing a racing writer.
++           #if JUCE_MAC
++            const int error = erraMac::preset::snapshot (file.getFullPathName().toStdString(),
++                                                          state.toRawUTF8(), state.getNumBytesAsUTF8());
++            if (error == EEXIST) return fail ("snapshot already exists. Choose a new name", "ALREADY_EXISTS");
++            if (error == EACCES || error == EPERM || error == EROFS)
++                return fail ("snapshot folder is read-only or access was denied. Choose a writable folder");
++            if (error == ENOSPC) return fail ("not enough disk space to save the snapshot");
++            if (error == ENOENT) return fail ("choose an existing folder for the snapshot");
++            if (error != 0) return fail ("cannot create a new snapshot safely. Try another folder or volume");
++           #else
+             juce::TemporaryFile temp (file);
+             if (! temp.getFile().replaceWithText (state))
+                 return fail ("cannot write snapshot temporary file");
+@@ -205,6 +219,7 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
+             std::filesystem::create_hard_link (temp.getFile().getFullPathName().toWideCharPointer(),
+                                                file.getFullPathName().toWideCharPointer(), ec);
+             if (ec) return fail ("snapshot needs a new file on a volume supporting hard links");
++           #endif
+             return reply (Json{{"saved", true}, {"snapshot", true},
+                                {"file", file.getFullPathName().toStdString()}}, envelope);
+         }
+diff --git a/Source/ControlServer_Skin.cpp b/Source/ControlServer_Skin.cpp
+index 908e63a..e802768 100644
+--- a/Source/ControlServer_Skin.cpp
++++ b/Source/ControlServer_Skin.cpp
+@@ -423,6 +423,11 @@ juce::String ControlServer::handleSkin (const Json& request, const Json& envelop
+         b["file"] = stock ? Json()
+                           : Json (skinsDir.getChildFile (ostheme::skinFileName (wearing))
+                                           .getFullPathName().toStdString());
++       #if JUCE_MAC
++        // Embedded themes, like Classic, have no user file to report.
++        if (! stock && ! skinsDir.getChildFile (ostheme::skinFileName (wearing)).existsAsFile())
++            b["file"] = Json();
++       #endif
+         b["dir"] = skinsDir.getFullPathName().toStdString();
+         b["windowOpen"] = editor != nullptr;
+         b["count"] = (int) slots.size();
 diff --git a/Source/MacContentPaths.h b/Source/MacContentPaths.h
 new file mode 100644
 index 0000000..6eb24fa
@@ -202,8 +306,75 @@ index 0000000..6eb24fa
 +        return absolute (input) && juce::File (input) == f;
 +    }
 +}
+diff --git a/Source/MacPresetFiles.h b/Source/MacPresetFiles.h
+new file mode 100644
+index 0000000..c2cc8b6
+--- /dev/null
++++ b/Source/MacPresetFiles.h
+@@ -0,0 +1,61 @@
++#pragma once
++
++// Included only on macOS. Native paths are JUCE UTF-8, never locale-converted.
++#include <cerrno>
++#include <fcntl.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string>
++#include <unistd.h>
++
++namespace erraMac::preset
++{
++    // Consume the descriptor, including on failure. Never retry close.
++    inline int writeAndClose (int fd, const void* data, size_t size)
++    {
++        auto p = static_cast<const char*> (data);
++        int error = 0;
++        while (size != 0)
++        {
++            const auto n = ::write (fd, p, size > 1048576 ? 1048576 : size);
++            if (n < 0 && errno == EINTR) continue;
++            if (n <= 0) { error = n < 0 ? errno : EIO; break; }
++            p += n;
++            size -= static_cast<size_t> (n);
++        }
++        if (::close (fd) != 0 && error == 0) error = errno;
++        return error;
++    }
++
++    inline bool writeNew (const char* path, const void* data, size_t size)
++    {
++        const int fd = ::open (path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
++        if (fd < 0) return false;
++        if (writeAndClose (fd, data, size) == 0) return true;
++        ::unlink (path);
++        return false;
++    }
++
++    // Publish a fully written snapshot without replacing even a racing writer.
++    // Keep the temporary name short and on the destination volume.
++    inline int snapshot (const std::string& path, const void* data, size_t size)
++    {
++        const auto slash = path.rfind ('/');
++        if (slash == std::string::npos || ! data || ! size) return EINVAL;
++        auto temp = path.substr (0, slash + 1) + ".erra-snapshot-XXXXXX";
++        const int fd = ::mkstemp (temp.data());
++        if (fd < 0) return errno;
++        int error = writeAndClose (fd, data, size);
++        if (error == 0)
++        {
++           #if defined (RENAME_EXCL)
++            if (::renamex_np (temp.c_str(), path.c_str(), RENAME_EXCL) == 0) return 0;
++            error = errno;
++            if (error == ENOTSUP || error == EOPNOTSUPP || error == EINVAL || error == ENOSYS)
++           #endif
++                error = ::link (temp.c_str(), path.c_str()) == 0 ? 0 : errno;
++        }
++        ::unlink (temp.c_str());
++        return error;
++    }
++}
 diff --git a/Source/PluginProcessor.cpp b/Source/PluginProcessor.cpp
-index 3dec6c0..a894be0 100644
+index 3dec6c0..5a78082 100644
 --- a/Source/PluginProcessor.cpp
 +++ b/Source/PluginProcessor.cpp
 @@ -1,4 +1,7 @@
@@ -276,7 +447,24 @@ index 3dec6c0..a894be0 100644
          {
              for (const char* sub : { "Presets", "Wavetables", "Samples", "Skins", "Modules", "Mascots" })
              {
-@@ -2924,15 +2946,13 @@ const juce::File& ErraSynthAudioProcessor::erraSynthFactoryModulesDir()
+@@ -2820,6 +2842,8 @@ const juce::File& ErraSynthAudioProcessor::erraSynthSkinsDir()
+     static juce::File dir;
+     const juce::File f = erraSynthContentDir().getChildFile ("Skins");
+ 
++    // Mac reads factory skins from BinaryData without upgrading user files.
++   #if ! JUCE_MAC
+     // Every skin path comes through here - the editor's bootstrap asks for the
+     // folder, and so does the SKIN menu - which makes it the one place that can
+     // guarantee the shipped example has had its chance to exist before anything
+@@ -2830,6 +2854,7 @@ const juce::File& ErraSynthAudioProcessor::erraSynthSkinsDir()
+     // once-only flag before it asks for this folder, so the inner call returns
+     // immediately and the outer call then finds `dir` already resolved.
+     ensureFactorySkin();
++   #endif
+ 
+     if (dir.getFullPathName() != f.getFullPathName())
+         dir = f;
+@@ -2924,15 +2949,13 @@ const juce::File& ErraSynthAudioProcessor::erraSynthFactoryModulesDir()
          // address used as on Windows - this function's own.
          //
          // Inside a VST3 bundle that file is Contents/MacOS/ErraSynth, so the
@@ -296,7 +484,7 @@ index 3dec6c0..a894be0 100644
  #endif
          return juce::File();
      }();
-@@ -2975,14 +2995,13 @@ const juce::File& ErraSynthAudioProcessor::erraSynthFactoryMascotsDir()
+@@ -2975,14 +2998,13 @@ const juce::File& ErraSynthAudioProcessor::erraSynthFactoryMascotsDir()
          }
  #elif JUCE_MAC
          // Inside a VST3 bundle that file is Contents/MacOS/ErraSynth, so this
@@ -315,7 +503,7 @@ index 3dec6c0..a894be0 100644
  #endif
          return juce::File();
      }();
-@@ -4258,7 +4277,11 @@ const juce::File& ErraSynthAudioProcessor::generatedAudioDir()
+@@ -4258,7 +4280,11 @@ const juce::File& ErraSynthAudioProcessor::generatedAudioDir()
  
      juce::File want;
      const juce::String typed = osui::UiSettings::get().generatedDir().trim();
@@ -328,6 +516,45 @@ index 3dec6c0..a894be0 100644
      {
          const juce::File candidate (typed);
          if (candidate.isDirectory() || candidate.getParentDirectory().isDirectory())
+diff --git a/Source/PresetAssetWriter.h b/Source/PresetAssetWriter.h
+index 8cc0ca7..bd8850b 100644
+--- a/Source/PresetAssetWriter.h
++++ b/Source/PresetAssetWriter.h
+@@ -6,6 +6,9 @@
+ #include <cstdio>
+ #include <cstring>
+ #include <vector>
++#if JUCE_MAC
++ #include "MacPresetFiles.h"
++#endif
+ 
+ namespace preset_assets
+ {
+@@ -109,16 +112,21 @@ private:
+     static bool writeNew (const juce::File& file, const void* data, size_t size)
+     {
+         const auto path = file.getFullPathName();
+-       #if JUCE_WINDOWS
++       #if JUCE_MAC
++        if (! erraMac::preset::writeNew (path.toRawUTF8(), data, size)) return false;
++        if (matches (file, data, size)) return true;
++       #else
++        #if JUCE_WINDOWS
+         std::FILE* stream = nullptr;
+         if (_wfopen_s (&stream, path.toWideCharPointer(), L"wbx") != 0) return false;
+-       #else
++        #else
+         auto* stream = std::fopen (path.toRawUTF8(), "wbx");
+-       #endif
++        #endif
+         if (! stream) return false;
+         const bool complete = std::fwrite (data, 1, size, stream) == size;
+         const bool closed = std::fclose (stream) == 0;
+         if (complete && closed && matches (file, data, size)) return true;
++       #endif
+         file.deleteFile();
+         return false;
+     }
 diff --git a/Source/Transcribe/BasicPitch.cpp b/Source/Transcribe/BasicPitch.cpp
 index 1d3fbad..312edc2 100644
 --- a/Source/Transcribe/BasicPitch.cpp
@@ -1115,6 +1342,77 @@ index 5d9bbc1..9d16fba 100644
      agent_.setVisible ((bool) onAgent);
      if (onAgent)
      {
+diff --git a/Source/ui/Theme.h b/Source/ui/Theme.h
+index 0857258..ac32f63 100644
+--- a/Source/ui/Theme.h
++++ b/Source/ui/Theme.h
+@@ -1,5 +1,8 @@
+ #pragma once
+ #include <juce_gui_basics/juce_gui_basics.h>
++#if JUCE_MAC
++ #include <BinaryData.h>
++#endif
+ #include <array>
+ #include <cmath>
+ #include <cstdint>
+@@ -1135,18 +1138,43 @@ namespace ostheme
+                                                  : page.brighter (0.06f);
+     }
+ 
++   #if JUCE_MAC
++    inline constexpr const char* macFactoryNames[] = { "Graphite", "Mist", "NeuLight", "Porcelain" };
++
++    inline juce::String macFactoryText (const juce::File& file)
++    {
++        for (const auto* name : macFactoryNames)
++            if (file.getFileName().equalsIgnoreCase (juce::String (name) + ".erratheme"))
++            {
++                int size = 0;
++                const auto key = juce::String (name) + "_erratheme";
++                if (const auto* bytes = BinaryData::getNamedResource (key.toRawUTF8(), size))
++                    return juce::String::fromUTF8 (bytes, size);
++            }
++        return {};
++    }
++   #endif
++
+     inline LoadResult loadFromFile (const juce::File& file)
+     {
+         LoadResult r;
+ 
+-        if (! file.existsAsFile())
++        const bool onDisk = file.existsAsFile();
++        juce::String text;
++        if (onDisk)
++            text = file.loadFileAsString();
++       #if JUCE_MAC
++        else
++            text = macFactoryText (file);
++       #endif
++        if (! onDisk && text.isEmpty())
+         {
+             r.ok = false;
+             r.detail = "skin not found: " + file.getFileName();
+             return r;
+         }
+ 
+-        const auto parsed = juce::JSON::parse (file.loadFileAsString());
++        const auto parsed = juce::JSON::parse (text);
+         auto* obj = parsed.getDynamicObject();
+         if (obj == nullptr)
+         {
+@@ -1301,6 +1329,11 @@ namespace ostheme
+             for (const auto& entry : juce::RangedDirectoryIterator (skinsDir, false, "*.erratheme"))
+                 found.add (entry.getFile().getFileNameWithoutExtension());
+ 
++       #if JUCE_MAC
++        // Keep a user's spelling and contents when a factory name is already on disk.
++        for (const auto* name : macFactoryNames)
++            found.addIfNotAlreadyThere (name, true);
++       #endif
+         found.sort (true);
+         for (const auto& f : found)
+             // A file that spells one of the stock table's names can never be
 diff --git a/Source/ui/UpdateCheck.cpp b/Source/ui/UpdateCheck.cpp
 index e2ec650..f08bc80 100644
 --- a/Source/ui/UpdateCheck.cpp
@@ -2697,10 +2995,10 @@ index 0000000..e0a1a17
 + #include "one_pole_filter.h"
 diff --git a/scripts/mac_build.py b/scripts/mac_build.py
 new file mode 100644
-index 0000000..763daa9
+index 0000000..cdf27e6
 --- /dev/null
 +++ b/scripts/mac_build.py
-@@ -0,0 +1,417 @@
+@@ -0,0 +1,424 @@
 +"""Offline-first validation and isolated macOS builds of the ErraSynth kit."""
 +import argparse
 +import hashlib
@@ -2841,6 +3139,17 @@ index 0000000..763daa9
 +    return result
 +
 +
++def vst3_audio_class(bundle):
++    data = (bundle / 'Contents/Resources/moduleinfo.json').read_text(encoding='utf-8-sig')
++    # Steinberg's moduleinfo writer may include trailing commas.
++    classes = json.loads(re.sub(r',\s*([}\]])', r'\1', data))['Classes']
++    audio = [c for c in classes if c['Category'] == 'Audio Module Class']
++    require(len(audio) == 1, 'Wrong VST3 audio class count')
++    require(re.fullmatch('[0-9A-Fa-f]{32}', audio[0]['CID']), 'Invalid VST3 CID')
++    require(int(audio[0]['CID'], 16) != 0, 'Null VST3 CID')
++    return audio[0]
++
++
 +def check_info(bundle, product, fmt, version):
 +    name, identifier, kind, code, category = PRODUCTS[product]
 +    info = plistlib.loads((bundle / 'Contents/Info.plist').read_bytes())
@@ -2857,14 +3166,10 @@ index 0000000..763daa9
 +    if fmt == 'Standalone' and product == 'ErraSynthFX':
 +        require(info.get('NSMicrophoneUsageDescription'), 'Missing FX audio input description')
 +    if fmt == 'VST3':
-+        data = (bundle / 'Contents/Resources/moduleinfo.json').read_text(encoding='utf-8-sig')
-+        # Steinberg's moduleinfo writer may include trailing commas.
-+        classes = json.loads(re.sub(r',\s*([}\]])', r'\1', data))['Classes']
-+        audio = [c for c in classes if c['Category'] == 'Audio Module Class']
-+        require(len(audio) == 1 and category in audio[0]['Sub Categories'], 'Wrong VST3 class')
-+        require(audio[0]['Name'] == name and audio[0]['Version'] == version, 'Wrong VST3 identity')
-+        require(re.fullmatch('[0-9A-Fa-f]{32}', audio[0]['CID']), 'Invalid VST3 CID')
-+        print('VST3 class', audio[0]['CID'], audio[0]['Sub Categories'])
++        audio = vst3_audio_class(bundle)
++        require(category in audio['Sub Categories'], 'Wrong VST3 class')
++        require(audio['Name'] == name and audio['Version'] == version, 'Wrong VST3 identity')
++        print('VST3 class', audio['CID'], audio['Sub Categories'])
 +    print(name, fmt, identifier, version, 'AU tuple' if fmt == 'AU' else '', (kind, code, 'Erra') if fmt == 'AU' else '')
 +    return bundle / 'Contents/MacOS' / info['CFBundleExecutable']
 +
@@ -3120,10 +3425,10 @@ index 0000000..763daa9
 +    main()
 diff --git a/scripts/mac_pack.py b/scripts/mac_pack.py
 new file mode 100644
-index 0000000..4bfdda4
+index 0000000..85926cd
 --- /dev/null
 +++ b/scripts/mac_pack.py
-@@ -0,0 +1,151 @@
+@@ -0,0 +1,159 @@
 +"""Create a private worktree kit; no index writes, no network and no binary runtime."""
 +import argparse
 +import hashlib
@@ -3154,7 +3459,13 @@ index 0000000..4bfdda4
 +    return sorted(set(p for p in names.split('\0') if p and (path / p).is_file()))
 +
 +
++FACTORY_SKINS = ('resources/skins/NeuLight.erratheme', 'installer/Skins/Graphite.erratheme',
++                 'installer/Skins/Mist.erratheme', 'installer/Skins/Porcelain.erratheme')
++
++
 +def include(path):
++    if path in FACTORY_SKINS:
++        return True
 +    if path in ['LICENSE', 'LICENSE-AGPL-3.0.txt', 'NOTICE.md', 'CMakeLists.txt', 'build-macos.sh',
 +                'pack-macos-source.sh', 'scripts/setup-vital.sh', 'docs/MACOS_BUILD.md',
 +                'docs/product_facts.json', 'docs/AGENT_QUICKSTART_ZH.md', 'docs/PRODUCT_BRIEF.md']:
@@ -3205,6 +3516,8 @@ index 0000000..4bfdda4
 +    version = re.search(r'project\(ErraSynth VERSION ([0-9.]+)\)', cmake)[1]
 +    for f in re.findall(r'\b(?:tools|Source)/[\w/]+\.(?:h|cpp|py)\b', cmake):
 +        require('opensynth/' + f in inputs, f)
++    for f in FACTORY_SKINS:
++        require('opensynth/' + f in inputs, 'Missing factory skin: ' + f)
 +    for f in ('Source/PresetAssetWriter.h', 'Source/Audio/ControlSnapshot.h', 'Source/VoiceCounts.h', 'tools/frame_probe.cpp',
 +              'tools/frame_reuse_test.py', 'resources/presets/Default.errasynth', 'resources/branding/ErraSynth.png'):
 +        require('opensynth/' + f in inputs, f)

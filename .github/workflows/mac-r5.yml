@@ -63,7 +63,7 @@ jobs:
             [[ "$phase" =~ ^[a-z-]+$ ]] || phase=unknown
             printf 'scope=%s stage=%s exit=%d\n' "$VARIANT" "$phase" "$rc" | tee -a "$GITHUB_STEP_SUMMARY"
             if [ -f build.log ]; then
-              grep -E '^(PASS |AU VALIDATION SUCCEEDED|checked: )' build.log | cut -c 1-150 | tee -a "$GITHUB_STEP_SUMMARY" || true
+              grep -E '^(VST3 class [A-Fa-f0-9]{32} |PASS |P0 PASS |AU VALIDATION SUCCEEDED|checked: )' build.log | cut -c 1-150 | tee -a "$GITHUB_STEP_SUMMARY" || true
             fi
             if [ "$rc" != 0 ] && [ -f build.log ]; then
               python3 -I -B - <<'PY'
@@ -71,7 +71,7 @@ jobs:
           count = 0
           with open('build.log', errors='replace') as lines:
               for line in lines:
-                  if not re.search(r'(fatal error:| error:|CMake Error|undefined symbols|^duplicate symbol|^\s+.*\.o[)\]]?\s*$|^\s+.*referenced from:|ld: |RuntimeError:|^Failed target:|^FAILED:|^FAIL[ :]|^Exception:|^AssertionError|ErraSynthError|^AU Validation|^ERROR:|^JUCE Assertion|^curl:|^fatal:|^error:|^ninja:|^\w+Error:|^subprocess\.CalledProcessError:)', line, re.I):
+                  if not re.search(r'(fatal error:| error:|CMake Error|undefined symbols|^duplicate symbol|^\s+.*\.o[)\]]?\s*$|^\s+.*referenced from:|ld: |RuntimeError:|^Failed target:|^FAILED:|^FAIL[ :]|^P0 FAILED|^Exception:|^AssertionError|ErraSynthError|^AU Validation|^AU discovery missing:|^ERROR |^FATAL |^Validation Result|^ERROR:|^JUCE Assertion|^curl:|^fatal:|^error:|^ninja:|^\w+Error:|^subprocess\.CalledProcessError:)', line, re.I):
                       continue
                   line = re.sub(r'(?:/[^/\s]+)+/([^/\s]+\.a)\[\d+\]\(([^)]+\.o)\)', r'\1(\2)', line)
                   line = re.sub(r'/(?:Users|private|var)/[^\s]*?/((?:Source|JUCE|modules|vital/src|tools|scripts)/[^\s]+)', r'\1', line)
@@ -91,6 +91,27 @@ jobs:
           for file in smoke.py erra-mac.patch; do
             curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 90 --retry 3 --retry-all-errors "$base/$file" -o "$file"
           done
-          printf '%s  smoke.py\n' '43e4da89fb6daeda010ef5846ef958d25dfb9dcd5e9d7ce3be532544badc7858' | shasum -a 256 -c -
-          printf '%s  erra-mac.patch\n' 'e8c678ee9bdacb9c9bbab8e35155220f19450ac2d7f5c1ef0e8cd7794d99bf0d' | shasum -a 256 -c -
+          printf '%s  smoke.py\n' 'a60c0dc2b5fdff45043ab93b9c625dbd6f5491581aa4dfb513ab118be594687a' | shasum -a 256 -c -
+          printf '%s  erra-mac.patch\n' 'c1220c365a440b8ce457ab1fbd1ad128061453872ff41bf66d5c0ea2fc9763bc' | shasum -a 256 -c -
           python3 -I -B -u smoke.py > build.log 2>&1
+          if [[ "$VARIANT" == both-probes ]]; then
+            set -- ErraSynth-Mac/runs/mac-*/internal.zip
+            [[ $# == 1 && -s "$1" ]]
+            digest=$(shasum -a 256 "$1" | cut -d ' ' -f1)
+            printf 'verified internal zip SHA256=%s\n' "$digest" | tee -a "$GITHUB_STEP_SUMMARY"
+            # Reader access to CI logs/artifacts does not imply access to internal test builds.
+            # Only the temporary recipient certificate is present on this runner.
+            python3 -I -c "import base64; open('recipient.pem','xb').write(base64.b64decode('LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUVRVENDQXFtZ0F3SUJBZ0lVTVdzY01HTnJxVzhKN3RWR29VcG11TDNtcDlrd0RRWUpLb1pJaHZjTkFRRUwKQlFBd01ERXVNQ3dHQTFVRUF3d2xSWEp5WVZONWJuUm9JR0Z5YlRZMElIUmxjM1FnWW5WdVpHeGxJSEpsWTJsdwphV1Z1ZERBZUZ3MHlOakV5TWpBd09EVTFNekZhRncweU56QXhNRE13T0RVMU16RmFNREF4TGpBc0JnTlZCQU1NCkpVVnljbUZUZVc1MGFDQmhjbTAyTkNCMFpYTjBJR0oxYm1Sc1pTQnlaV05wY0dsbGJuUXdnZ0dpTUEwR0NTcUcKU0liM0RRRUJBUVVBQTRJQmp3QXdnZ0dLQW9JQmdRRGpiZkxHRzlSYjVyTkN2bjI2ZWxUeFQ0b0VzSGJYU2FwTApzd2dHNkhaNGJ2d2ltR24wa0F5czBlOE1vNTdmNzY3eEFTWVNJV2JzM1Q1Zm9Dc1RGaFNqYW81SW85dDk4WHFyCjhyT2RnMzZaeFFJVGI4TElzZjY2YmY3S1ZUUmtpbVNRc1JhTlRkdjdIYXRvSlV5N05kb2d5Q3JMcnF2M2RUK0IKUmtPSm5lekxka0Y2L1NUOCswQzlqSEdha29xci9PWUw0K1dZZldOY3hCczZiRDdzS0xWNTkrRDRPY0lvdWZUSAo5Z0lmd3VIMFkzQWJRaU1YZ3FoZ2ZwcUtMWXRtNjYwNGs3YjVFcmdzTm1PUVowT2tjVEJ3OXJKUjJHNlhHU2t1CkJiUW95WUlpNS9ZcDQ2TGJRN1BvU1MxVHRCb3BXSDQxOFRyL2V2WDRHRzZWNW52V1hmUTdXZ2k1cDhCRDBzVk8KR1dWejRFaHdBQ1FvOGppTXZPTUFmOCsvU3gydlloWUs0cVExdlBlbjhqOVNtUDR5Mkp4emZNcUs2RkF3UHU1SwpSTnducjE3c0NYdTZSdUNzYUh5ZEZJa3BudHRuS2M5aG9BOUw4akp4VnZMSEdqYzFNSkFRTWhRcFJsZGRuZWxIClF4SGxZRSs1TTVzUXRpUFEwVUIveE9aWDhVbG5CdUVDQXdFQUFhTlRNRkV3SFFZRFZSME9CQllFRk1tMDRXS0YKMnBlWHhJbGQrVEFqS1pOZkkyTm1NQjhHQTFVZEl3UVlNQmFBRk1tMDRXS0YycGVYeElsZCtUQWpLWk5mSTJObQpNQThHQTFVZEV3RUIvd1FGTUFNQkFmOHdEUVlKS29aSWh2Y05BUUVMQlFBRGdnR0JBS2dqazAvajlacExacERFClFmblBDT3dvQ1cvWmhKeUt4cGxYcUlvRFdBa2Q5SEc5UjdNaU82V0ZONFhwdWJsSjFsYzBRUEIwYy94UkJjOGMKY05iOG1xb1NuRlJaNFVRdmNkamFrelNuU3dQbUV0ZE9xWXk4bHkreUczbXFoS3E0VUhCdjVTdWJ1YWNsOWhxZQpTYVRYZ01TV2M1dlhwTjg1R2hNYlA4RWZLamVJOE5vSHZYWTltaDJiTlllWTF6dXdUTGJOOWpiYTVKSzd2d0t2Ck55M1M1ek1aV0tIUUpXaDV4K1VaektKUS9iSTZZQTg5eHZ2cThLaFJITHBwUERXQjYwREdjaDRPRHpkTHhHYzcKN2F4ZTFzR0FIZnpBU2pFRGxIMGNOVE5XK2srV2tTdVhCUG50cTdPb09uaDRYZ09MUlBWbDVnN05NT2N6WnJIZgpkMmR0bHJPWVJPMlA5cE8yOGUzSDQ2M0JoK3pub3IwMkVQcmFCRTVmTVZLQWIzSnNzL01TallVeENsMHVLYTdwCmcvRW5NdmZiOTdFUGVsRnFkZkpScFgxVnhsNFFGa2t0ckNwNjZ5amFLUlpCSWplTS93blZBZ0pMaUh6eXNZQXgKVFVNMDVndi9tVWVEQnhnaEtUWWs0Q2hxRzRZbHdHUXJCYkNIYjhBOHNxTlNnd3dCMnc9PQotLS0tLUVORCBDRVJUSUZJQ0FURS0tLS0tCg=='))"
+            ssl="$(brew --prefix openssl@3)/bin/openssl"
+            "$ssl" x509 -in recipient.pem -checkend 0 -noout
+            "$ssl" cms -encrypt -binary -aes256 -outform DER -in "$1" -out "$RUNNER_TEMP/arm64.cms" recipient.pem
+          fi
+      - name: Retain encrypted internal build for one day
+        if: success() && env.VARIANT == 'both-probes'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: internal-arm64-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/arm64.cms
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
