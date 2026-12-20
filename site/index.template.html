@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{PRODUCT}} · Open-source wavetable synthesizer</title>
-<meta name="description" content="Shape wavetables, build an effects chain and control {{CONTROLS}} parameters from scripts or AI. Free for Windows." data-zh-content="免费开源的波表合成器，内置十种效果器。用脚本或 AI 控制 {{CONTROLS}} 个参数。">
+<meta name="description" content="Shape wavetables, build an effects chain and control {{CONTROLS}} parameters from scripts or AI. For Windows and Apple Silicon Macs (beta)." data-zh-content="免费开源的波表合成器，内置十种效果器。用脚本或 AI 控制 {{CONTROLS}} 个参数。">
 <link rel="canonical" href="{{SITE_URL}}/">
 <link rel="icon" href="assets/favicon.ico">
 <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
@@ -16,8 +16,8 @@
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="stylesheet" href="assets/studio.css?v=415b">
-<script defer src="assets/studio.js?v=415b"></script>
+<link rel="stylesheet" href="assets/studio.css?v=415c">
+<script defer src="assets/studio.js?v=415c"></script>
 </head>
 <body id="top">
 <header><div class="wrap bar">
@@ -41,7 +41,10 @@
       <p data-zh="三个波表振荡器，十种效果器。亲手调音，或用 AI 和脚本控制 {{CONTROLS}} 个参数。">Three wavetable oscillators. Ten effects. Control {{CONTROLS}} parameters by hand, with scripts or with AI.</p>
       <div class="actions"><a class="primary" href="#download"><span data-zh="免费下载">Free download</span> <span aria-hidden="true">↓</span></a>
       <a class="more" href="#pages" data-zh="探索功能 ↘">Explore ↘</a></div>
-      <div class="meta">v{{VERSION}} · Windows x64 · VST3 / VST2 / Standalone</div>
+      <div class="meta" id="platform-tabs" aria-label="Downloads / 下载平台">
+        <a href="#windows" id="tab-windows" aria-controls="windows">Windows x64 · v{{VERSION}}</a>
+        <a class="mac-link" href="#macos" id="tab-macos" aria-controls="macos" data-zh="macOS 实验版 ↘">macOS beta ↘</a>
+      </div>
     </div>
     <figure>
       <button class="zoom"><img fetchpriority="high" src="assets/shot-osc.webp?v=ui415a" width="2409" height="1600" alt="Three active oscillators" data-zh-alt="三个振荡器均已开启"></button>
@@ -148,78 +151,103 @@
   </div>
 </section>
 <section id="download" class="wrap">
-  <div class="heading"><h2 data-zh="免费下载">Free download</h2><span class="eyebrow">v{{VERSION}} · Windows x64</span></div>
-  <aside id="mac-beta" aria-labelledby="mac-invite">
-    <div>
-      <h3 id="mac-invite" data-zh="Apple Silicon Mac 内测招募">Join the Apple Silicon Mac beta</h3>
-      <p data-zh="小范围测试安装、首次发声和宿主兼容性。仅限受邀内测，暂无公开 Mac 下载。">Test installation, first playback and DAW compatibility. Invite only. No public Mac download.</p>
-      <p data-zh="加入 QQ 群，发送「Mac 内测」、芯片型号和 macOS 版本即可报名。">To apply, post “Mac beta”, your chip model and macOS version in the QQ group.</p>
+  <div class="heading">
+    <h2 data-zh="免费下载">Free download</h2>
+    <div class="platform" hidden>
+      <label for="platform" data-zh="选择平台">Platform</label>
+      <select id="platform" aria-controls="windows macos">
+        <option value="windows" data-zh="Windows · 正式版">Windows · Stable</option>
+        <option value="macos" data-zh="macOS · Apple Silicon 实验版">macOS · Apple Silicon Beta</option>
+      </select>
     </div>
-    <div class="signup">
-      <span><span data-zh="QQ 群">QQ group</span> <b class="num">{{QQ_GROUP}}</b></span>
-      <button hidden data-copy="{{QQ_GROUP}}">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v9a1 1 0 0 0 1 1h1"/></svg>
-        <span data-zh="复制群号">Copy group number</span>
-        <span class="copied" aria-live="polite" data-zh="已复制">Copied</span>
-      </button>
+  </div>
+  <noscript><p><a href="#windows">Windows</a> · <a href="#macos">macOS · Apple Silicon Beta</a></p></noscript>
+  <section id="windows" aria-labelledby="win-version">
+    <div class="win-tools">
+      <span class="eyebrow" id="win-version">v{{VERSION}} · Windows x64</span>
+      <div class="channel" hidden>
+        <label for="channel" data-zh="下载渠道">Download from</label>
+        <select id="channel">
+          <option value="github" data-zh="GitHub 直连">GitHub</option>
+          <option value="mirror" data-zh="第三方中转">Third-party mirror</option>
+        </select>
+      </div>
     </div>
-  </aside>
-  <div class="channel" hidden>
-    <label for="channel" data-zh="Windows 下载渠道">Windows downloads</label>
-    <select id="channel">
-      <option value="github" data-zh="GitHub 直连">GitHub</option>
-      <option value="mirror" data-zh="第三方中转">Third-party mirror</option>
-    </select>
-  </div>
-  <div class="packages">
-    <article>
-      <svg viewBox="0 0 40 40" aria-hidden="true"><path d="M3 16v8m6-15v22m7-28v34m7-24v14m7-20v26m7-17v8"/></svg>
-      <h3>{{PRODUCT}}</h3>
-      <p data-zh="波表合成器，含 Agent Bridge {{AGENT_BRIDGE_VERSION}}">Wavetable synth with Agent Bridge {{AGENT_BRIDGE_VERSION}}</p>
-      <a class="primary" href="{{SYNTH_URL}}" data-href-en="{{SYNTH_URL}}" data-href-zh="{{SYNTH_URL_CN}}" data-zh="下载合成器 · {{INSTALLER_SIZE}} ↓">Download synth · {{INSTALLER_SIZE}} ↓</a>
-    </article>
-    <article id="fx-download">
-      <svg viewBox="0 0 40 40" aria-hidden="true"><path d="M6 4v13m0 8v11M20 4v4m0 8v20M34 4v19m0 8v5"/><circle cx="6" cy="21" r="4"/><circle cx="20" cy="12" r="4"/><circle cx="34" cy="27" r="4"/></svg>
-      <h3>{{PRODUCT}} FX</h3>
-      <p data-zh="独立安装的效果器，可直接插入音轨">A separate effects processor for your tracks</p>
-      <a class="primary" href="{{FX_URL}}" data-href-en="{{FX_URL}}" data-href-zh="{{FX_URL_CN}}" data-zh="下载效果器 · {{FX_INSTALLER_SIZE}} ↓">Download FX · {{FX_INSTALLER_SIZE}} ↓</a>
-    </article>
-  </div>
-  <div class="safety">
-    <span data-zh="两个安装包均未签名，Windows 可能提示无法验证发布者。请核对">Both installers are unsigned. Windows may show an unknown publisher warning. Check</span>
-    <a href="{{CHECKSUMS_URL}}">SHA256SUMS.txt</a>
-    <a href="{{RELEASE_URL}}" data-zh="GitHub 全部文件 ↗">All files on GitHub ↗</a>
-  </div>
-  <details id="inside"><summary data-zh="首次试听与安装校验">First note and file checks</summary>
-    <p>{{PLATFORMS}} · {{FORMATS}}</p>
-    <ol>
-      <li><p data-zh="想弹奏，选 ErraSynth。给音轨加效果，选 ErraSynth FX。下载慢可切换上方的「Windows 下载渠道」。">Play notes with ErraSynth or process a track with ErraSynth FX. Slow download? Switch sources under “Windows downloads”.</p></li>
-      <li><p data-zh="安装前核对下方的 SHA-256。升级前先保存工程，关闭宿主和独立版。">Check the SHA-256 below before installing. For updates, save your work and close the DAW and standalone app.</p></li>
-      <li><p data-zh="打开独立版 ErraSynth.exe，点 DEF 加载默认音色。在 OSC 页按住底部琴键即可试听，无需外部音色库或 MIDI 键盘。">Open ErraSynth.exe and click DEF for the default sound. On the OSC tab, hold down an on-screen key. No external sound library or MIDI keyboard needed.</p></li>
-    </ol>
-    <p><a href="{{REPO_URL}}/blob/{{RELEASE_TAG}}/docs/AGENT_QUICKSTART_ZH.md" data-zh="Agent Bridge 接入指南 ↗">Agent Bridge setup guide (中文) ↗</a></p>
-    <strong>SHA-256</strong>
-    <p>{{INSTALLER_NAME}}<br><code>{{INSTALLER_SHA256}}</code></p>
-    <p>{{FX_INSTALLER_NAME}}<br><code>{{FX_INSTALLER_SHA256}}</code></p>
-  </details>
-  <details id="release-notes"><summary data-zh="版本更新 · {{VERSION}}">Release notes · {{VERSION}}</summary>
-    <p data-zh="十种效果器的图线、拖动反馈和读数已更新。优化波表计算与采样预设加载，修复调制槽位、撤销顺序和 FX 旁通问题。">All ten effects have new displays, drag feedback and readouts. This release improves wavetable processing and preset loading, and fixes modulation recall, undo order and FX bypass.</p>
-    <p data-zh="Agent Bridge 加强了多实例识别。通过 Agent 切换 FX 旁通后，请等宿主处理变更再离线渲染。">Agent Bridge checks which instance you’re editing. After changing FX bypass through the Agent, let the host process the change before rendering offline.</p>
-    <a href="{{RELEASE_URL}}" data-zh="完整更新日志 ↗">Full release notes ↗</a>
-  </details>
-  <details id="control"><summary data-zh="脚本与 AI 控制">Scripting and AI</summary>
-    <p data-zh="打开合成器，在 AI 页选择 EXTERNAL AGENT。助手需支持运行本机命令或连接本地 MCP。">Select EXTERNAL AGENT on the AI tab. Your assistant must support local commands or a local MCP connection.</p>
-    <a href="{{REPO_URL}}/blob/{{RELEASE_TAG}}/docs/AGENT_QUICKSTART_ZH.md" data-zh="Agent Bridge 快速入门 ↗">Agent Bridge quick start (中文) ↗</a>
-  </details>
-  <details id="source"><summary data-zh="源码与许可 · {{LICENCE}}">Source and licence · {{LICENCE}}</summary>
-    <p data-zh="构建 {{COMMIT}} 需要同时下载以下两个源码包。">Build {{COMMIT}} requires both source archives.</p>
-    <div class="sources">
-      <a href="{{SOURCE_URL}}" data-href-en="{{SOURCE_URL}}" data-href-zh="{{SOURCE_URL_CN}}">errasynth-source-{{VERSION}}.tar.gz</a>
-      <a href="{{VITAL_SOURCE_URL}}" data-href-en="{{VITAL_SOURCE_URL}}" data-href-zh="{{VITAL_SOURCE_URL_CN}}">errasynth-vital-source-{{VERSION}}.tar.gz</a>
+    <div class="packages">
+      <article>
+        <svg viewBox="0 0 40 40" aria-hidden="true"><path d="M3 16v8m6-15v22m7-28v34m7-24v14m7-20v26m7-17v8"/></svg>
+        <h3>{{PRODUCT}}</h3>
+        <p data-zh="波表合成器，含 Agent Bridge {{AGENT_BRIDGE_VERSION}}">Wavetable synth with Agent Bridge {{AGENT_BRIDGE_VERSION}}</p>
+        <a class="primary" href="{{SYNTH_URL}}" data-href-en="{{SYNTH_URL}}" data-href-zh="{{SYNTH_URL_CN}}" data-zh="下载合成器 · {{INSTALLER_SIZE}} ↓">Download synth · {{INSTALLER_SIZE}} ↓</a>
+      </article>
+      <article id="fx-download">
+        <svg viewBox="0 0 40 40" aria-hidden="true"><path d="M6 4v13m0 8v11M20 4v4m0 8v20M34 4v19m0 8v5"/><circle cx="6" cy="21" r="4"/><circle cx="20" cy="12" r="4"/><circle cx="34" cy="27" r="4"/></svg>
+        <h3>{{PRODUCT}} FX</h3>
+        <p data-zh="独立安装的效果器，可直接插入音轨">A separate effects processor for your tracks</p>
+        <a class="primary" href="{{FX_URL}}" data-href-en="{{FX_URL}}" data-href-zh="{{FX_URL_CN}}" data-zh="下载效果器 · {{FX_INSTALLER_SIZE}} ↓">Download FX · {{FX_INSTALLER_SIZE}} ↓</a>
+      </article>
     </div>
-    <p>GitHub · <a href="{{SOURCE_URL_ALT}}" data-zh="项目源码">Project</a> · <a href="{{VITAL_SOURCE_URL_ALT}}">Vital</a> · <a href="{{REPO_URL}}/blob/{{RELEASE_TAG}}/NOTICE.md">NOTICE.md</a></p>
-    <p id="licence" data-zh="基于 Vital 引擎分支（© Matt Tytel 及贡献者，GPLv3），使用 JUCE（AGPLv3）。MiSans 与 Lato 字体单独授权。Serum 是 Xfer Records 的商标，预设导入功能由 ErraSynth 独立实现，与 Xfer Records 无关联。">Built on a Vital fork (© Matt Tytel and contributors, GPLv3) and JUCE (AGPLv3). MiSans and Lato are licensed separately. Serum is a trademark of Xfer Records. Preset import is independently implemented and unaffiliated with Xfer Records.</p>
-  </details>
+    <div class="safety">
+      <span data-zh="两个安装包均未签名，Windows 可能提示无法验证发布者。请核对">Both installers are unsigned. Windows may show an unknown publisher warning. Check</span>
+      <a href="{{CHECKSUMS_URL}}">SHA256SUMS.txt</a>
+      <a href="{{RELEASE_URL}}" data-zh="GitHub 全部文件 ↗">All files on GitHub ↗</a>
+    </div>
+    <details id="inside"><summary data-zh="首次试听与安装校验">First note and file checks</summary>
+      <p>{{PLATFORMS}} · {{FORMATS}}</p>
+      <ol>
+        <li><p data-zh="想弹奏，选 ErraSynth。给音轨加效果，选 ErraSynth FX。下载慢可切换上方的「下载渠道」。">Play notes with ErraSynth or process a track with ErraSynth FX. Slow download? Switch sources under “Download from”.</p></li>
+        <li><p data-zh="安装前核对下方的 SHA-256。升级前先保存工程，关闭宿主和独立版。">Check the SHA-256 below before installing. For updates, save your work and close the DAW and standalone app.</p></li>
+        <li><p data-zh="打开独立版 ErraSynth.exe，点 DEF 加载默认音色。在 OSC 页按住底部琴键即可试听，无需外部音色库或 MIDI 键盘。">Open ErraSynth.exe and click DEF for the default sound. On the OSC tab, hold down an on-screen key. No external sound library or MIDI keyboard needed.</p></li>
+      </ol>
+      <p><a href="{{REPO_URL}}/blob/{{RELEASE_TAG}}/docs/AGENT_QUICKSTART_ZH.md" data-zh="Agent Bridge 接入指南 ↗">Agent Bridge setup guide (中文) ↗</a></p>
+      <strong>SHA-256</strong>
+      <p>{{INSTALLER_NAME}}<br><code>{{INSTALLER_SHA256}}</code></p>
+      <p>{{FX_INSTALLER_NAME}}<br><code>{{FX_INSTALLER_SHA256}}</code></p>
+    </details>
+    <details id="release-notes"><summary data-zh="版本更新 · {{VERSION}}">Release notes · {{VERSION}}</summary>
+      <p data-zh="十种效果器的图线、拖动反馈和读数已更新。优化波表计算与采样预设加载，修复调制槽位、撤销顺序和 FX 旁通问题。">All ten effects have new displays, drag feedback and readouts. This release improves wavetable processing and preset loading, and fixes modulation recall, undo order and FX bypass.</p>
+      <p data-zh="Agent Bridge 加强了多实例识别。通过 Agent 切换 FX 旁通后，请等宿主处理变更再离线渲染。">Agent Bridge checks which instance you’re editing. After changing FX bypass through the Agent, let the host process the change before rendering offline.</p>
+      <a href="{{RELEASE_URL}}" data-zh="完整更新日志 ↗">Full release notes ↗</a>
+    </details>
+    <details id="control"><summary data-zh="脚本与 AI 控制">Scripting and AI</summary>
+      <p data-zh="打开合成器，在 AI 页选择 EXTERNAL AGENT。助手需支持运行本机命令或连接本地 MCP。">Select EXTERNAL AGENT on the AI tab. Your assistant must support local commands or a local MCP connection.</p>
+      <a href="{{REPO_URL}}/blob/{{RELEASE_TAG}}/docs/AGENT_QUICKSTART_ZH.md" data-zh="Agent Bridge 快速入门 ↗">Agent Bridge quick start (中文) ↗</a>
+    </details>
+    <details id="source"><summary data-zh="源码与许可 · {{LICENCE}}">Source and licence · {{LICENCE}}</summary>
+      <p data-zh="构建 {{COMMIT}} 需要同时下载以下两个源码包。">Build {{COMMIT}} requires both source archives.</p>
+      <div class="sources">
+        <a href="{{SOURCE_URL}}" data-href-en="{{SOURCE_URL}}" data-href-zh="{{SOURCE_URL_CN}}">errasynth-source-{{VERSION}}.tar.gz</a>
+        <a href="{{VITAL_SOURCE_URL}}" data-href-en="{{VITAL_SOURCE_URL}}" data-href-zh="{{VITAL_SOURCE_URL_CN}}">errasynth-vital-source-{{VERSION}}.tar.gz</a>
+      </div>
+      <p>GitHub · <a href="{{SOURCE_URL_ALT}}" data-zh="项目源码">Project</a> · <a href="{{VITAL_SOURCE_URL_ALT}}">Vital</a> · <a href="{{REPO_URL}}/blob/{{RELEASE_TAG}}/NOTICE.md">NOTICE.md</a></p>
+      <p id="licence" data-zh="基于 Vital 引擎分支（© Matt Tytel 及贡献者，GPLv3），使用 JUCE（AGPLv3）。MiSans 与 Lato 字体单独授权。Serum 是 Xfer Records 的商标，预设导入功能由 ErraSynth 独立实现，与 Xfer Records 无关联。">Built on a Vital fork (© Matt Tytel and contributors, GPLv3) and JUCE (AGPLv3). MiSans and Lato are licensed separately. Serum is a trademark of Xfer Records. Preset import is independently implemented and unaffiliated with Xfer Records.</p>
+    </details>
+  </section>
+  <section id="macos" aria-labelledby="mac-title">
+    <div id="mac-beta">
+      <div class="mac-card">
+        <div class="eyebrow"><i></i>macOS · {{MAC_VERSION}} · Beta {{MAC_BETA}}</div>
+        <h3 id="mac-title">{{PRODUCT}} + {{PRODUCT}} FX</h3>
+        <p data-zh="合成器和效果器均含独立版、VST3 和 AU。仅支持 Apple Silicon（M 系列），不支持 Intel Mac。">Both the synth and effects processor include standalone apps, VST3 and AU plug-ins. Apple Silicon (M series) only. Intel Macs are unsupported.</p>
+        <div id="mac-risk">
+          <strong data-zh="下载前请注意">Before you download</strong>
+          <p data-zh="仅有临时签名，未经 Apple 公证，macOS 可能拦截。实际 DAW 兼容性尚未充分验证。请先备份，只在空白工程中试用，勿用于重要工程。">This experimental build has an ad hoc signature and is not notarized by Apple. macOS may block it. DAW compatibility has not been fully tested. Back up your work first. Use a blank project only, never an important session.</p>
+        </div>
+        <a class="primary" id="mac-download" aria-describedby="mac-risk" href="{{MAC_URL}}" data-zh="下载 Mac 实验版 · {{MAC_SIZE}} ↓">Experimental Mac ZIP · {{MAC_SIZE}} ↓</a>
+        <a class="mac-guide" href="{{MAC_GUIDE_URL}}" data-zh="安装与测试说明 ↗">Setup and testing guide ↗</a>
+      </div>
+      <details id="mac-checks"><summary data-zh="首次试听、文件校验与源码">First playback, checksums and source</summary>
+        <p data-zh="核对 SHA-256 后解压，在 internal 文件夹中打开 ErraSynth.app，选择音频输出，按住屏幕琴键试听。ErraSynth FX.app 需要音频输入。">Verify the SHA-256 and unzip. Open ErraSynth.app in the internal folder, select an audio output and hold down an on-screen key. ErraSynth FX.app needs audio input.</p>
+        <p data-zh="本版不含独立版 Agent Bridge 安装器和音频转 MIDI 功能。">This beta does not include the standalone Agent Bridge installer or audio-to-MIDI transcription.</p>
+        <p>{{MAC_NAME}}<br>SHA-256<br><code>{{MAC_SHA256}}</code></p>
+        <div class="sources">
+          <a href="{{MAC_CHECKSUMS_URL}}">SHA256SUMS.txt</a>
+          <a href="{{MAC_SOURCE_URL}}" data-zh="Mac 实验版源码">Mac beta source</a>
+          <a href="{{MAC_RELEASE_URL}}" data-zh="GitHub 预发布页 ↗">GitHub pre-release ↗</a>
+        </div>
+      </details>
+    </div>
+  </section>
   <div class="qq">
     <span data-zh="交流与反馈 · QQ 群">Community and support · QQ</span>
     <b class="num">{{QQ_GROUP}}</b>

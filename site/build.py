@@ -125,11 +125,13 @@ def installer_facts(filename):
             "sha256": digest.hexdigest()}
 
 
-def verify_installers(directory, installers):
+def verify_installers(directory, installers, extra_files=()):
     """Require one matching manifest entry and the actual file for each package."""
     lines = (directory / "SHA256SUMS.txt").read_text(encoding="utf-8-sig").splitlines()
-    for item in installers:
-        name = item["name"]
+    expected = {item["name"]: item for item in installers}
+    for name in [*expected, *extra_files]:
+        actual = installer_facts(directory / name)
+        item = expected.get(name, actual)
         entries = []
         for line in lines:
             parts = line.split(maxsplit=1)
@@ -137,13 +139,38 @@ def verify_installers(directory, installers):
                 entries.append(parts[0].lower())
         if entries != [item["sha256"]]:
             raise ValueError(f"SHA256SUMS.txt: missing, duplicate or incorrect SHA-256 for {name}")
-        actual = installer_facts(directory / name)
         for key in ("sha256", "bytes", "size"):
             if item.get(key) != actual[key]:
                 raise ValueError(f"{name}: {key} differs from the installer")
 
 
-def build(check_only, verify_downloads=None):
+def mac_release_values(facts, repo):
+    """The Mac prerelease has its own tag, independent of Windows updates."""
+    mac = facts["mac_prerelease"]
+    match = re.fullmatch(r"v(\d+\.\d+\.\d+)-macos-beta\.([1-9]\d*)", mac["tag"])
+    if not match or not repo or mac["tag"] == facts["release_tag"]:
+        raise ValueError("Expected a separate macOS prerelease tag")
+    version, beta = match.groups()
+    base = f"ErraSynth-{version}-macOS"
+    if (mac["name"] != f"{base}-arm64-beta.{beta}.zip"
+            or mac["source"] != f"{base}-source-beta.{beta}.tar.gz"
+            or type(mac["bytes"]) is not int or mac["bytes"] <= 0
+            or not re.fullmatch(r"[0-9a-f]{64}", mac["sha256"])):
+        raise ValueError("Invalid macOS prerelease package, source, size or SHA-256")
+    download = f'{repo}/releases/download/{mac["tag"]}/'
+    return {
+        "MAC_VERSION": version, "MAC_BETA": beta,
+        "MAC_NAME": mac["name"], "MAC_SHA256": mac["sha256"],
+        "MAC_SIZE": human(mac["bytes"]),
+        "MAC_URL": download + mac["name"],
+        "MAC_RELEASE_URL": f'{repo}/releases/tag/{mac["tag"]}',
+        "MAC_SOURCE_URL": download + mac["source"],
+        "MAC_CHECKSUMS_URL": download + "SHA256SUMS.txt",
+        "MAC_GUIDE_URL": download + "README-macOS.md",
+    }
+
+
+def build(check_only, verify_downloads=None, verify_mac=None):
     facts = json.load(open(os.path.join(SITE, "facts.json"), encoding="utf-8"))
     want = parse_acceptance()
     c = facts["controls"]
@@ -179,9 +206,7 @@ def build(check_only, verify_downloads=None):
             f"fxp_roundtrip_checks={c['fxp_roundtrip_checks']} but _acceptance.py "
             f"asserts EXPECTED_FXP_CHECKS={want['EXPECTED_FXP_CHECKS']}")
 
-    # The advertised beta channel is a group NUMBER that a visitor has to type
-    # into an app -- a typo there is a dead end that no amount of testing on our
-    # side would catch, so it is checked for shape here.
+    # Validate the shared QQ feedback group.
     beta = facts.get("beta", {})
     group = str(beta.get("group", ""))
     if not re.fullmatch(r"\d{5,12}", group):
@@ -432,7 +457,18 @@ def build(check_only, verify_downloads=None):
         "built": date.today().isoformat(),
     }
 
+    try:
+        mac_values = mac_release_values(facts, repo_url)
+        if verify_mac is not None:
+            pin = facts["mac_prerelease"]
+            archive = dict(pin, bytes=f'{pin["bytes"]:,}', size=mac_values["MAC_SIZE"])
+            verify_installers(verify_mac, [archive], (pin["source"], "README-macOS.md"))
+            print("Verified Mac beta archive, source and guide against SHA256SUMS.txt.")
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        return die(f"mac_prerelease: {exc}")
+
     vals = {
+        **mac_values,
         "PRODUCT": facts["product"],
         "SITE_URL": site_url,
         "REPO_URL": repo_url,
@@ -543,5 +579,7 @@ if __name__ == "__main__":
                     help="resolve and verify without writing index.html")
     ap.add_argument("--verify-downloads", type=Path, metavar="DIR",
                     help="verify both Windows installers and SHA256SUMS.txt in DIR")
+    ap.add_argument("--verify-mac", type=Path, metavar="DIR",
+                    help="verify macOS beta files against their own SHA256SUMS.txt")
     args = ap.parse_args()
-    sys.exit(build(args.check, args.verify_downloads))
+    sys.exit(build(args.check, args.verify_downloads, args.verify_mac))

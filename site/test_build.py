@@ -67,17 +67,51 @@ class InstallerTests(unittest.TestCase):
         self.assertIn("SHA256SUMS.txt", html)
         self.assertNotRegex(html + beta, r"(?i)md5|gatekeeper|[.]dmg|[.]pkg")
 
-    def test_mac_beta_is_invitation_only(self):
+    def test_mac_beta_has_separate_links_and_visible_warning(self):
         page = (Path(build.SITE) / "index.html").read_text(encoding="utf8")
-        invite = page.split('<aside id="mac-beta"', 1)[1].split('</aside>', 1)[0]
-        group = self.facts["beta"]["group"]
-        for text in ("Apple Silicon", "暂无公开 Mac 下载", "No public Mac download",
-                     "Mac 内测", "Mac beta", "macOS", "QQ", f'data-copy="{group}"'):
-            self.assertIn(text, invite)
-        self.assertNotRegex(invite, r'(?i)href=|<a\b|https?:|data-status=|fixture')
-        self.assertNotRegex(page, r'(?i)macos[.](js|css)|mac-info|mac-fixture|offline test|离线测试')
-        self.assertEqual(page.count(f'data-copy="{group}"'), 2)
+        win, mac = page.split('<section id="macos"', 1)
+        beta = self.facts["mac_prerelease"]
+        mac = mac.split("</section>", 1)[0]
+        before, after = mac.split('id="mac-download"')
+        self.assertNotIn("<details", before)
+        for word in ("Apple Silicon", "Intel", "VST3", "AU", "独立版", "临时签名",
+                     "未经 Apple 公证", "拦截", "DAW", "空白工程", "备份", "重要工程",
+                     "not notarized", "may block", "Back up", "blank project"):
+            self.assertIn(word, before)
+        self.assertIn("Experimental Mac ZIP", after)
+        self.assertIn("下载 Mac 实验版", after)
+        prefix = self.facts["repo_url"] + "/releases/download/" + beta["tag"] + "/"
+        for name in (beta["name"], beta["source"], "README-macOS.md", "SHA256SUMS.txt"):
+            self.assertIn(f'href="{prefix}{name}"', after)
+        self.assertIn(beta["sha256"], after)
+        self.assertNotRegex(mac, r"(?i)[.]exe|windows|mirror|data-href|VST2|invite.only|暂无公开")
+        self.assertNotIn(beta["tag"], win)
+        self.assertNotRegex(page, r"(?i)mac-fixture|offline test|离线测试|data-status=")
         self.assertEqual(page.count('data-href-zh='), 4)
+        self.assertIn(f'data-copy="{self.facts["beta"]["group"]}"', page)
+
+    def test_mac_pins_are_independent_of_stable(self):
+        pin = self.facts["mac_prerelease"]
+        for key, value in (("tag", self.facts["release_tag"]), ("bytes", 0),
+                           ("name", self.pins["synth"]["name"]), ("source", "../bad"),
+                           ("sha256", "bad")):
+            with self.subTest(key=key):
+                original = pin[key]
+                pin[key] = value
+                self.assertEqual(self.render(), 1)
+                pin[key] = original
+
+    def test_mac_guide_and_source_must_match_manifest(self):
+        extras = ("README-macOS.md", self.facts["mac_prerelease"]["source"])
+        for name in extras:
+            data = name.encode()
+            (self.files / name).write_bytes(data)
+            self.entries.append(f"{hashlib.sha256(data).hexdigest()}  {name}\n")
+        self.manifest.write_text("".join(self.entries), encoding="utf8")
+        build.verify_installers(self.files, [], extras)
+        (self.files / extras[0]).write_bytes(b"different")
+        with self.assertRaises(ValueError):
+            build.verify_installers(self.files, [], extras)
 
     def test_reject_legacy_or_truncated_digest(self):
         item = self.pins["fx"]

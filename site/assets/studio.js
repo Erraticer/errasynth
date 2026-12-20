@@ -42,8 +42,8 @@ for (const btn of langs) btn.onclick = () => {
   try { localStorage.setItem('errasynth.lang', btn.dataset.lang) } catch {}
 }
 
-const tabs = [...document.querySelectorAll('[role=tab]')]
-const panels = document.querySelectorAll('[role=tabpanel]')
+const tabs = [...document.querySelectorAll('.gallery [role=tab]')]
+const panels = document.querySelectorAll('.gallery [role=tabpanel]')
 let current = 0
 function show(index) {
   current = (index + tabs.length) % tabs.length
@@ -93,12 +93,73 @@ for (const button of document.querySelectorAll('.zoom,.enlarge')) {
   }
 }
 dialog.onclick = e => { if (e.target !== full) dialog.close() }
+const platform = document.getElementById('platform')
+const winPanel = document.getElementById('windows')
+const macPanel = document.getElementById('macos')
+const platformTabs = document.getElementById('platform-tabs')
+const choices = [...platformTabs.querySelectorAll('a')]
+platformTabs.setAttribute('role', 'tablist')
+for (const choice of choices) {
+  const panel = document.getElementById(choice.getAttribute('aria-controls'))
+  choice.setAttribute('role', 'tab')
+  panel.setAttribute('role', 'tabpanel')
+  panel.setAttribute('aria-labelledby', choice.id)
+  choice.onkeydown = e => {
+    const direction = {ArrowLeft:0, ArrowRight:1, Home:0, End:1}
+    if (e.key === ' ') {
+      e.preventDefault()
+      choice.click()
+    } else if (e.key in direction) {
+      e.preventDefault()
+      const index = e.key.startsWith('Arrow') ? 1 - choices.indexOf(choice) : direction[e.key]
+      choices[index].focus()
+    }
+  }
+}
+let preference = 'windows'
+try {
+  if (localStorage.getItem('errasynth.platform') === 'macos') preference = 'macos'
+} catch {}
+function selectPlatform(name) {
+  for (const choice of choices) {
+    const selected = choice.hash === '#' + name
+    choice.setAttribute('aria-selected', selected)
+    choice.tabIndex = selected ? 0 : -1
+  }
+  platform.value = name
+  winPanel.hidden = name !== 'windows'
+  macPanel.hidden = name !== 'macos'
+}
+platform.parentElement.hidden = false
+function rememberPlatform(name) {
+  preference = name
+  selectPlatform(name)
+  try { localStorage.setItem('errasynth.platform', preference) } catch {}
+}
+for (const choice of choices) {
+  choice.onclick = e => {
+    if (!e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) rememberPlatform(choice.hash.slice(1))
+  }
+}
+platform.onchange = () => {
+  rememberPlatform(platform.value)
+  history.replaceState(null, '', '#' + preference)
+}
 function reveal() {
   const target = document.getElementById(location.hash.slice(1))
+  const onMac = macPanel.contains(target)
+  const onWin = winPanel.contains(target)
+  selectPlatform(onMac ? 'macos' : onWin ? 'windows' : preference)
   const detail = target?.closest('details')
   if (detail) detail.open = true
+  if (target === macPanel || target === winPanel || target?.id === 'mac-beta' || target?.id === 'mac-download') {
+    document.getElementById('download').scrollIntoView()
+  } else if (onMac || onWin) {
+    target.scrollIntoView()
+  }
 }
-window.addEventListener('hashchange',reveal)
+window.addEventListener('hashchange', reveal)
+window.addEventListener('pageshow', reveal)
 reveal()
 for (const copy of document.querySelectorAll('[data-copy]')) {
   const group = copy.parentElement

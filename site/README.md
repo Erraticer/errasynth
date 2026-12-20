@@ -1,8 +1,10 @@
 # site/ — 产品网站
 
-## 2026-12-20 官网下载与内测
+## 下载平台
 
-公开下载保持 Windows x64 0.4.15。下载区提供安装包选择、SHA-256 校验、独立版首次试听和 Agent Bridge 指南。`#mac-beta` 只招募 Apple Silicon Mac 小范围内测，复用 `facts.json` 的 `beta.group`，不提供 Mac 文件、镜像或更新源。群号变动时需核实后统一更新。正式发布只上传 `deploy.py --root release` 生成的 `_dist/` 内容。
+`#windows` 与 `#macos` 分别直达 Windows 正式版和 Apple Silicon 实验版。`#mac-beta` 仍可用。手动选择的平台和 Windows 下载渠道分别保存在本机。旧版下载、试听、源码及更新日志锚点仍指向 Windows 内容。
+
+Mac 标签、包名、源码名、字节数和 SHA-256 独立记录在 `facts.json` 的 `mac_prerelease`，使用同仓库 GitHub Pre-release 的四个附件。更新 Mac 时保持 Windows 的 `version`、`release_tag`、`installer_override` 和更新清单不变。请先核实公开的标签、资产和摘要，运行 `python -B -X utf8 site/build.py --check --verify-mac MAC_DIR --verify-downloads WINDOWS_DIR`，确认风险说明在下载按钮前可见。QQ 群仅用于交流与反馈。正式发布仅上传 `site/_dist/`。
 
 > 2026-12-19 同步 0.4.13（a7794a4）的合成器和 FX 安装包、源码、校验文件与两个更新清单，发布双语界面更新和皮肤说明。
 
