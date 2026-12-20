@@ -1,0 +1,2372 @@
+diff --git a/build-macos.sh b/build-macos.sh
+--- a/build-macos.sh
++++ b/build-macos.sh
+@@ -1,573 +1,37 @@
+ #!/usr/bin/env bash
+-#
+-# Build ErraSynth for macOS, from a tree that has never been built.
+-#
+-#   ./build-macos.sh                # build for this Mac's own architecture, then package
+-#   ./build-macos.sh --fx           # also build the ErraSynth FX product (see below)
+-#   ./build-macos.sh --universal    # build a universal (arm64 + x86_64) package
+-#   ./build-macos.sh --build-only   # stop once the compile finishes
+-#   ./build-macos.sh --clean        # throw the build tree away first
+-#   ./build-macos.sh --help
+-#
+-# --fx is opt-in on purpose.  The synth is the thing being proved to compile on
+-# macOS at all; the FX product is the same engine with the synth half cut off,
+-# so it adds a second full target and a second set of bundles to whatever
+-# already went wrong.  Get the synth through first, then come back for FX.
+-#
+-# What it expects to find, laid out by whoever handed you this tree:
+-#
+-#   <root>/opensynth/     the project (this directory)
+-#   <root>/JUCE/          JUCE 8.0.6 at the fork revision the plugin needs
+-#   <root>/vital-src/     the unmodified vital snapshot, for scripts/setup-vital.sh
+-#
+-# Note what is NOT here: the VST3 SDK.  JUCE 8 carries its own, and the vendored
+-# copy some machines have in <root>/vst3sdk/ is referenced by nothing - it is
+-# 498 MB of dead weight.
+-#
+-# The one thing it needs the network for is wasmtime's static library, which the
+-# repo cannot carry (it is gitignored).  Set ERRA_WASMTIME_MIRROR to a prefix if
+-# GitHub is not reachable, e.g.:
+-#
+-#   ERRA_WASMTIME_MIRROR=https://ghfast.top/ ./build-macos.sh
+-#
++# ErraSynth full source kit. Can run at the kit root or in opensynth/.
+ set -euo pipefail
+-
+-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+-ROOT="$(cd "$HERE/.." && pwd)"
+-
+-# The tree root is whichever directory holds opensynth/, JUCE/ and vital-src/.
+-# pack-macos-source.sh also drops a copy of this script at the root of the
+-# archive it sends, and BUILD-ON-MAC.txt points the reader at that copy - so
+-# step into opensynth/ rather than fail with a message about the wrong folder.
+-if [ ! -f "$HERE/CMakeLists.txt" ] && [ -f "$HERE/opensynth/CMakeLists.txt" ]; then
+-    exec "$HERE/opensynth/build-macos.sh" "$@"
+-fi
+-
+-BUILD_DIR="$ROOT/build-macos"
+-OUT_DIR="$ROOT/out"
+-UNIVERSAL=0
+-DO_PACKAGE=1
+-CLEAN=0
+-WITH_FX=0
+-WT_VERSION="49.0.1"
+-MIRROR="${ERRA_WASMTIME_MIRROR:-}"
+-
+-say()  { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
+-ok()   { printf '    \033[32mok\033[0m   %s\n' "$*"; }
+-bad()  { printf '    \033[31mFAIL\033[0m %s\n' "$*"; }
+-die()  { printf '\n\033[1;31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }
+-
+-usage() {
+-    # Every leading comment line, whatever the header's length happens to be.
+-    # A hardcoded range silently drops options the next time one is added.
+-    awk 'NR>2 && /^#/ { sub(/^# ?/, ""); print; next } NR>2 { exit }' "${BASH_SOURCE[0]}"
+-    exit 0
++cd "$(dirname "$0")"
++if [ -f CMakeLists.txt ]; then cd ..; fi
++root="$PWD"
++mkdir -p "$root/runs"
++run="$(mktemp -d "$root/runs/mac-XXXXXXXX")"
++mkdir "$run/report"
++finish() {
++    rc=$?
++    trap - EXIT
++    printf 'exit=%s\n' "$rc" > "$run/report/status.txt"
++    if [ ! -s "$run/report/summary.json" ]; then
++        printf '{"schema":1,"result":"failed","failed_stage":"toolchain","reason":"No Python summary, see build.log","exit":%s}\n' "$rc" > "$run/report/summary.json"
++    fi
++    if tar -czf "$run/report.tar.gz" -C "$run" report; then
++        echo "Local report (review paths before sharing): $run/report.tar.gz"
++    else
++        echo "Report archive failed; see $run/report/" >&2
++        exit 1
++    fi
++    exit "$rc"
+ }
+-
+-for arg in "$@"; do
+-    case "$arg" in
+-        --universal)  UNIVERSAL=1 ;;
+-        --build-only) DO_PACKAGE=0 ;;
+-        --clean)      CLEAN=1 ;;
+-        --fx|--with-fx) WITH_FX=1 ;;
+-        -h|--help)    usage ;;
+-        *) die "unknown option: $arg  (try --help)" ;;
+-    esac
+-done
+-
+-# ---------------------------------------------------------------- 0. platform
+-say "Platform"
+-[ "$(uname -s)" = "Darwin" ] || die \
+-"This script builds the macOS plugin and only runs on macOS (this is $(uname -s)).
+-On Windows use pack-release.sh + pack-installer.sh instead."
+-ok "$(sw_vers -productVersion 2>/dev/null || echo 'macOS') on $(uname -m)"
+-
+-# ------------------------------------------------------------- 1. toolchain
+-say "Toolchain"
+-if ! xcode-select -p >/dev/null 2>&1; then
+-    bad "Xcode Command Line Tools are not installed"
+-    die "Install them first (about 5 GB, one dialog):
+-
+-    xcode-select --install
+-
+-Then run this script again. This is what supplies clang and the macOS SDK -
+-without it there is no compiler at all."
+-fi
+-ok "Xcode: $(xcode-select -p)"
+-
+-command -v cmake >/dev/null 2>&1 || die \
+-"cmake is not installed. Install it with Homebrew:
+-
+-    brew install cmake ninja
+-
+-(No Homebrew either? See https://brew.sh - it is a one-line install.)"
+-ok "cmake: $(cmake --version | head -1)"
+-
+-command -v ninja >/dev/null 2>&1 || die \
+-"ninja is not installed. Install it with Homebrew:
+-
+-    brew install cmake ninja"
+-ok "ninja: $(ninja --version)"
+-
+-# ------------------------------------------------------------- 2. the tree
+-say "Source tree"
+-[ -f "$HERE/CMakeLists.txt" ] || die "no CMakeLists.txt in $HERE - is this the opensynth folder?"
+-[ -d "$ROOT/JUCE" ] || die \
+-"JUCE is missing from $ROOT/JUCE.
+-This tree needs JUCE 8.0.6 plus patches/juce-errasynth.patch - 6 commits: the
+-VST3 MIDI CC whitelist, the teardown fix, and UTF-8 decoding of non-ASCII
+-names. A stock upstream clone will not do, and it will fail silently rather
+-than loudly: the macros compile away. Ask for the copy that came with this
+-build, or clone the tag and apply the patch (patches/README.md)."
+-ok "JUCE: $ROOT/JUCE"
+-
+-[ -d "$ROOT/vital-src" ] || die \
+-"the vital snapshot is missing from $ROOT/vital-src.
+-scripts/setup-vital.sh applies patches/vital-errasynth.patch to it, and that is
+-what produces the engine this plugin compiles against."
+-ok "vital-src: $ROOT/vital-src"
+-
+-ok "factory modules: $(ls -d "$HERE/faust/out/"*/ 2>/dev/null | wc -l | tr -d ' ') in faust/out/"
+-
+-# ---------------------------------------------------------- 3. wasmtime lib
+-say "wasmtime $WT_VERSION static library"
+-WT_DIR="$HERE/third_party/wasmtime"
+-WT_TMP="$ROOT/.wasmtime-dl"
+-mkdir -p "$WT_DIR/lib"
+-
+-fetch_wasmtime() {   # <arch tag>  ->  echoes the path of the extracted .a
+-    local tag="$1"
+-    local name="wasmtime-v${WT_VERSION}-${tag}-macos-c-api"
+-    local file="$name.tar.xz"
+-    local url="https://github.com/bytecodealliance/wasmtime/releases/download/v${WT_VERSION}/${file}"
+-
+-    mkdir -p "$WT_TMP"
+-    [ -f "$WT_TMP/$file" ] || {
+-        printf '    downloading %s\n' "${MIRROR}${url}" >&2
+-        curl -fL --retry 3 --progress-bar -o "$WT_TMP/$file" "${MIRROR}${url}" || die \
+-"could not download $url
+-
+-If GitHub is blocked on this network, prefix it with a mirror:
+-
+-    ERRA_WASMTIME_MIRROR=https://ghfast.top/ ./build-macos.sh"
+-    }
+-    rm -rf "$WT_TMP/$name"
+-    tar -xJf "$WT_TMP/$file" -C "$WT_TMP" || die "could not extract $file"
+-    [ -f "$WT_TMP/$name/lib/libwasmtime.a" ] || die \
+-"$name did not contain lib/libwasmtime.a - upstream changed the layout, or the
+-download was truncated. Look in $WT_TMP/$name and see what is there."
+-    printf '%s\n' "$WT_TMP/$name/lib/libwasmtime.a"
+-}
+-
+-if [ "$UNIVERSAL" = "1" ]; then
+-    WT_TAGS=(aarch64 x86_64)
+-else
+-    case "$(uname -m)" in
+-        arm64)  WT_TAGS=(aarch64) ;;
+-        x86_64) WT_TAGS=(x86_64) ;;
+-        *)      die "unsupported architecture: $(uname -m)" ;;
+-    esac
+-fi
+-
+-WT_SLICES=()
+-for t in "${WT_TAGS[@]}"; do
+-    WT_SLICES+=("$(fetch_wasmtime "$t")")
+-done
+-
+-if [ "${#WT_SLICES[@]}" -gt 1 ]; then
+-    ok "merging $(printf '%s ' "${WT_SLICES[@]##*/}")with lipo"
+-    lipo -create "${WT_SLICES[@]}" -output "$WT_DIR/lib/libwasmtime.a" \
+-        || die "lipo could not merge the two wasmtime slices"
+-else
+-    cp "${WT_SLICES[0]}" "$WT_DIR/lib/libwasmtime.a"
+-fi
+-
+-ok "libwasmtime.a: $(du -h "$WT_DIR/lib/libwasmtime.a" | cut -f1), $(lipo -archs "$WT_DIR/lib/libwasmtime.a" 2>/dev/null || echo '?')"
+-
+-# ------------------------------------------------------- 4. the vital engine
+-say "vital engine tree"
+-if [ -d "$ROOT/vital/src" ]; then
+-    ok "already built: $ROOT/vital"
+-else
+-    printf '    applying patches/vital-errasynth.patch to vital-src ...\n'
+-    VITAL_SRC="$ROOT/vital-src" VITAL_DST="$ROOT/vital" \
+-        "$HERE/scripts/setup-vital.sh" >"$ROOT/.setup-vital.log" 2>&1 \
+-        || die "scripts/setup-vital.sh failed. Its output:
+-
+-$(tail -30 "$ROOT/.setup-vital.log")"
+-    ok "built: $ROOT/vital"
+-fi
+-
+-# ------------------------------------------------------------- 5. configure
+-if [ "$CLEAN" = "1" ] && [ -d "$BUILD_DIR" ]; then
+-    say "Removing the old build tree"
+-    rm -rf "$BUILD_DIR"
+-fi
+-
+-if [ "$UNIVERSAL" = "1" ]; then
+-    ARCHS="arm64;x86_64"
+-    ARCH_TAG="universal"
+-else
+-    ARCHS="$(uname -m)"
+-    ARCH_TAG="$(uname -m)"
+-fi
+-
+-say "Configuring ($ARCHS, Release)"
+-export JUCE_PATH="$ROOT/JUCE"
+-# ERRA_FX_PLUGIN is passed both ways, never left to the cache.  A tree that was
+-# once configured with it ON would otherwise keep building the FX target (and
+-# keep expecting its bundles at packaging time) on a run that never asked for it.
+-if [ "$WITH_FX" = "1" ]; then FX_OPT="ON"; else FX_OPT="OFF"; fi
+-cmake -S "$HERE" -B "$BUILD_DIR" -G Ninja \
+-      -DCMAKE_BUILD_TYPE=Release \
+-      -DCMAKE_OSX_ARCHITECTURES="$ARCHS" \
+-      -DVITAL_SRC="$ROOT/vital" \
+-      -DERRA_FX_PLUGIN="$FX_OPT" \
+-    || die "the configure step failed. Nothing has been compiled yet, and the
+-output above says why - usually a missing dependency or a path that moved.
+-Send it back as it is."
+-ok "configured in $BUILD_DIR (ERRA_FX_PLUGIN=$FX_OPT)"
+-
+-# ----------------------------------------------------------------- 6. build
+-say "Compiling"
+-printf '    this takes 20-40 minutes the first time: JUCE, vital and the plugin\n'
+-printf '    are all compiled from scratch. Later runs reuse the build tree.\n\n'
+-# Explicit targets, not the default `all`: with the FX product configured, `all`
+-# also builds the probe tools, and the point here is one known artefact set.
+-if [ "$WITH_FX" = "1" ]; then
+-    BUILD_TARGETS=(ErraSynth_All ErraSynthFX_All)
+-else
+-    BUILD_TARGETS=(ErraSynth_All)
+-fi
+-cmake --build "$BUILD_DIR" --config Release --target "${BUILD_TARGETS[@]}" \
+-    || die "the compile failed. That is expected to happen at least once on the
+-first attempt - the macOS port is new and untested on real hardware.
+-
+-Please send back the last 100 lines above, or the whole log. Nothing else in
+-this tree has been touched, and re-running is safe once it is fixed."
+-ok "built: ${BUILD_TARGETS[*]}"
+-
+-if [ "$DO_PACKAGE" = "0" ]; then
+-    say "Done (--build-only)"
+-    printf '    artefacts are in %s\n' "$BUILD_DIR/ErraSynth_artefacts/Release"
+-    exit 0
+-fi
+-
+-# --------------------------------------------------------------- 7. package
+-say "Packaging"
+-ART="$BUILD_DIR/ErraSynth_artefacts/Release"
+-PKG="$OUT_DIR/ErraSynth-macOS-$ARCH_TAG"
+-rm -rf "$PKG"
+-mkdir -p "$PKG"
+-
+-copy_bundle() {   # <source bundle> <destination directory> <name>
+-    local src="$1" dest="$2" name="$3" alt=""
+-    if [ ! -e "$src" ]; then
+-        # Bundle names come from PRODUCT_NAME, which for the FX product contains
+-        # a space.  If that ever changes, take the only other bundle of the same
+-        # kind in that folder rather than failing a run that already compiled.
+-        alt="$(ls -d "$(dirname "$src")"/*."${src##*.}" 2>/dev/null | head -1 || true)"
+-        [ -n "$alt" ] && [ -e "$alt" ] && {
+-            printf '    note: no %s, using %s\n' "$(basename "$src")" "$(basename "$alt")"
+-            src="$alt"
+-        }
++trap finish EXIT
++(
++    set -e
++    uname -sm
++    if [ "$(uname -s)" = Darwin ]; then
++        sw_vers
++        if ! command -v python3 >/dev/null; then echo 'Need Python 3.9+'; exit 2; fi
++        py=python3
++    else
++        py=python
+     fi
+-    [ -e "$src" ] || die "the build did not produce $1 - check the artefact names
+-in $(dirname "$1") and tell whoever asked for this build what is actually there."
+-    mkdir -p "$dest"
+-    cp -R "$src" "$dest/$name"
+-    ok "$name"
+-}
+-
+-# The synth sits at the root of the package because that is what every earlier
+-# build of this script produced; FX goes in its own folder beside it, so nothing
+-# that was already there moves.  Listing four formats in one folder with two
+-# "ErraSynth" names in it is how people install the wrong thing.
+-copy_bundle "$ART/VST3/ErraSynth.vst3"       "$PKG" "ErraSynth.vst3"
+-copy_bundle "$ART/AU/ErraSynth.component"    "$PKG" "ErraSynth.component"
+-copy_bundle "$ART/Standalone/ErraSynth.app"  "$PKG" "ErraSynth.app"
+-
+-BUNDLES=("$PKG/ErraSynth.vst3" "$PKG/ErraSynth.component" "$PKG/ErraSynth.app")
+-
+-FX_ART="$BUILD_DIR/ErraSynthFX_artefacts/Release"
+-FX_FOLDER="ErraSynth FX"
+-FX_BUNDLES=()
+-if [ "$WITH_FX" = "1" ]; then
+-    [ -d "$FX_ART" ] || die "--fx was asked for but the build produced no
+-$FX_ART.  Check the compile actually built ErraSynthFX_All, then send back what
+-is under $BUILD_DIR/*_artefacts/."
+-    copy_bundle "$FX_ART/VST3/ErraSynth FX.vst3"      "$PKG/$FX_FOLDER" "ErraSynth FX.vst3"
+-    # AU is only there when CMakeLists' ERRA_FX_FORMATS carries AU; the FX
+-    # product shipped VST3-only on the first pass, so its absence is a fact to
+-    # report, not a reason to fail the whole build.
+-    if [ -e "$FX_ART/AU/ErraSynth FX.component" ]; then
+-        copy_bundle "$FX_ART/AU/ErraSynth FX.component"  "$PKG/$FX_FOLDER" "ErraSynth FX.component"
+-        FX_BUNDLES+=("$PKG/$FX_FOLDER/ErraSynth FX.component")
+-    else
+-        bad "no AU for the FX product - Logic and GarageBand will not see it"
+-    fi
+-    copy_bundle "$FX_ART/Standalone/ErraSynth FX.app" "$PKG/$FX_FOLDER" "ErraSynth FX.app"
+-    FX_BUNDLES+=("$PKG/$FX_FOLDER/ErraSynth FX.vst3" "$PKG/$FX_FOLDER/ErraSynth FX.app")
+-    BUNDLES+=("${FX_BUNDLES[@]}")
+-fi
+-
+-# The factory modules go beside each binary, not in the package root: the plugin
+-# asks the OS which file it was loaded from and looks for Modules/ next to it.
+-# On macOS that is Contents/MacOS/ inside every bundle.  One folder per module,
+-# copied whole, so a new kind of sidecar file needs no change here.
+-MODULE_COUNT=0
+-if ls -d "$HERE/faust/out/"*/ >/dev/null 2>&1; then
+-    for bundle in "${BUNDLES[@]}"; do
+-        bin_dir="$bundle/Contents/MacOS"
+-        [ -d "$bin_dir" ] || continue
+-        mkdir -p "$bin_dir/Modules"
+-        cp -R "$HERE/faust/out/"*/ "$bin_dir/Modules/"
+-    done
+-    MODULE_COUNT="$(ls -d "$HERE/faust/out/"*/ 2>/dev/null | wc -l | tr -d ' ')"
+-    ok "$MODULE_COUNT factory module(s) into all ${#BUNDLES[@]} bundle(s)"
+-else
+-    printf '    note: no factory modules in faust/out/ - the build still works\n'
+-fi
+-
+-mkdir -p "$PKG/licences"
+-copy_licence() {
+-    [ -f "$1" ] && cp "$1" "$PKG/licences/$2" && ok "licences/$2" \
+-                || printf '    missing licence: %s\n' "$1"
+-}
+-copy_licence "$HERE/LICENSE"                          "GPLv3.txt"
+-# Same reason as the Windows packer: JUCE's AGPLv3 text has to ship, not just a
+-# summary of it.
+-copy_licence "$HERE/LICENSE-AGPL-3.0.txt"             "AGPL-3.0.txt"
+-copy_licence "$HERE/NOTICE.md"                        "NOTICE.md"
+-copy_licence "$ROOT/JUCE/LICENSE.md"                  "JUCE-AGPLv3.md"
+-copy_licence "$HERE/resources/fonts/OFL.txt"          "OFL-1.1.txt"
+-copy_licence "$HERE/resources/fonts/Apache-2.0.txt"   "Apache-2.0.txt"
+-# CMake globs resources/fonts/* into BinaryData, so MiSans is baked into the
+-# macOS binary too. Its SIL licence has to travel with the bundle just like
+-# OFL and Apache-2.0 - this line was the one the Windows packer already had.
+-copy_licence "$HERE/resources/fonts/MiSans-LICENSE.txt" "MiSans-LICENSE.txt"
+-copy_licence "$HERE/third_party/wasmtime/LICENSE"     "wasmtime-Apache-2.0-LLVM-exception.txt"
+-copy_licence "$HERE/Source/third_party/zstd/LICENSE"  "zstd-BSD-Datadog.txt"
+-copy_licence "$HERE/Source/third_party/zstd/ZSTD_LICENSE" "zstd-BSD-Meta.txt"
+-
+-# git is the first choice, but the archive this normally builds from carries no
+-# .git - pack-macos-source.sh writes .revision.txt for exactly this reason, so
+-# read it rather than stamping the build "unknown".
+-HASH="$(git -C "$HERE" rev-parse --short HEAD 2>/dev/null || true)"
+-if [ -z "$HASH" ] && [ -f "$ROOT/.revision.txt" ]; then
+-    HASH="$(awk '/^commit:/ { sub(/^commit:[[:space:]]*/, ""); print; exit }' "$ROOT/.revision.txt")"
+-fi
+-[ -n "$HASH" ] || HASH="unknown"
+-
+-# awk, not `sed ... | head -1`: with `set -o pipefail` a head that closes the
+-# pipe early can fail the whole substitution and take the script down with it.
+-VERSION="$(awk '/^project\(ErraSynth VERSION/ {
+-                    sub(/^project\(ErraSynth VERSION[[:space:]]*/, "");
+-                    sub(/\).*$/, ""); print; exit }' "$HERE/CMakeLists.txt")"
+-[ -n "$VERSION" ] || VERSION="unknown"
+-
+-if [ "$WITH_FX" = "1" ]; then
+-    PRODUCTS_LINE="ErraSynth + ErraSynth FX  (the FX bundles are in \"$FX_FOLDER/\")"
+-else
+-    PRODUCTS_LINE="ErraSynth only  (this build was made without --fx)"
+-fi
+-
+-cat > "$PKG/VERSION.txt" <<EOF
+-ErraSynth - macOS test build
+-version:      $VERSION
+-git commit:   $HASH
+-built:        $(date '+%Y-%m-%d %H:%M')
+-architecture: $ARCH_TAG  ($(lipo -archs "$PKG/ErraSynth.vst3/Contents/MacOS/ErraSynth" 2>/dev/null || echo '?'))
+-products:     $PRODUCTS_LINE
+-signed:       NO - unsigned, unnotarised test build (see README.txt)
+-modules:      $MODULE_COUNT factory module(s), inside each bundle as
+-              Contents/MacOS/Modules/ - keep them there
+-LICENCES:     see licences/ and SOURCE.md
+-EOF
+-
+-cat > "$PKG/README.txt" <<'EOF'
+-ErraSynth for macOS - how to install this
+-========================================
+-
+-READ THIS FIRST
+----------------
+-This build is NOT signed with an Apple developer certificate, and it is NOT
+-notarised. macOS will therefore refuse to load it until you clear one flag that
+-macOS itself put on the files when you downloaded them.
+-
+-That is expected. It does not mean the build is broken, and it does not mean the
+-files are damaged. It is what every free plug-in that is not signed goes
+-through, and one command below clears it.
+-
+-Note that "Open Anyway" in System Settings > Privacy & Security does NOT work
+-reliably for audio plug-ins - that button is for apps you double-click in
+-Finder, not for plug-ins a DAW loads. Use the command.
+-
+-WHICH FILES GO WHERE
+---------------------
+-
+-ErraSynth.vst3        for Ableton Live, Reaper, Studio One, Cubase, Bitwig,
+-                      FL Studio and most other hosts.
+-                      Copy the WHOLE FOLDER (it is a bundle, not a file) to:
+-
+-                          ~/Library/Audio/Plug-Ins/VST3/
+-                       or /Library/Audio/Plug-Ins/VST3/     (needs admin)
+-
+-ErraSynth.component   for Logic Pro and GarageBand, which read Audio Units and
+-                      nothing else.  Copy to:
+-
+-                          ~/Library/Audio/Plug-Ins/Components/
+-                       or /Library/Audio/Plug-Ins/Components/
+-
+-ErraSynth.app         the standalone - no DAW needed.  Double-click it.
+-                      You can run it from anywhere, including this folder.
+-
+-Tip: in Finder, use Go > Go to Folder and paste the path above. The Library
+-folder in your home directory is hidden by default, which is why it has to be
+-typed rather than clicked to.
+-
+-THEN CLEAR THE QUARANTINE FLAG - ONCE PER FORMAT
+------------------------------------------------
+-
+-Open Terminal (Applications > Utilities > Terminal) and paste the lines for the
+-formats you installed. Type your password when asked; it is not shown as you
+-type.
+-
+-    # if you put them in /Library (all users)
+-    sudo xattr -dr com.apple.quarantine /Library/Audio/Plug-Ins/VST3/ErraSynth.vst3
+-    sudo xattr -dr com.apple.quarantine /Library/Audio/Plug-Ins/Components/ErraSynth.component
+-
+-    # if you put them in ~/Library (just you) - no sudo, and note the leading /
+-    xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/ErraSynth.vst3
+-    xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/Components/ErraSynth.component
+-
+-    # the standalone, wherever you left it
+-    xattr -dr com.apple.quarantine /path/to/ErraSynth.app
+-
+-Nothing inside the plug-in is modified - this removes a file-system tag that the
+-download added, and that is all.
+-
+-FINALLY
+--------
+-
+-Restart your DAW (or rescan plug-ins in its preferences) and it will appear.
+-
+-If it still does not show up, check that you copied the whole folder and not the
+-binary out of it, and that you used the folder for the right format - a .vst3 in
+-the Components folder will never be seen, and neither will a .component in the
+-VST3 folder.
+-
+-EOF
+-
+-# The FX product gets its own section, and only when it is actually in the zip.
+-# Unquoted heredoc so the AU lines can follow whether that bundle was built; the
+-# text has no other $ or ` in it on purpose.
+-if [ "$WITH_FX" = "1" ]; then
+-    if [ -e "$PKG/$FX_FOLDER/ErraSynth FX.component" ]; then
+-        FX_AU_WHERE='ErraSynth FX/ErraSynth FX.component   for Logic Pro and GarageBand.
+-                                       Copy to ~/Library/Audio/Plug-Ins/Components/
+-                                       (or /Library/Audio/Plug-Ins/Components/)'
+-        FX_AU_CMD='    xattr -dr com.apple.quarantine "$HOME/Library/Audio/Plug-Ins/Components/ErraSynth FX.component"'
+-    else
+-        FX_AU_WHERE='(no .component in this build - the FX product has no AU yet, so
+-                      Logic and GarageBand cannot load it; use the VST3)'
+-        FX_AU_CMD=''
+-    fi
+-
+-cat >> "$PKG/README.txt" <<EOF
+-
+---------------------------------------------------------------------------
+-THIS PACKAGE ALSO CONTAINS THE FX PRODUCT
+---------------------------------------------------------------------------
+-"$FX_FOLDER/" is the effect version: the same engine with the synth half cut
+-off, meant for an effect slot instead of an instrument slot. It is a separate
+-plug-in under its own name, so it sits beside the synth and does not replace it.
+-Install both, or only the one you want - they do not depend on each other.
+-
+-  $FX_FOLDER/ErraSynth FX.vst3        for Live, Reaper, Cubase, Studio One,
+-                                      Bitwig, FL Studio. Copy to
+-                                      ~/Library/Audio/Plug-Ins/VST3/
+-                                      (or /Library/Audio/Plug-Ins/VST3/)
+-
+-  $FX_AU_WHERE
+-
+-  $FX_FOLDER/ErraSynth FX.app         the standalone effect - double-click it.
+-
+-Then clear quarantine on it, same reasoning as above. Quoting matters here: both
+-paths have a space in them.
+-
+-    xattr -dr com.apple.quarantine "\$HOME/Library/Audio/Plug-Ins/VST3/ErraSynth FX.vst3"
+-$FX_AU_CMD
+-
+-EOF
+-fi
+-
+-cat >> "$PKG/README.txt" <<'EOF'
+-WHERE YOUR OWN CONTENT LIVES
+-----------------------------
+-
+-Loading the plugin once creates these, with no installer step:
+-
+-  ~/Library/Application Support/ErraSynth/     settings and logs
+-  ~/Documents/ErraSynth/                       YOUR content - presets,
+-                                               wavetables, your own modules
+-
+-Back up ~/Documents/ErraSynth. Nothing else here is worth keeping if you move
+-machine.
+-
+-LICENSING
+----------
+-
+-ErraSynth is free software under the GNU GPL version 3. It embeds JUCE 8
+-(AGPLv3), is built on a fork of vital (GPLv3), and includes the fonts and
+-libraries listed in licences/.  See:
+-
+-    licences/GPLv3.txt     ErraSynth itself
+-    licences/NOTICE.md     everything else, component by component
+-    SOURCE.md              where the source for this exact build comes from
+-EOF
+-
+-cat > "$PKG/SOURCE.md" <<EOF
+-# Source for this build
+-
+-ErraSynth is GPLv3 and JUCE 8 is AGPLv3. Both say that whoever receives these
+-binaries must also be able to get the source they were built from.
+-
+-| | |
+-|---|---|
+-| project | ErraSynth $VERSION |
+-| commit | $HASH |
+-| built | $(date '+%Y-%m-%d %H:%M') |
+-| platform | macOS, $ARCH_TAG |
+-
+-This is an **internal test build**, handed over directly rather than published.
+-Whoever gave it to you is required by the GPLv3 to make the corresponding source
+-available to you - ask them for the revision above.
+-
+-## What the source alone still needs
+-
+-Not committed to the repository, and needed to reproduce these binaries:
+-
+-| Component | Why it is absent | Where to get it |
+-|---|---|---|
+-| vital (engine) | upstream, separate project | apply \`patches/vital-errasynth.patch\` with \`scripts/setup-vital.sh\` |
+-| JUCE 8.0.6 | vendored beside the project, not inside it | the project's JUCE copy - it carries a fork fix (e5c7e1a) |
+-| wasmtime $WT_VERSION static lib | \`*.a\` is gitignored, ~80 MB | \`third_party/wasmtime/README.md\` names the exact upstream release |
+-EOF
+-
+-say "Packing the zip"
+-ZIP="$OUT_DIR/ErraSynth-macOS-$ARCH_TAG.zip"
+-rm -f "$ZIP"
+-ditto -c -k --sequesterRsrc --keepParent "$PKG" "$ZIP" \
+-    || die "ditto could not write $ZIP"
+-ok "$(basename "$ZIP"): $(du -h "$ZIP" | cut -f1)"
+-
+-# ------------------------------------------------------------------ summary
+-say "Done"
+-printf '    package folder : %s\n' "$PKG"
+-printf '    zip to send back: %s\n\n' "$ZIP"
+-printf '    Both are in %s\n\n' "$OUT_DIR"
+-printf '\033[1mPLEASE SEND BACK\033[0m the whole out/ folder (or just the zip), and if\n'
+-printf 'anything in the log above looked like an error, that too.\n\n'
+-printf 'Nothing else on this machine was changed: the build tree is %s\n' "$BUILD_DIR"
+-printf 'and can be deleted at any time. Re-running this script is safe.\n'
++    "$py" -B -u opensynth/scripts/mac_build.py "$run" "$@"
++) 2>&1 | tee "$run/report/build.log"
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -268,6 +268,14 @@
+     Source/usermod/user_module_host.cpp
+     Source/usermod/wasm_module_chain.cpp)
+ 
++if(APPLE)
++    # The dynamic ORT loader, model path lookup and session use Win32 APIs.
++    list(REMOVE_ITEM ERRA_APP_SOURCES Source/Transcribe/OrtRuntime.cpp
++        Source/Transcribe/OrtSession.cpp Source/Transcribe/TranscribePaths.cpp)
++    set_source_files_properties(Source/Transcribe/BasicPitch.cpp PROPERTIES
++        COMPILE_DEFINITIONS ERRA_NO_BASIC_PITCH=1)
++    message(STATUS "macOS: Basic Pitch transcription unavailable (no native ORT loader)")
++endif()
+ target_sources(ErraSynth PRIVATE ${ERRA_APP_SOURCES})
+ 
+ # ---- Vital's own editor (GPLv3, (c) Matt Tytel) ----
+@@ -446,6 +454,14 @@
+                  OUTPUT_VARIABLE ERRA_GIT_STATUS
+                  OUTPUT_STRIP_TRAILING_WHITESPACE
+                  ERROR_QUIET)
++# A kit can live inside an unrelated Git repository.
++if(APPLE AND DEFINED ERRA_MAC_REVISION)
++    if(NOT ERRA_MAC_REVISION MATCHES "^[0-9a-f]+-mac[0-9a-f]+$")
++        message(FATAL_ERROR "Invalid macOS snapshot identifier")
++    endif()
++    set(ERRA_GIT_COMMIT "${ERRA_MAC_REVISION}")
++    set(ERRA_GIT_STATUS "worktree + macOS overlay")
++endif()
+ if (NOT ERRA_GIT_COMMIT)
+     set (ERRA_GIT_COMMIT "unknown")
+ endif ()
+@@ -1231,7 +1247,7 @@
+ set(ERRA_ORT_BINARY        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/onnxruntime/lib/onnxruntime.dll")
+ 
+ foreach (erra_format_target ErraSynth_Standalone ErraSynth_VST3 ErraSynth_VST)
+-    if (TARGET ${erra_format_target})
++    if (WIN32 AND TARGET ${erra_format_target})
+         add_custom_command (TARGET ${erra_format_target} POST_BUILD
+             COMMAND ${CMAKE_COMMAND} -E make_directory
+                     "$<TARGET_FILE_DIR:${erra_format_target}>/models"
+@@ -1304,7 +1320,13 @@
+         list(APPEND ERRA_FX_FORMATS VST)
+     endif()
+ 
++    set(ERRA_FX_MAC_ARGS)
++    if(APPLE)
++        set(ERRA_FX_MAC_ARGS MICROPHONE_PERMISSION_ENABLED TRUE
++            MICROPHONE_PERMISSION_TEXT "ErraSynth FX processes the audio input you select.")
++    endif()
+     juce_add_plugin(ErraSynthFX
++        ${ERRA_FX_MAC_ARGS}
+         PRODUCT_NAME                "ErraSynth FX"
+         COMPANY_NAME                "Erraticer"
+         BUNDLE_ID                   "com.erraticer.errasynthfx"
+@@ -1321,6 +1343,9 @@
+         AU_MAIN_TYPE                kAudioUnitType_Effect
+         ICON_BIG                    "${CMAKE_CURRENT_SOURCE_DIR}/resources/branding/ErraSynth.png")
+ 
++    if(APPLE)
++        add_dependencies(ErraSynthFX ErraSynthAgentDocs)
++    endif()
+     target_sources(ErraSynthFX PRIVATE
+         ${ERRA_APP_SOURCES}
+         # common/synth_gui_interface.cpp (inside ErraFxEngine) builds
+@@ -1448,6 +1473,10 @@
+ endfunction()
+ erra_processor_probe(ErraReliabilityTest tools/reliability_test.cpp)
+ erra_processor_probe(ErraOfflineProbe tools/offline_probe.cpp)
++if(APPLE)
++    erra_processor_probe(ErraPresetAssetsProbe tools/preset_assets_test.cpp)
++    erra_processor_probe(ErraFactoryProbe tools/factory_module_probe.cpp)
++endif()
+ erra_processor_probe(ErraAudioBenchmark tools/audio_benchmark.cpp)
+ erra_processor_probe(ErraFrameProbe tools/frame_probe.cpp)
+ # Compile a reference oscillator directly into the comparison probe. The linker
+diff --git a/docs/MACOS_BUILD.md b/docs/MACOS_BUILD.md
+--- a/docs/MACOS_BUILD.md
++++ b/docs/MACOS_BUILD.md
+@@ -1,361 +1,75 @@
+-# macOS 端构建与打包 —— 操作指导
++# ErraSynth 0.4.15 · Mac 内部源码验证
+ 
+-> **适用坐标**：`060610c`（2026-10-15），外加本轮 `build-macos.sh` 的**树根修复**
+-> （见第 6 节第 1 条：脚本 441 → 449 行，本文件已按新行号重算）。
+-> 行号会漂，改动源码或脚本后请重跑文末的引用校验。
+->
+-> **一句话状态**：本机（Windows）**产不出 Mac 二进制**。这条链路交付的不是一个 Mac 二进制，
+-> 而是「让别人的 Mac 替你产出」的两件东西 —— 一个**构建环境包** + 一个**一键构建脚本**。
+-> ⚠️ **这套东西从未在真 Mac 上编译过一次。** 预期要 2–4 轮才过，这是内测包的意义。
++这份工程包含未合入的 Mac 修改，只供授权开发和测试。没有可安装的 Mac 程序。请解压到新的本地目录，不要覆盖旧树。下列命令均从解压出的 ErraSynth-Mac 目录运行，使用原生终端和原生 Python。建议在单独的测试用户中验证，避免影响已有插件、内容和工程。
+ 
+----
++## 第一次只构建乐器
+ 
+-## 0 速览
++准备好 Xcode 或含 macOS SDK、clang++、git、vtool、dsymutil 的开发工具，另需 CMake 3.22+、Ninja、Python 3.9+（建议 3.11+）。不自动安装工具或写入插件目录。Apple Silicon 优先。13.0 是本轮试用的部署目标，最低兼容版本还需验证。
+ 
+-| 你要做的事 | 在哪做 | 关键文件 | 怎么证明没坏 |
+-|---|---|---|---|
+-| 打「构建环境包」发给有 Mac 的人 | 本机（Git Bash） | `pack-macos-source.sh:1-440` | 脚本自带的**两项回读自检**（必需 9 条 / 禁止 8 条） |
+-| 第 2–4 轮：只把改过的源码发过去 | 本机（Git Bash） | `pack-macos-source.sh:229-307` | 自检 + 454 条可读条目，**2.7 MB** 而不是 68 MB（见 2.4） |
+-| 在 Mac 上一键构建 | 对方的 Mac | `build-macos.sh:1-449` | 第 7 段产出 `out/ErraSynth-macOS-<arch>.zip` |
+-| 让 Mac 认出插件 | 装插件的 Mac | 包内 `README.txt`（由 `build-macos.sh:310-404` 生成） | 三条 `xattr` 命令 |
+-| 环境变量：wasmtime 走镜像 | 对方的 Mac | `build-macos.sh:46` | GitHub 被墙时的唯一开关 |
++进入新解压的 ErraSynth-Mac。默认只读取本地缓存。从本轮单独提供的离线依赖目录或获准使用的上游取得对应归档，原样放进包根的 deps/。Apple Silicon 只需第一行，Intel 只需第二行，Universal 需要两份。
+ 
+-**什么不能动**：
++| [Wasmtime 49.0.1 官方资产](https://github.com/bytecodealliance/wasmtime/releases/expanded_assets/v49.0.1) | 字节 | SHA256 |
++|---|---|---|
++| wasmtime-v49.0.1-aarch64-macos-c-api.tar.xz | 13008128 | 5dd2eb69091572ff7d6cda38810dc63abd779e7de00025978541578931056de3 |
++| wasmtime-v49.0.1-x86_64-macos-c-api.tar.xz | 15038140 | 749f3137b3e07a78a9ed0d07142ddc102825ed2eb6c03c343905e98be9a2c111 |
+ 
+-- `patches/vital-errasynth.patch` —— `build-macos.sh:179-184` 靠它生成引擎树，删了包直接废。
+-- 环境包里的 `JUCE/` —— **不是上游 JUCE**，是 8.0.6 加 `patches/juce-errasynth.patch`（3 文件）。`build-macos.sh` 只在目录缺失时才拦，**装的是上游版不会拦，会静默编过去**：三笔行为（VST3 MIDI CC 白名单、非 ASCII 名称的 UTF-8 解码、teardown 修复）全丢，而编译不报错。
+-- 别往包里塞 `vst3sdk/` —— 零引用、498 MB 死重量，见 `build-macos.sh:17-19`。
++两个摘要均已对照 [GitHub Releases API](https://api.github.com/repos/bytecodealliance/wasmtime/releases/tags/v49.0.1)。这两个入口属于同一发布方。脚本强制核验大小和内置摘要。旁边如有同名追加 .sha256 的文件，首字段也必须匹配。摘要用于检查内容一致性，未作独立签名认证。
+ 
+----
++    bash build-macos.sh
+ 
+-## 1 现状与约束
++这条命令默认离线，只构建本机架构的乐器 Standalone Release。若没有本地依赖，且允许从上游 GitHub 下载，可改用下列命令。仅在显式允许时从 GitHub 获取缺失的文件。下载暂存于本轮目录，校验摘要、版本和 lipo 切片后才写入缓存。已有错误文件会被拒绝并原样保留。失败后请保留日志，使用全新目录和正确归档再试。
+ 
+-### 1.1 本机为何产不出（三条硬阻塞，实测）
++    bash build-macos.sh --fetch
+ 
+-| 阻塞 | 实测结果 | 能否绕过 |
++没有二进制依赖时，也可先单独运行 bash build-macos.sh --verify，离线核验源码、引擎和 Agent 文档。每次都创建全新的 runs/mac-XXXXXXXX。默认并行度 3，内存不足时加 --jobs 1。切勿把不同运行目录里的文件混用。
++
++## 验收顺序
++
++| 步骤 | 命令 | 检查 |
+ |---|---|---|
+-| 无 Apple 工具链 | `clang` / `xcrun` / `xcodebuild` / `osxcross` 全空，无 Xcode | ✗ |
+-| macOS SDK 不可再分发 | Apple 许可禁止，且本机根本没有 | ✗ |
+-| wasmtime 静态库只有 Windows 版 | `third_party/wasmtime/lib/` 只有 x86_64-windows 的 `.lib` | ✓ 见下 |
++| 1 | bash build-macos.sh | 验证快照、重建 Vital、运行四通道 SIMD、构建乐器应用 |
++| 2 | bash build-macos.sh --config RelWithDebInfo --probes | 调试符号及 UUID、36 组模块处理、预设资源保护、离线渲染 A/B/A 和状态恢复 |
++| 3 | bash build-macos.sh --all-formats | 乐器三格式，检查 AU 元数据与 VST3 实际类 ID |
++| 4 | bash build-macos.sh --fx | 乐器和 FX 各三格式 Release，缺少任意一个都失败 |
++| 5 | bash build-macos.sh --fx --config RelWithDebInfo --probes | 两产品、六套符号、预设、离线合成及 FX 信号链测试 |
++| 6 | bash build-macos.sh --fx --universal | 备齐两种架构静态库。检查所有可执行文件两种切片，随后在两种 CPU 上各自试音 |
+ 
+-第 3 条可绕：`build-macos.sh:125-147` 会自己从 GitHub 下载对应架构的 macOS 静态库，
+-版本 pinned 在 `build-macos.sh:46`。前两条绕不过。
++使用 --probes 时会从整理后的乐器应用加载 4 个工厂模块，在 44.1、48、96 kHz 下分别处理 64、256、1024 帧的双声道测试信号。检查非有限值和整体静音。--build-only 模式改为读包内 faust/out。
+ 
+-### 1.2 两条路线
++需要无优化调试时加 --config Debug。--build-only 仅编译，跳过资源整理、签名、符号提取和压缩。--probes 会运行独立测试进程，可能建立应用数据、日志和本地控制端口，限定在测试用户中执行。构建本身不会启动独立应用或 DAW。JUCE 的 VST3 清单生成器会在构建期载入插件。
+ 
+-| 路线 | 成本 | 何时选 |
+-|---|---|---|
+-| **朋友的 Mac**（当前） | 对方一次 20–40 分钟 | 内测、一次性、要快 |
+-| 云端 macOS CI | **公开仓库**标准 runner 免费；私有仓库 macOS 按 10 倍扣免费额度 | 要反复构建、要可复现 |
++## 交回哪些信息
+ 
+-两条路跑的是**同一个** `build-macos.sh`，所以本机侧的准备工作是共用的。
++先看 report/summary.json 的 result、failed_stage、target、error_type 和 au_results，再看 report/build.log 首个错误。bootstrap 和 manifest 对应启动与清单，toolchain 对应工具链，source 对应源码，simd 对应指令集，dependency 对应 Wasmtime，configure 和 build 对应配置和编译，staging 对应资源和本机测试签名，probes 对应离线测试，installed_plugins 对应插件副本，auval 对应系统 AU 验证。not_run 表示未执行。host_scan 始终标为 manual_pending，真实 DAW 扫描另填 report/host-scan.txt 并单独附上，已压缩的报告不会自动更新。强制中断时以 status.txt 和 build.log 为准。
+ 
+-### 1.3 数据流
+ 
+-```
+-本机（Windows）                           对方的 Mac
+-pack-macos-source.sh                      解压
+-  ├─ opensynth/   ← git archive HEAD      build-macos.sh 七段
+-  ├─ JUCE/        ← 工作树（含 fork 补丁）    0 平台检查   → 1 工具链
+-  ├─ vital-src/   ← 工作树                  2 目录检查   → 3 下载 wasmtime 静态库
+-  ├─ build-macos.sh                         4 setup-vital.sh 生成引擎树
+-  ├─ BUILD-ON-MAC.txt                       5 cmake configure
+-  └─ .revision.txt                          6 编译（20–40 min）
+-        ↓                                   7 打包 → out/
+-  errasynth-macbuild-<hash>-<date>.tar.gz
+-```
++- 每次脚本结束都会打印本轮 runs/mac-XXXXXXXX/report.tar.gz 的位置。包括失败返回码、完整命令、构建日志，配置成功后还包括版本头。若进程被强制结束，请取 report/build.log。先检查日志中的用户名和本机路径。没有自动上传。
++- 成功时 internal/ 放带资源的本机测试副本，internal.zip 是本机留档。签名仅对副本使用 ad hoc，无开发者证书、无公证。禁止外发。build/ 中的原始文件没有完成资源整理。
++- 崩溃时保存相同运行目录的 symbols/、internal/ 和 build/。附上触发操作、系统和宿主版本、采样率、块长、运行架构、匹配的 .ips 或 .crash 中 Binary Images 和崩溃线程。宿主崩溃请按宿主进程名查找。用 dwarfdump --uuid 分别核对二进制、dSYM 和报告，UUID 不匹配时重新定位原始产物。
++- 卡死时记录时间和最后操作，在活动监视器对相关进程采样，检查 ~/Library/Logs/ErraSynth/shutdown_trace_*.log。确认可分享后只提供相应片段。不要发送 instances 文件、令牌、密钥或客户工程。
++- 编译失败先看 build.log 第一处 error 和相邻命令。用 build/compile_commands.json 定位编译参数。调试独立版可用 lldb "runs/本轮目录/internal/ErraSynth.app/Contents/MacOS/ErraSynth" 再执行 run，异常时 thread backtrace all。若系统拒绝调试或加载，保留原始提示并停止该步骤。
+ 
+----
++## 安装与宿主回归
+ 
+-## 2 本机侧：打环境包
++仅在获准的专用测试账户使用本机生成的 internal/。先直接启动两个 .app。测试插入前关闭宿主，检查用户级及系统级目录是否已有同名产品。不要覆盖已有安装。仅在空白测试环境中，把两个完整 .vst3 放入 ~/Library/Audio/Plug-Ins/VST3/，把两个完整 .component 放入 ~/Library/Audio/Plug-Ins/Components/。保持资源和文件结构不变。遇到系统保护提示即停止并记录。测试后只移走本轮明确新增的副本。
+ 
+-```bash
+-./pack-macos-source.sh                       # 落到 ${HOME}/Desktop
+-./pack-macos-source.sh --opensynth-only      # 只打源码增量包（第 2 轮起，见 2.4）
+-./pack-macos-source.sh --out=/d/somewhere    # 换目标目录
+-./pack-macos-source.sh --from-worktree       # 打包工作树（不推荐，见 2.1）
+-```
++将示例中的 mac-XXXXXXXX 换成生成六个产物的实际目录。下面的命令先比对用户级四个插件与本轮测试副本，再检查签名和 AU。仅运行 --auval 时会测试系统当前注册的版本，不能单独证明扫描了新副本。
+ 
+-**期望值**（`ac8d393` 实测）：约 **67 MB** 的 tar.gz、**8000+** 条可读条目，
+-最后一行是 `Send that one file. Nothing else is needed.`，退出码 `0`。
++    bash build-macos.sh --installed runs/mac-XXXXXXXX/internal --auval
+ 
+-### 2.1 关键设计：从**提交**导出，不是从磁盘
++| 产品 | Bundle ID | AU 验证 | VST3 | 音频 |
++|---|---|---|---|---|
++| ErraSynth | com.erraticer.errasynth | auval -v aumu Opsn Erra | Instrument、Synth | MIDI 输入、立体声输出 |
++| ErraSynth FX | com.erraticer.errasynthfx | auval -v aufx Opfx Erra | Fx | 立体声输入输出，验证旁路和输入授权 |
+ 
+-`pack-macos-source.sh:169-170` 用 `git archive HEAD`，这是刻意的，不是细节：
++1. 核对用户级安装路径、版本、插件类别、VST3 CID。用 Logic 或 GarageBand 验 AU，用已有的 REAPER 或 Live 验 VST3，正常扫描和重开，不清缓存。记录插件管理器实际路径、扫描失败原因和宿主架构。FX 沿用 aufx，宿主能否路由 MIDI 需逐个验证。
++2. 测 44.1/48/96 kHz，64/256/1024 帧。乐器测音符、弯音、延音、停止后静音和重复开关窗口。FX 用已知立体声信号测旁路、左右声道、电平、尾音、离线导出和重开。记录无声、削波、爆音、非有限值、CPU 和崩溃。
++3. 验证默认预设、字体、皮肤、调律、4 个工厂模块和 Bobo、Pip。实际加载模块并试音，以便识别宿主对 Wasmtime JIT 的限制。拒绝时保留错误，不调整宿主安全设置。检查编辑器缩放、高分屏、波表编辑和多实例关闭。
++4. 复制一份测试预设，覆盖单区、多区 WAV、同名不同音频、中文及空格路径、移动后重开、缺样本报错和旧文件保护。宿主工程保存后退出重开。只用测试素材。应用默认在 ~/Documents/ErraSynth，Vital 另有 ~/Music/ErraSynth 数据目录，分别核对实际读写。
++5. 本轮 Mac 关闭 Basic Pitch 转录，Windows SAPI 和打包版 ErraSynthBridge.exe 不可用。控制服务仅监听回环。测试账户启动一个实例后运行 python3 -B opensynth/tools/errasynth.py instances，核实进程和端口后再按 CLI 帮助只读查询。多实例、插件沙盒、MCP stdio 与重启后发现需实测。面板仍按 Windows 安装器查找 .exe。Mac 源码测试可用 python3 -B opensynth/tools/errasynth_mcp.py --version 检查版本，去掉 --version 即为 stdio 入口。只在测试用户中使用，避免把实例卡或凭据打进日志。
+ 
+-- 这棵树是**多会话共享**的。走磁盘会把别的会话的半成品一起发给对方 ——
+-  本次实践中真的撞到过（一个 +398 行的未提交头文件差点被带进包），
+-  而 `.revision.txt` 却写着某个 commit ⇒ **版本号会撒谎**。
+-- 从提交导出顺带把 `.git` 和所有 gitignore 路径（`build/`、`releases/`、`_ws/`、
+-  `third_party/wasmtime/lib/`）免费排除掉。
++## 维护与分发
+ 
+-`--from-worktree`（`pack-macos-source.sh:133-157`）是逃生口，会在 `.revision.txt` 里
+-注明 `working tree (NOT a clean commit)`，包名也多带 `-worktree` 后缀（`pack-macos-source.sh:93-101`）。
++包内 manifest.json 保存源码和重建后引擎的 SHA256。运行标识由源码基线和清单摘要组成，Mac 修改以 dirty 记录。修改源码后在含 Git 的开发副本重新打完整包，使用 bash pack-macos-source.sh 新路径.tar.gz。旧版覆盖式增量包和 --clean 不适用于本流程。
+ 
+-### 2.2 排除项
+-
+-| 排除 | 原因 | 依据 |
+-|---|---|---|
+-| `vst3sdk/` 498 MB | 零引用；JUCE 8 自带 VST3 SDK | `build-macos.sh:17-19` |
+-| `site/` | 网站，已跟踪但不是插件的一部分 | `pack-macos-source.sh:159-170`（pathspec） |
+-| `third_party/vst2sdk/` | 已跟踪的两个文件；Mac 永不问 VST2 | `pack-macos-source.sh:163-167` |
+-| `build*` / `_ws` / `releases` / `_zt_scratch` | 6.6 GB 本地残渣（`build-ninja` 单独 633 MB） | `pack-macos-source.sh:139-156` |
+-| wasmtime 的 `.lib` / `.dll` | Mac 端自取 `.a` | `pack-macos-source.sh:155-156` |
+-
+-### 2.3 ⚠️ 两处已知限制
+-
+-1. **包内仍带作者路径。** 头部注释已改成如实描述（`pack-macos-source.sh:48-54`）：
+-   `CMakeLists.txt`、`docs/`、`patches/README.md` 里有本机路径与用户名，
+-   而 `patches/` 是 `setup-vital.sh` 的必需输入、删不得。
+-   本机路径最密集的 `guides/` 与 `WS_E_*` 工作文档已于 2026-12-06 归档进不入库的
+-   `_notes/`；残留的这些多是运行期真值（短路径、探针 exe、安装路径），见
+-   `_notes/docs/OPEN_SOURCE_AUTHORING.md:88`。
+-   **对内测无妨，但不等于把树清干净了** —— 公开分发前这条债要还。
+-
+-2. **自校验失败会直接退出。** `pack-macos-source.sh:411-438` 两项检查任一不过就 `die`。
+-   这是有意为之：上一版脚本的 `--exclude` 模式**全是空操作** —— 写的是
+-   `--exclude='./opensynth/build'`，而 tar 存的成员名是 `opensynth/build`（无 `./` 前缀），
+-   匹配不上 ⇒ `releases/`（5.9 GB）和 `build-ninja/`（633 MB）全进了包，
+-   产出 1.09 GB 的 tar。**列排除项要真的量，别照抄。**
+-
+-### 2.4 增量包：第 2 轮之后走这条路
+-
+-```bash
+-./pack-macos-source.sh --opensynth-only      # 约 2.7 MB
+-```
+-
+-同一棵树，但只装 `opensynth/` + `build-macos.sh` + `.revision.txt`：实测 **2.7 MB / 454 条条目**。
+-全量包仍是 68 MB —— 这个模式解决的是**次数**，不是体积。
+-
+-**为什么必须要有它。** 本文开头那句「预期要 2–4 轮才过」是这条链路的正常成本，而
+-`JUCE/`（包内 85 MB）和 `vital-src/`（包内 185 MB）在这几轮里**一个字节都不会变**。
+-每轮重发那 68 MB，是在反复寄同一份不变的 287 MB —— 聊天软件里 2.7 MB 是秒传，68 MB 不是。
+-
+-**对方怎么用**（包内 `UPDATE-ON-MAC.txt` 已写全）：
+-
+-```bash
+-cd errasynth-macbuild
+-rm -rf opensynth          # 不能省
+-tar -xzf ~/Downloads/errasynth-src-<hash>-<date>.tar.gz
+-./build-macos.sh
+-```
+-
+-`rm -rf opensynth` 不省的理由：新提交若删过文件，解压覆盖会把旧文件留在原地，
+-编出来的是**两个版本的混合体**，而且没有任何迹象。删了它**不会**丢 `build-macos/`
+-（编译树在上一层 `errasynth-macbuild/build-macos`），所以重编仍是**增量**，
+-不是再来一次 20–40 分钟。
+-
+-**代价是包不完整**，只能覆盖进一棵已解压的全量树。所以它的命名是
+-`errasynth-src-…` 而不是 `errasynth-macbuild-…`，包里没有 `BUILD-ON-MAC.txt`，
+-自检会**明令禁止**出现 `JUCE/`、`vital-src/`、`BUILD-ON-MAC.txt`
+-（`pack-macos-source.sh:288-302`）—— 发错包时当场炸，而不是让对方在 Mac 上
+-编译到一半才发现源码树是拼的。
+-
+-**两个模式共用同一份排除规则**（`stage_opensynth()`，`pack-macos-source.sh:131-172`）。
+-这是有意抽出来的：排除项是这条链路里**唯一悄悄出过错**的地方（`--exclude` 带 `./` 前缀
+-匹配不到任何东西，6.5 GB 就这么混进包），两份拷贝就是两次出错机会。
+-
+----
+-
+-## 3 Mac 侧：一键构建
+-
+-```bash
+-cd errasynth-macbuild
+-./build-macos.sh
+-```
+-
+-`./build-macos.sh` 在**解压出来的那一层**跑；进 `opensynth/` 里跑同样有效 ——
+-包根那份是副本，它会自己 `exec` 进 `opensynth/`（见第 6 节第 1 条）。
+-走 GitHub 仓库同步（`_notes/docs/MACOS_HANDOFF_FRIEND.md` 第 7 节）时，就在 `opensynth/` 里跑。
+-
+-| 参数 | 作用 | 依据 |
+-|---|---|---|
+-| （无） | 按本机架构构建并打包 | `build-macos.sh:42-46` |
+-| `--universal` | arm64 + x86_64 通用包（下载两份 wasmtime 并 `lipo` 合并） | `build-macos.sh:149-170` |
+-| `--build-only` | 编译完就停，不打包 | `build-macos.sh:225-229` |
+-| `--clean` | 先删构建树 | `build-macos.sh:189-192` |
+-| `--help` | 打印头部注释 | `build-macos.sh:53-56` |
+-
+-环境变量：`ERRA_WASMTIME_MIRROR=https://ghfast.top/`（GitHub 被墙时用，
+-读取点 `build-macos.sh:46`，使用点 `build-macos.sh:134-139`）。
+-
+-### 3.1 七段流程与期望值
+-
+-| 段 | 行 | 期望输出 |
+-|---|---|---|
+-| 0 平台 | `build-macos.sh:68-73` | 非 Darwin 直接 `die`（提示 Windows 用 `pack-release.sh`） |
+-| 1 工具链 | `build-macos.sh:75-100` | 缺 `cmake`/`ninja` 时给 `brew install cmake ninja` |
+-| 2 源码树 | `build-macos.sh:102-117` | 打印 JUCE 与 vital-src 路径、工厂模块数（正常为 `4`） |
+-| 3 wasmtime | `build-macos.sh:119-172` | 落到 `third_party/wasmtime/lib/libwasmtime.a`（约 80 MB） |
+-| 4 引擎树 | `build-macos.sh:174-186` | 跑 `scripts/setup-vital.sh`；失败时回显日志末 30 行 |
+-| 5 configure | `build-macos.sh:188-211` | `-DCMAKE_OSX_ARCHITECTURES` + `-DVITAL_SRC=<生成的引擎树>` |
+-| 6 编译 | `build-macos.sh:213-223` | **首次 20–40 分钟**（JUCE + vital + 插件全量编译） |
+-| 7 打包 | `build-macos.sh:231-439` | `out/ErraSynth-macOS-<arch>.zip` |
+-
+-### 3.2 产物
+-
+-```
+-out/ErraSynth-macOS-<arch>/
+-    ErraSynth.vst3           VST3  —— Ableton / Reaper / FL / Studio One / Cubase / Bitwig
+-    ErraSynth.component      AU    —— Logic / GarageBand（只读 AU）
+-    ErraSynth.app            独立版 —— 不需要 DAW
+-    licences/                8 份   —— build-macos.sh:268-280
+-    VERSION.txt              —— build-macos.sh:298-308
+-    README.txt               安装说明，含 xattr 三条命令 —— build-macos.sh:310-404
+-    SOURCE.md                GPLv3 源码指向 —— build-macos.sh:406-432
+-```
+-
+-工厂模块被塞进**每个 bundle 的 `Contents/MacOS/Modules/`**（`build-macos.sh:249-263`），
+-不是包根目录。原因：插件靠 `dladdr` 问「我是从哪个文件加载的」再找旁边的 `Modules/`
+-（`Source/PluginProcessor.cpp:1348-1362`）。
+-
+----
+-
+-## 4 平台适配清单
+-
+-本次 macOS 移植 = **CMakeLists.txt 9 处** + **5 个源文件里的分支**。
+-
+-### 4.1 CMakeLists.txt（9 处）
+-
+-| # | 位置 | 改了什么 | 为什么 |
+-|---|---|---|---|
+-| 1 | `CMakeLists.txt:18-26` | `VITAL_SRC` 可覆盖（环境变量 → Windows 默认 → 其他平台默认兄弟目录） | Windows 必须写死绝对路径（深层路径会撞 obj 文件名上限） |
+-| 2 | `CMakeLists.txt:36-47` | 格式集按平台分化；`juce_set_vst2_sdk_path` 只在非 APPLE 时调用 | VST2 头是 Steinberg 私有，Mac 侧不需要也不能带 |
+-| 3 | `CMakeLists.txt:63-66` | `FORMATS ${ERRA_PLUGIN_FORMATS}` + 新增 `AU_MAIN_TYPE` | 不设 `AU_MAIN_TYPE` 时 JUCE 把 AU 注册成**效果器**，Logic 永远不列出 |
+-| 4 | `CMakeLists.txt:523-527` | `__SSE2__=1` 加 `if(MSVC)` 守卫（层定义） | Apple clang 在 x86_64 自己定义；**arm64 定义了会走 CPU 没有的 SSE 路径** |
+-| 5 | `CMakeLists.txt:756-761` | 同上，改成 target 级 | 同 4 |
+-| 6 | `CMakeLists.txt:820-824` | wasmtime 库名按平台（Windows `.lib` / 其他 `libwasmtime.a`） | 文件名不同，写进错误信息能省一轮猜 |
+-| 7 | `CMakeLists.txt:856-860` | 8 个 Windows 系统库（`ws2_32`…`sapi`）包进 `if(WIN32)` | macOS 无这些库 |
+-| 8 | `CMakeLists.txt:872-880` | `/MAP` 循环包进 `if(MSVC)` | `/MAP` 是 MSVC 链接器选项；`WavetableFaultTrap.cpp` 同理降级 |
+-| 9 | `CMakeLists.txt:456-468` | `ErraSynthAgentTests` 自定义 target 包进 `if(WIN32)` | 它靠 PowerShell，Mac 上跑不了；宁可不存在，也别留个跑不了的 target |
+-
+-### 4.2 源文件（5 个）
+-
+-| 文件 | 位置 | 改了什么 |
+-|---|---|---|
+-| `Source/ErraTrace.cpp` | `Source/ErraTrace.cpp:393`（macOS 分支起点，注释原文 *"the narration, without the thread table"*）/ `Source/ErraTrace.cpp:517-527`（日志目录）/ `Source/ErraTrace.cpp:429-432`（`currentThreadId`） | 保留 Windows 全部（含线程表、看门狗）；新增 macOS 分支：**保留逐行叙事**（「卡在哪一步」的关键），**去掉线程表**（`CreateToolhelp32Snapshot`/`GetThreadTimes` 无对等物，理由见 `Source/ErraTrace.cpp:16-17`）。日志目录改 `~/Library/Logs/ErraSynth/`，其他平台 `~/.local/state/ErraSynth/`；`currentThreadId()` 改用 `std::hash<std::thread::id>`（不需要 pthread） |
+-| `Source/ControlServer.cpp` | `Source/ControlServer.cpp:29`（含 include 分支）/ `Source/ControlServer.cpp:44-47`（函数分支） | 非 Windows 的 `currentProcessId()` 从 `return 0` 改成 `::getpid()`。**返回 0 会让多实例共用 discovery 文件** —— 独立版与 DAW 里的插件会互答对方的查询 |
+-| `Source/PluginProcessor.cpp` | `Source/PluginProcessor.cpp:47`（include）/ `Source/PluginProcessor.cpp:1348-1362`（`dladdr` 分支） | 工厂模块目录：Windows 用 `GetModuleHandleEx`，macOS 用 `dladdr`。两者都拿「本函数自己的地址」去问「这个地址在哪个文件里」，落到 `Contents/MacOS/Modules` |
+-| `Source/ui/ModDrag.h` | `Source/ui/ModDrag.h:10-12`（include）/ `Source/ui/ModDrag.h:87-91`（函数分支） | 非 Windows 分支 `#include <unistd.h>`（**必须在命名空间外**，因为 `currentProcessId()` 在 `namespace osui::moddrag` 内部）+ `::getpid()`。pid 进了文件名，常量会让两个实例把各自的矩形混进同一个文件 |
+-| `Source/ui/WavetableFaultTrap.cpp` | `Source/ui/WavetableFaultTrap.cpp:13` | SEH 是 MSVC 专有 ⇒ 整体包进 `#if defined(_WIN32)`，`#else` 降级为「直接调用、无从捕获」。`#include "WavetableFaultTrap.h"` 移到 `#if` **之前**（头本身平台无关） |
+-
+----
+-
+-## 5 安装与分发
+-
+-### 5.1 三种格式落到哪
+-
+-| 格式 | 目标目录 | 给谁用 |
+-|---|---|---|
+-| `ErraSynth.vst3` | `~/Library/Audio/Plug-Ins/VST3/` 或 `/Library/Audio/Plug-Ins/VST3/` | 绝大多数宿主 |
+-| `ErraSynth.component` | `~/Library/Audio/Plug-Ins/Components/` 或 `/Library/…/Components/` | Logic / GarageBand |
+-| `ErraSynth.app` | 任意位置 | 独立运行 |
+-
+-**必须整个文件夹拷贝**（bundle 不是文件）。拷错目录 = 永远不出现：
+-`.vst3` 放 Components 里看不到，`.component` 放 VST3 里也看不到。
+-
+-### 5.2 拦路的不是「没签名」，是 quarantine
+-
+-| 机制 | 是什么 | 怎么解 |
+-|---|---|---|
+-| 没签名 / 未公证 | 没买 $99/年开发者账号 | 本身不阻止加载（多数宿主照常） |
+-| `com.apple.quarantine` 扩展属性 | macOS 给**下载来的**文件打的标记 | `xattr -dr` 删掉即可 |
+-
+-```bash
+-# 装在 /Library（所有用户）
+-sudo xattr -dr com.apple.quarantine /Library/Audio/Plug-Ins/VST3/ErraSynth.vst3
+-sudo xattr -dr com.apple.quarantine /Library/Audio/Plug-Ins/Components/ErraSynth.component
+-
+-# 装在 ~/Library（只有自己，不需要 sudo）
+-xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/ErraSynth.vst3
+-xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/Components/ErraSynth.component
+-```
+-
+-**每种格式各有自己的 quarantine 属性，要各跑一次。**
+-这些命令已写进包内 `README.txt`（`build-macos.sh:351-370`），对方不需要来问你。
+-
+-⚠️ **系统设置里的「仍要打开」对插件不可靠** —— 那个按钮是给 Finder 里双击的 app 用的，
+-不是给宿主加载的插件用的（`build-macos.sh:324-326` 已注明）。
+-
+-$99/年买的不是「能不能用」，而是「用户要不要动手」。
+-
+----
+-
+-## 6 失败排查表
+-
+-| 现象 | 真因 | 处置 |
+-|---|---|---|
+-| `ERROR: This script builds the macOS plugin and only runs on macOS` | 在非 Mac 上跑了 | 正常拦截，见 `build-macos.sh:70-73` |
+-| `JUCE is missing from <root>/JUCE` | 用的是上游 JUCE 或没解压全 | 要带 fork 补丁的那份（`patches/juce-errasynth.patch`，3 文件 6 笔） |
+-| configure 阶段报找不到 `libwasmtime.a` | 第 3 段下载失败/被截断 | 加 `ERRA_WASMTIME_MIRROR` 重跑；检查 `$ROOT/.wasmtime-dl/` |
+-| 编译报 `algorithm: No such file or directory` 且**全项目同时挂** | 工具链/环境问题，**不是代码问题** | 先确认 `xcode-select -p` 有输出 |
+-| 链接报 SSE 相关符号 | ARM64 上误定义了 `__SSE2__` | 检查 `CMakeLists.txt:523-527` 的 `if(MSVC)` 守卫是否还在 |
+-| Logic 里找不到插件 | AU 被注册成效果器 | 检查 `CMakeLists.txt:63-66` 的 `AU_MAIN_TYPE` |
+-| 宿主里没有插件，但文件确实拷进去了 | `quarantine` 没清 | 见 5.2，**每种格式各跑一次** |
+-| 插件起来了但模块列表是空的 | `Modules/` 没跟着 bundle 走 | 工厂模块必须在 `Contents/MacOS/Modules/`，见 3.2 |
+-| `VERSION.txt` 里 `git commit: unknown` | 包里没有 `.git` | `build-macos.sh:285-289` 会回退读 `.revision.txt`；确认包里有它 |
+-| 环境包体积异常大（>500 MB） | 排除项没生效 | 对照 2.2 逐条量；`git archive` 无 `--exclude`，要用 pathspec，见 `pack-macos-source.sh:159-170` |
+-
+-### 脚本里已修掉的五类坑（改脚本时别改回去）
+-
+-| 坑 | 症状 | 修法 |
+-|---|---|---|
+-| **脚本副本被放到树根**：`pack-macos-source.sh` 会把 `build-macos.sh` 复制到**包根**一份，而脚本用 `ROOT="$HERE/.."` 定位树根 | 从包根跑 ⇒ `no CMakeLists.txt in <包根>` —— **报错把「少 `cd` 一层」说成「包坏了」**，而 `BUILD-ON-MAC.txt` 教读者的正是这个位置。实测：从包根跑死在 `build-macos.sh:104`；进 `opensynth/` 跑则 `JUCE` / `vital-src` 全部找到 | 脚本自己识别位置：`$HERE` 无 `CMakeLists.txt` 而 `$HERE/opensynth/` 有 ⇒ `exec` 进去，见 `build-macos.sh:32-38` |
+-| 命令替换里做失败判定：`$( [ x ] && echo y )` | 在 `set -e` 下**脚本直接被杀**，且没有报错 | 改成 `if`，见 `pack-macos-source.sh:89-96` |
+-| 赋值里带管道：`$(sed … \| head -1)` | `pipefail` 下 `head` 提前关管道会带走整个脚本 | 改用 `awk`，见 `build-macos.sh:291-296` |
+-| `tar --exclude` 模式带着 `./` 前缀 | **全是空操作**（成员名没有 `./`），悄悄把 `releases/` 打进包 | 量实际成员名，见 `pack-macos-source.sh:135-138` |
+-| 数组用 `-f` 判定：`[ ! -f "$ARR" ]` | 对数组无意义，恒真/恒假 | 用 `${#ARR[@]}`，见 `build-macos.sh:164` |
+-
+----
+-
+-## 7 已知未决 / 风险
+-
+-| # | 项 | 状态 |
+-|---|---|---|
+-| 1 | **9 处适配从未在真 Mac 编译过** | 全部为**推断**，未经编译器验证 |
+-| 2 | `AU_MAIN_TYPE kAudioUnitType_MusicDevice` | 推断；若 Logic 仍不列，查这里 |
+-| 3 | `dladdr` 分支（`Source/PluginProcessor.cpp:1348-1362`） | 推断；未验证 bundle 内路径解析 |
+-| 4 | wasmtime macOS 库名 `libwasmtime.a` | 推断（按上游 release 命名），首次下载即可证伪 |
+-| 5 | `ErraTrace.cpp` 的 macOS 分支 | 去掉了线程表 ⇒ **Mac 上拿不到线程级停顿信息**，只有逐行叙事 |
+-| 6 | 环境包带作者路径 | 见 2.3 第 1 条，公开分发前必须闭合 |
+-| 7 | `SOURCE.md` 的公开下载地址 | 内部测试指向「问给你的人要」；公开发布须补 URL |
+-| 8 | `AU` 与 `VST3` 的 `Modules/` 落点 | 由 `dladdr` 决定，未实机验证；若模块列表空，先查这里 |
+-| 9 | **未设 `CMAKE_OSX_DEPLOYMENT_TARGET`** | 建议显式给 `11.0`。arm64 的绝对下限就是 11.0；不设时最低系统版本由 SDK 默认值决定，而那个值随 Xcode 版本漂，你无法预知产物能装在哪些 Mac 上。零成本保险，不是已证的 bug |
+-| 10 | `JUCE/` 走的是**工作树 tar**，不是 `git archive` | 本仓 `.gitattributes` 的 `* text=auto eol=lf` 因此对它不生效 ⇒ **约 3900 个文件带 CRLF 进包**（实测 2587 个 `i/crlf` + 1326 个 `i/lf w/crlf`）。**已验证不影响构建**：JUCE 里只有 2 个 `.py`（`docs/doxygen/process_source_files.py`、LV2 SDK 的生成脚本），都不在 VST3/AU/Standalone 的构建路径上；`vital-src` 抽查 300 个文件 0 个 CR。属"不干净但不致命"——要清得先 renormalize JUCE fork |
+-| 11 | 这棵树是**多会话共享**的：`CMakeLists.txt` 与 `Source/ErraTrace.cpp` 在 2026-10-15 被别的会话大改并已提交（前者 +54 行的 git revision 戳，后者 +236 行的 `logDirectory()` / `rotateLogs()` 重构） | **已按内容复核，mac 分支全部无恙**：`logDirectory()`（`Source/ErraTrace.h:118`）与 `rotateLogs()`（`Source/ErraTrace.h:145`）都在头里声明，mac 分支（`Source/ErraTrace.cpp:393-555`）在定义之前调用它们不会报"未声明"；`configure_file` 落在 `${CMAKE_CURRENT_BINARY_DIR}/generated/`（`CMakeLists.txt:334-338`）⇒ 无 `.git` 的包里只是得到 `ERRA_GIT_COMMIT=unknown`（`CMakeLists.txt:315-316` 有兜底），**不硬失败**；全仓已跟踪的 `Source/**.cpp\|h` 里没有未加 `_WIN32` / `JUCE_WINDOWS` 守卫的 Windows-only 文件（唯四命中是 `Source/third_party/zstd/*`，它们用 `_MSC_VER`，误报）。⚠️ 代价：`CMakeLists.txt` 的 **6 条引用因此漂了（已按内容重算）** —— 这正是本文件开头"改动源码后重跑校验"存在的理由 |
+-
+----
+-
+-## 8 速查
+-
+-```bash
+-# —— 本机：打环境包（约 68 MB，落 ~/Desktop）。只做一次 ——
+-./pack-macos-source.sh
+-
+-# —— 本机：第 2 轮起只发源码增量（约 2.7 MB）——
+-./pack-macos-source.sh --opensynth-only
+-
+-# —— 本机：只有这些文件被 mac 改动，改了要重打 ——
+-# 把 <base> 换成你上次打环境包时的提交（本库就是开发库，sha 直接解析）
+-git diff --stat <base>..HEAD
+-
+-# —— 对方 Mac：构建 ——
+-cd errasynth-macbuild && ./build-macos.sh
+-ERRA_WASMTIME_MIRROR=https://ghfast.top/ ./build-macos.sh   # GitHub 被墙
+-
+-# —— 对方 Mac：只想编译不要包 ——
+-./build-macos.sh --build-only
+-
+-# —— 验证环境包完整性（自带的，不用另写）——
+-./pack-macos-source.sh    # 末段 "Verifying" 两项不过会 die
+-```
+-
+-### 文档自身的校验
+-
+-本文所有 `文件:行` 引用可用 `agent-context-doc` 技能自带的 `verify_citations.py` 机器校验：
+-
+-```bash
+-python <skill>/scripts/verify_citations.py docs/MACOS_BUILD.md .
+-```
+-
+-期望：`引用 N 条，异常 0 条`，且无「裸缩写」告警。**改动源码后重跑一次**，行号漂了它会指出来。
++内部构建未满足分发条件。正式分发前先完成两产品宿主矩阵、ARM 和 Intel 运行验证、依赖摘要及最低系统核验、第三方许可和相应源码审查。单独授权后再准备 Developer ID 身份、时间戳、Hardened Runtime 和最小权限评审，特别验证插件宿主中的 JIT。资源定稿后按内到外签名并验证，选择签名安装包或磁盘映像，按当时平台要求完成公证、装订、系统评估和干净账户安装卸载测试。本包不执行这些分发操作。
+diff --git a/pack-macos-source.sh b/pack-macos-source.sh
+--- a/pack-macos-source.sh
++++ b/pack-macos-source.sh
+@@ -1,454 +1,7 @@
+ #!/usr/bin/env bash
+-#
+-# Assemble the tree that build-macos.sh expects, and tar it up.
+-#
+-# Run this on the machine that holds the sources (this Windows box, in Git Bash).
+-# It produces ONE .tar.gz holding everything a Mac needs to build the plugin,
+-# and nothing it does not:
+-#
+-#   errasynth-macbuild/
+-#       BUILD-ON-MAC.txt      what to do, in plain language
+-#       build-macos.sh        the one-command build (copied from opensynth/)
+-#       opensynth/            the project, without build outputs
+-#       JUCE/                 JUCE 8.0.6 + our fork fix
+-#       vital-src/            the unmodified vital snapshot
+-#
+-#   ./pack-macos-source.sh
+-#   ./pack-macos-source.sh --opensynth-only     update package, see below
+-#   ./pack-macos-source.sh --out=/d/somewhere/else
+-#   ./pack-macos-source.sh --from-worktree      pack what is on disk, not HEAD
+-#
+-# Two sizes, because they answer two different questions:
+-#
+-#   (default)         the first handover: ~68 MB, sent once.  Three quarters of
+-#                     it is the 287 MB of JUCE + vital-src that never change.
+-#   --opensynth-only  the answer to "here is what changed, re-run it": ~2.7 MB,
+-#                     holding opensynth/ plus the build script and the revision
+-#                     file, and nothing else.  Whoever gets it must ALREADY have
+-#                     a full package unpacked - it cannot build anything on its
+-#                     own.  A port that has never been compiled is expected to
+-#                     take two to four rounds, and this is what makes rounds two
+-#                     to four cheap: 2.7 MB instead of 68 MB over a chat app.
+-#
+-# opensynth/ comes out of the COMMIT, not off the disk (git archive HEAD).
+-# That is the point, not a detail: this tree is shared with other sessions, so
+-# a working-tree copy would ship their half-finished edits to the friend while
+-# .revision.txt still claimed to name a commit.  Exporting the commit makes the
+-# archive reproducible, and it also means .git and every gitignored path
+-# (build/, releases/, _ws/, third_party/wasmtime/lib/) are left out for free.
+-# --from-worktree exists for the rare case where you want the dirty tree, and
+-# says so in the revision file.
+-#
+-# What is deliberately NOT in it:
+-#   vst3sdk/ (498 MB)   nothing references it - JUCE 8 carries its own VST3 SDK
+-#   opensynth/site, opensynth/third_party/vst2sdk   tracked, but neither is part
+-#                       of a macOS build (excluded by pathspec, not --exclude)
+-#   opensynth/build*, _ws, _zt_scratch, _refactor_baseline, releases
+-#                       (6.6 GB of local scratch - build-ninja alone is 633 MB)
+-#   any .git            so no history travels with it.  ⚠️ Author paths still
+-#                       do: dozens of tracked files name the maintainer's
+-#                       machine (username,
+-#                       D:/vital, D:/errasynth) - CMakeLists.txt, docs/,
+-#                       faust/AUTHORING.md, patches/README.md.  The densest
+-#                       batch (guides/, WS_E_*) moved to gitignored _notes/ in
+-#                       Dec 2026; the rest are build-time truths.  patches/
+-#                       cannot be dropped, setup-vital.sh needs it.  Harmless
+-#                       for a test build between us; it does NOT clear the tree for
+-#                       public release.
+-#   wasmtime's windows .lib (84 MB)   the Mac build fetches the .a itself
+-#
++# Build a complete, private worktree kit only. Never unpack over an old tree.
+ set -euo pipefail
+-
+-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"     # .../opensynth
+-PARENT="$(cd "$HERE/.." && pwd)"                          # .../serum-synth
+-
+-OUT_DIR="${HOME}/Desktop"
+-FROM_WORKTREE=0
+-SOURCE_ONLY=0
+-for arg in "$@"; do
+-    case "$arg" in
+-        --out=*)           OUT_DIR="${arg#*=}" ;;
+-        --from-worktree)   FROM_WORKTREE=1 ;;
+-        --opensynth-only)  SOURCE_ONLY=1 ;;
+-        -h|--help) awk 'NR>1 && /^#/ { sub(/^# ?/, ""); print; next } NR>1 { exit }' \
+-                       "${BASH_SOURCE[0]}"; exit 0 ;;
+-        *) echo "unknown option: $arg" >&2; exit 2 ;;
+-    esac
+-done
+-
+-say() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
+-ok()  { printf '    %s\n' "$*"; }
+-die() { printf '\n\033[1;31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }
+-
+-[ -f "$HERE/build-macos.sh" ] || die "build-macos.sh not found in $HERE"
+-# Only the full package carries them, so only the full package needs them here.
+-if [ "$SOURCE_ONLY" = 0 ]; then
+-    [ -d "$PARENT/JUCE" ]      || die "JUCE not found in $PARENT/JUCE"
+-    [ -d "$PARENT/vital-src" ] || die "vital-src not found in $PARENT/vital-src"
+-fi
+-
+-HASH="$(git -C "$HERE" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+-DATE="$(date +%Y-%m-%d)"
+-# Not `$( [ ... ] && echo x )`: with set -e the failed test inside the
+-# substitution becomes the assignment's exit status and kills the script.
+-SUFFIX=""
+-SOURCE_NOTE="git archive of HEAD (clean)"
+-if [ "$FROM_WORKTREE" = 1 ]; then
+-    SUFFIX="-worktree"
+-    SOURCE_NOTE="working tree (NOT a clean commit)"
+-fi
+-if [ "$SOURCE_ONLY" = 1 ]; then
+-    NAME="errasynth-src-${HASH}${SUFFIX}-${DATE}"
+-else
+-    NAME="errasynth-macbuild-${HASH}${SUFFIX}-${DATE}"
+-fi
+-OUT="$OUT_DIR/$NAME.tar.gz"
+-
+-# Say out loud what is being left behind, so nobody has to guess later why the
+-# friend's build failed on a file that "works here". site/ is filtered out on
+-# purpose: it is another workstream's, and it is not in the archive either.
+-DIRTY="$(git -C "$HERE" status --porcelain 2>/dev/null | grep -v '^.. site/' || true)"
+-if [ -n "$DIRTY" ] && [ "$FROM_WORKTREE" = 0 ]; then
+-    say "Uncommitted changes that are NOT in this archive"
+-    while IFS= read -r line; do printf '    %s\n' "$line"; done <<< "$DIRTY"
+-    printf '    (that is the intended behaviour - commit them first if they belong in the build)\n'
+-fi
+-
+-# A fresh temp directory per run, not a fixed path under the repo: the staging
+-# tree is ~10k files, and both the start and the end of this script would then
+-# depend on wiping it.  A unique directory means the script never has to delete
+-# anything it did not just create, and a run that dies half way cannot poison
+-# the next one.
+-WORK="$(mktemp -d "${TMPDIR:-/tmp}/errasynth-macstage.XXXXXX")" \
+-    || die "could not create a staging directory"
+-STAGE="$WORK/$NAME"
+-say "Staging into $STAGE"
+-mkdir -p "$STAGE"
+-
+-# --------------------------------------------------------------- helpers
+-# Both packages ship opensynth/, and it is the only part that changes between
+-# rounds, so it lives in one function: the exclusion rules below are the part
+-# that has silently gone wrong before - a `--exclude` pattern carrying a './'
+-# prefix matched nothing, and 6.5 GB rode along unnoticed.  Two copies would be
+-# two chances to get that wrong again.
+-stage_opensynth() {   # <destination directory>
+-    local dst="$1"
+-    if [ "$FROM_WORKTREE" = 1 ]; then
+-        ok "source: working tree - uncommitted edits ARE included"
+-        # tar through a pipe rather than cp -r so the exclusions are exact paths, not
+-        # name patterns that could also catch something JUCE needs.  The patterns
+-        # carry no leading './' because the member is named as `opensynth', so that
+-        # is how tar spells every path it stores.
+-        tar -cf - -C "$PARENT" \
+-            --exclude='opensynth/.git' \
+-            --exclude='opensynth/build' \
+-            --exclude='opensynth/build-*' \
+-            --exclude='opensynth/_ws' \
+-            --exclude='opensynth/_zt_scratch' \
+-            --exclude='opensynth/_refactor_baseline' \
+-            --exclude='opensynth/releases' \
+-            --exclude='opensynth/site' \
+-            --exclude='opensynth/dist' \
+-            --exclude='opensynth/backup_*' \
+-            --exclude='opensynth/*.log' \
+-            --exclude='opensynth/*.map' \
+-            --exclude='opensynth/_ui_pid.txt' \
+-            --exclude='opensynth/faust/node_modules' \
+-            --exclude='opensynth/third_party/vst2sdk' \
+-            --exclude='opensynth/third_party/wasmtime/lib/*.lib' \
+-            --exclude='opensynth/third_party/wasmtime/lib/*.dll' \
+-            opensynth | tar -xf - -C "$dst"
+-    else
+-        ok "source: commit $HASH - disk edits and gitignored paths excluded"
+-        # Pathspec exclusions, because git archive has no --exclude and both of these
+-        # are TRACKED:
+-        #   site/                the product web page, not part of the plugin
+-        #   third_party/vst2sdk/ Windows-only.  Only its .gitignore and README are in
+-        #                        the repository (Steinberg's headers are gitignored),
+-        #                        so this is not about shipping them - it is that a Mac
+-        #                        never asks for VST2 and a distributed archive should
+-        #                        not carry the folder at all.
+-        # The checks further down fail loudly if either stops being excluded.
+-        git -C "$HERE" archive --format=tar --prefix="opensynth/" HEAD \
+-            ':!site' ':!third_party/vst2sdk' | tar -xf - -C "$dst"
+-    fi
+-    ok "$(du -sh "$dst/opensynth" | cut -f1)"
+-}
+-
+-# The two things in either archive that are written rather than copied.
+-# .revision.txt exists because no .git travels: build-macos.sh reads it back for
+-# its VERSION.txt and would otherwise stamp the build "unknown".
+-write_meta() {        # <destination directory>
+-    local dst="$1"
+-    cp "$HERE/build-macos.sh" "$dst/build-macos.sh"
+-    chmod +x "$dst/build-macos.sh"
+-    cat > "$dst/.revision.txt" <<EOF
+-commit: $HASH
+-source: $SOURCE_NOTE
+-packed: $DATE
+-from:   $(git -C "$HERE" rev-parse --abbrev-ref HEAD 2>/dev/null || echo -)
+-EOF
+-}
+-
+-# "in the archive" means the exact entry, or the directory it names.
+-in_archive() {
+-    awk -v p="$1" '$0==p {f=1; exit} index($0, p "/")==1 {f=1; exit} END{exit !f}' "$LIST"
+-}
+-
+-# Compress, then read the archive back before declaring victory.  It travels to
+-# another machine and a truncated tar.gz looks exactly like a good one until
+-# somebody opens it, and the file list is the cheapest proof of what is actually
+-# in there.  Leaves the listing in $LIST for the caller's own checks.
+-pack_and_readback() {
+-    say "Compressing"
+-    mkdir -p "$OUT_DIR"
+-    rm -f "$OUT"
+-    tar -czf "$OUT" -C "$(dirname "$STAGE")" "$NAME" || die "tar failed"
+-    ok "$(du -h "$OUT" | cut -f1)  ->  $OUT"
+-
+-    say "Verifying"
+-    LIST="$WORK/list.txt"
+-    tar -tzf "$OUT" | sed 's:/$::' > "$LIST" \
+-        || die "archive does not read back - it is truncated"
+-}
+-
+-summarise_and_finish() {
+-    say "Contents"
+-    awk -F/ 'NF>2 {print $2}' "$LIST" | sort | uniq -c | sort -rn | while read -r c top; do
+-        printf '    %-14s %6s files\n' "$top" "$c"
+-    done
+-
+-    # Failures here are not worth stopping for: the archive is already written, and
+-    # a leftover directory under the system temp is the OS's problem, not the
+-    # recipient's.  So this is the one deletion in the script that may fail quietly.
+-    rm -rf "$WORK" 2>/dev/null || printf '\n    (staging left in %s)\n' "$WORK"
+-
+-    say "Done"
+-    printf '    %s\n' "$OUT"
+-    printf '\n    Send that one file. Nothing else is needed.\n'
+-}
+-
+-# ============================================ update package: opensynth only
+-if [ "$SOURCE_ONLY" = 1 ]; then
+-    say "Update package - opensynth/ only"
+-    ok "for someone who already has a full errasynth-macbuild tree unpacked"
+-    stage_opensynth "$STAGE"
+-    write_meta "$STAGE"
+-
+-    cat > "$STAGE/UPDATE-ON-MAC.txt" <<EOF
+-ErraSynth - source update
+-=========================
+-
+-commit $HASH, packed $DATE
+-
+-This is NOT a complete build tree, and it cannot build anything on its own.  It
+-replaces the project sources in a tree you already unpacked, and it only exists
+-so that a fix reaches you as a 3 MB file instead of a 68 MB one.
+-
+-WHERE TO UNPACK IT
+-------------------
+-
+-Inside your existing errasynth-macbuild folder - the one that already has JUCE/
+-and vital-src/ sitting next to opensynth/.  Not beside it, not inside opensynth/.
+-
+-    cd errasynth-macbuild
+-    rm -rf opensynth
+-    tar -xzf ~/Downloads/<the file you just got>
+-
+-The rm -rf is not optional.  If the new revision deleted a file, unpacking on
+-top of the old directory would leave that file behind, and you would be building
+-a mixture of two revisions without any sign of it.
+-
+-WHAT THIS DOES NOT TOUCH
+-------------------------
+-
+-    JUCE/          unchanged, do not unpack this over it
+-    vital-src/     unchanged
+-    build-macos/   your compiled objects.  Deliberately left alone: the rebuild
+-                   after this is incremental, not another 20-40 minutes.
+-
+-THEN
+-----
+-
+-    ./build-macos.sh
+-
+-Same command as before.  Nothing else changed.
+-EOF
+-
+-    pack_and_readback
+-    for f in \
+-        "$NAME/UPDATE-ON-MAC.txt" \
+-        "$NAME/build-macos.sh" \
+-        "$NAME/.revision.txt" \
+-        "$NAME/opensynth/CMakeLists.txt" \
+-        "$NAME/opensynth/faust/out/color_machine" \
+-        "$NAME/opensynth/third_party/wasmtime/include/wasmtime.h"
+-    do
+-        in_archive "$f" || die "missing from the update archive: $f"
+-    done
+-    ok "required paths present, $(wc -l < "$LIST" | tr -d ' ') entries readable"
+-
+-    for f in \
+-        "$NAME/JUCE" \
+-        "$NAME/vital-src" \
+-        "$NAME/BUILD-ON-MAC.txt" \
+-        "$NAME/opensynth/.git" \
+-        "$NAME/opensynth/build" \
+-        "$NAME/opensynth/build-ninja" \
+-        "$NAME/opensynth/site" \
+-        "$NAME/opensynth/third_party/vst2sdk" \
+-        "$NAME/opensynth/third_party/wasmtime/lib" \
+-        "$NAME/opensynth/releases"
+-    do
+-        if in_archive "$f"; then die "must not be in the update archive: $f"; fi
+-    done
+-    ok "opensynth only - no JUCE, no vital-src, no .git, no build tree, no site/"
+-
+-    summarise_and_finish
+-    printf '    Unpack it INSIDE an existing errasynth-macbuild tree, over opensynth/.\n'
+-    exit 0
+-fi
+-
+-# ============================================================ full handover
+-say "opensynth"
+-stage_opensynth "$STAGE"
+-
+-say "JUCE (fork revision, without .git)"
+-tar -cf - -C "$PARENT" --exclude='JUCE/.git' JUCE | tar -xf - -C "$STAGE"
+-ok "$(du -sh "$STAGE/JUCE" | cut -f1)"
+-
+-say "vital-src (the unpatched snapshot the setup script needs)"
+-tar -cf - -C "$PARENT" vital-src | tar -xf - -C "$STAGE"
+-ok "$(du -sh "$STAGE/vital-src" | cut -f1)"
+-
+-write_meta "$STAGE"
+-
+-cat > "$STAGE/BUILD-ON-MAC.txt" <<EOF
+-ErraSynth - build it on a Mac
+-=============================
+-
+-You need a Mac. There is nothing to install beyond two tools, and no Apple
+-developer account is involved: this produces an unsigned build on purpose.
+-
+---------------------------------------------------------------------------
+-STEP 1 - one-time setup (about 5-10 minutes, mostly downloading)
+---------------------------------------------------------------------------
+-
+-Open Terminal (Applications > Utilities > Terminal) and paste these two lines.
+-
+-  xcode-select --install
+-
+-A dialog appears; click Install and wait. This is Apple's compiler and SDK, and
+-it is a few GB - the only slow part.
+-
+-  /bin/bash -c "\$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+-
+-That installs Homebrew. At the end it prints two lines starting with
+-\`echo ... >> ~/.zprofile\` - paste those too, then close and reopen Terminal.
+-
+-  brew install cmake ninja
+-
+---------------------------------------------------------------------------
+-STEP 2 - build (20-40 minutes, unattended)
+---------------------------------------------------------------------------
+-
+-Unpack this archive somewhere with room to spare (about 3 GB free), then:
+-
+-  cd errasynth-macbuild
+-  ./build-macos.sh
+-
+-That is the whole build. It compiles JUCE, the vital engine and the plugin from
+-scratch, then packs the result into out/.
+-
+-WHEN YOU ARE ASKED FOR THE FX PRODUCT TOO, add the flag on a later run:
+-
+-  ./build-macos.sh --fx
+-
+-That builds both products from the same tree in one pass and puts the effect
+-version in an "ErraSynth FX/" folder inside the same zip. Do NOT start with it:
+-the synth alone is the thing being proved to compile here, and a second target's
+-worth of errors on top of that helps nobody. The second run reuses the build
+-tree, so it is minutes, not the full 20-40.
+-
+-RUN IT AGAIN IF IT STOPS. The macOS port is new and this is the first time it
+-has been built outside the machine it was written on, so it may stop with a
+-compiler error. Please send back:
+-
+-  - the last ~100 lines of the terminal, and
+-  - out/ if it got that far
+-
+-Nothing needs cleaning up in between - re-running is safe and reuses whatever
+-was already compiled.
+-
+---------------------------------------------------------------------------
+-STEP 3 - send back
+---------------------------------------------------------------------------
+-
+-  out/ErraSynth-macOS-<arch>.zip
+-
+-That is the build. If you want to try it yourself, out/ also has a folder with
+-the .vst3, the .component and the .app in it - README.txt inside explains where
+-each one goes and the one-line command macOS needs before it will load them
+-(it refuses unsigned plug-ins until you clear a flag; that is normal and the
+-command is in the file). If this run was the --fx one, the effect version is in
+-the "ErraSynth FX/" folder of that same zip, and the README covers it too.
+-
+---------------------------------------------------------------------------
+-WHY IT NEEDS THE NETWORK ONCE
+---------------------------------------------------------------------------
+-
+-wasmtime's static library is 80 MB and cannot live in a git repository. The
+-script downloads it from GitHub. If GitHub is blocked on your network, use a
+-mirror:
+-
+-  ERRA_WASMTIME_MIRROR=https://ghfast.top/ ./build-macos.sh
+-
+---------------------------------------------------------------------------
+-WHAT IS IN HERE
+---------------------------------------------------------------------------
+-
+-  opensynth/       the project - commit $HASH
+-  JUCE/            JUCE 8.0.6 with one fork fix (this exact copy is required;
+-                   upstream JUCE will not do)
+-  vital-src/       the unmodified vital snapshot, which setup-vital.sh patches
+-  build-macos.sh   the build
+-  .revision.txt    which commit this is
+-
+-Nothing here is signed, and nothing here installs anything system-wide. The
+-build tree it creates (build-macos/) can be deleted at any time.
+-EOF
+-
+-pack_and_readback
+-
+-# The four things the build cannot do without are actually in there - and nothing
+-# gitignored crept in.
+-for f in \
+-    "$NAME/BUILD-ON-MAC.txt" \
+-    "$NAME/build-macos.sh" \
+-    "$NAME/.revision.txt" \
+-    "$NAME/opensynth/CMakeLists.txt" \
+-    "$NAME/opensynth/build-macos.sh" \
+-    "$NAME/opensynth/faust/out/color_machine" \
+-    "$NAME/opensynth/third_party/wasmtime/include/wasmtime.h" \
+-    "$NAME/JUCE/CMakeLists.txt" \
+-    "$NAME/vital-src/src"
+-do
+-    in_archive "$f" || die "missing from the archive: $f"
+-done
+-ok "required paths present, $(wc -l < "$LIST" | tr -d ' ') entries readable"
+-
+-for f in \
+-    "$NAME/opensynth/.git" \
+-    "$NAME/JUCE/.git" \
+-    "$NAME/opensynth/build" \
+-    "$NAME/opensynth/build-ninja" \
+-    "$NAME/opensynth/site" \
+-    "$NAME/opensynth/third_party/vst2sdk" \
+-    "$NAME/opensynth/third_party/wasmtime/lib" \
+-    "$NAME/opensynth/releases"
+-do
+-    if in_archive "$f"; then die "must not be in the archive: $f"; fi
+-done
+-ok "no .git, no build tree, no site/, no vst2sdk, no wasmtime .lib, no releases/"
+-
+-summarise_and_finish
++here="$(cd "$(dirname "$0")" && pwd)"
++py=python3
++case "$(uname -s)" in MINGW*|MSYS*) py=python ;; esac
++exec "$py" -B "$here/scripts/mac_pack.py" "$@"
+diff --git a/scripts/mac_build.py b/scripts/mac_build.py
+new file mode 100644
+--- /dev/null
++++ b/scripts/mac_build.py
+@@ -0,0 +1,417 @@
++"""Offline-first validation and isolated macOS builds of the ErraSynth kit."""
++import argparse
++import hashlib
++import json
++import os
++import platform
++import plistlib
++import re
++import shutil
++import subprocess
++import sys
++import tarfile
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parents[2]
++SRC = ROOT / 'opensynth'
++WT = '49.0.1'
++# https://github.com/bytecodealliance/wasmtime/releases/expanded_assets/v49.0.1
++WT_PINS = {
++    'arm64': (13008128, '5dd2eb69091572ff7d6cda38810dc63abd779e7de00025978541578931056de3'),
++    'x86_64': (15038140, '749f3137b3e07a78a9ed0d07142ddc102825ed2eb6c03c343905e98be9a2c111'),
++}
++PRODUCTS = {
++    'ErraSynth': ('ErraSynth', 'com.erraticer.errasynth', 'aumu', 'Opsn', 'Instrument'),
++    'ErraSynthFX': ('ErraSynth FX', 'com.erraticer.errasynthfx', 'aufx', 'Opfx', 'Fx'),
++}
++FORMATS = {'Standalone': 'app', 'VST3': 'vst3', 'AU': 'component'}
++
++
++def require(ok, message):
++    if not ok:
++        raise RuntimeError(message)
++
++
++def sha(path):
++    h = hashlib.sha256()
++    with path.open('rb') as f:
++        for block in iter(lambda: f.read(1024 * 1024), b''):
++            h.update(block)
++    return h.hexdigest()
++
++
++def run(*args, capture=False, **kwargs):
++    print('+', *args, flush=True)
++    p = subprocess.run(args, check=True, text=True, stdout=subprocess.PIPE if capture else None, **kwargs)
++    if capture:
++        print(p.stdout.strip())
++        return p.stdout.strip()
++
++
++def check_tree(base, hashes, exact=False):
++    for key, expected in hashes.items():
++        p = base / key
++        require(p.is_file() and not p.is_symlink() and sha(p) == expected, 'Changed or absent: ' + key)
++    if exact:
++        actual = {p.relative_to(base).as_posix() for p in base.rglob('*') if p.is_file()}
++        require(actual == set(hashes), 'Extra input files: ' + str(sorted(actual - set(hashes))[:5]))
++    print('Matched', len(hashes), 'files at', base)
++
++
++def prepare(work):
++    print('--- Snapshot validation ---')
++    manifest = ROOT / 'manifest.json'
++    m = json.loads(manifest.read_text(encoding='utf8'))
++    revision = m['base'][:10] + '-mac' + sha(manifest)[:12]
++    print('revision', revision, 'version', m['version'], 'JUCE', m['juce'])
++    check_tree(ROOT, m['source'])
++    for folder in ('opensynth', 'JUCE', 'vital-src'):
++        wanted = {k for k in m['source'] if k.startswith(folder + '/')}
++        extra = {p.relative_to(ROOT).as_posix() for p in (ROOT / folder).rglob('*')
++                 if p.is_file() and p.name != '.DS_Store' and '__pycache__' not in p.parts} - wanted
++        require(not extra, 'Unexpected source files: ' + str(sorted(extra)[:5]))
++    for tool in ('bash', 'git'):
++        require(shutil.which(tool), 'Missing tool: ' + tool)
++    env = dict(os.environ, ERRA_MAC_KIT='1', VITAL_SRC=str(ROOT / 'vital-src'), VITAL_DST=str(work / 'vital'),
++               PYTHONDONTWRITEBYTECODE='1', PYTHONUTF8='1')
++    setup = SRC / 'scripts/setup-vital.sh'
++    run('bash', setup, '--verify-snapshot', env=env)
++    run('bash', setup, env=env)
++    check_tree(work / 'vital', m['engine'], exact=True)
++    for script, args in [('validate_agent_docs.py', []),
++                         ('gen_agent_embedded.py', ['--out', work / 'AgentKnowledge_embedded.h'])]:
++        run(sys.executable, '-B', SRC / 'tools' / script, *args, env=env)
++    run(sys.executable, '-B', SRC / 'tools/errasynth_mcp.py', '--version', env=env)
++    return m, revision
++
++
++def wasmtime(work, archs, fetch):
++    cache = ROOT / 'deps'
++    cache.mkdir(exist_ok=True)
++    libs = []
++    for arch in archs:
++        tag = {'arm64': 'aarch64', 'x86_64': 'x86_64'}[arch]
++        name = f'wasmtime-v{WT}-{tag}-macos-c-api'
++        file = cache / (name + '.tar.xz')
++        url = f'https://github.com/bytecodealliance/wasmtime/releases/download/v{WT}/{file.name}'
++        size, expected = WT_PINS[arch]
++        require(not file.is_symlink(), 'Unexpected cache symlink: ' + file.name)
++        missing = not file.exists()
++        candidate = work / (file.name + '.part') if missing else file
++        if missing:
++            require(fetch, f'Missing {arch} dependency. Put {file.name} in deps/ or authorize --fetch. {url}')
++            run('curl', '-q', '--fail', '--location', '--proto', '=https', '--proto-redir',
++                '=https', '--retry', '2', '--connect-timeout', '30', '--max-time', '600', '-o', candidate, url)
++        print('Wasmtime', arch, 'download' if missing else 'cache hit', file.name)
++        require(candidate.is_file(), 'Not a file: ' + file.name)
++        digest = sha(candidate)
++        print('SHA256', digest, 'bytes', candidate.stat().st_size)
++        for other, (_, value) in WT_PINS.items():
++            if other != arch and digest == value:
++                raise RuntimeError(f'Wrong Wasmtime architecture: expected {arch}, found {other}')
++        require(candidate.stat().st_size == size and digest == expected,
++                f'Wasmtime SHA256 mismatch for {arch}. Expected {expected} ({size} bytes)')
++        pin = file.with_name(file.name + '.sha256')
++        if pin.exists():
++            words = pin.read_text(encoding='utf-8-sig').split()
++            require(words and words[0].lower() == expected, 'Additional Wasmtime SHA256 mismatch: ' + pin.name)
++        lib = work / (arch + '.a')
++        with tarfile.open(candidate, 'r:xz') as tf:
++            item = tf.getmember(name + '/lib/libwasmtime.a')
++            require(item.isfile(), 'Not a regular static archive')
++            with tf.extractfile(item) as inp, lib.open('wb') as out:
++                shutil.copyfileobj(inp, out)
++            header = tf.getmember(name + '/include/wasmtime.h')
++            require(header.isfile() and ('#define WASMTIME_VERSION "' + WT + '"').encode()
++                    in tf.extractfile(header).read(), 'Wrong Wasmtime header version')
++        require(run('lipo', '-archs', lib, capture=True).split() == [arch], 'Unexpected static library slice')
++        if missing:
++            require(not file.exists(), 'Cache changed during fetch, retry offline')
++            candidate.replace(file)
++        libs.append(lib)
++    result = work / 'libwasmtime.a'
++    if len(libs) == 1:
++        libs[0].rename(result)
++    else:
++        run('lipo', '-create', *libs, '-output', result)
++    require(set(run('lipo', '-archs', result, capture=True).split()) == set(archs), 'Wrong library slices')
++    return result
++
++
++def check_info(bundle, product, fmt, version):
++    name, identifier, kind, code, category = PRODUCTS[product]
++    info = plistlib.loads((bundle / 'Contents/Info.plist').read_bytes())
++    require(info['CFBundleIdentifier'] == identifier and info['CFBundleShortVersionString'] == version,
++            'Wrong bundle ID or version: ' + str(bundle))
++    require(info['CFBundleVersion'] == version, 'Unexpected build version')
++    require(info['CFBundleExecutable'] == name, 'Unexpected executable name')
++    if fmt == 'AU':
++        entries = info['AudioComponents']
++        require(len(entries) == 1 and all(entries[0][k] == v for k, v in
++            [('type', kind), ('subtype', code), ('manufacturer', 'Erra')]), 'Wrong AU tuple')
++        major, minor, patch = map(int, version.split('.'))
++        require(entries[0]['version'] == (major << 16 | minor << 8 | patch), 'Wrong AU version')
++    if fmt == 'Standalone' and product == 'ErraSynthFX':
++        require(info.get('NSMicrophoneUsageDescription'), 'Missing FX audio input description')
++    if fmt == 'VST3':
++        data = (bundle / 'Contents/Resources/moduleinfo.json').read_text(encoding='utf-8-sig')
++        # Steinberg's moduleinfo writer may include trailing commas.
++        classes = json.loads(re.sub(r',\s*([}\]])', r'\1', data))['Classes']
++        audio = [c for c in classes if c['Category'] == 'Audio Module Class']
++        require(len(audio) == 1 and category in audio[0]['Sub Categories'], 'Wrong VST3 class')
++        require(audio[0]['Name'] == name and audio[0]['Version'] == version, 'Wrong VST3 identity')
++        require(re.fullmatch('[0-9A-Fa-f]{32}', audio[0]['CID']), 'Invalid VST3 CID')
++        print('VST3 class', audio[0]['CID'], audio[0]['Sub Categories'])
++    print(name, fmt, identifier, version, 'AU tuple' if fmt == 'AU' else '', (kind, code, 'Erra') if fmt == 'AU' else '')
++    return bundle / 'Contents/MacOS' / info['CFBundleExecutable']
++
++
++def uuids(path):
++    result = run('dwarfdump', '--uuid', path, capture=True)
++    return set(re.findall(r'UUID: ([0-9a-fA-F-]+) \(([^)]+)\)', result))
++
++
++def stage(work, cfg, products, formats, archs, version, revision):
++    out = work / 'internal'
++    symbols = work / 'symbols'
++    out.mkdir()
++    symbols.mkdir()
++    for product in products:
++        name = PRODUCTS[product][0]
++        for fmt in formats:
++            leaf = name + '.' + FORMATS[fmt]
++            source = work / 'build' / (product + '_artefacts') / cfg / fmt / leaf
++            bundle = out / leaf
++            run('ditto', source, bundle)
++            exe = check_info(bundle, product, fmt, version)
++            require(exe.is_file() and set(run('lipo', '-archs', exe, capture=True).split()) == set(archs),
++                    'Wrong executable slices: ' + leaf)
++            run('otool', '-L', exe)
++            run('xcrun', 'vtool', '-show-build', exe)
++            for folder, target in [('faust/out', 'Modules'), ('resources/mascots', 'mascots')]:
++                dest = bundle / 'Contents/Resources' / target
++                shutil.copytree(SRC / folder, dest)
++                check_tree(dest, {f.relative_to(SRC / folder).as_posix(): sha(f)
++                                  for f in (SRC / folder).rglob('*') if f.is_file()}, exact=True)
++            if cfg != 'Release':
++                sym = symbols / (leaf + '.dSYM')
++                run('dsymutil', exe, '-o', sym)
++                ids = uuids(exe)
++                require(len(ids) == len(archs) and ids == uuids(sym), 'Mismatched dSYM: ' + leaf)
++            else:
++                uuids(exe)
++            # Only our local staging copies. No developer identity or credentials.
++            run('codesign', '--force', '--sign', '-', '--timestamp=none', bundle)
++            run('codesign', '--verify', '--strict', '--verbose=2', bundle)
++    for rel in ('LICENSE', 'LICENSE-AGPL-3.0.txt', 'NOTICE.md', 'resources/fonts/OFL.txt',
++                'resources/fonts/Apache-2.0.txt', 'resources/fonts/MiSans-LICENSE.txt',
++                'third_party/wasmtime/LICENSE', 'Source/third_party/zstd/LICENSE',
++                'Source/third_party/zstd/ZSTD_LICENSE', '../JUCE/LICENSE.md', '../vital-src/LICENSE',
++                '../vital-src/third_party/concurrentqueue/LICENSE.md', '../vital-src/third_party/kissfft/COPYING'):
++        path = (SRC / rel).resolve()
++        target = out / 'licences' / path.relative_to(ROOT)
++        target.parent.mkdir(parents=True, exist_ok=True)
++        shutil.copyfile(path, target)
++    (out / 'VERSION.txt').write_text(f'{version} {revision}-dirty {cfg} {archs} {products} {formats}\n'
++                                     'Local test only. Ad hoc, not notarized. Basic Pitch unavailable.\n', encoding='utf8')
++    run('ditto', '-c', '-k', '--keepParent', out, work / 'internal.zip')
++    print('Internal staging:', out)
++
++
++def verify_installed(stage_dir, version):
++    # Compare a chosen test build to the current user's copies, without installing anything.
++    for product, (name, *_) in PRODUCTS.items():
++        for fmt, subdir in [('VST3', 'VST3'), ('AU', 'Components')]:
++            leaf = name + '.' + FORMATS[fmt]
++            expected = stage_dir / leaf
++            actual = Path.home() / 'Library/Audio/Plug-Ins' / subdir / leaf
++            require(expected.is_dir() and actual.is_dir(), 'Missing staged or installed ' + leaf)
++            check_info(actual, product, fmt, version)
++            check_tree(actual, {p.relative_to(expected).as_posix(): sha(p)
++                                for p in expected.rglob('*') if p.is_file()}, exact=True)
++            run('codesign', '--verify', '--strict', '--verbose=2', actual)
++            system = Path('/Library/Audio/Plug-Ins') / subdir / leaf
++            require(not system.exists(), 'Duplicate system plugin: ' + str(system))
++
++
++PHASES = ('bootstrap', 'manifest', 'toolchain', 'source', 'simd', 'dependency', 'configure', 'build', 'staging',
++          'probes', 'installed_plugins', 'host_scan', 'auval')
++
++
++class Report:
++    """One local report per invocation. A DAW scan is always a separate manual observation."""
++    def __init__(self, work):
++        self.path = work / 'report/summary.json'
++        self.active = None
++        self.data = dict(schema=1, system=platform.system(), os_version=platform.mac_ver()[0],
++                         machine=platform.machine(), python=platform.python_version(),
++                         stages=dict.fromkeys(PHASES, 'not_run'), au_results={}, result='running')
++        self.data['stages']['host_scan'] = 'manual_pending'
++
++    def write(self):
++        temp = self.path.with_suffix('.tmp')
++        temp.write_text(json.dumps(self.data, indent=2) + '\n', encoding='utf8')
++        temp.replace(self.path)
++
++    def step(self, key):
++        if self.active:
++            self.data['stages'][self.active] = 'passed'
++        self.active = key
++        if key:
++            self.data['stages'][key] = 'running'
++            print('---', key, '---')
++        self.write()
++
++    def finish(self, exc):
++        if exc is None:
++            self.step(None)
++            self.data['result'] = 'passed'
++        else:
++            self.data.update(result='failed', failed_stage=self.active, error_type=type(exc).__name__)
++            self.data['stages'][self.active] = 'failed'
++            if isinstance(exc, (subprocess.CalledProcessError, subprocess.TimeoutExpired)):
++                self.data['command'] = Path(exc.cmd[0]).name
++                self.data['returncode'] = getattr(exc, 'returncode', None)
++            elif isinstance(exc, FileNotFoundError) and exc.filename:
++                self.data['missing'] = Path(exc.filename).name
++            elif isinstance(exc, RuntimeError):
++                self.data['reason'] = str(exc).replace(str(ROOT), '<kit>').replace(str(Path.home()), '<home>')[:240]
++        self.write()
++        print('Summary:', self.data['result'], self.data.get('failed_stage', ''), self.path)
++
++
++def main():
++    work = Path(sys.argv[1]).resolve()
++    report = Report(work)
++    (work / 'report/host-scan.txt').write_text(
++        'MANUAL ONLY. Fill one copy per DAW/format. Never include tokens or customer project names.\n'
++        'DAW + version / process architecture = \nProduct / format / version / bundle ID or CID = \n'
++        'Loaded path (redact user) = \nScan result = not_run\nEditor + audio + project reopen = not_run\n'
++        'Sample rate / buffer = \nFirst failure and steps = \n', encoding='utf8')
++    report.step('bootstrap')
++    try:
++        execute(report)
++    except BaseException as exc:
++        report.finish(None if isinstance(exc, SystemExit) and exc.code == 0 else exc)
++        raise
++    report.finish(None)
++
++
++def execute(report):
++    work = Path(sys.argv[1]).resolve()
++    parser = argparse.ArgumentParser()
++    parser.add_argument('--config', choices=['Release', 'RelWithDebInfo', 'Debug'], default='Release')
++    parser.add_argument('--verify', action='store_true', help='offline source checks only')
++    parser.add_argument('--fetch', action='store_true', help='allow missing Wasmtime archives from upstream GitHub')
++    parser.add_argument('--jobs', type=int, default=3)
++    parser.add_argument('--universal', action='store_true')
++    parser.add_argument('--probes', action='store_true', help='run preset and offline synth tests on a test account')
++    parser.add_argument('--installed', type=Path, metavar='INTERNAL', help='compare four user plug-ins to internal/ and exit')
++    parser.add_argument('--auval', action='store_true', help='validate both already installed test AUs only')
++    parser.add_argument('--fx', '--with-fx', action='store_true', help='include FX')
++    parser.add_argument('--all-formats', action='store_true', help='also build VST3 and AU')
++    parser.add_argument('--build-only', action='store_true', help='skip staging and signing')
++    args = parser.parse_args(sys.argv[2:])
++    require(sys.version_info >= (3, 9), 'Python 3.9+ required')
++    print('Python', platform.python_version(), args)
++    if (args.installed or args.auval) and (args.fx or args.fetch or args.universal or args.probes or args.all_formats or args.build_only):
++        parser.error('Do not mix an installation check with a build')
++    if args.verify and (args.installed or args.auval or args.probes or args.fetch or args.fx or args.universal or args.all_formats or args.build_only):
++        parser.error('--verify is an offline-only operation')
++    report.data.update(mode='verify' if args.verify else 'installed' if args.installed or args.auval else 'build',
++                       config=args.config, universal=args.universal, fetch_allowed=args.fetch)
++    report.step('manifest')
++    print('Manifest SHA256', sha(ROOT / 'manifest.json'))
++    metadata = json.loads((ROOT / 'manifest.json').read_text(encoding='utf8'))
++    report.data.update(base=metadata['base'], version=metadata['version'], manifest_sha256=sha(ROOT / 'manifest.json'))
++    print('Source', metadata['base'], 'JUCE', metadata['juce'], 'version', metadata['version'])
++    if args.verify:
++        report.step('source')
++        prepare(work)
++        print('OFFLINE SOURCE CHECK PASSED')
++        return
++    report.step('toolchain')
++    require(sys.platform == 'darwin', 'A Mac is required for this step. Use --verify for offline checks.')
++    if args.installed:
++        report.step('installed_plugins')
++        verify_installed(args.installed, json.loads((ROOT / 'manifest.json').read_text(encoding='utf8'))['version'])
++        if not args.auval:
++            return
++    if args.auval:
++        report.step('auval')
++        failed = []
++        for name, _, kind, code, _ in PRODUCTS.values():
++            try:
++                run('auval', '-v', kind, code, 'Erra', timeout=180)
++                report.data['au_results'][name] = 'passed'
++            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
++                report.data['au_results'][name] = 'timeout' if isinstance(exc, subprocess.TimeoutExpired) else exc.returncode
++                failed.append(name)
++        require(not failed, 'AU validation failed: ' + str(failed))
++        return
++    require(args.jobs > 0, 'Invalid job count')
++    machine = platform.machine()
++    require(machine in ('arm64', 'x86_64'), 'Unsupported architecture')
++    if machine == 'x86_64':
++        require(subprocess.run(['sysctl', '-in', 'sysctl.proc_translated'], capture_output=True,
++                               text=True).stdout.strip() != '1', 'Run a native shell and native Python')
++    archs = ['arm64', 'x86_64'] if args.universal else [machine]
++    for command in (['xcode-select', '-p'], ['xcrun', '--sdk', 'macosx', '--show-sdk-version'],
++                    ['xcrun', 'clang++', '--version'], ['cmake', '--version'], ['ninja', '--version']):
++        run(*command)
++    report.data['architectures'] = archs
++    report.step('source')
++    m, rev = prepare(work)
++    report.step('simd')
++    smoke = work / 'simd'
++    run('xcrun', 'clang++', '-std=c++17', '-O2', '-mmacosx-version-min=13.0',
++        *[flag for arch in archs for flag in ('-arch', arch)],
++        '-I', work / 'vital/src/synthesis/framework', SRC / 'scripts/mac_simd.cpp', '-o', smoke)
++    run(smoke)
++    report.step('dependency')
++    lib = wasmtime(work, archs, args.fetch)
++    products = list(PRODUCTS) if args.fx else ['ErraSynth']
++    formats = list(FORMATS) if args.all_formats or args.fx else ['Standalone']
++    report.data.update(products=products, formats=formats, wasmtime=WT)
++    report.step('configure')
++    build = work / 'build'
++    os.environ['GIT_CEILING_DIRECTORIES'] = str(ROOT)
++    os.environ.update(CMAKE_BUILD_PARALLEL_LEVEL=str(args.jobs), PYTHONDONTWRITEBYTECODE='1')
++    run('cmake', '-G', 'Ninja', '-S', SRC, '-B', build,
++        '-DCMAKE_BUILD_TYPE=' + args.config, '-DCMAKE_OSX_ARCHITECTURES=' + ';'.join(archs),
++        '-DCMAKE_OSX_DEPLOYMENT_TARGET=13.0', '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON',
++        '-DJUCE_PATH:PATH=' + str(ROOT / 'JUCE'), '-DVITAL_SRC:PATH=' + str(work / 'vital'),
++        '-DERRA_FX_PROBE=' + ('ON' if args.probes and args.fx else 'OFF'),
++        '-DERRA_MAC_REVISION=' + rev, '-DERRA_WASMTIME_LIB:FILEPATH=' + str(lib),
++        '-DPython3_EXECUTABLE=' + sys.executable, '-DERRA_FX_PLUGIN=' + ('ON' if args.fx else 'OFF'))
++    stamp = build / 'generated/erra_build_stamp.h'
++    print(stamp.read_text().split('#pragma once')[-1])
++    require(rev in stamp.read_text(), 'Wrong build stamp')
++    shutil.copyfile(stamp, work / 'report/erra_build_stamp.h')
++    report.step('build')
++    for product in products:
++        for fmt in formats:
++            report.data['target'] = product + '_' + fmt
++            report.write()
++            run('cmake', '--build', build, '--parallel', str(args.jobs), '--target', product + '_' + fmt)
++    report.data.pop('target', None)
++    if not args.build_only:
++        report.step('staging')
++        stage(work, args.config, products, formats, archs, m['version'], rev)
++    if args.probes:
++        report.step('probes')
++        run('cmake', '--build', build, '--parallel', str(args.jobs), '--target',
++            'ErraPresetAssetsProbe', 'ErraOfflineProbe', 'ErraFactoryProbe')
++        modules = (SRC / 'faust/out' if args.build_only else
++                   work / 'internal/ErraSynth.app/Contents/Resources/Modules')
++        run(build / 'ErraFactoryProbe', modules, cwd=work, timeout=180)
++        run(build / 'ErraPresetAssetsProbe', cwd=work, timeout=180)
++        run(build / 'ErraOfflineProbe', '--candidate', cwd=work, timeout=180)
++        run(build / 'ErraOfflineProbe', cwd=work, timeout=180)
++        if args.fx:
++            run('cmake', '--build', build, '--parallel', str(args.jobs), '--target', 'ErraFxProbe')
++            run(build / 'ErraFxProbe', cwd=work, timeout=180)
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/scripts/mac_pack.py b/scripts/mac_pack.py
+new file mode 100644
+--- /dev/null
++++ b/scripts/mac_pack.py
+@@ -0,0 +1,151 @@
++"""Create a private worktree kit; no index writes, no network and no binary runtime."""
++import argparse
++import hashlib
++import io
++import json
++import os
++import re
++import subprocess
++import shutil
++import tarfile
++import tempfile
++from pathlib import Path
++from mac_build import SRC, ROOT, require, run, sha
++
++
++def inventory(path):
++    return sorted(p.relative_to(path).as_posix() for p in path.rglob('*') if p.is_file())
++
++
++def git(path, *args):
++    return subprocess.check_output(['git', '--no-optional-locks', '-C', path, *args]).decode().rstrip('\n')
++
++
++def candidates(path, frozen):
++    if frozen:
++        return inventory(path)
++    names = git(path, 'ls-files', '-z', '--cached', '--others', '--exclude-standard')
++    return sorted(set(p for p in names.split('\0') if p and (path / p).is_file()))
++
++
++def include(path):
++    if path in ['LICENSE', 'LICENSE-AGPL-3.0.txt', 'NOTICE.md', 'CMakeLists.txt', 'build-macos.sh',
++                'pack-macos-source.sh', 'scripts/setup-vital.sh', 'docs/MACOS_BUILD.md',
++                'docs/product_facts.json', 'docs/AGENT_QUICKSTART_ZH.md', 'docs/PRODUCT_BRIEF.md']:
++        return True
++    if path.startswith(('Source/', 'cmake/', 'patches/', 'faust/out/', 'resources/',
++                        'third_party/wasmtime/include/', 'third_party/onnxruntime/include/')):
++        return not path.endswith(('.onnx', '.orig', '.rej', '.log')) and '.bak-' not in path
++    if path.startswith(('third_party/wasmtime/', 'third_party/onnxruntime/')):
++        return path.split('/')[-1] in ('LICENSE', 'README.md')
++    if path.startswith('tools/'):
++        return (path.count('/') == 1 and path.endswith(('.cpp', '.py', '.h'))) or path == 'tools/skills/errasynth/SKILL.md'
++    return path in ('scripts/mac_pack.py', 'scripts/mac_build.py', 'scripts/mac_simd.cpp')
++
++
++def main():
++    ap = argparse.ArgumentParser(description=__doc__)
++    ap.add_argument('output', type=Path, help='New path ending in .tar.gz')
++    ap.add_argument('--frozen', type=Path, help='Private frozen baseline with origin.json, JUCE/ and vital-src/')
++    args = ap.parse_args()
++    out = args.output.resolve()
++    require(not out.exists() and out.name.endswith('.tar.gz'), 'Choose a new .tar.gz output file')
++    base = args.frozen.resolve() if args.frozen else ROOT
++    juce = base / 'JUCE'
++    vital = base / 'vital-src'
++    if args.frozen:
++        origin = json.loads((base / 'origin.json').read_text(encoding='utf8'))
++        commit, fork = (origin[k]['head'] for k in ('opensynth', 'JUCE'))
++    else:
++        commit, fork = (git(p, 'rev-parse', 'HEAD') for p in (SRC, juce))
++    require(re.fullmatch('[0-9a-f]{40}', commit) and re.fullmatch('[0-9a-f]{40}', fork), 'Unknown revision')
++    inputs = {'opensynth/' + n: SRC / n for n in candidates(SRC, args.frozen) if include(n)}
++    for n in candidates(juce, args.frozen):
++        if n.startswith(('extras/Build/', 'modules/')) or n in ('CMakeLists.txt', 'LICENSE.md', 'README.md'):
++            inputs['JUCE/' + n] = juce / n
++    for n in inventory(vital):
++        if n.startswith(('src/', 'third_party/json/', 'third_party/concurrentqueue/', 'third_party/kissfft/')) or n in ('LICENSE', 'README.md'):
++            inputs['vital-src/' + n] = vital / n
++    inputs.update({'build-macos.sh': SRC / 'build-macos.sh', 'START.md': SRC / 'docs/MACOS_BUILD.md'})
++    for key, path in inputs.items():
++        require(not path.is_symlink() and path.resolve().is_relative_to({'opensynth': SRC, 'JUCE': juce,
++                'vital-src': vital}.get(key.split('/')[0], SRC)), 'Unsafe input ' + key)
++        require(not set(path.parts).intersection(('.git', '__pycache__', 'node_modules', '.wrangler', '_notes')),
++                'Unexpected input ' + key)
++        require(not re.search(r'(?i)\.(exe|lib|dll|dylib|a|obj|pdb|zip|onnx|key|p12|pfx|pem|env|pyc)$', key),
++                'Unexpected payload ' + key)
++    require(len(set(k.casefold() for k in inputs)) == len(inputs), 'Case collision in archive')
++    cmake = (SRC / 'CMakeLists.txt').read_text(encoding='utf8')
++    version = re.search(r'project\(ErraSynth VERSION ([0-9.]+)\)', cmake)[1]
++    for f in re.findall(r'\b(?:tools|Source)/[\w/]+\.(?:h|cpp|py)\b', cmake):
++        require('opensynth/' + f in inputs, f)
++    for f in ('Source/PresetAssetWriter.h', 'Source/Audio/ControlSnapshot.h', 'Source/VoiceCounts.h', 'tools/frame_probe.cpp',
++              'tools/frame_reuse_test.py', 'resources/presets/Default.errasynth', 'resources/branding/ErraSynth.png'):
++        require('opensynth/' + f in inputs, f)
++    for name in ('color_machine', 'duck_shape', 'glitch_crush', 'lofi_tape'):
++        stem = 'opensynth/faust/out/' + name + '/' + name
++        require(inputs[stem + '.wasm'].read_bytes()[:8] == b'\0asm\x01\0\0\0', stem)
++        for ext in ('.json', '.ui.json'):
++            json.loads(inputs[stem + ext].read_text(encoding='utf-8-sig'))
++    for mascot in ('Pip', 'Bobo'):
++        stem = 'opensynth/resources/mascots/' + mascot + '/'
++        json.loads(inputs[stem + 'mascot.json'].read_text(encoding='utf8'))
++        for pose, count in [('active', 8), ('idle', 4)]:
++            for i in range(count):
++                require(inputs[stem + f'{pose}/{i:02}.png'].read_bytes().startswith(b'\x89PNG'), stem)
++    run('git', '-C', juce, 'apply', '--reverse', '--check', '--ignore-space-change',
++        SRC / 'patches/juce-errasynth.patch')
++    hashes = {k: sha(p) for k, p in sorted(inputs.items())}
++    out.parent.mkdir(parents=True, exist_ok=True)
++    with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
++        work = Path(tmp)
++        # Fingerprint exactly the data being shipped, even if the original
++        # Vital checkout also contains another JUCE or a Firebase SDK.
++        staged = work / 'vital-src'
++        for key, path in inputs.items():
++            if key.startswith('vital-src/'):
++                dst = work / key
++                dst.parent.mkdir(parents=True, exist_ok=True)
++                shutil.copyfile(path, dst)
++                require(sha(dst) == hashes[key], 'Changed during staging: ' + key)
++        env = dict(os.environ, VITAL_SRC=str(staged), VITAL_DST=str(work / 'engine'),
++                   ERRA_MAC_KIT='1')
++        run('bash', SRC / 'scripts/setup-vital.sh', '--verify-snapshot', env=env)
++        run('bash', SRC / 'scripts/setup-vital.sh', env=env)
++        engine = {k: sha(work / 'engine' / k) for k in inventory(work / 'engine')}
++        require(not any(k.endswith(('.orig', '.rej')) for k in engine), 'Patch left backups')
++        meta = dict(version=version, base=commit, juce=fork, tree='worktree with Mac changes',
++                    source=hashes, engine=engine)
++        content = json.dumps(meta, ensure_ascii=False, indent=2).encode('utf8')
++        prefix = 'ErraSynth-Mac/'
++        archive = work / 'kit.tar.gz'
++        with tarfile.open(archive, 'w:gz', compresslevel=5) as tf:
++            for k in sorted([*hashes, 'manifest.json']):
++                b = content if k == 'manifest.json' else inputs[k].read_bytes()
++                if k != 'manifest.json':
++                    require(hashlib.sha256(b).hexdigest() == hashes[k], 'Input changed: ' + k)
++                info = tarfile.TarInfo(prefix + k)
++                info.mode = 0o755 if k.endswith('.sh') else 0o644
++                info.size = len(b)
++                tf.addfile(info, io.BytesIO(b))
++        with tarfile.open(archive) as tf:
++            expected = {**hashes, 'manifest.json': hashlib.sha256(content).hexdigest()}
++            for item in tf:
++                require(item.isfile() and item.name.startswith(prefix), item.name)
++                require(hashlib.sha256(tf.extractfile(item).read()).hexdigest()
++                        == expected.pop(item.name[len(prefix):]), item.name)
++            require(not expected, 'Incomplete archive')
++        if not args.frozen:
++            require(commit == git(SRC, 'rev-parse', 'HEAD') and fork == git(juce, 'rev-parse', 'HEAD'),
++                    'Revision changed during packing')
++            require(set(k for k in candidates(SRC, False) if include(k)) ==
++                    {k.split('/', 1)[1] for k in hashes if k.startswith('opensynth/')},
++                    'Worktree inventory changed during packing')
++        require(all(sha(path) == hashes[key] for key, path in inputs.items()), 'Source changed during packing')
++        archive.rename(out)
++    print('Verified', len(hashes) + 1, 'archive files;', len(engine), 'patched engine files')
++    print('SHA256', sha(out), out.name)
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/scripts/mac_simd.cpp b/scripts/mac_simd.cpp
+new file mode 100644
+--- /dev/null
++++ b/scripts/mac_simd.cpp
+@@ -0,0 +1,25 @@
++// Compile against the rebuilt engine, outside JUCE. No audio hardware needed.
++#include <cstddef>
++#include <cmath>
++#include <cstdio>
++#include "poly_values.h"
++int main()
++{
++    using vital::poly_float;
++    static_assert(poly_float::kSize == 4);
++#if defined(__aarch64__) || defined(__arm64__)
++    static_assert(VITAL_NEON == 1);
++    std::puts("arm64 NEON");
++#elif defined(__x86_64__) || defined(_M_X64)
++    static_assert(VITAL_SSE2 == 1);
++    std::puts("x86_64 SSE2");
++#else
++#error unsupported processor
++#endif
++    poly_float a(1.f, 2.f, -3.f, 4.f);
++    auto b = a * poly_float(2.f) + poly_float(1.f);
++    const float expected[] = {3.f, 5.f, -5.f, 9.f};
++    for (size_t i = 0; i < 4; ++i)
++        if (b[i] != expected[i]) return 1;
++    std::puts("four-lane multiply/add PASS");
++}
+diff --git a/scripts/setup-vital.sh b/scripts/setup-vital.sh
+--- a/scripts/setup-vital.sh
++++ b/scripts/setup-vital.sh
+@@ -55,7 +55,22 @@
+ [ -d "$SRC/src" ]         || fail "no vital source at $SRC/src (set VITAL_SRC)"
+ [ -f "$SRC/src/common/synth_base.cpp" ] || fail "$SRC does not look like a vital checkout"
+ [ -f "$PATCH_FILE" ]      || fail "missing patch file $PATCH_FILE"
+-command -v patch >/dev/null || fail "the 'patch' tool is not on PATH"
++if [ "${ERRA_MAC_KIT:-0}" = 1 ]; then
++    command -v git >/dev/null || fail "git is required for a Mac kit"
++    [ -n "${VITAL_DST:-}" ] || fail "Mac kit requires an isolated VITAL_DST"
++    [ "$FORCE" = 0 ] || fail "use a fresh Mac kit destination"
++else
++    command -v patch >/dev/null || fail "the 'patch' tool is not on PATH"
++fi
++
++apply_engine_patch() {
++    if [ "${ERRA_MAC_KIT:-0}" = 1 ]; then
++        # Suppress parent repository discovery, CRLF conversion and fuzzy patching.
++        GIT_CEILING_DIRECTORIES="$(cd .. && pwd -P)" git -c core.autocrlf=false apply --no-index --whitespace=nowarn "$PATCH_FILE"
++    else
++        patch -p1 -s < "$PATCH_FILE"
++    fi
++}
+ 
+ # Count both populations: `^--- a/` is a file the patch edits, `--- /dev/null`
+ # is a file it creates. Counting only the first undercounts the patch (0.4.1's
+@@ -71,14 +86,22 @@
+ 
+ #  Hash of every file under src/, sorted by path, hashed again as a manifest.
+ #
+-#  Deliberately not `find -print0 | xargs -0 sha256sum`: xargs inherits the
+-#  caller's environment and fails with "environment is too large for exec" when
+-#  it is big, while sha256sum -- having received no file arguments at all --
+-#  still prints the hash of empty input (e3b0c442...).  The pipeline exits 0 and
+-#  reports a completely bogus fingerprint.  A while-loop has no such failure mode.
++#  Use one process and a fixed byte format regardless of shell locale.
+ snapshot_fingerprint() {
+-    ( cd "$1" && find src -type f | sort | while IFS= read -r f; do sha256sum "$f"; done | sha256sum ) \
+-        | cut -d' ' -f1
++    # Reproduce Git Bash sha256sum's binary-mode " *" separator on macOS too.
++    local py=python3
++    case "$(uname -s)" in MINGW*|MSYS*) py=python ;; esac
++    "$py" - "$1" <<'PY'
++from pathlib import Path
++import hashlib, sys
++base = Path(sys.argv[1])
++names = sorted(p.relative_to(base).as_posix() for p in (base / 'src').rglob('*') if p.is_file())
++manifest = hashlib.sha256()
++for name in names:
++    digest = hashlib.sha256((base / name).read_bytes()).hexdigest()
++    manifest.update((digest + ' *' + name + chr(10)).encode())
++print(manifest.hexdigest())
++PY
+ }
+ 
+ if [ "$VERIFY_SNAPSHOT" -eq 1 ]; then
+@@ -104,7 +127,7 @@
+     SCRATCH="$(mktemp -d)"
+     trap 'rm -rf "$SCRATCH"' EXIT
+     cp -r "$SRC/src" "$SCRATCH/src"
+-    ( cd "$SCRATCH" && patch -p1 --dry-run --silent < "$PATCH_FILE" ) \
++    ( cd "$SCRATCH" && apply_engine_patch ) \
+         || fail "the patch does not apply cleanly to $SRC"
+     say "OK: all $all_files files apply cleanly ($patched_files modified, $added_files created)."
+     [ -d "$DST" ] && say "note: $DST exists; it will only be rebuilt with --force"
+@@ -129,7 +152,7 @@
+ [ -d "$SRC/third_party" ] && cp -r "$SRC/third_party" "$DST/third_party"
+ 
+ say "applying $all_files file diffs ($patched_files modified, $added_files created) ..."
+-( cd "$DST" && patch -p1 --silent < "$PATCH_FILE" ) || fail "patch failed; $DST is now half-built, rerun with --force"
++( cd "$DST" && apply_engine_patch ) || fail "patch failed; $DST is now half-built, rerun with --force"
+ 
+ # A patch that landed partially is worse than no patch at all, so verify that the
+ # result matches what the patch claims rather than trusting patch's exit code.
+diff --git a/Source/PluginProcessor.cpp b/Source/PluginProcessor.cpp
+--- a/Source/PluginProcessor.cpp
++++ b/Source/PluginProcessor.cpp
+@@ -2924,15 +2924,13 @@
+         // address used as on Windows - this function's own.
+         //
+         // Inside a VST3 bundle that file is Contents/MacOS/ErraSynth, so the
+-        // Modules folder resolves to Contents/MacOS/Modules: the binary's
+-        // neighbour, which is exactly what the Windows branch above finds and
+-        // what pack-release.sh has to copy the factory modules into.
++        // factory data belongs in Contents/Resources/Modules across formats.
+         Dl_info info {};
+         if (::dladdr (reinterpret_cast<const void*> (&erraSynthFactoryModulesDir), &info) != 0
+             && info.dli_fname != nullptr)
+             return juce::File (juce::String (info.dli_fname))
+-                       .getParentDirectory()
+-                       .getChildFile ("Modules");
++                       .getParentDirectory().getParentDirectory()
++                       .getChildFile ("Resources").getChildFile ("Modules");
+ #endif
+         return juce::File();
+     }();
+@@ -2975,14 +2973,13 @@
+         }
+ #elif JUCE_MAC
+         // Inside a VST3 bundle that file is Contents/MacOS/ErraSynth, so this
+-        // resolves to Contents/MacOS/mascots - the binary's neighbour, which is
+-        // what the Windows branch finds and what pack-release.sh copies into.
++        // resolves to Contents/Resources/mascots across formats.
+         Dl_info info {};
+         if (::dladdr (reinterpret_cast<const void*> (&erraSynthFactoryMascotsDir), &info) != 0
+             && info.dli_fname != nullptr)
+             return juce::File (juce::String (info.dli_fname))
+-                       .getParentDirectory()
+-                       .getChildFile ("mascots");
++                       .getParentDirectory().getParentDirectory()
++                       .getChildFile ("Resources").getChildFile ("mascots");
+ #endif
+         return juce::File();
+     }();
+diff --git a/Source/Transcribe/BasicPitch.cpp b/Source/Transcribe/BasicPitch.cpp
+--- a/Source/Transcribe/BasicPitch.cpp
++++ b/Source/Transcribe/BasicPitch.cpp
+@@ -56,6 +56,12 @@
+ 
+ bool runBasicPitch (const std::vector<float>& audio, Posteriorgram& out, std::string& error)
+ {
++#if defined(ERRA_NO_BASIC_PITCH)
++    (void) audio;
++    out = {};
++    error = "Basic Pitch transcription unavailable in this macOS build";
++    return false;
++#else
+     OrtSession& session = basicPitchSession();
+ 
+     if (! session.isOpen())
+@@ -149,6 +155,7 @@
+     }
+ 
+     return true;
++#endif
+ }
+ 
+ } // namespace ostr
+diff --git a/tools/factory_module_probe.cpp b/tools/factory_module_probe.cpp
+new file mode 100644
+--- /dev/null
++++ b/tools/factory_module_probe.cpp
+@@ -0,0 +1,56 @@
++// Exercise each factory module across live rate/block changes, without a DAW.
++// The two test tones are 440 and 550 Hz. Each case processes at least 1/3 s.
++#include "user_module_host.h"
++#include <cmath>
++#include <cstdio>
++#include <limits>
++#include <string>
++#include <vector>
++int main(int argc, char** argv)
++{
++    if (argc != 2) return 2;
++    for (auto name : {"color_machine", "duck_shape", "glitch_crush", "lofi_tape"})
++    {
++        const auto base = std::string(argv[1]) + "/" + name + "/" + name;
++        errasynth::UserModuleHost host;
++        if (!host.loadFromFile(base + ".wasm", base + ".json"))
++        {
++            std::fprintf(stderr, "%s: %s\n",name,host.lastError().c_str());
++            return 3;
++        }
++        for (auto rate : {44100,48000,96000})
++        for (auto frames : {64,256,1024})
++        {
++            if (!host.prepare(rate, frames, 2))
++            {
++                std::fprintf(stderr,"%s: %s\n",name,host.lastError().c_str());
++                return 4;
++            }
++            host.snapGain(1.f);
++            std::vector<float> l(frames),r(frames),a(frames),b(frames);
++            const float* in[]{l.data(),r.data()};
++            float* out[]{a.data(),b.data()};
++            double energy=0,delta=0;
++            for (int t=0;t<rate/3;t+=frames)
++            {
++                for(int i=0;i<frames;++i)
++                {
++                    l[i]=float(0.25*std::sin(2764.601535*(i+t)/rate));
++                    r[i]=float(0.12*std::sin(3455.751919*(i+t)/rate));
++                    a[i]=b[i]=std::numeric_limits<float>::quiet_NaN();
++                }
++                host.process(in,out,frames);
++                for(int i=0;i<frames;++i)
++                {
++                    if(!std::isfinite(a[i]) || !std::isfinite(b[i])) return 5;
++                    energy+=a[i]*a[i]+b[i]*b[i];
++                    delta+=std::abs(a[i]-l[i])+std::abs(b[i]-r[i]);
++                }
++            }
++            std::printf("%s %dHz %d frames stereo energy=%.6f abs_delta=%.6f\n",name,rate,frames,energy,delta);
++            if (!(energy > 1e-6) || !std::isfinite(energy)) return 6;
++
++        }
++    }
++    std::puts("PASS 4 factory modules x 3 sample rates x 3 block sizes: finite, non-silent stereo aggregate");
++}

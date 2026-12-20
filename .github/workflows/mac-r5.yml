@@ -1,0 +1,89 @@
+name: Mac R5 public build check
+"on":
+  push:
+    branches: [ci/macos-r5]
+    paths:
+      - .github/workflows/mac-r5.yml
+      - ci/macos/smoke.py
+      - ci/macos/erra-mac.patch
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: Release scope
+        type: choice
+        required: true
+        default: solo
+        options: [solo, both, both-probes]
+permissions: {}
+concurrency:
+  group: erra-mac-r5
+  cancel-in-progress: false
+jobs:
+  smoke:
+    if: >-
+      github.repository == 'Erraticer/errasynth' && github.event.repository.private == false &&
+      ((github.event_name == 'push' && github.ref == 'refs/heads/ci/macos-r5' && !github.event.deleted) ||
+       (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/ci/macos-r5' || github.ref == 'refs/heads/main')))
+    runs-on: macos-15
+    timeout-minutes: 180
+    env:
+      VARIANT: ${{ inputs.variant || 'solo' }}
+      CMAKE_BUILD_PARALLEL_LEVEL: '1'
+      GIT_TERMINAL_PROMPT: '0'
+      GIT_CONFIG_NOSYSTEM: '1'
+      GIT_CONFIG_GLOBAL: /dev/null
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTHONNOUSERSITE: '1'
+    steps:
+      - name: Rebuild public inputs and test on native arm64
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(uname -sm)" = "Darwin arm64"
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          case "$VARIANT" in solo|both|both-probes) ;; *) exit 2 ;; esac
+          sw_vers -productVersion
+          xcrun --sdk macosx --show-sdk-version
+          xcrun clang++ --version | sed -n '1p'
+          python3 --version
+          cmake --version | sed -n '1p'
+          ninja --version
+          df -Pk "$RUNNER_TEMP" | awk 'NR == 2 {print "free_KiB=" $4}'
+          work=$(mktemp -d "$RUNNER_TEMP/erra.XXXXXXXX")
+          cd "$work"
+          echo bootstrap > phase
+          finish() {
+            rc=$?
+            trap - EXIT
+            phase=$(cat phase)
+            [[ "$phase" =~ ^[a-z-]+$ ]] || phase=unknown
+            printf 'scope=%s stage=%s exit=%d\n' "$VARIANT" "$phase" "$rc" | tee -a "$GITHUB_STEP_SUMMARY"
+            if [ "$rc" != 0 ] && [ -f build.log ]; then
+              python3 -I -B - <<'PY'
+          import re
+          count = 0
+          with open('build.log', errors='replace') as lines:
+              for line in lines:
+                  if not re.search(r'(fatal error:| error:|CMake Error|undefined symbols|ld: |RuntimeError:|^Failed target:|^FAILED:|^curl:|^fatal:|^error:|^ninja:|^\w+Error:|^subprocess\.CalledProcessError:)', line, re.I):
+                      continue
+                  line = re.sub(r'/(?:Users|private|var)/[^\s]*?/((?:Source|JUCE|modules|vital/src|tools|scripts)/[^\s]+)', r'\1', line)
+                  line = re.sub(r'(https?://|/Users/|/private/|/var/)[^\s]+', '<redacted>', line.strip())
+                  if re.search(r'authorization|bearer|token|secret|password|keychain', line, re.I):
+                      continue
+                  print('diagnostic | ' + line[:240].replace('::', ': :'))
+                  count += 1
+                  if count == 8:
+                      break
+          PY
+            fi
+            exit "$rc"
+          }
+          trap finish EXIT
+          base="https://raw.githubusercontent.com/Erraticer/errasynth/$GITHUB_SHA/ci/macos"
+          for file in smoke.py erra-mac.patch; do
+            curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 90 --retry 3 --retry-all-errors "$base/$file" -o "$file"
+          done
+          printf '%s  smoke.py\n' 'e32c166185e6ca4374e5ca25fde7cead106a9cf4a49a298338a8547569d6d659' | shasum -a 256 -c -
+          printf '%s  erra-mac.patch\n' '7afa2317521249f2d53dd74eae2181edd0dce9a3e14749fb8501b7bcc68b9bb7' | shasum -a 256 -c -
+          python3 -I -B -u smoke.py > build.log 2>&1
