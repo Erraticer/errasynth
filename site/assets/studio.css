@@ -76,7 +76,11 @@ figcaption{text-align:center;margin-top:17px}
 .packages .primary:hover{background:white}
 .safety,.qq{gap:6px;flex-wrap:wrap;font-size:14px;color:var(--muted)}
 .safety{margin-bottom:38px}
-.safety span+ a + span{margin-left:12px}
+.safety a:last-child{margin-left:12px}
+.channel:not([hidden]){display:flex;align-items:center;gap:12px;color:var(--muted);margin-top:24px;font-size:15px}
+.channel select{font:inherit;color:var(--text);background:#191722;border:1px solid #ffffff45;border-radius:7px;padding:8px 12px;min-height:42px;cursor:pointer}
+.channel select:hover{border-color:var(--accent)}
+.channel:not([hidden])+.packages{margin-top:20px}
 :is(.safety,details,.qq) a,.qq button{color:var(--accent);text-decoration:underline;text-underline-offset:4px}
 details{border-top:1px solid var(--line);font-size:15px;overflow-wrap:anywhere}
 summary{cursor:pointer;display:flex;justify-content:space-between;padding:21px 0;font-weight:600;font-size:17px}
@@ -125,7 +129,8 @@ h1{font-size:clamp(55px,14vw,90px);margin:16px 0}
 .packages{grid-template-columns:1fr}
 .packages h3{font-size:28px}
 .packages p{margin:8px 0 22px}
-.safety span+ a + span{margin-left:0}
+.safety a:last-child{margin-left:0}
+.channel:not([hidden]){flex-wrap:wrap;gap:8px}
 }
 @media(max-width:560px){
 .bar{gap:12px;font-size:13px}

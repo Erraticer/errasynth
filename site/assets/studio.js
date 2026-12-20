@@ -7,6 +7,22 @@ const meta = document.querySelector('meta[name="description"]')
 const desc = meta.content
 for (const el of texts) el.dataset.en = el.textContent
 for (const img of alts) img.dataset.enAlt = img.alt
+const channel = document.getElementById('channel')
+const downloadLinks = document.querySelectorAll('[data-href-zh]')
+let preferredChannel
+try { preferredChannel = localStorage.getItem('errasynth.channel') } catch {}
+function setChannel(value) {
+  channel.value = value
+  for (const link of downloadLinks) {
+    link.href = value === 'mirror' ? link.dataset.hrefZh : link.dataset.hrefEn
+  }
+}
+channel.onchange = () => {
+  preferredChannel = channel.value
+  setChannel(preferredChannel)
+  try { localStorage.setItem('errasynth.channel', preferredChannel) } catch {}
+}
+channel.parentElement.hidden = false
 function translate(lang) {
   const zh = lang === 'zh'
   root.lang = zh ? 'zh-Hans' : 'en'
@@ -14,9 +30,7 @@ function translate(lang) {
   meta.content = zh ? meta.dataset.zhContent : desc
   for (const el of texts) el.textContent = el.dataset[lang]
   for (const img of alts) img.alt = img.dataset[lang + 'Alt']
-  for (const link of document.querySelectorAll('[data-href-zh]')) {
-    link.href = zh ? link.dataset.hrefZh : link.dataset.hrefEn
-  }
+  setChannel(['github', 'mirror'].includes(preferredChannel) ? preferredChannel : (zh ? 'mirror' : 'github'))
   for (const btn of langs) btn.setAttribute('aria-pressed', btn.dataset.lang === lang)
 }
 let language

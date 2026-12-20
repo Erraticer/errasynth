@@ -56,7 +56,7 @@
 <meta property="og:title" content="{{PRODUCT}} — AI 能演奏的合成器，正在内测">
 <meta property="og:description" content="{{CONTROLS}} 个控制项全在本地 socket 上，脚本和 agent 都能直接演奏它。内测群号 QQ {{QQ_GROUP}}。">
 <meta property="og:url" content="{{SITE_URL}}/">
-<meta property="og:image" content="{{SITE_URL}}/assets/og.png?v=74744dd">
+<meta property="og:image" content="{{SITE_URL}}/assets/og.png?v=415release">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="{{PRODUCT}} 分享卡：AI 能演奏的合成器，内测 QQ 群 {{QQ_GROUP}}">
@@ -369,11 +369,11 @@ footer a:hover{color:var(--ink)}
   <div class="shot">
     <div class="frame">
       <!-- Mist skin, live OSC capture with all three oscillators enabled. -->
-      <img src="assets/shot-osc.webp?v=74744dd" width="2409" height="1600"
+      <img src="assets/shot-osc.webp?v=ui415a" width="2409" height="1600"
            data-zh-alt="{{PRODUCT}} 的 OSC 页中，三个振荡器均已开启，各自显示波表。右侧是滤波器，下方是调制源与键盘。"
            alt="All three oscillators are on in {{PRODUCT}}, with their wavetables visible, filters on the right and modulation sources and keyboard below.">
     </div>
-    <p class="cap" data-zh="OSC · 0.4.14 界面预览。当前可下载版本为 {{VERSION}}。">OSC · 0.4.14 preview. The current download is {{VERSION}}.</p>
+    <p class="cap" data-zh="OSC · {{VERSION}}">OSC · {{VERSION}}</p>
   </div>
 </div></div>
 
@@ -413,7 +413,7 @@ footer a:hover{color:var(--ink)}
   <div class="strip">
     <figure>
       <div class="frame">
-        <img src="assets/pages/sample.webp" width="960" height="641" loading="lazy"
+        <img src="assets/pages/sample.webp?v=ui415a" width="1738" height="1156" loading="lazy"
              data-zh-alt="SAMPLE 页：采样名与波形，波形上有起止点；右侧是 PLAYBACK、PITCH、OUTPUT 三组参数。"
              alt="The SAMPLE page: a sample name and its waveform with start and end points, and PLAYBACK, PITCH and OUTPUT to the right.">
       </div>
@@ -421,7 +421,7 @@ footer a:hover{color:var(--ink)}
     </figure>
     <figure>
       <div class="frame">
-        <img src="assets/pages/modules.webp" width="960" height="641" loading="lazy"
+        <img src="assets/pages/modules.webp?v=ui415a" width="1738" height="1156" loading="lazy"
              data-zh-alt="MODULES 页：空机架，左上角 LOAD .WASM，中间一行提示 No user modules loaded。"
              alt="The MODULES page, empty: LOAD .WASM at the top left, and a line reading "No user modules loaded".">
       </div>
@@ -429,7 +429,7 @@ footer a:hover{color:var(--ink)}
     </figure>
     <figure>
       <div class="frame">
-        <img src="assets/pages/matrix.webp" width="960" height="641" loading="lazy"
+        <img src="assets/pages/matrix.webp?v=ui415a" width="1738" height="1156" loading="lazy"
              data-zh-alt="MATRIX 页：每行一个源、一个目标和一个量，前四行是 LFO 1、ENV 1、RND ALL、VEL 指向 Filter 1 的各个参数。"
              alt="The MATRIX page: one source, one amount and one destination per row; the first four are LFO 1, ENV 1, RND ALL and VEL pointing at Filter 1.">
       </div>
@@ -437,7 +437,7 @@ footer a:hover{color:var(--ink)}
     </figure>
     <figure>
       <div class="frame">
-        <img src="assets/pages/roll.webp" width="960" height="641" loading="lazy"
+        <img src="assets/pages/roll.webp?v=ui415a" width="1738" height="1156" loading="lazy"
              data-zh-alt="ROLL 页：三小节的钢琴卷帘，网格里排着音符，左侧是键盘。"
              alt="The ROLL page: three bars of piano roll with notes in the grid and a keyboard down the left.">
       </div>
@@ -445,7 +445,7 @@ footer a:hover{color:var(--ink)}
     </figure>
     <figure>
       <div class="frame">
-        <img src="assets/pages/rec.webp" width="960" height="641" loading="lazy"
+        <img src="assets/pages/rec.webp?v=ui415a" width="1738" height="1156" loading="lazy"
              data-zh-alt="REC 页：顶部是 REC / OUT / IN 三个来源与 3 秒、5 秒、10 秒的时长，下面是录下来的波形。"
              alt="The REC page: REC, OUT and IN sources with 3, 5 and 10 second limits across the top, and the captured waveform below.">
       </div>
@@ -453,7 +453,7 @@ footer a:hover{color:var(--ink)}
     </figure>
     <figure>
       <div class="frame">
-        <img src="assets/pages/transcribe.webp" width="960" height="641" loading="lazy"
+        <img src="assets/pages/transcribe.webp?v=ui415a" width="1738" height="1156" loading="lazy"
              data-zh-alt="TRANSCRIBE 页：一个 wav 的波形，下面写着选择区间，底部是 Transcribe to roll 与 Cut to kit 两个按钮。"
              alt="The TRANSCRIBE page: the waveform of a wav, the current selection below it, and two buttons, Transcribe to roll and Cut to kit.">
       </div>
@@ -475,19 +475,19 @@ footer a:hover{color:var(--ink)}
 
   <figure style="margin:clamp(28px,3.4vw,40px) 0 0">
     <div class="frame">
-      <img src="assets/shot-fx-product.webp?v=74744dd" width="2488" height="1467"
+      <img src="assets/shot-fx-product.webp?v=ui415a" width="2488" height="1467"
            data-zh-alt="{{PRODUCT}} FX 的独立版界面：标签栏只有 FX、MODULES、MATRIX、PRESETS 四页，十块效果踏板均已开启，下面是选中踏板的详情、包络、LFO 与随机源。"
            alt="{{PRODUCT}} FX on its own: four tabs — FX, MODULES, MATRIX, PRESETS — all ten pedals enabled, with the selected pedal's detail, envelopes, LFOs and random sources below.">
     </div>
-    <figcaption data-zh="{{PRODUCT}} FX 独立版 · 0.4.14 界面预览。当前可下载版本为 {{VERSION}}。">
-      {{PRODUCT}} FX standalone · 0.4.14 preview. The current download is {{VERSION}}.
+    <figcaption data-zh="{{PRODUCT}} FX 独立版 · {{VERSION}}">
+      {{PRODUCT}} FX standalone · {{VERSION}}
     </figcaption>
   </figure>
 
   <div class="ab">
     <figure>
       <div class="frame">
-        <img src="assets/shot-ai.png"
+        <img src="assets/pages/ai.webp?v=ui415a" width="1738" height="1156"
              data-zh-alt="{{PRODUCT}} 的 AI 页面：顶部一行是当前连接（服务商与端点），中间是 ErraSynth Agent 和三个示例，底部输入框。"
              alt="{{PRODUCT}}'s AI page: one row for the current connection, the ErraSynth Agent with three example prompts, and a prompt box.">
       </div>
@@ -497,12 +497,12 @@ footer a:hover{color:var(--ink)}
     </figure>
     <figure>
       <div class="frame">
-        <img src="assets/shot-presets.png"
-             data-zh-alt="{{PRODUCT}} 的 PRESETS 页面：左边是文件夹树，中间是预设表（名称、风格、文件夹、作者、日期、来源库），下面一行显示已加载的预设，总计 3,775 / 4,401 条。"
-             alt="{{PRODUCT}}'s PRESETS page: a folder tree on the left, a preset table in the middle with name, style, folder, author, date and source library, and the loaded preset below — 3,775 of 4,401.">
+        <img src="assets/pages/presets.webp?v=ui415a" width="1738" height="1156"
+             data-zh-alt="{{PRODUCT}} 的 PRESETS 页面：左边是文件夹树，中间是预设表（名称、风格、文件夹、作者、日期、来源库），下面一行显示已加载的预设。"
+             alt="{{PRODUCT}}'s PRESETS page: a folder tree on the left, a preset table in the middle with name, style, folder, author, date and source library, and the loaded preset below.">
       </div>
-      <figcaption data-zh="PRESETS 页。三个库的文件在同一个表里。">
-        The PRESETS page. Three libraries in one table.
+      <figcaption data-zh="PRESETS 页。按文件夹浏览音色。">
+        The PRESETS page. Browse presets by folder.
       </figcaption>
     </figure>
   </div>
