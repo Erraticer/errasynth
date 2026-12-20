@@ -234,7 +234,7 @@ namespace vital2fxp
         {
             if (off + 512 > d.size()) return;
             const char* raw = s.toRawUTF8();
-            const size_t len = std::min<size_t> (s.length(), 511);
+            const size_t len = std::min<size_t> (s.getNumBytesAsUTF8(), 511);
             std::memcpy (d.data() + off, raw, len);
             d[off + len] = 0;
         }

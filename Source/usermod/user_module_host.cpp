@@ -280,9 +280,9 @@ bool UserModuleHost::loadFromBytes(const uint8_t* wasm, size_t size, const std::
   // 参数存储在这里就建好（不是等到 prepare）—— 这样 setParameter() 在
   // prepare 之前调用也是安全的，且 prepare 会沿用现值而不是回退到 init。
   const int np = numParameters();
-  param_values_.reset(new std::atomic<float>[static_cast<size_t>(std::max(np, 1))]);
+  param_values_.reset(new std::atomic<PendingParameter>[static_cast<size_t>(std::max(np, 1))]);
   for (int i = 0; i < np; ++i)
-    param_values_[i].store(params_[i].init, std::memory_order_relaxed);
+    param_values_[i].store({ params_[i].init, 0 }, std::memory_order_relaxed);
 
   // 表头缓存同样在这里建：GUI 可能在任何时刻读，包括 prepare 之前。
   // 初值取 min（一个"什么都没进"的表头应该贴近底，而不是半格）。
@@ -559,13 +559,13 @@ bool UserModuleHost::prepare(double sample_rate, int max_block_size, int channel
   const int np = numParameters();
   const size_t slot = static_cast<size_t>(std::max(np, 1));
   if (!param_values_) {
-    param_values_.reset(new std::atomic<float>[slot]);
+    param_values_.reset(new std::atomic<PendingParameter>[slot]);
     for (int i = 0; i < np; ++i)
-      param_values_[i].store(params_[i].init, std::memory_order_relaxed);
+      param_values_[i].store({ params_[i].init, 0 }, std::memory_order_relaxed);
   }
   param_applied_.assign(slot, 0.f);
   for (int i = 0; i < np; ++i) {
-    const float v = param_values_[i].load(std::memory_order_relaxed);
+    const float v = param_values_[i].load(std::memory_order_relaxed).value;
     param_applied_[i] = v;
     for (size_t ci = 0; ci < channels_.size(); ++ci)
       pushParameterToDsp(static_cast<int>(ci), i, v);
@@ -628,14 +628,12 @@ int UserModuleHost::findMeter(const std::string& name) const {
 }
 
 void UserModuleHost::setParameter(int i, float value) {
-  if (i < 0 || i >= numParameters()) return;
-  if (!param_values_) return;   // 尚未 load 完成 —— 不该发生，但别让它崩
-  if (params_[i].is_bool) value = (value >= 0.5f) ? 1.f : 0.f;
-  if (params_[i].is_int)  value = std::round(value);
-  const float lo = params_[i].min, hi = params_[i].max;
-  if (value < lo) value = lo;
-  if (value > hi) value = hi;
-  param_values_[i].store(value, std::memory_order_relaxed);
+  if (i >= 0 && i < numParameters()) storeParameter(i, value, false);
+}
+
+void UserModuleHost::storeParameter(int i, float value, bool from_slot) {
+  if (!param_values_) return;
+  param_values_[i].store({ params_[i].constrained(value), from_slot }, std::memory_order_relaxed);
 }
 
 bool UserModuleHost::setParameterByName(const std::string& name, float value) {
@@ -712,7 +710,7 @@ void UserModuleHost::applyParameterChanges() {
   const int np = numParameters();
   // 块边界统一比较 + 下发；changed_ 已 reserve，不分配
   for (int i = 0; i < np; ++i) {
-    const float v = param_values_[i].load(std::memory_order_relaxed);
+    const float v = param_values_[i].load(std::memory_order_relaxed).value;
     if (v != param_applied_[i]) {
       param_applied_[i] = v;
       changed_.push_back(i);

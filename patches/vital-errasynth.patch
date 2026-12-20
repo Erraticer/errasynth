@@ -5205,7 +5205,7 @@
      addSubmodule(producers_);
 --- /dev/null
 +++ b/src/synthesis/modules/user_module_rack.cpp
-@@ -0,0 +1,397 @@
+@@ -0,0 +1,398 @@
 +/* Copyright 2013-2019 Matt Tytel
 + *
 + * vital is free software: you can redistribute it and/or modify
@@ -5283,6 +5283,7 @@
 +  }
 +
 +  void UserModuleRack::pushSlotValues(UserModuleChain* chain) {
++    const uint64_t writes = chain->takeSlotWrites();
 +    for (int m = 0; m < kSlotModuleCount; ++m) {
 +      for (int p = 0; p < kSlotParamCount; ++p) {
 +        ValueSwitch* slot = slot_switch_[m][p];
@@ -5308,7 +5309,7 @@
 +        // reach for the base separately.
 +        const float value = out->buffer[0][0];
 +
-+        if (modulated) {
++        if (modulated || (writes & slotBit(m, p))) {
 +          chain->setParameter(m, p, value);
 +        }
 +        else if (slot_was_modulated_[m][p]) {
@@ -5605,7 +5606,7 @@
 +} // namespace vital
 --- /dev/null
 +++ b/src/synthesis/modules/user_module_rack.h
-@@ -0,0 +1,333 @@
+@@ -0,0 +1,367 @@
 +/* Copyright 2013-2019 Matt Tytel
 + *
 + * vital is free software: you can redistribute it and/or modify
@@ -5627,6 +5628,9 @@
 +#include "synth_module.h"
 +
 +#include <atomic>
++#include <cstdint>
++
++#define ERRA_EXPLICIT_SLOT_WRITES 1
 +#include <vector>
 +
 +namespace vital {
@@ -5667,6 +5671,19 @@
 +
 +      virtual ~UserModuleChain() { }
 +
++      // A deliberate write of zero is different from an unused slot whose
++      // control happens to start at zero. Keep the distinction until audio
++      // sees the write, including edits between two render callbacks.
++      void markSlotWrite(uint64_t mask) {
++        writes_.fetch_or(mask, std::memory_order_release);
++      }
++      uint64_t pendingSlotWrites() const {
++        return writes_.load(std::memory_order_acquire);
++      }
++      uint64_t takeSlotWrites() {
++        return pendingSlotWrites() ? writes_.exchange(0, std::memory_order_acq_rel) : 0;
++      }
++
 +      // Message thread, before any audio reaches process().  sample_rate is the
 +      // real processing rate (oversampling already folded in — see
 +      // setOversampleAmount in the .cpp), max_block_size is the largest block
@@ -5703,6 +5720,10 @@
 +        (void) param_index;
 +        (void) normalized_value;
 +      }
++
++    private:
++      static_assert(std::atomic<uint64_t>::is_always_lock_free, "Realtime slot writes");
++      std::atomic<uint64_t> writes_{0};
 +  };
 +
 +  class UserModuleRack : public SynthModule {
@@ -5737,6 +5758,20 @@
 +      // ---------------------------------------------------------------------
 +      static constexpr int kSlotModuleCount = 8;
 +      static constexpr int kSlotParamCount = 8;
++      static_assert(kSlotModuleCount * kSlotParamCount <= 64, "Slot mask width");
++      static constexpr uint64_t slotBit(int module, int param) {
++        return uint64_t{1} << (module * kSlotParamCount + param);
++      }
++
++      // Project replacement only, while audio is suspended. A new host
++      // must never inherit a previous rack's last base or modulation edge.
++      void resetSlotHistory() {
++        for (int m = 0; m < kSlotModuleCount; ++m)
++          for (int p = 0; p < kSlotParamCount; ++p) {
++            slot_base_seen_[m][p] = false;
++            slot_was_modulated_[m][p] = false;
++          }
++      }
 +
 +      UserModuleRack();
 +      virtual ~UserModuleRack();
@@ -7506,7 +7541,86 @@
                             float shift, int last_harmonic, const poly_float* data_buffer) {
 --- a/src/synthesis/producers/synth_oscillator.cpp
 +++ b/src/synthesis/producers/synth_oscillator.cpp
-@@ -756,6 +756,8 @@
+@@ -22,9 +22,78 @@
+ #include "wavetable.h"
+
+ #include <climits>
++#include <cstring>
++
++// OpenSynth fork patch: only enable on the tested Windows JUCE FFT backend.
++#if JUCE_WINDOWS && JUCE_MODULE_AVAILABLE_juce_dsp && !INTEL_IPP && !defined(ERRA_DISABLE_PLAIN_FRAME_REUSE)
++#define ERRA_REUSE_PLAIN_FRAMES 1
++#endif
+
+ namespace vital {
+   namespace {
++#if ERRA_REUSE_PLAIN_FRAMES
++    // Each alternating output owns its own record in the FFT scratch space,
++    // after the waveform and its two wrap vectors. The inverse transform can
++    // overwrite this entire region, so publish the record only after rendering.
++    // Zero is invalid, including on newly value-initialized oscillator buffers.
++    struct PlainFrameInputs {
++      static constexpr int kStart = kMaxPolyIndex + 2;
++      static constexpr size_t kRoom = (SynthOscillator::kSpectralBufferSize - kStart) * sizeof(poly_float);
++
++      unsigned char* record;
++      int key = 0;
++      float fraction = 0.0f;
++      poly_float boundary;
++      size_t bytes = 0;
++      const poly_float* sources[4] = {};
++      int count = 0;
++
++      explicit PlainFrameInputs(poly_float* buffer) :
++          record(reinterpret_cast<unsigned char*>(buffer + kStart)), boundary(buffer[kStart - 1]) { }
++
++      bool matches(const Wavetable::WavetableData* table, int frame, float mix, int harmonic) {
++        const bool blend = mix > 0.0f && frame + 1 < table->num_frames;
++        count = blend ? 4 : 2;
++        bytes = (2 * harmonic / poly_float::kSize + 1) * sizeof(poly_float);
++        if (sizeof(key) + sizeof(fraction) + sizeof(boundary) + count * bytes > kRoom)
++          return false;
++
++        key = harmonic + 1;
++        fraction = blend ? mix : 0.0f;
++        // The previous wrap overlaps the Nyquist input of the next inverse FFT.
++        // Comparing just the table and cutoff changes the first few cycles.
++        // The constructor captures this boundary before the transform.
++        for (int i = 0; i < count; i += 2) {
++          sources[i] = table->frequency_amplitudes[frame + i / 2];
++          sources[i + 1] = table->normalized_frequencies[frame + i / 2];
++        }
++        return transfer<false>();
++      }
++
++      // Compare the actual bins, since in-place wavetable edits can retain the
++      // same frame index and table version. No heap allocation or shared state.
++      template<bool write>
++      bool transfer() const {
++        auto* cursor = record;
++        auto field = [&](const void* data, size_t size) {
++          if constexpr (write)
++            std::memcpy(cursor, data, size);
++          else if (std::memcmp(cursor, data, size) != 0)
++            return false;
++          cursor += size;
++          return true;
++        };
++        if (!field(&key, sizeof(key)) || !key ||
++            !field(&fraction, sizeof(fraction)) || !field(&boundary, sizeof(boundary)))
++          return false;
++        for (int i = 0; i < count; ++i)
++          if (!field(sources[i], bytes))
++            return false;
++        return true;
++      }
++    };
++#endif
++
+     constexpr int kNumVoicesPerProcess = poly_float::kSize / 2;
+     constexpr int kWaveformBits = WaveFrame::kWaveformBits;
+     constexpr int kIntermediateBits = 8 * sizeof(uint32_t) - kWaveformBits;
+@@ -756,6 +825,8 @@
        setFourierWaveBuffers<phaseMorph>(phase_inc, index, false);
      else if (voice_block_.spectral_morph == kSkew)
        setFourierWaveBuffers<wavetableSkewMorph>(phase_inc, index, false);
@@ -7515,7 +7629,31 @@
      else
        setFourierWaveBuffers<passthroughMorph>(phase_inc, index, false);
  
-@@ -806,6 +808,20 @@
+@@ -790,8 +861,21 @@
+       int last_harmonic = std::max<int>(0, WaveFrame::kWaveformSize * futils::exp2(-bin_shift));
+       last_harmonic = std::min(last_harmonic, WaveFrame::kWaveformSize / 2);
+
+-      spectralMorph(wavetable_data, table_index, fourier_buffer,
+-                    fourier_transform_.get(), shift, last_harmonic, RandomValues::instance()->buffer());
++#if ERRA_REUSE_PLAIN_FRAMES
++      PlainFrameInputs inputs(fourier_buffer);
++      bool reuse = false;
++      if constexpr (spectralMorph == passthroughMorph || spectralMorph == renderPlainFrame<true>) {
++        float mix = spectralMorph == passthroughMorph ? 0.0f : shift;
++        reuse = inputs.matches(wavetable_data, table_index, mix, last_harmonic);
++      }
++      if (!reuse) {
++#endif
++        spectralMorph(wavetable_data, table_index, fourier_buffer,
++                      fourier_transform_.get(), shift, last_harmonic, RandomValues::instance()->buffer());
++#if ERRA_REUSE_PLAIN_FRAMES
++        inputs.transfer<true>();  // Invalidates on spectral morphs and oversized inputs.
++      }
++#endif
+       wave_buffers_[buffer_index] = ((mono_float*)fourier_buffer) + poly_float::kSize - 1;
+
+       if (i == index && morph_amount[i] == morph_amount[i + 1] && wave_index[i] == wave_index[i + 1]) {
+@@ -806,6 +890,20 @@
                                  FourierTransform*, float, int, const poly_float*)>
    void SynthOscillator::setFourierWaveBuffers(poly_float phase_inc, int index, bool formant_shift) {
      poly_float wave_frame = input(kWaveFrame)->at(0);
@@ -7536,7 +7674,7 @@
      poly_float frame_spread = input(kUnisonFrameSpread)->at(0);
      phase_inc = utils::max(0.0f, phase_inc);
      float phase_inc_adjustment = getPhaseIncAdjustment();
-@@ -836,7 +852,7 @@
+@@ -836,7 +934,7 @@
          poly_float voice_increment = phase_inc * detunings_[v] * frequency_mult;
          poly_float t = v * t_inc;
          poly_float frame = wave_frame + t * frame_spread;
@@ -7545,7 +7683,7 @@
  
          computeSpectralWaveBufferPair<spectralMorph>(v, index, formant_shift, phase_inc_adjustment,
                                                       wave_index, voice_increment, morph_amount);
-@@ -848,7 +864,7 @@
+@@ -848,7 +946,7 @@
  
        poly_float morph_amount = spectral_morph_values_[0];
        poly_float voice_increment = phase_inc * detunings_[0] * frequency_mult;

@@ -133,6 +133,58 @@ Two of these are worth knowing before you touch them:
   behaviour. Most only run in the vital-panel build
   (`ERRA_SYNTH_OFFICIAL_UI=ON`), but the render-anchor patch does not.
 
+### Testing plain wavetable frame reuse on Windows
+
+Use a fresh patched tree when switching from an older fork. An existing
+`D:/vital` directory is left untouched by the setup script. Configure a Release
+build with `-DVITAL_SRC=<fresh-tree>`, then run the following from the repo root.
+
+```bash
+cmake --build build --config Release --target ErraFrameProbe ErraFrameReference
+python tools/frame_reuse_test.py build
+```
+
+For multi-config generators pass the directory containing the two executables
+(e.g. `build/Release`) to the Python script. The reference compiles the oscillator
+with `ERRA_DISABLE_PLAIN_FRAME_REUSE`. Compare every rendered byte, including
+the first block, across pitch changes, spectral morphs, unison, in-place edits,
+two instances, moving frames and a held fractional position. Timings are
+diagnostic and vary with machine load.
+
+The Windows JUCE FFT path can reuse an alternating output when its source bins,
+blend fraction, harmonic limit and wrap boundary match exactly. The boundary
+overlaps the next inverse transform's Nyquist input. The comparison uses the
+actual source data so edits that preserve the table version still take effect.
+Spectral morphs and records too large for the existing scratch space always
+render normally and invalidate that buffer's record.
+
+### User module automation and project recall
+
+The rack records explicit writes to the 64 automation slots in a lock-free
+mask. An unused slot at zero leaves the module's own initial value intact.
+Writing zero via the host or Agent applies it on the next callback, including
+when the raw value was already zero. Project snapshots also consult pending
+writes before that callback. Replacing the rack clears the previous rack's
+base and modulation history while playback is suspended.
+
+ErraSynth reserves the saved automation slot while a module file is missing.
+Manual relinking must use that slot. If an older project already has a live
+module there, the relink reports the conflict and keeps the missing entry.
+Discarding the last claim frees the slot and disconnects orphaned modulation
+routes, including bypassed ones. Existing live owners keep their routes.
+
+A missing entry in the v1 rack can carry an optional `writtenParams` bit mask.
+Bit zero means the first parameter received automation while the file was
+absent. The engine settings contain the actual normalized values. This lets
+recovery distinguish an explicit zero from an untouched default, both when
+the file returns automatically and when the user selects it manually.
+Entries without the mask retain the original nonzero fallback.
+
+A release build needs both the `ERRA_EXPLICIT_SLOT_WRITES` header and its DSP
+consumer in the patched Vital tree. Refresh the tree and reconfigure before
+building. The release check verifies the source stamp and the reliability
+probe exercises the actual module values before and after recall.
+
 ## `juce-errasynth.patch` — the JUCE side of the fork
 
 Different file, same idea. `serum-synth/JUCE` is an ordinary clone of

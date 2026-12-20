@@ -19,6 +19,7 @@
 #include <juce_core/juce_core.h>
 
 #include "json/json.h"
+#include "PresetAssetWriter.h"
 
 // Same line every other header in this project writes: json/json.h only names
 // the template, and the alias is per-header rather than global. Declaring it
@@ -297,50 +298,16 @@ namespace preset_assets {
 
   // ------------------------------------------------------------- folding ----
 
-  // Every file this module writes is named zone-<n>.wav, and nothing else in the
-  // sidecar is ever removed. That is the whole safety argument for the cleanup
-  // below: a user who keeps their own notes in there keeps them.
-  inline bool isOurs (const juce::File& f) {
-    return f.getFileName().startsWith ("zone-") && f.hasFileExtension ("wav");
-  }
-
-  inline void removeZoneFiles (const juce::File& dir) {
-    if (! dir.isDirectory())
-      return;
-    juce::Array<juce::File> stale;
-    dir.findChildFiles (stale, juce::File::findFiles, false, "zone-*.wav");
-    for (const juce::File& f : stale)
-      if (isOurs (f))
-        f.deleteFile();
-  }
-
-  // Two callers, two different intents, which is why this is not one function:
-  // fold() is about to write into the folder and must not have it disappear
-  // under it, while "this preset no longer needs a container" wants the folder
-  // gone. The first version of this file conflated them and deleted the folder
-  // it had just created - the symptom was every fold reporting "cannot write
-  // zone-0.wav" on an empty directory.
-  inline void discardSidecar (const juce::File& dir) {
-    removeZoneFiles (dir);
-    if (dir.isDirectory() && dir.getNumberOfChildFiles (juce::File::findFilesAndDirectories) == 0)
-      dir.deleteRecursively();
-  }
-
   // Moves every row's PCM out of `state` and into `preset`'s sidecar, leaving a
   // relative reference behind. Returns an empty string on success, or what went
   // wrong - in which case `state` may be half rewritten and the caller must not
   // write it (externalise() below is the one that owns that promise).
-  inline juce::String fold (json& state, const juce::File& preset) {
+  inline juce::String fold (json& state, const juce::File& preset, AssetWriter& writer) {
     json* sample = sampleOf (state);
     if (sample == nullptr || ! (*sample).is_object() || ! (*sample).count ("zones"))
       return "no zone table to fold";
 
     const juce::File dir = sidecarFor (preset);
-    if (! dir.isDirectory() && ! dir.createDirectory())
-      return "cannot create " + dir.getFullPathName();
-
-    removeZoneFiles (dir);
-
     const juce::String relativeDir = dir.getFileName();
     std::map<int, juce::String> fileNameByRow;
 
@@ -353,7 +320,7 @@ namespace preset_assets {
       const std::vector<juce::uint8> right = zone.count ("samples_stereo")
                                                  ? decodeBase64 (zone["samples_stereo"])
                                                  : std::vector<juce::uint8>();
-      if (left.empty())
+      if (left.empty() || (zone.count ("samples_stereo") && right.size() != left.size()))
         return "row " + juce::String (row) + " has unreadable audio";
 
       const int sampleRate = zone.count ("sample_rate") ? (int) zone["sample_rate"] : 44100;
@@ -361,10 +328,11 @@ namespace preset_assets {
 
       const juce::String name = "zone-" + juce::String (row) + ".wav";
       const juce::File file = dir.getChildFile (name);
-      if (! file.replaceWithData (wav.data(), wav.size()))
+      juce::File saved;
+      if (! writer.store (file, wav.data(), wav.size(), saved))
         return "cannot write " + file.getFullPathName();
 
-      fileNameByRow[row] = relativeDir + "/" + name;
+      fileNameByRow[row] = relativeDir + "/" + saved.getFileName();
 
       zone.erase ("samples");
       zone.erase ("samples_stereo");
@@ -444,22 +412,23 @@ namespace preset_assets {
     return failure;
   }
 
-  // Fold if the document warrants a container, otherwise make sure no stale
-  // sidecar is left claiming to be this preset's audio. Returns an error string
-  // or empty; on error the caller writes the document unfolded, which is always
-  // a valid document - large, but valid.
-  inline juce::String externalise (json& state, const juce::File& preset) {
-    if (zoneCountOf (state) < kFoldAtZones) {
-      discardSidecar (sidecarFor (preset));
+  // A failed fold keeps the original embedded document and discards only
+  // this attempt's new assets. A caller publishing a preset retains the
+  // writer until its main document has been replaced successfully.
+  inline juce::String externalise (json& state, const juce::File& preset, AssetWriter* pending = nullptr) {
+    if (zoneCountOf (state) < kFoldAtZones)
       return {};
-    }
 
+    AssetWriter local;
+    auto& writer = pending ? *pending : local;
     json working = state;
-    juce::String why = fold (working, preset);
-    if (why.isEmpty())
+    const juce::String why = fold (working, preset, writer);
+    if (why.isEmpty()) {
       state = std::move (working);
+      if (! pending) writer.commit();
+    }
     else
-      discardSidecar (sidecarFor (preset));
+      writer.rollback();
 
     return why;
   }

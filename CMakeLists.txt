@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 set(CMAKE_CXX_STANDARD 17)
-project(ErraSynth VERSION 0.4.14)
+project(ErraSynth VERSION 0.4.15)
 
 if(NOT DEFINED ENV{JUCE_PATH})
     set(ENV{JUCE_PATH} "${CMAKE_CURRENT_SOURCE_DIR}/../JUCE")
@@ -41,8 +41,19 @@ if(NOT ERRA_HARMONIC_TAIL)
     message(FATAL_ERROR "Vital fork lacks the 0.4.11 harmonic cutoff fix. Use scripts/setup-vital.sh with a fresh VITAL_DST and configure VITAL_SRC to match.")
 endif()
 
-file(STRINGS "${VITAL_SRC}/src/synthesis/producers/synth_oscillator.cpp"
-    ERRA_FRAME_BLEND REGEX "input[(]kFrameBlend[)]")
+set(ERRA_RACK_SOURCE "${VITAL_SRC}/src/synthesis/modules/user_module_rack")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ERRA_RACK_SOURCE}.h" "${ERRA_RACK_SOURCE}.cpp")
+file(STRINGS "${ERRA_RACK_SOURCE}.h" ERRA_RACK_WRITES_API REGEX "^#define ERRA_EXPLICIT_SLOT_WRITES 1")
+file(STRINGS "${ERRA_RACK_SOURCE}.cpp" ERRA_RACK_WRITES_DSP REGEX "chain->takeSlotWrites[(][)]")
+if(ERRA_RACK_WRITES_API AND ERRA_RACK_WRITES_DSP)
+    set(ERRA_HAS_SLOT_WRITES_SOURCE 1)
+endif()
+
+set(ERRA_OSCILLATOR_SOURCE "${VITAL_SRC}/src/synthesis/producers/synth_oscillator.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ERRA_OSCILLATOR_SOURCE}")
+file(STRINGS "${ERRA_OSCILLATOR_SOURCE}" ERRA_HAS_FRAME_REUSE_SOURCE
+    REGEX "^#define ERRA_REUSE_PLAIN_FRAMES 1")
+file(STRINGS "${ERRA_OSCILLATOR_SOURCE}" ERRA_FRAME_BLEND REGEX "input[(]kFrameBlend[)]")
 if(NOT ERRA_FRAME_BLEND)
     message(FATAL_ERROR "Vital fork lacks Frame Blend. Refresh the patched Vital source before building.")
 endif()
@@ -1408,6 +1419,15 @@ if(MSVC AND CMAKE_GENERATOR MATCHES "Ninja")
             ${ERRA_UI_HEADERS}
             "${CMAKE_CURRENT_SOURCE_DIR}/Source/ErraSynthLookAndFeel.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/Source/BridgeWaveEdit.h")
+    # Chain storage is allocated outside the implementation. Rebuild allocation
+    # and inline access sites even when MSVC's include scan is unavailable.
+    set_property(SOURCE Source/PluginProcessor.cpp Source/ControlServer_Analyze.cpp
+        Source/usermod/wasm_module_chain.cpp Source/usermod/user_module_host.cpp
+        Source/ui/ErraSynthEditor.cpp tools/agent_probe.cpp tools/audio_benchmark.cpp tools/reliability_test.cpp
+        APPEND PROPERTY OBJECT_DEPENDS
+            "${VITAL_SRC}/src/synthesis/modules/user_module_rack.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/Source/usermod/user_module_host.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/Source/usermod/wasm_module_chain.h")
     foreach(source IN LISTS ERRA_APP_SOURCES)
         if(source MATCHES "[.]cpp$")
             set_property(SOURCE "${source}" APPEND PROPERTY OBJECT_DEPENDS
@@ -1429,6 +1449,17 @@ endfunction()
 erra_processor_probe(ErraReliabilityTest tools/reliability_test.cpp)
 erra_processor_probe(ErraOfflineProbe tools/offline_probe.cpp)
 erra_processor_probe(ErraAudioBenchmark tools/audio_benchmark.cpp)
+erra_processor_probe(ErraFrameProbe tools/frame_probe.cpp)
+# Compile a reference oscillator directly into the comparison probe. The linker
+# then leaves the normal oscillator object in the static producer archive.
+if(WIN32 AND ERRA_HAS_FRAME_REUSE_SOURCE)
+    erra_processor_probe(ErraFrameReference tools/frame_probe.cpp)
+    target_sources(ErraFrameReference PRIVATE "${ERRA_OSCILLATOR_SOURCE}")
+    target_compile_definitions(ErraFrameReference PRIVATE ERRA_DISABLE_PLAIN_FRAME_REUSE=1)
+    add_dependencies(ErraReliabilityTest ErraFrameReference ErraFrameProbe)
+elseif(WIN32)
+    message(WARNING "Vital source lacks plain-frame reuse. Use scripts/setup-vital.sh with a fresh VITAL_DST to enable it.")
+endif()
 erra_processor_probe(ErraAgentProbe tools/agent_probe.cpp)
 if(WIN32)
     erra_processor_probe(ErraSkinSaveProbe tools/skin_save_probe.cpp)

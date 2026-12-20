@@ -22,6 +22,7 @@ def test(probe):
                             text=True, encoding="utf-8", env=env)
     try:
         prompt = json.loads(proc.stdout.readline())
+        assert "pluginKind" in prompt and "effectChain" in prompt
         match = re.search(r"^& '((?:''|[^'])+)' --session (\d+) ([0-9a-f]{32})$", prompt, re.M)
         assert match and Path(match[1].replace("''", "'")) == bridge
         port, identity = match[2], match[3]
@@ -45,6 +46,8 @@ def test(probe):
         assert "design.sharedSources" in run("--guide", "design")["guide"]
         assert "design" in run("--describe", "get_status")["inputSchema"]["properties"]
         assert "design" in start["patch"]["shortcuts"]
+        assert start["patch"]["pluginKind"] == "instrument"
+        assert len(run("readout", data={"name": "effect_chain_order"})["effectChain"]["order"]) == 10
         detail = run("get_status", data={"design": True})
         assert detail["routes"] == len(detail["design"]["connections"])
         assert len(detail["design"]["signalPath"]["destinations"]) == 3
@@ -54,6 +57,14 @@ def test(probe):
         help_info = run("--help")
         assert "Pad" in help_info["styles"] and "exit code 0" in help_info["usage"]
         assert help_info["bridgeVersion"] == start["bridgeVersion"] and help_info["version"] == start["version"]
+        assert "readout" in start["tools"]
+        observation = run("readout", data={"name": "osc_1_wave_frame", "windowMs": 150})
+        assert observation["frameWindow"]["frameSamples"] >= 2
+        assert "frameWindow" not in run("readout", data={"name": "osc_1_wave_frame"})
+        run("readout", data={"name": "effect_chain_order", "windowMs": 150}, fail=True)
+        readout = run("readout", data=help_info["read"]["readout"])
+        assert readout["sourceFrame"]["mode"] == "single" and readout["sourceFrame"]["frames"] == 1
+        print("PASS session readout detects the initial single-frame table")
         examples = help_info["examples"]
         assert run(examples["preflight"]["tool"], data=examples["preflight"]["stdin"])["preflight"] == detail["preflight"]
         if start["patch"]["capabilities"].get("waveAudition"):
@@ -90,6 +101,9 @@ def test(probe):
             run("set_parameters", data={"strict": True, "values": {key: value}})
             observed = run("get_status")["oscillators"]
             assert observed[0]["controls"][key] == value and observed[1:] == before[1:]
+            checks = run("get_status", data={"design": True})["design"]["frameChecks"]
+            expected = [dict(parameter="osc_1_wave_frame", lastFrame=0, issues=["singleFrame"])]
+            assert checks == (expected if value else []), checks
         print("PASS packaged Frame Blend discovery, readback and oscillator isolation")
         # A stale registration on the first port must never become newer
         # than its owner when a sibling starts and sweeps old records.
@@ -153,7 +167,9 @@ def test(probe):
         assert run("get_status")["oscillators"] == before
         print("PASS stale handoff, alternate target and capture refused without mutation")
         baseline = run("analyze_preset", data=dict(isolated=True, repeats=3, seconds=.6, trackChanges=True))
-        assert run("wavetable", data=patch)["renderChanged"]
+        created = run("wavetable", data=patch)
+        assert created["renderChanged"] and created["keyframes"] == 12
+        assert created["renderedFrames"] == created["readback"]["frames"] == 256
         run("connect_modulation", data=dict(source="lfo_1", destination="osc_1_wave_frame", amount=.2))
         measured = run("analyze_preset", data=dict(compareTo=baseline, directions={"centroidHz": "higher"}))
         delta = measured["comparison"]["changes"]

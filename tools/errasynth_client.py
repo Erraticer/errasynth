@@ -90,7 +90,8 @@ class ErraSynthError(RuntimeError):
     CODES = ("NO_INSTANCE", "UNREACHABLE", "TIMEOUT", "PROTOCOL",
              "UNKNOWN_CONTROL", "UNKNOWN_COMMAND", "BAD_ARGUMENT",
              "NOT_FOUND", "ALREADY_EXISTS", "SERVICE_REFUSED", "COMMAND_FAILED",
-             "UNAUTHORIZED", "PATH_REFUSED", "TOO_MANY_CLIENTS")
+             "UNAUTHORIZED", "PATH_REFUSED", "TOO_MANY_CLIENTS",
+             "AMBIGUOUS_INSTANCE", "STALE_INSTANCE")
 
     def __init__(self, message, code: str | None = None):
         super().__init__(message)
@@ -116,6 +117,7 @@ class NotFound(ErraSynthError):
 # will act on it. Each entry is a phrase the C++ side actually writes (see
 # ControlServer::fail and its callers).
 _CODE_HINTS = (
+    ("instance changed", "STALE_INSTANCE"),
     ("unknown control", "UNKNOWN_CONTROL"),
     ("unknown cmd", "UNKNOWN_COMMAND"),
     #  The plugin words this family several ways - "no such file", "no such
@@ -498,6 +500,7 @@ def stale_cards() -> list[str]:
 def _read_card(pid: int) -> Instance | None:
     """Resolve legacy and per-instance cards. A shared PID is ambiguous."""
     matches = {}
+    uncertain = set()
     paths = []
     for d in instance_dirs():
         try:
@@ -513,6 +516,9 @@ def _read_card(pid: int) -> Instance | None:
             port = int(meta["port"])
             token = str(meta.get("token") or "")
         except Exception:
+            # A sibling may be publishing its card. Never turn a partial
+            # view of the host into a unique match (or a bare-number port).
+            uncertain.add(path)
             continue
         try:
             request = {"cmd": "hello"}
@@ -520,12 +526,20 @@ def _read_card(pid: int) -> Instance | None:
                 request["token"] = token
             info = _talk(port, request,
                          timeout=PROBE_TIMEOUT, connect_timeout=PROBE_TIMEOUT)
-        except Exception:
+        except Exception as exc:
+            # Only a refused connection proves there is no listener. A busy
+            # sibling, timeout or reset must not redirect a write elsewhere.
+            if not isinstance(exc.__cause__, ConnectionRefusedError):
+                uncertain.add(port)
             continue
         if not info.get("ok"):
+            uncertain.add(port)
             continue
         if int(info.get("pid", 0)) == pid:
             matches[port] = Instance(pid, port, info)
+    if uncertain.difference(matches):
+        raise ErraSynthError("cannot verify all instances for PID %s; select a confirmed port:NNNN" % pid,
+                             "AMBIGUOUS_INSTANCE")
     if len(matches) > 1:
         raise ErraSynthError("multiple instances share this PID; select port:NNNN", "AMBIGUOUS_INSTANCE")
     return next(iter(matches.values()), None)
@@ -586,11 +600,16 @@ def newest_card(limit: int = 6) -> Instance | None:
 
 def connect(port: int | None = None, pid: int | None = None, index: int = 0) -> "Client":
     """Connect to one instance. Explicit port wins, then pid, then the newest."""
+    def selected(inst):
+        client = Client(inst.port)
+        client.expected_instance_id = inst.info.get("instanceId")
+        return client
+
     if port is None and pid is None:
         if index == 0:
             newest = newest_card()
             if newest is not None:
-                return Client(newest.port)
+                return selected(newest)
             # fall through: the newest few cards were all dead, so pay for the
             # full scan rather than claim that nothing is running
         live = discover()
@@ -600,12 +619,12 @@ def connect(port: int | None = None, pid: int | None = None, index: int = 0) -> 
             )
         if index >= len(live):
             raise NotFound("only %d instance(s) running" % len(live))
-        port = live[index].port
+        return selected(live[index])
     elif port is None:
         inst = _read_card(pid)
         if inst is None:
             raise NotFound("no running instance with pid %s" % pid)
-        port = inst.port
+        return selected(inst)
     return Client(port)
 
 
@@ -777,6 +796,11 @@ class Client:
         where a version mismatch is caught before any tool acts on the reply.
         """
         info = self.call(cmd="hello")
+        identity = info.get("instanceId")
+        if self.expected_instance_id and identity != self.expected_instance_id:
+            raise ErraSynthError("instance changed; select the intended instance again", "STALE_INSTANCE")
+        if identity:
+            self.expected_instance_id = identity
         pid = info.get("pid")
         if self._uses_registration and pid and pid != self._owner_pid:
             self._owner_pid = pid
@@ -938,7 +962,13 @@ class Client:
         return self.call(cmd=cmd)
 
     def readout(self, name: str) -> dict:
-        """Why a driven control reads differently from its slider position."""
+        """Return raw and driven values, plus unisonVoices or chorusPairs when
+        supported. Counts describe the selected setting even during bypass.
+        Raw values retain fractional automation for exact round trips.
+        For wave_frame, optional sourceFrame reports the central table
+        position before per-voice spread. It does not verify audible output.
+        sourceFrameUnavailable may explain missing metadata on newer builds.
+        """
         return self.call(cmd="readout", name=name)
 
     def page(self, name: str, snapshot: str | None = None,
@@ -1118,7 +1148,10 @@ class Client:
                          position=position, op=op, **options)
 
     def generate_harmonics(self, oscillator, harmonics, end_harmonics=None, frames=None, name=None):
-        """Replace OSC 1..3 using sine weights. A second spectrum creates a morph."""
+        """Replace OSC 1..3 using sine weights. A second spectrum creates a morph.
+        frames sets the source keyframe count. Use renderedFrames or
+        oscillator_status()[oscillator-1]["frames"] for the scan range.
+        """
         if type(oscillator) is not int or oscillator not in (1, 2, 3):
             raise ErraSynthError("oscillator must be 1..3", "BAD_ARGUMENT")
         if not self.hello().get("capabilities", {}).get("harmonics"):
@@ -1137,6 +1170,8 @@ class Client:
     def oscillator_status(self, capabilities=None):
         """Read only. Parameter values are not proof of audible output."""
         caps = self.hello().get("capabilities", {}) if capabilities is None else capabilities
+        if caps.get("oscillators") is False:
+            return []
         tables = self.library("wavetable_status")["oscillators"] if caps.get("wavetableStatus") else []
         names = ["osc_%d_%s" % (i, k) for i in range(1, 4)
                  for k in (("on", "level", "wave_frame", "frame_blend", "spectral_morph_type")
@@ -1376,6 +1411,8 @@ class Client:
         token = self.token
         for attempt in (0, 1):
             req = dict(request)
+            if self.expected_instance_id:
+                req["expectedInstanceId"] = self.expected_instance_id
             if token:
                 req["token"] = token
             try:

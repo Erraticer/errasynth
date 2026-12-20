@@ -67,6 +67,18 @@ int main (int argc, char** argv)
         const auto accent = osui::kAccentFilter;
         osui::KnobCell knob (*p, "filter_1_cutoff", accent.base, accent.tip);
         if (knob.getTooltip() != "Filter 1 Cutoff") return 170;
+        osui::KnobCell pairs (*p, "chorus_voices", osui::kAccentChorus.base, osui::kAccentChorus.tip);
+        if (! pairs.getTooltip().startsWith ("Chorus Voices\n")
+            || ! pairs.getTooltip().contains ("4 voices")) return 174;
+        for (const auto& side : { juce::String ("low"), juce::String ("high") })
+            for (const auto& field : { juce::String ("cutoff"), juce::String ("gain") })
+            {
+                const auto key = ("reverb_" + side + "_shelf_" + field).toStdString();
+                const auto caption = side.toUpperCase() + (field == "cutoff" ? " FREQ" : " GAIN");
+                osui::KnobCell shelf (*p, key, osui::kAccentReverb.base, osui::kAccentReverb.tip);
+                if (osui::shortParamName (key) != caption || ! shelf.getTooltip().containsIgnoreCase (side + " shelf"))
+                    return 175;
+            }
         osui::ChoiceCell rate (*p, "lfo_1_tempo", osui::kAccentLfo.base);
         rate.setDockMain();
         const auto help = rate.getTooltip();
@@ -81,7 +93,7 @@ int main (int argc, char** argv)
                     const juce::Rectangle<int> anchor (x, y, 60, 40);
                     const juce::Rectangle<int> bubble (x, y + 41, 60, 20);
                     laf.setTipAnchor (anchor, bubble);
-                    for (const auto& text : { knob.getTooltip(), help, note })
+                    for (const auto& text : { knob.getTooltip(), pairs.getTooltip(), help, note })
                     {
                         auto bounds = laf.getTooltipBounds (text, anchor.getCentre(), editor);
                         if (! editor.contains (bounds) || bounds.intersects (bubble)
@@ -1274,6 +1286,53 @@ int main (int argc, char** argv)
         std::puts ("PASS held macro sweep, wheel edits base only, bypass restores host values");
         return wrong ? 119 : 0;
     }
+    if (argc == 2 && juce::String (argv[1]) == "--voice-counts")
+    {
+        for (const std::string name : { "osc_1_unison_voices", "osc_2_unison_voices",
+                                        "osc_3_unison_voices", "chorus_voices" })
+        {
+            const bool pairs = name == "chorus_voices";
+            osui::ControlKnob knob (*p, name, osui::kAccentOsc.base, osui::kAccentOsc.tip);
+            knob.setSize (70, 70);
+            for (float x : { 1.f, 1.49f, 1.5f, 2.5f, 2.99f, 3.688f, 4.f, 4.5f, 15.5f, 16.f })
+            {
+                if (pairs && x > 4) continue;
+                p->setControlValue (name, x);
+                knob.syncFromEngine();
+                const float expected = pairs ? std::trunc (x) : std::round (x);
+                if (knob.getValue() != expected || knob.baseValue() != expected
+                    || knob.entryText().getIntValue() != expected || osui::engineRawValue (*p, name) != x)
+                    return 241;
+            }
+            if (pairs) continue;
+            p->setControlValue (name.substr (0, 6) + "on", 1.f);
+            p->setControlValue (name, 6.5f);
+            const int slot = p->connectModulation ("lfo_1", name);
+            if (slot <= 0) return 242;
+            p->setControlValue ("modulation_" + std::to_string (slot) + "_amount", 0.25f);
+            juce::AudioBuffer<float> audio (2, 256);
+            juce::MidiBuffer midi;
+            midi.addEvent (juce::MidiMessage::noteOn (1, 60, 0.8f), 0);
+            bool moved = false;
+            for (int i = 0; i < 100; ++i)
+            {
+                audio.clear();
+                p->processBlock (audio, midi);
+                midi.clear();
+                knob.syncFromEngine();
+                const float count = std::round (p->drivenControlValue (name, 6.5f));
+                if (knob.getValue() != count || knob.baseValue() != 7 || osui::engineRawValue (*p, name) != 6.5f)
+                    return 243;
+                moved |= count != 7;
+            }
+            if (! moved || ! p->disconnectModulation ("lfo_1", name)) return 244;
+            knob.syncFromEngine (true);
+            if (knob.getValue() != 7) return 245;
+        }
+        std::puts ("PASS voice counts: fractional bases, entry, LFO and base recall");
+        return 0;
+    }
+
     if ((argc == 2 || argc == 3) && juce::String (argv[1]) == "--osc-quantize")
     {
         const std::string param = "osc_1_transpose_quantize";
@@ -1556,6 +1615,71 @@ int main (int argc, char** argv)
         strip.mouseUp (event (1.0f));
         if (order() != initial || ! save ("restored.png")) return 217;
         std::puts ("PASS FX: three overlapping EQ bands, edge moves, selection, no-op and competing chain edit");
+
+        // Repeat immediately after undo, before the processor's restore timer
+        // expires. Neither a drop nor a pad click should swallow the prior edit.
+        strip.syncFromEngine();
+        const float editedGain = osui::engineRawValue (*p, "eq_band_gain");
+        for (int i = 0; i < 2; ++i)
+        {
+            down();
+            strip.mouseDrag (event (1.0f));
+            strip.mouseUp (event (1.0f));
+            if (order() == initial || ! p->undo() || order() != initial
+                || osui::engineRawValue (*p, "eq_band_gain") != editedGain) return 238;
+            strip.syncFromEngine();
+        }
+        pad->toggle();
+        if (pad->isOn() || ! p->undo()) return 239;
+        strip.syncFromEngine();
+        if (! pad->isOn() || osui::engineRawValue (*p, "eq_band_gain") != editedGain) return 240;
+
+        osui::FxMixBar* mix = nullptr;
+        for (auto* child : eq->getChildren())
+            if (auto* bar = dynamic_cast<osui::FxMixBar*> (child)) mix = bar;
+        if (! mix) return 241;
+        const auto level = [&] { return osui::engineRawValue (*p, mix->paramName()); };
+        auto mixEvent = [&] (float x) {
+            return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(),
+                { x, 24.0f }, juce::ModifierKeys::leftButtonModifier, 0, 0, 0, 0, 0,
+                mix, mix, now, { 12.0f, 24.0f }, now, 1, x != 12.0f);
+        };
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+        const float beforeMix = level();
+        mix->mouseDown (mixEvent (12));
+        const float pausedMix = level();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (250);
+        mix->mouseDrag (mixEvent (65));
+        mix->mouseUp (mixEvent (65));
+        const float finalMix = level();
+        if (pausedMix == beforeMix || finalMix <= pausedMix || ! p->undo() || level() != beforeMix
+            || ! p->redo() || std::abs (level() - finalMix) > 1.0e-5f) return 242;
+        std::puts ("PASS FX: immediate reorder and power after undo, paused MIX drag undo/redo");
+
+        // A removed route must not redirect a held MIX band onto its neighbour.
+        p->setControlValue (mix->paramName(), 0.5f);
+        const int first = mix->connect ("lfo_1", 0.35);
+        const int second = mix->connect ("env_2", -0.27);
+        if (first <= 0 || second <= 0 || second == first) return 243;
+        strip.syncFromEngine();
+        const juce::Point<float> origin (mix->getWidth() * 0.67f, mix->getHeight() - 1.0f);
+        auto bandEvent = [&] (float dy) {
+            return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(),
+                origin.translated (0, dy), juce::ModifierKeys::leftButtonModifier, 0, 0, 0, 0, 0,
+                mix, mix, now, origin, now, 1, dy != 0);
+        };
+        const auto amount = [&] (int slot) {
+            return osui::engineRawValue (*p, "modulation_" + std::to_string (slot) + "_amount");
+        };
+        mix->mouseDown (bandEvent (0));
+        mix->mouseDrag (bandEvent (-10));
+        if (std::abs (amount (first) - 0.45f) > 0.001f) return 244;
+        if (! p->disconnectModulation ("lfo_1", mix->paramName())) return 245;
+        strip.syncFromEngine();
+        mix->mouseDrag (bandEvent (-14));
+        mix->mouseUp (bandEvent (-14));
+        if (std::abs (amount (second) + 0.27f) > 0.001f || level() != 0.5f) return 246;
+        std::puts ("PASS FX: disconnecting a held MIX band preserves the other route and base value");
         return 0;
     }
 
@@ -1805,6 +1929,149 @@ int main (int argc, char** argv)
         if (reference != switched) return 78;
         std::puts ("PASS FX selection during sustained note, 49152 stereo frames identical");
         std::puts ("PASS ten FX cards, selection preserves parameters and undo, dedicated power and double-click agree");
+        // Exercise the two lanes at 0.1 Hz before the undo settle timer can fire.
+        {
+            const std::string prefix = "frequency_shifter_";
+            auto raw = [&] (const char* key) { return osui::engineRawValue (*p, prefix + key); };
+            p->setControlValue (prefix + "on", 1.0f);
+            p->setControlValue (prefix + "direction", 0.0f);
+            p->setControlValue (prefix + "range", -3.321928f);
+            p->setControlValue (prefix + "shift", 0.09f);
+            p->setControlValue (prefix + "width", 0.82f);
+            osui::FxShiftView plot (*p, osui::kAccentShift, prefix);
+            plot.setEditable (true);
+            plot.setSize (672, 131);
+            plot.syncFromEngine();
+            auto dragLane = [&] (float y)
+            {
+                const auto time = juce::Time::getCurrentTime();
+                const juce::Point<float> start (300.0f, y);
+                auto event = [&] (float dx) {
+                    return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(),
+                        start.translated (dx, 0), juce::ModifierKeys::leftButtonModifier,
+                        0, 0, 0, 0, 0, &plot, &plot, time, start, time, 1, dx != 0);
+                };
+                juce::Component& target = plot;
+                target.mouseDown (event (0));
+                target.mouseDrag (event (16));
+                target.mouseUp (event (16));
+            };
+            dragLane (46.0f);
+            const auto shift = raw ("shift");
+            if (shift < 0.10f || shift > 0.14f || std::abs (raw ("width") - 0.82f) > 0.001f) return 245;
+            dragLane (94.0f);
+            const auto width = raw ("width");
+            if (width >= 0.82f || width <= 0.5f || raw ("shift") != shift) return 246;
+            if (! p->undo() || std::abs (raw ("width") - 0.82f) > 0.001f
+                || std::abs (raw ("shift") - shift) > 0.001f) return 247;
+            if (! p->redo() || std::abs (raw ("width") - width) > 0.001f) return 248;
+            std::puts ("PASS F.SHIFT sub-Hz shift, width and separate undo/redo");
+        }
+        // A free-rate readout has to follow writes even when depth is
+        // zero and the menu layout and DSP status outputs stay unchanged.
+        {
+            auto different = [] (const juce::Image& a, const juce::Image& b)
+            {
+                for (int y = 0; y < a.getHeight(); ++y)
+                    for (int x = 0; x < a.getWidth(); ++x)
+                        if (a.getPixelAt (x, y) != b.getPixelAt (x, y)) return true;
+                return false;
+            };
+            auto header = [] (osui::EngineView& view)
+            {
+                view.syncFromEngine();
+                return view.createComponentSnapshot ({ 0, 0, 230, 20 }, false, 1.0f);
+            };
+            auto rateChanged = [&] (osui::EngineView& view, const std::string& prefix)
+            {
+                p->setControlValue (prefix + "on", 1.0f);
+                p->setControlValue (prefix + "sync", 0.0f);
+                p->setControlValue (prefix + "mod_depth", 0.0f);
+                p->setControlValue (prefix + "frequency", -2.0f);
+                view.setEditable (true);
+                view.setSize (824, 131);
+                const auto slow = header (view);
+                p->setControlValue (prefix + "frequency", 2.0f);
+                const auto fast = header (view);
+                p->setControlValue (prefix + "frequency", -2.0f);
+                return different (slow, fast) && ! different (slow, header (view));
+            };
+            osui::FxCombView comb (*p, osui::kAccentFx);
+            osui::FxPhaserView phaser (*p, osui::kAccentPhaser);
+            if (! rateChanged (comb, "flanger_") || ! rateChanged (phaser, "phaser_")) return 249;
+
+            osui::FxDistortionView dist (*p, osui::kAccentDistort, "distortion_");
+            dist.setEditable (true);
+            dist.setSize (900, 131);
+            p->setControlValue ("distortion_type", 2.0f);
+            const auto fold = header (dist);
+            p->setControlValue ("distortion_type", 2.75f);
+            if (different (fold, header (dist))
+                || std::abs (osui::engineRawValue (*p, "distortion_type") - 2.75f) > 0.001f) return 250;
+            p->setControlValue ("distortion_type", 3.0f);
+            if (! different (fold, header (dist))) return 251;
+            std::puts ("PASS PHASER and FLANGER free-rate refresh, DIST fractional type");
+        }
+        // Both threshold tags remain draggable at the same dB, including
+        // before the previous edit has settled into the undo history.
+        {
+            auto raw = [&] (const char* key) { return osui::engineRawValue (*p, key); };
+            const auto upper = "compressor_band_upper_threshold";
+            const auto lower = "compressor_band_lower_threshold";
+            p->setControlValue ("compressor_on", 1.0f);
+            p->setControlValue ("compressor_enabled_bands", 0.0f);
+            p->setControlValue (upper, -40.0f);
+            p->setControlValue (lower, -40.0f);
+            osui::FxCompressorView comp (*p, osui::kAccentComp, "compressor_");
+            comp.setEditable (true);
+            comp.setSize (742, 131);
+            auto drag = [] (juce::Component& view, juce::Point<float> from, float dx, float dy)
+            {
+                const auto time = juce::Time::getCurrentTime();
+                auto event = [&] (bool moved)
+                {
+                    return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(),
+                        moved ? from.translated (dx, dy) : from, juce::ModifierKeys::leftButtonModifier,
+                        0, 0, 0, 0, 0, &view, &view, time, from, time, 1, moved);
+                };
+                view.mouseDown (event (false));
+                view.mouseDrag (event (true));
+                view.mouseUp (event (true));
+            };
+            drag (comp, { 471, 71 }, 0, -13);
+            const float moved = raw (upper);
+            if (moved <= -39 || raw (lower) != -40) return 252;
+            drag (comp, { 286, 71 }, 0, 13);
+            if (raw (lower) >= -41 || raw (upper) != moved) return 253;
+            if (! p->undo() || std::abs (raw (upper) - moved) > 0.001f || raw (lower) != -40) return 254;
+            if (! p->redo() || raw (lower) >= -41) return 255;
+            p->setControlValue ("filter_fx_on", 1.0f);
+            p->setControlValue ("filter_fx_cutoff", 8.0f);
+            p->setControlValue ("filter_fx_resonance", 1.0f);
+            osui::FilterResponseView filter (*p, "filter_fx_", "resonance", true, "blend");
+            filter.setEditable (true);
+            filter.setSize (736, 131);
+            if (filter.grabCount() != 1) return 252;
+            const auto at = filter.grabs().front().at;
+            if (at.x < 6 || at.y < 6) return 253;
+            drag (filter, at, 4, 0);
+            const auto note = raw ("filter_fx_cutoff");
+            if (note <= 8 || note >= 10 || raw ("filter_fx_resonance") != 1) return 254;
+            std::puts ("PASS COMP coincident thresholds and undo, FX FILTER sub-20 Hz drag");
+
+            // The leftmost dot is inset three pixels from the true minimum.
+            // A gain-only drag must leave the minimum cutoff untouched.
+            p->setControlValue ("reverb_on", 1.0f);
+            p->setControlValue ("reverb_low_shelf_cutoff", 0.0f);
+            p->setControlValue ("reverb_low_shelf_gain", 0.0f);
+            osui::FxReverbView reverb (*p, osui::kAccentReverb);
+            reverb.setEditable (true);
+            reverb.setSize (492, 131);
+            drag (reverb, { 286, 28 }, 0, 10);
+            if (raw ("reverb_low_shelf_cutoff") != 0 || raw ("reverb_low_shelf_gain") >= 0) return 247;
+            if (! p->undo() || raw ("reverb_low_shelf_gain") != 0) return 248;
+            std::puts ("PASS REVERB vertical shelf drag preserves minimum frequency and undoes in one step");
+        }
         return 0;
     }
     if ((argc == 2 || argc == 3) && juce::String (argv[1]) == "--wave-chain")
@@ -2232,6 +2499,58 @@ int main (int argc, char** argv)
         if (! locked || position() != 214 || ! canPress ("REMOVE KEY")) return 239;
         std::puts ("PASS vertical stroke stays on its source during frame writes");
         return 0;
+    }
+
+    if (argc == 2 && juce::String (argv[1]) == "--wave-preview")
+    {
+        p->engine().getWavetableCreator (0)->initPredefinedWaves();
+        auto* table = p->engine().getWavetable (0);
+        osui::WaveView view (*p, 1);
+        view.setSize (450, 230);
+        view.setVisible (true);
+        int failures = 0;
+        for (int mode : { 0, 1, 2 })
+        {
+            p->setControlValue ("osc_1_view_2d", (float) mode);
+            auto draw = [&] (float pos, bool blend, int morph = 0)
+            {
+                p->setControlValue ("osc_1_wave_frame", pos);
+                p->setControlValue ("osc_1_frame_blend", blend ? 1.f : 0.f);
+                p->setControlValue ("osc_1_spectral_morph_type", (float) morph);
+                view.syncFromEngine();
+                return view.createComponentSnapshot (view.getLocalBounds(), false, 1.f);
+            };
+            auto delta = [] (const juce::Image& a, const juce::Image& b)
+            {
+                int count = 0;
+                for (int y = 50; y < 175; ++y)
+                    for (int x = 30; x < 420; ++x)
+                        count += a.getPixelAt (x, y) != b.getPixelAt (x, y);
+                return count;
+            };
+            // Predefined waves change shape at frame 42 (zero based).
+            auto a = draw (41, false), b = draw (41.375f, true);
+            if (view.currentFrame() != 41.375f) ++failures;
+            auto c = draw (41.375f, false), d = draw (41.375f, true, 9);
+            if (view.currentFrame() != 41.f) ++failures;
+            const int end = table->getAllData()->num_frames - 1;
+            const auto last = draw ((float) end, false);
+            const int edge = delta (last, draw ((float) end, true));
+            std::printf ("mode %d frames %d blend %d off %d spectral %d edge %d\n",
+                         mode, end + 1, delta (a, b), delta (a, c), delta (a, d), edge);
+            if (! delta (a, b) || delta (a, c) || delta (a, d) || edge) ++failures;
+            if (! mode)
+            {
+                const auto start = juce::Time::getMillisecondCounterHiRes();
+                for (int i = 0; i < 500; ++i)
+                {
+                    p->setControlValue ("osc_1_wave_frame", (float) (i % (end + 1)));
+                    view.syncFromEngine();
+                }
+                std::printf ("500 syncs %.3f ms\n", juce::Time::getMillisecondCounterHiRes() - start);
+            }
+        }
+        return failures;
     }
 
     if ((argc == 2 || argc == 3) && juce::String (argv[1]) == "--frame-editor")

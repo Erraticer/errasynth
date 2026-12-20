@@ -80,6 +80,14 @@ def check_build(directory, dev, expected_commit=None, expected_dirty=None):
     dirty = field(stamp, r'^#define ERRA_GIT_DIRTY\s+([01])$', "build dirty flag") == "1"
     if dirty != expected_dirty:
         raise ValueError("Build dirty flag differs from source or package. Reconfigure and rebuild.")
+    # The external Vital tree may still predate the oscillator patch even
+    # when version, commit and dirty state match the release checkout.
+    if sys.platform == "win32" and "#define ERRA_HAS_FRAME_REUSE_SOURCE 1" not in stamp.splitlines():
+        raise ValueError("Build lacks the frame reuse source stamp. Prepare a fresh Vital tree with "
+                         "scripts/setup-vital.sh and VITAL_DST, then configure VITAL_SRC and rebuild.")
+    if "#define ERRA_HAS_SLOT_WRITES_SOURCE 1" not in stamp.splitlines():
+        raise ValueError("Build lacks explicit module slot writes. Refresh VITAL_SRC with the current "
+                         "patch, reconfigure and rebuild.")
     print(f"PASS build identity {version}/{commit}", flush=True)
 
 
@@ -173,9 +181,12 @@ def main():
             if (bridge.parent / dst).read_bytes() != (ROOT / src).read_bytes():
                 raise ValueError(f"Stale packaged Bridge file: {dst}")
         run(build / "ErraReliabilityTest.exe")
+        run(*python, "tools/frame_reuse_test.py", build)
         run(probe, "--frame-editor")
+        run(probe, "--wave-preview")
         run(probe, "--wave-chain")
         run(probe, "--fx-editor")
+        run(probe, "--voice-counts")
         for test in ("agent_shutdown_test", "isolated_analysis_test", "complex_analysis_test",
                      "harmonic_cutoff_test", "wave_endpoint_test", "frame_blend_test"):
             run(*python, f"tools/{test}.py", probe)

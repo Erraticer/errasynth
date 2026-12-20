@@ -9,14 +9,18 @@
 //        and the document keeps a reference rather than a copy;
 //   C10  unfolding gives back the same document, byte for byte, so the two
 //        containers really are interchangeable;
-//   C11  a one-row document does not fold, and a sidecar left over from when it
-//        did is removed;
+//   C11  a one-row document stays inline and leaves existing files alone;
 //   C12  a missing or unreadable sidecar is an error, not silence - and the
 //        document is left untouched when it happens;
 //   C13  a WAV with extra chunks (what an editor writes) still reads;
-//   C14  re-saving a shorter table removes the rows that no longer exist.
+//   C14  a shorter table reuses identical audio and leaves older presets readable;
+//   C15  aborted saves roll back new files without touching the previous save;
+//   C16  FXP references preserve distinct same-name tables and UTF-8 names.
 
 #include "PresetAssets.h"
+#include "FxpVitalFx.h"
+#include "FxpExporter.h"
+#include "WavetableExport.h"
 #include "sample_source.h"
 
 #include <cmath>
@@ -75,8 +79,7 @@ namespace {
 
   juce::File scratch() {
     juce::File dir = juce::File::getSpecialLocation (juce::File::tempDirectory)
-                         .getChildFile ("erra_preset_assets_test");
-    dir.deleteRecursively();
+                         .getChildFile ("erra_preset_assets_test-" + juce::Uuid().toString());
     dir.createDirectory();
     return dir;
   }
@@ -169,9 +172,9 @@ namespace {
     const juce::String why = preset_assets::externalise (state, preset);
     check ("a one-row document folds nothing", why.isEmpty() && ! preset_assets::hasExternalAssets (state),
           why.isEmpty() ? "stayed inline" : why.toStdString());
-    check ("its stale zone files are gone", countWavs (sidecar) == 0,
+    check ("a zone file from an older preset survives", sidecar.getChildFile ("zone-7.wav").loadFileAsString() == "stale",
           num (countWavs (sidecar)) + " WAVs left");
-    check ("but a file of the user's that was not ours survives",
+    check ("a file of the user's that was not ours survives",
           sidecar.getChildFile ("notes.txt").existsAsFile(),
           "notes.txt " + std::string (sidecar.getChildFile ("notes.txt").existsAsFile()
                                           ? "kept" : "deleted"));
@@ -310,8 +313,103 @@ namespace {
     json smaller = documentOf (two);
     preset_assets::externalise (smaller, preset);
 
-    check ("two rows leave two files, the other three are removed",
-          countWavs (sidecar) == 2, num (countWavs (sidecar)) + " WAVs");
+    check ("both documents reload without duplicate WAVs",
+          countWavs (sidecar) == 5 && preset_assets::unfold (state, preset).isEmpty()
+          && preset_assets::unfold (smaller, preset).isEmpty()
+          && state == documentOf (five) && smaller == documentOf (two),
+          num (countWavs (sidecar)) + " WAVs");
+  }
+
+  void testRollback (const juce::File& dir) {
+    const auto preset = dir.getChildFile ("rollback.errasynth");
+    const auto sidecar = preset_assets::sidecarFor (preset);
+    vital::Sample sample;
+    buildTwoZones (sample);
+    const auto old = documentOf (sample);
+    auto folded = old;
+    preset_assets::externalise (folded, preset);
+    const auto previous = folded.dump();
+    preset.replaceWithData (previous.data(), previous.size());
+    const auto guide = sidecar.getChildFile ("zone-guide.wav");
+    guide.replaceWithText ("user audio");
+
+    auto other = dc (-0.8f, 2205);
+    sample.setZoneSample (0, other.data(), (int) other.size(), kRate);
+    const auto changed = documentOf (sample);
+    auto broken = changed;
+    sampleOf (broken)["zones"][1].erase ("samples");
+    const auto before = broken;
+    check ("C15 malformed second row rolls back the first row",
+           preset_assets::externalise (broken, preset).isNotEmpty() && broken == before
+               && countWavs (sidecar) == 3, "no partial fold");
+
+    {
+      preset_assets::AssetWriter writer;
+      auto update = changed;
+      check ("a changed row is staged under a fresh name",
+             preset_assets::externalise (update, preset, &writer).isEmpty()
+                 && countWavs (sidecar) == 4, "one additional WAV");
+      const auto bytes = update.dump();
+      check ("a directory cannot be replaced by the main file",
+             ! writer.publish (dir, bytes.data(), bytes.size()), "publication rejected");
+    }
+    check ("rollback preserves the previous document, audio and user files",
+           countWavs (sidecar) == 3 && guide.loadFileAsString() == "user audio"
+               && preset.loadFileAsString().toStdString() == previous
+               && preset_assets::unfold (folded, preset).isEmpty() && folded == old,
+           "old save intact");
+    {
+      preset_assets::AssetWriter writer;
+      auto update = changed;
+      const auto result = preset_assets::externalise (update, preset, &writer);
+      const auto bytes = update.dump();
+      check ("replacement publishes only after the new audio is ready",
+             result.isEmpty() && writer.publish (preset, bytes.data(), bytes.size()),
+             result.toStdString());
+    }
+    auto reload = json::parse (preset.loadFileAsString().toStdString());
+    check ("the new preset loads and leaves the previous files intact",
+           countWavs (sidecar) == 4 && preset_assets::unfold (reload, preset).isEmpty()
+             && reload == changed, "new audio intact");
+  }
+
+  void testFxp (const juce::File& dir) {
+    const auto name = juce::String::fromUTF8 (u8"\u540c\u540d\u6ce2\u8868");
+    const auto target = dir.getChildFile (name + ".wav");
+    const auto preset = dir.getChildFile (name + ".fxp");
+    juce::File a, b, same;
+    preset_assets::AssetWriter writer;
+    juce::String error;
+    vital::Wavetable left (1), right (1);
+    left.getBuffer (0)[0] = 0.25f;
+    right.getBuffer (0)[0] = -0.25f;
+    auto hasAudio = [] (const juce::File& file, vital::Wavetable& table) {
+      juce::MemoryBlock bytes;
+      constexpr size_t frameBytes = errawt_export::kSerumFrameSize * sizeof (float);
+      if (! file.loadFileAsData (bytes) || bytes.getSize() != 136 + frameBytes) return false;
+      const auto* p = static_cast<const juce::uint8*> (bytes.getData());
+      return std::memcmp (p, "RIFF", 4) == 0 && preset_assets::read32 (p + 4) == bytes.getSize() - 8
+          && std::memcmp (p + 128, "data", 4) == 0 && preset_assets::read32 (p + 132) == frameBytes
+          && std::memcmp (p + 136, table.getBuffer (0), frameBytes) == 0;
+    };
+    check ("C16 same-name tables share only identical audio",
+           errawt_export::writeSerumTableWav (writer, target, left, a, error)
+             && errawt_export::writeSerumTableWav (writer, target, right, b, error)
+             && errawt_export::writeSerumTableWav (writer, target, left, same, error)
+             && a == same && a != b && hasAudio (a, left) && hasAudio (b, right),
+           "distinct A/B");
+    vital2fxp::Input input;
+    input.programName = "fixture";
+    input.wavetableRefA = a.getFileName();
+    input.wavetableRefB = b.getFileName();
+    juce::MemoryBlock bytes;
+    serum::Preset parsed;
+    check ("Chinese table filenames survive FXP export and import",
+           vital2fxp::build (input, bytes, error)
+             && writer.publish (preset, bytes.getData(), bytes.getSize())
+             && serum::parse (preset, parsed)
+             && parsed.wtPathA == input.wavetableRefA && parsed.wtPathB == input.wavetableRefB,
+           error.toStdString());
   }
 }
 
@@ -329,6 +427,8 @@ int main() {
     testMissing (dir);
     testChunked (dir);
     testShrink (dir);
+    testRollback (dir);
+    testFxp (dir);
   }
   catch (const std::exception& e) {
     std::printf ("\nFAIL   threw: %s\n", e.what());
@@ -337,5 +437,6 @@ int main() {
 
   std::printf ("\n%d checks, %d failed\n", checks, failures);
   std::printf ("RESULT: %s\n", failures == 0 ? "PASS" : "FAIL");
+  dir.deleteRecursively();
   return failures == 0 ? 0 : 1;
 }

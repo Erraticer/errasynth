@@ -180,6 +180,10 @@ namespace osui
             { "compressor_band_gain",      "BAND"         },
             { "reverb_pre_low_cutoff",     "PRE LOW CUT"  },
             { "reverb_pre_high_cutoff",    "PRE HIGH CUT" },
+            { "reverb_low_shelf_cutoff",   "LOW FREQ"     },
+            { "reverb_high_shelf_cutoff",  "HIGH FREQ"    },
+            { "reverb_low_shelf_gain",     "LOW GAIN"     },
+            { "reverb_high_shelf_gain",    "HIGH GAIN"    },
             { "flanger_phase_offset",      "OFFSET"       },
             { "phaser_phase_offset",       "OFFSET"       },
             { "distortion_filter_cutoff",  "CUTOFF"       },
@@ -397,6 +401,8 @@ namespace osui
             { "distortion_filter_blend",
               "Which response the filter is in: 0.00 low-pass, 1.00 band-pass, "
               "2.00 high-pass - a position between three types, not an amount" },
+            { "chorus_voices",
+              "Each pair counts as 4 voices in host automation." },
             { "chorus_feedback",
               "Negative values flip the polarity of the feedback instead of "
               "reducing it, which changes the tone rather than the amount" },
@@ -417,6 +423,10 @@ namespace osui
               "Echo spacing inside the network, not tail length: higher pushes the "
               "echoes apart until they stop fusing, so the reverb reads drier. "
               "The tail length is DECAY TIME" },
+            { "reverb_low_shelf_cutoff",  "Low shelf frequency in the reverb tail" },
+            { "reverb_high_shelf_cutoff", "High shelf frequency in the reverb tail" },
+            { "reverb_low_shelf_gain",    "Low shelf gain in the reverb tail" },
+            { "reverb_high_shelf_gain",   "High shelf gain in the reverb tail" },
             { "reverb_pre_low_cutoff",
               "High-pass into the reverb: higher removes more low end, so the tail "
               "thins out as this goes up" },

@@ -27,6 +27,7 @@
 #pragma once
 
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -54,6 +55,13 @@ struct UserParamInfo {
   float toNormalized(float v) const {
     const float span = max - min;
     return (span > 1e-12f) ? (v - min) / span : 0.f;
+  }
+  float constrained(float v) const {
+    if (is_bool) v = (v >= 0.5f) ? 1.f : 0.f;
+    if (is_int) v = std::round(v);
+    if (v < min) v = min;
+    if (v > max) v = max;
+    return v;
   }
   float fromNormalized(float t) const {
     float v = min + t * (max - min);
@@ -161,9 +169,20 @@ class UserModuleHost {
   int findParameter(const std::string& address_or_label) const;
 
   // 写：只存原子值，process 的块边界才下发到 DSP（RT 安全，任意线程可调）
-  void  setParameter(int i, float value);  bool  setParameterByName(const std::string& name, float value);
+  void setParameter(int i, float value);
+  bool  setParameterByName(const std::string& name, float value);
   void  setParameterNormalized(int i, float t) {
-    if (i >= 0 && i < numParameters()) setParameter(i, params_[i].fromNormalized(t));
+    if (i >= 0 && i < numParameters()) storeParameter(i, params_[i].fromNormalized(t), true);
+  }
+  struct PendingParameter {
+    float value;
+    uint32_t from_slot;
+  };
+  static_assert(std::atomic<PendingParameter>::is_always_lock_free,
+                "Audio-thread parameter updates must stay lock-free");
+  PendingParameter pendingParameter(int i) const {
+    if (!param_values_ || i < 0 || i >= numParameters()) return {};
+    return param_values_[i].load(std::memory_order_relaxed);
   }
 
   // 读：返回**已下发**的值（音频线程视角），不适合做 UI 回显；UI 回显用 pendingValue
@@ -172,8 +191,7 @@ class UserModuleHost {
   }
   // 读：最近一次写入的期望值（UI 回显用）
   float pendingValue(int i) const {
-    if (!param_values_ || i < 0 || i >= numParameters()) return 0.f;
-    return param_values_[i].load(std::memory_order_relaxed);
+    return pendingParameter(i).value;
   }
   float pendingValueByName(const std::string& name) const {
     const int i = findParameter(name); return (i >= 0) ? pendingValue(i) : 0.f;
@@ -324,7 +342,10 @@ class UserModuleHost {
   // ---- 参数当前值（GUI 写 / 音频读）----
   // 用堆数组而不是 vector：std::atomic 既不可拷贝也不可移动，
   // vector<atomic<T>> 的 resize/赋值在 MSVC 上过不了编译。
-  std::unique_ptr<std::atomic<float>[]> param_values_;
+  // Only slot writes may carry modulation. Direct edits and initial module
+  // defaults remain authoritative until the rack takes control.
+  std::unique_ptr<std::atomic<PendingParameter>[]> param_values_;
+  void storeParameter(int i, float value, bool from_slot);
   std::vector<float>                    param_applied_;   // 仅音频线程访问
 
   // ---- 表头读数（音频写 / GUI 读）----

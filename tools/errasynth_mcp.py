@@ -117,6 +117,9 @@ def log(*parts):
 _session_client = contextvars.ContextVar("errasynth_handoff", default=None)
 _instance_spec = contextvars.ContextVar("errasynth_instance", default=None)
 _clients: dict[str, osx.Client] = {}
+# Keep target identities across cache misses. A failed hello is not consent
+# to switch tracks. Only an explicit list_instances refreshes a binding.
+_target_ids: dict[str, str] = {}
 #  Tools now run on several workers (see main()), so the cache is touched from
 #  more than one thread. The lock covers the dict, not the connection: a Client
 #  opens a fresh socket per call, so two workers talking to one instance are
@@ -136,17 +139,30 @@ def reset_client():
     """Forget every cached instance (tests, or after an explicit reconnect)."""
     with _clients_lock:
         _clients.clear()
+        _target_ids.clear()
+
+
+def _remember_client(key, client):
+    identity = client.expected_instance_id
+    with _clients_lock:
+        aliases = (key, "port:%d" % client.port)
+        if any(alias in _target_ids and _target_ids[alias] != identity for alias in aliases):
+            raise osx.ErraSynthError("instance changed; run list_instances and verify the target again",
+                                     "STALE_INSTANCE")
+        if identity:
+            for alias in aliases:
+                _target_ids[alias] = identity
+        if not key.startswith("pid:"):
+            _clients[key] = client
+    return client
 
 
 def parse_instance_spec(spec):
     """'pid:123' / 'port:9765' / '123' / 'newest' / None -> (kind, value).
 
     A bare number is read as a pid when an instance with that pid actually
-    exists, and as a port otherwise. That guessing is safe in this direction
-    because the two namespaces barely overlap in practice - a pid below 6000
-    does not exist on Windows at all - and because it is resolved against a
-    live card rather than taken on faith. The prefixed forms always win, so a
-    caller that cares can be unambiguous.
+    exists, and as a port otherwise. A shared pid is ambiguous. Use the
+    explicit port returned by list_instances to select one plugin in a DAW.
     """
     if spec is None or spec == "" or spec == "newest" or spec == "default":
         return ("newest", None)
@@ -176,7 +192,7 @@ def live_instances() -> list[dict]:
     """Every answering instance, newest card first, as plain dicts."""
     out = []
     for i in osx.discover():
-        out.append({"pid": i.pid, "port": i.port, "preset": i.info.get("preset", ""),
+        out.append({"pid": i.pid, "port": i.port, "pluginKind": i.info.get("pluginKind"), "preset": i.info.get("preset", ""),
                     "version": i.info.get("version", "")})
     return out
 
@@ -220,20 +236,26 @@ def get_client(spec=None) -> osx.Client:
             elif env_pid:
                 kind, value = "pid", int(env_pid)
 
+        # A host can load another instance between calls. The previously
+        # selected plugin still answers hello, but its PID is no longer unique.
         key = "newest" if kind == "newest" else "%s:%d" % (kind, value)
+        if kind == "pid":
+            return _remember_client(key, osx.connect(pid=value))
+
         with _clients_lock:
             cached = _clients.get(key)
         if cached is not None:
             try:
                 cached.hello()
-                return cached
+                return _remember_client(key, cached)
             except Exception:
                 with _clients_lock:
-                    _clients.pop(key, None)
+                    if _clients.get(key) is cached:
+                        _clients.pop(key, None)
+                if cached.expected_instance_id:
+                    raise
 
-        if kind == "pid":
-            client = osx.connect(pid=value)
-        elif kind == "port":
+        if kind == "port":
             client = osx.Client(value)
             client.hello()            # a port alone proves nothing about who holds it
         else:
@@ -252,12 +274,7 @@ def get_client(spec=None) -> osx.Client:
                     _prune_lock.release()
             client = osx.connect()
 
-        with _clients_lock:
-            _clients[key] = client
-        return client
-
-        _clients[key] = client
-        return client
+        return _remember_client(key, client)
     except osx.NotFound as e:
         if spec is None or kind == "newest":
             raise osx.ErraSynthError(str(e), "NO_INSTANCE")
@@ -309,6 +326,11 @@ def guide_text():
 
 
 def feedback_levels(caps):
+    if caps.get("oscillators") is False:
+        return {"level1": "Read effectChain, mix controls and routes.",
+                "level2": "Compare matched input and output levels on the same host loop.",
+                "level3": "Ask the user to audition the same passage with and without processing.",
+                "liveCapture": hearing_enabled() and bool(caps.get("listen"))}
     audio = hearing_enabled() and bool(caps.get("listen"))
     return {
         "level1": "Read back renderId, keyframes, parameters and modulation routes. For tracked A/B use trackChanges=true on the isolated repeated baseline.",
@@ -335,13 +357,50 @@ def _signal_path(client):
     return {"destinations": destinations, "filters": filters}
 
 
+def _frame_checks(oscillators, routes):
+    """Explain configured scan limits using existing reads, without sampling modulation."""
+    checks = []
+    for row in oscillators or ():
+        frames = row.get("frames")
+        if type(frames) is not int or frames < 1:
+            continue
+        prefix = f"osc_{row['oscillator']}_"
+        name = prefix + "wave_frame"
+        controls = row.get("controls") or {}
+        base = controls.get(name)
+        blend = (controls.get(prefix + "frame_blend") or 0) >= 0.5
+        spectral = int(controls.get(prefix + "spectral_morph_type") or 0) != 0
+        assigned = [route for route in routes or () if route["destination"] == name]
+        issues = []
+        if frames == 1 and (assigned or base or blend):
+            issues.append("singleFrame")
+        elif frames > 1 and base is not None and base > frames - 1:
+            issues.append("basePastEnd")
+        if blend and spectral:
+            issues.append("blendPausedBySpectralMorph")
+        if assigned and all(route.get("bypass") is True for route in assigned):
+            issues.append("allFrameRoutesBypassed")
+        if issues:
+            checks.append({"parameter": name, "lastFrame": frames - 1, "issues": issues})
+    return checks
+
+
 def _read_patch(client, caps, info, design=False):
     # A busy editor or an older plugin must not hide the target identity.
-    for key, read in (("oscillators", lambda: client.oscillator_status(caps)),
-                      ("routes", client.mod_list),
-                      ("patternNotes", lambda: client.pattern_get().get("count"))):
+    effect = caps.get("oscillators") is False
+    reads = [("routes", client.mod_list)]
+    if effect:
+        info["oscillators"] = []
+    else:
+        reads.extend([("oscillators", lambda: client.oscillator_status(caps)),
+                      ("patternNotes", lambda: client.pattern_get().get("count"))])
+    if effect or (design and caps.get("effectChain")):
+        reads.append(("effectChain", lambda: client.readout("effect_chain_order").get("effectChain")))
+    for key, read in reads:
         try:
             value = read()
+            if key == "effectChain" and not isinstance(value, dict):
+                raise osx.ErraSynthError("Missing effect chain", "PROTOCOL")
             if key == "routes":
                 if design:
                     info["design"]["connections"] = value
@@ -355,7 +414,9 @@ def _read_patch(client, caps, info, design=False):
             info[key] = None
             info.setdefault("unavailable", {})[key] = error.code
 
-    if design:
+    if design and not effect:
+        info["design"]["frameChecks"] = _frame_checks(
+            info.get("oscillators"), info["design"].get("connections"))
         try:
             info["design"]["signalPath"] = _signal_path(client)
         except osx.ErraSynthError as error:
@@ -376,14 +437,20 @@ def _preflight(client, caps, info):
     }
     missing = []
     evidence = []
-    for key in ("routes", "patternNotes"):
+    effect = caps.get("oscillators") is False
+    if effect:
+        result["resetScope"] = "Parameter values only. Preserve routes and LFO curves separately."
+        result["beforeReplace"] = ["Back up the host project, FX settings and rack before replacing."]
+        if not info.get("effectChain"):
+            missing.append("effectChain")
+    for key in (("routes",) if effect else ("routes", "patternNotes")):
         count = info.get(key)
         if type(count) is not int or count < 0:
             missing.append(key)
         elif count:
             evidence.append(key)
     tables = info.get("oscillators") or []
-    if len(tables) != 3 or not all(t.get("renderId") for t in tables):
+    if not effect and (len(tables) != 3 or not all(t.get("renderId") for t in tables)):
         missing.append("waveIdentities")
     try:
         rows = client.schema()
@@ -403,16 +470,17 @@ def _preflight(client, caps, info):
     except osx.ErraSynthError as error:
         missing.append("parameterDefaults")
         info.setdefault("unavailable", {})["parameterDefaults"] = error.code
-    try:
-        count = client.sample("zones").get("count")
-        if type(count) is not int or count < 0:
-            raise osx.ErraSynthError("Missing zone count", "PROTOCOL")
-        result["sampleZones"] = count
-    except osx.ErraSynthError as error:
-        missing.append("sampleZones")
-        info.setdefault("unavailable", {})["sampleZones"] = error.code
-    if result["sampleEnabled"] is None:
-        missing.append("sampleEnabled")
+    if not effect:
+        try:
+            count = client.sample("zones").get("count")
+            if type(count) is not int or count < 0:
+                raise osx.ErraSynthError("Missing zone count", "PROTOCOL")
+            result["sampleZones"] = count
+        except osx.ErraSynthError as error:
+            missing.append("sampleZones")
+            info.setdefault("unavailable", {})["sampleZones"] = error.code
+        if result["sampleEnabled"] is None:
+            missing.append("sampleEnabled")
     # Even a factory patch can have sample zones, non-default controls or routes.
     # Never infer provenance, saved state or permission to replace from these.
     result.update(observed=evidence, missing=missing,
@@ -428,7 +496,23 @@ def _first_patch(client, hello):
              "capabilities": {k: bool(caps.get(k)) for k in (
                  "saveSnapshot", "wavetableStatus", "wavetableSearch", "waveRank",
                  "waveFrame", "waveFrameEndpoint", "frameBlend", "harmonics", "waveAudition", "lfoShape", "lfoShapes", "strictBatch", "isolatedAnalysis", "noteGrid", "callbackMeter")}}
+    patch["pluginKind"] = hello.get("pluginKind")
+    for key in ("oscillators", "effectChain"):
+        if key in caps:
+            patch["capabilities"][key] = caps[key]
     _read_patch(client, caps, patch)
+    if caps.get("oscillators") is False:
+        patch["instrumentOnlyTools"] = sorted(INSTRUMENT_TOOLS)
+        patch["workflow"] = [
+            "Check effectChain.order, enabled and global bypassed. Process audio from the host.",
+            "Use get_status preflight=true and preserve the host project before replacing FX settings.",
+            "Use set_parameters strict=true and read back changes." if caps.get("strictBatch")
+            else "Check each parameter after editing.",
+            "Compare the same host passage before and after editing."]
+        patch["shortcuts"] = {"groups": "list_parameters prefixes=[delay_,reverb_]",
+                              "routes": "list_modulation_connections",
+                              "design": "get_status design=true for chain and shared modulation."}
+        return patch
     steps = ["Before replacing work, get_status preflight=true, then save_preset snapshot=true to a new path. Archive pattern and rack separately."
              if caps.get("saveSnapshot") else "Use get_status preflight=true. Preserve existing work before editing. Snapshot unavailable."]
     if caps.get("waveAudition"):
@@ -468,10 +552,25 @@ def _read_examples(caps):
 
 def _discovery(cli=False, minimal=False):
     found = osx.discover(clean_stale=False)
+    if not cli:
+        # Remember identities even when the instance is replaced between
+        # discovery and the first tool call. Do not rebind unanswered ports.
+        by_pid = {}
+        for item in found:
+            by_pid.setdefault(item.pid, []).append(item.info.get("instanceId"))
+        with _clients_lock:
+            _clients.clear()
+            if found and (identity := found[0].info.get("instanceId")):
+                _target_ids["newest"] = identity
+            for item in found:
+                if identity := item.info.get("instanceId"):
+                    _target_ids["port:%d" % item.port] = identity
+                    if len(by_pid[item.pid]) == 1:
+                        _target_ids["pid:%d" % item.pid] = identity
     cards = []
     for item in found:
         hello = item.info
-        card = {"port": item.port, "pid": item.pid, "preset": hello.get("preset", ""),
+        card = {"pluginKind": hello.get("pluginKind"), "port": item.port, "pid": item.pid, "preset": hello.get("preset", ""),
                 "version": hello.get("version", ""), "instanceId": hello.get("instanceId"),
                 "capabilities": {k: bool(hello.get("capabilities", {}).get(k))
                                  for k in ("strictBatch", "callbackMeter", "waveRank", "waveFrame", "waveFrameEndpoint", "frameBlend",
@@ -518,7 +617,10 @@ def _discovery(cli=False, minimal=False):
     if cli:
         if cards:
             result["usage"] = "Verify target. Run its sessionArgs alone for patch and workflow, or append --help for examples, --describe TOOL or --guide frames. Pass TOOL --stdin with a JSON object. Check exit code 0 for success, not an ok field."
-        if result["state"] == "ready" and result["patch"]["capabilities"]["waveRank"]:
+        if result["state"] == "ready" and result["patch"]["capabilities"].get("oscillators") is False:
+            result["example"] = {"tool": "readout", "stdin": {"name": "effect_chain_order"}}
+            result["usage"] = "Verify FX target. Run sessionArgs with --help or append TOOL --stdin with a JSON object."
+        elif result["state"] == "ready" and result["patch"]["capabilities"]["waveRank"]:
             result["example"] = {"tool": "wavetable", "stdin": {"action": "search", "rank": "moving", "limit": 5}}
         for card in cards:
             if card["instanceId"] and not card.get("busy"):
@@ -556,9 +658,11 @@ def tool_get_status(args: dict) -> str:
     if design:
         info["design"] = {
             "scope": "Sequential live reads. Base frames and configured paths cannot prove movement or sound. "
-                     "Inspect active, bypass and amount on each connection. Check unavailable before editing.",
+                     "Use readout for driven frames, optionally windowMs=1500 during playback. Inspect bypass separately from nonzero depth (active). Check unavailable before editing.",
             "guide": "errasynth://guide/design",
         }
+        if caps.get("oscillators") is False:
+            info["design"] = {"scope": "Sequential reads of configured effects and routes. Verify audio in the host."}
     _read_patch(client, caps, info, design)
     if design or preflight:
         info["preflight"] = _preflight(client, caps, info)
@@ -580,6 +684,13 @@ def tool_get_status(args: dict) -> str:
         "nativeListen": caps.get("listen", "audioListeners" in info),
         "tableReadback": bool(caps.get("wavetableStatus")),
     }
+    if caps.get("oscillators") is False:
+        info["instrumentOnlyTools"] = sorted(INSTRUMENT_TOOLS)
+        info["guide"] = {"library": "wavetable action=search is read-only. Select an instrument for editing.",
+                         "source": "Feed audio from the host. Inspect effectChain and bypass first.",
+                         "motion": "Check modulation routes and readout of the destination.",
+                         "start": "Use list_parameters prefixes=[delay_,reverb_] to inspect ranges.",
+                         "measure": "Compare the same input passage in the host."}
     if caps.get("strictBatch"):
         info["guide"]["batch"] = "Use set_parameters strict=true to preflight all controls and group undo."
     if caps.get("callbackMeter"):
@@ -588,7 +699,7 @@ def tool_get_status(args: dict) -> str:
         info["guide"]["motion"] += " Optional osc_1_frame_blend=1 for narrow sweeps with spectral_morph_type=0. Opposite phases can cancel."
     if caps.get("waveFrame"):
         info["guide"]["edit"] = "wave_frame get position=0, preview partials, then set with revision. Positions 0..%d." % (256 if caps.get("waveFrameEndpoint") else 255)
-    if caps.get("waveRank"):
+    if caps.get("waveRank") and caps.get("oscillators") is not False:
         info["guide"]["search"] = "wavetable search rank=bright, dark or moving compares waveform spectra."
     if caps.get("noteGrid"):
         info["guide"]["grid"] = "analyze_preset grid={} for notes 36..84 in octaves at MIDI velocities 40,80,120. Optional wavDir or raw=true."
@@ -774,7 +885,7 @@ def comparison_args(args, baseline, client):
 
 def tool_analyze_preset(args: dict) -> str:
     # Offline measurements complement live capture.
-    client = get_client()
+    client = _instrument_client()
     if "grid" in args:
         return _as_text(feedback.note_grid(client, args))
     if "raw" in args or "wavDir" in args:
@@ -863,7 +974,7 @@ def tool_export(args: dict) -> str:
     wav = _require(args, "wav")
     if type(args.get("overwrite", False)) is not bool:
         raise osx.ErraSynthError("overwrite must be boolean", "BAD_ARGUMENT")
-    reply = get_client().export(
+    reply = _instrument_client().export(
         wav,
         preset=args.get("preset"),
         json_path=args.get("json_path"),
@@ -886,7 +997,7 @@ def tool_wave_frame(args: dict) -> str:
         raise osx.ErraSynthError("pin instance='port:...' before writing", "BAD_ARGUMENT")
     _require(opts, "position")
     _require(opts, "oscillator")
-    return _as_text(get_client(target).wave_frame(**opts))
+    return _as_text(_instrument_client(target).wave_frame(**opts))
 
 
 def tool_lfo_shape(args: dict) -> str:
@@ -917,12 +1028,15 @@ def tool_wavetable(args: dict) -> str:
         return _as_text(client.wavetable_search(args.get("query", ""), library=library,
                         path=args.get("path"), offset=args.get("offset", 0), limit=args.get("limit", 8),
                         rank=args.get("rank")))
+    caps = client.hello().get("capabilities", {})
+    if caps.get("oscillators") is False:
+        raise osx.ErraSynthError("FX supports wavetable search only", "UNSUPPORTED")
     if action == "save":
         if library != "errasynth":
             raise osx.ErraSynthError("save writes to the errasynth library only", "BAD_ARGUMENT")
         return _as_text(client.library("wavetable_save", slot=osc-1, name=args.get("name")))
     if action in ("audition", "apply"):
-        if not client.hello().get("capabilities", {}).get("waveAudition"):
+        if not caps.get("waveAudition"):
             raise osx.ErraSynthError("Engine does not support isolated auditions", "UNSUPPORTED")
         allowed = ({"candidates", "wavDir", "note", "seconds", "velocity"} if action == "audition"
                    else {"auditionId", "index"})
@@ -938,7 +1052,10 @@ def tool_wavetable(args: dict) -> str:
                                "Keep original by doing nothing. Apply a chosen index with this auditionId "
                                "on the same oscillator. On stale state audition again.")
             return _as_text(result)
-    before = client.oscillator_status()[osc-1]
+    tables = client.oscillator_status(caps)
+    if not tables:
+        raise osx.ErraSynthError("Select an instrument port to edit oscillators", "UNSUPPORTED")
+    before = tables[osc-1]
     if action == "apply":
         result = client.call(cmd="library", action="wavetable_apply", slot=osc-1,
                              auditionId=_require(args, "auditionId"), index=_require(args, "index"))
@@ -1079,7 +1196,7 @@ def tool_load_skin(args: dict) -> str:
 
 
 def tool_play_note(args: dict) -> str:
-    client = get_client()
+    client = _instrument_client()
     note = int(_require(args, "note"))
     velocity = float(args.get("velocity", 0.8))
     duration = float(args.get("duration", 1.0))
@@ -1103,7 +1220,7 @@ def tool_play_note(args: dict) -> str:
 
 
 def tool_all_notes_off(_args: dict) -> str:
-    return _as_text(get_client().all_notes_off())
+    return _as_text(_instrument_client().all_notes_off())
 
 
 def tool_pattern(args: dict) -> str:
@@ -1113,7 +1230,7 @@ def tool_pattern(args: dict) -> str:
     are read / replace / clear / round-trip / export - a model that has found the
     pattern should not also have to find four more names for it.
     """
-    client = get_client()
+    client = _instrument_client()
     action = str(args.get("action") or "get").lower()
 
     if action == "get":
@@ -1258,8 +1375,54 @@ def tool_undo(args: dict) -> str:
     return _as_text(get_client().undo(args.get("action") or "undo"))
 
 
+def _frame_window(samples, elapsed_ms):
+    """Summarize observations only. Do not infer a full modulation cycle or sound."""
+    result = {"samples": len(samples), "elapsedMs": elapsed_ms,
+              "scope": "Sampled central positions only. Gaps, fast motion and per-voice spread may be missed."}
+    for key in ("raw", "driven"):
+        values = [sample[key] for sample in samples]
+        result[key + "Range"] = [min(values), max(values)]
+    frames = [sample["sourceFrame"] for sample in samples if sample.get("sourceFrame")]
+    result["frameSamples"] = len(frames)
+    if len(frames) != len(samples):
+        result["incomplete"] = samples[-1].get("sourceFrameUnavailable", "missingSourceFrame")
+    elif len({(f["frames"], f["mode"]) for f in frames}) != 1:
+        result["incomplete"] = "frameCountOrModeChanged"
+    else:
+        positions = [f["position"] for f in frames]
+        result["positionRange"] = [min(positions), max(positions)]
+        result["heldTailSamples"] = sum(f["heldTail"] for f in frames)
+    return result
+
+
 def tool_readout(args: dict) -> str:
-    return _as_text(get_client().readout(_require(args, "name")))
+    name = _require(args, "name")
+    if "windowMs" not in args:
+        return _as_text(get_client().readout(name))
+    window = args["windowMs"]
+    if (type(window) is not int or not 100 <= window <= 3000 or
+            name not in ("osc_1_wave_frame", "osc_2_wave_frame", "osc_3_wave_frame")):
+        raise osx.ErraSynthError("windowMs requires 100..3000 integer ms and osc_1..3_wave_frame", "BAD_ARGUMENT")
+    client = get_client()
+    if not client.expected_instance_id:
+        # Do not mutate a client shared with other requests or follow port reuse.
+        identity = client.hello().get("instanceId")
+        if not identity:
+            raise osx.ErraSynthError("Use a single readout on older plugins without instanceId", "UNSUPPORTED")
+        client = osx.Client(client.port)
+        client.expected_instance_id = identity
+    start = time.monotonic()
+    deadline = start + window / 1000
+    samples = []
+    while True:
+        sample = client.readout(name)
+        samples.append(sample)
+        remaining = deadline - time.monotonic()
+        if not sample.get("sourceFrame") or remaining <= 0:
+            break
+        time.sleep(0.05)
+    sample["frameWindow"] = _frame_window(samples, round((time.monotonic() - start) * 1000))
+    return _as_text(sample)
 
 
 #: Inline PNGs above this stay on disk. Base64 costs a third more bytes and all
@@ -1377,7 +1540,7 @@ TOOLS = [
             "preflight": {"type": "boolean", "default": False,
                           "description": "Read defaults, sample use and backup scope before replacing a patch. Never resets."},
             "design": {"type": "boolean", "default": False,
-                       "description": "Include preflight, oscillator destinations, filter switches, full routes and shared sources."}
+                       "description": "Include preflight, frame scan limits, oscillator destinations, filter switches, full routes and shared sources."}
         }, "additionalProperties": False},
         "handler": tool_get_status,
     },
@@ -1530,8 +1693,8 @@ TOOLS = [
     {
         "name": "import_preset",
         "description": "Load a native .errasynth preset, Serum 1 (.fxp), Serum 2 (.SerumPreset) or Vital "
-                       "(.vital). Good starting point before tweaking - then adjust with "
-                       "set_parameter / connect_modulation.",
+                       "(.vital). Open FX-only presets in ErraSynth FX. FX imports only compatible "
+                       "instrument settings. Check notes and dropped, then save to a separate file.",
         "inputSchema": {
             "type": "object",
             "properties": {"path": {"type": "string", "description": "absolute path to the preset"}},
@@ -1648,7 +1811,7 @@ TOOLS = [
                        "preserved), or replace 2048 samples. Use insert=true only between/outside keys. "
                        "morph changes interpolation for the whole group. Preview describes source edits "
                        "with current positions, not audio. set requires revision from get or preview. "
-                       "Read back the edited position and nearby interpolated positions.",
+                       "get/set may return renderedFrames for the whole oscillator. Read back nearby positions.",
         "inputSchema": {"type": "object", "additionalProperties": False,
                         "required": ["oscillator", "position"], "properties": {
             "oscillator": {"type": "integer", "minimum": 1, "maximum": 3},
@@ -1712,7 +1875,8 @@ TOOLS = [
                                          **{k: {"type": "array", "minItems": 1, "maxItems": 128,
                                                 "items": {"type": "number", "minimum": -1, "maximum": 1}}
                                             for k in ("harmonics", "endHarmonics")},
-                                         "frames": {"type": "integer", "minimum": 1, "maximum": 256},
+                                         "frames": {"type": "integer", "minimum": 1, "maximum": 256,
+                                                    "description": "Number of source keyframes."},
                                          "name": {"type": "string", "maxLength": 128}}}},
             "note": {"type": "integer", "minimum": 0, "maximum": 127},
             "velocity": {"type": "number", "minimum": 0, "maximum": 1},
@@ -1726,7 +1890,7 @@ TOOLS = [
             "endHarmonics": {"type": "array", "minItems": 1, "maxItems": 128,
                              "items": {"type": "number", "minimum": -1, "maximum": 1}},
             "frames": {"type": "integer", "minimum": 1, "maximum": 256,
-                       "description": "1 for static, 2..256 for morph (default 16)"},
+                       "description": "Source keyframes: 1 static, 2..256 morph (default 16). Scan 0..renderedFrames-1 or use readback.frames."},
             "oscillator": {"type": "integer", "enum": [1, 2, 3]},
             "library": {"type": "string", "enum": ["errasynth", "serum", "serum2", "vital"]},
             "query": {"type": "string", "description": "case-insensitive substring in relative path"},
@@ -2112,10 +2276,18 @@ TOOLS = [
         "name": "readout",
         "description": "Diagnose why a driven control reads differently from its slider: raw "
                        "value, readout state and the driven value the engine actually uses. "
-                       "For chasing 'I set it but the sound did not move'.",
+                       "For effect_chain_order, effectChain reports configured order, enabled effects and bypass when available. "
+                       "For osc_1_wave_frame through osc_3_wave_frame, optional sourceFrame shows "
+                       "the central position, mode and heldTail before unison spread. "
+                       "Optional windowMs samples a wave_frame during playback. Top-level values are the last read. "
+                       "Compare frameWindow.heldTailSamples with frameSamples and check incomplete. "
+                       "For sourceFrameUnavailable=messageThreadUnavailable, retry later. "
+                       "Voice controls may include unisonVoices or chorusPairs.",
         "inputSchema": {
             "type": "object",
-            "properties": {"name": PARAM_NAME},
+            "properties": {"name": PARAM_NAME,
+                           "windowMs": {"type": "integer", "minimum": 100, "maximum": 3000,
+                                        "description": "Only osc_1_wave_frame through osc_3_wave_frame. Sample at up to 20 Hz without starting playback."}},
             "required": ["name"],
             "additionalProperties": False,
         },
@@ -2229,11 +2401,55 @@ for _tool in TOOLS:
 # Optional discovery profile for hosts with limited tool context. This changes
 # the catalogue, not permissions. The independent hearing gate always applies.
 SOUND_TOOLS = (
-    "list_instances", "get_status", "wavetable", "wave_frame", "lfo_shape", "list_parameters", "get_parameter",
+    "list_instances", "get_status", "wavetable", "wave_frame", "lfo_shape", "list_parameters", "get_parameter", "readout",
     "set_parameters", "list_modulation_connections", "connect_modulation", "set_modulation",
     "disconnect_modulation", "play_note", "all_notes_off", "analyze_preset", "export_result", "listen", "performance",
     "save_preset", "import_preset", "pattern", "undo", "watch",
 )
+
+
+# MCP may serve instruments and FX simultaneously. Only narrow the tool list
+# for a pinned Bridge session. Validate instrument actions on the selected client.
+INSTRUMENT_TOOLS = frozenset(("wave_frame", "play_note", "all_notes_off", "pattern",
+                              "analyze_preset", "export_result"))
+
+
+def _instrument_client(target=None):
+    client = get_client(target)
+    if client.hello().get("capabilities", {}).get("oscillators") is False:
+        raise osx.ErraSynthError("This is ErraSynth FX. Use host audio or select an instrument port.", "UNSUPPORTED")
+    return client
+
+
+def _session_tool(name, effect):
+    tool = TOOLS_BY_NAME[name]
+    if not effect:
+        return tool
+    descriptions = {
+        "list_parameters": "Inspect FX parameters and ranges. Try prefixes=[delay_,reverb_].",
+        "wavetable": "Read-only library search. FX has no oscillators. Use action=search.",
+        "get_status": "Inspect the FX chain, bypass, host target and modulation routes.",
+        "readout": "Read raw and driven values. For effect_chain_order inspect effectChain.order, enabled and bypassed.",
+    }
+    schema = tool["inputSchema"]
+    props = dict(schema["properties"])
+    if name == "wavetable":
+        props = {k: props[k] for k in ("library", "query", "rank", "path", "offset", "limit", "instance")}
+        props["action"] = {"type": "string", "enum": ["search"], "default": "search"}
+        props["path"] = {"type": "string", "description": "Search folder"}
+    elif name == "save_preset":
+        props["snapshot"] = dict(props["snapshot"], description="Back up without renaming. Fresh .errasynth path only, no metadata or overwrite.")
+    elif name == "connect_modulation":
+        props["destination"] = dict(props["destination"], description="FX parameter such as delay_dry_wet")
+    elif name == "get_parameter":
+        props["name"] = dict(props["name"], description="FX parameter such as delay_dry_wet")
+    elif name == "readout":
+        props.pop("windowMs", None)
+        props["name"] = {"type": "string", "description": "FX parameter such as effect_chain_order"}
+    elif name == "get_status":
+        props["design"] = {"type": "boolean", "description": "Include routes and shared modulation sources."}
+        props["preflight"] = {"type": "boolean", "description": "Check FX settings before editing."}
+    return dict(tool, description=descriptions.get(name, tool["description"]), inputSchema=dict(schema, properties=props))
 
 
 def tools_list_payload():
@@ -2291,7 +2507,9 @@ def handle(message: dict):
                     "Use list_parameters prefixes for full metadata on relevant groups, get_parameter names for readback. "
                     "Start with list_instances. When ready use patch.workflow. Otherwise use get_status for a confirmed port "
                     "to verify. Pin that same port on every call; DAW instances may share a PID. "
-                    "If ambiguous stay read-only. For oscillator material use wavetable search then "
+                    "If ambiguous stay read-only. Check pluginKind before editing. For effect use host audio, "
+                    "inspect effectChain and follow get_status guide. Instrument-only tools may be listed for other ports. "
+                    "For instrument oscillator material use wavetable search then "
                     "load with oscillator 1..3, or generate from harmonics if available. Use wave_frame get, "
                     "preview and set with revision for keyframe and morph edits. Preview "
                     "lfo_shape then connect_modulation to osc_1_wave_frame for motion. "
@@ -2461,12 +2679,26 @@ def run_session(argv):
         _session_client.set(client)
         _instance_spec.set(spec)
         names = [name for name in SOUND_TOOLS if name not in ("listen", "list_instances")]
+        effect = hello.get("capabilities", {}).get("oscillators") is False
+        if effect:
+            names = [name for name in names if name not in INSTRUMENT_TOOLS]
+        if effect and args:
+            requested = args[1] if args[0] == "--describe" and len(args) == 2 else args[0]
+            if requested in INSTRUMENT_TOOLS:
+                raise osx.ErraSynthError("Select an instrument port for " + requested, "UNSUPPORTED")
         if len(args) == 2 and args[0] == "--monitor":
             result = monitor_session(client, hello, args[1])
         elif args in (["--help"], ["-h"]):
             result = {"tools": names, "styles": PRESET_STYLES, "usage": "--guide design for sound design. get_status --stdin with design=true for routing. --monitor SECONDS for live callback budgets. --describe TOOL for schema. TOOL --stdin or TOOL --file PATH for JSON. Offline WAV via export_result (pauses audio). No live capture. Check exit code 0 for success. set_parameters returns a map without ok.",
-                      "read": {"list_parameters": {"prefixes": ["osc_1_", "filter_1_"], "names_only": True}},
+                      "read": {"list_parameters": {"prefixes": ["osc_1_", "filter_1_"], "names_only": True},
+                               "readout": {"name": "osc_1_wave_frame"}},
                       "compare": "analyze_preset isolated=true repeats=3 trackChanges=true. After editing pass that report as compareTo."}
+            if effect:
+                result = {"tools": names, "usage": "Append --describe TOOL or TOOL --stdin with a JSON object. Use host audio for FX.",
+                          "read": {"list_parameters": {"prefixes": ["delay_", "reverb_"], "names_only": True},
+                                   "readout": {"name": "effect_chain_order"}},
+                          "compare": "Compare the same host loop with and without processing."}
+                result["pluginKind"] = "effect"
             result["examples"] = _read_examples(hello.get("capabilities", {}))
             result["bridgeVersion"] = SERVER_VERSION
             result["version"] = hello.get("version")
@@ -2488,6 +2720,8 @@ def run_session(argv):
                 "tools": names,
                 "next": "Check patch.workflow and patch.capabilities. If reads failed, verify with get_status before editing.",
             }
+            if effect:
+                result["usage"][1:5] = ["Append --help for FX examples. Use readout --stdin with name=effect_chain_order. Wavetable library search is read-only."]
         elif len(args) == 2 and args[0] == "--guide":
             content = guide_text().get("errasynth://guide/" + args[1])
             if not content:
@@ -2496,7 +2730,7 @@ def run_session(argv):
         elif len(args) == 2 and args[0] == "--describe":
             if args[1] not in names:
                 raise ValueError(tool_hint(args[1], names) + " Use --help for the list.")
-            tool = TOOLS_BY_NAME[args[1]]
+            tool = _session_tool(args[1], effect)
             result = {k: tool[k] for k in ("name", "description", "inputSchema")}
         else:
             name, *options = args
@@ -2512,7 +2746,9 @@ def run_session(argv):
                 raise ValueError("supply TOOL --stdin or TOOL --file PATH with a JSON object")
             if not isinstance(payload, dict) or payload.get("instance", spec) != spec:
                 raise ValueError("expected an object for the current instance")
-            tool = TOOLS_BY_NAME[name]
+            tool = _session_tool(name, effect)
+            if effect and name == "wavetable" and payload.setdefault("action", "search") != "search":
+                raise osx.ErraSynthError("FX supports wavetable search only", "UNSUPPORTED")
             schema = tool["inputSchema"]
             unknown = payload.keys() - schema["properties"].keys()
             if unknown and not schema.get("additionalProperties", True):

@@ -4,6 +4,7 @@
 #include <functional>
 #include <string>
 #include "PluginProcessor.h"
+#include "VoiceCounts.h"
 #include "ErraSynthTheme.h"
 #include "NeuStyle.h"
 // The collar a modulation is drawn in, and the geometry that decides where it
@@ -384,7 +385,7 @@ namespace osui
             setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
 
             if (details_ != nullptr)
-                setRange ((double) details_->min, (double) details_->max, name == "chorus_voices" ? 1.0 : 0.0);
+                setRange ((double) details_->min, (double) details_->max, (name == "chorus_voices" || erra::voices::isUnison (name)) ? 1.0 : 0.0);
 
             textFromValueFunction = [this] (double raw) { return displayText (raw); };
             valueFromTextFunction = [this] (const juce::String& t) { return parseText (t); };
@@ -437,8 +438,9 @@ namespace osui
             float raw = engineRawValue (proc_, name_);
             // getNextNumVoicePairs truncates fractional host values. Never
             // write the effective count back during display synchronisation.
-            if (pairs) raw = std::trunc (raw);
-            baseValue_ = raw;
+            if (pairs) raw = (float) erra::voices::chorusPairs (raw);
+            const bool unison = erra::voices::isUnison (name_);
+            baseValue_ = unison ? erra::voices::unison (raw) : raw;
 
             // What the modulators have made it worth *right now*. While a hand
             // is on the dial the base value is shown - the user is setting it,
@@ -454,7 +456,8 @@ namespace osui
             float shown = raw;
             if (! baseOnly && ! pairs && ! isMouseButtonDown())
                 shown = engineDrivenValue (proc_, name_, raw);
-            const bool live = std::abs (shown - raw) > 1.0e-5f;
+            if (unison) shown = erra::voices::unison (shown);
+            const bool live = std::abs (shown - baseValue_) > 1.0e-5f;
 
             if ((baseOnly ? (double) shown != getValue() : std::abs ((double) shown - getValue()) >= 1.0e-5)
                 || live != live_)

@@ -37,6 +37,151 @@ def registration_cases():
     print("PASS newer stale card, confirmed owner, explicit client and ambiguous cleanup")
 
 
+def effect_cases():
+    chain = {"order": ["delay", "reverb"], "enabled": ["reverb"], "bypassed": True}
+    caps = {"oscillators": False, "effectChain": True, "waveRank": True}
+
+    class FX:
+        port = 9100
+
+        def readout(self, name):
+            assert name == "effect_chain_order"
+            return {"effectChain": chain}
+
+        def mod_list(self):
+            return []
+
+        def schema(self):
+            return [{"name": "bypass", "value": 1, "default": 0}]
+
+    client = FX()
+    with patch.object(mcp, "get_client") as get:
+        get.return_value.hello.return_value = {"capabilities": caps}
+        for name, args in (("play_note", {}), ("all_notes_off", {}), ("pattern", {}),
+                           ("analyze_preset", {}), ("export_result", {"wav": "unused.wav"}),
+                           ("wave_frame", {"position": 0, "oscillator": 1}),
+                           ("wavetable", {"action": "generate", "oscillator": 1, "instance": "port:9100"})):
+            try:
+                mcp.TOOLS_BY_NAME[name]["handler"](args)
+            except es.ErraSynthError as error:
+                assert error.code == "UNSUPPORTED", (name, error)
+            else:
+                raise AssertionError(name)
+    for name in set(mcp.SOUND_TOOLS) - mcp.INSTRUMENT_TOOLS:
+        original = json.dumps(mcp.TOOLS_BY_NAME[name]["inputSchema"])
+        schema = mcp._session_tool(name, True)["inputSchema"]
+        assert json.dumps(mcp._session_tool(name, False)["inputSchema"]) == original
+        if name == "wavetable":
+            assert schema["properties"]["action"]["enum"] == ["search"]
+            assert "oscillator" not in schema["properties"]
+        if name == "readout":
+            assert "windowMs" not in schema["properties"]
+    info = mcp._first_patch(client, {"pluginKind": "effect", "capabilities": caps})
+    assert info["effectChain"] == chain and info["oscillators"] == []
+    assert "oscillator" not in " ".join(info["workflow"])
+    info["design"] = {}
+    mcp._read_patch(client, caps, info, design=True)
+    assert info["design"] == {"connections": [], "sharedSources": {}}
+    assert not mcp._preflight(client, caps, info)["missing"]
+    with patch.object(client, "readout", return_value={}):
+        mcp._read_patch(client, caps, info)
+        assert info["unavailable"] == {"effectChain": "PROTOCOL"}
+        assert mcp._preflight(client, caps, info)["missing"] == ["effectChain"]
+    print("PASS effect-only discovery, routing, missing chain and preflight")
+
+
+def shared_pid_cases():
+    # Keep the first instance alive as siblings appear and disappear.
+    first = es.Instance(123, 9101)
+    second = es.Instance(123, 9102)
+    mcp.reset_client()
+    with patch.dict(os.environ, {"ERRA_SYNTH_PID": "123", "ERRA_SYNTH_PORT": ""}), \
+         patch.object(es, "_read_card", return_value=first) as resolve, \
+         patch.object(es, "token_for_port", return_value=""), \
+         patch.object(es.Client, "hello", return_value={"pid": 123}), \
+         patch.object(es.Client, "set") as write:
+        assert mcp.get_client("pid:123").port == mcp.get_client().port == first.port
+        resolve.side_effect = es.ErraSynthError("multiple matches", "AMBIGUOUS_INSTANCE")
+        for spec in ("pid:123", None, "123"):
+            marker = mcp._instance_spec.set(spec)
+            try:
+                mcp.tool_set_parameter(dict(name="osc_1_wave_frame", value=42))
+            except es.ErraSynthError as error:
+                assert error.code == "AMBIGUOUS_INSTANCE"
+            else:
+                raise AssertionError("cached PID selected an arbitrary track")
+            finally:
+                mcp._instance_spec.reset(marker)
+        write.assert_not_called()
+        assert mcp.get_client("port:9101").port == first.port
+        assert mcp.get_client("port:9102").port == second.port
+        resolve.side_effect = None
+        resolve.return_value = second
+        assert mcp.get_client("pid:123").port == mcp.get_client().port == second.port
+    mcp.reset_client()
+    print("PASS MCP resolves shared host PID on every call and keeps explicit ports independent")
+
+
+def identity_cases():
+    # Only fixtures. Do not discover or connect to any user's instances.
+    writes = []
+    identities = {9101: "A", 9102: "B"}
+
+    def talk(port, request, **kwargs):
+        if port == 9102:
+            raise es.ErraSynthError("busy sibling", "TIMEOUT")
+        identity = identities[port]
+        if request.get("expectedInstanceId", identity) != identity:
+            return dict(ok=False, error="instance changed")
+        if request["cmd"] == "set":
+            writes.append((identity, request.get("expectedInstanceId")))
+        return dict(ok=True, pid=123, instanceId=identity, value=request.get("value"))
+
+    def edit(spec, expected=None):
+        marker = mcp._instance_spec.set(spec)
+        try:
+            mcp.tool_set_parameter(dict(name="osc_1_wave_frame", value=42))
+        except es.ErraSynthError as e:
+            assert e.code == expected, e
+        else:
+            assert expected is None, spec
+        finally:
+            mcp._instance_spec.reset(marker)
+
+    mcp.reset_client()
+    with tempfile.TemporaryDirectory() as tmp, patch.object(es, "instance_dirs", return_value=[tmp]), \
+         patch.object(es, "_talk", side_effect=talk), \
+         patch.dict(os.environ, {"ERRA_SYNTH_PID": "123", "ERRA_SYNTH_PORT": ""}):
+        Path(tmp, "123.json").write_text(json.dumps(dict(pid=123, port=9101)))
+        sibling = Path(tmp, "123-9102-B.json")
+        sibling.write_text(json.dumps(dict(pid=123, port=9102)))
+        for spec in ("pid:123", None, "123"):
+            edit(spec, "AMBIGUOUS_INSTANCE")
+        sibling.unlink()
+        edit("pid:123")
+        edit("port:9101")
+        identities[9101] = "C"
+        for spec in ("port:9101", "port:9101", "pid:123"):
+            edit(spec, "STALE_INSTANCE")
+        assert writes == [("A", "A"), ("A", "A")], writes
+        mcp.tool_list_instances({"no_current": True})
+        edit("port:9101")
+        assert writes[-1] == ("C", "C")
+        identities[9101] = "D"
+        mcp.tool_list_instances({"no_current": True})
+        identities[9101] = "E"
+        edit("port:9101", "STALE_INSTANCE")
+        # The same PID can reopen on a different port after discovery.
+        identities[9103] = "F"
+        Path(tmp, "123.json").write_text(json.dumps(dict(pid=123, port=9103)))
+        edit("pid:123", "STALE_INSTANCE")
+        with patch.dict(os.environ, {"ERRA_SYNTH_PID": ""}):
+            edit(None, "STALE_INSTANCE")
+        assert len(writes) == 3
+    mcp.reset_client()
+    print("PASS busy sibling and recycled port require a confirmed instance")
+
+
 def compare_cases():
     def report(low, high, signal="all"):
         return dict(signal=signal, renderer="isolated", sampleRate=48000, instanceId="same",
@@ -85,6 +230,52 @@ def grid_cases():
         else:
             raise AssertionError("legacy engine accepted a grid")
     print("PASS grid full-scale and silence thresholds, spread and legacy refusal")
+
+
+def frame_window_cases():
+    name = "osc_1_wave_frame"
+    for bad in (True, 0, -1, 99, 3001, 500.5, "1000", None):
+        try:
+            mcp.tool_readout(dict(name=name, windowMs=bad))
+        except es.ErraSynthError as error:
+            assert error.code == "BAD_ARGUMENT"
+        else:
+            raise AssertionError(bad)
+    a = dict(raw=1, driven=4, sourceFrame=dict(frames=5, mode="blend", position=4, heldTail=False))
+    b = dict(raw=1, driven=7, sourceFrame=dict(frames=5, mode="blend", position=4, heldTail=True))
+    sample = mcp._frame_window([a, b], 100)
+    assert sample["heldTailSamples"] == 1 and sample["positionRange"] == [4, 4]
+    assert sample["drivenRange"] == [4, 7] and sample["rawRange"] == [1, 1]
+    for change in (dict(frames=9), dict(mode="stepped")):
+        sample = mcp._frame_window([a, dict(b, sourceFrame=dict(b["sourceFrame"], **change))], 100)
+        assert sample["incomplete"] == "frameCountOrModeChanged" and "positionRange" not in sample
+    missing = dict(raw=1, driven=7, sourceFrameUnavailable="messageThreadUnavailable")
+    with patch.object(mcp, "get_client") as get:
+        get.return_value.readout.return_value = missing.copy()
+        sample = json.loads(mcp.tool_readout(dict(name=name, windowMs=3000)))["frameWindow"]
+        get.return_value.readout.assert_called_once_with(name)
+        assert sample["incomplete"] == missing["sourceFrameUnavailable"] and sample["frameSamples"] == 0
+        assert "heldTailSamples" not in sample
+    print("PASS bounded observation, exact endpoint, mode change, resize and unavailable source")
+
+
+def frame_check_cases():
+    name = "osc_1_wave_frame"
+    controls = {name: 0}
+    row = dict(oscillator=1, frames=1, controls=controls)
+    route = dict(destination=name, source="lfo_1", active=True, bypass=True)
+    assert mcp._frame_checks([row], []) == []
+    assert mcp._frame_checks(None, [route]) == []
+    assert mcp._frame_checks([dict(oscillator=1)], [route]) == []
+    assert mcp._frame_checks([row], [route]) == [
+        dict(parameter=name, lastFrame=0, issues=["singleFrame", "allFrameRoutesBypassed"])]
+    row["frames"] = 17
+    controls.update(osc_1_wave_frame=16.25, osc_1_frame_blend=1, osc_1_spectral_morph_type=3)
+    checks = mcp._frame_checks([row], [route, dict(route, bypass=False)])
+    assert checks == [dict(parameter=name, lastFrame=16, issues=["basePastEnd", "blendPausedBySpectralMorph"])]
+    controls.update(osc_1_wave_frame=16, osc_1_frame_blend=0)
+    assert mcp._frame_checks([row], None) == []
+    print("PASS frame checks for incomplete reads, last frame, morphs and bypassed routes")
 
 
 def preflight_cases():
@@ -176,6 +367,9 @@ def check_batch_surfaces(client, rpc, command):
 
     name = "osc_1_wave_frame"
     original = client.get(name)
+    frame = client.readout(name)["sourceFrame"]
+    assert invoke(session + ["readout", "--stdin"], payload={"name": name})["sourceFrame"] == frame
+    assert invoke(cli + ["readout", name] + address)["sourceFrame"] == frame
     value = 42 if original != 42 else 43
     pairs = [f"{name}={value}", "zz_bad_control=1"]
     values = {name: value, "zz_bad_control": 1}
@@ -209,13 +403,18 @@ def test(probe, server, query, command):
     target = "port:%d" % port
     c = es.Client(port)
     assert c.hello()["pid"] == probe.pid
+    assert c.hello()["pluginKind"] == "instrument" and c.hello()["capabilities"]["oscillators"]
+    chain = c.readout("effect_chain_order")["effectChain"]
+    assert len(set(chain["order"])) == len(chain["order"]) == 10
+    switches = c.get_many([name + "_on" for name in chain["order"]])
+    assert chain["enabled"] == [name for name in chain["order"] if switches[name + "_on"]]
     def rpc(method, **params):
         server.stdin.write(json.dumps(dict(jsonrpc="2.0", id=1, method=method, params=params)) + "\n")
         server.stdin.flush()
         return json.loads(server.stdout.readline())["result"]
 
-    def call(name, **args):
-        result = rpc("tools/call", name=name, arguments=dict(instance=target, **args))
+    def call(tool_name, **args):
+        result = rpc("tools/call", name=tool_name, arguments=dict(instance=target, **args))
         assert not result.get("isError"), result
         return json.loads(result["content"][0]["text"])
 
@@ -230,6 +429,10 @@ def test(probe, server, query, command):
     assert not rpc("resources/templates/list")["resourceTemplates"]
     tools = {t["name"] for t in rpc("tools/list")["tools"]}
     assert tools == set(mcp.SOUND_TOOLS) - {"listen"}
+    assert "readout" in tools
+    assert call("readout", name="osc_1_wave_frame")["sourceFrame"]["mode"] == "single"
+    assert "unisonVoices" in call("readout", name="osc_1_unison_voices")
+    assert "chorusPairs" in call("readout", name="chorus_voices")
     status = call("get_status")
     assert status["target"] == target and status["guide"]["tableReadback"]
     assert "design" not in status and "preflight" not in status
@@ -448,6 +651,7 @@ def test(probe, server, query, command):
             reject("wavetable", **dict(pick, **change))
         applied = call("wavetable", **pick)
         assert applied["applied"] and applied["keyframes"] == 8 and applied["renderChanged"]
+        assert applied["renderedFrames"] == applied["readback"]["frames"] == 256
         reject("wavetable", **pick)
         time.sleep(.4)
         assert call("undo", action="undo")["changed"] and call("wavetable")["oscillators"] == before
@@ -468,7 +672,7 @@ def test(probe, server, query, command):
         reject("wavetable", **pick)
         print("PASS changed wave source blocks stale audition")
     assert generated["renderChanged"] and generated["keyframes"] == 16
-    assert generated["readback"]["frames"] > 1
+    assert generated["renderedFrames"] == generated["readback"]["frames"] == 256
     edited = call("get_status", preflight=True)
     assert edited["oscillators"][0]["renderId"] == generated["readback"]["renderId"]
     assert edited["preflight"]["factoryInit"] == "unknown"
@@ -504,6 +708,8 @@ def test(probe, server, query, command):
     written = frame(128, "set", revision=rev, **edits)
     mid = frame(128)
     assert mid["isKeyframe"] and mid["positions"] == written["positions"]
+    assert "renderedFrames" not in preview
+    assert written["renderedFrames"] == mid["renderedFrames"] == base["renderedFrames"] == 256
     assert written["revision"] == mid["revision"] != rev
     assert mid["spectrum"] == preview["spectrum"] and mid["morph"] == "time"
     assert abs(mid["spectrum"][1]["amplitude"] - 0.25) < 1e-5
@@ -535,6 +741,62 @@ def test(probe, server, query, command):
         assert c.hello()["preset"] == old and original_bytes == Path(path).read_bytes()
         assert frame(128) == mid
         print("PASS non-renaming snapshot and overwrite refusal")
+
+        def current_patch():
+            return (c.hello()["preset"], c.schema(), c.oscillator_status(), c.mod_list(), c.undo("info"))
+
+        baseline = current_patch()
+        fx = json.loads(original_bytes)
+        settings = fx["settings"]
+        for key in list(settings):
+            if key.startswith(("osc_", "sample_")) or key in ("wavetables", "sample"):
+                del settings[key]
+        settings["delay_on"] = 1 - settings["delay_on"]
+        for ext in ("vital", "errasynth"):
+            if ext == "errasynth":
+                fx["erra_plugin_kind"] = "effect"
+            file = Path(tmp) / ("fx-only." + ext)
+            file.write_text(json.dumps(fx), encoding="utf-8")
+            refusal = rpc("tools/call", name="import_preset", arguments=dict(instance=target, path=str(file)))
+            assert refusal.get("isError") and "ErraSynth FX" in refusal["content"][0]["text"], refusal
+            assert current_patch() == baseline
+        print("PASS FX-only import refusal preserves instrument controls, tables, routes and undo")
+
+        # The loader reads author metadata after controls, routes, sample and
+        # tables. Exercise recovery after writes as well as early rejection.
+        for case in ("missing-sample", "short-pcm", "bad-byte", "bad-padding", "short-lfo", "missing-wave", "missing-route", "late-author"):
+            bad = json.loads(original_bytes)
+            settings = bad["settings"]
+            settings["delay_on"] = 1 - settings["delay_on"]
+            if case == "missing-sample":
+                del settings["sample"]
+            elif case == "short-pcm":
+                settings["sample"]["samples"] = settings["sample"]["samples"][:-8]
+            elif case in ("bad-byte", "bad-padding"):
+                pcm = settings["sample"]["samples"]
+                settings["sample"]["samples"] = ("!" if case == "bad-byte" else "=") + pcm[1:]
+            elif case == "short-lfo":
+                settings["lfos"][-1]["points"] = []
+            elif case == "missing-wave":
+                settings["wavetables"][-1]["groups"] = []
+            elif case == "missing-route":
+                settings["modulations"].pop()
+            else:
+                bad["author"] = {}
+                settings["sample"]["name"] = "should not survive"
+                settings["wavetables"][0]["name"] = "should not survive"
+                settings["lfos"][0]["points"][1] = 0.375
+            broken = Path(tmp) / (case + ".errasynth")
+            broken.write_text(json.dumps(bad), encoding="utf-8")
+            refusal = rpc("tools/call", name="import_preset", arguments=dict(instance=target, path=str(broken)))
+            assert refusal.get("isError"), case
+            if case == "late-author":
+                assert "Previous patch restored" in refusal["content"][0]["text"], refusal
+            assert current_patch() == baseline, case
+            recovered = Path(tmp) / (case + "-recovered.errasynth")
+            c.save_preset(str(recovered), snapshot=True)
+            assert json.loads(recovered.read_bytes()) == json.loads(original_bytes), case
+        print("PASS incomplete preset rejection and rollback after late metadata error")
         phase = frame(128, "set", revision=frame(128)["revision"], partials=[{"bin": 2, "phaseDeg": -45}])
         assert abs(phase["spectrum"][1]["amplitude"] - 0.25) < 1e-5
         assert abs(frame(128)["spectrum"][1]["phaseDeg"] + 45) < 1e-4
@@ -598,6 +860,7 @@ def test(probe, server, query, command):
         args = dict(action="load", oscillator=1, path=matches["tables"][0])
         first = call("wavetable", **args)
         assert first["renderChanged"] and first["readback"]["frames"] > 1
+        assert first["renderedFrames"] == first["readback"]["frames"]
         assert call("wavetable", **args)["renderChanged"] is False
         assert call("wavetable")["oscillators"][1:] == before[1:]
         call("connect_modulation", source="lfo_1", destination="osc_1_wave_frame", amount=0.2)
@@ -636,6 +899,23 @@ def test(probe, server, query, command):
             d = call("analyze_preset", compareTo=b)["comparison"]["changes"]["lfoShapes"]["lfo_1"]
             assert d["before"]["points"] == d["after"]["points"] and not d["after"]["smooth"]
             print("PASS shared LFO destinations and smoothing-only change")
+        name = "osc_1_wave_frame"
+        c.mod_set("lfo_1", name, bypass=True)
+        try:
+            observed = call("get_status", design=True)["design"]
+            row = next(item for item in observed["frameChecks"] if item["parameter"] == name)
+            assert "allFrameRoutesBypassed" in row["issues"]
+            assert "filter_1_cutoff" in observed["sharedSources"]["lfo_1"]
+            assert c.readout(name)["sourceFrame"]["frames"] == row["lastFrame"] + 1
+        finally:
+            c.mod_set("lfo_1", name, bypass=False)
+        assert not any("allFrameRoutesBypassed" in item["issues"]
+                       for item in call("get_status", design=True)["design"]["frameChecks"]
+                       if item["parameter"] == name)
+        report = call("readout", name=name, windowMs=150)
+        assert report["frameWindow"]["frameSamples"] >= 2
+        assert "frameWindow" not in call("readout", name=name)
+        print("PASS independent frame-route bypass with shared LFO and optional readout window")
     with tempfile.TemporaryDirectory() as tmp:
         for active in (False, True):
             if active:
@@ -662,8 +942,13 @@ if __name__ == "__main__":
     args = parser.parse_args()
     grid_cases()
     preflight_cases()
+    frame_check_cases()
+    frame_window_cases()
     legacy()
     registration_cases()
+    shared_pid_cases()
+    identity_cases()
+    effect_cases()
     compare_cases()
     env = dict(os.environ, ERRASYNTH_HEARING="0", ERRASYNTH_PROFILE="sound", PYTHONUTF8="1")
     probe = subprocess.Popen([args.probe], stdout=subprocess.PIPE, text=True)

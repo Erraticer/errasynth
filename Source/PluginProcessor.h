@@ -93,7 +93,9 @@ public:
     // in from the sidecar when the document references files. A sidecar that is
     // missing or unreadable is an error here rather than a silent empty sampler:
     // half a preset is worse than a refused one.
-    bool loadPresetFile (const juce::File&, std::string& error);
+    bool loadPresetFile (const juce::File&, std::string& error,
+                         std::vector<juce::String>* notes = nullptr,
+                         std::vector<juce::String>* dropped = nullptr);
 
 private:
     SynthGuiInterface* getGuiInterface() override;
@@ -1054,6 +1056,7 @@ public:
         juce::String name;
         juce::String savedEntry; // Complete v1 entry, including unknown fields.
         int position = 0, slot = -1;
+        uint32_t writtenParams = 0; // explicit automation while the file was missing
         juce::String reason;  // "file not found" / the loader's own complaint
         std::vector<std::pair<juce::String, float>> params;   // keyed by address
     };
@@ -1325,7 +1328,7 @@ private:
     // The wasm rack rides inside the host's state blob, after the engine state:
     // two length-prefixed strings rather than one, so a project saved before the
     // rack existed still reads back byte for byte as it always did.
-    juce::String userModulesToJson() const;
+    juce::String userModulesToJson (json* snapshotSettings = nullptr) const;
     void userModulesFromJson (std::vector<MissingUserModule> entries);   // message thread
     bool failImport (const juce::String& why);
     bool succeedImport (const juce::String& what);

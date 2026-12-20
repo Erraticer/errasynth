@@ -183,7 +183,7 @@ private:
         const auto target = juce::String (port_) + " " + id_;
         const auto command = "& '" + exe + "' --session " + target;
         if (! UiSettings::get().factLanguage().equalsIgnoreCase ("zh"))
-            return "Use ErraSynth Agent Bridge for my open synth. Start read-only. "
+            return "Use ErraSynth Agent Bridge for this instance. Start read-only. Check pluginKind. For effect, inspect effectChain and use host audio. "
                    "Run this local PowerShell command to discover its tools:\n\n" + command
                 + "\n\nOr use a connected ErraSynth MCP server with get_status(instance=\"port:" + juce::String (port_)
                 + "\") and verify instanceId equals " + id_
@@ -192,7 +192,7 @@ private:
                   "Preserve my work. Only edit as requested. Without a task, just report the connection and capabilities. "
                   "Distinguish measurements from listening. Reply in my language.\n\nMy request: ";
         const auto utf8 = [] (const char* s) { return juce::String::fromUTF8 (s); };
-        return utf8 ("请通过 ErraSynth Agent Bridge 连接当前打开的合成器。先只读检查。"
+        return utf8 ("请通过 ErraSynth Agent Bridge 连接当前实例。先只读检查 pluginKind。若为 effect，读取 effectChain，使用宿主输入音频。"
                      "无需打开 DAW、查找源码、安装插件或修改全局设置。\n\n"
                      "在本机 PowerShell 运行以下命令，读取当前实例、工具和用法：\n") + command
             + utf8 ("\n\n若已连接 ErraSynth MCP，也可用 get_status(instance=\"port:") + juce::String (port_)
@@ -200,7 +200,7 @@ private:
             + utf8 ("。若实例已变更，请停止并让我重新复制提示。"
                     "如无法运行本地命令且未接入 MCP，请告诉我用 COPY MCP CONFIG 接入。"
                     "只执行我明确要求的任务，保留原预设和工程。没有具体任务时仅报告连接状态和可以做什么。"
-                    "没有读取音频时请区分测量和听感。\n\n我的音色需求：");
+                    "没有读取音频时请区分测量和听感。\n\n我的需求：");
     }
 
     void showPrompt()

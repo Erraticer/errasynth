@@ -568,8 +568,9 @@ namespace serum
             size_t end = off;
             while (end < len && end < off + 512 && s[end] != 0) ++end;
             if (end <= off) return {};
+            if (! juce::CharPointer_UTF8::isValidString (s + off, (int) (end - off))) return {};
             for (size_t k = off; k < end; ++k)
-                if ((unsigned char)s[k] < 0x20 || (unsigned char)s[k] > 0x7e)
+                if ((unsigned char)s[k] < 0x20 || (unsigned char)s[k] == 0x7f)
                     return {};                              // not a path, slot unused
             juce::String ref = juce::String::fromUTF8(s + off, (int)(end - off)).trim();
             return ref.endsWithIgnoreCase(".wav") ? ref : juce::String();
@@ -585,8 +586,7 @@ namespace serum
         //  The metadata strings, same offsets and widths as readMeta(). Read
         //  here too because the chunk is already inflated - the alternative is
         //  a second pass over the same file, and the browser walks 7170 of them.
-        //  Unlike slotRef this accepts bytes >= 0x80: these slots carry UTF-8,
-        //  and our own exports put Chinese in 0x49D0.
+        //  These slots also carry UTF-8, including Chinese in 0x49D0.
         auto metaText = [&](size_t off, size_t width) -> juce::String
         {
             if (off + width > len) return {};

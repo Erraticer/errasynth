@@ -1468,7 +1468,7 @@ namespace osui
             const std::string name = activePrefix() + "unison_voices";
             int voices = 0;
             if (moduleOn_ && hasEngineControl (proc_, name))
-                voices = juce::roundToInt (engineRawValue (proc_, name));
+                voices = erra::voices::unison (engineDrivenValue (proc_, name, engineRawValue (proc_, name)));
 
             // Only the unison group has a count to show. Every other group
             // clears it, which is what the chip did for itself when there was a

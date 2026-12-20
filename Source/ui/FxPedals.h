@@ -563,7 +563,10 @@ namespace fxpedals
 
         void writePower (bool on)
         {
+            // A new click must not be absorbed into a just-restored snapshot.
+            proc_.beginUndoGesture();
             proc_.setControlValue (name_, on ? 1.0f : 0.0f);
+            proc_.endUndoGesture();
             syncFromEngine();
         }
         ErraSynthAudioProcessor& proc_;
@@ -653,6 +656,12 @@ namespace fxpedals
             setTooltip ("EQ has no mix - its three band gains are the mix");
         }
 
+        ~FxMixBar() override
+        {
+            if (dragging_ || grabbing_)
+                proc_.endUndoGesture();
+        }
+
         const std::string& paramName() const { return name_; }
 
         void syncFromEngine() override
@@ -708,6 +717,11 @@ namespace fxpedals
                 return;
             }
 
+            // Keep the whole drag together even when the user pauses to listen.
+            if (dragging_ || grabbing_)
+                return;
+            proc_.beginUndoGesture();
+
             // A press on a band takes hold of that connection: the collar's
             // gesture, on a control that has no ring to draw it in. Which band
             // is decided by where the press falls along the travel rather than
@@ -737,6 +751,9 @@ namespace fxpedals
         {
             if (grabbing_)
             {
+                // A matrix edit may have arrived since the last UI tick.
+                syncConnections();
+                if (! grabbing_) return;
                 // Up is deeper, and 100px is one whole unit of amount: the
                 // collar's own sensitivity (ControlKnob::kCollarPixelsPerUnit),
                 // because one gesture on two controls must not ask the hand to
@@ -768,12 +785,15 @@ namespace fxpedals
         {
             if (grabbing_)
             {
+                syncConnections();
+                if (! grabbing_) return;
                 grabbing_ = false;
 
                 // The commit: the one call that tells the host the state moved.
                 // It writes the amount this list already holds, so the band does
                 // not move - by which time the engine holds it too.
                 setAmount (connections_[(size_t) grabIndex_].slot, grabAmount_, true);
+                proc_.endUndoGesture();
                 grabIndex_ = -1;
                 syncFromEngine();
                 const int band = bandAt (e.position);
@@ -788,6 +808,7 @@ namespace fxpedals
             if (! dragging_)
                 return;
             dragging_ = false;
+            proc_.endUndoGesture();
             syncFromEngine();
             updateCursor();
             repaint();
@@ -1242,6 +1263,24 @@ namespace fxpedals
             if (now == connections_ && dumpedRings_)
                 return;
 
+            if (grabbing_)
+            {
+                // The list is compacted when a route disappears. Track the
+                // same source and slot, never the next row at the old index.
+                const auto& held = connections_[(size_t) grabIndex_];
+                const auto found = std::find_if (now.begin(), now.end(), [&held] (const auto& link) {
+                    return link.slot == held.slot && link.source == held.source;
+                });
+                if (found == now.end())
+                {
+                    grabbing_ = false;
+                    grabIndex_ = hover_ = -1;
+                    proc_.endUndoGesture();
+                    updateCursor();
+                }
+                else
+                    grabIndex_ = hover_ = (int) (found - now.begin());
+            }
             connections_ = std::move (now);
 
             // A connection taken off while the pointer was resting on its band
@@ -1452,7 +1491,7 @@ namespace fxpedals
 
         void syncFromEngine() override
         {
-            const int v = juce::jlimit (0, 3, juce::roundToInt (engineRawValue (proc_, name_)));
+            const int v = juce::jlimit (0, 3, (int) engineRawValue (proc_, name_));
             if (v == value_)
                 return;
             value_ = v;
@@ -1490,7 +1529,7 @@ namespace fxpedals
                 }
 
                 g.setColour (on ? accent_ : osui::kBodyText.withAlpha (0.75f));
-                g.setFont (osui::labelFont (on ? 9.5f : 9.0f));
+                g.setFont (osui::labelFont (10.0f));
                 g.drawText (labels[i], row.withTrimmedLeft (14),
                             juce::Justification::centredLeft, false);
             }
@@ -3738,9 +3777,13 @@ namespace fxpedals
 
             // The engine reorders its own chain from this one number - the
             // same write the import path makes when a Serum rack order comes in.
+            // Only a committed drop owns an undo step. No-op and cancelled
+            // drags leave any pending edit alone.
+            proc_.beginUndoGesture();
             proc_.setControlValue ("effect_chain_order",
                                    fxpedals::encodeChainOrder (chain_.data(),
                                                                (int) chain_.size()));
+            proc_.endUndoGesture();
         }
 
         void refreshSelection()

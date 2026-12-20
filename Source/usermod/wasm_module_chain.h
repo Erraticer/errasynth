@@ -90,12 +90,24 @@ class WasmModuleChain : public vital::UserModuleChain {
   //
   // preferred_slot asks for a particular parameter slot, and is how a project
   // puts its modules back where their automation lanes expect them; -1 means
-  // "lowest slot nobody is using".  A slot that is taken is ignored and the
-  // lowest free one is used instead - a project saved on a machine that had
-  // already lost a module must still open, and a module in the wrong slot still
-  // makes sound, it just will not answer that old lane.
+  // "lowest slot nobody is using". Missing project entries reserve their
+  // automation slots. Only an explicit repair can claim a reserved slot,
+  // and that repair must never silently fall back to another lane.
+  enum class SlotPolicy { prefer, repair };
   int addModule(std::unique_ptr<UserModuleHost> host, int insert_index = -1,
-                int preferred_slot = -1);
+                int preferred_slot = -1, SlotPolicy policy = SlotPolicy::prefer);
+  void reserveMissingSlots(uint32_t slots);
+  // Automation threads never inspect owned_. Keep the fact that a missing
+  // parameter was written even after the rack has consumed its block update.
+  void noteMissingWrite(int slot, int param) {
+    if (slot < 0 || slot >= kMaxModules || param < 0 || param >= 8) return;
+    if ((reserved_slots_.load(std::memory_order_acquire) & (uint32_t{1} << slot)) != 0)
+      missing_writes_.fetch_or(uint64_t{1} << (8 * slot + param), std::memory_order_release);
+  }
+  uint32_t missingWrites(int slot) const {
+    if (slot < 0 || slot >= kMaxModules) return 0;
+    return (missing_writes_.load(std::memory_order_acquire) >> (8 * slot)) & 0xffu;
+  }
 
   // Marks the module for removal and mutes it; the audio thread does the actual
   // detach once the fade has finished.
@@ -120,6 +132,15 @@ class WasmModuleChain : public vital::UserModuleChain {
   // collectGarbage() — and both are message-thread operations, so a caller that
   // re-snapshots after each collect never sees a stale one.
   std::vector<std::pair<int, UserModuleHost*>> modules() const;
+
+  // Non-audio threads only. The visitor must not retain a host pointer or
+  // re-enter chain methods. Collection and clear wait until traversal ends.
+  template <typename Visit>
+  void visitOwnedModules(Visit visit) const {
+    std::lock_guard<std::mutex> lock(api_mutex_);
+    for (const auto& module : owned_)
+      visit(*module);
+  }
 
   // Removes everything, synchronously — only safe once audio has stopped.
   void clear();
@@ -212,10 +233,13 @@ class WasmModuleChain : public vital::UserModuleChain {
   struct Command {
     CmdKind         kind = kCmdAdd;
     UserModuleHost* host = nullptr;
-    int             index = -1;
+    // A removed card can still be owned after audio has detached it.
+    // Encode the intended order by stable slots, not by an owned_ index.
+    uint32_t        preceding_slots = 0;
     int             slot = -1;   // kCmdAdd only: the parameter slot it takes
   };
 
+  uint32_t precedingSlots(const UserModuleHost* host, int index) const; // under api_mutex_
   bool pushCommand(const Command& command);
   bool popCommand(Command& out);
   void applyCommands();    // audio thread
@@ -232,11 +256,19 @@ class WasmModuleChain : public vital::UserModuleChain {
   mutable std::mutex                           api_mutex_;
   std::vector<std::unique_ptr<UserModuleHost>> owned_;
   int                                          next_id_ = 0;
+  static_assert(kMaxModules == 8 && vital::UserModuleRack::kSlotParamCount == 8,
+                "Missing automation uses one byte per slot");
+  static_assert(std::atomic<uint64_t>::is_always_lock_free, "Realtime automation markers");
+  std::atomic<uint32_t> reserved_slots_{0};
+  std::atomic<uint64_t> missing_writes_{0};
 
   // ---- audio-thread only ----
   std::vector<UserModuleHost*> active_;
-  int                          active_ids_[kMaxModules] = {0};
+  // Diagnostics read a snapshot without locking the audio thread. An odd
+  // revision means the single writer is publishing a new order.
+  std::atomic<int>             active_ids_[kMaxModules]{};
   std::atomic<int>             active_count_{0};
+  std::atomic<uint32_t>        active_revision_{0};
   std::atomic<uint64_t>        block_count_{0};
 
   // 宿主速度，见 setHostTempo()。0 = 还没有人写过（此时不推，模块用自己的

@@ -1,5 +1,6 @@
 #pragma once
 #include "OfflineEngine.h"
+#include "ControlSnapshot.h"
 #include "sample_source.h"
 #include "wavetable.h"
 #include "modulation_connection_processor.h"
@@ -62,9 +63,9 @@ struct RenderedTable
 
 // Internal current-engine transfer, never a preset format. The same owner
 // and rate are required before reusing a bank. Edits also bump bankVersion.
-struct AnalysisSnapshot
+struct AnalysisSnapshot : erra::ControlSnapshot
 {
-    json controls, mods, lfos, tuning;
+    json tuning;
     std::unique_ptr<vital::Sample::Bank> sample;
     using Tables = std::array<RenderedTable, vital::kNumOscillators>;
     explicit AnalysisSnapshot (Tables& buffers) : tables (buffers) {}
@@ -74,17 +75,7 @@ struct AnalysisSnapshot
 
     void captureControls (SynthBase& src)
     {
-        for (auto& item : src.getControls()) controls[item.first] = item.second->value();
-        for (int i = 0; i < vital::kMaxModulationConnections; ++i)
-        {
-            auto* link = src.getModulationBank().atIndex (i);
-            json m {{"source", link->source_name}, {"destination", link->destination_name}};
-            auto* line = link->modulation_processor->lineMapGenerator();
-            if (! line->linear()) m["line_mapping"] = line->stateToJson();
-            mods.push_back (std::move (m));
-        }
-        for (int i = 0; i < vital::kNumLfos; ++i)
-            lfos.push_back (src.getLfoSource (i)->stateToJson());
+        ControlSnapshot::captureControls (src);
         tuning = src.getTuning()->stateToJson();
         bankVersion = src.getSample()->getBankVersion();
     }

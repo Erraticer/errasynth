@@ -80,26 +80,37 @@ void WasmModuleChain::prepare(double sample_rate, int max_block_size, int oversa
   // Modules already loaded are re-prepared at the new rate.  This is what makes
   // switching the engine's oversampling land inside the user's DSP instead of
   // leaving it running at the old rate.
+  // Rebuilding DSP channels does not change host addresses. Keep active_,
+  // its slot bindings and the pending queue together. Clearing active_ here
+  // loses every insertion that the previous audio callback already consumed.
   for (auto& host : owned_) {
+    if (host->isDetached())
+      continue;
+    const float gain = host->currentGain();
+    const float target = host->targetGain();
     if (!host->prepare(sample_rate_, max_block_size_, kMaxChannels, oversample_))
       error_ = "re-prepare failed: " + host->lastError();
+    // prepare() starts at unity. Preserve pending fades and removal requests.
+    host->setRampSeconds(ramp_seconds_);
+    host->snapGain(gain);
+    host->setTargetGain(host->isRemoveRequested() ? 0.f : target);
   }
-
-  active_.clear();
-  active_.reserve(kMaxModules);
-  active_count_.store(0, std::memory_order_release);
-
-  // slot_hosts_ follows active_ everywhere: an entry here is only ever a
-  // shortcut to something active_ also holds, so leaving stale pointers behind
-  // would let setParameter() reach a module the chain has let go of.
-  std::fill(std::begin(slot_hosts_), std::end(slot_hosts_), nullptr);
 
   prepared_ = true;
 }
 
 // ---------------------------------------------------------------------------
+void WasmModuleChain::reserveMissingSlots(uint32_t slots) {
+  std::lock_guard<std::mutex> lock(api_mutex_);
+  uint64_t keep = 0;
+  for (int i = 0; i < kMaxModules; ++i)
+    if (slots & (uint32_t{1} << i)) keep |= uint64_t{0xff} << (8 * i);
+  missing_writes_.fetch_and(keep, std::memory_order_acq_rel);
+  reserved_slots_.store(slots, std::memory_order_release);
+}
+
 int WasmModuleChain::addModule(std::unique_ptr<UserModuleHost> host, int insert_index,
-                               int preferred_slot) {
+                               int preferred_slot, SlotPolicy policy) {
   std::lock_guard<std::mutex> lock(api_mutex_);
   error_.clear();
 
@@ -121,11 +132,10 @@ int WasmModuleChain::addModule(std::unique_ptr<UserModuleHost> host, int insert_
   //      over active_: a module that has been asked to leave is still holding
   //      its slot while it fades, and handing that slot to the newcomer would
   //      put two modules on one name for the length of the fade.
-  //
-  // No failure case follows from this: owned_.size() < kMaxModules here, so at
-  // least one of the eight is free.
   int slot = -1;
-  auto slot_is_taken = [this] (int candidate) {
+  auto slot_is_taken = [this, policy] (int candidate) {
+    if (policy != SlotPolicy::repair && (reserved_slots_.load(std::memory_order_relaxed) & (uint32_t{1} << candidate)))
+      return true;
     for (const auto& other : owned_)
       if (other != nullptr && other->slot() == candidate)
         return true;
@@ -134,11 +144,18 @@ int WasmModuleChain::addModule(std::unique_ptr<UserModuleHost> host, int insert_
 
   if (preferred_slot >= 0 && preferred_slot < kMaxModules && !slot_is_taken (preferred_slot))
     slot = preferred_slot;
+  else if (policy == SlotPolicy::repair) {
+    error_ = "saved automation slot unavailable; remove its current module before relinking";
+    return -1;
+  }
   else
     for (int candidate = 0; candidate < kMaxModules; ++candidate)
       if (!slot_is_taken (candidate)) { slot = candidate; break; }
 
-  if (slot < 0) { error_ = "no free parameter slot"; return -1; }
+  if (slot < 0) {
+    error_ = "no free parameter slot; relink or discard a missing module first";
+    return -1;
+  }
 
   // All the expensive work happens here, on the message thread: instantiate,
   // lay out memory, init, preheat.
@@ -160,7 +177,7 @@ int WasmModuleChain::addModule(std::unique_ptr<UserModuleHost> host, int insert_
   Command command;
   command.kind  = kCmdAdd;
   command.host  = raw;
-  command.index = insert_index;
+  command.preceding_slots = precedingSlots(raw, insert_index);
   command.slot  = slot;
   if (!pushCommand(command)) {
     owned_.pop_back();   // queue full — roll back; the unique_ptr destroys it
@@ -219,7 +236,7 @@ bool WasmModuleChain::moveModule(int id, int new_index) {
   Command command;
   command.kind  = kCmdMove;
   command.host  = raw;
-  command.index = target;
+  command.preceding_slots = precedingSlots(raw, target);
   if (!pushCommand(command)) {
     error_ = "command queue full (audio thread not consuming?), try again";
     return false;
@@ -256,8 +273,13 @@ int WasmModuleChain::collectGarbage() {
 void WasmModuleChain::clear() {
   std::lock_guard<std::mutex> lock(api_mutex_);
   owned_.clear();
+  reserved_slots_.store(0, std::memory_order_release);
+  missing_writes_.store(0, std::memory_order_release);
   active_.clear();
-  active_count_.store(0, std::memory_order_release);
+#if ERRA_EXPLICIT_SLOT_WRITES
+  takeSlotWrites();
+#endif
+  publishActive();
   std::fill(std::begin(slot_hosts_), std::end(slot_hosts_), nullptr);
   q_head_.store(0, std::memory_order_relaxed);
   q_tail_.store(0, std::memory_order_relaxed);
@@ -279,11 +301,17 @@ std::vector<std::pair<int, UserModuleHost*>> WasmModuleChain::modules() const {
 }
 
 std::vector<int> WasmModuleChain::activeModuleIds() const {
-  const int n = active_count_.load(std::memory_order_acquire);
-  std::vector<int> ids(static_cast<size_t>(std::max(0, std::min(n, kMaxModules))));
-  for (size_t i = 0; i < ids.size(); ++i)
-    ids[i] = active_ids_[i];
-  return ids;
+  int ids[kMaxModules];
+  for (;;) {
+    const auto before = active_revision_.load(std::memory_order_acquire);
+    if (before & 1u)
+      continue;
+    const int n = active_count_.load(std::memory_order_acquire);
+    for (int i = 0; i < n; ++i)
+      ids[i] = active_ids_[i].load(std::memory_order_acquire);
+    if (before == active_revision_.load(std::memory_order_acquire))
+      return std::vector<int>(ids, ids + n);
+  }
 }
 
 // 电平轨迹的快照。只交指针和计数，不拷贝 - UI 每帧都要读，拷贝 128 KB
@@ -302,6 +330,19 @@ WasmModuleChain::EnvelopeTrace WasmModuleChain::envelopeTrace() const {
 // ---------------------------------------------------------------------------
 // Lock-free SPSC queue
 // ---------------------------------------------------------------------------
+uint32_t WasmModuleChain::precedingSlots(const UserModuleHost* host, int index) const {
+  static_assert(kMaxModules <= 32, "Slot order mask width");
+  uint32_t mask = 0;
+  int remaining = index < 0 ? kMaxModules : index;
+  for (const auto& other : owned_) {
+    if (remaining == 0) break;
+    if (other.get() == host) continue;
+    mask |= uint32_t{1} << other->slot();
+    --remaining;
+  }
+  return mask;
+}
+
 bool WasmModuleChain::pushCommand(const Command& command) {
   const uint32_t head = q_head_.load(std::memory_order_relaxed);
   if (head - q_tail_.load(std::memory_order_acquire) >= static_cast<uint32_t>(kQueueSize))
@@ -324,10 +365,19 @@ bool WasmModuleChain::popCommand(Command& out) {
 // Audio thread
 // ---------------------------------------------------------------------------
 void WasmModuleChain::applyCommands() {
+  bool reordered = false;
   Command command;
   while (popCommand(command)) {
     if (command.host == nullptr)
       continue;
+
+    // Commands are FIFO. A predecessor can finish fading before we run,
+    // but any replacement using its slot is necessarily queued after us.
+    const auto position = [&] {
+      return std::find_if(active_.begin(), active_.end(), [&](const UserModuleHost* other) {
+        return (command.preceding_slots & (uint32_t{1} << other->slot())) == 0;
+      });
+    };
 
     if (command.kind == kCmdMove) {
       const auto it = std::find(active_.begin(), active_.end(), command.host);
@@ -335,10 +385,8 @@ void WasmModuleChain::applyCommands() {
         continue;   // it faded out before the move got here - nothing to move
       UserModuleHost* host = *it;
       active_.erase(it);
-      int index = command.index;
-      if (index < 0 || index > static_cast<int>(active_.size()))
-        index = static_cast<int>(active_.size());
-      active_.insert(active_.begin() + index, host);   // reserved: no alloc
+      active_.insert(position(), host);   // reserved: no alloc
+      reordered = true;
       continue;
     }
 
@@ -347,10 +395,7 @@ void WasmModuleChain::applyCommands() {
     if (active_.size() >= static_cast<size_t>(kMaxModules))
       continue;   // capacity guard
 
-    int index = command.index;
-    if (index < 0 || index > static_cast<int>(active_.size()))
-      index = static_cast<int>(active_.size());
-    active_.insert(active_.begin() + index, command.host);   // reserved: no alloc
+    active_.insert(position(), command.host);   // reserved: no alloc
 
     // Bind the slot here rather than in addModule: until this block boundary
     // the module is not in the chain, so a parameter pushed at it would be a
@@ -366,13 +411,18 @@ void WasmModuleChain::applyCommands() {
     if (!command.host->isRemoveRequested())
       command.host->setTargetGain(1.f);
   }
+  // A move changes the order without changing the module count.
+  if (reordered)
+    publishActive();
 }
 
 void WasmModuleChain::publishActive() {
   const int n = static_cast<int>(active_.size());
-  for (int i = 0; i < n && i < kMaxModules; ++i)
-    active_ids_[i] = active_[i]->id();
+  active_revision_.fetch_add(1, std::memory_order_relaxed);
+  for (int i = 0; i < n; ++i)
+    active_ids_[i].store(active_[i]->id(), std::memory_order_release);
   active_count_.store(n, std::memory_order_release);
+  active_revision_.fetch_add(1, std::memory_order_release);
 }
 
 void WasmModuleChain::process(const float* const* audio_in, float* const* audio_out,
@@ -385,8 +435,7 @@ void WasmModuleChain::process(const float* const* audio_in, float* const* audio_
   const int channels = kMaxChannels;
   const size_t bytes = static_cast<size_t>(num_samples) * sizeof(float);
 
-  // ---- 1) apply structural changes at the block boundary (the only place
-  //         active_ is modified) ----
+  // Apply any remaining structural changes, including blocks without slot writes.
   applyCommands();
 
   // ---- 1b) 宿主速度：每块推一次，紧跟在结构变更之后、跑音频之前 ----
@@ -416,6 +465,9 @@ void WasmModuleChain::process(const float* const* audio_in, float* const* audio_
 
     bool current_is_a = true;
     for (size_t i = 0; i < active_.size(); ++i) {
+      // A failed re-prepare must not advance to an unwritten scratch buffer.
+      if (!active_[i]->isPrepared())
+        continue;
       for (int c = 0; c < channels; ++c)
         next[c] = (current_is_a ? buf_a_[c] : buf_b_[c]).data();
       active_[i]->process(current, next, num_samples);
@@ -424,7 +476,8 @@ void WasmModuleChain::process(const float* const* audio_in, float* const* audio_
       current_is_a = !current_is_a;
     }
     for (int c = 0; c < channels; ++c)
-      std::memcpy(audio_out[c], current[c], bytes);
+      if (audio_out[c] != current[c])
+        std::memcpy(audio_out[c], current[c], bytes);
   }
 
   // ---- 2b) 输出电平轨迹：每 kTraceDecim 个样本存一格峰值（给卡片里的波形）----
@@ -475,7 +528,7 @@ void WasmModuleChain::process(const float* const* audio_in, float* const* audio_
   bool changed = false;
   for (size_t i = 0; i < active_.size();) {
     UserModuleHost* host = active_[i];
-    if (host->isRemoveRequested() && host->isSilent()) {
+    if (host->isRemoveRequested() && (!host->isPrepared() || host->isSilent())) {
       // Release the slot along with the chain entry.  A slot that still resolved
       // to this module would keep pushing parameters into a host that
       // collectGarbage() is free to destroy on the next message-thread call.
@@ -510,6 +563,12 @@ void WasmModuleChain::setParameter(int module_index, int param_index, float norm
   // a bug: slots outlive the modules they are bound to.
   if (module_index < 0 || module_index >= kMaxModules)
     return;
+
+  // The rack pushes slot values *before* process() and caches unchanged
+  // automation. Bind a queued addition now or its first write can be lost
+  // indefinitely. Both entry points run on the same audio thread.
+  if (slot_hosts_[module_index] == nullptr && prepared_ && queueDepth() > 0)
+    applyCommands();
 
   UserModuleHost* host = slot_hosts_[module_index];
   if (host == nullptr)

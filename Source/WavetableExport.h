@@ -36,6 +36,7 @@
 // export -> import -> export identical, and it is the frame a loop never plays.
 
 #include "wavetable.h"
+#include "PresetAssetWriter.h"
 
 #include <memory>
 
@@ -55,35 +56,18 @@ namespace errawt_export
         return juce::jmin (data->num_frames, kSerumMaxFrames);
     }
 
-    // Writes `table` to `target` as a Serum-shaped wavetable .wav.
-    // Returns false with a reason in `error`; the caller's preset write does not
-    // depend on this, so nothing here throws or asserts.
-    inline bool writeSerumTableWav (const juce::File& target,
+    // Encode before choosing a file name: A/B can have identical display
+    // names but different samples, or genuinely share all their frames.
+    inline bool writeSerumTableWav (preset_assets::AssetWriter& writer,
+                                    const juce::File& target,
                                     vital::Wavetable& table,
+                                    juce::File& saved,
                                     juce::String& error)
     {
         const int frames = serumFrameCount (table);
         if (frames <= 0)
         {
             error = "the table has no frames";
-            return false;
-        }
-
-        if (! target.getParentDirectory().exists()
-            && ! target.getParentDirectory().createDirectory())
-        {
-            error = "cannot create " + target.getParentDirectory().getFileName();
-            return false;
-        }
-
-        // Rewrite in place rather than appending: saving a preset under a name
-        // that already has a table means the table changed with it.
-        target.deleteFile();
-
-        auto stream = std::unique_ptr<juce::FileOutputStream> (target.createOutputStream());
-        if (stream == nullptr)
-        {
-            error = "cannot open " + target.getFileName() + " for writing";
             return false;
         }
 
@@ -100,11 +84,14 @@ namespace errawt_export
         constexpr int kClmSize   = 48;
         const juce::uint32 dataBytes = (juce::uint32) frames * (juce::uint32) kSerumFrameSize * 4u;
 
+        const auto riffSize = 4u + 8u + kJunkSize + 8u + 16u + 8u + kClmSize + 8u + dataBytes;
+        juce::MemoryOutputStream bytes (riffSize + 8u);
+        auto* stream = &bytes;
         auto put = [&] (const char* tag) { stream->write (tag, 4); };
         auto put32 = [&] (juce::uint32 v) { stream->writeInt ((int) v); };
 
         put ("RIFF");
-        put32 (4u + 8u + kJunkSize + 8u + 16u + 8u + kClmSize + 8u + dataBytes);
+        put32 (riffSize);
         put ("WAVE");
 
         put ("JUNK");
@@ -127,15 +114,13 @@ namespace errawt_export
 
         put ("data");
         put32 (dataBytes);
-        bool ok = ! stream->failedToOpen();
+        bool ok = true;
         for (int f = 0; f < frames && ok; ++f)
             ok = stream->write (table.getBuffer (f),
                                 sizeof (float) * (size_t) kSerumFrameSize) != 0;
 
-        stream->flush();
-        const bool statusOk = ! stream->getStatus().failed();
-        stream.reset();                      // FileOutputStream closes in its dtor
-        if (! ok || ! statusOk)
+        if (! ok || bytes.getDataSize() != riffSize + 8u
+            || ! writer.store (target, bytes.getData(), bytes.getDataSize(), saved))
         {
             error = "short write to " + target.getFileName();
             return false;

@@ -393,7 +393,7 @@ def main(argv=None) -> int:
                 if why:
                     print("  a recent instance could not get a control port:\n    " + why)
             for i in live:
-                print("  pid %-7s port %-6s preset %s" % (i.pid, i.port, i.info.get("preset", "?")))
+                print("  pid %-7s port %-6s %s preset %s" % (i.pid, i.port, i.info.get("pluginKind", ""), i.info.get("preset", "?")))
             if stale:
                 print("  (%d leftover card(s) from killed instances - rerun with --clean to remove)"
                       % len(stale))
@@ -419,6 +419,8 @@ def main(argv=None) -> int:
                 guide["batch"] = "setmany --strict NAME=VALUE ..."
             if caps.get("callbackMeter"):
                 guide["performance"] = "performance [read|start|stop] --port %d (start resets)" % client.port
+            if caps.get("oscillators") is False:
+                guide["effect"] = "FX: readout effect_chain_order (use audio from the host)"
             r["cli"] = guide
             emit(r, args.human, "ErraSynth %s   pid %s   port %s   preset %s   %s controls"
                  % (r.get("version"), r.get("pid"), r.get("port"), r.get("preset"), r.get("controls")) + "".join("\n" + v for v in guide.values()))
@@ -744,6 +746,9 @@ def main(argv=None) -> int:
                 print("%s\n  raw    %s\n  driven %s\n  state  %s"
                       % (args.name, _fmt(r.get("raw")), _fmt(r.get("driven")),
                          r.get("state", "?")))
+                for key in ("unisonVoices", "chorusPairs", "sourceFrame", "sourceFrameUnavailable", "effectChain"):
+                    if key in r:
+                        print("  %s  %s" % (key, json.dumps(r[key], ensure_ascii=False)))
             else:
                 emit(r, False)
 

@@ -29,7 +29,7 @@ def check(c, rate, folder):
     c.generate_harmonics(1, [1], [1], frames=2)
     start = frame(256)
     assert start["positions"] == [0, 255] and not start["isKeyframe"]
-    assert c.oscillator_status()[0]["frames"] == 256
+    assert start["renderedFrames"] == c.oscillator_status()[0]["frames"] == 256
     for bad in (-1, 257, True, 255.5):
         refused(lambda: frame(bad), "BAD_ARGUMENT")
         refused(lambda: c.call(cmd="library", action="wavetable_frame", slot=0, position=bad))
@@ -44,7 +44,7 @@ def check(c, rate, folder):
     assert end["positions"] == [0, 255, 256] and end["isKeyframe"]
     assert written["applied"] and written["revision"] == end["revision"] != rev
     assert end["spectrum"] == preview["spectrum"]
-    assert c.oscillator_status()[0]["frames"] == 257
+    assert written["renderedFrames"] == end["renderedFrames"] == c.oscillator_status()[0]["frames"] == 257
     refused(lambda: frame(256, "set", revision=rev, morph="hold"))
     refused(lambda: frame(256, "set", revision=end["revision"], insert=True))
     time.sleep(.35)

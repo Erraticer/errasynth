@@ -72,7 +72,11 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
         b["dropped"] = stringArrayJson (processor.lastImportDropped);
         b["missing"] = stringArrayJson (processor.lastImportMissing);
         b["ambiguous"] = stringArrayJson (processor.lastImportAmbiguous);
-        if (! okImport) b["ok"] = false;
+        if (! okImport)
+        {
+            b["ok"] = false;
+            b["error"] = b["message"];
+        }
         return reply (b, envelope);
     }
 

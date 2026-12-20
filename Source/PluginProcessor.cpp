@@ -19,6 +19,8 @@
 #include "Serum2Converter.h"
 #include "sound_engine.h"
 #include "Audio/RenderNote.h"
+#include "Audio/ControlSnapshot.h"
+#include "wavetable_component_factory.h"
 #include "Audio/NoteReport.h"
 #include "synth_constants.h"
 #include "synth_gui_interface.h"
@@ -133,6 +135,11 @@ const juce::CriticalSection& VitalEngine::getCriticalSection()
 void VitalEngine::pauseProcessing (bool pause)
 {
     owner_.suspendProcessing (pause);
+    // Preset loading clears the pending modulation queue. Apply outstanding
+    // edits while suspended so the audio graph matches the connection list
+    // before it is rebuilt, even when no audio block ran after a disconnect.
+    if (pause)
+        processModulationChanges();
 }
 
 SynthGuiInterface* VitalEngine::getGuiInterface()
@@ -167,6 +174,46 @@ static bool isUserModuleKey (const std::string& key)
     return key.rfind ("user_mod_", 0) == 0;
 }
 
+static std::string moduleSlotKey (int slot, int param)
+{
+    return "user_mod_" + std::to_string (slot + 1) + "_param_" + std::to_string (param + 1);
+}
+
+static void restoreModuleBase (const ErraSynthAudioProcessor& processor, errasynth::UserModuleHost& host,
+                               int slot, uint32_t written = 0)
+{
+    if (slot < 0 || slot >= errasynth::WasmModuleChain::kMaxModules || host.isRemoveRequested())
+        return;
+    const int count = std::min (host.numParameters(), vital::UserModuleRack::kSlotParamCount);
+    for (int i = 0; i < count; ++i)
+    {
+        if (host.pendingParameter (i).from_slot) continue;
+        if (auto* bridge = processor.findBridge (moduleSlotKey (slot, i)))
+            if (const float raw = bridge->getValue(); raw != 0.f || (written & (uint32_t{1} << i)))
+                host.setParameterNormalized (i, raw);
+    }
+}
+
+static void recordModuleWrite (errasynth::WasmModuleChain* chain, const std::string& name)
+{
+#if ERRA_EXPLICIT_SLOT_WRITES
+    // Called on host automation threads too. Parse the fixed 8x8 names
+    // without a lookup, allocation, or touching the module ownership list.
+    using Rack = vital::UserModuleRack;
+    if (chain == nullptr || name.size() != 18 || ! isUserModuleKey (name)
+        || name.compare (10, 7, "_param_") != 0)
+        return;
+    const int module = name[9] - '1', param = name[17] - '1';
+    if (module >= 0 && module < Rack::kSlotModuleCount && param >= 0 && param < Rack::kSlotParamCount)
+    {
+        chain->noteMissingWrite (module, param);
+        chain->markSlotWrite (Rack::slotBit (module, param));
+    }
+#else
+    juce::ignoreUnused (chain, name);
+#endif
+}
+
 static void stripUserModuleState (json& data)
 {
     auto settings_it = data.find ("settings");
@@ -189,7 +236,6 @@ static void stripUserModuleState (json& data)
     auto modulations_it = settings.find ("modulations");
     if (modulations_it != settings.end() && modulations_it->is_array())
     {
-        json kept = json::array();
         for (auto& modulation : *modulations_it)
         {
             const bool is_user_module_route =
@@ -198,10 +244,11 @@ static void stripUserModuleState (json& data)
                 && modulation["destination"].is_string()
                 && isUserModuleKey (modulation["destination"].get<std::string>());
 
-            if (! is_user_module_route)
-                kept.push_back (std::move (modulation));
+            // The array index owns the depth, bypass and curve addressing.
+            // Compacting the list also makes our own 64-slot presets unreadable.
+            if (is_user_module_route)
+                modulation = json{{"source", ""}, {"destination", ""}};
         }
-        *modulations_it = std::move (kept);
     }
 }
 
@@ -266,17 +313,25 @@ static bool stripUserModuleKeysFromFile (const juce::File& file)
     return file.replaceWithText (juce::String (after));
 }
 
-juce::String VitalEngine::stateToString()
+static json captureEngineState (VitalEngine& engine)
 {
-    json data = LoadSave::stateToJson (this, getCriticalSection());
-    data["tuning"] = getTuning()->stateToJson();
-    return juce::String (data.dump());
+    json data = LoadSave::stateToJson (&engine, engine.getCriticalSection());
+    data["tuning"] = engine.getTuning()->stateToJson();
+    return data;
 }
 
-juce::String VitalEngine::stateToStringForFile (const juce::File& target, juce::String& note)
+juce::String VitalEngine::stateToString()
 {
-    json data = LoadSave::stateToJson (this, getCriticalSection());
-    data["tuning"] = getTuning()->stateToJson();
+    return juce::String (captureEngineState (*this).dump());
+}
+
+static juce::String serialisePreset (VitalEngine& engine, const juce::File& target, juce::String& note,
+                                     preset_assets::AssetWriter* pending)
+{
+    json data = captureEngineState (engine);
+   #if ERRA_FX_ONLY
+    data["erra_plugin_kind"] = "effect";
+   #endif
     stripUserModuleState (data);
 
     // Built in full first, moved out afterwards, and the move is the last thing
@@ -284,12 +339,163 @@ juce::String VitalEngine::stateToStringForFile (const juce::File& target, juce::
     // result back when every file it wrote succeeded, so a failed fold leaves
     // the document exactly as it would have been without this feature at all.
     // An empty target requests a portable, fully embedded snapshot.
-    if (target != juce::File()) note = preset_assets::externalise (data, target);
+    if (target != juce::File()) note = preset_assets::externalise (data, target, pending);
 
     return juce::String (data.dump());
 }
 
-bool VitalEngine::loadPresetFile (const juce::File& f, std::string& error)
+juce::String VitalEngine::stateToStringForFile (const juce::File& target, juce::String& note)
+{
+    return serialisePreset (*this, target, note, nullptr);
+}
+
+namespace
+{
+bool validPresetLine (const json& line)
+{
+    if (! line.is_object() || ! line.count ("num_points") || ! line.at ("num_points").is_number_integer()
+        || ! line.count ("points") || ! line.count ("powers"))
+        return false;
+    const auto& points = line.at ("points");
+    const auto& powers = line.at ("powers");
+    const auto n = line.at ("num_points").get<double>();
+    const auto finite = [] (const json& v) { return v.is_number() && std::isfinite (v.get<float>()); };
+    return n >= 2 && n <= LineGenerator::kMaxPoints && powers.is_array() && points.is_array()
+        && powers.size() >= n && powers.size() <= LineGenerator::kMaxPoints && points.size() >= 2 * powers.size()
+        && std::all_of (points.begin(), points.end(), finite)
+        && std::all_of (powers.begin(), powers.end(), finite);
+}
+
+bool validPresetWave (const json& wave)
+{
+    if (! wave.is_object()) return false;
+    if (wave.count ("num_points")) return validPresetLine (wave);
+    if (! wave.count ("groups") || ! wave.at ("groups").is_array() || wave.at ("groups").empty())
+        return false;
+    for (const auto& group : wave.at ("groups"))
+    {
+        if (! group.is_object() || ! group.count ("components")
+            || ! group.at ("components").is_array() || group.at ("components").empty())
+            return false;
+        for (const auto& component : group.at ("components"))
+        {
+            if (! component.is_object() || ! component.count ("type")) return false;
+            const auto& type = component.at ("type");
+            // Older tables use numeric types which updateJson migrates.
+            if (type.is_number_integer()) continue;
+            using Factory = WavetableComponentFactory;
+            int i = 0;
+            while (i < Factory::numComponentTypes()
+                   && type != Factory::getComponentName ((Factory::ComponentType) i))
+                ++i;
+            if (i == Factory::numComponentTypes()) return false;
+            if (i == Factory::kShepardToneSource) continue;
+            if (! component.count ("keyframes") || ! component.at ("keyframes").is_array()
+                || component.at ("keyframes").empty()) return false;
+            for (const auto& frame : component.at ("keyframes"))
+                if (! frame.is_object() || ! frame.count ("position") || ! frame.at ("position").is_number())
+                    return false;
+        }
+    }
+    return true;
+}
+
+bool validPresetPcm (const json& zone)
+{
+    if (! zone.is_object() || ! zone.count ("length") || ! zone.at ("length").is_number_integer()
+        || ! zone.count ("sample_rate") || ! zone.at ("sample_rate").is_number()
+        || zone.at ("sample_rate").get<double>() <= 0 || ! zone.count ("samples"))
+        return false;
+    const double length = zone.at ("length").get<double>();
+    if (length <= 0 || length > std::numeric_limits<int>::max()) return false;
+    const size_t bytes = (size_t) length * 2;
+    const size_t padding = (3 - bytes % 3) % 3;
+    for (const char* key : { "samples", "samples_stereo" })
+    {
+        if (! zone.count (key)) continue;
+        if (! zone.at (key).is_string()) return false;
+        const auto& text = zone.at (key).get_ref<const std::string&>();
+        if (text.size() != (bytes + 2) / 3 * 4) return false;
+        const size_t end = text.size() - padding;
+        // Scan long PCM channels with one lookup per byte. Check padding separately.
+        static constexpr auto alphabet = []
+        {
+            std::array<bool, 256> valid {};
+            for (unsigned char c : "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
+                if (c != 0) valid[c] = true;
+            return valid;
+        }();
+        for (size_t i = 0; i < end; ++i)
+            if (! alphabet[(unsigned char) text[i]]) return false;
+        for (size_t i = end; i < text.size(); ++i)
+            if (text[i] != '=') return false;
+    }
+    return true;
+}
+
+// Check fixed-size banks before dispatching to the sequential engine reader.
+// Older Vital documents still go through its version migrations.
+const char* presetProblem (const json& doc, bool instrument)
+{
+    if (! doc.count ("synth_version") || ! doc.at ("synth_version").is_string()
+        || doc.at ("synth_version").get_ref<const std::string&>().empty())
+        return "Missing preset version.";
+    const bool native = doc.at ("synth_version") == "99999.9.9";
+    const auto& s = doc.at ("settings");
+    if (native && (! s.count ("modulations") || ! s.count ("lfos")))
+        return "Missing modulation or LFO bank.";
+    if (s.count ("modulations"))
+    {
+        const auto& routes = s.at ("modulations");
+        if (! routes.is_array() || routes.size() > vital::kMaxModulationConnections
+            || (native && routes.size() != vital::kMaxModulationConnections))
+            return "Invalid modulation bank.";
+        for (const auto& r : routes)
+            if (! r.is_object() || ! r.count ("source") || ! r.at ("source").is_string()
+                || ! r.count ("destination") || ! r.at ("destination").is_string()
+                || (r.count ("line_mapping") && ! validPresetLine (r.at ("line_mapping"))))
+                return "Invalid modulation route.";
+    }
+    if (s.count ("lfos"))
+    {
+        const auto& lfos = s.at ("lfos");
+        if (! lfos.is_array() || lfos.size() > vital::kNumLfos
+            || (native && lfos.size() != vital::kNumLfos)
+            || ! std::all_of (lfos.begin(), lfos.end(), validPresetLine))
+            return "Invalid LFO bank.";
+    }
+    if (! instrument) return nullptr;
+    if (native && (! s.count ("sample") || ! s.count ("wavetables")))
+        return "Missing instrument sample or wavetable bank.";
+    if (s.count ("wavetables"))
+    {
+        const auto& waves = s.at ("wavetables");
+        if (! waves.is_array() || waves.size() > vital::kNumOscillators
+            || (native && waves.size() != vital::kNumOscillators))
+            return "Invalid wavetable count.";
+        for (const auto& wave : waves)
+            if (! wave.is_object() || (native && ! validPresetWave (wave)))
+                return "Incomplete wavetable.";
+    }
+    if (native && s.count ("sample"))
+    {
+        const auto& sample = s.at ("sample");
+        if (sample.count ("zones"))
+        {
+            const auto& zones = sample.at ("zones");
+            if (! zones.is_array() || zones.empty() || zones.size() > vital::Sample::kMaxZones
+                || ! std::all_of (zones.begin(), zones.end(), validPresetPcm))
+                return "Incomplete sample zones.";
+        }
+        else if (! validPresetPcm (sample)) return "Incomplete sample data.";
+    }
+    return nullptr;
+}
+}
+
+bool VitalEngine::loadPresetFile (const juce::File& f, std::string& error,
+                                  std::vector<juce::String>* notes,
+                                  std::vector<juce::String>* dropped)
 {
     if (! f.existsAsFile())
         return false;
@@ -304,6 +510,31 @@ bool VitalEngine::loadPresetFile (const juce::File& f, std::string& error)
         error = "Preset file is corrupted.";
         return false;
     }
+
+    // The engine applies controls and routes before reading sample data.
+    // Reject FX-only documents before that first mutation, including older
+    // snapshots and .vital files that predate the explicit product marker.
+    if (! parsed.is_object() || ! parsed.count ("settings") || ! parsed.at ("settings").is_object())
+    {
+        error = "Missing preset settings.";
+        return false;
+    }
+    const auto& settings = parsed.at ("settings");
+   #if ! ERRA_FX_ONLY
+    const bool fxOnly = (parsed.count ("erra_plugin_kind") && parsed.at ("erra_plugin_kind") == "effect")
+                     || (settings.count ("effect_chain_order") && ! settings.count ("osc_1_on")
+                         && ! settings.count ("wavetables") && ! settings.count ("wave_tables")
+                         && ! settings.count ("sample"));
+    if (fxOnly)
+    {
+        error = "FX-only preset. Open it in ErraSynth FX. The instrument was left unchanged.";
+        return false;
+    }
+    juce::ignoreUnused (notes, dropped);
+   #else
+    const bool instrument = settings.count ("osc_1_on") || settings.count ("wavetables")
+                         || settings.count ("wave_tables") || settings.count ("sample");
+   #endif
 
     // Only documents that name files pay for this. A preset that carries its
     // samples inline - which is every preset until someone saves two zones -
@@ -321,16 +552,93 @@ bool VitalEngine::loadPresetFile (const juce::File& f, std::string& error)
 
     //  Before the document reaches the engine: leave the rack's module values
     //  alone.  See keepUserModuleState() - this has to happen after the asset
-    //  fold, which rewrites the sample field, and before loadFromJson(), which
-    //  is where loadControls() decides what a missing key means.
-    keepUserModuleState (parsed, getControls());
-
-    if (! loadFromJson (parsed))
+    //  fold, which rewrites the sample field, and before loadControls().
+    if (auto* problem = presetProblem (parsed, getSample() != nullptr))
     {
-        error = "Preset was created with a newer version.";
+        error = problem;
         return false;
     }
+    keepUserModuleState (parsed, getControls());
 
+    // Keep the original PCM (including float precision) and editable tables.
+    // Capture on the message thread before suspending the audio callback.
+    erra::ControlSnapshot prior;
+    prior.captureControls (*this);
+    auto info = save_info_;
+    auto* sample = getSample();
+    auto bank = sample ? sample->captureForAnalysis() : nullptr;
+    const int selected = sample ? sample->selectedZone() : 0;
+    const auto sampleName = sample ? sample->getName() : std::string();
+    json tables;
+    if (getWavetableCreator (0))
+        for (int i = 0; i < vital::kNumOscillators; ++i)
+            tables.push_back (getWavetableCreator (i)->stateToJson());
+
+    {
+        // SynthBase::loadFromJson resumes before propagating a JSON exception.
+        // Keep the callback suspended across both application and recovery.
+        struct Resume
+        {
+            ErraSynthAudioProcessor& owner;
+            bool suspended;
+            ~Resume() { owner.suspendProcessing (suspended); }
+        } resume { owner_, owner_.isSuspended() };
+        pauseProcessing (true);
+        getEngine()->allSoundsOff();
+        try
+        {
+            if (! LoadSave::jsonToState (this, save_info_, parsed))
+            {
+                // Version rejection precedes all writes.
+                error = "Preset was created with a newer version.";
+                return false;
+            }
+        }
+        catch (...)
+        {
+            try
+            {
+                processModulationChanges();
+                LoadSave::loadControls (this, prior.controls);
+                LoadSave::loadModulations (this, prior.mods);
+                if (bank)
+                {
+                    sample->applyForAnalysis (std::move (bank));
+                    sample->selectZone (selected);
+                    sample->setName (sampleName);
+                }
+                LoadSave::loadWavetables (this, tables);
+                LoadSave::loadLfos (this, prior.lfos);
+                save_info_.swap (info);
+                checkOversampling();
+                error = "Invalid preset data. Previous patch restored.";
+            }
+            catch (...)
+            {
+                error = "Preset import and recovery failed. Check the current patch before saving.";
+            }
+            return false;
+        }
+    }
+
+   #if ERRA_FX_ONLY
+    if (instrument && notes)
+        notes->push_back ("FX loads compatible settings only. Oscillators, wavetables and samples are excluded. Save to a new FX preset to preserve the original.");
+    // Asset expansion may have replaced the document. Read routes afresh.
+    const auto& loadedSettings = parsed.at ("settings");
+    if (dropped && loadedSettings.count ("modulations") && loadedSettings.at ("modulations").is_array())
+        for (const auto& route : loadedSettings.at ("modulations"))
+        {
+            if (! route.is_object() || ! route.count ("source") || ! route.at ("source").is_string()
+                || ! route.count ("destination") || ! route.at ("destination").is_string())
+                continue;
+            const auto src = route.at ("source").get<std::string>();
+            const auto dst = route.at ("destination").get<std::string>();
+            if (! src.empty() && ! dst.empty()
+                && (! getEngine()->getModulationSource (src) || ! getEngine()->getMonoModulationDestination (dst)))
+                dropped->push_back (juce::String (src + " -> " + dst));
+        }
+   #endif
     active_file_ = f;
     setPresetName (f.getFileNameWithoutExtension());
 
@@ -348,6 +656,9 @@ bool VitalEngine::loadStateFromString (const juce::String& text)
     try
     {
         json json_data = json::parse (text.toStdString());
+        // Project restore and undo suspend the owner directly, bypassing
+        // pauseProcessing(). Drain here too, including on rollback.
+        processModulationChanges();
         if (! LoadSave::jsonToState (this, save_info_, json_data))
             return false;
         if (json_data.count ("tuning"))
@@ -547,6 +858,7 @@ bool ErraSynthAudioProcessor::setControlValue (const std::string& name, vital::m
     armUndoCommit();
 
     vital->valueChangedExternal (name, value);   // engine (and the official UI, if built)
+    recordModuleWrite (userChain.get(), name);
     //  The editor, the control server and the AI all write through here, so
     //  this is one of the two places the MPE flag crosses into MidiManager.
     if (name == "mpe_enabled" || name == "mpe_bend_range")
@@ -597,8 +909,9 @@ osundo::Snapshot ErraSynthAudioProcessor::snapshotNow()
     //  Reading them here rather than through getStateInformation() keeps the AI
     //  session id out of the snapshot: undoing a knob must not move the user
     //  from one conversation to another.
-    state.engine  = vital->stateToString();
-    state.modules = userModulesToJson();
+    auto engineState = captureEngineState (*vital);
+    state.modules = userModulesToJson (&engineState["settings"]);
+    state.engine  = juce::String (engineState.dump());
     state.pattern = juce::String (notePattern_.toString());
     return state;
 }
@@ -650,6 +963,8 @@ bool ErraSynthAudioProcessor::applyProjectState (const juce::String& engine,
                 if (mod.count ("name") && mod.at ("name").is_string())
                     entry.name = juce::String (mod.at ("name").get<std::string>());
                 entry.slot = mod.value ("slot", -1);
+                if (mod.count ("writtenParams") && mod.at ("writtenParams").is_number_integer())
+                    entry.writtenParams = mod.at ("writtenParams").get<uint32_t>() & 0xffu;
                 if (mod.count ("params"))
                     for (auto it = mod.at ("params").begin(); it != mod.at ("params").end(); ++it)
                         entry.params.emplace_back (juce::String (it.key()), it.value().get<float>());
@@ -681,6 +996,9 @@ bool ErraSynthAudioProcessor::applyProjectState (const juce::String& engine,
             ~Resume() { owner.suspendProcessing (suspended); }
         } resume { *this, isSuspended() };
         suspendProcessing (true);
+        // A host may supply the whole project before prepareToPlay. Initialising
+        // afterwards would erase the restored controls, tables and connections.
+        ensureVitalReady();
         const auto backup = vital->stateToString();
         if (! vital->loadStateFromString (engine))
         {
@@ -688,21 +1006,37 @@ bool ErraSynthAudioProcessor::applyProjectState (const juce::String& engine,
                 juce::Logger::writeToLog ("Project restore and rollback failed");
             return false;
         }
+        // Publish the missing entries and the live rack as one unit. Never
+        // acquire the callback lock while visiting the owned host list.
+        const juce::ScopedLock rackLock (missingModulesLock);
         // Preserve live instances until the entire engine load succeeds.
         if (rackDiffers)
             if (auto* chain = getUserModuleChain())
                 chain->clear();
+
+        // Resume only after the entire audio state is ready. Otherwise a host
+        // callback can see the new engine with an empty or half-loaded rack,
+        // and its first slot automation can be consumed before the module exists.
+        attachUserModuleChain();   // also covers a load before the first prepare
+        if (rackDiffers)
+        {
+#if ERRA_EXPLICIT_SLOT_WRITES
+            if (auto* rack = vital::findUserModuleRack (vital->getEngine()))
+                rack->resetSlotHistory();
+#endif
+            userModulesFromJson (std::move (entries));
+        }
+        // Legacy projects may have a newer automation base than the address
+        // copy, even if the rack itself did not change. Apply the first-block
+        // rule before an immediate save, leaving live modulated values alone.
+        if (auto* chain = getUserModuleChain())
+            chain->visitOwnedModules ([&] (errasynth::UserModuleHost& module) {
+                restoreModuleBase (*this, module, module.slot());
+            });
+        // Legacy projects without a pattern retain the current piano roll.
+        if (patternDiffers)
+            setNotePattern (errasynth::NotePattern::fromString (pattern.toStdString()));
     }
-
-    attachUserModuleChain();   // idempotent; covers a load before the first prepare
-
-    if (rackDiffers)
-        userModulesFromJson (std::move (entries));
-
-    //  Empty means the project predates the piano roll: keep whatever the page
-    //  is showing rather than silently blanking it.
-    if (patternDiffers)
-        setNotePattern (errasynth::NotePattern::fromString (pattern.toStdString()));
 
     //  The conversation belongs to the project, so loading one loads the other.
     //  An empty id means the project predates this and gets a fresh session
@@ -851,14 +1185,14 @@ void ErraSynthAudioProcessor::settleAfterUndoApply()
 
 void ErraSynthAudioProcessor::timerCallback()
 {
+    // JUCE timers repeat. Settle once, before snapshotting, so any new writes
+    // during the snapshot can still request their own settle.
+    stopTimer();
     //  The deadline is pushed out by every write, so reaching it means the edit
     //  stopped moving. A drag in flight holds the commit back: endUndoGesture()
     //  owns that step and will take it on mouseUp.
     if (undoGestureActive_)
-    {
-        stopTimer();
         return;
-    }
 
     if (undoAbsorbPending_)
     {
@@ -2010,6 +2344,7 @@ void ErraSynthAudioProcessor::parameterChanged (std::string name, vital::mono_fl
     if (vital == nullptr || inPresetLoad)
         return;
     vital->valueChangedExternal (name, value);
+    recordModuleWrite (userChain.get(), name);
 
     //  The host wrote the switch - automation, a project being restored, or a
     //  preset the DAW applied. valueChangedExternal only moves the control;
@@ -2033,7 +2368,22 @@ void ErraSynthAudioProcessor::ensureVitalReady (double sampleRate)
         sampleRate = 44100.0;              // editor opened before the host started playback
 
     vital->getEngine()->setSampleRate ((int) sampleRate);
+    // ValueBridge writes directly into the controls, even before a host starts
+    // playback. initEngine resets them to defaults while creating the tables.
+    // Preserve the early edits here, without doing setup in parameterChanged.
+    std::vector<std::pair<vital::Value*, float>> earlyValues;
+    for (const auto& entry : vital->getControls())
+    {
+        auto* control = entry.second;
+        if (control && vital::Parameters::isParameter (entry.first)
+            && control->value() != vital::Parameters::getDetails (entry.first).default_value)
+            earlyValues.emplace_back (control, control->value());
+    }
     vital->initEngine();
+    for (const auto& entry : earlyValues)
+        entry.first->set (entry.second);
+    if (! earlyValues.empty())
+        vital->getEngine()->checkOversampling();
     vital->getEngine()->setBpm (120.0f);
     vitalInitialised = true;
     lastRate = sampleRate;
@@ -2106,6 +2456,9 @@ void ErraSynthAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBl
     //  integer part so a host can compensate; the rest is the decimator's IIR
     //  dispersion, which PDC cannot express anyway.
     setLatencySamples (2);
+    fxBypassPos_ = 0;
+    for (auto& tail : fxBypassTail_)
+        tail[0] = tail[1] = 0.0f;
 
     // The host buffer is always split into engine-sized chunks.
     fxInput_.resize ((size_t) vital::kMaxBufferSize);
@@ -4236,7 +4589,7 @@ bool ErraSynthAudioProcessor::importVital (const juce::File& f)
     // loadPresetFile, not loadFromFile: same document, but it also pulls the
     // sample audio back in when the preset keeps it in a folder beside itself
     // (M3). For a preset that carries its samples inline the two are identical.
-    const bool loaded = vital->loadPresetFile (f, error);   // same threading note as importFxp
+    const bool loaded = vital->loadPresetFile (f, error, &lastImportNotes, &lastImportDropped);   // same threading note as importFxp
     traceImport ("  engine loadFile end ok=" + juce::String (loaded ? 1 : 0));
     if (! loaded)
         return failImport (error.empty() ? juce::String ("could not load .vital") : juce::String (error));
@@ -4258,6 +4611,11 @@ bool ErraSynthAudioProcessor::importPreset (const juce::File& f)
         return failImport ("file not found");
 
     traceImport ("start  " + f.getFileName());
+
+    // The last gesture may still be waiting for its settle timer. Keep that
+    // edit reachable when the next operation is a preset change.
+    if (isTimerRunning() && ! undoGestureActive_)
+        timerCallback();
 
     //  A preset switch is one undo step. Measured on Serum 2: switching presets
     //  lands on the undo stack like any other edit, and undoing it comes back to
@@ -4927,9 +5285,8 @@ bool ErraSynthAudioProcessor::savePreset (const juce::File& f){
         //   * no library -> "ErraSynth Tables/" beside the .fxp, referenced by
         //     absolute path (Serum takes those too: 21 of the library's own
         //     noise references are absolute).
-        // A write failure costs the table, not the preset - the reference stays
-        // empty and the status bar says why; an empty reference is exactly what
-        // a Serum preset with no table looks like.
+        // Keep the old preset and all of its assets intact on any failure.
+        preset_assets::AssetWriter assets;
         {
             juce::File tableDir;
             bool refIsAbsolute = false;
@@ -4944,9 +5301,7 @@ bool ErraSynthAudioProcessor::savePreset (const juce::File& f){
                 refIsAbsolute = true;
             }
 
-            juce::String fileNameOf[2];
             juce::String refOf[2];
-            juce::String firstError;
 
             for (int slot = 0; slot < 2; ++slot)
             {
@@ -4956,24 +5311,10 @@ bool ErraSynthAudioProcessor::savePreset (const juce::File& f){
 
                 const juce::String fileName =
                     errawt_export::fileNameFor (t->getName(), slot) + ".wav";
-                fileNameOf[slot] = fileName;
-
-                // Both oscillators on the same table: one file, one reference -
-                // and the second write would be the same 2 MB byte for byte.
-                if (slot == 1 && fileName == fileNameOf[0])
-                {
-                    refOf[1] = refOf[0];
-                    continue;
-                }
-
-                const juce::File wav = tableDir.getChildFile (fileName);
+                juce::File wav;
                 juce::String why;
-                if (! errawt_export::writeSerumTableWav (wav, *t, why))
-                {
-                    if (firstError.isEmpty())
-                        firstError = why;
-                    continue;
-                }
+                if (! errawt_export::writeSerumTableWav (assets, tableDir.getChildFile (fileName), *t, wav, why))
+                    return failImport ("table not written: " + why);
 
                 // The leading separator is part of the format, not style noise:
                 // 295 of the 304 filled osc-A slots sampled from the installed
@@ -4984,7 +5325,9 @@ bool ErraSynthAudioProcessor::savePreset (const juce::File& f){
                 // table for every export - the reference read back fine, it was
                 // simply never matched.
                 refOf[slot] = refIsAbsolute ? wav.getFullPathName()
-                                            : "/ErraSynth/" + fileName;
+                                            : "/ErraSynth/" + wav.getFileName();
+                if (refOf[slot].getNumBytesAsUTF8() > 511)
+                    return failImport ("Serum wavetable path exceeds 511 UTF-8 bytes.");
                 traceImport ("  table " + juce::String (slot == 0 ? "A" : "B")
                              + " -> " + refOf[slot]);
             }
@@ -4992,9 +5335,7 @@ bool ErraSynthAudioProcessor::savePreset (const juce::File& f){
             in.wavetableRefA = refOf[0];
             in.wavetableRefB = refOf[1];
 
-            if (firstError.isNotEmpty())
-                tableNote = "table not written: " + firstError;
-            else if (refIsAbsolute)
+            if (refIsAbsolute)
                 tableNote = "table beside the preset (no Serum library)";
         }
 
@@ -5041,7 +5382,7 @@ bool ErraSynthAudioProcessor::savePreset (const juce::File& f){
 
         if (! out.getParentDirectory().exists())
             out.getParentDirectory().createDirectory();
-        ok = out.replaceWithData (data.getData(), data.getSize());
+        ok = assets.publish (out, data.getData(), data.getSize());
     }
     else if (out.hasFileExtension ("errasynth"))
     {
@@ -5068,7 +5409,9 @@ bool ErraSynthAudioProcessor::savePreset (const juce::File& f){
         // whole-table document, which is exactly what this path wrote before
         // M3 existed, and the note says so on the status bar.
         juce::String assetNote;
-        ok = out.replaceWithText (vital->stateToStringForFile (out, assetNote));
+        preset_assets::AssetWriter assets;
+        const auto text = serialisePreset (*vital, out, assetNote, &assets);
+        ok = assets.publish (out, text.toRawUTF8(), text.getNumBytesAsUTF8());
 
         if (! ok)
             vital->setPresetName (previous);
@@ -6307,9 +6650,9 @@ void ErraSynthAudioProcessor::processBlockFx (juce::AudioBuffer<float>& buffer,
         //  compensation pulls the bypassed audio early.  JUCE's own
         //  processBypassed copies straight through and jasserts on non-zero
         //  latency, so this is written out instead of delegated.
-        int pos = fxBypassPos_;
         for (int ch = 0; ch < numChannels; ++ch)
         {
+            int pos = fxBypassPos_;
             const float* in  = buffer.getReadPointer (ch);
             float*       dst = buffer.getWritePointer (ch);
             for (int i = 0; i < totalSamples; ++i)
@@ -6320,12 +6663,20 @@ void ErraSynthAudioProcessor::processBlockFx (juce::AudioBuffer<float>& buffer,
                 pos = (pos + 1) & 1;
             }
         }
-        fxBypassPos_ = pos;
+        // Advance once per stereo frame, including odd-sized host blocks.
+        fxBypassPos_ = (fxBypassPos_ + totalSamples) & 1;
 
         for (int ch = numChannels; ch < buffer.getNumChannels(); ++ch)
             buffer.clear (ch, 0, totalSamples);
         return;
     }
+
+    // Keep only the final two dry samples while wet. Re-entering bypass must
+    // not replay a previous bypass segment. A one-frame block retains one.
+    for (int i = juce::jmax (0, totalSamples - 2); i < totalSamples; ++i)
+        for (int ch = 0; ch < numChannels; ++ch)
+            fxBypassTail_[ch][(fxBypassPos_ + i) & 1] = buffer.getSample (ch, i);
+    fxBypassPos_ = (fxBypassPos_ + totalSamples) & 1;
 
     audioSampleClock_.fetch_add ((std::uint64_t) totalSamples, std::memory_order_relaxed);
 
@@ -6444,7 +6795,7 @@ namespace
     }
 }
 
-juce::String ErraSynthAudioProcessor::userModulesToJson() const
+juce::String ErraSynthAudioProcessor::userModulesToJson (json* snapshotSettings) const
 {
     auto* chain = getUserModuleChain();
     if (chain == nullptr)
@@ -6452,7 +6803,19 @@ juce::String ErraSynthAudioProcessor::userModulesToJson() const
 
     juce::String out ("{\"version\":1,\"modules\":[");
     bool firstModule = true;
-    const auto pending = missingUserModules();
+#if ERRA_EXPLICIT_SLOT_WRITES
+    // Audio consumes the mask before it stores the slot values. Sample it
+    // at a callback boundary so a first write cannot look like a stale lane.
+    // Never hold the callback lock during rack traversal or JSON work.
+    uint64_t pendingWrites = 0;
+    if (chain->ownedModuleCount() != 0)
+    {
+        const juce::ScopedLock lock (getCallbackLock());
+        pendingWrites = chain->pendingSlotWrites();
+    }
+#endif
+    const juce::ScopedLock rackLock (missingModulesLock);
+    const auto& pending = missingModules;
     size_t next = 0;
     int position = 0;
     auto emitPending = [&] (bool flush) {
@@ -6460,19 +6823,29 @@ juce::String ErraSynthAudioProcessor::userModulesToJson() const
         {
             if (! firstModule) out << ',';
             firstModule = false;
-            out << pending[next++].savedEntry;
+            const auto& entry = pending[next++];
+            const auto writes = chain->missingWrites (entry.slot);
+            if (writes == 0)
+                out << entry.savedEntry;
+            else
+            {
+                // Preserve unknown v1 fields. The values themselves remain
+                // in engine settings. The mask distinguishes zero from unset.
+                auto saved = json::parse (entry.savedEntry.toStdString());
+                saved["writtenParams"] = entry.writtenParams | writes;
+                out << juce::String (saved.dump());
+            }
             ++position;
         }
     };
 
-    for (auto& entry : chain->modules())
-    {
-        auto* host = entry.second;
+    chain->visitOwnedModules ([&] (const errasynth::UserModuleHost& module) {
+        const auto* host = &module;
         // Loaded straight from bytes with no file behind it: there is nothing a
         // project could point back at, so it is not saved.
         // A fading host is still owned for audio cleanup, but has left the project.
-        if (host == nullptr || host->isRemoveRequested() || host->sourcePath().empty())
-            continue;
+        if (host->isRemoveRequested() || host->sourcePath().empty())
+            return;
 
         emitPending (false);
         ++position;
@@ -6505,14 +6878,63 @@ juce::String ErraSynthAudioProcessor::userModulesToJson() const
             // Keyed by address, never by index: an index is a byte offset into
             // the DSP struct and moves whenever the module is recompiled.
             appendJsonString (out, juce::String (p.address));
-            out << ':' << juce::String (host->pendingValue (i), 6);
+            // The rack delivers the modulated value to DSP. Saving it here
+            // would make a moving LFO look like a rack edit on every undo.
+            // Unclaimed slots default to zero, even for nonzero Faust defaults.
+            const auto parameter = host->pendingParameter (i);
+            float base = parameter.value;
+            using Rack = vital::UserModuleRack;
+            if (host->slot() >= 0 && host->slot() < Rack::kSlotModuleCount && i < Rack::kSlotParamCount)
+            {
+                bool useSlot = parameter.from_slot != 0;
+#if ERRA_EXPLICIT_SLOT_WRITES
+                useSlot |= (pendingWrites & Rack::slotBit (host->slot(), i)) != 0;
+#endif
+                const auto key = moduleSlotKey (host->slot(), i);
+                if (snapshotSettings != nullptr && snapshotSettings->count (key))
+                {
+                    // Read both halves of the project from the same captured
+                    // control. Do not re-read a moving automation lane here.
+                    auto& saved = snapshotSettings->at (key);
+                    const float raw = saved.get<float>();
+                    const float slotValue = p.constrained (p.fromNormalized (raw));
+                    if (useSlot)
+                        base = slotValue;
+                    else if (raw != 0.f && std::abs (base - slotValue) > 1.e-6f)
+                    {
+                        // A write to an empty slot or a direct module edit can
+                        // leave a stale nonzero control. On recall the rack
+                        // would replay it over the saved address. Only adjust
+                        // this snapshot, never a routed base or the live lane.
+                        const auto& links = snapshotSettings->at ("modulations");
+                        const bool routed = std::any_of (links.begin(), links.end(), [&] (const json& link) {
+                            return link.count ("destination") && link.at ("destination") == key;
+                        });
+                        if (! routed)
+                            saved = juce::jlimit (0.f, 1.f, p.toNormalized (base));
+                    }
+                }
+                else if (useSlot)
+                    if (auto* bridge = findBridge (key))
+                        base = p.constrained (p.fromNormalized (bridge->getValue()));
+            }
+            out << ':' << juce::String (base, 6);
         }
         out << "}}";
-    }
+    });
 
     emitPending (true);
     out << "]}";
     return out;
+}
+
+static uint32_t missingSlotMask (const std::vector<ErraSynthAudioProcessor::MissingUserModule>& entries)
+{
+    uint32_t mask = 0;
+    for (const auto& entry : entries)
+        if (entry.slot >= 0 && entry.slot < errasynth::WasmModuleChain::kMaxModules)
+            mask |= uint32_t{1} << entry.slot;
+    return mask;
 }
 
 void ErraSynthAudioProcessor::userModulesFromJson (std::vector<MissingUserModule> entries)
@@ -6590,6 +7012,13 @@ void ErraSynthAudioProcessor::userModulesFromJson (std::vector<MissingUserModule
         for (const auto& kv : entry.params)
             host->setParameterByName (kv.first.toStdString(), kv.second);
 
+        // The missing file may have returned before this project reopened.
+        if (entry.slot >= 0 && entry.slot < errasynth::WasmModuleChain::kMaxModules)
+            for (int i = 0; i < host->numParameters() && i < vital::UserModuleRack::kSlotParamCount; ++i)
+                if (entry.writtenParams & (uint32_t{1} << i))
+                    if (auto* bridge = findBridge (moduleSlotKey (entry.slot, i)))
+                        host->setParameterNormalized (i, bridge->getValue());
+
         //  The slot this module owned when the project was saved, so its
         //  automation lanes find it again after a reorder.
         //
@@ -6610,6 +7039,7 @@ void ErraSynthAudioProcessor::userModulesFromJson (std::vector<MissingUserModule
         }
     }
 
+    chain->reserveMissingSlots (missingSlotMask (missingModules));
     if (restored > 0 || missing > 0)
         traceImport ("user modules: restored " + juce::String (restored)
                      + ", missing " + juce::String (missing));
@@ -6628,8 +7058,32 @@ void ErraSynthAudioProcessor::discardMissingUserModule (const juce::String& path
     for (auto it = missingModules.begin(); it != missingModules.end(); ++it)
         if (it->path == path && (position < 0 || it->position == position))
         {
+            const int slot = it->slot;
             for (auto later = missingModules.erase (it); later != missingModules.end(); ++later)
                 --later->position;
+            if (auto* chain = getUserModuleChain())
+            {
+                const auto reserved = missingSlotMask (missingModules);
+                if (slot >= 0 && slot < errasynth::WasmModuleChain::kMaxModules
+                    && (reserved & (uint32_t{1} << slot)) == 0)
+                {
+                    // Older projects may already share a slot with a live
+                    // module. Never disconnect that module's modulation.
+                    bool occupied = false;
+                    chain->visitOwnedModules ([&] (const errasynth::UserModuleHost& host) {
+                        occupied |= host.slot() == slot && ! host.isRemoveRequested();
+                    });
+                    if (! occupied)
+                        for (const auto& link : modulationLinks())
+                            for (int i = 0; i < vital::UserModuleRack::kSlotParamCount; ++i)
+                                if (link.destination == moduleSlotKey (slot, i))
+                                {
+                                    vital->disconnectModulation (link.source, link.destination);
+                                    break;
+                                }
+                }
+                chain->reserveMissingSlots (reserved);
+            }
             return;
         }
 }
@@ -6651,7 +7105,6 @@ juce::String ErraSynthAudioProcessor::relocateMissingUserModule (const juce::Str
     // Take the claim out under the lock, but build the new module outside it -
     // wasmtime instantiation is slow, and the UI's timer reads this list.
     MissingUserModule claim;
-    int precedingMissing = 0;
     {
         const juce::ScopedLock sl (missingModulesLock);
         bool found = false;
@@ -6662,8 +7115,6 @@ juce::String ErraSynthAudioProcessor::relocateMissingUserModule (const juce::Str
                 found = true;
                 break;
             }
-            else
-                ++precedingMissing;
         if (! found)
             return "no such missing module";
     }
@@ -6682,18 +7133,33 @@ juce::String ErraSynthAudioProcessor::relocateMissingUserModule (const juce::Str
         if (host->setParameterByName (kv.first.toStdString(), kv.second))
             ++applied;
 
-    const int id = chain->addModule (std::move (host), claim.position - precedingMissing, claim.slot);
-    if (id < 0)
-        return "add failed: " + juce::String (chain->lastError());
-
     {
         const juce::ScopedLock sl (missingModulesLock);
-        for (auto it = missingModules.begin(); it != missingModules.end(); ++it)
-            if (it->path == path && (position < 0 || it->position == position))
-            {
-                missingModules.erase (it);
-                break;
-            }
+        const auto it = std::find_if (missingModules.begin(), missingModules.end(), [&] (const auto& entry) {
+            return entry.position == claim.position && entry.savedEntry == claim.savedEntry;
+        });
+        if (it == missingModules.end())
+            return "missing module changed while loading; select it again";
+
+        // An automation lane can move while its module is missing. The audio
+        // side has already consumed that move, so seed the replacement now.
+        using Chain = errasynth::WasmModuleChain;
+        const bool assigned = claim.slot >= 0 && claim.slot < Chain::kMaxModules;
+        const auto written = claim.writtenParams | chain->missingWrites (claim.slot);
+        restoreModuleBase (*this, *host, claim.slot, written);
+
+        const auto index = claim.position - (int) std::distance (missingModules.begin(), it);
+        const auto policy = assigned ? Chain::SlotPolicy::repair : Chain::SlotPolicy::prefer;
+        if (chain->addModule (std::move (host), index, claim.slot, policy) < 0)
+            return "add failed: " + juce::String (chain->lastError());
+#if ERRA_EXPLICIT_SLOT_WRITES
+        // The lane may have moved again during WASM preparation. Replay it
+        // only after the insertion command is visible to the audio thread.
+        if (const auto writes = chain->missingWrites (claim.slot); writes != 0)
+            chain->markSlotWrite (uint64_t { writes } << (8 * claim.slot));
+#endif
+        missingModules.erase (it);
+        chain->reserveMissingSlots (missingSlotMask (missingModules));
     }
 
     traceImport ("user modules: relocated " + path + " -> " + wasm.getFullPathName());
@@ -6714,13 +7180,14 @@ void ErraSynthAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
     try
     {
         juce::MemoryOutputStream stream;
-        stream.writeString (vital->stateToString());
-        stream.writeString (userModulesToJson());
+        const auto snapshot = snapshotNow();
+        stream.writeString (snapshot.engine);
+        stream.writeString (snapshot.modules);
         // Third segment: the piano roll's pattern. Not a host parameter (it
         // would move 850/872, see §3.1) and not in the .fxp (ADR-3) - so this
         // is the only place it survives, and a Serum .fxp handed to someone
         // else loses it, deliberately.
-        stream.writeString (juce::String (notePattern_.toString()));
+        stream.writeString (snapshot.pattern);
         // Fourth segment: which AI conversation belongs to this project - an id,
         // not the conversation. The messages live in
         // %APPDATA%/ErraSynth/ai/sessions/<id>.json (AiSession.h says why): a
@@ -6772,6 +7239,7 @@ void ErraSynthAudioProcessor::setStateInformation (const void* data, int sizeInB
     //  would sound like a different project. Start again from where the project
     //  actually is. The stack has nothing to offer across that boundary, which
     //  is why canUndo() is false right after a load.
+    stopTimer();
     undoAbsorbPending_ = false;
     undoHistory_.reset (snapshotNow());
 }

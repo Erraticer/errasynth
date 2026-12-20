@@ -1,5 +1,11 @@
 # ErraSynth 外部 Agent 快速接入
 
+先检查 `pluginKind`。编辑波表请选择 `instrument`。如果是 `effect`，用 `readout` 读取 `effect_chain_order`，检查 `effectChain` 中的顺序、启用项与全局旁通，在宿主中用同一段输入对比。多个实例共用一个宿主 PID 时，请确认目标端口并复用对应的 `sessionArgs`。
+
+原生预设跨产品导入时，先确认目标。FX 预设请用 ErraSynth FX 打开，乐器会拒绝用它替换完整音色。FX 读取乐器预设时仅加载兼容设置，检查 `notes` 和 `dropped`。另存为新的 FX 文件，保留原乐器预设。FX 文件不包含原乐器的振荡器、波表和采样。
+
+FX 会话中用 `--help` 查看适用工具。用 `list_parameters` 传入 `{"prefixes":["delay_","reverb_"]}` 检查参数范围。波表库只开放检索。MCP 工具列表由多个实例共享，查看目标的 `get_status.instrumentOnlyTools` 可识别仅乐器适用的工具。请在宿主播放同一段输入对比效果。
+
 适合能调用 MCP 工具的模型。把下段放进模型的项目指令或首轮提示。具体模型能否连接本地 MCP、读取 WAV 取决于它的宿主。
 
 ## 第一次调用
@@ -78,7 +84,7 @@ VIEW GUIDE 可直接查看本指南。EXPORT SKILL 把 errasynth/SKILL.md 导出
 
 ## 推荐配置
 
-在 MCP 服务的环境变量中设置 ERRASYNTH_PROFILE=sound，重启服务后即可使用音色设计工具集。文本模型默认只看到 21 个工具，前三个是 list_instances、get_status、wavetable。删除该变量可恢复全量工具。该选项只精简工具发现列表，不改变访问权限。
+在 MCP 服务的环境变量中设置 ERRASYNTH_PROFILE=sound，重启服务后即可使用音色设计工具集。实际工具以 tools/list 为准，前三个是 list_instances、get_status、wavetable。删除该变量可恢复全量工具。该选项只精简工具发现列表，不改变访问权限。
 
 ## 可复制的首轮提示
 
@@ -108,6 +114,8 @@ watch 看参数，analyze_preset 测离线单音，listen 收实时插件输出�
 - 慢速 Pad 可先选多帧材料，再决定是改变源帧还是调制扫描轨迹。以上是可选路线，按用户的声音目标选择。
 
 ### 理解信号路径与联动
+
+开发版的 `design.frameChecks` 复用已有读数，列出可能限制扫帧的设置。`singleFrame` 表示只有一帧却配置了扫描或混合，`basePastEnd` 表示旋钮基础值越过 `lastFrame`，调制仍可能将位置拉回。`blendPausedBySpectralMorph` 只表示相邻帧混合暂停，整帧切换仍可用。`allFrameRoutesBypassed` 表示指向这个帧参数的连接都已旁路。连接的 `active` 只说明深度非零，还要检查 `bypass`。先用 `readout` 核对调制后位置，检查 `unavailable` 是否有缺失。生成器的 `frames` 是关键帧数，多帧生成会把它们分布到 0–255，实际可扫范围以波表读回为准。
 
 design.signalPath 给出振荡器目标和两个滤波器的开关、互相输入设置。目标指向关闭的滤波器不代表静音。design.connections 保留完整的调制连接。design.sharedSources 列出连到多个目标的源，包括旁路连接。比如同一个 lfo_1 同时控制帧位置和截止频率，只想改变扫描深度时应优先调整对应连接，不要改动整条 LFO 曲线。
 
@@ -146,6 +154,8 @@ bright 和 dark 按频谱重心排序，moving 优先找帧间频谱变化大的
 
 自建波表时，可在已备份的目标上执行下列步骤。先检查现有路由，编辑 LFO 1 会影响所有使用它的目标。
 
+生成时的 `frames` 指源关键帧数量。例如下例的 32 个关键帧会渲染出 256 帧，扫描范围是 0–255。请以 `renderedFrames` 或 `readback.frames` 减一确定末帧。0.4.15 的 `wave_frame` 在 get 和 set 时也返回整个振荡器的渲染帧数，preview 仅预览源数据。
+
 ~~~text
 wavetable(action="generate", oscillator=1, harmonics=[1], endHarmonics=[1,0.8,0.67,0.5,0.4], frames=32, name="Sweep", instance=T)
 lfo_shape(op="get", lfo=1, instance=T)
@@ -180,6 +190,17 @@ LFO 1–8 支持 2–100 个点，格式为 [相位, 电平, 可选的出段曲�
 ## 用 wave_frame 编辑已有波表
 
 若 get_status 返回的 capabilities.frameBlend 为 true，窄幅慢扫可试 `osc_1_frame_blend=1`。OSC 2、3 可独立设置。默认关闭，仅在对应的 `osc_1_spectral_morph_type=0` 时生效。保留已有频谱变形设置。反相帧混合可能导致音量下降，先备份，再对比开关前后的渲染。可在波表编辑器右上角或 Settings → OSC ADV → WAVETABLE 切换 FRAME BLEND。SINGLE 表示只有一帧，PAUSED 表示频谱变形正在生效。PLAY POS 显示从 0 开始的调制后位置，左侧 FRAME 帧号从 1 开始。编辑仍写入单个关键帧。
+
+如果扫帧参数变化但音色没动，先看工具列表。支持 `readout` 时，在绑定会话用 `readout --stdin` 输入 `{"name":"osc_1_wave_frame"}`，或调用 `readout(instance=T, name="osc_1_wave_frame")`。比较原始值 `raw` 和调制后读数 `driven`。0.4.15 起可选的 `sourceFrame.position` 是从 0 开始的中心位置。它不含各声部的帧展开，也不能证明实际发声。
+
+如果 `readout` 参数表包含 `windowMs`，可在已有播放期间传入 `{"name":"osc_1_wave_frame","windowMs":1500}`。只读观察 100–3000 毫秒，每两次常规读取间隔约 50 毫秒。不会自动弹音或改变路由。顶层是最后一次读数，`frameWindow` 汇总本次观察。
+
+- 先检查 `incomplete`。缺少帧信息时提前结束，帧数或模式变化时不合并位置统计。确认波表稳定后重试。
+- 对照 `rawRange`、`drivenRange` 和 `positionRange`。例如 49 帧表的基础值为 1.25，调制可推过 48，此时中心位置仍停在 48。`heldTailSamples` 为越过末帧的观测次数，与 `frameSamples` 比较可区分部分或全部采样点越界。采样可能漏掉快速变化，同样帧数的换表也可能未被识别。不能据此推算整周期占比或断言 LFO 失效。
+
+- `single` 表示只有一帧。`heldTail=true` 表示读数已超出表尾，继续向上扫仍取末帧。
+- `stepped` 按整帧取值，`blend` 允许相邻帧混合，`spectral` 表示频谱变形使混合暂停。
+- `sourceFrameUnavailable=messageThreadUnavailable` 表示这次未能从消息线程取得表信息。保留现有设置，稍后重试读取即可。`noRenderedTable` 表示没有可读的渲染帧，`missingControls` 表示控制项不全。旧版可能省略这些字段，可用 `wavetable` 状态查询核对帧数。
 
 先看 get_status 是否提供 waveFrame。下例使用已备份的 OSC 1，T 是固定的实例端口。有 waveFrameEndpoint 时 position 支持 0–256，旧版仅支持 0–255。生成器的 frames 仍是 1–256。末端可能只是最后一个关键帧的延续，先检查 isKeyframe 和 positions。group 从 1 开始。每次只编辑一个组的 Wave Source，保留其余组和后续处理器。File Source 和 Line Source 暂不支持。
 

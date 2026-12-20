@@ -44,6 +44,12 @@ juce::String ControlServer::handleIntrospect (const Json& request, const Json& e
     {
         Json b;
         b["app"] = "ErraSynth";
+       #if ERRA_FX_ONLY
+        constexpr bool instrument = false;
+       #else
+        constexpr bool instrument = true;
+       #endif
+        b["pluginKind"] = instrument ? "instrument" : "effect";
         // ERRA_VERSION comes from the generated build stamp, i.e. the same
         // number the settings page and the update check compare against. It
         // used to be a literal here, which meant a 0.4.1 binary told every
@@ -58,8 +64,9 @@ juce::String ControlServer::handleIntrospect (const Json& request, const Json& e
         b["controls"] = (int) controls.size();
         b["engineParams"] = vital::Parameters::getNumParameters();
         b["protocol"] = 1;
-        b["capabilities"] = Json{{"parameterPrefixes", true}, {"callbackMeter", true}, {"strictBatch", true}, {"saveSnapshot", true}, {"analysisSegments", true}, {"wavetableStatus", true}, {"wavetableSearch", true},
-                                 {"waveFrame", true}, {"waveFrameEndpoint", true}, {"frameBlend", controls.count ("osc_1_frame_blend") != 0}, {"harmonics", true}, {"waveRank", true}, {"lfoShape", true}, {"lfoShapes", true},
+        b["capabilities"] = Json{{"parameterPrefixes", true}, {"callbackMeter", true}, {"strictBatch", true}, {"saveSnapshot", true}, {"analysisSegments", true}, {"wavetableStatus", instrument},
+                                 {"oscillators", instrument}, {"effectChain", true}, {"wavetableSearch", true},
+                                 {"waveFrame", instrument}, {"waveFrameEndpoint", instrument}, {"frameBlend", controls.count ("osc_1_frame_blend") != 0}, {"harmonics", instrument}, {"waveRank", true}, {"lfoShape", true}, {"lfoShapes", true},
                                  {"listen", true}};
        #if ! ERRA_FX_ONLY
         b["capabilities"]["isolatedAnalysis"] = true;

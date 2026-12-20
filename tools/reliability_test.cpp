@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include <cstdio>
+#include <cstring>
 #include <thread>
 #include "ControlServerInternal.h"
 #include "BridgeWaveEdit.h"
@@ -11,6 +12,7 @@
 
 #include "Audio/AudioAnalyzer.h"
 #include "sample_source.h"
+#include "usermod/wasm_module_chain.h"
 #include "synth_oscillator.h"
 
 template<int Width>
@@ -516,6 +518,586 @@ int main()
     CHECK (p.missingUserModules().size() == 1 && p.missingUserModules().front().slot == 3);
     CHECK (p.relocateMissingUserModule (absent, wasm, 1) == "no such missing module");
     std::puts ("PASS missing rack round-trip, relocation order, slot and discard");
+    {
+        auto* chain = p.getUserModuleChain();
+        CHECK (chain);
+        const auto lost = mixed.replace (R"("slot":3)", R"("slot":0)");
+        auto add = [&] {
+            auto host = std::make_unique<errasynth::UserModuleHost>();
+            if (! host->loadFromFile (wasm.getFullPathName().toStdString(),
+                                      wasm.withFileExtension ("json").getFullPathName().toStdString()))
+                return -1;
+            return chain->addModule (std::move (host));
+        };
+        auto play = [&] {
+            juce::AudioBuffer<float> audio (2, 256);
+            juce::MidiBuffer midi;
+            midi.addEvent (juce::MidiMessage::noteOn (1, 60, 0.7f), 0);
+            for (int i = 0; i < 8; ++i)
+            {
+                audio.clear();
+                p.processBlock (audio, midi);
+                midi.clear();
+            }
+        };
+        const std::string dest = "user_mod_1_param_2";
+        load (project (engine, lost));
+        CHECK (p.setControlValue (dest, 0.77f));
+        play();
+        CHECK (add() >= 0);
+        play();
+        CHECK (chain->modules().back().second->slot() == 2);
+        CHECK (p.relocateMissingUserModule (absent, wasm).startsWith ("relocated"));
+        play();
+        auto order = chain->modules();
+        CHECK (order.size() == 3 && order[0].second->slot() == 0 && order[1].second->slot() == 1);
+        CHECK (std::abs (order[0].second->parameterValue (1) - 0.77f) < 0.001f);
+        CHECK (p.setControlValue (dest, 0.55f));
+        play();
+        CHECK (std::abs (order[0].second->parameterValue (1) - 0.55f) < 0.001f);
+        CHECK (std::abs (order[2].second->parameterValue (1) - 0.4f) < 0.001f);
+
+        // A pre-existing collision must not silently move the missing card
+        // to a different automation lane or erase the live card's route.
+        load (project (engine, lost.replace (R"("slot":1)", R"("slot":0)")));
+        CHECK (p.connectModulation ("lfo_1", dest) > 0);
+        CHECK (p.relocateMissingUserModule (absent, wasm).contains ("slot unavailable"));
+        CHECK (p.missingUserModules().size() == 1 && chain->ownedModuleCount() == 1);
+        p.discardMissingUserModule (absent);
+        CHECK (p.disconnectModulation ("lfo_1", dest));
+
+        load (project (engine, lost));
+        const int slot = p.connectModulation ("lfo_1", dest);
+        CHECK (slot > 0);
+        CHECK (p.setControlValue ("modulation_" + std::to_string (slot) + "_bypass", 1.f));
+        p.discardMissingUserModule (absent);
+        CHECK (! p.disconnectModulation ("lfo_1", dest));
+        CHECK (add() >= 0 && chain->modules().back().second->slot() == 0);
+        std::puts ("PASS reserved automation slots, exact repair, collision and orphan route cleanup");
+
+#if ERRA_EXPLICIT_SLOT_WRITES
+        load (project (engine, lost));
+        CHECK (p.setControlValue (dest, 0.f));
+        play();
+        const auto zero = save();
+        CHECK (p.relocateMissingUserModule (absent, wasm).startsWith ("relocated"));
+        play();
+        CHECK (chain->modules().front().second->parameterValue (1) == 0.f);
+        load (zero);
+        CHECK (p.missingUserModules().front().savedEntry.contains (R"("extra":42)"));
+        CHECK (p.relocateMissingUserModule (absent, wasm).startsWith ("relocated"));
+        play();
+        CHECK (chain->modules().front().second->parameterValue (1) == 0.f);
+        juce::MemoryInputStream found (zero, false);
+        const auto savedEngine = found.readString();
+        const auto returned = found.readString().replace (juce::JSON::toString (juce::var (absent)),
+                                                          juce::JSON::toString (juce::var (wasm.getFullPathName())));
+        load (project (savedEngine, returned));
+        play();
+        CHECK (p.missingUserModules().empty());
+        CHECK (chain->modules().front().second->parameterValue (1) == 0.f);
+        std::puts ("PASS explicit zero while missing, manual and automatic module recovery");
+#endif
+    }
     p.releaseResources();
     std::puts ("PASS 100 alternating project restores");
+    // Parameter slots stay with their modules across moves and host restarts.
+    {
+        auto chain = std::make_unique<errasynth::WasmModuleChain>();
+        chain->prepare (48000, 256, 1);
+        auto add = [&] (int slot, int index = -1)
+        {
+            auto module = std::make_unique<errasynth::UserModuleHost>();
+            if (! module->loadFromFile (wasm.getFullPathName().toStdString(),
+                                        wasm.withFileExtension ("json").getFullPathName().toStdString()))
+                return -1;
+            return chain->addModule (std::move (module), index, slot);
+        };
+        juce::AudioBuffer<float> dry (2, 128), wet (2, 128);
+        dry.clear();
+        dry.setSample (0, 0, 0.5f);
+        auto tick = [&] { chain->process (dry.getArrayOfReadPointers(), wet.getArrayOfWritePointers(), 128); };
+        const int first = add (0);
+        CHECK (first >= 0);
+        tick();
+        const int second = add (2);
+        CHECK (second >= 0);
+        // One active module and one pending insertion at the rate change.
+        chain->prepare (44100, 128, 1);
+        tick();
+        CHECK (chain->activeModuleIds() == std::vector<int> ({first, second}));
+        CHECK (chain->moveModule (second, 0));
+        tick();
+        CHECK (chain->activeModuleIds() == std::vector<int> ({second, first}));
+        chain->prepare (96000, 256, 1);
+        chain->setParameter (0, 1, 0.67f);
+        chain->setParameter (2, 1, 0.23f);
+        tick();
+        const auto modules = chain->modules();
+        CHECK (modules.size() == 2 && modules[0].first == second && modules[1].first == first);
+        CHECK (std::abs (modules[0].second->parameterValue (1) - 0.23f) < 0.001f);
+        CHECK (std::abs (modules[1].second->parameterValue (1) - 0.67f) < 0.001f);
+        CHECK (chain->removeModule (first));
+        chain->prepare (48000, 128, 1);
+        for (int i = 0; i < 24; ++i) tick();
+        CHECK (chain->collectGarbage() == 1);
+        CHECK (chain->activeModuleIds() == std::vector<int> {second});
+        // The module cannot prepare above its maximum block size. Pass
+        // through dry audio until the host provides a supported format.
+        chain->prepare (48000, 8193, 1);
+        CHECK (! chain->lastError().empty());
+        wet.clear();
+        tick();
+        CHECK (wet.getSample (0, 0) == 0.5f);
+        chain->prepare (48000, 128, 1);
+        tick();
+        CHECK (chain->activeModuleIds() == std::vector<int> {second});
+        CHECK (chain->modules().front().second->isPrepared());
+        CHECK (wet.getMagnitude (0, 0, 128) > 0.f);
+        CHECK (std::memcmp (wet.getReadPointer (0), dry.getReadPointer (0), 128 * sizeof (float)) != 0);
+        std::puts ("PASS rack restart, queued add, reorder, slot automation, removal and recovery");
+
+        // Delay garbage collection as a busy editor would. The detached
+        // leading card is still in the API list, but has left the audio list.
+        const int a = add (1), b = add (3);
+        CHECK (a >= 0 && b >= 0);
+        for (int i = 0; i < 24; ++i) tick();
+        CHECK (chain->removeModule (second));
+        for (int i = 0; i < 24; ++i) tick();
+        CHECK (chain->ownedModuleCount() == 3);
+        CHECK (chain->activeModuleIds() == std::vector<int> ({a, b}));
+        CHECK (chain->moveModule (b, 1));
+        tick();
+        CHECK (chain->activeModuleIds() == std::vector<int> ({b, a}));
+        const int front = add (5, 1);
+        CHECK (front >= 0);
+        tick();
+        CHECK (chain->activeModuleIds() == std::vector<int> ({front, b, a}));
+        CHECK (chain->moveModule (front, 3));
+        CHECK (chain->collectGarbage() == 1);
+        const int reused = add (2, 1);
+        CHECK (reused >= 0);
+        chain->setParameter (2, 1, 0.81f);
+        chain->setParameter (3, 1, 0.19f);
+        tick();
+        CHECK (chain->activeModuleIds() == std::vector<int> ({b, reused, a, front}));
+        const auto ordered = chain->modules();
+        CHECK (ordered.size() == 4 && ordered[0].first == b && ordered[1].first == reused
+               && ordered[2].first == a && ordered[3].first == front);
+        CHECK (std::abs (ordered[0].second->parameterValue (1) - 0.19f) < 0.001f);
+        CHECK (std::abs (ordered[1].second->parameterValue (1) - 0.81f) < 0.001f);
+        std::puts ("PASS audio order across delayed collection, move, insertion and slot reuse");
+
+        CHECK (chain->removeModule (front));
+        for (int i = 0; i < 24; ++i) tick();
+        juce::WaitableEvent reading, collecting (true);
+        std::atomic<bool> finished { false }, timedOut { false };
+        std::vector<int> snapshot;
+        std::thread reader ([&] {
+            chain->visitOwnedModules ([&] (const errasynth::UserModuleHost& host) {
+                reading.signal();
+                if (! collecting.wait (3000)) timedOut.store (true);
+                snapshot.push_back (host.id());
+                if (snapshot.size() == 4) finished.store (true);
+            });
+        });
+        const bool started = reading.wait (3000);
+        tick(); // the audio thread must not wait for the project reader
+        collecting.signal();
+        const auto freed = chain->collectGarbage();
+        const bool coherent = finished.load();
+        reader.join();
+        CHECK (started && ! timedOut.load() && coherent && freed == 1);
+        CHECK (snapshot == std::vector<int> ({b, reused, a, front}));
+        CHECK (chain->activeModuleIds() == std::vector<int> ({b, reused, a}));
+        std::puts ("PASS concurrent project traversal, audio processing and deferred collection");
+    }
+    // A host can write automation before the queued module sees its first block.
+    {
+        auto synth = std::make_unique<ErraSynthAudioProcessor>();
+        synth->setRateAndBufferSizeDetails (48000, 256);
+        synth->prepareToPlay (48000, 256);
+        auto host = std::make_unique<errasynth::UserModuleHost>();
+        CHECK (host->loadFromFile (wasm.getFullPathName().toStdString(),
+                                   wasm.withFileExtension ("json").getFullPathName().toStdString()));
+        CHECK (synth->getUserModuleChain()->addModule (std::move (host), -1, 0) >= 0);
+        auto* drive = synth->findBridge ("user_mod_1_param_2");
+        CHECK (drive);
+        auto renderModule = [&] (bool trigger = true)
+        {
+            juce::AudioBuffer<float> audio (2, 256);
+            juce::MidiBuffer midi;
+            if (trigger)
+                midi.addEvent (juce::MidiMessage::noteOn (1, 60, 0.8f), 0);
+            for (int block = 0; block < 16; ++block)
+            {
+                audio.clear();
+                synth->processBlock (audio, midi);
+                midi.clear();
+            }
+        };
+        auto savedDrive = [&] (juce::MemoryBlock& state)
+        {
+            state.reset();
+            synth->getStateInformation (state);
+            juce::MemoryInputStream stream (state, false);
+            stream.readString();
+            const auto modules = juce::JSON::parse (stream.readString())["modules"];
+            if (modules.size() != 1 || ! modules[0]["params"].hasProperty ("/LofiTape/drive"))
+                return -1.f;
+            return (float) modules[0]["params"]["/LofiTape/drive"];
+        };
+        auto liveDrive = [&]()
+        {
+            const auto rack = synth->getUserModuleChain()->modules();
+            return rack.size() == 1 ? rack.front().second->pendingValue (1) : -1.f;
+        };
+        auto readDrive = [&] (juce::MemoryBlock& state)
+        {
+            renderModule();
+            const float base = savedDrive (state);
+            return std::abs (base - liveDrive()) < 0.001f ? base : -1.f;
+        };
+        juce::MemoryBlock saved, after;
+        CHECK (std::abs (savedDrive (after) - 0.4f) < 0.001f);
+#if ERRA_EXPLICIT_SLOT_WRITES
+        // Unclaimed zero, explicitly automated zero and the last value of
+        // the previous rack all share the same engine control.
+        juce::MemoryBlock defaults, zero, direct;
+        CHECK (std::abs (readDrive (defaults) - 0.4f) < 0.001f);
+        drive->setValue (0.f);
+        CHECK (std::abs (savedDrive (zero)) < 0.001f);
+        CHECK (std::abs (readDrive (after)) < 0.001f);
+        drive->setValue (0.76f);
+        CHECK (std::abs (readDrive (after) - 0.76f) < 0.001f);
+        auto restore = [&] (const juce::MemoryBlock& state)
+        {
+            synth->setStateInformation (state.getData(), (int) state.getSize());
+        };
+        restore (defaults);
+        CHECK (std::abs (readDrive (after) - 0.4f) < 0.001f);
+        CHECK (synth->setControlValue ("user_mod_1_param_2", 0.f));
+        CHECK (std::abs (readDrive (after)) < 0.001f);
+        restore (defaults);
+        CHECK (std::abs (readDrive (after) - 0.4f) < 0.001f);
+        restore (zero);
+        CHECK (std::abs (readDrive (after)) < 0.001f);
+        drive->setValue (0.76f);
+        CHECK (std::abs (readDrive (after) - 0.76f) < 0.001f);
+        restore (defaults);
+        drive->setValue (0.76f);
+        CHECK (std::abs (savedDrive (after) - 0.76f) < 0.001f);
+        CHECK (std::abs (readDrive (after) - 0.76f) < 0.001f);
+        restore (defaults);
+        CHECK (std::abs (readDrive (after) - 0.4f) < 0.001f);
+        synth->getUserModuleChain()->modules().front().second->setParameter (1, 0.64f);
+        CHECK (std::abs (readDrive (direct) - 0.64f) < 0.001f);
+        drive->setValue (0.27f);
+        CHECK (std::abs (readDrive (after) - 0.27f) < 0.001f);
+        restore (direct);
+        CHECK (std::abs (readDrive (after) - 0.64f) < 0.001f);
+        std::puts ("PASS explicit zero, unrendered writes, direct defaults and reused project slots");
+
+        // The previous occupant had automation. A direct edit must survive a
+        // round trip without changing the live control as a side effect of save.
+        drive->setValue (0.92f);
+        CHECK (std::abs (readDrive (after) - 0.92f) < 0.001f);
+        auto* instance = synth->getUserModuleChain()->modules().front().second;
+        instance->setParameter (1, 0.36f);
+        instance->setParameter (0, 1.f); // bypass
+        CHECK (std::abs (readDrive (direct) - 0.36f) < 0.001f);
+        CHECK (std::abs (drive->getValue() - 0.92f) < 0.001f);
+        restore (defaults);
+        restore (direct);
+        CHECK (std::abs (readDrive (after) - 0.36f) < 0.001f);
+        CHECK (synth->getUserModuleChain()->modules().front().second->pendingValue (0) == 1.f);
+
+        // An old project can have the up-to-date base in the engine and an
+        // older address copy. Even a save before audio resumes must retain it.
+        restore (defaults);
+        juce::MemoryInputStream legacy (defaults, false);
+        auto doc = nlohmann::json::parse (legacy.readString().toStdString());
+        doc["settings"]["user_mod_1_param_2"] = 0.82f;
+        const auto oldProject = project (juce::String (doc.dump()), legacy.readString());
+        restore (oldProject);
+        CHECK (std::abs (savedDrive (after) - 0.82f) < 0.001f);
+        CHECK (std::abs (readDrive (after) - 0.82f) < 0.001f);
+        restore (defaults);
+        std::puts ("PASS direct module edit, bypass, and immediate resave of legacy automation");
+#else
+        std::puts ("SKIP explicit slot writes require the current Vital patch");
+#endif
+        drive->setValue (0.73f);
+        CHECK (std::abs (readDrive (saved) - 0.73f) < 0.001f);
+        for (int rate : { 44100, 96000, 48000 })
+        {
+            drive->setValue (0.12f);
+            CHECK (std::abs (readDrive (after) - 0.12f) < 0.001f);
+            synth->releaseResources();
+            synth->setRateAndBufferSizeDetails (rate, 256);
+            synth->prepareToPlay (rate, 256);
+            // A project reload would silently replace a dropped module. Verify
+            // that the original slot still follows the DAW before restoring.
+            drive->setValue (0.57f);
+            CHECK (std::abs (readDrive (after) - 0.57f) < 0.001f);
+            CHECK (synth->getUserModuleChain()->activeModuleCount() == 1);
+            synth->setStateInformation (saved.getData(), (int) saved.getSize());
+            CHECK (std::abs (drive->getValue() - 0.73f) < 0.001f);
+            CHECK (std::abs (readDrive (after) - 0.73f) < 0.001f);
+        }
+        synth->releaseResources();
+        synth = std::make_unique<ErraSynthAudioProcessor>();
+        synth->setStateInformation (saved.getData(), (int) saved.getSize());
+        synth->setRateAndBufferSizeDetails (44100, 256);
+        synth->prepareToPlay (44100, 256);
+        drive = synth->findBridge ("user_mod_1_param_2");
+        CHECK (drive != nullptr);
+        drive->setValue (0.42f);
+        CHECK (std::abs (readDrive (after) - 0.42f) < 0.001f);
+        CHECK (synth->getUserModuleChain()->activeModuleCount() == 1);
+
+        // Both snapshots own one module. At a host callback boundary we may
+        // see the old or new rack, or processing suspended, never a dry gap.
+        CHECK (! synth->isSuspended());
+        std::atomic<bool> done { false }, observed { false }, gap { false };
+        std::thread observer ([&] {
+            while (! done.load())
+            {
+                {
+                    const juce::ScopedLock lock (synth->getCallbackLock());
+                    if (! synth->isSuspended() && synth->getUserModuleChain()->ownedModuleCount() != 1)
+                        gap.store (true);
+                    observed.store (true);
+                }
+                std::this_thread::yield();
+            }
+        });
+        while (! observed.load()) std::this_thread::yield();
+        for (int i = 0; i < 4; ++i)
+        {
+            const auto& snapshot = i % 2 ? after : saved;
+            synth->setStateInformation (snapshot.getData(), (int) snapshot.getSize());
+        }
+        done.store (true);
+        observer.join();
+        CHECK (! gap.load() && ! synth->isSuspended());
+        CHECK (std::abs (readDrive (after) - 0.42f) < 0.001f);
+        std::puts ("PASS first-block module automation and rack restore across sample rates");
+
+        // A playing LFO changes the DSP value, never the project base. An
+        // unrelated undo must not replace a live module and lose its history.
+        const std::string destination = "user_mod_1_param_2";
+        const int link = synth->connectModulation ("lfo_1", destination);
+        CHECK (link > 0);
+        const auto prefix = "modulation_" + std::to_string (link);
+        CHECK (synth->setControlValue (prefix + "_amount", 0.5f));
+        CHECK (synth->setControlValue (prefix + "_bipolar", 0.f));
+        auto moduleId = [&]()
+        {
+            const auto rack = synth->getUserModuleChain()->modules();
+            return rack.size() == 1 ? rack.front().first : -1;
+        };
+        const auto id = moduleId();
+        CHECK (id >= 0);
+        renderModule();
+        const float first = liveDrive();
+        CHECK (std::abs (savedDrive (after) - 0.42f) < 0.001f);
+        synth->commitUndoPoint();
+        synth->beginUndoGesture();
+        CHECK (synth->setControlValue ("osc_1_wave_frame", 37.f));
+        synth->endUndoGesture();
+        synth->commitUndoPoint();
+        renderModule (false); // let the LFO advance without retriggering
+        CHECK (std::abs (liveDrive() - first) > 0.001f);
+        CHECK (std::abs (savedDrive (after) - 0.42f) < 0.001f);
+        CHECK (synth->undo() && moduleId() == id);
+        renderModule();
+        CHECK (synth->redo() && moduleId() == id);
+        renderModule();
+        synth->disconnectModulation ("lfo_1", destination);
+        CHECK (std::abs (savedDrive (after) - 0.42f) < 0.001f);
+        CHECK (std::abs (readDrive (after) - 0.42f) < 0.001f);
+        drive->setValue (0.f);
+        CHECK (std::abs (savedDrive (after)) < 0.001f);
+        CHECK (std::abs (readDrive (after)) < 0.001f);
+        synth->releaseResources();
+        std::puts ("PASS modulated module base, stable instance on unrelated undo/redo and disconnect");
+    }
+    // Hosts may restore the project or automate parameters before the first prepare.
+    {
+        auto early = std::make_unique<ErraSynthAudioProcessor>();
+        auto* unison = early->findBridge ("osc_1_unison_voices");
+        auto* chorus = early->findBridge ("chorus_on");
+        CHECK (unison && chorus);
+        unison->setValue (1.f);
+        chorus->setValue (1.f);
+        early->setRateAndBufferSizeDetails (48000, 256);
+        early->prepareToPlay (48000, 256);
+        CHECK (unison->getValue() == 1.f && chorus->getValue() == 1.f);
+        early->engine().getWavetableCreator (0)->initPredefinedWaves();
+        const auto frames = early->engine().getWavetable (0)->getAllData()->num_frames;
+        CHECK (frames > 1);
+        juce::MemoryBlock saved;
+        early->getStateInformation (saved);
+        early->releaseResources();
+        early.reset();
+
+        auto restored = std::make_unique<ErraSynthAudioProcessor>();
+        restored->setStateInformation (saved.getData(), (int) saved.getSize());
+        for (int rate : { 48000, 44100 })
+        {
+            restored->setRateAndBufferSizeDetails (rate, 128);
+            restored->prepareToPlay (rate, 128);
+            CHECK (restored->findBridge ("osc_1_unison_voices")->getValue() == 1.f);
+            CHECK (restored->findBridge ("chorus_on")->getValue() == 1.f);
+            CHECK (restored->engine().getWavetable (0)->getAllData()->num_frames == frames);
+            restored->releaseResources();
+        }
+        std::puts ("PASS parameters and wavetable restored before first prepare survive rate changes");
+    }
+    {
+        auto synth = std::make_unique<ErraSynthAudioProcessor>();
+        synth->setRateAndBufferSizeDetails (48000, 128);
+        synth->prepareToPlay (48000, 128);
+        const int rack = synth->connectModulation ("lfo_1", "user_mod_1_param_2");
+        const int kept = synth->connectModulation ("lfo_2", "delay_dry_wet");
+        CHECK (rack > 0 && kept > rack);
+        const auto amount = "modulation_" + std::to_string (kept) + "_amount";
+        CHECK (synth->setControlValue (amount, -0.27f));
+        for (bool embedded : {true, false})
+        {
+            juce::TemporaryFile preset (".errasynth");
+            juce::String note;
+            if (embedded)
+                CHECK (preset.getFile().replaceWithText (synth->engine().stateToStringForFile ({}, note)));
+            else
+                CHECK (synth->savePreset (preset.getFile()));
+            const auto doc = nlohmann::json::parse (preset.getFile().loadFileAsString().toStdString());
+            const auto& links = doc.at ("settings").at ("modulations");
+            CHECK (links.size() == vital::kMaxModulationConnections);
+            CHECK (links[rack - 1]["source"] == "" && links[rack - 1]["destination"] == "");
+            CHECK (links[kept - 1]["destination"] == "delay_dry_wet");
+            auto other = std::make_unique<ErraSynthAudioProcessor>();
+            other->setRateAndBufferSizeDetails (48000, 128);
+            other->prepareToPlay (48000, 128);
+            CHECK (other->importPreset (preset.getFile()));
+            CHECK (other->engine().getConnectionIndex ("lfo_2", "delay_dry_wet") == kept - 1);
+            CHECK (other->engine().getConnectionIndex ("lfo_1", "user_mod_1_param_2") < 0);
+            CHECK (std::abs (other->engine().getControls().at (amount)->value() + 0.27f) < 1.e-5f);
+            other->releaseResources();
+        }
+        CHECK (synth->engine().getConnectionIndex ("lfo_1", "user_mod_1_param_2") == rack - 1);
+        synth->releaseResources();
+        std::puts ("PASS module route stripped in place, native save and embedded snapshot reload");
+    }
+    {
+        auto synth = std::make_unique<ErraSynthAudioProcessor>();
+        synth->setRateAndBufferSizeDetails (48000, 128);
+        synth->prepareToPlay (48000, 128);
+        const std::string key = "osc_1_wave_frame";
+        auto raw = [&] { return synth->engine().getControls().at (key)->value(); };
+        juce::TemporaryFile preset (".errasynth");
+        CHECK (synth->setControlValue (key, 93.f) && synth->savePreset (preset.getFile()));
+        CHECK (synth->setControlValue (key, 15.f));
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+        CHECK (synth->setControlValue (key, 48.f));
+        CHECK (synth->importPreset (preset.getFile()) && raw() == 93.f);
+        CHECK (synth->undo() && raw() == 48.f);
+        CHECK (synth->undo() && raw() == 15.f);
+        CHECK (synth->redo() && raw() == 48.f);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+        // An idle settle timer must not commit unrelated host automation.
+        const auto position = synth->undoPosition();
+        synth->findBridge (key)->setValue (0.5f);
+        CHECK (raw() != 48.f);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (350);
+        CHECK (synth->undoPosition() == position && synth->canRedo());
+        CHECK (synth->redo() && raw() == 93.f);
+        synth->releaseResources();
+        std::puts ("PASS rapid edit then preset undo/redo and idle automation after settle");
+    }
+    // A host can restore a snapshot before the pending disconnect reaches processBlock.
+    {
+        auto synth = std::make_unique<ErraSynthAudioProcessor>();
+        synth->setRateAndBufferSizeDetails (48000, 256);
+        synth->prepareToPlay (48000, 256);
+        auto sibling = std::make_unique<ErraSynthAudioProcessor>();
+        sibling->setRateAndBufferSizeDetails (44100, 128);
+        sibling->prepareToPlay (44100, 128);
+        const std::string target = "env_1_sustain";
+        const std::string macro = "macro_control_1";
+        auto configure = [&] (ErraSynthAudioProcessor& instrument, float depth)
+        {
+            instrument.setControlValue (target, 0.4f);
+            const int slot = instrument.connectModulation (macro, target);
+            if (slot <= 0) return false;
+            const auto prefix = "modulation_" + std::to_string (slot);
+            instrument.setControlValue (prefix + "_amount", depth);
+            instrument.setControlValue (prefix + "_bipolar", 0.f);
+            return true;
+        };
+        auto render = [&] (ErraSynthAudioProcessor& instrument, int size, float value)
+        {
+            instrument.findBridge (macro)->setValue (value);
+            juce::AudioBuffer<float> audio (2, size);
+            juce::MidiBuffer midi;
+            midi.addEvent (juce::MidiMessage::noteOn (1, 60, 0.8f), 0);
+            for (int i = 0; i < 96; ++i)
+            {
+                audio.clear();
+                instrument.processBlock (audio, midi);
+                midi.clear();
+            }
+            return instrument.drivenControlValue (target, 0.4f);
+        };
+        CHECK (synth->findBridge (macro) && sibling->findBridge (macro));
+        CHECK (configure (*synth, 0.15f) && configure (*sibling, 0.3f));
+        CHECK (std::abs (render (*synth, 256, 1.f) - 0.55f) < 0.001f);
+        CHECK (std::abs (render (*sibling, 128, 1.f) - 0.7f) < 0.001f);
+        synth->commitUndoPoint();
+        synth->beginUndoGesture();
+        CHECK (synth->disconnectModulation (macro, target));
+        synth->endUndoGesture();
+        synth->commitUndoPoint();
+        CHECK (synth->undo());
+        CHECK (std::abs (render (*synth, 256, 1.f) - 0.55f) < 0.001f);
+        CHECK (synth->redo());
+        CHECK (std::abs (render (*synth, 256, 1.f) - 0.4f) < 0.001f);
+        CHECK (synth->undo());
+        CHECK (std::abs (render (*synth, 256, 1.f) - 0.55f) < 0.001f);
+        juce::MemoryBlock saved;
+        synth->getStateInformation (saved);
+        for (int i = 0; i < 3; ++i)
+        {
+            CHECK (synth->disconnectModulation (macro, target));
+            synth->setStateInformation (saved.getData(), (int) saved.getSize());
+            CHECK (std::abs (render (*synth, 256, 1.f) - 0.55f) < 0.001f);
+        }
+        std::puts ("PASS immediate restore after disconnect preserves modulation depth");
+        for (int rate : { 44100, 96000, 48000 })
+        {
+            synth->releaseResources();
+            synth->setRateAndBufferSizeDetails (rate, 256);
+            synth->prepareToPlay (rate, 256);
+            CHECK (std::abs (render (*synth, 256, 0.5f) - 0.475f) < 0.001f);
+            synth->setStateInformation (saved.getData(), (int) saved.getSize());
+            CHECK (std::abs (render (*synth, 256, 1.f) - 0.55f) < 0.001f);
+        }
+        std::puts ("PASS macro modulation survives reprepare and project reload at three rates");
+
+        juce::TemporaryFile preset (".vital");
+        CHECK (synth->savePreset (preset.getFile()));
+        for (float x : {0.f, 0.25f, 0.5f, 1.f, 0.f})
+        {
+            CHECK (synth->disconnectModulation (macro, target));
+            CHECK (synth->importVital (preset.getFile()));
+            CHECK (std::abs (render (*synth, 256, x) - (0.4f + 0.15f * x)) < 0.001f);
+            CHECK (std::abs (render (*sibling, 128, 1.f - x) - (0.4f + 0.3f * (1.f - x))) < 0.001f);
+            CHECK (std::abs (synth->drivenControlValue (target, 0.4f) - (0.4f + 0.15f * x)) < 0.001f);
+        }
+        synth->releaseResources();
+        sibling->releaseResources();
+        std::puts ("PASS independent macro automation, immediate undo/redo and preset reload");
+    }
+
 }

@@ -17,6 +17,11 @@ def check(probe):
         try:
             port = int(proc.stdout.readline().split()[-1])
             assert es.Client(port).hello()["pid"] == proc.pid
+            # A stalled editor cannot supply optional table metadata.
+            # The ordinary readout must still work and release the request.
+            frame = es.Client(port).call(cmd="readout", name="osc_1_wave_frame", timeout=1)
+            assert "raw" in frame and "driven" in frame and "sourceFrame" not in frame, frame
+            assert frame.get("sourceFrameUnavailable") == "messageThreadUnavailable", frame
             with ThreadPoolExecutor(1) as pool:
                 task = pool.submit(es.Client(port).save_preset, str(target), snapshot=True)
                 try:

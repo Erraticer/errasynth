@@ -62,6 +62,19 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
         //  error, so a real typo is reported as the caller typed it.
         const juce::String lib (library);
 
+        // Keyframes describe the editable source. Scan range comes from
+        // the rendered oscillator, including all groups and modifiers.
+        // Call only inside the existing message-thread operation.
+        auto renderedFrames = [this] (int slot) {
+            const auto* table = processor.engine().getWavetable (slot);
+            return table != nullptr ? table->numFrames() : 0;
+        };
+
+       #if ERRA_FX_ONLY
+        if (action == "wavetable_frame" || action == "wavetable_generate" || action == "wavetable_apply"
+            || action == "wavetable_load" || action == "wavetable_save")
+            return fail ("ErraSynth FX has no oscillators. Select the instrument port.", "UNSUPPORTED");
+       #endif
         if (action == "wavetable_frame")
         {
             using wave_design::integer;
@@ -131,6 +144,7 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
                 if (index < 0 && ! morph.empty() && ! change)
                 { error = "select a keyframe for a morph-only change"; return; }
                 error = wave_design::spectrum (request, data, result);
+                if (op == "get") result["renderedFrames"] = renderedFrames (slot);
                 if (! error.empty() || op != "set") return;
 
                 error = editWave (processor, *creator, [&] {
@@ -148,6 +162,7 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
                 });
                 if (! error.empty()) return;
                 result["revision"] = wave_design::revision (source, slot, group);
+                result["renderedFrames"] = renderedFrames (slot);
                 result["applied"] = true;
                 if (insert)
                 {
@@ -206,7 +221,8 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
                 generationError = editWave (processor, *creator, [&] {
                     creator->jsonToState (table);
                     b = Json{{"generated", true}, {"oscillator", slot + 1}, {"name", table["name"]},
-                             {"keyframes", (int) table["groups"][0]["components"][0]["keyframes"].size()}};
+                             {"keyframes", (int) table["groups"][0]["components"][0]["keyframes"].size()},
+                             {"renderedFrames", renderedFrames (slot)}};
                 });
             })) return fail ("wavetable generation failed or timed out");
             if (busy) return fail ("instrument busy", "PATCH_BUSY");
@@ -484,9 +500,10 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
             // The swap happens on the message thread (the same rule as preset
             // load): the oscillators read the creator from the audio thread.
             bool okLoad = false;
+            int frames = 0;
             std::string err, name;
             {
-                if (! onMessageThread ([this, file, slot, &okLoad, &err, &name]
+                if (! onMessageThread ([this, file, slot, &okLoad, &err, &name, &frames, renderedFrames]
                 {
                     json wt;
                     if (errawt::isJsonTableExtension (file))
@@ -515,6 +532,7 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
                         {
                             err = editWave (processor, *creator, [&] { creator->jsonToState (wt); });
                             okLoad = err.empty();
+                            if (okLoad) frames = renderedFrames (slot);
                         }
                     }
                 }, 15000))
@@ -526,6 +544,7 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
             Json b;
             b["loaded"] = true;
             b["library"] = library;
+            b["renderedFrames"] = frames;
             b["oscillator"] = slot + 1;
             b["rel"] = request["path"];
             b["slot"] = slot;

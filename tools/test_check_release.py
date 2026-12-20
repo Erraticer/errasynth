@@ -69,7 +69,25 @@ class ReleaseTests(unittest.TestCase):
                           '#define ERRA_GIT_DIRTY 1\n')
         with self.assertRaisesRegex(ValueError, "dirty flag"):
             release.check_build(self.root, self.dev, "abcdef0", False)
+        with header.open("a", encoding="utf-8") as stamp:
+            stamp.write("#define ERRA_HAS_FRAME_REUSE_SOURCE 1\n")
+        with self.assertRaisesRegex(ValueError, "slot writes"):
+            release.check_build(self.root, self.dev, "abcdef0", True)
+        with header.open("a", encoding="utf-8") as stamp:
+            stamp.write("#define ERRA_HAS_SLOT_WRITES_SOURCE 1\n")
         release.check_build(self.root, self.dev, "abcdef0", True)
+
+    def test_old_external_oscillator_rejected_on_windows(self):
+        header = self.root / "generated/erra_build_stamp.h"
+        header.parent.mkdir()
+        identity = (f'#define ERRA_VERSION "{self.dev}"\n#define ERRA_GIT_COMMIT "abcdef0"\n'
+                    '#define ERRA_GIT_DIRTY 0\n')
+        for marker in ("", "#define ERRA_HAS_FRAME_REUSE_SOURCE 0\n"):
+            header.write_text(identity + "#define ERRA_HAS_SLOT_WRITES_SOURCE 1\n" + marker, encoding="utf-8")
+            with patch.object(release.sys, "platform", "win32"), self.assertRaisesRegex(ValueError, "VITAL_SRC"):
+                release.check_build(self.root, self.dev, "abcdef0", False)
+            with patch.object(release.sys, "platform", "linux"):
+                release.check_build(self.root, self.dev, "abcdef0", False)
 
     def test_package_identity_and_bridge(self):
         package = self.root / f"ErraSynth_v{self.dev}_abcdef0_2026-12-18"
