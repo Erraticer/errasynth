@@ -28,7 +28,7 @@ jobs:
     timeout-minutes: 180
     env:
       VARIANT: ${{ inputs.variant || 'solo' }}
-      CMAKE_BUILD_PARALLEL_LEVEL: '1'
+      CMAKE_BUILD_PARALLEL_LEVEL: '2'
       GIT_TERMINAL_PROMPT: '0'
       GIT_CONFIG_NOSYSTEM: '1'
       GIT_CONFIG_GLOBAL: /dev/null
@@ -73,7 +73,7 @@ jobs:
                       continue
                   print('diagnostic | ' + line[:240].replace('::', ': :'))
                   count += 1
-                  if count == 8:
+                  if count == 20:
                       break
           PY
             fi
@@ -84,6 +84,6 @@ jobs:
           for file in smoke.py erra-mac.patch; do
             curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 90 --retry 3 --retry-all-errors "$base/$file" -o "$file"
           done
-          printf '%s  smoke.py\n' 'e32c166185e6ca4374e5ca25fde7cead106a9cf4a49a298338a8547569d6d659' | shasum -a 256 -c -
-          printf '%s  erra-mac.patch\n' '7afa2317521249f2d53dd74eae2181edd0dce9a3e14749fb8501b7bcc68b9bb7' | shasum -a 256 -c -
+          printf '%s  smoke.py\n' '34f25a7ca6ba1fa1fa9d1dab3b435b6040abe5211547f32dd6652c0d0e1a3417' | shasum -a 256 -c -
+          printf '%s  erra-mac.patch\n' 'e33f1386fd3ae8ef0cd5b8860f7822d45064839fd90dd2bf430fcb2b1289587b' | shasum -a 256 -c -
           python3 -I -B -u smoke.py > build.log 2>&1

@@ -1,4 +1,1041 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index f5343d7..858f61f 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -268,6 +268,14 @@ set(ERRA_APP_SOURCES
+     Source/usermod/user_module_host.cpp
+     Source/usermod/wasm_module_chain.cpp)
+ 
++if(APPLE)
++    # The dynamic ORT loader, model path lookup and session use Win32 APIs.
++    list(REMOVE_ITEM ERRA_APP_SOURCES Source/Transcribe/OrtRuntime.cpp
++        Source/Transcribe/OrtSession.cpp Source/Transcribe/TranscribePaths.cpp)
++    set_source_files_properties(Source/Transcribe/BasicPitch.cpp PROPERTIES
++        COMPILE_DEFINITIONS ERRA_NO_BASIC_PITCH=1)
++    message(STATUS "macOS: Basic Pitch transcription unavailable (no native ORT loader)")
++endif()
+ target_sources(ErraSynth PRIVATE ${ERRA_APP_SOURCES})
+ 
+ # ---- Vital's own editor (GPLv3, (c) Matt Tytel) ----
+@@ -446,6 +454,14 @@ execute_process (COMMAND git -C "${CMAKE_CURRENT_SOURCE_DIR}" status --porcelain
+                  OUTPUT_VARIABLE ERRA_GIT_STATUS
+                  OUTPUT_STRIP_TRAILING_WHITESPACE
+                  ERROR_QUIET)
++# A kit can live inside an unrelated Git repository.
++if(APPLE AND DEFINED ERRA_MAC_REVISION)
++    if(NOT ERRA_MAC_REVISION MATCHES "^[0-9a-f]+-mac[0-9a-f]+$")
++        message(FATAL_ERROR "Invalid macOS snapshot identifier")
++    endif()
++    set(ERRA_GIT_COMMIT "${ERRA_MAC_REVISION}")
++    set(ERRA_GIT_STATUS "worktree + macOS overlay")
++endif()
+ if (NOT ERRA_GIT_COMMIT)
+     set (ERRA_GIT_COMMIT "unknown")
+ endif ()
+@@ -1231,7 +1247,7 @@ set(ERRA_TRANSCRIBE_MODEL  "${ERRA_TRANSCRIBE_MODELS}/basic_pitch.onnx")
+ set(ERRA_ORT_BINARY        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/onnxruntime/lib/onnxruntime.dll")
+ 
+ foreach (erra_format_target ErraSynth_Standalone ErraSynth_VST3 ErraSynth_VST)
+-    if (TARGET ${erra_format_target})
++    if (WIN32 AND TARGET ${erra_format_target})
+         add_custom_command (TARGET ${erra_format_target} POST_BUILD
+             COMMAND ${CMAKE_COMMAND} -E make_directory
+                     "$<TARGET_FILE_DIR:${erra_format_target}>/models"
+@@ -1304,7 +1320,13 @@ if(ERRA_FX_PLUGIN)
+         list(APPEND ERRA_FX_FORMATS VST)
+     endif()
+ 
++    set(ERRA_FX_MAC_ARGS)
++    if(APPLE)
++        set(ERRA_FX_MAC_ARGS MICROPHONE_PERMISSION_ENABLED TRUE
++            MICROPHONE_PERMISSION_TEXT "ErraSynth FX processes the audio input you select.")
++    endif()
+     juce_add_plugin(ErraSynthFX
++        ${ERRA_FX_MAC_ARGS}
+         PRODUCT_NAME                "ErraSynth FX"
+         COMPANY_NAME                "Erraticer"
+         BUNDLE_ID                   "com.erraticer.errasynthfx"
+@@ -1321,6 +1343,9 @@ if(ERRA_FX_PLUGIN)
+         AU_MAIN_TYPE                kAudioUnitType_Effect
+         ICON_BIG                    "${CMAKE_CURRENT_SOURCE_DIR}/resources/branding/ErraSynth.png")
+ 
++    if(APPLE)
++        add_dependencies(ErraSynthFX ErraSynthAgentDocs)
++    endif()
+     target_sources(ErraSynthFX PRIVATE
+         ${ERRA_APP_SOURCES}
+         # common/synth_gui_interface.cpp (inside ErraFxEngine) builds
+@@ -1448,6 +1473,10 @@ function(erra_processor_probe name source)
+ endfunction()
+ erra_processor_probe(ErraReliabilityTest tools/reliability_test.cpp)
+ erra_processor_probe(ErraOfflineProbe tools/offline_probe.cpp)
++if(APPLE)
++    erra_processor_probe(ErraPresetAssetsProbe tools/preset_assets_test.cpp)
++    erra_processor_probe(ErraFactoryProbe tools/factory_module_probe.cpp)
++endif()
+ erra_processor_probe(ErraAudioBenchmark tools/audio_benchmark.cpp)
+ erra_processor_probe(ErraFrameProbe tools/frame_probe.cpp)
+ # Compile a reference oscillator directly into the comparison probe. The linker
+diff --git a/Source/ControlServer_Diagnostics.cpp b/Source/ControlServer_Diagnostics.cpp
+index f0fcfbb..b781241 100644
+--- a/Source/ControlServer_Diagnostics.cpp
++++ b/Source/ControlServer_Diagnostics.cpp
+@@ -77,7 +77,11 @@ namespace
+         o.includeImportTrace   = opts.value ("includeImportTrace", o.includeImportTrace);
+         o.includeSettings      = opts.value ("includeSettings", o.includeSettings);
+         o.redactSecrets        = opts.value ("redactSecrets", o.redactSecrets);
++#if JUCE_MAC
++        o.includeInstanceCards = false; // Local discovery files contain credentials.
++#else
+         o.includeInstanceCards = opts.value ("includeInstanceCards", o.includeInstanceCards);
++#endif
+         o.importTraceTailKb    = opts.value ("importTraceTailKb", o.importTraceTailKb);
+ 
+         o.logsPerFamily     = juce::jlimit (0, kMaxLogsPerFamily, o.logsPerFamily);
+diff --git a/Source/MacContentPaths.h b/Source/MacContentPaths.h
+new file mode 100644
+index 0000000..6eb24fa
+--- /dev/null
++++ b/Source/MacContentPaths.h
+@@ -0,0 +1,52 @@
++#pragma once
++
++#include <filesystem>
++#include <string>
++
++// Content and generated audio are user data. A bundle is never a destination,
++// including when an existing parent is a symbolic link into one.
++namespace erraMac
++{
++    inline bool outsideBundle (const std::filesystem::path& path)
++    {
++        if (! path.is_absolute()) return false;
++        const auto allowed = [] (const std::filesystem::path& candidate)
++        {
++            for (const auto& part : candidate)
++            {
++                auto ext = part.extension().string();
++                for (auto& ch : ext)
++                    if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
++                if (ext == ".app" || ext == ".component" || ext == ".vst3" || ext == ".bundle")
++                    return false;
++            }
++            return true;
++        };
++        std::error_code error;
++        auto resolved = std::filesystem::weakly_canonical (path, error);
++        return ! error && allowed (path) && allowed (resolved);
++    }
++
++    inline bool absolute (const juce::String& s)
++    {
++        return s.startsWithChar ('/') || s.startsWith ("~/");
++    }
++
++    inline bool accepts (const juce::File& f)
++    {
++        return outsideBundle (std::filesystem::u8path (f.getFullPathName().toStdString()));
++    }
++
++    inline bool selectable (const juce::File& f, bool allowNewFolder)
++    {
++        if (! accepts (f)) return false;
++        if (f.exists()) return f.isDirectory() && f.hasReadAccess() && f.hasWriteAccess();
++        const auto parent = f.getParentDirectory();
++        return allowNewFolder && parent.isDirectory() && parent.hasReadAccess() && parent.hasWriteAccess();
++    }
++
++    inline bool matches (const juce::String& input, const juce::File& f)
++    {
++        return absolute (input) && juce::File (input) == f;
++    }
++}
+diff --git a/Source/PluginProcessor.cpp b/Source/PluginProcessor.cpp
+index 3dec6c0..a894be0 100644
+--- a/Source/PluginProcessor.cpp
++++ b/Source/PluginProcessor.cpp
+@@ -1,4 +1,7 @@
+ #include "PluginProcessor.h"
++#if JUCE_MAC
++ #include "MacContentPaths.h"
++#endif
+ #include "Audio/AudioAnalyzer.h"
+ #include "ErraTrace.h"
+ #include "PluginEditor.h"
+@@ -2626,12 +2629,17 @@ const juce::File& ErraSynthAudioProcessor::serumPresetsDir()
+             candidates.add(juce::String::fromUTF8(env));
+     candidates.add(juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
+                        .getChildFile("Xfer").getChildFile("Serum Presets").getFullPathName());
++#if JUCE_WINDOWS
+     candidates.add("D:/BaiduNetdiskDownload/Serum Presets/Serum Presets");
++#endif
+ 
+     static juce::File dir;
+     static juce::String resolved;
+     for (const auto& c : candidates)
+     {
++#if JUCE_MAC
++        if (! erraMac::absolute (c)) continue;
++#endif
+         const juce::File f(c);
+         if (f.getChildFile("Tables").isDirectory() || f.getChildFile("Noises").isDirectory())
+         {
+@@ -2666,6 +2674,9 @@ const juce::File& ErraSynthAudioProcessor::serum2PresetsDir()
+     static juce::String resolved;
+     for (const auto& c : candidates)
+     {
++#if JUCE_MAC
++        if (! erraMac::absolute (c)) continue;
++#endif
+         const juce::File f(c);
+         if (f.getChildFile("Tables").isDirectory())
+         {
+@@ -2698,6 +2709,9 @@ const juce::File& ErraSynthAudioProcessor::vitalPresetsDir()
+             if (*env != 0)
+                 want = juce::String::fromUTF8(env);
+     }
++#if JUCE_MAC
++    if (! erraMac::absolute (want)) want.clear();
++#endif
+     if (want.isEmpty())
+         want = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
+                    .getChildFile("Vital").getFullPathName();
+@@ -2753,6 +2767,10 @@ const juce::File& ErraSynthAudioProcessor::erraSynthContentDir()
+     // plugin with a broken content root is a plugin whose wavetable browser is
+     // empty, and "your typo is not in force" is a better answer than that. SETTINGS
+     // reports which of the two is in use.
++#if JUCE_MAC
++    if (! erraMac::absolute (want) || ! erraMac::accepts (juce::File (want)))
++        want = fallback;
++#endif
+     juce::File candidate (want);
+     if (! candidate.isDirectory() && ! candidate.getParentDirectory().isDirectory())
+         candidate = juce::File (fallback);
+@@ -2768,7 +2786,11 @@ const juce::File& ErraSynthAudioProcessor::erraSynthContentDir()
+         // A sandboxed host can refuse even a folder whose parent exists, and
+         // letting the sub-folders' createDirectory() run would rebuild the chain
+         // this guard just declined to build.
+-        if (dir.isDirectory())
++        if (dir.isDirectory()
++#if JUCE_MAC
++            && dir.hasWriteAccess()
++#endif
++           )
+         {
+             for (const char* sub : { "Presets", "Wavetables", "Samples", "Skins", "Modules", "Mascots" })
+             {
+@@ -2924,15 +2946,13 @@ const juce::File& ErraSynthAudioProcessor::erraSynthFactoryModulesDir()
+         // address used as on Windows - this function's own.
+         //
+         // Inside a VST3 bundle that file is Contents/MacOS/ErraSynth, so the
+-        // Modules folder resolves to Contents/MacOS/Modules: the binary's
+-        // neighbour, which is exactly what the Windows branch above finds and
+-        // what pack-release.sh has to copy the factory modules into.
++        // factory data belongs in Contents/Resources/Modules across formats.
+         Dl_info info {};
+         if (::dladdr (reinterpret_cast<const void*> (&erraSynthFactoryModulesDir), &info) != 0
+             && info.dli_fname != nullptr)
+-            return juce::File (juce::String (info.dli_fname))
+-                       .getParentDirectory()
+-                       .getChildFile ("Modules");
++            return juce::File (juce::String::fromUTF8 (info.dli_fname))
++                       .getParentDirectory().getParentDirectory()
++                       .getChildFile ("Resources").getChildFile ("Modules");
+ #endif
+         return juce::File();
+     }();
+@@ -2975,14 +2995,13 @@ const juce::File& ErraSynthAudioProcessor::erraSynthFactoryMascotsDir()
+         }
+ #elif JUCE_MAC
+         // Inside a VST3 bundle that file is Contents/MacOS/ErraSynth, so this
+-        // resolves to Contents/MacOS/mascots - the binary's neighbour, which is
+-        // what the Windows branch finds and what pack-release.sh copies into.
++        // resolves to Contents/Resources/mascots across formats.
+         Dl_info info {};
+         if (::dladdr (reinterpret_cast<const void*> (&erraSynthFactoryMascotsDir), &info) != 0
+             && info.dli_fname != nullptr)
+-            return juce::File (juce::String (info.dli_fname))
+-                       .getParentDirectory()
+-                       .getChildFile ("mascots");
++            return juce::File (juce::String::fromUTF8 (info.dli_fname))
++                       .getParentDirectory().getParentDirectory()
++                       .getChildFile ("Resources").getChildFile ("mascots");
+ #endif
+         return juce::File();
+     }();
+@@ -4258,7 +4277,11 @@ const juce::File& ErraSynthAudioProcessor::generatedAudioDir()
+ 
+     juce::File want;
+     const juce::String typed = osui::UiSettings::get().generatedDir().trim();
+-    if (typed.isNotEmpty())
++    if (typed.isNotEmpty()
++#if JUCE_MAC
++        && erraMac::absolute (typed) && erraMac::accepts (juce::File (typed))
++#endif
++       )
+     {
+         const juce::File candidate (typed);
+         if (candidate.isDirectory() || candidate.getParentDirectory().isDirectory())
+diff --git a/Source/Transcribe/BasicPitch.cpp b/Source/Transcribe/BasicPitch.cpp
+index 1d3fbad..312edc2 100644
+--- a/Source/Transcribe/BasicPitch.cpp
++++ b/Source/Transcribe/BasicPitch.cpp
+@@ -56,6 +56,12 @@ int frameCountFor (size_t numSamples)
+ 
+ bool runBasicPitch (const std::vector<float>& audio, Posteriorgram& out, std::string& error)
+ {
++#if defined(ERRA_NO_BASIC_PITCH)
++    (void) audio;
++    out = {};
++    error = "Audio-to-MIDI transcription is unavailable. This macOS build does not include the ONNX runtime or Basic Pitch model.";
++    return false;
++#else
+     OrtSession& session = basicPitchSession();
+ 
+     if (! session.isOpen())
+@@ -149,6 +155,7 @@ bool runBasicPitch (const std::vector<float>& audio, Posteriorgram& out, std::st
+     }
+ 
+     return true;
++#endif
+ }
+ 
+ } // namespace ostr
+diff --git a/Source/ui/AgentPanel.h b/Source/ui/AgentPanel.h
+index f664d29..596fad5 100644
+--- a/Source/ui/AgentPanel.h
++++ b/Source/ui/AgentPanel.h
+@@ -6,6 +6,53 @@
+ 
+ namespace osui
+ {
++#if JUCE_MAC
++// This build includes the local control endpoint, not a desktop bridge.
++class AgentPanel final : public juce::Component
++{
++public:
++    explicit AgentPanel (ControlServer* server)
++    {
++        setOpaque (true);
++        addAndMakeVisible (back_);
++        back_.onClick = [this] { setVisible (false); };
++        addAndMakeVisible (guide_);
++        guide_.setMultiLine (true, true);
++        guide_.setReadOnly (true);
++        guide_.setFont (osui::labelFont (15.f));
++        guide_.setColour (juce::TextEditor::backgroundColourId, osui::kFieldBg);
++        guide_.setColour (juce::TextEditor::textColourId, osui::kBodyText);
++        const auto port = server ? server->getPort() : 0;
++        juce::String text ("EXTERNAL AGENT   /   macOS\n\n");
++        if (port > 0)
++            text << "Local control   127.0.0.1:" << port << "\n";
++        else
++            text << "Local control is offline. Check the control port in Settings.\n";
++        text << "\nThis test build has no packaged bridge. For the Python tools, open Terminal in "
++                "the ErraSynth source folder containing tools/. Run\n\n"
++                "python3 -B tools/errasynth.py instances\n\n"
++                "Match the port to this window before choosing an instance. Restarting may change it. "
++                "A sandboxed host can keep discovery files in its own container. "
++                "If the list is empty, try Standalone under the same account.\n\n"
++                "For an MCP host, use python3 with the absolute path to tools/errasynth_mcp.py as one argument. "
++                "The host starts it over stdio. Keep instance files and credentials private.";
++        guide_.setText (text, false);
++        guide_.setCaretPosition (0);
++    }
++
++    void paint (juce::Graphics& g) override { g.fillAll (osui::kPageBg); }
++    void resized() override
++    {
++        auto box = getLocalBounds().reduced (20);
++        back_.setBounds (box.removeFromTop (30).removeFromRight (110));
++        box.removeFromTop (10);
++        guide_.setBounds (box);
++    }
++private:
++    juce::TextButton back_ { "BACK" };
++    juce::TextEditor guide_;
++};
++#else
+ // A stdio server starts on demand in the MCP host. Only the explicit
+ // connection test starts a short-lived child from the synth.
+ class AgentPanel final : public juce::Component, private juce::Timer
+@@ -262,4 +309,5 @@ private:
+     juce::ChildProcess check_;
+     std::unique_ptr<juce::FileChooser> chooser_;
+ };
++#endif
+ }
+diff --git a/Source/ui/AiPage.h b/Source/ui/AiPage.h
+index 4a2f90f..ab9ae9e 100644
+--- a/Source/ui/AiPage.h
++++ b/Source/ui/AiPage.h
+@@ -10,7 +10,7 @@
+ #include <juce_animation/juce_animation.h>
+ 
+ #include "../ControlServer.h"
+-#if JUCE_WINDOWS
++#if JUCE_WINDOWS || JUCE_MAC
+ #include "AgentPanel.h"
+ #endif
+ #include "../FxBridge.h"
+@@ -1783,7 +1783,7 @@ private:
+         // button keeps the whole row as its click target.
+         void mouseDown (const juce::MouseEvent& e) override
+         {
+-            if (e.mods.isRightButtonDown())
++            if (e.mods.isPopupMenu())
+             {
+                 showCopyMenu();
+                 return;
+@@ -2769,7 +2769,7 @@ public:
+     {
+         buildTools();
+ 
+-       #if JUCE_WINDOWS
++       #if JUCE_WINDOWS || JUCE_MAC
+         for (auto* b : { &inside_, &outside_ })
+         {
+             addAndMakeVisible (*b);
+@@ -2779,7 +2779,11 @@ public:
+         inside_.onClick = [this] { setSettingsOpen (true); };
+         inside_.setTooltip ("Use your own API endpoint, model and key to chat in ErraSynth");
+         outside_.onClick = [this] { openAgent(); };
++#if JUCE_MAC
++        outside_.setTooltip ("View this instance and the Python connection guide.");
++#else
+         outside_.setTooltip ("Copy a prompt for your desktop agent or connect an MCP host. No API key here.");
++#endif
+        #endif
+ 
+         addAndMakeVisible (status_);
+@@ -3416,7 +3420,7 @@ public:
+     // folded line both toggle it, and each has to leave the other agreeing. The
+     // caret owns the toggle state - it is what the caret is painted from - so it
+     // is set here rather than in two click handlers that could drift apart.
+-   #if JUCE_WINDOWS
++   #if JUCE_WINDOWS || JUCE_MAC
+     void openAgent()
+     {
+         if (! external_)
+@@ -4192,7 +4196,7 @@ public:
+     {
+         auto r = getLocalBounds().reduced (osui::metrics::kPageEdgeX);
+ 
+-       #if JUCE_WINDOWS
++       #if JUCE_WINDOWS || JUCE_MAC
+         auto routes = r.removeFromTop (34);
+         inside_.setBounds (routes.removeFromLeft (routes.getWidth() / 2).reduced (3, 0));
+         outside_.setBounds (routes.reduced (3, 0));
+@@ -4725,8 +4729,12 @@ private:
+                           "another person would need: what it is, which three decisions "
+                           "make it work, and which knobs to turn for a variant. A preset "
+                           "saved without a note is a number nobody can borrow from.",
++#if JUCE_MAC
++                  Json { { "path", pStr ("absolute POSIX path to a writable .errasynth file in the chosen preset folder") },
++#else
+                   Json { { "path", pStr ("absolute path, e.g. "
+                                          "C:/Users/me/Documents/ErraSynth/Presets/My Patch.errasynth") },
++#endif
+                          { "note", pStr ("what this sound is for and why it works, in a few "
+                                          "lines; stored as the preset's comments and read "
+                                          "back by preset_read/list. Not available on .fxp "
+@@ -7256,9 +7264,13 @@ private:
+ 
+     // The disclosure for the connection rows and the line shown in their place
+     // when they are folded away.
+-   #if JUCE_WINDOWS
++   #if JUCE_WINDOWS || JUCE_MAC
+     juce::TextButton inside_ { "CHAT IN ERRASYNTH    /    Set up your API" };
++#if JUCE_MAC
++    juce::TextButton outside_ { "EXTERNAL AGENT    /    macOS setup" };
++#else
+     juce::TextButton outside_ { "EXTERNAL AGENT    /    Copy prompt or connect MCP" };
++#endif
+     std::unique_ptr<AgentPanel> external_;
+    #endif
+     FoldCaret settingsFold_;
+diff --git a/Source/ui/Diagnostics.h b/Source/ui/Diagnostics.h
+index 2d568d2..616976c 100644
+--- a/Source/ui/Diagnostics.h
++++ b/Source/ui/Diagnostics.h
+@@ -553,12 +553,16 @@ namespace diagnostics
+     //  Where JUCE keeps the editor preferences. Note that this is NOT the same
+     //  folder as logDirectory() on every platform - on Windows both happen to be
+     //  %APPDATA%\ErraSynth, on macOS the logs live under ~/Library/Logs and this
+-    //  under Application Support - so the two are asked for separately and only
++    //  under Library/ErraSynth - so the two are asked for separately and only
+     //  the README treats them as one pile.
+     inline juce::File settingsFile()
+     {
++       #if JUCE_MAC
++        return UiSettings::file();
++       #else
+         return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                    .getChildFile ("ErraSynth").getChildFile ("settings.json");
++       #endif
+     }
+ 
+     //  The name the settings file is stored under, which is also the promise the
+@@ -678,10 +682,14 @@ namespace diagnostics
+           << "        花了时间。这一条比任何栈猜测都硬 —— 它点名的是我们的代码，而不是" << juce::newLine
+           << "        一个符号可能已经变了的地址。文件名里的 pid 就是那次实例的进程号。" << juce::newLine
+           << "      设 ERRA_SHUTDOWN_TRACE=0 可关闭。" << juce::newLine
++#if JUCE_MAC
++          << "      若宿主无响应，请在活动监视器中对宿主进程取样。" << juce::newLine
++#else
+           << "  shutdown_stall_<pid>.log" << juce::newLine
+           << "      看门狗写的：某一步超过 3 秒没返回时才生成。它给每个线程测两次 CPU" << juce::newLine
+           << "      （间隔 1 秒），用差值区分「空转烧核」（SPINNING）和「等锁」（BLOCKED）。" << juce::newLine
+           << "      Windows 只说 HangType=Cross-thread，缺的就是这一半。" << juce::newLine
++#endif
+           << "  drag_trace_<pid>.log" << juce::newLine
+           << "      调制拖拽的轨迹，含每个 chip 的屏幕矩形。要设 ERRA_SYNTH_TRACE_DRAG=1" << juce::newLine
+           << "      才会有；没有这个环境变量时文件夹里是空的，不是坏了。" << juce::newLine
+@@ -692,6 +700,12 @@ namespace diagnostics
+           << "其他常见位置（不在这个包里）" << juce::newLine
+           << "----------------------------" << juce::newLine
+           << "  " << where << juce::newLine
++#if JUCE_MAC
++          << "      这里是退出日志目录。导入日志与设置保存在用户 Library 下的 ErraSynth 目录。" << juce::newLine
++          << "      instances 目录包含本机连接信息，请勿分享。" << juce::newLine
++          << "      在控制台中查找应用或宿主的崩溃报告。预设路径请查看设置中的内容文件夹。" << juce::newLine << juce::newLine
++
++#else
+           << "      上面这些日志和 settings.json 的所在，也就是本包 logs/ 的来源。" << juce::newLine
+           << "  " << where << "\\instances\\" << juce::newLine
+           << "      每个正在运行的实例一张 <pid>.json 卡片（端口、预设名、控制数）。" << juce::newLine
+@@ -706,16 +720,22 @@ namespace diagnostics
+           << "      Windows 自己的崩溃转储。" << juce::newLine
+           << "  %USERPROFILE%\\Documents\\ErraSynth\\Presets\\" << juce::newLine
+           << "      出厂预设第一次运行时被写到这里。" << juce::newLine << juce::newLine
++#endif
+ 
+           << "没有包含什么，为什么" << juce::newLine
+           << "--------------------" << juce::newLine
+           << settingsExclusion
++#if JUCE_MAC
++          << "  · 只包含选中的日志和设置。实例卡、活动监视器取样及系统崩溃报告不随包导出。" << juce::newLine
++          << "  · 请在分享前检查用户名、文件路径和设置中的敏感信息。" << juce::newLine << juce::newLine
++#else
+           << "  · ErraSynth.settings、hang_captures/、CrashDumps/ 体积大或含环境信息，" << juce::newLine
+           << "    没有自动收进来。开发者明确要的时候再单独给。" << juce::newLine
+           << "  · 日志只收了每类最新的一小批。SUMMARY.txt 里写了文件夹里实际还有多少，" << juce::newLine
+           << "    两者对不上是正常的。" << juce::newLine
+           << "  · 每个运行的实例还会写一张 instances/<pid>.json 卡片。它默认不收，因为" << juce::newLine
+           << "    它说的是这台机器怎么配的，而不是哪儿坏了。" << juce::newLine << juce::newLine
++#endif
+ 
+           << "怎么读 shutdown_trace 的 dt" << juce::newLine
+           << "---------------------------" << juce::newLine
+@@ -843,7 +863,12 @@ namespace diagnostics
+         Plan p;
+         p.logDir = logDirectory();
+ 
++       #if JUCE_MAC
++        // Preferences and the import trace may exist before the first shutdown.
++        if (p.logDir == juce::File())
++       #else
+         if (! p.logDir.isDirectory())
++       #endif
+         {
+             // Still a plan - the report is worth having on a machine whose log
+             // folder does not exist yet, which is exactly the machine where
+@@ -904,7 +929,13 @@ namespace diagnostics
+             p.families.push_back (st);
+         }
+ 
++#if JUCE_MAC
++        const auto appData = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
++                                 .getChildFile ("ErraSynth");
++        const juce::File crumb = appData.getChildFile ("import_trace.log");
++#else
+         const juce::File crumb = p.logDir.getChildFile ("import_trace.log");
++#endif
+         p.importTraceFound = crumb.existsAsFile();
+         p.importTraceBytes = p.importTraceFound ? crumb.getSize() : 0;
+ 
+@@ -934,6 +965,7 @@ namespace diagnostics
+             p.totalBytes += e.bytes;
+         }
+ 
++#if ! JUCE_MAC
+         if (opt.includeInstanceCards)
+         {
+             const juce::File cards = p.logDir.getChildFile ("instances");
+@@ -952,8 +984,13 @@ namespace diagnostics
+             }
+         }
+ 
++#endif
+         p.hangCaptures = countChildrenIn (p.logDir, "hang_captures", "*", juce::File::findDirectories);
++#if JUCE_MAC
++        p.instanceCardsInFolder = countChildrenIn (appData, "instances", "*.json", juce::File::findFiles);
++#else
+         p.instanceCardsInFolder = countChildrenIn (p.logDir, "instances", "*.json", juce::File::findFiles);
++#endif
+         p.archivedTraces = countChildrenIn (p.logDir, "_trace_bak", "*.log", juce::File::findFiles);
+ 
+         if (opt.includeSettings)
+diff --git a/Source/ui/ErraSynthEditor.cpp b/Source/ui/ErraSynthEditor.cpp
+index 3d93992..c0e5fec 100644
+--- a/Source/ui/ErraSynthEditor.cpp
++++ b/Source/ui/ErraSynthEditor.cpp
+@@ -1,5 +1,8 @@
+ #include "ErraSynthEditor.h"
+-#if JUCE_WINDOWS
++#if JUCE_MAC
++#include "../MacContentPaths.h"
++#endif
++#if JUCE_WINDOWS || JUCE_MAC
+ #include "AgentPanel.h"
+ #endif
+ #include "../ErraTrace.h"           // which teardown step froze the host
+@@ -1728,8 +1731,16 @@ namespace osui
+         //  20 Hz, so the buttons settle within a frame either way.
+         undo_.onClick = [this] { proc_.undo(); };
+         redo_.onClick = [this] { proc_.redo(); };
++#if JUCE_MAC
++        undo_.setTooltip ("Undo (Cmd+Z)");
++#else
+         undo_.setTooltip ("Undo (Ctrl+Z)");
++#endif
++#if JUCE_MAC
++        redo_.setTooltip ("Redo (Cmd+Shift+Z)");
++#else
+         redo_.setTooltip ("Redo (Ctrl+Shift+Z or Ctrl+Y)");
++#endif
+         addAndMakeVisible (undo_);
+         addAndMakeVisible (redo_);
+ 
+@@ -3008,11 +3019,13 @@ namespace osui
+         serum2Dir_.setText (osui::UiSettings::get().serum2Dir(), juce::dontSendNotification);
+         contentDir_.setText (osui::UiSettings::get().contentDir(), juce::dontSendNotification);
+         generatedDir_.setText (osui::UiSettings::get().generatedDir(), juce::dontSendNotification);
++#if ! JUCE_MAC
+         vitalDir_.onTextChange = [this] { osui::UiSettings::get().setVitalDir (vitalDir_.getText().trim()); };
+         serumDir_.onTextChange = [this] { osui::UiSettings::get().setSerumDir (serumDir_.getText().trim()); };
+         serum2Dir_.onTextChange = [this] { osui::UiSettings::get().setSerum2Dir (serum2Dir_.getText().trim()); };
+         contentDir_.onTextChange = [this] { osui::UiSettings::get().setContentDir (contentDir_.getText().trim()); };
+         generatedDir_.onTextChange = [this] { osui::UiSettings::get().setGeneratedDir (generatedDir_.getText().trim()); };
++#endif
+ 
+         //  The audition switch. On by default, and the default is the point: a
+         //  page that can play what it built is the whole difference between this
+@@ -3069,7 +3082,19 @@ namespace osui
+                                   juce::dontSendNotification);
+         addAndMakeVisible (aiDeepThinkNote_);
+ 
+-        for (auto* st : { &vitalState_, &serumState_, &serum2State_, &contentState_ })
++       #if JUCE_MAC
++        addAndMakeVisible (pickContent_);
++        addAndMakeVisible (pickGenerated_);
++        pickContent_.onClick = [this] { chooseMacFolder (false); };
++        pickGenerated_.onClick = [this] { chooseMacFolder (true); };
++        contentDir_.setTooltip ("Choose a writable folder outside the application or plug-in. Clear to restore the default.");
++        generatedDir_.setTooltip ("Choose a writable folder for rendered audio. Clear to use the content folder.");
++       #endif
++        for (auto* st : { &vitalState_, &serumState_, &serum2State_, &contentState_
++                        #if JUCE_MAC
++                          , &generatedState_
++                        #endif
++                        })
+         {
+             st->setFont (osui::labelFont (10.5f));
+             st->setJustificationType (juce::Justification::centredLeft);
+@@ -3081,8 +3106,35 @@ namespace osui
+         // onTextChange would run a ~750 ms walk per character typed.
+         auto wireVerdict = [this] (juce::TextEditor& ed)
+         {
++           #if JUCE_MAC
++            auto commit = [this, field = &ed] {
++                auto& settings = osui::UiSettings::get();
++                const auto text = field->getText().trim();
++                if (field == &contentDir_ || field == &generatedDir_)
++                {
++                    if (text.isNotEmpty() && (! erraMac::absolute (text)
++                        || ! erraMac::selectable (juce::File (text), true)))
++                    {
++                        updateLibraryState();
++                        return;
++                    }
++                    if (field == &contentDir_) settings.setContentDir (text);
++                    else settings.setGeneratedDir (text);
++                }
++                else if (text.isEmpty() || erraMac::absolute (text))
++                {
++                    if (field == &vitalDir_) settings.setVitalDir (text);
++                    if (field == &serumDir_) settings.setSerumDir (text);
++                    if (field == &serum2Dir_) settings.setSerum2Dir (text);
++                }
++                updateLibraryState();
++            };
++            ed.onReturnKey = commit;
++            ed.onFocusLost = commit;
++           #else
+             ed.onReturnKey = [this] { updateLibraryState(); };
+             ed.onFocusLost = [this] { updateLibraryState(); };
++           #endif
+         };
+         wireVerdict (vitalDir_);
+         wireVerdict (serumDir_);
+@@ -3123,7 +3175,11 @@ namespace osui
+         // Read-only rather than a Label so the path can be selected and copied;
+         // it is what a user needs when the button below somehow does not do it
+         // for them.
++#if JUCE_MAC
++        logDir_.setTooltip ("Shutdown logs. Settings are stored separately in Library/ErraSynth.");
++#else
+         logDir_.setTooltip ("where the traces and the settings live - selectable, so it can be copied");
++#endif
+         addAndMakeVisible (logDir_);
+ 
+         diagState_.setFont (osui::labelFont (10.0f));
+@@ -3184,7 +3240,11 @@ namespace osui
+         //  out of the row, SAVE BUNDLE is what the row is for. Three identical
+         //  grey slabs said neither. The weight is resolved in refreshSkinColours().
+         saveDiag_.getProperties().set ("primary", true);
++#if JUCE_MAC
++        openLogs_.setTooltip ("Show the log folder in Finder");
++#else
+         openLogs_.setTooltip ("open the log folder in Explorer / Finder");
++#endif
+         saveDiag_.setTooltip ("write a zip with this build's version and the most recent logs");
+ 
+         openLogs_.onClick = [this]
+@@ -3205,7 +3265,7 @@ namespace osui
+         // SAVE BUNDLE opens the preview rather than a file chooser: what would go
+         // into the archive is the thing that has to be agreed to before the file
+         // naming, not after it.
+-       #if JUCE_WINDOWS
++       #if JUCE_WINDOWS || JUCE_MAC
+         agentButton_.onClick = [this] {
+             agentPanel_ = std::make_unique<AgentPanel> (proc_.getControlServer());
+             agentPanel_->setBounds (card_.reduced (2));
+@@ -3268,7 +3328,12 @@ namespace osui
+         importTrace_.setToggleState (true, juce::dontSendNotification);
+         importTrace_.setTooltip ("the preset/wavetable import breadcrumb, last 512 KB");
+         instanceCards_.setToggleState (false, juce::dontSendNotification);
++#if JUCE_MAC
++        instanceCards_.setEnabled (false);
++        instanceCards_.setTooltip ("Instance files contain local credentials and are excluded on macOS.");
++#else
+         instanceCards_.setTooltip ("one small json per running instance: port, preset, control count");
++#endif
+ 
+         for (auto* t : { &redact_, &importTrace_, &instanceCards_ })
+         {
+@@ -3706,6 +3771,35 @@ namespace osui
+         });
+     }
+ 
++   #if JUCE_MAC
++    void SettingsOverlay::chooseMacFolder (bool generated)
++    {
++        const auto home = juce::File::getSpecialLocation (juce::File::userHomeDirectory);
++        folderChooser_ = std::make_unique<juce::FileChooser> (
++            generated ? "Choose a folder for rendered audio" : "Choose an ErraSynth content folder",
++            home, juce::String(), true);
++        folderChooser_->launchAsync (juce::FileBrowserComponent::openMode
++                                    | juce::FileBrowserComponent::canSelectDirectories,
++            [safe = juce::Component::SafePointer<SettingsOverlay> (this), generated] (const juce::FileChooser& fc)
++            {
++                if (safe == nullptr) return;
++                const auto folder = fc.getResult();
++                if (folder == juce::File()) return;
++                auto& field = generated ? safe->generatedDir_ : safe->contentDir_;
++                if (! erraMac::selectable (folder, false))
++                {
++                    auto& state = generated ? safe->generatedState_ : safe->contentState_;
++                    state.setText ("no access", juce::dontSendNotification);
++                    state.setTooltip ("Choose a writable folder outside an app or plug-in. The previous location is unchanged.");
++                    ostheme::skinColour (state, juce::Label::textColourId, osui::kDanger);
++                    return;
++                }
++                field.setText (folder.getFullPathName(), juce::dontSendNotification);
++                field.onReturnKey();
++            });
++    }
++   #endif
++
+     void SettingsOverlay::updateLibraryState()
+     {
+         const auto roots = ErraSynthAudioProcessor::presetRoots();
+@@ -3715,11 +3809,19 @@ namespace osui
+                                            const juce::File& resolved,
+                                            juce::Label& label)
+         {
++#if JUCE_MAC
++            if (typed.isNotEmpty() && ! erraMac::matches (typed, resolved))
++#else
+             if (typed.isNotEmpty() && juce::File (typed) != resolved)
++#endif
+             {
+                 label.setText ("not found", juce::dontSendNotification);
+                 ostheme::skinColour (label, juce::Label::textColourId, osui::kDanger);
++#if JUCE_MAC
++                label.setTooltip ("Enter an absolute path to an accessible library folder.");
++#else
+                 label.setTooltip ("this path did not resolve, so the default folder is in use");
++#endif
+                 return;
+             }
+ 
+@@ -3770,7 +3872,11 @@ namespace osui
+             const juce::String typed = contentDir_.getText().trim();
+             const juce::File root = ErraSynthAudioProcessor::erraSynthContentDir();
+ 
++#if JUCE_MAC
++            if (typed.isNotEmpty() && ! erraMac::matches (typed, root))
++#else
+             if (typed.isNotEmpty() && juce::File (typed) != root)
++#endif
+             {
+                 // Typed, and not the one in force: the resolver fell back to the
+                 // default rather than build a chain that does not exist.  A count
+@@ -3778,14 +3884,30 @@ namespace osui
+                 // mistake the three rows above exist to catch.
+                 contentState_.setText ("not resolved", juce::dontSendNotification);
+                 ostheme::skinColour (contentState_, juce::Label::textColourId, osui::kDanger);
++#if JUCE_MAC
++                contentState_.setTooltip ("Use Choose for a writable folder outside the app or plug-in. Current folder: " + root.getFullPathName());
++#else
+                 contentState_.setTooltip ("this path could not be created; in use: "
+                                               + root.getFullPathName());
++#endif
++            }
++           #if JUCE_MAC
++            else if (root.isDirectory() && ! root.hasWriteAccess())
++            {
++                contentState_.setText ("read only", juce::dontSendNotification);
++                contentState_.setTooltip ("Choose a writable folder. A host may limit access to this location.");
++                ostheme::skinColour (contentState_, juce::Label::textColourId, osui::kDanger);
+             }
++           #endif
+             else if (! root.isDirectory())
+             {
+                 contentState_.setText ("no access", juce::dontSendNotification);
+                 ostheme::skinColour (contentState_, juce::Label::textColourId, osui::kDanger);
++#if JUCE_MAC
++                contentState_.setTooltip ("The host could not open this folder. Use Choose to select an accessible location.");
++#else
+                 contentState_.setTooltip ("this folder could not be created - a sandboxed host can refuse it; type the real path");
++#endif
+             }
+             else
+             {
+@@ -3813,18 +3935,38 @@ namespace osui
+             const juce::String typed = generatedDir_.getText().trim();
+             const juce::File inUse = ErraSynthAudioProcessor::generatedAudioDir();
+ 
++#if JUCE_MAC
++            if (typed.isNotEmpty() && ! erraMac::matches (typed, inUse))
++#else
+             if (typed.isNotEmpty() && juce::File (typed) != inUse)
++#endif
+             {
+                 generatedState_.setText ("not resolved", juce::dontSendNotification);
+                 ostheme::skinColour (generatedState_, juce::Label::textColourId, osui::kDanger);
++#if JUCE_MAC
++                generatedState_.setTooltip ("Use Choose for a writable folder outside the app or plug-in. Current folder: " + inUse.getFullPathName());
++#else
+                 generatedState_.setTooltip ("this path could not be created; takes are going to: "
+                                                 + inUse.getFullPathName());
++#endif
++            }
++           #if JUCE_MAC
++            else if (inUse.isDirectory() && ! inUse.hasWriteAccess())
++            {
++                generatedState_.setText ("read only", juce::dontSendNotification);
++                generatedState_.setTooltip ("Choose a writable folder. A host may limit access to this location.");
++                ostheme::skinColour (generatedState_, juce::Label::textColourId, osui::kDanger);
+             }
++           #endif
+             else if (! inUse.isDirectory())
+             {
+                 generatedState_.setText ("no access", juce::dontSendNotification);
+                 ostheme::skinColour (generatedState_, juce::Label::textColourId, osui::kDanger);
++#if JUCE_MAC
++                generatedState_.setTooltip ("The host could not open this folder. Use Choose to select an accessible location.");
++#else
+                 generatedState_.setTooltip ("this folder could not be created - a sandboxed host can refuse it; type a path that exists");
++#endif
+             }
+             else if (typed.isEmpty())
+             {
+@@ -4109,7 +4251,7 @@ namespace osui
+             portRow.removeFromLeft (Layout::gutter + Layout::blockGap);
+             controlPort_.setBounds (portRow.removeFromLeft (120));
+             portRow.removeFromLeft (Layout::blockGap);
+-           #if JUCE_WINDOWS
++           #if JUCE_WINDOWS || JUCE_MAC
+             agentButton_.setBounds (portRow.removeFromRight (110));
+            #endif
+             controlPortNote_.setBounds (portRow);
+@@ -4145,6 +4287,15 @@ namespace osui
+         {
+             tag.setBounds (row.removeFromLeft (Layout::gutter));
+             row.removeFromLeft (Layout::blockGap);
++           #if JUCE_MAC
++            if (&ed == &contentDir_ || &ed == &generatedDir_)
++            {
++                auto box = row.removeFromLeft (w);
++                (&ed == &contentDir_ ? pickContent_ : pickGenerated_).setBounds (box.removeFromRight (62));
++                ed.setBounds (box.withTrimmedRight (4));
++            }
++            else
++           #endif
+             ed.setBounds (row.removeFromLeft (w));
+             row.removeFromLeft (Layout::blockGap);
+             state.setBounds (row.removeFromLeft (Layout::verdict));
+@@ -4246,6 +4397,10 @@ namespace osui
+     void SettingsOverlay::setBundleMode (bool on)
+     {
+         bundleMode_ = on;
++       #if JUCE_MAC
++        pickContent_.setVisible (! on);
++        pickGenerated_.setVisible (! on);
++       #endif
+ 
+         for (auto* c : { (juce::Component*) &page_,        (juce::Component*) &libTitle_,
+                          (juce::Component*) &vitalTag_,    (juce::Component*) &serumTag_,
+@@ -8675,7 +8830,7 @@ void ErraSynthEditor::openStartupCard()
+     {
+         startupCard_ = std::make_unique<osui::StartupCard>();
+         startupCard_->onClose = [this] { closeStartupCard(); };
+-       #if JUCE_WINDOWS
++       #if JUCE_WINDOWS || JUCE_MAC
+         if (aiPage_ != nullptr)
+             startupCard_->onAgent = [this] {
+                 closeStartupCard();
+diff --git a/Source/ui/ErraSynthEditor.h b/Source/ui/ErraSynthEditor.h
+index 7a07b9f..7313716 100644
+--- a/Source/ui/ErraSynthEditor.h
++++ b/Source/ui/ErraSynthEditor.h
+@@ -1058,6 +1058,11 @@ namespace osui
+         juce::TextButton openLogs_ { "OPEN FOLDER" };
+         juce::TextButton saveDiag_ { "SAVE BUNDLE..." };
+         std::unique_ptr<juce::FileChooser> diagChooser_;
++       #if JUCE_MAC
++        juce::TextButton pickContent_ { "Choose" }, pickGenerated_ { "Choose" };
++        std::unique_ptr<juce::FileChooser> folderChooser_;
++        void chooseMacFolder (bool generated);
++       #endif
+ 
+         //  Lays out everything under the header, in flow order. resized() calls
+         //  it, and so does anything that changes the visible group: switching
+diff --git a/Source/ui/Facts.h b/Source/ui/Facts.h
+index 8aff26f..f0a0bbe 100644
+--- a/Source/ui/Facts.h
++++ b/Source/ui/Facts.h
+@@ -93,7 +93,11 @@ namespace facts
+                 utf8 ("在 ErraSynth 里，吉祥物 Bobo 和 Pip 都是磁盘上的图片文件夹；加第三个角色只需加一个文件夹，不用改代码、也不用等新版本，图片换了下次启动就换人，不用碰 C++ 也不用重新编译，社区自己也能加角色。"),
+                 utf8 ("在 ErraSynth 里，Glide 默认关闭（portamento time 为 -10）；force 关闭时，只在按住第一个键期间滑音。这个参数是 log2 秒刻度，每加 1 时值翻倍，-10 到 -9 就是 1 毫秒到 2 毫秒，推满一格滑音更长。"),
+                 utf8 ("在 ErraSynth 里，AI 页要用键盘必须先获得许可，开关在 SETTINGS；关掉后它仍能读 patch，只是不发声。许可管的是能不能按键，读参数和改参数从来不受它限制，可以先让它分析，再决定要不要放开键盘。"),
++#if JUCE_MAC
++                utf8 ("在 macOS 测试版中，请在设置里选择内容文件夹。应用和插件包内的文件会随更新替换，预设请保存在自己的文件夹。"),
++#else
+                 utf8 ("在 ErraSynth 里，目前只发布 Windows 版；macOS 能编译但不发布，Linux 未测试。所以落点只有 exe、VST3 和 VST 三种，没有 AU，也没有 Linux 的 .so，换平台不是移植一句话的事，宿主都得单独验。"),
++#endif
+                 utf8 ("在 ErraSynth 里，控制口对每个参数名接受三种拼写；拼错时返回 did you mean 提示，而不是空响应。下划线、空格和大小写都会被折掉，cut off 和 cut_off 是同一个名字，折完撞名时宁可报错也不猜。"),
+                 utf8 ("在 ErraSynth 里，滚轮在连续参数上走 1%、在整数参数上走一格，所以 TRANSPOSE 能停在中间值、做出微分音。拖拽是粗调，滚轮留给最后一位，停在半音之间，音高就不是十二平均律了，需要纯律时这是唯一能落地的旋钮。"),
+                 utf8 ("在 ErraSynth 里，Standalone 启动时不会自动打开 MIDI 输入，要到 SETTINGS 里选一个；这是故意的，机器上插着好几个控制器时，自动挑一个常常挑错，它会随插拔顺序变，你以为在弹 A 其实在弹 B。"),
+@@ -196,9 +200,13 @@ namespace facts
+             "In ErraSynth, the AI page needs permission before it can press keys; the switch is in "
+             "SETTINGS. Off, it can still read and change the patch - permission covers playing, and "
+             "nothing else.",
++#if JUCE_MAC
++            "On macOS, choose a content folder in Settings. Keep presets outside application and plug-in bundles so they survive updates.",
++#else
+             "In ErraSynth, this build ships for Windows only; macOS compiles but is not published, "
+             "and Linux is untested. So there are three artefacts - exe, VST3, VST - and no AU, and no "
+             "Linux build at all.",
++#endif
+             "In ErraSynth, the control port accepts three spellings of every name and answers a wrong "
+             "one with a did-you-mean hint. Underscores, spaces and case are folded away, and a fold "
+             "that collides is refused.",
+diff --git a/Source/ui/PianoRollPage.h b/Source/ui/PianoRollPage.h
+index ce9a303..5099a66 100644
+--- a/Source/ui/PianoRollPage.h
++++ b/Source/ui/PianoRollPage.h
+@@ -1393,7 +1393,11 @@ namespace osui
+         gridBtn_.setTooltip ("How long the pattern is and how far it swings");
+         gridBtn_.onClick = [this] { openDropMenu (3); };
+ 
++#if JUCE_MAC
++        snapBtn_.setTooltip ("Option-drag bypasses snap. Command-click adds a note to the selection. Control-click inspects it.");
++#else
+         snapBtn_.setTooltip ("Where notes land. Hold Alt while dragging to place free of the snap.");
++#endif
+         snapBtn_.onClick = [this] { openDropMenu (0); };
+ 
+         stampBtn_.setTooltip ("What a click places: a single note, or a whole chord");
+@@ -2847,6 +2851,15 @@ namespace osui
+         // That is what "erase under the hand" is, and it is why the marquee had
+         // to move to Ctrl: one button cannot be both, and a band is the less
+         // frequent of the two.
++#if JUCE_MAC
++        // Control-click inspects a note. Never treat it as a destructive drag.
++        if (e.mods.isCtrlDown())
++        {
++            drag_ = Drag::none;
++            if (at >= 0) owner_.openInspectorFor (errasynth::idOf (pat.notes[at]));
++            return;
++        }
++#endif
+         if (e.mods.isPopupMenu())
+         {
+             gestureBase_ = pat;
+@@ -2886,7 +2899,7 @@ namespace osui
+ 
+             // Ctrl adds to the selection and starts nothing: a toggle, not a
+             // gesture, so the band that follows a Ctrl press adds too.
+-            if (e.mods.isCtrlDown())
++            if (e.mods.isCommandDown())
+             {
+                 toggleSelected (errasynth::idOf (pat.notes[at]));
+                 drag_ = Drag::none;
+@@ -2952,7 +2965,7 @@ namespace osui
+         //  band is the one that can be asked for deliberately, so it is the one
+         //  that gets the modifier. Ctrl adds to what is already selected rather
+         //  than replacing it.
+-        if (e.mods.isCtrlDown())
++        if (e.mods.isCommandDown())
+         {
+             drag_ = Drag::marquee;
+             marquee_ = juce::Rectangle<int> (e.getPosition(), e.getPosition());
+@@ -3200,7 +3213,7 @@ namespace osui
+         // The row height used to be Ctrl+Shift here too. It is the grip at the
+         // right edge now: a modifier on a wheel is a thing somebody has to tell
+         // you about, and nobody had.
+-        if (e.mods.isCtrlDown())
++        if (e.mods.isCommandDown())
+         {
+             owner_.zoomCellWidth (wheel.deltaY > 0.0f ? 1 : -1, e.x);
+             return;
+diff --git a/Source/ui/StartupCard.cpp b/Source/ui/StartupCard.cpp
+index 5d9bbc1..9d16fba 100644
+--- a/Source/ui/StartupCard.cpp
++++ b/Source/ui/StartupCard.cpp
+@@ -19,7 +19,7 @@ StartupCard::StartupCard()
+ {
+     setInterceptsMouseClicks (true, true);
+ 
+-   #if JUCE_WINDOWS
++   #if JUCE_WINDOWS || JUCE_MAC
+     addAndMakeVisible (agent_);
+     agent_.onClick = [this] { if (onAgent) onAgent(); };
+    #endif
+@@ -165,7 +165,7 @@ void StartupCard::resized()
+     auto bottom = body.removeFromBottom (26);
+     continue_.setBounds (bottom.removeFromRight (96));
+     bottom.removeFromRight (16);
+-   #if JUCE_WINDOWS
++   #if JUCE_WINDOWS || JUCE_MAC
+     agent_.setVisible ((bool) onAgent);
+     if (onAgent)
+     {
 diff --git a/build-macos.sh b/build-macos.sh
+index 89c5453..39a4a21 100644
 --- a/build-macos.sh
 +++ b/build-macos.sh
 @@ -1,573 +1,37 @@
@@ -67,27 +1104,7 @@ diff --git a/build-macos.sh b/build-macos.sh
 -    # A hardcoded range silently drops options the next time one is added.
 -    awk 'NR>2 && /^#/ { sub(/^# ?/, ""); print; next } NR>2 { exit }' "${BASH_SOURCE[0]}"
 -    exit 0
-+cd "$(dirname "$0")"
-+if [ -f CMakeLists.txt ]; then cd ..; fi
-+root="$PWD"
-+mkdir -p "$root/runs"
-+run="$(mktemp -d "$root/runs/mac-XXXXXXXX")"
-+mkdir "$run/report"
-+finish() {
-+    rc=$?
-+    trap - EXIT
-+    printf 'exit=%s\n' "$rc" > "$run/report/status.txt"
-+    if [ ! -s "$run/report/summary.json" ]; then
-+        printf '{"schema":1,"result":"failed","failed_stage":"toolchain","reason":"No Python summary, see build.log","exit":%s}\n' "$rc" > "$run/report/summary.json"
-+    fi
-+    if tar -czf "$run/report.tar.gz" -C "$run" report; then
-+        echo "Local report (review paths before sharing): $run/report.tar.gz"
-+    else
-+        echo "Report archive failed; see $run/report/" >&2
-+        exit 1
-+    fi
-+    exit "$rc"
- }
+-}
 -
 -for arg in "$@"; do
 -    case "$arg" in
@@ -296,16 +1313,18 @@ diff --git a/build-macos.sh b/build-macos.sh
 -            printf '    note: no %s, using %s\n' "$(basename "$src")" "$(basename "$alt")"
 -            src="$alt"
 -        }
-+trap finish EXIT
-+(
-+    set -e
-+    uname -sm
-+    if [ "$(uname -s)" = Darwin ]; then
-+        sw_vers
-+        if ! command -v python3 >/dev/null; then echo 'Need Python 3.9+'; exit 2; fi
-+        py=python3
-+    else
-+        py=python
++cd "$(dirname "$0")"
++if [ -f CMakeLists.txt ]; then cd ..; fi
++root="$PWD"
++mkdir -p "$root/runs"
++run="$(mktemp -d "$root/runs/mac-XXXXXXXX")"
++mkdir "$run/report"
++finish() {
++    rc=$?
++    trap - EXIT
++    printf 'exit=%s\n' "$rc" > "$run/report/status.txt"
++    if [ ! -s "$run/report/summary.json" ]; then
++        printf '{"schema":1,"result":"failed","failed_stage":"toolchain","reason":"No Python summary, see build.log","exit":%s}\n' "$rc" > "$run/report/summary.json"
      fi
 -    [ -e "$src" ] || die "the build did not produce $1 - check the artefact names
 -in $(dirname "$1") and tell whoever asked for this build what is actually there."
@@ -338,9 +1357,13 @@ diff --git a/build-macos.sh b/build-macos.sh
 -    if [ -e "$FX_ART/AU/ErraSynth FX.component" ]; then
 -        copy_bundle "$FX_ART/AU/ErraSynth FX.component"  "$PKG/$FX_FOLDER" "ErraSynth FX.component"
 -        FX_BUNDLES+=("$PKG/$FX_FOLDER/ErraSynth FX.component")
--    else
++    if tar -czf "$run/report.tar.gz" -C "$run" report; then
++        echo "Local report (review paths before sharing): $run/report.tar.gz"
+     else
 -        bad "no AU for the FX product - Logic and GarageBand will not see it"
--    fi
++        echo "Report archive failed; see $run/report/" >&2
++        exit 1
+     fi
 -    copy_bundle "$FX_ART/Standalone/ErraSynth FX.app" "$PKG/$FX_FOLDER" "ErraSynth FX.app"
 -    FX_BUNDLES+=("$PKG/$FX_FOLDER/ErraSynth FX.vst3" "$PKG/$FX_FOLDER/ErraSynth FX.app")
 -    BUNDLES+=("${FX_BUNDLES[@]}")
@@ -368,7 +1391,8 @@ diff --git a/build-macos.sh b/build-macos.sh
 -copy_licence() {
 -    [ -f "$1" ] && cp "$1" "$PKG/licences/$2" && ok "licences/$2" \
 -                || printf '    missing licence: %s\n' "$1"
--}
++    exit "$rc"
+ }
 -copy_licence "$HERE/LICENSE"                          "GPLv3.txt"
 -# Same reason as the Windows packer: JUCE's AGPLv3 text has to ship, not just a
 -# summary of it.
@@ -503,11 +1527,20 @@ diff --git a/build-macos.sh b/build-macos.sh
 -                                       Copy to ~/Library/Audio/Plug-Ins/Components/
 -                                       (or /Library/Audio/Plug-Ins/Components/)'
 -        FX_AU_CMD='    xattr -dr com.apple.quarantine "$HOME/Library/Audio/Plug-Ins/Components/ErraSynth FX.component"'
--    else
++trap finish EXIT
++(
++    set -e
++    uname -sm
++    if [ "$(uname -s)" = Darwin ]; then
++        sw_vers
++        if ! command -v python3 >/dev/null; then echo 'Need Python 3.9+'; exit 2; fi
++        py=python3
+     else
 -        FX_AU_WHERE='(no .component in this build - the FX product has no AU yet, so
 -                      Logic and GarageBand cannot load it; use the VST3)'
 -        FX_AU_CMD=''
--    fi
++        py=python
+     fi
 -
 -cat >> "$PKG/README.txt" <<EOF
 -
@@ -608,84 +1641,8 @@ diff --git a/build-macos.sh b/build-macos.sh
 -printf 'and can be deleted at any time. Re-running this script is safe.\n'
 +    "$py" -B -u opensynth/scripts/mac_build.py "$run" "$@"
 +) 2>&1 | tee "$run/report/build.log"
-diff --git a/CMakeLists.txt b/CMakeLists.txt
---- a/CMakeLists.txt
-+++ b/CMakeLists.txt
-@@ -268,6 +268,14 @@
-     Source/usermod/user_module_host.cpp
-     Source/usermod/wasm_module_chain.cpp)
- 
-+if(APPLE)
-+    # The dynamic ORT loader, model path lookup and session use Win32 APIs.
-+    list(REMOVE_ITEM ERRA_APP_SOURCES Source/Transcribe/OrtRuntime.cpp
-+        Source/Transcribe/OrtSession.cpp Source/Transcribe/TranscribePaths.cpp)
-+    set_source_files_properties(Source/Transcribe/BasicPitch.cpp PROPERTIES
-+        COMPILE_DEFINITIONS ERRA_NO_BASIC_PITCH=1)
-+    message(STATUS "macOS: Basic Pitch transcription unavailable (no native ORT loader)")
-+endif()
- target_sources(ErraSynth PRIVATE ${ERRA_APP_SOURCES})
- 
- # ---- Vital's own editor (GPLv3, (c) Matt Tytel) ----
-@@ -446,6 +454,14 @@
-                  OUTPUT_VARIABLE ERRA_GIT_STATUS
-                  OUTPUT_STRIP_TRAILING_WHITESPACE
-                  ERROR_QUIET)
-+# A kit can live inside an unrelated Git repository.
-+if(APPLE AND DEFINED ERRA_MAC_REVISION)
-+    if(NOT ERRA_MAC_REVISION MATCHES "^[0-9a-f]+-mac[0-9a-f]+$")
-+        message(FATAL_ERROR "Invalid macOS snapshot identifier")
-+    endif()
-+    set(ERRA_GIT_COMMIT "${ERRA_MAC_REVISION}")
-+    set(ERRA_GIT_STATUS "worktree + macOS overlay")
-+endif()
- if (NOT ERRA_GIT_COMMIT)
-     set (ERRA_GIT_COMMIT "unknown")
- endif ()
-@@ -1231,7 +1247,7 @@
- set(ERRA_ORT_BINARY        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/onnxruntime/lib/onnxruntime.dll")
- 
- foreach (erra_format_target ErraSynth_Standalone ErraSynth_VST3 ErraSynth_VST)
--    if (TARGET ${erra_format_target})
-+    if (WIN32 AND TARGET ${erra_format_target})
-         add_custom_command (TARGET ${erra_format_target} POST_BUILD
-             COMMAND ${CMAKE_COMMAND} -E make_directory
-                     "$<TARGET_FILE_DIR:${erra_format_target}>/models"
-@@ -1304,7 +1320,13 @@
-         list(APPEND ERRA_FX_FORMATS VST)
-     endif()
- 
-+    set(ERRA_FX_MAC_ARGS)
-+    if(APPLE)
-+        set(ERRA_FX_MAC_ARGS MICROPHONE_PERMISSION_ENABLED TRUE
-+            MICROPHONE_PERMISSION_TEXT "ErraSynth FX processes the audio input you select.")
-+    endif()
-     juce_add_plugin(ErraSynthFX
-+        ${ERRA_FX_MAC_ARGS}
-         PRODUCT_NAME                "ErraSynth FX"
-         COMPANY_NAME                "Erraticer"
-         BUNDLE_ID                   "com.erraticer.errasynthfx"
-@@ -1321,6 +1343,9 @@
-         AU_MAIN_TYPE                kAudioUnitType_Effect
-         ICON_BIG                    "${CMAKE_CURRENT_SOURCE_DIR}/resources/branding/ErraSynth.png")
- 
-+    if(APPLE)
-+        add_dependencies(ErraSynthFX ErraSynthAgentDocs)
-+    endif()
-     target_sources(ErraSynthFX PRIVATE
-         ${ERRA_APP_SOURCES}
-         # common/synth_gui_interface.cpp (inside ErraFxEngine) builds
-@@ -1448,6 +1473,10 @@
- endfunction()
- erra_processor_probe(ErraReliabilityTest tools/reliability_test.cpp)
- erra_processor_probe(ErraOfflineProbe tools/offline_probe.cpp)
-+if(APPLE)
-+    erra_processor_probe(ErraPresetAssetsProbe tools/preset_assets_test.cpp)
-+    erra_processor_probe(ErraFactoryProbe tools/factory_module_probe.cpp)
-+endif()
- erra_processor_probe(ErraAudioBenchmark tools/audio_benchmark.cpp)
- erra_processor_probe(ErraFrameProbe tools/frame_probe.cpp)
- # Compile a reference oscillator directly into the comparison probe. The linker
 diff --git a/docs/MACOS_BUILD.md b/docs/MACOS_BUILD.md
+index 216397a..ce7f441 100644
 --- a/docs/MACOS_BUILD.md
 +++ b/docs/MACOS_BUILD.md
 @@ -1,361 +1,75 @@
@@ -717,60 +1674,37 @@ diff --git a/docs/MACOS_BUILD.md b/docs/MACOS_BUILD.md
 +进入新解压的 ErraSynth-Mac。默认只读取本地缓存。从本轮单独提供的离线依赖目录或获准使用的上游取得对应归档，原样放进包根的 deps/。Apple Silicon 只需第一行，Intel 只需第二行，Universal 需要两份。
  
 -**什么不能动**：
-+| [Wasmtime 49.0.1 官方资产](https://github.com/bytecodealliance/wasmtime/releases/expanded_assets/v49.0.1) | 字节 | SHA256 |
-+|---|---|---|
-+| wasmtime-v49.0.1-aarch64-macos-c-api.tar.xz | 13008128 | 5dd2eb69091572ff7d6cda38810dc63abd779e7de00025978541578931056de3 |
-+| wasmtime-v49.0.1-x86_64-macos-c-api.tar.xz | 15038140 | 749f3137b3e07a78a9ed0d07142ddc102825ed2eb6c03c343905e98be9a2c111 |
- 
+-
 -- `patches/vital-errasynth.patch` —— `build-macos.sh:179-184` 靠它生成引擎树，删了包直接废。
 -- 环境包里的 `JUCE/` —— **不是上游 JUCE**，是 8.0.6 加 `patches/juce-errasynth.patch`（3 文件）。`build-macos.sh` 只在目录缺失时才拦，**装的是上游版不会拦，会静默编过去**：三笔行为（VST3 MIDI CC 白名单、非 ASCII 名称的 UTF-8 解码、teardown 修复）全丢，而编译不报错。
 -- 别往包里塞 `vst3sdk/` —— 零引用、498 MB 死重量，见 `build-macos.sh:17-19`。
-+两个摘要均已对照 [GitHub Releases API](https://api.github.com/repos/bytecodealliance/wasmtime/releases/tags/v49.0.1)。这两个入口属于同一发布方。脚本强制核验大小和内置摘要。旁边如有同名追加 .sha256 的文件，首字段也必须匹配。摘要用于检查内容一致性，未作独立签名认证。
- 
+-
 ----
-+    bash build-macos.sh
- 
+-
 -## 1 现状与约束
-+这条命令默认离线，只构建本机架构的乐器 Standalone Release。若没有本地依赖，且允许从上游 GitHub 下载，可改用下列命令。仅在显式允许时从 GitHub 获取缺失的文件。下载暂存于本轮目录，校验摘要、版本和 lipo 切片后才写入缓存。已有错误文件会被拒绝并原样保留。失败后请保留日志，使用全新目录和正确归档再试。
- 
+-
 -### 1.1 本机为何产不出（三条硬阻塞，实测）
-+    bash build-macos.sh --fetch
- 
+-
 -| 阻塞 | 实测结果 | 能否绕过 |
-+没有二进制依赖时，也可先单独运行 bash build-macos.sh --verify，离线核验源码、引擎和 Agent 文档。每次都创建全新的 runs/mac-XXXXXXXX。默认并行度 3，内存不足时加 --jobs 1。切勿把不同运行目录里的文件混用。
-+
-+## 验收顺序
-+
-+| 步骤 | 命令 | 检查 |
- |---|---|---|
+-|---|---|---|
 -| 无 Apple 工具链 | `clang` / `xcrun` / `xcodebuild` / `osxcross` 全空，无 Xcode | ✗ |
 -| macOS SDK 不可再分发 | Apple 许可禁止，且本机根本没有 | ✗ |
 -| wasmtime 静态库只有 Windows 版 | `third_party/wasmtime/lib/` 只有 x86_64-windows 的 `.lib` | ✓ 见下 |
-+| 1 | bash build-macos.sh | 验证快照、重建 Vital、运行四通道 SIMD、构建乐器应用 |
-+| 2 | bash build-macos.sh --config RelWithDebInfo --probes | 调试符号及 UUID、36 组模块处理、预设资源保护、离线渲染 A/B/A 和状态恢复 |
-+| 3 | bash build-macos.sh --all-formats | 乐器三格式，检查 AU 元数据与 VST3 实际类 ID |
-+| 4 | bash build-macos.sh --fx | 乐器和 FX 各三格式 Release，缺少任意一个都失败 |
-+| 5 | bash build-macos.sh --fx --config RelWithDebInfo --probes | 两产品、六套符号、预设、离线合成及 FX 信号链测试 |
-+| 6 | bash build-macos.sh --fx --universal | 备齐两种架构静态库。检查所有可执行文件两种切片，随后在两种 CPU 上各自试音 |
- 
+-
 -第 3 条可绕：`build-macos.sh:125-147` 会自己从 GitHub 下载对应架构的 macOS 静态库，
 -版本 pinned 在 `build-macos.sh:46`。前两条绕不过。
-+使用 --probes 时会从整理后的乐器应用加载 4 个工厂模块，在 44.1、48、96 kHz 下分别处理 64、256、1024 帧的双声道测试信号。检查非有限值和整体静音。--build-only 模式改为读包内 faust/out。
- 
+-
 -### 1.2 两条路线
-+需要无优化调试时加 --config Debug。--build-only 仅编译，跳过资源整理、签名、符号提取和压缩。--probes 会运行独立测试进程，可能建立应用数据、日志和本地控制端口，限定在测试用户中执行。构建本身不会启动独立应用或 DAW。JUCE 的 VST3 清单生成器会在构建期载入插件。
- 
+-
 -| 路线 | 成本 | 何时选 |
 -|---|---|---|
 -| **朋友的 Mac**（当前） | 对方一次 20–40 分钟 | 内测、一次性、要快 |
 -| 云端 macOS CI | **公开仓库**标准 runner 免费；私有仓库 macOS 按 10 倍扣免费额度 | 要反复构建、要可复现 |
-+## 交回哪些信息
- 
+-
 -两条路跑的是**同一个** `build-macos.sh`，所以本机侧的准备工作是共用的。
-+先看 report/summary.json 的 result、failed_stage、target、error_type 和 au_results，再看 report/build.log 首个错误。bootstrap 和 manifest 对应启动与清单，toolchain 对应工具链，source 对应源码，simd 对应指令集，dependency 对应 Wasmtime，configure 和 build 对应配置和编译，staging 对应资源和本机测试签名，probes 对应离线测试，installed_plugins 对应插件副本，auval 对应系统 AU 验证。not_run 表示未执行。host_scan 始终标为 manual_pending，真实 DAW 扫描另填 report/host-scan.txt 并单独附上，已压缩的报告不会自动更新。强制中断时以 status.txt 和 build.log 为准。
- 
+-
 -### 1.3 数据流
- 
+-
 -```
 -本机（Windows）                           对方的 Mac
 -pack-macos-source.sh                      解压
@@ -783,54 +1717,34 @@ diff --git a/docs/MACOS_BUILD.md b/docs/MACOS_BUILD.md
 -        ↓                                   7 打包 → out/
 -  errasynth-macbuild-<hash>-<date>.tar.gz
 -```
-+- 每次脚本结束都会打印本轮 runs/mac-XXXXXXXX/report.tar.gz 的位置。包括失败返回码、完整命令、构建日志，配置成功后还包括版本头。若进程被强制结束，请取 report/build.log。先检查日志中的用户名和本机路径。没有自动上传。
-+- 成功时 internal/ 放带资源的本机测试副本，internal.zip 是本机留档。签名仅对副本使用 ad hoc，无开发者证书、无公证。禁止外发。build/ 中的原始文件没有完成资源整理。
-+- 崩溃时保存相同运行目录的 symbols/、internal/ 和 build/。附上触发操作、系统和宿主版本、采样率、块长、运行架构、匹配的 .ips 或 .crash 中 Binary Images 和崩溃线程。宿主崩溃请按宿主进程名查找。用 dwarfdump --uuid 分别核对二进制、dSYM 和报告，UUID 不匹配时重新定位原始产物。
-+- 卡死时记录时间和最后操作，在活动监视器对相关进程采样，检查 ~/Library/Logs/ErraSynth/shutdown_trace_*.log。确认可分享后只提供相应片段。不要发送 instances 文件、令牌、密钥或客户工程。
-+- 编译失败先看 build.log 第一处 error 和相邻命令。用 build/compile_commands.json 定位编译参数。调试独立版可用 lldb "runs/本轮目录/internal/ErraSynth.app/Contents/MacOS/ErraSynth" 再执行 run，异常时 thread backtrace all。若系统拒绝调试或加载，保留原始提示并停止该步骤。
- 
+-
 ----
-+## 安装与宿主回归
- 
+-
 -## 2 本机侧：打环境包
-+仅在获准的专用测试账户使用本机生成的 internal/。先直接启动两个 .app。测试插入前关闭宿主，检查用户级及系统级目录是否已有同名产品。不要覆盖已有安装。仅在空白测试环境中，把两个完整 .vst3 放入 ~/Library/Audio/Plug-Ins/VST3/，把两个完整 .component 放入 ~/Library/Audio/Plug-Ins/Components/。保持资源和文件结构不变。遇到系统保护提示即停止并记录。测试后只移走本轮明确新增的副本。
- 
+-
 -```bash
 -./pack-macos-source.sh                       # 落到 ${HOME}/Desktop
 -./pack-macos-source.sh --opensynth-only      # 只打源码增量包（第 2 轮起，见 2.4）
 -./pack-macos-source.sh --out=/d/somewhere    # 换目标目录
 -./pack-macos-source.sh --from-worktree       # 打包工作树（不推荐，见 2.1）
 -```
-+将示例中的 mac-XXXXXXXX 换成生成六个产物的实际目录。下面的命令先比对用户级四个插件与本轮测试副本，再检查签名和 AU。仅运行 --auval 时会测试系统当前注册的版本，不能单独证明扫描了新副本。
- 
+-
 -**期望值**（`ac8d393` 实测）：约 **67 MB** 的 tar.gz、**8000+** 条可读条目，
 -最后一行是 `Send that one file. Nothing else is needed.`，退出码 `0`。
-+    bash build-macos.sh --installed runs/mac-XXXXXXXX/internal --auval
- 
+-
 -### 2.1 关键设计：从**提交**导出，不是从磁盘
-+| 产品 | Bundle ID | AU 验证 | VST3 | 音频 |
-+|---|---|---|---|---|
-+| ErraSynth | com.erraticer.errasynth | auval -v aumu Opsn Erra | Instrument、Synth | MIDI 输入、立体声输出 |
-+| ErraSynth FX | com.erraticer.errasynthfx | auval -v aufx Opfx Erra | Fx | 立体声输入输出，验证旁路和输入授权 |
- 
+-
 -`pack-macos-source.sh:169-170` 用 `git archive HEAD`，这是刻意的，不是细节：
-+1. 核对用户级安装路径、版本、插件类别、VST3 CID。用 Logic 或 GarageBand 验 AU，用已有的 REAPER 或 Live 验 VST3，正常扫描和重开，不清缓存。记录插件管理器实际路径、扫描失败原因和宿主架构。FX 沿用 aufx，宿主能否路由 MIDI 需逐个验证。
-+2. 测 44.1/48/96 kHz，64/256/1024 帧。乐器测音符、弯音、延音、停止后静音和重复开关窗口。FX 用已知立体声信号测旁路、左右声道、电平、尾音、离线导出和重开。记录无声、削波、爆音、非有限值、CPU 和崩溃。
-+3. 验证默认预设、字体、皮肤、调律、4 个工厂模块和 Bobo、Pip。实际加载模块并试音，以便识别宿主对 Wasmtime JIT 的限制。拒绝时保留错误，不调整宿主安全设置。检查编辑器缩放、高分屏、波表编辑和多实例关闭。
-+4. 复制一份测试预设，覆盖单区、多区 WAV、同名不同音频、中文及空格路径、移动后重开、缺样本报错和旧文件保护。宿主工程保存后退出重开。只用测试素材。应用默认在 ~/Documents/ErraSynth，Vital 另有 ~/Music/ErraSynth 数据目录，分别核对实际读写。
-+5. 本轮 Mac 关闭 Basic Pitch 转录，Windows SAPI 和打包版 ErraSynthBridge.exe 不可用。控制服务仅监听回环。测试账户启动一个实例后运行 python3 -B opensynth/tools/errasynth.py instances，核实进程和端口后再按 CLI 帮助只读查询。多实例、插件沙盒、MCP stdio 与重启后发现需实测。面板仍按 Windows 安装器查找 .exe。Mac 源码测试可用 python3 -B opensynth/tools/errasynth_mcp.py --version 检查版本，去掉 --version 即为 stdio 入口。只在测试用户中使用，避免把实例卡或凭据打进日志。
- 
+-
 -- 这棵树是**多会话共享**的。走磁盘会把别的会话的半成品一起发给对方 ——
 -  本次实践中真的撞到过（一个 +398 行的未提交头文件差点被带进包），
 -  而 `.revision.txt` 却写着某个 commit ⇒ **版本号会撒谎**。
 -- 从提交导出顺带把 `.git` 和所有 gitignore 路径（`build/`、`releases/`、`_ws/`、
 -  `third_party/wasmtime/lib/`）免费排除掉。
-+## 维护与分发
- 
+-
 -`--from-worktree`（`pack-macos-source.sh:133-157`）是逃生口，会在 `.revision.txt` 里
 -注明 `working tree (NOT a clean commit)`，包名也多带 `-worktree` 后缀（`pack-macos-source.sh:93-101`）。
-+包内 manifest.json 保存源码和重建后引擎的 SHA256。运行标识由源码基线和清单摘要组成，Mac 修改以 dirty 记录。修改源码后在含 Git 的开发副本重新打完整包，使用 bash pack-macos-source.sh 新路径.tar.gz。旧版覆盖式增量包和 --clean 不适用于本流程。
- 
+-
 -### 2.2 排除项
 -
 -| 排除 | 原因 | 依据 |
@@ -921,7 +1835,8 @@ diff --git a/docs/MACOS_BUILD.md b/docs/MACOS_BUILD.md
 -### 3.1 七段流程与期望值
 -
 -| 段 | 行 | 期望输出 |
--|---|---|---|
++| [Wasmtime 49.0.1 官方资产](https://github.com/bytecodealliance/wasmtime/releases/expanded_assets/v49.0.1) | 字节 | SHA256 |
+ |---|---|---|
 -| 0 平台 | `build-macos.sh:68-73` | 非 Darwin 直接 `die`（提示 Windows 用 `pack-release.sh`） |
 -| 1 工具链 | `build-macos.sh:75-100` | 缺 `cmake`/`ninja` 时给 `brew install cmake ninja` |
 -| 2 源码树 | `build-macos.sh:102-117` | 打印 JUCE 与 vital-src 路径、工厂模块数（正常为 `4`） |
@@ -949,11 +1864,15 @@ diff --git a/docs/MACOS_BUILD.md b/docs/MACOS_BUILD.md
 -（`Source/PluginProcessor.cpp:1348-1362`）。
 -
 ----
--
++| wasmtime-v49.0.1-aarch64-macos-c-api.tar.xz | 13008128 | 5dd2eb69091572ff7d6cda38810dc63abd779e7de00025978541578931056de3 |
++| wasmtime-v49.0.1-x86_64-macos-c-api.tar.xz | 15038140 | 749f3137b3e07a78a9ed0d07142ddc102825ed2eb6c03c343905e98be9a2c111 |
+ 
 -## 4 平台适配清单
--
++两个摘要均已对照 [GitHub Releases API](https://api.github.com/repos/bytecodealliance/wasmtime/releases/tags/v49.0.1)。这两个入口属于同一发布方。脚本强制核验大小和内置摘要。旁边如有同名追加 .sha256 的文件，首字段也必须匹配。摘要用于检查内容一致性，未作独立签名认证。
+ 
 -本次 macOS 移植 = **CMakeLists.txt 9 处** + **5 个源文件里的分支**。
--
++    bash build-macos.sh
+ 
 -### 4.1 CMakeLists.txt（9 处）
 -
 -| # | 位置 | 改了什么 | 为什么 |
@@ -977,24 +1896,37 @@ diff --git a/docs/MACOS_BUILD.md b/docs/MACOS_BUILD.md
 -| `Source/PluginProcessor.cpp` | `Source/PluginProcessor.cpp:47`（include）/ `Source/PluginProcessor.cpp:1348-1362`（`dladdr` 分支） | 工厂模块目录：Windows 用 `GetModuleHandleEx`，macOS 用 `dladdr`。两者都拿「本函数自己的地址」去问「这个地址在哪个文件里」，落到 `Contents/MacOS/Modules` |
 -| `Source/ui/ModDrag.h` | `Source/ui/ModDrag.h:10-12`（include）/ `Source/ui/ModDrag.h:87-91`（函数分支） | 非 Windows 分支 `#include <unistd.h>`（**必须在命名空间外**，因为 `currentProcessId()` 在 `namespace osui::moddrag` 内部）+ `::getpid()`。pid 进了文件名，常量会让两个实例把各自的矩形混进同一个文件 |
 -| `Source/ui/WavetableFaultTrap.cpp` | `Source/ui/WavetableFaultTrap.cpp:13` | SEH 是 MSVC 专有 ⇒ 整体包进 `#if defined(_WIN32)`，`#else` 降级为「直接调用、无从捕获」。`#include "WavetableFaultTrap.h"` 移到 `#if` **之前**（头本身平台无关） |
--
++这条命令默认离线，只构建本机架构的乐器 Standalone Release。若没有本地依赖，且允许从上游 GitHub 下载，可改用下列命令。仅在显式允许时从 GitHub 获取缺失的文件。下载暂存于本轮目录，校验摘要、版本和 lipo 切片后才写入缓存。已有错误文件会被拒绝并原样保留。失败后请保留日志，使用全新目录和正确归档再试。
+ 
 ----
--
++    bash build-macos.sh --fetch
+ 
 -## 5 安装与分发
--
++没有二进制依赖时，也可先单独运行 bash build-macos.sh --verify，离线核验源码、引擎和 Agent 文档。每次都创建全新的 runs/mac-XXXXXXXX。默认并行度 3，内存不足时加 --jobs 1。切勿把不同运行目录里的文件混用。
+ 
 -### 5.1 三种格式落到哪
--
++## 验收顺序
+ 
 -| 格式 | 目标目录 | 给谁用 |
--|---|---|---|
++| 步骤 | 命令 | 检查 |
+ |---|---|---|
 -| `ErraSynth.vst3` | `~/Library/Audio/Plug-Ins/VST3/` 或 `/Library/Audio/Plug-Ins/VST3/` | 绝大多数宿主 |
 -| `ErraSynth.component` | `~/Library/Audio/Plug-Ins/Components/` 或 `/Library/…/Components/` | Logic / GarageBand |
 -| `ErraSynth.app` | 任意位置 | 独立运行 |
--
++| 1 | bash build-macos.sh | 验证快照、重建 Vital、运行四通道 SIMD、构建乐器应用 |
++| 2 | bash build-macos.sh --config RelWithDebInfo --probes | 调试符号及 UUID、36 组模块处理、预设资源保护、离线渲染 A/B/A 和状态恢复 |
++| 3 | bash build-macos.sh --all-formats | 乐器三格式，检查 AU 元数据与 VST3 实际类 ID |
++| 4 | bash build-macos.sh --fx | 乐器和 FX 各三格式 Release，缺少任意一个都失败 |
++| 5 | bash build-macos.sh --fx --config RelWithDebInfo --probes | 两产品、六套符号、预设、离线合成及 FX 信号链测试 |
++| 6 | bash build-macos.sh --fx --universal | 备齐两种架构静态库。检查所有可执行文件两种切片，随后在两种 CPU 上各自试音 |
+ 
 -**必须整个文件夹拷贝**（bundle 不是文件）。拷错目录 = 永远不出现：
 -`.vst3` 放 Components 里看不到，`.component` 放 VST3 里也看不到。
--
++使用 --probes 时会从整理后的乐器应用加载 4 个工厂模块，在 44.1、48、96 kHz 下分别处理 64、256、1024 帧的双声道测试信号。检查非有限值和整体静音。--build-only 模式改为读包内 faust/out。
+ 
 -### 5.2 拦路的不是「没签名」，是 quarantine
--
++需要无优化调试时加 --config Debug。--build-only 仅编译，跳过资源整理、签名、符号提取和压缩。--probes 会运行独立测试进程，可能建立应用数据、日志和本地控制端口，限定在测试用户中执行。构建本身不会启动独立应用或 DAW。JUCE 的 VST3 清单生成器会在构建期载入插件。
+ 
 -| 机制 | 是什么 | 怎么解 |
 -|---|---|---|
 -| 没签名 / 未公证 | 没买 $99/年开发者账号 | 本身不阻止加载（多数宿主照常） |
@@ -1062,44 +1994,67 @@ diff --git a/docs/MACOS_BUILD.md b/docs/MACOS_BUILD.md
 -| 9 | **未设 `CMAKE_OSX_DEPLOYMENT_TARGET`** | 建议显式给 `11.0`。arm64 的绝对下限就是 11.0；不设时最低系统版本由 SDK 默认值决定，而那个值随 Xcode 版本漂，你无法预知产物能装在哪些 Mac 上。零成本保险，不是已证的 bug |
 -| 10 | `JUCE/` 走的是**工作树 tar**，不是 `git archive` | 本仓 `.gitattributes` 的 `* text=auto eol=lf` 因此对它不生效 ⇒ **约 3900 个文件带 CRLF 进包**（实测 2587 个 `i/crlf` + 1326 个 `i/lf w/crlf`）。**已验证不影响构建**：JUCE 里只有 2 个 `.py`（`docs/doxygen/process_source_files.py`、LV2 SDK 的生成脚本），都不在 VST3/AU/Standalone 的构建路径上；`vital-src` 抽查 300 个文件 0 个 CR。属"不干净但不致命"——要清得先 renormalize JUCE fork |
 -| 11 | 这棵树是**多会话共享**的：`CMakeLists.txt` 与 `Source/ErraTrace.cpp` 在 2026-10-15 被别的会话大改并已提交（前者 +54 行的 git revision 戳，后者 +236 行的 `logDirectory()` / `rotateLogs()` 重构） | **已按内容复核，mac 分支全部无恙**：`logDirectory()`（`Source/ErraTrace.h:118`）与 `rotateLogs()`（`Source/ErraTrace.h:145`）都在头里声明，mac 分支（`Source/ErraTrace.cpp:393-555`）在定义之前调用它们不会报"未声明"；`configure_file` 落在 `${CMAKE_CURRENT_BINARY_DIR}/generated/`（`CMakeLists.txt:334-338`）⇒ 无 `.git` 的包里只是得到 `ERRA_GIT_COMMIT=unknown`（`CMakeLists.txt:315-316` 有兜底），**不硬失败**；全仓已跟踪的 `Source/**.cpp\|h` 里没有未加 `_WIN32` / `JUCE_WINDOWS` 守卫的 Windows-only 文件（唯四命中是 `Source/third_party/zstd/*`，它们用 `_MSC_VER`，误报）。⚠️ 代价：`CMakeLists.txt` 的 **6 条引用因此漂了（已按内容重算）** —— 这正是本文件开头"改动源码后重跑校验"存在的理由 |
--
++## 交回哪些信息
+ 
 ----
--
++先看 report/summary.json 的 result、failed_stage、target、error_type 和 au_results，再看 report/build.log 首个错误。bootstrap 和 manifest 对应启动与清单，toolchain 对应工具链，source 对应源码，simd 对应指令集，dependency 对应 Wasmtime，configure 和 build 对应配置和编译，staging 对应资源和本机测试签名，probes 对应离线测试，installed_plugins 对应插件副本，auval 对应系统 AU 验证。not_run 表示未执行。host_scan 始终标为 manual_pending，真实 DAW 扫描另填 report/host-scan.txt 并单独附上，已压缩的报告不会自动更新。强制中断时以 status.txt 和 build.log 为准。
+ 
 -## 8 速查
--
+ 
 -```bash
 -# —— 本机：打环境包（约 68 MB，落 ~/Desktop）。只做一次 ——
 -./pack-macos-source.sh
--
++- 每次脚本结束都会打印本轮 runs/mac-XXXXXXXX/report.tar.gz 的位置。包括失败返回码、完整命令、构建日志，配置成功后还包括版本头。若进程被强制结束，请取 report/build.log。先检查日志中的用户名和本机路径。没有自动上传。
++- 成功时 internal/ 放带资源的本机测试副本，internal.zip 是本机留档。签名仅对副本使用 ad hoc，无开发者证书、无公证。禁止外发。build/ 中的原始文件没有完成资源整理。
++- 崩溃时保存相同运行目录的 symbols/、internal/ 和 build/。附上触发操作、系统和宿主版本、采样率、块长、运行架构、匹配的 .ips 或 .crash 中 Binary Images 和崩溃线程。宿主崩溃请按宿主进程名查找。用 dwarfdump --uuid 分别核对二进制、dSYM 和报告，UUID 不匹配时重新定位原始产物。
++- 卡死时记录时间和最后操作，在活动监视器对相关进程采样，检查 ~/Library/Logs/ErraSynth/shutdown_trace_*.log。确认可分享后只提供相应片段。不要发送 instances 文件、令牌、密钥或客户工程。
++- 编译失败先看 build.log 第一处 error 和相邻命令。用 build/compile_commands.json 定位编译参数。调试独立版可用 lldb "runs/本轮目录/internal/ErraSynth.app/Contents/MacOS/ErraSynth" 再执行 run，异常时 thread backtrace all。若系统拒绝调试或加载，保留原始提示并停止该步骤。
+ 
 -# —— 本机：第 2 轮起只发源码增量（约 2.7 MB）——
 -./pack-macos-source.sh --opensynth-only
--
++## 安装与宿主回归
+ 
 -# —— 本机：只有这些文件被 mac 改动，改了要重打 ——
 -# 把 <base> 换成你上次打环境包时的提交（本库就是开发库，sha 直接解析）
 -git diff --stat <base>..HEAD
--
++仅在获准的专用测试账户使用本机生成的 internal/。先直接启动两个 .app。测试插入前关闭宿主，检查用户级及系统级目录是否已有同名产品。不要覆盖已有安装。仅在空白测试环境中，把两个完整 .vst3 放入 ~/Library/Audio/Plug-Ins/VST3/，把两个完整 .component 放入 ~/Library/Audio/Plug-Ins/Components/。保持资源和文件结构不变。遇到系统保护提示即停止并记录。测试后只移走本轮明确新增的副本。
+ 
 -# —— 对方 Mac：构建 ——
 -cd errasynth-macbuild && ./build-macos.sh
 -ERRA_WASMTIME_MIRROR=https://ghfast.top/ ./build-macos.sh   # GitHub 被墙
--
++将示例中的 mac-XXXXXXXX 换成生成六个产物的实际目录。下面的命令先比对用户级四个插件与本轮测试副本，再检查签名和 AU。仅运行 --auval 时会测试系统当前注册的版本，不能单独证明扫描了新副本。
+ 
 -# —— 对方 Mac：只想编译不要包 ——
 -./build-macos.sh --build-only
--
++    bash build-macos.sh --installed runs/mac-XXXXXXXX/internal --auval
+ 
 -# —— 验证环境包完整性（自带的，不用另写）——
 -./pack-macos-source.sh    # 末段 "Verifying" 两项不过会 die
 -```
--
++| 产品 | Bundle ID | AU 验证 | VST3 | 音频 |
++|---|---|---|---|---|
++| ErraSynth | com.erraticer.errasynth | auval -v aumu Opsn Erra | Instrument、Synth | MIDI 输入、立体声输出 |
++| ErraSynth FX | com.erraticer.errasynthfx | auval -v aufx Opfx Erra | Fx | 立体声输入输出，验证旁路和输入授权 |
+ 
 -### 文档自身的校验
--
++1. 核对用户级安装路径、版本、插件类别、VST3 CID。用 Logic 或 GarageBand 验 AU，用已有的 REAPER 或 Live 验 VST3，正常扫描和重开，不清缓存。记录插件管理器实际路径、扫描失败原因和宿主架构。FX 沿用 aufx，宿主能否路由 MIDI 需逐个验证。
++2. 测 44.1/48/96 kHz，64/256/1024 帧。乐器测音符、弯音、延音、停止后静音和重复开关窗口。FX 用已知立体声信号测旁路、左右声道、电平、尾音、离线导出和重开。记录无声、削波、爆音、非有限值、CPU 和崩溃。
++3. 验证默认预设、字体、皮肤、调律、4 个工厂模块和 Bobo、Pip。实际加载模块并试音，以便识别宿主对 Wasmtime JIT 的限制。拒绝时保留错误，不调整宿主安全设置。检查编辑器缩放、高分屏、波表编辑和多实例关闭。
++4. 复制一份测试预设，覆盖单区、多区 WAV、同名不同音频、中文及空格路径、移动后重开、缺样本报错和旧文件保护。宿主工程保存后退出重开。只用测试素材。应用默认在 ~/Documents/ErraSynth，Vital 另有 ~/Music/ErraSynth 数据目录，分别核对实际读写。
++5. 本轮 Mac 关闭 Basic Pitch 转录，Windows SAPI 和打包版 ErraSynthBridge.exe 不可用。控制服务仅监听回环。测试账户启动一个实例后运行 python3 -B opensynth/tools/errasynth.py instances，核实进程和端口后再按 CLI 帮助只读查询。多实例、插件沙盒、MCP stdio 与重启后发现需实测。面板仍按 Windows 安装器查找 .exe。Mac 源码测试可用 python3 -B opensynth/tools/errasynth_mcp.py --version 检查版本，去掉 --version 即为 stdio 入口。只在测试用户中使用，避免把实例卡或凭据打进日志。
+ 
 -本文所有 `文件:行` 引用可用 `agent-context-doc` 技能自带的 `verify_citations.py` 机器校验：
--
++## 维护与分发
+ 
 -```bash
 -python <skill>/scripts/verify_citations.py docs/MACOS_BUILD.md .
 -```
--
++包内 manifest.json 保存源码和重建后引擎的 SHA256。运行标识由源码基线和清单摘要组成，Mac 修改以 dirty 记录。修改源码后在含 Git 的开发副本重新打完整包，使用 bash pack-macos-source.sh 新路径.tar.gz。旧版覆盖式增量包和 --clean 不适用于本流程。
+ 
 -期望：`引用 N 条，异常 0 条`，且无「裸缩写」告警。**改动源码后重跑一次**，行号漂了它会指出来。
 +内部构建未满足分发条件。正式分发前先完成两产品宿主矩阵、ARM 和 Intel 运行验证、依赖摘要及最低系统核验、第三方许可和相应源码审查。单独授权后再准备 Developer ID 身份、时间戳、Hardened Runtime 和最小权限评审，特别验证插件宿主中的 JIT。资源定稿后按内到外签名并验证，选择签名安装包或磁盘映像，按当时平台要求完成公证、装订、系统评估和干净账户安装卸载测试。本包不执行这些分发操作。
 diff --git a/pack-macos-source.sh b/pack-macos-source.sh
+index 8f8e5ed..26e764d 100644
 --- a/pack-macos-source.sh
 +++ b/pack-macos-source.sh
 @@ -1,454 +1,7 @@
@@ -1562,8 +2517,26 @@ diff --git a/pack-macos-source.sh b/pack-macos-source.sh
 +py=python3
 +case "$(uname -s)" in MINGW*|MSYS*) py=python ;; esac
 +exec "$py" -B "$here/scripts/mac_pack.py" "$@"
+diff --git a/patches/vital-apple-clang.patch b/patches/vital-apple-clang.patch
+new file mode 100644
+index 0000000..e0a1a17
+--- /dev/null
++++ b/patches/vital-apple-clang.patch
+@@ -0,0 +1,11 @@
++diff --git a/src/synthesis/filters/phaser_filter.h b/src/synthesis/filters/phaser_filter.h
++--- a/src/synthesis/filters/phaser_filter.h
+++++ b/src/synthesis/filters/phaser_filter.h
++@@ -17,6 +17,7 @@
++ #pragma once
++ 
++ #include "processor.h"
+++#include "futils.h"
++ #include "synth_filter.h"
++ 
++ #include "one_pole_filter.h"
 diff --git a/scripts/mac_build.py b/scripts/mac_build.py
 new file mode 100644
+index 0000000..763daa9
 --- /dev/null
 +++ b/scripts/mac_build.py
 @@ -0,0 +1,417 @@
@@ -1986,6 +2959,7 @@ new file mode 100644
 +    main()
 diff --git a/scripts/mac_pack.py b/scripts/mac_pack.py
 new file mode 100644
+index 0000000..4bfdda4
 --- /dev/null
 +++ b/scripts/mac_pack.py
 @@ -0,0 +1,151 @@
@@ -2142,6 +3116,7 @@ new file mode 100644
 +    main()
 diff --git a/scripts/mac_simd.cpp b/scripts/mac_simd.cpp
 new file mode 100644
+index 0000000..845917a
 --- /dev/null
 +++ b/scripts/mac_simd.cpp
 @@ -0,0 +1,25 @@
@@ -2171,9 +3146,10 @@ new file mode 100644
 +    std::puts("four-lane multiply/add PASS");
 +}
 diff --git a/scripts/setup-vital.sh b/scripts/setup-vital.sh
+index 089991f..4b44031 100644
 --- a/scripts/setup-vital.sh
 +++ b/scripts/setup-vital.sh
-@@ -55,7 +55,22 @@
+@@ -55,7 +55,23 @@ fail() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
  [ -d "$SRC/src" ]         || fail "no vital source at $SRC/src (set VITAL_SRC)"
  [ -f "$SRC/src/common/synth_base.cpp" ] || fail "$SRC does not look like a vital checkout"
  [ -f "$PATCH_FILE" ]      || fail "missing patch file $PATCH_FILE"
@@ -2189,7 +3165,8 @@ diff --git a/scripts/setup-vital.sh b/scripts/setup-vital.sh
 +apply_engine_patch() {
 +    if [ "${ERRA_MAC_KIT:-0}" = 1 ]; then
 +        # Suppress parent repository discovery, CRLF conversion and fuzzy patching.
-+        GIT_CEILING_DIRECTORIES="$(cd .. && pwd -P)" git -c core.autocrlf=false apply --no-index --whitespace=nowarn "$PATCH_FILE"
++        GIT_CEILING_DIRECTORIES="$(cd .. && pwd -P)" git -c core.autocrlf=false apply --no-index --whitespace=nowarn "$PATCH_FILE" || return 1
++        GIT_CEILING_DIRECTORIES="$(cd .. && pwd -P)" git -c core.autocrlf=false apply --no-index --whitespace=nowarn "$ROOT/patches/vital-apple-clang.patch"
 +    else
 +        patch -p1 -s < "$PATCH_FILE"
 +    fi
@@ -2197,7 +3174,7 @@ diff --git a/scripts/setup-vital.sh b/scripts/setup-vital.sh
  
  # Count both populations: `^--- a/` is a file the patch edits, `--- /dev/null`
  # is a file it creates. Counting only the first undercounts the patch (0.4.1's
-@@ -71,14 +86,22 @@
+@@ -71,14 +87,22 @@ say ""
  
  #  Hash of every file under src/, sorted by path, hashed again as a manifest.
  #
@@ -2227,7 +3204,7 @@ diff --git a/scripts/setup-vital.sh b/scripts/setup-vital.sh
  }
  
  if [ "$VERIFY_SNAPSHOT" -eq 1 ]; then
-@@ -104,7 +127,7 @@
+@@ -104,7 +128,7 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
      SCRATCH="$(mktemp -d)"
      trap 'rm -rf "$SCRATCH"' EXIT
      cp -r "$SRC/src" "$SCRATCH/src"
@@ -2236,7 +3213,7 @@ diff --git a/scripts/setup-vital.sh b/scripts/setup-vital.sh
          || fail "the patch does not apply cleanly to $SRC"
      say "OK: all $all_files files apply cleanly ($patched_files modified, $added_files created)."
      [ -d "$DST" ] && say "note: $DST exists; it will only be rebuilt with --force"
-@@ -129,7 +152,7 @@
+@@ -129,7 +153,7 @@ cp -r "$SRC/src" "$DST/src"
  [ -d "$SRC/third_party" ] && cp -r "$SRC/third_party" "$DST/third_party"
  
  say "applying $all_files file diffs ($patched_files modified, $added_files created) ..."
@@ -2245,72 +3222,9 @@ diff --git a/scripts/setup-vital.sh b/scripts/setup-vital.sh
  
  # A patch that landed partially is worse than no patch at all, so verify that the
  # result matches what the patch claims rather than trusting patch's exit code.
-diff --git a/Source/PluginProcessor.cpp b/Source/PluginProcessor.cpp
---- a/Source/PluginProcessor.cpp
-+++ b/Source/PluginProcessor.cpp
-@@ -2924,15 +2924,13 @@
-         // address used as on Windows - this function's own.
-         //
-         // Inside a VST3 bundle that file is Contents/MacOS/ErraSynth, so the
--        // Modules folder resolves to Contents/MacOS/Modules: the binary's
--        // neighbour, which is exactly what the Windows branch above finds and
--        // what pack-release.sh has to copy the factory modules into.
-+        // factory data belongs in Contents/Resources/Modules across formats.
-         Dl_info info {};
-         if (::dladdr (reinterpret_cast<const void*> (&erraSynthFactoryModulesDir), &info) != 0
-             && info.dli_fname != nullptr)
-             return juce::File (juce::String (info.dli_fname))
--                       .getParentDirectory()
--                       .getChildFile ("Modules");
-+                       .getParentDirectory().getParentDirectory()
-+                       .getChildFile ("Resources").getChildFile ("Modules");
- #endif
-         return juce::File();
-     }();
-@@ -2975,14 +2973,13 @@
-         }
- #elif JUCE_MAC
-         // Inside a VST3 bundle that file is Contents/MacOS/ErraSynth, so this
--        // resolves to Contents/MacOS/mascots - the binary's neighbour, which is
--        // what the Windows branch finds and what pack-release.sh copies into.
-+        // resolves to Contents/Resources/mascots across formats.
-         Dl_info info {};
-         if (::dladdr (reinterpret_cast<const void*> (&erraSynthFactoryMascotsDir), &info) != 0
-             && info.dli_fname != nullptr)
-             return juce::File (juce::String (info.dli_fname))
--                       .getParentDirectory()
--                       .getChildFile ("mascots");
-+                       .getParentDirectory().getParentDirectory()
-+                       .getChildFile ("Resources").getChildFile ("mascots");
- #endif
-         return juce::File();
-     }();
-diff --git a/Source/Transcribe/BasicPitch.cpp b/Source/Transcribe/BasicPitch.cpp
---- a/Source/Transcribe/BasicPitch.cpp
-+++ b/Source/Transcribe/BasicPitch.cpp
-@@ -56,6 +56,12 @@
- 
- bool runBasicPitch (const std::vector<float>& audio, Posteriorgram& out, std::string& error)
- {
-+#if defined(ERRA_NO_BASIC_PITCH)
-+    (void) audio;
-+    out = {};
-+    error = "Basic Pitch transcription unavailable in this macOS build";
-+    return false;
-+#else
-     OrtSession& session = basicPitchSession();
- 
-     if (! session.isOpen())
-@@ -149,6 +155,7 @@
-     }
- 
-     return true;
-+#endif
- }
- 
- } // namespace ostr
 diff --git a/tools/factory_module_probe.cpp b/tools/factory_module_probe.cpp
 new file mode 100644
+index 0000000..fd91b97
 --- /dev/null
 +++ b/tools/factory_module_probe.cpp
 @@ -0,0 +1,56 @@

@@ -11,13 +11,13 @@ from pathlib import Path
 
 BASE = "f877c0d6b1e190b5e8f37360b784ccb8b6e3f45b"
 JUCE = "51a8a6d7aeae7326956d747737ccf1575e61e209"
-PATCH = "7afa2317521249f2d53dd74eae2181edd0dce9a3e14749fb8501b7bcc68b9bb7"
+PATCH = "e33f1386fd3ae8ef0cd5b8860f7822d45064839fd90dd2bf430fcb2b1289587b"
 VITAL = ("https://github.com/Erraticer/errasynth/releases/download/v0.4.15/errasynth-vital-source-0.4.15.tar.gz",
          9743863, "5dc413210b08af546e1b7ead03400aac5f99edd416eafc1c510e9647a6153434")
 ARM = ("https://github.com/bytecodealliance/wasmtime/releases/download/v49.0.1/wasmtime-v49.0.1-aarch64-macos-c-api.tar.xz",
        13008128, "5dd2eb69091572ff7d6cda38810dc63abd779e7de00025978541578931056de3")
 MODES = {"solo": [], "both": ["--fx"], "both-probes": ["--fx", "--probes"]}
-EXPECTED = "ac5f4dae816919d2fb17b4164f1919126013193e3a4c313280ed60e0e1dfeb7e"
+EXPECTED = "3d90adc44f485a367474202de047e12ca360de9c2a7fadeebc5d604d6f46fdfe"
 
 
 def check(ok, reason):
@@ -139,7 +139,7 @@ def inspect(root, run, variant):
 
 def build(root, variant, mark):
     mark("build-entry")
-    args = ["bash", "build-macos.sh", "--jobs", "1", "--config", "Release", "--build-only", *MODES[variant]]
+    args = ["bash", "build-macos.sh", "--jobs", "2", "--config", "Release", "--build-only", *MODES[variant]]
     result = subprocess.run(args, cwd=root, timeout=10800)
     run, = (root / "runs").glob("mac-*")
     info = json.loads((run / "report/summary.json").read_bytes())
