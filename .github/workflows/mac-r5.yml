@@ -27,7 +27,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 180
     env:
-      VARIANT: ${{ inputs.variant || 'solo' }}
+      VARIANT: ${{ inputs.variant || 'both-probes' }}
       CMAKE_BUILD_PARALLEL_LEVEL: '2'
       GIT_TERMINAL_PROMPT: '0'
       GIT_CONFIG_NOSYSTEM: '1'
@@ -36,6 +36,8 @@ jobs:
       PYTHONNOUSERSITE: '1'
     steps:
       - name: Rebuild public inputs and test on native arm64
+        env:
+          ERRA_RUNNER_KIND: ${{ runner.environment }}
         shell: bash
         run: |
           set -euo pipefail
@@ -56,16 +58,20 @@ jobs:
           finish() {
             rc=$?
             trap - EXIT
+            if [ -f phases ]; then grep -E "^[a-z-]+$" phases | head -n 24 | sed "s/^/entered /" | tee -a "$GITHUB_STEP_SUMMARY"; fi
             phase=$(cat phase)
             [[ "$phase" =~ ^[a-z-]+$ ]] || phase=unknown
             printf 'scope=%s stage=%s exit=%d\n' "$VARIANT" "$phase" "$rc" | tee -a "$GITHUB_STEP_SUMMARY"
+            if [ -f build.log ]; then
+              grep -E '^(PASS |AU VALIDATION SUCCEEDED|checked: )' build.log | cut -c 1-150 | tee -a "$GITHUB_STEP_SUMMARY" || true
+            fi
             if [ "$rc" != 0 ] && [ -f build.log ]; then
               python3 -I -B - <<'PY'
           import re
           count = 0
           with open('build.log', errors='replace') as lines:
               for line in lines:
-                  if not re.search(r'(fatal error:| error:|CMake Error|undefined symbols|^duplicate symbol|^\s+.*\.o[)\]]?\s*$|^\s+.*referenced from:|ld: |RuntimeError:|^Failed target:|^FAILED:|^curl:|^fatal:|^error:|^ninja:|^\w+Error:|^subprocess\.CalledProcessError:)', line, re.I):
+                  if not re.search(r'(fatal error:| error:|CMake Error|undefined symbols|^duplicate symbol|^\s+.*\.o[)\]]?\s*$|^\s+.*referenced from:|ld: |RuntimeError:|^Failed target:|^FAILED:|^FAIL[ :]|^Exception:|^AssertionError|ErraSynthError|^AU Validation|^ERROR:|^JUCE Assertion|^curl:|^fatal:|^error:|^ninja:|^\w+Error:|^subprocess\.CalledProcessError:)', line, re.I):
                       continue
                   line = re.sub(r'(?:/[^/\s]+)+/([^/\s]+\.a)\[\d+\]\(([^)]+\.o)\)', r'\1(\2)', line)
                   line = re.sub(r'/(?:Users|private|var)/[^\s]*?/((?:Source|JUCE|modules|vital/src|tools|scripts)/[^\s]+)', r'\1', line)
@@ -85,6 +91,6 @@ jobs:
           for file in smoke.py erra-mac.patch; do
             curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 90 --retry 3 --retry-all-errors "$base/$file" -o "$file"
           done
-          printf '%s  smoke.py\n' '34f25a7ca6ba1fa1fa9d1dab3b435b6040abe5211547f32dd6652c0d0e1a3417' | shasum -a 256 -c -
-          printf '%s  erra-mac.patch\n' 'e33f1386fd3ae8ef0cd5b8860f7822d45064839fd90dd2bf430fcb2b1289587b' | shasum -a 256 -c -
+          printf '%s  smoke.py\n' '43e4da89fb6daeda010ef5846ef958d25dfb9dcd5e9d7ce3be532544badc7858' | shasum -a 256 -c -
+          printf '%s  erra-mac.patch\n' 'e8c678ee9bdacb9c9bbab8e35155220f19450ac2d7f5c1ef0e8cd7794d99bf0d' | shasum -a 256 -c -
           python3 -I -B -u smoke.py > build.log 2>&1

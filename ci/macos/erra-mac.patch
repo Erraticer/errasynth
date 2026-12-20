@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index f5343d7..858f61f 100644
+index f5343d7..7ad5512 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -268,6 +268,14 @@ set(ERRA_APP_SOURCES
@@ -32,7 +32,59 @@ index f5343d7..858f61f 100644
  if (NOT ERRA_GIT_COMMIT)
      set (ERRA_GIT_COMMIT "unknown")
  endif ()
-@@ -1231,7 +1247,7 @@ set(ERRA_TRANSCRIBE_MODEL  "${ERRA_TRANSCRIBE_MODELS}/basic_pitch.onnx")
+@@ -920,12 +936,25 @@ erra_add_engine_library(ErraSynthDsp "ErraSynthFilters;ErraSynthData"
+ # meet in one place.  lib.exe does not reject duplicate symbols, so both objects
+ # are stored; which one the final link picks is decided by order, exactly as
+ # before.  See landmine 2.
+-erra_add_engine_library(ErraSynthEngine
+-    "ErraSynthDsp;ErraSynthFilters;ErraSynthProducers;ErraSynthModulators;ErraSynthData"
+-    ${ERRA_SYNTH_COMMON_SOURCES}          # common/         10 files - params, load/save
+-    ${ERRA_SYNTH_ENGINE_SOURCES}          # modules/        22 files - the wiring
+-    ${ERRA_SYNTH_EFFECTS_ENGINE_SOURCES}  # effects_engine/  2 files - one of the
+-    ${ERRA_SYNTH_SYNTH_ENGINE_SOURCES})   # synth_engine/    1 file  - two SoundEngines
++# On Apple ld both implementations can be pulled into the same binary.
++# Give each product a complete archive compiled against its own engine header.
++# Keep the existing MSVC archive contents and ordering.
++set(ERRA_ENGINE_LEAVES "ErraSynthDsp;ErraSynthFilters;ErraSynthProducers;ErraSynthModulators;ErraSynthData")
++set(ERRA_SYNTH_EXTRA_SOURCES ${ERRA_SYNTH_EFFECTS_ENGINE_SOURCES})
++set(ERRA_FX_MODULE_SOURCES "")
++set(ERRA_FX_LINK "ErraSynthEngine")
++set(ERRA_FX_PROBE_EXTRA "ErraSynthEngine")
++if(APPLE)
++    list(REMOVE_ITEM ERRA_SYNTH_EXTRA_SOURCES "${VITAL_SRC}/src/synthesis/effects_engine/sound_engine.cpp")
++    set(ERRA_FX_MODULE_SOURCES ${ERRA_SYNTH_ENGINE_SOURCES})
++    set(ERRA_FX_LINK "${ERRA_ENGINE_LEAVES}")
++    set(ERRA_FX_PROBE_EXTRA "")
++endif()
++erra_add_engine_library(ErraSynthEngine "${ERRA_ENGINE_LEAVES}"
++    ${ERRA_SYNTH_COMMON_SOURCES}
++    ${ERRA_SYNTH_ENGINE_SOURCES}
++    ${ERRA_SYNTH_EXTRA_SOURCES}
++    ${ERRA_SYNTH_SYNTH_ENGINE_SOURCES})
+ 
+ # ---- ErraSynth FX: the P0 audio probe (opt-in, not a product) --------------
+ # See _notes/docs/FX_PLUGIN_PLAN.md §4.  Two targets are added here and nothing that
+@@ -964,8 +993,9 @@ option(ERRA_FX_PLUGIN "Build the ErraSynth FX product (P1, in progress)" OFF)
+ # the archive is defined once so the two cannot drift apart.
+ if(ERRA_FX_PROBE OR ERRA_FX_PLUGIN)
+     erra_add_engine_library(ErraFxEngine
+-        "ErraSynthEngine"
++        "${ERRA_FX_LINK}"
+         ${ERRA_SYNTH_COMMON_SOURCES}
++        ${ERRA_FX_MODULE_SOURCES}
+         ${ERRA_SYNTH_EFFECTS_ENGINE_SOURCES}
+         Source/fx/FxEngineShim.cpp
+         # This archive's common/ must construct *this* engine, so the effects
+@@ -1030,7 +1060,7 @@ if(ERRA_FX_PROBE)
+     # ErraFxEngine before ErraSynthEngine is the whole experiment - see above.
+     target_link_libraries(ErraFxProbe PRIVATE
+         ErraFxEngine
+-        ErraSynthEngine
++        ${ERRA_FX_PROBE_EXTRA}
+         ErraSynthDsp ErraSynthFilters ErraSynthProducers ErraSynthModulators ErraSynthData
+         juce::juce_audio_utils juce::juce_audio_formats juce::juce_dsp
+         juce::juce_gui_basics juce::juce_gui_extra juce::juce_opengl
+@@ -1231,7 +1261,7 @@ set(ERRA_TRANSCRIBE_MODEL  "${ERRA_TRANSCRIBE_MODELS}/basic_pitch.onnx")
  set(ERRA_ORT_BINARY        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/onnxruntime/lib/onnxruntime.dll")
  
  foreach (erra_format_target ErraSynth_Standalone ErraSynth_VST3 ErraSynth_VST)
@@ -41,7 +93,7 @@ index f5343d7..858f61f 100644
          add_custom_command (TARGET ${erra_format_target} POST_BUILD
              COMMAND ${CMAKE_COMMAND} -E make_directory
                      "$<TARGET_FILE_DIR:${erra_format_target}>/models"
-@@ -1304,7 +1320,13 @@ if(ERRA_FX_PLUGIN)
+@@ -1304,7 +1334,13 @@ if(ERRA_FX_PLUGIN)
          list(APPEND ERRA_FX_FORMATS VST)
      endif()
  
@@ -55,7 +107,7 @@ index f5343d7..858f61f 100644
          PRODUCT_NAME                "ErraSynth FX"
          COMPANY_NAME                "Erraticer"
          BUNDLE_ID                   "com.erraticer.errasynthfx"
-@@ -1321,6 +1343,9 @@ if(ERRA_FX_PLUGIN)
+@@ -1321,6 +1357,9 @@ if(ERRA_FX_PLUGIN)
          AU_MAIN_TYPE                kAudioUnitType_Effect
          ICON_BIG                    "${CMAKE_CURRENT_SOURCE_DIR}/resources/branding/ErraSynth.png")
  
@@ -65,7 +117,7 @@ index f5343d7..858f61f 100644
      target_sources(ErraSynthFX PRIVATE
          ${ERRA_APP_SOURCES}
          # common/synth_gui_interface.cpp (inside ErraFxEngine) builds
-@@ -1448,6 +1473,10 @@ function(erra_processor_probe name source)
+@@ -1448,6 +1487,10 @@ function(erra_processor_probe name source)
  endfunction()
  erra_processor_probe(ErraReliabilityTest tools/reliability_test.cpp)
  erra_processor_probe(ErraOfflineProbe tools/offline_probe.cpp)
@@ -577,7 +629,7 @@ index 2d568d2..616976c 100644
  
          if (opt.includeSettings)
 diff --git a/Source/ui/ErraSynthEditor.cpp b/Source/ui/ErraSynthEditor.cpp
-index 3d93992..c0e5fec 100644
+index 3d93992..b828651 100644
 --- a/Source/ui/ErraSynthEditor.cpp
 +++ b/Source/ui/ErraSynthEditor.cpp
 @@ -1,5 +1,8 @@
@@ -724,7 +776,23 @@ index 3d93992..c0e5fec 100644
  
          for (auto* t : { &redact_, &importTrace_, &instanceCards_ })
          {
-@@ -3706,6 +3771,35 @@ namespace osui
+@@ -3348,6 +3413,7 @@ namespace osui
+         //  colour that has to be re-recorded on every skin change for no behaviour
+         //  at all.
+         //
++       #if ! JUCE_MAC
+         //  The button is the opposite - it is the one control on this card that
+         //  leaves the machine - so it is a real button, and it reports its own
+         //  state by changing its own label, the same trick the import badge uses.
+@@ -3384,6 +3450,7 @@ namespace osui
+                 if (safe != nullptr)
+                     safe->checkForUpdates();
+             });
++       #endif
+     }
+ 
+     //  Which page each panel belongs to, in the order they were added: the
+@@ -3706,6 +3773,35 @@ namespace osui
          });
      }
  
@@ -760,7 +828,7 @@ index 3d93992..c0e5fec 100644
      void SettingsOverlay::updateLibraryState()
      {
          const auto roots = ErraSynthAudioProcessor::presetRoots();
-@@ -3715,11 +3809,19 @@ namespace osui
+@@ -3715,11 +3811,19 @@ namespace osui
                                             const juce::File& resolved,
                                             juce::Label& label)
          {
@@ -780,7 +848,7 @@ index 3d93992..c0e5fec 100644
                  return;
              }
  
-@@ -3770,7 +3872,11 @@ namespace osui
+@@ -3770,7 +3874,11 @@ namespace osui
              const juce::String typed = contentDir_.getText().trim();
              const juce::File root = ErraSynthAudioProcessor::erraSynthContentDir();
  
@@ -792,7 +860,7 @@ index 3d93992..c0e5fec 100644
              {
                  // Typed, and not the one in force: the resolver fell back to the
                  // default rather than build a chain that does not exist.  A count
-@@ -3778,14 +3884,30 @@ namespace osui
+@@ -3778,14 +3886,30 @@ namespace osui
                  // mistake the three rows above exist to catch.
                  contentState_.setText ("not resolved", juce::dontSendNotification);
                  ostheme::skinColour (contentState_, juce::Label::textColourId, osui::kDanger);
@@ -823,7 +891,7 @@ index 3d93992..c0e5fec 100644
              }
              else
              {
-@@ -3813,18 +3935,38 @@ namespace osui
+@@ -3813,18 +3937,38 @@ namespace osui
              const juce::String typed = generatedDir_.getText().trim();
              const juce::File inUse = ErraSynthAudioProcessor::generatedAudioDir();
  
@@ -862,7 +930,20 @@ index 3d93992..c0e5fec 100644
              }
              else if (typed.isEmpty())
              {
-@@ -4109,7 +4251,7 @@ namespace osui
+@@ -3911,6 +4055,12 @@ namespace osui
+             g.setColour (osui::kOffText);
+             g.drawText (osui::StartupCard::versionLine(), versionArea_,
+                         juce::Justification::centredRight, false);
++           #if JUCE_MAC
++            // Reuse the update slot without mounting a clickable control.
++            g.setColour (osui::kBodyText);
++            g.drawFittedText ("Check for Mac betas manually", checkUpdates_.getBounds(),
++                              juce::Justification::centred, 1);
++           #endif
+         }
+ 
+         if (bundleMode_)
+@@ -4109,7 +4259,7 @@ namespace osui
              portRow.removeFromLeft (Layout::gutter + Layout::blockGap);
              controlPort_.setBounds (portRow.removeFromLeft (120));
              portRow.removeFromLeft (Layout::blockGap);
@@ -871,7 +952,7 @@ index 3d93992..c0e5fec 100644
              agentButton_.setBounds (portRow.removeFromRight (110));
             #endif
              controlPortNote_.setBounds (portRow);
-@@ -4145,6 +4287,15 @@ namespace osui
+@@ -4145,6 +4295,15 @@ namespace osui
          {
              tag.setBounds (row.removeFromLeft (Layout::gutter));
              row.removeFromLeft (Layout::blockGap);
@@ -887,7 +968,7 @@ index 3d93992..c0e5fec 100644
              ed.setBounds (row.removeFromLeft (w));
              row.removeFromLeft (Layout::blockGap);
              state.setBounds (row.removeFromLeft (Layout::verdict));
-@@ -4246,6 +4397,10 @@ namespace osui
+@@ -4246,6 +4405,10 @@ namespace osui
      void SettingsOverlay::setBundleMode (bool on)
      {
          bundleMode_ = on;
@@ -898,7 +979,7 @@ index 3d93992..c0e5fec 100644
  
          for (auto* c : { (juce::Component*) &page_,        (juce::Component*) &libTitle_,
                           (juce::Component*) &vitalTag_,    (juce::Component*) &serumTag_,
-@@ -8675,7 +8830,7 @@ void ErraSynthEditor::openStartupCard()
+@@ -8675,7 +8838,7 @@ void ErraSynthEditor::openStartupCard()
      {
          startupCard_ = std::make_unique<osui::StartupCard>();
          startupCard_->onClose = [this] { closeStartupCard(); };
@@ -1034,6 +1115,86 @@ index 5d9bbc1..9d16fba 100644
      agent_.setVisible ((bool) onAgent);
      if (onAgent)
      {
+diff --git a/Source/ui/UpdateCheck.cpp b/Source/ui/UpdateCheck.cpp
+index e2ec650..f08bc80 100644
+--- a/Source/ui/UpdateCheck.cpp
++++ b/Source/ui/UpdateCheck.cpp
+@@ -8,6 +8,7 @@ namespace update
+ {
+ namespace
+ {
++#if ! JUCE_MAC
+     //  Eight seconds per attempt. Measured against the address this asks first
+     //  (https://errasynth.pages.dev/version.json): six probes came back in
+     //  1.0-1.7s, and one cold edge start took 8.7s. Eight covers every warm
+@@ -200,6 +201,7 @@ namespace
+     //  Only Windows is diagnosed: it is where the failure was seen, and where a
+     //  system-wide proxy is written down in a place that can be read.
+     ProxyGuess probeWindowsProxy() { return {}; }
++#endif
+ #endif
+ 
+     juce::Array<int> versionNumbers (juce::String v)
+@@ -221,6 +223,13 @@ namespace
+     }
+ }
+ 
++#if JUCE_MAC
++// Both production feeds and the fallback page describe Windows builds.
++// Keep the Mac beta offline until it has a dedicated update source.
++juce::String versionJsonUrl() { return {}; }
++juce::String releasesApiUrl() { return {}; }
++juce::String releasePageUrl() { return {}; }
++#else
+ juce::String versionJsonUrl()
+ {
+     if (auto* override = std::getenv ("ERRA_SYNTH_UPDATE_URL");
+@@ -250,6 +259,7 @@ juce::String releasePageUrl()
+     //  that survives a repository rename or a move off GitHub.
+     return juce::String ("https://errasynth.pages.dev/");
+ }
++#endif
+ 
+ bool isNewerVersion (const juce::String& candidate, const juce::String& current)
+ {
+@@ -330,6 +340,10 @@ Result parsePayload (const juce::String& payload, const juce::String& current)
+ 
+ Result fetch (const juce::String& current)
+ {
++#if JUCE_MAC
++    juce::ignoreUnused (current);
++    return {}; // State::never leaves the startup card silent and non-interactive.
++#else
+     juce::String why;
+ 
+     //  Our own file first. It is on our domain, it has no rate limit and no
+@@ -411,6 +425,7 @@ Result fetch (const juce::String& current)
+     }
+ 
+     return r;
++#endif
+ }
+ 
+ // ---------------------------------------------------------------------------
+@@ -429,6 +444,10 @@ const Result& Checker::result() const
+ 
+ void Checker::start (Callback done)
+ {
++#if JUCE_MAC
++    if (done != nullptr)
++        done (result());
++#else
+     //  A second start abandons the first: its callback finds this flag set and
+     //  returns without touching anything, so the newest request is the only one
+     //  whose answer is delivered.
+@@ -457,6 +476,7 @@ void Checker::start (Callback done)
+                 done (s->result);
+         });
+     });
++#endif
+ }
+ }
+ }
 diff --git a/build-macos.sh b/build-macos.sh
 index 89c5453..39a4a21 100644
 --- a/build-macos.sh
@@ -3284,3 +3445,31 @@ index 0000000..fd91b97
 +    }
 +    std::puts("PASS 4 factory modules x 3 sample rates x 3 block sizes: finite, non-silent stereo aggregate");
 +}
+diff --git a/tools/offline_probe.cpp b/tools/offline_probe.cpp
+index 7b9f502..1f68dd1 100644
+--- a/tools/offline_probe.cpp
++++ b/tools/offline_probe.cpp
+@@ -7,6 +7,9 @@
+ #include <string>
+ 
+ #include "Audio/AudioAnalyzer.h"
++#if JUCE_MAC
++ #include "ui/UpdateCheck.h"
++#endif
+ 
+ #include "usermod/wasm_module_chain.h"
+ #if JUCE_WINDOWS
+@@ -48,6 +51,13 @@ using erra_analysis::OfflineEngine;
+ int main (int argc, char** argv)
+ {
+     juce::ScopedJuceInitialiser_GUI gui;
++   #if JUCE_MAC
++    REQUIRE (osui::update::versionJsonUrl().isEmpty());
++    REQUIRE (osui::update::releasesApiUrl().isEmpty());
++    REQUIRE (osui::update::releasePageUrl().isEmpty());
++    REQUIRE (osui::update::fetch ("0.4.15").state == osui::update::Result::State::never);
++    std::puts ("PASS Mac beta update isolation");
++   #endif
+     const int seconds = argc == 2 && juce::String (argv[1]) == "--long" ? 14 : 2;
+     const int rate = 48000, block = 256;
+     auto live = std::make_unique<ErraSynthAudioProcessor>();
