@@ -1,1133 +1,206 @@
-<!DOCTYPE html>
-<!-- ===========================================================================
-     ErraSynth landing page.
-
-     COPY RULES (the reason this file was rewritten on 2026-11-23):
-     the prose is a spec sheet, not an essay. Section titles name their content
-     ("Specs", "Ten pages"), they are not aphorisms. No "not X but Y", no
-     "this page is about to show you", no metaphor standing in for a number.
-     If a sentence cannot be checked against the build or the source, it does
-     not belong here.
-
-     Added 2026-12-09: no clipped three-beat fragments ("Press once.", "Your
-     key.", "One job each."), no closing lines that address the reader instead
-     of the product ("Until then, this page and that group are all there is"),
-     and no licence text written as a proverb ("whoever hands you a binary owes
-     you the source"). State the rule and the section instead.
-
-     SINCE 2026-12-13 THIS IS THE ROOT. The repository went public that
-     afternoon, and the two installers had already been anonymous-downloadable
-     on its Release, so the beta gate this page was written behind stopped
-     being true on its own terms. `facts.json` says `public`, `deploy.py
-     --root release` stages this page as `/`, and every file the download
-     section names is linked to the Release asset that carries it -- the
-     binaries stay on GitHub rather than becoming a second copy in this repo.
-     The one gate that is still real is signing: nothing is signed, so the two
-     platform warnings stay, and they are why the buttons send people to a
-     section that states it rather than straight into a download.
-
-     THE MARK IS THE PRODUCT'S OWN ICON — the hand-drawn cat head from
-     `resources/branding/ErraSynth.png`, cropped to its ink and served as PNG.
-     An SVG trace used to live here; it is gone because redrawing someone's
-     hand-drawn line as a curve is how a brand ends up with two logos that
-     almost match. The file the installer uses is the file this page uses.
-
-     THE PALETTE IS THE PRODUCT'S LIGHT SKIN, compiled from
-     `resources/skins/NeuLight.erratheme` (installed to
-     `Documents/ErraSynth/Skins/`):
-
-       palette.background         #e0e6ef   ->  --bg
-       palette.widgetBg           #e8ecf4   ->  --surface
-       palette.textBg             #dce2ec   ->  --well
-       palette.headingText        #384253   ->  --ink
-       palette.bodyText           #556072   ->  --ink-2
-       editor.offText             #939dae   ->  (darkened, see --ink-3)
-       accents.osc  ["#4c8df6","#6fa8ff"]   ->  --accent / --accent-2
-       style.radius 11 · shadow 7 · light #ffffff · dark #aab8cc  ->  --rad / --sh-*
-
-     Two of those are NOT usable as given, and both are contrast problems rather
-     than taste ones:
-
-       * `accents.osc` is a display colour lifted off a dark ground. On #e0e6ef
-         it measures 2.60:1 -- fine as a fill or a rule, unreadable as text.
-         Text cuts to #2b5fc0, the same hue darkened to 4.78:1.
-       * `editor.offText` (#939dae) measures 2.18:1 on this ground. A tertiary
-         ink is needed for captions, so it becomes #5d6879 (4.50:1 on --bg,
-         4.77:1 on --surface).
-
-     Measured, not guessed; re-run the arithmetic if any of them change.
-
-     BILINGUAL: English is the document as written; Chinese is carried next to
-     each string in a `data-zh` attribute. That keeps one file per layout and
-     means the build's computed numbers are injected exactly once. The script
-     at the bottom switches between them and remembers the choice. Anything
-     without a `data-zh` (the CLI --help block, file names, the commit hash) is
-     deliberately left alone -- it is tool output, not prose.
-     =========================================================================== -->
-<html lang="en" data-title-zh="ErraSynth — 免费开源的合成器（GPLv3）">
+<!doctype html>
+<html lang="en" data-title-zh="ErraSynth · 开源波表合成器">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ErraSynth — a free, open-source synthesizer</title>
-<meta name="description" content="ErraSynth is a free, open-source (GPLv3) synthesizer built on a fork of vital's engine: ten pages, 855 controls addressable over a local socket, local audio-to-MIDI, and a wasm module rack." data-zh-content="ErraSynth 是免费开源的合成器（GPLv3），基于 vital 引擎的一个 fork：十个页面，855 个控制项可从本地 socket 寻址，本地音频转 MIDI，带 wasm 模块机架。">
-<meta name="color-scheme" content="light">
-<!-- .ico 先给旧浏览器 / Windows 快捷方式 / QQ，PNG 给现代浏览器各自挑最合适的 -->
-<link rel="icon" href="assets/favicon.ico" sizes="16x16 32x32 48x48">
-<link rel="icon" type="image/png" sizes="48x48" href="assets/icon-48.png">
-<link rel="icon" type="image/png" sizes="32x32" href="assets/icon-32.png">
-<link rel="icon" type="image/png" sizes="16x16" href="assets/icon-16.png">
-<link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png">
-<!-- ---- share card ----------------------------------------------------
-     Frozen in Chinese for the same reason as the beta page: the crawler reads
-     one string, and that string is read by people in QQ and WeChat.  Once the
-     release makes this page the root, the numbers below are the ones worth
-     leading with. -->
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ErraSynth · Open-source wavetable synthesizer</title>
+<meta name="description" content="Shape wavetables, build an effects chain and control 855 parameters from scripts or AI. Free for Windows." data-zh-content="免费开源的波表合成器，内置十种效果器。用脚本或 AI 控制 855 个参数。">
+<link rel="canonical" href="https://errasynth.pages.dev/">
+<link rel="icon" href="assets/favicon.ico">
+<link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
 <meta property="og:type" content="website">
-<meta property="og:site_name" content="ErraSynth">
-<meta property="og:title" content="ErraSynth — 免费开源的合成器">
-<meta property="og:description" content="十个页面，855 个控制项可从本地 socket 寻址，本地音频转 MIDI，wasm 模块机架。GPLv3，Windows 与 macOS。">
+<meta property="og:title" content="ErraSynth · 开源波表合成器">
+<meta property="og:description" content="三个波表振荡器，十种效果器，支持脚本和 AI 控制。">
 <meta property="og:url" content="https://errasynth.pages.dev/">
-<meta property="og:image" content="https://errasynth.pages.dev/assets/og.png?v=74744dd">
+<meta property="og:image" content="https://errasynth.pages.dev/assets/og.png?v=studio1">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="ErraSynth 分享卡：免费开源的合成器">
 <meta name="twitter:card" content="summary_large_image">
-<style>
-:root{
-  /* ---- surface ladder --------------------------------------------------
-     Neumorphism wants the panel and the page to be nearly the same colour:
-     depth comes from a pale shadow upper-left plus a grey one lower-right,
-     not from a border. So the ladder stays shallow and contrast is carried by
-     type.  These are the skin's own numbers, not a look-alike set. */
-  --bg:#e0e6ef;          /* palette.background  */
-  --surface:#e8ecf4;     /* palette.widgetBg    */
-  --well:#dce2ec;        /* palette.textBg      */
-  --edge:rgba(56,66,83,.13);
-  --night:#384253;       /* palette.headingText, used as a ground once */
-
-  /* ---- ink ---- */
-  --ink:#384253;         /* palette.headingText */
-  --ink-2:#556072;       /* palette.bodyText    */
-  --ink-3:#5d6879;       /* editor.offText, darkened to pass AA */
-  --accent:#4c8df6;      /* accents.osc[0] -- graphics only */
-  --accent-2:#6fa8ff;    /* accents.osc[1] -- graphics only */
-  --accent-ink:#2b5fc0;  /* the text cut of the same hue */
-  --cat:#1c1c1c;         /* the ink of the hand-drawn mark */
-
-  /* style.light / style.dark / style.shadow, at the skin's own 7px offset */
-  --sh-raise:7px 7px 15px rgba(170,184,204,.85),-7px -7px 15px rgba(255,255,255,.95);
-  --sh-sink:inset 4px 4px 10px rgba(170,184,204,.8),inset -4px -4px 10px rgba(255,255,255,.95);
-  --sh-float:11px 14px 32px rgba(170,184,204,.7),-8px -8px 22px rgba(255,255,255,.95);
-  /* A card is a large area, and the skin's 7px double shadow muddies it: on
-     this much surface the pale glow reads as fog, not as depth. Cards get a
-     crisp 1px top light, a tight contact shadow and one long soft one -- the
-     same idea, at the scale of a card. Buttons and wells keep --sh-raise. */
-  --sh-card:0 1px 2px rgba(56,66,83,.07),0 14px 28px -20px rgba(96,116,146,.65),
-    inset 0 1px 0 rgba(255,255,255,.75);
-  /* A screenshot is the one object on the page that should sit above it. */
-  --sh-shot:0 2px 4px rgba(56,66,83,.08),0 34px 60px -34px rgba(56,66,83,.55),
-    inset 0 1px 0 rgba(255,255,255,.8);
-
-  /* MiSans is the face inside the editor, so the page and the product are the
-     same voice. Nothing ships as a webfont: these are the system faces each
-     platform already has, CJK included, so Chinese never falls back to a
-     browser default while the Latin runs in another. */
-  --ui:"Inter","Segoe UI Variable Text","MiSans","PingFang SC","HarmonyOS Sans SC",
-    "Microsoft YaHei UI","Microsoft YaHei","Noto Sans SC",system-ui,-apple-system,
-    "Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
-  --mono:"Cascadia Mono","JetBrains Mono",Consolas,ui-monospace,SFMono-Regular,Menlo,monospace;
-  --rad:11px;            /* style.radius */
-}
-*{box-sizing:border-box}
-html{scroll-behavior:smooth}
-body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--ui);
-  font-size:16.5px;line-height:1.72;-webkit-font-smoothing:antialiased}
-/* Chinese wants a little more leading than Latin at the same size, and its
-   headings do not take the tight tracking that flatters a Latin display face.
-   Both differences are real, so they are expressed per language instead of
-   averaged into one setting that suits neither. */
-html[lang="zh-Hans"] body{line-height:1.78}
-html[lang="zh-Hans"] h1,html[lang="zh-Hans"] h2{letter-spacing:-.012em}
-p,li{text-wrap:pretty}
-a{color:var(--accent-ink)}
-a:hover{text-decoration:underline}
-::selection{background:rgba(76,141,246,.22)}
-:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:4px}
-/* 1160 rather than 1020: the gallery wants two 540px screenshots side by side,
-   and the hero wants a text column plus a readout column that do not touch. */
-.wrap{max-width:1160px;margin:0 auto;padding:0 32px}
-@media(max-width:560px){.wrap{padding:0 20px}}
-/* A hairline between sections, so the page has joints instead of one long
-   grey column. The rule sits above the section's own top padding. */
-section{padding:clamp(64px,7.4vw,100px) 0;border-top:1px solid var(--edge)}
-.band + section{border-top:0}
-
-/* ---- header: no rule, just a hairline shadow --------------------------- */
-header{position:sticky;top:0;z-index:9;background:rgba(224,230,239,.86);
-  backdrop-filter:blur(14px);box-shadow:0 1px 0 rgba(56,66,83,.09)}
-.bar{display:flex;align-items:center;gap:14px;height:66px}
-.brand{display:flex;align-items:center;gap:10px;color:var(--ink);font-weight:600;
-  font-size:18px;letter-spacing:-.02em}
-.brand:hover{text-decoration:none}
-/* The mark keeps the drawing's own 1.89:1 proportions -- squashing a hand-drawn
-   face into a square is the one thing that makes it stop looking drawn. */
-.brand .mark{height:32px;width:auto;display:block;flex:none}
-nav{margin-left:auto;display:flex;gap:26px;font-size:14.5px}
-nav a{color:var(--ink-3);position:relative;padding:4px 0}
-/* A 1px rule grows out of the word rather than appearing on hover: the whole
-   page is hairlines, so the nav uses the same unit at the same weight. */
-nav a::after{content:"";position:absolute;left:0;right:0;bottom:-2px;height:1px;
-  background:var(--accent);transform:scaleX(0);transform-origin:left;
-  transition:transform .18s ease}
-nav a:hover{color:var(--ink);text-decoration:none}
-nav a:hover::after{transform:scaleX(1)}
-/* ---- language switch: a pair of sunk/raised keys, same depth language --- */
-.lang{display:flex;align-items:center;gap:3px;font-family:var(--mono);font-size:12px;
-  letter-spacing:.05em}
-.lang button{background:none;border:0;font:inherit;color:var(--ink-3);cursor:pointer;
-  padding:5px 9px;border-radius:7px;line-height:1;transition:color .15s,box-shadow .15s}
-.lang button:hover{color:var(--ink)}
-.lang button[aria-pressed="true"]{color:var(--ink);background:var(--well);
-  box-shadow:var(--sh-sink)}
-@media(max-width:720px){nav{display:none}.lang{margin-left:auto}}
-
-/* ---- hero --------------------------------------------------------------
-   Two columns: the claim on the left, the four numbers on the right as a
-   readout. The readout is a sunk panel with rules between its rows, which is
-   the same object the editor uses for a text field -- so the strip reads as
-   part of the instrument instead of as four marketing tiles. */
-.hero{padding-top:clamp(50px,6.2vw,84px);padding-bottom:clamp(38px,4.8vw,60px)}
-.hero-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(232px,286px);
-  gap:clamp(26px,4vw,58px);align-items:start}
-@media(max-width:880px){.hero-grid{grid-template-columns:1fr;align-items:start}}
-.eyebrow{font-family:var(--mono);font-size:12px;letter-spacing:.09em;color:var(--ink-3);
-  text-transform:uppercase;margin:0 0 20px;display:flex;align-items:center;gap:12px}
-.eyebrow::before{content:"";flex:none;width:28px;height:1px;background:var(--accent)}
-h1{font-size:clamp(30px,4.6vw,52px);line-height:1.14;letter-spacing:-.03em;margin:0 0 22px;
-  font-weight:600}
-.sub{font-size:17.5px;color:var(--ink-2);max-width:56ch;margin:0 0 30px;line-height:1.76}
-.cta-row{display:flex;flex-wrap:wrap;gap:14px;align-items:center}
-
-.readout{background:var(--well);border-radius:var(--rad);padding:4px 18px;margin-top:2px;
-  box-shadow:var(--sh-sink),inset 0 0 0 1px rgba(56,66,83,.07)}
-.ro{display:flex;align-items:baseline;gap:14px;padding:14px 0;
-  border-bottom:1px solid var(--edge)}
-.ro:last-child{border-bottom:0}
-.ro .v{font-family:var(--mono);font-size:22px;letter-spacing:-.02em;line-height:1.2;
-  color:var(--ink);flex:none;min-width:74px;font-variant-numeric:tabular-nums}
-.ro .l{font-size:12.8px;color:var(--ink-3);line-height:1.5}
-@media(max-width:880px){
-  .readout{display:grid;grid-template-columns:1fr 1fr;column-gap:clamp(18px,4vw,32px)}
-  .ro{min-width:0}
-  .ro:nth-last-child(-n+2){border-bottom:0}
-}
-/* Two columns stop fitting their labels under ~640: one row per fact instead,
-   full width, value on the left. */
-@media(max-width:640px){
-  .readout{grid-template-columns:1fr}
-  .ro:nth-last-child(-n+2){border-bottom:1px solid var(--edge)}
-  .ro:last-child{border-bottom:0}
-}
-
-/* ---- buttons ----------------------------------------------------------- */
-.btn{display:inline-flex;align-items:center;justify-content:center;gap:9px;
-  padding:13px 24px;border-radius:9px;font-size:15.5px;font-weight:500;
-  text-decoration:none;color:var(--ink);background:var(--surface);
-  box-shadow:var(--sh-raise);transition:box-shadow .15s,transform .15s}
-.btn:hover{text-decoration:none;transform:translateY(-1px)}
-.btn:active{box-shadow:var(--sh-sink);transform:none}
-.btn.primary{background:var(--accent-ink);color:#fff;
-  box-shadow:5px 6px 14px rgba(43,95,192,.34),-5px -5px 13px rgba(255,255,255,.9)}
-.btn.primary:hover{box-shadow:7px 8px 18px rgba(43,95,192,.4),-6px -6px 15px rgba(255,255,255,.95)}
-
-/* ---- the shot band -----------------------------------------------------
-   The editor screenshot leaves the text column and sits on a ground of its
-   own, edge to edge, between the hero and the first section. One mat, one
-   object; it also puts a horizontal joint near the top of the page, which is
-   what stops a long single-column landing page from reading as a document. */
-.band{background:var(--well);border-top:1px solid var(--edge);
-  border-bottom:1px solid var(--edge);padding:clamp(26px,3.8vw,48px) 0}
-.shot{margin:clamp(34px,4.6vw,54px) 0 0}
-.band .shot{margin:0}
-.frame{background:var(--surface);border-radius:12px;padding:7px;box-shadow:var(--sh-shot)}
-.frame img{display:block;width:100%;height:auto;border-radius:7px}
-/* A caption is a sentence and most of them are Chinese. A monospace face has
-   no CJK glyphs, so each caption dropped to a fallback mid-line and ended up
-   set in two typefaces. Captions use the UI face; the technical token inside
-   one stays mono. */
-.cap{font-size:12.8px;color:var(--ink-3);margin:14px 2px 0;line-height:1.62}
-.cap code{font-family:var(--mono)}
-
-/* ---- type scale -------------------------------------------------------- */
-/* Every section opens the same way: a number, a one-word name, and a rule
-   that fills the rest of the line. It is a table of contents running down the
-   page, and it makes the seven sections countable at a glance. The drawn
-   stroke now lives under the number instead of under every h2 -- six wobbly
-   rules in a row was a tic, one small one per section is a signature. */
-.kick{display:flex;align-items:center;gap:14px;margin:0 0 17px;
-  font-family:var(--mono);font-size:11.5px;letter-spacing:.14em;text-transform:uppercase}
-.kick .no{color:var(--accent-ink);line-height:1}
-.kick .no::after{content:"";display:block;width:23px;height:4px;margin-top:5px;
-  background:no-repeat center/100% 100% url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 56 7'%3E%3Cpath d='M1.4 4.6C9.5 2.2 18 5.8 27 3.6 35.5 1.5 46 4.2 54.6 2.8' fill='none' stroke='%234c8df6' stroke-width='2.6' stroke-linecap='round'/%3E%3C/svg%3E")}
-/* The number is mono; the word beside it is not -- a monospace face has no CJK
-   glyphs, so "能力" would drop to a fallback mid-line. */
-.kick .nm{font-family:var(--ui);font-size:12.5px;letter-spacing:.1em;color:var(--ink-3);
-  line-height:1}
-.kick::after{content:"";flex:1;height:1px;background:var(--edge)}
-h2{font-size:clamp(24px,3vw,34px);line-height:1.24;letter-spacing:-.024em;
-  margin:0 0 16px;font-weight:600;max-width:26ch}
-h3{font-size:17.5px;line-height:1.4;margin:0 0 10px;letter-spacing:-.01em;font-weight:600}
-.lead{font-size:16.5px;color:var(--ink-2);max-width:60ch;margin:0 0 28px;line-height:1.78}
-.lead b{color:var(--ink);font-weight:600}
-
-/* ---- cards ------------------------------------------------------------- */
-/* `min(...)` rather than a bare 300px: a 320px phone leaves 264px of content,
-   and a flat 300px minimum would overflow it by 8px. */
-.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));
-  gap:clamp(18px,2.6vw,28px)}
-.grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(268px,100%),1fr));
-  gap:clamp(16px,2.2vw,22px)}
-.card{background:var(--surface);border-radius:var(--rad);padding:clamp(21px,2.5vw,27px);
-  box-shadow:var(--sh-card)}
-.card p{margin:0;color:var(--ink-2);font-size:15.2px;line-height:1.72}
-.card p + p{margin-top:14px}
-.tag{display:inline-block;font-family:var(--mono);font-size:10.5px;letter-spacing:.13em;
-  text-transform:uppercase;color:var(--accent-ink);background:var(--well);
-  padding:3px 8px;border-radius:4px;margin-bottom:14px}
-.ticks{list-style:none;padding:0;margin:0}
-.ticks li{position:relative;padding-left:22px;margin:11px 0;color:var(--ink-2);
-  font-size:15.2px;line-height:1.7}
-.ticks li::before{content:"";position:absolute;left:2px;top:.62em;width:8px;height:8px;
-  border-radius:2px;background:var(--accent);opacity:.85}
-.ticks b{color:var(--ink);font-weight:600}
-
-/* ---- the ten pages -----------------------------------------------------
-   Two across, not five. 470px is the smallest width at which the screenshot
-   still reads as an interface rather than as texture, and "ten pages" is the
-   one claim on this page that is worth the scroll to prove.
-
-   Ten equal cards would be a contact sheet: no entry point, no end. The two
-   pages with the densest screenshots -- TRANSCRIBE and PRESETS -- take the
-   full width at the bottom, one with the picture on the left and one with the
-   picture on the right, so the run of eight closes on a pair that reads as a
-   spread instead of as two more tiles. */
-.pages{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(430px,100%),1fr));
-  gap:clamp(14px,1.9vw,22px);margin-top:clamp(22px,2.8vw,32px)}
-.pg{background:var(--surface);border-radius:12px;padding:8px;box-shadow:var(--sh-card);
-  transition:transform .18s ease,box-shadow .18s ease}
-.pg:hover{transform:translateY(-2px);
-  box-shadow:var(--sh-card),0 24px 44px -30px rgba(56,66,83,.6)}
-/* line-height:0 kills the inline-block gap under the image, which otherwise
-   leaves a 4px sliver of --well showing at the bottom of every card. */
-.pg .shotbox{border-radius:8px;overflow:hidden;background:var(--well);line-height:0;
-  box-shadow:inset 0 0 0 1px rgba(56,66,83,.07)}
-.pg .shotbox img{width:100%;height:auto;display:block}
-.pg .body{padding:13px 11px 11px}
-.pg .k{display:block;font-family:var(--mono);font-size:11px;letter-spacing:.13em;
-  color:var(--accent-ink);margin-bottom:8px}
-.pg h3{font-size:16px;line-height:1.35;margin:0 0 6px}
-.pg p{margin:0;font-size:14.2px;color:var(--ink-3);line-height:1.65}
-
-.pg.wide{grid-column:1/-1;display:grid;align-items:center;
-  grid-template-columns:minmax(0,1.22fr) minmax(0,.78fr)}
-.pg.wide.rev{grid-template-columns:minmax(0,.78fr) minmax(0,1.22fr)}
-.pg.wide.rev .shotbox{order:2}
-.pg.wide .body{padding:clamp(18px,2.6vw,32px)}
-.pg.wide h3{font-size:21px;margin:0 0 8px;letter-spacing:-.02em}
-.pg.wide p{font-size:15px;color:var(--ink-2)}
-@media(max-width:780px){
-  .pg.wide,.pg.wide.rev{grid-template-columns:1fr}
-  .pg.wide.rev .shotbox{order:0}
-  .pg.wide .body{padding:15px 12px 12px}
-  .pg.wide h3{font-size:17px}
-}
-/* The page the rest of this site leads with gets a ring rather than a gradient
-   fill: a tinted background behind a screenshot reads as a hover state. */
-.pg.pick{box-shadow:var(--sh-card),inset 0 0 0 1.6px rgba(76,141,246,.5)}
-
-/* ---- code -------------------------------------------------------------- */
-pre{background:var(--well);border-radius:10px;padding:19px 21px;overflow-x:auto;
-  font-family:var(--mono);font-size:12.8px;line-height:1.7;color:var(--ink);
-  box-shadow:var(--sh-sink);margin:0}
-pre .c{color:var(--ink-3)}
-code{font-family:var(--mono);font-size:.92em;background:var(--well);padding:1px 5px;
-  border-radius:4px}
-pre code{background:none;padding:0}
-
-/* ---- the control section, inverted -------------------------------------
-   By the time a reader gets here the page has been seven pale panels deep.
-   The control interface is the one section read by people who will open a
-   terminal, so it gets its own ground: ink, with a darker well for the code.
-   Every token is remapped on the section, so nothing inside needs an
-   override of its own -- cards, rules and inline code all follow. */
-.dark{background:var(--night);color:#e9eff8;border-top:0;
-  --ink:#eef3fa;--ink-2:#c4cfde;--ink-3:#9aa8bc;
-  --surface:rgba(255,255,255,.07);--well:rgba(0,0,0,.24);
-  --edge:rgba(255,255,255,.15);--accent-ink:#91bcff;
-  --sh-card:none;--sh-sink:inset 0 1px 0 rgba(255,255,255,.06)}
-.dark .kick .no{color:#91bcff}
-.dark .kick::after{background:var(--edge)}
-.dark .card{border:1px solid var(--edge)}
-.dark .tag{background:rgba(145,188,255,.15);color:#b3d0ff}
-.dark pre{border:1px solid var(--edge)}
-.dark code{background:rgba(255,255,255,.1)}
-.dark pre code{background:none}
-
-/* ---- the QQ group ------------------------------------------------------
-   Since the 12-13 public launch the group is no longer how a file is
-   delivered -- the download block links the Release asset directly. It is
-   kept for the two things a forum cannot do cheaply: the macOS build, which
-   is not on the Release, and a place to report a broken install. So the
-   number stays large and copyable, but the card sits beside the downloads
-   instead of being the call to action. */
-.qq{background:var(--surface);border-radius:var(--rad);padding:clamp(24px,3vw,32px);
-  box-shadow:var(--sh-card),inset 0 0 0 1.5px rgba(43,95,192,.3)}
-.qq .num{font-family:var(--mono);font-size:clamp(24px,3.4vw,30px);letter-spacing:.055em;
-  color:var(--ink);margin:12px 0 6px;line-height:1.1;-webkit-user-select:all;user-select:all}
-.qq .row{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin-top:20px}
-.qq button{font-family:var(--ui);cursor:pointer}
-.qq .copied{font-family:var(--mono);font-size:12.5px;color:var(--accent-ink);
-  opacity:0;transition:opacity .18s}
-.qq .copied.on{opacity:1}
-
-/* ---- download ---------------------------------------------------------- */
-/* `align-items:start` so the group card keeps its own height instead of being
-   stretched to match the fact table beside it -- a mostly-empty card reads as
-   a loading state. */
-.dl{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);
-  gap:clamp(24px,3.4vw,40px);align-items:start}
-@media(max-width:880px){.dl{grid-template-columns:1fr}}
-.dl-main{background:var(--surface);border-radius:var(--rad);padding:clamp(26px,3vw,36px);
-  box-shadow:var(--sh-card)}
-/* Both of these are one unbroken token: the name is the installer file name
-   (36 characters) and the line under it starts with a 32-character md5. On a
-   390px phone either one overruns the card unless it is allowed to break. */
-.dl-main .name{font-family:var(--mono);font-size:14.5px;color:var(--ink);
-  word-break:break-all;margin:0 0 7px}
-.dl-main .meta{font-family:var(--mono);font-size:12.5px;color:var(--ink-3);
-  word-break:break-all;margin:0 0 24px}
-table{width:100%;border-collapse:collapse;font-size:15.5px}
-th,td{text-align:left;vertical-align:top;padding:13px 0;border-bottom:1px solid var(--edge)}
-th{color:var(--ink-3);font-weight:500;width:38%}
-td{color:var(--ink)}
-td code{word-break:break-all;font-size:12.5px}
-/* Two packages in one card, separated by the same hairline the rest of the
-   page uses: the file name is what a visitor matches against the Release page,
-   so it stays mono and may break anywhere; the size and checksum sit under it
-   in the secondary ink; the button is the action. */
-.dl-main .pkg + .pkg{margin-top:24px;padding-top:24px;border-top:1px solid var(--edge)}
-.dl-main .pkg .btn{margin-top:16px}
-.dl-main .pkg .cap{margin-top:12px}
-/* The specs table has longer, prose-shaped values than the download table, so
-   it gets a narrower label column and looser row rhythm. A 2px ink rule across
-   the top rather than a card: a specification is a document, and the heavy
-   header rule is what separates it from the cards above. */
-table.spec{font-size:14.8px;border-top:2px solid var(--ink);font-variant-numeric:tabular-nums}
-table.spec th{width:23%;padding:14px 26px 14px 0;color:var(--ink);font-weight:600;
-  font-size:13.5px}
-table.spec td{padding:14px 0;color:var(--ink-2)}
-table.spec tr:last-child th,table.spec tr:last-child td{border-bottom:0}
-.note{background:var(--surface);border-radius:var(--rad);padding:17px 21px;color:var(--ink-2);
-  font-size:15px;margin:24px 0 0;box-shadow:var(--sh-card)}
-.note b{color:var(--ink)}
-.lede{color:var(--ink-2);font-size:16.5px;max-width:62ch;margin:0}
-
-/* ---- footer ------------------------------------------------------------ */
-footer{padding:clamp(48px,6vw,72px) 0 clamp(64px,8vw,96px);border-top:1px solid var(--edge);
-  color:var(--ink-3);font-size:14.5px}
-footer .row{display:flex;flex-wrap:wrap;gap:14px 28px;align-items:center}
-footer .row a:first-of-type{margin-left:auto}
-footer .footmark{height:30px;width:auto;display:block;opacity:.8}
-footer a{color:var(--ink-3)}
-footer a:hover{color:var(--ink)}
-.legal{margin-top:26px;font-size:13.5px;line-height:1.78;max-width:80ch;color:var(--ink-3)}
-</style>
+<link rel="stylesheet" href="assets/studio.css?v=1">
+<script defer src="assets/studio.js?v=1"></script>
 </head>
-<body>
-
-<header>
-  <div class="wrap bar">
-    <a class="brand" href="#top">
-      <!-- The product's own hand-drawn cat, cropped to its ink. Same file the
-           .ico and the editor window use -- see the comment at the top. -->
-      <img class="mark" src="assets/logo.png" width="61" height="32" alt="">
-      ErraSynth
-    </a>
-    <nav>
-      <a href="#what" data-zh="能力">Features</a>
-      <a href="#pages" data-zh="十页">Pages</a>
-      <a href="#fx" data-zh="FX 版">FX</a>
-      <a href="#control" data-zh="控制接口">Control</a>
-      <a href="#inside" data-zh="规格">Specs</a>
-      <a href="#source" data-zh="源码">Source</a>
-      <a href="#download" data-zh="下载">Download</a>
-    </nav>
-    <div class="lang" role="group" aria-label="Language / 语言">
-      <button type="button" data-lang="en" aria-pressed="true">EN</button>
-      <button type="button" data-lang="zh" aria-pressed="false">中文</button>
+<body id="top">
+<header><div class="wrap bar">
+  <a class="brand" href="#top"><img src="assets/logo.png" alt="">ErraSynth</a>
+  <nav>
+    <a href="#pages" data-zh="功能">Features</a>
+    <a href="#fx">ErraSynth FX</a>
+    <a href="#source" data-zh="源码">Source</a>
+    <a href="https://github.com/Erraticer/errasynth">GitHub ↗</a>
+  </nav>
+  <div class="lang"><button data-lang="zh">中文</button><button data-lang="en">EN</button></div>
+  <a class="small" href="#download" data-zh="下载 ↓">Download ↓</a>
+</div></header>
+<main>
+<section class="hero" id="what">
+  <img class="wave" src="assets/ribbon.svg" alt="">
+  <div class="wrap split">
+    <div class="intro">
+      <div class="eyebrow"><i></i><span data-zh="免费开源 · 波表合成器">Free &amp; open-source synth</span></div>
+      <h1>ErraSynth</h1>
+      <p data-zh="三个波表振荡器，十种效果器。亲手调音，或用 AI 和脚本控制 855 个参数。">Three wavetable oscillators. Ten effects. Control 855 parameters by hand, with scripts or with AI.</p>
+      <div class="actions"><a class="primary" href="#download"><span data-zh="免费下载">Free download</span> <span aria-hidden="true">↓</span></a>
+      <a class="more" href="#pages" data-zh="探索功能 ↘">Explore ↘</a></div>
+      <div class="meta">v0.4.13 · Windows x64 · VST3 / VST2 / Standalone</div>
     </div>
+    <figure>
+      <button class="zoom"><img fetchpriority="high" src="assets/shot-osc.webp?v=74744dd" width="2409" height="1600" alt="Three active oscillators" data-zh-alt="三个振荡器均已开启"></button>
+      <figcaption data-zh="0.4.14 界面预览 · 当前下载 0.4.13">0.4.14 preview · Download v0.4.13</figcaption>
+    </figure>
   </div>
-</header>
-
-<main id="top">
-
-<!-- ============================ HERO ============================ -->
-<div class="wrap hero">
-  <div class="hero-grid">
-    <div>
-      <p class="eyebrow" data-zh="免费 · 开源 · GPLv3 · Windows 10 / 11 · macOS (Intel / Apple Silicon)">Free · open source · GPLv3 · Windows 10 / 11 · macOS (Intel / Apple Silicon)</p>
-      <h1 data-zh="免费开源的合成器。<br>855 个参数都能脚本控制。">A free, open-source synthesizer.<br>All 855 parameters are scriptable.</h1>
-      <p class="sub" data-zh="引擎是 vital 的一个 fork。三个振荡器、两个滤波器、六个包络、八个 LFO、采样层、十块踏板，分在十个页面里。Windows 和 macOS 都有独立版和插件版。855 个控制项挂在本地 socket 上，脚本或 agent 可以按名字读写。">
-        A fork of vital's engine: three oscillators, two filters, six envelopes, eight LFOs, a sample layer
-        and ten pedals, over ten pages. Standalone and plugin on Windows and macOS. All 855 controls
-        sit on a local socket; a script or an agent can read and write them by name.
-      </p>
-      <div class="cta-row">
-        <a class="btn primary" href="#download" data-zh="下载 0.4.13 · Windows">Download 0.4.13 · Windows</a>
-        <a class="btn" href="https://github.com/Erraticer/errasynth" data-zh="源码在 GitHub">Source on GitHub</a>
-      </div>
-    </div>
-
-    <!-- Four values, read out the way the editor reads a parameter: value in
-         mono on the left, its name on the right, one rule between rows. The
-         first row is the version a visitor can download right now, which is
-         the one number that changes with every release. -->
-    <aside class="readout">
-      <div class="ro"><span class="v">0.4.13</span><span class="l" data-zh="当前发布版本">current release</span></div>
-      <div class="ro"><span class="v">855</span><span class="l" data-zh="个控制项，按名字读写">controls, set by name</span></div>
-      <div class="ro"><span class="v">10</span><span class="l" data-zh="个页面">pages</span></div>
-      <div class="ro"><span class="v">GPLv3</span><span class="l" data-zh="免费，无账号">free, no account</span></div>
-    </aside>
+</section>
+<section class="gallery wrap" id="pages">
+  <div class="heading"><h2 data-zh="探索合成器">Inside the synth</h2>
+  <div class="steps"><span id="position"></span><button class="prev" aria-label="Previous / 上一页">←</button><button class="next" aria-label="Next / 下一页">→</button></div></div>
+  <div class="tabs" role="tablist" aria-label="Synth / 合成器">
+    <button role="tab" id="tab-FX" aria-controls="page-FX" aria-selected="true" tabindex="0">FX</button>
+    <button role="tab" id="tab-OSC" aria-controls="page-OSC" aria-selected="false" tabindex="-1">OSC</button>
+    <button role="tab" id="tab-SAMPLE" aria-controls="page-SAMPLE" aria-selected="false" tabindex="-1">SAMPLE</button>
+    <button role="tab" id="tab-MODULES" aria-controls="page-MODULES" aria-selected="false" tabindex="-1">MODULES</button>
+    <button role="tab" id="tab-MATRIX" aria-controls="page-MATRIX" aria-selected="false" tabindex="-1">MATRIX</button>
+    <button role="tab" id="tab-ROLL" aria-controls="page-ROLL" aria-selected="false" tabindex="-1">ROLL</button>
+    <button role="tab" id="tab-REC" aria-controls="page-REC" aria-selected="false" tabindex="-1">REC</button>
+    <button role="tab" id="tab-TRANSCRIBE" aria-controls="page-TRANSCRIBE" aria-selected="false" tabindex="-1">TRANSCRIBE</button>
+    <button role="tab" id="tab-PRESETS" aria-controls="page-PRESETS" aria-selected="false" tabindex="-1">PRESETS</button>
+    <button role="tab" id="tab-AI" aria-controls="page-AI" aria-selected="false" tabindex="-1">AI</button>
   </div>
-</div>
-
-<!-- ======================= THE SHOT, ON ITS OWN GROUND ==================== -->
-<div class="band"><div class="wrap">
-  <div class="shot">
-    <div class="frame">
-      <!-- Mist skin, live OSC capture with all three oscillators enabled. -->
-      <img src="assets/shot-osc.webp?v=74744dd" width="2409" height="1600"
-           data-zh-alt="ErraSynth 的 OSC 页中，三个振荡器均已开启，各自显示波表。右侧是滤波器，下方是调制源与键盘。"
-           alt="All three oscillators are on in ErraSynth, with their wavetables visible, filters on the right and modulation sources and keyboard below.">
+  <article role="tabpanel" id="page-FX" aria-labelledby="tab-FX">
+    <button class="zoom"><img src="assets/pages/fx.webp?v=studio1" alt="Effects chain" data-zh-alt="效果链" loading="lazy" width="1740" height="1156"></button>
+    <div class="story"><div class="eyebrow">FX &nbsp; / &nbsp; <span data-zh="0.4.14 预览">0.4.14 preview</span></div>
+      <h3 data-zh="效果链">Effects chain</h3><p data-zh="拖动踏板调整顺序，展开任意一块，细调混合比例和效果参数。">Drag pedals to reorder them. Select one to adjust its mix and controls.</p>
+      <button class="enlarge" data-zh="放大查看 ↗">View full size ↗</button>
     </div>
-    <p class="cap" data-zh="OSC · 0.4.14 界面预览。当前可下载版本为 0.4.13。">OSC · 0.4.14 preview. The current download is 0.4.13.</p>
+  </article>
+  <article role="tabpanel" id="page-OSC" aria-labelledby="tab-OSC" hidden>
+    <button class="zoom"><img src="assets/pages/osc.webp?v=studio1" alt="Wavetable oscillators" data-zh-alt="波表振荡器" loading="lazy" width="1740" height="1156"></button>
+    <div class="story"><div class="eyebrow">OSC &nbsp; / &nbsp; <span data-zh="0.4.14 预览">0.4.14 preview</span></div>
+      <h3 data-zh="波表振荡器">Wavetable oscillators</h3><p data-zh="叠加三个振荡器，分别调整波表位置、齐奏和滤波器路由。">Layer three oscillators with independent wavetable position, unison and filter routing.</p>
+      <button class="enlarge" data-zh="放大查看 ↗">View full size ↗</button>
+    </div>
+  </article>
+  <article role="tabpanel" id="page-SAMPLE" aria-labelledby="tab-SAMPLE" hidden>
+    <button class="zoom"><img src="assets/pages/sample.webp?v=studio1" alt="Sample layer" data-zh-alt="采样层" loading="lazy" width="1738" height="1156"></button>
+    <div class="story"><div class="eyebrow">SAMPLE &nbsp; / &nbsp; <span data-zh="0.4.14 预览">0.4.14 preview</span></div>
+      <h3 data-zh="采样层">Sample layer</h3><p data-zh="载入一段录音，切成采样片段，用键盘演奏。">Slice a recording into individual samples and play them across the keyboard.</p>
+      <button class="enlarge" data-zh="放大查看 ↗">View full size ↗</button>
+    </div>
+  </article>
+  <article role="tabpanel" id="page-MODULES" aria-labelledby="tab-MODULES" hidden>
+    <button class="zoom"><img src="assets/pages/modules.webp?v=studio1" alt="Module rack" data-zh-alt="模块机架" loading="lazy" width="1738" height="1156"></button>
+    <div class="story"><div class="eyebrow">MODULES &nbsp; / &nbsp; <span data-zh="0.4.14 预览">0.4.14 preview</span></div>
+      <h3 data-zh="模块机架">Module rack</h3><p data-zh="把磁带染色、节奏闪避等效果装进 64 个模块槽，也能加载自己的 WebAssembly 模块。">Load tape effects, rhythmic ducking or your own WebAssembly modules in 64 slots.</p>
+      <button class="enlarge" data-zh="放大查看 ↗">View full size ↗</button>
+    </div>
+  </article>
+  <article role="tabpanel" id="page-MATRIX" aria-labelledby="tab-MATRIX" hidden>
+    <button class="zoom"><img src="assets/pages/matrix.webp?v=studio1" alt="Modulation matrix" data-zh-alt="调制矩阵" loading="lazy" width="1738" height="1156"></button>
+    <div class="story"><div class="eyebrow">MATRIX &nbsp; / &nbsp; <span data-zh="0.4.14 预览">0.4.14 preview</span></div>
+      <h3 data-zh="调制矩阵">Modulation matrix</h3><p data-zh="让 LFO 推动滤波器，或用力度改变音量。每条连线都能独立调整深度。">Sweep a filter with an LFO or control volume with velocity. Set the depth of each route independently.</p>
+      <button class="enlarge" data-zh="放大查看 ↗">View full size ↗</button>
+    </div>
+  </article>
+  <article role="tabpanel" id="page-ROLL" aria-labelledby="tab-ROLL" hidden>
+    <button class="zoom"><img src="assets/pages/roll.webp?v=studio1" alt="Piano roll" data-zh-alt="钢琴卷帘" loading="lazy" width="1738" height="1156"></button>
+    <div class="story"><div class="eyebrow">ROLL &nbsp; / &nbsp; <span data-zh="0.4.14 预览">0.4.14 preview</span></div>
+      <h3 data-zh="钢琴卷帘">Piano roll</h3><p data-zh="画出旋律，调整每个音符的时值和力度。">Draw a melody, then fine-tune the length and velocity of each note.</p>
+      <button class="enlarge" data-zh="放大查看 ↗">View full size ↗</button>
+    </div>
+  </article>
+  <article role="tabpanel" id="page-REC" aria-labelledby="tab-REC" hidden>
+    <button class="zoom"><img src="assets/pages/rec.webp?v=studio1" alt="Resampling" data-zh-alt="内录与重采样" loading="lazy" width="1738" height="1156"></button>
+    <div class="story"><div class="eyebrow">REC &nbsp; / &nbsp; <span data-zh="0.4.14 预览">0.4.14 preview</span></div>
+      <h3 data-zh="内录与重采样">Resampling</h3><p data-zh="录下合成器的输出，裁出想要的片段，再送回采样层。">Record the synth, trim the take and send it back to the sample layer.</p>
+      <button class="enlarge" data-zh="放大查看 ↗">View full size ↗</button>
+    </div>
+  </article>
+  <article role="tabpanel" id="page-TRANSCRIBE" aria-labelledby="tab-TRANSCRIBE" hidden>
+    <button class="zoom"><img src="assets/pages/transcribe.webp?v=studio1" alt="Audio to MIDI" data-zh-alt="音频转 MIDI" loading="lazy" width="1738" height="1156"></button>
+    <div class="story"><div class="eyebrow">TRANSCRIBE &nbsp; / &nbsp; <span data-zh="0.4.14 预览">0.4.14 preview</span></div>
+      <h3 data-zh="音频转 MIDI">Audio to MIDI</h3><p data-zh="选中录音片段，在本机识别和弦与旋律，把音符写入钢琴卷帘。">Select a clip and transcribe chords and melodies into the piano roll, entirely on your computer.</p>
+      <button class="enlarge" data-zh="放大查看 ↗">View full size ↗</button>
+    </div>
+  </article>
+  <article role="tabpanel" id="page-PRESETS" aria-labelledby="tab-PRESETS" hidden>
+    <button class="zoom"><img src="assets/pages/presets.webp?v=studio1" alt="Preset browser" data-zh-alt="音色库" loading="lazy" width="1738" height="1156"></button>
+    <div class="story"><div class="eyebrow">PRESETS &nbsp; / &nbsp; <span data-zh="0.4.14 预览">0.4.14 preview</span></div>
+      <h3 data-zh="音色库">Preset browser</h3><p data-zh="按文件夹或风格查找音色，支持导入 Serum 1、Serum 2 和 Vital 预设。">Browse by folder or style. Import presets from Serum 1, Serum 2 and Vital.</p>
+      <button class="enlarge" data-zh="放大查看 ↗">View full size ↗</button>
+    </div>
+  </article>
+  <article role="tabpanel" id="page-AI" aria-labelledby="tab-AI" hidden>
+    <button class="zoom"><img src="assets/pages/ai.webp?v=studio1" alt="Describe a sound" data-zh-alt="用自然语言调音" loading="lazy" width="1738" height="1156"></button>
+    <div class="story"><div class="eyebrow">AI &nbsp; / &nbsp; <span data-zh="0.4.14 预览">0.4.14 preview</span></div>
+      <h3 data-zh="用自然语言调音">Describe a sound</h3><p data-zh="连接自己的模型，试试“让起音柔和一点”。AI 能修改参数，也能连接调制源。">Connect your own model and try “soften the attack.” AI can adjust controls and route modulation.</p>
+      <button class="enlarge" data-zh="放大查看 ↗">View full size ↗</button>
+    </div>
+  </article>
+</section>
+<section id="fx">
+  <div class="wrap split">
+    <div><div class="eyebrow"><i></i><span data-zh="独立效果器">Standalone effect</span></div>
+      <h2>ErraSynth FX</h2>
+      <p data-zh="把合成器的十种效果和模块机架，用在你的吉他、人声或鼓组上。">Bring the synth’s ten effects and module rack to your guitars, vocals and drums.</p>
+      <a class="more" href="#download" data-zh="下载效果器 ↓">Download FX ↓</a>
+    </div>
+    <figure><button class="zoom"><img src="assets/shot-fx-product.webp?v=74744dd" width="2488" height="1467" loading="lazy" data-zh-alt="十个效果器均已开启" alt="All ten effects active"></button>
+      <figcaption data-zh="0.4.14 界面预览 · 当前下载 0.4.13">0.4.14 preview · Download v0.4.13</figcaption>
+    </figure>
   </div>
-</div></div>
-
-<!-- ============================ FEATURES ============================ -->
-<section id="what"><div class="wrap">
-  <p class="kick"><span class="no">01</span><span class="nm" data-zh="能力">Features</span></p>
-  <h2 data-zh="能做什么">What it does</h2>
-
-  <div class="grid3" style="margin-top:clamp(26px,3.4vw,38px)">
-    <div class="card">
-      <span class="tag">transcribe</span>
-      <h3 data-zh="音频转 MIDI">Audio to MIDI</h3>
-      <p data-zh="把 wav 拖进 TRANSCRIBE，框选一段，点转写。音符写进卷帘的当前两小节。复音，模型在本机跑。">
-        Drop a wav into TRANSCRIBE, frame a stretch and transcribe it. Notes are written into the
-        current two bars of the roll. Polyphonic, with the model running locally.
-      </p>
-    </div>
-    <div class="card">
-      <span class="tag">control</span>
-      <h3 data-zh="参数按名字寻址">All parameters, by name</h3>
-      <p data-zh="855 个控制项按名字寻址，走本地 socket。附一个 Python 客户端（只用标准库）和一个 MCP 封装。">
-        855 controls addressed by name over a local socket, plus a standard-library Python
-        client and an MCP wrapper.
-      </p>
-    </div>
-    <div class="card">
-      <span class="tag">modules</span>
-      <h3 data-zh="自己写 DSP 模块">Your own DSP modules</h3>
-      <p data-zh="编成 .wasm 放进 <code>Modules\</code>，它就占一个槽。一共 64 个。出厂四个：color_machine、duck_shape、glitch_crush、lofi_tape。">
-        Compile to .wasm, drop it in <code>Modules\</code>, and it takes one of 64 slots. Four ship:
-        color_machine, duck_shape, glitch_crush, lofi_tape.
-      </p>
-    </div>
-    <div class="card">
-      <span class="tag">presets</span>
-      <h3 data-zh="读 Serum 和 vital 的预设">Reads Serum and vital presets</h3>
-      <p data-zh="Serum 1、Serum 2、vital 的预设解析成引擎状态。存成 <code>.errapreset</code>，往返检查 22 项全过。">
-        Serum 1, Serum 2 and vital presets are parsed into engine state. Saving gives a
-        <code>.errapreset</code>; all 22 round-trip checks pass.
-      </p>
-    </div>
-    <div class="card">
-      <span class="tag">ai</span>
-      <h3 data-zh="页面里的 AI 助手">An AI page that edits the synth</h3>
-      <p data-zh="填自己的 OpenAI 兼容端点和 key。它读写参数、连调制、改配色；接上声音生成服务后，还能生成一段采样放进 SAMPLE。请求都发到你的端点。">
-        Your own OpenAI-compatible endpoint and key. It reads and writes parameters, wires modulation
-        and edits skin colours; add a sound-generation service and it can drop a generated clip into
-        SAMPLE. Every request goes to your endpoint.
-      </p>
-    </div>
-    <div class="card">
-      <span class="tag">licence</span>
-      <h3 data-zh="免费，GPLv3">Free, GPLv3</h3>
-      <p data-zh="没有付费版、订阅或登录。插件链接了 GPLv3 的 vital 引擎，整个作品都是 GPLv3，源码随每个发布包发。">
-        No paid tier, subscription or login. The plugin links vital's GPLv3 engine, so the whole work
-        is GPLv3, and the source ships with each build.
-      </p>
-    </div>
+</section>
+<section id="download" class="wrap">
+  <div class="heading"><h2 data-zh="免费下载">Free download</h2><span class="eyebrow">v0.4.13 · Windows x64</span></div>
+  <div class="packages">
+    <article>
+      <svg viewBox="0 0 40 40" aria-hidden="true"><path d="M3 16v8m6-15v22m7-28v34m7-24v14m7-20v26m7-17v8"/></svg>
+      <h3>ErraSynth</h3>
+      <p data-zh="波表合成器，含 Agent Bridge 1.10.0">Wavetable synth with Agent Bridge 1.10.0</p>
+      <a class="primary" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.13/ErraSynth_Setup_v0.4.13_a7794a4.exe" data-href-en="https://github.com/Erraticer/errasynth/releases/download/v0.4.13/ErraSynth_Setup_v0.4.13_a7794a4.exe" data-href-zh="https://hk.gh-proxy.com/https://github.com/Erraticer/errasynth/releases/download/v0.4.13/ErraSynth_Setup_v0.4.13_a7794a4.exe" data-zh="下载合成器 · 44.4 MB ↓">Download synth · 44.4 MB ↓</a>
+    </article>
+    <article id="fx-download">
+      <svg viewBox="0 0 40 40" aria-hidden="true"><path d="M6 4v13m0 8v11M20 4v4m0 8v20M34 4v19m0 8v5"/><circle cx="6" cy="21" r="4"/><circle cx="20" cy="12" r="4"/><circle cx="34" cy="27" r="4"/></svg>
+      <h3>ErraSynth FX</h3>
+      <p data-zh="独立安装的效果器，可直接插入音轨">A separate effects processor for your tracks</p>
+      <a class="primary" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.13/ErraSynth_FX_Setup_v0.4.13_a7794a4.exe" data-href-en="https://github.com/Erraticer/errasynth/releases/download/v0.4.13/ErraSynth_FX_Setup_v0.4.13_a7794a4.exe" data-href-zh="https://hk.gh-proxy.com/https://github.com/Erraticer/errasynth/releases/download/v0.4.13/ErraSynth_FX_Setup_v0.4.13_a7794a4.exe" data-zh="下载效果器 · 23.6 MB ↓">Download FX · 23.6 MB ↓</a>
+    </article>
   </div>
-</div></section>
-
-<!-- ============================ PAGES ============================ -->
-<section id="pages"><div class="wrap">
-  <p class="kick"><span class="no">02</span><span class="nm" data-zh="十页">Pages</span></p>
-  <h2 data-zh="标签栏里的十个页面">The ten pages in the tab bar</h2>
-  <div class="pages">
-    <div class="pg">
-      <div class="shotbox"><img src="assets/pages/ai.webp" width="960" height="641" loading="lazy"
-        data-zh-alt="AI 页：顶部一行是当前连接，中间是 ErraSynth Agent 和三个示例，底部输入框。"
-        alt="The AI page: the current connection on one row, the ErraSynth Agent with three examples, and a prompt box."></div>
-            <div class="body">
-        <span class="k">01 · AI</span>
-        <h3 data-zh="用话改音色">Edit by description</h3>
-        <p data-zh="读写参数、连调制，用你自己的 key。">Reads and writes parameters and wires modulation, using your own key.</p>
-      </div>
-    </div>
-    <div class="pg">
-      <div class="shotbox"><img src="assets/pages/osc.webp?v=74744dd" width="960" height="638" loading="lazy"
-        data-zh-alt="OSC 页：三个振荡器均已开启，显示波表与旋钮，右边是两个滤波器。"
-        alt="OSC page: three active oscillators with their wavetables and controls, with the two filters on the right."></div>
-            <div class="body">
-        <span class="k" data-zh="02 · OSC · 0.4.14 预览">02 · OSC · 0.4.14 preview</span>
-        <h3 data-zh="三个振荡器">Three oscillators</h3>
-        <p data-zh="每个振荡器都有波表、morph、unison 和滤波器路由。">Each oscillator has wavetable, morph, unison and filter routing.</p>
-      </div>
-    </div>
-    <div class="pg">
-      <div class="shotbox"><img src="assets/pages/sample.webp" width="960" height="641" loading="lazy"
-        data-zh-alt="SAMPLE 页：采样波形占上半页，右边是播放、音高与输出控制。"
-        alt="SAMPLE page: the sample waveform across the top, with playback, pitch and output controls beside it."></div>
-            <div class="body">
-        <span class="k">03 · SAMPLE</span>
-        <h3 data-zh="采样层">Sample layer</h3>
-        <p data-zh="载入 wav，按音高回放。">Loads a wav and plays it back pitched.</p>
-      </div>
-    </div>
-    <div class="pg">
-      <div class="shotbox"><img src="assets/pages/fx.webp?v=74744dd" width="960" height="638" loading="lazy"
-        data-zh-alt="FX 页：十块效果踏板均已开启，下方展开合唱参数与包络。"
-        alt="FX page: all ten pedals enabled, with chorus controls and envelopes below."></div>
-            <div class="body">
-        <span class="k" data-zh="04 · FX · 0.4.14 预览">04 · FX · 0.4.14 preview</span>
-        <h3 data-zh="十块效果踏板">Ten pedals</h3>
-        <p data-zh="chorus、compressor、delay、distortion、EQ、filter、flanger、phaser、reverb、shift，点一块就能调。">Chorus, compressor, delay, distortion, EQ, filter, flanger, phaser, reverb and shift; click a pedal to edit it.</p>
-      </div>
-    </div>
-    <div class="pg">
-      <div class="shotbox"><img src="assets/pages/modules.webp" width="960" height="641" loading="lazy"
-        data-zh-alt="MODULES 页：机架区域和 LOAD .WASM 按钮，装模块前这里是空的。"
-        alt="MODULES page: the rack and the LOAD .WASM button — empty until a module is added."></div>
-            <div class="body">
-        <span class="k">05 · MODULES</span>
-        <h3 data-zh="模块机架">Module rack</h3>
-        <p data-zh="64 个槽，.wasm 放进 Modules\ 就出现。">64 slots; drop a .wasm in Modules\ and it appears.</p>
-      </div>
-    </div>
-    <div class="pg">
-      <div class="shotbox"><img src="assets/pages/matrix.webp" width="960" height="641" loading="lazy"
-        data-zh-alt="MATRIX 页：四条调制连接，LFO、包络、随机源和力度分别指向滤波器与振荡器。"
-        alt="MATRIX page: four routes — LFO, envelope, random and velocity — aimed at a filter and an oscillator."></div>
-            <div class="body">
-        <span class="k">06 · MATRIX</span>
-        <h3 data-zh="调制矩阵">Modulation matrix</h3>
-        <p data-zh="源和目标按名字连，每条有自己的曲线和深度。">Wired by name; each route has its own curve and depth.</p>
-      </div>
-    </div>
-    <div class="pg">
-      <div class="shotbox"><img src="assets/pages/roll.webp" width="960" height="641" loading="lazy"
-        data-zh-alt="ROLL 页：八小节网格，前两小节有和弦与经过音。"
-        alt="ROLL page: an eight-bar grid with chords and passing notes in the first two bars."></div>
-            <div class="body">
-        <span class="k">07 · ROLL</span>
-        <h3 data-zh="钢琴卷帘">Piano roll</h3>
-        <p data-zh="画音符、调力度；整段 pattern 也能从控制口读写。">Draw notes and edit velocity; the whole pattern also reads and writes over the control port.</p>
-      </div>
-    </div>
-    <div class="pg">
-      <div class="shotbox"><img src="assets/pages/rec.webp" width="960" height="641" loading="lazy"
-        data-zh-alt="REC 页：录音工具栏，和一段已录片段——两端的圆点是裁剪手柄。"
-        alt="REC page: the capture toolbar above a recorded clip, with its trim handles at both ends."></div>
-            <div class="body">
-        <span class="k">08 · REC</span>
-        <h3 data-zh="内录">Record the output</h3>
-        <p data-zh="录下输出，裁好，拖进 SAMPLE。">Records the output, trims it and drops it into SAMPLE.</p>
-      </div>
-    </div>
-    <div class="pg pick wide">
-      <div class="shotbox"><img src="assets/pages/transcribe.webp" width="960" height="641" loading="lazy"
-        data-zh-alt="TRANSCRIBE 页：载入的 wav 波形、时长和选区，下面是转写与切 kit 按钮。"
-        alt="TRANSCRIBE page: the loaded wav, its length and selection, with transcribe and cut-to-kit below."></div>
-            <div class="body">
-        <span class="k">09 · TRANSCRIBE</span>
-        <h3 data-zh="音频转 MIDI">Audio to MIDI</h3>
-        <p data-zh="框选波形转写，音符写进当前两小节。复音，本地推理。">Frame the waveform and transcribe; notes are written into the current two bars. Polyphonic, running locally.</p>
-      </div>
-    </div>
-    <div class="pg wide rev">
-      <div class="shotbox"><img src="assets/pages/presets.webp" width="960" height="641" loading="lazy"
-        data-zh-alt="PRESETS 页：左边文件夹树，中间预设表，底部显示 3775 / 4401 条。"
-        alt="PRESETS page: folder tree, preset table, and a footer reading 3,775 of 4,401."></div>
-            <div class="body">
-        <span class="k">10 · PRESETS</span>
-        <h3 data-zh="预设浏览">Preset browser</h3>
-        <p data-zh="浏览、搜索、加载，也能读 Serum 1、Serum 2 和 vital 的文件。">Browse, search and load presets; it also reads Serum 1, Serum 2 and vital files.</p>
-      </div>
-    </div>
+  <div class="safety">
+    <span data-zh="两个安装包均未签名。中文下载使用第三方中转，请在安装前核对">Both installers are unsigned. Verify before installing with</span>
+    <a href="https://github.com/Erraticer/errasynth/releases/download/v0.4.13/SHA256SUMS.txt">SHA256SUMS.txt</a>
+    <span data-zh="GitHub 直链">GitHub</span>
+    <a href="https://github.com/Erraticer/errasynth/releases/download/v0.4.13/ErraSynth_Setup_v0.4.13_a7794a4.exe" data-zh="合成器">Synth</a> · <a href="https://github.com/Erraticer/errasynth/releases/download/v0.4.13/ErraSynth_FX_Setup_v0.4.13_a7794a4.exe">FX</a>
   </div>
-
-  <p class="cap" data-zh="这些页面上的控制项都能从控制口改；拖拽操作有对应的 <code>pattern</code> 命令。">
-    Every control on these pages is reachable from the control port; the drag interactions have
-    matching <code>pattern</code> commands.
-  </p>
-</div></section>
-
-<!-- ====================== SECOND PRODUCT: FX ====================== -->
-<section id="fx"><div class="wrap">
-  <p class="kick"><span class="no">03</span><span class="nm" data-zh="FX 版">FX build</span></p>
-  <h2 data-zh="ErraSynth FX（效果器版）">ErraSynth FX, the effect build</h2>
-  <p class="lead" data-zh="挂在插入槽上处理别的乐器。没有振荡器和声部，只剩四页，效果链和模块机架与合成器版相同。">
-    Sits on an insert and processes another instrument. It has no oscillators or voices; four pages
-    remain, with the same effect chain and module rack as the synth.
-  </p>
-
-  <div class="grid2">
-    <div class="card">
-      <h3 data-zh="剩下的四页">The four pages that remain</h3>
-      <ul class="ticks">
-        <li data-zh="<b>FX</b>：十块踏板都在，参数与合成器版一致"><b>FX</b> — all ten pedals, same parameters as the synth</li>
-        <li data-zh="<b>MODULES</b>：四个出厂模块和你的 .wasm 照常加载"><b>MODULES</b> — the four factory modules and your .wasm files still load</li>
-        <li data-zh="<b>MATRIX</b>：LFO 和随机源直接调效果参数，做滤波扫描、颤音、跟拍失真。ENV 要宿主转发 MIDI 才会动，页面里写明了"><b>MATRIX</b> — LFOs and random sources drive effect parameters: filter sweeps, tremolo, beat-synced distortion. ENV needs MIDI from the host, and the page says so</li>
-        <li data-zh="<b>PRESETS</b>：和合成器共用预设库；载入完整合成器预设只取效果部分"><b>PRESETS</b> — same library as the synth; a full synth preset loads only its effect half</li>
-      </ul>
+  <details id="inside"><summary data-zh="系统要求与安装校验">Requirements and verification</summary>
+    <p>Windows 10 / 11 x64 · Standalone / VST3 / VST2</p>
+    <p data-zh="升级前保存工程，关闭宿主和独立版。Windows SmartScreen 或 macOS Gatekeeper 可能提示无法验证开发者。">Save your projects and close the host and standalone app before updating. Windows SmartScreen or macOS Gatekeeper may flag an unverified publisher.</p>
+    <code>ErraSynth_Setup_v0.4.13_a7794a4.exe · MD5 d2f7a0638025765869652a3849fa59d6<br>ErraSynth_FX_Setup_v0.4.13_a7794a4.exe · MD5 b050a08ca205f42931dbfef48bd53c25</code>
+  </details>
+  <details id="release-notes"><summary data-zh="版本更新 · 0.4.13">Release notes · 0.4.13</summary>
+    <p data-zh="改进了波表编辑、音高量化、调制深度显示和效果器控制，新增 Mist、Porcelain 和 Graphite 皮肤。">Improved wavetable editing, pitch quantization, modulation readouts and effects controls. Added Mist, Porcelain and Graphite themes.</p>
+    <a href="https://github.com/Erraticer/errasynth/releases/tag/v0.4.13" data-zh="完整更新日志 ↗">Full release notes ↗</a>
+  </details>
+  <details id="control"><summary data-zh="脚本与 AI 控制">Scripting and AI</summary>
+    <p data-zh="独立版和插件都能通过本地 TCP 接口读写 855 个控制项。支持 Python、MCP 和 Agent Bridge。">Access 855 controls over local TCP in the standalone app or plug-in. Use Python, MCP or Agent Bridge.</p>
+    <a href="https://github.com/Erraticer/errasynth/blob/v0.4.13/docs/AGENT_QUICKSTART_ZH.md" data-zh="快速入门 ↗">Quick start (中文) ↗</a>
+  </details>
+  <details id="source"><summary data-zh="源码与许可 · GPLv3">Source and licence · GPLv3</summary>
+    <p data-zh="构建 a7794a4 需要同时下载以下两个源码包。">Build a7794a4 requires both source archives.</p>
+    <div class="sources">
+      <a href="https://github.com/Erraticer/errasynth/releases/download/v0.4.13/errasynth-source-0.4.13.tar.gz" data-href-en="https://github.com/Erraticer/errasynth/releases/download/v0.4.13/errasynth-source-0.4.13.tar.gz" data-href-zh="https://hk.gh-proxy.com/https://github.com/Erraticer/errasynth/releases/download/v0.4.13/errasynth-source-0.4.13.tar.gz">errasynth-source-0.4.13.tar.gz</a>
+      <a href="https://github.com/Erraticer/errasynth/releases/download/v0.4.13/errasynth-vital-source-0.4.13.tar.gz" data-href-en="https://github.com/Erraticer/errasynth/releases/download/v0.4.13/errasynth-vital-source-0.4.13.tar.gz" data-href-zh="https://hk.gh-proxy.com/https://github.com/Erraticer/errasynth/releases/download/v0.4.13/errasynth-vital-source-0.4.13.tar.gz">errasynth-vital-source-0.4.13.tar.gz</a>
     </div>
-    <div class="card">
-      <h3 data-zh="安装与文件">Install and files</h3>
-      <ul class="ticks">
-        <li data-zh="自己的安装器和 Add/Remove 条目，两者独立">Its own installer and Add/Remove entry; removing one leaves the other</li>
-        <li data-zh="Windows：Standalone / VST3 / VST2。macOS：Standalone / VST3 / AU">Standalone, VST3 and VST2 on Windows; standalone, VST3 and AU on macOS</li>
-        <li data-zh="<code>Modules\</code> 和 <code>mascots\</code> 在程序旁边；不需要 <code>models\</code> 和 ONNX 运行时"><code>Modules\</code> and <code>mascots\</code> sit beside the binary; no <code>models\</code>, no ONNX runtime</li>
-        <li data-zh="<code>.errapreset</code> 只存效果参数，在合成器里打开就是接上了这条链">Saves a <code>.errapreset</code> holding only effect parameters; open it in the synth and the chain is wired</li>
-      </ul>
-    </div>
+    <p>GitHub · <a href="https://github.com/Erraticer/errasynth/releases/download/v0.4.13/errasynth-source-0.4.13.tar.gz" data-zh="项目源码">Project</a> · <a href="https://github.com/Erraticer/errasynth/releases/download/v0.4.13/errasynth-vital-source-0.4.13.tar.gz">Vital</a> · <a href="https://github.com/Erraticer/errasynth/blob/v0.4.13/NOTICE.md">NOTICE.md</a></p>
+    <p id="licence" data-zh="基于 Vital 引擎分支（© Matt Tytel 及贡献者，GPLv3），使用 JUCE（AGPLv3）。MiSans 与 Lato 字体单独授权。Serum 是 Xfer Records 的商标，预设导入功能由 ErraSynth 独立实现，与 Xfer Records 无关联。">Built on a Vital fork (© Matt Tytel and contributors, GPLv3) and JUCE (AGPLv3). MiSans and Lato are licensed separately. Serum is a trademark of Xfer Records. Preset import is independently implemented and unaffiliated with Xfer Records.</p>
+  </details>
+  <div class="qq">
+    <span data-zh="macOS 版本与反馈 · QQ 群">macOS builds and support · QQ</span>
+    <b class="num">1098376974</b>
+    <button data-copy="1098376974" data-zh="复制群号">Copy number</button>
+    <span class="copied" aria-live="polite" data-zh="已复制">Copied</span>
   </div>
-
-  <div class="shot" style="margin-top:clamp(32px,4vw,52px)">
-    <div class="frame">
-      <img src="assets/shot-fx-product.webp?v=74744dd" width="2488" height="1467"
-           data-zh-alt="ErraSynth FX 的独立版界面：只有 FX、MODULES、MATRIX、PRESETS 四页，十块效果踏板均已开启。"
-           alt="ErraSynth FX running on its own: four tabs — FX, MODULES, MATRIX, PRESETS — with all ten pedals enabled.">
-    </div>
-    <p class="cap" data-zh="ErraSynth FX 独立版 · 0.4.14 界面预览。当前可下载版本为 0.4.13。">
-      ErraSynth FX standalone · 0.4.14 preview. The current download is 0.4.13.</p>
-  </div>
-</div></section>
-
-<!-- ======================= DRIVE IT FROM CODE ======================= -->
-<section id="control" class="dark"><div class="wrap">
-  <p class="kick"><span class="no">04</span><span class="nm" data-zh="控制接口">Control</span></p>
-  <h2 data-zh="控制接口">The control interface</h2>
-  <p class="lead" data-zh="本地 TCP socket，JSON 命令。独立版和装在 DAW 里的插件版是同一个接口。">
-    A local TCP socket with JSON commands. The standalone build and the plugin inside a DAW expose
-    the same interface.
-  </p>
-
-  <pre style="margin-top:clamp(30px,4vw,44px)"><span class="c">$ errasynth.py --help</span>
-usage: errasynth.py [-h] [--port PORT] [--pid PID] [--index INDEX] [--human]
-                    [--timeout TIMEOUT]
-                    {instances,info,preset,help,list,get,set,setmany,reset,mod,
-                    import,settings,note,allnotesoff,pattern,diagnostics,watch,
-                    raw} ...
-
-Control a running ErraSynth from the command line.
-
-positional arguments:
-  instances           list running instances
-  info                identity, port, preset, control count
-  preset              current preset name
-  help                command reference served by the plugin
-  list                every control with range, units, enum labels and value
-  get                 read one or more controls
-  set                 write one control
-  setmany             write several controls, NAME=VALUE ...
-  reset               back to factory defaults
-  mod                 the modulation matrix
-  import              load a .fxp / .SerumPreset / .vital preset
-  settings            read (or set) the editor preferences in settings.json
-  note                play a note so you can hear the result
-  allnotesoff         panic
-  pattern             the piano roll's note pattern: get / set / clear /
-                      load / export
-  diagnostics         plan, write or open the plugin's diagnostics bundle
-  watch               stream control changes as they happen
-  raw                 send a raw request object, e.g. raw '{"cmd":"ping"}'</pre>
-
-  <div class="grid2" style="margin-top:clamp(26px,3.4vw,38px)">
-    <div class="card">
-      <span class="tag">cli</span>
-      <h3 data-zh="命令行客户端">A command-line client</h3>
-      <p data-zh="<code>tools/errasynth.py</code> 只用 Python 标准库。控制项按名字寻址，不用记索引号。">
-        <code>tools/errasynth.py</code> uses only the Python standard library. Controls are addressed by
-        name, so there is no index to keep in sync.
-      </p>
-    </div>
-    <div class="card">
-      <span class="tag">mcp</span>
-      <h3 data-zh="MCP 封装">An MCP wrapper</h3>
-      <p data-zh="<code>tools/errasynth_mcp.py</code> 把同一套命令注册成工具，助手按普通工具调用。不用 plugin SDK。">
-        <code>tools/errasynth_mcp.py</code> registers the same commands as tools; an assistant calls
-        them like any other tool. No plugin SDK.
-      </p>
-    </div>
-  </div>
-
-  
-</div></section>
-
-<!-- ============================ SPECS ============================ -->
-<section id="inside"><div class="wrap">
-  <p class="kick"><span class="no">05</span><span class="nm" data-zh="规格">Specs</span></p>
-  <h2 data-zh="规格">Specs</h2>
-
-  <table class="spec">
-    <tr><th data-zh="引擎">Engine</th><td data-zh="vital 引擎的一个 fork">A fork of vital's engine</td></tr>
-    <tr><th data-zh="发声">Voices</th><td data-zh="3 个振荡器、2 个滤波器、6 个包络、8 个 LFO、4 个随机源、1 个采样层">
-      3 oscillators, 2 filters, 6 envelopes, 8 LFOs, 4 random sources, 1 sample layer</td></tr>
-    <tr><th data-zh="效果">Effects</th><td data-zh="10 块踏板：chorus、compressor、delay、distortion、EQ、filter、flanger、phaser、reverb、shift">
-      10 pedals: chorus, compressor, delay, distortion, EQ, filter, flanger, phaser, reverb, shift</td></tr>
-    <tr><th data-zh="模块">Modules</th><td data-zh="机架 64 个槽，跑 wasm；出厂 4 个（color_machine、duck_shape、glitch_crush、lofi_tape）">
-      64 slots running wasm; 4 ship with it (color_machine, duck_shape, glitch_crush, lofi_tape)</td></tr>
-    <tr><th data-zh="调制">Modulation</th><td data-zh="矩阵；另有 per-voice 来源：aftertouch、mod wheel、力度、音高">
-      A matrix, plus per-voice sources: aftertouch, mod wheel, velocity, note</td></tr>
-    <tr><th data-zh="音序">Sequencing</th><td data-zh="钢琴卷帘，画音符与力度；整段 pattern 可从控制口读写">
-      A piano roll for notes and velocity; the whole pattern reads and writes over the control port</td></tr>
-    <tr><th data-zh="音频转 MIDI">Audio to MIDI</th><td data-zh="TRANSCRIBE 页，本地模型，复音">
-      The TRANSCRIBE page: local model, polyphonic</td></tr>
-    <tr><th data-zh="预设">Presets</th><td data-zh="<code>.errapreset</code>；可读 <code>.fxp</code> / <code>.SerumPreset</code> / <code>.vital</code>；往返检查 22/22">
-      <code>.errapreset</code>; reads <code>.fxp</code> / <code>.SerumPreset</code> / <code>.vital</code>; round-trip 22/22</td></tr>
-    <tr><th data-zh="控制">Control</th><td data-zh="855 个运行期控制项（789 引擎 + 64 模块槽 + 2 零散），本地 socket，JSON。引擎有 877 个静态参数定义。">
-      855 at runtime (789 engine + 64 module slots + 2 loose), over a local socket in JSON. The engine has 877 static parameter definitions.</td></tr>
-    <tr><th data-zh="界面">Interface</th><td data-zh="10 页；5 档缩放（100%–200%）；撤销/重做（Ctrl+Z，一步一个手势）；皮肤是纯文本 <code>.erratheme</code>，59 个颜色槽">
-      10 pages; 5 zoom steps (100%–200%); undo/redo (Ctrl+Z, one step per gesture); skins are plain-text
-      <code>.erratheme</code> files with 59 colour slots</td></tr>
-    <tr><th data-zh="角色">Characters</th><td data-zh="Bobo 和 Pip，在 <code>Documents\ErraSynth\Mascots</code>，一个 <code>mascot.json</code> 加逐帧 png">
-      Bobo and Pip, in <code>Documents\ErraSynth\Mascots</code> — a <code>mascot.json</code> and a folder of frame pngs</td></tr>
-    <tr><th data-zh="平台与格式">Platforms</th><td data-zh="Windows 10 / 11：Standalone / VST3 / VST2。macOS（Intel / Apple Silicon）：Standalone / VST3 / AU">
-      Windows 10 / 11: standalone, VST3, VST2. macOS (Intel / Apple Silicon): standalone, VST3, AU</td></tr>
-    <tr><th data-zh="许可">Licence</th><td>GPLv3</td></tr>
-  </table>
-
-  <div class="note" style="margin-top:clamp(30px,4vw,42px)" data-zh="<code>skin</code> 命令族可以列出、修改、保存、载入配色。AI 页有对应四个工具：<code>skin_list</code>、<code>skin_set</code>、<code>skin_save</code>、<code>skin_load</code>。改坏了能撤销。">
-    The <code>skin</code> command family lists, edits, saves and loads palettes, and the AI page has
-    four tools for it: <code>skin_list</code>, <code>skin_set</code>, <code>skin_save</code>,
-    <code>skin_load</code>. Edits can be undone.
-  </div>
-
-  <div class="shot" style="margin-top:clamp(32px,4vw,52px)">
-    <div class="frame">
-      <img src="assets/shot-fx.png?v=74744dd" width="2409" height="1600"
-           data-zh-alt="ErraSynth 编辑器在 FX 页：十块踏板均已开启，展开失真效果的详情面板，下面是包络、LFO、随机源和键盘。"
-           alt="ErraSynth's editor on the FX page: all ten pedals enabled, distortion expanded into a detail panel, with envelopes, LFOs, random sources and the keyboard below.">
-    </div>
-    <p class="cap" data-zh="FX · 0.4.14 界面预览。十块踏板均已开启，当前展开失真参数。">
-      FX · 0.4.14 preview. All ten pedals are on, with the distortion controls open.</p>
-  </div>
-</div></section>
-
-<!-- ============================ LICENCE ============================ -->
-<section id="licence"><div class="wrap">
-  <p class="kick"><span class="no">06</span><span class="nm" data-zh="许可">Licence</span></p>
-  <h2 data-zh="许可：GPLv3">Licence: GPLv3</h2>
-  <p class="lead" data-zh="插件把 vital 引擎的一个 fork 编译进去（© Matt Tytel 及 vital 贡献者），vital 本身就是 GPLv3。链接 GPLv3 代码再分发，整个作品都得是 GPLv3。">
-    The plugin compiles in a fork of vital's engine (© Matt Tytel and the vital contributors), which is
-    GPLv3. Link GPLv3 code into one distributed product and the whole work has to be GPLv3.
-  </p>
-  <div class="card">
-    <p data-zh="可以用、研究、修改、再分发，也可以拿它做自己的产品，同样按 GPLv3 发布。按 §6，分发二进制的人必须提供源码。">
-      You can use, study, modify and redistribute it, and build your own product on it under the same
-      licence. GPLv3 §6 requires whoever distributes a binary to supply the source.
-    </p>
-    <ul class="ticks">
-      <li data-zh="引擎和每个捆绑组件的署名在 <code>NOTICE.md</code> 里">Attribution for the engine and every bundled component is in <code>NOTICE.md</code></li>
-      <li data-zh="每个发布包附带其中第三方组件的完整许可文本">Every release package carries the full licence texts for its third-party components</li>
-      <li data-zh="界面字体 MiSans 和 Lato 单独授权，不在 GPLv3 的授权范围内；各自的许可文本随包附带">The interface fonts, MiSans and Lato, are licensed separately and are not covered by the GPLv3 grant; their licence texts ship with the package</li>
-      <li data-zh="源码在 GitHub 公开：<a href=&quot;https://github.com/Erraticer/errasynth&quot;>Erraticer/errasynth</a>（GPLv3 §6）">The source is public at <a href="https://github.com/Erraticer/errasynth">Erraticer/errasynth</a>, as GPLv3 §6 requires</li>
-      <li data-zh="要取得这一版的完整源码，请下载两个包：<a href=&quot;https://github.com/Erraticer/errasynth/releases/download/v0.4.13/errasynth-source-0.4.13.tar.gz&quot; data-href-en=&quot;https://github.com/Erraticer/errasynth/releases/download/v0.4.13/errasynth-source-0.4.13.tar.gz&quot; data-href-zh=&quot;https://hk.gh-proxy.com/https://github.com/Erraticer/errasynth/releases/download/v0.4.13/errasynth-source-0.4.13.tar.gz&quot;><code>errasynth-source-0.4.13.tar.gz</code></a> 是项目自身，<a href=&quot;https://github.com/Erraticer/errasynth/releases/download/v0.4.13/errasynth-vital-source-0.4.13.tar.gz&quot; data-href-en=&quot;https://github.com/Erraticer/errasynth/releases/download/v0.4.13/errasynth-vital-source-0.4.13.tar.gz&quot; data-href-zh=&quot;https://hk.gh-proxy.com/https://github.com/Erraticer/errasynth/releases/download/v0.4.13/errasynth-vital-source-0.4.13.tar.gz&quot;><code>errasynth-vital-source-0.4.13.tar.gz</code></a> 是编出这两个二进制的 vital 快照加补丁">
-        For the complete source for this release, download both archives:
-        <a href="https://github.com/Erraticer/errasynth/releases/download/v0.4.13/errasynth-source-0.4.13.tar.gz" data-href-en="https://github.com/Erraticer/errasynth/releases/download/v0.4.13/errasynth-source-0.4.13.tar.gz" data-href-zh="https://hk.gh-proxy.com/https://github.com/Erraticer/errasynth/releases/download/v0.4.13/errasynth-source-0.4.13.tar.gz"><code>errasynth-source-0.4.13.tar.gz</code></a> is the project itself, and
-        <a href="https://github.com/Erraticer/errasynth/releases/download/v0.4.13/errasynth-vital-source-0.4.13.tar.gz" data-href-en="https://github.com/Erraticer/errasynth/releases/download/v0.4.13/errasynth-vital-source-0.4.13.tar.gz" data-href-zh="https://hk.gh-proxy.com/https://github.com/Erraticer/errasynth/releases/download/v0.4.13/errasynth-vital-source-0.4.13.tar.gz"><code>errasynth-vital-source-0.4.13.tar.gz</code></a> is the vital
-        snapshot plus patch the binaries were compiled from</li>
-    </ul>
-  </div>
-</div></section>
-
-<!-- ============================ SOURCE ============================ -->
-<section id="source"><div class="wrap">
-  <p class="kick"><span class="no">07</span><span class="nm" data-zh="源码">Source</span></p>
-  <h2 data-zh="源码与构建">Source and build</h2>
-  <p class="lead" data-zh="开发树在 GitHub 上，GPLv3。二进制能编出来的那一笔打了 tag，CHANGELOG 每一行带 commit，指得到具体是哪次改动。">
-    The development tree is on GitHub under GPLv3. The commit the binaries were built from carries
-    the release tag, and every row of the changelog names its commit.
-  </p>
-
-  <div class="grid2">
-    <div class="card">
-      <span class="tag">repo</span>
-      <h3 data-zh="仓库">The repository</h3>
-      <p data-zh="<a href=&quot;https://github.com/Erraticer/errasynth&quot;>Erraticer/errasynth</a>：引擎、编辑器、控制口、CLI 与 MCP 封装、两个构建脚本都在里面。读源码的人先看 <code>CHANGELOG.md</code> 和 <code>NOTICE.md</code>，前者按阶段列改动，后者列每个第三方组件。">
-        <a href="https://github.com/Erraticer/errasynth">Erraticer/errasynth</a> holds the engine, the editor, the control port, the
-        CLI and MCP wrapper, and both build scripts. Start with <code>CHANGELOG.md</code> for what
-        changed when, and <code>NOTICE.md</code> for every third-party component.
-      </p>
-      <p class="cap" style="margin-top:14px" data-zh="根目录：<code>LICENSE</code>、<code>NOTICE.md</code>、<code>CHANGELOG.md</code>、<code>patches/</code>、<code>scripts/</code>、<code>tools/</code>。">
-        At the root: <code>LICENSE</code>, <code>NOTICE.md</code>, <code>CHANGELOG.md</code>,
-        <code>patches/</code>, <code>scripts/</code>, <code>tools/</code>.</p>
-      <div class="cta-row" style="margin-top:18px">
-        <a class="btn" href="https://github.com/Erraticer/errasynth" data-zh="打开仓库">Open the repo</a>
-        <a class="btn" href="https://github.com/Erraticer/errasynth/releases/tag/v0.4.13" data-zh="v0.4.13 的资产">v0.4.13 assets</a>
-      </div>
-    </div>
-    <div class="card">
-      <span class="tag">build</span>
-      <h3 data-zh="自己编">Build it yourself</h3>
-      <p data-zh="Windows 上要一个 bash（Git Bash 就行）、CMake 和 Ninja。vital 的补丁由脚本重放，不用手工改。">
-        On Windows this needs a bash (Git Bash is fine), CMake and Ninja. The vital patch is replayed
-        by the script, so nothing is edited by hand.
-      </p>
-      <pre style="margin-top:16px">git clone https://github.com/Erraticer/errasynth
-cd errasynth
-scripts/setup-vital.sh          <span class="c"># rebuild the patched vital</span>
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-ninja -C build ErraSynth_All    <span class="c"># standalone + VST3 + VST2</span></pre>
-      <p class="cap" style="margin-top:14px" data-zh="VST2 的头文件不在仓库里：Steinberg 的条款不允许再分发，要 VST2 得自己放一份。只要 VST3 就改成 <code>ErraSynth_VST3</code>。">
-        The VST2 headers are not in the repo — Steinberg's terms forbid redistribution, so you supply
-        your own. Building <code>ErraSynth_VST3</code> instead skips them.</p>
-    </div>
-  </div>
-</div></section>
-
-<!-- ============================ DOWNLOAD ============================ -->
-<section id="download"><div class="wrap">
-  <p class="kick"><span class="no">08</span><span class="nm" data-zh="下载">Download</span></p>
-  <h2 data-zh="下载">Download</h2>
-  <p class="lead" data-zh="两个 Windows x64 安装包。文件名包含本版的构建提交号。">
-    Two Windows x64 installers. Each filename includes the commit used to build this release.
-  </p>
-
-  <div class="dl">
-    <div class="dl-main">
-      <div class="pkg">
-        <p class="name">ErraSynth_Setup_v0.4.13_a7794a4.exe</p>
-        <p class="meta">44.4 MB · md5 d2f7a0638025765869652a3849fa59d6</p>
-        <a class="btn primary" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.13/ErraSynth_Setup_v0.4.13_a7794a4.exe" data-href-en="https://github.com/Erraticer/errasynth/releases/download/v0.4.13/ErraSynth_Setup_v0.4.13_a7794a4.exe" data-href-zh="https://hk.gh-proxy.com/https://github.com/Erraticer/errasynth/releases/download/v0.4.13/ErraSynth_Setup_v0.4.13_a7794a4.exe" data-zh="下载合成器 0.4.13">Download the synth 0.4.13</a>
-        <p class="cap" data-zh="安装时可选 Standalone、VST3 和 VST2。合成器包含 Agent Bridge 1.10.0。">Choose Standalone, VST3 and VST2 at install time. The synth includes Agent Bridge 1.10.0.</p>
-      </div>
-      <div class="pkg">
-        <p class="name">ErraSynth_FX_Setup_v0.4.13_a7794a4.exe</p>
-        <p class="meta">23.6 MB · md5 b050a08ca205f42931dbfef48bd53c25</p>
-        <a class="btn" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.13/ErraSynth_FX_Setup_v0.4.13_a7794a4.exe" data-href-en="https://github.com/Erraticer/errasynth/releases/download/v0.4.13/ErraSynth_FX_Setup_v0.4.13_a7794a4.exe" data-href-zh="https://hk.gh-proxy.com/https://github.com/Erraticer/errasynth/releases/download/v0.4.13/ErraSynth_FX_Setup_v0.4.13_a7794a4.exe" data-zh="下载 ErraSynth FX 0.4.13">Download ErraSynth FX 0.4.13</a>
-        <p class="cap" data-zh="效果器版，自己的安装器和 Add/Remove 条目，装完与合成器互不影响。">The effect build: its own installer and Add/Remove entry, independent of the synth.</p>
-      </div>
-      <p class="cap" style="margin-top:20px" data-zh="中文界面默认使用第三方中转。下载后请核对 SHA-256。<br>也可以从 GitHub 下载：<a href=&quot;https://github.com/Erraticer/errasynth/releases/download/v0.4.13/ErraSynth_Setup_v0.4.13_a7794a4.exe&quot;>合成器</a> · <a href=&quot;https://github.com/Erraticer/errasynth/releases/download/v0.4.13/ErraSynth_FX_Setup_v0.4.13_a7794a4.exe&quot;>FX</a> · <a href=&quot;https://github.com/Erraticer/errasynth/releases/download/v0.4.13/errasynth-source-0.4.13.tar.gz&quot;>项目源码</a> · <a href=&quot;https://github.com/Erraticer/errasynth/releases/download/v0.4.13/errasynth-vital-source-0.4.13.tar.gz&quot;>vital 源码</a>">The English page links straight to GitHub. <a href="https://hk.gh-proxy.com/https://github.com/Erraticer/errasynth/releases/download/v0.4.13/ErraSynth_Setup_v0.4.13_a7794a4.exe">In China and it is slow? Try a mirror</a> — a third party, not official; check the digest before running it.</p>
-    </div>
-
-    <div>
-      <div class="qq">
-        <span class="tag" data-zh="问与报">questions</span>
-        <h3 style="margin:0" data-zh="QQ 群">QQ group</h3>
-        <p class="num">1098376974</p>
-        <p class="cap" style="margin-top:0" data-zh="macOS 的构建在这里发，不签名，真机编过。装不上、DAW 扫不到、某个 preset 听起来不对，都在这里说。">
-          The macOS build is handed out here — unsigned, compiled on real hardware. Report a failed
-          install, a host that will not scan it, or a preset that sounds wrong here.</p>
-        <div class="row">
-          <button type="button" class="btn primary" data-copy="1098376974"
-                  data-zh="复制群号">Copy group number</button>
-          <span class="copied" aria-live="polite" data-zh="已复制">Copied</span>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <div class="note" id="release-notes">
-    <h3 data-zh="0.4.13 更新日志">0.4.13 release notes</h3>
-    <ul class="ticks">
-      <li data-zh="OSC 波表读数更清楚，点击 Edit 可打开波表编辑器。QUANT 用十二音键盘选择音高，随 GLOBAL SNAP 在相对半音和固定音名之间切换。">
-        The oscillator display makes the wavetable name easier to read. Click Edit to open the wavetable editor. QUANT uses a chromatic keyboard, with GLOBAL SNAP switching between relative semitones and fixed note names.</li>
-      <li data-zh="修正了 OSC 参数取整和宿主写入时的读数。调制深度可从旋钮环或参数条读取，再次拖入同一条路由会保留原设置。包络、LFO、随机源、宏、调制矩阵和演奏键盘也有易用性改进。">
-        OSC controls show rounded and host-written values more consistently. Modulation depth appears on knob rings and parameter strips, and dropping an existing route again preserves its settings. Envelopes, LFOs, random sources, macros, the matrix and the performance keyboard also received usability updates.</li>
-      <li data-zh="十个效果器更新了图形和控制点，选择、开关、MIX 和排序各有独立操作。EQ 显示当前模式，模式用不到的增益控件会变淡。">
-        All ten effects have updated graphics and controls, with separate actions for selection, bypass, mix and reordering. EQ shows the current mode and dims gain controls when that mode does not use them.</li>
-      <li data-zh="顶部 SKIN 菜单可选择新增的 Mist、Porcelain、Graphite，也可继续使用 NeuLight。安装时保留用户目录里的同名皮肤。">
-        Choose Mist, Porcelain, Graphite or NeuLight from the SKIN menu. Upgrading preserves same-named themes in your user folder.</li>
-    </ul>
-    <p data-zh="升级前请保存音色和工程，并关闭 DAW 和独立版。">Save your presets and projects and close the DAW and standalone app before upgrading.</p>
-    <a href="https://github.com/Erraticer/errasynth/releases/tag/v0.4.13" data-zh="查看完整发布说明">Read the full release notes</a>
-  </div>
-
-  <div class="note" data-zh="<b>两个包都没签名，系统会拦。</b>Windows：SmartScreen 显示“Windows protected your PC”，选 <b>More info → Run anyway</b>。macOS：首次打开被 Gatekeeper 拦下，到<b>系统设置 → 隐私与安全性</b>点“仍要打开”。签名在计划里，做好后这两条会删掉。">
-    <b>Neither build is signed, so both platforms warn.</b> Windows: SmartScreen shows "Windows
-    protected your PC" — choose <b>More info → Run anyway</b>. macOS: Gatekeeper blocks the first
-    launch — allow it under <b>System Settings → Privacy &amp; Security</b> and open anyway. Signing is
-    planned; both notes go away when it lands.
-  </div>
-  <div class="note" data-zh="<b>第一次打开会看到一张卡。</b>写着这一版是哪个构建、有没有更新、一条冷知识。点一下关掉，SETTINGS 里也能整个关掉。">
-    <b>The first launch shows one card.</b> Which build this is, whether there is a newer one, and one
-    fact. Click to dismiss it, or switch it off in SETTINGS.
-  </div>
-  <div class="note" data-zh="<b>运行安装包前，请先校验 SHA-256。</b><a href=&quot;https://github.com/Erraticer/errasynth/releases/download/v0.4.13/SHA256SUMS.txt&quot;>SHA256SUMS.txt</a> 列有两个安装包和两个源码包的摘要。上方也列出了安装包的 MD5。Linux 还没有构建。">
-    <b>Verify the SHA-256 digest before running the installer.</b>
-    <a href="https://github.com/Erraticer/errasynth/releases/download/v0.4.13/SHA256SUMS.txt">SHA256SUMS.txt</a> lists digests for both installers and both source
-    archives. Installer MD5 values are shown above.
-    Linux has no build yet.
-  </div>
-  <div class="note" data-zh="<b>Serum 是 Xfer Records 的商标。</b>ErraSynth 与 Xfer Records 没有关联，也未获其背书，不附带任何 Xfer 的代码或内容。预设导入是独立的互操作性功能；预设仍归其作者所有。">
-    <b>Serum is a trademark of Xfer Records.</b> ErraSynth is not affiliated with or endorsed by Xfer
-    Records, and ships no Xfer code or content. Preset import is an independent interoperability
-    feature; presets remain the property of their authors.
-  </div>
-</div></section>
-
+</section>
 </main>
-
-<footer><div class="wrap">
-  <div class="row">
-    <img class="footmark" src="assets/logo.png" width="57" height="30" alt="">
-    <span data-zh="ErraSynth 0.4.13 · 构建于 2026-12-19 · a7794a4">ErraSynth 0.4.13 · built 2026-12-19 · a7794a4</span>
-    <a href="#licence" data-zh="许可证">Licence</a>
-    <a href="#control" data-zh="控制接口">Control interface</a>
-    <a href="https://github.com/Erraticer/errasynth" data-zh="GitHub 仓库">Source</a>
-    <a href="#download" data-zh="下载">Download</a>
-  </div>
-  <p class="legal" data-zh="Serum 是 Xfer Records 的商标。ErraSynth 与 Xfer Records 没有关联，也未获其背书，且不附带任何 Xfer 的代码或内容。Serum preset 导入是一项独立的互操作性功能；preset 仍归其作者所有。<br>本合成器内嵌 <b>vital</b> 合成引擎的一个 fork，以 GPLv3 授权（© Matt Tytel 及 vital 贡献者），并使用 JUCE，以 AGPLv3 授权。每个捆绑组件的完整署名都在项目的 <code>NOTICE.md</code> 里，随每次发布附带。">
-    Serum is a trademark of Xfer Records. ErraSynth is not affiliated with or endorsed by Xfer
-    Records, and ships no Xfer code or content. Serum preset import is an independent
-    interoperability feature; presets remain the property of their authors.
-    <br>
-    This synthesizer embeds a fork of the <b>vital</b> synthesis engine, licensed GPLv3
-    (© Matt Tytel and the vital contributors), and uses JUCE, licensed AGPLv3. Full attribution for
-    every bundled component is in the project's <code>NOTICE.md</code>, which ships with each release.
-  </p>
+<footer><div class="wrap bar"><a class="brand" href="#top"><img src="assets/logo.png" alt="">ErraSynth</a>
+  <a href="https://github.com/Erraticer/errasynth">GitHub ↗</a><a href="#source">GPLv3</a><a href="#top" data-zh="回到顶部 ↑">Back to top ↑</a>
 </div></footer>
-
-<script>
-/* Language switch.
-   English is the document as authored; the Chinese is carried beside it in
-   `data-zh` (and `data-zh-alt` for alt text, `data-zh-content` for the meta
-   description).  No translation is baked into a second file, so build.py still
-   injects each computed number exactly once and the two languages can never
-   disagree about a figure.
-
-   The English source is captured into `data-en` on load, so switching back
-   restores the exact original, inline markup included.  Anything with no
-   `data-zh` -- the CLI --help block, file names, the commit hash -- is left
-   alone on purpose: that is tool output, not prose. */
-(function () {
-  var texts = document.querySelectorAll('[data-zh]');
-  var alts = document.querySelectorAll('[data-zh-alt]');
-  var i;
-  for (i = 0; i < texts.length; i++) {
-    texts[i].setAttribute('data-en', texts[i].innerHTML);
-  }
-  for (i = 0; i < alts.length; i++) {
-    alts[i].setAttribute('data-en-alt', alts[i].getAttribute('alt') || '');
-  }
-  var root = document.documentElement;
-  var title = document.title;
-  var titleZh = root.getAttribute('data-title-zh') || title;
-  var meta = document.querySelector('meta[name="description"]');
-  var desc = meta ? meta.getAttribute('content') : '';
-  var descZh = meta ? (meta.getAttribute('data-zh-content') || desc) : '';
-
-  function apply(lang) {
-    var zh = lang === 'zh';
-    root.setAttribute('lang', zh ? 'zh-Hans' : 'en');
-    for (var j = 0; j < texts.length; j++) {
-      texts[j].innerHTML = texts[j].getAttribute(zh ? 'data-zh' : 'data-en');
-    }
-    for (var k = 0; k < alts.length; k++) {
-      alts[k].setAttribute('alt', alts[k].getAttribute(zh ? 'data-zh-alt' : 'data-en-alt'));
-    }
-    /* Download links follow the language too: the Chinese page points at the
-       mirror prefix, the English page at GitHub itself.  Only href changes --
-       never a scripted redirect, so copy-link / save-as / download managers
-       keep working.  The href in the HTML is the GitHub one, so a visitor
-       with JavaScript off still downloads from the source of truth.
-       Run after the innerHTML swap above, because the source-archive links
-       live inside data-zh / data-en strings and are re-created by it. */
-    var links = document.querySelectorAll('a[data-href-zh]');
-    for (var q = 0; q < links.length; q++) {
-      links[q].setAttribute('href', links[q].getAttribute(zh ? 'data-href-zh' : 'data-href-en'));
-    }
-    document.title = zh ? titleZh : title;
-    if (meta) { meta.setAttribute('content', zh ? descZh : desc); }
-    var btns = document.querySelectorAll('[data-lang]');
-    for (var n = 0; n < btns.length; n++) {
-      btns[n].setAttribute('aria-pressed',
-        btns[n].getAttribute('data-lang') === (zh ? 'zh' : 'en') ? 'true' : 'false');
-    }
-  }
-
-  var saved;
-  try { saved = localStorage.getItem('errasynth.lang'); } catch (e) {}
-  if (saved !== 'zh' && saved !== 'en') {
-    saved = (navigator.language || '').toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
-  }
-  apply(saved);
-
-  document.addEventListener('click', function (ev) {
-    var t = ev.target;
-    while (t && t.getAttribute) {
-      if (t.hasAttribute('data-lang')) {
-        var lang = t.getAttribute('data-lang');
-        try { localStorage.setItem('errasynth.lang', lang); } catch (e) {}
-        apply(lang);
-        return;
-      }
-      t = t.parentNode;
-    }
-  });
-})();
-
-/* Copy the group number.
-
-   The number is selectable on its own (`user-select:all`), so this button is a
-   convenience, not the only way in: if the clipboard API is missing or refused,
-   fall back to selecting the digits -- which is what a person would do by hand.
-   Nothing here changes any text node carrying `data-zh`, so switching language
-   afterwards still restores every string byte-for-byte. */
-(function () {
-  var btn = document.querySelector('.qq [data-copy]');
-  if (!btn) return;
-  var numEl = document.querySelector('.qq .num');
-  var ok = document.querySelector('.qq .copied');
-
-  function flash() {
-    if (!ok) return;
-    ok.classList.add('on');
-    setTimeout(function () { ok.classList.remove('on'); }, 1600);
-  }
-  function selectNumber() {
-    if (!numEl || !window.getSelection || !document.createRange) return;
-    var r = document.createRange();
-    r.selectNodeContents(numEl);
-    var sel = window.getSelection();
-    sel.removeAllRanges();
-    sel.addRange(r);
-  }
-
-  btn.addEventListener('click', function () {
-    var text = btn.getAttribute('data-copy') || '';
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(flash, selectNumber);
-    } else {
-      selectNumber();
-    }
-  });
-})();
-</script>
-
-</body>
-</html>
+<dialog><button class="close" aria-label="Close / 关闭">×</button><img alt=""></dialog>
+</body></html>

@@ -1,0 +1,102 @@
+const root = document.documentElement
+const texts = document.querySelectorAll('[data-zh]')
+const alts = document.querySelectorAll('[data-zh-alt]')
+const langs = document.querySelectorAll('[data-lang]')
+const title = document.title
+const meta = document.querySelector('meta[name="description"]')
+const desc = meta.content
+for (const el of texts) el.dataset.en = el.textContent
+for (const img of alts) img.dataset.enAlt = img.alt
+function translate(lang) {
+  const zh = lang === 'zh'
+  root.lang = zh ? 'zh-Hans' : 'en'
+  document.title = zh ? root.dataset.titleZh : title
+  meta.content = zh ? meta.dataset.zhContent : desc
+  for (const el of texts) el.textContent = el.dataset[lang]
+  for (const img of alts) img.alt = img.dataset[lang + 'Alt']
+  for (const link of document.querySelectorAll('[data-href-zh]')) {
+    link.href = zh ? link.dataset.hrefZh : link.dataset.hrefEn
+  }
+  for (const btn of langs) btn.setAttribute('aria-pressed', btn.dataset.lang === lang)
+}
+let language
+try { language = localStorage.getItem('errasynth.lang') } catch {}
+if (!['zh','en'].includes(language)) language = /^zh/i.test(navigator.language) ? 'zh' : 'en'
+translate(language)
+for (const btn of langs) btn.onclick = () => {
+  translate(btn.dataset.lang)
+  try { localStorage.setItem('errasynth.lang', btn.dataset.lang) } catch {}
+}
+
+const tabs = [...document.querySelectorAll('[role=tab]')]
+const panels = document.querySelectorAll('[role=tabpanel]')
+let current = 0
+function show(index) {
+  current = (index + tabs.length) % tabs.length
+  tabs.forEach((tab, i) => {
+    tab.setAttribute('aria-selected', i === current)
+    tab.tabIndex = i === current ? 0 : -1
+    panels[i].hidden = i !== current
+  })
+  document.querySelector('#position').textContent = String(current + 1).padStart(2, '0') + ' / ' + tabs.length
+}
+tabs.forEach((tab, i) => {
+  tab.onclick = () => show(i)
+  tab.onkeydown = e => {
+    const move = {ArrowLeft:i-1, ArrowRight:i+1, Home:0, End:tabs.length-1}
+    if (!(e.key in move)) return
+    e.preventDefault()
+    show(move[e.key])
+    tabs[current].focus()
+  }
+})
+show(0)
+document.querySelector('.prev').onclick = () => show(current-1)
+document.querySelector('.next').onclick = () => show(current+1)
+
+const gallery = document.querySelector('.gallery')
+let touch
+gallery.addEventListener('touchstart', e => {
+  touch = e.touches.length === 1 ? e.touches[0] : null
+}, {passive:true})
+gallery.addEventListener('touchend', e => {
+  if (!touch || e.touches.length) return
+  const dx = e.changedTouches[0].clientX - touch.clientX
+  const dy = e.changedTouches[0].clientY - touch.clientY
+  if (Math.abs(dx) > 55 && Math.abs(dx) > 2 * Math.abs(dy)) show(current + (dx < 0 ? 1 : -1))
+  touch = null
+}, {passive:true})
+
+const dialog = document.querySelector('dialog')
+const full = dialog.querySelector('img')
+for (const button of document.querySelectorAll('.zoom,.enlarge')) {
+  button.onclick = () => {
+    const img = button.closest('figure,article').querySelector('img')
+    full.src = img.src
+    full.alt = img.alt
+    dialog.setAttribute('aria-label', img.alt)
+    dialog.showModal()
+  }
+}
+dialog.onclick = e => { if (e.target !== full) dialog.close() }
+function reveal() {
+  const target = document.getElementById(location.hash.slice(1))
+  const detail = target?.closest('details')
+  if (detail) detail.open = true
+}
+window.addEventListener('hashchange',reveal)
+reveal()
+const copy = document.querySelector('[data-copy]')
+copy.onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(copy.dataset.copy)
+    const status = document.querySelector('.copied')
+    status.classList.add('on')
+    setTimeout(() => status.classList.remove('on'),1600)
+  } catch {
+    const range = document.createRange()
+    range.selectNodeContents(document.querySelector('.num'))
+    getSelection().removeAllRanges()
+    getSelection().addRange(range)
+  }
+}
