@@ -7,7 +7,7 @@ layout is parked without deleting it.
 Every number on the site comes through here, and every number here is either
 
   * computed at build time  (the packaged commit, installer size, installer
-    md5, build date)
+    SHA-256, build date)
   * or cross-checked against the file that actually enforces it
     (`scripts/_acceptance.py`'s  WANT_CONTROLS / WANT_ENGINE_PARAMS).
 
@@ -24,6 +24,7 @@ landed without a package -- which is what happened when e9eff42 was committed.
 
     python site/build.py            # render all templates
     python site/build.py --check    # resolve and verify, write nothing
+    python site/build.py --check --verify-downloads DIR  # installers + SHA256SUMS.txt
 
 Exit code 0 = rendered (or checked clean); 1 = a fact disagreed with its source.
 """
@@ -36,6 +37,7 @@ import re
 import subprocess
 import sys
 from datetime import date
+from pathlib import Path
 
 SITE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(SITE)
@@ -112,7 +114,36 @@ def human(nbytes):
     return f"{nbytes / 1024 / 1024:.1f} MB"
 
 
-def build(check_only):
+def installer_facts(filename):
+    path = Path(filename)
+    size = path.stat().st_size
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return {"name": path.name, "size": human(size), "bytes": f"{size:,}",
+            "sha256": digest.hexdigest()}
+
+
+def verify_installers(directory, installers):
+    """Require one matching manifest entry and the actual file for each package."""
+    lines = (directory / "SHA256SUMS.txt").read_text(encoding="utf-8-sig").splitlines()
+    for item in installers:
+        name = item["name"]
+        entries = []
+        for line in lines:
+            parts = line.split(maxsplit=1)
+            if len(parts) == 2 and parts[1] in (name, "*" + name):
+                entries.append(parts[0].lower())
+        if entries != [item["sha256"]]:
+            raise ValueError(f"SHA256SUMS.txt: missing, duplicate or incorrect SHA-256 for {name}")
+        actual = installer_facts(directory / name)
+        for key in ("sha256", "bytes", "size"):
+            if item.get(key) != actual[key]:
+                raise ValueError(f"{name}: {key} differs from the installer")
+
+
+def build(check_only, verify_downloads=None):
     facts = json.load(open(os.path.join(SITE, "facts.json"), encoding="utf-8"))
     want = parse_acceptance()
     c = facts["controls"]
@@ -157,7 +188,7 @@ def build(check_only):
         problems.append(
             f"beta.group={group!r} is not a plain QQ group number (5-12 digits)")
 
-    # macOS ships VST3 + AU and deliberately no VST2 (README: "leaving it out
+    # The macOS build targets VST3 + AU and deliberately no VST2 (README: "leaving it out
     # also keeps Steinberg's headers out of the macOS bundle").  Advertising
     # VST2 there would be a promise the build does not keep.
     mac_formats = facts.get("formats_macos", [])
@@ -273,9 +304,13 @@ def build(check_only):
         commit = pinned["commit"]
         inst = dict(pinned["synth"])
         fx_inst = dict(pinned["fx"])
-        print(f"note: installer facts are pinned in facts.json at {commit}, not read "
-              f"from releases/ -- the published package is not on disk.",
-              file=sys.stderr)
+        for item, pattern in ((inst, INSTALLER_RE), (fx_inst, FX_INSTALLER_RE)):
+            match = pattern.fullmatch(str(item.get("name", "")))
+            if not match or match.groups() != (facts["version"], commit):
+                return die(f"installer_override: unexpected installer name {item.get('name')!r}")
+            if not re.fullmatch(r"[0-9a-f]{64}", str(item.get("sha256", ""))):
+                return die(f"installer_override: missing or invalid SHA-256 for {item['name']}")
+        print(f"note: using installer facts pinned at {commit}", file=sys.stderr)
     else:
         pkg = newest_installer()
         if pkg is None:
@@ -287,10 +322,7 @@ def build(check_only):
             print(f"FAIL: {os.path.basename(exe)} is v{pkg_version} but facts.json "
                   f"says {facts['version']}", file=sys.stderr)
             return 1
-        nbytes = os.path.getsize(exe)
-        md5 = hashlib.md5(open(exe, "rb").read()).hexdigest()
-        inst = {"name": os.path.basename(exe), "size": human(nbytes),
-                "bytes": f"{nbytes:,}", "md5": md5}
+        inst = installer_facts(exe)
         if commit != head:
             print(f"note: the newest package is {pkg_version} @ {commit}, while HEAD is "
                   f"{head}. The page describes the package, since that is what a "
@@ -306,14 +338,18 @@ def build(check_only):
             print(f"FAIL: {os.path.basename(fx_exe)} is v{fx_version} but facts.json "
                   f"says {facts['version']}", file=sys.stderr)
             return 1
-        fx_nbytes = os.path.getsize(fx_exe)
-        fx_inst = {"name": os.path.basename(fx_exe), "size": human(fx_nbytes),
-                   "bytes": f"{fx_nbytes:,}",
-                   "md5": hashlib.md5(open(fx_exe, "rb").read()).hexdigest()}
+        fx_inst = installer_facts(fx_exe)
         if fx_commit != commit:
             print(f"note: the FX package is {fx_version} @ {fx_commit} while the synth "
                   f"package is @ {commit}; the page lists both names as they are.",
                   file=sys.stderr)
+
+    if verify_downloads is not None:
+        try:
+            verify_installers(verify_downloads, (inst, fx_inst))
+        except (OSError, ValueError) as exc:
+            return die(str(exc))
+        print("Verified both installers against SHA256SUMS.txt and site facts.")
 
     # What the Licence block says about where the source lives.  With no
     # `repo_url` the sentence is the one the page has always carried; the moment
@@ -442,11 +478,11 @@ def build(check_only):
         "INSTALLER_NAME": inst["name"],
         "INSTALLER_SIZE": inst["size"],
         "INSTALLER_BYTES": inst["bytes"],
-        "INSTALLER_MD5": inst["md5"],
+        "INSTALLER_SHA256": inst["sha256"],
         "FX_INSTALLER_NAME": fx_inst["name"],
         "FX_INSTALLER_SIZE": fx_inst["size"],
         "FX_INSTALLER_BYTES": fx_inst["bytes"],
-        "FX_INSTALLER_MD5": fx_inst["md5"],
+        "FX_INSTALLER_SHA256": fx_inst["sha256"],
     }
 
     # Every *.template.html in site/ renders to the matching *.html, and all of
@@ -466,7 +502,7 @@ def build(check_only):
     pages = {}
     for name in tpls:
         raw = open(os.path.join(SITE, name), encoding="utf-8").read()
-        unresolved = sorted(set(re.findall(r"\{\{([A-Z_]+)\}\}", raw)) - set(vals))
+        unresolved = sorted(set(re.findall(r"\{\{([A-Z0-9_]+)\}\}", raw)) - set(vals))
         if unresolved:
             print(f"FAIL: {name} asks for facts we do not have: "
                   + ", ".join(unresolved), file=sys.stderr)
@@ -505,4 +541,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--check", action="store_true",
                     help="resolve and verify without writing index.html")
-    sys.exit(build(ap.parse_args().check))
+    ap.add_argument("--verify-downloads", type=Path, metavar="DIR",
+                    help="verify both Windows installers and SHA256SUMS.txt in DIR")
+    args = ap.parse_args()
+    sys.exit(build(args.check, args.verify_downloads))

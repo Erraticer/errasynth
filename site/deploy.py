@@ -4,7 +4,7 @@
 `site/` is a source tree: templates, a build script, a facts file, notes, and a
 parked layout.  None of that belongs on a web server, and one file in it must
 never be served before the release: `index.html` (the post-release landing page)
-advertises an installer name, its size and its md5.  Publishing it today would
+advertises an installer name, its size and its SHA-256.  Publishing it today would
 put a download block in front of visitors who cannot download anything.
 
 So this script picks WHICH page becomes `/`, and refuses to stage anything that
@@ -126,7 +126,7 @@ def stage(root):
     html = open(src, encoding="utf-8").read()
 
     # --- 4. nothing unresolved or machine-local -------------------------------
-    left = sorted(set(re.findall(r"\{\{[A-Z_]+\}\}", html)))
+    left = sorted(set(re.findall(r"\{\{[A-Z0-9_]+\}\}", html)))
     if left:
         return fail(f"{page} still has placeholders: {', '.join(left)}")
     for bad in ("file://", "C:\\", "C:/Users", "localhost", "127.0.0.1"):
@@ -138,11 +138,14 @@ def stage(root):
     # pastes a checksum into it, the whole point of having two pages is gone,
     # and the mistake would only show up in front of a visitor.
     if root == "beta":
-        for leak in ("ErraSynth_Setup", "md5 "):
+        for leak in ("ErraSynth_Setup", "ErraSynth_FX_Setup", "md5 ", "SHA256SUMS.txt"):
             if leak in html:
                 return fail(
                     f"the beta page carries {leak!r} -- that belongs on the "
                     f"release page only (see wip.template.html header comment)")
+
+        if re.search(r"\b[0-9a-fA-F]{64}\b", html):
+            return fail("the beta page must not contain installer digests")
 
     open(os.path.join(DIST, "index.html"), "w",
          encoding="utf-8", newline="\n").write(html)

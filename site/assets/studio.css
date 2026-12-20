@@ -66,6 +66,15 @@ figcaption{text-align:center;margin-top:17px}
 #fx{background:radial-gradient(ellipse at 80% 50%,#194444,transparent 60%),#10171c;border-top:1px solid var(--line)}
 #fx .eyebrow,#fx .more{color:var(--mint)}
 #fx .more:hover{color:white}
+#mac-beta{display:flex;justify-content:space-between;align-items:center;gap:32px;margin-top:28px;padding:24px 28px;border:1px solid #bda2ff45;border-radius:16px;background:linear-gradient(105deg,#231c34,#17151f 76%)}
+#mac-beta h3{font-size:22px;letter-spacing:-.02em;margin-bottom:10px;color:var(--accent)}
+#mac-beta p{font-size:15px;line-height:1.65;color:#d7d3e1}
+#mac-beta p+p{margin-top:4px}
+.signup{display:grid;gap:10px;text-align:center;font-size:15px;white-space:nowrap}
+.signup button:not([hidden]){position:relative;display:flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:8px 18px;border-radius:8px;border:1px solid #c2a3ff99;color:var(--accent);font-weight:600}
+.signup button:hover{background:#c2a3ff17}
+.signup svg{width:17px;fill:none;stroke:currentColor;stroke-width:1.8}
+.signup .copied{position:absolute;inset:0;display:grid;place-items:center;background:#211d30;border-radius:inherit}
 .packages{display:grid;grid-template-columns:1fr 1fr;gap:22px;margin:40px 0 24px}
 .packages article{--tint:var(--accent);padding:clamp(24px,3vw,48px);border:1px solid var(--line);border-radius:18px;background:radial-gradient(ellipse at right top,#382854,transparent 72%),#17151e}
 .packages article:last-child{--tint:var(--mint);background:radial-gradient(ellipse at right top,#1e4143,transparent 72%),#13191d}
@@ -126,6 +135,10 @@ h1{font-size:clamp(55px,14vw,90px);margin:16px 0}
 .story h3{margin:10px 0}
 .story p{font-size:16px}
 .enlarge{margin-top:14px}
+#mac-beta{align-items:stretch;flex-direction:column;gap:16px;padding:20px}
+#mac-beta h3{font-size:20px;line-height:1.3}
+.signup{display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px}
+.signup button:not([hidden]){padding:8px 12px}
 .packages{grid-template-columns:1fr}
 .packages h3{font-size:28px}
 .packages p{margin:8px 0 22px}

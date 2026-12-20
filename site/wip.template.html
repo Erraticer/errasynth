@@ -38,7 +38,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{PRODUCT}} — closed beta</title>
-<meta name="description" content="{{PRODUCT}} is a free, open-source synthesizer whose {{CONTROLS}} controls sit on a local socket, so a script or an agent can play it. It is in closed beta; the Windows and macOS builds are handed out in a QQ group." data-zh-content="{{PRODUCT}} 是一款免费开源的合成器，{{CONTROLS}} 个控制项挂在本地 socket 上，脚本或 agent 可以演奏它。目前处于小范围内测：Windows 和 macOS 的包在 QQ 群里发。">
+<meta name="description" content="{{PRODUCT}} is a free, open-source synthesizer whose {{CONTROLS}} controls sit on a local socket, so a script or an agent can play it. It is in closed beta; the Windows x64 builds are handed out in a QQ group." data-zh-content="{{PRODUCT}} 是一款免费开源的合成器，{{CONTROLS}} 个控制项挂在本地 socket 上，脚本或 agent 可以演奏它。目前处于小范围内测：Windows x64 安装包在 QQ 群里发。">
 <meta name="color-scheme" content="light">
 <!-- .ico 先给旧浏览器 / Windows 快捷方式 / QQ，PNG 给现代浏览器各自挑最合适的 -->
 <link rel="icon" href="assets/favicon.ico" sizes="16x16 32x32 48x48">
@@ -340,11 +340,10 @@ footer a:hover{color:var(--ink)}
   <div>
   <p class="chip"><i></i><span data-zh="内测中 · {{PLATFORMS}} · {{LICENCE}}">Closed beta · {{PLATFORMS}} · {{LICENCE}}</span></p>
   <h1 data-zh="免费开源的合成器，<br>正在内测。">A free, open-source synthesizer,<br>in closed beta.</h1>
-  <p class="sub" data-zh="三个振荡器、采样层、十块踏板、调制矩阵、钢琴卷帘，另有 {{MODULE_SLOTS}} 个槽放自己写的 wasm 模块。{{CONTROLS}} 个控制项都能从本地 socket 改。同一份源码还有一个纯效果器版 {{PRODUCT}} FX。Windows 和 macOS 的包在 QQ 群里。">
+  <p class="sub" data-zh="三个振荡器、采样层、十块踏板、调制矩阵、钢琴卷帘，另有 {{MODULE_SLOTS}} 个槽放自己写的 wasm 模块。{{CONTROLS}} 个控制项都能从本地 socket 改。同一份源码还有一个纯效果器版 {{PRODUCT}} FX。Windows x64 安装包在 QQ 群里。">
     Three oscillators, a sample layer, ten pedals, a modulation matrix and a piano roll, plus
     {{MODULE_SLOTS}} slots for your own wasm modules. All {{CONTROLS}} controls are addressable over a
-    local socket. The same source also builds {{PRODUCT}} FX, the effects-only version. Windows and
-    macOS packages are in the QQ group.
+    local socket. The same source also builds {{PRODUCT}} FX, the effects-only version. Windows x64 packages are in the QQ group.
   </p>
   <div class="cta-row">
     <a class="btn primary" href="#beta" data-zh="加入内测 · QQ 群 {{QQ_GROUP}}">Join the beta · QQ {{QQ_GROUP}}</a>
@@ -535,11 +534,10 @@ footer a:hover{color:var(--ink)}
       </ul>
     </div>
     <div>
-      <h3 data-zh="内测里能装<span class=&quot;n&quot;>3</span>">In the beta<span class="n">3</span></h3>
+      <h3 data-zh="内测里能装<span class=&quot;n&quot;>2</span>">In the beta<span class="n">2</span></h3>
       <ul>
         <li data-zh="Windows：Standalone / VST3 / VST2">Windows — standalone, VST3, VST2</li>
         <li data-zh="{{PRODUCT}} FX：同一引擎，四页，自己的安装器">{{PRODUCT}} FX — same engine, four pages, its own installer</li>
-        <li data-zh="macOS：Standalone / VST3 / AU，真机编过">macOS — standalone, VST3, AU, built on a Mac</li>
       </ul>
     </div>
     <div class="miss">
@@ -558,10 +556,7 @@ footer a:hover{color:var(--ink)}
 <section id="beta"><div class="wrap">
   <p class="kick"><span class="no">03</span><span class="nm" data-zh="内测">Beta</span></p>
   <h2 data-zh="内测">Closed beta</h2>
-  <p class="lead" data-zh="合成器和 FX 两个安装器都在群里，附安装说明。macOS 版也在，真机编过（Standalone / VST3 / AU）。">
-    Both installers (synth and FX) are in the group with install notes, and so is the macOS build,
-    compiled on real hardware (standalone, VST3, AU).
-  </p>
+  <p class="lead" data-zh="群内提供 Windows x64 合成器和 FX 安装包及安装说明。">The group has Windows x64 installers for the synth and FX, with setup instructions.</p>
 
   <div class="beta-grid">
     <div class="qq">
@@ -584,7 +579,6 @@ footer a:hover{color:var(--ink)}
         <li data-zh="DAW 里扫不到插件，或者扫到了但加载失败">The host does not see the plugin, or sees it and fails to load it</li>
         <li data-zh="某个 preset 导入后听起来不对（附上文件名）">A preset imports and sounds wrong — say which file</li>
         <li data-zh="AI 页面接自己的端点报错（附上端点与模型名，key 不要发）">The AI page errors against your endpoint — endpoint and model name, never the key</li>
-        <li data-zh="macOS：构建卡住、Gatekeeper 不让打开，或者 Intel 机器上起不来">macOS: the build stops, Gatekeeper will not let it through, or it will not start on Intel</li>
       </ul>
     </div>
   </div>
@@ -594,12 +588,7 @@ footer a:hover{color:var(--ink)}
     fact. Click to dismiss it, or switch it off in SETTINGS.
   </div>
 
-  <div class="note" data-zh="<b>两个平台都会警告你，因为包没有签名。</b>Windows：SmartScreen 会显示“Windows protected your PC”，选 <b>More info → Run anyway</b>。macOS：第一次打开会被 Gatekeeper 拦下，到<b>系统设置 → 隐私与安全性</b>里点“仍要打开”。签名在计划里、还没做。">
-    <b>Both platforms will warn you, because neither build is signed.</b> Windows: SmartScreen
-    shows "Windows protected your PC" — choose <b>More info → Run anyway</b>. macOS: Gatekeeper
-    blocks the first launch — allow it under <b>System Settings → Privacy &amp; Security</b> and
-    open anyway. Signing is planned, not done.
-  </div>
+  <div class="note" data-zh="两个安装包均未签名，Windows 可能提示无法验证发布者。">Both installers are unsigned. Windows may flag an unknown publisher.</div>
 
   <div class="note" data-zh="除这个群和 GitHub 上的 Release 之外，我们没在别处发过 {{PRODUCT}}；别处的安装包不是我们放的。">
     The only two places {{PRODUCT}} has been published are that group and the GitHub Release; any

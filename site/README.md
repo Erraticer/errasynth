@@ -1,5 +1,9 @@
 # site/ — 产品网站
 
+## 2026-12-20 官网下载与内测
+
+公开下载保持 Windows x64 0.4.15。下载区提供安装包选择、SHA-256 校验、独立版首次试听和 Agent Bridge 指南。`#mac-beta` 只招募 Apple Silicon Mac 小范围内测，复用 `facts.json` 的 `beta.group`，不提供 Mac 文件、镜像或更新源。群号变动时需核实后统一更新。正式发布只上传 `deploy.py --root release` 生成的 `_dist/` 内容。
+
 > 2026-12-19 同步 0.4.13（a7794a4）的合成器和 FX 安装包、源码、校验文件与两个更新清单，发布双语界面更新和皮肤说明。
 
 > 2026-12-19 同步 0.4.12（2ae4781）的合成器和 FX 下载、源码、校验文件与两个更新清单。双语发布说明新增波表源组、处理器链和关键帧编辑。
@@ -125,17 +129,18 @@ ErraSynth 的**两个**页面，由同一次构建产出：
 
 | 产物 | 什么时候用 |
 |---|---|
-| `index.html` | **现在对外挂这一页**（2026-12-13 起）。姿态是「免费开源，能下载」：下载区给两个 exe 的 Release 直链 + 体积 + md5，另有一节源码与构建 |
-| `wip.html` | **回退用**。姿态是「内测中」：群号是 CTA、状态表列清哪些已能跑、哪些没开始；**不写包名也不写 md5**（`i18n_test.js` 的 `mustNotContain` 守着） |
+| `index.html` | **现在对外挂这一页**（2026-12-13 起）。姿态是「免费开源，能下载」：下载区给两个 exe 的 Release 直链 + 体积 + SHA-256，另有一节源码与构建 |
+| `wip.html` | **回退用**。姿态是「内测中」：群号是 CTA、状态表列清哪些已能跑、哪些没开始；**不写安装包名或摘要**（`i18n_test.js` 的 `mustNotContain` 守着） |
 
-产品**已经公开发布**：仓库 public、每一版的四个资产（两个 exe + 两个源码包）都挂在对应的
-GitHub Release 上、站点 `Allow` 索引。**唯一还没做的是代码签名**，所以下载区保留了
-SmartScreen / Gatekeeper 两段警告，按钮先落到区块里说明这件事，而不是直接触发下载。
+公开下载提供 Windows 10 / 11 x64 的合成器与 FX 安装包。两者均未签名。下载区的首次试听指引和 SHA-256 位于 #inside。两个源码包与 SHA256SUMS.txt 由同一 GitHub Release 提供。
 
-发新版只动一处：`facts.json` 的 `version` / `release_tag` / `source_assets`，然后
-`python site/build.py` —— 包名、体积、md5 由 `build.py` 从 `releases/` 里那一版读真实值，
-模板不用碰。`installer_override` 是本地包被清理时的兜底，**它钉的版本号必须与 `version`
-一致才生效**，否则整段忽略、退回读 `releases/`（读不到就 FAIL，不会拿旧数字凑）。
+发布时更新 facts.json 的 version、release_tag、source_assets 和 installer_override。分别按文件名填写 synth.sha256 与 fx.sha256（64 位小写十六进制）。从仓库根目录运行以下命令，DIR 指向含两份安装包与 SHA256SUMS.txt 的目录。
+
+    python -B -X utf8 site/build.py --check --verify-downloads DIR
+    python -B -X utf8 site/build.py
+    python -B -X utf8 -m unittest discover -s site -p "test_*.py"
+
+校验会对照两份实包的字节数、显示大小、SHA-256 和发布清单中的同名条目。固定信息与版本不匹配时，构建脚本会从 releases/ 读取对应的本地安装包。
 
 `wip.html` 仍然保留，是为了「退回内测」时不用重写一页 —— 它上面没有任何安装器字段，
 `python site/deploy.py --root beta` 一条命令就能切回去。
@@ -355,7 +360,7 @@ NODE_PATH=$PWD/node_modules <node>  <scratch>/i18n_test.js  <repo>/site
 
 `build.py` 做两件事，缺一不可：
 
-1. **现算**：安装器名/版本/commit/体积/md5 取自 `releases/` 里**最新的非 `_dirty`** 那个 exe。
+1. **现算**：未固定版本时，安装器名/版本/commit/体积/SHA-256 取自 `releases/` 里**最新的非 `_dirty`** 那个 exe。
    **不手打**。
 2. **交叉核对**：把 `facts.json` 里的控制数与 `scripts/_acceptance.py` 里实际生效的
    `WANT_CONTROLS` / `WANT_ENGINE_PARAMS` / `EXPECTED_FXP_CHECKS` 比对，

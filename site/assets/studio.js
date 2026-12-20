@@ -100,17 +100,22 @@ function reveal() {
 }
 window.addEventListener('hashchange',reveal)
 reveal()
-const copy = document.querySelector('[data-copy]')
-copy.onclick = async () => {
-  try {
-    await navigator.clipboard.writeText(copy.dataset.copy)
-    const status = document.querySelector('.copied')
-    status.classList.add('on')
-    setTimeout(() => status.classList.remove('on'),1600)
-  } catch {
-    const range = document.createRange()
-    range.selectNodeContents(document.querySelector('.num'))
-    getSelection().removeAllRanges()
-    getSelection().addRange(range)
+for (const copy of document.querySelectorAll('[data-copy]')) {
+  const group = copy.parentElement
+  const status = group.querySelector('.copied')
+  let timer
+  copy.hidden = false
+  copy.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(copy.dataset.copy)
+      clearTimeout(timer)
+      status.classList.add('on')
+      timer = setTimeout(() => status.classList.remove('on'), 1600)
+    } catch {
+      const range = document.createRange()
+      range.selectNodeContents(group.querySelector('.num'))
+      getSelection().removeAllRanges()
+      getSelection().addRange(range)
+    }
   }
 }

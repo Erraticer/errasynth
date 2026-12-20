@@ -16,8 +16,8 @@
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="stylesheet" href="assets/studio.css?v=415a">
-<script defer src="assets/studio.js?v=415a"></script>
+<link rel="stylesheet" href="assets/studio.css?v=415b">
+<script defer src="assets/studio.js?v=415b"></script>
 </head>
 <body id="top">
 <header><div class="wrap bar">
@@ -149,8 +149,23 @@
 </section>
 <section id="download" class="wrap">
   <div class="heading"><h2 data-zh="免费下载">Free download</h2><span class="eyebrow">v0.4.15 · Windows x64</span></div>
+  <aside id="mac-beta" aria-labelledby="mac-invite">
+    <div>
+      <h3 id="mac-invite" data-zh="Apple Silicon Mac 内测招募">Join the Apple Silicon Mac beta</h3>
+      <p data-zh="小范围测试安装、首次发声和宿主兼容性。仅限受邀内测，暂无公开 Mac 下载。">Test installation, first playback and DAW compatibility. Invite only. No public Mac download.</p>
+      <p data-zh="加入 QQ 群，发送「Mac 内测」、芯片型号和 macOS 版本即可报名。">To apply, post “Mac beta”, your chip model and macOS version in the QQ group.</p>
+    </div>
+    <div class="signup">
+      <span><span data-zh="QQ 群">QQ group</span> <b class="num">1098376974</b></span>
+      <button hidden data-copy="1098376974">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v9a1 1 0 0 0 1 1h1"/></svg>
+        <span data-zh="复制群号">Copy group number</span>
+        <span class="copied" aria-live="polite" data-zh="已复制">Copied</span>
+      </button>
+    </div>
+  </aside>
   <div class="channel" hidden>
-    <label for="channel" data-zh="下载渠道">Download from</label>
+    <label for="channel" data-zh="Windows 下载渠道">Windows downloads</label>
     <select id="channel">
       <option value="github" data-zh="GitHub 直连">GitHub</option>
       <option value="mirror" data-zh="第三方中转">Third-party mirror</option>
@@ -171,14 +186,21 @@
     </article>
   </div>
   <div class="safety">
-    <span data-zh="两个安装包均未签名，请在安装前核对">Both installers are unsigned. Verify before installing with</span>
+    <span data-zh="两个安装包均未签名，Windows 可能提示无法验证发布者。请核对">Both installers are unsigned. Windows may show an unknown publisher warning. Check</span>
     <a href="https://github.com/Erraticer/errasynth/releases/download/v0.4.15/SHA256SUMS.txt">SHA256SUMS.txt</a>
     <a href="https://github.com/Erraticer/errasynth/releases/tag/v0.4.15" data-zh="GitHub 全部文件 ↗">All files on GitHub ↗</a>
   </div>
-  <details id="inside"><summary data-zh="系统要求与安装校验">Requirements and verification</summary>
+  <details id="inside"><summary data-zh="首次试听与安装校验">First note and file checks</summary>
     <p>Windows 10 / 11 x64 · Standalone / VST3 / VST2</p>
-    <p data-zh="升级前保存工程，关闭宿主和独立版。Windows SmartScreen 或 macOS Gatekeeper 可能提示无法验证开发者。">Save your projects and close the host and standalone app before updating. Windows SmartScreen or macOS Gatekeeper may flag an unverified publisher.</p>
-    <code>ErraSynth_Setup_v0.4.15_f877c0d.exe · MD5 3ebba01ff09335746a61a73b7a2087b6<br>ErraSynth_FX_Setup_v0.4.15_f877c0d.exe · MD5 bc88f61f9c406c21918216550d710301</code>
+    <ol>
+      <li><p data-zh="想弹奏，选 ErraSynth。给音轨加效果，选 ErraSynth FX。下载慢可切换上方的「Windows 下载渠道」。">Play notes with ErraSynth or process a track with ErraSynth FX. Slow download? Switch sources under “Windows downloads”.</p></li>
+      <li><p data-zh="安装前核对下方的 SHA-256。升级前先保存工程，关闭宿主和独立版。">Check the SHA-256 below before installing. For updates, save your work and close the DAW and standalone app.</p></li>
+      <li><p data-zh="打开独立版 ErraSynth.exe，点 DEF 加载默认音色。在 OSC 页按住底部琴键即可试听，无需外部音色库或 MIDI 键盘。">Open ErraSynth.exe and click DEF for the default sound. On the OSC tab, hold down an on-screen key. No external sound library or MIDI keyboard needed.</p></li>
+    </ol>
+    <p><a href="https://github.com/Erraticer/errasynth/blob/v0.4.15/docs/AGENT_QUICKSTART_ZH.md" data-zh="Agent Bridge 接入指南 ↗">Agent Bridge setup guide (中文) ↗</a></p>
+    <strong>SHA-256</strong>
+    <p>ErraSynth_Setup_v0.4.15_f877c0d.exe<br><code>c1ce9effaf8abb74df4e26db321234645a25b2e0afdcacc0627125c35f4ce17f</code></p>
+    <p>ErraSynth_FX_Setup_v0.4.15_f877c0d.exe<br><code>0ef509d37f2c080d052a9186017d565dc6706158659e8ba54bc1162f911b7e55</code></p>
   </details>
   <details id="release-notes"><summary data-zh="版本更新 · 0.4.15">Release notes · 0.4.15</summary>
     <p data-zh="十种效果器的图线、拖动反馈和读数已更新。优化波表计算与采样预设加载，修复调制槽位、撤销顺序和 FX 旁通问题。">All ten effects have new displays, drag feedback and readouts. This release improves wavetable processing and preset loading, and fixes modulation recall, undo order and FX bypass.</p>
@@ -186,8 +208,8 @@
     <a href="https://github.com/Erraticer/errasynth/releases/tag/v0.4.15" data-zh="完整更新日志 ↗">Full release notes ↗</a>
   </details>
   <details id="control"><summary data-zh="脚本与 AI 控制">Scripting and AI</summary>
-    <p data-zh="独立版和插件都能通过本地 TCP 接口读写 855 个控制项。支持 Python、MCP 和 Agent Bridge。">Access 855 controls over local TCP in the standalone app or plug-in. Use Python, MCP or Agent Bridge.</p>
-    <a href="https://github.com/Erraticer/errasynth/blob/v0.4.15/docs/AGENT_QUICKSTART_ZH.md" data-zh="快速入门 ↗">Quick start (中文) ↗</a>
+    <p data-zh="打开合成器，在 AI 页选择 EXTERNAL AGENT。助手需支持运行本机命令或连接本地 MCP。">Select EXTERNAL AGENT on the AI tab. Your assistant must support local commands or a local MCP connection.</p>
+    <a href="https://github.com/Erraticer/errasynth/blob/v0.4.15/docs/AGENT_QUICKSTART_ZH.md" data-zh="Agent Bridge 快速入门 ↗">Agent Bridge quick start (中文) ↗</a>
   </details>
   <details id="source"><summary data-zh="源码与许可 · GPLv3">Source and licence · GPLv3</summary>
     <p data-zh="构建 f877c0d 需要同时下载以下两个源码包。">Build f877c0d requires both source archives.</p>
@@ -199,9 +221,9 @@
     <p id="licence" data-zh="基于 Vital 引擎分支（© Matt Tytel 及贡献者，GPLv3），使用 JUCE（AGPLv3）。MiSans 与 Lato 字体单独授权。Serum 是 Xfer Records 的商标，预设导入功能由 ErraSynth 独立实现，与 Xfer Records 无关联。">Built on a Vital fork (© Matt Tytel and contributors, GPLv3) and JUCE (AGPLv3). MiSans and Lato are licensed separately. Serum is a trademark of Xfer Records. Preset import is independently implemented and unaffiliated with Xfer Records.</p>
   </details>
   <div class="qq">
-    <span data-zh="macOS 版本与反馈 · QQ 群">macOS builds and support · QQ</span>
+    <span data-zh="交流与反馈 · QQ 群">Community and support · QQ</span>
     <b class="num">1098376974</b>
-    <button data-copy="1098376974" data-zh="复制群号">Copy number</button>
+    <button hidden data-copy="1098376974" data-zh="复制群号">Copy number</button>
     <span class="copied" aria-live="polite" data-zh="已复制">Copied</span>
   </div>
 </section>
