@@ -1,4 +1,4 @@
-"""Public, pinned ErraSynth 0.4.15 macOS smoke test. No checkout action or artifacts."""
+"""Pinned ErraSynth macOS test. Vital release and application versions are independent."""
 import hashlib
 import json
 import os
@@ -9,15 +9,16 @@ import sys
 import tarfile
 from pathlib import Path
 
-BASE = "f877c0d6b1e190b5e8f37360b784ccb8b6e3f45b"
+VERSION = "0.4.16"
+BASE = "bfee248953017f0d08dc971a3c29dc9bf813bf88"
 JUCE = "51a8a6d7aeae7326956d747737ccf1575e61e209"
-PATCH = "c1220c365a440b8ce457ab1fbd1ad128061453872ff41bf66d5c0ea2fc9763bc"
+PATCH = "ec2963c613104c4caff26e16e5fdbf5d8489dbda5740d47f6ef1eb55c6097653"
 VITAL = ("https://github.com/Erraticer/errasynth/releases/download/v0.4.15/errasynth-vital-source-0.4.15.tar.gz",
          9743863, "5dc413210b08af546e1b7ead03400aac5f99edd416eafc1c510e9647a6153434")
 ARM = ("https://github.com/bytecodealliance/wasmtime/releases/download/v49.0.1/wasmtime-v49.0.1-aarch64-macos-c-api.tar.xz",
        13008128, "5dd2eb69091572ff7d6cda38810dc63abd779e7de00025978541578931056de3")
 MODES = {"solo": [], "both": ["--fx"], "both-probes": ["--fx", "--probes"]}
-EXPECTED = "8071e385bd16c5c3695847d048b6586b0b5ef188c9fbe3ad8d8c6e7547f95097"
+EXPECTED = "214265bb42f9d0a661ce340cb24849233870b257ae767397bd79a1d51141ba00"
 
 
 def check(ok, reason):
@@ -94,7 +95,7 @@ def prepare(work, mark):
     with tarfile.open(archive) as tf:
         manifest = tf.extractfile("ErraSynth-Mac/manifest.json").read()
         meta = json.loads(manifest)
-        check((meta["base"], meta["juce"], meta["version"]) == (BASE, JUCE, "0.4.15"), "metadata")
+        check((meta["base"], meta["juce"], meta["version"]) == (BASE, JUCE, VERSION), "metadata")
         check(hashlib.sha256(manifest).hexdigest() == EXPECTED, "public manifest")
         for item in tf:
             check(item.isfile() and item.name.startswith("ErraSynth-Mac/") and
@@ -120,10 +121,12 @@ def inspect(root, run, variant):
         for fmt in formats:
             name = mac.PRODUCTS[product][0] + "." + mac.FORMATS[fmt]
             bundle = run / "build" / (product + "_artefacts") / "Release" / fmt / name
-            binary = mac.check_info(bundle, product, fmt, "0.4.15")
+            binary = mac.check_info(bundle, product, fmt, VERSION)
             if fmt == "VST3":
                 cid = mac.vst3_audio_class(bundle)["CID"].upper()
                 check(cid not in class_ids, "instrument and effect share the same VST3 class")
+                code = mac.PRODUCTS[product][3]
+                check(cid == "ABCDEF019182FAEB" + ("Erra" + code).encode().hex().upper(), "changed VST3 class")
                 class_ids.add(cid)
             check(subprocess.check_output(["lipo", "-archs", binary]).split() == [b"arm64"], "architecture")
 
@@ -168,8 +171,12 @@ def test_standalone(root, staged, work, mark):
             check(len(own) == 1, "Standalone instance unavailable")
             with client.Client(own[0].port) as session:
                 session.expected_instance_id = own[0].info["instanceId"]
+                identity = session.expected_instance_id
+                check(isinstance(identity, str) and len(identity) == 32
+                      and all(c in "0123456789abcdefABCDEF" for c in identity)
+                      and int(identity, 16) != 0, "invalid instance identity")
                 hello = session.hello()
-                check(hello["pid"] == app.pid and hello["version"] == "0.4.15"
+                check(hello["pid"] == app.pid and hello["version"] == VERSION
                       and hello["pluginKind"] == "instrument", "wrong standalone identity")
                 check(hello["controls"] == 855, f"unexpected control count {hello['controls']}")
                 print("checked: Standalone identity and 855 controls")
@@ -189,14 +196,15 @@ def test_standalone(root, staged, work, mark):
                 path = user / "CONTENT/Presets/第一组 测试.errasynth"
                 path.parent.mkdir(exist_ok=True)
                 set_frame(session, 37)
-                session.save_preset(str(path))
+                check(session.save_preset(str(path)).get("saved") is True, "save failed")
                 check(path.stat().st_size > 100, "saved preset")
                 reload_preset(session, path, 37)
                 print("checked: Unicode preset saved and reloaded")
                 mark("unicode-snapshot")
                 set_frame(session, 79)
                 snapshot = path.with_name(path.stem + " 02.errasynth")
-                session.save_preset(str(snapshot), snapshot=True)
+                saved = session.save_preset(str(snapshot), snapshot=True)
+                check(saved.get("saved") is True and saved.get("snapshot") is True, "snapshot failed")
                 check(snapshot.stat().st_size > 100, "saved snapshot")
                 digest = sha(snapshot)
                 try:
@@ -266,7 +274,7 @@ def local_smoke(root, run, variant, mark):
     for product in list(mac.PRODUCTS) if all_products else ["ErraSynth"]:
         for fmt in list(mac.FORMATS) if all_products else ["Standalone"]:
             bundle = staged / (mac.PRODUCTS[product][0] + "." + mac.FORMATS[fmt])
-            mac.check_info(bundle, product, fmt, "0.4.15")
+            mac.check_info(bundle, product, fmt, VERSION)
             cmd("codesign", "--verify", "--strict", bundle)
             check(len(list((bundle / "Contents/Resources/Modules").rglob("*.wasm"))) >= 4,
                   "missing factory modules")

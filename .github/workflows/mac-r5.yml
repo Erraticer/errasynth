@@ -91,8 +91,8 @@ jobs:
           for file in smoke.py erra-mac.patch; do
             curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 90 --retry 3 --retry-all-errors "$base/$file" -o "$file"
           done
-          printf '%s  smoke.py\n' 'a60c0dc2b5fdff45043ab93b9c625dbd6f5491581aa4dfb513ab118be594687a' | shasum -a 256 -c -
-          printf '%s  erra-mac.patch\n' 'c1220c365a440b8ce457ab1fbd1ad128061453872ff41bf66d5c0ea2fc9763bc' | shasum -a 256 -c -
+          printf '%s  smoke.py\n' '7977c02fa6c9774c41b2dc00289950643be9b15bcdc547113e4d5cdc627a2ff0' | shasum -a 256 -c -
+          printf '%s  erra-mac.patch\n' 'ec2963c613104c4caff26e16e5fdbf5d8489dbda5740d47f6ef1eb55c6097653' | shasum -a 256 -c -
           python3 -I -B -u smoke.py > build.log 2>&1
           if [[ "$VARIANT" == both-probes ]]; then
             set -- ErraSynth-Mac/runs/mac-*/internal.zip
