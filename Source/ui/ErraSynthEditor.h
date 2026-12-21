@@ -33,6 +33,7 @@ class AiPage;   // defined in AiPage.h, owned by the tabs
 class FxPedalsPage;   // defined in FxPedals.h, owned by the tabs
 class RecordingPage;   // defined in RecordingPage.h, owned by the tabs
 class PianoRollPage;   // defined in PianoRollPage.h, owned by the tabs
+class PresetSelection;
 class PresetBrowserPage;   // defined in PresetBrowserPage.h, owned by the tabs
 class TranscribePage;   // defined in TranscribePage.h, owned by the tabs
 class UserModulesPage;   // defined in UserModulesPage.h, owned by the tabs
@@ -245,6 +246,7 @@ namespace osui
     {
     public:
         explicit PresetBar (ErraSynthAudioProcessor& proc);
+        std::shared_ptr<PresetSelection> selection() const { return selection_; }
         void paint (juce::Graphics&) override;
         void resized() override;
         void refresh();
@@ -357,6 +359,8 @@ namespace osui
         int reportTotal() const { return reportTotal_; }
 
     private:
+        std::shared_ptr<PresetSelection> selection_;
+
         // The one colour in this class that is computed rather than named: the
         // face every bar button is drawn with. Called from the constructor and
         // from refreshSkinColours(), so the two cannot list different buttons.

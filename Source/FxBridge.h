@@ -357,6 +357,7 @@ private:
                 url.createInputStream (juce::URL::InputStreamOptions (
                                            juce::URL::ParameterHandling::inPostData)
                                            .withExtraHeaders (headers)
+                                           .withNumRedirectsToFollow (key.isEmpty() ? 5 : 0)
                                            // Generous: a service that renders
                                            // audio is slower than a chat model,
                                            // and cutting it off at the chat

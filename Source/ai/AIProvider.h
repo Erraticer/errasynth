@@ -283,7 +283,7 @@ private:
             webStream = std::make_unique<juce::WebInputStream> (url, true);
             webStream->withExtraHeaders (headers);
             webStream->withConnectionTimeout (timeoutMs);
-            webStream->withNumRedirectsToFollow (5);
+            webStream->withNumRedirectsToFollow (apiKey.isEmpty() ? 5 : 0);
         }
 
         // Published so abort() has something to cancel while the read *or the

@@ -210,8 +210,7 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
                     const juce::ScopedTryLock guard (processor.getCallbackLock());
                     if (! guard.isLocked() || processor.isSuspended()) { busy = true; return; }
                     current.captureControls (src);
-                    double bpm = processor.uiBpm();
-                    if (bpm <= 0) bpm = processor.internalBpm();
+                    const double bpm = current.renderTempo (processor.uiBpm()).bpm;
                     stale = pendingAudition.at ("guard") != erra_analysis::auditionGuard (
                         current, sources, src.getPresetName(), juce::roundToInt (processor.getSampleRate()), bpm);
                     if (stale) return;

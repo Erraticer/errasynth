@@ -205,6 +205,7 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
             std::filesystem::create_hard_link (temp.getFile().getFullPathName().toWideCharPointer(),
                                                file.getFullPathName().toWideCharPointer(), ec);
             if (ec) return fail ("snapshot needs a new file on a volume supporting hard links");
+            ErraSynthAudioProcessor::invalidatePresetLibraryCache();
             return reply (Json{{"saved", true}, {"snapshot", true},
                                {"file", file.getFullPathName().toStdString()}}, envelope);
         }

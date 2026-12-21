@@ -12,7 +12,7 @@
     "name": "ErraSynth",
     "vendor": "Erraticer",
     "version": "0.4.15",
-    "development_version": "0.4.15",
+    "development_version": "0.4.16",
     "one_line": "基于 vital 引擎的软件合成器，能直接读 Serum 预设，每个参数都能从外部程序控制。",
     "category": "software synthesizer (VST3 / VST2 / AU / standalone)",
     "price": "free",

@@ -2317,6 +2317,20 @@ int ErraSynthAudioProcessor::getControlPort() const
 // handleAsyncUpdate() flush it.
 void ErraSynthAudioProcessor::queueHostNotification (const std::string& name, float value)
 {
+   #if ERRA_FX_ONLY
+    // Finish the host edit before acknowledging a Bridge bypass change.
+    // Do not flush other parameters or call the host while holding the lock.
+    if (name == "bypass" && juce::MessageManager::existsAndIsCurrentThread())
+    {
+        {
+            const juce::SpinLock::ScopedLockType lock (hostNotifyLock);
+            pendingHostNotifications.erase (name);
+        }
+        if (auto* bridge = findBridge (name))
+            bridge->setValueNotifyHost (bridge->convertToPluginValue (value));
+        return;
+    }
+   #endif
     {
         const juce::SpinLock::ScopedLockType lock (hostNotifyLock);
         pendingHostNotifications[name] = value;
@@ -2391,6 +2405,7 @@ void ErraSynthAudioProcessor::ensureVitalReady (double sampleRate)
 
 void ErraSynthAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
+    audioPrepared_.store (false);
    #if ! ERRA_FX_ONLY
     instrumentMidi_.prepare();
    #endif
@@ -2500,6 +2515,7 @@ void ErraSynthAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBl
     //  until a connection asks for the stream.
     audioTap_.prepare (sampleRate, juce::jmin (2, getTotalNumOutputChannels()));
 
+    audioPrepared_.store (sampleRate > 0);
     ensureControlServer();
 }
 
@@ -4220,6 +4236,11 @@ void ErraSynthAudioProcessor::warmPresetLibraryAsync()
 
         kickPresetRefresh (key, roots, gen);
     });
+}
+
+int ErraSynthAudioProcessor::presetLibraryGeneration() noexcept
+{
+    return presetCache().generation.load();
 }
 
 void ErraSynthAudioProcessor::invalidatePresetLibraryCache()

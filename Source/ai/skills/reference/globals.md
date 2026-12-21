@@ -17,8 +17,10 @@ without a range is 0..1.
 `volume` 0..7399.4404 - a linear gain, neither 0..1 nor dB, so list it before
 you try to lower it. `bypass`, `polyphony` 1..32, `legato`, `oversampling` 0..3,
 `velocity_track` -1..1, `pitch_bend_range` 0..48, `pitch_wheel` -1..1,
-`mod_wheel`, `mpe_enabled`, `beats_per_minute` 0.3333333..5 - seconds per beat,
-so it runs opposite to a BPM readout. `effect_chain_order` 0..3628799 - the
+`mod_wheel`, `mpe_enabled`, `beats_per_minute` 0.3333333..5 - beats per second
+(BPM/60: 80 = 4/3, 120 = 2). Host tempo wins. Standalone analysis, grid,
+wave auditions and export use this value. Pattern keeps its own clock (120 BPM default).
+`effect_chain_order` 0..3628799 - the
 effect rack's ordering encoded as one number, not a count of effects.
 `view_spectrogram` 0..2 - a display setting; changing it moves no audio.
 

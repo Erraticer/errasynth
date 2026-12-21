@@ -1256,6 +1256,51 @@ static void testUndoSnapshots()
             "undo: but not a slot-numbered knob, which the rewire already handled");
     }
 
+    // Both ends of the turn and the current state at button press.
+    {
+        osai::UndoSnapshot start;
+        start.params = Json { { "a", 1 }, { "b", 2 }, { "c", 3 } };
+        start.pattern = "initial";
+        start.skin["text"] = "#ffffff";
+        auto end = start;
+        end.params["a"] = 10;
+        end.params["b"] = 20;
+        end.pattern = "generated";
+        end.skin["text"] = "#000000";
+        auto live = end;
+        live.params["b"] = 21;
+        live.params["c"] = 31;
+        live.pattern = "manual";
+        live.skinStyle["depth"] = 4;
+        const auto undo = osai::planTurnUndo (start, end, live);
+        ok (undo.plan.commands.size() == 1 && undo.plan.controls == 1
+            && undo.plan.commands[0].at ("values") == Json { { "a", 1 } },
+            "turn undo: only the untouched edit is restored");
+        ok (undo.target.params.at ("b") == 21 && undo.target.params.at ("c") == 31
+            && undo.target.pattern == live.pattern && undo.target.skin == live.skin
+            && undo.skipped == "1 control, note pattern, skin",
+            "turn undo: preserve conflicting groups and unrelated edits");
+
+        auto wired = start;
+        Json pair { { "source", "lfo_1" }, { "destination", "osc_1_wave_frame" } };
+        wired.connections.push_back (pair);
+        pair["slot"] = 1;
+        pair["linear"] = true;
+        wired.curves.push_back (pair);
+        const auto first = osai::planTurnUndo (start, wired, wired);
+        ok (first.plan.links == 1 && first.plan.controls == 0 && first.plan.commands.size() == 1
+            && first.plan.commands[0].at ("action") == "disconnect",
+            "turn undo: first connection has a step without any knob changes");
+        auto edited = wired;
+        edited.curves[0]["linear"] = false;
+        ok (osai::planTurnUndo (start, wired, edited).plan.empty(),
+            "turn undo: a later remap protects the entire matrix");
+        edited = wired;
+        edited.connections.push_back (Json { { "source", "lfo_2" }, { "destination", "volume" } });
+        ok (osai::planTurnUndo (start, wired, edited).plan.empty(),
+            "turn undo: never disconnect a later user route");
+    }
+
     // ---- the piano roll is part of the state a step puts back -------------
     //
     // The page now has pattern writes, so a turn can rewrite the notes the user

@@ -142,6 +142,13 @@ namespace erratrace
 
         int sampleThreads (ThreadCpu* out, int max)
         {
+            // Windows 10 LTSB 2016 exposes this only via KernelBase at runtime.
+            // Thread names are optional diagnostics, even on newer systems.
+            using GetDescription = HRESULT (WINAPI*) (HANDLE, PWSTR*);
+            const auto base = ::GetModuleHandleW (L"kernelbase.dll");
+            const auto getDescription = base == nullptr ? nullptr
+                : reinterpret_cast<GetDescription> (::GetProcAddress (base, "GetThreadDescription"));
+
             int n = 0;
             HANDLE snap = ::CreateToolhelp32Snapshot (TH32CS_SNAPTHREAD, 0);
             if (snap == INVALID_HANDLE_VALUE)
@@ -159,6 +166,7 @@ namespace erratrace
                         continue;
 
                     ThreadCpu& t = out[n];
+                    t = {};
                     t.id = (unsigned long) te.th32ThreadID;
 
                     // QUERY_INFORMATION, not QUERY_LIMITED_INFORMATION: only the
@@ -191,7 +199,7 @@ namespace erratrace
                     // every thread it starts, so "ErraSynth Ctrl" and a bare
                     // tid are told apart without a map file.
                     PWSTR desc = nullptr;
-                    if (SUCCEEDED (::GetThreadDescription (h, &desc)) && desc != nullptr)
+                    if (getDescription != nullptr && SUCCEEDED (getDescription (h, &desc)) && desc != nullptr)
                     {
                         ::WideCharToMultiByte (CP_UTF8, 0, desc, -1, t.name,
                                                (int) sizeof t.name, nullptr, nullptr);

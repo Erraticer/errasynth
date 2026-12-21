@@ -22,6 +22,7 @@
 #include "ModDrag.h"          // moddrag::trace, so a test can find the gate's buttons
 #include "NeuStyle.h"         // the transcript groove and the floating hint
 #include "UiSettings.h"
+#include "ProviderFields.h"
 
 #include <array>
 #include <atomic>
@@ -2918,21 +2919,21 @@ public:
         addAndMakeVisible (presets_);
         presets_.onPick = [this] (const PresetRow::Entry& p)
         {
-            // Only the two fields the entry actually knows. The key is left
-            // exactly as it was: most of these are paid services and a key that
-            // appeared on a menu pick would be the wrong person's.
+            // The preset supplies no key. Resolve the binding before returning
+            // from the click, even if an editor notification is still queued.
             endpointEditor_.setText (p.baseUrl, juce::dontSendNotification);
             modelEditor_.setText (p.model, juce::dontSendNotification);
             // setText with dontSendNotification skips onTextChange, so the
             // settings file and the summary have to be told by hand - otherwise
             // the pick looks like it worked and is forgotten on the next launch.
+            chatFields_.sync();
             UiSettings::get().setAiEndpoint (p.baseUrl);
             UiSettings::get().setAiModel (p.model);
             refreshSummary();
             refreshHint();
             presets_.setCurrentUrl (p.baseUrl);
             presets_.setNote (p.note
-                                  + (p.needsKey ? " - paste your key" : " - no key needed"),
+                                  + (p.needsKey && keyEditor_.isEmpty() ? " - enter key" : ""),
                               false);
         };
         presets_.onTest = [this] { testConnection(); };
@@ -2964,7 +2965,6 @@ public:
 
         endpointEditor_.setText (UiSettings::get().aiEndpoint(), juce::dontSendNotification);
         modelEditor_.setText (UiSettings::get().aiModel(), juce::dontSendNotification);
-        keyEditor_.setText (UiSettings::get().aiKey(), juce::dontSendNotification);
         // Test hook: a saved endpoint would win over the mock's 127.0.0.1:8080,
         // and a test must not depend on (or spend) the user's cloud account.
         // Read through envUtf8 like every other text-valued variable: a URL is
@@ -2979,6 +2979,7 @@ public:
         refreshConnections();
         endpointEditor_.onTextChange = [this]
         {
+            chatFields_.sync();
             UiSettings::get().setAiEndpoint (endpointEditor_.getText());
             refreshSummary();
             refreshHint();
@@ -2989,7 +2990,7 @@ public:
         };
         modelEditor_.onTextChange = [this]
         { UiSettings::get().setAiModel (modelEditor_.getText()); };
-        keyEditor_.onTextChange = [this] { UiSettings::get().setAiKey (keyEditor_.getText()); };
+        keyEditor_.onTextChange = [this] { chatFields_.sync(); };
 
         // The sound-generation connection, and the ceiling on one request.
         for (auto* ed : { &genEndpointEditor_, &genModelEditor_, &genKeyEditor_ })
@@ -3006,14 +3007,15 @@ public:
 
         genEndpointEditor_.setText (UiSettings::get().genEndpoint(), juce::dontSendNotification);
         genModelEditor_.setText (UiSettings::get().genModel(), juce::dontSendNotification);
-        genKeyEditor_.setText (UiSettings::get().genKey(), juce::dontSendNotification);
         // The same test hook the chat endpoint has, for the same reason: a test
         // must point at a stub, not at whatever the user has configured.
         const juce::String forcedGenEndpoint = osai::envUtf8 ("ERRA_SYNTH_GEN_ENDPOINT");
         if (forcedGenEndpoint.isNotEmpty())
             genEndpointEditor_.setText (forcedGenEndpoint, juce::dontSendNotification);
+        audioFields_.sync();
         genEndpointEditor_.onTextChange = [this]
         {
+            audioFields_.sync();
             UiSettings::get().setGenEndpoint (genEndpointEditor_.getText());
             refreshSummary();
             // Which kind of place this address is follows the address, the same
@@ -3024,7 +3026,7 @@ public:
         genModelEditor_.onTextChange = [this]
         { UiSettings::get().setGenModel (genModelEditor_.getText()); };
         genKeyEditor_.onTextChange = [this]
-        { UiSettings::get().setGenKey (genKeyEditor_.getText()); };
+        { audioFields_.sync(); };
 
         // The audio row leads with a dropdown of its own - two entries that are
         // code, "local" and "custom", plus whatever one SAVE has kept.
@@ -3049,11 +3051,9 @@ public:
             {
                 // "local" is the same address the chat row's local entry fills
                 // in - one machine, one convention, and a user whose server is
-                // somewhere else edits the field, which is right there. The key
-                // is left alone: a server on this machine authenticates nobody.
-                // true, not sendNotificationSync: TextEditor::setText takes a
-                // bool, and the enum truncates to one with a C4305.
-                genEndpointEditor_.setText (kLocalGenUrl, true);
+                // somewhere else edits the field, which is right there.
+                genEndpointEditor_.setText (kLocalGenUrl, false);
+                genEndpointEditor_.onTextChange();
             }
             else if (id > 2)
             {
@@ -3061,8 +3061,10 @@ public:
                 const size_t i = (size_t) (id - 3);
                 if (i < conns.size())
                 {
-                    genEndpointEditor_.setText (conns[i].baseUrl, true);
-                    genModelEditor_.setText (conns[i].model, true);
+                    genEndpointEditor_.setText (conns[i].baseUrl, false);
+                    genModelEditor_.setText (conns[i].model, false);
+                    genEndpointEditor_.onTextChange();
+                    genModelEditor_.onTextChange();
                 }
             }
         };
@@ -3132,12 +3134,8 @@ public:
         genDeny_.onClick = [this] { resolveGeneration (false); };
 
         // ---- the undo bar ----
-        // Visible only while there is a turn to take back, for the same reason
-        // the consent bar is: a permanent button would have to say what it would
-        // undo, and "nothing" is not a state worth a button. It also means the
-        // bar's presence is itself the answer to "did it change anything?".
+        // A notice shields earlier history when a turn has no restorable changes.
         addChildComponent (undoBar_);
-        undoBar_.setTooltip ("Put the controls, the matrix and the notes back the way that turn found them");
         undoBar_.onClick = [this] { doUndo(); };
 
         // ---- new conversation ----
@@ -3253,11 +3251,11 @@ public:
         endpointEditor_.setTextToShowWhenEmpty ("http://127.0.0.1:8080  (local / OpenAI-compatible)",
                                                 kOffText);
         modelEditor_.setTextToShowWhenEmpty ("model name", kOffText);
-        keyEditor_.setTextToShowWhenEmpty ("api key (cloud only)", kOffText);
+        chatFields_.show (kOffText);
         genEndpointEditor_.setTextToShowWhenEmpty ("sound generation: endpoint (blank = off)",
                                                    kOffText);
         genModelEditor_.setTextToShowWhenEmpty ("model", kOffText);
-        genKeyEditor_.setTextToShowWhenEmpty ("api key (blank = off / local)", kOffText);
+        audioFields_.show (kOffText);
     }
 
     ~AiPage() override
@@ -3669,7 +3667,7 @@ public:
     {
         hint_.set (osai::firstRunHintFor (endpointEditor_.getText().trim().toStdString(),
                                           modelEditor_.getText().trim().toStdString(),
-                                          keyEditor_.getText().toStdString()));
+                                          {}));
         resized();
         repaint();
     }
@@ -3771,8 +3769,8 @@ public:
     // is not described as something it is not.
     static bool isLocalUrl (const juce::String& url)
     {
-        return url.startsWith ("http://127.0.0.1") || url.startsWith ("http://localhost")
-            || url.startsWith ("https://127.0.0.1") || url.startsWith ("https://localhost");
+        const auto host = ProviderKey::hostFor (url);
+        return host == "127.0.0.1" || host.equalsIgnoreCase ("localhost") || host == "[::1]";
     }
 
     // The audio list's own way out, the same shape and for the same reason as
@@ -3818,6 +3816,8 @@ public:
     // one connection, so saving over it is an edit.
     void saveCurrentConnection()
     {
+        chatFields_.sync();
+        audioFields_.sync();
         const juce::String url = endpointEditor_.getText().trim();
         const juce::String audio = genEndpointEditor_.getText().trim();
 
@@ -3912,29 +3912,32 @@ public:
         presets_.setBusy (false);
     }
 
-    // One tiny request, on a worker thread, to answer "does this address
-    // answer". It reuses the same provider and the same error text as a real
-    // turn, so what the test shows is what the first real message will show -
-    // a test with its own path to the server would be testing that path.
+    // Validate the same destination and credential for TEST and SEND.
+    static juce::String chatProblem (const ProviderRequest& request)
+    {
+        if (! ProviderKey::validAddress (request.address))
+            return "Enter a complete HTTP or HTTPS address.";
+        if (request.key.isEmpty() && osai::keyIsRequiredFor (request.address.toStdString()))
+            return "Enter a key for this service.";
+        return {};
+    }
+
     void testConnection()
     {
         if (testThread_.joinable())
             return;                        // one at a time; the button is disabled meanwhile
 
-        const juce::String url = endpointEditor_.getText().trim();
-        const juce::String model = modelEditor_.getText().trim();
-        const juce::String key = keyEditor_.getText().trim();
-
-        if (url.isEmpty())
+        const auto request = chatFields_.capture();
+        if (auto why = chatProblem (request); why.isNotEmpty())
         {
-            presets_.setNote ("nothing to test - fill the address first", true);
+            presets_.setNote (why, true);
             return;
         }
 
         presets_.setBusy (true);
-        presets_.setNote ("asking " + url + " ...", false);
+        presets_.setNote ("Testing connection...", false);
 
-        testThread_ = std::thread ([this, url, model, key]
+        testThread_ = std::thread ([this, request]
         {
             juce::String note;
             bool bad = false;
@@ -3943,9 +3946,9 @@ public:
             // On the heap, and published, because this is the only handle anyone
             // outside this thread can reach while the request is in flight - and
             // the destructor needs one, or its join waits on the socket.
-            auto p = std::make_shared<osai::AIProvider> (url);
-            p->model = model;
-            p->apiKey = key;
+            auto p = std::make_shared<osai::AIProvider> (request.address);
+            p->model = request.model;
+            p->apiKey = request.key;
 
             {
                 const juce::ScopedLock sl (testProviderLock_);
@@ -3967,14 +3970,14 @@ public:
 
             try
             {
-                p->complete (osai::testRequestBody (model.toStdString()));
+                p->complete (osai::testRequestBody (request.model.toStdString()));
                 const juce::uint32 ms = juce::Time::getMillisecondCounter() - t0;
                 note = "ok - " + juce::String (p->name()) + " answered in "
                        + juce::String ((int) ms) + " ms";
             }
             catch (const std::exception& e)
             {
-                note = juce::String (e.what());
+                note = request.safeError (juce::String (e.what()));
                 bad = true;
             }
 
@@ -3991,10 +3994,14 @@ public:
             // not the same as cancelling what it has already sent. Reaching
             // presets_ through a dead page is a crash rather than a wrong note.
             auto page = juce::Component::SafePointer (this);
-            std::function<void()> post = [page, note, bad]
+            std::function<void()> post = [page, note, bad, request]
             {
                 if (page != nullptr)
-                    page->applyTestVerdict (note, bad);
+                {
+                    const bool current = request.matches (page->chatFields_.capture());
+                    page->applyTestVerdict (current ? note : "Connection changed. Test again.",
+                                            current && bad);
+                }
             };
             juce::MessageManager::callAsync (post);
         });
@@ -4227,7 +4234,7 @@ public:
         const int hintH = ConnectionHint::heightFor (
             osai::firstRunHintFor (endpointEditor_.getText().trim().toStdString(),
                                    modelEditor_.getText().trim().toStdString(),
-                                   keyEditor_.getText().toStdString()));
+                                   {}));
 
         // A row, or a gap, that the fold covers: its full size when open and
         // nothing at all when closed. Rounded per row rather than accumulated,
@@ -4881,17 +4888,8 @@ private:
 
     // ---- undo --------------------------------------------------------------
     //
-    // One step per turn, holding the state the turn started in: the whole
-    // control table and the whole matrix, not a list of the values the model
-    // happened to write.
-    //
-    // Both of those are the point rather than the implementation. One step per
-    // turn is what the user asked for - "the thing I just had it do" - where one
-    // step per control would be a dozen presses to get back from a preset. And a
-    // whole snapshot is what makes the guarantee exact: a list of what the model
-    // wrote cannot promise the sound it left is gone, because the controls a
-    // preset touches are not all named in its tool calls, and a modulation knob
-    // it set belongs to a slot that a later rewire hands to a different link.
+    // Compare the start and end of a turn with the state at button press.
+    // The user may have edited the patch since the model finished.
     //
     // The snapshot is taken lazily, right before the first tool of the turn that
     // can change anything, so a turn that only reads never takes one - which is
@@ -4902,10 +4900,7 @@ private:
     // closing came with an undo stack that had to be kept the same way. Note the
     // lifetime difference: the conversation also goes to disk, the stack does not.
 
-    // Both replies describe the same instant, which is why a snapshot can be
-    // assembled out of them and why the slot numbers in one agree with the
-    // controls in the other. The pattern is a third round trip and is folded in
-    // separately - see attachPattern.
+    // Reads are separate local commands. Reject incomplete or misaligned slots.
     bool takeSnapshot (osai::UndoSnapshot& out)
     {
         try
@@ -4914,13 +4909,40 @@ private:
                 server_.dispatchLocal ("{\"cmd\":\"list\"}").toStdString());
             const Json mod = Json::parse (
                 server_.dispatchLocal ("{\"cmd\":\"mod\",\"action\":\"list\"}").toStdString());
+            // Busy and failed reads must never look like an empty matrix.
+            if (! list.value ("ok", false) || ! list.at ("params").is_array()
+                || ! mod.value ("ok", false) || ! mod.at ("connections").is_array())
+                return false;
             out = osai::snapshotFromReplies (list, mod);
+            if (out.params.size() != list.at ("params").size()
+                || out.connections.size() != mod.at ("connections").size())
+                return false;
+
+            const Json curves = Json::parse (server_.dispatchLocal (
+                R"({"cmd":"mod","action":"curve","op":"list"})").toStdString());
+            if (! curves.value ("ok", false) || ! curves.at ("curves").is_array()
+                || curves.at ("curves").size() != out.connections.size())
+                return false;
+            out.curves = curves.at ("curves");
+            for (std::size_t i = 0; i < out.curves.size(); ++i)
+            {
+                const auto& c = out.curves.at (i);
+                const auto& link = mod.at ("connections").at (i);
+                if (c.at ("slot") != link.at ("index").get<int>() + 1
+                    || c.at ("source") != link.at ("source")
+                    || c.at ("destination") != link.at ("destination")
+                    || ! c.at ("points").is_array())
+                    return false;
+            }
 
             // Read for the same reason the matrix is: the pattern write tools
             // can replace the piano roll, so a snapshot without it would leave a
             // button that cannot bring the notes back.
             const Json pattern = Json::parse (
                 server_.dispatchLocal ("{\"cmd\":\"pattern\",\"action\":\"get\"}").toStdString());
+            if (! pattern.value ("ok", false) || ! pattern.at ("data").is_string()
+                || pattern.at ("data").get_ref<const std::string&>().empty())
+                return false;
             osai::attachPattern (out, pattern);
 
             // And the colours. Read on every step rather than only when the turn
@@ -4931,6 +4953,9 @@ private:
             // call after three parameter writes.
             const Json skin = Json::parse (
                 server_.dispatchLocal ("{\"cmd\":\"skin\",\"action\":\"get\"}").toStdString());
+            if (! skin.value ("ok", false) || ! skin.at ("values").is_object()
+                || ! skin.at ("style").is_object())
+                return false;
             osai::attachSkin (out, skin);
         }
         catch (const std::exception&)
@@ -4949,7 +4974,9 @@ private:
     {
         pending_ = osai::UndoSnapshot();
         pendingPartial_ = false;
-        havePending_ = takeSnapshot (pending_);
+        havePending_ = true;  // Never rebase on a later tool if the first read fails.
+        if (! takeSnapshot (pending_))
+            pending_ = {};
     }
 
     // Runs on the worker thread, on every exit from run() - the normal end, a
@@ -4964,21 +4991,34 @@ private:
             return;
         havePending_ = false;
 
-        osai::UndoSnapshot now;
-        if (! takeSnapshot (now))
-            return;             // cannot tell what changed, so claim nothing
-
-        const osai::RestorePlan plan = osai::restorePlan (pending_, now);
-        const std::size_t controls = plan.controls;
-        const std::size_t links = plan.links;
-        const std::size_t patterns = plan.patterns;
-        const std::size_t colours = plan.colours;
-        const std::size_t styles = plan.styles;
-        if (osai::undoCounts (controls, links, patterns, colours, styles).empty())
-            return;             // the turn changed nothing worth a button
-
-        session_.pushUndo ({ std::move (pending_), controls, links, patterns,
-                             colours, styles, pendingPartial_ });
+        osai::UndoStep step;
+        if (pending_.params.empty() || ! takeSnapshot (step.after))
+            step.notice = "Undo unavailable. Could not read the full turn.";
+        else
+        {
+            const auto undo = osai::planTurnUndo (pending_, step.after, step.after);
+            const auto& plan = undo.plan;
+            step.partial = pendingPartial_ || ! undo.skipped.empty();
+            if (plan.empty())
+            {
+                if (! step.partial) return;
+                step.notice = undo.skipped.empty()
+                    ? "Undo unavailable for asset, curve or skin selection changes."
+                    : "Undo unavailable for this matrix layout or remap.";
+            }
+            else
+            {
+                step.before = std::move (pending_);
+                step.controls = plan.controls;
+                step.links = plan.links;
+                step.patterns = plan.patterns;
+                step.colours = plan.colours;
+                step.styles = plan.styles;
+            }
+        }
+        if (! step.notice.empty())
+            push (AiLog::Kind::note, juce::String (step.notice));
+        session_.pushUndo (std::move (step));
 
         // Back to the message thread, where every widget lives.
         juce::MessageManager::callAsync ([safe = juce::Component::SafePointer (this)]
@@ -4992,13 +5032,15 @@ private:
     void refreshUndoBar()
     {
         std::string label;
-        {
-            osai::UndoStep top;
-            if (session_.peekUndo (top))
-                label = osai::undoLabel (top.controls, top.links, top.partial,
-                                         top.patterns, top.colours, top.styles);
-        }
+        osai::UndoStep top;
+        if (session_.peekUndo (top))
+            label = ! top.notice.empty() ? "No undo for this turn - dismiss"
+                    : osai::undoLabel (top.controls, top.links, top.partial,
+                                       top.patterns, top.colours, top.styles);
 
+        undoBar_.setTooltip (! top.notice.empty()
+            ? "Dismiss this notice without changing anything."
+            : "Restore this turn where safe. Later edits are kept.");
         undoBar_.setButtonText (juce::String (label));
         undoBar_.setVisible (! label.empty());
 
@@ -5011,6 +5053,7 @@ private:
 
     void doUndo()
     {
+        if (isThreadRunning() || stopping_ || ! undoBar_.isEnabled()) return;
         // Held across the whole thing, so a step cannot be pushed underneath the
         // one being read. It costs the worker nothing: the bar is disabled while
         // it runs, so there is no turn in flight to push one.
@@ -5020,12 +5063,13 @@ private:
         if (! session_.peekUndo (top))
             return;
 
-        const std::size_t controls = top.controls;
-        const std::size_t links = top.links;
-        const std::size_t patterns = top.patterns;
-        const std::size_t colours = top.colours;
-        const std::size_t styles = top.styles;
-        const bool partial = top.partial;
+        if (! top.notice.empty())
+        {
+            session_.popUndo();
+            push (AiLog::Kind::note, juce::String (top.notice) + " Nothing changed.");
+            refreshUndoBar();
+            return;
+        }
 
         osai::UndoSnapshot now;
         if (! takeSnapshot (now))
@@ -5035,13 +5079,11 @@ private:
             return;
         }
 
-        // Against the state now, not the state at the end of the turn: the user
-        // has been free to turn knobs since, and an undo that rewrote values
-        // already back where they belong would be work with nothing to show.
-        const osai::RestorePlan plan = osai::restorePlan (top.before, now);
-        session_.popUndo();
-
-        int applied = 0, refused = 0;
+        const auto undo = osai::planTurnUndo (top.before, top.after, now);
+        const auto& plan = undo.plan;
+        // Stop at the first refusal. A batch can succeed at the protocol
+        // level while reporting individual failures. Keep the step until
+        // readback confirms that the tracked state was actually restored.
         for (const auto& command : plan.commands)
         {
             bool accepted = false;
@@ -5049,32 +5091,45 @@ private:
             {
                 const Json reply = Json::parse (
                     server_.dispatchLocal (juce::String (command.dump())).toStdString());
-                accepted = reply.value ("ok", true);
+                accepted = reply.value ("ok", false)
+                        && (! reply.count ("errors") || reply.at ("errors").empty());
             }
             catch (const std::exception&)
             {
                 accepted = false;
             }
 
-            // One command failing does not abandon the rest: they are mostly
-            // independent, and a half-restored sound is worse than a whole one
-            // with one value missing.
-            accepted ? ++applied : ++refused;
+            if (! accepted)
+            {
+                push (AiLog::Kind::error,
+                      "undo stopped: a change was refused. Check the current state before retrying.");
+                return;
+            }
         }
 
-        if (refused == 0)
-            push (AiLog::Kind::note,
-                  "undone: " + juce::String (osai::undoCounts (controls, links, patterns,
-                                                               colours, styles)));
-        else
+        osai::UndoSnapshot restored;
+        if (! plan.empty() && (! takeSnapshot (restored)
+            || ! osai::restorePlan (undo.target, restored).empty()
+            || ! osai::sameMatrix (undo.target, restored)))
+        {
             push (AiLog::Kind::error,
-                  "undo: the engine refused " + juce::String (refused) + " of "
-                      + juce::String (applied + refused) + " changes");
+                  "undo could not verify the result. Check the current state before retrying.");
+            return;
+        }
 
-        if (partial)
+        session_.popUndo();
+        if (! plan.empty())
             push (AiLog::Kind::note,
-                  "a wavetable, sample or modulation curve that turn changed is still "
-                  "in place");
+                  juce::String (undo.skipped.empty() && ! top.partial ? "undone: " : "partly undone: ")
+                  + juce::String (osai::undoCounts (plan.controls, plan.links, plan.patterns,
+                                                    plan.colours, plan.styles)));
+        else if (undo.skipped.empty())
+            push (AiLog::Kind::note, "Already restored. Nothing changed.");
+
+        if (! undo.skipped.empty())
+            push (AiLog::Kind::error, "Undo skipped to protect edits: " + juce::String (undo.skipped));
+        if (top.partial)
+            push (AiLog::Kind::note, "Undo does not restore assets, remap curves or the skin selection.");
 
         // Safely called with the lock held above: it is recursive, and it takes
         // it again only to read one string under the same guard.
@@ -5097,13 +5152,19 @@ private:
         const juce::String text = input_.getText().trim();
         if (text.isEmpty())
             return;
+        const auto chat = chatFields_.capture();
+        if (auto why = chatProblem (chat); why.isNotEmpty())
+        {
+            setSettingsOpen (true);
+            presets_.setNote (why, true);
+            return; // Keep the draft.
+        }
         input_.clear();
 
-        // Published for the worker: it reads these and nothing else from the
-        // UI, and send() does not return until they are set.
-        endpointBase_ = endpointEditor_.getText().trim();
-        model_ = modelEditor_.getText().trim();
-        key_ = keyEditor_.getText().trim();
+        // Publish both rows together. The worker never re-reads a key or
+        // endpoint from mutable preferences, even after waiting for consent.
+        turnChat_ = chat;
+        turnAudio_ = audioFields_.capture();
 
         // The worker's provider, kept as a member so stopWork() can reach the
         // socket it is blocked on. Rebuilt in place per request because the
@@ -5111,9 +5172,9 @@ private:
         // assignment, because the critical section inside it makes the provider
         // non-copyable, which is the correct trade: the lock is what lets
         // stopWork() cancel a stream belonging to this thread.
-        chatProvider_.baseUrl = endpointBase_;
-        chatProvider_.model = model_;
-        chatProvider_.apiKey = key_;
+        chatProvider_.baseUrl = chat.address;
+        chatProvider_.model = chat.model;
+        chatProvider_.apiKey = chat.key;
 
         // SETTINGS > AI DEEP THINKING, read per request rather than cached, so a
         // flip takes effect on the next message instead of on the next window.
@@ -5286,7 +5347,7 @@ private:
                 // A real failure keeps no message. The error line is that
                 // round's whole record, and an empty answer wedged in front of
                 // the next question would tell the model it had replied.
-                push (AiLog::Kind::error, juce::String (e.what()));
+                push (AiLog::Kind::error, turnChat_.safeError (juce::String (e.what())));
                 setStatus ("error");
                 return;
             }
@@ -5329,9 +5390,14 @@ private:
             // reads and then writes takes its snapshot at the write, not at the
             // question. The trace flag is set after, since starting a step
             // clears it.
-            if (osai::toolMutates (name) && ! havePending_)
+            const std::string op = name == "mod_curve" && args.is_object()
+                && args.count ("op") && args.at ("op").is_string()
+                    ? args.at ("op").get<std::string>() : "get";
+            const bool readCurve = name == "mod_curve" && (op == "get" || op == "list"
+                                                        || op == "samples" || op == "probe");
+            if (! readCurve && osai::toolMutates (name) && ! havePending_)
                 beginUndoStep();
-            if (osai::toolLeavesTrace (name))
+            if (! readCurve && osai::toolLeavesTrace (name))
                 pendingPartial_ = true;
 
             pushToolStart (juce::String (name), juce::String (args.dump()));
@@ -5989,7 +6055,7 @@ private:
         const double capped = juce::jlimit (0.5, (double) cap, want);
         const bool clamped = capped < want;
 
-        if (UiSettings::get().genEndpoint().trim().isEmpty())
+        if (! audioAvailable())
         {
             Json e;
             e["error"] = "no sound-generation model is connected; build this sound with "
@@ -6065,9 +6131,17 @@ private:
     // URL would be a second place to be wrong about the same fact. Anything
     // that is not recognisably Seed-Audio is treated as the OpenAI-shaped one,
     // which keeps the field usable for any service that speaks it.
-    static FxBridge::Protocol protocol()
+    bool audioAvailable() const
     {
-        const juce::String e = UiSettings::get().genEndpoint();
+        return ProviderKey::validAddress (turnAudio_.address)
+               && (turnAudio_.key.isNotEmpty()
+                   || (protocol() != FxBridge::Protocol::SeedAudio
+                       && ! osai::keyIsRequiredFor (turnAudio_.address.toStdString())));
+    }
+
+    FxBridge::Protocol protocol() const
+    {
+        const auto& e = turnAudio_.address;
         if (e.containsIgnoreCase ("bytedance") || e.containsIgnoreCase ("bytepluses")
             || e.containsIgnoreCase ("/api/v3/tts"))
             return FxBridge::Protocol::SeedAudio;
@@ -6098,7 +6172,7 @@ public:
     }
 
 private:
-    static juce::String promptForService (const juce::String& prompt, double seconds)
+    juce::String promptForService (const juce::String& prompt, double seconds) const
     {
         if (protocol() != FxBridge::Protocol::SeedAudio)
             return prompt;
@@ -6111,8 +6185,6 @@ private:
     // actually in the synth, not one that is on its way there.
     Json runGeneration (const juce::String& prompt, double seconds, const juce::String& name)
     {
-        auto& prefs = UiSettings::get();
-
         juce::String stem = juce::File::createLegalFileName (name);
         if (stem.isEmpty())
             stem = juce::File::createLegalFileName (prompt);
@@ -6126,12 +6198,12 @@ private:
                                    .getChildFile (stem + ".wav");
 
         juce::String whyNot;
-        if (! genBridge_->start (prefs.genEndpoint(), prefs.genModel(), prefs.genKey(),
+        if (! genBridge_->start (turnAudio_.address, turnAudio_.model, turnAudio_.key,
                                 promptForService (prompt, seconds), seconds, out, whyNot,
                                 protocol()))
         {
             Json e;
-            e["error"] = whyNot.toStdString();
+            e["error"] = turnAudio_.safeError (whyNot).toStdString();
             return e;
         }
 
@@ -6159,10 +6231,10 @@ private:
         if (! r.ok)
         {
             Json e;
-            e["error"] = r.error.toStdString();
+            e["error"] = turnAudio_.safeError (r.error).toStdString();
             e["http_status"] = r.httpStatus;
             if (r.note.isNotEmpty())
-                e["detail"] = r.note.toStdString();
+                e["detail"] = turnAudio_.safeError (r.note).toStdString();
             return e;
         }
 
@@ -6254,7 +6326,7 @@ private:
         b["name"] = stem.toStdString();
         b["seconds"] = seconds;
         if (r.note.isNotEmpty())
-            b["detail"] = r.note.toStdString();
+            b["detail"] = turnAudio_.safeError (r.note).toStdString();
         b["note"] = "the sample oscillator now holds this clip; sample_on, sample_level "
                     "and sample_destination were set so it can be heard (Filter 1 is "
                     "left as the patch had it)";
@@ -6400,6 +6472,11 @@ private:
 
     void resolveGeneration (bool allow)
     {
+        if (allow && ! turnAudio_.matches (audioFields_.capture()))
+        {
+            push (AiLog::Kind::note, "Audio connection changed. Send again to generate.");
+            allow = false;
+        }
         // Traced first, before any early return: when a click does not take, the
         // useful question is whether the handler ran at all or whether it ran
         // and refused, and those two look identical from outside.
@@ -6448,7 +6525,7 @@ private:
         for (auto& m : session_.requestMessages())
             messages.push_back (std::move (m));
 
-        const std::string model = model_.isEmpty() ? std::string ("local") : model_.toStdString();
+        const std::string model = turnChat_.model.isEmpty() ? std::string ("local") : turnChat_.model.toStdString();
         Json body = { { "model", model },
                       { "messages", messages } };
 
@@ -6768,7 +6845,7 @@ private:
         // Only the connection and the one rule the tool description does not
         // carry: the when-and-how-expensive half is written in generate_sample's
         // schema, and saying it twice in one request cost ~300 bytes a round.
-        const bool canGenerate = UiSettings::get().genEndpoint().trim().isNotEmpty();
+        const bool canGenerate = audioAvailable();
         const juce::String genLine
             = canGenerate
                   ? juce::String ("A sound-generation model is connected, so generate_sample "
@@ -7300,6 +7377,8 @@ private:
     ConnectionBox genBox_;
     bool genSyncing_ = false;
     juce::TextEditor genEndpointEditor_, genModelEditor_, genKeyEditor_, genSeconds_;
+    ProviderFields chatFields_ { ProviderFields::Row::chat, endpointEditor_, modelEditor_, keyEditor_ };
+    ProviderFields audioFields_ { ProviderFields::Row::audio, genEndpointEditor_, genModelEditor_, genKeyEditor_ };
     juce::Label genSecondsLabel_;
 
     // What the agent has written down about this user, how to get at it, and how
@@ -7375,9 +7454,8 @@ private:
     std::deque<Line> queue_;
     juce::String statusLine_;
 
-    // Per-request copies: send() writes them before starting the worker, and
-    // only the worker reads them afterwards.
-    juce::String endpointBase_, model_, key_;
+    // Immutable during a turn, including the audio consent check.
+    ProviderRequest turnChat_, turnAudio_;
     Json tools_ = Json::array();
 
     // The conversation is not here any more. It belongs to the processor

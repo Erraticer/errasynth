@@ -128,6 +128,7 @@ public:
     // captured are kept, because they are real audio.
     void releaseResources() override
     {
+        audioPrepared_.store (false);
         recorder_.stop();
 #if ! ERRA_FX_ONLY
         // The rack is a synth-side wire: the effects SoundEngine has no
@@ -142,6 +143,7 @@ public:
             userChain->reset();
 #endif
     }
+    bool audioPrepared() const noexcept { return audioPrepared_.load(); }
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
 #if ERRA_FX_ONLY
     // The effect's audio path: input -> chain -> output, with none of the
@@ -1317,6 +1319,7 @@ public:
     // Called after anything that writes a preset into a root.  A caller that
     // just saved one should not have to wait out the cache to see it.
     static void invalidatePresetLibraryCache();
+    static int presetLibraryGeneration() noexcept;
 
 private:
     void setUpHostParameters();                // one ValueBridge per engine control
@@ -1470,6 +1473,7 @@ private:
     mutable juce::CriticalSection missingModulesLock;
     std::vector<MissingUserModule> missingModules;
     bool vitalInitialised = false;
+    std::atomic<bool> audioPrepared_ { false };
     bool inPresetLoad = false;                 // suppress host writes while loading
     double lastRate = 0.0;
     double lastSecondsTime = 0.0;

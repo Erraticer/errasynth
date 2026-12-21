@@ -167,6 +167,14 @@ namespace errasynth_control
     template <typename Fn>
     bool onMessageThread (Fn fn, int timeoutMs = 15000)
     {
+        // Local editor commands (including AI undo) already own this queue.
+        // Waiting for a posted callback here would block its only consumer.
+        if (juce::MessageManager::existsAndIsCurrentThread())
+        {
+            try { fn(); return true; }
+            catch (...) { return false; }
+        }
+
         // Callers borrow stack variables. Cancel queued work on timeout.
         // Once started it must finish before those references can expire.
         struct Dispatch

@@ -152,7 +152,7 @@ def test(probe):
         print("PASS timed monitor, ownership, frozen report and per-instance isolation")
         patch = dict(action="generate", oscillator=1, harmonics=[1], endHarmonics=[1, .6, .3], frames=12)
         stale = prefix[:-1] + ["0" * 32]
-        run("wavetable", cmd=stale, data=patch, fail=True)
+        assert run("wavetable", cmd=stale, data=patch, fail=True)["code"] == "STALE_INSTANCE"
         run("wavetable", data=dict(patch, instance="port:1"), fail=True)
         run("listen", data={}, fail=True)
         run("wavetable", data=[], fail=True)

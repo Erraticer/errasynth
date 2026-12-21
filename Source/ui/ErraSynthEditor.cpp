@@ -1584,7 +1584,7 @@ namespace osui
         return neu::on() ? juce::Colour (osui::kWidgetBg) : juce::Colour (osui::kHeadingBg);
     }
 
-    PresetBar::PresetBar (ErraSynthAudioProcessor& proc) : proc_ (proc)
+    PresetBar::PresetBar (ErraSynthAudioProcessor& proc) : selection_ (std::make_shared<PresetSelection>()), proc_ (proc)
     {
         //  The bar's own two surfaces. paint() fills the strip with widgetBg and
         //  the preset field with headingBg, and neither was recorded - so the hit
@@ -1885,7 +1885,7 @@ namespace osui
 
             if (! folds)
             {
-                safe->proc_.savePreset (file);
+                safe->selection_->save (safe->proc_, file);
                 safe->refresh();
                 return;
             }
@@ -1907,7 +1907,7 @@ namespace osui
                 {
                     if (safe == nullptr || chosen != 1)
                         return;
-                    safe->proc_.savePreset (file);
+                    safe->selection_->save (safe->proc_, file);
                     safe->refresh();
                 });
         });
@@ -1980,33 +1980,19 @@ namespace osui
         return ErraSynthAudioProcessor::scanPresetLibrary (true);
     }
 
-    static int presetIndexOf (const std::vector<ErraSynthAudioProcessor::PresetEntry>& list,
-                              const juce::String& name)
-    {
-        // The engine's preset name is usually the bare file name while the
-        // library names a preset "Serum 2/Bass", so accept either - otherwise the
-        // current entry loses its tick after every load.
-        for (int i = 0; i < (int) list.size(); ++i)
-        {
-            const auto& e = list[(size_t) i];
-            if (e.name == name || e.file.getFileNameWithoutExtension() == name)
-                return i;
-        }
-        return -1;
-    }
-
     void PresetBar::stepPreset (int delta)
     {
         const auto list = scanPresets();
         if (list.empty())
             return;
 
-        const int idx = presetIndexOf (list, proc_.engine().getPresetName());
+        selection_->sync (proc_);
+        const int idx = selection_->indexIn (list);
         const int count = (int) list.size();
         const int next = idx < 0
             ? (delta > 0 ? 0 : count - 1)
             : (idx + delta + count) % count;
-        proc_.importPreset (list[(size_t) next].file);
+        selection_->load (proc_, list[(size_t) next].file);
         refresh();
     }
 
@@ -2052,7 +2038,8 @@ namespace osui
         if (list.empty())
             return;      // nothing to browse, and nothing on this row to say so
 
-        const juce::String current = proc_.engine().getPresetName();
+        selection_->sync (proc_);
+        const int current = selection_->indexIn (list);
 
         // Two levels - the root, then the folder inside it - because one level
         // does not fit.  Listing a root's presets 20 to a column needs 209
@@ -2118,7 +2105,7 @@ namespace osui
 
             for (int i : atRoot)
                 sub.addItem (i + 1, presetLeafName (list[(size_t) i].name), true,
-                             list[(size_t) i].name == current);
+                             i == current);
 
             int rows = atRoot.empty() ? 0 : 1;
             for (const auto& f : folders)
@@ -2132,7 +2119,7 @@ namespace osui
                 for (size_t k = 0; k < ids.size(); ++k)
                 {
                     pack.addItem (ids[k] + 1, presetLeafName (list[(size_t) ids[k]].name), true,
-                                  list[(size_t) ids[k]].name == current);
+                                  ids[k] == current);
                     if ((int) k % 20 == 19)
                         pack.addColumnBreak();
                 }
@@ -2169,7 +2156,7 @@ namespace osui
 
             if (id <= 0 || id > (int) list.size())
                 return;
-            safe->proc_.importPreset (list[(size_t) (id - 1)].file);
+            safe->selection_->load (safe->proc_, list[(size_t) (id - 1)].file);
             safe->refresh();
         });
     }
@@ -3081,6 +3068,7 @@ namespace osui
         // onTextChange would run a ~750 ms walk per character typed.
         auto wireVerdict = [this] (juce::TextEditor& ed)
         {
+            if (&ed != &generatedDir_) ed.setComponentID ("presetLibraryPath");
             ed.onReturnKey = [this] { updateLibraryState(); };
             ed.onFocusLost = [this] { updateLibraryState(); };
         };
@@ -7738,7 +7726,8 @@ void ErraSynthEditor::buildPages()
     //  where a user looks to see what is loaded. The two-level PopupMenu behind
     //  it stays: the page pays a 750 ms scan to open and a menu does not, so the
     //  menu is still the quick path for "one preset away from here".
-    presetsPage_ = new osui::PresetBrowserPage (proc_);
+    presetsPage_ = new osui::PresetBrowserPage (proc_, bar_.selection());
+    presetsPage_->onImport = [this] { chooseAndImport(); };
     ostheme::tagSection ((*presetsPage_), ostheme::SectionId::presets);
 
 #if !ERRA_FX_ONLY
@@ -8032,10 +8021,7 @@ void ErraSynthEditor::timerCallback()
     if (rollPage_ != nullptr)
         rollPage_->syncFromEngine();
 
-    // The PRESETS page is polled for the one fact that can move without a click
-    // in the editor: which preset is loaded, which the top bar, the AI and a
-    // project load can all change. It does nothing else here - the 750 ms scan
-    // is paid when the page is opened, not on a timer (PresetBrowserPage.h).
+    // Check the selection and library invalidation flags without polling the disk.
     if (presetsPage_ != nullptr)
         presetsPage_->syncFromEngine();
 
@@ -8606,6 +8592,7 @@ void ErraSynthEditor::openSettings()
     if (settingsPanel_ == nullptr)
         return;
 
+    if (presetsPage_ != nullptr) presetsPage_->setLibraryEditing (true);
     settingsPanel_->setVisible (true);
     settingsPanel_->toFront (true);
     // Re-answered on open rather than kept fresh in the background: the verdict
@@ -8707,6 +8694,7 @@ void ErraSynthEditor::closeSettings()
         return;
 
     settingsPanel_->setVisible (false);
+    if (presetsPage_ != nullptr) presetsPage_->setLibraryEditing (false);
     repaint();
 }
 
@@ -9487,7 +9475,7 @@ void ErraSynthEditor::filesDropped (const juce::StringArray& files, int, int)
             continue;
         }
 
-        if (proc_.importPreset (juce::File (f)))
+        if (bar_.selection()->load (proc_, juce::File (f)))
             break;
     }
 
@@ -9514,7 +9502,7 @@ void ErraSynthEditor::chooseAndImport()
         if (file == juce::File())
             return;
 
-        proc_.importPreset (file);
+        bar_.selection()->load (proc_, file);
         bar_.refresh();
         // the timer picks the new values up on its next tick
     });

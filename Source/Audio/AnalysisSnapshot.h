@@ -5,7 +5,9 @@
 #include "wavetable.h"
 #include "modulation_connection_processor.h"
 #include <array>
+#include <cmath>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 namespace erra_analysis
@@ -72,6 +74,29 @@ struct AnalysisSnapshot : erra::ControlSnapshot
     Tables& tables;
     int bankVersion = -1;
     bool ready = false;
+
+    struct RenderTempo
+    {
+        double bpm = 120.0;
+        bool useCapturedControl = false;
+    };
+
+    // Called under the callback lock after captureControls. Pattern transport
+    // has a separate clock. Without a host, keep the same raw float as export.
+    RenderTempo renderTempo (double hostBpm) const
+    {
+        if (std::isfinite (hostBpm) && hostBpm > 0.0 && hostBpm <= std::numeric_limits<float>::max())
+            return { hostBpm, false };
+
+        const auto it = controls.find ("beats_per_minute");
+        if (it != controls.end() && it->is_number())
+        {
+            const double bps = it->get<double>();
+            if (std::isfinite (bps) && bps >= 0.3333333 && bps <= 5.0)
+                return { bps * 60.0, true };
+        }
+        return {};
+    }
 
     void captureControls (SynthBase& src)
     {

@@ -89,16 +89,12 @@ inline juce::String envUtf8 (const char* name)
    #endif
 }
 
-// One undone-able turn: the engine as it was before the model started writing,
-// plus what that turn turned out to change.
-//
-// The counts are measured when the turn ends rather than when the snapshot is
-// taken, because what a turn will do is not known at the moment it starts. They
-// are what the button says out loud ("3 controls, 1 link") and what decides
-// whether a button appears at all.
+// Keep both ends of the turn. A marker with a notice shields earlier
+// history when this turn cannot be undone.
 struct UndoStep
 {
-    UndoSnapshot before;
+    UndoSnapshot before, after;
+    std::string notice;
     std::size_t controls = 0;
     std::size_t links = 0;
     std::size_t patterns = 0;

@@ -2242,11 +2242,8 @@ inline std::string feedStream (Dialect d, StreamState& st, const std::string& ra
 // so it cannot report what an undo will do before doing it, which is what the
 // button's label is for.
 //
-// What undo does promise, and this is worth being exact about, is a return to
-// the state the turn started in - not "back out the model's edits". A knob the
-// user turned by hand after the turn is inside that window and is put back with
-// everything else. Any full-state undo has that shape; it is the price of the
-// guarantee that a preset you did not like leaves nothing of itself behind.
+// The page compares both ends of a turn against the live state so that
+// later edits are preserved. See planTurnUndo below.
 //
 // A snapshot covers every control and the modulation wiring. What it cannot put
 // back is state the control table does not address by name: the samples behind a
@@ -2254,9 +2251,7 @@ inline std::string feedStream (Dialect d, StreamState& st, const std::string& ra
 // it. toolLeavesTrace() names those tools, so the page can say so rather than
 // promise an undo more complete than it is.
 //
-// Connections are restored by source/destination pair, never by slot number:
-// `mod set` resolves a pair to wherever it currently sits, so the numbering is
-// free to differ afterwards without any of this going wrong.
+// Slot identity is checked before touching controls on a named pair.
 
 // Whether a tool can change state a snapshot should be taken around.
 //
@@ -2306,8 +2301,7 @@ inline bool toolMutates (const std::string& name)
 // containing one is marked rather than quietly presenting itself as complete.
 //
 // `mod_curve` is here for the mirror-image reason: a curve does have a name -
-// the slot - but the snapshot does not carry one, so a round that reshaped a
-// curve cannot be taken back and must say so rather than read as complete.
+// the slot - but its points are captured only for conflict detection.
 inline bool toolLeavesTrace (const std::string& name)
 {
     return name == "preset_load" || name == "import_preset"
@@ -2362,6 +2356,7 @@ struct UndoSnapshot
 {
     Json params = Json::object();       // control name -> value
     Json connections = Json::array();   // the wiring, in slot order
+    Json curves = Json::array();        // guard slot identity and later remap edits
     Json pattern;                       // the serialised note pattern, or null
 
     // Skin colour name -> "#aarrggbb", or empty when the reply was not read.
@@ -2646,6 +2641,10 @@ inline RestorePlan restorePlan (const UndoSnapshot& before, const UndoSnapshot& 
         }
     }
 
+    // Returning to an empty matrix still disconnects real links.
+    if (rewire && plan.links == 0)
+        plan.links = plan.commands.size();
+
     const std::size_t rebuiltSlots = before.connections.is_array()
                                          ? before.connections.size() : 0;
 
@@ -2747,6 +2746,154 @@ inline RestorePlan restorePlan (const UndoSnapshot& before, const UndoSnapshot& 
     }
 
     return plan;
+}
+
+// Make the target from the live state, changing only fields still at the
+// turn's end value. Matrix slots belong to their wiring, never to individual
+// knobs. Compare their curves as well, even though we cannot write them back.
+struct TurnUndo
+{
+    UndoSnapshot target;
+    RestorePlan plan;
+    std::string skipped;
+
+    void skip (const std::string& group)
+    {
+        if (! skipped.empty()) skipped += ", ";
+        skipped += group;
+    }
+};
+
+inline bool sameMatrix (const UndoSnapshot& a, const UndoSnapshot& b)
+{
+    if (a.connections != b.connections || a.curves != b.curves) return false;
+    for (auto it = a.params.begin(); it != a.params.end(); ++it)
+        if (isModulationParam (it.key())
+            && (! b.params.count (it.key()) || b.params.at (it.key()) != it.value()))
+            return false;
+    return true;
+}
+
+// Only detach changed pairs. Retained routes can have custom remaps which
+// disconnecting and rebuilding the whole bank would silently discard.
+// Reconnecting needs a free slot at the original index and a default curve.
+inline bool planWiring (const UndoSnapshot& before, const UndoSnapshot& now,
+                        UndoSnapshot& target, RestorePlan& wiring)
+{
+    if (before.curves.size() != before.connections.size()
+        || now.curves.size() != now.connections.size())
+        return false;
+
+    auto retained = [] (const Json& c, const Json& others)
+    {
+        for (const auto& other : others)
+            if (c.at ("slot") == other.at ("slot")
+                && c.at ("source") == other.at ("source")
+                && c.at ("destination") == other.at ("destination"))
+                return &other;
+        return static_cast<const Json*> (nullptr);
+    };
+    Json curves = Json::array();
+    int nextFree = 1;
+    for (const auto& c : now.curves)
+        if (! retained (c, before.curves))
+        {
+            wiring.commands.push_back (Json { { "cmd", "mod" }, { "action", "disconnect" },
+                { "source", c.at ("source") }, { "destination", c.at ("destination") } });
+            ++wiring.links;
+        }
+
+    for (std::size_t i = 0; i < before.curves.size(); ++i)
+    {
+        const auto& c = before.curves.at (i);
+        if (const auto* keep = retained (c, now.curves))
+            curves.push_back (*keep);
+        else
+        {
+            if (c.at ("slot") != nextFree || ! c.value ("linear", false))
+                return false;
+            const auto& link = before.connections.at (i);
+            Json connect = link;
+            connect["cmd"] = "mod";
+            connect["action"] = "connect";
+            wiring.commands.push_back (connect);
+            connect["action"] = "set";
+            wiring.commands.push_back (connect);
+            ++wiring.links;
+            curves.push_back (c);
+        }
+        if (c.at ("slot") == nextFree) ++nextFree;
+    }
+    target.curves = std::move (curves);
+    target.connections = before.connections;
+    return true;
+}
+
+inline TurnUndo planTurnUndo (const UndoSnapshot& before, const UndoSnapshot& after,
+                              const UndoSnapshot& now)
+{
+    TurnUndo result;
+    auto& target = result.target;
+    target = now;
+    RestorePlan wiring;
+    bool matrix = false;
+    if (! sameMatrix (before, after) && ! sameMatrix (before, now))
+    {
+        matrix = sameMatrix (after, now) && planWiring (before, now, target, wiring);
+        if (! matrix)
+        {
+            result.skip ("matrix");
+            wiring = {};
+        }
+    }
+
+    std::size_t conflicts = 0;
+    for (auto it = before.params.begin(); it != before.params.end(); ++it)
+    {
+        const auto& name = it.key();
+        if (isModulationParam (name))
+        {
+            if (matrix) target.params[name] = it.value();
+            continue;
+        }
+        if (! after.params.count (name) || ! now.params.count (name))
+            ++conflicts;
+        else if (it.value() != after.params.at (name) && it.value() != now.params.at (name))
+        {
+            if (now.params.at (name) == after.params.at (name))
+                target.params[name] = it.value();
+            else
+                ++conflicts;
+        }
+    }
+    if (conflicts) result.skip (std::to_string (conflicts) + (conflicts == 1 ? " control" : " controls"));
+
+    if (before.pattern != after.pattern && before.pattern != now.pattern)
+    {
+        if (now.pattern == after.pattern) target.pattern = before.pattern;
+        else result.skip ("note pattern");
+    }
+    auto sameSkin = [] (const UndoSnapshot& a, const UndoSnapshot& b)
+    {
+        return a.skin == b.skin && a.skinStyle == b.skinStyle;
+    };
+    if (! sameSkin (before, after) && ! sameSkin (before, now))
+    {
+        if (sameSkin (after, now))
+        {
+            target.skin = before.skin;
+            target.skinStyle = before.skinStyle;
+        }
+        else result.skip ("skin");
+    }
+
+    // Wiring is handled above. Use the ordinary diff only for values.
+    auto values = target;
+    values.connections = now.connections;
+    result.plan = restorePlan (values, now);
+    result.plan.commands.insert (result.plan.commands.begin(), wiring.commands.begin(), wiring.commands.end());
+    result.plan.links = wiring.links;
+    return result;
 }
 
 // Just the counts, as a noun phrase: "12 controls, 1 mod link, a note pattern".

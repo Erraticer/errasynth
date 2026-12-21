@@ -2674,7 +2674,8 @@ def run_session(argv):
         client = osx.Client(int(port))
         hello = client.hello()
         if hello.get("instanceId") != expected:
-            raise ValueError("stale instance; copy a new prompt from the intended synth")
+            raise osx.ErraSynthError("stale instance; copy a new prompt from the intended synth",
+                                     "STALE_INSTANCE")
         client.expected_instance_id = expected
         _session_client.set(client)
         _instance_spec.set(spec)

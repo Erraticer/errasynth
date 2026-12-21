@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 set(CMAKE_CXX_STANDARD 17)
-project(ErraSynth VERSION 0.4.15)
+project(ErraSynth VERSION 0.4.16)
 
 if(NOT DEFINED ENV{JUCE_PATH})
     set(ENV{JUCE_PATH} "${CMAKE_CURRENT_SOURCE_DIR}/../JUCE")
@@ -1461,6 +1461,10 @@ elseif(WIN32)
     message(WARNING "Vital source lacks plain-frame reuse. Use scripts/setup-vital.sh with a fresh VITAL_DST to enable it.")
 endif()
 erra_processor_probe(ErraAgentProbe tools/agent_probe.cpp)
+if(MSVC)
+    # This probe instantiates the AI page and its undo planner alongside the browser tests.
+    target_compile_options(ErraAgentProbe PRIVATE /bigobj)
+endif()
 if(WIN32)
     erra_processor_probe(ErraSkinSaveProbe tools/skin_save_probe.cpp)
 endif()

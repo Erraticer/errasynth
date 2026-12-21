@@ -365,15 +365,26 @@ namespace errasynth_control
     // We report back the value that actually landed, post-clamp.
     bool writeControl (ErraSynthAudioProcessor& p, const std::string& name, float value, float& applied)
     {
-        applied = value;
-        if (! p.setControlValue (name, value))
-            return false;
-
-        auto& controls = controlsOf (p);
-        auto it = controls.find (name);
-        if (it != controls.end() && it->second != nullptr)
-            applied = it->second->value();
-        return true;
+        auto writeOnce = [&] {
+            applied = value;
+            if (! p.setControlValue (name, value)) return false;
+            auto& controls = controlsOf (p);
+            auto it = controls.find (name);
+            if (it != controls.end() && it->second != nullptr)
+                applied = it->second->value();
+            return true;
+        };
+       #if ERRA_FX_ONLY
+        // Host bypass automation can be echoed on the very next process call.
+        // Dispatch before mutating so a cancelled queued write has no effect.
+        // Strict batches already run on the message thread.
+        if (name == "bypass" && ! juce::MessageManager::existsAndIsCurrentThread())
+        {
+            bool wrote = false;
+            return onMessageThread ([&] { wrote = writeOnce(); }, 1500) && wrote;
+        }
+       #endif
+        return writeOnce();
     }
 
     Json modulationSummary (const std::string& source, const std::string& destination, int index)

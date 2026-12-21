@@ -1,5 +1,6 @@
 #pragma once
 #include <juce_core/juce_core.h>
+#include "ProviderKey.h"
 
 #include <algorithm>
 #include <array>
@@ -189,7 +190,8 @@ namespace osui
         // is only sent when non-empty.
         const juce::String& aiEndpoint() const { return aiEndpoint_; }
         const juce::String& aiModel() const { return aiModel_; }
-        const juce::String& aiKey() const { return aiKey_; }
+        juce::String aiKey() const { return aiKey_.forAddress (aiEndpoint_); }
+        const ProviderKey& aiCredential() const { return aiKey_; }
 
         void setAiEndpoint (const juce::String& s)
         {
@@ -201,10 +203,11 @@ namespace osui
             if (s == aiModel_) return;
             aiModel_ = s; save();
         }
-        void setAiKey (const juce::String& s)
+        void setAiKey (const juce::String& s) { setAiKeyFor (aiEndpoint_, s); }
+        void setAiKeyFor (const juce::String& address, const juce::String& s)
         {
-            if (s == aiKey_) return;
-            aiKey_ = s; save();
+            if (aiKey_.edit (address, s))
+                save();
         }
 
         // Connections the user has saved, on top of the ones the provider header
@@ -304,7 +307,8 @@ namespace osui
         // rounds on a target that is not there.
         const juce::String& genEndpoint() const { return genEndpoint_; }
         const juce::String& genModel() const { return genModel_; }
-        const juce::String& genKey() const { return genKey_; }
+        juce::String genKey() const { return genKey_.forAddress (genEndpoint_); }
+        const ProviderKey& genCredential() const { return genKey_; }
 
         void setGenEndpoint (const juce::String& s)
         {
@@ -316,10 +320,11 @@ namespace osui
             if (s == genModel_) return;
             genModel_ = s; save();
         }
-        void setGenKey (const juce::String& s)
+        void setGenKey (const juce::String& s) { setGenKeyFor (genEndpoint_, s); }
+        void setGenKeyFor (const juce::String& address, const juce::String& s)
         {
-            if (s == genKey_) return;
-            genKey_ = s; save();
+            if (genKey_.edit (address, s))
+                save();
         }
 
         // The ceiling on one generated clip, in seconds. The sounds this is for
@@ -763,8 +768,7 @@ namespace osui
                 aiEndpoint_ = obj->getProperty ("aiEndpoint").toString();
             if (obj->hasProperty ("aiModel"))
                 aiModel_ = obj->getProperty ("aiModel").toString();
-            if (obj->hasProperty ("aiKey"))
-                aiKey_ = obj->getProperty ("aiKey").toString();
+            aiKey_.load (*obj, "aiKey");
             // An array, so it is read element by element and an entry that lost
             // its address on the way is dropped rather than kept as a row that
             // fills in nothing.
@@ -831,8 +835,7 @@ namespace osui
                 genEndpoint_ = obj->getProperty ("genEndpoint").toString();
             if (obj->hasProperty ("genModel"))
                 genModel_ = obj->getProperty ("genModel").toString();
-            if (obj->hasProperty ("genKey"))
-                genKey_ = obj->getProperty ("genKey").toString();
+            genKey_.load (*obj, "genKey");
             if (obj->hasProperty ("genMaxSeconds"))
                 genMaxSeconds_ = juce::jlimit (1, 60, (int) obj->getProperty ("genMaxSeconds"));
 
@@ -915,7 +918,7 @@ namespace osui
             obj->setProperty ("factLanguage", factLanguage_);
             obj->setProperty ("aiEndpoint", aiEndpoint_);
             obj->setProperty ("aiModel", aiModel_);
-            obj->setProperty ("aiKey", aiKey_);
+            aiKey_.save (*obj, "aiKey", aiEndpoint_);
 
             juce::Array<juce::var> conns;
             for (const auto& c : aiConnections_)
@@ -944,7 +947,7 @@ namespace osui
             obj->setProperty ("aiDeepThink", aiDeepThink_);
             obj->setProperty ("genEndpoint", genEndpoint_);
             obj->setProperty ("genModel", genModel_);
-            obj->setProperty ("genKey", genKey_);
+            genKey_.save (*obj, "genKey", genEndpoint_);
             obj->setProperty ("genMaxSeconds", genMaxSeconds_);
             obj->setProperty ("serumDir", serumDir_);
             obj->setProperty ("serum2Dir", serum2Dir_);
@@ -982,7 +985,7 @@ namespace osui
 
         juce::String aiEndpoint_ { "http://127.0.0.1:8080" };
         juce::String aiModel_ { "local" };
-        juce::String aiKey_;
+        ProviderKey aiKey_;
         std::vector<AiConnection> aiConnections_;
         std::vector<AiConnection> genConnections_;
         bool aiShowProcess_ = true;
@@ -992,7 +995,7 @@ namespace osui
 
         juce::String genEndpoint_;
         juce::String genModel_;
-        juce::String genKey_;
+        ProviderKey genKey_;
         int genMaxSeconds_ = 8;
 
         juce::String serumDir_;

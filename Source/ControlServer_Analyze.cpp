@@ -217,38 +217,73 @@ juce::String ControlServer::handleAnalyze (const Json& request, const Json& enve
         else if (request.count ("slot") || request.count ("wavDir"))
             return fail ("audition requires candidates", "BAD_ARGUMENT");
 
-        std::unique_lock<std::mutex> lease (cache.mutex, std::try_to_lock);
-        if (! lease) return fail ("offline renderer busy", "PATCH_BUSY");
-
-        // Retain scratch capacity only for this instance and lease.
-        if (audition || grid || cache.owner != instanceId()) cache.clear();
-        cache.owner = instanceId();
-        cache.lastUse = juce::Time::getMillisecondCounterHiRes();
+        std::unique_lock<std::mutex> lease (cache.mutex, std::defer_lock);
         erra_analysis::AnalysisSnapshot state (cache.tables);
         Json sources;
         int excludedModules = 0;
         juce::String name;
         int rate = 0, channels = 0;
-        double bpm = 0, captureMs = 0;
-        if (! onMessageThread ([&] {
+        erra_analysis::AnalysisSnapshot::RenderTempo tempo;
+        double captureMs = 0;
+        bool suspended = false, unavailable = false, missedCallback = false;
+        auto capture = [&] {
             if (audition) sources = erra_analysis::sourceIds (processor.engine());
             const juce::ScopedTryLock guard (processor.getCallbackLock());
-            if (! guard.isLocked() || processor.isSuspended()) return;
+            if (! guard.isLocked()) { missedCallback = true; return; }
+            if (processor.isSuspended()) { suspended = true; return; }
+            if (! processor.audioPrepared()) { unavailable = true; return; }
             const auto began = juce::Time::getMillisecondCounterHiRes();
             rate = juce::roundToInt (processor.getSampleRate());
             channels = processor.getTotalNumOutputChannels();
-            bpm = processor.uiBpm();
-            if (bpm <= 0) bpm = processor.internalBpm();
+            if (rate <= 0 || channels < 1) { unavailable = true; return; }
             auto& engine = processor.engine();
             name = engine.getPresetName();
             if (auto* chain = processor.getUserModuleChain()) excludedModules = chain->activeModuleCount();
             const bool same = cache.engine && cache.owner == instanceId() && cache.rate == rate;
             state.capture (engine, same ? cache.bankVersion : -1);
+            tempo = state.renderTempo (processor.uiBpm());
             captureMs = juce::Time::getMillisecondCounterHiRes() - began;
-        })) return fail ("offline snapshot cancelled");
-        if (! state.ready || rate <= 0 || channels < 1)
-            return fail ("instrument unavailable for snapshot", "PATCH_BUSY");
+        };
 
+        // An editor can expose the server before the first prepareToPlay.
+        // Retry only the snapshot, never a command or a render. Allow the first
+        // message dispatch to queue behind editor construction, then give a
+        // transient miss at most 600 ms within the same acquisition deadline.
+        auto now = [] { return juce::Time::getMillisecondCounterHiRes(); };
+        auto deadline = now() + 5000.0;
+        auto closing = [&] { return threadShouldExit() || juce::Thread::currentThreadShouldExit(); };
+        for (;;)
+        {
+            if (closing()) return fail ("instance closing", "INSTANCE_CLOSING");
+            unavailable = ! processor.audioPrepared();
+            if (unavailable) missedCallback = false;
+            if (! unavailable)
+            {
+                if (! lease.try_lock()) return fail ("offline renderer busy", "PATCH_BUSY");
+                if (audition || grid || cache.owner != instanceId()) cache.clear();
+                cache.owner = instanceId();
+                cache.lastUse = now();
+                if (! onMessageThread (capture, juce::jmax (1, (int) (deadline - now()))))
+                {
+                    if (closing()) return fail ("instance closing", "INSTANCE_CLOSING");
+                    if (missedCallback && now() >= deadline - 1.0)
+                        return fail ("audio callback busy", "CALLBACK_BUSY");
+                    return fail ("offline snapshot dispatch failed", "SNAPSHOT_UNAVAILABLE");
+                }
+                if (state.ready) break;
+                if (suspended) return fail ("instrument suspended", "PATCH_BUSY");
+                lease.unlock();
+            }
+            deadline = juce::jmin (deadline, now() + 600.0);
+            const int left = (int) (deadline - now());
+            if (audition || grid || left <= 10)
+                return unavailable ? fail ("host audio is not prepared", "AUDIO_NOT_READY")
+                                   : fail ("audio callback busy", "CALLBACK_BUSY");
+            // Connection worker only. Other instances can use the offline cache.
+            juce::Thread::sleep (10);
+        }
+
+        const double bpm = tempo.bpm;
         const bool reused = cache.engine && cache.owner == instanceId() && cache.rate == rate;
         try
         {
@@ -269,7 +304,7 @@ juce::String ControlServer::handleAnalyze (const Json& request, const Json& enve
                     engine->initEngine();
                     state.sample = std::make_unique<vital::Sample::Bank> (*bank);
                     state.apply (*engine);
-                    engine->getEngine()->setBpm ((float) bpm);
+                    if (! tempo.useCapturedControl) engine->getEngine()->setBpm ((float) bpm);
                     if (audition && index)
                     {
                         Json table;
@@ -329,7 +364,7 @@ juce::String ControlServer::handleAnalyze (const Json& request, const Json& enve
             const bool sampleReused = ! state.sample;
             state.apply (*cache.engine);
             cache.bankVersion = state.bankVersion;
-            cache.engine->getEngine()->setBpm ((float) bpm);
+            if (! tempo.useCapturedControl) cache.engine->getEngine()->setBpm ((float) bpm);
             juce::AudioBuffer<float> scratch;
             double clock = 0;
             // The cold single-note path has the same default-to-patch ramp.

@@ -2,6 +2,7 @@
 // editor, saved standalone state or DAW project. Default lifetime 90s.
 #include "PluginProcessor.h"
 #include <cstdio>
+#include <thread>
 #include "sample_source.h"
 #include "usermod/wasm_module_chain.h"
 #if JUCE_WINDOWS
@@ -23,6 +24,44 @@ int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI gui;
     auto p = std::make_unique<ErraSynthAudioProcessor>();
+    if (argc == 3 && juce::String (argv[1]) == "--snapshot-start")
+    {
+        // Model an editor opened before the host supplies an audio device.
+        const juce::String mode (argv[2]);
+        std::unique_ptr<juce::AudioProcessorEditor> editor (p->createEditor());
+        auto prepare = [&] {
+            p->setRateAndBufferSizeDetails (48000, 256);
+            p->prepareToPlay (48000, 256);
+        };
+        if (mode == "never") p->setRateAndBufferSizeDetails (48000, 256);
+        else if (mode != "late") prepare();
+        if (mode == "released") p->releaseResources();
+        if (mode == "suspended") p->suspendProcessing (true);
+        std::printf ("PORT %d\n", p->getControlPort());
+        std::fflush (stdout);
+        std::getchar();
+        auto* mm = juce::MessageManager::getInstance();
+        if (mode == "late")
+        {
+            mm->runDispatchLoopUntil (120);
+            prepare();
+        }
+        if (mode == "callback" || mode == "held")
+        {
+            juce::WaitableEvent locked;
+            std::thread holder ([&] {
+                const juce::ScopedLock guard (p->getCallbackLock());
+                locked.signal();
+                juce::Thread::sleep (mode == "held" ? 1100 : 120);
+            });
+            locked.wait();
+            mm->runDispatchLoopUntil (mode == "held" ? 1200 : 150);
+            holder.join();
+        }
+        mm->runDispatchLoopUntil (10000);
+        if (mode != "never" && mode != "released") p->releaseResources();
+        return 0;
+    }
     const bool highRate = argc == 2 && juce::String (argv[1]) == "--pair-high";
     const int rate = highRate ? 96000 : 48000;
     p->setRateAndBufferSizeDetails (rate, 256);
@@ -490,7 +529,8 @@ int main (int argc, char** argv)
             || dir.getChildFile ("settings/preset-favorites.json").exists()) return 180;
         ErraSynthSkinBootstrap skin;
         ErraSynthLookAndFeel style;
-        osui::PresetBrowserPage page (*p);
+        osui::PresetBar bar (*p);
+        osui::PresetBrowserPage page (*p, bar.selection());
         page.setLookAndFeel (&style);
         page.setVisible (true);
         page.setSize (1140, 701);
@@ -501,8 +541,14 @@ int main (int argc, char** argv)
             return (juce::TextButton*) nullptr;
         };
         auto* search = dynamic_cast<juce::TextEditor*> (page.findChildWithID ("presetSearch"));
-        if (! search || ! button ("REFRESH") || ! button ("FAVORITES")) return 181;
-        button ("REFRESH")->onClick();
+        for (const auto* id : { "presetSource", "presetStyle", "presetOptions" })
+        {
+            auto* select = dynamic_cast<juce::TextButton*> (page.findChildWithID (id));
+            if (! select || ! select->isVisible() || ! select->onClick
+                || page.getComponentAt (select->getBounds().getCentre()) != select) return 233;
+        }
+        if (! search || ! button ("Refresh library") || ! button ("FAVORITES")) return 181;
+        button ("Refresh library")->onClick();
         auto query = [&] (juce::String s) {
             search->setText (s, false);
             search->onTextChange();
@@ -517,13 +563,34 @@ int main (int argc, char** argv)
         query ("AuroraLab");
         auto* list = page.getComponentAt (255, 74);
         if (! list || list->getComponentID() != "presetResults" || list->getHeight() < 100) return 182;
-        auto click = [&] (int row, int x) {
+        auto click = [&] (int row, int x, int mods = juce::ModifierKeys::leftButtonModifier) {
             const auto now = juce::Time::getCurrentTime();
             const juce::Point<float> pt ((float) x, row * 25.0f + 12);
             list->mouseDown (juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), pt,
-                juce::ModifierKeys::leftButtonModifier, 0, 0, 0, 0, 0, list, list, now, pt, now, 1, false));
+                mods, 0, 0, 0, 0, 0, list, list, now, pt, now, 1, false));
         };
         const auto initial = p->engine().getPresetName();
+        for (auto mods : { juce::ModifierKeys::rightButtonModifier, juce::ModifierKeys::middleButtonModifier })
+        {
+            click (0, 85, mods);
+            click (0, 16, mods);
+            if (initial != p->engine().getPresetName()
+                || dir.getChildFile ("settings/preset-favorites.json").exists()) return 221;
+        }
+       #if JUCE_MAC
+        const int controlClick = juce::ModifierKeys::ctrlModifier | juce::ModifierKeys::leftButtonModifier;
+        click (0, 85, controlClick);
+        click (0, 16, controlClick);
+        if (initial != p->engine().getPresetName()
+            || dir.getChildFile ("settings/preset-favorites.json").exists()) return 234;
+       #endif
+        for (const auto* label : { "FAVORITES", "PLAY", "RESET" })
+        {
+            const auto* b = button (label);
+            if (! b || ostheme::contrastRatio (b->findColour (juce::TextButton::buttonColourId),
+                                               b->findColour (juce::TextButton::textColourOffId)) < 4.5f) return 222;
+        }
+        std::puts ("PASS secondary buttons leave sound and favorites alone, normal labels have contrast");
         click (0, 16); click (2, 16);
         if (initial != p->engine().getPresetName()) return 183;
         search->onReturnKey();
@@ -558,7 +625,7 @@ int main (int argc, char** argv)
             b->onClick();
             return true;
         };
-        if (! toggle ("Styles") || ! save ("styles.png")) return 193;
+        if (! toggle ("Folders") || ! save ("styles.png")) return 193;
         auto* rail = page.getComponentAt (32, 110);
         if (! rail || rail == &page) return 194;
         const auto now = juce::Time::getCurrentTime();
@@ -570,9 +637,31 @@ int main (int argc, char** argv)
         railClick (1);
         if (list->getHeight() != 125 || ! save ("category.png")) return 195;
         railClick (0);
-        if (! toggle ("Folders")) return 196;
+        if (! toggle ("Styles")) return 196;
         railClick (1);
         if (list->getHeight() != 125) return 197;
+        const auto loaded = p->engine().getPresetName();
+        query ("AuroraLab Glass");
+        auto* clear = button ("Clear search");
+        auto* expand = button ("Search all folders");
+        for (auto* b : { clear, expand })
+            if (! b || ! b->isVisible() || page.getComponentAt (b->getBounds().getCentre()) != b) return 223;
+        search->onReturnKey();
+        if (p->engine().getPresetName() != loaded || button ("NEXT")->isEnabled()
+            || button ("PREV")->isEnabled() || ! save ("scoped-empty.png")) return 224;
+        query ("AuroraLab");
+        if (list->getHeight() != 125 || clear->isVisible() || expand->isVisible()) return 225;
+        query ("AuroraLab Glass");
+        button ("Refresh library")->onClick();
+        if (! clear->isVisible()) return 226;
+        clear->onClick();
+        if (search->getText().isNotEmpty() || list->getHeight() != 125) return 227;
+        query ("AuroraLab Glass");
+        expand->onClick();
+        if (search->getText() != "AuroraLab Glass" || ! button ("NEXT")->isEnabled()
+            || expand->isVisible() || list->getHeight() != 25) return 228;
+        std::puts ("PASS Bass search 5 -> 0 -> 5, Enter, refresh, clear and explicit scope expansion");
+        query ("AuroraLab");
         railClick (0);
         if (! toggle ("Recent") || list->getHeight() != 75 || ! save ("recent.png")) return 198;
         click (0, 85);
@@ -651,6 +740,93 @@ int main (int argc, char** argv)
         play->setState (juce::Button::buttonDown);
         page.setVisible (false);
         if (keyboard->isNoteOn (1, 60)) return 205;
+        page.setVisible (true);
+        query ("AuroraLab Drift");
+        auto arrow = [&] (const char* text) {
+            for (auto* child : bar.getChildren())
+                if (auto* b = dynamic_cast<juce::TextButton*> (child); b && b->getButtonText() == text)
+                {
+                    b->onClick();
+                    page.syncFromEngine();
+                    return true;
+                }
+            return false;
+        };
+        click (1, 85);
+        const auto lead = p->engine().getActiveFile();
+        if (! arrow (">") || p->engine().getPresetName() != "Glass"
+            || ! arrow ("<") || p->engine().getActiveFile() != lead || ! prev->isEnabled() || next->isEnabled()) return 229;
+        click (0, 85);
+        if (! arrow (">") || p->engine().getPresetName() != "Ember"
+            || ! arrow ("<") || prev->isEnabled() || ! next->isEnabled()) return 230;
+        if (! p->importPreset (lead)) return 231;
+        page.syncFromEngine();
+        if (! prev->isEnabled() || next->isEnabled() || ! save ("external-lead.png")) return 232;
+        std::puts ("PASS both Drift paths, bar in both directions and external same-name import");
+        page.setSize (1060, 567);
+        query ("AuroraLab");
+        auto* viewport = list->findParentComponentOfClass<juce::Viewport>();
+        if (! viewport || viewport->getHeight() != 17 * 25 || search->getWidth() < 450) return 235;
+        const auto playY = play->getBounds().getCentreY();
+        for (auto* b : { prev, next, lower, resetPitch, higher })
+            if (b->getBounds().getCentreY() != playY
+                || page.getComponentAt (b->getBounds().getCentre()) != b) return 236;
+        query ("AuroraLab Glass");
+        auto* locate = button ("Show loaded");
+        if (! locate || ! locate->isVisible() || page.getComponentAt (locate->getBounds().getCentre()) != locate) return 237;
+        const auto seq = p->lastImportSeq.load();
+        locate->onClick();
+        if (seq != p->lastImportSeq.load() || locate->isVisible() || ! search->getText().isEmpty()
+            || p->engine().getActiveFile() != lead) return 238;
+        query ("AuroraLab ZzzNothing");
+        if (! clear->isVisible() || expand->isVisible() || button ("Refresh library")->isVisible()
+            || button ("Import preset")->isVisible() || prev->isEnabled() || next->isEnabled()) return 239;
+        std::puts ("PASS menus, 17 rows, audition strip, locate without import and search miss");
+
+        // Simulate JUCE delivering search's pending focus-loss message after
+        // a row click. Route keys through the peer, never straight to the list.
+        {
+            juce::TabbedComponent tabs (juce::TabbedButtonBar::TabsAtTop);
+            tabs.setBounds (-30000, -30000, 1060, 600);
+            tabs.addToDesktop (juce::ComponentPeer::windowIsTemporary | juce::ComponentPeer::windowIgnoresMouseClicks);
+            juce::Component other;
+            tabs.addTab ("PRESETS", juce::Colours::black, &page, false);
+            tabs.addTab ("OSC", juce::Colours::black, &other, false);
+            tabs.setVisible (true);
+            auto pump = [] { juce::MessageManager::getInstance()->runDispatchLoopUntil (80); };
+            auto key = [&] (int code, int mods = 0) {
+                tabs.getPeer()->handleKeyPress (juce::KeyPress (code, mods, 0));
+                pump();
+            };
+            auto roundTrip = [&] {
+                tabs.setCurrentTabIndex (1);
+                pump();
+                tabs.setCurrentTabIndex (0);
+                pump();
+            };
+            pump();
+            search->grabKeyboardFocus();
+            query ("AuroraLab");
+            click (0, 85);
+            pump();
+            roundTrip();
+            if (! list->hasKeyboardFocus (false)) return 240;
+            key (juce::KeyPress::downKey);
+            if (p->engine().getPresetName() != "Bloom") return 241;
+            key ('F', juce::ModifierKeys::commandModifier);
+            if (! search->hasKeyboardFocus (true) || search->getHighlightedRegion().getLength() != 9) return 242;
+            key (juce::KeyPress::returnKey);
+            if (! list->hasKeyboardFocus (false) || p->engine().getPresetName() != first) return 243;
+            roundTrip();
+            key (juce::KeyPress::downKey);
+            if (p->engine().getPresetName() != "Bloom") return 244;
+            key ('F', juce::ModifierKeys::commandModifier);
+            key (juce::KeyPress::escapeKey);
+            if (! search->getText().isEmpty() || p->engine().getPresetName() != "Bloom") return 245;
+            tabs.clearTabs();
+            tabs.removeFromDesktop();
+        }
+        std::puts ("PASS first tab return, native find shortcut, Enter, arrows after repeat return, Escape");
         std::puts ("PASS style and folder navigation, recent order, favorites intersection, note release, held key and tab exit");
         std::puts ("PASS preset search, result stepping, favorites without loading, reload, reset and duplicate names");
         return 0;
