@@ -12,7 +12,7 @@
 <meta property="og:title" content="{{PRODUCT}} · 开源波表合成器">
 <meta property="og:description" content="三个波表振荡器，十种效果器，支持脚本和 AI 控制。">
 <meta property="og:url" content="{{SITE_URL}}/">
-<meta property="og:image" content="{{SITE_URL}}/assets/og.png?v=415release">
+<meta property="og:image" content="{{SITE_URL}}/assets/og.png?v=416release">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
@@ -205,8 +205,10 @@
       <p>{{FX_INSTALLER_NAME}}<br><code>{{FX_INSTALLER_SHA256}}</code></p>
     </details>
     <details id="release-notes"><summary data-zh="版本更新 · {{VERSION}}">Release notes · {{VERSION}}</summary>
-      <p data-zh="十种效果器的图线、拖动反馈和读数已更新。优化波表计算与采样预设加载，修复调制槽位、撤销顺序和 FX 旁通问题。">All ten effects have new displays, drag feedback and readouts. This release improves wavetable processing and preset loading, and fixes modulation recall, undo order and FX bypass.</p>
-      <p data-zh="Agent Bridge 加强了多实例识别。通过 Agent 切换 FX 旁通后，请等宿主处理变更再离线渲染。">Agent Bridge checks which instance you’re editing. After changing FX bypass through the Agent, let the host process the change before rendering offline.</p>
+      <p data-zh="修复了 Windows 10 LTSB 2016 上可能导致独立版启动或插件加载失败的问题。现在按需读取线程名，尚未在该系统真机验证。">Removed a dependency on GetThreadDescription that could block startup or plug-in loading on Windows 10 LTSB 2016. This fix has not yet been tested on a PC running LTSB 2016.</p>
+      <p data-zh="内置 AI 可撤销新增的调制连接，并跳过与后续手动修改冲突的部分。波表、采样和映射曲线仍无法完整恢复，编辑前请另存音色。">AI undo now handles new modulation links and skips changes that conflict with later manual edits. Save a copy first, as undo cannot fully restore wavetables, samples or remap curves.</p>
+      <p data-zh="聊天和音频服务的密钥分别绑定到服务地址。旧密钥若未记录来源，请确认地址后重新输入。">Chat and audio keys are now tied to their respective service addresses. If an older key has no recorded address, confirm the address and re-enter the key.</p>
+      <p data-zh="改善了外部 Agent 首次分析、FX 旁通同步和预设库刷新。独立版网格试听与导出现在使用相同的速度。">Improved the first analysis by external agents, FX bypass sync and preset browser refresh. In standalone mode, grid playback and export now use the same tempo.</p>
       <a href="{{RELEASE_URL}}" data-zh="完整更新日志 ↗">Full release notes ↗</a>
     </details>
     <details id="control"><summary data-zh="脚本与 AI 控制">Scripting and AI</summary>
