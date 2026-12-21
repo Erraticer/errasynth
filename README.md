@@ -181,11 +181,16 @@ binaries came from, not a later state of the tree. Per-release notes are in
 
 ## Contributing
 
-This repository is published so that anyone who receives a build can obtain the
-source it was made from. That is the whole promise: **pull requests are not
-accepted**, and issues are read but not answered on a schedule. Development
-happens here, in the open: the history you can read is the real one, including
-the commits where something was tried and taken back out again.
+**Pull requests are welcome.** Small fixes, tests, documentation and translations
+can go straight to a PR. For a new feature or a change to the sound engine,
+preset format or Agent interface, please [discuss the idea first](https://github.com/Erraticer/errasynth/issues/new/choose).
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for a first contribution, build checks
+and what to include in a review. You can also [report a bug](https://github.com/Erraticer/errasynth/issues/new?template=bug_report.yml)
+or [suggest a feature](https://github.com/Erraticer/errasynth/issues/new?template=feature_request.yml).
+
+欢迎提交 PR、报告问题和提出建议。中文和英文都可以。小修复可以直接提交，
+新功能或影响音色、预设兼容性、Agent 接口的改动，请先开 Issue 讨论。
 
 If you want ErraSynth to behave differently for yourself, fork it — the GPLv3
 grants you that right, and the section above tells you how to build it. If you

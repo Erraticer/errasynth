@@ -1,0 +1,27 @@
+name: "Feature request / 功能建议"
+description: "Describe a workflow you would like to improve. / 描述你想改善的使用体验。"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        English or Chinese is welcome. Please search existing issues first.
+        可用中文或英文填写。请先搜索已有建议，避免重复。
+  - type: textarea
+    id: workflow
+    attributes:
+      label: "What are you trying to do? / 想完成什么操作？"
+      description: "Describe the task and where you get stuck. / 说说你的使用场景和现在遇到的困难。"
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: "What would help? / 希望如何改善？"
+      description: "An example of the desired behaviour is enough. / 可以举例说明理想的操作或结果。"
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: "Other options or examples / 替代方案与参考（可选）"
+      description: "Describe your workaround or attach a sketch. Remove private data. / 可附目前的变通办法或草图，请移除私人信息。"
