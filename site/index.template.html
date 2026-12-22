@@ -205,10 +205,10 @@
       <p>{{FX_INSTALLER_NAME}}<br><code>{{FX_INSTALLER_SHA256}}</code></p>
     </details>
     <details id="release-notes"><summary data-zh="版本更新 · {{VERSION}}">Release notes · {{VERSION}}</summary>
-      <p data-zh="修复了 Windows 10 LTSB 2016 上可能导致独立版启动或插件加载失败的问题。现在按需读取线程名，尚未在该系统真机验证。">Removed a dependency on GetThreadDescription that could block startup or plug-in loading on Windows 10 LTSB 2016. This fix has not yet been tested on a PC running LTSB 2016.</p>
-      <p data-zh="内置 AI 可撤销新增的调制连接，并跳过与后续手动修改冲突的部分。波表、采样和映射曲线仍无法完整恢复，编辑前请另存音色。">AI undo now handles new modulation links and skips changes that conflict with later manual edits. Save a copy first, as undo cannot fully restore wavetables, samples or remap curves.</p>
-      <p data-zh="聊天和音频服务的密钥分别绑定到服务地址。旧密钥若未记录来源，请确认地址后重新输入。">Chat and audio keys are now tied to their respective service addresses. If an older key has no recorded address, confirm the address and re-enter the key.</p>
-      <p data-zh="改善了外部 Agent 首次分析、FX 旁通同步和预设库刷新。独立版网格试听与导出现在使用相同的速度。">Improved the first analysis by external agents, FX bypass sync and preset browser refresh. In standalone mode, grid playback and export now use the same tempo.</p>
+      <p data-zh="在 MODULES 打开 FAUST GUIDE，跟着示例制作自己的效果器。Windows 安装包已附带编译依赖，准备好 Node.js 18+ 和 npm 即可离线构建。">Open FAUST GUIDE in MODULES to build your own effects. The Windows installers include the compiler dependencies for offline use with Node.js 18+ and npm.</p>
+      <p data-zh="外部 Agent 可以调整模块机架，用正弦和噪声测量单个效果器。乐器版还可导出干湿对照音频。">External agents can edit the rack and measure a single effect with tone and noise. The instrument can also export dry and wet note previews.</p>
+      <p data-zh="请内置 AI 比较两种波表，先和原音对照试听，再决定是否应用。">Ask the built-in AI to compare two wavetable ideas. Audition them against the original before applying one.</p>
+      <p data-zh="改进了采样切换，修复了 MPE 主通道收到 CC123 后可能残留声音的问题。Windows 自动化也能正确关闭独立版。">Improved sample switching, fixed lingering notes after CC123 on an MPE master channel and corrected standalone shutdown under Windows automation.</p>
       <a href="{{RELEASE_URL}}" data-zh="完整更新日志 ↗">Full release notes ↗</a>
     </details>
     <details id="control"><summary data-zh="脚本与 AI 控制">Scripting and AI</summary>
