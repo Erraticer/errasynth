@@ -357,6 +357,8 @@ Source: "{#ReleaseDir}\VST\ErraSynth.dll"; DestDir: "{code:Vst2BaseDir}\ErraSynt
     Flags: ignoreversion; Check: WantVst2
 Source: "{#ReleaseDir}\VST\Modules\*"; DestDir: "{code:Vst2BaseDir}\ErraSynth\Modules"; \
     Flags: ignoreversion recursesubdirs createallsubdirs; Check: WantVst2
+Source: "{#ReleaseDir}\VST\ModuleKit\*"; DestDir: "{code:Vst2BaseDir}\ErraSynth\ModuleKit"; \
+    Flags: ignoreversion recursesubdirs createallsubdirs; Check: WantVst2
 
 ; The factory characters, for the same reason and into the same folder as the
 ; modules above: the plugin looks beside whichever binary was loaded, so the VST2

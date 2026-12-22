@@ -3,7 +3,7 @@
 // faust/tools/render_check.mjs —— 模块离线体检器（不需要 ErraSynth 宿主）
 //
 // 为什么要有它：
-//   `node build.mjs --check` 只证明"宿主**能加载**"（import 段干净、产物存在），
+//   `node build.mjs --check` 只检查导入符号和产物是否存在，
 //   不证明"行为**对**"。这个脚本用 @grame/faustwasm 的**离线处理器**在 node 里
 //   真跑音频，于是下面这些在提交前就能自动判掉：
 //     · 到底出不出声（编译通过但静音的模块很常见）
@@ -34,8 +34,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const FAUST_DIR = path.resolve(__dirname, '..');
-const SRC_DIR = path.join(FAUST_DIR, 'src');
-const OUT_DIR = path.join(FAUST_DIR, 'out');
+const SRC_DIR = process.env.ERRA_FAUST_JOB || path.join(FAUST_DIR, 'src');
 
 // 与 build.mjs 完全一致：同一套编译参数，体检的就是将要发布的那个形态
 const ARGS = '-I libraries/ -lang wasm-i -single -ftz 0';
@@ -186,9 +185,14 @@ async function inspect(name) {
     const chans = Math.max(1, meta.inputs);          // 1/1 或 2/2
     const ins = Array.from({ length: chans }, () => input);
     const res = p.render(ins, n);
-    let wet = Array.isArray(res) ? res[0] : res;
-    // 立体声模块：取两路中较大者做电平判定（幅度指标用左路即可）
-    return wet;
+    const channels = Array.isArray(res) ? res : [res];
+    if (channels.length !== meta.outputs || channels.length !== meta.inputs || ![1,2].includes(channels.length))
+      throw Error(name + ': expected 1/1 or 2/2 audio');
+    for (const [i, samples] of channels.entries()) {
+      if (samples.length !== n || !samples.every(Number.isFinite))
+        throw Error(name + ': invalid output on channel ' + (i+1));
+    }
+    return channels;
   };
 
   console.log(`\n== ${name} ==`);
@@ -210,14 +214,16 @@ async function inspect(name) {
   {
     const p = await newProc();
     setAll(p, opts.params);
-    y = render(p, input, N);
+    const channels = render(p, input, N);
+    y = channels[0];  // RMS, DC and the optional mono WAV use the left channel.
+    const maxPeak = Math.max(...channels.map(peak));
     const tail = y.subarray(N >> 1);                 // 后半段避开起始瞬态
     const tailIn = input.subarray(N >> 1);            // ★ 2026-11-15 修：这一行原来也写 rms(tail)，
     //   于是 "in rms" 和 "out rms" 永远打印同一个数，电平增益无从判断（lofi_tape 就是这样发现的）。
     console.log(`   出声(${src_desc})  in rms ${rms(tailIn).toFixed(4)} / peak ${peak(input).toFixed(4)}` +
       `  →  out rms ${rms(tail).toFixed(4)} / peak ${peak(y).toFixed(4)}`);
-    judge(peak(y) > 1e-4, `出声：peak ${peak(y).toExponential(2)} > 1e-4`);
-    judge(peak(y) <= 1.0001, `不削顶：peak ${peak(y).toFixed(4)} ≤ 1.0`);
+    judge(maxPeak > 1e-4, `出声：peak ${maxPeak.toExponential(2)} > 1e-4`);
+    judge(maxPeak <= 1.0001, `不削顶：peak ${maxPeak.toFixed(4)} ≤ 1.0`);
     // 直流只提示不判死：失真类模块把输入的低频残余按增益放大是正常的，拿它当 FAIL
     // 会像"劣质 RNG + 单点 Goertzel"一样制造假故障。
     // ★ 用**整段**均值，不用后半段 —— 粉噪的低频能量很强，半段均值会有可观的统计偏移
@@ -234,7 +240,7 @@ async function inspect(name) {
     if (findParam(pb, 'bypass')) {
       setAll(pb, { ...opts.params, bypass: 1 });
       const yb = render(pb, input, N);
-      const d = maxDiff(yb, input);
+      const d = Math.max(...yb.map(ch => maxDiff(ch, input)));
       judge(d === 0 || d < 1e-6, `bypass=1 真直通：max|out-in| = ${d.toExponential(2)}`);
     } else {
       console.log('   · 跳过 bypass（模块没声明该参数）');
@@ -247,14 +253,15 @@ async function inspect(name) {
     if (findParam(pm, 'mix')) {
       setAll(pm, { ...opts.params, mix: 0 });
       const ym = render(pm, input, N);
-      const d = maxDiff(ym, input);
+      const d = Math.max(...ym.map(ch => maxDiff(ch, input)));
       judge(d < 1e-6, `mix=0 全干：max|out-in| = ${d.toExponential(2)}`);
     }
     const pl = await newProc();
     if (findParam(pl, 'level')) {
       setAll(pl, { ...opts.params, level: 0 });
       const yl = render(pl, input, N);
-      judge(peak(yl) < 1e-6, `level=0 静音：peak = ${peak(yl).toExponential(2)}`);
+      const levelPeak = Math.max(...yl.map(peak));
+      judge(levelPeak < 1e-6, `level=0 静音：peak = ${levelPeak.toExponential(2)}`);
     }
     if (!findParam(pm, 'mix') && !findParam(pl, 'level')) console.log('   · 跳过 mix/level（模块没声明）');
   }

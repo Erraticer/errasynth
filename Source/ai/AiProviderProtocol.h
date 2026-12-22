@@ -2357,6 +2357,7 @@ struct UndoSnapshot
     Json params = Json::object();       // control name -> value
     Json connections = Json::array();   // the wiring, in slot order
     Json curves = Json::array();        // guard slot identity and later remap edits
+    std::vector<unsigned> routeGenerations; // compare at click, not after reconnect
     Json pattern;                       // the serialised note pattern, or null
 
     // Skin colour name -> "#aarrggbb", or empty when the reply was not read.
@@ -2774,6 +2775,30 @@ inline bool sameMatrix (const UndoSnapshot& a, const UndoSnapshot& b)
     return true;
 }
 
+// Manual changes between mutating tools become the next baseline. Keep a
+// group intact when a change could have reassigned a slot or a style key.
+inline void rebaseTurn (UndoSnapshot& start, const UndoSnapshot& previous, const UndoSnapshot& live)
+{
+    const bool matrix = ! sameMatrix (previous, live)
+                     || previous.routeGenerations != live.routeGenerations;
+    if (matrix)
+    {
+        start.connections = live.connections;
+        start.curves = live.curves;
+        start.routeGenerations = live.routeGenerations;
+    }
+    for (auto it = live.params.begin(); it != live.params.end(); ++it)
+        if ((matrix && isModulationParam (it.key())) || ! previous.params.count (it.key())
+            || previous.params.at (it.key()) != it.value())
+            start.params[it.key()] = it.value();
+    if (previous.pattern != live.pattern) start.pattern = live.pattern;
+    if (previous.skin != live.skin || previous.skinStyle != live.skinStyle)
+    {
+        start.skin = live.skin;
+        start.skinStyle = live.skinStyle;
+    }
+}
+
 // Only detach changed pairs. Retained routes can have custom remaps which
 // disconnecting and rebuilding the whole bank would silently discard.
 // Reconnecting needs a free slot at the original index and a default curve.
@@ -2839,7 +2864,8 @@ inline TurnUndo planTurnUndo (const UndoSnapshot& before, const UndoSnapshot& af
     bool matrix = false;
     if (! sameMatrix (before, after) && ! sameMatrix (before, now))
     {
-        matrix = sameMatrix (after, now) && planWiring (before, now, target, wiring);
+        matrix = after.routeGenerations == now.routeGenerations
+              && sameMatrix (after, now) && planWiring (before, now, target, wiring);
         if (! matrix)
         {
             result.skip ("matrix");

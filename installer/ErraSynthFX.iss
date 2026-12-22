@@ -180,6 +180,8 @@ Source: "{#ReleaseDir}\Standalone\ErraSynth FX.exe"; DestDir: "{app}"; \
 ; window can show a character (toggleMascot() has no FX guard).
 Source: "{#ReleaseDir}\Standalone\Modules\*"; DestDir: "{app}\Modules"; \
     Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#ReleaseDir}\Standalone\ModuleKit\*"; DestDir: "{app}\ModuleKit"; \
+    Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#ReleaseDir}\Standalone\mascots\*"; DestDir: "{app}\mascots"; \
     Flags: ignoreversion recursesubdirs createallsubdirs
 
@@ -203,6 +205,9 @@ Source: "{#ReleaseDir}\VST\ErraSynth FX.dll"; \
     Flags: ignoreversion; Check: WantVst2
 Source: "{#ReleaseDir}\VST\Modules\*"; \
     DestDir: "{code:Vst2BaseDir}\ErraSynth FX\Modules"; \
+    Flags: ignoreversion recursesubdirs createallsubdirs; Check: WantVst2
+Source: "{#ReleaseDir}\VST\ModuleKit\*"; \
+    DestDir: "{code:Vst2BaseDir}\ErraSynth FX\ModuleKit"; \
     Flags: ignoreversion recursesubdirs createallsubdirs; Check: WantVst2
 Source: "{#ReleaseDir}\VST\mascots\*"; \
     DestDir: "{code:Vst2BaseDir}\ErraSynth FX\mascots"; \

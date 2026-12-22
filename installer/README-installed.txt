@@ -4,6 +4,9 @@ ErraSynth - installed
 The installer has already put everything in place. There is nothing left to
 copy by hand - just restart your DAW and rescan plug-ins.
 
+Build your own effects using MODULES > FAUST GUIDE. Copy the entire
+ModuleKit folder to Documents before editing. Start with START_HERE.html.
+
 Agent Bridge
 ------------
 Optional setup task registers the ErraSynth skill in ~/.agents/skills/errasynth for the current user.
@@ -59,7 +62,7 @@ First launch creates your content folders automatically.
                             the preset name.
     Wavetables\             wavetables.
     Modules\                your own DSP effects, one <name>.wasm plus a
-                            same-named <name>.json beside it. Two factory
+                            same-named <name>.json beside it. Four factory
                             modules ship in a Modules\ folder next to the
                             plugin binary; a module of the same name here
                             takes precedence.

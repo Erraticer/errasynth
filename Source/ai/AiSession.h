@@ -46,6 +46,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <deque>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -89,12 +90,79 @@ inline juce::String envUtf8 (const char* name)
    #endif
 }
 
+// Local-only, immutable payloads. Copies of UndoStep share their storage.
+struct AssetState
+{
+    int revision = 0;
+    std::string data;
+    std::vector<float> pcm;
+    std::size_t bytes() const { return data.capacity() + pcm.capacity() * sizeof (float); }
+    bool same (const AssetState& s) const { return data == s.data && pcm == s.pcm; }
+};
+struct AssetEdit
+{
+    std::string instance, key;
+    std::shared_ptr<const AssetState> before, after;
+    int expected = 0;
+    Json controlsBefore, controlsAfter; // only the controls coupled to sample loading
+};
+struct TurnAssets
+{
+    static constexpr std::size_t limit = 8 * 1024 * 1024;
+    static constexpr const char* sampleKeys[] = { "sample_on", "sample_level", "sample_destination" };
+    bool sampleLoaded = false;
+    std::vector<AssetEdit> edits;
+    std::string unavailable;
+    std::size_t bytes() const
+    {
+        std::size_t n = 0;
+        for (const auto& e : edits) n += e.before->bytes() + e.after->bytes();
+        return n;
+    }
+    void record (const std::string& id, const std::string& key,
+                 std::shared_ptr<const AssetState> before, std::shared_ptr<const AssetState> after,
+                 Json loaderControls = {})
+    {
+        // A replacement between two loads starts a new sample group, even
+        // when the replacement left all three controls numerically unchanged.
+        if (key != "sample" || ! sampleLoaded) loaderControls = {};
+        for (auto it = edits.begin(); it != edits.end(); ++it)
+            if (it->key == key)
+            {
+                // Intervening manual edit: undo only back to that newer baseline.
+                if (before && it->instance == id && it->expected == before->revision
+                    && it->after->same (*before))
+                {
+                    before = it->before;
+                    loaderControls = it->controlsBefore;
+                }
+                edits.erase (it);
+                break;
+            }
+        if (key == "sample") sampleLoaded = true;
+        // Preserve zero-net changes until finishUndoStep can link revisions.
+        else if (before && after && before->revision == after->revision && before->same (*after)) return;
+        if (! before || ! after || bytes() + before->bytes() + after->bytes() > limit)
+        {
+            if (unavailable.find (key) == std::string::npos)
+                unavailable += (unavailable.empty() ? "" : ", ") + key;
+            return;
+        }
+        edits.push_back ({ id, key, before, after, after->revision, std::move (loaderControls), {} });
+    }
+};
+enum class AssetResult { restored, already, conflict, failed };
+
 // Keep both ends of the turn. A marker with a notice shields earlier
 // history when this turn cannot be undone.
 struct UndoStep
 {
     UndoSnapshot before, after;
-    std::string notice;
+    TurnAssets assets;
+    std::string notice, instance;
+    std::uint32_t generation = 0;
+    // After a verified command batch, only unfinished assets may be retried.
+    bool retryAssets = false;
     std::size_t controls = 0;
     std::size_t links = 0;
     std::size_t patterns = 0;
@@ -255,6 +323,13 @@ public:
         const juce::ScopedLock sl (undoLock_);
         undo_.push_back (std::move (step));
 
+        std::size_t total = 0;
+        for (const auto& s : undo_) total += s.assets.bytes();
+        while (total > 3 * TurnAssets::limit)
+        {
+            total -= undo_.front().assets.bytes();
+            undo_.pop_front();
+        }
         while ((int) undo_.size() > kMaxUndoSteps)
             undo_.pop_front();
     }
@@ -267,6 +342,38 @@ public:
 
         out = undo_.back();
         return true;
+    }
+
+    // A verified inverse edit may advance the engine revision. Only advance
+    // the preceding step when its recorded end really was our starting point.
+    // At turn completion the step has not been pushed, so include the top.
+    void restoredAsset (const AssetEdit& edit, int revision, bool pending = false)
+    {
+        const juce::ScopedLock sl (undoLock_);
+        if (undo_.empty()) return;
+        for (std::size_t i = undo_.size() - (pending ? 0 : 1); i > 0; --i)
+            for (auto& older : undo_[i - 1].assets.edits)
+                if (older.key == edit.key)
+                {
+                    if (older.instance == edit.instance && older.expected == edit.before->revision
+                        && older.after->same (*edit.before))
+                        older.expected = revision;
+                    return;
+                }
+    }
+
+    void keepPendingAssets (std::size_t completed, int rolledBackRevision = -1)
+    {
+        const juce::ScopedLock sl (undoLock_);
+        if (undo_.empty()) return;
+        auto& step = undo_.back();
+        auto& edits = step.assets.edits;
+        if (completed >= edits.size()) return;
+        if (rolledBackRevision >= 0 && edits[completed].key == "sample")
+            edits[completed].expected = rolledBackRevision;
+        edits.erase (edits.begin(), edits.begin() + completed);
+        step.retryAssets = true;
+        step.controls = step.links = step.colours = step.styles = step.patterns = 0;
     }
 
     void popUndo()

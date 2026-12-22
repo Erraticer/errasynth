@@ -848,6 +848,46 @@ class Client:
     def set_many(self, values: dict, *, strict: bool = False) -> dict:
         return self.batch_reply(values, strict=strict)["applied"]
 
+    def modules(self, action="list", *, instanceId=None, **fields):
+        """Operate on installed Faust effects. Never redirect a write to a replacement instance."""
+        required = {"list": set(), "load": {"key"}, "set": {"moduleId", "address", "value"},
+                    "move": {"moduleId", "position"}, "remove": {"moduleId"}}
+        if action == "measure":
+            probe = fields.get("input", "tone")
+            if probe not in ("tone", "noise", "note"):
+                raise ErraSynthError("Use input=tone, noise or note", "BAD_ARGUMENT")
+            optional = {"input", "wavDir"}
+            if probe == "note":
+                optional.update(("note", "velocityMidi"))
+            required[action] = {"moduleId"} | (fields.keys() & optional)
+            for key, low in (("note", 0), ("velocityMidi", 1)):
+                if key in fields and (type(fields[key]) is not int or not low <= fields[key] <= 127):
+                    raise ErraSynthError("Invalid " + key, "BAD_ARGUMENT")
+            if "wavDir" in fields and (not isinstance(fields["wavDir"], str) or not os.path.isabs(fields["wavDir"])):
+                raise ErraSynthError("Use an existing absolute wavDir", "BAD_ARGUMENT")
+        if not isinstance(action, str) or action not in required or set(fields) != required[action]:
+            raise ErraSynthError("Unexpected or missing fields for modules action", "BAD_ARGUMENT")
+        for key in ("moduleId", "position"):
+            if key in fields and (type(fields[key]) is not int or fields[key] < int(key == "position")):
+                raise ErraSynthError("Invalid " + key, "BAD_ARGUMENT")
+        for key in ("key", "address"):
+            if key in fields and (not isinstance(fields[key], str) or not fields[key]):
+                raise ErraSynthError("Expected nonempty " + key, "BAD_ARGUMENT")
+        if "value" in fields:
+            if type(fields["value"]) not in (int, float) or not -3.403e38 < fields["value"] < 3.403e38:
+                raise ErraSynthError("Expected a finite module value", "BAD_ARGUMENT")
+        hello = self.hello()
+        if not hello.get("capabilities", {}).get("moduleRack"):
+            raise ErraSynthError("This instance has no Agent module rack", "UNSUPPORTED")
+        if action == "measure" and not hello["capabilities"].get("moduleMeasure"):
+            raise ErraSynthError("Offline module measurement unavailable", "UNSUPPORTED")
+        if action != "list" and not instanceId:
+            raise ErraSynthError("List modules first and supply instanceId", "BAD_ARGUMENT")
+        target = hello.get("instanceId")
+        if not target or (instanceId is not None and target != instanceId):
+            raise ErraSynthError("List modules again on the intended instance", "STALE_INSTANCE")
+        return self.call(cmd="modules", action=action, expectedInstanceId=target, **fields)
+
     def performance(self, action="read"):
         if action not in ("read", "start", "stop"):
             raise ErraSynthError("Use start, read or stop", "BAD_ARGUMENT")

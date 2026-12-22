@@ -4,6 +4,9 @@
 安装程序已经把所有东西放到该放的位置了，不需要再手工拷贝任何文件 ——
 重启你的宿主（DAW）并重新扫描插件即可。
 
+制作自己的效果器请打开 MODULES > FAUST GUIDE。先把整个 ModuleKit 文件夹
+复制到文档目录，再打开 START_HERE.html 查看入门步骤。
+
 连接外部 Agent
 --------------
 安装时可勾选为当前用户注册 ErraSynth 技能，默认关闭。使用 ~/.agents/skills/errasynth。
@@ -56,7 +59,7 @@
                             并且会作为预设名的一部分显示。
     Wavetables\             波表。
     Modules\                你自己的 DSP 效果器，一个 <名字>.wasm 加一个
-                            同名的 <名字>.json 放在旁边。出厂自带两个模块，
+                            同名的 <名字>.json 放在旁边。出厂自带四个模块，
                             放在插件主程序旁边的 Modules\ 里；这里同名的
                             模块优先级更高。
     Agent\skills\           驱动内置 AI 的纯 .md 文件：你自己的技能和笔记。

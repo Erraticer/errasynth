@@ -1,28 +1,20 @@
-# ErraSynth wasm 模块 — 作者手册
+# ErraSynth Faust 效果器作者手册
 
-> 面向**只做模块**的工作区 / 人。看完这份就能从零写出一个能进 ErraSynth 的模块。
-> 宿主侧（C++ 怎么加载、内存怎么划、机架怎么增删）不在本文范围 —— 见
-> `Source/usermod/`（`user_module_host.h` 有全部注释）与 skill `wasm-dsp-module-host`。
->
-> 快速上手在 `README.md`；本文是完整手册，两者的结论如有出入以本文为准。
+## 先确认你正在编辑哪个文件
 
----
+| 任务 | 源文件 | 构建命令 | 成品 |
+|---|---|---|---|
+| 创建自己的效果器 | `work/my_drive.dsp` | `node module.mjs build my_drive` | 返回的 `folder`，每次生成新目录 |
+| 维护仓库出厂示例 | `src/color_machine.dsp` | `node build.mjs src/color_machine.dsp` | `out/color_machine/`，会更新原产物 |
 
-## 0. 一张图
+把整个 ModuleKit 复制到可写目录，保留与 `faust` 同级的 `Source`。按[快速开始](README.md)安装依赖。
+在 `faust` 下运行一次 `node module.mjs new my_drive`，打开返回的 **source** 文件。
+以后只需编辑它并执行表中第一行的构建命令。构建会自动检查宿主导入和离线渲染。
+在 MODULES → LOAD .WASM 选择返回的 **wasm**，保持同名 JSON 与它在同一目录。
+要长期使用，先把整个成品文件夹复制到内容目录的 Modules 下，再刷新列表并加载。
 
-```
-  faust/src/*.dsp  ──(node build.mjs)──>  faust/out/<name>/<name>.wasm + .json
-        ↑ 真源                                    │
-        │                                         │ 整个文件夹拷进
-   tools/render_check.mjs                         ▼
-   （离线行为体检，不需要宿主）       Modules/<name>/（factory 或 user）
-                                                  │
-                                    ErraSynth 运行时扫描并加载 → 挂进效果链
-```
-
-**模块是可执行内容，不是编译进二进制的代码。** 所以：
-- 你**不需要**编译整个插件（`faust/` 完全不在 CMake 目标里）。
-- 只要把模块文件夹放进模块目录，点一下 `REFRESH` 就能试听。
+外部 Agent 请先读 [AGENT.md](AGENT.md)。下文的 `src/` 和 `out/` 路径专用于出厂模块维护。
+自制效果器也须遵守第 3 节的宿主约束。
 
 ---
 
@@ -30,7 +22,7 @@
 
 | | |
 |---|---|
-| ✅ **需要** | `node`（≥18，在 `PATH` 上即可）。仅此而已。 |
+| ✅ **需要** | `node`（≥18，在 `PATH` 上即可）。另需 npm 安装编译依赖。 |
 | ⛔ **不需要** | 系统安装 Faust —— `@grame/faustwasm` 是编译成 wasm 的 Faust 编译器，跑在 node 里 |
 | ⛔ **不需要** | Visual Studio / CMake / 构建整个插件（`faust/` 不在编译目标里，没有构建树也能干活） |
 | 🔸 **只在试听时需要** | 一份已安装的 ErraSynth（standalone 或插件形态都行） |
@@ -38,7 +30,8 @@
 一次性准备：
 
 ```bash
-cd faust && npm install        # 装 @grame/faustwasm，只需一次（约几十 MB，进 node_modules，不入 git）
+cd faust
+npm ci --ignore-scripts --no-audit --no-fund  # 含 offline/ 的工具包可加 --offline
 ```
 
 > 依赖只声明在 `package.json`（`@grame/faustwasm ^0.18.5`）。**不要**手工改
@@ -48,11 +41,11 @@ cd faust && npm install        # 装 @grame/faustwasm，只需一次（约几十
 
 ## 2. 目录约定
 
-### 2.1 仓库内（源）
+### 2.1 出厂示例的源码与构建目录
 
 ```
 faust/
-├── src/*.dsp                ← 真源。改模块改这里
+├── src/*.dsp                ← 出厂示例源码
 ├── out/<name>/*.wasm        ┐ 编译产物，**进 git**（装机/打包不该要求目标机器有 node）
 ├── out/<name>/*.json        ┘ 元数据：宿主靠它才知道 DSP 状态区多大、有哪些参数
 ├── build.mjs                编译 + import 白名单闸门
@@ -75,13 +68,12 @@ out/color_machine/
 `src/foo.dsp` ⇄ `out/foo/foo.wasm` + `out/foo/foo.json`，**三者同名**。模块名会被用作参数地址前缀
 （`/foo/drive`），所以只能含 `[A-Za-z0-9_]`，且不能以数字开头（`build.mjs` 会自动替换）。
 
-仓库里现有两个模块，都能当范例（**从 `glitch_crush.dsp` 开始改最省事**，137 行、8 参数、带贴图和 3 个表头）：
-- `glitch_crush.dsp` —— **最小完整模板**：降采样 / 位压 / 折叠 / 卡顿保持，
-  8 个参数正好占满调制槽，自带 `.ui.json` 和 3 个表头（`fold` / `stut` / `out_lvl`）。
-- `color_machine.dsp` —— **音高 / 频谱类**范例：60 个半音带（C2–B6）的 vocoder 重合成，
-  把频谱吸附到选定音阶。**120 个表头**（60 带能量 + 60 音阶掩码）。7% 单核。
-  里面记着三个坑：`select2` 的参数顺序是反的、air 分频点必须等于最高带中心、
-  vocoder 电平要用 RMS 自适应跟输入；以及"加表头会把音频改掉"那两条（见 `UI_GUIDE.md §7.6`）。
+四个出厂示例均可在 `src/` 中查看，制作自己的作品时请使用新名字。
+
+- `glitch_crush.dsp` 演示降采样、折返失真与混合，参数为 crush、drive 和 mix。
+- `color_machine.dsp` 演示频带分析与按音阶重合成。
+- `duck_shape.dsp` 演示双声道处理、速度同步和节奏包络。
+- `lofi_tape.dsp` 演示磁带抖动、音色与噪声。
 
 ### 2.2 运行期（模块去哪）
 
@@ -251,29 +243,10 @@ UI 侧跟着这条走：卡片的旋钮格位按实际参数个数排（4 列一
 比报错更难查。所以这条是硬的。
 
 > ★ **槽的绑定顺序 = JSON `ui` 递归摊平顺序，而这个顺序不由你写代码的顺序决定。**
-> 实测 5/5 输出都是**按参数名字母序**。前三个模块已于 2026-10-24 移出仓库（记录保留），
-> 后两行是现役模块，可以直接翻 `faust/out/<name>/<name>.json` 核对：
+> 模块更新时请查看生成的 JSON，核对参数顺序。例如当前 glitch_crush 的顺序为
+> crush、drive、mix。color_machine 的前四个参数为 bypass、depth、eqFreq、eqQ。
 >
-> | 源码里写的 | JSON `ui` 实际输出（宿主就用这个顺序） |
-> |---|---|
-> | `root scale decay tone spread mix level bypass` | `bypass` `decay` `level` `mix` `root` `scale` `spread` `tone` |
-> | `drive tone level bypass` | `bypass` `drive` `level` `tone` |
-> | `rate depth q level bypass` | `bypass` `depth` `level` `q` `rate` |
-> | `air bypass key level mix scale smooth strength`（`color_machine`） | `air` `bypass` `key` `level` `mix` `scale` `smooth` `strength` |
-> | `bits bypass drive glitch level mix srr tone`（`glitch_crush`） | `bits` `bypass` `drive` `glitch` `level` `mix` `srr` `tone` |
->
-> 两个后果必须知道：
->
-> 1. **`bypass` 通常占掉第 1 个槽**（`b` 开头排最前）—— 一个开/关量白占一个调制位，
->    实际可用槽只剩 7 个。想避开只能把它改名到字母表末尾（`z_bypass`，难听但有效），
->    或者让宿主改成**跳过后再绑**（`UserParamInfo::is_bool` 现成，属宿主侧改动）。
->    ⚠ 但"第 1 槽"不是"bypass 的固有位置"：只要有一个**字母序更靠前**的参数名，
->    bypass 就会退到后面。例：`color_machine` 有 `air` ⇒ 槽位是
->    `param_1=air, param_2=bypass`；`glitch_crush` 有 `bits` ⇒
->    `param_1=bits, param_2=bypass`（两个都实测）。宿主找 bypass 用的是
->    `findBypassParameter()` —— 找**第一个 `is_bool` 的参数**（`UserModulesPage.h:1587`），
->    不认名字、也不认位置，所以不会把 `air` / `bits` 误当开关。
->    ⇒ 想让某个连续参数拿到 param_1，给它起个 `a`/`b` 开头且排在 `bypass` 前的名字即可。
+> 1. 如果 bypass 位于前八项中，也会占用一个调制槽。不要假定它总是第一项。
 > 2. **"把最想被调制的参数写在前面"做不到。** 想精确控制落位只能靠命名前缀，
 >    或者等宿主支持显式布局（当前没有此机制）。
 > 3. **后来加参数只能加到字母表末尾。** 槽号是 DAW 自动化轨道的锚：往字母序中间插
@@ -327,7 +300,9 @@ coef = 2.0 * ma.PI * fc / ma.SR;
 
 ---
 
-## 4. 从零写一个模块
+## 4. 维护仓库中的出厂示例
+
+推荐个人开发使用 [工作目录流程](README.md)。下列命令用于从仓库维护出厂示例，会写入 out。用户自选内容目录时，请相应调整复制位置。
 
 ```bash
 # 0. 在 faust/ 下
@@ -345,7 +320,7 @@ node tools/render_check.mjs my_thing
 
 # 4. 试听：拷进模块目录（整个文件夹）
 cp -r out/my_thing "$USERPROFILE/Documents/ErraSynth/Modules/"
-#    然后在 ErraSynth 的 MODULES 页点 REFRESH → 拖进链里
+#    然后在 ErraSynth 的 MODULES 页点 REFRESH → 从模块菜单选择并加载
 
 # 5. 交付前过一遍正式闸门
 node build.mjs --check
@@ -416,8 +391,7 @@ node tools/render_check.mjs --all
 基本不用。只有在要用**白名单外的数学函数**时才需要动 `Source/usermod/libm_shim.h`（那要重建整个插件）。
 
 **Q：模块能不能有状态（延迟线、混响尾巴）？**
-能。DSP 状态区大小由 JSON `size` 声明，宿主据此划分线性内存。每个通道一个 wasm 实例（`instances`），
-状态互不共享 —— **不要靠"实例间共享状态"实现立体声耦合**。
+能。DSP 状态区大小由 JSON `size` 声明，宿主据此划分线性内存。1/1 模块在各声道独立运行。要在左右声道间共享状态，请使用 2/2 立体声处理。
 
 **Q：为什么产物（.wasm）要进 git？**
 因为装机与打包**不该要求目标机器上有 node 和这套依赖**。产物很小（3–17 KB），变更不频繁。
@@ -435,7 +409,7 @@ node tools/render_check.mjs --all
 
 ---
 
-## 8. 交付清单
+## 8. 出厂模块提交清单
 
 1. `src/<name>.dsp` —— 带注释（尤其把踩过的坑写进注释，免得后人重踩）。
 2. `out/<name>/<name>.wasm` + `out/<name>/<name>.json` —— 重新编译过的，与源一致

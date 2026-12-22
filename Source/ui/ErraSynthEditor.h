@@ -701,6 +701,9 @@ namespace osui
         //  through the same clamping and off-screen fallback.
         void applyLayout();
 
+       #if JUCE_WINDOWS
+        void* standaloneOwner_ = nullptr;
+       #endif
         MascotBody* body_ = nullptr;    // owned by setContentOwned
     };
 

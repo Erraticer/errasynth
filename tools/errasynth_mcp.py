@@ -495,7 +495,7 @@ def _first_patch(client, hello):
     patch = {"target": "port:%d" % client.port, "preset": hello.get("preset"),
              "capabilities": {k: bool(caps.get(k)) for k in (
                  "saveSnapshot", "wavetableStatus", "wavetableSearch", "waveRank",
-                 "waveFrame", "waveFrameEndpoint", "frameBlend", "harmonics", "waveAudition", "lfoShape", "lfoShapes", "strictBatch", "isolatedAnalysis", "noteGrid", "callbackMeter")}}
+                 "waveFrame", "waveFrameEndpoint", "frameBlend", "harmonics", "waveAudition", "lfoShape", "lfoShapes", "strictBatch", "isolatedAnalysis", "noteGrid", "callbackMeter", "moduleRack", "moduleMeasure")}}
     patch["pluginKind"] = hello.get("pluginKind")
     for key in ("oscillators", "effectChain"):
         if key in caps:
@@ -573,7 +573,7 @@ def _discovery(cli=False, minimal=False):
         card = {"pluginKind": hello.get("pluginKind"), "port": item.port, "pid": item.pid, "preset": hello.get("preset", ""),
                 "version": hello.get("version", ""), "instanceId": hello.get("instanceId"),
                 "capabilities": {k: bool(hello.get("capabilities", {}).get(k))
-                                 for k in ("strictBatch", "callbackMeter", "waveRank", "waveFrame", "waveFrameEndpoint", "frameBlend",
+                                 for k in ("strictBatch", "callbackMeter", "moduleRack", "moduleMeasure", "waveRank", "waveFrame", "waveFrameEndpoint", "frameBlend",
                                            "waveAudition", "noteGrid", "saveSnapshot")},
                 "target": "port:%d" % item.port}
         if hello.get("code") == "TOO_MANY_CLIENTS":
@@ -695,6 +695,10 @@ def tool_get_status(args: dict) -> str:
         info["guide"]["batch"] = "Use set_parameters strict=true to preflight all controls and group undo."
     if caps.get("callbackMeter"):
         info["guide"]["performance"] = "Read by default. Pin port before start (resets) or stop."
+    if caps.get("moduleRack"):
+        info["guide"]["modules"] = "List installed Faust effects and rack first. Only load trusted keys on request. Set by moduleId and exact address. Offline instrument analysis excludes this rack."
+    if caps.get("moduleMeasure"):
+        info["guide"]["moduleMeasure"] = "modules action=measure moduleId=ID: tone for harmonics and gain, noise for bands, note for instrument. Optional wavDir for matched A/B. No other rack modules or modulation."
     if caps.get("frameBlend"):
         info["guide"]["motion"] += " Optional osc_1_frame_blend=1 for narrow sweeps with spectral_morph_type=0. Opposite phases can cancel."
     if caps.get("waveFrame"):
@@ -1284,6 +1288,18 @@ def tool_pattern(args: dict) -> str:
                              "BAD_ARGUMENT")
 
 
+def tool_modules(args):
+    opts = dict(args)
+    target = opts.pop("instance", None)
+    if opts.get("action", "list") != "list":
+        if not isinstance(target, str) or parse_instance_spec(target)[0] != "port":
+            raise osx.ErraSynthError("Pin instance='port:...' before targeting a module", "BAD_ARGUMENT")
+        session = _session_client.get()
+        if session is not None:
+            opts.setdefault("instanceId", session.expected_instance_id)
+    return _as_text(get_client(target).modules(**opts))
+
+
 def tool_performance(args):
     action = args.get("action", "read")
     if action not in ("start", "read", "stop"):
@@ -1708,6 +1724,24 @@ TOOLS = [
         "description": "Name of the currently loaded preset.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
         "handler": tool_get_preset_name,
+    },
+    {
+        "name": "modules",
+        "description": "List installed Faust effects and live user rack. With permission load a trusted key, set one native value, move or remove by moduleId. Pin port and instanceId except list (automatic in --session). With moduleMeasure, measure a moduleId offline at base values. No microphone or playback. Re-list after undo or reload. Rack edits do not prove audible change.",
+        "inputSchema": {"type": "object", "properties": {
+            "action": {"type": "string", "enum": ["list", "load", "set", "move", "remove", "measure"], "default": "list"},
+            "instanceId": {"type": "string", "description": "Copy from list for targeted MCP operations"},
+            "key": {"type": "string", "description": "load: exact available key, never a path"},
+            "moduleId": {"type": "integer", "minimum": 0, "description": "set/move/remove/measure: live ID, not slot"},
+            "input": {"type": "string", "enum": ["tone", "noise", "note"], "description": "measure: 2s stepped 250 Hz tone (default), noise, or isolated instrument note"},
+            "note": {"type": "integer", "minimum": 0, "maximum": 127, "description": "note input only, default 60"},
+            "velocityMidi": {"type": "integer", "minimum": 1, "maximum": 127, "description": "note input only, default 102"},
+            "wavDir": {"type": "string", "description": "measure: optional existing absolute output directory. Omit for metrics only."},
+            "address": {"type": "string", "description": "set: exact address from parameters"},
+            "value": {"type": "number", "description": "set: native units within min and max"},
+            "position": {"type": "integer", "minimum": 1, "maximum": 8, "description": "move: one-based"}
+        }, "additionalProperties": False},
+        "handler": tool_modules,
     },
     {
         "name": "performance",
@@ -2403,7 +2437,7 @@ for _tool in TOOLS:
 SOUND_TOOLS = (
     "list_instances", "get_status", "wavetable", "wave_frame", "lfo_shape", "list_parameters", "get_parameter", "readout",
     "set_parameters", "list_modulation_connections", "connect_modulation", "set_modulation",
-    "disconnect_modulation", "play_note", "all_notes_off", "analyze_preset", "export_result", "listen", "performance",
+    "disconnect_modulation", "play_note", "all_notes_off", "analyze_preset", "export_result", "listen", "performance", "modules",
     "save_preset", "import_preset", "pattern", "undo", "watch",
 )
 
@@ -2680,6 +2714,8 @@ def run_session(argv):
         _session_client.set(client)
         _instance_spec.set(spec)
         names = [name for name in SOUND_TOOLS if name not in ("listen", "list_instances")]
+        if not hello.get("capabilities", {}).get("moduleRack"):
+            names.remove("modules")
         effect = hello.get("capabilities", {}).get("oscillators") is False
         if effect:
             names = [name for name in names if name not in INSTRUMENT_TOOLS]
@@ -2700,6 +2736,8 @@ def run_session(argv):
                                    "readout": {"name": "effect_chain_order"}},
                           "compare": "Compare the same host loop with and without processing."}
                 result["pluginKind"] = "effect"
+            if "modules" in names:
+                result["read"]["modules"] = {"action": "list"}
             result["examples"] = _read_examples(hello.get("capabilities", {}))
             result["bridgeVersion"] = SERVER_VERSION
             result["version"] = hello.get("version")
@@ -2741,7 +2779,7 @@ def run_session(argv):
                 payload = json.loads(sys.stdin.read().lstrip("\ufeff"))
             elif len(options) == 2 and options[0] == "--file":
                 payload = json.loads(Path(options[1]).read_text(encoding="utf-8-sig"))
-            elif not options and name in ("performance", "get_status", "list_modulation_connections", "list_parameters", "wavetable"):
+            elif not options and name in ("modules", "performance", "get_status", "list_modulation_connections", "list_parameters", "wavetable"):
                 payload = {}
             else:
                 raise ValueError("supply TOOL --stdin or TOOL --file PATH with a JSON object")

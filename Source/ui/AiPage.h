@@ -23,6 +23,7 @@
 #include "NeuStyle.h"         // the transcript groove and the floating hint
 #include "UiSettings.h"
 #include "ProviderFields.h"
+#include "WaveCompareSession.h"
 
 #include <array>
 #include <atomic>
@@ -3136,6 +3137,7 @@ public:
         // ---- the undo bar ----
         // A notice shields earlier history when a turn has no restorable changes.
         addChildComponent (undoBar_);
+        undoBar_.setComponentID ("aiUndo");
         undoBar_.onClick = [this] { doUndo(); };
 
         // ---- new conversation ----
@@ -3143,6 +3145,24 @@ public:
         // about what you are typing. It asks twice: the conversation is kept on
         // disk, so nothing is destroyed, but the transcript on screen is the only
         // record of where you were in it.
+        addChildComponent (waves_.view);
+        waves_.view.onHeightChanged = [this]
+        {
+            waves_.view.setVisible (waves_.view.preferredHeight() > 0);
+            resized();
+        };
+        waves_.undoChanged = [this] { refreshUndoBar(); };
+        waves_.report = [this] (juce::String text) { push (AiLog::Kind::note, text); };
+       #if ! ERRA_FX_ONLY
+        addAndMakeVisible (waveExample_);
+        waveExample_.setComponentID ("waveExample");
+        waveExample_.setTooltip ("用两组固定谐波对比 OSC 1，无需连接模型。也可在对话中要求对比两版波表。");
+        waveExample_.onClick = [this]
+        {
+            if (! stopping_ && ! isThreadRunning())
+                openComparison (WaveProposal::example());
+        };
+       #endif
         addAndMakeVisible (newChat_);
         newChat_.setTooltip ("Start a new conversation; this one is kept on disk");
         newChat_.onClick = [this] { startNewConversation(); };
@@ -3258,6 +3278,11 @@ public:
         audioFields_.show (kOffText);
     }
 
+    void visibilityChanged() override
+    {
+        if (! isShowing()) waves_.stopListening();
+    }
+
     ~AiPage() override
     {
         // Order is the whole fix here, and it is worth stating as a rule because
@@ -3277,6 +3302,10 @@ public:
         //      on a question nobody can answer any more.
         //   3. only then wait.
         ERRA_TRACE ("  ~AiPage enter");
+        stopTimer();
+        waves_.view.onHeightChanged = nullptr;
+        waves_.close();
+        waveOrigin_.reset();
 
         // As early as it can be set, and earlier than stopThread would set it.
         // The flag is what the tool loop reads between two tools, so every step
@@ -3392,7 +3421,6 @@ public:
         if (server_.releaseHeldNotes() > 0)
             ERRA_TRACE ("  ~AiPage released notes the page was still holding");
 
-        stopTimer();
         ERRA_TRACE ("  ~AiPage exit");
     }
 
@@ -3417,6 +3445,7 @@ public:
    #if JUCE_WINDOWS
     void openAgent()
     {
+        waves_.stopListening();
         if (! external_)
         {
             external_ = std::make_unique<AgentPanel> (&server_);
@@ -4016,6 +4045,7 @@ public:
     // stream makes that read return at once.
     void stopWork()
     {
+        waveOrigin_.reset();
         signalThreadShouldExit();
         chatProvider_.abort();
 
@@ -4053,6 +4083,7 @@ public:
         applySendSkin (on);
         send_.setEnabled (true);
         undoBar_.setEnabled (! on);
+        waveExample_.setEnabled (! on);
     }
 
     // SEND is this page's primary action, and it was drawn exactly like SAVE,
@@ -4396,9 +4427,19 @@ public:
         // rather than up with the connection settings.
         newChat_.setBounds (inputRow.removeFromLeft (52));
         inputRow.removeFromLeft (osui::metrics::kGapRow);
+        if (waveExample_.isVisible())
+        {
+            waveExample_.setBounds (inputRow.removeFromLeft (84));
+            inputRow.removeFromLeft (osui::metrics::kGapRow);
+        }
         input_.setBounds (inputRow);
 
         r.removeFromBottom (osui::metrics::kGap);
+        if (const int h = waves_.view.preferredHeight(); h > 0)
+        {
+            waves_.view.setBounds (r.removeFromBottom (h));
+            r.removeFromBottom (osui::metrics::kGapChip);
+        }
         log_.setBounds (r);
 
         // Last, so the rectangle published is the one this pass just laid out.
@@ -4511,20 +4552,40 @@ private:
     // keyboard for the rest of that window's life.
     Json toolsForRequest() const
     {
-        if (UiSettings::get().aiAudition())
-            return tools_;
-
+        const bool audition = UiSettings::get().aiAudition();
         Json kept = Json::array();
         for (const auto& t : tools_)
-            if (! isAuditionTool (t["function"].value ("name", std::string())))
+        {
+            const auto name = t["function"].value ("name", std::string());
+            if (waveTurn_ ? WaveProposal::allowedTool (name)
+                          : (name != "wave_compare" && (audition || ! isAuditionTool (name))))
                 kept.push_back (t);
+        }
 
         return kept;
     }
 
     void buildTools()
     {
+        const Json waveRow {
+            { "type", "object" },
+            { "properties", Json {
+                { "name", pStr ("Short descriptive name") },
+                { "change", pStr ("One short line describing the actual partials") },
+                { "listenFor", pStr ("A brief listening cue, not a claim about the result") },
+                { "harmonics", Json { { "type", "array" }, { "items", Json { { "type", "number" } } },
+                    { "description", "1-128 amplitudes in [-1,1] from fundamental up. At least one nonzero." } } }
+            } },
+            { "required", Json::array ({ "name", "change", "listenFor", "harmonics" }) }
+        };
         tools_ = Json::array ({
+            tool ("wave_compare", "Only for an explicit request to compare wavetables. Propose exactly two "
+                  "distinct harmonic recipes for one oscillator, then stop. Never plays or applies. "
+                  "The user chooses whether to listen and apply.",
+                  Json { { "slot", Json { { "type", "integer" }, { "description", "OSC 1 = 0, OSC 2 = 1, OSC 3 = 2" } } },
+                         { "candidates", Json { { "type", "array" }, { "items", waveRow },
+                                                { "minItems", 2 }, { "maxItems", 2 } } } },
+                  Json { "slot", "candidates" }),
             tool ("list", "List controls matching a prefix, with min/max, units, enum labels "
                           "and the current value. An empty prefix lists everything. A control "
                           "that names a frequency (every cutoff, the filter/eq/phaser/flanger "
@@ -4928,6 +4989,7 @@ private:
             {
                 const auto& c = out.curves.at (i);
                 const auto& link = mod.at ("connections").at (i);
+                out.routeGenerations.push_back (processor_.routeGeneration (c.at ("slot").get<int>()));
                 if (c.at ("slot") != link.at ("index").get<int>() + 1
                     || c.at ("source") != link.at ("source")
                     || c.at ("destination") != link.at ("destination")
@@ -4974,6 +5036,9 @@ private:
     {
         pending_ = osai::UndoSnapshot();
         pendingPartial_ = false;
+        pendingAssets_ = {};
+        pendingGeneration_ = session_.generation();
+        lastTool_ = {};
         havePending_ = true;  // Never rebase on a later tool if the first read fails.
         if (! takeSnapshot (pending_))
             pending_ = {};
@@ -4992,17 +5057,69 @@ private:
         havePending_ = false;
 
         osai::UndoStep step;
-        if (pending_.params.empty() || ! takeSnapshot (step.after))
+        if (pendingGeneration_ != session_.generation()) return;
+        step.instance = server_.instanceId().toStdString();
+        step.generation = pendingGeneration_;
+        // The editor may already be joining this worker. Never dispatch a
+        // final read on exit, or include hand edits made after the last tool.
+        if (pending_.params.empty() || lastTool_.params.empty())
+        {
+            pendingAssets_ = {};
             step.notice = "Undo unavailable. Could not read the full turn.";
+        }
         else
         {
+            step.after = std::move (lastTool_);
+            step.assets = std::move (pendingAssets_);
+            // Move the three sample controls out of the scalar plan even
+            // when the PCM was over budget or the zone map was unsupported.
+            if (step.assets.sampleLoaded)
+                for (const char* key : osai::TurnAssets::sampleKeys)
+                {
+                    if (! pending_.params.count (key) || ! step.after.params.count (key)) continue;
+                    for (auto& edit : step.assets.edits)
+                        if (edit.key == "sample")
+                        {
+                            if (! edit.controlsBefore.count (key))
+                                edit.controlsBefore[key] = pending_.params.at (key);
+                            edit.controlsAfter[key] = step.after.params.at (key);
+                        }
+                    pending_.params[key] = step.after.params.at (key);
+                }
+            // Newly connected routes disappear when undo disconnects them.
+            // Do not subsequently write their curves into a recycled slot.
+            auto& edits = step.assets.edits;
+            edits.erase (std::remove_if (edits.begin(), edits.end(), [&] (const auto& e)
+            {
+                // Consecutive AI writes A -> B -> A can bump a render
+                // counter even though there is nothing to undo this turn.
+                // record() breaks the chain at any intervening edit.
+                if (e.before->same (*e.after) && e.controlsBefore == e.controlsAfter)
+                {
+                    session_.restoredAsset (e, e.expected, true);
+                    return true;
+                }
+                if (e.key.find ("curve ") != 0) return false;
+                const auto original = Json::parse (e.before->data);
+                const auto sameRoute = [&] (const Json& curve)
+                {
+                    return original.at ("slot") == curve.at ("slot")
+                        && original.at ("source") == curve.at ("source")
+                        && original.at ("destination") == curve.at ("destination");
+                };
+                return std::none_of (pending_.curves.begin(), pending_.curves.end(), sameRoute)
+                    || std::none_of (step.after.curves.begin(), step.after.curves.end(), sameRoute);
+            }), edits.end());
             const auto undo = osai::planTurnUndo (pending_, step.after, step.after);
             const auto& plan = undo.plan;
-            step.partial = pendingPartial_ || ! undo.skipped.empty();
-            if (plan.empty())
+            step.partial = pendingPartial_ || ! undo.skipped.empty() || ! step.assets.unavailable.empty();
+            if (plan.empty() && step.assets.edits.empty())
             {
                 if (! step.partial) return;
-                step.notice = undo.skipped.empty()
+                step.assets.edits.clear();
+                step.notice = ! step.assets.unavailable.empty()
+                    ? "No safe snapshot for " + step.assets.unavailable + "."
+                    : undo.skipped.empty()
                     ? "Undo unavailable for asset, curve or skin selection changes."
                     : "Undo unavailable for this matrix layout or remap.";
             }
@@ -5016,6 +5133,7 @@ private:
                 step.styles = plan.styles;
             }
         }
+        if (step.generation != session_.generation()) return;
         if (! step.notice.empty())
             push (AiLog::Kind::note, juce::String (step.notice));
         session_.pushUndo (std::move (step));
@@ -5038,6 +5156,13 @@ private:
                     : osai::undoLabel (top.controls, top.links, top.partial,
                                        top.patterns, top.colours, top.styles);
 
+        if (top.notice.empty() && ! top.assets.edits.empty())
+        {
+            if (label.empty()) label = top.partial ? "undo (partial): " : "undo: ";
+            else label += ", ";
+            for (std::size_t i = 0; i < top.assets.edits.size(); ++i)
+                label += (i ? ", " : "") + top.assets.edits[i].key;
+        }
         undoBar_.setTooltip (! top.notice.empty()
             ? "Dismiss this notice without changing anything."
             : "Restore this turn where safe. Later edits are kept.");
@@ -5054,6 +5179,7 @@ private:
     void doUndo()
     {
         if (isThreadRunning() || stopping_ || ! undoBar_.isEnabled()) return;
+        waves_.stopListening();
         // Held across the whole thing, so a step cannot be pushed underneath the
         // one being read. It costs the worker nothing: the bar is disabled while
         // it runs, so there is no turn in flight to push one.
@@ -5063,6 +5189,11 @@ private:
         if (! session_.peekUndo (top))
             return;
 
+        if (top.instance != server_.instanceId().toStdString() || top.generation != session_.generation())
+        {
+            push (AiLog::Kind::error, "Undo refused. This step belongs to another instance or project.");
+            return;
+        }
         if (! top.notice.empty())
         {
             session_.popUndo();
@@ -5072,14 +5203,15 @@ private:
         }
 
         osai::UndoSnapshot now;
-        if (! takeSnapshot (now))
+        if (! top.retryAssets && ! takeSnapshot (now))
         {
             push (AiLog::Kind::error,
                   "could not read the current state, so nothing was undone");
             return;
         }
 
-        const auto undo = osai::planTurnUndo (top.before, top.after, now);
+        auto undo = top.retryAssets ? osai::TurnUndo()
+                                    : osai::planTurnUndo (top.before, top.after, now);
         const auto& plan = undo.plan;
         // Stop at the first refusal. A batch can succeed at the protocol
         // level while reporting individual failures. Keep the step until
@@ -5117,19 +5249,45 @@ private:
             return;
         }
 
+        std::string assets;
+        for (std::size_t i = 0; i < top.assets.edits.size(); ++i)
+        {
+            const auto& e = top.assets.edits[i];
+            int revision = -1;
+            const auto status = server_.restoreAiAsset (e, revision);
+            waves_.undoResult (e, status);
+            if (status == osai::AssetResult::failed)
+            {
+                if (! undo.skipped.empty())
+                    push (AiLog::Kind::error, "Undo skipped to protect edits: " + juce::String (undo.skipped));
+                session_.keepPendingAssets (i, revision);
+                refreshUndoBar();
+                push (AiLog::Kind::error, "Undo stopped at " + juce::String (e.key)
+                    + ". Earlier changes may have been restored. Check and retry.");
+                return;
+            }
+            if (status == osai::AssetResult::conflict) undo.skip (e.key);
+            if (status == osai::AssetResult::restored)
+            {
+                session_.restoredAsset (e, revision);
+                if (! assets.empty() || ! plan.empty()) assets += ", ";
+                assets += e.key;
+            }
+        }
+        if (! top.assets.unavailable.empty()) undo.skip (top.assets.unavailable);
         session_.popUndo();
-        if (! plan.empty())
+        if (! plan.empty() || ! assets.empty())
             push (AiLog::Kind::note,
                   juce::String (undo.skipped.empty() && ! top.partial ? "undone: " : "partly undone: ")
                   + juce::String (osai::undoCounts (plan.controls, plan.links, plan.patterns,
-                                                    plan.colours, plan.styles)));
+                                                    plan.colours, plan.styles) + assets));
         else if (undo.skipped.empty())
             push (AiLog::Kind::note, "Already restored. Nothing changed.");
 
         if (! undo.skipped.empty())
             push (AiLog::Kind::error, "Undo skipped to protect edits: " + juce::String (undo.skipped));
         if (top.partial)
-            push (AiLog::Kind::note, "Undo does not restore assets, remap curves or the skin selection.");
+            push (AiLog::Kind::note, "Some assets, routing or the skin selection could not be restored.");
 
         // Safely called with the lock held above: it is recursive, and it takes
         // it again only to read one string under the same guard.
@@ -5138,9 +5296,15 @@ private:
 
     // ---- conversation ------------------------------------------------------
 
+    void openComparison (WaveProposal proposal)
+    {
+        if (settingsOpen_) applySettingsFold (false);
+        waves_.open (std::move (proposal));
+    }
+
     void send()
     {
-        if (isThreadRunning())
+        if (stopping_ || isThreadRunning())
         {
             // The button is showing STOP in this state, so this is only reached
             // by the env hook or a race - but it stays a no-op rather than a
@@ -5159,6 +5323,13 @@ private:
             presets_.setNote (why, true);
             return; // Keep the draft.
         }
+        waves_.close();
+        turnWaves_.reset();
+        waveOrigin_.reset();
+       #if ! ERRA_FX_ONLY
+        waveTurn_ = WaveProposal::requested (text);
+        if (waveTurn_) waveOrigin_ = waves_.origin();
+       #endif
         input_.clear();
 
         // Publish both rows together. The worker never re-reads a key or
@@ -5198,7 +5369,13 @@ private:
         push (AiLog::Kind::you, text);
         setStatus ("thinking...");
         setStopping (true);
-        startThread();
+        if (! startThread())
+        {
+            waveOrigin_.reset();
+            setStopping (false);
+            setStatus ("idle");
+            push (AiLog::Kind::error, "Could not start the chat worker. Please retry.");
+        }
     }
 
     void run() override
@@ -5242,11 +5419,19 @@ private:
                 // The widget half goes to the message thread, which is where
                 // every widget lives - and is what the old direct call got away
                 // with only because it so rarely ran.
+                if (page.threadShouldExit()) page.turnWaves_.reset();
                 juce::MessageManager::callAsync (
-                    [safe = juce::Component::SafePointer<AiPage> (&page)]
+                    [safe = juce::Component::SafePointer<AiPage> (&page),
+                     proposal = std::move (page.turnWaves_)] () mutable
                     {
-                        if (safe != nullptr)
-                            safe->setStopping (false);
+                        if (safe == nullptr) return;
+                        safe->setStopping (false);
+                        const auto origin = std::exchange (safe->waveOrigin_, std::nullopt);
+                        if (! proposal || ! origin) return;
+                        if (*origin == safe->waves_.origin())
+                            safe->openComparison (std::move (*proposal));
+                        else
+                            safe->push (AiLog::Kind::note, "音色已切换，请重新请求波表对比。");
                     });
             }
         } onExit { *this };
@@ -5305,6 +5490,14 @@ private:
                         stored["content"] = "";
                     appendConvo (withThinking (std::move (stored)));
                     runToolCalls (message["tool_calls"]);
+                    if (turnWaves_ && ! threadShouldExit())
+                    {
+                        const std::string text = "准备两版波表供比较。点击应用后才会修改音色。";
+                        appendConvo (Json { { "role", "assistant" }, { "content", text } });
+                        push (AiLog::Kind::ai, juce::String (text));
+                        setStatus ("idle");
+                        return;
+                    }
                     continue;
                 }
 
@@ -5357,6 +5550,50 @@ private:
         // function, because two of the four exits are `return`s above this line.
     }
 
+    void prepareWrite()
+    {
+        if (! havePending_) beginUndoStep();
+        else if (! lastTool_.params.empty() && ! pending_.params.empty())
+        {
+            osai::UndoSnapshot live;
+            if (! takeSnapshot (live)) pending_ = {};
+            else
+            {
+                // A hand edit to one of the loader controls also protects the
+                // PCM, including when another tool follows before the click.
+                if (pendingAssets_.sampleLoaded)
+                    for (const char* key : osai::TurnAssets::sampleKeys)
+                        if (lastTool_.params.count (key) && live.params.count (key)
+                            && lastTool_.params.at (key) != live.params.at (key))
+                        {
+                            pendingAssets_.record ({}, "sample", {}, {});
+                            break;
+                        }
+                osai::rebaseTurn (pending_, lastTool_, live);
+            }
+        }
+        // Invalidate the previous receipt before starting another write.
+        lastTool_ = {};
+    }
+
+    void completeWrite()
+    {
+        osai::UndoSnapshot settled;
+        if (! pending_.params.empty() && takeSnapshot (settled))
+            lastTool_ = std::move (settled);
+        else
+            pending_ = {};
+    }
+
+    bool landGeneratedSample (const juce::File& file, const juce::String& name)
+    {
+        return server_.landAiSample (pendingAssets_, file, name, [this] (bool before)
+        {
+            if (before) prepareWrite();
+            else completeWrite();
+        }, generationStamp_);
+    }
+
     void runToolCalls (const Json& calls)
     {
         if (! calls.is_array())
@@ -5395,22 +5632,34 @@ private:
                     ? args.at ("op").get<std::string>() : "get";
             const bool readCurve = name == "mod_curve" && (op == "get" || op == "list"
                                                         || op == "samples" || op == "probe");
-            if (! readCurve && osai::toolMutates (name) && ! havePending_)
-                beginUndoStep();
-            if (! readCurve && osai::toolLeavesTrace (name))
-                pendingPartial_ = true;
+            // Gate again at dispatch. Providers can emit unadvertised calls
+            // or append more calls in the same round after a proposal.
+            const bool blocked = turnWaves_.has_value()
+                || (waveTurn_ ? ! WaveProposal::allowedTool (name) : name == "wave_compare");
+            const bool writes = ! blocked && name != "wave_compare" && ! readCurve
+                                && name != "generate_sample" && osai::toolMutates (name);
+            if (writes) prepareWrite();
 
-            pushToolStart (juce::String (name), juce::String (args.dump()));
+            pushToolStart (juce::String (name), name == "wave_compare" ? juce::String() : juce::String (args.dump()));
 
             Json result;
             const double startedAt = juce::Time::getMillisecondCounterHiRes();
             try
             {
+                if (blocked) throw std::runtime_error ("Tool unavailable in this turn. No change was made.");
                 result = Json::parse (executeTool (name, args).toStdString());
             }
             catch (const std::exception& e)
             {
                 result = Json { { "error", e.what() } };
+            }
+
+            if (writes && ! pending_.params.empty())
+            {
+                completeWrite();
+                if (name != "library_wavetable_load" && name != "mod_curve" && osai::toolLeavesTrace (name)
+                    && result.is_object() && result.value ("ok", false))
+                    pendingPartial_ = true;
             }
 
             // The result is settled before anything looks at it, and the one
@@ -5479,6 +5728,8 @@ private:
 
     juce::String describeResult (const std::string& tool, const Json& result) const
     {
+        if (tool == "wave_compare" && result.is_object() && result.value ("queued", false))
+            return "已提出两版波表";
         if (hasKey (result, "error"))
         {
             // The reason is what lets the model correct itself - "unknown
@@ -5618,6 +5869,16 @@ private:
         // in flight when the switch was flipped still carries the four names, and
         // "the switch is off" has to be true of the note that was already on the
         // wire. Refused in words, so the model stops instead of retrying.
+        if (name == "wave_compare")
+        {
+            if (! waveTurn_ || turnWaves_)
+                throw std::runtime_error ("An explicit wavetable comparison request is required.");
+            turnWaves_ = WaveProposal::parse (args);
+            if (! turnWaves_)
+                throw std::runtime_error ("Expected slot 0..2 and two distinct candidates with name, change, "
+                                          "listenFor and 1..128 harmonic amplitudes in [-1,1].");
+            return R"({"ok":true,"queued":true,"applied":false})";
+        }
         if (isAuditionTool (name) && ! UiSettings::get().aiAudition())
             throw std::runtime_error ("audition is switched off in SETTINGS: the AI may not play "
                                       "the keyboard. Do not try again; describe the sound instead, "
@@ -6031,6 +6292,10 @@ private:
             const juce::String genName = opt ("name")
                                              ? juce::String (args["name"].get<std::string>())
                                              : juce::String();
+            generationStamp_ = server_.aiSampleStamp();
+            const juce::ScopeGuard clearStamp { [this] { generationStamp_ = Json(); } };
+            if (generationStamp_.is_null())
+                return R"({"error":"Sample is busy. No audio was requested."})";
             return askToGenerate (prompt, seconds, genName);
         }
         else
@@ -6038,6 +6303,10 @@ private:
             throw std::runtime_error ("unknown tool " + name);
         }
 
+        const auto op = req.value ("op", std::string ("get"));
+        if (havePending_ && (name == "library_wavetable_load"
+            || (name == "mod_curve" && (op == "set" || op == "reset" || op == "preset" || op == "flip"))))
+            return server_.editAiAsset (pendingAssets_, req);
         return server_.dispatchLocal (Json (req).dump());
     }
 
@@ -6238,83 +6507,10 @@ private:
             return e;
         }
 
-        // Into the sample slot, on the message thread.
-        //
-        // The verdict travels in a shared block instead of by reference, and the
-        // page is reached through a SafePointer instead of through `this`. Both
-        // halves are the same lesson as the connection test above: a call that
-        // has already been posted keeps running after the thread that posted it
-        // is gone, so everything it can still touch has to be owned by the call
-        // itself. This line used to capture `this`, `&r`, `&stem` and two stack
-        // atomics, which meant closing the window during a generation turn read
-        // a destroyed page and a destroyed FxBridge::Result - the crash that
-        // showed up as "close the window while it is still working and it dies".
-        //
-        // `done` is set on every path, including "the page is gone", because the
-        // wait below has to be able to tell "never landed" from "still landing".
-        // It could not before: a stopped turn broke out of the loop with `done`
-        // still false, `failed` still 0, and answered `ok: true` about a clip
-        // that is not in the sample slot - so the next measure came back silent
-        // with nothing to explain it.
-        struct Landing
-        {
-            std::atomic<bool> done { false };
-            std::atomic<bool> failed { false };
-            juce::String why;
-        };
-
-        auto landing = std::make_shared<Landing>();
-
-        juce::MessageManager::callAsync (
-            [safe = juce::Component::SafePointer<AiPage> (this),
-             landing, file = r.file, name = stem]
-            {
-                if (safe == nullptr)
-                {
-                    // Closed mid-turn. The conversation outlives the page now, so
-                    // this is an ordinary outcome that has to be reported rather
-                    // than a reason to keep a dead pointer alive.
-                    landing->why = "the window closed before the clip could reach the sample slot";
-                    landing->done.store (true);
-                    return;
-                }
-
-                landing->failed.store (
-                    safe->processor_.loadSampleFile (file, name).isNotEmpty());
-                landing->done.store (true);
-            });
-
-        for (int i = 0; i < 600 && ! landing->done.load() && ! threadShouldExit(); ++i)
-            juce::Thread::sleep (50);
-
         Json b;
-
-        if (! landing->done.load())
+        if (! landGeneratedSample (r.file, stem))
         {
-            // Either the turn is being stopped or the message thread is wedged.
-            // Both mean the clip never reached the slot, and claiming otherwise
-            // hands the model a sample that is not loaded. `why` is not read
-            // here on purpose: the callback may still be running, and the one
-            // field only the callback writes has no business being touched
-            // before the flag that publishes it says it is written.
-            b["error"] = "the clip was generated but the sample slot never answered";
-            b["file"] = r.file.getFullPathName().toStdString();
-            return b;
-        }
-
-        if (landing->failed.load())
-        {
-            b["error"] = "the clip was generated but could not be loaded into the sample slot";
-            b["file"] = r.file.getFullPathName().toStdString();
-            return b;
-        }
-
-        // Done, not failed, and still a reason: the window closed between the
-        // clip arriving and the slot confirming it. Read after `done`, which is
-        // what orders the lambda's write before this read.
-        if (landing->why.isNotEmpty())
-        {
-            b["error"] = landing->why.toStdString();
+            b["error"] = "Generated file kept. Sample changed, was busy or could not be loaded.";
             b["file"] = r.file.getFullPathName().toStdString();
             return b;
         }
@@ -6627,6 +6823,11 @@ private:
             s += index + "\n";
 
         s += liveState();
+        if (waveTurn_)
+            s += "\nFor this turn, only if the user explicitly asks to compare wavetables, call "
+                 "wave_compare once with two different harmonic recipes for the requested OSC. "
+                 "Use short labels and listening cues in the user's language. Stop after the call. "
+                 "The user alone decides to play or apply a candidate. Do not edit the patch.\n";
 
         // The switch takes the four tools out of the request; this sentence is
         // what keeps the howto pages - which tell the model to audition, because
@@ -6802,6 +7003,8 @@ private:
         // new session out immediately, and bumps the generation - which is the
         // signal the timer rebuilds the transcript on. Nothing else has to know
         // that a new conversation happened.
+        waves_.close();
+        waveOrigin_.reset();
         session_.startNew();
         setStatus ("idle");
     }
@@ -6994,7 +7197,7 @@ private:
                     const juce::String name (fn.value ("name", std::string()));
                     const juce::String args (fn.value ("arguments", std::string()));
 
-                    pushToolStart (name, args);
+                    pushToolStart (name, name == "wave_compare" ? juce::String() : args);
 
                     // The reply that belongs to this call, looked up by id rather
                     // than by position: a restored session may have had a reply
@@ -7123,11 +7326,14 @@ private:
         if (const auto generation = session_.generation(); generation != seenGeneration_)
         {
             seenGeneration_ = generation;
+            waveOrigin_.reset();
+            waves_.invalidate (WaveCompare::Reason::presetChanged);
             restoreTranscript();       // clears the log and flushes its own lines
             refreshUndoBar();
             return;
         }
 
+        waves_.tick();
         drainQueue();
     }
 
@@ -7226,6 +7432,11 @@ private:
 
     ErraSynthAudioProcessor& processor_;
     ControlServer& server_;
+    WaveCompareSession waves_ { processor_, server_ };
+    juce::TextButton waveExample_ { "本地对比" };
+    bool waveTurn_ = false; // fixed before the chat worker starts
+    std::optional<WaveProposal> turnWaves_; // worker -> message thread on exit
+    std::optional<WaveCompareSession::Origin> waveOrigin_; // message thread only
 
     // The worker's connection, and the handle stopWork() cancels it through.
     // Owned here rather than built inside postChat() so a STOP arriving while
@@ -7318,7 +7529,10 @@ private:
     // The turn in flight, live only while it is running and touched only by the
     // worker thread - the tool loop takes it, the end of the turn reads it.
     // Nothing on the message thread sees these until the step is pushed.
-    osai::UndoSnapshot pending_;
+    osai::UndoSnapshot pending_, lastTool_;
+    osai::TurnAssets pendingAssets_;
+    Json generationStamp_;
+    std::uint32_t pendingGeneration_ = 0;
     bool havePending_ = false;
     bool pendingPartial_ = false;
 

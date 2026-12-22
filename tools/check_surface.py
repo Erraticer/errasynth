@@ -57,6 +57,7 @@ COVERAGE = {
     "set":         (["set_parameter"], ["set"]),
     "setMany":     (["set_parameters"], ["setmany"]),
     "setManyStrict": (["set_parameters"], ["setmany"]),
+    "modules": (["modules"], ["modules"]),
     "performance": (["performance"], ["performance"]),
     "reset":       (["reset_parameters"], ["reset"]),
     "undo|redo":   (["undo"], ["undo"]),

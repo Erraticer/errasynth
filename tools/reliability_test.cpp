@@ -12,6 +12,8 @@
 
 #include "Audio/AudioAnalyzer.h"
 #include "sample_source.h"
+#include "sound_engine.h"
+#include "SamplePreview.h"
 #include "usermod/wasm_module_chain.h"
 #include "synth_oscillator.h"
 
@@ -139,14 +141,210 @@ int main()
         CHECK (! held.expired() && offline.zoneSampleLength (0) == 48000);
         CHECK (offline.zoneCount() == 2 && offline.zone (0).gain == 0.5f);
         CHECK (offline.zone (1).low_key == 64 && offline.zone (1).gain == 0.2f);
-        auto* playback = offline.markUsed();
-        const bool splitOk = playback->key_to_zone[63] == 0 && playback->key_to_zone[64] == 1;
-        offline.markUnused();
-        CHECK (splitOk);
+        {
+            const vital::Sample::BankRead playback (offline);
+            CHECK (playback->key_to_zone[63] == 0 && playback->key_to_zone[64] == 1);
+        }
         vital::Sample other;
         offline.applyForAnalysis (other.captureForAnalysis());
         CHECK (held.expired());
         std::puts ("PASS shared PCM lifetime, independent zone edits and release");
+    }
+    {
+        using Read = vital::Sample::BankRead;
+        vital::Sample sample;
+        std::vector<float> pcm (512, 0.25f);
+        sample.loadSample (pcm.data(), (int) pcm.size(), 48000);
+        errasynth::SamplePreview preview;
+        preview.setSource (sample.selectedSamples (false), sample.originalLength(), sample.sampleRate());
+        preview.start();
+        std::weak_ptr<vital::Sample::SampleData> old;
+        {
+            const Read first (sample);
+            old = first->data[0];
+            {
+                const Read second (sample);
+                sample.loadSample (pcm.data(), 256, 44100);
+                CHECK (second->data[0]->length == 512 && ! old.expired());
+            }
+            for (int i = 0; i < 256; ++i) sample.setZoneRoot (0, i % 128);
+            CHECK (first->data[0]->sample_rate == 48000 && ! old.expired());
+        }
+        // Even the last reader must leave destruction to a subsequent writer.
+        CHECK (! old.expired());
+        sample.setZoneRoot (0, 61);
+        CHECK (old.expired());
+        float out[128] {};
+        preview.render (out, nullptr, 128, 48000);
+        CHECK (preview.lastPeak() > 0.01f);
+        std::puts ("PASS nested readers, deferred PCM release and preview after bank reclamation");
+
+        std::vector<std::unique_ptr<Read>> pins;
+        for (int i = 0; i < 63; ++i)
+        {
+            pins.emplace_back (std::make_unique<Read> (sample));
+            sample.setZoneRoot (0, i);
+        }
+        const int version = sample.getBankVersion();
+        bool rejected = false;
+        try { sample.setZoneRoot (0, 87); }
+        catch (const std::runtime_error&) { rejected = true; }
+        CHECK (rejected && sample.getBankVersion() == version);
+        {
+            const Read current (sample);
+            pins[19].reset();
+            sample.setZoneRoot (0, 88);
+            CHECK (current->zones[0].root == 62 && sample.zone (0).root == 88);
+            CHECK ((*pins[20])->zones[0].root == 19);
+        }
+        pins.clear();
+        sample.setZoneRoot (0, 90);
+        CHECK (sample.zone (0).root == 90);
+        std::puts ("PASS full retirement set refuses safely and recovers without touching open slot");
+    }
+    {
+        vital::Sample sample;
+        std::vector<float> pcm (512, 0.25f);
+        sample.loadSample (pcm.data(), 512, 48000);
+        const std::string a (256, 'a'), b (512, 'b');
+        sample.setName (a);
+        std::atomic<int> ready { 0 }, bad { 0 };
+        std::atomic<bool> start { false };
+        std::vector<std::thread> readers;
+        for (int t = 0; t < 4; ++t)
+            readers.emplace_back ([&] {
+                ++ready;
+                while (! start.load()) std::this_thread::yield();
+                for (int i = 0; i < 40000; ++i)
+                {
+                    const vital::Sample::BankRead view (sample);
+                    const auto* data = view->data[0].get();
+                    const auto length = data->length;
+                    if ((i & 255) == 0) std::this_thread::yield();
+                    if (view->key_to_zone[60] != 0 || view->data[0].get() != data
+                        || ! ((length == 512 && data->sample_rate == 48000)
+                           || (length == 256 && data->sample_rate == 44100))
+                        || view->zones[0].play_end != length)
+                        ++bad;
+                }
+            });
+        readers.emplace_back ([&] {
+            ++ready;
+            while (! start.load()) std::this_thread::yield();
+            for (int i = 0; i < 256; ++i)
+            {
+                const auto copy = sample.captureForAnalysis();
+                const auto state = sample.stateToJson();
+                if (copy->data[0]->length != copy->zones[0].play_end
+                    || (state.at ("name") != a && state.at ("name") != b))
+                    ++bad;
+            }
+        });
+        while (ready.load() != 5) std::this_thread::yield();
+        start = true;
+        for (int i = 0; i < 512; ++i)
+        {
+            sample.setName (i % 2 ? a : b);
+            sample.loadSample (pcm.data(), i % 2 ? 512 : 256, i % 2 ? 48000 : 44100);
+        }
+        for (auto& reader : readers) reader.join();
+        CHECK (bad.load() == 0);
+        std::puts ("PASS four concurrent bank readers, analysis and state capture during 512 replacements");
+    }
+    // A host can probe the instrument with a regular note on the MPE
+    // master and follow it with All Notes Off rather than a Note Off.
+    // A cleared key count alone does not prove that the voice was released.
+    {
+        using Midi = juce::MidiMessage;
+        for (bool upper : { false, true })
+        {
+            auto synth = std::make_unique<ErraSynthAudioProcessor>();
+            synth->setRateAndBufferSizeDetails (44100, 2048);
+            synth->prepareToPlay (44100, 2048);
+            CHECK (synth->setControlValue ("mpe_enabled", 1.f));
+            auto& engine = *synth->engine().getEngine();
+            juce::AudioBuffer<float> audio (2, 2048);
+            juce::MidiBuffer midi;
+            auto render = [&] {
+                audio.clear();
+                synth->processBlock (audio, midi);
+                midi.clear();
+            };
+            if (upper)
+            {
+                // RPN 6 creates a five-member upper zone.
+                midi.addEvent (Midi::controllerEvent (16, 101, 0), 0);
+                midi.addEvent (Midi::controllerEvent (16, 100, 6), 1);
+                midi.addEvent (Midi::controllerEvent (16, 6, 5), 2);
+            }
+            render();
+            const int master = upper ? 16 : 1;
+            midi.addEvent (Midi::noteOn (master, 60, 1.f), 0);
+            if (upper)
+            {
+                midi.addEvent (Midi::noteOn (14, 67, 1.f), 1);
+                midi.addEvent (Midi::noteOn (2, 52, 1.f), 2);
+            }
+            render();
+            CHECK (engine.getNumActiveVoices() == (upper ? 3 : 1));
+            midi.addEvent (Midi::controllerEvent (master, 123, 0), upper ? 443 : 0);
+            for (int i = 0; i < 24; ++i) render();
+            CHECK (engine.getNumActiveVoices() == (upper ? 1 : 0));
+            CHECK (engine.getNumPressedNotes() == (upper ? 1 : 0));
+            if (upper)
+            {
+                midi.addEvent (Midi::noteOff (2, 52), 0);
+                for (int i = 0; i < 24; ++i) render();
+
+                // The same pitch on another channel survives a member CC123.
+                midi.addEvent (Midi::controllerEvent (1, 64, 127), 0);
+                midi.addEvent (Midi::noteOn (2, 60, 1.f), 1);
+                midi.addEvent (Midi::noteOn (14, 60, 1.f), 2);
+                render();
+                midi.addEvent (Midi::controllerEvent (14, 123, 0), 0);
+                render();
+                CHECK (engine.getNumPressedNotes() == 1);
+                midi.addEvent (Midi::noteOff (2, 60), 0);
+                for (int i = 0; i < 12; ++i) render();
+                CHECK (engine.getNumPressedNotes() == 0 && engine.getNumActiveVoices() == 1);
+                midi.addEvent (Midi::controllerEvent (1, 64, 0), 0);
+                for (int i = 0; i < 12; ++i) render();
+                CHECK (engine.getNumActiveVoices() == 0);
+
+                // With one voice, the held bass exists only in the key queue.
+                CHECK (synth->setControlValue ("polyphony", 1.f));
+                render();
+                midi.addEvent (Midi::noteOn (2, 55, 1.f), 0);
+                render();
+                midi.addEvent (Midi::noteOn (3, 67, 1.f), 0);
+                for (int i = 0; i < 12; ++i) render();
+                CHECK (engine.getNumActiveVoices() == 1 && engine.getLastActiveNote() == 67.f);
+                midi.addEvent (Midi::controllerEvent (16, 123, 0), 0);
+                render();
+                CHECK (engine.getNumPressedNotes() == 2);
+                midi.addEvent (Midi::noteOff (3, 67), 0);
+                for (int i = 0; i < 12; ++i) render();
+                CHECK (engine.getLastActiveNote() == 55.f && audio.getMagnitude (0, 2048) > 1.0e-5f);
+                midi.addEvent (Midi::noteOff (2, 55), 0);
+                for (int i = 0; i < 12; ++i) render();
+
+                // A delayed Note Off for a released upper voice must not
+                // steal the lower voice that just started on the same key.
+                midi.addEvent (Midi::noteOn (14, 60, 1.f), 0);
+                render();
+                midi.addEvent (Midi::controllerEvent (16, 123, 0), 0);
+                midi.addEvent (Midi::noteOn (2, 60, 1.f), 1);
+                midi.addEvent (Midi::noteOff (14, 60), 2);
+                for (int i = 0; i < 12; ++i) render();
+                CHECK (engine.getNumPressedNotes() == 1 && engine.getLastActiveNote() == 60.f);
+                midi.addEvent (Midi::noteOff (2, 60), 0);
+                for (int i = 0; i < 12; ++i) render();
+                CHECK (engine.getNumPressedNotes() == 0);
+            }
+            CHECK (engine.getNumActiveVoices() == 0 && audio.getMagnitude (0, 2048) < 1.0e-6f);
+            synth->releaseResources();
+        }
+        std::puts ("PASS MPE master CC123 releases host probe and zone members, preserves other zone audio");
     }
     bool reached = false, dispatched = true;
     std::thread worker ([&] {

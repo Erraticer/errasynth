@@ -250,10 +250,12 @@ bool UserModuleHost::loadFromBytes(const uint8_t* wasm, size_t size, const std::
   //   这条通路对所有模块可选，glitch_crush / lofi_tape 什么都不会变。
   tempo_param_ = findParameter("tempo");
 
-  wasm_bytes_.assign(wasm, wasm + size);
+  auto source = std::make_shared<Program>();
+  source->wasm.assign(wasm, wasm + size);
+  source->metadata = json_meta;
 
   wasmtime_error_t* err =
-      wasmtime_module_new(rt.engine(), wasm_bytes_.data(), wasm_bytes_.size(), &module_);
+      wasmtime_module_new(rt.engine(), source->wasm.data(), source->wasm.size(), &module_);
   if (err) { error_ = "wasmtime_module_new 失败: " + errText(err); module_ = nullptr; return false; }
 
   if (!preflightImports(&error_)) {
@@ -275,7 +277,8 @@ bool UserModuleHost::loadFromBytes(const uint8_t* wasm, size_t size, const std::
     warnings_.push_back("env libm 白名单注册数 " + std::to_string(registered) + "/" +
                         std::to_string(kEnvLibmCount) + "（部分符号未能注册）");
 
-  info_.wasm_bytes = wasm_bytes_.size();
+  info_.wasm_bytes = size;
+  program_ = std::move(source);
 
   // 参数存储在这里就建好（不是等到 prepare）—— 这样 setParameter() 在
   // prepare 之前调用也是安全的，且 prepare 会沿用现值而不是回退到 init。
@@ -541,6 +544,7 @@ bool UserModuleHost::prepare(double sample_rate, int max_block_size, int channel
   }
   if (oversample <= 0) oversample = 1;
 
+  processing_failed_ = false;
   num_channels_      = channels;
   max_block_size_    = max_block_size;
   sample_rate_       = sample_rate > 0.0 ? sample_rate : 48000.0;
@@ -603,7 +607,7 @@ void UserModuleHost::unprepare() {
   destroyChannels();
   if (linker_) { wasmtime_linker_delete(linker_); linker_ = nullptr; }
   if (module_) { wasmtime_module_delete(module_); module_ = nullptr; }
-  wasm_bytes_.clear();
+  program_.reset();
 }
 
 // ---------------------------------------------------------------------------
@@ -657,6 +661,7 @@ void UserModuleHost::pushParameterToDsp(int ch_index, int param, float value) {
 
   wasm_trap_t* tp = nullptr;
   wasmtime_error_t* e = wasmtime_func_call(c.ctx, &c.fSet, a, 3, nullptr, 0, &tp);
+  if (e || tp) processing_failed_ = true;
   if (e) { wasmtime_error_delete(e); }
   if (tp) { wasm_trap_delete(tp); }
 }
@@ -767,7 +772,7 @@ void UserModuleHost::process(const float* const* in, float* const* out, int num_
   for (auto& chp : channels_) {
     Channel& c = *chp;
     uint8_t* data = wasmtime_memory_data(c.ctx, &c.mem);
-    if (data == nullptr) continue;
+    if (data == nullptr) { processing_failed_ = true; continue; }
 
     for (int k = 0; k < c.ch_count; ++k) {
       const int hc = c.ch_begin + k;
@@ -784,13 +789,14 @@ void UserModuleHost::process(const float* const* in, float* const* out, int num_
       a[3].kind = WASMTIME_I32; a[3].of.i32 = c.pAudioOutputs;
       wasm_trap_t* tp = nullptr;
       wasmtime_error_t* e = wasmtime_func_call(c.ctx, &c.fCompute, a, 4, nullptr, 0, &tp);
+      if (e || tp) processing_failed_ = true;
       if (e) wasmtime_error_delete(e);
       if (tp) wasm_trap_delete(tp);
     }
 
     // compute 里可能 memory.grow ⇒ 必须重取 data
     data = wasmtime_memory_data(c.ctx, &c.mem);
-    if (data == nullptr) continue;
+    if (data == nullptr) { processing_failed_ = true; continue; }
     for (int k = 0; k < c.nOut; ++k) {
       std::memcpy(c.wet.data() + static_cast<size_t>(k) * max_block_size_,
                   data + c.pBufOut + static_cast<size_t>(k) * max_block_size_ * sizeof(float),
@@ -867,6 +873,7 @@ void UserModuleHost::reset() {
     a[0].kind = WASMTIME_I32; a[0].of.i32 = c.dsp;
     wasm_trap_t* tp = nullptr;
     wasmtime_error_t* e = wasmtime_func_call(c.ctx, &c.fClear, a, 1, nullptr, 0, &tp);
+    if (e || tp) processing_failed_ = true;
     if (e) wasmtime_error_delete(e);
     if (tp) wasm_trap_delete(tp);
   }

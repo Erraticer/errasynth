@@ -79,16 +79,13 @@ public:
 
     // ---- message thread -----------------------------------------------------
 
-    //  Copies the window out of the engine's PCM. The copy is not laziness: the
-    //  engine's buffers are swapped by a handshake that only the audio thread
-    //  and Sample::publishBank take part in (sample_source.cpp:372 - it waits
-    //  on active_bank_), and a preview reading bank_->data without joining it
-    //  would be reading a pointer the next publish is allowed to free. Copying
-    //  on the message thread, where every publish also happens, keeps the audio
-    //  thread on a buffer that belongs to this object and cannot move.
+    //  The editor copies the selected window while it owns the sample.
+    //  Playback then uses only this private buffer. A long audition never
+    //  pins an engine BankRead across callbacks or borrows the editor's PCM.
     void setSource (const float* pcm, int length, double sourceRate,
-                    const osui::sampleedit::Edit* shape = nullptr)
+                    const osui::sampleedit::Edit* shape = nullptr, const float* right = nullptr)
     {
+        ++sourceId_;
         takeGate();
         active_.store (false, std::memory_order_relaxed);
         length_ = 0;
@@ -104,14 +101,19 @@ public:
         shape_ = shape != nullptr ? *shape : osui::sampleedit::Edit();
         shapeGain_ = shapeOn_ ? shape_.levelGain() : 1.0f;
 
+        right_.clear();
         if (pcm != nullptr && length > 0 && sourceRate > 0.0)
         {
             pcm_.assign (pcm, pcm + length);
+            if (right != nullptr) right_.assign (right, right + length);
             length_ = length;
             sourceRate_ = sourceRate;
         }
         giveGate();
     }
+
+    // Message thread generation, invalidated when another page takes over.
+    std::uint64_t sourceId() const noexcept { return sourceId_; }
 
     void start()
     {
@@ -143,6 +145,7 @@ public:
     //  failure.
     void reset()
     {
+        ++sourceId_;
         takeGate();
         active_.store (false, std::memory_order_relaxed);
         releasing_ = false;
@@ -154,6 +157,7 @@ public:
         shape_ = osui::sampleedit::Edit();
         shapeGain_ = 1.0f;
         std::vector<float>().swap (pcm_);
+        std::vector<float>().swap (right_);
         giveGate();
     }
 
@@ -213,6 +217,7 @@ private:
         const float fadeOut = (float) (1.0 / (kFadeOutSeconds * rate));
 
         const float* pcm = pcm_.data();
+        const float* stereo = right_.empty() ? nullptr : right_.data();
 
         //  The shape, read once per block. `invSpan` maps a slice position to
         //  the file fraction envelopeAt() expects, and the gain is the edit's
@@ -273,11 +278,19 @@ private:
                 value *= osui::sampleedit::envelopeAt (shape_, u) * shapeGain;
             }
 
-            loudest = juce::jmax (loudest, std::abs (value));
+            float other = value;
+            if (stereo != nullptr)
+            {
+                const float r = stereo[index];
+                other = (r + (stereo[index + 1] - r) * fraction) * envelope_ * kGain;
+                if (right == nullptr) value = 0.5f * (value + other);
+            }
+
+            loudest = juce::jmax (loudest, std::abs (value), std::abs (other));
 
             left[i] += value;
             if (right != nullptr)
-                right[i] += value;
+                right[i] += other;
 
             position_ += step;
         }
@@ -295,7 +308,8 @@ private:
 
     void giveGate() { gate_.clear (std::memory_order_release); }
 
-    std::vector<float> pcm_;
+    std::uint64_t sourceId_ = 0;
+    std::vector<float> pcm_, right_;
     int length_ = 0;
     double sourceRate_ = 44100.0;
     double position_ = 0.0;

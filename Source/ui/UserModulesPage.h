@@ -16,6 +16,7 @@
 #include "Shapes.h"
 #include "PluginProcessor.h"
 #include "wasm_module_chain.h"
+#include "usermod/ModuleEdits.h"
 
 // ============================================================================
 //  USER MODULES — the tab where a patch can be extended with DSP the engine did
@@ -31,12 +32,12 @@
 //  .wasm and whatever belongs to it - its .json (required: the state size lives
 //  in it) and its .png face (optional).  Like this:
 //
-//      Documents\ErraSynth\Modules\scale_lock\scale_lock.wasm
-//                                                 scale_lock.json
-//                                                 scale_lock.png
+//      <content>/Modules/scale_lock/scale_lock.wasm
+//                                   scale_lock.json
+//                                   scale_lock.png
 //
-//  There are two such folders: Documents\ErraSynth\Modules for what the user
-//  writes, and a Modules folder beside the plugin binary for what this build
+//  There are two such folders: Modules under the selected content folder for
+//  user modules, and Modules beside the ErraSynth binary for what this build
 //  ships.  Both are read as one list; on a name clash the user's copy wins,
 //  which is what makes a shipped module a starting point rather than a fixed
 //  part.  The rack rides inside the host's state, so a project brings its
@@ -57,84 +58,10 @@
 // ============================================================================
 namespace osui
 {
-    // ---- the engine's spelling of a parameter slot, in one place -------------
-    //  UserModuleRack builds these names in D:/vital, the control port takes them
-    //  as strings, and this page has to drop onto exactly the same ones. A second
-    //  spelling living here would present as "the drag does nothing", with no
-    //  error printed anywhere.
-    //
-    //  SLOT, not position.  The first argument is UserModuleHost::slot() - the
-    //  number the module was given when it was loaded and keeps until it is
-    //  unloaded - and deliberately NOT where its card sits in the chain.
-    //
-    //  This used to be the chain position, and the cost was silent: the 64 slot
-    //  parameters are the only way a DAW lane or a modulator can reach a user
-    //  module, so a lane written against position 1 stayed on position 1.  Drag
-    //  two cards past each other and the automation that was shaping one module
-    //  was now shaping the other, with nothing on screen to say so.  Binding the
-    //  name to the module instead makes a reorder a change of processing order
-    //  only, which is what moving a card looks like it should do.
-    inline std::string userModSlotName (int slot, int paramIndex)
-    {
-        return "user_mod_" + std::to_string (slot + 1)
-             + "_param_" + std::to_string (paramIndex + 1);
-    }
-
-    // pendingValue is the instantaneous DSP value for a routed parameter.
-    // Never promote it to the automation base when constructing a control.
-    inline void seedModuleBase (ErraSynthAudioProcessor& proc, errasynth::UserModuleHost& host, int param)
-    {
-        const auto name = userModSlotName (host.slot(), param);
-        for (const auto& link : proc.modulationLinks())
-            if (link.destination == name)
-                return;
-        const auto base = host.parameterInfo (param).toNormalized (host.pendingValue (param));
-        if (engineRawValue (proc, name) != base)
-            proc.setControlValue (name, base);
-    }
-
-
-    //  ★ 2026-11-16：把一颗控件拖出来的值写进模块。
-    //
-    //  必须写**两处**，跟 ModuleCard::configureSlotKnob 的 onValueChange 是
-    //  同一条理由：模块拿到的是 base + 调制和（UserModuleRack 每块推一次），
-    //  槽里存的才是基值。只写模块的话，挂上 LFO 之后下一次推值就把拖出来的
-    //  值拽回旧位置 —— 表现是"拖动只管一拍"。
-    //
-    //  抽成文件级函数而不是在每个控件里写一遍：这里已经有三个入口了
-    //  （格位旋钮、谱窗那行旋钮、现在窗口拖动与 chips），四处各写一份的话
-    //  "漏掉 setControlValue"这种错只会出现在其中一处，而且只在挂调制时才看得见。
-    inline void writeModuleParam (ErraSynthAudioProcessor& proc,
-                                  errasynth::UserModuleHost& host,
-                                  int param, float raw)
-    {
-        if (param < 0 || param >= host.numParameters())
-            return;
-
-        const auto& info = host.parameterInfo (param);
-        const float v = juce::jlimit (info.min, info.max, raw);
-
-        host.setParameter (param, v);
-        proc.setControlValue (userModSlotName (host.slot(), param),
-                              (vital::mono_float) info.toNormalized (v));
-    }
-
-    //  How many slots the engine registers per module.  It is not a property of
-    //  the module: a module with five parameters still gets eight slots
-    //  (user_mod_<k>_param_1..8), because the table registers them
-    //  unconditionally - load_save.cpp drops a modulation connection whose
-    //  destination it cannot find, so a slot a patch once aimed at has to keep
-    //  its name whether or not a module is loaded.  The card grid is built to
-    //  this number (four to a row, see ModuleCard::kGridCols) and the editor
-    //  names exactly this many when it retires them from the SETTINGS overlay's
-    //  MORE catch-all, so the number lives beside the one function that spells
-    //  the names rather than being written out at both call sites.
-    //
-    //  "Per module", not "per position": a slot belongs to a module for as long
-    //  as that module is loaded (see UserModuleHost::slot()), so there are as
-    //  many slots as there can be modules - kMaxModules is 8, which is why this
-    //  is 8.
-    inline constexpr int kUserModSlotsPerModule = 8;
+    using errasynth::module_edits::userModSlotName;
+    using errasynth::module_edits::seedModuleBase;
+    using errasynth::module_edits::writeModuleParam;
+    using errasynth::module_edits::kUserModSlotsPerModule;
 
     // ---- the header's three controls ---------------------------------------
     //  Every juce::TextButton in this skin is a raised pill (see
@@ -307,16 +234,34 @@ namespace osui
             //  for "true, but not now" (see the same choice on the origin
             //  suffixes below).
             availableButton_.setTooltip (
-                "Modules are mono-in/stereo-out DSP compiled from Faust to wasm, run after the "
-                "effect chain and before the output decimator.\n\n"
-                "factory - shipped with this build, found beside the plugin binary.\n"
-                "user - Documents\\ErraSynth\\Modules.\n"
-                "Same name in both: the user's copy wins, and is marked \"overrides factory\".");
+                "Faust effects run after FX. 1 in / 1 out processes each channel separately. "
+                "2 in / 2 out processes stereo together.\n"
+                "Factory modules live beside the ErraSynth binary in Modules.\n"
+                "User modules live in the content folder under Modules/<name>/ and override "
+                "factory modules of the same name.");
             addAndMakeVisible (availableButton_);
 
             refreshButton_.onClick = [this] { scanModulesDir(); };
-            refreshButton_.setTooltip ("Rescan the Modules folder.");
+            refreshButton_.setTooltip ("Rescan factory and user modules.");
             addAndMakeVisible (refreshButton_);
+
+            faustGuide_.setComponentID ("faustGuide");
+            faustGuide_.setTooltip ("Build a Faust effect for ErraSynth. Opens the local guide or GitHub if missing.");
+            faustGuide_.onClick = [this]
+            {
+                // The host executable may be a DAW. Resolve the kit beside ErraSynth itself.
+                const auto& factory = ErraSynthAudioProcessor::erraSynthFactoryModulesDir();
+                juce::URL guide ("https://github.com/Erraticer/errasynth/blob/main/faust/AUTHORING.md");
+                if (factory != juce::File())
+                {
+                    const auto local = factory.getSiblingFile ("ModuleKit").getChildFile ("START_HERE.html");
+                    if (local.existsAsFile())
+                        guide = juce::URL (local);
+                }
+                if (! guide.launchInDefaultBrowser())
+                    hold ("Could not open the Faust guide.");
+            };
+            addAndMakeVisible (faustGuide_);
 
             // collectGarbage() is what actually frees a removed module (after the
             // audio thread has confirmed it detached).  Exposing it here means a
@@ -457,10 +402,17 @@ namespace osui
             top.removeFromLeft (osui::metrics::kGapRow);
             refreshButton_.setBounds (top.removeFromLeft (64).reduced (0, 2));
 
-            collectButton_.setBounds (top.removeFromRight (62).reduced (0, 2));
-            top.removeFromRight (osui::metrics::kGapRow);
-            if (top.getWidth() > 20)
-                status_.setBounds (top.reduced (8, 0));
+            // Keep the status readable and the guide reachable on narrow hosts.
+            constexpr int gap = osui::metrics::kGapRow, collectW = 62;
+            const int guideW = 16 + valueFont (11.f).getStringWidth (faustGuide_.getButtonText());
+            if (top.getWidth() < gap + guideW + 128 + gap + collectW)
+                top = area.removeFromTop (26);
+            else
+                top.removeFromLeft (gap);
+            faustGuide_.setBounds (top.removeFromLeft (guideW).reduced (0, 2));
+            collectButton_.setBounds (top.removeFromRight (collectW).reduced (0, 2));
+            top.removeFromRight (gap);
+            status_.setBounds (top.reduced (8, 0));
 
             // The viewport is the only thing on this page that grows, so every
             // pixel spent above it is a pixel off the bottom of a module card -
@@ -6860,7 +6812,7 @@ namespace osui
         {
             auto* c = chain();
 
-            // This is the only place in the program that runs it.  A removed
+            // While the editor is open, only this page collects hosts.  A removed
             // module is flagged and muted by removeModule(), but the actual free
             // waits for the audio thread to confirm it detached, and only
             // collectGarbage() takes it off the chain after that.  Without the
@@ -6966,31 +6918,13 @@ namespace osui
             {
                 if (entry.first != id || entry.second->isRemoveRequested()) continue;
 
-                // Slot identity survives moves. Only detach this instance's
-                // incoming routes, including bypassed ones, on successful removal.
-                const int slot = entry.second->slot();
-                const auto links = proc_.modulationLinks();
-                proc_.beginUndoGesture();
-                // A host write need not have armed the UI undo timer. Preserve
-                // its latest base in the pre-removal state without adding a step.
-                proc_.absorbUndoTop();
-                if (c->removeModule (id))
+                if (errasynth::module_edits::remove (proc_, *entry.second))
                 {
-                    // The processor's single-link command commits an undo point
-                    // per connection. Group the engine operations in this gesture.
-                    for (const auto& link : links)
-                        for (int index = 0; index < kUserModSlotsPerModule; ++index)
-                            if (link.destination == userModSlotName (slot, index))
-                            {
-                                proc_.engine().disconnectModulation (link.source, link.destination);
-                                break;
-                            }
                     statusHoldUntil_ = 0;
                     status_.setText ({}, juce::dontSendNotification);
                 }
                 else
                     hold ("Remove failed: " + juce::String (c->lastError()));
-                proc_.endUndoGesture();
                 rebuild();
                 return;
             }
@@ -7061,7 +6995,7 @@ namespace osui
         //  There are two places a module can live, and they are read as one list:
         //
         //    factory  beside the binary that is running - what this build ships
-        //    user     Documents\ErraSynth\Modules      - what the user wrote
+        //    user     Modules in the selected content folder
         //
         //  Both use the same layout: one folder per module, the folder named
         //  after the module, and everything the module owns inside it.
@@ -7274,20 +7208,7 @@ namespace osui
                                               ? juce::String ("module")
                                               : juce::String (host->info().name));
 
-            //  The baseline has to be the rack before this card exists, so it
-            //  is taken ahead of addModule(). A failed add changes nothing and
-            //  the commit drops it as unchanged.
-            proc_.beginUndoGesture();
-            auto* added = host.get();
-            const int id = (c != nullptr) ? c->addModule (std::move (host)) : -1;
-            if (id >= 0)
-            {
-                // Initialise the new instance's exposed slots, including controls
-                // without a knob (e.g. bypass). Never change host automation lanes.
-                for (int param = 0; param < kUserModSlotsPerModule && param < added->numParameters(); ++param)
-                    seedModuleBase (proc_, *added, param);
-            }
-            proc_.endUndoGesture();
+            const int id = errasynth::module_edits::append (proc_, std::move (host));
             if (id < 0)
                 hold ("add failed: " + juce::String (c ? c->lastError() : "no chain"));
             else
@@ -7336,6 +7257,7 @@ namespace osui
         PrimaryButton   loadButton_      { "LOAD .WASM" };
         MenuButton      availableButton_ { "Available" };   // scanModulesDir() keeps it current
         FlatTextButton  refreshButton_   { "REFRESH" };
+        FlatTextButton  faustGuide_      { "FAUST GUIDE" };
         FlatTextButton  collectButton_   { "COLLECT" };
         juce::Label     status_;
         juce::Label     empty_;

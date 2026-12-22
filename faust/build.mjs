@@ -23,7 +23,7 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname   = path.dirname(fileURLToPath(import.meta.url));
 const SRC_DIR     = path.join(__dirname, 'src');
-const OUT_DIR     = path.join(__dirname, 'out');
+const OUT_DIR     = path.join(process.env.ERRA_FAUST_JOB || __dirname, 'out');
 const SHIM_PATH   = path.join(__dirname, '..', 'Source', 'usermod', 'libm_shim.h');
 
 // ---------------------------------------------------------------------------
@@ -168,6 +168,10 @@ async function buildOne(compiler, gen, dspPath, { known, unsupported }, { quiet 
   const code     = gen.factory.code;
   const jsonText = gen.factory.json;
   const meta     = JSON.parse(jsonText);
+  if (![1, 2].includes(meta.inputs) || meta.inputs !== meta.outputs) {
+    console.error(`[FAIL] ${dspName}: got ${meta.inputs} in / ${meta.outputs} out. ErraSynth effects require 1/1 or 2/2.`);
+    return { name: dspName, ok: false };
+  }
 
   // 显示名在这里覆写（见 DISPLAY_NAMES）。改的是 meta 而不是 jsonText，
   // 所以落盘的那份 json 必须由 meta 重新序列化 —— 直接写 jsonText 等于白改。
@@ -215,7 +219,7 @@ async function buildOne(compiler, gen, dspPath, { known, unsupported }, { quiet 
   if (!existsSync(modDir)) mkdirSync(modDir, { recursive: true });
   writeFileSync(path.join(modDir, dspName + '.wasm'), code);
   writeFileSync(path.join(modDir, dspName + '.json'), JSON.stringify(meta));
-  if (!quiet) console.log(`   -> out/${dspName}/${dspName}.wasm + .json`);
+  if (!quiet && !process.env.ERRA_FAUST_JOB) console.log(`   -> out/${dspName}/${dspName}.wasm + .json`);
 
   return { name: dspName, ok: true, bytes: code.length, params: adjustable.length };
 }
@@ -301,4 +305,4 @@ if (failed.length) {
   console.error(`失败: ${failed.map(r => r.name).join(', ')}`);
   process.exit(1);
 }
-console.log(`产物: ${path.relative(process.cwd(), OUT_DIR)}/`);
+if (!process.env.ERRA_FAUST_JOB) console.log(`产物: ${path.relative(process.cwd(), OUT_DIR)}/`);

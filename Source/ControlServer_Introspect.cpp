@@ -64,7 +64,7 @@ juce::String ControlServer::handleIntrospect (const Json& request, const Json& e
         b["controls"] = (int) controls.size();
         b["engineParams"] = vital::Parameters::getNumParameters();
         b["protocol"] = 1;
-        b["capabilities"] = Json{{"parameterPrefixes", true}, {"callbackMeter", true}, {"strictBatch", true}, {"saveSnapshot", true}, {"analysisSegments", true}, {"wavetableStatus", instrument},
+        b["capabilities"] = Json{{"parameterPrefixes", true}, {"callbackMeter", true}, {"moduleRack", true}, {"moduleMeasure", true}, {"strictBatch", true}, {"saveSnapshot", true}, {"analysisSegments", true}, {"wavetableStatus", instrument},
                                  {"oscillators", instrument}, {"effectChain", true}, {"wavetableSearch", true},
                                  {"waveFrame", instrument}, {"waveFrameEndpoint", instrument}, {"frameBlend", controls.count ("osc_1_frame_blend") != 0}, {"harmonics", instrument}, {"waveRank", true}, {"lfoShape", true}, {"lfoShapes", true},
                                  {"listen", true}};
@@ -101,6 +101,7 @@ juce::String ControlServer::handleIntrospect (const Json& request, const Json& e
             Json{{"cmd", "setMany"}, {"args", "values{} | pairs[][name,value]"}, {"does", "write many"}},
             Json{{"cmd", "reset"}, {"args", "name? | prefix?"}, {"does", "back to the parameter default"}},
             Json{{"cmd", "undo|redo"}, {"does", "step the editor's undo stack; a drag is one step, a preset switch is one step, and the whole state (LFO shapes, routes, module rack) comes back with it"}},
+            Json{{"cmd", "modules"}, {"args", "action=list|load|set|move|remove|measure"}, {"does", "List installed Faust effects and rack. Writes require expectedInstanceId. Load by key, edit by moduleId and exact address in native units. Position is 1-based. Measure one moduleId offline with input=tone|noise|note, optional wavDir."}},
             Json{{"cmd", "performance"}, {"args", "action=start|read|stop"}, {"does", "default off. start resets per-instance callback timings. stop freezes the report"}},
             Json{{"cmd", "undoInfo"}, {"does", "where the cursor stands without moving it: canUndo, canRedo, depth, position"}},
             Json{{"cmd", "mod"}, {"args", "action=lfo_shapes|lfo_shape|sources|destinations|list|connect|disconnect|set|curve, prefix?, slot?, source?, destination?, amount?, power?, bipolar?, stereo?, bypass?, index?, name?, axis?, op?, points?, smooth?, count?"}, {"does", "lfo_shapes reads all eight curves. lfo_shape lfo=1..8 op=get|preview|set points=[[phase,level,power?],...] phase 0..1 increasing, level 0..1 up. The modulation matrix; sources/destinations take an optional name prefix, connect takes source+destination and an optional amount (0 makes it inert; omitting it uses the target's default), set changes amount/power/bipolar/stereo/bypass of an existing link (power bends the remap curve), and curve reads or rewrites one link's remap shape (op=get|set|preset|reset|flip|samples|probe|list)"}},

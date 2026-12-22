@@ -316,6 +316,9 @@ fi
 # On macOS that is Contents/MacOS/ inside every bundle.  One folder per module,
 # copied whole, so a new kind of sidecar file needs no change here.
 MODULE_COUNT=0
+for bundle in "${BUNDLES[@]}"; do
+    python3 -B "$HERE/tools/pack_module_kit.py" "$bundle/Contents/MacOS/ModuleKit"
+done
 if ls -d "$HERE/faust/out/"*/ >/dev/null 2>&1; then
     for bundle in "${BUNDLES[@]}"; do
         bin_dir="$bundle/Contents/MacOS"

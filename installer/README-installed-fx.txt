@@ -4,6 +4,9 @@ ErraSynth FX - installed
 The installer has already put everything in place. There is nothing left to
 copy by hand - just restart your DAW and rescan plug-ins.
 
+Build your own effects using MODULES > FAUST GUIDE. Copy the entire
+ModuleKit folder to Documents before editing. Start with START_HERE.html.
+
 This is the effect, not the synth. ErraSynth (the synthesizer) is a separate
 product with its own installer and its own entry in Add/Remove Programs.
 Installing or removing either one leaves the other completely alone.

@@ -31,6 +31,8 @@
 #include "synth_types.h"
 #include "sound_engine.h"
 #include "wavetable.h"
+#include "sample_source.h"
+#include "modulation_connection_processor.h"
 #include "Audio/WaveAudition.h"
 #include "synth_gui_interface.h"
 
@@ -914,3 +916,279 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
 
     return {};
 }
+
+namespace
+{
+    using State = osai::AssetState;
+    using StatePtr = std::shared_ptr<const State>;
+
+    Json sampleControls (ErraSynthAudioProcessor& processor)
+    {
+        Json values = Json::object();
+        auto& controls = controlsOf (processor);
+        for (const char* key : osai::TurnAssets::sampleKeys)
+        {
+            const auto it = controls.find (key);
+            if (it == controls.end() || ! it->second) return {};
+            values[key] = it->second->value();
+        }
+        return values;
+    }
+
+    // The native preset codec quantises sample audio to 16 bits. Preserve
+    // the single-zone PCM verbatim instead. Multi-zone maps are not replaceable
+    // from selectedSamples(), so they deliberately get no inverse.
+    StatePtr readSample (vital::Sample* s)
+    {
+        if (! s || s->zoneCount() != 1 || s->selectedZone() != 0) return {};
+        const int n = s->zoneSampleLength (0);
+        const bool stereo = s->selectedStereo();
+        if (n <= 0 || (size_t) n * (stereo ? 2 : 1) * sizeof (float) > osai::TurnAssets::limit)
+            return {};
+        const auto& z = s->zone (0);
+        const auto& e = z.edit;
+        auto state = std::make_shared<State>();
+        state->revision = s->getBankVersion();
+        state->data = Json { { "name", s->getName() }, { "file", s->getLastBrowsedFile() },
+            { "zone", z.name }, { "low", z.low_key }, { "high", z.high_key },
+            { "root", z.root }, { "gain", z.gain }, { "rate", s->sampleRate() },
+            { "stereo", stereo }, { "length", n },
+            { "edit", Json::array ({ e.in, e.out, e.fade_in, e.fade_out, e.level_db,
+                                      e.curve_in, e.curve_out }) } }.dump();
+        state->pcm.resize ((size_t) n * (stereo ? 2 : 1));
+        std::copy_n (s->selectedSamples (false), n, state->pcm.begin());
+        if (stereo) std::copy_n (s->selectedSamples (true), n, state->pcm.begin() + n);
+        return state;
+    }
+
+    bool writeSample (ErraSynthAudioProcessor& p, const State& state)
+    {
+        const auto d = Json::parse (state.data);
+        auto* s = p.engine().getSample();
+        vital::Sample::ZoneSpec spec;
+        spec.length = d.at ("length").get<int>();
+        const bool stereo = d.at ("stereo").get<bool>();
+        if (! s || s->zoneCount() != 1 || spec.length <= 0
+            || state.pcm.size() != (size_t) spec.length * (stereo ? 2 : 1)) return false;
+        spec.left = state.pcm.data();
+        if (stereo) spec.right = spec.left + spec.length;
+        spec.sample_rate = d.at ("rate").get<int>();
+        spec.name = d.at ("zone").get<std::string>();
+        spec.low_key = d.at ("low").get<int>();
+        spec.high_key = d.at ("high").get<int>();
+        spec.root = d.at ("root").get<int>();
+        spec.gain = d.at ("gain").get<float>();
+        const auto e = d.at ("edit").get<std::vector<float>>();
+        if (e.size() != 7) return false;
+        spec.edit = { e[0], e[1], e[2], e[3], e[4], e[5], e[6] };
+        const auto name = d.at ("name").get<std::string>();
+        const auto file = d.at ("file").get<std::string>();
+        p.beginUndoGesture();
+        const juce::ScopeGuard end { [&] { p.endUndoGesture(); } };
+        p.stopSamplePreview();
+        if (s->replaceZones ({ spec }) != 1) return false;
+        s->setName (name);
+        s->setLastBrowsedFile (file);
+        p.refreshGui();
+        return true;
+    }
+
+    // Called only on the message thread under patchCommandLock.
+    StatePtr readAsset (ErraSynthAudioProcessor& p, const std::string& key) try
+    {
+        if (key == "sample") return readSample (p.engine().getSample());
+        auto state = std::make_shared<State>();
+        if (key.find ("curve ") == 0)
+        {
+            const int slot = std::stoi (key.substr (6));
+            auto& bank = p.engine().getModulationBank();
+            if (slot < 1 || (size_t) slot > bank.numConnections()) return {};
+            auto* link = bank.atIndex (slot - 1);
+            const auto curve = p.modulationCurve (slot);
+            if (! link || ! curve.slot || link->source_name.empty() || link->destination_name.empty())
+                return {};
+            Json points = Json::array();
+            for (const auto& pt : curve.points)
+                points.push_back (Json::array ({ pt.x, pt.y, pt.power }));
+            state->revision = curve.revision;
+            state->data = Json { { "slot", slot }, { "generation", p.routeGeneration (slot) },
+                { "source", link->source_name },
+                { "destination", link->destination_name }, { "smooth", curve.smooth },
+                { "linear", curve.linear }, { "points", points } }.dump();
+            return state;
+        }
+        if (key.size() != 5 || key.compare (0, 4, "OSC ") != 0
+            || key.back() < '1' || key.back() > '3') return {};
+        const int slot = key.back() - '1';
+        auto* table = p.engine().getWavetable (slot);
+        auto* creator = p.engine().getWavetableCreator (slot);
+        if (! table || ! creator) return {};
+        state->revision = table->getVersion();
+        auto data = creator->stateToJson();
+        if (! data.at ("groups").is_array() || data.at ("groups").empty()) return {};
+        state->data = data.dump();
+        if (state->bytes() > osai::TurnAssets::limit) return {};
+        return state;
+    }
+    catch (...) { return {}; }
+}
+
+juce::String ControlServer::editAiAsset (osai::TurnAssets& assets, const nlohmann::json& request)
+{
+    juce::String result;
+    const bool ran = onMessageThread ([&]
+    {
+        const juce::ScopedTryLock lock (patchCommandLock);
+        if (! lock.isLocked() || processor.isSuspended())
+        {
+            result = fail ("instrument busy", "PATCH_BUSY");
+            return;
+        }
+        std::string key;
+        if (request.value ("cmd", "") == std::string ("mod"))
+        {
+            // Resolve the original pair through the same name normaliser as
+            // the writer. Invalid requests must not mutate another slot.
+            auto query = request;
+            query["op"] = "get";
+            const auto reply = Json::parse (dispatchLocal (query.dump()).toStdString());
+            if (! reply.value ("ok", false)) { result = reply.dump(); return; }
+            key = "curve " + std::to_string (reply.at ("slot").get<int>());
+        }
+        else key = "OSC " + std::to_string (1 + std::clamp (request.value ("slot", 0), 0, 2));
+        const auto before = readAsset (processor, key);
+        result = dispatchLocal (request.dump());
+        const auto after = readAsset (processor, key);
+        if (before && after && before->revision == after->revision && before->same (*after)) return;
+        if ((before && after) || Json::parse (result.toStdString()).value ("ok", false))
+            assets.record (instanceId().toStdString(), key, before, after);
+    });
+    if (! ran || result.isEmpty()) return R"({"ok":false,"error":"AI edit unavailable or busy"})";
+    return result;
+}
+
+// Capture only a lightweight guard before asking for consent. Never retain
+// audio while awaiting a provider. Reject a stale result before touching PCM.
+nlohmann::json ControlServer::aiSampleStamp()
+{
+    Json stamp;
+    if (! onMessageThread ([&]
+    {
+        const juce::ScopedTryLock lock (patchCommandLock);
+        if (! lock.isLocked() || processor.isSuspended()) return;
+        auto* s = processor.engine().getSample();
+        const auto controls = sampleControls (processor);
+        if (s && ! controls.empty())
+            stamp = Json { { "bank", s->getBankVersion() }, { "zone", s->selectedZone() },
+                { "session", processor.aiSession().generation() },
+                { "name", s->getName() }, { "path", s->getLastBrowsedFile() },
+                { "controls", controls }, { "instance", instanceId().toStdString() } };
+    })) return {};
+    return stamp;
+}
+
+// Snapshot at the actual landing, never across a consent dialog or network
+// wait. onMessageThread cancels an unclaimed callback and joins a claimed one.
+bool ControlServer::landAiSample (osai::TurnAssets& assets, const juce::File& file,
+                                  const juce::String& name, const std::function<void (bool)>& snapshot,
+                                  const nlohmann::json& expected)
+{
+    bool loaded = false;
+    return onMessageThread ([&]
+    {
+        const juce::ScopedTryLock lock (patchCommandLock);
+        if (! lock.isLocked() || processor.isSuspended()) return;
+        if (! expected.is_null() && expected != aiSampleStamp()) return;
+        snapshot (true);
+        const auto before = readAsset (processor, "sample");
+        const auto controls = sampleControls (processor);
+        loaded = processor.loadSampleFile (file, name).isEmpty();
+        if (loaded)
+            assets.record (instanceId().toStdString(), "sample", before, readAsset (processor, "sample"), controls);
+        snapshot (false);
+    }, 30000) && loaded;
+}
+
+osai::AssetResult ControlServer::restoreAiAsset (const osai::AssetEdit& edit, int& revision) try
+{
+    using Result = osai::AssetResult;
+    const juce::ScopedTryLock lock (patchCommandLock);
+    if (! lock.isLocked() || ! juce::MessageManager::existsAndIsCurrentThread()
+        || processor.isSuspended() || ! edit.before || ! edit.after) return Result::failed;
+    if (edit.instance != instanceId().toStdString()) return Result::conflict;
+    const auto current = readAsset (processor, edit.key);
+    if (! current)
+        return edit.key == "sample" || edit.key.find ("curve ") == 0
+            ? Result::conflict : Result::failed;
+    const bool sample = edit.key == "sample";
+    if (current->same (*edit.before)
+        && (! sample || sampleControls (processor) == edit.controlsBefore)) return Result::already;
+    if (current->revision != edit.expected || ! current->same (*edit.after)) return Result::conflict;
+
+    if (sample)
+    {
+        if (edit.controlsBefore.size() != 3 || edit.controlsAfter.size() != 3) return Result::failed;
+        if (sampleControls (processor) != edit.controlsAfter) return Result::conflict;
+        if (! writeSample (processor, *edit.before)) return Result::failed;
+        // replaceZones publishes exactly once. Only compensate our own
+        // publication, never a subsequent edit (even one with identical PCM).
+        auto matchesSwap = [&] (const State& want, unsigned offset)
+        {
+            const auto live = readAsset (processor, "sample");
+            return live && unsigned (live->revision) == unsigned (current->revision) + offset
+                && live->same (want);
+        };
+        auto applyControls = [&] () -> bool
+        {
+            if (! matchesSwap (*edit.before, 1) || sampleControls (processor) != edit.controlsAfter)
+                return false;
+            if (edit.controlsAfter == edit.controlsBefore) return true;
+            const Json batch { { "cmd", "setManyStrict" }, { "values", edit.controlsBefore } };
+            const auto reply = Json::parse (dispatchLocal (batch.dump()).toStdString());
+            return reply.value ("ok", false) && (! reply.count ("errors") || reply.at ("errors").empty())
+                && sampleControls (processor) == edit.controlsBefore;
+        };
+        bool applied = false;
+        try { applied = applyControls(); } catch (...) {}
+        if (! applied)
+        {
+            // Leave automation alone. Allow retry only after reading back
+            // both our second publication and the unchanged loader controls.
+            if (matchesSwap (*edit.before, 1) && writeSample (processor, *current)
+                && matchesSwap (*current, 2) && sampleControls (processor) == edit.controlsAfter)
+                revision = processor.engine().getSample()->getBankVersion();
+            return Result::failed;
+        }
+    }
+    else if (edit.key.find ("curve ") == 0)
+    {
+        auto prior = Json::parse (edit.before->data);
+        auto live = Json::parse (current->data);
+        for (const auto* field : { "slot", "generation", "source", "destination" })
+            if (prior.at (field) != live.at (field)) return Result::conflict;
+        prior["cmd"] = "mod";
+        prior["action"] = "curve";
+        prior["op"] = "set";
+        if (! Json::parse (dispatchLocal (prior.dump()).toStdString()).value ("ok", false))
+            return Result::failed;
+    }
+    else
+    {
+        auto* creator = processor.engine().getWavetableCreator (edit.key.back() - '1');
+        const auto prior = Json::parse (edit.before->data);
+        if (! creator || ! prior.at ("groups").is_array() || prior.at ("groups").empty())
+            return Result::failed;
+        const auto error = editWave (processor, *creator, [&]
+        {
+            creator->jsonToState (prior);
+            if (creator->stateToJson() != prior) throw std::runtime_error ("wavetable did not round trip");
+        });
+        if (! error.empty()) return Result::failed;
+    }
+
+    const auto check = readAsset (processor, edit.key);
+    if (! check || ! check->same (*edit.before)) return Result::failed;
+    revision = check->revision;
+    return Result::restored;
+}
+catch (...) { return osai::AssetResult::failed; }

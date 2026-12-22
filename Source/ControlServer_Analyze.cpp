@@ -69,6 +69,7 @@
 #include "Audio/WaveAudition.h"
 #include "usermod/wasm_module_chain.h"
 #include "Audio/NoteReport.h"
+#include "Audio/AuditionWav.h"
 #include <mutex>
 
 using namespace errasynth_control;
@@ -94,20 +95,6 @@ namespace
         double lastUse = 0;
     };
     OfflineCache cache;
-
-    bool writeAudition (const juce::File& file, const juce::AudioBuffer<float>& audio, int rate)
-    {
-        if (file.exists()) return false;
-        auto stream = file.createOutputStream();
-        if (! stream || stream->failedToOpen()) return false;
-        juce::WavAudioFormat wav;
-        std::unique_ptr<juce::AudioFormatWriter> writer (
-            wav.createWriterFor (stream.get(), rate, (unsigned) audio.getNumChannels(), 32, {}, 0));
-        if (! writer) return false;
-        auto* out = stream.release();
-        return writer->writeFromAudioSampleBuffer (audio, 0, audio.getNumSamples())
-            && writer->flush() && out->getStatus().wasOk();
-    }
 }
 
 void ControlServer::expireOfflineEngine (bool closing)
@@ -119,7 +106,7 @@ void ControlServer::expireOfflineEngine (bool closing)
         cache.clear();
 }
 
-juce::String ControlServer::handleAnalyze (const Json& request, const Json& envelope)
+juce::String ControlServer::handleAnalyze (const Json& request, const Json& envelope, LocalAudition* captureAudio)
 {
     const std::string cmd = request.value ("cmd", std::string());
 
@@ -333,9 +320,14 @@ juce::String ControlServer::handleAnalyze (const Json& request, const Json& enve
                     {
                         const auto file = directory.getChildFile ("ErraSynth-" + juce::String (ticket)
                                                                   + "-" + juce::String (index) + ".wav");
-                        if (! writeAudition (file, scratch, rate))
+                        if (! erra_analysis::writeAudition (file, scratch, rate))
                             return fail ("WAV write failed; earlier files may remain");
                         stats["wav"] = file.getFullPathName().toStdString();
+                    }
+                    if (captureAudio != nullptr)
+                    {
+                        captureAudio->rate = rate;
+                        captureAudio->clips.push_back (std::move (scratch));
                     }
                     reports.push_back (std::move (stats));
                 }

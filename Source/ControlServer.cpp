@@ -736,15 +736,12 @@ ControlServer::~ControlServer()
 
 juce::File ControlServer::instanceDir()
 {
-    auto base = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
-                    .getChildFile ("ErraSynth").getChildFile ("instances");
-    base.createDirectory();
-    return base;
-}
-
-juce::File ControlServer::instanceFileFor (int pid)
-{
-    return instanceDir().getChildFile (juce::String (pid) + ".json");
+    const auto profile = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory);
+    // An unresolved profile must never turn a private registration into a
+    // root-relative file. Leave the synth usable without external control.
+    if (profile == juce::File() || profile == profile.getParentDirectory()) return {};
+    const auto base = profile.getChildFile ("ErraSynth").getChildFile ("instances");
+    return base.createDirectory().wasOk() ? base : juce::File();
 }
 
 int ControlServer::basePortFromEnvironment()
@@ -760,6 +757,8 @@ int ControlServer::basePortFromEnvironment()
 
 bool ControlServer::start()
 {
+    const auto directory = instanceDir();
+    if (directory == juce::File()) return false;
     const int base = basePortFromEnvironment();
 
     for (int i = 0; i < kPortAttempts; ++i)
@@ -780,7 +779,7 @@ bool ControlServer::start()
         //  next to the instance cards is the difference between "the synth has no
         //  external control" and "something else on this machine is holding 25
         //  ports"; the second is a five-second fix and the first is a bug report.
-        const juce::File note = instanceDir().getParentDirectory()
+        const juce::File note = directory.getParentDirectory()
                                     .getChildFile ("control_port_exhausted.log");
         note.appendText (juce::Time::getCurrentTime().toISO8601 (true)
                          + "  pid " + juce::String (currentProcessId())
@@ -803,9 +802,9 @@ bool ControlServer::start()
     {
         static juce::CriticalSection registration;
         const juce::ScopedLock lock (registration);
-        discoveryFile = instanceFileFor (currentProcessId());
+        discoveryFile = directory.getChildFile (juce::String (currentProcessId()) + ".json");
         if (discoveryFile.existsAsFile())
-            discoveryFile = instanceDir().getChildFile (juce::String (currentProcessId()) + "-"
+            discoveryFile = directory.getChildFile (juce::String (currentProcessId()) + "-"
                                                        + juce::String (port) + "-" + instanceId() + ".json");
         writeDiscoveryCard();
     }
@@ -871,7 +870,7 @@ int ControlServer::pruneStaleCards()
     const auto cutoff = now - juce::RelativeTime::seconds ((double) kCardStaleSeconds);
 
     int removed = 0, examined = 0;
-    for (const auto& entry : juce::RangedDirectoryIterator (instanceDir(), false, "*.json",
+    for (const auto& entry : juce::RangedDirectoryIterator (self.getParentDirectory(), false, "*.json",
                                                             juce::File::findFiles))
     {
         if (removed >= kCardSweepMax || examined >= kCardExamMax)
@@ -1435,11 +1434,22 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
     //  Order matters inside the lock only for the engine: two renders at once
     //  would both suspend audio, and a generate that loads its result while a
     //  render is measuring would measure a patch that changed under it.
-    const bool heavy = cmd == "analyze" || cmd == "analyzeIsolated" || cmd == "render" || cmd == "export"
+    const bool heavy = (cmd == "modules" && request.count ("action") && request["action"] == "measure")
+                        || cmd == "analyze" || cmd == "analyzeIsolated" || cmd == "render" || cmd == "export"
                         || cmd == "transcribe" || cmd == "generate";
 
     if (heavy)
     {
+        // The editor joins its preview worker on close. Never queue it behind
+        // a network job that may itself be waiting for the message thread.
+        if (client.audition != nullptr)
+        {
+            const juce::ScopedTryLock previewLock (heavyCommandLock);
+            if (! previewLock.isLocked()) return fail ("renderer busy", "PATCH_BUSY");
+            if (threadShouldExit() || juce::Thread::currentThreadShouldExit())
+                return fail ("preview cancelled");
+            return runFamilies (request, envelope, client);
+        }
         const juce::ScopedLock lock (heavyCommandLock);
         if (threadShouldExit()) return fail ("instance closing");
         return runFamilies (request, envelope, client);
@@ -1456,7 +1466,7 @@ juce::String ControlServer::runFamilies (const Json& request, const Json& envelo
     // processBlock. Avoid queueing stale edits behind a long measurement.
     const auto action = request.count ("action") && request["action"].is_string()
                           ? request["action"].get<std::string>() : std::string();
-    const bool patch = cmd == "analyze" || cmd == "analyzeIsolated" || cmd == "render" || cmd == "export"
+    const bool patch = cmd == "modules" || cmd == "analyze" || cmd == "analyzeIsolated" || cmd == "render" || cmd == "export"
         || cmd == "set" || cmd == "setMany" || cmd == "setManyStrict" || cmd == "reset" || cmd == "mod"
         || cmd == "undo" || cmd == "redo" || cmd == "save" || cmd == "saveSnapshot"
         || cmd == "import" || (cmd == "preset" && action == "load")
@@ -1470,13 +1480,14 @@ juce::String ControlServer::runFamilies (const Json& request, const Json& envelo
     if (auto r = handleWrite      (request, envelope); r.isNotEmpty()) return r;
     if (auto r = handleMod        (request, envelope); r.isNotEmpty()) return r;
     if (auto r = handlePreset     (request, envelope); r.isNotEmpty()) return r;
-    if (auto r = handleAnalyze    (request, envelope); r.isNotEmpty()) return r;
+    if (auto r = handleAnalyze    (request, envelope, client.audition); r.isNotEmpty()) return r;
     //  Right after analyze: both answer "what does this measure", and the docs
     //  that describe one are the docs a reader checks the other against.
     if (auto r = handleSample     (request, envelope); r.isNotEmpty()) return r;
     //  The editor comes right after the measurements: `page` is how anything
     //  visual gets verified, and it is the only command that needs a window.
     if (auto r = handlePage       (request, envelope); r.isNotEmpty()) return r;
+    if (cmd == "modules") return handleModules (request);
     if (auto r = handleLibrary    (request, envelope); r.isNotEmpty()) return r;
     if (auto r = handleGenerate   (request, envelope); r.isNotEmpty()) return r;
     // Last of the positional families, and the only one that takes no client

@@ -8,6 +8,56 @@ FX 会话中用 `--help` 查看适用工具。用 `list_parameters` 传入 `{"pr
 
 适合能调用 MCP 工具的模型。把下段放进模型的项目指令或首轮提示。具体模型能否连接本地 MCP、读取 WAV 取决于它的宿主。
 
+## 制作 Faust 效果器
+
+需要能运行本地命令的外部 Agent。使用工具包时先复制完整的 ModuleKit 到可写目录，
+请 Agent 阅读其中的 `faust/AGENT.md`。带 `faust/offline/` 的工具包支持离线安装依赖。
+自制模块只编辑 new 返回的 `source`（位于 `faust/work/`），`faust/src/` 用于出厂示例。
+使用源码时可以直接查看
+[开发流程](https://github.com/Erraticer/errasynth/blob/main/faust/AGENT.md)。
+构建和离线检查无需打开合成器。通过后再从 MODULES → LOAD .WASM 加载，
+保留旁边同名的 JSON。若需长期使用，先经用户同意把成品文件夹复制到内容目录的
+`Modules/模块名/`。不要覆盖已有工程引用的文件。
+
+### 控制已安装的模块
+
+检查 `capabilities.moduleRack` 和工具列表。旧版缺少 `modules` 时使用界面手动加载。
+在绑定的 Bridge `--session` 中运行 `modules` 查询出厂库、用户库及当前机架。
+MCP 写操作需要额外传 `instance="port:端口"` 和刚查到的 `instanceId`。
+命令行用 `errasynth.py modules list --port 端口`，写入时加 `--instance-id 实例ID`。
+
+以下是同一会话中 `modules --stdin` 的示例，每次发一个对象。请按查询结果替换示例值。
+
+```json
+{"action":"load","key":"user:amber_drive"}
+{"action":"set","moduleId":0,"address":"/amber_drive/drive","value":3.5}
+{"action":"move","moduleId":0,"position":1}
+{"action":"remove","moduleId":0}
+```
+
+- 仅在用户要求时加载可信的 `available` 条目。`factory:` 与 `user:` 同名时也要明确选择来源。不接收文件路径。
+- `moduleId` 标识当前模块。`position` 是从 1 开始的顺序。移动不会改变自动化槽 `slot` 和调制目标 `lane`。
+- 使用 `writable` 参数的完整地址和原始量纲。`base` 为基值，`pending` 可能含调制。旁通只适用于声明了 bypass 控件的模块。tempo 由宿主驱动。
+- `pending` 和 `removing` 需要音频块推进。等待后重新查询。撤销、重载、连接中断后重查 ID，勿重放写请求。
+- 请保存宿主工程并保留模块文件。原生音色预设不保存机架。独立分析不含用户机架。无听觉时只报告状态，交给用户试听。
+
+### 只测一个效果器
+
+确认 `capabilities.moduleMeasure` 后，用 `modules` 列出的实时 ID。MCP 需要同时提供目标端口和实例 ID，已绑定的会话自动填写。测量不需要开启听觉或录音。
+
+```json
+{"action":"measure","moduleId":0,"input":"tone"}
+{"action":"measure","moduleId":0,"input":"noise"}
+{"action":"measure","moduleId":0,"input":"note","note":60,"velocityMidi":102}
+```
+
+- tone 为两秒 250 Hz 正弦，第一秒峰值 0.08，第二秒 0.5。step 给出两段末尾 400 ms 的增益。h2ToH8Dbc 是高电平末尾相对基频的第 2 至 8 次谐波读数，也可能包含噪声或调制。
+- noise 用固定白噪声，适合重复调参数。bandLevelChangeDb 对照 bandEdgesHz，描述这次输入的八段能量变化。非线性效果会生成新频率。
+- note 仅乐器可用。独立渲染当前音色的一次单音，保留内置效果，在模块处理采样率下对比。不同请求可能因随机相位而不同。FX 请用 tone 或 noise。
+- 干湿共享同一次输入。湿声是目标模块当前 Mix 和旁通设置下的输出。仅复制当前模块基值，排除其他用户模块、外部调制、自动化和现场历史。不会播放、录音或改动机架。
+- 先看 inputSilent、outputSilent 和各声道 overFullScaleSamples。delta.rms 是逐样本相减后的 RMS，levelDb 是整体电平变化。增益和延迟也会造成差异，null 表示比值不可用。不要据此判定质量好坏。
+- 默认只返回数据。可加 wavDir 指向已有可写绝对目录。wav.dry / wet 是原始 32 位浮点 WAV。信号足够时另有 matchedDry / matchedWet，按整段 RMS 只衰减，保留峰值余量，感知响度仍可能不同。优先用匹配版低音量试听。无听觉时如实报告测量，让用户选择。不要自动上传。
+
 ## 第一次调用
 
 MCP 先用 `list_instances()`。命令行先用 `ErraSynthBridge.exe --discover`。两者都只读。Bridge 1.8 起按返回的 state 选择下一步。

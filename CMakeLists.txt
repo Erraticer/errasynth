@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 set(CMAKE_CXX_STANDARD 17)
-project(ErraSynth VERSION 0.4.16)
+project(ErraSynth VERSION 0.4.17)
 
 if(NOT DEFINED ENV{JUCE_PATH})
     set(ENV{JUCE_PATH} "${CMAKE_CURRENT_SOURCE_DIR}/../JUCE")
@@ -25,14 +25,37 @@ if(NOT DEFINED VITAL_SRC)
     endif()
 endif()
 
-# A checkout patched for 0.4.6 lacks the immutable sample handoff.
+# External Vital trees survive product upgrades. Check both halves of the
+# 0.4.17 sample bank lifetime change before compiling any targets.
 set(ERRA_SAMPLE_HEADER "${VITAL_SRC}/src/synthesis/producers/sample_source.h")
-if(EXISTS "${ERRA_SAMPLE_HEADER}")
+set(ERRA_SAMPLE_SOURCE "${VITAL_SRC}/src/synthesis/producers/sample_source.cpp")
+if(EXISTS "${ERRA_SAMPLE_HEADER}" AND EXISTS "${ERRA_SAMPLE_SOURCE}")
     file(STRINGS "${ERRA_SAMPLE_HEADER}" ERRA_SAMPLE_API REGEX "captureForAnalysis[(]")
-    if(NOT ERRA_SAMPLE_API)
-        message(FATAL_ERROR "Outdated Vital fork at ${VITAL_SRC}. Prepare a fresh tree with scripts/setup-vital.sh and point VITAL_SRC to it. Preserve any local engine changes first.")
-    endif()
+    file(STRINGS "${ERRA_SAMPLE_HEADER}" ERRA_BANK_READ REGEX "class BankRead")
+    file(STRINGS "${ERRA_SAMPLE_SOURCE}" ERRA_BANK_SWAP REGEX "published_[.]exchange[(]")
+    file(STRINGS "${ERRA_SAMPLE_SOURCE}" ERRA_BANK_PROCESS REGEX "Sample::BankRead bank[(]")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ERRA_SAMPLE_HEADER}" "${ERRA_SAMPLE_SOURCE}")
 endif()
+if(NOT ERRA_SAMPLE_API OR NOT ERRA_BANK_READ OR NOT ERRA_BANK_SWAP OR NOT ERRA_BANK_PROCESS)
+    message(FATAL_ERROR "Missing or outdated Vital fork at ${VITAL_SRC}. ErraSynth 0.4.17 requires safe sample bank publication. Rebuild with scripts/setup-vital.sh into a fresh VITAL_DST and configure VITAL_SRC to match. Preserve any local engine changes first.")
+endif()
+
+# A cached 0.4.17 dependency can have BankRead but still leave a master
+# channel note running after the host's MIDI initialization.
+set(ERRA_MIDI_SOURCE "${VITAL_SRC}/src/common/midi_manager.cpp")
+file(STRINGS "${ERRA_MIDI_SOURCE}" ERRA_MASTER_CC123 REGEX "include_master = .*kAllNotesOff")
+if(NOT ERRA_MASTER_CC123)
+    message(FATAL_ERROR "Vital fork lacks the MPE master CC123 fix. Run scripts/setup-vital.sh with a fresh VITAL_DST and point VITAL_SRC to it.")
+endif()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ERRA_MIDI_SOURCE}")
+
+# The master-channel fix alone still clears keys held by other zones.
+set(ERRA_VOICE_SOURCE "${VITAL_SRC}/src/synthesis/framework/voice_handler.cpp")
+file(STRINGS "${ERRA_VOICE_SOURCE}" ERRA_SCOPED_KEYS REGEX "pressed_notes_[.]size[(][)] > kept")
+if(NOT ERRA_SCOPED_KEYS)
+    message(FATAL_ERROR "Vital fork lacks per-channel held-key cleanup. Rebuild with scripts/setup-vital.sh into a fresh VITAL_DST and configure VITAL_SRC to match.")
+endif()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ERRA_VOICE_SOURCE}")
 
 # The engine is built outside this repository.
 file(STRINGS "${VITAL_SRC}/src/synthesis/producers/spectral_morph.h"
@@ -169,6 +192,7 @@ set(ERRA_APP_SOURCES
     Source/ControlServer_Introspect.cpp
     Source/ControlServer_Read.cpp
     Source/ControlServer_Write.cpp
+    Source/ControlServer_Modules.cpp
     Source/ControlServer_Mod.cpp
     Source/ControlServer_Preset.cpp
     Source/ControlServer_Analyze.cpp

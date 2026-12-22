@@ -1,11 +1,13 @@
 ---
 name: errasynth
-description: Use ErraSynth to make, edit, save or verify sounds, presets, wavetables and modulation in the standalone app or a DAW. ErraSynth 外部连接、实例发现、音色设计、波表编辑、预设制作。Skip unrelated synthesis and source development.
+description: Use ErraSynth for sounds, presets, wavetables, modulation and custom Faust effects. ErraSynth 外部连接、实例发现、音色设计、波表编辑、预设制作、Faust 自定义效果模块。Skip unrelated synthesis and app development.
 ---
 
 Use the local ErraSynth control interface before operating the GUI for sound design. Respect explicit requests for mouse-only work. A request to design a sound does not authorize installing tools or changing global settings.
 
 <!-- installed-bridge -->
+
+- For custom Faust effects, first read ModuleKit/faust/AGENT.md in the user's kit or beside the installed AgentBridge folder. In a source checkout use faust/AGENT.md. Work in a writable copy of the whole kit. With faust/offline/ run npm ci --offline --ignore-scripts --no-audit --no-fund in faust. Lightweight kits need cached dependencies or network access. Edit only the source returned by module.mjs new in work/. Building requires no live synth. Return the validated module path for MODULES → LOAD .WASM. With moduleRack support, list installed Faust effects via modules before editing. Ask before installing files or loading a trusted key. Pin the target port and instanceId for MCP writes. Use current moduleId and exact native parameter address, re-list after undo or reload. Never infer audible success from rack state or isolated analysis. For moduleMeasure use modules action=measure with moduleId and input=tone (step gain and harmonics), noise (band changes) or note (instrument only). Optional wavDir returns raw and RMS-matched pairs when signal permits. This isolates one module at base values, without live modulation. Defer listening to the user when audio is unavailable. The Bridge does not compile or copy module files.
 
 - Check pluginKind. For effect, inspect effectChain with readout name=effect_chain_order and compare the same host audio. Select instrument for oscillator edits. A shared DAW PID cannot identify a plugin. Reuse the selected port and instanceId.
 

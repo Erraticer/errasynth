@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ErraSynth · Faust Module Kit</title>
+<style>
+:root{color-scheme:light dark;--paper:#f2f6f6;--panel:white;--ink:#172c38;--sub:#51656d;--line:#cadada;--teal:#006956}
+@media(prefers-color-scheme:dark){:root{--paper:#192128;--panel:#232e37;--ink:#eff7f8;--sub:#bdd1d5;--line:#415260;--teal:#8ce4ce}}
+body{margin:0 auto;padding:28px 6vw 60px;max-width:850px;font:16px/1.7 system-ui,"Microsoft YaHei",sans-serif;background:var(--paper);color:var(--ink)}
+header,nav{display:flex;gap:20px;align-items:center;flex-wrap:wrap}header{justify-content:space-between;border-bottom:1px solid var(--line);padding-bottom:18px;font-weight:650}
+h1{font-size:clamp(28px,4vw,42px);line-height:1.2;margin:38px 0 14px;letter-spacing:-.02em}
+h2{font-size:19px;margin:0}section{padding:20px 24px;margin:16px 0;border:1px solid var(--line);background:var(--panel);border-radius:12px}
+p{margin:8px 0;color:var(--sub)}a,b,button{color:var(--teal)}a{text-underline-offset:4px}button{background:transparent;border:1px solid var(--line);border-radius:6px;padding:7px 12px;cursor:pointer}
+pre{color:#a8f5dc;background:#122832;border-radius:8px;padding:14px 18px;overflow:auto;font:15px/1.75 Consolas,monospace}
+code{overflow-wrap:anywhere}nav{margin-top:26px}html[lang=en] [lang=zh-CN],html[lang=zh-CN] [lang=en]{display:none}
+</style>
+<header>ErraSynth &nbsp; / &nbsp; Faust Module Kit <button type="button" onclick="document.documentElement.lang=document.documentElement.lang==='en'?'zh-CN':'en'">中文 / English</button></header>
+<main>
+<h1 lang="zh-CN">做一个能在合成器里听到的效果器</h1>
+<h1 lang="en">Build your first ErraSynth effect</h1>
+<p lang="zh-CN">从一个软饱和效果器开始。旋转 Drive 改变饱和度，用 Tone 调节亮度，再用 Mix 混入原声。只想使用现成效果器？在 MODULES 的模块列表里选择即可。</p>
+<p lang="en">Start with gentle saturation. Set the drive, adjust brightness with Tone and blend with Mix. To use an existing effect, select it from the list in MODULES.</p>
+<section>
+<h2 lang="zh-CN">01　准备工作副本</h2><h2 lang="en">01　Prepare a writable copy</h2>
+<p lang="zh-CN">把整个 <b>ModuleKit</b> 复制到文档等可写目录，保留 Source 和 faust 两个文件夹。打开副本的 <b>faust</b> 目录，在此启动终端。需要 Node.js 18 以上及 npm，若有 <code>offline/</code> 目录，编译依赖已随包提供，可在下面命令末尾加 <code>--offline</code>。精简包需要联网或已有缓存。无需安装 Faust 或编译合成器。</p>
+<p lang="en">Copy the entire <b>ModuleKit</b> folder to Documents, keeping Source and faust together. Open a terminal in the copy’s <b>faust</b> folder. Use Node.js 18+ with npm. If <code>offline/</code> is present, append <code>--offline</code> to install from the included archives. Lightweight kits need network access or a warm cache. No standalone Faust or synth build is needed.</p>
+<pre>npm ci --ignore-scripts --no-audit --no-fund</pre>
+<p lang="zh-CN">若 PowerShell 拒绝执行 npm.ps1，请将命令中的 npm 换成 npm.cmd。</p>
+<p lang="en">If PowerShell blocks npm.ps1, use npm.cmd instead of npm.</p>
+</section>
+<section>
+<h2 lang="zh-CN">02　创建并检查音效</h2><h2 lang="en">02　Create and check the effect</h2>
+<pre>node module.mjs new my_drive
+node module.mjs build my_drive</pre>
+<p lang="zh-CN">第一行只执行一次。请打开返回的 <b>source</b> 文件。<code>src/</code> 仅存放出厂示例。修改 <code>work/my_drive.dsp</code> 后只重跑第二行。每次成功都会新建一个输出目录。最后一行 JSON 的 <b>folder</b> 指向成品，<b>wasm</b> 是可加载文件。离线检查不能保证所有音源下的音量和实时性能。</p>
+<p lang="en">Run the first line once. Open the returned <b>source</b> file. Reserve <code>src/</code> for factory examples. Edit <code>work/my_drive.dsp</code> and repeat the second line. Each successful build gets a fresh folder. The last JSON line reports <b>folder</b> and <b>wasm</b>. Offline checks cannot guarantee real-time performance or levels for all material.</p>
+</section>
+<section>
+<h2 lang="zh-CN">03　在 ErraSynth 里试听</h2><h2 lang="en">03　Listen in ErraSynth</h2>
+<p lang="zh-CN">先调低监听音量。打开 <b>MODULES → LOAD .WASM</b>，选择生成的 my_drive.wasm，保留同目录的 my_drive.json。弹奏时先把 Mix 设为 0，再逐渐加大。仅加载自己信任的模块。</p>
+<p lang="en">Lower your monitor level. Choose <b>MODULES → LOAD .WASM</b> and select my_drive.wasm, keeping my_drive.json beside it. Play a note and increase Mix from zero. Only load modules you trust.</p>
+<p lang="zh-CN">想保留模块，请先把成品文件夹复制到内容目录下的 <code>Modules/my_drive/</code>，点击 REFRESH 再从列表加载。保存工程后保留这份文件。插件更新可能替换安装目录。</p>
+<p lang="en">For a permanent copy, place the output folder under <code>Modules/my_drive/</code> in your content folder, then press REFRESH and load it from the list. Keep these files for project recall. Updates may replace the installation folder.</p>
+</section>
+<h2 lang="zh-CN">交给外部 Agent</h2><h2 lang="en">Use an external coding agent</h2>
+<p lang="zh-CN">把工具包副本交给可执行本地命令的 Agent，然后发送下面的话。</p>
+<p lang="zh-CN">“请阅读 faust/AGENT.md，做一个只有 Drive、Tone、Mix 的温暖饱和效果器。用新名字编译，完成离线检查，告诉我如何试听，先不要安装。”</p>
+<p lang="en">Give a coding agent the kit copy and ask it to read faust/AGENT.md, create a warm saturation effect with Drive, Tone and Mix, build it under a new name and report the results without installing anything.</p>
+<nav><a href="faust/AGENT.md">Agent</a><a href="faust/AUTHORING.md">作者手册</a><a href="faust/UI_GUIDE.md">界面指南</a><a href="faust/src/">Factory DSP</a><a href="https://faustdoc.grame.fr/">Faust docs ↗</a></nav>
+</main></html>

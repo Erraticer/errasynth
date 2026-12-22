@@ -1,4 +1,31 @@
-# factory 模块（Faust → wasm）
+# ErraSynth 效果器开发 / Faust Module Kit
+
+复制完整的 ModuleKit 到可写目录，或使用完整仓库。保留与 `faust` 同级的
+`Source/usermod/libm_shim.h`。在 **faust 目录**打开终端，使用 Node.js 18+ 和 npm。
+
+From the **faust** folder in a writable copy of the entire kit or repository,
+run these commands. Kits containing `offline/` include the locked archives.
+In that case add `--offline` to the first command. Lightweight kits need network access or a populated npm cache.
+
+含 `offline/` 的工具包已附带编译依赖，第一行可加 `--offline`。精简包需要联网或已有 npm 缓存。
+PowerShell 若拦截 npm.ps1，请改用 npm.cmd。
+
+```sh
+npm ci --ignore-scripts --no-audit --no-fund
+node module.mjs new my_drive
+node module.mjs build my_drive
+```
+
+以 new 返回的 `source` 为准。修改 `work/my_drive.dsp` 后只重跑最后一行。每次构建通过都会生成新目录。
+打开 **MODULES → LOAD .WASM**，选取最后一行 JSON 中的 `wasm` 文件。
+保留同名 JSON。要常驻模块库，把 `folder` 对应的整个文件夹复制到当前内容目录的
+`Modules` 下，再点 **REFRESH**。仅加载可信来源的模块。
+
+Edit `work/my_drive.dsp` and rerun the build command. Use **MODULES → LOAD .WASM**
+to open the returned `wasm` path. Keep the matching JSON beside it.
+For a coding agent see [AGENT.md](AGENT.md).
+
+## 出厂模块
 
 > 📖 **要写一个模块**（从零开始 / 换一个专门做 wasm 的工作区）请先看 **[AUTHORING.md](AUTHORING.md)** ——
 > 那是完整手册：环境与坐标、目录约定、宿主契约（硬约束）、从零到交付、三层验收、踩坑表、FAQ。
@@ -11,7 +38,7 @@
 
 ```
 faust/
-├── src/*.dsp            源 —— 真源在这里，改模块改这里
+├── src/*.dsp            ← 仅出厂示例。自制音效在 work/
 ├── out/<name>/          一个模块一个文件夹（名 = 模块名），进 git
 │     <name>.wasm        wasm 二进制 ┐ 编译产物，进 git
 │     <name>.json        元数据      ┘ （见下"为什么产物也进 git"）
@@ -23,7 +50,7 @@ faust/
 
 ```bash
 cd faust
-npm install          # 只需一次；装 @grame/faustwasm（纯 wasm 的 Faust 编译器）
+npm ci --ignore-scripts --no-audit --no-fund  # 只需一次；装 @grame/faustwasm（纯 wasm 的 Faust 编译器）
 node build.mjs       # 编译 src/ 下全部 .dsp -> out/<名字>/
 node build.mjs src/color_machine.dsp   # 只编一个
 node build.mjs --check              # 只校验 out/ 里已有产物，不重新编译
@@ -39,7 +66,7 @@ Faust 的 wasm 后端把**一部分数学函数留给宿主实现**，以 `env._
 
 ## 为什么产物（.wasm）也进 git
 
-因为装机与打包**不该要求目标机器上有 node 和这套依赖**。产物很小（每个约 3–5 KB），且变更不频繁。
+因为装机与打包**不该要求目标机器上有 node 和这套依赖**。现成模块可以直接加载。
 
 想验证产物与源是否一致：`node build.mjs` 后 `git status` 应当只有预期内的变化。
 

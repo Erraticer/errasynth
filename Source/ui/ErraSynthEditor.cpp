@@ -1479,11 +1479,42 @@ namespace osui
         // difference between this and an overlay: an overlay is inside the
         // editor and goes behind the moment the editor does.
         setAlwaysOnTop (true);
+       #if JUCE_WINDOWS
+        // .NET selects the first visible unowned window as the process main
+        // window. Keep the topmost mascot out of that selection. A hidden
+        // owner lets it stay visible when the synth minimises or rebuilds
+        // its native peer. Never change ownership inside a DAW.
+        if (proc.wrapperType == juce::AudioProcessor::wrapperType_Standalone)
+        {
+            auto hwnd = static_cast<HWND> (getWindowHandle());
+            if (hwnd != nullptr && GetWindow (hwnd, GW_OWNER) == nullptr)
+            {
+                auto owner = CreateWindowExW (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                                              L"STATIC", L"", WS_POPUP, 0, 0, 0, 0,
+                                              nullptr, nullptr, nullptr, nullptr);
+                if (owner != nullptr)
+                {
+                    standaloneOwner_ = owner;
+                    SetWindowLongPtrW (hwnd, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR> (owner));
+                }
+            }
+        }
+       #endif
         setVisible (true);
     }
 
     MascotWindow::~MascotWindow()
     {
+       #if JUCE_WINDOWS
+        if (auto owner = static_cast<HWND> (standaloneOwner_))
+        {
+            // Detach before destroying the owner so JUCE destroys its own peer.
+            if (auto hwnd = static_cast<HWND> (getWindowHandle()))
+                if (GetWindow (hwnd, GW_OWNER) == owner)
+                    SetWindowLongPtrW (hwnd, GWLP_HWNDPARENT, 0);
+            DestroyWindow (owner);
+        }
+       #endif
         // The last chance to remember where it was: the host can tear the editor
         // down without the user having dragged the window again since the last
         // time it was written.

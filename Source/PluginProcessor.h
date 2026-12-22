@@ -1,6 +1,8 @@
 #pragma once
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <atomic>
+#include <array>
+#include "synth_constants.h"
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -713,6 +715,8 @@ public:
     //  snapshot and does nothing when the state did not actually move. That
     //  comparison is what makes the two paths safe to overlap: an extra commit
     //  is free, a missing one is not.
+    // A message-thread bridge edit must not end another control's gesture.
+    bool moduleEditBusy() const { return undoGestureActive_ || applyingUndoSnapshot_ || inPresetLoad; }
     void beginUndoGesture();
     void endUndoGesture();
     void commitUndoPoint();
@@ -814,6 +818,12 @@ public:
     std::string modulationDestinationLabel (const std::string& name);
 
     std::vector<ModulationLink> modulationLinks();               // what is driving what
+    // A disconnected slot can be immediately reused, even by the same pair.
+    unsigned routeGeneration (int slot) const
+    {
+        return slot > 0 && slot <= vital::kMaxModulationConnections
+            ? routeGenerations_[(size_t) slot - 1].load() : 0;
+    }
     int modulationSlotCount();                                   // the engine's ceiling
 
     // ---- the remap curve of a connection ----
@@ -1008,6 +1018,11 @@ public:
     void startTakePreview (const juce::AudioBuffer<float>& take, double sampleRate,
                            const osui::sampleedit::Edit& shape);
     void stopSamplePreview();
+
+    // Message thread only. A later SAMPLE/REC/TRANSCRIBE audition supersedes
+    // this handle, so a delayed stop from the AI page cannot cut it short.
+    std::uint64_t startWavePreview (const juce::AudioBuffer<float>& clip, int rate);
+    bool ownsWavePreview (std::uint64_t id) const { return id != 0 && samplePreview_.sourceId() == id; }
 
     //  Where the audition has got to, as a fraction of the WHOLE picture (not
     //  of the slice being played), or -1 when nothing is auditioning. This is
@@ -1428,6 +1443,7 @@ private:
     // before the engine like everything else here, and touched only from the
     // message thread, the AI page's worker, and the state calls below - all
     // through its own locks.
+    std::array<std::atomic<unsigned>, vital::kMaxModulationConnections> routeGenerations_ {};
     osai::AiSession aiSession_;
     // Bumped by every change to notePattern_, whichever thread made it, so the
     // grid can re-read a pattern the port or a project load replaced.

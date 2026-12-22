@@ -146,6 +146,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("pairs", nargs="+")
     p.add_argument("--strict", action="store_true", help="require strictBatch, validate all before writing")
 
+    p = sub.add_parser("modules", parents=[common], help="installed Faust effects and user rack")
+    p.add_argument("action", nargs="?", default="list", choices=["list", "load", "set", "move", "remove", "measure"])
+    p.add_argument("--instance-id", dest="instanceId", help="required except for list, copy from list")
+    p.add_argument("--input", choices=["tone", "noise", "note"], help="measure: stepped tone (default), noise or isolated instrument note")
+    p.add_argument("--note", type=int, help="measure note: MIDI pitch 0..127")
+    p.add_argument("--velocity-midi", type=int, dest="velocityMidi", help="measure note: 1..127")
+    p.add_argument("--wav-dir", dest="wavDir", help="optional existing output folder for dry/wet comparison")
+    p.add_argument("--key", help="installed key from available (load)")
+    p.add_argument("--module-id", type=int, dest="moduleId", help="current runtime ID, not slot or position")
+    p.add_argument("--address", help="exact parameter address (set)")
+    p.add_argument("--value", type=float, help="native units (set)")
+    p.add_argument("--position", type=int, help="new rack position, starting at 1 (move)")
+
     p = sub.add_parser("performance", parents=[common], help="read callback timings (callbackMeter)")
     p.add_argument("action", nargs="?", default="read", choices=["read", "start", "stop"],
                    help="start resets timings, stop freezes them. Both require --port")
@@ -378,6 +391,11 @@ def main(argv=None) -> int:
     args.human = getattr(args, "human", False)
     args.timeout = getattr(args, "timeout", 20.0)
 
+    if args.command == "modules" and args.action != "list" and (not args.port or not args.instanceId):
+        error = osx.ErraSynthError("Pin --port and --instance-id from modules list to target the rack", "BAD_ARGUMENT")
+        emit(error.as_dict(), args.human, error.as_text())
+        return 2
+
     if args.command == "performance" and args.action != "read" and not args.port:
         error = osx.ErraSynthError("Pin the target with --port before starting or stopping measurement", "BAD_ARGUMENT")
         emit(error.as_dict(), args.human, error.as_text())
@@ -417,6 +435,10 @@ def main(argv=None) -> int:
             guide = {}
             if caps.get("strictBatch"):
                 guide["batch"] = "setmany --strict NAME=VALUE ..."
+            if caps.get("moduleMeasure"):
+                guide["moduleMeasure"] = "modules measure --module-id ID --input tone --port %d --instance-id ID" % client.port
+            if caps.get("moduleRack"):
+                guide["modules"] = "modules list --port %d, write with --port and --instance-id" % client.port
             if caps.get("callbackMeter"):
                 guide["performance"] = "performance [read|start|stop] --port %d (start resets)" % client.port
             if caps.get("oscillators") is False:
@@ -541,6 +563,12 @@ def main(argv=None) -> int:
                 values[name] = value
             r = client.batch_reply(values, strict=args.strict)
             emit(r, args.human, ", ".join("%s = %s" % (k, _fmt(v)) for k, v in r["applied"].items()))
+
+        elif args.command == "modules":
+            fields = {k: v for k, v in vars(args).items()
+                      if k in ("instanceId", "key", "moduleId", "address", "value", "position", "input", "note", "velocityMidi", "wavDir") and v is not None}
+            r = client.modules(args.action, **fields)
+            emit(r, args.human, json.dumps(r, indent=2, ensure_ascii=False))
 
         elif args.command == "performance":
             r = client.performance(args.action)

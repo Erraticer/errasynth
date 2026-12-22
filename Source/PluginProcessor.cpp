@@ -1507,6 +1507,7 @@ bool ErraSynthAudioProcessor::reassignModulation (const std::string& source,
     // processor's bipolar_ still points at modulation_<n>_bipolar
     // (modulation_connection_processor.cpp:40-41), which is the same control the
     // row's switch writes, so no setting needs re-applying.
+    ++routeGenerations_[(size_t) index];
     vital->disconnectModulation (connection);
     connection->source_name = newSource;
     connection->destination_name = newDestination;
@@ -1541,20 +1542,21 @@ bool ErraSynthAudioProcessor::disconnectModulation (const std::string& source,
     // Whether anything was there is worth knowing: a menu item that removes a
     // connection and one that quietly does nothing are indistinguishable from
     // the outside otherwise.
-    const bool existed = vital->getConnectionIndex (source, destination) >= 0;
-    if (! existed)
+    const int index = vital->getConnectionIndex (source, destination);
+    if (index < 0)
         return false;
 
     const bool undoable = juce::MessageManager::existsAndIsCurrentThread();
     if (undoable && undoHistory_.empty())
         undoHistory_.reset (snapshotNow());
 
+    ++routeGenerations_[(size_t) index];
     vital->disconnectModulation (source, destination);
 
     if (undoable)
         commitUndoPoint();
 
-    return existed;
+    return true;
 }
 
 std::vector<ErraSynthAudioProcessor::ModulationLink> ErraSynthAudioProcessor::modulationLinks()
@@ -2168,9 +2170,8 @@ void ErraSynthAudioProcessor::startSamplePreview()
     //  is what makes the preview's first sample the one the engine starts a
     //  note on, rather than three samples into it.
     //
-    //  Mono on purpose: buffer() is the selected zone's left channel, and the
-    //  stereo pair sits behind a Bank that only the engine's own handshake may
-    //  read (SamplePreview.h explains the copy). An audition is not a mix.
+    //  Mono on purpose. Copy the selected left channel into SamplePreview
+    //  here on the editor thread. Its renderer never borrows a bank.
     const float* pcm = sample->buffer() + (vital::Sample::kBufferSamples - 1);
 
     const float* begin = pcm + from;
@@ -2252,6 +2253,19 @@ void ErraSynthAudioProcessor::startTakePreview (const juce::AudioBuffer<float>& 
                         + " gain " + juce::String (shape.levelGain(), 4)
                         + " peak " + juce::String (worst, 5));
     }
+}
+
+std::uint64_t ErraSynthAudioProcessor::startWavePreview (const juce::AudioBuffer<float>& clip, int rate)
+{
+    if (! audioPrepared() || isSuspended() || clip.getNumChannels() < 1
+        || clip.getNumSamples() < 2 || rate <= 0)
+        return 0;
+    previewFrom_ = 0.0f;
+    previewTo_ = 1.0f;
+    samplePreview_.setSource (clip.getReadPointer (0), clip.getNumSamples(), rate, nullptr,
+                              clip.getNumChannels() > 1 ? clip.getReadPointer (1) : nullptr);
+    samplePreview_.start();
+    return samplePreview_.sourceId();
 }
 
 void ErraSynthAudioProcessor::stopSamplePreview()
@@ -4426,15 +4440,9 @@ bool ErraSynthAudioProcessor::importFxp (const juce::File& f)
     for (const auto& d : dropped) lastImportDropped.push_back (juce::String (d));
     splitMissingRefs (missing, lastImportMissing, lastImportAmbiguous);
 
-    // SynthBase::loadFromJson only *asks* for a pause - the processBlock already
-    // running keeps reading the wavetable we are about to replace. With a large
-    // table (a .vital with 200+ frames) and another preset straight after, that
-    // race took the plugin down. The host holds this lock around processBlock, so
-    // taking it here waits for the running block and keeps the swap to ourselves.
-    // No extra lock belongs here. loadFromJson pauses the audio thread, and both
-    // Sample::loadSample and Wavetable::setNumFrames keep the old table alive and
-    // spin until the audio thread has let go of it - taking the host's callback
-    // lock would block that thread and deadlock the very wait that makes this safe.
+    // Loading asks the host to pause. A block already in flight keeps its
+    // sample bank through BankRead. Wavetables retain their own handoff.
+    // Do not hold the callback lock across the preset decoder.
     //  Serum has no concept of wasm modules, so the converter emits nothing for
     //  them - and loadControls() reads that silence as "reset to default", which
     //  zeroes every module parameter.  Same fill-in as loadPresetFile(): the rack
@@ -4548,15 +4556,9 @@ bool ErraSynthAudioProcessor::importSerum2 (const juce::File& f)
     if (! state["settings"].count ("lfos"))
         state["settings"]["lfos"] = nlohmann::json::array();
 
-    // SynthBase::loadFromJson only *asks* for a pause - the processBlock already
-    // running keeps reading the wavetable we are about to replace. With a large
-    // table (a .vital with 200+ frames) and another preset straight after, that
-    // race took the plugin down. The host holds this lock around processBlock, so
-    // taking it here waits for the running block and keeps the swap to ourselves.
-    // No extra lock belongs here. loadFromJson pauses the audio thread, and both
-    // Sample::loadSample and Wavetable::setNumFrames keep the old table alive and
-    // spin until the audio thread has let go of it - taking the host's callback
-    // lock would block that thread and deadlock the very wait that makes this safe.
+    // Loading asks the host to pause. A block already in flight keeps its
+    // sample bank through BankRead. Wavetables retain their own handoff.
+    // Do not hold the callback lock across the preset decoder.
     //  Serum has no concept of wasm modules, so the converter emits nothing for
     //  them - and loadControls() reads that silence as "reset to default", which
     //  zeroes every module parameter.  Same fill-in as loadPresetFile(): the rack

@@ -44,6 +44,19 @@ ErraSynth is not affiliated with, endorsed by, or sponsored by Xfer Records.
 "Serum" is a trademark of Xfer Records and appears here only to say which files
 can be imported.
 
+## Build a custom effect / 制作自定义效果器
+
+Open **MODULES → FAUST GUIDE** or use the [Faust quick start](faust/README.md).
+See [four factory examples](faust/src/) and the [guide for external agents](faust/AGENT.md).
+To export a lightweight kit run `python tools/pack_module_kit.py --zip ModuleKit.zip`.
+For a kit that installs offline, first run `npm ci --ignore-scripts` in `faust/`.
+From the repository root pass `--offline-cache "$(npm config get cache)"` to the packer.
+Release scripts also accept that path via `ERRA_MODULE_KIT_NPM_CACHE`. The packer verifies
+only the locked npm archives and rewrites the exported lockfile to local paths.
+Node.js 18+ and npm are still required on the target machine.
+
+[中文模块作者手册](faust/AUTHORING.md) · [自定义模块界面](faust/UI_GUIDE.md) · [外部 Agent 开发流程](faust/AGENT.md)
+
 ## Building
 
 Windows:

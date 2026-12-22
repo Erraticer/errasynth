@@ -251,6 +251,11 @@ for d in "${FORMAT_DIRS[@]}"; do
 done
 CRT_VER="$(printf '%s' "$CRT_SRC" | sed -n 's#.*/MSVC/\([^/]*\)/.*#\1#p')"
 
+# Ship the kit beside each binary. Only the files listed by the packer enter it.
+for d in "${FORMAT_DIRS[@]}"; do
+  "${ERRA_BRIDGE_PYTHON:-python}" -B -X utf8 "$SRC_TREE/tools/pack_module_kit.py" "$DIR/$d/ModuleKit"
+done
+
 # ---- factory modules ---------------------------------------------------------
 # Shipped as files beside the binary rather than compiled in (faust/README.md
 # has the reasoning: a wasm module is executable content, so keeping it a file

@@ -197,6 +197,21 @@
  void MidiManager::armMidiLearn(std::string name) {
    current_bank_ = -1;
    current_folder_ = -1;
+@@ -121,8 +137,12 @@
+ void MidiManager::processAllNotesOff(const MidiMessage& midi_message, int sample_position, int channel) {
++  // ErraSynth accepts ordinary notes on an MPE master too. CC123 must
++  // release them along with the zone's members. Keep the existing CC121
++  // routing separate even though it reaches this same helper.
++  const bool include_master = midi_message.getControllerNumber() == kAllNotesOff;
+   if (isMpeChannelMasterLowerZone(channel))
+-    engine_->allNotesOffRange(sample_position, lowerZoneStartChannel(), lowerZoneEndChannel());
++    engine_->allNotesOffRange(sample_position, include_master ? channel : lowerZoneStartChannel(), lowerZoneEndChannel());
+   else if (isMpeChannelMasterUpperZone(channel))
+-    engine_->allNotesOffRange(sample_position, upperZoneStartChannel(), upperZoneEndChannel());
++    engine_->allNotesOffRange(sample_position, upperZoneStartChannel(), include_master ? channel : upperZoneEndChannel());
+   else
+     engine_->allNotesOff(sample_position, channel);
+ }
 --- a/src/common/midi_manager.h
 +++ b/src/common/midi_manager.h
 @@ -119,7 +119,9 @@
@@ -4291,6 +4306,39 @@
    void VoiceHandler::allSoundsOff() {
      pressed_notes_.clear();
  
+@@ -478,8 +495,3 @@
+   void VoiceHandler::allNotesOff(int sample, int channel) {
+-    pressed_notes_.clear();
+-
+-    for (Voice* voice : active_voices_) {
+-      if (voice->state().channel == channel)
+-        voice->deactivate(sample);
+-    }
++    allNotesOffRange(sample, channel, channel);
+   }
+@@ -487,4 +499,13 @@
+   void VoiceHandler::allNotesOffRange(int sample, int from_channel, int to_channel) {
+-    pressed_notes_.clear();
+-
++    // Keep other channels' held keys in priority order, including stolen
++    // notes with no active voice. The queue stores (channel, note) pairs.
++    int kept = 0;
++    for (int value : pressed_notes_) {
++      const int channel = getChannel(value);
++      if (channel < from_channel || channel > to_channel)
++        pressed_notes_[kept++] = value;
++    }
++    while (pressed_notes_.size() > kept)
++      pressed_notes_.pop_back();
++
+     for (Voice* voice : active_voices_) {
+@@ -683,2 +704,6 @@
+       if (voice->state().midi_note == note && voice->state().channel == channel) {
++        // A late Note Off after CC123 can still find the release tail.
++        // It must not steal a voice or consume another channel's held key.
++        if (voice->released())
++          continue;
+         if (sustain_[channel]) {
 --- a/src/synthesis/framework/voice_handler.h
 +++ b/src/synthesis/framework/voice_handler.h
 @@ -246,6 +246,11 @@
@@ -5976,16 +6024,15 @@
 +} // namespace vital
 --- a/src/synthesis/producers/sample_source.cpp
 +++ b/src/synthesis/producers/sample_source.cpp
-@@ -18,6 +18,8 @@
- #include "futils.h"
+@@ -19,5 +19,6 @@
  #include "synth_constants.h"
  
+-#include <thread>
 +#include <cstring>
 +#include <stdexcept>
- #include <thread>
  
  namespace vital {
-@@ -261,95 +263,691 @@
+@@ -261,95 +262,719 @@
          current_size = next_size;
        }
      }
@@ -6179,7 +6226,7 @@
    }
  
 -  Sample::Sample() : name_(kDefaultName), current_data_(nullptr), active_audio_data_(nullptr) {
-+  Sample::Sample() : name_(kDefaultName), current_data_(nullptr), current_bank_(nullptr), active_bank_(nullptr) {
++  Sample::Sample() : name_(kDefaultName), current_data_(nullptr) {
      init();
    }
  
@@ -6203,9 +6250,10 @@
 +
 +  std::unique_ptr<Sample::Bank> Sample::cloneBank() const {
 +    auto next = std::make_unique<Bank>();
-+    next->zones = bank_->zones;
-+    next->data = bank_->data;       // shares the PCM: a COW copies the table, not the audio
-+    next->silent = bank_->silent;
++    const BankRead view(*this);
++    next->zones = view->zones;
++    next->data = view->data;       // shares the PCM: a COW copies the table, not the audio
++    next->silent = view->silent;
 +    return next;
 +  }
 +
@@ -6251,20 +6299,51 @@
 +
 +    select_zone = std::max(0, std::min(select_zone, (int)next->zones.size() - 1));
 +
-+    // The same handshake loadSample has always used: keep the old object alive
-+    // across the swap, publish the pointer once, then wait until the audio
-+    // thread has finished the block that was reading it. Skip the wait and the
-+    // old Bank is destroyed while a block is still inside it.
-+    std::unique_ptr<Bank> old = std::move(bank_);
-+    bank_ = std::move(next);
++    // Single writer. A reader registers AND selects its generation in
++    // one RMW, so it cannot fall between a pointer load and registration.
++    // The engine has <=33 voices, processed in serial aggregate groups.
++    // Even if every voice pinned a distinct generation there is room for
++    // the current bank and its replacement. Fail closed on external misuse.
++    auto collect = [this] {
++      // Only the writer frees banks. The acquire sees every prior release
++      // through the completion counter's RMW release sequences. A stalled
++      // reader pins only its generation. No waiting or unbounded retire list.
++      for (auto& slot : slots_) {
++        if (slot.owner.get() != bank_ && slot.owner &&
++            slot.finished.load(std::memory_order_acquire) == slot.admitted)
++          slot.owner.reset();
++      }
++    };
++    uint64_t free_slot = 0;
++    while (free_slot < kBankSlots && slots_[free_slot].owner)
++      ++free_slot;
++    if (free_slot == kBankSlots) {
++      // Readers may have finished since the last exchange. Keep the open
++      // generation even if it currently has no readers.
++      collect();
++      free_slot = 0;
++      while (free_slot < kBankSlots && slots_[free_slot].owner)
++        ++free_slot;
++    }
++    if (free_slot == kBankSlots)
++      throw std::runtime_error("Sample bank reader capacity exceeded");
++
++    auto& fresh = slots_[free_slot];
++    fresh.finished.store(0, std::memory_order_relaxed);
++    fresh.owner = std::move(next);
++    bank_ = fresh.owner.get();
 +    selected_zone_ = select_zone;
-+    current_bank_ = bank_.get();
 +    current_data_ = bank_->data[selected_zone_].get();
 +    if (bump_version)
-+      ++version_;                     // OpenSynth fork patch: see getVersion()
-+    ++bank_version_;                  // OpenSynth fork patch: see getBankVersion()
-+    while (active_bank_.load())
-+      std::this_thread::yield();      // Wait for audio thread to finish using old_data.
++      ++version_;
++    ++bank_version_;
++
++    // Release publishes the fully initialized owner. Exchange closes the
++    // previous generation and returns its exact number of admissions.
++    const uint64_t closed = published_.exchange(free_slot, std::memory_order_acq_rel);
++    slots_[closed & (kBankSlots - 1)].admitted = closed / kBankSlots;
++
++    collect();
 +  }
 +
 +  void Sample::selectZone(int index) {
@@ -6372,7 +6451,9 @@
 +    next->zones[index].root = std::max(0, std::min(root, kMidiSize - 1));
 +    publishBank(std::move(next), selected_zone_, false);
 +  }
+-
 +
+-    VITAL_ASSERT(active_audio_data_.is_lock_free());
 +  void Sample::setZoneGain(int index, float gain) {
 +    if (index < 0 || index >= zoneCount())
 +      return;
@@ -6462,15 +6543,14 @@
 +    return data->sample_rate;
 +  }
  
--    VITAL_ASSERT(active_audio_data_.is_lock_free());
-+  void Sample::loadSample(const mono_float* buffer, int size, int sample_rate) {
-+    setZoneSample(0, buffer, size, sample_rate);
-+  }
- 
 -    size = std::min(size, kMaxSize);
 -    std::unique_ptr<SampleData> old_data = std::move(data_);
 -    data_ = std::make_unique<SampleData>(size, sample_rate, false);
 -    createBandLimitedBuffers(data_->left_buffers, data_->left_loop_buffers, buffer, size);
++  void Sample::loadSample(const mono_float* buffer, int size, int sample_rate) {
++    setZoneSample(0, buffer, size, sample_rate);
++  }
++
 +  void Sample::loadSample(const mono_float* left_buffer, const mono_float* right_buffer,
 +                          int size, int sample_rate) {
 +    setZoneSample(0, left_buffer, right_buffer, size, sample_rate);
@@ -6490,8 +6570,6 @@
 -    createBandLimitedBuffers(data_->right_buffers, data_->right_loop_buffers, right_buffer, size);
 +  void Sample::setZoneSample(int index, const mono_float* left_buffer, const mono_float* right_buffer,
 +                             int size, int sample_rate) {
-+    VITAL_ASSERT(active_bank_.is_lock_free());
-+
 +    // OpenSynth fork patch. The mono overload used to clamp to this and the
 +    // stereo one did not, so the same audio stopped at 40s as a mono file and
 +    // ran to the 400s entry ceiling as a stereo one (SAMPLER_ZONE_PLAN.md 8).
@@ -6514,7 +6592,8 @@
    }
  
    void Sample::init() {
-     name_ = kDefaultName;
+-    name_ = kDefaultName;
++    setName(kDefaultName);
 +
 +    // OpenSynth fork patch. One zone covering every key, rooted at middle C -
 +    // which is kMidiTrackCenter, the exact number the engine subtracted before
@@ -6556,7 +6635,7 @@
 +    // fact about a mouse. Nothing of the selection is saved - a load still lands
 +    // on zone 0, as it always has.
      json data;
-     data["name"] = name_;
+-    data["name"] = name_;
 -    data["length"] = data_->length;
 -    data["sample_rate"] = data_->sample_rate;
 -    std::unique_ptr<int16_t[]> pcm_data = std::make_unique<int16_t[]>(data_->length);
@@ -6567,20 +6646,22 @@
 -      utils::floatToPcmData(pcm_data.get(), data_->right_buffers[kUpsampleTimes].get(), data_->length);
 -      String encoded_stereo = Base64::toBase64(pcm_data.get(), sizeof(int16_t) * data_->length);
 -      data["samples_stereo"] = encoded_stereo.toStdString();
++    data["name"] = getName();
 +
 +    // Before M3 this call wrote length/sample_rate/samples/(edit) and nothing
 +    // else, so a single-zone preset lost its key range, its root and its gain
 +    // the moment it was saved - the row came back as 0..127 rooted at middle C
 +    // at unity. Writing the whole row here is the other half of that bug, and it
 +    // is why a one-zone document gains four fields rather than changing shape.
-+    writeZone(bank_->zones[0], *bank_->data[0], data);
++    const BankRead view(*this);
++    writeZone(view->zones[0], *view->data[0], data);
 +
-+    if (bank_->zones.size() > 1) {
++    if (view->zones.size() > 1) {
 +      json zones = json::array();
-+      for (size_t i = 0; i < bank_->zones.size(); ++i) {
++      for (size_t i = 0; i < view->zones.size(); ++i) {
 +        json entry;
-+        entry["name"] = bank_->zones[i].name;
-+        writeZone(bank_->zones[i], *bank_->data[i], entry);
++        entry["name"] = view->zones[i].name;
++        writeZone(view->zones[i], *view->data[i], entry);
 +        zones.push_back(std::move(entry));
 +      }
 +      data["zones"] = std::move(zones);
@@ -6592,8 +6673,7 @@
 +  // OpenSynth fork patch. M3. The table half of a preset load, reached only when
 +  // the document has a `zones` field. Decodes and builds a complete Bank, then
 +  // publishes it once - rather than calling setZoneSample per row, which would
-+  // clone the table, rebuild the key map, recompute every window and wait for the
-+  // audio thread N times over.
++  // clone the table, rebuild the key map and recompute every window N times over.
 +  //
 +  // Everything is decoded before anything is published, so a preset that fails
 +  // halfway leaves the engine holding the sample it already had. That is the same
@@ -6629,29 +6709,13 @@
 +  }
 +
    void Sample::jsonToState(json data) {
-     name_ = "";
-     if (data.count("name"))
-       name_ = data["name"].get<std::string>();
- 
+-    name_ = "";
+-    if (data.count("name"))
+-      name_ = data["name"].get<std::string>();
+-
 -    int length = data["length"];
 -    int sample_rate = data["sample_rate"];
-+    // OpenSynth fork patch. M3. Two formats in one field, distinguished by the
-+    // presence of `zones` and nothing else - there is no version number to read,
-+    // because a .errasynth and a .vital are the same state document
-+    // (PluginProcessor.cpp:2771) and adding one would be a second thing to keep
-+    // true. A document with `zones` is the table, and the top-level block beside
-+    // it is row 0 written a second time for readers that predate zones; a
-+    // document without it is a single sample and goes down the path it has always
-+    // gone down.
-+    //
-+    // Neither branch is reached with a half-read document: the table read
-+    // decodes everything before it publishes, and the single-zone read decodes
-+    // before it clears. A preset that fails leaves the engine as it was.
-+    if (data.count("zones")) {
-+      loadZoneTable(data);
-+      return;
-+    }
- 
+-
 -    MemoryOutputStream decoded(length * sizeof(int16_t));
 -    std::string wave_data = data["samples"];
 -    Base64::convertFromBase64(decoded, wave_data);
@@ -6670,6 +6734,25 @@
 -      std::unique_ptr<mono_float[]> buffer_stereo = std::make_unique<mono_float[]>(length);
 -      utils::pcmToFloatData(buffer_stereo.get(), pcm_data_stereo.get(), length);
 -      loadSample(buffer.get(), buffer_stereo.get(), length, sample_rate);
++    setName(data.count("name") ? data["name"].get<std::string>() : std::string());
++
++    // OpenSynth fork patch. M3. Two formats in one field, distinguished by the
++    // presence of `zones` and nothing else - there is no version number to read,
++    // because a .errasynth and a .vital are the same state document
++    // (PluginProcessor.cpp:2771) and adding one would be a second thing to keep
++    // true. A document with `zones` is the table, and the top-level block beside
++    // it is row 0 written a second time for readers that predate zones; a
++    // document without it is a single sample and goes down the path it has always
++    // gone down.
++    //
++    // Neither branch is reached with a half-read document: the table read
++    // decodes everything before it publishes, and the single-zone read decodes
++    // before it clears. A preset that fails leaves the engine as it was.
++    if (data.count("zones")) {
++      loadZoneTable(data);
++      return;
+     }
++
 +    // Built as a default first so that loading a preset written before these
 +    // fields existed - the only thing that could exist before M3 - comes back as
 +    // the default rather than as whatever the previous sample's zone had. The
@@ -6710,7 +6793,7 @@
 +      // table, which is the property the probe checks.
 +      fresh->zones[0].name = kDefaultName;
 +      publishBank(std::move(fresh), 0, true);
-     }
++    }
 +
 +    // OpenSynth fork patch. The geometry first, the PCM second, because
 +    // setZoneSample recomputes the play window from whatever edit and gain are
@@ -6729,7 +6812,7 @@
    }
  
    SampleSource::SampleSource() : Processor(kNumInputs, kNumOutputs), pan_amplitude_(0.0f), phase_inc_(0.0f),
-@@ -358,42 +956,122 @@
+@@ -358,42 +983,122 @@
      last_quantized_transpose_ = 0.0f;
      sample_index_ = 0;
      sample_fraction_ = 0.0f;
@@ -6743,7 +6826,7 @@
 -    sample_->markUsed();
 +    // OpenSynth fork patch. One atomic grab for the whole block, then every lane
 +    // reads the same Bank. It is never edited in place - see Sample::Bank.
-+    Sample::Bank* bank = sample_->markUsed();
++    const Sample::BankRead bank(*sample_);
  
      poly_float current_pan_amplitude = pan_amplitude_;
      poly_float input_pan = utils::clamp(input(kPan)->at(0), -1.0f, 1.0f);
@@ -6859,7 +6942,7 @@
        reset_value -= reset_offset;
      }
      
-@@ -412,23 +1090,26 @@
+@@ -412,23 +1117,26 @@
      else
        bounce_mask_ = 0;
  
@@ -6900,7 +6983,7 @@
        phase_mult.set(i, 1.0f / (1 << index));
      }
  
-@@ -438,14 +1119,19 @@
+@@ -438,14 +1146,19 @@
  
      poly_float* raw_output = output(kRaw)->buffer;
      poly_float current_fraction = sample_fraction_;
@@ -6923,7 +7006,7 @@
        poly_float index_phase = utils::max(adjusted, 0.0f) * phase_mult;
        poly_float fraction_phase = current_fraction * phase_mult;
        
-@@ -455,8 +1141,13 @@
+@@ -455,8 +1168,13 @@
  
        t = utils::maskLoad(t, poly_float(1.0f) - t, current_bounce);
  
@@ -6938,7 +7021,7 @@
  
        matrix interpolation_matrix = utils::getCatmullInterpolationMatrix(t);
        matrix value_matrix = utils::getValueMatrix(audio_buffers, start_indices);
-@@ -464,19 +1155,38 @@
+@@ -464,19 +1182,38 @@
        raw_output[i] = interpolation_matrix.multiplyAndSumRows(value_matrix);
        VITAL_ASSERT(utils::isContained(raw_output[i]));
  
@@ -6980,7 +7063,7 @@
      }
  
      bounce_mask_ = current_bounce;
-@@ -490,13 +1200,22 @@
+@@ -490,16 +1227,23 @@
      for (int i = 0; i < num_samples; ++i) {
        current_pan_amplitude += delta_pan_amplitude;
        poly_float level = utils::clamp(level_input[i], zero, max);
@@ -7004,23 +7087,28 @@
 +    poly_float phase = utils::maskLoad(sample_index_, utils::toFloat(zone_length) - sample_index_, bounce_mask_);
 +    phase = phase / utils::toFloat(zone_length);
      phase_output_->buffer[0] = utils::encodePhaseAndVoice(phase, input(kNoteCount)->at(0));
+-
+-    sample_->markUnused();
+   }
  
-     sample_->markUnused();
+   force_inline poly_float SampleSource::snapTranspose(poly_float input_midi, poly_float transpose, int quantize) {
 --- a/src/synthesis/producers/sample_source.h
 +++ b/src/synthesis/producers/sample_source.h
-@@ -20,6 +20,11 @@
+@@ -20,6 +20,13 @@
  #include "json/json.h"
  #include "utils.h"
  
++#include <atomic>
 +#include <cstdint>
 +#include <memory>
++#include <mutex>
 +#include <string>
 +#include <vector>
 +
  using json = nlohmann::json;
  
  namespace vital {
-@@ -31,6 +36,65 @@
+@@ -31,6 +38,65 @@
        static constexpr int kBufferSamples = 4;
        static constexpr int kMinSize = 4;
  
@@ -7086,7 +7174,7 @@
        struct SampleData {
          SampleData(int l, int sr, bool s) : length(l), sample_rate(sr), stereo(s) { }
          
-@@ -44,7 +108,73 @@
+@@ -44,71 +110,347 @@
  
          JUCE_LEAK_DETECTOR(SampleData)
        };
@@ -7132,9 +7220,8 @@
 +      // pointer once at the top of a block and reads it for the rest of that
 +      // block, so writing a field of a published Bank is a data race - and a
 +      // torn play window (new start, old end) is an out-of-bounds read, not a
-+      // click. Everything that changes a zone builds a replacement Bank, swaps
-+      // the pointer, then waits for the audio thread to let go, which is exactly
-+      // the handshake loadSample has always used (docs/SAMPLER_ZONE_PLAN.md 3.9).
++      // click. publishBank closes admissions to the old slot atomically.
++      // Its immutable owner stays alive until every registered read has ended.
 +      struct Bank {
 +        std::vector<Zone> zones;
 +        std::vector<std::shared_ptr<SampleData>> data;   // parallel to `zones`
@@ -7161,10 +7248,31 @@
        Sample();
  
        void loadSample(const mono_float* buffer, int size, int sample_rate);
-@@ -54,61 +184,234 @@
-       void setLastBrowsedFile(const std::string& path) { last_browsed_file_ = path; }
-       std::string getLastBrowsedFile() const { return last_browsed_file_; }
- 
+       void loadSample(const mono_float* left_buffer, const mono_float* right_buffer, int size, int sample_rate);
+-      void setName(const std::string& name) { name_ = name; }
+-      std::string getName() const { return name_; }
+-      void setLastBrowsedFile(const std::string& path) { last_browsed_file_ = path; }
+-      std::string getLastBrowsedFile() const { return last_browsed_file_; }
++      // Host state requests may overlap editor metadata changes. Only
++      // non-rendering paths copy these strings. The audio reader never
++      // acquires this mutex or dereferences mutable editor metadata.
++      void setName(const std::string& name) {
++        std::lock_guard<std::mutex> lock(metadata_);
++        name_ = name;
++      }
++      std::string getName() const {
++        std::lock_guard<std::mutex> lock(metadata_);
++        return name_;
++      }
++      void setLastBrowsedFile(const std::string& path) {
++        std::lock_guard<std::mutex> lock(metadata_);
++        last_browsed_file_ = path;
++      }
++      std::string getLastBrowsedFile() const {
++        std::lock_guard<std::mutex> lock(metadata_);
++        return last_browsed_file_;
++      }
++
 +      // OpenSynth fork patch. Message thread only. The audio thread reads the
 +      // zone's play window, not the edit, and stateToJson/jsonToState both run
 +      // where the host or the loader already has the engine paused. Both of
@@ -7238,7 +7346,7 @@
 +      // OpenSynth fork patch. Build the whole table in one publish.
 +      //
 +      // The single-zone setters each republish, and each republish is a bank
-+      // clone plus a wait for the audio thread to drop the old pointer. That is
++      // clone plus a new publication and a bounded retirement scan. That is
 +      // the right trade for a table editor - one field, one row, one edit - and
 +      // the wrong one for a caller that arrives with the whole table already
 +      // decided: a 32-piece kit expressed as addZone + setZoneSample + setZoneRange
@@ -7296,6 +7404,7 @@
 +        publishBank(std::move(next), 0, true);
 +      }
 +
+-
 +
        force_inline int originalLength() const { return current_data_->length; }
        force_inline int upsampleLength() { return originalLength() * (1 << kUpsampleTimes); }
@@ -7389,12 +7498,36 @@
  
 -      force_inline void markUsed() { active_audio_data_ = current_data_; }
 -      force_inline void markUnused() { active_audio_data_ = nullptr; }
-+      // OpenSynth fork patch. The audio thread's half of the handshake: take the
-+      // bank once at the top of a block, release it at the bottom. Because the
-+      // message thread never edits a published Bank, the pointer the whole block
-+      // reads stays valid and stays the same.
-+      force_inline Bank* markUsed() { active_bank_ = current_bank_; return current_bank_; }
-+      force_inline void markUnused() { active_bank_ = nullptr; }
++    private:
++      // One serialized editor/loader, multiple simultaneous reads. The low
++      // six bits select a slot. The high bits count admissions since the
++      // last exchange. Even at 1 billion reads/s they take >9 years to wrap.
++      static constexpr uint64_t kBankSlots = 64;
++      static_assert(std::atomic<uint64_t>::is_always_lock_free, "Audio bank counters must be lock-free");
++      struct BankSlot {
++        std::unique_ptr<Bank> owner;
++        mutable std::atomic<uint64_t> finished { 0 };
++        uint64_t admitted = 0;  // writer only, final count for a closed slot
++      };
++      BankSlot slots_[kBankSlots];
++      mutable std::atomic<uint64_t> published_ { 0 };
++
++    public:
++      // OpenSynth fork patch. A voice group holds one registration for the
++      // whole block. The Sample must outlive the guard (SampleSource owns it).
++      class BankRead {
++        public:
++          explicit BankRead(const Sample& sample) noexcept
++              : slot_(sample.slots_[sample.published_.fetch_add(kBankSlots, std::memory_order_acquire)
++                                    & (kBankSlots - 1)]), bank_(slot_.owner.get()) {}
++          ~BankRead() { slot_.finished.fetch_add(1, std::memory_order_release); }
++          BankRead(const BankRead&) = delete;
++          BankRead& operator=(const BankRead&) = delete;
++          const Bank* operator->() const noexcept { return bank_; }
++        private:
++          const BankSlot& slot_;
++          const Bank* bank_;
++      };
  
        json stateToJson();
        void jsonToState(json data);
@@ -7408,12 +7541,13 @@
 +
 +    private:
 +      // OpenSynth fork patch. Copy-on-write plumbing. Every change to the table
-+      // goes through publishBank(): clone, edit the clone, swap, wait for the
-+      // audio thread to drop the old one.
++      // goes through publishBank(): clone, edit, publish and collect
++      // completed slots on the writer. Readers never touch ownership.
 +      std::unique_ptr<Bank> cloneBank() const;
 +      void publishBank(std::unique_ptr<Bank> next, int select_zone, bool bump_version);
 +      void refreshZoneWindow(Bank* bank, int index);
 +
++      mutable std::mutex metadata_;
        std::string name_;
        std::string last_browsed_file_;
 -      SampleData* current_data_;
@@ -7422,14 +7556,12 @@
 +      int version_ = 0;                    // OpenSynth fork patch
 +      int bank_version_ = 0;               // OpenSynth fork patch: see getBankVersion()
 +      SampleData* current_data_;           // the selected zone's PCM; message thread only
-+      Bank* current_bank_;                 // published to active_bank_ by markUsed()
-+      std::atomic<Bank*> active_bank_;
-+      std::unique_ptr<Bank> bank_;
++      Bank* bank_ = nullptr;              // writer-side alias of the current owner
 +      int selected_zone_ = 0;              // message thread only; never read by the audio thread
  
        JUCE_LEAK_DETECTOR(Sample)
    };
-@@ -122,6 +425,14 @@
+@@ -122,6 +464,14 @@
        static constexpr int kNumDownsampleTaps = 55;
        static constexpr int kNumUpsampleTaps = 52;
  
@@ -7444,7 +7576,7 @@
        enum {
          kReset,
          kMidi,
-@@ -135,6 +446,13 @@
+@@ -135,6 +485,13 @@
          kBounce,
          kPan,
          kNoteCount,
@@ -7458,7 +7590,7 @@
          kNumInputs
        };
  
-@@ -161,6 +479,14 @@
+@@ -161,6 +518,14 @@
        poly_float sample_fraction_;
        poly_float phase_inc_;
        poly_mask bounce_mask_;
@@ -7473,7 +7605,7 @@
        std::shared_ptr<cr::Output> phase_output_;
        utils::RandomGenerator random_generator_;
  
-@@ -169,4 +495,3 @@
+@@ -169,4 +534,3 @@
        JUCE_LEAK_DETECTOR(SampleSource)
    };
  } // namespace vital

@@ -154,6 +154,7 @@ stage_opensynth() {   # <destination directory>
             --exclude='opensynth/*.map' \
             --exclude='opensynth/_ui_pid.txt' \
             --exclude='opensynth/faust/node_modules' \
+            --exclude='opensynth/faust/work' \
             --exclude='opensynth/third_party/vst2sdk' \
             --exclude='opensynth/third_party/wasmtime/lib/*.lib' \
             --exclude='opensynth/third_party/wasmtime/lib/*.dll' \

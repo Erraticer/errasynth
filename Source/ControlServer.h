@@ -1,13 +1,16 @@
 #pragma once
 #include <juce_core/juce_core.h>
+#include <juce_audio_basics/juce_audio_basics.h>
 #include "json/json.h"          // the nlohmann json already vendored with vital
 #include <atomic>
 #include <memory>
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
 
 class ErraSynthAudioProcessor;
+namespace osai { struct TurnAssets; struct AssetEdit; enum class AssetResult; }
 
 // A loopback TCP server that lets an external program - or an AI agent - read and
 // write every engine control by name.
@@ -59,14 +62,30 @@ public:
     // tool calls through here so that they take exactly the path an external
     // client's would - clamping, the audible guards and the parameter table
     // all included - without the page opening a socket to itself.
-    juce::String dispatchLocal (const juce::String& line)
+    // Only a synchronous in-process caller can collect the isolated renders.
+    // No socket, shared buffer, file or additional wire field is involved.
+    struct LocalAudition
+    {
+        std::vector<juce::AudioBuffer<float>> clips;
+        int rate = 0;
+    };
+
+    juce::String dispatchLocal (const juce::String& line, LocalAudition* audition = nullptr)
     {
         Client local;
         //  In-process: whatever is calling this already runs as the user, which
         //  is exactly what the token is there to establish.
         local.authenticated = true;
+        local.audition = audition;
         return dispatch (line, local);
     }
+
+    // In-process only. Asset snapshots never cross the socket.
+    juce::String editAiAsset (osai::TurnAssets&, const nlohmann::json&);
+    nlohmann::json aiSampleStamp();
+    bool landAiSample (osai::TurnAssets&, const juce::File&, const juce::String&,
+                       const std::function<void (bool)>& snapshot, const nlohmann::json& expected = {});
+    osai::AssetResult restoreAiAsset (const osai::AssetEdit&, int& revision);
 
     // Release every note this server pressed and was never told to let go, and
     // say how many there were.
@@ -109,9 +128,8 @@ public:
     //  free loop either.
     static constexpr int kAuthFailuresBeforeClose = 3;
 
-    // <LOCALAPPDATA>/ErraSynth/instances/<pid>.json - one per running instance
+    // <user app data>/ErraSynth/instances/<pid>.json - one per running instance
     static juce::File instanceDir();
-    static juce::File instanceFileFor (int pid);
 
     //  A card outlives the process that wrote it whenever that process is killed
     //  rather than closed: a crash, a host force-quit, the task manager, a
@@ -167,6 +185,7 @@ private:
     //  Connection::hasFinished(), and that is atomic. See Connection below.
     struct Client
     {
+        LocalAudition* audition = nullptr;
         std::unique_ptr<juce::StreamingSocket> socket;
         juce::String pending;
 
@@ -324,11 +343,12 @@ private:
     juce::String handleWrite (const nlohmann::json& request, const nlohmann::json& envelope);
     juce::String handleMod (const nlohmann::json& request, const nlohmann::json& envelope);
     juce::String handlePreset (const nlohmann::json& request, const nlohmann::json& envelope);
-    juce::String handleAnalyze (const nlohmann::json& request, const nlohmann::json& envelope);
+    juce::String handleAnalyze (const nlohmann::json& request, const nlohmann::json& envelope, LocalAudition*);
     //  A file rather than a render: what a recording measures before there is a
     //  patch to analyse. Shares the descriptor definitions with handleAnalyze
     //  (see SampleAnalyzer.h) so the two cannot disagree.
     juce::String handleSample (const nlohmann::json& request, const nlohmann::json& envelope);
+    juce::String handleModules (const nlohmann::json& request);
     juce::String handleLibrary (const nlohmann::json& request, const nlohmann::json& envelope);
     juce::String handleGenerate (const nlohmann::json& request, const nlohmann::json& envelope);
     //  The editor, not the instrument: bring a tab to the front and render it,

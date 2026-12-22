@@ -115,6 +115,12 @@ class UserModuleHost {
 
   // 加载模块。json_meta 必须是 Faust 随 .wasm 一起产出的元数据 JSON —— 缺了它
   // 就不知道 DSP 状态区多大，无法安全布局（fail loud，不猜）。
+  // Immutable source for isolated renders, even if the installed files change.
+  // Fetch on the message thread while the host is owned by the rack.
+  struct Program { std::vector<uint8_t> wasm; std::string metadata; };
+  std::shared_ptr<const Program> program() const { return program_; }
+  // Read only on the processing thread of a private offline instance.
+  bool processingFailed() const { return processing_failed_; }
   bool loadFromBytes(const uint8_t* wasm, size_t size, const std::string& json_meta);
   bool loadFromFile(const std::string& wasm_path, const std::string& json_path);
 
@@ -328,7 +334,8 @@ class UserModuleHost {
   int tempo_param_ = -1;
 
   // ---- wasm ----
-  std::vector<uint8_t>         wasm_bytes_;
+  std::shared_ptr<const Program> program_;
+  bool processing_failed_ = false;
   wasmtime_module_t*           module_ = nullptr;
   wasmtime_linker_t*           linker_ = nullptr;
   std::vector<std::unique_ptr<Channel>> channels_;
