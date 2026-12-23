@@ -55,6 +55,8 @@ TRANSCRIBE_TIMEOUT = 300.0
 # guessed at; a missing one is accepted, because a build that predates the field
 # is exactly what an older client already knows how to talk to.
 PROTOCOL_VERSION = 1
+WIRE_PREFIX_LIMIT = 8
+BRIDGE_PREFIX_LIMIT = 16
 
 # Discovery only ever talks to loopback, and it may have to rule out a port that
 # answers nothing at all. 2.0s is right for a deliberate call to an instance we
@@ -820,14 +822,17 @@ class Client:
         return self.call(**req)["params"]
 
     def schema_groups(self, prefixes: list[str]) -> list[dict]:
-        """One read. Older engines ignore prefixes and send the full schema."""
-        if (not isinstance(prefixes, list) or not 1 <= len(prefixes) <= 8
+        """Preserve a single snapshot even for more groups than the wire accepts."""
+        if (not isinstance(prefixes, list) or not 1 <= len(prefixes) <= BRIDGE_PREFIX_LIMIT
                 or any(not isinstance(p, str) or not p.strip() for p in prefixes)):
-            raise ErraSynthError("Expected 1..8 nonempty prefixes", "BAD_ARGUMENT")
-        rows = self.call(cmd="list", prefixes=prefixes)["params"]
+            raise ErraSynthError(f"Expected 1..{BRIDGE_PREFIX_LIMIT} nonempty prefixes", "BAD_ARGUMENT")
+        # Older engines also return all rows. Filter locally in either case.
+        groups = list(dict.fromkeys(prefixes))
+        rows = (self.call(cmd="list", prefixes=groups)["params"]
+                if len(groups) <= WIRE_PREFIX_LIMIT else self.schema())
         # Retain caller group order and the full original row for each first match.
         selected = {}
-        for prefix in dict.fromkeys(prefixes):
+        for prefix in groups:
             for row in rows:
                 if row["name"].startswith(prefix):
                     selected.setdefault(row["name"], row)

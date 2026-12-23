@@ -135,7 +135,9 @@ def note_grid(client, args):
         if (not isinstance(values, list) or not 1 <= len(values) <= len(default)
                 or any(type(x) is not int or not minimum <= x <= 127 for x in values)
                 or sorted(set(values)) != values):
-            raise ErraSynthError("Expected ascending unique MIDI integers for " + key, "BAD_ARGUMENT")
+            raise ErraSynthError(
+                f"grid.{key} requires 1..{len(default)} ascending unique MIDI integers "
+                f"({minimum}..127). Split larger grids across calls.", "BAD_ARGUMENT")
         return values
 
     notes = axis("notes", [36, 48, 60, 72, 84], 0)

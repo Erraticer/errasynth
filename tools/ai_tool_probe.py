@@ -22,6 +22,9 @@ import subprocess
 import sys
 import tempfile
 import time
+from pathlib import Path
+
+from validate_agent_docs import AGENT_DIR, parse_doc
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PY = sys.executable
@@ -147,8 +150,31 @@ unknown = [c for n, c in rows if n in ("measure", "set_many") and '"error"' in c
 check("no tool came back as unknown", not unknown,
       "errors: %s" % (unknown[:1] or "none"))
 
+first = json.loads(lines[0])
 schemas = {t["function"]["name"]: t["function"]["parameters"]["properties"]
-           for t in json.loads(lines[0]).get("tools", [])}
+           for t in first.get("tools", [])}
+
+# Exercise the exact text the provider receives. A newer document on disk
+# does not guarantee it was embedded or selected by the running editor.
+def expected_body(rel):
+    path = Path(os.environ.get("ERRA_SYNTH_AGENT_DIR") or AGENT_DIR) / rel
+    return parse_doc(rel, path.read_text(encoding="utf-8-sig"))["body"].strip()
+
+
+system = next((m["content"] for m in first["messages"] if m["role"] == "system"), "")
+check("current persona reaches the provider", expected_body("prompts/system.md") in system,
+      f"{len(system)} characters including the index and state")
+loaded = {}
+for name, content in rows:
+    if name == "load_skill":
+        reply = parse(content)
+        loaded[reply.get("skill")] = reply.get("text", "").strip()
+for skill in ("refine", "shape_with_fx"):
+    text = loaded.get(skill, "")
+    check(skill + " is indexed and reaches the provider intact",
+          f"- {skill}:" in system and text == expected_body("skills/howto/" + skill + ".md"),
+          f"{len(text)} characters")
+
 for name in ("lfo_shape", "mod_curve"):
     points = schemas.get(name, {}).get("points", {})
     row = points.get("items", {})

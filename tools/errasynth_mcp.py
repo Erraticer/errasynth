@@ -88,7 +88,7 @@ import errasynth_client as osx  # noqa: E402
 import agent_feedback as feedback  # noqa: E402
 
 SERVER_NAME = "errasynth"
-SERVER_VERSION = "1.11.0"
+SERVER_VERSION = "1.12.0"
 
 # Most recent first; we echo back whatever the client asks for when we know it.
 SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"]
@@ -580,7 +580,7 @@ def _first_patch(client, hello):
     patch["workflow"] = steps
     patch["shortcuts"] = {"groups": "list_parameters prefixes=[osc_1_,filter_1_] or get_parameter names=[...]",
                           "routes": "list_modulation_connections", "styles": PRESET_STYLES,
-                          "design": "get_status design=true for signal paths and shared modulation. Read errasynth://guide/design or --guide design.",
+                          "design": "Respect edit limits and the musical role. Read errasynth://guide/design or --guide design. Use get_status design=true for signal paths and shared modulation.",
                           "writes": "set_parameters returns applied name/value pairs without an ok flag."}
     return patch
 
@@ -780,9 +780,8 @@ def tool_list_parameters(args: dict) -> str:
     prefix = args.get("prefix") or None
     if "prefixes" in args:
         prefixes = args["prefixes"]
-        if (prefix or not isinstance(prefixes, list) or not 1 <= len(prefixes) <= 8
-                or any(not isinstance(x, str) or not x.strip() for x in prefixes)):
-            raise osx.ErraSynthError("Specify 1..8 nonempty prefixes instead of prefix", "BAD_ARGUMENT")
+        if "prefix" in args:
+            raise osx.ErraSynthError("Specify either prefix or prefixes", "BAD_ARGUMENT")
         params = client.schema_groups(prefixes)
     else:
         params = client.schema(prefix)
@@ -1051,7 +1050,13 @@ def tool_wave_frame(args: dict) -> str:
 
 
 def tool_lfo_shape(args: dict) -> str:
+    # Several clients use the wavetable spelling. Accept an unambiguous read
+    # only. Never turn a mistyped edit into a successful default read.
+    if "action" in args and (args["action"] != "get" or "op" in args):
+        raise osx.ErraSynthError("Use op=get, preview or set for lfo_shape. Omit action.", "BAD_ARGUMENT")
     op = args.get("op", "get")
+    if op not in ("get", "preview", "set") or (op == "get" and "points" in args):
+        raise osx.ErraSynthError("For LFO points specify op=preview or op=set.", "BAD_ARGUMENT")
     if op == "set" and parse_instance_spec(args.get("instance"))[0] != "port":
         raise osx.ErraSynthError("pin instance='port:...' before writing", "BAD_ARGUMENT")
     return _as_text(get_client(args.get("instance")).lfo_shape(
@@ -1556,6 +1561,15 @@ def tool_listen(args: dict) -> str:
     return _as_text(client.listen_to_wav(wav, seconds=seconds, channels=channels, hz=hz))
 
 
+def _check_edit_fields(name, args):
+    """Reject ambiguous edit targets before either frontend dispatches them."""
+    if name == "save_preset" and "name" in args:
+        raise osx.ErraSynthError("Use path with the preset filename. Omit name.", "BAD_ARGUMENT")
+    if name == "set_modulation" and "index" in args:
+        raise osx.ErraSynthError(
+            "Use source and destination from list_modulation_connections. Omit index.", "BAD_ARGUMENT")
+
+
 def _require(args: dict, key: str):
     if key not in args or args[key] is None:
         raise osx.ErraSynthError("missing required argument '%s'" % key, "BAD_ARGUMENT")
@@ -1616,7 +1630,7 @@ TOOLS = [
             "type": "object",
             "properties": {
                 "prefixes": {"type": "array", "items": {"type": "string", "minLength": 1},
-                             "minItems": 1, "maxItems": 8, "description": "Read multiple groups together instead of prefix."},
+                             "minItems": 1, "maxItems": osx.BRIDGE_PREFIX_LIMIT, "description": "Read multiple groups together instead of prefix."},
                 "prefix": {"type": "string", "description": "only names starting with this"},
                 "names_only": {"type": "boolean", "description": "just the names, no metadata"},
                 "values": {"type": "boolean", "description": "include current values (default true)"},
@@ -1927,6 +1941,7 @@ TOOLS = [
                         "properties": {
             "lfo": {"type": "integer", "minimum": 1, "maximum": 8},
             "op": {"type": "string", "enum": ["get", "preview", "set"]},
+            "action": {"type": "string", "enum": ["get"], "description": "Read-only compatibility alias. Omit when using op."},
             "points": {"type": "array", "minItems": 2, "maxItems": 100,
                        "items": {"type": "array", "minItems": 2, "maxItems": 3,
                                  "items": {"type": "number"}}},
@@ -2584,15 +2599,16 @@ def handle(message: dict):
                 "instructions": (
                     "Read errasynth://guide/start as needed. For wave_frame read errasynth://guide/frames. "
                     "For sound design see errasynth://guide/design and get_status design=true. "
-                    "Use list_parameters prefixes for full metadata on relevant groups, get_parameter names for readback. "
+                    "Keep diagnosis read-only. Respect edit limits before choosing movement for the musical role. "
+                    f"Use list_parameters with 1–{osx.BRIDGE_PREFIX_LIMIT} prefixes per call, get_parameter names for readback. "
                     "Start with list_instances. When ready use patch.workflow. Otherwise use get_status for a confirmed port "
                     "to verify. Pin that same port on every call; DAW instances may share a PID. "
                     "If ambiguous stay read-only. Check pluginKind before editing. For effect use host audio, "
                     "inspect effectChain and follow get_status guide. Instrument-only tools may be listed for other ports. "
                     "For instrument oscillator material use wavetable search then "
                     "load with oscillator 1..3, or generate from harmonics if available. Use wave_frame get, "
-                    "preview and set with revision for keyframe and morph edits. Preview "
-                    "lfo_shape then connect_modulation to osc_1_wave_frame for motion. "
+                    "preview and set with revision for keyframe and morph edits. Read lfo_shape with op=get. For a multi-frame scan, "
+                    "check shared routes and preview lfo_shape before connect_modulation to osc_1_wave_frame. "
                     "Back up preset and pattern separately before editing. watch reports controls; "
                     "analyze_preset measures offline audio; listen, when listed, captures live output."
                 ),
@@ -2632,6 +2648,7 @@ def handle(message: dict):
             # sets it, so a tool added later cannot silently ignore it.
             token = _instance_spec.set(arguments.get("instance"))
             try:
+                _check_edit_fields(name, arguments)
                 result = tool["handler"](arguments)
                 if isinstance(result, RichContent):
                     reply(msg_id, {"content": list(result), "isError": False})
@@ -2835,6 +2852,7 @@ def run_session(argv):
             if effect and name == "wavetable" and payload.setdefault("action", "search") != "search":
                 raise osx.ErraSynthError("FX supports wavetable search only", "UNSUPPORTED")
             schema = tool["inputSchema"]
+            _check_edit_fields(name, payload)
             unknown = payload.keys() - schema["properties"].keys()
             if unknown and not schema.get("additionalProperties", True):
                 raise ValueError("unexpected fields: " + ", ".join(sorted(unknown)))

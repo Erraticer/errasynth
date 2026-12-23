@@ -4,7 +4,7 @@ type: howto
 scope: []
 when: 从零设计可演奏音色，或在默认预设上搭建声源与调制
 tools: list, set, set_many, mod_connect, mod_disconnect, library_wavetables, library_wavetable_load, note_on, sound_off
-version: 1
+version: 2
 ---
 
 # Build a playable sound
@@ -14,7 +14,8 @@ patch fits. Respect requests to use the current table or leave effects alone.
 
 ## Plan the gesture
 
-1. Identify what stays stable and the gesture the player should hear.
+1. `load_skill` shape_with_fx if needed. Pick a test phrase for the role.
+   Identify what stays stable and the gesture the player should hear.
    Consider two plausible ways to make it and build the better fit. For
    variations, change the mechanism if the player wants distinct characters.
    Preserve the method, timing and tone of a close match when known.
@@ -32,7 +33,7 @@ patch fits. Respect requests to use the current table or leave effects alone.
    `library_wavetable_load`. Check pitch, level and signal path.
 3. Set the note shape with `env_1_*` and the voice filter as needed.
    Check the actual filter model and range with `list`.
-4. `load_skill` shape_with_fx. On a multi-frame table, compare a fixed
+4. On a multi-frame table, compare a fixed
    position with a bounded return through useful positions. Vary the timing
    or depth before reaching for more frames. A longer sweep fits a reference
    that actually evolves that way. A single frame needs another source of

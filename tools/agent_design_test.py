@@ -44,6 +44,110 @@ def session(*args, effect=False):
 
 
 class DesignGuides(unittest.TestCase):
+    def test_lfo_read_alias_never_downgrades_an_edit(self):
+        with patch.object(bridge, "get_client") as get:
+            client = get.return_value
+            client.lfo_shape.return_value = {"ok": True}
+            def run(**args):
+                return resource("tools/call", name="lfo_shape", arguments=dict(lfo=1, **args))
+
+            self.assertEqual(run(action="get"), run(op="get"))
+            self.assertEqual(client.lfo_shape.call_args_list,
+                             [call(1, "get", None, False)] * 2)
+            for bad in (dict(action="set"), dict(op="set", action="get"),
+                        dict(action="get", points=[[0, 0], [1, 1]]),
+                        dict(points=[[0, 0], [1, 1]]), dict(op="set"), dict(op="unknown")):
+                with self.subTest(args=bad):
+                    self.assertTrue(run(**bad)["isError"])
+            self.assertEqual(client.lfo_shape.call_count, 2)
+
+    def test_large_prefix_query_uses_one_snapshot(self):
+        rows = [{"name": "osc_1_level"}, {"name": "env_1_decay"}, {"name": "pan"}]
+        client = bridge.osx.Client(port=12345, token="fixture")
+        client.call = Mock(return_value={"params": rows})
+        groups = ["env_1_", "osc_", "osc_1_"] + [f"fx{i}_" for i in range(13)]
+        for n in (8, 9, 11, 12, 16):
+            with self.subTest(size=n):
+                client.call.reset_mock()
+                self.assertEqual(client.schema_groups(groups[:n]), [rows[1], rows[0]])
+                options = {"prefixes": groups[:n]} if n <= 8 else {}
+                client.call.assert_called_once_with(cmd="list", **options)
+        client.call.reset_mock()
+        for invalid in ([], [" "], [1], "osc_", groups + ["one_more"]):
+            with self.assertRaises(bridge.osx.ErraSynthError):
+                client.schema_groups(invalid)
+        client.call.assert_not_called()
+
+    def test_ambiguous_writes_and_oversized_grid_are_actionable(self):
+        with patch.object(bridge, "get_client") as get:
+            for name, args, hint in (
+                    ("save_preset", {"name": "Drop", "path": "other.errasynth"}, "path"),
+                    ("set_modulation", {"index": 4, "bypass": True}, "source and destination")):
+                result = resource("tools/call", name=name, arguments=args)
+                self.assertTrue(result["isError"])
+                self.assertIn(hint, result["content"][0]["text"])
+            get.assert_not_called()
+        for key, n in (("notes", 5), ("velocitiesMidi", 3)):
+            with self.assertRaisesRegex(bridge.osx.ErraSynthError, rf"{key} requires 1\.\.{n}"):
+                bridge.feedback.note_grid(None, {"grid": {key: list(range(1, n+2))}})
+
+    def test_first_contact_examples_agree_with_tool_schemas(self):
+        schemas = {t["name"]: t["inputSchema"] for t in resource("tools/list")["tools"]}
+        limit = schemas["list_parameters"]["properties"]["prefixes"]["maxItems"]
+        guide = session("--guide", "design")["guide"]
+        skill = (Path(__file__).parent / "skills/errasynth/SKILL.md").read_text(encoding="utf-8")
+        instructions = resource("initialize")["instructions"]
+        self.assertIn(f"1 到 {limit} 个前缀", guide)
+        for entry in (instructions, skill):
+            self.assertIn(f"1–{limit} prefixes", entry)
+        example = '{"op":"get","lfo":1}'
+        for entry in (guide, skill):
+            self.assertIn(example, entry)
+        args = json.loads(example)
+        schema = schemas["lfo_shape"]
+        self.assertFalse(set(args) - schema["properties"].keys())
+        self.assertTrue(set(schema["required"]) <= args.keys())
+        self.assertIn(args["op"], schema["properties"]["op"]["enum"])
+
+    def test_scope_before_role_on_first_contact(self):
+        system = " ".join((AI / "prompts/system.md").read_text(encoding="utf-8").split())
+        refine = (AI / "skills/howto/refine.md").read_text(encoding="utf-8")
+        for entry in ("stay read-only", "`load_skill` refine", "Explicit limits"):
+            self.assertLess(system.index(entry), system.index("default to playable design"))
+        self.assertLess(system.index("`load_skill` shape_with_fx"), system.index("**borrow**"))
+        self.assertIn("stay read-only", refine)
+        self.assertNotIn("nothing below the fundamental", refine)
+        self.assertIn("raw bass", refine)
+
+        instructions = resource("initialize")["instructions"]
+        skill = (Path(__file__).parent / "skills/errasynth/SKILL.md").read_text(encoding="utf-8")
+        for text in (instructions, skill):
+            for term in ("read-only", "edit limits", "musical role", URI):
+                self.assertIn(term, text)
+        with patch.object(bridge, "_read_patch"):
+            def shortcut(instrument):
+                hello = {"capabilities": {"oscillators": instrument}}
+                return bridge._first_patch(Mock(port=12345), hello)["shortcuts"]["design"]
+            self.assertIn("--guide design", shortcut(True))
+            self.assertIn("musical role", shortcut(True))
+            self.assertIn("chain", shortcut(False))
+
+    def test_role_checks_reach_both_guides(self):
+        playbook = " ".join((AI / "skills/howto/shape_with_fx.md").read_text(encoding="utf-8").split())
+        guide = session("--guide", "design")["guide"]
+        self.assertEqual(guide, resource("resources/read", uri=URI)["contents"][0]["text"])
+        self.assertLess(guide.index("局部修改只动指定范围"), guide.index("按音色用途"))
+        for internal, external in (
+                ("low holds", "低音长按"), ("two hits and a hold", "两短一长"),
+                ("detached and connected", "断奏和连奏"), ("fast repeats", "密集连弹"),
+                ("inner notes", "内声部"), ("soft and hard repeats", "换音高和力度"),
+                ("next hit", "下一个击打"), ("pad tail", "混合音色"),
+                ("lowering base drive at the same depth", "保持调制深度"),
+                ("reversing only the drive link", "只反转 Drive 连接")):
+            with self.subTest(check=internal):
+                self.assertIn(internal, playbook)
+                self.assertIn(external, guide)
+
     def test_capture_matches_surface(self):
         caps = {"listen": True, "oscillators": True}
         with patch.dict(os.environ, ERRASYNTH_HEARING="0"):

@@ -4,23 +4,23 @@ type: howto
 scope: []
 when: 用户说"太亮/太闷/太薄/太糊/太脏/太软/太干/太吵"这类词，要在这个已有音色上改，而不是重做
 tools: measure, get, set, set_many, readout, list, note_on, note_off
-version: 1
+version: 2
 ---
 
 # refine - they gave you a word, not a parameter
 
 ## When
 
-Keep unrelated settings. For a change limited to an attack, offbeat or
-tail, `load_skill` shape_with_fx before using the table. Compare the
-target moment and what should stay steady. A single-note measurement
-cannot settle how echoes affect a busy passage.
+For diagnosis only, stay read-only. Respect the edit boundary. Preserve
+other targets of shared sources. For a specific moment or a bass that
+thinned after FX, `load_skill` shape_with_fx before using the table.
+Compare that moment and what should stay steady in the actual phrase.
 
 ## For a single symptom
 
 1. Identify what to listen for and preserve the original setting. If a
    single note can test the change, `measure` a baseline when playback is idle.
-2. Find the one family that owns the word, in the table below.
+2. Treat the table as hypotheses. Check the active path and musical role.
 3. `get` the control, then move it by a step you could hear - the "how far"
    column. One control, one direction.
 4. Repeat any baseline measurement under the same conditions. Offer an A/B
@@ -35,7 +35,7 @@ captures the symptom before making another change.
 |---|---|---|---|---|
 | too bright, harsh, 刺 | energy above about 2 kHz | `filter_1_cutoff` down; if that loses the body, `eq_high_gain` down instead | 6 to 12 semitones (12 is an octave) or -3 to -6 dB | centroidHz down, bands 5-6 down |
 | too dull, dark, 闷 | no top | `eq_high_gain` up | +3 to +6 dB | centroidHz up, bands 6-7 up |
-| too thin, 单薄 | nothing below the fundamental | a second oscillator an octave down: `osc_2_on`, `osc_2_transpose` at -12, `osc_2_level` up; or `eq_low_gain` up | -12 semitones, +3 dB | bands 0-1 up, crest down |
+| too thin, 单薄 | weak body or louder highs | compare raw bass and matched loudness first. If drive masks the body, try less drive. Only boost `eq_low_gain` for a real deficit in its band | small steps | bass vs level and peaks |
 | too muddy, 糊 | low mids crowding | `eq_low_gain` or `eq_band_gain` down, and `reverb_pre_low_cutoff` up if a reverb is on | -3 to -6 dB, +12 | bands 1-3 down |
 | too dirty, 脏 | harmonics stacked on harmonics | `distortion_drive` down, or `distortion_mix` down | -6 dB, -0.2 | zcr down, bands 6-7 down |
 | no punch, 软 | attack too slow, or the crest is squashed | `env_1_attack` down | to about 0.01 s, from anything above 0.05 | attackMs down, crest up |

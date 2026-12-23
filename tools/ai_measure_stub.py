@@ -43,6 +43,7 @@ if os.environ.get("STUB_MODE") == "hold":
 
 
 if os.environ.get("STUB_MODE") == "curves":
+    CALLS[:0] = [("load_skill", {"name": name}) for name in ("refine", "shape_with_fx")]
     # Exercise the actual AI page dispatcher after the filter measurements.
     shape = {"lfo": 8, "smooth": True, "points": [[0, 0], [.4, 0], [.5, 1, 2], [1, 0]]}
     CALLS.extend([

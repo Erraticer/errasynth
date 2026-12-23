@@ -233,6 +233,8 @@ This is advisory. It cannot establish saved state or guarantee complete recovery
 For a fresh sound, back up preset and pattern separately and verify any
 Default you import. Parameter reset is not proof of a clean patch.
 
+Bridge 1.12.0 reads up to 16 parameter groups from one snapshot. The wire limit stays at eight. For LFO curves prefer op=get, preview or set. The action=get alias only reads.
+
 Bridge 1.11.0 adds optional `design.fxChecks` to `get_status(design=true)`.
 It reuses the reported effect chain and modulation routes. Each warning names
 the source, destination and issues (`pluginBypassed`, `effectOff`,
