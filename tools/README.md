@@ -233,6 +233,13 @@ This is advisory. It cannot establish saved state or guarantee complete recovery
 For a fresh sound, back up preset and pattern separately and verify any
 Default you import. Parameter reset is not proof of a clean patch.
 
+Bridge 1.11.0 adds optional `design.fxChecks` to `get_status(design=true)`.
+It reuses the reported effect chain and modulation routes. Each warning names
+the source, destination and issues (`pluginBypassed`, `effectOff`,
+`routeBypassed`, `zeroDepth`). Check `unavailable` first. Missing warnings
+cannot confirm audible modulation. Compare the same phrase with the route
+bypassed and with a fixed effect setting at matched loudness.
+
 When `noteGrid` is available, `analyze_preset` with `{"grid":{}}` checks 15
 single notes from one isolated snapshot. Override `grid.notes` (1–5 pitches)
 and `grid.velocitiesMidi` (1–3 velocities, 1–127) with ascending MIDI integers.

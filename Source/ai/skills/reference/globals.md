@@ -3,14 +3,12 @@ name: globals
 type: reference
 scope: volume, bypass, polyphony, legato, oversampling, velocity_track, beats_per_minute, effect_chain_order, view_spectrogram, pitch_bend_range, pitch_wheel, mod_wheel, mpe_enabled, stereo_*, voice_*, portamento_*, macro_control_*, distortion_*, chorus_*, phaser_*, flanger_*, eq_*, compressor_*, delay_*, reverb_*, frequency_shifter_*, filter_fx_*
 when: 用户要改一个没有槽号的控制 —— 总音量、复音数、滑音、弯音范围、声部优先级、立体声模式、效果器链顺序，或者某个效果器模块内部（distortion / chorus / phaser / flanger / eq / compressor / delay / reverb / frequency_shifter / filter_fx）的参数
-tools: list, set, get
+tools: list, set, get, readout
 version: 1
 ---
 
-Every name on this page has no slot number: it is the whole name, and there is
-no shorter prefix to guess at. `volume`, not master_volume; `bypass`, not
-global_bypass. `list` reads any of them by name, and a name written below
-without a range is 0..1.
+Use `list` to check exact names such as `volume` and `bypass`.
+Controls without a range below use 0..1.
 
 ## Level, voicing, performance
 
@@ -20,8 +18,8 @@ you try to lower it. `bypass`, `polyphony` 1..32, `legato`, `oversampling` 0..3,
 `mod_wheel`, `mpe_enabled`, `beats_per_minute` 0.3333333..5 - beats per second
 (BPM/60: 80 = 4/3, 120 = 2). Host tempo wins. Standalone analysis, grid,
 wave auditions and export use this value. Pattern keeps its own clock (120 BPM default).
-`effect_chain_order` 0..3628799 - the
-effect rack's ordering encoded as one number, not a count of effects.
+Use `readout` on `effect_chain_order` to inspect `effectChain.order` when
+available. Drag pedals in the FX panel to reorder. Never write the raw code.
 `view_spectrogram` 0..2 - a display setting; changing it moves no audio.
 
 `voice_amplitude`, `voice_override`, `voice_priority` 0..4, `voice_transpose`

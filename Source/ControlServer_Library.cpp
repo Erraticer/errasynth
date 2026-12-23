@@ -40,6 +40,8 @@
 #include <cmath>
 #include <cstdlib>
 #include "BridgeWaveEdit.h"
+#include "BridgeLfoEdit.h"
+#include "line_generator.h"
 #include <cstring>
 #include <utility>                   // std::move
 
@@ -998,6 +1000,14 @@ namespace
     {
         if (key == "sample") return readSample (p.engine().getSample());
         auto state = std::make_shared<State>();
+        if (key.size() == 5 && key.compare (0, 4, "LFO ") == 0 && key[4] >= '1' && key[4] <= '8')
+        {
+            auto* line = p.engine().getLfoSource (key[4] - '1');
+            if (! line) return {};
+            state->revision = line->getRenderCount();
+            state->data = line->stateToJson().dump();
+            return state;
+        }
         if (key.find ("curve ") == 0)
         {
             const int slot = std::stoi (key.substr (6));
@@ -1053,7 +1063,10 @@ juce::String ControlServer::editAiAsset (osai::TurnAssets& assets, const nlohman
             query["op"] = "get";
             const auto reply = Json::parse (dispatchLocal (query.dump()).toStdString());
             if (! reply.value ("ok", false)) { result = reply.dump(); return; }
-            key = "curve " + std::to_string (reply.at ("slot").get<int>());
+            if (request.value ("action", "") == std::string ("lfo_shape"))
+                key = "LFO " + std::to_string (reply.at ("lfo").get<int>());
+            else
+                key = "curve " + std::to_string (reply.at ("slot").get<int>());
         }
         else key = "OSC " + std::to_string (1 + std::clamp (request.value ("slot", 0), 0, 2));
         const auto before = readAsset (processor, key);
@@ -1159,6 +1172,20 @@ osai::AssetResult ControlServer::restoreAiAsset (const osai::AssetEdit& edit, in
                 revision = processor.engine().getSample()->getBankVersion();
             return Result::failed;
         }
+    }
+    else if (edit.key.find ("LFO ") == 0)
+    {
+        // Restore native point data including the original name and any vertical
+        // segments, which cannot be expressed by the strictly increasing writer.
+        auto* line = processor.engine().getLfoSource (edit.key.back() - '1');
+        if (! line) return Result::failed;
+        const auto prior = Json::parse (edit.before->data);
+        const auto error = editLfo (processor, *line, [&]
+        {
+            line->jsonToState (prior);
+            if (line->stateToJson() != prior) throw std::runtime_error ("LFO did not round trip");
+        });
+        if (! error.empty()) return Result::failed;
     }
     else if (edit.key.find ("curve ") == 0)
     {

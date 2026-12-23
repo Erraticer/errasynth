@@ -11,12 +11,12 @@ version: 1
 
 ## When
 
-Most requests are not "build me a bass". They are "that bass is too bright". The
-patch already exists and it is theirs - you are changing a few values inside
-something they made, and a rebuild is a different request that throws their work
-away. This page is for the word-shaped request.
+Keep unrelated settings. For a change limited to an attack, offbeat or
+tail, `load_skill` shape_with_fx before using the table. Compare the
+target moment and what should stay steady. A single-note measurement
+cannot settle how echoes affect a busy passage.
 
-## The loop, four steps, always in this order
+## For a single symptom
 
 1. `measure` first, at the note they play. Without the "before" number step 4 has
    nothing to compare with, and the change is unverifiable.
@@ -25,9 +25,8 @@ away. This page is for the word-shaped request.
    column. One control, one direction.
 4. `measure` again, and report the number that moved.
 
-If the number did not move, the word was not about that family. Go back to step 2
-rather than pushing the same control harder - the second push is how a patch ends
-up somewhere nobody asked for.
+If the number did not move, check the signal path and whether the measurement
+captures the symptom before making another change.
 
 ## The words
 
@@ -43,11 +42,9 @@ up somewhere nobody asked for.
 | too dry, 干 | no space | `reverb_on`, then `reverb_dry_wet` up with `reverb_size` and `reverb_decay_time` set first | +0.15, +0.2 | sideToMidDb up, the tail lengthens |
 | washed out, far, 远 | too much space | `reverb_dry_wet` down, `reverb_pre_high_cutoff` down | -0.15, -12 | crest up, bands 4-5 down |
 | too narrow or too wide, 窄 | sides against mid | `reverb_stereo_width` runs 0..2, `chorus_spread` runs 0..1 | plus or minus 0.3 | sideToMidDb, correlation |
-| too stiff, lifeless, 死 | nothing moves | chorus, or an LFO wired to the cutoff with `mod_connect` | depth about 0.4, slow rate | nothing - see below |
+| too stiff, lifeless, 死 | check existing motion | `load_skill` shape_with_fx | compare one change | ask the player |
 
-The last row is the honest exception: a fingerprint only compares between two
-calls with the same note and length, so no single number says "this now moves".
-Say it is a movement you cannot verify and let them be the judge.
+One measurement cannot establish how a phrase moves. Ask for a listening check.
 
 ## Two things the table cannot say
 

@@ -45,7 +45,7 @@ except OSError:
 
 stub = subprocess.Popen([PY, os.path.join(HERE, "ai_measure_stub.py"), str(PORT)],
                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                        env=dict(os.environ, STUB_LOG=LOG))
+                        env=dict(os.environ, STUB_LOG=LOG, STUB_MODE="curves"))
 time.sleep(1.0)
 
 env = dict(os.environ)
@@ -146,6 +146,28 @@ unknown = [c for n, c in rows if n in ("measure", "set_many") and '"error"' in c
 
 check("no tool came back as unknown", not unknown,
       "errors: %s" % (unknown[:1] or "none"))
+
+schemas = {t["function"]["name"]: t["function"]["parameters"]["properties"]
+           for t in json.loads(lines[0]).get("tools", [])}
+for name in ("lfo_shape", "mod_curve"):
+    points = schemas.get(name, {}).get("points", {})
+    row = points.get("items", {})
+    check(name + " accepts numeric point rows",
+          points.get("type") == row.get("type") == "array"
+          and row.get("items", {}).get("type") == "number", str(points)[:180])
+
+curves = [parse(c) for n, c in rows if n == "lfo_shape"]
+check("all LFO operations succeeded", len(curves) == 5 and all(c.get("ok") for c in curves),
+      "replies=%d" % len(curves))
+if len(curves) == 5:
+    start, preview, unchanged, applied, final = curves
+    levels = preview.get("levels", [])
+    check("LFO preview leaves source unchanged", start == unchanged and start != final, "")
+    check("LFO level 1 is high", len(levels) == 33 and [levels[i] for i in (0, 16, 32)] == [0, 1, 0],
+          str(levels))
+    for field in ("points", "levels", "smooth"):
+        check("LFO preview, set and read agree on " + field,
+              field in preview and preview[field] == applied.get(field) == final.get(field), "")
 
 if len(measures) >= 2:
     before, after = measures[0][1], measures[1][1]

@@ -54,15 +54,18 @@ the two are not interchangeable through `set`.
 | `osc_1_spectral_unison` | 0..1, enum `Off` / `On` |
 | `osc_1_view_2d` | 0..2, display only |
 
-`osc_1_wave_frame` is the single most useful control for a moving sound: connect
-an LFO or an envelope to it rather than setting it to a fixed value.
+Check the table before moving `osc_1_wave_frame`. On a multi-frame table
+an envelope can shape an onset and an LFO can return to earlier positions.
+A single frame can stay fixed while the filter moves.
 
 ## Distortion inside the oscillator
 
-`osc_1_distortion_type` is an enum and its labels are `Soft Clip`, `Hard Clip`,
-`Linear Fold`, `Sine Fold`, `Bit Crush`, `Down Sample`. Write the label exactly
-as `list` prints it - the space matters, and matching ignores case, so
-"bit crush" works and "bitcrush" returns an error.
+Check `osc_1_distortion_type` with `list`. It selects oscillator modes like
+Sync, Formant, Bend, FM and RM. Soft Clip belongs to the rack's
+`distortion_type`. Use the returned labels. For FM/RM the OscA and OscB
+slots refer to the other oscillators in ascending order. OSC 1 takes 2/3,
+OSC 2 takes 1/3, OSC 3 takes 1/2. For example `FM<-OscA` on OSC 1 uses
+OSC 2. Check the source is active and test its effect on the carrier.
 
 | control | range |
 |---|---|

@@ -2,7 +2,7 @@
 name: route_borrow
 type: howto
 scope: []
-when: 用户要一个音色，而他们自己的库里可能已经有贴近的 —— 先查库，再说别的（这是优先级最高的一条路）
+when: 参考用户库里的已有预设，学习调制做法或做变体
 tools: preset_list, preset, library_preset_read, library_list, preset_load, list, set, set_many, mod_connect, note_on, sound_off
 version: 1
 ---
@@ -13,8 +13,7 @@ version: 1
 
 Their own library probably holds something adjacent. Adjacency is by instrument
 family, by role in a track, and by mood - the three ways a producer files
-sounds. This route comes first because a patch somebody already shaped carries
-taste that a from-scratch build has to invent.
+sounds. Use this route when studying or adapting an existing design fits the brief.
 
 It is **not** the route when the library holds nothing close, when the request
 is a sound no preset could be (a specific room, an object struck), or when they
@@ -40,16 +39,15 @@ say "from scratch".
 2. Pick two or three candidates, not one. `library_preset_read` shows how a
    patch was built *without* loading it, so comparing three costs less than
    committing to the wrong one.
-3. Read `notes` in that answer before the numbers. It comes back beside
-   `nondefault` (only the parameters that left their default), `modulations` and
-   `wavetables`. A patch can differ from default in forty places; the note is
-   the only part that says which three of them make it work. When `notes` is
-   empty the patch is mute - judge it by `nondefault` alone and say the reason
-   is being guessed.
-4. `preset_load` the closest and `note_on` it. Now you know what you are
-   starting from.
-5. Move it toward what they asked for - one `set_many` per idea, not one
-   parameter at a time.
+3. Cross-check `notes` against `nondefault`, `modulations` and `wavetables`.
+   Trace how a gesture reaches the oscillator, voice filter and global FX.
+   Treat missing external assets as a gap in the comparison.
+4. For study only, stop here. If building a new patch from these ideas, use
+   `load_skill` route_build. When replacing the current patch is intended,
+   preserve it first and `preset_load` the selected starting point.
+5. Respect a close match. For a playable variation, keep the defining
+   gesture and try a different way to perform it. `load_skill` shape_with_fx
+   before changing shared routes.
 
 Serum 2's `tags` ("Wavetable", "Mono", "Granular") are construction, not genre:
 they answer "can this be bent into what I want", which matters at step 2, not
@@ -68,8 +66,6 @@ game for the build route.
 
 ## What goes wrong
 
-- Nothing was changed. Loading a preset and handing it back is forwarding, not
-  borrowing; if nothing needed changing, this was not a sound design request.
 - Everything was changed. At that point it is the build route and saying so
   would have been faster.
 - Three presets were loaded in a row and none were listened to. Each
@@ -77,5 +73,4 @@ game for the build route.
 
 ## Done when
 
-You can name the preset you started from, the two or three controls you moved,
-and why - "their `Warm Keys`, opened the filter and slowed `env_1` down".
+Name the starting patch, the gesture you kept or adapted and how to play it.

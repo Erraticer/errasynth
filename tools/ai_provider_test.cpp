@@ -1060,7 +1060,7 @@ static void testUndoSnapshots()
 {
     // ---- which tools need a snapshot --------------------------------------
     const char* mutates[] = { "set", "set_many", "reset", "mod_connect",
-                              "mod_disconnect", "mod_set", "mod_curve",
+                              "mod_disconnect", "mod_set", "mod_curve", "lfo_shape",
                               "preset_load", "import_preset",
                               "pattern_set", "pattern_clear", "pattern_load",
                               "library_wavetable_load", "generate_sample" };
@@ -1095,6 +1095,8 @@ static void testUndoSnapshots()
         "undo: a loaded wavetable's samples outlive its controls");
     ok (osai::toolLeavesTrace ("generate_sample"),
         "undo: a generated sample is not a parameter");
+    ok (osai::toolLeavesTrace ("lfo_shape"),
+        "undo: LFO points need an asset snapshot");
     ok (osai::toolLeavesTrace ("mod_curve"),
         "undo: a reshaped curve is not in the snapshot, so a step must say so");
     ok (! osai::toolLeavesTrace ("mod_set"),
@@ -1893,7 +1895,7 @@ static void testLoadSkillWiring()
     // And the shape of the guarantee, so a future tool cannot be added to
     // toolMutates() by accident: everything it accepts is checked here.
     const char* const mutating[] = { "set", "set_many", "reset", "mod_connect",
-                                     "mod_disconnect", "mod_set", "mod_curve",
+                                     "mod_disconnect", "mod_set", "mod_curve", "lfo_shape",
                                      "preset_load", "import_preset",
                                      "pattern_set", "pattern_clear", "pattern_load",
                                      "library_wavetable_load", "generate_sample" };

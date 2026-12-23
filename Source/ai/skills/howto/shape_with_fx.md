@@ -2,84 +2,83 @@
 name: shape_with_fx
 type: howto
 scope: []
-when: 主体立住之后判断要不要挂效果、选哪一个；也包括声音始终不像、要找出来缺的是哪一段
-tools: list, get, set, set_many, readout, mod_connect, note_on, note_off, measure, sound_off
+when: 设计可演奏音色、复刻或探索，安排波表、动态效果与宏，处理密集音符和尾音
+tools: list, get, readout, lfo_shape, mod_curve, mod_list, mod_destinations, mod_connect, mod_set, mod_disconnect, set, measure
 version: 1
 ---
 
-# shaping - the body is not the sound
+# What should move, and when?
 
-## When this is the stage
+Keep the original. On a copy, match pitches, accents, note lengths, gaps
+and tempo. Dry can be final. Preserve a close match or a requested dry tone.
 
-Every route ends here, and it is a decision rather than a default. A dry
-oscillator through a filter can be correct and still sound like nobody played it.
-What separates a patch from a record is almost always what happens after the
-voice.
+## Choose the time scale
 
-Ask which one of three things is missing, because the answer names the effect:
+- **Per voice.** Envelopes and voice filters follow individual notes.
+  A global effect can change earlier notes still ringing.
+- **Held note.** Check existing movement. Chorus, flanger and phaser have
+  built-in LFOs. Check rate, sync and depth even with an empty matrix.
+- **Specific beat.** Check overlaps and other notes at the same velocity.
+  A global macro affects them too. Precise timing may need host automation.
 
-- **frequency** - dull, or thin. A filter or an EQ job.
-- **time** - it arrives and leaves too fast, or it never stops. A delay.
-- **space** - it sounds like a small dry box. A reverb.
+## Design the gesture
 
-## The nine, grouped as the panel groups them
+For contrast within a note, test one FX move if the voice alone falls short.
+Identify what must stay steady. Check which layers feed the effect. DIRECT
+OUT bypasses the rack. Preserve existing routing.
 
-Nine effects, plus filter FX. The groups below are the ones on the panel, so you
-and the user end up naming the same knobs. Every one of them carries an `_on`
-control, and a bypassed effect explains a lot of silence - check it before you
-wonder why nothing changed.
+For a new gesture, inspect every destination first. Use `lfo_shape` get,
+preview and set for a shared source (level 1 high). Use `mod_curve` for a
+single link (screen y=0 high). `load_skill` modulation for examples.
 
-**Space - the reverb.** `reverb_size` and `reverb_decay_time` set the room.
-`reverb_pre_low_cutoff`, `reverb_pre_high_cutoff` and the two shelves keep the
-tail out of the low end. `reverb_stereo_width` is the last thing you touch. Note
-that `reverb_chorus_amount` lives inside the reverb; it is not the chorus effect.
+Check LFO sync, retrigger and release. Compare short and held notes. If
+the note dies or retriggers before an accent, more depth may do nothing.
+Keep the static version when it already meets the brief.
 
-**Time - the delay.** `delay_sync` and `delay_tempo` put the repeats on the grid
-and `delay_feedback` decides how many survive. `delay_filter_cutoff`,
-`delay_filter_spread` and `delay_damping` make each pass darker, which is what
-keeps a long delay from smearing the mix.
+- For bite on attack, use a short envelope into `distortion_drive`. For a
+  gritty offbeat, try the existing accent LFO. Keep its curve intact.
+- For a vowel on the answer, move `eq_band_cutoff` with a useful band gain, or
+  sweep `phaser_center` after checking internal depth. Compare with voice
+  filtering or `osc_1_wave_frame` motion. Pick the clearest version.
 
-**Movement - chorus, flanger, phaser.** All three read rate then shape. The
-chorus thickens and de-tunes and is the polite one. The flanger is the metallic
-sweep. The phaser is the same idea without the comb, darker and wider. They
-answer one question between them: pick one.
+For a new expressive patch, decide what the player might change next.
+Use a free macro such as `macro_control_1` to travel between two useful
+states, e.g. soft to biting via FM depth and drive. Use `mod_wheel` for
+live emphasis. Preserve existing mappings. Skip extra controls for simple
+or exact sounds. Verify the resting patch works. On a copy test middle
+and high settings, then restore the starting value. Check peaks, bass and
+pulse. If louder masks the change, compare at matched loudness and try
+level compensation. Keep intentional dynamics. Say which control to play,
+when and what it changes. Flag any untested range. Wheel moves need MIDI
+or a player.
 
-**Weight and grip - distortion, compressor.** In the distortion,
-`distortion_type` first (it is the label list), then `distortion_drive`; its
-filter group is a real filter, so drive and filter are one move rather than two.
-The compressor is three bands with the same five controls each - threshold,
-ratio and gain per band - and it is how a patch gets loud without getting sharp.
+## Choose an effect only for a specific job
 
-**Pitch and tone - frequency shifter, EQ, filter FX.** The frequency shifter
-moves pitch in Hz rather than by ratio, which is what breaks the harmonic
-relationship and turns a sound metallic or bell-like. The EQ is low, band and
-high, each with mode, cutoff, resonance and gain. Filter FX is a filter model
-used as an effect; it is not `filter_1_cutoff` and it does not replace the voice
-filter.
+Use `load_skill` globals for ranges. Delay repeats, reverb adds space,
+chorus thickens, flanger and phaser sweep. Try compression for dynamics
+or frequency shifting for metallic partials.
 
-## The order the rack sits in
+Use `readout` on `effect_chain_order`. Check `effectChain.order`, `enabled`
+and plugin bypass `bypassed` when present. Drag pedals in FX to reorder.
+Never write the raw order code.
 
-`effect_chain_order` is a single number encoding a permutation of all ten
-effects - a Lehmer code, 0..3628799, not a position. **Never write it.** You
-cannot work out the code for "reverb after delay" by hand, and any number you
-guess reshuffles the whole rack arbitrarily, which is worse than leaving it
-alone. If they ask about the order, say the rack's order is fixed and that you
-are choosing effects that work in it.
+Check switches, mix and base with `list` and `get`. Inspect every shared
+source via `mod_list`, including bypassed links. Check `mod_destinations`
+before `mod_connect`. Adjust existing links with `mod_set`. Read back
+depth, bypass and target. Keep intentional bypass settings. On refusal
+stop and inspect the matrix.
 
-## What goes wrong
+## Compare one change at a time
 
-- **Reverb as the way to finish.** Put on everything, it flattens a patch into
-  the same room as the rest of the track.
-- **Two answers to one question** - a flanger and a phaser together, a delay and
-  a reverb both covering the tail.
-- **Setting `dry_wet` and nothing else.** Every effect has a mix control; the mix
-  is not the decision, the character is.
-- **Reaching for `reverb_chorus_amount` when you meant the chorus effect.** They
-  live in different families.
+For clearer plucks with a lingering tail, first try a lower static delay mix.
+If that loses the tail, compare a small negative, unipolar envelope route to
+`delay_dry_wet` against the static version. Test overlapping notes and chords.
+A new attack can duck the previous note's echoes.
 
-## Done when
-
-You can say what each effect is doing in the same sentence as why - "a short room
-so the pluck has somewhere to land", not "added reverb". Turn each one on at a
-real mix value, then `measure` - a chain you have not measured is a guess, and
-`note_on` alone only tells you the user can hear it, not what they hear.
+Keep dry and static versions. Bypass just the new link to compare, then
+restore it. Try a stronger static setting too. Use identical MIDI and tails.
+Check raw peaks and bass before matching loudness by constant gain. Compare
+the accent and the part to preserve. Check soft, low and high notes.
+`measure` covers a single note. Report routing and measured trends only.
+Leave the listening decision to the player. If the change masks the pulse or
+adds no clear benefit, reduce it or remove the new route with `mod_disconnect`.

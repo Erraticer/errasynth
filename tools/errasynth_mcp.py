@@ -88,7 +88,7 @@ import errasynth_client as osx  # noqa: E402
 import agent_feedback as feedback  # noqa: E402
 
 SERVER_NAME = "errasynth"
-SERVER_VERSION = "1.10.0"
+SERVER_VERSION = "1.11.0"
 
 # Most recent first; we echo back whatever the client asks for when we know it.
 SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"]
@@ -385,6 +385,36 @@ def _frame_checks(oscillators, routes):
     return checks
 
 
+def _fx_checks(chain, routes):
+    """Flag configured obstacles only. A clear matrix cannot prove audible motion."""
+    if not isinstance(chain, dict) or not routes:
+        return []
+    order = chain.get("order")
+    if not isinstance(order, list) or not all(isinstance(e, str) and e for e in order):
+        return []
+    enabled = chain.get("enabled")
+    if not isinstance(enabled, list) or not all(e in order for e in enabled):
+        enabled = None
+    checks = []
+    for route in routes:
+        target = route["destination"]
+        effect = next((e for e in order if target.startswith(e + "_")), None)
+        if not effect:
+            continue
+        issues = []
+        if chain.get("bypassed") is True:
+            issues.append("pluginBypassed")
+        if enabled is not None and effect not in enabled:
+            issues.append("effectOff")
+        if route.get("bypass") is True:
+            issues.append("routeBypassed")
+        if route.get("active") is False:
+            issues.append("zeroDepth")
+        if issues:
+            checks.append({"source": route["source"], "destination": target, "issues": issues})
+    return checks
+
+
 def _read_patch(client, caps, info, design=False):
     # A busy editor or an older plugin must not hide the target identity.
     effect = caps.get("oscillators") is False
@@ -403,6 +433,11 @@ def _read_patch(client, caps, info, design=False):
                 raise osx.ErraSynthError("Missing effect chain", "PROTOCOL")
             if key == "routes":
                 if design:
+                    if not isinstance(value, list) or not all(
+                            isinstance(r, dict) and all(isinstance(r.get(k), str) and r[k]
+                                                        for k in ("source", "destination"))
+                            for r in value):
+                        raise osx.ErraSynthError("Invalid modulation routes", "PROTOCOL")
                     info["design"]["connections"] = value
                     targets = {}
                     for route in value:
@@ -412,7 +447,16 @@ def _read_patch(client, caps, info, design=False):
             info[key] = value
         except osx.ErraSynthError as error:
             info[key] = None
+            if design and key == "routes":
+                info["design"].pop("connections", None)
+                info["design"].pop("sharedSources", None)
             info.setdefault("unavailable", {})[key] = error.code
+
+    if design:
+        info["design"].pop("fxChecks", None)
+        checks = _fx_checks(info.get("effectChain"), info["design"].get("connections"))
+        if checks:
+            info["design"]["fxChecks"] = checks
 
     if design and not effect:
         info["design"]["frameChecks"] = _frame_checks(
@@ -671,8 +715,8 @@ def tool_get_status(args: dict) -> str:
         "resources": list(guide_text()),
         "source": "wavetable search -> load using returned relative path and oscillator 1..3. "
                   "A single frame cannot morph. Init is not guaranteed to be a sine.",
-        "motion": "list_parameters(prefix='osc_1_') for ranges. Move osc_1_wave_frame "
-                  "or connect_modulation from lfo_1. Wiring does not edit curve points.",
+        "motion": "Choose voice, osc_1_wave_frame or FX by timing. Check shared routes and design.fxChecks "
+                  "when available. Wiring does not edit curve points.",
         "start": "For a variation keep routes. For a new sound save_preset(snapshot=true) to a fresh .errasynth path "
                  "and archive pattern separately. reset_parameters is not a full init. "
                  "Verify oscillators, routes and pattern after importing a chosen Default.",
@@ -688,7 +732,7 @@ def tool_get_status(args: dict) -> str:
         info["instrumentOnlyTools"] = sorted(INSTRUMENT_TOOLS)
         info["guide"] = {"library": "wavetable action=search is read-only. Select an instrument for editing.",
                          "source": "Feed audio from the host. Inspect effectChain and bypass first.",
-                         "motion": "Check modulation routes and readout of the destination.",
+                         "motion": "Check design.fxChecks when available, modulation routes and destination readout.",
                          "start": "Use list_parameters prefixes=[delay_,reverb_] to inspect ranges.",
                          "measure": "Compare the same input passage in the host."}
     if caps.get("strictBatch"):
@@ -1556,7 +1600,7 @@ TOOLS = [
             "preflight": {"type": "boolean", "default": False,
                           "description": "Read defaults, sample use and backup scope before replacing a patch. Never resets."},
             "design": {"type": "boolean", "default": False,
-                       "description": "Include preflight, frame scan limits, oscillator destinations, filter switches, full routes and shared sources."}
+                       "description": "Include preflight, frame scan limits, oscillator destinations, filter switches, full routes, shared sources and FX route warnings."}
         }, "additionalProperties": False},
         "handler": tool_get_status,
     },
@@ -1659,8 +1703,8 @@ TOOLS = [
     },
     {
         "name": "connect_modulation",
-        "description": "Wire a source to a destination. This is how you make the patch move - a "
-                       "static parameter value is usually the boring answer.",
+        "description": "Wire a source to a destination when the parameter needs to move. "
+                       "Check existing routes first.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2481,7 +2525,7 @@ def _session_tool(name, effect):
         props.pop("windowMs", None)
         props["name"] = {"type": "string", "description": "FX parameter such as effect_chain_order"}
     elif name == "get_status":
-        props["design"] = {"type": "boolean", "description": "Include routes and shared modulation sources."}
+        props["design"] = {"type": "boolean", "description": "Include routes, shared modulation sources and FX route warnings."}
         props["preflight"] = {"type": "boolean", "description": "Check FX settings before editing."}
     return dict(tool, description=descriptions.get(name, tool["description"]), inputSchema=dict(schema, properties=props))
 

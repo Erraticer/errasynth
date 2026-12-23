@@ -2777,6 +2777,47 @@ int main (int argc, char** argv)
         std::puts ("PASS editor Frame Blend click, isolation, undo/redo and spectral fallback");
         return 0;
     }
+    if (argc == 2 && juce::String (argv[1]) == "--ai-lfo")
+    {
+        using Json = nlohmann::json;
+        auto& server = *p->getControlServer();
+        const auto send = [&] (const Json& req)
+        { return Json::parse (server.dispatchLocal (req.dump()).toStdString()); };
+        const Json get { { "cmd", "mod" }, { "action", "lfo_shape" }, { "lfo", 2 } };
+        const auto original = send (get);
+        if (! original.value ("ok", false)) return 1;
+        auto req = get;
+        req["points"] = Json::parse ("[[0,0],[0.4,0],[0.5,1,2],[1,0]]");
+        req["smooth"] = true;
+        req["op"] = "preview";
+        const auto preview = send (req);
+        if (! preview.value ("ok", false) || send (get) != original) return 2;
+        const auto write = [&] (osai::TurnAssets& edits)
+        { return Json::parse (server.editAiAsset (edits, req).toStdString()); };
+        osai::TurnAssets turn;
+        req["op"] = "set";
+        const auto applied = write (turn);
+        if (! applied.value ("ok", false) || turn.edits.size() != 1
+            || applied.at ("levels") != preview.at ("levels")) return 3;
+        req["smooth"] = false;
+        if (! write (turn).value ("ok", false) || turn.edits.size() != 1) return 4;
+        int revision = 0;
+        if (server.restoreAiAsset (turn.edits.front(), revision) != osai::AssetResult::restored
+            || send (get) != original) return 5;
+        osai::TurnAssets second;
+        if (! write (second).value ("ok", false) || second.edits.size() != 1) return 6;
+        req["points"][1][0] = 0.2;
+        if (! send (req).value ("ok", false)) return 7;
+        const auto manual = send (get);
+        if (server.restoreAiAsset (second.edits.front(), revision) != osai::AssetResult::conflict
+            || send (get) != manual) return 8;
+        osai::TurnAssets invalid;
+        req["points"][1][0] = 0.5;
+        if (write (invalid).value ("ok", false) || ! invalid.edits.empty() || send (get) != manual)
+            return 9;
+        std::puts ("PASS AI LFO preview, coalesced undo, conflicting hand edit and rejected write");
+        return 0;
+    }
     if (argc == 2 && juce::String (argv[1]) == "--handoff")
     {
         // Exercise the real AI page entry without touching the user's clipboard.

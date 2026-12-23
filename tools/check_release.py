@@ -180,8 +180,10 @@ def main():
                          ("tools/monitor_errasynth.ps1", "monitor_errasynth.ps1")):
             if (bridge.parent / dst).read_bytes() != (ROOT / src).read_bytes():
                 raise ValueError(f"Stale packaged Bridge file: {dst}")
+        run(*python, "tools/agent_design_test.py")
         run(build / "ErraReliabilityTest.exe")
         run(*python, "tools/frame_reuse_test.py", build)
+        run(probe, "--ai-lfo")
         run(probe, "--frame-editor")
         run(probe, "--wave-preview")
         run(probe, "--wave-chain")

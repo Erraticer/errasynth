@@ -17,9 +17,6 @@ identity lives in **where it was recorded from** - the material, the room, the
 performance - rather than in how it was shaped. If a filter and an envelope
 could get there, it is the build route.
 
-This is also the route that needs the most work afterwards: a generated clip
-arrives dry, and dry is the material, not the record.
-
 ## The sequence
 
 1. `generate_sample`, described as what it **is**, not as what it sounds like
@@ -27,18 +24,15 @@ arrives dry, and dry is the material, not the record.
 2. **Strip the synth back** so the clip is what is heard - oscillators down,
    filter out of the way, the sample actually the source. A clip sitting under
    two live oscillators is a clip nobody hears.
-3. Then shape it, on purpose. Reverb, delay, drive and filter are how dry
-   material becomes the feeling they asked for; a dry field recording and a
-   cavern are the same sample and a different mood. Do this **after** the clip
-   is clean, so you are adding to a sound rather than fixing a mix.
+3. Check what the recording already supplies. Keep it dry if it fits.
+   For a specific change in space or movement, `load_skill` shape_with_fx.
 
 ## What goes wrong
 
 - Nothing sounds different: the oscillators were still up over the sample.
 - The clip is used as texture on top of a synth patch. Then it is decoration
   and the route failed - either commit to the clip or go back to build.
-- The effects are skipped because "sample is the dry route". Dry is the starting
-  state, not the finished one.
+- Extra reverb obscures the room already captured in the clip.
 
 ## Done when
 

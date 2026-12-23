@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 set(CMAKE_CXX_STANDARD 17)
-project(ErraSynth VERSION 0.4.17)
+project(ErraSynth VERSION 0.4.18)
 
 if(NOT DEFINED ENV{JUCE_PATH})
     set(ENV{JUCE_PATH} "${CMAKE_CURRENT_SOURCE_DIR}/../JUCE")
@@ -37,7 +37,7 @@ if(EXISTS "${ERRA_SAMPLE_HEADER}" AND EXISTS "${ERRA_SAMPLE_SOURCE}")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ERRA_SAMPLE_HEADER}" "${ERRA_SAMPLE_SOURCE}")
 endif()
 if(NOT ERRA_SAMPLE_API OR NOT ERRA_BANK_READ OR NOT ERRA_BANK_SWAP OR NOT ERRA_BANK_PROCESS)
-    message(FATAL_ERROR "Missing or outdated Vital fork at ${VITAL_SRC}. ErraSynth 0.4.17 requires safe sample bank publication. Rebuild with scripts/setup-vital.sh into a fresh VITAL_DST and configure VITAL_SRC to match. Preserve any local engine changes first.")
+    message(FATAL_ERROR "Missing or outdated Vital fork at ${VITAL_SRC}. ErraSynth ${PROJECT_VERSION} requires safe sample bank publication. Rebuild with scripts/setup-vital.sh into a fresh VITAL_DST and configure VITAL_SRC to match. Preserve any local engine changes first.")
 endif()
 
 # A cached 0.4.17 dependency can have BankRead but still leave a master

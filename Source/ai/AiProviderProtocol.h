@@ -2285,7 +2285,7 @@ inline bool toolMutates (const std::string& name)
 {
     return name == "set" || name == "set_many" || name == "reset"
         || name == "mod_connect" || name == "mod_disconnect" || name == "mod_set"
-        || name == "mod_curve"
+        || name == "mod_curve" || name == "lfo_shape"
         || name == "preset_load" || name == "import_preset"
         || name == "pattern_set" || name == "pattern_clear" || name == "pattern_load"
         || name == "library_wavetable_load" || name == "generate_sample"
@@ -2300,13 +2300,13 @@ inline bool toolMutates (const std::string& name)
 // slot, a generated sample, and the wavetables a preset carries with it. A step
 // containing one is marked rather than quietly presenting itself as complete.
 //
-// `mod_curve` is here for the mirror-image reason: a curve does have a name -
-// the slot - but its points are captured only for conflict detection.
+// Curve writes need the separate asset history. Parameter snapshots alone
+// cannot restore their points. The chat loop excludes reads and previews.
 inline bool toolLeavesTrace (const std::string& name)
 {
     return name == "preset_load" || name == "import_preset"
         || name == "library_wavetable_load" || name == "generate_sample"
-        || name == "mod_curve"
+        || name == "mod_curve" || name == "lfo_shape"
         // A skin picked by name leaves the colour table matching that skin but
         // the loader's *name* untouched by the snapshot, so an undo can put the
         // colours back without putting the menu back. The step says (partial)

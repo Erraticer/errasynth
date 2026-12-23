@@ -4496,6 +4496,14 @@ private:
         return { {"type", "array"}, {"items", Json { {"type", "string"} }}, {"description", desc} };
     }
 
+    static Json curvePoints (const char* desc)
+    {
+        return { { "type", "array" }, { "minItems", 2 }, { "maxItems", 100 },
+                 { "items", { { "type", "array" }, { "minItems", 2 }, { "maxItems", 3 },
+                              { "items", { { "type", "number" } } } } },
+                 { "description", desc } };
+    }
+
     static Json tool (const char* name, const char* desc, Json props, Json required = Json::array())
     {
         // A provider rejects the whole request if any tool schema is malformed, and
@@ -4632,6 +4640,17 @@ private:
                          { "stereo", pNum ("optional: 1 or 0") },
                          { "bypass", pNum ("optional: 1 or 0") } },
                   Json { "source", "destination" }),
+            tool ("lfo_shape", "Read or edit the LFO shared by all its routes. Inspect mod_list and get "
+                               "first. Preview returns 33 levels without writing. Check them before set. "
+                               "Use mod_curve for one link only. Rate, trigger and routing are separate.",
+                  Json { { "lfo", { { "type", "integer" }, { "minimum", 1 }, { "maximum", 8 } } },
+                         { "op", { { "type", "string" }, { "enum", Json::array ({ "get", "preview", "set" }) },
+                                   { "default", "get" } } },
+                         { "points", curvePoints ("For preview/set use [phase, level, optional power] rows. "
+                                                 "Phase strictly increases from 0 to 1. Level 0 low, 1 high. "
+                                                 "Power -20..20. Example [[0,0],[0.5,1],[1,0]].") },
+                         { "smooth", { { "type", "boolean" }, { "default", false } } } },
+                  Json { "lfo" }),
             // The shape of a modulation rather than its depth, and until now the one
             // part of the matrix nothing could reach. A curve is what turns a source
             // into something musical - a rise that waits and then snaps, a sag in the
@@ -4648,9 +4667,11 @@ private:
                          { "slot", pNum ("the link's slot, from mod_list") },
                          { "source", pStr ("or name the link by source") },
                          { "destination", pStr ("...and destination") },
-                         { "points", pArr ("for op=set: [[x, y], [x, y, power], ...] - x "
-                                           "and y run 0..1, x must not decrease, power "
-                                           "bends the segment between two points") },
+                         { "points", curvePoints ("For op=set use [[x, y], [x, y, power], ...]. x "
+                                           "and y run 0..1. x is the source input and must not decrease. "
+                                           "y is screen position: 0 gives full output, 1 gives zero. "
+                                           "For a rising map use [[0,1],[1,0]]. Verify op=get samples "
+                                           "in output units. Power bends the segment between points") },
                          { "name", pStr ("for op=preset: the shape name") },
                          { "axis", pStr ("for op=flip: horizontal or vertical") },
                          { "smooth", pNum ("for op=set: 1 or 0") } }),
@@ -5627,11 +5648,11 @@ private:
             // reads and then writes takes its snapshot at the write, not at the
             // question. The trace flag is set after, since starting a step
             // clears it.
-            const std::string op = name == "mod_curve" && args.is_object()
+            const std::string op = (name == "mod_curve" || name == "lfo_shape") && args.is_object()
                 && args.count ("op") && args.at ("op").is_string()
                     ? args.at ("op").get<std::string>() : "get";
-            const bool readCurve = name == "mod_curve" && (op == "get" || op == "list"
-                                                        || op == "samples" || op == "probe");
+            const bool readCurve = (name == "lfo_shape" && op != "set")
+                || (name == "mod_curve" && (op == "get" || op == "list" || op == "samples" || op == "probe"));
             // Gate again at dispatch. Providers can emit unadvertised calls
             // or append more calls in the same round after a proposal.
             const bool blocked = turnWaves_.has_value()
@@ -5657,7 +5678,8 @@ private:
             if (writes && ! pending_.params.empty())
             {
                 completeWrite();
-                if (name != "library_wavetable_load" && name != "mod_curve" && osai::toolLeavesTrace (name)
+                if (name != "library_wavetable_load" && name != "mod_curve" && name != "lfo_shape"
+                    && osai::toolLeavesTrace (name)
                     && result.is_object() && result.value ("ok", false))
                     pendingPartial_ = true;
             }
@@ -5988,6 +6010,13 @@ private:
             if (opt ("bypass"))
                 req["bypass"] = osai::requireNumberArg (args, "bypass", "mod_set") != 0.0;
         }
+        else if (name == "lfo_shape")
+        {
+            // Keep the integer index and boolean smoothing intact for the wire validator.
+            req = { { "cmd", "mod" }, { "action", "lfo_shape" } };
+            for (const auto* field : { "lfo", "op", "points", "smooth" })
+                if (args.count (field) != 0) req[field] = args.at (field);
+        }
         else if (name == "mod_curve")
         {
             // One branch for the whole curve family, because every op addresses
@@ -6305,6 +6334,7 @@ private:
 
         const auto op = req.value ("op", std::string ("get"));
         if (havePending_ && (name == "library_wavetable_load"
+            || (name == "lfo_shape" && op == "set")
             || (name == "mod_curve" && (op == "set" || op == "reset" || op == "preset" || op == "flip"))))
             return server_.editAiAsset (pendingAssets_, req);
         return server_.dispatchLocal (Json (req).dump());

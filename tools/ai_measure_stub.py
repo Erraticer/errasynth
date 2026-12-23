@@ -42,6 +42,18 @@ if os.environ.get("STUB_MODE") == "hold":
     CALLS = [("note_chord", {"notes": [60, 64, 67], "velocity": 0.5})]
 
 
+if os.environ.get("STUB_MODE") == "curves":
+    # Exercise the actual AI page dispatcher after the filter measurements.
+    shape = {"lfo": 8, "smooth": True, "points": [[0, 0], [.4, 0], [.5, 1, 2], [1, 0]]}
+    CALLS.extend([
+        ("lfo_shape", {"lfo": 8}),
+        ("lfo_shape", dict(shape, op="preview")),
+        ("lfo_shape", {"lfo": 8}),
+        ("lfo_shape", dict(shape, op="set")),
+        ("lfo_shape", {"lfo": 8}),
+    ])
+
+
 def schema_problems(tools):
     """What a provider refuses the request for, before it answers anything."""
     if tools is None:

@@ -402,7 +402,7 @@ def check_param_references(parsed, findings):
     # mention of one is not a claim about the parameter table.
     not_parameters = {
         "list", "get", "set", "set_many", "reset", "mod_connect", "mod_disconnect",
-        "mod_list", "note_on", "note_off", "sound_off", "preset", "preset_list",
+        "mod_list", "lfo_shape", "mod_curve", "note_on", "note_off", "sound_off", "preset", "preset_list",
         "preset_load", "library_list", "library_wavetables", "library_wavetable_load",
         "library_preset_read", "generate_sample", "load_skill",
         "note", "velocity", "aftertouch", "lift", "slide", "mod_wheel",
