@@ -1,5 +1,5 @@
 {
-  "_comment": "Windows 版本与发布渠道核对于 2026-12-23。其余功能条目保留历史核对日期，发布信息以 site/facts.json 为准。",
+  "_comment": "Windows 版本与发布渠道核对于 2026-12-24。其余功能条目保留历史核对日期，发布信息以 site/facts.json 为准。",
   "_anchored_at": "2026-10-24",
   "_source_of_truth": {
     "counts": "scripts/_acceptance.py 里的期望值",
@@ -11,14 +11,14 @@
   "product": {
     "name": "ErraSynth",
     "vendor": "Erraticer",
-    "version": "0.4.18",
+    "version": "0.4.19",
     "development_version": "0.4.19",
     "one_line": "基于 vital 引擎的软件合成器，能直接读 Serum 预设，每个参数都能从外部程序控制。",
     "category": "software synthesizer (VST3 / VST2 / AU / standalone)",
     "price": "free",
     "licence": "GPLv3",
     "stage": "public",
-    "distribution": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.18"
+    "distribution": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.19"
   },
 
   "platforms": {

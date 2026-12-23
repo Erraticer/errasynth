@@ -197,6 +197,7 @@
       <ol>
         <li><p data-zh="想弹奏，选 ErraSynth。给音轨加效果，选 ErraSynth FX。下载慢可切换上方的「下载渠道」。">Play notes with ErraSynth or process a track with ErraSynth FX. Slow download? Switch sources under “Download from”.</p></li>
         <li><p data-zh="安装前核对下方的 SHA-256。升级前先保存工程，关闭宿主和独立版。">Check the SHA-256 below before installing. For updates, save your work and close the DAW and standalone app.</p></li>
+        <li><p data-zh="首次安装默认全选。合成器包含 Agent Bridge 和当前用户 Skill 注册，均可取消。FL Studio 建议为所有用户安装，完成后重新扫描 VST3。">All components are selected on first install. You can opt out of the instrument’s Agent Bridge and per-user skill registration. For FL Studio, install for all users and rescan VST3.</p></li>
         <li><p data-zh="打开独立版 ErraSynth.exe，点 DEF 加载默认音色。在 OSC 页按住底部琴键即可试听，无需外部音色库或 MIDI 键盘。">Open ErraSynth.exe and click DEF for the default sound. On the OSC tab, hold down an on-screen key. No external sound library or MIDI keyboard needed.</p></li>
       </ol>
       <p><a href="{{REPO_URL}}/blob/{{RELEASE_TAG}}/docs/AGENT_QUICKSTART_ZH.md" data-zh="Agent Bridge 接入指南 ↗">Agent Bridge setup guide (中文) ↗</a></p>
@@ -205,8 +206,8 @@
       <p>{{FX_INSTALLER_NAME}}<br><code>{{FX_INSTALLER_SHA256}}</code></p>
     </details>
     <details id="release-notes"><summary data-zh="版本更新 · {{VERSION}}">Release notes · {{VERSION}}</summary>
-      <p data-zh="试试让内置 AI 做一个短音干净、长音在反拍变亮的贝斯。现在可以先预览 LFO 曲线再应用，同一轮对同一条曲线的修改可一起撤销。">Ask the built-in AI for a bass with clean short notes and a brighter offbeat on held notes. Preview an LFO curve before applying it and undo edits to the same curve together within a turn.</p>
-      <p data-zh="Bridge 1.11.0 可提示被旁路的效果器调制。用乐器的 REC → OUT 录下同一段演奏，对比调整前后的音色。独立 FX 插件请在宿主轨道录制。">Bridge 1.11.0 flags bypassed FX modulation. Use REC → OUT on the instrument to compare the same phrase before and after an edit. Record the FX plug-in on its host track.</p>
+      <p data-zh="Windows 安装器支持单独选择插件格式。安装前后都能核对 VST3 路径，遇到另一份同名插件会提醒。">Choose your Windows plug-in formats. Check the VST3 location before and after setup and see a warning if another copy is found.</p>
+      <p data-zh="试试让 Agent 做一个连弹时清楚、停下后散成 Pad 的拨弦，或只改失真，保留原有的波表和 LFO。Bridge {{AGENT_BRIDGE_VERSION}} 改进了参数读取和错误提示。">Ask an agent for a pluck that blooms into a pad between phrases, or change only the distortion while keeping the wavetable and LFO. Bridge {{AGENT_BRIDGE_VERSION}} improves parameter reads and diagnostics.</p>
       <a href="{{RELEASE_URL}}" data-zh="完整更新日志 ↗">Full release notes ↗</a>
     </details>
     <details id="control"><summary data-zh="脚本与 AI 控制">Scripting and AI</summary>
