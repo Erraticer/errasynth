@@ -18,12 +18,13 @@ cannot settle how echoes affect a busy passage.
 
 ## For a single symptom
 
-1. `measure` first, at the note they play. Without the "before" number step 4 has
-   nothing to compare with, and the change is unverifiable.
+1. Identify what to listen for and preserve the original setting. If a
+   single note can test the change, `measure` a baseline when playback is idle.
 2. Find the one family that owns the word, in the table below.
 3. `get` the control, then move it by a step you could hear - the "how far"
    column. One control, one direction.
-4. `measure` again, and report the number that moved.
+4. Repeat any baseline measurement under the same conditions. Offer an A/B
+   on the same phrase and point out the moment to compare.
 
 If the number did not move, check the signal path and whether the measurement
 captures the symptom before making another change.
@@ -64,5 +65,5 @@ One measurement cannot establish how a phrase moves. Ask for a listening check.
 
 ## Done when
 
-You can name the control, the number it was, the number it is, and the
-measurement that moved - in one sentence, before they have to ask.
+Give the player the original and new values, one listening cue, and any
+measured trend. Let them decide which version fits.

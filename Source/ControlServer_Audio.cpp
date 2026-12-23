@@ -59,6 +59,10 @@ juce::String ControlServer::handleListen (const Json& request, Client& client,
         return reply (b, envelope);
     }
 
+   #if ERRA_FX_ONLY
+    // processBlockFx returns before the instrument output tap.
+    return fail ("ErraSynth FX has no output tap. Record the effect track in the host.", "UNSUPPORTED");
+   #else
     const auto generation = tap.generation();
     const auto sampleRate = tap.sampleRate();
     if ((generation & 1) || ! tap.isPrepared() || generation != tap.generation())
@@ -108,6 +112,7 @@ juce::String ControlServer::handleListen (const Json& request, Client& client,
     b["format"] = format;
     b["sampleRate"] = (int) std::lround (sampleRate);
     return reply (b, envelope);
+   #endif
 }
 
 void ControlServer::pushAudio (Client& client, double now)

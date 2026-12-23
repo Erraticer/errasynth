@@ -44,6 +44,41 @@ def session(*args, effect=False):
 
 
 class DesignGuides(unittest.TestCase):
+    def test_capture_matches_surface(self):
+        caps = {"listen": True, "oscillators": True}
+        with patch.dict(os.environ, ERRASYNTH_HEARING="0"):
+            self.assertFalse(bridge.feedback_levels(caps)["liveCapture"])
+        with patch.dict(os.environ, ERRASYNTH_HEARING="1"):
+            self.assertTrue(bridge.feedback_levels(caps)["liveCapture"])
+            self.assertFalse(bridge.feedback_levels({})["liveCapture"])
+            token = bridge._session_client.set(Mock())
+            try:
+                result = bridge.feedback_levels(caps)
+                self.assertFalse(result["liveCapture"])
+                self.assertIn("REC > OUT", result["level3"])
+                self.assertNotIn("listen", session("--help")["tools"])
+            finally:
+                bridge._session_client.reset(token)
+
+            # Older FX binaries advertised listen without producing frames.
+            fx = dict(caps, oscillators=False)
+            self.assertFalse(bridge.feedback_levels(fx)["liveCapture"])
+            with patch.object(bridge, "get_client") as get:
+                get.return_value.hello.return_value = {"capabilities": fx}
+                with self.assertRaises(bridge.osx.ErraSynthError) as err:
+                    bridge.tool_listen({"wav": "unused.wav"})
+                self.assertEqual(err.exception.code, "UNSUPPORTED")
+                get.return_value.listen_to_wav.assert_not_called()
+
+    def test_audition_guide(self):
+        text = session("--guide", "feedback")["guide"]
+        self.assertEqual(text, resource("resources/read", uri="errasynth://guide/feedback")["contents"][0]["text"])
+        for term in ("同一段 MIDI", "恒定增益", "REC > OUT", "feedback.liveCapture", "宿主录制"):
+            self.assertIn(term, text)
+        system = (AI / "prompts/system.md").read_text(encoding="utf-8")
+        self.assertIn("same phrase at matched loudness", system)
+        self.assertIn("REC > OUT", system)
+
     def test_curve_coordinates(self):
         def body(path):
             return " ".join((AI / "skills" / path).read_text(encoding="utf-8").split())

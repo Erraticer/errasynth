@@ -329,14 +329,16 @@ def feedback_levels(caps):
     if caps.get("oscillators") is False:
         return {"level1": "Read effectChain, mix controls and routes.",
                 "level2": "Compare matched input and output levels on the same host loop.",
-                "level3": "Ask the user to audition the same passage with and without processing.",
-                "liveCapture": hearing_enabled() and bool(caps.get("listen"))}
-    audio = hearing_enabled() and bool(caps.get("listen"))
+                "level3": "Audition or record the same host loop with and without FX. Match loudness for tone comparisons.",
+                "liveCapture": False}
+    # Pinned CLI sessions exclude listen even when the parent MCP host enables it.
+    audio = _session_client.get() is None and hearing_enabled() and bool(caps.get("listen"))
     return {
         "level1": "Read back renderId, keyframes, parameters and modulation routes. For tracked A/B use trackChanges=true on the isolated repeated baseline.",
         "level2": "When isolatedAnalysis is supported use isolated=true for the loaded instrument without its user rack. Use analyze_preset repeats=3 with matched note, velocity and duration. Compare ranges before attributing changes. For slow movement use one 6-30 s render and inspect segments.",
-        "level3": ("Capture with listen only if you can open the returned WAV. Otherwise ask the user to audition."
-                   if audio else "User audition. Do not infer taste or claim to hear from numerical readings."),
+        "level3": ("For tone, compare the same phrase at matched loudness. Give one listening cue. "
+                   + ("Use listen only if you can hear the WAV. Let the player choose."
+                      if audio else "Ask the player to audition or use REC > OUT. Never claim to hear measurements.")),
         "liveCapture": audio,
         "guide": "errasynth://guide/feedback",
     }
@@ -724,7 +726,7 @@ def tool_get_status(args: dict) -> str:
                    "Compare repeated fixed performances. Use fullPeak for short hits if present.",
         "live": ("listen captures the plugin output while playing. Check frames, signalDetected, "
                  "ended and dropped. Avoid concurrent offline renders."
-                 if hearing_enabled() else "listen hidden for text-only MCP. Use measurements; do not claim to hear."),
+                 if info["feedback"]["liveCapture"] else "No live capture here. For a phrase use REC > OUT or host recording."),
         "nativeListen": caps.get("listen", "audioListeners" in info),
         "tableReadback": bool(caps.get("wavetableStatus")),
     }
@@ -1546,7 +1548,7 @@ def tool_listen(args: dict) -> str:
         raise osx.ErraSynthError(
             "listen is only exposed for hearing-capable models (set ERRASYNTH_HEARING=1). "
             "If you cannot hear audio, use analyze_preset instead.", "LISTEN_DISABLED")
-    client = get_client()
+    client = _instrument_client()
     wav = _require(args, "wav")
     seconds = min(max(float(args.get("seconds", 2.0)), 1.0), 30.0)
     hz = min(max(float(args.get("hz", 20.0)), 1.0), 60.0)
@@ -2422,7 +2424,7 @@ TOOLS = [
                        "hearing sound - your audio feedback loop is analyze_preset, which is built for "
                        "text-only models and reports rmsDb / centroidHz / bandsDb / sideToMidDb / "
                        "fingerprint. Enabling listen without audio perception lowers accuracy and wastes "
-                       "budget. Records the synth's LIVE output for seconds (1-30) and writes a standard "
+                       "budget. Instrument only. Record FX in the host. Records the synth's LIVE output for seconds (1-30) and writes a standard "
                        "WAV to wav, returning its path and what arrived (sampleRate, channels, frames, "
                        "seconds, dropped, ended, signalDetected, zeroFrameRatio and shortfallFrames). Unlike analyze_preset (offline one-note render) and "
                        "export_result (portable wav+preset), this captures what is actually playing - "
@@ -2489,7 +2491,7 @@ SOUND_TOOLS = (
 # MCP may serve instruments and FX simultaneously. Only narrow the tool list
 # for a pinned Bridge session. Validate instrument actions on the selected client.
 INSTRUMENT_TOOLS = frozenset(("wave_frame", "play_note", "all_notes_off", "pattern",
-                              "analyze_preset", "export_result"))
+                              "analyze_preset", "export_result", "listen"))
 
 
 def _instrument_client(target=None):

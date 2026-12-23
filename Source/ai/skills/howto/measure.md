@@ -7,12 +7,11 @@ tools: measure, note_on, note_off, sound_off, get, readout
 version: 2
 ---
 
-# measure - the only way to know
+# measure - check a specific change
 
-You cannot hear. Every sentence you write about how a patch sounds is either
-measured or guessed, and the user is the only one who can tell the two apart.
-This tool removes the guess: it renders one note offline and reports numbers,
-with nothing played aloud.
+Use numbers to check a prediction. The tool renders one note offline and
+returns measurements. You cannot hear the player's mix. For groove, character
+or preference, offer a matched listening comparison with a specific cue.
 
 ## When
 

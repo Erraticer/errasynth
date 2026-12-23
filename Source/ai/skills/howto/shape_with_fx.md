@@ -80,5 +80,6 @@ restore it. Try a stronger static setting too. Use identical MIDI and tails.
 Check raw peaks and bass before matching loudness by constant gain. Compare
 the accent and the part to preserve. Check soft, low and high notes.
 `measure` covers a single note. Report routing and measured trends only.
+Compare two short bass hits and a held note. When does the accent move?
 Leave the listening decision to the player. If the change masks the pulse or
 adds no clear benefit, reduce it or remove the new route with `mod_disconnect`.

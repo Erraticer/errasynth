@@ -67,7 +67,7 @@ juce::String ControlServer::handleIntrospect (const Json& request, const Json& e
         b["capabilities"] = Json{{"parameterPrefixes", true}, {"callbackMeter", true}, {"moduleRack", true}, {"moduleMeasure", true}, {"strictBatch", true}, {"saveSnapshot", true}, {"analysisSegments", true}, {"wavetableStatus", instrument},
                                  {"oscillators", instrument}, {"effectChain", true}, {"wavetableSearch", true},
                                  {"waveFrame", instrument}, {"waveFrameEndpoint", instrument}, {"frameBlend", controls.count ("osc_1_frame_blend") != 0}, {"harmonics", instrument}, {"waveRank", true}, {"lfoShape", true}, {"lfoShapes", true},
-                                 {"listen", true}};
+                                 {"listen", instrument}};
        #if ! ERRA_FX_ONLY
         b["capabilities"]["isolatedAnalysis"] = true;
         b["capabilities"]["waveAudition"] = true;
