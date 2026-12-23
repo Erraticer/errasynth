@@ -9,8 +9,9 @@ ModuleKit folder to Documents before editing. Start with START_HERE.html.
 
 Agent Bridge
 ------------
-Optional setup task registers the ErraSynth skill in ~/.agents/skills/errasynth for the current user.
-In PowerShell from the installation directory run .\AgentBridge\ErraSynthBridge.exe --skill status
+New installations select Agent Bridge and current-user skill registration by default.
+Both are optional. The skill goes in ~/.agents/skills/errasynth.
+With Agent Bridge installed, open PowerShell in the installation directory and run .\AgentBridge\ErraSynthBridge.exe --skill status
 or replace status with install or remove. Unchecking on upgrade leaves the previous skill in place.
 Remove it from the original account before uninstalling under another account. Modified and
 unmanaged skills are preserved. Restart the host if necessary. Skill selection depends on the host.
@@ -27,6 +28,12 @@ The installer leaves third-party client settings unchanged.
 
 Where things went
 -----------------
+  Only selected components apply. New installs select all by default.
+  Upgrades remember your choices. Clearing a component leaves its old files in place.
+  If VST3 is missing, check your host's scan folders. For FL Studio, install
+  for all users. Keep the whole .vst3 folder together. If both folders contain
+  the same plug-in, check which version the host actually loads.
+
   Standalone app    this folder (ErraSynth.exe). Keep the folder together:
                     it looks for Modules\ beside itself.
 
@@ -37,7 +44,7 @@ Where things went
                     needs its Contents\, and Contents\x86_64-win\Modules\ has
                     to stay beside the binary or the factory effects vanish.
 
-  VST2 plug-in      only if you gave the installer a folder. It went into an
+  VST2 plug-in      only if you selected VST2. It went into an
                     ErraSynth\ subfolder of that folder, together with its
                     Modules\. (FL Studio: Options > File settings - make sure
                     that folder is in the VST search path, then rescan.)
@@ -86,10 +93,8 @@ machine. Everything the AI changes is applied immediately.
 
 Updating
 --------
-Run a newer installer. It recognises the existing install and replaces it in
-place: the same folders, the same VST2 folder you chose, and one entry in
-Add/Remove Programs rather than two. The VST2 folder from last time is filled
-in for you, so you can click through the same way as before.
+Use the same installation scope to keep component choices and the previous VST2 path.
+Changing scope can leave two copies of the plug-in. Check which one your host loads.
 
 Close your DAW first, then rescan in the host - the same as after a first
 install.

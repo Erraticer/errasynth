@@ -13,6 +13,12 @@ Installing or removing either one leaves the other completely alone.
 
 Where things went
 -----------------
+  Only selected components apply. New installs select all by default.
+  Upgrades remember your choices. Clearing a component leaves its old files in place.
+  If VST3 is missing, check your host's scan folders. For FL Studio, install
+  for all users. Keep the whole .vst3 folder together. If both folders contain
+  the same plug-in, check which version the host actually loads.
+
   Standalone app    this folder (ErraSynth FX.exe). Keep the folder together:
                     it looks for Modules\ and mascots\ beside itself.
 
@@ -23,7 +29,7 @@ Where things went
                     it needs its Contents\, and Contents\x86_64-win\Modules\ has
                     to stay beside the binary or the factory modules vanish.
 
-  VST2 plug-in      only if you gave the installer a folder. It went into an
+  VST2 plug-in      only if you selected VST2. It went into an
                     "ErraSynth FX\" subfolder of that folder, together with its
                     Modules\. (FL Studio: Options > File settings - make sure
                     that folder is in the VST search path, then rescan.)

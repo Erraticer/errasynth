@@ -1,0 +1,57 @@
+[Messages]
+english.PrivilegesRequiredOverrideText1=Install %1 for all users to use the system VST3 folder (administrator rights required). Some hosts, including FL Studio, may miss current-user plug-ins.
+chinesesimplified.PrivilegesRequiredOverrideText1=建议为所有用户安装 %1，需要管理员权限。仅为我安装时，FL Studio 等宿主可能找不到 VST3。
+english.FinishedLabel=Setup has finished installing [name].
+chinesesimplified.FinishedLabel=[name] 已安装完成。
+
+[CustomMessages]
+english.AllFormats=Full installation
+chinesesimplified.AllFormats=完整安装
+english.CustomFormats=Custom installation
+chinesesimplified.CustomFormats=自定义安装
+english.Standalone=Standalone app
+chinesesimplified.Standalone=独立版
+english.ModernPlugin=VST3 plug-in
+chinesesimplified.ModernPlugin=VST3 插件
+english.LegacyPlugin=VST2 plug-in for older hosts and projects
+chinesesimplified.LegacyPlugin=VST2 插件（兼容旧宿主和工程）
+english.NeedFormat=Select the standalone app or at least one plug-in format.
+chinesesimplified.NeedFormat=请至少选择独立版、VST3 或 VST2 中的一项。
+english.Vst2Title=VST2 search folder
+chinesesimplified.Vst2Title=VST2 扫描目录
+english.Vst2Subtitle=Select the folder your host scans for VST2 plug-ins.
+chinesesimplified.Vst2Subtitle=请选择宿主扫描 VST2 插件的目录。
+english.Vst2Body=Setup creates a {#AppName} subfolder here. To skip VST2, go back and clear its checkbox.%n%nSuggested folder from %1.
+chinesesimplified.Vst2Body=安装程序会在此目录下创建 {#AppName} 子目录。如需跳过 VST2，请返回上一步取消勾选。%n%n当前建议来自%1。
+english.Vst2Field=VST2 folder
+chinesesimplified.Vst2Field=VST2 目录
+english.PriorPath=your previous installation
+chinesesimplified.PriorPath=上次安装
+english.StandardPath=common installation locations
+chinesesimplified.StandardPath=常用安装位置
+english.Vst3Caution=Some hosts may miss per-user VST3 plug-ins. For FL Studio, use all-users setup (/ALLUSERS).
+chinesesimplified.Vst3Caution=部分宿主可能找不到当前用户的 VST3。使用 FL Studio 时建议为所有用户安装（/ALLUSERS）。
+english.OtherCopy=Another VST3 copy exists. Your host may load it first. Setup leaves it in place.
+chinesesimplified.OtherCopy=另一目录已有同名 VST3，宿主可能优先加载它。本次不会移除该副本。
+english.KeepOld=Clearing a component skips its update. Existing copies are kept.
+chinesesimplified.KeepOld=取消勾选只会跳过本次更新，已有文件仍保留。
+english.Skipped=Skipped
+chinesesimplified.Skipped=已跳过
+english.OpenVst3=Open VST3 folder
+chinesesimplified.OpenVst3=打开 VST3 文件夹
+english.OpenFailed=Could not open this folder. Copy its path from the summary.
+chinesesimplified.OpenFailed=无法打开文件夹，请从安装摘要复制路径。
+english.Rescan=Restart your host and rescan plug-ins.
+chinesesimplified.Rescan=请重启宿主并重新扫描插件。
+
+[Types]
+Name: "full"; Description: "{cm:AllFormats}"
+Name: "custom"; Description: "{cm:CustomFormats}"; Flags: iscustom
+
+[Components]
+Name: "standalone"; Description: "{cm:Standalone}"; Types: full
+Name: "vst3"; Description: "{cm:ModernPlugin}"; Types: full
+Name: "vst2"; Description: "{cm:LegacyPlugin}"; Types: full
+#ifdef HasBridge
+Name: "bridge"; Description: "Agent Bridge"; Types: full
+#endif

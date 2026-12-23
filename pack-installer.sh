@@ -157,7 +157,8 @@ fi
 # per language: shipping only the English pair builds fine and then hands a
 # Chinese user English text, which is the failure this guard exists to catch.
 ASSETS_MISSING=""
-ASSETS=("installer/LICENCE-NOTICE.txt" "installer/README-installed.txt" \
+ASSETS=("installer/PluginOptions.iss" "installer/PluginWizard.iss" \
+        "installer/LICENCE-NOTICE.txt" "installer/README-installed.txt" \
         "installer/LICENCE-NOTICE.zh-CN.txt" "installer/README-installed.zh-CN.txt" \
         "installer/ChineseSimplified.isl" \
         "resources/branding/ErraSynth.ico" "resources/branding/ErraSynth.png")

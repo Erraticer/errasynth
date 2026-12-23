@@ -50,6 +50,8 @@
 #define AppPublisher "ErraSynth"
 #define AppExeName "ErraSynth FX.exe"
 
+#define Vst2Key "FxVst2Dir"
+
 [Setup]
 ; New GUID on purpose. See decision 1 at the top; the synth's AppId is
 ; 8E3A2C41-5B7D-4F2A-9C63-1D4E7B20A5F8 and must never be reused here.
@@ -80,7 +82,7 @@ OutputDir=..\releases
 ; overrides this with /F anyway; this is what a hand-run ISCC produces.
 OutputBaseFilename=ErraSynth_FX_Setup_v{#AppVersion}
 UninstallDisplayName={#AppName} {#AppVersion}
-UninstallDisplayIcon={app}\{#AppExeName}
+UninstallDisplayIcon={uninstallexe}
 
 ; Same Restart Manager trick as the synth's installer, and for the same measured
 ; reason: Inno's default filter is *.exe,*.dll,*.chm, which covers the standalone
@@ -125,23 +127,6 @@ chinesesimplified.ShortcutsGroup=快捷方式：
 english.LaunchApp=Launch ErraSynth FX
 chinesesimplified.LaunchApp=运行 ErraSynth FX
 
-english.Vst2Title=VST2 plug-in folder
-chinesesimplified.Vst2Title=VST2 插件目录
-
-english.Vst2Subtitle=Where should the VST2 version be installed?
-chinesesimplified.Vst2Subtitle=VST2 版本要安装到哪里？
-
-english.Vst2Body=VST2 has no standard install location, so only you know which folder your DAW scans for VST2 plug-ins. The plug-in is placed in an ErraSynth FX\ subfolder of whatever you pick here, together with the modules it needs.%n%nThe folder below is this machine's best guess: it is taken from your DAW's own plug-in search list when there is one to read. Overtype it if your DAW scans somewhere else.%n%nLeave this blank to skip the VST2 version. VST3 and the standalone app are installed either way.
-chinesesimplified.Vst2Body=VST2 没有统一的安装位置，只有你知道自己的宿主从哪个目录扫描 VST2 插件。插件会被装进你在这里所选目录下的 ErraSynth FX\ 子目录，所需的模块一并放进去。%n%n下面这个目录是本机的推测值：如果宿主的插件搜索列表可以读取，就取自那张表。如果你的宿主扫描的是别处，直接覆盖它。%n%n留空表示不安装 VST2 版本。VST3 和独立版程序不受影响，照常安装。
-
-english.Vst2Field=VST2 folder:
-chinesesimplified.Vst2Field=VST2 目录：
-
-english.InstalledMsg=ErraSynth FX is installed.%n%nVST2 went to:%n   %1%n%nRestart your DAW and rescan plug-ins so it picks up the new effect. If the host still does not list it, add the folder above to its VST2 search list - VST2 has no standard location, so a host only looks where it is told to look.%n%nErraSynth (the synth) was not touched - this is a separate product with its own uninstaller. Your content folders are shared with the synth and are created the first time either plug-in loads.
-chinesesimplified.InstalledMsg=ErraSynth FX 已安装完成。%n%nVST2 装到了：%n   %1%n%n请重启宿主并重新扫描插件，让它发现新的效果器。如果宿主里仍然看不到它，把上面那个目录加进它的 VST2 搜索列表 —— VST2 没有统一位置，宿主只会去你告诉它的地方找。%n%n合成器 ErraSynth 未被改动 —— 这是独立产品，有自己的卸载程序。内容目录与合成器共用，两个插件中任一第一次加载时自动创建。
-
-; Same paragraph as the synth's installer, including the refusal: see the long
-; note on FileIsHeld in ErraSynth.iss for why the probe asks for write access.
 english.InUseBody=Setup cannot replace ErraSynth FX's files because a program has this one open:%n%n%1%n%nClose that program and click Install again. If it is the ErraSynth FX app itself, closing its window is enough.%n%nSetup will not close it for you: if it is a host with a project open, whatever is unsaved in that project is worth more than this update finishing by itself.
 chinesesimplified.InUseBody=Setup 无法替换 ErraSynth FX 的文件，因为有个程序正打开着这个文件：%n%n%1%n%n请关掉那个程序，再点一次「安装」。如果那就是 ErraSynth FX 本身，关掉它的窗口就够了。%n%nSetup 不会替你关掉它：如果那是一个开着工程的宿主，工程里没保存的东西比这次更新跑完更重要。
 
@@ -158,14 +143,13 @@ chinesesimplified.HostLoaded=这些程序此刻正加载着 ErraSynth FX：%n%n%
 english.HostLoadedStop=Stopped at your request - nothing has been changed.%n%nSave your work in those programs and close them, then click Install again. The wizard stays open, so nothing you already answered has to be entered twice.
 chinesesimplified.HostLoadedStop=按你的选择停下了，硬盘上还没有任何改动。%n%n在那几个程序里保存好你的工作、关掉它们，再点一次「安装」。向导不会关，已经填过的东西不用重填。
 
-english.Vst2Skipped=(skipped - the VST2 folder was left blank)
-chinesesimplified.Vst2Skipped=（已跳过 —— VST2 目录留空）
-
 english.RemovedMsg=ErraSynth FX has been removed.%n%nThe synth ErraSynth, if you have it installed, is untouched - separate product, separate uninstaller.%n%nYour own material was left where it was, on purpose:%n   Documents\ErraSynth     presets, wavetables, modules, AI skills%n   %%APPDATA%%\ErraSynth     settings and logs
 chinesesimplified.RemovedMsg=ErraSynth FX 已卸载。%n%n如果你装了合成器 ErraSynth，它没有被改动 —— 独立产品、独立卸载程序。%n%n你自己的文件被有意保留在原处：%n   Documents\ErraSynth     预设、波表、模块、AI 技能%n   %%APPDATA%%\ErraSynth     设置与日志
 
+#include "PluginOptions.iss"
+
 [Tasks]
-Name: "desktopicon"; Description: "{cm:DesktopIconTask}"; GroupDescription: "{cm:ShortcutsGroup}"
+Name: "desktopicon"; Description: "{cm:DesktopIconTask}"; GroupDescription: "{cm:ShortcutsGroup}"; Components: standalone
 
 [Files]
 Source: "Skins\*.erratheme"; DestDir: "{app}\Skins"; Flags: ignoreversion
@@ -173,17 +157,17 @@ Source: "Skins\*.erratheme"; DestDir: "{userdocs}\ErraSynth\Skins"; Flags: onlyi
 ; The standalone app. Named, not `Standalone\*`: that folder also holds the
 ; synth's ErraSynth.exe since the payload is shared.
 Source: "{#ReleaseDir}\Standalone\ErraSynth FX.exe"; DestDir: "{app}"; \
-    Flags: ignoreversion
+    Flags: ignoreversion; Components: standalone
 
 ; Its factory modules and characters. Same folders as the synth uses, beside
 ; whichever binary is loaded - MODULES is one of the four FX pages, and the FX
 ; window can show a character (toggleMascot() has no FX guard).
 Source: "{#ReleaseDir}\Standalone\Modules\*"; DestDir: "{app}\Modules"; \
-    Flags: ignoreversion recursesubdirs createallsubdirs
+    Flags: ignoreversion recursesubdirs createallsubdirs; Components: standalone
 Source: "{#ReleaseDir}\Standalone\ModuleKit\*"; DestDir: "{app}\ModuleKit"; \
-    Flags: ignoreversion recursesubdirs createallsubdirs
+    Flags: ignoreversion recursesubdirs createallsubdirs; Components: standalone
 Source: "{#ReleaseDir}\Standalone\mascots\*"; DestDir: "{app}\mascots"; \
-    Flags: ignoreversion recursesubdirs createallsubdirs
+    Flags: ignoreversion recursesubdirs createallsubdirs; Components: standalone
 
 ; The MSVC runtime, taken as "whatever sits beside the build" rather than a
 ; hand-written list of three names - same reasoning as the synth's installer.
@@ -191,27 +175,27 @@ Source: "{#ReleaseDir}\Standalone\mascots\*"; DestDir: "{app}\mascots"; \
 ; for the synth's TRANSCRIBE page, and this product has no such page, so a glob
 ; would quietly add 19 MB to every FX install.
 Source: "{#ReleaseDir}\Standalone\*.dll"; DestDir: "{app}"; \
-    Excludes: "onnxruntime.dll"; Flags: ignoreversion
+    Excludes: "onnxruntime.dll"; Flags: ignoreversion; Components: standalone
 
 ; The VST3 bundle, whole. It carries its own Contents\ (Modules\, mascots\ and
 ; the runtime), which is the reason it ships as a bundle at all.
 Source: "{#ReleaseDir}\VST3\ErraSynth FX.vst3\*"; \
     DestDir: "{code:Vst3Dir}\ErraSynth FX.vst3"; \
-    Flags: ignoreversion recursesubdirs createallsubdirs
+    Flags: ignoreversion recursesubdirs createallsubdirs; Components: vst3
 
 ; VST2, into a folder of its own so its Modules\ and mascots\ stay with it.
 Source: "{#ReleaseDir}\VST\ErraSynth FX.dll"; \
     DestDir: "{code:Vst2BaseDir}\ErraSynth FX"; \
-    Flags: ignoreversion; Check: WantVst2
+    Flags: ignoreversion; Components: vst2
 Source: "{#ReleaseDir}\VST\Modules\*"; \
     DestDir: "{code:Vst2BaseDir}\ErraSynth FX\Modules"; \
-    Flags: ignoreversion recursesubdirs createallsubdirs; Check: WantVst2
+    Flags: ignoreversion recursesubdirs createallsubdirs; Components: vst2
 Source: "{#ReleaseDir}\VST\ModuleKit\*"; \
     DestDir: "{code:Vst2BaseDir}\ErraSynth FX\ModuleKit"; \
-    Flags: ignoreversion recursesubdirs createallsubdirs; Check: WantVst2
+    Flags: ignoreversion recursesubdirs createallsubdirs; Components: vst2
 Source: "{#ReleaseDir}\VST\mascots\*"; \
     DestDir: "{code:Vst2BaseDir}\ErraSynth FX\mascots"; \
-    Flags: ignoreversion recursesubdirs createallsubdirs; Check: WantVst2
+    Flags: ignoreversion recursesubdirs createallsubdirs; Components: vst2
 
 ; The runtime for the VST2 build only - the other three entries recurse into
 ; folders that already carry theirs. Both product dlls are excluded: VST\ now
@@ -220,7 +204,7 @@ Source: "{#ReleaseDir}\VST\mascots\*"; \
 ; onnxruntime.dll is excluded for the reason given above.
 Source: "{#ReleaseDir}\VST\*.dll"; DestDir: "{code:Vst2BaseDir}\ErraSynth FX"; \
     Excludes: "ErraSynth.dll,ErraSynth FX.dll,onnxruntime.dll"; \
-    Flags: ignoreversion; Check: WantVst2
+    Flags: ignoreversion; Components: vst2
 
 ; GPLv3 §6: the licence and the corresponding-source pointer travel with the
 ; binary. Same files as the synth's install - one product family, one licence.
@@ -236,13 +220,13 @@ Source: "README-installed-fx.zh-CN.txt"; DestDir: "{app}"; DestName: "README.txt
     Flags: ignoreversion; Check: WantChineseReadme
 
 [Icons]
-Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"
+Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Components: standalone
 Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
-Name: "{code:DesktopBase}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: desktopicon
+Name: "{code:DesktopBase}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: desktopicon; Components: standalone
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchApp}"; \
-    Flags: nowait postinstall skipifsilent
+    Flags: nowait postinstall skipifsilent; Components: standalone
 
 [Code]
 // Same Win32 constants as the synth's installer; see there for why they are
@@ -263,147 +247,8 @@ function CloseHandle(hObject: THandle): Boolean;
 function GetLastError: DWORD;
   external 'GetLastError@kernel32.dll stdcall';
 
-var
-  Vst2Page: TInputDirWizardPage;
-  // Filled at startup, read when Install is pressed - the query cannot run any
-  // later than that. See InitializeSetup in ErraSynth.iss for the measurement.
-  HostLoaded: String;
+#include "PluginWizard.iss"
 
-// Destinations are derived rather than hardcoded, exactly as in the synth's
-// installer: the same script has to work in all-users and per-user mode.
-function ProgramsBase(Param: String): String;
-begin
-  if IsAdminInstallMode then
-    Result := ExpandConstant('{commonpf64}')
-  else
-    Result := ExpandConstant('{localappdata}\Programs');
-end;
-
-function CommonBase: String;
-begin
-  if IsAdminInstallMode then
-    Result := ExpandConstant('{commoncf64}')
-  else
-    Result := ExpandConstant('{localappdata}\Programs\Common');
-end;
-
-function Vst3Dir(Param: String): String;
-begin
-  Result := CommonBase + '\VST3';
-end;
-
-function DesktopBase(Param: String): String;
-begin
-  if IsAdminInstallMode then
-    Result := ExpandConstant('{commondesktop}')
-  else
-    Result := ExpandConstant('{userdesktop}');
-end;
-
-function Vst2BaseDir(Param: String): String;
-begin
-  Result := Trim(Vst2Page.Values[0]);
-end;
-
-function WantVst2: Boolean;
-begin
-  Result := Trim(Vst2Page.Values[0]) <> '';
-end;
-
-function FirstExistingDir(const Candidates: array of String): String;
-var
-  I: Integer;
-begin
-  Result := '';
-  for I := 0 to GetArrayLength(Candidates) - 1 do
-    if (Candidates[I] <> '') and DirExists(Candidates[I]) then
-    begin
-      Result := Candidates[I];
-      Exit;
-    end;
-end;
-
-// The host's own scan list, read-only, as a seed for a page the user can still
-// overtype. Same function as the synth's installer - one DAW keeps a list worth
-// reading, and guessing without it is how a plug-in lands where nobody looks.
-function DawVst2Hint: String;
-var
-  I: Integer;
-  V: String;
-begin
-  Result := '';
-  for I := 0 to 15 do
-  begin
-    V := '';
-    if RegQueryStringValue(HKCU,
-         'Software\Image-Line\Shared\Plugin search paths\List\' + IntToStr(I),
-         'path', V) then
-      if (Pos('VST2', UpperCase(V)) > 0) and (Pos('%', V) = 0) then
-      begin
-        V := RemoveBackslashUnlessRoot(V);
-        if DirExists(V) then
-        begin
-          Result := V;
-          Exit;
-        end;
-      end;
-  end;
-end;
-
-function DefaultVst2Dir: String;
-var
-  S: String;
-begin
-  S := DawVst2Hint;
-  if (S <> '') and
-     (IsAdminInstallMode or
-      (Pos(UpperCase(ExpandConstant('{localappdata}')), UpperCase(S)) = 1)) then
-  begin
-    Result := S;
-    Exit;
-  end;
-
-  if IsAdminInstallMode then
-  begin
-    Result := FirstExistingDir([
-      ExpandConstant('{commoncf64}\VST2'),
-      'C:\Program Files\VstPlugins',
-      'C:\Program Files\Steinberg\VSTPlugins']);
-    if Result = '' then
-      Result := ExpandConstant('{commoncf64}\VST2');
-  end
-  else
-    Result := ExpandConstant('{localappdata}\Programs\Common\VST2');
-end;
-
-procedure InitializeWizard;
-begin
-  Vst2Page := CreateInputDirPage(wpSelectDir,
-    CustomMessage('Vst2Title'),
-    CustomMessage('Vst2Subtitle'),
-    CustomMessage('Vst2Body'),
-    False, '');
-  Vst2Page.Add(CustomMessage('Vst2Field'));
-  // 'FxVst2Dir', not 'Vst2Dir': the two wizards keep separate previous-data
-  // stores (different AppIds), so this is naming for whoever reads the code
-  // next, not a collision fix.
-  Vst2Page.Values[0] := GetPreviousData('FxVst2Dir', DefaultVst2Dir());
-end;
-
-procedure RegisterPreviousData(PreviousDataKey: Integer);
-begin
-  SetPreviousData(PreviousDataKey, 'FxVst2Dir', Vst2Page.Values[0]);
-end;
-
-// ---------------------------------------------------------------------------
-//  Is a file held by a running program?
-//
-//  Identical to the synth's installer, and kept duplicated rather than shared:
-//  the two .iss files are compiled separately and there is no include between
-//  them. The measurements behind the two non-obvious choices - write access, not
-//  read, and the error code, not the exception - are written out once, in
-//  ErraSynth.iss.
-// ---------------------------------------------------------------------------
 function FileIsHeld(const Path: String): Boolean;
 var
   H: THandle;
@@ -549,9 +394,12 @@ var
 begin
   Result := '';
   SetArrayLength(Candidates, 3);
-  Candidates[0] := ExpandConstant('{app}\ErraSynth FX.exe');
-  Candidates[1] := Vst3Dir('') + '\ErraSynth FX.vst3\Contents\x86_64-win\ErraSynth FX.vst3';
-  Candidates[2] := Vst2BaseDir('') + '\ErraSynth FX\ErraSynth FX.dll';
+  if WizardIsComponentSelected('standalone') then
+    Candidates[0] := ExpandConstant('{app}\ErraSynth FX.exe');
+  if WizardIsComponentSelected('vst3') then
+    Candidates[1] := Vst3Binary(Vst3Dir(''));
+  if WantVst2 then
+    Candidates[2] := Vst2BaseDir('') + '\ErraSynth FX\ErraSynth FX.dll';
   for I := 0 to GetArrayLength(Candidates) - 1 do
     if (Candidates[I] <> '') and FileIsHeld(Candidates[I]) then
     begin
@@ -569,6 +417,12 @@ var
 begin
   NeedsRestart := False;
   Result := '';
+  if not HasFormat then
+  begin
+    Result := CustomMessage('NeedFormat');
+    Exit;
+  end;
+  Log('Installation paths: ' + Locations() + Vst3Advice());
   Held := HeldPluginFile();
   Log('PrepareToInstall: held=[' + Held + ']');
   if Held <> '' then
@@ -587,21 +441,6 @@ begin
   if SuppressibleMsgBox(FmtMessage(CustomMessage('HostLoaded'), [Loaded]),
                         mbConfirmation, MB_YESNO, IDYES) <> IDYES then
     Result := CustomMessage('HostLoadedStop');
-end;
-
-procedure CurStepChanged(CurStep: TSetupStep);
-var
-  Vst2Line: String;
-begin
-  if (CurStep = ssPostInstall) and (not WizardSilent) then
-  begin
-    if WantVst2 then
-      Vst2Line := Vst2BaseDir('') + '\ErraSynth FX'
-    else
-      Vst2Line := CustomMessage('Vst2Skipped');
-    MsgBox(FmtMessage(CustomMessage('InstalledMsg'), [Vst2Line]),
-           mbInformation, MB_OK);
-  end;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

@@ -114,11 +114,7 @@
 ;    for write made a read-only file look like one in use, which would refuse a
 ;    perfectly good install.
 ;
-; 11. The last message box repeats the VST2 folder the install used. Decision 8
-;    says a wrong folder means an invisible install, and the person who has to
-;    act on that is looking at the wizard, not at README.txt - so the path is
-;    handed back on the screen they are still on. When VST2 was skipped it says
-;    so, instead of printing an empty path.
+; 11. PluginWizard.iss shows format paths before and after installation.
 
 #ifndef ReleaseDir
   #error ReleaseDir is not defined - pass /DReleaseDir=<path to a packed release folder>
@@ -136,6 +132,9 @@
 #define AppName "ErraSynth"
 #define AppPublisher "ErraSynth"
 #define AppExeName "ErraSynth.exe"
+
+#define HasBridge
+#define Vst2Key "Vst2Dir"
 
 [Setup]
 ; Stable AppId: the same GUID across versions is what lets a newer installer
@@ -174,7 +173,7 @@ SolidCompression=yes
 OutputDir=..\releases
 OutputBaseFilename={#AppName}_Setup_v{#AppVersion}
 UninstallDisplayName={#AppName} {#AppVersion}
-UninstallDisplayIcon={app}\{#AppExeName}
+UninstallDisplayIcon={uninstallexe}
 
 ; Closing a host that has the plug-in loaded (decision 10).
 ;
@@ -273,26 +272,6 @@ chinesesimplified.ShortcutsGroup=快捷方式：
 english.LaunchApp=Launch ErraSynth
 chinesesimplified.LaunchApp=运行 ErraSynth
 
-english.Vst2Title=VST2 plug-in folder
-chinesesimplified.Vst2Title=VST2 插件目录
-
-english.Vst2Subtitle=Where should the VST2 version be installed?
-chinesesimplified.Vst2Subtitle=VST2 版本要安装到哪里？
-
-english.Vst2Body=VST2 has no standard install location, so only you know which folder your DAW scans for VST2 plug-ins. The plug-in is placed in an ErraSynth\ subfolder of whatever you pick here, together with the modules it needs.%n%nThe folder below is this machine's best guess: it is taken from your DAW's own plug-in search list when there is one to read. Overtype it if your DAW scans somewhere else.%n%nLeave this blank to skip the VST2 version. VST3 and the standalone app are installed either way.
-chinesesimplified.Vst2Body=VST2 没有统一的安装位置，只有你知道自己的宿主从哪个目录扫描 VST2 插件。插件会被装进你在这里所选目录下的 ErraSynth\ 子目录，所需的模块一并放进去。%n%n下面这个目录是本机的推测值：如果宿主的插件搜索列表可以读取，就取自那张表。如果你的宿主扫描的是别处，直接覆盖它。%n%n留空表示不安装 VST2 版本。VST3 和独立版程序不受影响，照常安装。
-
-english.Vst2Field=VST2 folder:
-chinesesimplified.Vst2Field=VST2 目录：
-
-english.InstalledMsg=ErraSynth is installed.%n%nVST2 went to:%n   %1%n%nRestart your DAW and rescan plug-ins so it picks up the new one. If the host still does not list ErraSynth, add the folder above to its VST2 search list - VST2 has no standard location, so a host only looks where it is told to look.%n%nYour content folders are created the first time the plug-in loads.
-chinesesimplified.InstalledMsg=ErraSynth 已安装完成。%n%nVST2 装到了：%n   %1%n%n请重启宿主并重新扫描插件，让它发现新装的插件。如果宿主里仍然看不到 ErraSynth，把上面那个目录加进它的 VST2 搜索列表 —— VST2 没有统一位置，宿主只会去你告诉它的地方找。%n%n你的内容目录会在插件第一次加载时自动创建。
-
-; The whole point of this one is the last paragraph: Setup is saying no to
-; something it could technically do. Stated plainly, because "close and try
-; again" alone invites the user to close a host without saving first. The
-; wording no longer claims a host with the plug-in loaded holds the file open:
-; measured, a mapped plug-in dll does not - see FileIsHeld.
 english.InUseBody=Setup cannot replace ErraSynth's files because a program has this one open:%n%n%1%n%nClose that program and click Install again. If it is the ErraSynth app itself, closing its window is enough.%n%nSetup will not close it for you: if it is a host with a project open, whatever is unsaved in that project is worth more than this update finishing by itself.
 chinesesimplified.InUseBody=Setup 无法替换 ErraSynth 的文件，因为有个程序正打开着这个文件：%n%n%1%n%n请关掉那个程序，再点一次「安装」。如果那就是 ErraSynth 本身，关掉它的窗口就够了。%n%nSetup 不会替你关掉它：如果那是一个开着工程的宿主，工程里没保存的东西比这次更新跑完更重要。
 
@@ -315,24 +294,23 @@ chinesesimplified.HostLoaded=这些程序此刻正加载着 ErraSynth：%n%n%1%n
 english.HostLoadedStop=Stopped at your request - nothing has been changed.%n%nSave your work in those programs and close them, then click Install again. The wizard stays open, so nothing you already answered has to be entered twice.
 chinesesimplified.HostLoadedStop=按你的选择停下了，硬盘上还没有任何改动。%n%n在那几个程序里保存好你的工作、关掉它们，再点一次「安装」。向导不会关，已经填过的东西不用重填。
 
-english.Vst2Skipped=(skipped - the VST2 folder was left blank)
-chinesesimplified.Vst2Skipped=（已跳过 —— VST2 目录留空）
-
 english.RemovedMsg=ErraSynth has been removed.%n%nYour own material was left where it was, on purpose:%n   Documents\ErraSynth     presets, wavetables, modules, AI skills%n   %%APPDATA%%\ErraSynth     settings and logs%n%nDelete those two folders yourself if you really want them gone.
 chinesesimplified.RemovedMsg=ErraSynth 已卸载。%n%n你自己的文件被有意保留在原处：%n   Documents\ErraSynth     预设、波表、模块、AI 技能%n   %%APPDATA%%\ErraSynth     设置与日志%n%n如果你确实想清掉，请自行删除这两个目录。
 
+#include "PluginOptions.iss"
+
 [Tasks]
-Name: "agentskill"; Description: "{cm:AgentSkillTask}"; GroupDescription: "{cm:AgentGroup}"; Flags: unchecked
-Name: "desktopicon"; Description: "{cm:DesktopIconTask}"; GroupDescription: "{cm:ShortcutsGroup}"
+Name: "agentskill"; Description: "{cm:AgentSkillTask}"; GroupDescription: "{cm:AgentGroup}"; Components: bridge
+Name: "desktopicon"; Description: "{cm:DesktopIconTask}"; GroupDescription: "{cm:ShortcutsGroup}"; Components: standalone
 
 [Registry]
 ; VST2/VST3 can live on a different drive from the application.
-Root: HKA; Subkey: "Software\ErraSynth"; ValueType: string; ValueName: "AgentBridge"; ValueData: "{app}\AgentBridge"; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: HKA; Subkey: "Software\ErraSynth"; ValueType: string; ValueName: "AgentBridge"; ValueData: "{app}\AgentBridge"; Flags: uninsdeletevalue uninsdeletekeyifempty; Components: bridge
 
 [Files]
 Source: "Skins\*.erratheme"; DestDir: "{app}\Skins"; Flags: ignoreversion
 Source: "Skins\*.erratheme"; DestDir: "{userdocs}\ErraSynth\Skins"; Flags: onlyifdoesntexist uninsneveruninstall
-Source: "{#ReleaseDir}\AgentBridge\*"; DestDir: "{app}\AgentBridge"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#ReleaseDir}\AgentBridge\*"; DestDir: "{app}\AgentBridge"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: bridge
 
 ; The standalone app, with its factory modules in the Modules\ folder it looks
 ; for beside itself. The MSVC runtime DLLs come along unasked: this entry
@@ -344,21 +322,21 @@ Source: "{#ReleaseDir}\AgentBridge\*"; DestDir: "{app}\AgentBridge"; Flags: igno
 ; removed again when they uninstall the synth. The FX has its own wizard.
 Source: "{#ReleaseDir}\Standalone\*"; DestDir: "{app}"; \
     Excludes: "ErraSynth FX.exe"; \
-    Flags: ignoreversion recursesubdirs createallsubdirs
+    Flags: ignoreversion recursesubdirs createallsubdirs; Components: standalone
 
 ; The VST3 bundle. DestDir names the bundle folder itself, so Contents\ and
 ; everything under it arrives intact - the MSVC runtime included, since the
 ; release puts it in Contents\x86_64-win\ beside the .vst3 binary.
 Source: "{#ReleaseDir}\VST3\ErraSynth.vst3\*"; DestDir: "{code:Vst3Dir}\ErraSynth.vst3"; \
-    Flags: ignoreversion recursesubdirs createallsubdirs
+    Flags: ignoreversion recursesubdirs createallsubdirs; Components: vst3
 
 ; The VST2 build, into its own subfolder so the modules stay with it.
 Source: "{#ReleaseDir}\VST\ErraSynth.dll"; DestDir: "{code:Vst2BaseDir}\ErraSynth"; \
-    Flags: ignoreversion; Check: WantVst2
+    Flags: ignoreversion; Components: vst2
 Source: "{#ReleaseDir}\VST\Modules\*"; DestDir: "{code:Vst2BaseDir}\ErraSynth\Modules"; \
-    Flags: ignoreversion recursesubdirs createallsubdirs; Check: WantVst2
+    Flags: ignoreversion recursesubdirs createallsubdirs; Components: vst2
 Source: "{#ReleaseDir}\VST\ModuleKit\*"; DestDir: "{code:Vst2BaseDir}\ErraSynth\ModuleKit"; \
-    Flags: ignoreversion recursesubdirs createallsubdirs; Check: WantVst2
+    Flags: ignoreversion recursesubdirs createallsubdirs; Components: vst2
 
 ; The factory characters, for the same reason and into the same folder as the
 ; modules above: the plugin looks beside whichever binary was loaded, so the VST2
@@ -366,7 +344,7 @@ Source: "{#ReleaseDir}\VST\ModuleKit\*"; DestDir: "{code:Vst2BaseDir}\ErraSynth\
 ; entries above recurse into the release folders, where pack-release.sh has
 ; already put a mascots\ beside each binary.
 Source: "{#ReleaseDir}\VST\mascots\*"; DestDir: "{code:Vst2BaseDir}\ErraSynth\mascots"; \
-    Flags: ignoreversion recursesubdirs createallsubdirs; Check: WantVst2
+    Flags: ignoreversion recursesubdirs createallsubdirs; Components: vst2
 
 ; The MSVC runtime the VST2 build loads. The other two formats get theirs for
 ; free - their entries above recurse into their folders and pick the DLLs up on
@@ -386,7 +364,7 @@ Source: "{#ReleaseDir}\VST\mascots\*"; DestDir: "{code:Vst2BaseDir}\ErraSynth\ma
 ; plug-in inside the synth's VST2 folder, where uninstalling the synth would
 ; take it away again.
 Source: "{#ReleaseDir}\VST\*.dll"; DestDir: "{code:Vst2BaseDir}\ErraSynth"; \
-    Excludes: "ErraSynth.dll,ErraSynth FX.dll"; Flags: ignoreversion; Check: WantVst2
+    Excludes: "ErraSynth.dll,ErraSynth FX.dll"; Flags: ignoreversion; Components: vst2
 
 ; The transcribe engine's model, for the VST2 build only. Standalone and VST3 get
 ; theirs from the recursive entries above; this format names its files one by
@@ -394,7 +372,7 @@ Source: "{#ReleaseDir}\VST\*.dll"; DestDir: "{code:Vst2BaseDir}\ErraSynth"; \
 ; "engine unavailable" while the same binary in the other two formats transcribes
 ; - the kind of difference nobody thinks to check, because it is one installer.
 Source: "{#ReleaseDir}\VST\models\*"; DestDir: "{code:Vst2BaseDir}\ErraSynth\models"; \
-    Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist; Check: WantVst2
+    Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist; Components: vst2
 
 ; GPLv3 section 6 says the licence and the corresponding-source pointer travel
 ; with the binary. They are small; they go next to it. Note this is the release's
@@ -424,16 +402,16 @@ Source: "README-installed.zh-CN.txt"; DestDir: "{app}"; DestName: "README.txt"; 
     Flags: ignoreversion; Check: WantChineseReadme
 
 [Icons]
-Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"
+Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Components: standalone
 Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
-Name: "{code:DesktopBase}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: desktopicon
+Name: "{code:DesktopBase}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: desktopicon; Components: standalone
 
 [UninstallRun]
 Filename: "{app}\AgentBridge\ErraSynthBridge.exe"; Parameters: "--skill remove"; Tasks: agentskill; Flags: runhidden waituntilterminated skipifdoesntexist; RunOnceId: "ErraSynthSkill"
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchApp}"; \
-    Flags: nowait postinstall skipifsilent
+    Flags: nowait postinstall skipifsilent; Components: standalone
 
 [Code]
 // Constants for the two Win32 calls below. Spelled out rather than imported
@@ -454,179 +432,8 @@ function CloseHandle(hObject: THandle): Boolean;
 function GetLastError: DWORD;
   external 'GetLastError@kernel32.dll stdcall';
 
-var
-  Vst2Page: TInputDirWizardPage;
-  // Filled on the Ready page, read when Install is pressed. A global rather
-  // than a local because those are two different callbacks - see CurPageChanged.
-  HostLoaded: String;
+#include "PluginWizard.iss"
 
-// Every destination is decided here rather than with the auto-style path
-// constants (autopf and friends), whose availability I could not confirm on
-// this Inno build. These use only constants that are certainly present, plus
-// IsAdminInstallMode, which is a built-in function.
-
-function ProgramsBase(Param: String): String;
-begin
-  if IsAdminInstallMode then
-    Result := ExpandConstant('{commonpf64}')
-  else
-    Result := ExpandConstant('{localappdata}\Programs');
-end;
-
-function CommonBase: String;
-begin
-  if IsAdminInstallMode then
-    Result := ExpandConstant('{commoncf64}')
-  else
-    Result := ExpandConstant('{localappdata}\Programs\Common');
-end;
-
-function Vst3Dir(Param: String): String;
-begin
-  Result := CommonBase + '\VST3';
-end;
-
-function DesktopBase(Param: String): String;
-begin
-  if IsAdminInstallMode then
-    Result := ExpandConstant('{commondesktop}')
-  else
-    Result := ExpandConstant('{userdesktop}');
-end;
-
-function Vst2BaseDir(Param: String): String;
-begin
-  Result := Trim(Vst2Page.Values[0]);
-end;
-
-function WantVst2: Boolean;
-begin
-  Result := Trim(Vst2Page.Values[0]) <> '';
-end;
-
-function FirstExistingDir(const Candidates: array of String): String;
-var
-  I: Integer;
-begin
-  Result := '';
-  for I := 0 to GetArrayLength(Candidates) - 1 do
-    if (Candidates[I] <> '') and DirExists(Candidates[I]) then
-    begin
-      Result := Candidates[I];
-      Exit;
-    end;
-end;
-
-// The host's own scan list is the only authority on "where will this be found",
-// and the one DAW that keeps that list somewhere readable is FL Studio. Read
-// only - this script never writes another vendor's keys - and only a seed for a
-// page the user can still overtype. %FLPath% and friends are skipped rather than
-// expanded: they are the host's own vocabulary, not ours.
-function DawVst2Hint: String;
-var
-  I: Integer;
-  V: String;
-begin
-  Result := '';
-  for I := 0 to 15 do
-  begin
-    V := '';
-    if RegQueryStringValue(HKCU,
-         'Software\Image-Line\Shared\Plugin search paths\List\' + IntToStr(I),
-         'path', V) then
-      if (Pos('VST2', UpperCase(V)) > 0) and (Pos('%', V) = 0) then
-      begin
-        V := RemoveBackslashUnlessRoot(V);
-        if DirExists(V) then
-        begin
-          Result := V;
-          Exit;
-        end;
-      end;
-  end;
-end;
-
-function DefaultVst2Dir: String;
-var
-  S: String;
-begin
-  // A location the user cannot write is worse as a default than an honest guess
-  // the page explains, and per-user mode cannot write into Program Files - so
-  // there the hint is only taken when it already lives under the user's tree.
-  S := DawVst2Hint;
-  if (S <> '') and
-     (IsAdminInstallMode or
-      (Pos(UpperCase(ExpandConstant('{localappdata}')), UpperCase(S)) = 1)) then
-  begin
-    Result := S;
-    Exit;
-  end;
-
-  if IsAdminInstallMode then
-  begin
-    // Measured, not assumed: on the machine this was checked against,
-    // {commoncf64}\VST2 does not exist while C:\Program Files\VstPlugins does,
-    // and both are in FL Studio's search list. Existence is what decides.
-    Result := FirstExistingDir([
-      ExpandConstant('{commoncf64}\VST2'),
-      'C:\Program Files\VstPlugins',
-      'C:\Program Files\Steinberg\VSTPlugins']);
-    if Result = '' then
-      Result := ExpandConstant('{commoncf64}\VST2');
-  end
-  else
-    Result := ExpandConstant('{localappdata}\Programs\Common\VST2');
-end;
-
-procedure InitializeWizard;
-begin
-  // CustomMessage() rather than literals: these four strings are the page the
-  // user actually has to read, and they are the only prose this script owns.
-  Vst2Page := CreateInputDirPage(wpSelectDir,
-    CustomMessage('Vst2Title'),
-    CustomMessage('Vst2Subtitle'),
-    CustomMessage('Vst2Body'),
-    False, '');
-  Vst2Page.Add(CustomMessage('Vst2Field'));
-  // The previous answer wins over the built-in default (decision 7). The
-  // default is a guess - VST2 has no standard location - so re-guessing it on
-  // every upgrade would move the plug-in out of the folder the host scans and
-  // the update would look like it never happened. GetPreviousData falls back to
-  // the default when there is no earlier install, and an empty string is a real
-  // remembered value: it means the last run chose to skip VST2, so this one
-  // starts that way too.
-  Vst2Page.Values[0] := GetPreviousData('Vst2Dir', DefaultVst2Dir());
-end;
-
-procedure RegisterPreviousData(PreviousDataKey: Integer);
-begin
-  // Called once the user has committed, before anything is written. This is the
-  // handover to the next version's InitializeWizard, and for the VST2 folder it
-  // is the only record that survives an upgrade.
-  SetPreviousData(PreviousDataKey, 'Vst2Dir', Vst2Page.Values[0]);
-end;
-
-// ---------------------------------------------------------------------------
-//  Is a file held by a running program?
-//
-//  Asked as "can Setup replace it": open for write, no sharing, and read the
-//  error code. Two measurements shaped this, both taken on this machine, and
-//  the first one contradicted what this check was originally built on:
-//
-//    - A mapped image is not uniformly locked. While the standalone was running
-//      with onnxruntime.dll loaded, both read and write opens with no sharing
-//      succeeded against that dll - and against the standalone's own
-//      ErraSynth.exe the write open failed while the read open did not, then
-//      both succeeded once the process exited. So what this catches is a
-//      running ErraSynth.exe, which Setup genuinely cannot replace, plus a file
-//      some program has opened without sharing. A host with the plug-in loaded
-//      is not among them, because Windows lets that file be replaced and the
-//      host simply keeps running the old code until it restarts.
-//    - The error code, not the exception. ACCESS_DENIED is a read-only file or
-//      a folder the user cannot write: a real problem, but a different one, and
-//      reporting it as "in use" sends the user off to close a DAW that is not
-//      running. Measured: read-only gives 5, a held file gives 32.
-// ---------------------------------------------------------------------------
 function FileIsHeld(const Path: String): Boolean;
 var
   H: THandle;
@@ -774,9 +581,12 @@ var
 begin
   Result := '';
   SetArrayLength(Candidates, 3);
-  Candidates[0] := ExpandConstant('{app}\ErraSynth.exe');
-  Candidates[1] := Vst3Dir('') + '\ErraSynth.vst3\Contents\x86_64-win\ErraSynth.vst3';
-  Candidates[2] := Vst2BaseDir('') + '\ErraSynth\ErraSynth.dll';
+  if WizardIsComponentSelected('standalone') then
+    Candidates[0] := ExpandConstant('{app}\ErraSynth.exe');
+  if WizardIsComponentSelected('vst3') then
+    Candidates[1] := Vst3Binary(Vst3Dir(''));
+  if WantVst2 then
+    Candidates[2] := Vst2BaseDir('') + '\ErraSynth\ErraSynth.dll';
   for I := 0 to GetArrayLength(Candidates) - 1 do
     if (Candidates[I] <> '') and FileIsHeld(Candidates[I]) then
     begin
@@ -851,6 +661,12 @@ var
 begin
   NeedsRestart := False;
   Result := '';
+  if not HasFormat then
+  begin
+    Result := CustomMessage('NeedFormat');
+    Exit;
+  end;
+  Log('Installation paths: ' + Locations() + Vst3Advice());
   Held := HeldPluginFile();
   Log('PrepareToInstall: held=[' + Held + ']');
   if Held <> '' then
@@ -880,10 +696,9 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
-  Vst2Line: String;
   SkillExit: Integer;
 begin
-  if (CurStep = ssPostInstall) and WizardIsTaskSelected('agentskill') then
+  if (CurStep = ssPostInstall) and WizardIsComponentSelected('bridge') and WizardIsTaskSelected('agentskill') then
   begin
     if not ExecAsOriginalUser(ExpandConstant('{app}\AgentBridge\ErraSynthBridge.exe'),
          '--skill install', '', SW_HIDE, ewWaitUntilTerminated, SkillExit) or (SkillExit <> 0) then
@@ -892,19 +707,6 @@ begin
       if not WizardSilent then
         MsgBox(CustomMessage('AgentSkillFailed'), mbInformation, MB_OK);
     end;
-  end;
-  if (CurStep = ssPostInstall) and (not WizardSilent) then
-  begin
-    // The folder the VST2 copy actually landed in, handed back to the user on
-    // the last screen. It is the one answer in the wizard that the host also
-    // has to know, so the place to be told it is the place they are still
-    // looking - README.txt is read by nobody who just clicked through.
-    if WantVst2 then
-      Vst2Line := Vst2BaseDir('') + '\ErraSynth'
-    else
-      Vst2Line := CustomMessage('Vst2Skipped');
-    MsgBox(FmtMessage(CustomMessage('InstalledMsg'), [Vst2Line]),
-           mbInformation, MB_OK);
   end;
 end;
 

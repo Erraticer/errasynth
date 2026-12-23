@@ -115,7 +115,7 @@ loadPct 是累计回调耗时占音频时长的百分比。windowLoadPct 给出�
 
 ## Windows 安装版快速连接
 
-安装时可勾选为当前用户注册 ErraSynth 技能，默认关闭。使用 ~/.agents/skills/errasynth。
+Windows 合成器首次安装默认勾选 Agent Bridge 和当前用户技能注册，可分别取消。技能位于 ~/.agents/skills/errasynth。
 支持技能和本机命令的助手可以通过 --discover 只读查找实例。无需修改 PATH 或 MCP 配置。
 在安装目录打开 PowerShell，用 .\AgentBridge\ErraSynthBridge.exe --skill status 检查注册。
 把 status 换成 install 或 remove 即可注册或移除。已有同名或用户修改过的文件会保留。
