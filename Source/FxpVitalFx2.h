@@ -509,7 +509,14 @@ namespace serum2
             const float ratio = serumRatioToVital(m.get("kParamRatio"));
             if (m.get("kParamRatio") >= 1e5f)
                 c.note("approximation: Serum's Limit mode mapped onto a 1:inf compressor ratio");
-            const float makeupDb = 20.0f * std::log10(std::max(m.get("kParamMakeup"), 1e-3f));
+            // At 100% wet, post-level is equivalent to a uniform band trim.
+            // Measured on Serum 2.0.16: 0.25 / 0.5 / 1.0 give -12.04 / 0 / +12.04 dB.
+            // A wet trim cannot also scale the dry branch of a parallel mix.
+            const bool fullWet = m.get("kParamWet") >= 100.0f;
+            const float outputDb = fullWet
+                ? 40.0f * std::log10(std::max(1e-3f, 2.0f * clamp01(m.get("kParamLevelOut")))) : 0.0f;
+            const float makeupDb = 20.0f * std::log10(std::max(m.get("kParamMakeup"), 1e-3f)) + outputDb;
+            bool trimClipped = false;
             const float below = clamp01(m.get("kParamRatioBelow"));
 
             const bool multiband = m.get("kParamMultiband") > 0.5f;
@@ -528,15 +535,21 @@ namespace serum2
                 if (multiband)
                 {
                     MbBand v = mbBandSettings(threshDb, bandRatio, bands[i]);
-                    upper = v.upperThreshold;
-                    lower = v.lowerThreshold;
+                    // Paired S2 multiband bypass tests favored a 6 dB shift
+                    // of both knees. Preserve the gap and the existing makeup law.
+                    constexpr float multibandShiftDb = -6.0f;
+                    upper = std::max(-80.0f, v.upperThreshold + multibandShiftDb);
+                    lower = std::max(-80.0f, v.lowerThreshold + multibandShiftDb);
                     lowerRatio = std::max(v.lowerRatio, bandBelow);
                     gain = makeupDb + m.get((std::string("kParamGain") + suffixes[i]).c_str())
                          + v.gain + mbBandGainDb(m.get((std::string("kParamThreshUD") + suffixes[i]).c_str()));
                 }
                 else
                 {
-                    upper = std::max(-80.0f, std::min(0.0f, threshDb + serum_tables::kCOMP_THRESHOLD_OFFSET_DB));
+                    // S2-only calibration against paired single-band bypass
+                    // measurements. Leave the Serum 1 offset alone.
+                    constexpr float singleBandOffsetDb = 6.0f;
+                    upper = juce::jlimit(-80.0f, 0.0f, threshDb + singleBandOffsetDb);
                     lower = (bandBelow > 0.0f) ? std::max(-80.0f, upper - 10.0f) : -80.0f;
                     lowerRatio = bandBelow;
                     gain = makeupDb;
@@ -546,6 +559,7 @@ namespace serum2
                 c.set(p + "_lower_threshold", lower);
                 c.set(p + "_upper_ratio", bandRatio);
                 c.set(p + "_lower_ratio", lowerRatio);
+                trimClipped |= gain < -30.0f || gain > 30.0f;
                 c.set(p + "_gain", std::max(-30.0f, std::min(30.0f, gain)));
                 // The per-band ratios and thresholds became mono-mod controls in
                 // the 2026-10 engine patch, so a modulation aimed at them now
@@ -585,7 +599,8 @@ namespace serum2
             }
             if (m.has("kParamDeadband0"))
                 c.note("unsupported: compressor deadband settings dropped");
-            levelOutNote(c, m);
+            if (trimClipped) c.note("approximation: compressor gain limited to the available +/-30 dB range");
+            if (!fullWet) levelOutNote(c, m);
         }
 
         inline void reverb(serum2::Ctx& c, const Module& m, RackState& state)

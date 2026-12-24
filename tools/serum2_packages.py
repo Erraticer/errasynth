@@ -18,6 +18,7 @@ import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "tools"))
+from serum2_coverage import destination_kind
 import missing_modules as mm                                          # noqa: E402
 
 HDR = open(os.path.join(REPO, "Source", "SerumTables.h"), encoding="utf-8").read()
@@ -33,9 +34,6 @@ FILTER = {m.group(1) for m in re.finditer(
     r'\{\s*"([^"]+)",.*?"(?:exact|approximation|character|unsupported)",\s*"', block("kS2FilterTargets[]"), re.S)}
 UNSUP_FILTER = {m.group(1) for m in re.finditer(
     r'\{\s*"([^"]+)",.*?"unsupported",\s*"', block("kS2FilterTargets[]"), re.S)}
-DEST = set()
-for m in re.finditer(r'\{\s*"([^"]+)",\s*"([^"]+)",\s*"([^"]+)"\s*\}', block("kS2DestTargets[]")):
-    DEST.add((m.group(1), m.group(2)))
 
 
 def pps(patch, name):
@@ -75,20 +73,23 @@ def main():
                 hits["B LFO 9-10"].add(f)
             # C. unmapped destination
             mt, pn = s.get("destModuleTypeString"), s.get("destModuleParamName")
-            if isinstance(mt, str) and isinstance(pn, str) and (mt, pn) not in DEST:
+            if isinstance(mt, str) and isinstance(pn, str) and destination_kind(mt, pn) == "not in static tables":
                 hits["C unmapped mod dest"].add(f)
 
-        # D. warp mode we cannot render (either slot), or a second warp at all
+        # D/E. Active WT oscillators only. Warp 2 can replace an unavailable warp 1.
         for i in (0, 1, 2):
             m = p.get("Oscillator%d" % i)
             w = m.get("WTOsc%d" % i) if isinstance(m, dict) else None
             wp = w.get("plainParams") if isinstance(w, dict) else None
             if not isinstance(wp, dict):
                 continue
-            w1 = wp.get("kParamWarpMenu")
-            if isinstance(w1, str) and w1 not in WARP:
+            op = pps(p, "Oscillator%d" % i)
+            if not op.get("kParamEnable", i == 0) or op.get("kParamType", "kOsc_Wavetable") != "kOsc_Wavetable":
+                continue
+            w1, w2 = wp.get("kParamWarpMenu"), wp.get("kParamWarpMenu2")
+            if any(w and w not in WARP for w in (w1, w2)):
                 hits["D warp mode unmapped"].add(f)
-            if isinstance(wp.get("kParamWarpMenu2"), str):
+            if w1 in WARP and w2:
                 hits["E second warp dropped"].add(f)
 
         # F. oscillator on an engine we do not have

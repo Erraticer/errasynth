@@ -64,6 +64,14 @@ public:
     // all included - without the page opening a socket to itself.
     // Only a synchronous in-process caller can collect the isolated renders.
     // No socket, shared buffer, file or additional wire field is involved.
+    struct PatchReview
+    {
+        juce::String id, summary, details;
+    };
+    bool readPatchReview (PatchReview& out);
+    std::uint64_t listenPatchReview (const juce::String& id, bool alternative);
+    juce::String resolvePatchReview (const juce::String& id, bool apply);
+
     struct LocalAudition
     {
         std::vector<juce::AudioBuffer<float>> clips;
@@ -436,6 +444,14 @@ private:
     juce::CriticalSection patchCommandLock;
     // Protected by patchCommandLock. Only recipes, never PCM or live pointers.
     nlohmann::json pendingAudition;
+
+    // Opt-in, one bounded reference per instance under patchCommandLock.
+    // A new reference invalidates the old ticket. No project serialization.
+    struct PhraseReference;
+    std::shared_ptr<PhraseReference> phraseReference;
+    struct PendingPatch;
+    std::shared_ptr<PendingPatch> pendingPatch; // per instance, never serialized
+
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ControlServer)
 };

@@ -1,4 +1,5 @@
 """Build the Windows stdio bridge with an isolated Python + PyInstaller."""
+import argparse
 from pathlib import Path
 import shutil
 import subprocess
@@ -6,7 +7,7 @@ import sys
 import tempfile
 
 
-def build(dest):
+def build(dest, worker=None):
     if sys.platform != "win32" or sys.maxsize <= 2**32:
         raise SystemExit("Use 64-bit Windows Python for the Agent Bridge")
     root = Path(__file__).resolve().parents[1]
@@ -28,8 +29,14 @@ def build(dest):
             shutil.copyfile(src, bridge / name)
         shutil.copyfile(root / "tools/monitor_errasynth.ps1", bridge / "monitor_errasynth.ps1")
         shutil.copyfile(Path(sys.base_prefix) / "LICENSE.txt", bridge / "Python-LICENSE.txt")
+        if worker is not None:
+            shutil.copyfile(worker, bridge / "ErraDraft.exe")
         shutil.copytree(bridge, dest)
 
 
 if __name__ == "__main__":
-    build(Path(sys.argv[1]).resolve())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("destination", type=Path)
+    parser.add_argument("--draft-worker", type=Path, help="Include the experimental Windows ErraDraft build")
+    args = parser.parse_args()
+    build(args.destination.resolve(), args.draft_worker)

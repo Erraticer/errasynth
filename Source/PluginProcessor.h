@@ -7,6 +7,7 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -47,6 +48,7 @@ class ControlServer;
 namespace vital { class UserModuleRack; }
 
 // ================= engine wrapper =================
+namespace erra { struct PreparedTables; }
 class VitalEngine : public HeadlessSynth
 {
 public:
@@ -79,7 +81,7 @@ public:
 
     // whole engine state: all controls, modulations, wavetables, LFOs, sample
     juce::String stateToString();
-    bool loadStateFromString (const juce::String&);
+    bool loadStateDocument (json, bool restoreSample);
 
     // M3. Same document as stateToString(), except that the sample audio may be
     // moved out to a folder beside `target` - see Source/PresetAssets.h for the
@@ -88,7 +90,13 @@ public:
     // means "nothing worth a word on the status bar". The document returned is
     // always writable: when folding fails it is the inline one, which is large
     // but valid.
-    juce::String stateToStringForFile (const juce::File& target, juce::String& note);
+    // A draft can name just the serialized copy. The live patch stays untouched.
+    juce::String stateToStringForFile (const juce::File& target, juce::String& note,
+                                       const juce::String& copyName = {});
+
+    // Prebuilt PCM is only supplied by the current-version Serum 2 converter.
+    bool applyWithRollback (const json&, std::string& error, vital::Sample* prepared = nullptr,
+                            erra::PreparedTables* tables = nullptr);
 
     // The reading half. Behaves like SynthBase::loadFromFile - same errors, same
     // preset name, same full GUI refresh - and in addition pulls the audio back
@@ -193,6 +201,12 @@ public:
     bool importSerum2 (const juce::File&);     // Serum 2, .SerumPreset (zstd + cbor)
     bool importVital (const juce::File&);      // .vital
     bool importPreset (const juce::File&);     // dispatch on content, not extension
+    // For interactive imports and external workers only. A queued request
+    // has not succeeded until the message-thread completion reports it.
+    bool canQueueSerum2 (const juce::File&) const;
+    using ImportCallback = std::function<void (bool loaded, bool cancelled)>;
+    void requestSerum2 (const juce::File&, ImportCallback,
+                           std::shared_ptr<std::atomic<bool>> claim = {});
 
     //  What the bar's DEF button calls. Prefers Default.errasynth from the
     //  library (the user's own version, if they made one); when the library has
@@ -1358,6 +1372,14 @@ private:
     void setImportMessage (const juce::String& text, bool spoken = true,
                            ImportKind kind = ImportKind::other);
 
+    struct SerumImport;
+    std::unique_ptr<juce::ThreadPool> bankPool_;
+    std::shared_ptr<SerumImport> queuedBank_;
+    std::atomic<uint64_t> bankEpoch_ { 0 };
+    void finishBankTrial();
+    void cancelBankTrial();
+    bool applySerumImport (SerumImport&);
+    void beginImport();
     void handleAsyncUpdate() override;         // flush pending host notifications
 
     // ---- undo plumbing ----
@@ -1374,11 +1396,11 @@ private:
     //  load and an undo cannot drift apart. `modules` and `pattern` are only
     //  applied when they actually differ from what is in the engine now; `aiId`
     //  empty means "leave the conversation alone".
-    bool applyProjectState (const juce::String& engine,
+    bool applyProjectState (std::string_view engine,
                             const juce::String& modules,
                             const juce::String& pattern,
                             const juce::String& aiId,
-                            bool adoptAiSession);
+                            bool adoptAiSession, const osundo::SampleState* undoSample = nullptr);
 
     void timerCallback() override;             // settle a non-drag edit, then commit
 

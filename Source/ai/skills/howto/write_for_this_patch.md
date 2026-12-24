@@ -16,7 +16,7 @@ lips and breath. Here the same limit comes out of `env_1_attack`: at 1.2 seconds
 the note has not arrived before the next one begins. The patch is the
 instrument, and unlike a trombone it will tell you its numbers.
 
-So `get` first. Four reads decide most of what you are allowed to write:
+So `get` first. For envelope times, divide physical.ms by 1000 to read the table in seconds.
 
 | read | says | what changes |
 |---|---|---|

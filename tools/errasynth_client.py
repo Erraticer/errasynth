@@ -900,18 +900,32 @@ class Client:
             raise ErraSynthError("This instance has no callback meter", "UNSUPPORTED")
         return self.call(cmd="performance", action=action)
 
-    def batch_reply(self, values: dict, *, strict: bool = False) -> dict:
-        """Strict batches preflight all values and never fall back to legacy writes."""
-        if not isinstance(strict, bool):
-            raise ErraSynthError("strict must be boolean", "BAD_ARGUMENT")
-        if strict and not self.hello().get("capabilities", {}).get("strictBatch"):
-            raise ErraSynthError("Strict batches unavailable. No controls written. Check strictBatch.", "UNSUPPORTED")
+    def batch_reply(self, values: dict, *, strict: bool = False, dry_run: bool = False) -> dict:
+        """Preview and explicit units never fall back to legacy writes."""
+        if not isinstance(strict, bool) or not isinstance(dry_run, bool):
+            raise ErraSynthError("strict and dryRun must be boolean", "BAD_ARGUMENT")
+        if not isinstance(values, dict):
+            raise ErraSynthError("values must be an object", "BAD_ARGUMENT")
+        physical = any(isinstance(v, dict) for v in values.values())
+        if strict or physical or dry_run:
+            caps = self.hello().get("capabilities", {})
+            if dry_run and not caps.get("parameterPreview"):
+                raise ErraSynthError("Preview unavailable. No controls written.", "UNSUPPORTED")
+            if physical and not caps.get("physicalUnits"):
+                raise ErraSynthError("Physical units unavailable. No controls written.", "UNSUPPORTED")
+            if not caps.get("strictBatch"):
+                raise ErraSynthError("Strict batches unavailable. No controls written. Check strictBatch.", "UNSUPPORTED")
+            if dry_run:
+                return self.call(cmd="previewParameters", values=values)
+            strict = True
         result = self.call(cmd="setManyStrict" if strict else "setMany", values=values)
         if result.get("errors"):
             # Do not let an agent mistake a partial write for complete success.
             details = {"applied": result["applied"], "errors": result["errors"]}
             code = "PARTIAL_WRITE" if details["applied"] else "BAD_ARGUMENT"
-            error = ErraSynthError("Batch incomplete. Read back before retrying. " + json.dumps(details), code)
+            message = ("Batch incomplete. Read back before retrying. " if details["applied"]
+                       else "No controls written. Correct the reported fields. ")
+            error = ErraSynthError(message + json.dumps(details), code)
             error.details = details
             raise error
         return result
@@ -1185,7 +1199,9 @@ class Client:
             raise ErraSynthError("this plugin supports wave_frame positions 0..255 only; update for 256", "UNSUPPORTED")
         if not caps.get("waveFrame"):
             raise ErraSynthError("this plugin cannot edit wave frames", "UNSUPPORTED")
-        allowed = {"group", "revision", "insert", "morph", "firstBin", "bins",
+        if "recipe" in options and not caps.get("waveRecipe"):
+            raise ErraSynthError("This instrument cannot run wave recipes", "UNSUPPORTED")
+        allowed = {"group", "revision", "insert", "morph", "firstBin", "bins", "recipe",
                    "includeSamples", "samples", "partials"}
         if options.keys() - allowed:
             raise ErraSynthError("unexpected wave_frame option", "BAD_ARGUMENT")

@@ -32,7 +32,35 @@
 
 --- a/src/common/load_save.cpp
 +++ b/src/common/load_save.cpp
-@@ -429,15 +429,52 @@
+@@ -92,13 +92,18 @@
+ }
+-
++
+ json LoadSave::stateToJson(SynthBase* synth, const CriticalSection& critical_section) {
++  return stateToJson(synth, critical_section, true);
++}
++
++// OpenSynth fork patch. Disk and host state always use the full overload above.
++json LoadSave::stateToJson(SynthBase* synth, const CriticalSection& critical_section, bool include_sample) {
+   json settings_data;
+   vital::control_map& controls = synth->getControls();
+   for (auto& control : controls)
+     settings_data[control.first] = control.second->value();
+-
++
+   vital::Sample* sample = synth->getSample();
+-  if (sample)
++  if (include_sample && sample)
+     settings_data["sample"] = sample->stateToJson();
+-
++
+   json modulations;
+@@ -148,3 +153,3 @@
+   }
+-  data["settings"] = settings_data;
++  data["settings"] = std::move(settings_data);
+   return data;
+@@ -429,15 +434,52 @@
    }
  
    if (compareVersionStrings(version, "0.3.4") < 0) {
@@ -90,7 +118,15 @@
    }
  
    if (compareVersionStrings(version, "0.3.5") < 0) {
-@@ -1031,8 +1068,25 @@
+@@ -1027,2 +1069,7 @@
+ bool LoadSave::jsonToState(SynthBase* synth, std::map<std::string, String>& save_info, json data) {
++  return jsonToState(synth, save_info, std::move(data), true);
++}
++
++// OpenSynth fork patch. Disk and host state always use the full overload above.
++bool LoadSave::jsonToState(SynthBase* synth, std::map<std::string, String>& save_info, json data, bool restore_sample) {
+   std::string version = data["synth_version"];
+@@ -1031,20 +1078,38 @@
    if (compare_feature_versions > 0)
      return false;
    
@@ -116,8 +152,29 @@
 +  if (compare_versions < 0 || data["settings"].count("sub_octave") || missing_shifter_control)
      data = updateFromOldVersion(data);
    
-   json settings = data["settings"];
-@@ -1129,7 +1183,12 @@
+-  json settings = data["settings"];
+-  json modulations = settings["modulations"];
+-  json sample = settings["sample"];
+-  json wavetables = settings["wavetables"];
+-  json lfos = settings["lfos"];
++  json& settings = data["settings"];
++  const json& modulations = settings["modulations"];
++  const json& sample = settings["sample"];
++  const json& wavetables = settings["wavetables"];
++  const json& lfos = settings["lfos"];
+-
++
+   loadControls(synth, settings);
+   loadModulations(synth, modulations);
+-  loadSample(synth, sample);
++  if (restore_sample)
++    loadSample(synth, sample);
+   loadWavetables(synth, wavetables);
+   loadLfos(synth, lfos);
+-  loadSaveState(save_info, data);
++  loadSaveState(save_info, std::move(data));
+   synth->checkOversampling();
+@@ -1129,7 +1194,12 @@
  File LoadSave::getConfigFile() {
  #if defined(JUCE_DATA_STRUCTURES_H_INCLUDED)
    PropertiesFile::Options config_options;
@@ -131,7 +188,7 @@
    config_options.osxLibrarySubFolder = "Application Support";
    config_options.filenameSuffix = "config";
  
-@@ -1165,7 +1224,7 @@
+@@ -1165,7 +1235,7 @@
  File LoadSave::getFavoritesFile() {
  #if defined(JUCE_DATA_STRUCTURES_H_INCLUDED)
    PropertiesFile::Options config_options;
@@ -140,7 +197,7 @@
    config_options.osxLibrarySubFolder = "Application Support";
    config_options.filenameSuffix = "favorites";
  
-@@ -1184,7 +1243,7 @@
+@@ -1184,7 +1254,7 @@
  File LoadSave::getDefaultSkin() {
  #if defined(JUCE_DATA_STRUCTURES_H_INCLUDED)
    PropertiesFile::Options config_options;
@@ -149,7 +206,7 @@
    config_options.osxLibrarySubFolder = "Application Support";
    config_options.filenameSuffix = "skin";
  
-@@ -1745,14 +1804,19 @@
+@@ -1745,14 +1815,19 @@
    String xdg_data_home = SystemStats::getEnvironmentVariable ("XDG_DATA_HOME", {});
  
    if (!xdg_data_home.trim().isEmpty())
@@ -172,6 +229,28 @@
  #endif
  
    return directory;
+--- a/src/common/load_save.h
++++ b/src/common/load_save.h
+@@ -72,6 +72,8 @@
+     static void convertBufferToPcm(json& data, const std::string& field);
+     static void convertPcmToFloatBuffer(json& data, const std::string& field);
+     static json stateToJson(SynthBase* synth, const CriticalSection& critical_section);
++    // OpenSynth fork patch. Internal undo carries its own immutable sample state.
++    static json stateToJson(SynthBase* synth, const CriticalSection& critical_section, bool include_sample);
+-
++
+     static void loadControls(SynthBase* synth, const json& data);
+     static void loadModulations(SynthBase* synth, const json& modulations);
+@@ -83,6 +85,8 @@
+     static void initSaveInfo(std::map<std::string, String>& save_info);
+     static json updateFromOldVersion(json state);
+     static bool jsonToState(SynthBase* synth, std::map<std::string, String>& save_info, json state);
++    // OpenSynth fork patch. Internal undo carries its own immutable sample state.
++    static bool jsonToState(SynthBase* synth, std::map<std::string, String>& save_info, json state, bool restore_sample);
+-
++
+     static String getAuthorFromFile(const File& file);
+     static String getStyleFromFile(const File& file);
 --- a/src/common/midi_manager.cpp
 +++ b/src/common/midi_manager.cpp
 @@ -55,6 +55,22 @@
@@ -659,7 +738,7 @@
    
      int getGroupIndex(WavetableGroup* group);
      void addGroup(WavetableGroup* group) { groups_.push_back(std::unique_ptr<WavetableGroup>(group)); }
-@@ -49,6 +54,12 @@
+@@ -49,6 +54,21 @@
  
      int numGroups() const { return static_cast<int>(groups_.size()); }
      WavetableGroup* getGroup(int index) const { return groups_[index].get(); }
@@ -669,6 +748,15 @@
 +    // is not the height it ends up stored at.
 +    bool getFullNormalize() const { return full_normalize_; }
 +    void setFullNormalize(bool normalize) { full_normalize_ = normalize; }
++    // ErraSynth: move the editable graph with its already rendered frames.
++    // Keep both creators bound to their original, stable table addresses.
++    void swapPrepared(WavetableCreator& other) noexcept {
++      wavetable_->swapPrepared(*other.wavetable_);
++      groups_.swap(other.groups_);
++      last_file_loaded_.swap(other.last_file_loaded_);
++      std::swap(full_normalize_, other.full_normalize_);
++      std::swap(remove_all_dc_, other.remove_all_dc_);
++    }
      float render(int position);
      void render();
      void postRender(float max_span);
@@ -6032,6 +6120,32 @@
 +#include <stdexcept>
  
  namespace vital {
+@@ -216,18 +217,18 @@
+       }
+-
++
+       int current_size = size;
++      // OpenSynth fork patch. Upsampled levels have identical padding for both
++      // playback modes. Store them once. The loop pyramid starts at native rate
++      // because its wrap padding and downsampling differ from one-shot playback.
+       for (int i = 0; i < Sample::kUpsampleTimes; ++i) {
+         int upsampled_size = current_size * 2;
+         int num_samples = upsampled_size + 2 * Sample::kBufferSamples;
+         destination.insert(destination.begin(), std::make_unique<mono_float[]>(num_samples));
+-        loop_destination.insert(loop_destination.begin(), std::make_unique<mono_float[]>(num_samples));
+-
++
+         mono_float* next_buffer = destination.front().get();
+-        mono_float* next_loop_buffer = loop_destination.front().get();
+-
++
+         upsample(play_buffer + Sample::kBufferSamples, next_buffer + Sample::kBufferSamples,
+                  current_size, upsampled_size);
+-        memcpy(next_loop_buffer, next_buffer, num_samples * sizeof(mono_float));
+         current_size = upsampled_size;
+       }
+-
++
 @@ -261,95 +262,719 @@
          current_size = next_size;
        }
@@ -7174,7 +7288,7 @@
        struct SampleData {
          SampleData(int l, int sr, bool s) : length(l), sample_rate(sr), stereo(s) { }
          
-@@ -44,71 +110,347 @@
+@@ -44,71 +110,350 @@
  
          JUCE_LEAK_DETECTOR(SampleData)
        };
@@ -7472,7 +7586,10 @@
 -          return active_audio_data_.load()->right_buffers[index].get();
 +      static force_inline const mono_float* zoneBuffer(const SampleData& data, int index,
 +                                                       bool right, bool loop) {
-+        if (loop) {
++        // OpenSynth fork patch. Share the upsampled prefix. Loop buffer 0
++        // corresponds to the native level at index kUpsampleTimes.
++        if (loop && index >= kUpsampleTimes) {
++          index -= kUpsampleTimes;
 +          if (right && data.stereo) {
 +            VITAL_ASSERT(index >= 0 && index < (int)data.right_loop_buffers.size());
 +            return data.right_loop_buffers[index].get();
@@ -7561,7 +7678,7 @@
  
        JUCE_LEAK_DETECTOR(Sample)
    };
-@@ -122,6 +464,14 @@
+@@ -122,6 +467,14 @@
        static constexpr int kNumDownsampleTaps = 55;
        static constexpr int kNumUpsampleTaps = 52;
  
@@ -7576,7 +7693,7 @@
        enum {
          kReset,
          kMidi,
-@@ -135,6 +485,13 @@
+@@ -135,6 +488,13 @@
          kBounce,
          kPan,
          kNoteCount,
@@ -7590,7 +7707,7 @@
          kNumInputs
        };
  
-@@ -161,6 +518,14 @@
+@@ -161,6 +521,14 @@
        poly_float sample_fraction_;
        poly_float phase_inc_;
        poly_mask bounce_mask_;
@@ -7605,7 +7722,7 @@
        std::shared_ptr<cr::Output> phase_output_;
        utils::RandomGenerator random_generator_;
  
-@@ -169,4 +534,3 @@
+@@ -169,4 +537,3 @@
        JUCE_LEAK_DETECTOR(SampleSource)
    };
  } // namespace vital
@@ -8064,3 +8181,54 @@
  #include "flanger_section.cpp"
  #include "macro_knob_section.cpp"
  #include "effects_interface.cpp"
+--- a/src/synthesis/lookups/wavetable.h
++++ b/src/synthesis/lookups/wavetable.h
+@@ -51,4 +51,19 @@
+-
++
+       Wavetable(int max_frames);
++
++      // ErraSynth: only while processing is suspended and both tables are idle.
++      // Keep the object address used by voices and invalidate their cached frames.
++      void swapPrepared(Wavetable& other) noexcept {
++        VITAL_ASSERT(!active_audio_data_.load() && !other.active_audio_data_.load());
++        VITAL_ASSERT(max_frames_ == other.max_frames_);
++        const int previous = data_->version;
++        data_.swap(other.data_);
++        current_data_ = data_.get();
++        other.current_data_ = other.data_.get();
++        current_data_->version = previous == 0x7fffffff ? 1 : previous + 1;
++        name_.swap(other.name_);
++        author_.swap(other.author_);
++        std::swap(shepard_table_, other.shepard_table_);
++      }
+-
++
+       void loadDefaultWavetable();
+--- a/src/common/fourier_transform.h
++++ b/src/common/fourier_transform.h
+@@ -174,5 +174,24 @@
+   class FFT {
+     public:
++      // ErraSynth: workers own their FFT scratch. No per-thread heap object
++      // is retained in a DAW thread after the plugin has been unloaded.
++      class ScopedScratch {
++        public:
++          ScopedScratch() : local_(bits), saved_(scratch()) { scratch() = &local_; }
++          ~ScopedScratch() { scratch() = saved_; }
++          ScopedScratch(const ScopedScratch&) = delete;
++          ScopedScratch& operator=(const ScopedScratch&) = delete;
++        private:
++          FourierTransform local_;
++          FourierTransform* saved_;
++      };
++
++      static FourierTransform*& scratch() {
++        static thread_local FourierTransform* current = nullptr;
++        return current;
++      }
++
+       static FourierTransform* transform() {
++        if (auto* local = scratch()) return local;
+         static FFT<bits> instance;
+         return &instance.fourier_transform_;

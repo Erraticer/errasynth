@@ -1,6 +1,7 @@
 """Run against our disposable headless probe, never a user's existing patch."""
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -313,6 +314,8 @@ def legacy():
             return {"tables": ["Wavetables/%03d.wav" % i for i in range(300)]}
     # No call() on Old. Any attempt to send a fallback write fails this test.
     for request in (lambda: es.Client.batch_reply(Old(), {"osc_1_wave_frame": 42}, strict=True),
+                    lambda: es.Client.batch_reply(Old(), {"volume": {"db": -6}}),
+                    lambda: es.Client.batch_reply(Old(), {"env_1_attack": .3}, dry_run=True),
                     lambda: es.Client.performance(Old(), "start")):
         try:
             request()
@@ -355,6 +358,12 @@ def check_batch_surfaces(client, rpc, command):
         assert proc.returncode == expected, (cmd, proc.stdout, proc.stderr)
         return json.loads(proc.stdout)
 
+    with tempfile.TemporaryDirectory() as temp:
+        request_path = Path(temp) / "phrase.json"
+        request_path.write_text(json.dumps({"phrase": {"notes": [
+            {"note": 48, "start": 0, "length": .5, "velocity": 90}]}}))
+        phrase = invoke(cli + ["analyze", "--phrase", str(request_path)] + address)
+        assert phrase["frames"] == int(phrase["sampleRate"] * 1.5) and "wav" not in phrase
     guide = invoke(cli + ["info"] + address)["cli"]
     assert "--strict" in guide["batch"] and "performance" in guide
     assert invoke(cli + ["performance", "start"], 2)["code"] == "BAD_ARGUMENT"
@@ -383,6 +392,12 @@ def check_batch_surfaces(client, rpc, command):
         yield reply["structuredContent"]
 
     before = client.undo("info")
+    preview = cli + ["setmany", "--dry-run", "env_1_attack=3ms", "lfo_1_sync=0",
+                     "lfo_1_frequency=2hz", "volume=-6db"]
+    check = invoke(preview + address)
+    assert check["valid"] and check["changes"]["volume"]["after"] == 5476
+    assert not invoke(preview + ["filter_1_cutof=80"] + address, 3)["valid"]
+    assert client.undo("info") == before
     for failure in failures(True):
         assert failure["code"] == "BAD_ARGUMENT" and not failure["applied"] and failure["errors"], failure
         assert client.get(name) == original and client.undo("info") == before
@@ -396,6 +411,93 @@ def check_batch_surfaces(client, rpc, command):
     assert invoke(batch + pairs[:1])["applied"][name] == value and client.get(name) == value
     client.set(name, original)
     print("PASS CLI, session and MCP batch errors, strict writes and callback timing")
+
+
+def check_phrase(c, status, call, reject):
+    assert status["capabilities"]["phraseRender"]
+    notes = [dict(note=n, start=0, length=1, velocity=100) for n in (48, 52, 55)]
+    notes.append(dict(note=48, start=1, length=.5, velocity=85))
+    p = dict(units="beats", bpm=120, notes=notes, tailSeconds=.5)
+    history = c.undo("info")
+    controls = c.get_many(["volume", "beats_per_minute", "env_1_attack"])
+    pattern = call("pattern", action="get")["data"]
+    with tempfile.TemporaryDirectory() as temp:
+        a = call("analyze_preset", phrase=p, keepReference=True, wavDir=temp)
+        assert a["frames"] == round(1.25 * a["sampleRate"]) and a["tailFrames"] == a["sampleRate"] // 2
+        assert a["bpm"] == 120 and a["lufs"] is not None and a["fullPeak"] > 0
+        assert sum(x["frames"] for x in a["sections"]) == a["frames"]
+        assert len(a["sections"]) == 2 and a["sections"][0]["rms"] > 0
+        ref = a["referenceId"]
+        for invalid in (dict(p, notes=[]), dict(p, notes=notes + notes[:1]), dict(p, bpm=0),
+                        dict(p, notes=[dict(notes[0], velocity=0)]), dict(p, tailSeconds=-1),
+                        dict(p, notes=[dict(notes[0], length=62)]), dict(p, units="bars"),
+                        dict(p, notes=[dict(notes[0], length=0)]), dict(p, notes=notes*33)):
+            reject("analyze_preset", phrase=invalid, wavDir=temp)
+        for args in (dict(grid={}), dict(note=42), dict(isolated=False), dict(path="no"),
+                     dict(comparePhrase="stale"), dict(comparePhrase=ref, keepReference=True)):
+            reject("analyze_preset", phrase=p, wavDir=temp, **args)
+        reject("analyze_preset", phrase=dict(p, bpm=100), comparePhrase=ref, wavDir=temp)
+        reject("analyze_preset", phrase=dict(p, notes=[dict(notes[0], velocity=90), *notes[1:]]),
+               comparePhrase=ref, wavDir=temp)
+        assert len(list(Path(temp).glob("*.wav"))) == 1
+        b = call("analyze_preset", phrase=p, comparePhrase=ref, wavDir=temp)
+        assert b["comparison"]["referenceLufs"] == a["lufs"]
+        assert abs(b["comparison"]["matchedDeltaLU"]) <= .2
+        assert b["comparison"]["gainDbA"] <= 0 and b["comparison"]["gainDbB"] <= 0
+        for file in (a["wav"], b["wav"], b["matchedA"], b["matchedB"]):
+            assert Path(file).stat().st_size >= a["frames"] * 4
+        short = dict(notes=[dict(notes[0], length=.15)], tailSeconds=0)
+        tiny = call("analyze_preset", phrase=short, keepReference=True)
+        assert tiny["lufs"] is None and tiny["matchUnavailable"]
+        reject("analyze_preset", phrase=p, comparePhrase=ref)
+        unsuitable = call("analyze_preset", phrase=short, comparePhrase=tiny["referenceId"])
+        assert "comparison" not in unsuitable and unsuitable["matchUnavailable"]
+    assert c.undo("info") == history and c.get_many(list(controls)) == controls
+    assert call("pattern", action="get")["data"] == pattern
+    print("PASS isolated phrase chords, retrigger, beat timing, tail, mismatches, short clips, A/B files and intact history")
+
+
+def check_physical_units(c, status, call, reject):
+    assert status["capabilities"]["parameterPreview"] and status["capabilities"]["physicalUnits"]
+    values = {"env_1_attack": {"ms": 3}, "env_1_release": {"s": .25},
+              "lfo_1_frequency": {"hz": 2}, "lfo_1_sync": 0,
+              "filter_1_cutoff": {"hz": 900}, "volume": {"db": -12}}
+    before = c.get_many(list(values))
+    history = c.undo("info")
+    def check_preview(payload, valid):
+        r = call("set_parameters", dryRun=True, values=payload)
+        assert r["valid"] is valid and r["dryRun"] and r["applied"] == {}, r
+        assert c.get_many(list(values)) == before and c.undo("info") == history
+        return r
+    plan = check_preview(values, True)
+    assert math.isclose(plan["changes"]["env_1_attack"]["afterPhysical"]["ms"], 3, rel_tol=1e-5)
+    assert plan["changes"]["volume"]["after"] == 68**2
+    for bad in ({"volume": {"db": -81}}, {"volume": {"db": 8}}, {"env_1_attack": {"ms": -1}},
+                {"env_1_attack": {"ms": 3, "s": .003}}, {"env_1_release": {"hz": 3}},
+                {"lfo_1_sync": 1}, {"lfo_1_frequency": {"hz": 0}},
+                {"filter_1_cutof": 50}, {"filter_1_cutoff": {"hz": 25000}},
+                {"lfo_1_sync": "not-a-mode"}, {"lfo_1_sync": 1.5}):
+        invalid = {**values, **bad}
+        assert check_preview(invalid, False)["errors"]
+        reject("set_parameters", values=invalid)
+        assert c.get_many(list(values)) == before and c.undo("info") == history
+    reject("set_parameters", dryRun="false", values=values)
+    reject("set_parameters", dry_run=True, values=values)
+    assert c.get_many(list(values)) == before and c.undo("info") == history
+    written = call("set_parameters", values=values)
+    assert written == {k: v["after"] for k, v in plan["changes"].items()}
+    for k, unit, target_value in (("env_1_attack", "ms", 3), ("env_1_release", "ms", 250),
+                                  ("lfo_1_frequency", "hz", 2), ("volume", "db", -12),
+                                  ("filter_1_cutoff", "hz", 900)):
+        r = call("get_parameter", name=k)
+        assert math.isclose(r["physical"][unit], target_value, rel_tol=1e-5), r
+        assert r["value"] == written[k]
+        if k == "lfo_1_frequency":
+            assert r["freeRateActive"]
+    assert call("undo", action="undo")["changed"] and c.get_many(list(values)) == before
+    check = call("get_parameter", name="lfo_1_tempo")
+    assert check["currentLabel"] == check["labels"][int(check["value"])]
+    print("PASS unit preview, rejected mixed batches, Hz sync guard, physical round trips and grouped undo")
 
 
 def test(probe, server, query, command):
@@ -428,7 +530,11 @@ def test(probe, server, query, command):
         assert data["uri"] == entry["uri"] and data["text"].startswith("#")
     assert not rpc("resources/templates/list")["resourceTemplates"]
     tools = {t["name"] for t in rpc("tools/list")["tools"]}
-    assert tools == set(mcp.SOUND_TOOLS) - {"listen"}
+    expected = set(mcp.SOUND_TOOLS) - {"listen"}
+    packaged = Path(command[0]).name.lower() == "errasynthbridge.exe"
+    if (Path(command[0]).with_name("ErraDraft.exe").is_file() if packaged else mcp.draft.worker_path()):
+        expected.add("draft_preset")
+    assert tools == expected, tools ^ expected
     assert "readout" in tools
     assert call("readout", name="osc_1_wave_frame")["sourceFrame"]["mode"] == "single"
     assert "unisonVoices" in call("readout", name="osc_1_unison_voices")
@@ -544,6 +650,9 @@ def test(probe, server, query, command):
         silent = call("analyze_preset", compareTo=quiet, directions={"rmsDb": "lower"})
         if status["capabilities"].get("noteGrid"):
             silence = call("analyze_preset", grid=dict(notes=[45, 69], velocitiesMidi=[64]), seconds=.25)
+            quiet_phrase = call("analyze_preset", phrase=dict(notes=[dict(note=60, velocity=100, start=0, length=.5)]))
+            assert quiet_phrase["lufs"] is None and quiet_phrase["matchUnavailable"]
+            assert quiet_phrase["fullPeak"] < 1e-5
             assert silence["summary"]["nearSilent"] == [[45, 64], [69, 64]]
             assert silence["summary"]["byVelocity"][0]["spreadDb"] is None
             muted = call("wavetable", action="audition", oscillator=1, seconds=.05,
@@ -583,6 +692,8 @@ def test(probe, server, query, command):
     assert sum(s["frames"] for s in segments) == 684000
     assert all(s["startSeconds"] == i and "fullRms" in s for i, s in enumerate(segments))
     print("PASS 14.25s continuous analysis with fractional tail")
+    check_phrase(c, status, call, reject)
+    check_physical_units(c, status, call, reject)
     current = c.get("osc_1_wave_frame")
     alternate = 91 if current != 91 else 92
     other = c.get("osc_2_wave_frame")
@@ -692,6 +803,37 @@ def test(probe, server, query, command):
     assert len(base["samples"]) == 2048 and len(base["positions"]) == 16
     assert 128 not in base["positions"]
     rev = base["revision"]
+    assert status["capabilities"]["waveRecipe"]
+    keys = base["positions"]
+    last = frame(keys[-1])
+    region = dict(endPosition=keys[-1], steps=[{"op": "reverse"}, {"op": "sortBrightness"},
+                                             {"op": "scale", "band": "even", "gain": 1, "endGain": .1}])
+    time.sleep(.35)
+    cursor = c.undo("info")
+    for bad in (dict(region, endPosition=128), dict(region, steps=[]),
+                dict(region, steps=[{"op": "scale", "firstBin": 1, "gain": .1}]),
+                dict(region, steps=[{"op": "reverse", "gain": 1}]),
+                dict(region, steps=[{"op": "unknown"}]), dict(region, steps=[{"op": "reverse"}]*9)):
+        reject("wave_frame", oscillator=1, position=0, op="set", revision=rev, recipe=bad)
+    reject("wave_frame", oscillator=1, position=0, op="set", revision=rev, recipe=region, morph="hold")
+    reject("wave_frame", oscillator=1, position=0, op="preview", recipe=region)
+    reverse = frame(0, "preview", recipe=dict(region, steps=[{"op": "reverse"}]), revision=rev)
+    assert [k["fromPosition"] for k in reverse["keys"]] == keys[::-1]
+    trial = frame(0, "preview", recipe=region, revision=rev)
+    assert trial["changedKeys"] and not trial["applied"] and frame(0)["revision"] == rev
+    assert c.undo("info") == cursor
+    applied = frame(0, "set", recipe=region, revision=rev)
+    assert applied["applied"] and trial["keys"] == applied["keys"]
+    end = frame(keys[-1])
+    def amp(r, i):
+        return r["spectrum"][i-1]["amplitude"]
+    for harmonic, gain in ((1, 1), (2, .1), (3, 1)):
+        assert math.isclose(amp(end, harmonic), amp(last, harmonic)*gain, abs_tol=1e-5)
+    reject("wave_frame", oscillator=1, position=0, op="set", recipe=region, revision=rev)
+    assert call("undo", action="undo")["changed"] and frame(0)["revision"] == rev
+    assert call("undo", action="redo")["changed"] and frame(0)["revision"] == applied["revision"]
+    assert call("undo", action="undo")["changed"] and frame(0)["revision"] == rev
+    print("PASS multi-key recipe validation, preview isolation, ordering, harmonic ramp, revision and grouped undo")
     for invalid in [{"partials": [{"bin": 1024, "amplitude": 1}]},
                     {"partials": [{"bin": 1, "phaseDeg": 181}]},
                     {"partials": [{"bin": 1, "phaseDeg": 0}]*2},
@@ -932,6 +1074,77 @@ def test(probe, server, query, command):
             assert result["expectedFrames"] == 48000
             assert result["shortfallFrames"] <= 512 and not result["dropped"], result
             print("PASS live", active, result["frames"], "peak", result["peak"])
+
+
+    assert status["capabilities"]["routeTrial"]
+    call("set_parameters", strict=True, values={"distortion_on": 1, "distortion_mix": .1})
+    for dest, depth in [("distortion_mix", .75), ("osc_1_wave_frame", .3)]:
+        call("connect_modulation", source="lfo_7", destination=dest, amount=depth)
+    time.sleep(.4)
+    connections = call("get_status", design=True)["design"]["connections"]
+    slot = next(r["slot"] for r in connections if r["source"] == "lfo_7" and r["destination"] == "distortion_mix")
+    option = dict(slot=slot, source="lfo_7", destination="distortion_mix", fromAmount=.75, amount=.15)
+    phrase = dict(notes=[dict(note=36, velocity=100, start=.1, length=.55)], tailSeconds=.25)
+    original = call("analyze_preset", phrase=phrase, keepReference=True)
+    cursor = c.undo("info")
+    for bad in (dict(option, slot=0), dict(option, destination="delay_dry_wet"),
+                dict(option, fromAmount=.5), dict(option, amount=1.1), dict(option, source="lfo_8")):
+        reject("analyze_preset", phrase=phrase, routeTrial=bad)
+    reject("analyze_preset", phrase=phrase, routeTrial=option, keepReference=True)
+    reject("analyze_preset", routeTrial=option)
+    with tempfile.TemporaryDirectory() as tmp:
+        trial = call("analyze_preset", phrase=phrase, routeTrial=option, wavDir=tmp)
+        assert not trial["routeTrial"]["applied"]
+        assert "osc_1_wave_frame" in trial["routeTrial"]["sharedDestinations"]
+        assert all(Path(trial[k]).is_file() for k in ("referenceWav", "wav", "matchedA", "matchedB"))
+    assert status["capabilities"]["patchTrial"]
+    current = c.get_many(["distortion_mix", "distortion_drive"])
+    mix = {"name": "distortion_mix", "from": current["distortion_mix"], "value": .28}
+    drive = {"name": "distortion_drive", "from": current["distortion_drive"], "value": 7}
+    combo = dict(parameters=[mix, drive], routes=[option])
+    for bad in ({}, {"parameters": []}, {"parameters": [mix, mix]}, {"routes": [option, option]},
+                dict(combo, invalid=True), {"routes": [dict(option, fromAmount=.25)]},
+                {"routes": [dict(option, destination="osc_1_wave_frame")]},
+                {"parameters": [dict(mix, value=1.5)]}, {"parameters": [dict(mix, value=False)]},
+                {"parameters": [dict(mix, name="distortion_on", **{"from": 1, "value": 0})]},
+                {"parameters": [dict(mix, name="oversampling")]},
+                {"parameters": [dict(mix, name=f"modulation_{slot}_amount", **{"from": .75})]},
+                {"parameters": [dict(mix, **{"from": .8}), drive], "routes": [option]},
+                {"parameters": [mix] * 9}, {"routes": [option] * 5}):
+        reject("analyze_preset", phrase=phrase, patchTrial=bad)
+    for extra in (dict(routeTrial=option), dict(keepReference=True), dict(comparePhrase=original["referenceId"])):
+        reject("analyze_preset", phrase=phrase, patchTrial=combo, **extra)
+    reject("analyze_preset", patchTrial=combo)
+    with tempfile.TemporaryDirectory() as tmp:
+        result = call("analyze_preset", phrase=phrase, patchTrial=combo, wavDir=tmp)
+        report = result["patchTrial"]
+        assert report["applied"] is False and report["parameters"] == combo["parameters"]
+        assert report["routes"] == [option] and "osc_1_wave_frame" in report["sharedBySlot"][str(slot)]
+        assert len(report["referenceSections"]) == len(result["sections"]) > 0
+        assert report["referenceEndPeak"] <= report["referencePeak"]
+        assert report["referenceTailPeak"] <= report["referencePeak"]
+        assert all(Path(result[k]).is_file() for k in ("referenceWav", "wav", "matchedA", "matchedB"))
+        assert abs(result["comparison"]["matchedDeltaLU"]) < .2
+    for partial in (dict(parameters=[drive]), dict(routes=[option])):
+        assert call("analyze_preset", phrase=phrase, patchTrial=partial)["patchTrial"]["applied"] is False
+    assert c.get_many(list(current)) == current
+    assert c.undo("info") == cursor
+    assert call("get_status", design=True)["design"]["connections"] == connections
+    assert status["capabilities"]["offerPatch"]
+    reject("analyze_preset", phrase=phrase, offerPatch=True)
+    reject("analyze_preset", phrase=phrase, patchTrial=combo, offerPatch=1)
+    offered = call("analyze_preset", phrase=phrase, patchTrial=combo, offerPatch=True)
+    assert offered["review"]["state"] == "pending" and offered["review"]["id"]
+    reject("analyze_preset", phrase=phrase, patchTrial=combo, offerPatch=True)
+    assert c.get_many(list(current)) == current and c.undo("info") == cursor
+    print("PASS pending comparison without live writes, duplicate refused")
+    check_a = call("analyze_preset", phrase=phrase, comparePhrase=original["referenceId"])
+    assert check_a["comparison"]["referenceLufs"] == original["lufs"]
+    c.mod_set("lfo_7", "distortion_mix", bypass=True)
+    reject("analyze_preset", phrase=phrase, routeTrial=option)
+    reject("analyze_preset", phrase=phrase, patchTrial=combo)
+    print("PASS linked patchTrial, independent controls and routes, guards, matched files and preserved state")
+    print("PASS FX route trial: source, destination, bypass and depth guards, shared LFO and previous A unchanged")
 
 
 if __name__ == "__main__":

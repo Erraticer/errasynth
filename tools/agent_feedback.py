@@ -120,6 +120,55 @@ def add_feedback(comparison, goals, before, after):
     comparison["audition"] = "Measurements only. Audition matched A/B audio for taste or style. No audio was heard."
 
 
+def render_phrase(client, args):
+    """One isolated performance. Only the engine holds the optional A clip."""
+    if "offerPatch" in args and ("patchTrial" not in args or type(args["offerPatch"]) is not bool):
+        raise ErraSynthError("offerPatch requires a boolean and patchTrial.", "BAD_ARGUMENT")
+    trial = next((k for k in ("routeTrial", "patchTrial") if k in args), None)
+    if trial and (not isinstance(args[trial], dict) or "comparePhrase" in args or args.get("keepReference")
+                  or ("routeTrial" in args and "patchTrial" in args)):
+        raise ErraSynthError("Choose one trial with phrase, without reference options.", "BAD_ARGUMENT")
+    if (args.keys() - {"phrase", "keepReference", "comparePhrase", "wavDir", "instance", "isolated", "routeTrial", "patchTrial", "offerPatch"}
+            or args.get("isolated", True) is not True or not isinstance(args["phrase"], dict)
+            or type(args.get("keepReference", False)) is not bool
+            or ("comparePhrase" in args and (not isinstance(args["comparePhrase"], str)
+                or not args["comparePhrase"] or args.get("keepReference")))
+            or ("wavDir" in args and (not isinstance(args["wavDir"], str) or not args["wavDir"]))):
+        raise ErraSynthError("Use phrase with optional wavDir and either keepReference or comparePhrase.", "BAD_ARGUMENT")
+    info = client.hello()
+    if not info.get("capabilities", {}).get("phraseRender") or not info.get("instanceId"):
+        raise ErraSynthError("This instrument does not support phraseRender.", "UNSUPPORTED")
+    if trial and not info["capabilities"].get(trial):
+        raise ErraSynthError("This instrument does not support " + trial, "UNSUPPORTED")
+    if "offerPatch" in args and not info["capabilities"].get("offerPatch"):
+        raise ErraSynthError("This instrument does not support offerPatch.", "UNSUPPORTED")
+    request = {k: args[k] for k in ("phrase", "wavDir", "keepReference", "comparePhrase",
+                                     "routeTrial", "patchTrial", "offerPatch") if k in args}
+    reply = client.call(cmd="analyzeIsolated", timeout=120, **request)
+    if (reply.get("instanceId") != info["instanceId"] or reply.get("renderer") != "isolated"
+            or reply.get("phrase") != args["phrase"] or reply.get("includesUserRack") is not False
+            or reply.get("warmupDiscarded") is not True or not reply.get("frames")
+            or ("wavDir" in args and not reply.get("wav"))
+            or (args.get("keepReference") and not reply.get("referenceId"))
+            or (trial and (not isinstance(reply.get(trial), dict) or reply[trial].get("applied") is not False
+                or any(reply[trial].get(k) != v for k, v in args[trial].items())
+                or (trial == "patchTrial" and (not reply.get("sections")
+                    or not isinstance(reply[trial].get("referenceSections"), list)
+                    or len(reply[trial]["referenceSections"]) != len(reply["sections"])))
+                or ("wavDir" in args and not reply.get("referenceWav"))))
+            or ((trial or "comparePhrase" in args) and not reply.get("matchUnavailable")
+                and (not reply.get("comparison") or ("wavDir" in args and
+                     (not reply.get("matchedA") or not reply.get("matchedB")))))):
+        raise ErraSynthError("Incomplete phrase response or different instrument.", "PROTOCOL")
+    if args.get("offerPatch"):
+        review = reply.get("review")
+        if not isinstance(review, dict) or not (
+                (reply.get("matchUnavailable") and review.get("state") == "unavailable")
+                or (reply.get("comparison") and review.get("state") == "pending" and review.get("id"))):
+            raise ErraSynthError("Missing or inconsistent patch review.", "PROTOCOL")
+    return reply
+
+
 def note_grid(client, args):
     axes = args["grid"]
     if (not isinstance(axes, dict) or axes.keys() - {"notes", "velocitiesMidi"}

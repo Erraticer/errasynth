@@ -40,6 +40,7 @@
 #include <cmath>
 #include <cstdlib>
 #include "BridgeWaveEdit.h"
+#include "Audio/WaveRecipe.h"
 #include "BridgeLfoEdit.h"
 #include "line_generator.h"
 #include <cstring>
@@ -94,7 +95,11 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
             const int pos = request.at ("position").get<int>();
             const auto op = request.value ("op", std::string ("get"));
             const bool insert = request.value ("insert", false);
-            const bool change = request.count ("samples") || request.count ("partials") || insert;
+            const bool batch = request.count ("recipe") != 0;
+            if (batch && (request.count ("insert") || request.count ("samples") || request.count ("partials")
+                || request.count ("morph") || ! request.count ("revision")))
+                return fail ("recipe requires a revision and cannot mix with individual edits", "BAD_ARGUMENT");
+            const bool change = batch || request.count ("samples") || request.count ("partials") || insert;
             const auto morph = request.value ("morph", std::string());
             if ((op != "get" && op != "preview" && op != "set")
                 || ((op == "get") != (! change && ! request.count ("morph")))
@@ -147,12 +152,28 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
                               {"cubic",style == WavetableComponent::kCubic}};
                 if (index < 0 && ! morph.empty() && ! change)
                 { error = "select a keyframe for a morph-only change"; return; }
+                std::vector<wave_design::Frame> prepared;
+                if (batch)
+                {
+                    error = wave_design::recipe (source, index, request.at ("recipe"), prepared, result);
+                    if (! error.empty()) return;
+                    data = prepared.front();
+                }
                 error = wave_design::spectrum (request, data, result);
                 if (op == "get") result["renderedFrames"] = renderedFrames (slot);
-                if (! error.empty() || op != "set") return;
+                if (! error.empty() || op != "set" || (batch && result.at ("changedKeys") == 0)) return;
 
                 error = editWave (processor, *creator, [&] {
-                    if (change)
+                    if (batch)
+                    {
+                        for (int i = 0; i < (int) prepared.size(); ++i)
+                        {
+                            auto* frame = source.getWaveFrame (index+i);
+                            std::copy (prepared[i].begin(), prepared[i].end(), frame->time_domain);
+                            frame->toFrequencyDomain();
+                        }
+                    }
+                    else if (change)
                     {
                         auto* key = insert ? static_cast<WaveSourceKeyframe*> (source.insertNewKeyframe (pos))
                                            : source.getKeyframe (index);

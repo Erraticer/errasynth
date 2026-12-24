@@ -12,6 +12,9 @@
 #include "ControlServer.h"
 #include "BridgeParameterEdit.h"
 #include "ControlServerInternal.h"
+#include "ControlParameterUnits.h"
+#include <set>
+#include <limits>
 #include "PluginProcessor.h"
 #include "ui/UiSettings.h"           // the editor preferences (settings command)
 
@@ -158,18 +161,24 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
         return reply (b, envelope);
     }
 
-    if (cmd == "setMany" || cmd == "setManyStrict")
+    // A separate verb makes preview fail closed even on older servers.
+    const bool preview = cmd == "previewParameters";
+    if (cmd == "setMany" || cmd == "setManyStrict" || preview)
     {
         Json applied = Json::object();
         Json appliedHz = Json::object();
         Json errors = Json::array();
 
         // A distinct command prevents an older server silently ignoring strict mode.
-        const bool strict = cmd == "setManyStrict";
+        const bool strict = preview || cmd == "setManyStrict";
+        if (request.count ("dryRun") || request.count ("dry_run"))
+            return fail ("use the previewParameters command for a dry run");
         if (strict && (! request.count ("values") || ! request["values"].is_object()
                        || request["values"].empty() || request.count ("pairs")))
-            return fail ("setManyStrict needs a nonempty values object only");
+            return fail (cmd + " needs a nonempty values object only");
         std::map<std::string, float> pending;
+        std::set<std::string> explicitRates;
+        Json proposed = Json::object();
 
         auto one = [&] (const juce::String& askedName, const Json& v)
         {
@@ -189,7 +198,28 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
             // and one malformed entry in a batch could write a 0 over a real
             // setting. Same three cases as cmd "set", so the two agree.
             float value = 0.0f;
-            if (v.is_number())
+            if (strict && v.is_object())
+            {
+                const auto* d = detailsFor (name);
+                const auto kind = d ? parameterUnit (name, *d) : ParamUnit::none;
+                double raw = 0;
+                if (! parsePhysical (kind, v, raw))
+                {
+                    errors.push_back ("invalid physical value for " + name
+                        + " (envelope: ms or s, free LFO/cutoff: hz, volume: db)");
+                    return;
+                }
+                // The engine stores floats. Allow an endpoint's unit round trip
+                // even if the double inverse differs by a fraction of one ULP.
+                if (std::abs (raw) > std::numeric_limits<float>::max())
+                {
+                    errors.push_back ("physical value out of range: " + name);
+                    return;
+                }
+                value = static_cast<float> (raw);
+                if (kind == ParamUnit::rate) explicitRates.insert (name);
+            }
+            else if (v.is_number())
                 value = v.get<float>();
             else if (v.is_string())
             {
@@ -226,6 +256,8 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
                 const double raw = v.is_number() ? v.get<double>() : value;
                 if (! d || ! std::isfinite (raw) || raw < d->min || raw > d->max)
                     errors.push_back ("unknown range or value out of range: " + name);
+                else if (d->value_scale == vital::ValueDetails::kIndexed && raw != std::round (raw))
+                    errors.push_back ("use an integer or known label: " + name);
                 else if (! pending.emplace (name, value).second)
                     errors.push_back ("duplicate control: " + name);
                 return;
@@ -272,7 +304,7 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
         else
             return fail ("setMany needs 'values' or 'pairs'");
 
-        if (strict && errors.empty())
+        if (strict && (errors.empty() || preview))
         {
             std::string failure;
             if (! onMessageThread ([&] {
@@ -284,9 +316,37 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
                     if (it == controls.end() || ! it->second)
                         errors.push_back ("unavailable control: " + kv.first);
                     else
-                        changes.push_back ({kv.first, it->second->value(), kv.second, 0});
+                    {
+                        if (explicitRates.count (kv.first))
+                        {
+                            const auto key = rateSyncKey (kv.first);
+                            const auto sync = controls.find (key);
+                            const auto next = pending.find (key);
+                            const bool free = next != pending.end() ? next->second == 0.0f
+                                : sync != controls.end() && sync->second && sync->second->value() == 0.0f;
+                            if (! free)
+                            {
+                                errors.push_back ("set " + key + "=0 in this batch to use Hz: " + kv.first);
+                                continue;
+                            }
+                        }
+                        const float before = it->second->value();
+                        if (preview)
+                        {
+                            Json diff {{"before", before}, {"after", kv.second}};
+                            const auto kind = parameterUnit (kv.first, *detailsFor (kv.first));
+                            if (kind != ParamUnit::none)
+                            {
+                                diff["beforePhysical"] = physicalValue (kind, before);
+                                diff["afterPhysical"] = physicalValue (kind, kv.second);
+                            }
+                            proposed[kv.first] = diff;
+                        }
+                        else
+                            changes.push_back ({kv.first, before, kv.second, 0});
+                    }
                 }
-                if (! errors.empty()) return;
+                if (preview || ! errors.empty()) return;
                 failure = editParameters (processor, changes,
                     [&] (const std::string& key, float value, float& out) {
                         return writeControl (processor, key, value, out);
@@ -301,6 +361,12 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
         Json b;
         b["applied"] = applied;
         if (! appliedHz.empty()) b["hz"] = appliedHz;
+        if (preview)
+        {
+            b["dryRun"] = true;
+            b["valid"] = errors.empty();
+            b["changes"] = proposed;
+        }
         if (! errors.empty()) b["errors"] = errors;
         return reply (b, envelope);
     }

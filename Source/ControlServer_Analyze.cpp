@@ -70,6 +70,8 @@
 #include "usermod/wasm_module_chain.h"
 #include "Audio/NoteReport.h"
 #include "Audio/AuditionWav.h"
+#include "Audio/PhraseRender.h"
+#include "BridgeParameterEdit.h"
 #include <mutex>
 
 using namespace errasynth_control;
@@ -95,10 +97,191 @@ namespace
         double lastUse = 0;
     };
     OfflineCache cache;
+
+   #if ! ERRA_FX_ONLY
+    // Build B as sparse changes to a captured instrument. Validate all
+    // preconditions before either render. This never visits the live editor.
+    struct PhraseTrial
+    {
+        Json changes = Json::object(), report;
+
+        std::string route (const Json& t, const erra::ControlSnapshot& state, bool single)
+        {
+            if (! t.is_object() || t.size() != 5 || ! t.count ("slot")
+                || ! t.at ("slot").is_number_integer() || t.at ("slot") < 1
+                || t.at ("slot") > (int) state.mods.size()
+                || ! t.count ("source") || ! t.count ("destination")
+                || ! t.count ("fromAmount") || ! t.at ("fromAmount").is_number()
+                || ! t.count ("amount") || ! t.at ("amount").is_number()
+                || ! wave_design::bounded (t.at ("amount"), -1, 1)
+                || ! wave_design::bounded (t.at ("fromAmount"), -1, 1))
+                return "expected slot, source, destination, fromAmount and amount (-1..1)";
+            const int slot = t.at ("slot").get<int>();
+            const auto& link = state.mods.at (slot - 1);
+            const auto prefix = "modulation_" + std::to_string (slot);
+            const auto key = prefix + "_amount";
+            if (link.at ("source") == "" || link.at ("source") != t.at ("source")
+                || link.at ("destination") != t.at ("destination") || ! state.controls.count (key)
+                || std::abs (state.controls.at (key).get<double>() - t.at ("fromAmount").get<double>()) > 1.e-6)
+                return "route changed, read the current modulation slots and amounts";
+            if (state.controls.value (prefix + "_bypass", 0.0) > .5)
+                return "route is bypassed, choose an active assignment";
+            if (changes.count (key)) return "duplicate modulation slot";
+            changes[key] = t.at ("amount");
+            Json shared = Json::array();
+            for (const auto& other : state.mods)
+                if (other.at ("source") == t.at ("source") && other.at ("destination") != t.at ("destination"))
+                    shared.push_back (other.at ("destination"));
+            if (single) report["sharedDestinations"] = shared;
+            else report["sharedBySlot"][std::to_string (slot)] = shared;
+            return {};
+        }
+
+        std::string prepare (const Json& spec, const erra::ControlSnapshot& state, bool single)
+        {
+            report = spec;
+            if (single) return route (spec, state, true);
+            if (! spec.is_object() || spec.empty()
+                || spec.size() != spec.count ("parameters") + spec.count ("routes"))
+                return "patchTrial expects parameters and/or routes";
+            if (spec.count ("parameters"))
+            {
+                const auto& list = spec.at ("parameters");
+                if (! list.is_array() || list.empty() || list.size() > 8)
+                    return "provide 1..8 parameter changes or omit parameters";
+                for (const auto& row : list)
+                {
+                    if (! row.is_object() || row.size() != 3 || ! row.count ("name") || ! row.at ("name").is_string()
+                        || ! row.count ("from") || ! row.at ("from").is_number()
+                        || ! row.count ("value") || ! row.at ("value").is_number())
+                        return "use canonical name, raw number from and raw number value";
+                    const auto name = row.at ("name").get<std::string>();
+                    if (! state.controls.count (name)) return "unknown parameter: " + name;
+                    if (changes.count (name)) return "duplicate parameter: " + name;
+                    const auto* d = detailsFor (name);
+                    // Explicitly exclude engine settings, switches, effect order,
+                    // the USER rack and direct modulation slot edits.
+                    bool allowed = false;
+                    for (const char* group : {"osc_", "filter_", "env_", "lfo_", "macro_control_",
+                            "chorus_", "compressor_", "delay_", "distortion_", "eq_", "flanger_",
+                            "frequency_shifter_", "phaser_", "reverb_"})
+                        if (name.rfind (group, 0) == 0) { allowed = true; break; }
+                    if (! allowed || ! d || d->value_scale == vital::ValueDetails::kIndexed)
+                        return "use continuous instrument or FX controls and edit depths via routes: " + name;
+                    const double from = row.at ("from").get<double>();
+                    const double to = row.at ("value").get<double>();
+                    if (! std::isfinite (from) || ! std::isfinite (to) || to < d->min || to > d->max)
+                        return "out of range: " + name;
+                    if (std::abs (state.controls.at (name).get<double>() - from) > 1.e-6)
+                        return "base value changed, read again: " + name;
+                    changes[name] = (float) to;
+                }
+            }
+            if (spec.count ("routes"))
+            {
+                const auto& routes = spec.at ("routes");
+                if (! routes.is_array() || routes.empty() || routes.size() > 4)
+                    return "provide 1..4 existing routes or omit routes";
+                for (const auto& t : routes)
+                    if (auto error = route (t, state, false); ! error.empty()) return error;
+            }
+            return {};
+        }
+    };
+   #endif
+}
+
+struct ControlServer::PhraseReference
+{
+    juce::AudioBuffer<float> audio;
+    Json timing;
+    std::string id;
+    double lufs = 0;
+    float peak = 0;
+};
+
+struct ControlServer::PendingPatch
+{
+    PatchReview info;
+    Json baseline, changes;
+    juce::AudioBuffer<float> a, b;
+    int rate = 0;
+    double expires = 0;
+    bool expired() const { return juce::Time::getMillisecondCounterHiRes() >= expires; }
+};
+
+bool ControlServer::readPatchReview (PatchReview& out)
+{
+    const juce::ScopedTryLock lock (patchCommandLock);
+    if (! lock.isLocked()) return false;
+    out = pendingPatch && ! pendingPatch->expired() ? pendingPatch->info : PatchReview{};
+    return true;
+}
+
+std::uint64_t ControlServer::listenPatchReview (const juce::String& id, bool alternative)
+{
+    const juce::ScopedTryLock lock (patchCommandLock);
+    if (! lock.isLocked() || ! pendingPatch || pendingPatch->expired() || pendingPatch->info.id != id)
+        return 0;
+    return processor.startWavePreview (alternative ? pendingPatch->b : pendingPatch->a, pendingPatch->rate);
+}
+
+juce::String ControlServer::resolvePatchReview (const juce::String& id, bool apply)
+{
+    // This is a native editor action only. Neither socket clients nor an AI
+    // tool can supply a confirmation flag or edit the saved set of changes.
+    if (! juce::MessageManager::existsAndIsCurrentThread()) return "Use the editor to review this change.";
+    const juce::ScopedTryLock lock (patchCommandLock);
+    if (! lock.isLocked()) return "Instrument busy. Try again.";
+    if (! pendingPatch || pendingPatch->expired() || pendingPatch->info.id != id)
+        return "This comparison is no longer available.";
+    if (! apply) { pendingPatch.reset(); return {}; }
+    if (processor.moduleEditBusy() || ! processor.audioPrepared() || processor.isSuspended())
+        return "Finish the current edit before applying.";
+    if (processor.hostClockAvailable() && processor.transportPlaying()) return "Stop host playback before applying.";
+    auto& engine = processor.engine();
+    const auto sources = erra_analysis::sourceIds (engine);
+    erra_analysis::AnalysisSnapshot::Tables buffers;
+    erra_analysis::AnalysisSnapshot current (buffers);
+    std::vector<ParameterChange> changes;
+    std::string failure;
+    {
+        const juce::ScopedTryLock callback (processor.getCallbackLock());
+        if (! callback.isLocked() || processor.isSuspended() || (processor.hostClockAvailable() && processor.transportPlaying()))
+            return "Instrument busy. Stop playback and try again.";
+        current.captureControls (engine);
+        if (pendingPatch->baseline != erra_analysis::auditionGuard (current, sources, engine.getPresetName(),
+                juce::roundToInt (processor.getSampleRate()), current.renderTempo (processor.uiBpm()).bpm))
+        {
+            pendingPatch.reset();
+            return "Sound changed. Request a fresh comparison.";
+        }
+        for (auto it = pendingPatch->changes.begin(); it != pendingPatch->changes.end(); ++it)
+        {
+            const auto before = current.controls.at (it.key()).get<float>();
+            const auto target = it.value().get<float>();
+            if (before != target) changes.push_back ({it.key(), before, target, 0});
+        }
+        if (changes.empty()) { pendingPatch.reset(); return "No changes to apply."; }
+        // Include host changes made before this comparison in the undo baseline.
+        processor.commitUndoPoint();
+        failure = editParameters (processor, changes, [&] (const std::string& key, float value, float& out) {
+            return writeControl (processor, key, value, out) && out == value;
+        });
+    }
+    pendingPatch.reset();
+    if (! failure.empty()) return juce::String (failure);
+    // Close the group now, before another click can join the settle timer.
+    processor.commitUndoPoint();
+    return {};
 }
 
 void ControlServer::expireOfflineEngine (bool closing)
 {
+    {
+        const juce::ScopedTryLock lock (patchCommandLock);
+        if (lock.isLocked() && pendingPatch && (closing || pendingPatch->expired())) pendingPatch.reset();
+    }
     std::unique_lock<std::mutex> lease (cache.mutex, std::try_to_lock);
     if (! lease || cache.owner.isEmpty()) return;
     if (closing ? cache.owner == instanceId()
@@ -112,6 +295,16 @@ juce::String ControlServer::handleAnalyze (const Json& request, const Json& enve
 
     if (cmd != "analyzeIsolated" && cmd != "analyze" && cmd != "render" && cmd != "export")
         return {};
+
+    const bool phrase = request.count ("phrase") != 0;
+    if (request.count ("offerPatch") && (! request.at ("offerPatch").is_boolean()
+        || ! request.count ("patchTrial") || ! phrase))
+        return fail ("offerPatch requires phrase and patchTrial", "BAD_ARGUMENT");
+    const bool offer = request.value ("offerPatch", false);
+    if (offer && pendingPatch && ! pendingPatch->expired())
+        return fail ("Review or discard the pending comparison on the AI page first", "PATCH_BUSY");
+    if ((phrase && cmd != "analyzeIsolated") || (! phrase && (request.count ("keepReference") || request.count ("comparePhrase") || request.count ("routeTrial") || request.count ("patchTrial"))))
+        return fail ("use analyzeIsolated with phrase", "BAD_ARGUMENT");
 
     // A `path` used to import a preset first, on the message thread. It is gone
     // on purpose: `preset load` already does that, one command per idea, and the
@@ -141,6 +334,12 @@ juce::String ControlServer::handleAnalyze (const Json& request, const Json& enve
             return fail ("isolated analysis measures the current instrument only");
         const bool audition = request.count ("candidates") != 0;
         const bool grid = request.count ("grid") != 0;
+        if (phrase && (grid || audition || request.count ("slot") || request.count ("seconds")
+            || request.count ("note") || request.count ("velocity")
+            || (request.count ("keepReference") && ! request.at ("keepReference").is_boolean())
+            || (request.count ("comparePhrase") && (! request.at ("comparePhrase").is_string()
+                || request.value ("keepReference", false)))))
+            return fail ("use phrase with optional wavDir and either keepReference or comparePhrase", "BAD_ARGUMENT");
         std::vector<std::pair<int, int>> playing;
         if (grid)
         {
@@ -191,7 +390,7 @@ juce::String ControlServer::handleAnalyze (const Json& request, const Json& enve
                         return fail ("unexpected candidate property", "BAD_ARGUMENT");
             }
         }
-        if (audition || grid)
+        if (audition || grid || phrase)
         {
             if (request.count ("wavDir"))
             {
@@ -214,7 +413,7 @@ juce::String ControlServer::handleAnalyze (const Json& request, const Json& enve
         double captureMs = 0;
         bool suspended = false, unavailable = false, missedCallback = false;
         auto capture = [&] {
-            if (audition) sources = erra_analysis::sourceIds (processor.engine());
+            if (audition || offer) sources = erra_analysis::sourceIds (processor.engine());
             const juce::ScopedTryLock guard (processor.getCallbackLock());
             if (! guard.isLocked()) { missedCallback = true; return; }
             if (processor.isSuspended()) { suspended = true; return; }
@@ -247,7 +446,7 @@ juce::String ControlServer::handleAnalyze (const Json& request, const Json& enve
             if (! unavailable)
             {
                 if (! lease.try_lock()) return fail ("offline renderer busy", "PATCH_BUSY");
-                if (audition || grid || cache.owner != instanceId()) cache.clear();
+                if (audition || grid || phrase || cache.owner != instanceId()) cache.clear();
                 cache.owner = instanceId();
                 cache.lastUse = now();
                 if (! onMessageThread (capture, juce::jmax (1, (int) (deadline - now()))))
@@ -274,6 +473,209 @@ juce::String ControlServer::handleAnalyze (const Json& request, const Json& enve
         const bool reused = cache.engine && cache.owner == instanceId() && cache.rate == rate;
         try
         {
+            if (phrase)
+            {
+                erra_analysis::PhrasePlan plan;
+                const auto reason = plan.prepare (request.at ("phrase"), rate, channels, bpm);
+                if (! reason.empty()) return fail (reason, "BAD_ARGUMENT");
+                const bool patch = request.count ("patchTrial") != 0;
+                const bool trial = patch || request.count ("routeTrial");
+                const auto* trialKey = patch ? "patchTrial" : "routeTrial";
+                const bool comparing = trial || request.count ("comparePhrase") != 0;
+                const bool keep = request.value ("keepReference", false);
+                auto ref = comparing ? phraseReference : nullptr;
+                if (! trial && comparing && (! ref || ref->id != request.at ("comparePhrase").get<std::string>()
+                    || ref->timing != plan.timing))
+                    return fail ("stale phrase reference or different notes, timing, tempo or sample format", "BAD_ARGUMENT");
+
+                auto render = [&] (juce::AudioBuffer<float>& buffer) {
+                    auto engine = std::make_unique<erra_analysis::OfflineEngine>();
+                    engine->getEngine()->setSampleRate (rate);
+                    engine->initEngine();
+                    state.apply (*engine);
+                    engine->getEngine()->setBpm ((float) plan.bpm);
+                    double clock = 0;
+                    const auto velocityMidi = plan.firstVelocity / 127.0f;
+                    if (! erra_analysis::renderNote (engine.get(), rate, juce::roundToInt (.5 * rate),
+                            channels, plan.firstNote, velocityMidi, clock, buffer)
+                        || ! erra_analysis::renderNote (engine.get(), rate, plan.frames, channels,
+                            plan.firstNote, velocityMidi, clock, buffer, &plan.events))
+                        return false;
+                    for (int ch = 0; ch < channels; ++ch)
+                        if (! std::all_of (buffer.getReadPointer (ch), buffer.getReadPointer (ch) + plan.frames,
+                                          [] (float s) { return std::isfinite (s); }))
+                            return false;
+                    return true;
+                };
+
+                // The reference and alternative share one immutable capture.
+                // No live set/restore cycle, no interaction with a retained A.
+                std::shared_ptr<PendingPatch> proposal;
+                Json trialReport;
+                if (trial)
+                {
+                    if (keep || request.count ("comparePhrase")
+                        || (patch && request.count ("routeTrial")))
+                        return fail ("choose one trial and omit reference options", "BAD_ARGUMENT");
+                    PhraseTrial candidate;
+                    if (auto error = candidate.prepare (request.at (trialKey), state, ! patch); ! error.empty())
+                        return fail (error, "BAD_ARGUMENT");
+                    if (offer)
+                    {
+                        if (plan.frames > 1440000)
+                            return fail ("use a shorter phrase for review (maximum 1440000 frames)", "BAD_ARGUMENT");
+                        proposal = std::make_shared<PendingPatch>();
+                        proposal->baseline = erra_analysis::auditionGuard (state, sources, name, rate, bpm);
+                        proposal->changes = candidate.changes;
+                        proposal->rate = rate;
+                        juce::StringArray rows;
+                        for (auto it = candidate.changes.begin(); it != candidate.changes.end(); ++it)
+                        {
+                            const auto before = state.controls.at (it.key()).get<float>();
+                            const auto after = it.value().get<float>();
+                            if (before == after) continue;
+                            auto label = juce::String (it.key());
+                            if (request.at ("patchTrial").count ("routes"))
+                                for (const auto& r : request.at ("patchTrial").at ("routes"))
+                                    if (it.key() == "modulation_" + std::to_string (r.at ("slot").get<int>()) + "_amount")
+                                        label = juce::String (r.at ("source").get<std::string>()) + " > "
+                                              + juce::String (r.at ("destination").get<std::string>());
+                            rows.add (label + "     " + juce::String (before, 6).trimCharactersAtEnd ("0").trimCharactersAtEnd (".")
+                                + "  >  " + juce::String (after, 6).trimCharactersAtEnd ("0").trimCharactersAtEnd ("."));
+                        }
+                        if (rows.isEmpty()) return fail ("no changed controls to review", "BAD_ARGUMENT");
+                        proposal->info.summary = (name.isEmpty() ? juce::String ("Current sound") : name)
+                            + "   /   " + juce::String (rows.size()) + (rows.size() == 1 ? " change" : " changes");
+                        proposal->info.details = rows.joinIntoString ("\n");
+                    }
+                    if (! state.sample) return fail ("sample snapshot unavailable");
+                    auto bank = std::make_unique<vital::Sample::Bank> (*state.sample);
+                    ref = std::make_shared<PhraseReference>();
+                    if (! render (ref->audio)) return fail ("reference cancelled or non-finite");
+                    ref->lufs = erra_analysis::phraseLoudness (ref->audio, rate);
+                    ref->peak = ref->audio.getMagnitude (0, plan.frames);
+                    trialReport = std::move (candidate.report);
+                    trialReport["applied"] = false;
+                    trialReport["referencePeak"] = ref->peak;
+                    state.sample = std::move (bank);
+                    for (auto it = candidate.changes.begin(); it != candidate.changes.end(); ++it)
+                        state.controls[it.key()] = it.value();
+                }
+                juce::AudioBuffer<float> audio;
+                if (! render (audio)) return fail ("phrase render cancelled or non-finite");
+                const auto peak = audio.getMagnitude (0, plan.frames);
+                const auto lufs = erra_analysis::phraseLoudness (audio, rate);
+                const auto ticket = juce::Uuid().toString();
+                const int tail = plan.frames - plan.lastOff;
+                const int endWindow = std::min (plan.frames, rate / 20);
+                Json result {{"renderer", "isolated"}, {"includesUserRack", false},
+                    {"excludedUserModules", excludedModules}, {"warmupDiscarded", true},
+                    {"preset", name.toStdString()}, {"instanceId", instanceId().toStdString()},
+                    {"phrase", request.at ("phrase")}, {"sampleRate", rate}, {"bpm", plan.bpm},
+                    {"frames", plan.frames}, {"tailFrames", tail}, {"fullPeak", peak},
+                    {"tailPeak", tail ? audio.getMagnitude (plan.lastOff, tail) : 0.0f},
+                    {"endPeak", audio.getMagnitude (plan.frames - endWindow, endWindow)},
+                    {"lufs", std::isfinite (lufs) ? Json (lufs) : Json (nullptr)}};
+                // Full-mix windows, including concurrent voices and effect tails.
+                // Do not attribute a peak to a particular oscillator or note.
+                auto sections = [&] (const juce::AudioBuffer<float>& mix) {
+                    Json rows = Json::array();
+                    for (int pos = 0; pos < plan.frames; pos += rate)
+                    {
+                        const int count = std::min (rate, plan.frames - pos);
+                        double sum = 0;
+                        for (int ch = 0; ch < channels; ++ch)
+                        {
+                            const double rms = mix.getRMSLevel (ch, pos, count);
+                            sum += rms * rms;
+                        }
+                        rows.push_back (Json {{"startFrame", pos}, {"frames", count},
+                            {"peak", mix.getMagnitude (pos, count)}, {"rms", std::sqrt (sum / channels)}});
+                    }
+                    return rows;
+                };
+                result["sections"] = sections (audio);
+                if (patch)
+                {
+                    trialReport["referenceSections"] = sections (ref->audio);
+                    trialReport["referenceTailPeak"] = tail ? ref->audio.getMagnitude (plan.lastOff, tail) : 0.0f;
+                    trialReport["referenceEndPeak"] = ref->audio.getMagnitude (plan.frames - endWindow, endWindow);
+                }
+                if (! std::isfinite (lufs))
+                    result["matchUnavailable"] = "below loudness gate or shorter than 400 ms";
+                if (comparing && ! std::isfinite (ref->lufs))
+                    result["matchUnavailable"] = "reference below loudness gate or shorter than 400 ms";
+
+                auto save = [&] (const char* key, const juce::AudioBuffer<float>& data) {
+                    const auto suffix = std::string (key) == "wav" ? "raw" : key;
+                    const auto file = directory.getChildFile ("ErraSynth-" + ticket + "-" + suffix + ".wav");
+                    if (! erra_analysis::writeAudition (file, data, rate)) return false;
+                    result[key] = file.getFullPathName().toStdString();
+                    return true;
+                };
+                const bool files = directory != juce::File();
+                if (trial)
+                {
+                    result[trialKey] = trialReport;
+                    if (files && ! save ("referenceWav", ref->audio)) return fail ("phrase reference WAV write failed");
+                }
+                if (files && ! save ("wav", audio)) return fail ("phrase WAV write failed");
+                if (comparing && ! result.count ("matchUnavailable"))
+                {
+                    // Only attenuate. Match to the quieter render, with at
+                    // least 2 dB sample-peak headroom. No limiting or resampling.
+                    const double target = std::min ({ref->lufs, lufs, -21.0,
+                        ref->lufs - 20.0 * std::log10 ((double) ref->peak) - 2.0,
+                        lufs - 20.0 * std::log10 ((double) peak) - 2.0});
+                    result["comparison"] = {{"referenceLufs", ref->lufs}, {"deltaLU", lufs - ref->lufs},
+                        {"targetLufs", target}, {"gainDbA", target - ref->lufs}, {"gainDbB", target - lufs}};
+                    if (files || proposal)
+                    {
+                        juce::AudioBuffer<float> a;
+                        if (proposal) a = std::move (ref->audio);
+                        else a.makeCopyOf (ref->audio);
+                        a.applyGain ((float) std::pow (10., (target-ref->lufs)/20.));
+                        audio.applyGain ((float) std::pow (10., (target-lufs)/20.));
+                        // Attenuation can move quiet blocks across the absolute
+                        // loudness gate. Verify the actual exported pair.
+                        const double measuredA = erra_analysis::phraseLoudness (a, rate);
+                        const double measuredB = erra_analysis::phraseLoudness (audio, rate);
+                        if (! std::isfinite (measuredA) || ! std::isfinite (measuredB)
+                            || std::abs (measuredA - measuredB) > .2)
+                            result["matchUnavailable"] = "post-gain loudness gate changed, raw WAV only";
+                        else
+                        {
+                            result["comparison"]["matchedDeltaLU"] = measuredB - measuredA;
+                            if (files && (! save ("matchedA", a) || ! save ("matchedB", audio)))
+                                return fail ("matched WAV write failed, earlier files may remain");
+                            if (proposal)
+                            {
+                                proposal->a = std::move (a);
+                                proposal->b = std::move (audio);
+                                proposal->expires = now() + 300000.;
+                                proposal->info.id = ticket;
+                                result["review"] = {{"id", ticket.toStdString()}, {"expiresSeconds", 300},
+                                    {"state", "pending"}, {"next", "Open AI and compare A and B. Only the user can apply B or discard."}};
+                                pendingPatch = std::move (proposal);
+                            }
+                        }
+                    }
+                }
+                if (offer && ! result.count ("review"))
+                    result["review"] = {{"state", "unavailable"}, {"reason", result.at ("matchUnavailable")}};
+                if (keep)
+                {
+                    auto stored = std::make_shared<PhraseReference>();
+                    stored->audio = std::move (audio);
+                    stored->timing = std::move (plan.timing);
+                    stored->id = ticket.toStdString();
+                    stored->lufs = lufs;
+                    stored->peak = peak;
+                    result["referenceId"] = stored->id;
+                    phraseReference = std::move (stored);
+                }
+                return reply (result, envelope);
+            }
             if (audition || grid)
             {
                 const auto& list = request.at (grid ? "grid" : "candidates");

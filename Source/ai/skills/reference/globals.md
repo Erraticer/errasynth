@@ -12,8 +12,8 @@ Controls without a range below use 0..1.
 
 ## Level, voicing, performance
 
-`volume` 0..7399.4404 - a linear gain, neither 0..1 nor dB, so list it before
-you try to lower it. `bypass`, `polyphony` 1..32, `legato`, `oversampling` 0..3,
+`volume` 0..7399.4404 - raw (80 + dB) squared. Read physical.db and write
+via set_many with {"values":{"volume":{"db":-6}}}. `bypass`, `polyphony` 1..32, `legato`, `oversampling` 0..3,
 `velocity_track` -1..1, `pitch_bend_range` 0..48, `pitch_wheel` -1..1,
 `mod_wheel`, `mpe_enabled`, `beats_per_minute` 0.3333333..5 - beats per second
 (BPM/60: 80 = 4/3, 120 = 2). Host tempo wins. Standalone analysis, grid,

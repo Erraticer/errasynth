@@ -54,9 +54,17 @@ spelling: `Bit Crush` is a label and `bitcrush` is not a name.
 
     osc_1_level       0..1            a level, not dB
     filter_1_cutoff   8..136          semitones, not Hz
-    env_1_attack      seconds
+    env_1_attack      raw fourth root of seconds, read physical.ms
+    lfo_1_frequency   raw log2(Hz), active only with lfo_1_sync=0
+    volume            raw (80 + dB) squared, read physical.db
     filter_1_drive    dB
     osc_1_tune        -1..1           where 1 means 100 cents
+
+Use set_many with {"dryRun":true,"values":{"env_1_attack":{"ms":3},
+"filter_1_cutoff":{"hz":900},"volume":{"db":-6}}}. Review changes and errors.
+Only a valid batch can be applied. Omit dryRun to apply. For a free-running
+LFO use {"values":{"lfo_1_sync":0,"lfo_1_frequency":{"hz":2}}}.
+For tempo sync read the sync and tempo labels instead.
 
 Names are snake_case throughout. When `set` answers `unknown control`, stop
 guessing and `list` a shorter prefix instead - the family on its own, osc_1_ or

@@ -39,7 +39,7 @@ captures the symptom before making another change.
 | too muddy, 糊 | low mids crowding | `eq_low_gain` or `eq_band_gain` down, and `reverb_pre_low_cutoff` up if a reverb is on | -3 to -6 dB, +12 | bands 1-3 down |
 | too dirty, 脏 | harmonics stacked on harmonics | `distortion_drive` down, or `distortion_mix` down | -6 dB, -0.2 | zcr down, bands 6-7 down |
 | no punch, 软 | attack too slow, or the crest is squashed | `env_1_attack` down | to about 0.01 s, from anything above 0.05 | attackMs down, crest up |
-| too quiet or too loud, 吵 | level, or a compressor that never engages | `volume` - a linear gain, not dB, so `list` it before guessing - or `compressor_low_upper_threshold` | steps of 20 percent, -6 dB | rmsDb |
+| too quiet or too loud, 吵 | level, or a compressor that never engages | `volume` - read physical.db and use set_many with a db object - or `compressor_low_upper_threshold` | small dB steps | rmsDb |
 | too dry, 干 | no space | `reverb_on`, then `reverb_dry_wet` up with `reverb_size` and `reverb_decay_time` set first | +0.15, +0.2 | sideToMidDb up, the tail lengthens |
 | washed out, far, 远 | too much space | `reverb_dry_wet` down, `reverb_pre_high_cutoff` down | -0.15, -12 | crest up, bands 4-5 down |
 | too narrow or too wide, 窄 | sides against mid | `reverb_stereo_width` runs 0..2, `chorus_spread` runs 0..1 | plus or minus 0.3 | sideToMidDb, correlation |

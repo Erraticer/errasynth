@@ -2929,7 +2929,9 @@ namespace serum_tables
         { "Env", "kParamHold", 0.0f },
         { "Env", "kParamRelease", 0.075f },
         { "Env", "kParamSustain", 1.0f },
-        { "Global", "kParamMasterVolume", 0.7f },
+        // Serum 2.0.16 omits this field at 50% on the master knob.
+        // The serialized value is the squared position.
+        { "Global", "kParamMasterVolume", 0.25f },
         { "LFO", "kParamRate", 6.25f },
         { "Macro", "kParamValue", 0.0f },
         { "Oscillator", "kParamDetune", 0.2f },
@@ -2939,7 +2941,7 @@ namespace serum_tables
         { "Oscillator", "kParamPan", 0.0f },
         { "Oscillator", "kParamSemi", 0.0f },
         { "Oscillator", "kParamUnison", 1.0f },
-        { "Oscillator", "kParamVolume", 0.75f },
+        { "Oscillator", "kParamVolume", 0.5625f },
         { "VoiceFilter", "kParamDrive", 0.0f },
         { "VoiceFilter", "kParamFreq", 1.0f },
         { "VoiceFilter", "kParamLevelOut", 1.0f },
@@ -3123,10 +3125,13 @@ namespace serum_tables
         { "FXComp", "kParamGain2", 0.0f },
         { "FXComp", "kParamMakeup", 1.0f },
         { "FXComp", "kParamMultiband", 0.0f },
-        { "FXComp", "kParamRatio", 2.0f },
+        // Default gain reduction matches an explicit 4:1 in both modes.
+        { "FXComp", "kParamRatio", 4.0f },
+        { "FXComp", "kParamLevelOut", 0.5f },
         { "FXComp", "kParamRatioBelow", 0.0f },
         { "FXComp", "kParamRelease", 100.0f },
-        { "FXComp", "kParamThresh", 0.25f },
+        // Both single and multiband serialize 0.25 explicitly and omit 0.5.
+        { "FXComp", "kParamThresh", 0.5f },
         { "FXComp", "kParamThreshUD0", 100.0f },
         { "FXComp", "kParamThreshUD1", 100.0f },
         { "FXComp", "kParamThreshUD2", 100.0f },

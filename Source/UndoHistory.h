@@ -1,6 +1,8 @@
 #pragma once
 
+#include "Audio/UndoSample.h"
 #include <deque>
+#include <set>
 #include <juce_core/juce_core.h>
 
 // ================= undo history =================
@@ -13,24 +15,9 @@
 // a diff drawn from setControlValue() could not restore them. Serum 2 does the
 // same thing for the same reason - it will undo a preset switch back to the
 // exact "modified" star (measured, see docs), which is a UI flag, not a
-// parameter. The snapshot is therefore the same three strings the project blob
-// already carries:
-//
-//   engine  - vital->stateToString(): every parameter, the modulation matrix,
-//             the LFO/envelope settings, the wavetable references and the
-//             inline sample data.
-//   modules - userModulesToJson(): rack order, slot, module path, knob values.
-//   pattern - the piano roll's NotePattern.
-//
-// The fourth segment of the project blob (the AI session id) is deliberately
-// absent: undoing a knob must not switch the user's conversation out from
-// under them.
-//
-// Cost, measured on the real preset library rather than guessed: a plain patch
-// is ~57 KB once the inline sample data is set aside, and 854 scalar
-// parameters are only 3.3 KB of that. The 172 KB / 1.5 MB figures belong to
-// patches carrying sample audio, so the byte budget below is what keeps a
-// sample-heavy patch from eating the whole stack.
+// parameter. Undo keeps the control document, rack and pattern, plus a
+// shared sample snapshot. Host state and presets remain self-contained.
+// A conversation ID belongs to the project, never to an undo step.
 //
 // Rebase semantics: the stack is linear with a cursor, so undo/redo is a move
 // along it and a new edit at an older position drops the redo branch. That is
@@ -45,24 +32,23 @@ struct Snapshot
     juce::String engine;
     juce::String modules;
     juce::String pattern;
+    std::shared_ptr<const SampleState> sample;
 
     bool operator== (const Snapshot& other) const
     {
-        return engine == other.engine
+        return sample == other.sample && engine == other.engine
             && modules == other.modules
             && pattern == other.pattern;
     }
 
     bool operator!= (const Snapshot& other) const { return ! operator== (other); }
 
-    // String::length(), not getNumBytesAsUTF8(): these three are JSON and
-    // numbers, so the two agree, and the budget is a guard rail rather than an
-    // accounting ledger.
+    // Sample storage is charged once across all entries by History.
     juce::int64 byteSize() const
     {
-        return (juce::int64) engine.length()
-             + (juce::int64) modules.length()
-             + (juce::int64) pattern.length();
+        return (juce::int64) engine.getNumBytesAsUTF8()
+             + (juce::int64) modules.getNumBytesAsUTF8()
+             + (juce::int64) pattern.getNumBytesAsUTF8();
     }
 };
 
@@ -148,6 +134,7 @@ public:
         bytes_ -= states_[cursor_].byteSize();
         bytes_ += state.byteSize();
         states_[cursor_] = state;
+        trim();
         return true;
     }
     // Move the cursor and hand back the state to apply. nullptr when there is
@@ -184,15 +171,36 @@ private:
         cursor_ = states_.size() - 1;
     }
 
+    // At most 64 entries. Count unique metadata and PCM by ownership
+    // identity so deleting a branch never subtracts a still-shared asset.
+    juce::int64 retainedBytes() const
+    {
+        std::set<const SampleState*> banks;
+        std::set<const Clip*> clips;
+        auto total = bytes_;
+        for (const auto& state : states_)
+        {
+            if (! state.sample || ! banks.insert (state.sample.get()).second) continue;
+            total += (juce::int64) state.sample->metadataBytes();
+            for (const auto& clip : state.sample->clips)
+                if (clip && clips.insert (clip.get()).second) total += (juce::int64) clip->bytes();
+        }
+        return total;
+    }
+
     // Drop the oldest entries when the budget is exceeded. Never drops the
     // entry the cursor is on: a snapshot over budget is still better than a
     // stack that has forgotten where the user actually is.
     void trim()
     {
-        while ((int) states_.size() > kMaxSteps || bytes_ > kMaxBytes)
+        while (states_.size() > 1 && ((int) states_.size() > kMaxSteps || retainedBytes() > kMaxBytes))
         {
-            if (cursor_ == 0 || states_.size() <= 1)
-                break;
+            if (cursor_ == 0)
+            {
+                bytes_ -= states_.back().byteSize();
+                states_.pop_back();
+                continue;
+            }
             bytes_ -= states_.front().byteSize();
             states_.pop_front();
             --cursor_;

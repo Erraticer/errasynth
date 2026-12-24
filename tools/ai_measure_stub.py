@@ -44,9 +44,25 @@ if os.environ.get("STUB_MODE") == "hold":
 
 if os.environ.get("STUB_MODE") == "curves":
     CALLS[:0] = [("load_skill", {"name": name}) for name in ("refine", "shape_with_fx")]
+    CALLS.extend([
+        ("set_many", {"dryRun": True, "values": {"env_1_attack": {"ms": 3}, "volume": {"db": -12}}}),
+        ("set_many", {"values": {"volume": {"db": -12}, "filter_1_cutof": 42}}),
+        ("set_many", {"dryRun": True, "values": {"volume": {"db": -12}}}),
+        ("set_many", {"values": {"volume": {"db": -12}}}),
+    ])
     # Exercise the actual AI page dispatcher after the filter measurements.
     shape = {"lfo": 8, "smooth": True, "points": [[0, 0], [.4, 0], [.5, 1, 2], [1, 0]]}
     CALLS.extend([
+        ("measure", {"phrase": {"notes": [{"note": 36, "start": 0, "length": .5, "velocity": 100}],
+                               "tailSeconds": .5}, "keepReference": True}),
+        ("mod_connect", {"source": "lfo_7", "destination": "filter_1_cutoff", "amount": .25}),
+        ("measure", {"phrase": {"notes": [{"note": 36, "start": 0, "length": .5, "velocity": 100}]},
+                     "routeTrial": {"slot": 1, "source": "lfo_7", "destination": "filter_1_cutoff",
+                                    "fromAmount": .25, "amount": .1}}),
+        ("measure", {"phrase": {"notes": [{"note": 36, "start": 0, "length": .5, "velocity": 100}]},
+                     "offerPatch": True, "patchTrial": {"parameters": [{"name": "filter_1_cutoff", "from": 40, "value": 52}],
+                                    "routes": [{"slot": 1, "source": "lfo_7", "destination": "filter_1_cutoff",
+                                                "fromAmount": .25, "amount": .1}]}}),
         ("lfo_shape", {"lfo": 8}),
         ("lfo_shape", dict(shape, op="preview")),
         ("lfo_shape", {"lfo": 8}),

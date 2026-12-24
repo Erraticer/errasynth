@@ -39,6 +39,53 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
 {
     const std::string cmd = request.value ("cmd", std::string());
 
+    // Both path-based and library imports acknowledge the same commit.
+    // Never block the message thread waiting for its own completion.
+    auto loadOne = [this, &envelope] (const juce::File& file, auto report) -> juce::String
+    {
+        if (! juce::MessageManager::existsAndIsCurrentThread() && processor.canQueueSerum2 (file))
+        {
+            struct Pending
+            {
+                juce::WaitableEvent done;
+                Json result;
+                std::shared_ptr<std::atomic<bool>> claim = std::make_shared<std::atomic<bool>> (false);
+            };
+            auto pending = std::make_shared<Pending>();
+            if (! onMessageThread ([this, file, pending, report]
+            {
+                processor.requestSerum2 (file, [pending, report] (bool ok, bool cancelled)
+                {
+                    try
+                    {
+                        if (! cancelled) pending->result = report (ok);
+                    }
+                    catch (...) {}
+                    pending->done.signal();
+                }, pending->claim);
+            }, 30000)) return fail ("could not queue preset import");
+
+            auto* thread = juce::Thread::getCurrentThread();
+            const auto deadline = juce::Time::getMillisecondCounterHiRes() + 30000;
+            while (! pending->done.wait (10))
+            {
+                if ((thread && thread->threadShouldExit()) || juce::Time::getMillisecondCounterHiRes() >= deadline)
+                {
+                    if (! pending->claim->exchange (true)) return fail ("preset import cancelled or timed out");
+                    pending->done.wait(); // message thread already claimed the commit
+                    break;
+                }
+            }
+            if (pending->result.is_null()) return fail ("preset import superseded or cancelled");
+            return reply (pending->result, envelope);
+        }
+
+        Json result;
+        if (! onMessageThread ([&] { result = report (processor.importPreset (file)); }, 30000))
+            return fail ("preset import failed or timed out");
+        return reply (result, envelope);
+    };
+
     // ---- preset ----
     if (cmd == "import")
     {
@@ -50,34 +97,27 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
         if (! file.existsAsFile())
             return fail ("no such file: " + path);
 
-        // Swap the engine's tables on the message thread. Doing it here on the
-        // socket thread meant a preset load could replace - and free - a
-        // wavetable while the editor's 20 Hz poll was reading the old one, which
-        // is a use-after-free and takes the whole plugin down. The editor polls
-        // from the message thread, so running the load there serialises them.
-        bool okImport = false;
+        // Read the report in the same message-thread turn as publication.
+        // Another connection may start an import immediately afterwards.
+        auto report = [this, file] (bool okImport)
         {
-            if (! onMessageThread ([this, &file, &okImport]
+            Json b;
+            b["imported"] = okImport;
+            b["file"] = file.getFileName().toStdString();
+            b["message"] = processor.lastImportMessage.toStdString();
+            b["notes"] = stringArrayJson (processor.lastImportNotes);
+            b["dropped"] = stringArrayJson (processor.lastImportDropped);
+            b["missing"] = stringArrayJson (processor.lastImportMissing);
+            b["ambiguous"] = stringArrayJson (processor.lastImportAmbiguous);
+            if (! okImport)
             {
-                okImport = processor.importPreset (file);
-            }, 30000))
-                return fail ("preset import failed or timed out");
-        }
+                b["ok"] = false;
+                b["error"] = b["message"];
+            }
+            return b;
+        };
 
-        Json b;
-        b["imported"] = okImport;
-        b["file"] = file.getFileName().toStdString();
-        b["message"] = processor.lastImportMessage.toStdString();
-        b["notes"] = stringArrayJson (processor.lastImportNotes);
-        b["dropped"] = stringArrayJson (processor.lastImportDropped);
-        b["missing"] = stringArrayJson (processor.lastImportMissing);
-        b["ambiguous"] = stringArrayJson (processor.lastImportAmbiguous);
-        if (! okImport)
-        {
-            b["ok"] = false;
-            b["error"] = b["message"];
-        }
-        return reply (b, envelope);
+        return loadOne (file, report);
     }
 
     // The export side of "import": write the live state out in whichever
@@ -96,6 +136,8 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
         // file is refused unless the caller said to replace it. The refusal
         // names the file, which is the whole of what a second attempt needs.
         const bool snapshot = cmd == "saveSnapshot";
+        if (request.count ("nameFromFile") && (! snapshot || ! request.at ("nameFromFile").is_boolean()))
+            return fail ("nameFromFile is a boolean for saveSnapshot only", "BAD_ARGUMENT");
         if (snapshot && (request.count ("overwrite") || request.count ("note")
                          || request.count ("author") || request.count ("style")
                          || ! juce::File (path).hasFileExtension ("errasynth")))
@@ -192,8 +234,14 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
 
         if (snapshot)
         {
+            const bool named = request.value ("nameFromFile", false);
+            const auto copyName = named ? file.getFileNameWithoutExtension() : juce::String();
+            if (named && copyName.trim().isEmpty()) return fail ("empty draft name", "BAD_ARGUMENT");
             juce::String state;
-            if (! onMessageThread ([&] { juce::String unused; state = processor.engine().stateToStringForFile ({}, unused); }, 30000)
+            if (! onMessageThread ([&] {
+                    juce::String unused;
+                    state = processor.engine().stateToStringForFile ({}, unused, copyName);
+                }, 30000)
                 || state.isEmpty())
                 return fail ("snapshot capture failed or timed out");
 
@@ -206,8 +254,9 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
                                                file.getFullPathName().toWideCharPointer(), ec);
             if (ec) return fail ("snapshot needs a new file on a volume supporting hard links");
             ErraSynthAudioProcessor::invalidatePresetLibraryCache();
-            return reply (Json{{"saved", true}, {"snapshot", true},
-                               {"file", file.getFullPathName().toStdString()}}, envelope);
+            Json result{{"saved", true}, {"snapshot", true}, {"file", file.getFullPathName().toStdString()}};
+            if (named) result["presetName"] = copyName.toStdString();
+            return reply (result, envelope);
         }
 
         bool okSave = false;
@@ -678,26 +727,18 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
                     return fail (unknownName ("no such preset", bare, pool));
                 }
 
-                // Same message-thread hop as cmd "import": the load must not
-                // swap wavetables under the editor's poll thread.
-                bool okImport = false;
+                return loadOne (file, [this, file, matchedLibrary] (bool okImport)
                 {
-                    if (! onMessageThread ([this, &file, &okImport]
-                    {
-                        okImport = processor.importPreset (file);
-                    }, 30000))
-                        return fail ("preset load failed or timed out");
-                }
-
-                Json b;
-                b["loaded"] = okImport;
-                b["preset"] = processor.engine().getPresetName().toStdString();
-                b["file"] = file.getFullPathName().toStdString();
-                if (matchedLibrary.isNotEmpty())
-                    b["library"] = matchedLibrary.toStdString();
-                b["message"] = processor.lastImportMessage.toStdString();
-                if (! okImport) b["ok"] = false;
-                return reply (b, envelope);
+                    Json b;
+                    b["loaded"] = okImport;
+                    b["preset"] = processor.engine().getPresetName().toStdString();
+                    b["file"] = file.getFullPathName().toStdString();
+                    if (matchedLibrary.isNotEmpty())
+                        b["library"] = matchedLibrary.toStdString();
+                    b["message"] = processor.lastImportMessage.toStdString();
+                    if (! okImport) b["ok"] = false;
+                    return b;
+                });
             }
 
             if (action == "scan")

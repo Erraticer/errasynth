@@ -56,6 +56,7 @@ COVERAGE = {
     "readout":     (["readout"], ["readout"]),
     "set":         (["set_parameter"], ["set"]),
     "setMany":     (["set_parameters"], ["setmany"]),
+    "previewParameters": (["set_parameters"], ["setmany"]),
     "setManyStrict": (["set_parameters"], ["setmany"]),
     "modules": (["modules"], ["modules"]),
     "performance": (["performance"], ["performance"]),
@@ -96,6 +97,7 @@ NOT_EXPOSED = {
 
 # Names that exist on a surface without mapping to a wire command of their own.
 MCP_ONLY = {
+    "draft_preset": "Bridge-owned private instrument reusing existing sound handlers",
     "list_instances": "discovery, served from the instance cards, not from a command",
 }
 CLI_ONLY = {

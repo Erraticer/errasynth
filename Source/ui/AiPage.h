@@ -24,6 +24,7 @@
 #include "UiSettings.h"
 #include "ProviderFields.h"
 #include "WaveCompareSession.h"
+#include "PatchReviewBar.h"
 
 #include <array>
 #include <atomic>
@@ -3145,6 +3146,8 @@ public:
         // about what you are typing. It asks twice: the conversation is kept on
         // disk, so nothing is destroyed, but the transcript on screen is the only
         // record of where you were in it.
+        addChildComponent (review_);
+        review_.onLayout = [this] { resized(); };
         addChildComponent (waves_.view);
         waves_.view.onHeightChanged = [this]
         {
@@ -3280,7 +3283,7 @@ public:
 
     void visibilityChanged() override
     {
-        if (! isShowing()) waves_.stopListening();
+        if (! isShowing()) { waves_.stopListening(); review_.stop(); }
     }
 
     ~AiPage() override
@@ -3303,6 +3306,7 @@ public:
         //   3. only then wait.
         ERRA_TRACE ("  ~AiPage enter");
         stopTimer();
+        review_.stop();
         waves_.view.onHeightChanged = nullptr;
         waves_.close();
         waveOrigin_.reset();
@@ -3451,7 +3455,7 @@ public:
             external_ = std::make_unique<AgentPanel> (&server_);
             addChildComponent (*external_);
         }
-        external_->setBounds (getLocalBounds());
+        external_->setBounds (getLocalBounds().withTrimmedTop (review_.heightNeeded()));
         external_->setVisible (true);
         external_->toFront (true);
     }
@@ -4228,14 +4232,16 @@ public:
 
     void resized() override
     {
-        auto r = getLocalBounds().reduced (osui::metrics::kPageEdgeX);
+        auto area = getLocalBounds();
+        review_.setBounds (area.removeFromTop (review_.heightNeeded()));
+        auto r = area.reduced (osui::metrics::kPageEdgeX);
 
        #if JUCE_WINDOWS
         auto routes = r.removeFromTop (34);
         inside_.setBounds (routes.removeFromLeft (routes.getWidth() / 2).reduced (3, 0));
         outside_.setBounds (routes.reduced (3, 0));
         r.removeFromTop (8);
-        if (external_) external_->setBounds (getLocalBounds());
+        if (external_) external_->setBounds (area);
        #endif
 
         // The block is seven rows tall open and one folded, and foldT_ decides
@@ -4611,9 +4617,12 @@ private:
                          { "value", pNum ("target value") },
                          { "label", pStr ("enum label alternative") } },
                   Json { "name" }),
-            tool ("set_many", "Write several controls at once (name -> value).",
+            tool ("set_many", "Validate all, then write one undo group. dryRun=true previews only. "
+                  "Use raw numbers, enum labels or unit objects: env_1_attack {ms:3}, "
+                  "lfo_1_frequency {hz:2} with lfo_1_sync=0, filter_1_cutoff {hz:900}, volume {db:-6}.",
                   Json { { "values", { { "type", "object" },
-                                       { "description", "map of parameter name to number" } } } },
+                                       { "description", "map of parameter name to value" } } },
+                         { "dryRun", { { "type", "boolean" }, { "default", false } } } },
                   Json { "values" }),
             tool ("reset", "Return controls to their default.",
                   Json { { "name", pStr ("one parameter") }, { "prefix", pStr ("or a prefix") } }),
@@ -4724,7 +4733,17 @@ private:
                              "note's fault. The render pauses the audio briefly, so "
                              "measure once per idea, and compare fingerprints to tell "
                              "'nothing moved' from 'moved a little'.",
-                  Json { { "note", pNum ("midi note to measure, default 60") },
+                  Json { { "phrase", { { "type", "object" },
+                                { "description", "Isolated instrument only. Instead of note/seconds/velocity use notes array of {note,velocity (1..127),start,length}, units seconds or beats, optional bpm and tailSeconds. 30s total. Built-in FX only." } } },
+                         { "offerPatch", { { "type", "boolean" }, { "description",
+                             "With phrase + patchTrial only. Offer matched A/B on the AI page. Wait for the user and do not write the proposed edits." } } },
+                         { "patchTrial", { { "type", "object" },
+                                { "description", "With phrase only. Compare current A with coordinated B without writing. Optional parameters array of 1..8 {name,from,value} with exact raw continuous knob values. Optional routes array of 1..4 {slot,source,destination,fromAmount,amount} for existing active slots. Supply at least one array. No routeTrial or reference options. Read current values and mod_list first." } } },
+                         { "routeTrial", { { "type", "object" },
+                                { "description", "With phrase only. Compare current vs one modulation depth without live edits. Copy slot, source, destination, fromAmount from mod_list, add amount -1..1. No reference options." } } },
+                         { "keepReference", { { "type", "boolean" }, { "description", "Keep this phrase as A. Replaces previous A." } } },
+                         { "comparePhrase", pStr ("Prior referenceId. Repeat identical phrase for loudness delta, not quality.") },
+                         { "note", pNum ("midi note to measure, default 60") },
                          { "seconds", pNum ("how much to render, 0.05 to 30, default 2 - shorter is noisier") },
                          { "velocity", pNum ("0 to 1, default 0.8") } }),
             // The two reads that answer "why is this control not what I set" and
@@ -5657,7 +5676,9 @@ private:
             // or append more calls in the same round after a proposal.
             const bool blocked = turnWaves_.has_value()
                 || (waveTurn_ ? ! WaveProposal::allowedTool (name) : name == "wave_compare");
-            const bool writes = ! blocked && name != "wave_compare" && ! readCurve
+            const bool previewBatch = name == "set_many" && args.is_object()
+                && args.count ("dryRun") && args.at ("dryRun") == true;
+            const bool writes = ! blocked && name != "wave_compare" && ! readCurve && ! previewBatch
                                 && name != "generate_sample" && osai::toolMutates (name);
             if (writes) prepareWrite();
 
@@ -5801,6 +5822,14 @@ private:
             if (hasKey (result, "pinned") && result["pinned"].is_object())
                 s << " (some sections keep their own)";
             return s;
+        }
+        if (tool == "set_many" && hasKey (result, "applied") && result["applied"].is_object())
+        {
+            if (hasKey (result, "errors") && ! result["errors"].empty())
+                return "未写入 · 请检查参数";
+            if (result.value ("dryRun", false))
+                return "仅预览 · " + juce::String ((int) result.at ("changes").size()) + " 项参数";
+            return "已写入 " + juce::String ((int) result["applied"].size()) + " 项参数";
         }
         if (hasKey (result, "applied"))
         {
@@ -5960,7 +5989,11 @@ private:
         }
         else if (name == "set_many")
         {
-            req = { { "cmd", "setMany" }, { "values", args["values"] } };
+            if (! args.is_object() || ! args.count ("values") || args.size() != 1 + args.count ("dryRun")
+                || (args.count ("dryRun") && ! args.at ("dryRun").is_boolean()))
+                throw std::runtime_error ("set_many takes values and optional boolean dryRun");
+            req = { { "cmd", args.value ("dryRun", false) ? "previewParameters" : "setManyStrict" },
+                    { "values", args.at ("values") } };
         }
         else if (name == "reset")
         {
@@ -6098,7 +6131,9 @@ private:
             // Same reasoning as note_on's: read the numbers through the
             // protocol layer so a model writing "60" costs nothing and a
             // missing value is refused in words.
-            req = { { "cmd", "analyze" } };
+            req = { { "cmd", opt ("phrase") ? "analyzeIsolated" : "analyze" } };
+            for (const auto* key : {"phrase", "keepReference", "comparePhrase", "routeTrial", "patchTrial", "offerPatch"})
+                if (opt (key)) req[key] = args.at (key);
             if (opt ("note"))
                 req["note"] = osai::requireNumberArg (args, "note", "measure");
             if (opt ("seconds"))
@@ -7334,6 +7369,7 @@ private:
 
     void timerCallback() override
     {
+        review_.tick();
         // The CLEAR button's arming window, counted down here because this timer
         // is already running - a second timer for one button would be a thread
         // spent on a stopwatch.
@@ -7463,6 +7499,7 @@ private:
     ErraSynthAudioProcessor& processor_;
     ControlServer& server_;
     WaveCompareSession waves_ { processor_, server_ };
+    PatchReviewBar review_ { processor_, server_ };
     juce::TextButton waveExample_ { "本地对比" };
     bool waveTurn_ = false; // fixed before the chat worker starts
     std::optional<WaveProposal> turnWaves_; // worker -> message thread on exit

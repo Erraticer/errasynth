@@ -85,10 +85,11 @@ import traceback
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import errasynth_client as osx  # noqa: E402
+import agent_draft as draft  # noqa: E402
 import agent_feedback as feedback  # noqa: E402
 
 SERVER_NAME = "errasynth"
-SERVER_VERSION = "1.12.0"
+SERVER_VERSION = "1.13.0"
 
 # Most recent first; we echo back whatever the client asks for when we know it.
 SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"]
@@ -541,7 +542,7 @@ def _first_patch(client, hello):
     patch = {"target": "port:%d" % client.port, "preset": hello.get("preset"),
              "capabilities": {k: bool(caps.get(k)) for k in (
                  "saveSnapshot", "wavetableStatus", "wavetableSearch", "waveRank",
-                 "waveFrame", "waveFrameEndpoint", "frameBlend", "harmonics", "waveAudition", "lfoShape", "lfoShapes", "strictBatch", "isolatedAnalysis", "noteGrid", "callbackMeter", "moduleRack", "moduleMeasure")}}
+                 "waveFrame", "waveFrameEndpoint", "frameBlend", "harmonics", "waveAudition", "lfoShape", "lfoShapes", "strictBatch", "parameterPreview", "physicalUnits", "isolatedAnalysis", "noteGrid", "phraseRender", "routeTrial", "patchTrial", "offerPatch", "waveRecipe", "callbackMeter", "moduleRack", "moduleMeasure")}}
     patch["pluginKind"] = hello.get("pluginKind")
     for key in ("oscillators", "effectChain"):
         if key in caps:
@@ -567,12 +568,24 @@ def _first_patch(client, hello):
         steps.append("wavetable search rank=bright|dark|moving, then load by returned path into oscillator 1..3.")
     if caps.get("waveFrame"):
         steps.append("wave_frame get then preview. Use returned revision for set and read back.")
+    if caps.get("parameterPreview"):
+        steps.append("Preview set_parameters with dryRun=true. Check valid and changes before strict=true.")
     if caps.get("strictBatch"):
         steps.append("set_parameters strict=true validates the entire batch before writing.")
     else:
         steps.append("Legacy parameter batches can partially apply. Read back before retrying.")
     steps.append("analyze_preset isolated=true repeats=3 excludes the user rack. Add trackChanges=true for edit diffs. Pass the intact report as compareTo after editing." if caps.get("isolatedAnalysis")
                  else "Read settings first. Offline analysis may interrupt playback.")
+    if caps.get("waveRecipe"):
+        steps.append("wave_frame recipe previews a key range. Use revision and verify before set.")
+    if caps.get("offerPatch"):
+        steps.append("With analyze_preset phrase + patchTrial, set offerPatch=true to offer A/B review on the AI page. Wait for the user. Do not apply separately.")
+    if caps.get("patchTrial"):
+        steps.append("Use analyze_preset phrase + patchTrial for linked knob and route changes without live edits.")
+    if caps.get("routeTrial"):
+        steps.append("analyze_preset phrase + routeTrial compares a single depth without live edits.")
+    if caps.get("phraseRender"):
+        steps.append("analyze_preset phrase={notes:[...]} renders continuous notes and tails. Optional wavDir, keepReference then comparePhrase.")
     if caps.get("noteGrid"):
         steps.append("For keyboard coverage use analyze_preset grid={} (15 isolated single notes).")
     if caps.get("callbackMeter"):
@@ -591,6 +604,10 @@ def _read_examples(caps):
     if caps.get("waveAudition"):
         examples["audition"] = {"tool": "wavetable", "stdin": {
             "action": "audition", "oscillator": 1, "candidates": [{"harmonics": [1]}]}}
+    if caps.get("phraseRender"):
+        examples["phrase"] = {"tool": "analyze_preset", "stdin": {"phrase": {"units": "beats", "bpm": 120,
+            "notes": [{"note": 36, "start": 0, "length": .25, "velocity": 100},
+                      {"note": 36, "start": .5, "length": 1, "velocity": 90}], "tailSeconds": .5}}}
     if caps.get("noteGrid"):
         examples["keyboard"] = {"tool": "analyze_preset", "stdin": {"grid": {}}}
     return examples
@@ -619,8 +636,8 @@ def _discovery(cli=False, minimal=False):
         card = {"pluginKind": hello.get("pluginKind"), "port": item.port, "pid": item.pid, "preset": hello.get("preset", ""),
                 "version": hello.get("version", ""), "instanceId": hello.get("instanceId"),
                 "capabilities": {k: bool(hello.get("capabilities", {}).get(k))
-                                 for k in ("strictBatch", "callbackMeter", "moduleRack", "moduleMeasure", "waveRank", "waveFrame", "waveFrameEndpoint", "frameBlend",
-                                           "waveAudition", "noteGrid", "saveSnapshot")},
+                                 for k in ("strictBatch", "parameterPreview", "physicalUnits", "callbackMeter", "moduleRack", "moduleMeasure", "waveRank", "waveFrame", "waveFrameEndpoint", "frameBlend",
+                                           "waveAudition", "noteGrid", "phraseRender", "routeTrial", "patchTrial", "offerPatch", "waveRecipe", "saveSnapshot")},
                 "target": "port:%d" % item.port}
         if hello.get("code") == "TOO_MANY_CLIENTS":
             card["busy"] = True
@@ -636,7 +653,11 @@ def _discovery(cli=False, minimal=False):
                 pass
         for card in cards:
             card["current"] = card["port"] == current
-    if not cards:
+    if draft.worker_path():
+        result["offlineDraft"] = draft_guide(cli)
+    if not cards and "offlineDraft" in result:
+        result.update(state="no_instance", next="Use offlineDraft for a new sound. Open the intended project for live edits.")
+    elif not cards:
         result.update(state="no_instance", next="Open ErraSynth standalone or load the instrument in your DAW, then retry discovery. If already open, check External Agent in AI.")
     elif len(cards) > 1:
         result.update(state="choose", next="Match the requested target. A user-specified PID must match exactly one instance. If shared or ambiguous, confirm the port. Never select by recency.")
@@ -726,7 +747,7 @@ def tool_get_status(args: dict) -> str:
                    "Compare repeated fixed performances. Use fullPeak for short hits if present.",
         "live": ("listen captures the plugin output while playing. Check frames, signalDetected, "
                  "ended and dropped. Avoid concurrent offline renders."
-                 if info["feedback"]["liveCapture"] else "No live capture here. For a phrase use REC > OUT or host recording."),
+                 if info["feedback"]["liveCapture"] else "No live capture here. For the live signal use REC > OUT or host recording."),
         "nativeListen": caps.get("listen", "audioListeners" in info),
         "tableReadback": bool(caps.get("wavetableStatus")),
     }
@@ -739,6 +760,10 @@ def tool_get_status(args: dict) -> str:
                          "measure": "Compare the same input passage in the host."}
     if caps.get("strictBatch"):
         info["guide"]["batch"] = "Use set_parameters strict=true to preflight all controls and group undo."
+    if caps.get("parameterPreview"):
+        info["guide"]["preview"] = "Use set_parameters dryRun=true for before/after. Check valid and errors."
+    if caps.get("physicalUnits"):
+        info["guide"]["physical"] = "Read physical for units. value/min/max/default are raw. Write unit objects via set_parameters."
     if caps.get("callbackMeter"):
         info["guide"]["performance"] = "Read by default. Pin port before start (resets) or stop."
     if caps.get("moduleRack"):
@@ -751,6 +776,18 @@ def tool_get_status(args: dict) -> str:
         info["guide"]["edit"] = "wave_frame get position=0, preview partials, then set with revision. Positions 0..%d." % (256 if caps.get("waveFrameEndpoint") else 255)
     if caps.get("waveRank") and caps.get("oscillators") is not False:
         info["guide"]["search"] = "wavetable search rank=bright, dark or moving compares waveform spectra."
+    if caps.get("offerPatch"):
+        info["guide"]["offerPatch"] = "Add offerPatch=true to phrase + patchTrial. When pending, direct the user to AI for A/B and wait. Never write the proposed changes."
+    if caps.get("patchTrial"):
+        info["guide"]["patchTrial"] = ("Compare a single idea using phrase plus patchTrial. Read exact base values "
+            "and design.connections. Pass parameters [{name,from,value}] and/or routes [routeTrial objects]. "
+            "Check sharedBySlot. No live writes. To judge tone compare the matched pair.")
+    if caps.get("routeTrial"):
+        info["guide"]["routeTrial"] = "Use analyze_preset phrase + routeTrial. Copy slot, source, destination and fromAmount from design.connections, set amount to test depth. Inspect fxChecks and sharedSources first."
+    if caps.get("waveRecipe"):
+        info["guide"]["recipe"] = "Use wave_frame preview, revision, position and recipe={endPosition:255,steps:[{op:scale,band:even,gain:1,endGain:0.2}]}. Both ends must be keys."
+    if caps.get("phraseRender"):
+        info["guide"]["phrase"] = "analyze_preset phrase={notes:[{note:36,start:0,length:1,velocity:100}]}. keepReference=true returns referenceId. After editing repeat phrase with comparePhrase=referenceId, wavDir for matched A/B."
     if caps.get("noteGrid"):
         info["guide"]["grid"] = "analyze_preset grid={} for notes 36..84 in octaves at MIDI velocities 40,80,120. Optional wavDir or raw=true."
     if caps.get("waveAudition"):
@@ -789,7 +826,8 @@ def tool_list_parameters(args: dict) -> str:
         return _as_text([p["name"] for p in params])
     if args.get("values", True) is False:
         for p in params:
-            p.pop("value", None)
+            for field in ("value", "physical", "freeRateActive", "currentLabel", "hz"):
+                p.pop(field, None)
     return _as_text({"count": len(params), "parameters": params})
 
 
@@ -819,6 +857,11 @@ def tool_set_parameters(args: dict) -> str:
     values = _require(args, "values")
     if not isinstance(values, dict):
         raise osx.ErraSynthError("'values' must be an object of name -> value", "BAD_ARGUMENT")
+    if set(args) - {"values", "strict", "dryRun", "instance"}:
+        raise osx.ErraSynthError("Unexpected argument. Use dryRun=true to preview.", "BAD_ARGUMENT")
+    if "dryRun" in args:
+        result = client.batch_reply(values, strict=args.get("strict", False), dry_run=args["dryRun"])
+        return _as_text(result if args["dryRun"] else result["applied"])
     return _as_text(client.set_many(values, strict=args.get("strict", False)))
 
 
@@ -935,6 +978,10 @@ def comparison_args(args, baseline, client):
 def tool_analyze_preset(args: dict) -> str:
     # Offline measurements complement live capture.
     client = _instrument_client()
+    if "phrase" in args:
+        return _as_text(feedback.render_phrase(client, args))
+    if {"keepReference", "comparePhrase", "routeTrial", "patchTrial", "offerPatch"} & args.keys():
+        raise osx.ErraSynthError("Trials and reference options require phrase", "BAD_ARGUMENT")
     if "grid" in args:
         return _as_text(feedback.note_grid(client, args))
     if "raw" in args or "wavDir" in args:
@@ -1404,6 +1451,151 @@ def tool_collect_diagnostics(args: dict) -> str:
     return _as_text(reply)
 
 
+def draft_guide(cli):
+    guide = {
+        "entry": "--draft --file PLAN.json" if cli else "draft_preset",
+        "steps": list(draft.STEPS),
+        "example": {"steps": [{"tool": "wavetable", "arguments": {"action": "status"}}]},
+        "save": "Use saveAs with a new absolute .errasynth path. The filename sets the preset name. Omit instance.",
+    }
+    if cli:
+        guide.update(inspect="--draft --describe TOOL", help="--draft --help", stdin="--draft --stdin")
+    return guide
+
+
+def tool_draft_preset(args: dict) -> str:
+    """Reuse sound handlers with a private, pinned client for this batch only."""
+    def bad(reason):
+        raise osx.ErraSynthError(reason, "BAD_ARGUMENT")
+
+    if isinstance(args, dict) and "presetName" in args:
+        bad("Omit presetName. Save with saveAs and the desired filename, e.g. Sage.errasynth.")
+    if not isinstance(args, dict) or args.keys() - draft.SCHEMA["properties"].keys():
+        bad("Use steps, saveAs, keep, draftId or close. Drafts cannot target an instance.")
+    for key in ("keep", "close"):
+        if type(args.get(key, False)) is not bool:
+            bad(key + " must be boolean")
+    if "draftId" in args and (not isinstance(args["draftId"], str) or not args["draftId"]):
+        bad("Expected a retained draftId")
+    if args.get("close") and set(args) != {"draftId", "close"}:
+        bad("Discard with draftId and close=true only")
+    if "saveAs" in args:
+        dest = args["saveAs"]
+        if (not isinstance(dest, str) or not Path(dest).is_absolute()
+                or Path(dest).suffix.lower() != ".errasynth" or not Path(dest).parent.is_dir()
+                or os.path.lexists(dest)):
+            bad("saveAs needs a new absolute .errasynth path in an existing directory")
+    steps = args.get("steps", [])
+    if not isinstance(steps, list) or len(steps) > 32:
+        bad("Expected up to 32 steps")
+    if not steps and not (args.get("close") or args.get("saveAs") or args.get("keep")):
+        bad("Provide steps, keep=true, saveAs or close=true with draftId")
+    plan = []
+    for step in steps:
+        if (not isinstance(step, dict) or step.keys() - {"tool", "arguments"}
+                or step.get("tool") not in draft.STEPS or not isinstance(step.get("arguments", {}), dict)):
+            bad("Use {tool, arguments} with a supported draft tool")
+        name, payload = step["tool"], dict(step.get("arguments", {}))
+        tool = TOOLS_BY_NAME[name]
+        schema = tool["inputSchema"]
+        if "instance" in payload or payload.keys() - schema["properties"].keys():
+            bad("Unexpected field or live target in " + name)
+        for key in schema.get("required", []):
+            _require(payload, key)
+        _check_edit_fields(name, payload)
+        if name == "set_parameters" and payload.setdefault("strict", True) is not True:
+            bad("Draft parameter batches are strict")
+        if name == "wavetable" and (payload.get("action", "status") not in ("generate", "status")
+                                    or "wavDir" in payload or "path" in payload):
+            bad("Draft wavetable supports status and generate. Use wave_frame for edits.")
+        if name == "analyze_preset":
+            if "offerPatch" in payload:
+                bad("Drafts have no editor for review. Omit offerPatch.")
+            if "path" in payload or "wavDir" in payload or payload.get("isolated", True) is not True:
+                bad("Analyze the isolated draft only. Omit path and wavDir.")
+            if "phrase" not in payload:
+                payload["isolated"] = True
+        plan.append((tool, payload))
+
+    def execute(client):
+        spec = "port:%d" % client.port
+        scope = _session_client.set(client)
+        target = _instance_spec.set(spec)
+        try:
+            results = []
+            for index, (tool, payload) in enumerate(plan, 1):
+                if draft.slot.closing.is_set():
+                    raise osx.ErraSynthError("Bridge disconnected", "DRAFT_EXPIRED")
+                try:
+                    result = tool["handler"](dict(payload, instance=spec))
+                    results.append(json.loads(result))
+                except osx.ErraSynthError as error:
+                    raise osx.ErraSynthError(
+                        f"Step {index} ({tool['name']}) failed. Draft discarded. {error}", error.code) from error
+            reply = {"mode": "offlineDraft", "results": results}
+            if "saveAs" in args:
+                if draft.slot.closing.is_set():
+                    raise osx.ErraSynthError("Bridge disconnected", "DRAFT_EXPIRED")
+                if not client.hello().get("capabilities", {}).get("namedSnapshot"):
+                    raise osx.ErraSynthError("Use the draft worker packaged with this Bridge", "DRAFT_UNAVAILABLE")
+                reply["saved"] = client.call(cmd="saveSnapshot", path=args["saveAs"], nameFromFile=True)
+            return reply
+        finally:
+            _instance_spec.reset(target)
+            _session_client.reset(scope)
+
+    try:
+        return _as_text(draft.slot.run(args, execute))
+    except OSError as error:
+        raise osx.ErraSynthError("Draft I/O failed. " + str(error), "DRAFT_IO") from error
+    except (ValueError, TypeError, KeyError) as error:
+        bad(str(error))
+
+
+def run_draft(argv):
+    try:
+        if argv in (["--help"], ["-h"]):
+            print(json.dumps(dict(draft_guide(True), available=bool(draft.worker_path()),
+                mode="One fresh instrument per command. Pass up to 32 steps in order. Never target a live instance.",
+                limits="Strict parameter writes. Wavetable status or generate. Isolated analysis without file paths.",
+                example={"steps": [{"tool": "wavetable", "arguments": {"action": "generate", "oscillator": 1,
+                    "harmonics": [1, .1], "endHarmonics": [1, .4], "frames": 8}},
+                    {"tool": "connect_modulation", "arguments": {"source": "lfo_1",
+                     "destination": "osc_1_wave_frame", "amount": .4}},
+                    {"tool": "list_modulation_connections"}]}), ensure_ascii=False))
+            return 0
+        if len(argv) == 2 and argv[0] == "--describe" and argv[1] in draft.STEPS:
+            schema = TOOLS_BY_NAME[argv[1]]["inputSchema"]
+            properties = dict(schema["properties"])
+            properties.pop("instance", None)
+            if argv[1] == "wavetable":
+                properties = {k: v for k, v in properties.items() if k in (
+                    "action", "oscillator", "harmonics", "endHarmonics", "frames", "name")}
+                properties["action"] = {"type": "string", "enum": ["generate", "status"]}
+            if argv[1] == "analyze_preset":
+                for key in ("path", "wavDir", "isolated"):
+                    properties.pop(key, None)
+            if argv[1] == "set_parameters":
+                properties.pop("strict", None)
+            print(json.dumps(dict(schema, properties=properties), ensure_ascii=False))
+            return 0
+        if argv == ["--stdin"]:
+            payload = json.loads(sys.stdin.read().lstrip("\ufeff"))
+        elif len(argv) == 2 and argv[0] == "--file":
+            payload = json.loads(Path(argv[1]).read_text(encoding="utf-8-sig"))
+        else:
+            raise ValueError("Use --draft --help for steps or --draft --describe TOOL. Run --draft --stdin or --draft --file PLAN.json")
+        if not isinstance(payload, dict) or payload.keys() & {"draftId", "keep", "close"}:
+            raise ValueError("One-shot draft expects {steps, saveAs?}. Retained drafts require MCP.")
+        print(tool_draft_preset(payload))
+        return 0
+    except (ValueError, OSError, osx.ErraSynthError) as error:
+        failure = error if isinstance(error, osx.ErraSynthError) else osx.ErraSynthError(str(error), "BAD_ARGUMENT")
+        print(json.dumps(failure.as_dict(), ensure_ascii=False))
+        return 2
+
+
+
 def tool_save_preset(args: dict) -> str:
     """Persist the live patch so the agent's work survives the session."""
     path = _require(args, "path")
@@ -1593,7 +1785,26 @@ PARAM_NAME = {
                    "('Filter 1 Cutoff'). Enum controls also accept their labels.",
 }
 
+TRIAL_ROUTE = {
+    "type": "object", "additionalProperties": False,
+    "required": ["slot", "source", "destination", "fromAmount", "amount"],
+    "properties": {"slot": {"type": "integer", "minimum": 1},
+                   "source": {"type": "string"}, "destination": {"type": "string"},
+                   "fromAmount": {"type": "number", "minimum": -1, "maximum": 1},
+                   "amount": {"type": "number", "minimum": -1, "maximum": 1}},
+}
+
 TOOLS = [
+    {
+        "name": "draft_preset",
+        "description": "Design a new offline instrument without opening a DAW. Never targets a live instance. "
+                       "Use ordered steps [{tool, arguments}] with existing sound tool arguments, no instance. "
+                       "Strict edits, wavetable status/generate, wave_frame and isolated analysis without file paths. "
+                       "Use keep=true on each call to retain, continue with draftId in this Bridge within 5 minutes. "
+                       "Execution errors discard the draft. Save using saveAs, or discard with draftId and close=true.",
+        "inputSchema": draft.SCHEMA,
+        "handler": tool_draft_preset,
+    },
     {
         "name": "list_instances",
         "description": "Start here. Read-only discovery. One instance includes a patch overview and supported workflow. "
@@ -1672,11 +1883,15 @@ TOOLS = [
     },
     {
         "name": "set_parameters",
-        "description": "Write several parameters in one call - much better than a burst of "
-                       "set_parameter calls when shaping a sound. Success returns a name/value map without an ok field.",
+        "description": "Prefer strict=true. Legacy raw batches can partially write. dryRun=true previews only. "
+                       "With physicalUnits, strict unit objects work alongside raw values: env_1_attack {ms:3} or {s:0.003}, "
+                       "lfo_1_frequency {hz:2} with lfo_1_sync=0, filter_1_cutoff {hz:900}, volume {db:-6}. "
+                       "Writes return a raw name/value map without an ok field.",
         "inputSchema": {
             "type": "object",
             "properties": {
+                "dryRun": {"type": "boolean", "default": False,
+                           "description": "Requires parameterPreview. Strict read-only check. Review valid, errors and changes."},
                 "strict": {"type": "boolean", "default": False,
                            "description": "0.4.8+: validate every control and range before any write, then group undo. Use JSON numbers, booleans or known labels. Older plugins reject this command."},
                 "values": {"type": "object", "description": "object of control name -> value"},
@@ -1813,7 +2028,8 @@ TOOLS = [
     },
     {
         "name": "analyze_preset",
-        "description": "Render the patch offline and read back what it actually sounds like: "
+        "description": "Use phrase for notes, chords, tails and level-matched A/B via wavDir. Check phraseRender first. "
+                       "For single notes render the patch offline and read back what it actually sounds like: "
                        "rmsDb / peakDb / crest, zcr, attackMs, centroidHz / bandwidthHz, bandsDb "
                        "(8 log bands from 40 Hz up), and midRms / sideToMidDb / correlation for "
                        "stereo, plus 'fingerprint'. Offline measurements cannot identify a table "
@@ -1840,6 +2056,35 @@ TOOLS = [
                 "path": {"type": "string",
                          "description": "import this preset first; omit to measure whatever is "
                                         "already loaded"},
+                "phrase": {"type": "object", "additionalProperties": False, "required": ["notes"],
+                           "description": "phraseRender only. Continuous isolated playback, built-in FX, no user rack. 0.05..30s including tail. Combine with wavDir and one of keepReference, comparePhrase, routeTrial or patchTrial. No overlapping same pitch.",
+                           "properties": {
+                               "units": {"type": "string", "enum": ["seconds", "beats"], "default": "seconds"},
+                               "bpm": {"type": "number", "minimum": 20, "maximum": 300},
+                               "tailSeconds": {"type": "number", "minimum": 0, "maximum": 15, "default": 1},
+                               "notes": {"type": "array", "minItems": 1, "maxItems": 128,
+                                         "items": {"type": "object", "additionalProperties": False,
+                                                   "required": ["note", "velocity", "start", "length"],
+                                                   "properties": {"note": {"type": "integer", "minimum": 0, "maximum": 127},
+                                                                  "velocity": {"type": "integer", "minimum": 1, "maximum": 127},
+                                                                  "start": {"type": "number", "minimum": 0},
+                                                                  "length": {"type": "number", "exclusiveMinimum": 0}}}}}},
+                "routeTrial": dict(TRIAL_ROUTE, description="With phrase only. Compare current A vs one existing depth B. Read original slot and amount first. No live edits."),
+                "offerPatch": {"type": "boolean", "description": "Requires offerPatch capability plus phrase and patchTrial. Offer matched A/B to the user on the AI page for 5 minutes. Wait for the user. No live writes."},
+                "patchTrial": {
+                    "type": "object", "additionalProperties": False, "minProperties": 1,
+                    "description": "Requires patchTrial and phrase. Compare current A vs one combination B. "
+                        "Use exact raw original and proposed values for continuous oscillator, filter, envelope, LFO, macro or built-in FX controls. "
+                        "Routes must exist and be active. No live writes or reference options. wavDir gives referenceWav, wav and matched pair when measurable.",
+                    "properties": {
+                        "parameters": {"type": "array", "minItems": 1, "maxItems": 8, "items": {
+                            "type": "object", "additionalProperties": False,
+                            "required": ["name", "from", "value"],
+                            "properties": {"name": {"type": "string"}, "from": {"type": "number"},
+                                           "value": {"type": "number"}}}},
+                        "routes": {"type": "array", "minItems": 1, "maxItems": 4, "items": TRIAL_ROUTE}}},
+                "keepReference": {"type": "boolean", "description": "Phrase only. Keep A in this instance, replacing its previous reference. Returns referenceId."},
+                "comparePhrase": {"type": "string", "description": "Repeat the same phrase with A's referenceId. Returns raw loudness delta and matchedA/B files with wavDir. Silent or <400 ms clips may return matchUnavailable."},
                 "grid": {"type": "object", "additionalProperties": False,
                          "description": "With noteGrid use {} for 5 pitches x 3 MIDI velocities from one isolated snapshot. Optional seconds 0.05..5. Ascending axes. No path, repeats or comparison.",
                          "properties": {
@@ -1848,7 +2093,7 @@ TOOLS = [
                              "velocitiesMidi": {"type": "array", "minItems": 1, "maxItems": 3, "uniqueItems": True,
                                                 "items": {"type": "integer", "minimum": 1, "maximum": 127}}}},
                 "raw": {"type": "boolean", "description": "Grid only. Include all measurement fields."},
-                "wavDir": {"type": "string", "description": "Grid only. Existing absolute directory for float WAVs."},
+                "wavDir": {"type": "string", "description": "Grid or phrase. Existing absolute directory for float WAVs."},
                 "trackChanges": {"type": "boolean", "description": "Optional on an isolated repeats=3 or 5 baseline. Keep the report intact. compareTo then includes base control, rendered wavetable, modulation slot and supported LFO curve changes. Null lfoShapes means unavailable."},
                 "directions": {"type": "object", "description": "Optional with compareTo only. Check explicit numerical trends, not perceived quality.",
                                "properties": {k: {"type": "string", "enum": ["higher", "lower"]} for k in AB_FLOORS},
@@ -1913,6 +2158,17 @@ TOOLS = [
             "group": {"type": "integer", "minimum": 1, "maximum": 256, "default": 1},
             "op": {"type": "string", "enum": ["get", "preview", "set"]},
             "revision": {"type": "string"},
+            "recipe": {"type": "object", "additionalProperties": False, "required": ["endPosition", "steps"],
+                       "description": "With waveRecipe: preview/set existing keys from position through endPosition (up to 64). Require revision. Do not combine with other edits. Scale bins 2..1023, preserve fundamental. Optional endGain varies by timeline position. sortBrightness orders by ascending power centroid.",
+                       "properties": {"endPosition": {"type": "integer", "minimum": 0, "maximum": 256},
+                                      "steps": {"type": "array", "minItems": 1, "maxItems": 8,
+                                                "items": {"type": "object", "required": ["op"], "additionalProperties": False,
+                                                          "properties": {"op": {"type": "string", "enum": ["reverse", "sortBrightness", "scale"]},
+                                                                         "band": {"type": "string", "enum": ["odd", "even", "all"]},
+                                                                         "gain": {"type": "number", "minimum": 0, "maximum": 2, "description": "Required for scale only"},
+                                                                         "endGain": {"type": "number", "minimum": 0, "maximum": 2},
+                                                                         "firstBin": {"type": "integer", "minimum": 2, "maximum": 1023},
+                                                                         "lastBin": {"type": "integer", "minimum": 2, "maximum": 1023}}}}}},
             "insert": {"type": "boolean"},
             "morph": {"type": "string", "enum": ["hold", "time", "spectral"],
                       "description": "hold, linear time-domain or linear spectral interpolation"},
@@ -2490,6 +2746,8 @@ INSTANCE_ARG = {
                    "A DAW may share one PID across several instances.",
 }
 for _tool in TOOLS:
+    if _tool["name"] == "draft_preset":
+        continue
     _tool["inputSchema"].setdefault("properties", {}).setdefault("instance", INSTANCE_ARG)
 
 
@@ -2551,8 +2809,11 @@ def tools_list_payload():
     registry = TOOLS
     if os.environ.get("ERRASYNTH_PROFILE", "").strip().lower() == "sound":
         registry = [TOOLS_BY_NAME[name] for name in SOUND_TOOLS]
+    if draft.worker_path() and registry is not TOOLS:
+        registry.append(TOOLS_BY_NAME["draft_preset"])
     return [{"name": t["name"], "description": t["description"], "inputSchema": t["inputSchema"]}
             for t in registry
+            if t["name"] != "draft_preset" or draft.worker_path()
             if not t.get("requires_hearing") or hearing_enabled()]
 
 
@@ -2601,7 +2862,8 @@ def handle(message: dict):
                     "For sound design see errasynth://guide/design and get_status design=true. "
                     "Keep diagnosis read-only. Respect edit limits before choosing movement for the musical role. "
                     f"Use list_parameters with 1–{osx.BRIDGE_PREFIX_LIMIT} prefixes per call, get_parameter names for readback. "
-                    "Start with list_instances. When ready use patch.workflow. Otherwise use get_status for a confirmed port "
+                    "Start with list_instances. If offlineDraft is offered, use draft_preset for new offline sounds. "
+                    "For live targets use patch.workflow when ready. Otherwise use get_status for a confirmed port "
                     "to verify. Pin that same port on every call; DAW instances may share a PID. "
                     "If ambiguous stay read-only. Check pluginKind before editing. For effect use host audio, "
                     "inspect effectChain and follow get_status guide. Instrument-only tools may be listed for other ports. "
@@ -2816,7 +3078,7 @@ def run_session(argv):
                     "Append --describe TOOL for JSON arguments, or --guide design|frames|wavetable|feedback|full for instructions.",
                     "Append TOOL --stdin and pipe one UTF-8 JSON object, or append TOOL --file PATH to a UTF-8 JSON file.",
                     "PowerShell example: '{\"action\":\"status\"}' | & '...ErraSynthBridge.exe' --session PORT ID wavetable --stdin",
-                    "For WAVs from supported audition or grid calls, add wavDir (existing absolute directory). For a WAV plus preset use export_result (pauses audio).",
+                    "For WAVs from supported audition, phrase or grid calls, add wavDir (existing absolute directory). For a WAV plus preset use export_result (pauses audio).",
                     "Success is exit code 0. Instance is pinned automatically. Keep existing work; make changes only when requested. No live capture.",
                 ],
                 "tools": names,
@@ -2872,6 +3134,8 @@ def main() -> int:
     for stream in (sys.stdin, sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
+    if sys.argv[1:2] == ["--draft"]:
+        return run_draft(sys.argv[2:])
     if sys.argv[1:] == ["--version"]:
         print(json.dumps({"bridgeVersion": SERVER_VERSION}))
         return 0
@@ -2887,7 +3151,8 @@ def main() -> int:
     if sys.argv[1:] in (["--help"], ["-h"]):
         print(f"ErraSynth Agent Bridge {SERVER_VERSION}. No arguments starts stdio MCP. --version prints Bridge version. "
               "Start with --discover for instances and the single-target patch, --skill install|status|remove for Codex. "
-              "For temporary access open AI > External Agent > Copy Prompt. "
+              + ("Use --draft --file PLAN.json for a new offline sound. " if draft.worker_path() else "")
+              + "For temporary access open AI > External Agent > Copy Prompt. "
               "Use --session PORT INSTANCE_ID to inspect the target. Append --monitor 30 to time callbacks.")
         return 0
     if sys.argv[1:2] == ["--session"]:
@@ -2919,6 +3184,7 @@ def main() -> int:
         _jobs.put(message)
 
     log("stdin closed, exiting")
+    draft.slot.disconnect()
     # Daemon workers: any render still in flight dies with the process, which is
     # right - the client that asked for it is gone.
     for _ in workers:

@@ -162,6 +162,28 @@ def expected_body(rel):
 
 
 system = next((m["content"] for m in first["messages"] if m["role"] == "system"), "")
+check("internal measure supports linked patchTrial", len(measures) == 5
+      and "patchTrial" in schemas.get("measure", {}) and "offerPatch" in schemas["measure"]
+      and measures[4][1].get("review", {}).get("state") == "pending"
+      and measures[4][1].get("patchTrial", {}).get("applied") is False
+      and measures[4][1]["patchTrial"]["parameters"][0]["value"] == 52
+      and measures[4][1]["patchTrial"]["routes"][0]["amount"] == .1
+      and "comparison" in measures[4][1], str(measures[-1][1])[:240] if measures else "")
+check("internal measure supports isolated routeTrial", len(measures) == 5
+      and measures[3][1].get("routeTrial", {}).get("applied") is False
+      and "comparison" in measures[3][1], str(measures[-1][1])[:200] if measures else "")
+check("internal measure renders continuous phrase", len(measures) == 5
+      and measures[2][1].get("renderer") == "isolated" and measures[2][1].get("referenceId")
+      and measures[2][1]["frames"] == measures[2][1]["sampleRate"],
+      str([r.get("frames") for _,r in measures]))
+check("internal set_many supports dryRun", "dryRun" in schemas.get("set_many", {}),
+      "set_many schema")
+check("strict preview and mixed invalid edit leave volume unchanged", len(writes) == 5
+      and writes[1][1].get("valid") and writes[1][1].get("applied") == {}
+      and writes[2][1].get("errors") and writes[2][1].get("applied") == {}
+      and writes[1][1]["changes"]["volume"] == writes[3][1]["changes"]["volume"]
+      and writes[4][1].get("applied") == {"volume": 4624},
+      str([v.get("applied") for _, v in writes]))
 check("current persona reaches the provider", expected_body("prompts/system.md") in system,
       f"{len(system)} characters including the index and state")
 loaded = {}

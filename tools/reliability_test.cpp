@@ -13,9 +13,11 @@
 #include "Audio/AudioAnalyzer.h"
 #include "sample_source.h"
 #include "sound_engine.h"
+#include "modulation_connection_processor.h"
 #include "SamplePreview.h"
 #include "usermod/wasm_module_chain.h"
 #include "synth_oscillator.h"
+#include "fourier_transform.h"
 
 template<int Width>
 struct TestGroup
@@ -119,6 +121,122 @@ int main()
         std::puts ("PASS callback budgets, epochs, concurrent reports and rolling percentiles");
     }
 
+    for (bool stereo : { false, true })
+    {
+        using Sample = vital::Sample;
+        Sample sample;
+        constexpr int length = 1031;
+        std::vector<float> left (length, 0.25f), right (length, -0.5f);
+        if (stereo)
+            sample.loadSample (left.data(), right.data(), length, 48000);
+        else
+            sample.loadSample (left.data(), length, 48000);
+        const Sample::BankRead bank (sample);
+        CHECK (bank->data.size() == 1 && bank->data[0]);
+        const auto& pcm = *bank->data[0];
+        CHECK (pcm.stereo == stereo);
+        CHECK (stereo || (pcm.right_buffers.empty() && pcm.right_loop_buffers.empty()));
+        for (bool rightChannel : { false, true })
+        {
+            const bool useRight = rightChannel && stereo;
+            const auto& play = useRight ? pcm.right_buffers : pcm.left_buffers;
+            const auto& loop = useRight ? pcm.right_loop_buffers : pcm.left_loop_buffers;
+            CHECK (loop.size() > 1 && loop.size() + Sample::kUpsampleTimes == play.size());
+            for (int i = 0; i < (int) play.size(); ++i)
+            {
+                const auto* normal = Sample::zoneBuffer (pcm, i, rightChannel, false);
+                const auto* wrapped = Sample::zoneBuffer (pcm, i, rightChannel, true);
+                CHECK (normal != nullptr && wrapped != nullptr && normal == play[i].get());
+                if (i < Sample::kUpsampleTimes)
+                    CHECK (wrapped == normal);
+                else
+                    CHECK (wrapped != normal && wrapped == loop[i - Sample::kUpsampleTimes].get());
+            }
+            // Native one-shot padding is silent. Loop padding wraps at both ends.
+            for (int offset : { Sample::kBufferSamples - 1, length + Sample::kBufferSamples })
+            {
+                CHECK (play[Sample::kUpsampleTimes][offset] == 0.0f);
+                CHECK (loop[0][offset] == (useRight ? -0.5f : 0.25f));
+            }
+        }
+    }
+    std::puts ("PASS shared upsampled PCM, distinct native padding and loop mip routing");
+
+    {
+        using Sample = vital::Sample;
+        using State = osundo::SampleState;
+        Sample sample;
+        constexpr int length = 32769;
+        std::vector<float> left (length), right (length);
+        for (int i = 0; i < length; ++i)
+        {
+            left[i] = (float) i * 0.0000131f;
+            right[i] = 1.125f - (float) i * 0.0000073f;
+        }
+        sample.loadSample (left.data(), right.data(), length, 48000);
+        CHECK (sample.splitZone (0, 64) == 1);
+        CHECK (sample.addZone (Sample::Zone()) == 2);
+        sample.setName ("float test");
+        const auto first = State::capture (sample, nullptr);
+        CHECK (first->clips[0] == first->clips[1] && ! first->clips[2]);
+        CHECK (first->clips[0]->bytes() >= 2 * sizeof (float) * length);
+        CHECK (State::capture (sample, first) == first && ! first->prepare (sample));
+        sample.setName ("renamed");
+        CHECK (State::capture (sample, first) != first);
+        sample.setZoneGain (0, 0.5f);
+        sample.setZoneRoot (1, 67);
+        Sample::Edit edit;
+        edit.in = 0.3f;
+        edit.curve_out = -0.5f;
+        sample.setZoneEdit (1, edit);
+        const auto changed = State::capture (sample, first);
+        CHECK (changed != first && changed->clips == first->clips);
+        CHECK (first->zones[0].gain == 1.0f && first->zones[1].edit.in == 0.0f);
+        auto weak = std::weak_ptr<Sample::SampleData> (first->clips[0]->current());
+        sample.init();
+        CHECK (weak.expired()); // History may not retain old playback pyramids.
+        auto restored = changed->prepare (sample);
+        CHECK (restored && restored->data[0] == restored->data[1]);
+        sample.applyForAnalysis (std::move (restored));
+        sample.setName (changed->name);
+        CHECK (sample.zoneSampleLength (2) == 0 && sample.zone (1).root == 67);
+        CHECK (sample.zone (0).gain == 0.5f && sample.zone (1).edit.curve_out == -0.5f);
+        CHECK (std::memcmp (sample.selectedSamples (false), left.data(), length * sizeof (float)) == 0);
+        CHECK (std::memcmp (sample.selectedSamples (true), right.data(), length * sizeof (float)) == 0);
+        CHECK (! changed->prepare (sample));
+        auto pcm = changed->clips[0]->current();
+        auto metadata = first->prepare (sample);
+        CHECK (metadata && metadata->data[0] == pcm);
+        std::puts ("PASS shared stereo undo, float precision, empty zones, metadata and pyramid release");
+    }
+    {
+        // The full signed PCM16 range must round-trip bit for bit. 64 entries
+        // with one clip are charged only once, even across a redo branch.
+        constexpr int length = 65536;
+        std::vector<int16_t> words (length);
+        std::vector<float> audio (length);
+        for (int i = 0; i < length; ++i) words[i] = (int16_t) (i - 32768);
+        vital::utils::pcmToFloatData (audio.data(), words.data(), length);
+        vital::Sample sample;
+        sample.loadSample (audio.data(), length, 44100);
+        osundo::History history;
+        osundo::Snapshot step;
+        step.sample = osundo::SampleState::capture (sample, nullptr);
+        CHECK (step.sample->clips[0]->bytes() < 3 * length);
+        history.reset (step);
+        for (int i = 1; i < 72; ++i)
+        {
+            step.engine = juce::String (i);
+            CHECK (history.commit (step) && ! history.commit (step));
+        }
+        CHECK (history.depth() == 64 && history.undo() && history.canRedo());
+        step.engine = "branch";
+        CHECK (history.commit (step) && ! history.canRedo() && history.depth() == 64);
+        sample.init();
+        sample.applyForAnalysis (step.sample->prepare (sample));
+        CHECK (std::memcmp (sample.selectedSamples (false), audio.data(), length * sizeof (float)) == 0);
+        std::puts ("PASS packed undo full PCM16 range, cursor cap and branch truncation");
+    }
     {
         vital::Sample offline;
         std::weak_ptr<vital::Sample::SampleData> held;
@@ -496,6 +614,132 @@ int main()
             CHECK (events.data.getRawDataPointer() == initial);
         }
         std::puts ("PASS 2048-note MIDI bursts without scratch relocation or host mutation");
+    }
+    {
+        // The worker publishes the editable graph and its rendered data in one
+        // handoff. Compare with the old loader's second render, including an
+        // edit after the worker and the displaced graph have both gone away.
+        auto live = std::make_unique<vital::Wavetable> (vital::kNumOscillatorWaveFrames);
+        auto editor = std::make_unique<WavetableCreator> (live.get());
+        editor->init();
+        const auto oldState = editor->stateToJson();
+        auto reference = std::make_unique<vital::Wavetable> (vital::kNumOscillatorWaveFrames);
+        auto legacy = std::make_unique<WavetableCreator> (reference.get());
+        legacy->initPredefinedWaves();
+        legacy->setAuthor ("test");
+        legacy->setName ("Editable");
+        const auto converted = legacy->stateToJson();
+        legacy->jsonToState (converted);
+        legacy->render();
+        auto matches = [&]
+        {
+            auto* a = live->getAllData();
+            auto* b = reference->getAllData();
+            auto same = [a] (const auto& left, const auto& right)
+            {
+                return std::memcmp (left.get(), right.get(), sizeof (left[0]) * (size_t) a->num_frames) == 0;
+            };
+            return a->num_frames == b->num_frames && a->sample_rate == b->sample_rate
+                && a->frequency_ratio == b->frequency_ratio && editor->stateToJson() == legacy->stateToJson()
+                && same (a->wave_data, b->wave_data) && same (a->frequency_amplitudes, b->frequency_amplitudes)
+                && same (a->normalized_frequencies, b->normalized_frequencies) && same (a->phases, b->phases);
+        };
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            const auto version = live->getVersion();
+            const auto* previous = live->getAllData();
+            auto scratch = std::make_unique<vital::Wavetable> (vital::kNumOscillatorWaveFrames);
+            auto ready = std::make_unique<WavetableCreator> (scratch.get());
+            std::thread worker ([&]
+            {
+                vital::FFT<vital::WaveFrame::kWaveformBits>::ScopedScratch isolated;
+                ready->jsonToState (converted);
+            });
+            worker.join();
+            const auto* next = scratch->getAllData();
+            editor->swapPrepared (*ready);
+            CHECK (editor->getWavetable() == live.get() && live->getAllData() == next);
+            CHECK (live->getVersion() != version && scratch->getAllData() == previous);
+            CHECK (pass || ready->stateToJson() == oldState);
+            CHECK (matches());
+        }
+        editor->setFullNormalize (true);
+        legacy->setFullNormalize (true);
+        editor->render();
+        legacy->render();
+        CHECK (matches());
+        std::puts ("PASS prepared wavetable handoff, same-size refresh, full frame data and subsequent editing");
+    }
+    {
+        auto trial = std::make_unique<ErraSynthAudioProcessor>();
+        trial->setRateAndBufferSizeDetails (48000, 128);
+        trial->prepareToPlay (48000, 128);
+        const auto initial = trial->engine().getPresetName();
+        // No library required. Even completed workers cannot publish while
+        // this message-thread turn is still replacing their requests.
+        int cancelled = 0, failed = 0, loaded = 0;
+        auto done = [&] (bool ok, bool stale) { ++(stale ? cancelled : ok ? loaded : failed); };
+        juce::TemporaryFile bad (".SerumPreset");
+        CHECK (bad.getFile().replaceWithText ("invalid"));
+        for (int i = 0; i < 8; ++i) trial->requestSerum2 (bad.getFile(), done);
+        CHECK (cancelled == 7 && loaded == 0 && failed == 0);
+        for (int i = 0; i < 200 && ! failed; ++i)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+        CHECK (failed == 1 && loaded == 0 && initial == trial->engine().getPresetName());
+        trial->requestSerum2 (bad.getFile(), done);
+        trial->setControlValue ("osc_1_level", 0.25f);
+        for (int i = 0; i < 200 && cancelled == 7; ++i)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+        CHECK (cancelled == 8 && failed == 1 && loaded == 0);
+        trial->requestSerum2 (bad.getFile(), done);
+        trial.reset();
+        CHECK (cancelled == 9 && failed == 1 && loaded == 0);
+        std::puts ("PASS staged import supersession, failure, intervening edit and shutdown");
+    }
+    {
+        // Minimal Serum 2 fixture with one LFO routed to oscillator warp.
+        // A single raw zstd block avoids a compressor or factory preset dependency.
+        using Json = nlohmann::json;
+        Json preset;
+        auto& osc = preset["Oscillator0"];
+        osc["plainParams"] = "default";
+        osc["WTOsc0"]["plainParams"] = { { "kParamWarp", 0.8 }, { "kParamWarpMenu", "kSync" } };
+        preset["ModSlot0"] = { { "source", { 6, 0 } }, { "destModuleTypeString", "WTOsc" },
+                               { "destModuleID", 0 }, { "destModuleParamName", "kParamWarp" },
+                               { "plainParams", { { "kParamAmount", 40 } } } };
+        const auto payload = Json::to_cbor (preset);
+        const int size = (int) payload.size();
+        juce::MemoryOutputStream file;
+        file.write ("XferJson", 9);
+        file.writeInt64 (2);
+        file.write ("{}", 2);
+        file.writeInt (size);
+        file.writeInt (2);
+        file.writeInt ((int) 0xfd2fb528u);
+        file.writeByte ((char) 0xa0);  // single segment, 4-byte content size
+        file.writeInt (size);
+        const int lastRawBlock = (size << 3) | 1;
+        for (int shift = 0; shift < 24; shift += 8)
+            file.writeByte ((char) (lastRawBlock >> shift));
+        file.write (payload.data(), payload.size());
+        juce::TemporaryFile patch (".SerumPreset");
+        CHECK (patch.getFile().replaceWithData (file.getData(), file.getDataSize()));
+        auto trial = std::make_unique<ErraSynthAudioProcessor>();
+        trial->setRateAndBufferSizeDetails (48000, 128);
+        trial->prepareToPlay (48000, 128);
+        CHECK (trial->importSerum2 (patch.getFile()));
+        // Inspect the actual processor before the first processBlock. Route
+        // names alone are also visible while the connection is still queued.
+        auto& bank = trial->engine().getModulationBank();
+        bool active = false;
+        for (int i = 0; i < (int) bank.numConnections(); ++i)
+        {
+            auto* route = bank.atIndex (i);
+            if (route->source_name == "lfo_1" && route->destination_name == "osc_1_distortion_amount")
+                active = route->modulation_processor->enabled();
+        }
+        CHECK (active);
+        std::puts ("PASS Serum 2 modulation active before first audio block");
     }
     auto processor = std::make_unique<ErraSynthAudioProcessor>();
     auto& p = *processor;

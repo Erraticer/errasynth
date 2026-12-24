@@ -16,6 +16,7 @@
 #include "json/json.h"
 #include <juce_core/juce_core.h>
 #include <cmath>
+#include <cstring>
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -264,19 +265,14 @@ namespace fxp2vital
 
     // Vital's Sample::jsonToState reads name/length/sample_rate/samples and decodes
     // `samples` as base64 *int16* PCM (mono, with an optional samples_stereo half).
-    inline bool sampleToJson(const juce::File& wav, const juce::String& name, json& out)
+    inline bool sampleReaderToJson(juce::AudioFormatReader& reader, const juce::String& name, json& out)
     {
-        juce::AudioFormatManager fm;
-        fm.registerBasicFormats();
-        std::unique_ptr<juce::AudioFormatReader> r(fm.createReaderFor(wav));
-        if (r == nullptr) return false;
-
         // samples are inlined as PCM, so a huge file would bloat the state
-        const int total = (int)juce::jmin<juce::int64>(r->lengthInSamples, 1 << 22);
+        const int total = (int)juce::jmin<juce::int64>(reader.lengthInSamples, 1 << 22);
         if (total <= 0) return false;
 
-        juce::AudioBuffer<float> buf(juce::jmax(1, (int)r->numChannels), total);
-        if (!r->read(&buf, 0, total, 0, true, true)) return false;
+        juce::AudioBuffer<float> buf(juce::jmax(1, (int)reader.numChannels), total);
+        if (!reader.read(&buf, 0, total, 0, true, true)) return false;
 
         auto encode = [&](int channel)
         {
@@ -291,11 +287,19 @@ namespace fxp2vital
 
         out["name"] = name.toStdString();
         out["length"] = total;
-        out["sample_rate"] = (int)r->sampleRate;
+        out["sample_rate"] = (int)reader.sampleRate;
         out["samples"] = encode(0);
         if (buf.getNumChannels() > 1)
             out["samples_stereo"] = encode(1);
         return true;
+    }
+
+    inline bool sampleToJson(const juce::File& wav, const juce::String& name, json& out)
+    {
+        juce::AudioFormatManager fm;
+        fm.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> reader(fm.createReaderFor(wav));
+        return reader && sampleReaderToJson(*reader, name, out);
     }
 
     // A preset stores a *reference* to an external .wav, and writes it the way the
@@ -654,6 +658,39 @@ namespace fxp2vital
         }
     };
 
+    // Serum 1 stores a fraction. Preserve legacy positioning unless it would
+    // start the only source with a nonzero base level on a silent first frame.
+    inline float recoverSilentStart(const json& table, float pos)
+    {
+        if (!(pos > 0.0f && pos <= 1.0f)) return pos;
+        const auto& keys = table.at("groups").at(0).at("components").at(0).at("keyframes");
+        if (keys.size() < 2) return pos;
+        const auto index = (size_t)std::lround(pos * (float)(keys.size() - 1));
+        if (index == 0) return pos;
+
+        auto extent = [&](size_t i, float& span)
+        {
+            juce::MemoryOutputStream bytes;
+            if (!juce::Base64::convertFromBase64(bytes, juce::String(keys.at(i).at("wave_data").get<std::string>()))
+                || bytes.getDataSize() != 2048 * sizeof(float)) return false;
+            float samples[2048];
+            std::memcpy(samples, bytes.getData(), sizeof(samples));
+            float lo = samples[0], hi = lo;
+            for (float v : samples)
+            {
+                if (!std::isfinite(v)) return false;
+                lo = std::min(lo, v);
+                hi = std::max(hi, v);
+            }
+            span = hi - lo;
+            return std::isfinite(span);
+        };
+        float start = 0.0f, target = 0.0f;
+        if (!extent(0, start) || start > 1.0e-7f || !extent(index, target) || target < 1.0e-4f)
+            return pos;
+        return keys.at(index).at("position").get<float>();
+    }
+
     // Main conversion: serum preset -> vital json state
     // `dropped` (optional) collects setting names Vital does not know about; the
     // converter skips them, exactly like serum2vital's Conversion.set() does.
@@ -710,7 +747,14 @@ namespace fxp2vital
             set(pfx + "_pan", p(P, m.pan, 0.5f) * 2.0f - 1.0f);
             set(pfx + "_unison_voices", 1.0f + std::round(juce::jlimit(0.0f, 1.0f, p(P, m.uni)) * 15.0f));
             set(pfx + "_unison_detune", p(P, m.det) * 0.5f);
-            set(pfx + "_wave_frame", p(P, m.wtpos, 0.35f));
+            const float pos = p(P, m.wtpos, 0.35f);
+            const bool isA = m.vol == serum::AVol;
+            const int otherLevel = isA ? serum::BVol : serum::AVol;
+            const bool soleBase = p(P, m.on) > 0.25f && p(P, m.vol) > 0.0f
+                && (raw(P, isA ? "Osc B On" : "Osc A On") <= 0.25f || p(P, otherLevel) == 0.0f)
+                && raw(P, "Osc S On") <= 0.25f && raw(P, "Osc N On") <= 0.25f;
+            set(pfx + "_wave_frame", soleBase && P.count(m.wtpos) != 0
+                ? recoverSilentStart(wavetables[isA ? 0 : 1], pos) : pos);
             set(pfx + "_random_phase", 1.0f);
         };
         // the on-toggles read from the validated name table: the enum block's

@@ -34,11 +34,11 @@ turning to mud. Two oscillators in unison at the same pitch is mud already.
 
 ## 2. Envelope
 
-`env_1_*` is the amplitude envelope. Its times are **seconds** and the whole
-envelope tops out around 2.4 s, so "slow" here means 1.6, not 8.
+`env_1_*` is the amplitude envelope. Pass explicit seconds for its
+times. Bare numbers use the fourth root of seconds.
 
-    set_many { env_1_attack: 1.6, env_1_decay: 1.0,
-               env_1_sustain: 0.8, env_1_release: 1.8 }
+    set_many {"values":{"env_1_attack":{"s":1.6},"env_1_decay":{"s":1.0},
+                        "env_1_sustain":0.8,"env_1_release":{"s":1.8}}}
 
 ## 3. Tone
 
@@ -55,7 +55,7 @@ The pads that sound expensive are the ones where the filter opens over time, so
 do not stop here:
 
     mod_connect { source: "env_2", destination: "filter_1_cutoff", amount: 0.35 }
-    set { name: "env_2_attack", value: 1.5 }
+    set_many {"values":{"env_2_attack":{"s":2.0}}}
 
 `env_2` is free - `env_1` is the amplitude envelope - and giving it a slower
 attack than `env_1` is what makes the brightness arrive after the note does.

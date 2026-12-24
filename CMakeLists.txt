@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 set(CMAKE_CXX_STANDARD 17)
-project(ErraSynth VERSION 0.4.19)
+project(ErraSynth VERSION 0.4.20)
 
 if(NOT DEFINED ENV{JUCE_PATH})
     set(ENV{JUCE_PATH} "${CMAKE_CURRENT_SOURCE_DIR}/../JUCE")
@@ -39,6 +39,37 @@ endif()
 if(NOT ERRA_SAMPLE_API OR NOT ERRA_BANK_READ OR NOT ERRA_BANK_SWAP OR NOT ERRA_BANK_PROCESS)
     message(FATAL_ERROR "Missing or outdated Vital fork at ${VITAL_SRC}. ErraSynth ${PROJECT_VERSION} requires safe sample bank publication. Rebuild with scripts/setup-vital.sh into a fresh VITAL_DST and configure VITAL_SRC to match. Preserve any local engine changes first.")
 endif()
+
+# The loop pyramid now starts at native rate. Mixing an old producer with
+# the new reader (or vice versa) would select the wrong playback level.
+file(STRINGS "${ERRA_SAMPLE_HEADER}" ERRA_SHARED_SAMPLE_READ REGEX "index -= kUpsampleTimes")
+file(STRINGS "${ERRA_SAMPLE_SOURCE}" ERRA_DUPLICATE_SAMPLE_WRITE REGEX "loop_destination[.]insert")
+if(NOT ERRA_SHARED_SAMPLE_READ OR ERRA_DUPLICATE_SAMPLE_WRITE)
+    message(FATAL_ERROR "Vital fork needs matching shared sample buffers. Run scripts/setup-vital.sh with a fresh VITAL_DST and point VITAL_SRC to it.")
+endif()
+
+# Whole-state host saves still embed PCM. Private undo snapshots restore
+# the bank separately and need both overloads from the same Vital fork.
+set(ERRA_SAVE_HEADER "${VITAL_SRC}/src/common/load_save.h")
+set(ERRA_SAVE_SOURCE "${VITAL_SRC}/src/common/load_save.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ERRA_SAVE_HEADER}" "${ERRA_SAVE_SOURCE}")
+foreach(part IN ITEMS HEADER SOURCE)
+    file(STRINGS "${ERRA_SAVE_${part}}" ERRA_UNDO_WRITE REGEX "stateToJson.*bool include_sample")
+    file(STRINGS "${ERRA_SAVE_${part}}" ERRA_UNDO_READ REGEX "jsonToState.*bool restore_sample")
+    if(NOT ERRA_UNDO_WRITE OR NOT ERRA_UNDO_READ)
+        message(FATAL_ERROR "Vital fork lacks shared sample undo support. Rebuild with scripts/setup-vital.sh in a fresh VITAL_DST and point VITAL_SRC to it.")
+    endif()
+endforeach()
+
+# Serum 2 imports publish editable tables prepared on a private worker.
+foreach(header IN ITEMS common/wavetable/wavetable_creator.h synthesis/lookups/wavetable.h common/fourier_transform.h)
+    set(ERRA_WT_HEADER "${VITAL_SRC}/src/${header}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ERRA_WT_HEADER}")
+    file(STRINGS "${ERRA_WT_HEADER}" ERRA_WT_SUPPORT REGEX "void swapPrepared|class ScopedScratch")
+    if(NOT ERRA_WT_SUPPORT)
+        message(FATAL_ERROR "Vital fork lacks wavetable preparation support in ${header}. Rebuild with scripts/setup-vital.sh in a fresh VITAL_DST.")
+    endif()
+endforeach()
 
 # A cached 0.4.17 dependency can have BankRead but still leave a master
 # channel note running after the host's MIDI initialization.
@@ -1452,10 +1483,15 @@ if(MSVC AND CMAKE_GENERATOR MATCHES "Ninja")
             "${VITAL_SRC}/src/synthesis/modules/user_module_rack.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/Source/usermod/user_module_host.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/Source/usermod/wasm_module_chain.h")
+    # A regenerated knowledge table must reach the linked editor on incremental
+    # builds too. A target-level dependency alone only orders its generation.
+    set_property(SOURCE tools/agent_probe.cpp tools/skin_save_probe.cpp tools/ai_provider_test.cpp
+        APPEND PROPERTY OBJECT_DEPENDS "${ERRA_AGENT_EMBEDDED_HEADER}")
     foreach(source IN LISTS ERRA_APP_SOURCES)
         if(source MATCHES "[.]cpp$")
             set_property(SOURCE "${source}" APPEND PROPERTY OBJECT_DEPENDS
-                "${CMAKE_CURRENT_SOURCE_DIR}/Source/ControlServer.h")
+                "${CMAKE_CURRENT_SOURCE_DIR}/Source/ControlServer.h"
+                "${ERRA_AGENT_EMBEDDED_HEADER}")
         endif()
     endforeach()
 endif()
@@ -1485,6 +1521,9 @@ elseif(WIN32)
     message(WARNING "Vital source lacks plain-frame reuse. Use scripts/setup-vital.sh with a fresh VITAL_DST to enable it.")
 endif()
 erra_processor_probe(ErraAgentProbe tools/agent_probe.cpp)
+if(WIN32)
+    erra_processor_probe(ErraDraft tools/draft_worker.cpp)
+endif()
 if(MSVC)
     # This probe instantiates the AI page and its undo planner alongside the browser tests.
     target_compile_options(ErraAgentProbe PRIVATE /bigobj)

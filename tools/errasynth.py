@@ -144,6 +144,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("setmany", parents=[common], help="write several controls, NAME=VALUE ...")
     p.add_argument("pairs", nargs="+")
+    p.add_argument("--dry-run", action="store_true", help="preview changes only. Use NAME=3ms, 2hz, -6db or 0.3s")
     p.add_argument("--strict", action="store_true", help="require strictBatch, validate all before writing")
 
     p = sub.add_parser("modules", parents=[common], help="installed Faust effects and user rack")
@@ -297,6 +298,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("analyze", parents=[common],
                        help="render the patch offline and read back what it actually sounds like")
     p.add_argument("--isolated", action="store_true", help="measure the current synth in a separate engine")
+    p.add_argument("--phrase", metavar="JSON_FILE", help="render a phrase request JSON with phrase, optional wavDir and one of keepReference, comparePhrase, routeTrial or patchTrial")
     p.add_argument("path", nargs="?", help="import this preset first, then measure it")
     p.add_argument("--seconds", type=float, default=2.0)
     p.add_argument("--note", type=int, default=60, help="MIDI note to hold (default 60)")
@@ -551,18 +553,33 @@ def main(argv=None) -> int:
             values = {}
             for pair in args.pairs:
                 name, sep, raw = pair.partition("=")
-                if not sep or not name.strip() or not raw.strip() or (args.strict and name in values):
+                if not sep or not name.strip() or not raw.strip() or (name in values):
                     raise osx.ErraSynthError("Expected distinct NAME=VALUE pairs, got %r" % pair, "BAD_ARGUMENT")
                 try:
                     value = float(raw)
                 except ValueError:
                     value = raw
+                    for unit in ("ms", "hz", "db", "s"):
+                        if raw.lower().endswith(unit):
+                            try:
+                                amount = float(raw[:-len(unit)])
+                            except ValueError:
+                                continue  # enum labels may also end in s
+                            if not math.isfinite(amount):
+                                raise osx.ErraSynthError("Expected a finite value for " + name, "BAD_ARGUMENT")
+                            value = {unit: amount}
+                            break
                 else:
                     if not math.isfinite(value):
                         raise osx.ErraSynthError("Expected a finite value for " + name, "BAD_ARGUMENT")
                 values[name] = value
-            r = client.batch_reply(values, strict=args.strict)
-            emit(r, args.human, ", ".join("%s = %s" % (k, _fmt(v)) for k, v in r["applied"].items()))
+            r = client.batch_reply(values, strict=args.strict, dry_run=args.dry_run)
+            if args.dry_run:
+                emit(r, args.human, json.dumps(r, indent=2, ensure_ascii=False))
+                if not r.get("valid"):
+                    return 3
+            else:
+                emit(r, args.human, ", ".join("%s = %s" % (k, _fmt(v)) for k, v in r["applied"].items()))
 
         elif args.command == "modules":
             fields = {k: v for k, v in vars(args).items()
@@ -786,6 +803,19 @@ def main(argv=None) -> int:
                                               "  -> " + r["snapshot"] if r.get("snapshot") else ""))
 
         elif args.command == "analyze":
+            if args.phrase:
+                import agent_feedback
+                if args.path or (args.seconds, args.note, args.velocity) != (2.0, 60, .8):
+                    raise osx.ErraSynthError("Use --phrase without single-note options or preset", "BAD_ARGUMENT")
+                try:
+                    with open(args.phrase, encoding="utf-8-sig") as f:
+                        payload = json.load(f)
+                except (ValueError, OSError) as error:
+                    raise osx.ErraSynthError(str(error), "BAD_ARGUMENT") from error
+                if not isinstance(payload, dict) or "phrase" not in payload or "instance" in payload:
+                    raise osx.ErraSynthError("Expected a phrase request, select the instance with --port", "BAD_ARGUMENT")
+                emit(agent_feedback.render_phrase(client, payload), args.human)
+                return 0
             if args.path and not os.path.isfile(args.path):
                 if args.human:
                     print("error: no such file: %s" % args.path)

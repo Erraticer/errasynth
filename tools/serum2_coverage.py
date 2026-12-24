@@ -4,8 +4,8 @@
 Read-only.  For each thing the converter has to translate -- filter type, warp
 menu, modulation source, modulation destination -- this counts how many presets
 use each value and what the C++ tables in Source/SerumTables.h will do with it.
-The tables are parsed out of the header rather than restated here, so the counts
-cannot drift away from the code that acts on them.
+Static coverage is not an import success rate. A conditional destination
+requires a matching oscillator slot or an available FX band at import time.
 
     python tools/serum2_coverage.py
 """
@@ -45,6 +45,19 @@ DEST = set()
 for m in re.finditer(r'\{\s*"([^"]+)",\s*"([^"]+)",\s*"([^"]+)"\s*\}', block("kS2DestTargets[]")):
     DEST.add((m.group(1), m.group(2)))
 
+FAN = set(re.findall(r'\{\s*"([^"]+)",\s*"([^"]+)",', block("kS2FanOuts[]")))
+
+
+def destination_kind(mt, pn):
+    if ((mt == "WTOsc" and pn in ("kParamWarp", "kParamWarp2"))
+            or (mt == "FXEQ" and re.fullmatch(r"kParam(?:Gain|Freq|Reso)[12]", pn or ""))
+            or (mt == "FXComp" and re.fullmatch(r"kParamGain[012]", pn or ""))):
+        return "conditional"
+    if (mt, pn) in FAN:
+        return "fan-out"
+    return "mapped" if (mt, pn) in DEST else "not in static tables"
+
+
 # ---- modulation sources: id -> name (empty string = unmapped) ---------------
 SRC_BLOCK = block("kS2SourceNames[]")
 SRC = [s or "" for s in re.findall(r'^\s*"([^"]*)",\s*//\s*\d+', SRC_BLOCK, re.M)]
@@ -67,6 +80,7 @@ def main():
     filt = collections.Counter()          # type -> presets
     warp = collections.Counter()
     warp2 = collections.Counter()
+    selected, conflicts = set(), set()
     src = collections.Counter()
     dst = collections.Counter()
     n = 0
@@ -94,6 +108,12 @@ def main():
                 here_w.add(wp["kParamWarpMenu"])
             if wp.get("kParamWarpMenu2"):
                 here_w2.add(wp["kParamWarpMenu2"])
+                op = pps(patch, "Oscillator%d" % i) or {}
+                if op.get("kParamEnable", i == 0) and op.get("kParamType", "kOsc_Wavetable") == "kOsc_Wavetable":
+                    if wp.get("kParamWarpMenu") in WARP:
+                        conflicts.add(path)
+                    elif wp["kParamWarpMenu2"] in WARP:
+                        selected.add(path)
         for i in range(64):
             slot = patch.get("ModSlot%d" % i)
             if not isinstance(slot, dict):
@@ -135,11 +155,12 @@ def main():
         e = WARP.get(t)
         tag = "unmapped" if e is None else ("exact" if e else "approximation")
         print("  %-20s %4d  %s" % (t, c, tag))
-    print("  -- %d presets use warp 1" % sum(warp.values()))
+    print("  -- %d preset/menu pairs use warp 1" % sum(warp.values()))
     if warp2:
         for t, c in warp2.most_common():
-            print("  warp2 %-20s %4d  DROPPED (Vital has one warp slot)" % (t, c))
-        print("  -- %d presets use warp 2" % sum(warp2.values()))
+            print("  warp2 %-20s %4d  %s" % (t, c, "conditional" if t in WARP else "unsupported"))
+        print("  -- %d presets select warp 2, %d have a slot conflict (may overlap)"
+              % (len(selected), len(conflicts)))
 
     print("\n== modulation sources (presets) ==")
     for i, c in src.most_common():
@@ -155,11 +176,11 @@ def main():
     print("\n== modulation destinations (presets) ==")
     unmapped = 0
     for (mt, pn), c in dst.most_common():
-        ok = (mt, pn) in DEST
-        if not ok:
+        kind = destination_kind(mt, pn)
+        if kind == "not in static tables":
             unmapped += c
-        print("  %-16s %-28s %4d  %s" % (mt, pn, c, "mapped" if ok else "UNMAPPED"))
-    print("  -- %d distinct, %d/%d preset-hits unmapped (%.0f%%)"
+        print("  %-16s %-28s %4d  %s" % (mt, pn, c, kind))
+    print("  -- %d distinct, %d/%d preset-hits absent from static tables (%.0f%%)"
           % (len(dst), unmapped, sum(dst.values()), 100.0 * unmapped / max(sum(dst.values()), 1)))
 
 

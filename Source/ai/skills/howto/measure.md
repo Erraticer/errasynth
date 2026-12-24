@@ -9,23 +9,24 @@ version: 2
 
 # measure - check a specific change
 
-Use numbers to check a prediction. The tool renders one note offline and
-returns measurements. You cannot hear the player's mix. For groove, character
-or preference, offer a matched listening comparison with a specific cue.
+Measure specific predictions. Only the player can judge preference in the mix.
 
-## When
+## Continuous performance
 
-After a change you are about to describe, and whenever the user calls a sound
-wrong in a way you have not already measured. Not after every `set` - the render
-briefly pauses the audio, and a round has twenty turns for everything.
+For a phrase, use measure with phrase.notes (MIDI note, velocity 1..127,
+start, length), units seconds or beats, optional bpm and tailSeconds.
+Use keepReference=true on A. Repeat the phrase with comparePhrase set to
+referenceId on B. Alternatively, use routeTrial with phrase to test one depth
+in isolation, without a reference. deltaLU measures loudness alone. Check sections and endPeak
+for tails. Isolated instrument only, excludes user rack.
 
-## Calling it
+For linked changes use patchTrial. Add offerPatch=true for A/B review in AI.
+Wait for the user. Never apply it yourself.
 
-`measure` takes `note`, `seconds` and `velocity`, all optional: C4, 2 s, 0.8 by
-default. Measure at the note the patch is for - a bass patch read at C4 has no
-fundamental in it and comes back thin, which is the note's fault. Keep `seconds`
-at 2 or more: the engine is not repeatable at the start of a note, and a 1 s
-window carries twice the spread of a 2 s one.
+## Single note
+
+Use note, seconds, velocity (defaults 60, 2, 0.8). Pick the intended register.
+This briefly pauses audio. Allow at least 2 s for a more stable comparison.
 
 ## The numbers
 

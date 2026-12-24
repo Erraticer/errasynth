@@ -8,7 +8,7 @@ namespace erra_analysis
 template <typename Engine>
 bool renderNote (Engine* vital, double rate, int wanted, int numChannels,
                  int note, float velocity, double& lastSecondsTime,
-                 juce::AudioBuffer<float>& out)
+                 juce::AudioBuffer<float>& out, juce::MidiBuffer* phrase = nullptr)
 {
     out.setSize (numChannels, wanted);
     out.clear();
@@ -52,7 +52,7 @@ bool renderNote (Engine* vital, double rate, int wanted, int numChannels,
     }
 
     juce::MidiBuffer midi;
-    midi.addEvent (juce::MidiMessage::noteOn (1, juce::jlimit (0, 127, note),
+    if (! phrase) midi.addEvent (juce::MidiMessage::noteOn (1, juce::jlimit (0, 127, note),
                                               juce::jlimit (0.0f, 1.0f, velocity)), 0);
 
     // Start the clock at zero: a free-running LFO would otherwise sit at a
@@ -72,7 +72,7 @@ bool renderNote (Engine* vital, double rate, int wanted, int numChannels,
         }
         const int numSamples = juce::jmin (wanted - offset, (int) vital::kMaxBufferSize);
         vital->getEngine()->correctToTime (lastSecondsTime);
-        vital->processMidi (midi, offset, offset + numSamples);
+        vital->processMidi (phrase ? *phrase : midi, offset, offset + numSamples);
         vital->processAudio (&out, numChannels, numSamples, offset);
         lastSecondsTime += numSamples * sampleTime;
         offset += numSamples;

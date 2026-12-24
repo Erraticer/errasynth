@@ -71,9 +71,18 @@ def test(probe):
             assert not run(examples["audition"]["tool"], data=examples["audition"]["stdin"])["applied"]
         if start["patch"]["capabilities"].get("noteGrid"):
             assert len(run(examples["keyboard"]["tool"], data=examples["keyboard"]["stdin"])["renders"]) == 15
+        if start["patch"]["capabilities"].get("phraseRender"):
+            example = examples["phrase"]
+            a = run(example["tool"], data=dict(example["stdin"], keepReference=True))
+            b = run(example["tool"], data=dict(example["stdin"], comparePhrase=a["referenceId"]))
+            assert b["frames"] == a["frames"] and "comparison" in b
+            print("PASS phrase help and cross-process A/B reference")
         print("PASS executable read-only help examples for this engine")
         assert "without an ok" in run("--describe", "set_parameters")["description"]
         assert run("set_parameters", data={"strict": True, "values": {"osc_1_wave_frame": 0}}) == {"osc_1_wave_frame": 0}
+        if start["patch"]["capabilities"].get("parameterPreview"):
+            plan = run("set_parameters", data={"dryRun": True, "values": {"volume": {"db": -12}}})
+            assert plan["valid"] and not plan["applied"] and plan["changes"]["volume"]["after"] == 4624
         assert "Pad" in run("--describe", "save_preset")["inputSchema"]["properties"]["style"]["enum"]
         for typo, expected in (("listen", "analyze_preset"), ("set_parameter", "set_parameters"),
                                ("render_preset", "analyze_preset"), ("list_modulations", "list_modulation_connections")):

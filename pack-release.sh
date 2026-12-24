@@ -98,6 +98,7 @@ check_artifact() {
 check_artifact "$ART/VST3/ErraSynth.vst3/Contents/x86_64-win/ErraSynth.vst3"
 check_artifact "$ART/VST/ErraSynth.dll"
 check_artifact "$ART/Standalone/ErraSynth.exe"
+check_artifact "${ERRA_BUILD_TREE:-C:/osb}/ErraDraft.exe"
 if [ "$PACK_FX" = "1" ]; then
   check_artifact "$FX_EXE_SRC"
   check_artifact "$FX_VST3_BIN"
@@ -399,7 +400,9 @@ copy_licence "$SRC_TREE/Source/third_party/zstd/ZSTD_LICENSE"    "zstd-BSD-Meta.
 
 # Windows stdio MCP. Keep Python and its dependencies outside plugin scan paths.
 # Use the release interpreter from a venv with PyInstaller installed.
-"${ERRA_BRIDGE_PYTHON:-python}" "$SRC_TREE/tools/build_agent_bridge.py" "$DIR/AgentBridge"
+"${ERRA_BRIDGE_PYTHON:-python}" "$SRC_TREE/tools/build_agent_bridge.py" "$DIR/AgentBridge" \
+  --draft-worker "${ERRA_BUILD_TREE:-C:/osb}/ErraDraft.exe"
+test -s "$DIR/AgentBridge/ErraDraft.exe"
 
 # ---- mascot authoring tools --------------------------------------------------
 # validate.py says whether a pack is legal; preview.py turns one into a single

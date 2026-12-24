@@ -4,7 +4,7 @@ type: howto
 scope: []
 when: 按乐句和音色用途选择动作与试听方法，规划波表、调制、宏和动态效果，排查失真后低频变薄
 tools: list, get, readout, lfo_shape, mod_curve, mod_list, mod_destinations, mod_connect, mod_set, mod_disconnect, set, measure
-version: 2
+version: 3
 ---
 
 # What should move, and when?
@@ -14,7 +14,7 @@ copy. Respect edit limits, dry requests and close matches. Static can win.
 
 ## Choose by musical role
 
-Use only what fits the brief. Try the player's phrase first. For a pluck
+Try the player's phrase first. For a pluck
 with a pad tail, keep fast notes distinct and listen for bloom in the gaps.
 
 - Sub: keep pitch and weight steady. Check short repeats and low holds.
@@ -73,10 +73,11 @@ Check bass, peaks and pulse. Try level compensation if louder masks
 change. Keep intentional dynamics. Explain how to play it and flag
 untested ranges. Wheel needs MIDI.
 
-When relevant, compare dry, static and stronger static settings. Bypass
-just the new link, compare and restore. Use identical MIDI and tails.
-Check the accent and the part to preserve. Check raw peaks
-and bass before matching loudness by constant gain. Check soft, low and
-high notes. `measure` covers a single note. Report measured trends.
+Check the part to preserve on a single note and a phrase.
+Compare dry, a stronger static setting and motion. In measure with phrase,
+use routeTrial with slot, source, destination and fromAmount from mod_list.
+Try amount=0 for one link. Use patchTrial for linked knobs and depths.
+Check raw peaks and bass before matching loudness by constant gain.
+Test soft, low and high notes. Report measured trends.
 Leave the listening decision to the player. If it masks the pulse or
 adds little, reduce depth or remove the new link via `mod_disconnect`.

@@ -146,7 +146,12 @@ juce::String ControlServer::handleSample (const Json& request, const Json& envel
 
                     Json row = Json::object();
                     row["index"] = z;
-                    row["name"] = zone.name;
+                    // Single-sample presets store the clip name on the bank.
+                    // The legacy decoder leaves the row label at its initial value.
+                    const auto bankName = sample->getName();
+                    row["name"] = sample->zoneCount() == 1 && !bankName.empty()
+                                  && (zone.name.empty() || zone.name == "White Noise")
+                                ? bankName : zone.name;
                     row["low"] = zone.low_key;
                     row["high"] = zone.high_key;
                     row["root"] = zone.root;

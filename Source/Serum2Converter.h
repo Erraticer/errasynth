@@ -1,6 +1,9 @@
 #pragma once
 #include "Serum2Importer.h"
 #include "Serum2Ctx.h"
+#include "Serum2Samples.h"
+#include "producers_module.h"
+#include <tuple>
 #include "SerumTables.h"
 #include "FxpVitalFilter.h"
 #include "FxpVitalFx2.h"
@@ -194,9 +197,8 @@ namespace serum2
     // ---- oscillator routing -------------------------------------------------
 
     /// Serum 2 routes each source either straight to the output, into a voice
-    /// filter or through an FX bus.  A source whose level knob is at zero but
-    /// which is sent to a bus is still audible through it, so the bus send
-    /// becomes its level.
+    /// filter or through an FX bus. A full velocity gate takes precedence
+    /// over the static send approximation.
     inline void routing(Ctx& c, const Patch& patch, int slot, float volume,
                         const std::string& what, float& level, float& destination)
     {
@@ -206,15 +208,47 @@ namespace serum2
             destName = (slot == 0) ? "kRoutingDestFilter" : "kRoutingDestDirect";
         destination = serum_tables::s2RoutingDest(destName.c_str(), slot == 0 ? 0.0f : 3.0f);
 
-        const float bus = std::max(param(r, "kParamFXBus1Level", 0.0f),
-                                   param(r, "kParamFXBus2Level", 0.0f)) / 100.0f;
-        level = std::max(volume, 0.0f);
-        if (level < 0.05f && bus > 0.0f)
+        // S2 serializes linear amplitude. Our oscillator and sampler both
+        // square the knob position when applying it to the raw samples.
+        level = std::sqrt(std::max(volume, 0.0f));
+        if (level >= 0.05f) return;
+        const float send1 = param(r, "kParamFXBus1Level", 0.0f) / 100.0f;
+        const float send2 = param(r, "kParamFXBus2Level", 0.0f) / 100.0f;
+        if (send1 <= 0.0f && send2 <= 0.0f) return;
+
+        // A send and its return form a pair. The return is a linear amplitude
+        // (0.5 by default). Both the oscillator and sampler square their levels.
+        const auto global = patch.plainParams("Global0");
+        const auto busLevel = [&](float send, const char* key)
         {
-            level = bus;
-            c.notef("approximation: %s reaches the output only through an FX bus at %.0f%%; used as its level",
-                    what.c_str(), bus * 100.0f);
+            return juce::jlimit(0.0f, 1.0f, send)
+                 * std::sqrt(std::max(0.0f, param(global, key, 0.5f)));
+        };
+        const float bus = std::max(busLevel(send1, "kParamFXBus1Vol"),
+                                   busLevel(send2, "kParamFXBus2Vol"));
+        if (level == 0.0f)
+        {
+            // A zero-level oscillator driven over its entire range by velocity
+            // must start closed. Adding a static send here saturates the knob
+            // before full velocity. Partial / auxiliary routes are ambiguous.
+            for (auto it = patch.state.begin(); it != patch.state.end(); ++it)
+            {
+                if (it.key().compare(0, 7, "ModSlot") != 0 || !it->is_object()
+                    || text(*it, "destModuleTypeString") != "Oscillator"
+                    || text(*it, "destModuleParamName") != "kParamVolume"
+                    || param(*it, "destModuleID", 0.0f) != slot) continue;
+                const auto ids = it->find("source");
+                if (ids == it->end() || !ids->is_array() || ids->empty() || !ids->at(0).is_number()) continue;
+                if (ids->at(0) != 16 || (ids->size() > 1 && ids->at(1) != 0)) continue;
+                const auto pp = patch.plainParams(it.key());
+                if (flag(pp, "kParamBipolar", false) || param(pp, "kParamAmount", 0.0f) < 100.0f) continue;
+                c.notef("approximation: %s uses full velocity modulation; no static FX send added", what.c_str());
+                return;
+            }
         }
+        level = std::max(level, std::min(1.0f, bus));
+        c.notef("approximation: %s FX sends folded into level %.1f%% using the stronger return",
+                what.c_str(), level * 100.0f);
     }
 
     // ---- conversion stages --------------------------------------------------
@@ -234,14 +268,14 @@ namespace serum2
             if (!enabled) continue;
 
             const std::string kind = patch.oscType(src);
-            if (kind != "kOsc_Wavetable" && kind != "kOsc_Sample")
+            if (kind != "kOsc_Wavetable" && kind != "kOsc_Sample" && kind != "kOsc_MultiSample")
                 c.note("unsupported: oscillator " + std::to_string(src + 1) + " uses Serum 2's " +
                        serum2::oscTypeLabel(kind) +
                        " engine; converted as a wavetable oscillator only");
 
             float level = 0.0f, destination = 0.0f;
             routing(c, patch, src,
-                    param(pp, "kParamVolume", serum_tables::s2Default("Oscillator", "kParamVolume", 0.75f)),
+                    param(pp, "kParamVolume", serum_tables::s2Default("Oscillator", "kParamVolume", 0.5625f)),
                     "oscillator " + std::to_string(src + 1), level, destination);
             c.set(pfx + "_level", level);
             c.set(pfx + "_destination", destination);
@@ -288,37 +322,107 @@ namespace serum2
                 c.set(pfx + "_wave_frame",
                       256.0f * juce::jlimit(0.0f, 1.0f, std::max(0.0f, position)));
 
-                const std::string warp = text(wp, "kParamWarpMenu");
-                float amount = param(wp, "kParamWarp", 0.0f) / 100.0f;
-                if (!warp.empty())
+                if (kind != "kOsc_Wavetable") continue;
+                const std::string label = "oscillator " + std::to_string(slot);
+                for (int stage = 1; stage <= 2; ++stage)
                 {
+                    const auto warp = text(wp, stage == 1 ? "kParamWarpMenu" : "kParamWarpMenu2");
+                    if (warp.empty()) continue;
+                    auto& binding = c.warp[src];
+                    if (binding.slot != 0)
+                    {
+                        c.note("conflict: " + label + " second warp slot '" + warp +
+                               "' dropped (one warp per oscillator)");
+                        break;
+                    }
                     int vitalType = 0;
                     bool exact = false;
                     if (!serum_tables::s2Warp(warp.c_str(), vitalType, exact))
                     {
-                        c.set(pfx + "_distortion_type", 0.0f);
-                        c.note("unsupported: oscillator " + std::to_string(src + 1) + " warp '" + warp +
-                               "' has no Vital equivalent; left off");
+                        c.note("unsupported: " + label + " warp " + std::to_string(stage) + " '" +
+                               warp + "' has no equivalent; skipped");
+                        continue;
                     }
-                    else
-                    {
-                        c.set(pfx + "_distortion_type", (float)vitalType);
-                        const bool pos = warp.size() >= 3 &&
-                                         warp.compare(warp.size() - 3, 3, "Pos") == 0;
-                        const bool neg = warp.size() >= 3 &&
-                                         warp.compare(warp.size() - 3, 3, "Neg") == 0;
-                        if ((vitalType == 4 || vitalType == 5) && (pos || neg))
-                            amount = pos ? (0.5f + 0.5f * amount) : (0.5f - 0.5f * amount);
-                        c.set(pfx + "_distortion_amount", amount);
-                        if (!exact)
-                            c.note("approximation: oscillator " + std::to_string(src + 1) + " warp '" + warp +
-                                   "' -> Vital distortion type " + std::to_string(vitalType));
-                    }
+
+                    // Both WTOsc base amounts are fractions. ModSlot.kParamAmount
+                    // is in percent, converted separately in convertModulations.
+                    const auto raw = param(wp, stage == 1 ? "kParamWarp" : "kParamWarp2", 0.0f);
+                    const float amount = juce::jlimit(0.0f, 1.0f, raw);
+                    const bool pos = warp == "kBendPos" || warp == "kASYMPos";
+                    const bool neg = warp == "kBendNeg" || warp == "kASYMNeg";
+                    binding = { stage, pos ? 0.5f : (neg ? -0.5f : 1.0f) };
+                    c.set(pfx + "_distortion_type", (float)vitalType);
+                    c.set(pfx + "_distortion_amount", (pos || neg ? 0.5f : 0.0f) + binding.scale * amount);
+                    if (stage == 2)
+                        c.note("approximation: " + label + " uses warp 2 alone (one warp per oscillator)");
+                    if (!exact)
+                        c.note("approximation: " + label + " warp '" + warp +
+                               "' -> Vital distortion type " + std::to_string(vitalType));
                 }
-                if (!text(wp, "kParamWarpMenu2").empty())
-                    c.note("conflict: oscillator " + std::to_string(src + 1) + " second warp slot '" +
-                           text(wp, "kParamWarpMenu2") + "' dropped (Vital has one)");
             }
+        }
+    }
+
+    // ProducersModule evaluates an oscillator only after its FM/RM source.
+    // Mapping Serum's extra sources onto three slots can form a cycle. Even
+    // zero depth still establishes that dependency and stalls the whole chain.
+    inline void resolveWarpCycle(Ctx& c, const Patch& patch)
+    {
+        int source[3] = { -1, -1, -1 };
+        const auto prefix = [](int i) { return "osc_" + std::to_string(i + 1); };
+        for (int i = 0; i < 3; ++i)
+        {
+            const auto type = (int)c.get(prefix(i) + "_distortion_type");
+            if (vital::SynthOscillator::isFirstModulation(type))
+                source[i] = vital::ProducersModule::getFirstModulationIndex(i);
+            if (vital::SynthOscillator::isSecondModulation(type))
+                source[i] = vital::ProducersModule::getSecondModulationIndex(i);
+        }
+
+        // Only rank edges in the cycle. A dependent carrier may be silent
+        // right now even though dropping its own Warp would not fix the loop.
+        for (int start = 0; start < 3; ++start)
+        {
+            int i = start;
+            bool seen[3] = {};
+            while (i >= 0 && !seen[i])
+            {
+                seen[i] = true;
+                i = source[i];
+            }
+            if (i < 0) continue;
+
+            bool driven[3] = {};
+            for (auto it = patch.state.begin(); it != patch.state.end(); ++it)
+            {
+                if (it.key().compare(0, 7, "ModSlot") != 0 || !it->is_object()
+                    || text(*it, "destModuleTypeString") != "WTOsc") continue;
+                const auto id = param(*it, "destModuleID", 0.0f);
+                if (!(id >= 0 && id < 3) || id != (int)id) continue;
+                const int osc = (int)id;
+                const auto target = c.warp[osc].slot == 2 ? "kParamWarp2" : "kParamWarp";
+                if (text(*it, "destModuleParamName") == target
+                    && std::abs(param(patch.plainParams(it.key()), "kParamAmount", 0.0f)) >= 1e-6f)
+                    driven[osc] = true;
+            }
+            // Prefer a dormant edge. Protect animated depths, then stronger
+            // carriers. On an exact tie retain the earlier oscillator's Warp.
+            const auto priority = [&](int n)
+            {
+                const float amount = c.get(prefix(n) + "_distortion_amount");
+                return std::make_tuple(driven[n] || amount > 0.0f, driven[n],
+                                       c.get(prefix(n) + "_level"), amount, -n);
+            };
+            int drop = i;
+            for (int other = source[i]; other != i; other = source[other])
+                if (priority(other) < priority(drop)) drop = other;
+
+            c.notef("conflict: oscillator %d warp %d from oscillator %d skipped to prevent a silent FM/RM cycle",
+                    drop + 1, c.warp[drop].slot, source[drop] + 1);
+            c.set(prefix(drop) + "_distortion_type", 0.0f);
+            c.set(prefix(drop) + "_distortion_amount", 0.0f);
+            c.warp[drop] = {}; // Do not attach its modulation to a disabled or different warp.
+            return; // With three oscillators and no self-edges there is at most one cycle.
         }
     }
 
@@ -329,7 +433,7 @@ namespace serum2
         {
             c.set("osc_3_on", 1.0f);
             float level = 0.0f, destination = 0.0f;
-            routing(c, patch, 4, param(sub, "kParamVolume", 0.75f), "sub oscillator", level, destination);
+            routing(c, patch, 4, param(sub, "kParamVolume", 0.5625f), "sub oscillator", level, destination);
             c.set("osc_3_level", level);
             c.set("osc_3_destination", destination);
             c.set("osc_3_transpose", 12.0f * param(sub, "kParamOctave", 0.0f));
@@ -360,7 +464,7 @@ namespace serum2
         {
             c.set("sample_on", 1.0f);
             float level = 0.0f, destination = 0.0f;
-            routing(c, patch, 3, param(noise, "kParamVolume", 0.75f), "noise oscillator", level, destination);
+            routing(c, patch, 3, param(noise, "kParamVolume", 0.5625f), "noise oscillator", level, destination);
             c.set("sample_level", level);
             c.set("sample_destination", destination);
             c.set("sample_pan", param(noise, "kParamPan", 0.0f) / 50.0f);
@@ -516,7 +620,7 @@ namespace serum2
         {
             if (!patch.plainParams("Macro" + std::to_string(src)).empty())
             {
-                c.note("unsupported: Serum 2 macros 5-8 have no Vital counterpart and were dropped");
+                c.note("approximation: macros 5-8 have no live controls; auxiliary uses are frozen at saved values");
                 break;
             }
         }
@@ -538,7 +642,7 @@ namespace serum2
 
     /// Serum 2 addresses its modulation targets semantically (module type +
     /// parameter name), so this is a straight walk over the ModSlot modules.
-    inline void convertModulations(Ctx& c, const Patch& patch)
+    inline void convertModulations(Ctx& c, const Patch& patch, int instrumentSlot = -1)
     {
         using namespace serum_tables;
 
@@ -557,6 +661,10 @@ namespace serum2
             return index;
         };
 
+        // A single destination cannot be shared by Serum's oscillator C and Sub.
+        // Keep the same ownership as convertSubAndNoise, including disabled C.
+        const bool subInThird = flag(patch.plainParams("Oscillator4"), "kParamEnable", false)
+                             && !flag(patch.plainParams("Oscillator2"), "kParamEnable", false);
         // the reference walks ModSlot names sorted by (length, name)
         std::vector<std::string> names;
         for (auto it = patch.state.begin(); it != patch.state.end(); ++it)
@@ -567,6 +675,25 @@ namespace serum2
             return a < b;
         });
 
+        // When a bank cannot be loaded, all its fallback oscillators may
+        // start at zero and rely entirely on saved macro positions. Preserve
+        // those levels only if there is no other active level or live gate.
+        bool macroOnly = instrumentSlot < 0;
+        for (const auto* voice : { "osc_1", "osc_2", "osc_3", "sample" })
+            if (c.get(std::string(voice) + "_on") > 0.5f && c.get(std::string(voice) + "_level") > 0)
+                macroOnly = false;
+        if (macroOnly)
+            for (const auto& name : names)
+            {
+                const auto& mod = patch.module(name);
+                const auto src = mod.find("source");
+                if (text(mod, "destModuleTypeString") == "Oscillator"
+                    && text(mod, "destModuleParamName") == "kParamVolume"
+                    && src != mod.end() && src->is_array() && !src->empty()
+                    && src->at(0).is_number() && *serum_tables::s2SourceName(src->at(0).get<int>()))
+                    macroOnly = false;
+            }
+        std::map<std::string, float> frozenLevels;
         for (const auto& name : names)
         {
             auto sit = patch.state.find(name);
@@ -579,6 +706,29 @@ namespace serum2
             const int sourceId = srcIt->at(0).is_number() ? srcIt->at(0).get<int>() : 0;
             const int auxId = (srcIt->size() > 1 && srcIt->at(1).is_number())
                             ? srcIt->at(1).get<int>() : 0;
+
+            // A sampled instrument may be silent until macro 5-8 opens it.
+            // Retain the saved snapshot for simple unipolar level routes only.
+            if ((instrumentSlot >= 0 || macroOnly) && sourceId >= 29 && sourceId <= 32 && auxId == 0
+                && text(slot, "destModuleTypeString") == "Oscillator"
+                && text(slot, "destModuleParamName") == "kParamVolume")
+            {
+                const auto pp = patch.plainParams(name);
+                const float id = param(slot, "destModuleID", 0);
+                if (id >= 0 && id <= 4 && id == (int)id && !flag(pp, "kParamBipolar", false)
+                    && (id == instrumentSlot || (macroOnly && !(id == 2 && subInThird)
+                                                           && !(id == 4 && !subInThird))))
+                {
+                    const auto target = id == instrumentSlot || id == 3 ? std::string("sample")
+                                      : "osc_" + std::to_string(id == 4 ? 3 : (int)id + 1);
+                    if (c.get(target + "_on") < 0.5f) continue;
+                    const auto macro = patch.plainParams("Macro" + std::to_string(sourceId - 25));
+                    frozenLevels[target + "_level"] += juce::jlimit(0.0f, 1.0f, param(macro, "kParamValue", 0) / 100.0f)
+                                                      * param(pp, "kParamAmount", 0) / 100.0f;
+                    c.notef("approximation: macro %d frozen into %s level", sourceId - 24, target.c_str());
+                    continue;
+                }
+            }
 
             const std::string source = serum_tables::s2SourceName(sourceId);
             if (source.empty())
@@ -604,6 +754,18 @@ namespace serum2
             int moduleIndex = 0;
             auto miIt = slot.find("destModuleID");
             if (miIt != slot.end() && miIt->is_number()) moduleIndex = miIt->get<int>();
+            if (instrumentSlot >= 0 && ((moduleType == "Oscillator" && moduleIndex == 3)
+                || (moduleType == "WTOsc" && moduleIndex == instrumentSlot)))
+            {
+                c.note("conflict: " + name + " dropped because its target was replaced by an instrument sample");
+                continue;
+            }
+            if ((moduleType == "Oscillator" && moduleIndex == 4 && !subInThird)
+                || ((moduleType == "Oscillator" || moduleType == "WTOsc") && moduleIndex == 2 && subInThird))
+            {
+                c.note("conflict: " + name + " skipped because its target does not own oscillator 3");
+                continue;
+            }
             const int n = moduleIndex + 1;
 
             // A target is normally one Vital parameter, but some Serum knobs are
@@ -617,7 +779,20 @@ namespace serum2
             // actually happened; a miss falls through to the table.
             const auto overrideIt = c.destOverrides.find(
                 serum_tables::s2DestKey(moduleType.c_str(), moduleIndex, paramName.c_str()));
-            if (overrideIt != c.destOverrides.end())
+            float warpScale = 1.0f;
+            if (moduleType == "WTOsc" && (paramName == "kParamWarp" || paramName == "kParamWarp2"))
+            {
+                const int stage = paramName == "kParamWarp" ? 1 : 2;
+                if (moduleIndex < 0 || moduleIndex >= 3 || c.warp[moduleIndex].slot != stage)
+                {
+                    c.note("unsupported: modulation to oscillator " + std::to_string(n) +
+                           " warp " + std::to_string(stage) + " skipped (slot not imported)");
+                    continue;
+                }
+                warpScale = c.warp[moduleIndex].scale;
+                destinations.push_back("osc_" + std::to_string(n) + "_distortion_amount");
+            }
+            else if (overrideIt != c.destOverrides.end())
             {
                 destinations.push_back(overrideIt->second);   // already a final Vital name
             }
@@ -639,7 +814,17 @@ namespace serum2
 
                 std::string destination;
                 const std::string t = tmpl;
-                if (moduleType == "Oscillator" && (n == 4 || n == 5))
+                if (instrumentSlot >= 0 && moduleType == "Oscillator" && moduleIndex == instrumentSlot)
+                {
+                    const auto leaf = t.substr(t.rfind('_') + 1);
+                    if (leaf != "level" && leaf != "pan" && leaf != "transpose" && leaf != "tune")
+                    {
+                        c.note("unsupported: sample layer has no " + paramName + " modulation");
+                        continue;
+                    }
+                    destination = "sample_" + leaf;
+                }
+                else if (moduleType == "Oscillator" && (n == 4 || n == 5))
                 {
                     // Serum 2 slot 4 is the noise oscillator, slot 5 the sub.
                     const size_t first = t.find('_');
@@ -677,11 +862,20 @@ namespace serum2
 
             float amount = param(params, "kParamAmount", 0.0f);
             if (std::abs(amount) < 1e-6f) continue;
-            amount *= serum_tables::s2AmountScale(moduleType.c_str(), paramName.c_str());
+            amount *= warpScale * serum_tables::s2AmountScale(moduleType.c_str(), paramName.c_str());
             const bool bipolar = flag(params, "kParamBipolar", false);
 
             std::string aux;
-            if (auxId != 0)
+            if (auxId >= 29 && auxId <= 32)
+            {
+                // Dropping a multiplier silently applies the route at full depth.
+                const auto macro = patch.plainParams("Macro" + std::to_string(auxId - 25));
+                const float scale = juce::jlimit(0.0f, 1.0f, param(macro, "kParamValue", 0.0f) / 100.0f);
+                amount *= scale;
+                c.notef("approximation: auxiliary macro %d frozen at %.2f%%", auxId - 24, scale * 100.0f);
+                if (std::abs(amount) < 1e-6f) continue;
+            }
+            else if (auxId != 0)
             {
                 aux = serum_tables::s2SourceName(auxId);
                 if (aux.empty())
@@ -732,6 +926,9 @@ namespace serum2
             }
         }
 
+        for (const auto& trim : frozenLevels)
+            c.set(trim.first, juce::jlimit(0.0f, 1.0f, c.get(trim.first) + trim.second));
+
         // vital's loader reads source and destination for every entry
         while (modulations.size() < 64)
         {
@@ -761,11 +958,102 @@ namespace serum2
             c.wavetableRefs[2].c_str(), missing);
     }
 
+    inline int loadInstrument(Ctx& c, const Patch& patch, const juce::File& library, json& sample,
+                              instrument::BankTrial* trial = nullptr)
+    {
+        std::vector<std::pair<float, int>> choices;
+        const bool noise = c.get("sample_on") > 0.5f;
+        for (int i = 0; i < 3; ++i)
+        {
+            const auto kind = patch.oscType(i);
+            if (kind != "kOsc_Sample" && kind != "kOsc_MultiSample") continue;
+            const auto pp = patch.plainParams("Oscillator" + std::to_string(i));
+            if (!flag(pp, "kParamEnable", i == 0)) continue;
+            const auto pfx = "osc_" + std::to_string(i + 1);
+            bool required = false;
+            for (int j = 0; j < 3; ++j)
+            {
+                const int type = (int)c.get("osc_" + std::to_string(j + 1) + "_distortion_type");
+                required |= (vital::SynthOscillator::isFirstModulation(type)
+                            && vital::ProducersModule::getFirstModulationIndex(j) == i)
+                         || (vital::SynthOscillator::isSecondModulation(type)
+                            && vital::ProducersModule::getSecondModulationIndex(j) == i);
+            }
+            if (required || (noise && c.get("sample_level") > 0.0f
+                              && c.get("sample_level") >= c.get(pfx + "_level")))
+            {
+                c.notef("conflict: oscillator %d %s kept as wavetable approximation to preserve %s",
+                        i + 1, oscTypeLabel(kind).c_str(), required ? "FM/RM" : "noise");
+                continue;
+            }
+            // Prefer a pitched zone map to an auxiliary one-shot. Use the
+            // saved level to break ties and keep A/B/C order at equal levels.
+            choices.emplace_back((kind == "kOsc_MultiSample" ? 2.0f : 0.0f) + c.get(pfx + "_level"), i);
+        }
+        std::stable_sort(choices.begin(), choices.end(), [](auto a, auto b) { return a.first > b.first; });
+        int owner = -1;
+        // Only try a larger bank after every ordinary candidate failed.
+        // Keep the original ranking, including all FM/RM and noise exclusions.
+        std::vector<std::pair<int, size_t>> retry;
+        auto attempt = [&](int i, bool expanded, size_t note)
+        {
+            const auto kind = oscTypeLabel(patch.oscType(i));
+            const auto pfx = "osc_" + std::to_string(i + 1);
+            if (owner >= 0 && expanded) return;
+            if (owner >= 0)
+            {
+                c.notef("conflict: oscillator %d %s kept as wavetable approximation (sample bank occupied)",
+                        i + 1, kind.c_str());
+                return;
+            }
+            std::string why;
+            json bank;
+            bool over = false;
+            const int shift = juce::jlimit(-48, 48, (int)c.get(pfx + "_transpose"));
+            if (!instrument::load(patch, library, i, shift, bank, why, trial, expanded, &over))
+            {
+                if (expanded)
+                {
+                    c.notes.at(note) = "unsupported: oscillator " + std::to_string(i + 1)
+                        + " " + kind + " engine kept as wavetable approximation (" + why + ")";
+                    return;
+                }
+                if (over && trial && trial->expand) retry.emplace_back(i, c.notes.size());
+                c.notef("unsupported: oscillator %d %s engine kept as wavetable approximation (%s)",
+                        i + 1, kind.c_str(), why.c_str());
+                return;
+            }
+            if (expanded)
+                c.notes.at(note) = "approximation: experimental whole sample bank ("
+                    + std::to_string(trial->bytes) + " of 268435456 playback bytes)";
+            if (noise) c.note("conflict: noise replaced by instrument sample (one sample bank)");
+            sample = std::move(bank);
+            owner = i;
+            c.set(pfx + "_on", 0.0f);
+            for (const auto* suffix : { "_level", "_pan", "_destination", "_transpose", "_tune" })
+                c.set(std::string("sample") + suffix, c.get(pfx + suffix));
+            c.set("sample_on", 1.0f);
+            c.set("sample_keytrack", 1.0f);
+            c.set("sample_loop", 0.0f);
+            c.set("sample_random_phase", 0.0f);
+            c.notef("approximation: oscillator %d %s loaded in sampler (one-shot, no per-layer warp or unison)",
+                    i + 1, kind.c_str());
+            if (kind == "MultiSample")
+                c.notef("approximation: %d zones at velocity 96, first round robin, no per-region tuning or envelopes",
+                        (int)sample.at("zones").size());
+        };
+        for (const auto& choice : choices) attempt(choice.second, false, 0);
+        if (owner < 0)
+            for (const auto& entry : retry) attempt(entry.first, true, entry.second);
+        return owner;
+    }
+
     /// Whole preset: module order mirrors the reference (oscillators, sub and
     /// noise, envelopes, filters, LFOs, macros and global, FX, modulations).
     inline Ctx convert(const Patch& patch,
                        const fxp2vital::LibraryRoots& roots = {},
-                       std::vector<std::string>* missing = nullptr)
+                       std::vector<std::string>* missing = nullptr,
+                       instrument::BankTrial* trial = nullptr)
     {
         Ctx c;
         const fxp2vital::RefResolver refs(roots,
@@ -778,7 +1066,7 @@ namespace serum2
         {
             const json g = patch.plainParams("Global0");
             const float master = param(g, "kParamMasterVolume",
-                                       serum_tables::s2Default("Global", "kParamMasterVolume", 0.7f));
+                                       serum_tables::s2Default("Global", "kParamMasterVolume", 0.25f));
             const float mdb = juce::jlimit(kMasterTrimMinDb, kMasterTrimMaxDb,
                                            masterDb(std::max(master, 1e-3f))
                                                - masterDb(kMasterReference));
@@ -788,6 +1076,7 @@ namespace serum2
         convertOscillators(c, patch);
         convertWavetables(c, refs, missing);
         convertSubAndNoise(c, patch);
+        resolveWarpCycle(c, patch);
         convertEnvelopes(c, patch);
         convertFilter(c, patch, 0, 1);
         convertFilter(c, patch, 1, 2);
@@ -801,7 +1090,6 @@ namespace serum2
         // Nothing in the rack conversion reads modulation state, and settings is
         // a key-sorted object, so only the order of the notes changes.
         s2fx::convertFxRacks(patch, c);
-        convertModulations(c, patch);
 
         c.settings["lfos"] = c.lfos;
 
@@ -840,7 +1128,9 @@ namespace serum2
             if (c.sampleRef.empty())
                 c.note("approximation: noise oscillator dropped (no sample named)");
         }
-        c.settings["sample"] = sample;
+        const int instrumentSlot = loadInstrument(c, patch, roots.boundary, sample, trial);
+        convertModulations(c, patch, instrumentSlot);
+        c.settings["sample"] = std::move(sample);
 
         // Vital always writes these two; a fourth random_values entry corrupts
         // its loader, so exactly three of each.

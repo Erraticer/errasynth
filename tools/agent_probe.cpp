@@ -2777,6 +2777,74 @@ int main (int argc, char** argv)
         std::puts ("PASS editor Frame Blend click, isolation, undo/redo and spectral fallback");
         return 0;
     }
+    if (argc == 2 && juce::String (argv[1]) == "--patch-review")
+    {
+        using Json = nlohmann::json;
+        auto& server = *p->getControlServer();
+        const auto send = [&] (const Json& req)
+        { return Json::parse (server.dispatchLocal (req.dump()).toStdString()); };
+        p->setControlValue ("osc_1_level", 0.75f);
+        if (! send ({{"cmd","mod"},{"action","connect"},{"source","lfo_1"},
+                     {"destination","osc_1_wave_frame"},{"amount",0.75}}).value ("ok",false)) return 1;
+        p->commitUndoPoint();
+        const auto request = Json::parse (R"({
+          "cmd":"analyzeIsolated","offerPatch":true,
+          "phrase":{"notes":[{"note":36,"velocity":100,"start":0.1,"length":0.55}],"tailSeconds":0.25},
+          "patchTrial":{"parameters":[{"name":"osc_1_level","from":0.75,"value":0.5}],
+          "routes":[{"slot":1,"source":"lfo_1","destination":"osc_1_wave_frame","fromAmount":0.75,"amount":0.25}]}
+        })");
+        const auto unchanged = [&] (float level, float depth)
+        {
+            auto values = send ({{"cmd","get"},{"names",{"osc_1_level","modulation_1_amount"}}});
+            return values["values"]["osc_1_level"] == level && values["values"]["modulation_1_amount"] == depth;
+        };
+        osui::AiPage page (*p, server);
+        page.setBounds (0, 0, 1060, 600);
+        auto* bar = dynamic_cast<osui::PatchReviewBar*> (page.findChildWithID ("patchReview"));
+        if (! bar) return 2;
+        const auto click = [bar] (const char* id)
+        {
+            auto* btn = dynamic_cast<juce::Button*> (bar->findChildWithID (id));
+            if (! btn || ! btn->isVisible()) return false;
+            btn->onClick();
+            return true;
+        };
+        auto offer = [&]() -> juce::String
+        {
+            auto result = send (request);
+            bar->tick();
+            if (result["review"]["state"] != "pending" || bar->getHeight() < 30)
+            {
+                std::cerr << result.dump().substr (0, 500) << std::endl;
+                return {};
+            }
+            return result["review"]["id"].get<std::string>();
+        };
+        const auto depth = p->undoPosition();
+        const auto id = offer();
+        if (id.isEmpty() || ! unchanged (.75f,.75f)) return 3;
+        if (send (request).value ("ok",false) || ! click ("A  Original") || ! click ("B  Trial")
+            || ! click ("Discard") || p->undoPosition() != depth || ! unchanged (.75f,.75f)) return 4;
+        auto next = offer();
+        if (next.isEmpty() || server.resolvePatchReview (id, true).isEmpty()) return 5;
+        p->setControlValue ("osc_1_level", .6f);
+        if (server.resolvePatchReview (next,true).isEmpty() || ! unchanged (.6f,.75f)) return 6;
+        p->setControlValue ("osc_1_level", .75f);
+        next = offer();
+        if (next.isEmpty()) return 7;
+        p->setControlValue ("modulation_1_amount", .4f);
+        if (server.resolvePatchReview (next,true).isEmpty() || ! unchanged (.75f,.4f)) return 8;
+        p->setControlValue ("modulation_1_amount", .75f);
+        p->commitUndoPoint();
+        const auto start = p->undoPosition();
+        next = offer();
+        if (next.isEmpty() || ! click ("Review") || bar->getHeight() < 100 || ! unchanged (.75f,.75f)) return 9;
+        if (! click ("Review") || ! unchanged (.5f,.25f) || p->undoPosition() != start + 1
+            || server.resolvePatchReview (next,true).isEmpty()) return 10;
+        if (! p->undo() || ! unchanged (.75f,.75f) || ! p->redo() || ! unchanged (.5f,.25f)) return 11;
+        std::cout << "PASS editor comparison, discard, busy, stale id/parameter/route, one undo and redo" << std::endl;
+        return 0;
+    }
     if (argc == 2 && juce::String (argv[1]) == "--ai-lfo")
     {
         using Json = nlohmann::json;

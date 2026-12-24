@@ -8,6 +8,20 @@ FX 会话中用 `--help` 查看适用工具。用 `list_parameters` 传入 `{"pr
 
 适合能调用 MCP 工具的模型。把下段放进模型的项目指令或首轮提示。具体模型能否连接本地 MCP、读取 WAV 取决于它的宿主。
 
+## 离线草稿（Windows 实验版）
+
+仅当发现结果含 `offlineDraft` 时可用。新音色可以在临时乐器中制作，无需打开独立版或连接声卡。要修改某个已有工程，请继续核对该工程的实例。草稿无法应用到工程。
+
+MCP 调用 `draft_preset`，或运行 `ErraSynthBridge.exe --draft --file plan.json`。使用 `--draft --help` 查看示例，使用 `--draft --describe TOOL` 核对单步参数。文件名去掉扩展名就是预设名，成功时返回 `saved.presetName`。下面的例子只做参数回读，不写文件。
+
+```json
+{"steps":[{"tool":"wavetable","arguments":{"action":"status"}},{"tool":"get_parameter","arguments":{"name":"osc_1_level"}}]}
+```
+
+每步使用对应工具的参数，省略 `instance`。最多 32 步，参数批量写入强制严格校验。波表可用 status、generate 以及 wave_frame。可用 analyze_preset 做离线分析，禁止传入文件路径。需要留存时在顶层添加 `saveAs`，指定支持硬链接的磁盘上新的 .errasynth 绝对路径。草稿不载入用户音色库，无法监听现场音频。
+
+MCP 连续调试时每次传 `keep=true`，从第二次起附上上次返回的 `draftId`。每个 Bridge 仅保留一份，闲置 5 分钟关闭。最后一次省略 keep 即关闭，或单独传 draftId 和 `close=true` 丢弃。命令行单次执行不保留。执行中出错会丢弃本轮草稿。请勿在失败后改写现场实例。
+
 ## 制作 Faust 效果器
 
 需要能运行本地命令的外部 Agent。使用工具包时先复制完整的 ModuleKit 到可写目录，
@@ -67,6 +81,21 @@ MCP 先用 `list_instances()`。命令行先用 `ErraSynthBridge.exe --discover`
 - `no_instance` 时先打开独立版或在宿主中加载插件。`busy` 时释放闲置连接。`partial`、`verify`、`retry` 或身份变化时先重新核对目标，暂停写入。
 - 旧 Bridge 没有 state 时用 get_status 补齐信息。旧插件缺少实例 ID 时不能使用绑定身份的命令行会话。
 
+### 参数单位与只读预演（开发版）
+
+先核对实例的 capabilities.parameterPreview 和 Bridge 的 set_parameters 工具定义中是否都有预演支持。旧版 Bridge 可能忽略陌生字段，请勿向旧版发送带 dryRun 的写入请求。
+
+在支持 physicalUnits 的乐器实例上，下面的请求可以预演一组参数。调用时还需传入选中的 instance。
+
+~~~json
+{"dryRun":true,"strict":true,"values":{"env_1_attack":{"ms":3},"lfo_1_sync":0,"lfo_1_frequency":{"hz":2},"filter_1_cutoff":{"hz":900},"volume":{"db":-6}}}
+~~~
+
+- 预演只读。以 valid 为准，检查 changes、errors 和空的 applied。无效请求仍可能显示其他字段的预期变化。确认后去掉 dryRun，保留 strict=true 提交。预演不会锁定工程，另一位编辑者修改后请再次检查。
+- 数字仍为原始值。get_parameter 单项和 list_parameters 带值查询返回 physical。包络时间支持 ms 或 s，主音量用 db，滤波截止和均衡中心频率用 hz。物理量对象只允许一个数值字段，混合批次整批校验。单项也可以用 set_parameters 提交。
+- LFO 自由速率用 hz，freeRateActive 为 false 时该值未生效。切换到自由速率需明确指定 sync=0。保留节拍同步时读取对应 sync 和 tempo 的 currentLabel，按枚举标签设置。
+- 内置 Agent 用 set_many 的 values 和 dryRun，默认整批校验。源码 CLI 可用 setmany --dry-run env_1_attack=3ms volume=-6db，确认后改用 --strict。预演范围仅为参数，未包含波表替换、接线和效果器机架变更。
+
 仅当 capabilities.strictBatch 为 true 时使用 set_parameters(strict=true, values=...)。严格写入失败后先读回，不能自动降级成部分写入。波表先读 wave_frame 再预览，修改时带上 revision。试听和测量分开描述。
 
 ## 替换音色前的只读检查
@@ -91,7 +120,7 @@ Bridge 1.10.0 开发版先绑定目标，再调 `get_status(instance=T, prefligh
 
 ## Bridge 1.9.3 导出真实试听
 
-绑定会话和 sound 配置均可调用 `export_result`。离线渲染一个音符时会暂停实例音频，避开录音和演出。用全新路径一次写出 WAV、预设及 .match.json。示例输入为 `{"wav":"C:/.../Demo.wav","preset":"C:/.../Demo.errasynth","note":48,"velocity":0.8,"seconds":8}`。替换为实际路径，不传 preset 时默认 .vital。无需开启 listen。导出文件不代表模型已经听过。需要真实和弦时应另行录制，不能把外部重建当作实机试听。
+绑定会话和 sound 配置均可调用 `export_result`。离线渲染一个音符时会暂停实例音频，避开录音和演出。用全新路径一次写出 WAV、预设及 .match.json。示例输入为 `{"wav":"C:/.../Demo.wav","preset":"C:/.../Demo.errasynth","note":48,"velocity":0.8,"seconds":8}`。替换为实际路径，不传 preset 时默认 .vital。无需开启 listen。导出文件不代表模型已经听过。支持 phraseRender 时可用下方的乐句渲染。需要宿主外接效果时请录制宿主输出。
 
 ## Bridge 1.8.2 性能监测
 
@@ -345,6 +374,74 @@ wave_frame(instance=T, oscillator=1, position=128)
 - 乐器可用 REC > OUT 录制 3、5 或 10 秒的本机输出，含内置效果和 SAMPLE 试听。用 SAVE AS 保存。录制前停止无关试听，录制中不要运行会暂停音频的离线分析或导出。
 - 绑定的 `--session` 不提供实时录音。MCP 仅在 `feedback.liveCapture` 为 true 且模型能实际听取 WAV 时才使用 `listen`。检查录音帧数、信号和丢帧。没有听觉能力时交付试听材料和可验证的变化，不从频谱推断偏好。
 - ErraSynth FX 或乐器之后的宿主插入效果、发送和总线请在宿主录制。离线单音可辅助核对瞬态和亮度，无法代替整段试听。
+
+### 波表批处理与单条调制试听（开发版）
+
+先核对 get_status 返回的能力和实际工具定义。以下例子省略已绑定的 instance。
+
+#### 用 wave_frame 处理多帧
+
+需要 waveRecipe。先用 get 读取 Wave Source 的 positions 和 revision。选择现有起止关键帧，最多 64 帧。下面的示例针对位置 0 到 255 的波表，让偶次谐波越往后越少，并在后半段逐渐收敛高频。请替换 revision 和位置。
+
+~~~json
+{"oscillator":1,"position":0,"op":"preview","revision":"从本次 get 读取",
+ "recipe":{"endPosition":255,"steps":[
+   {"op":"scale","band":"even","gain":1,"endGain":0.1},
+   {"op":"scale","firstBin":9,"gain":1,"endGain":0.25}
+ ]}}
+~~~
+
+- 预演返回每个关键帧的来源位置、基频幅度、峰值和按功率加权的谐波重心。只描述源帧，不包含后续修饰器或实际音频。确认后使用相同请求和修订号，改为 op=set。只需一次撤销。遇到过期修订时重新读取和预演。
+- 1–8 步按顺序执行。reverse 反转内容，sortBrightness 按谐波重心从小到大稳定排序。两者都保留关键帧位置，基频跟着原帧移动。scale 只缩放第 2–1023 次谐波，保留基频和相位。band 可为 all、odd 或 even。firstBin 和 lastBin 为闭区间。gain 范围 0–2，多帧可用 endGain 按位置线性过渡。多步叠加为连乘。
+- 配方不能与插帧、morph、partials 或 samples 混用。更改前先检查共用调制和有效扫表范围。不要为了加运动感而增加关键帧数。
+
+#### 用 analyze_preset 试一条 FX 路由
+
+如果乐器声明支持 patchTrial，可用同一份快照一次对比一组改动。在 analyze_preset 或内置 measure 中传入 phrase 和 patchTrial。先用 get_parameter 或 get 读取连续旋钮的原始值，再用 design.connections 或 mod_list 核对路由。下面是 patchTrial 字段的示例，仅在原值和路由吻合时使用。
+
+```json
+{"parameters":[{"name":"distortion_drive","from":6,"value":9},{"name":"distortion_mix","from":0.2,"value":0.35}],
+ "routes":[{"slot":2,"source":"lfo_1","destination":"distortion_mix","fromAmount":0.75,"amount":0.4}]}
+```
+
+parameters 可含 1–8 个振荡器、滤波器、包络、LFO、宏或内置效果器的连续旋钮。用内部参数名和原始数值，不传单位对象。routes 可含 1–4 条现有调制。两组可省略其一。原值不符、旁通、重复、越界或直接改写调制槽会拒绝整组。勿与 routeTrial、keepReference、comparePhrase 混用。读取 patchTrial.applied 和 sharedBySlot 核对试算状态和共用来源的其他目标。顶层 sections 对应 B，patchTrial.referenceSections 对应 A，按相同时间窗返回未补偿的峰值和 RMS。尾部读数分别是 tailPeak 和 patchTrial.referenceTailPeak。使用外部 wavDir 可获得与下方相同的 A/B 文件。试算不写入当前工程，不代表用户授权应用。
+
+当实例声明支持 offerPatch，可在 phrase 和 patchTrial 同级加 offerPatch=true。收到 review.state=pending 后，引导用户在 AI 页试听 A、B，点 Review 核对差异，再选 Apply B 或 Discard。等待用户操作，不要另行写入。一次保留一组对比，五分钟后失效。若无法匹配响度，返回 unavailable。已修改音色须重新试算。无界面草稿不提供此操作。
+
+需要 routeTrial。先取 get_status(design=true)，查看 design.connections、sharedSources 和 fxChecks。确认信号到达已开启的内置效果。以下示例只在已有第 2 槽符合条件时适用。把当前 amount 复制为 fromAmount，替代深度放在 amount。
+
+~~~json
+{"phrase":{"notes":[{"note":33,"velocity":100,"start":0,"length":1.5}],"tailSeconds":0.5},
+ "routeTrial":{"slot":2,"source":"lfo_1","destination":"distortion_mix","fromAmount":0.75,"amount":0.15}}
+~~~
+
+两版都来自同一次快照。A 保持原值，B 只在隔离引擎中改变该路由的深度。槽位从 1 开始，来源、目标和原深度需匹配，已旁通的连接将被拒绝。先试 amount=0 能检查固定效果与动态效果的差异。注意随机相位也能造成差异。只在用户希望应用时才重新核对当前路由，另用 set_modulation 修改。
+
+不要混用 keepReference 或 comparePhrase。顶层读数对应 B，routeTrial.referencePeak 为 A 的采样峰值。routeTrial.applied 为 false，sharedDestinations 列出相同来源的其他目标。传入 wavDir 后 referenceWav 和 wav 分别为原始 A 和 B，matchedA 和 matchedB 是可用时的等响对照。内置 Agent 的 measure 支持相同试听参数且只返回数据。
+
+### 连续 MIDI 乐句和等响试听（开发版）
+
+同时检查乐器实例的 phraseRender 能力和 Bridge 的 analyze_preset 工具定义中的 phrase。保持同一个 instance。使用音符事件，不需要修改钢琴卷帘。可在已绑定会话的 --help 里找 phrase 示例。
+
+~~~json
+{
+  "phrase": {
+    "units": "beats", "bpm": 120, "tailSeconds": 1,
+    "notes": [
+      {"note": 36, "velocity": 100, "start": 0, "length": 0.25},
+      {"note": 36, "velocity": 90, "start": 0.5, "length": 1}
+    ]
+  },
+  "keepReference": true
+}
+~~~
+
+1. 给 analyze_preset 上述参数。可增加 wavDir 指向已有绝对目录，另存原始浮点 WAV。只需测量时省略目录。源码 CLI 用 analyze --phrase 请求文件.json --port 端口。内置 measure 使用相同的乐句与参考字段，只返回测量值。
+2. 保留 referenceId，调整一个参数。保持 phrase 完全相同，去掉 keepReference，增加 comparePhrase 字段，值取 referenceId。要输出试听文件请同时传 wavDir。每实例只保留最新一次主动保存的参考，关闭实例即失效。速度、事件或采样格式不同会拒绝比较。
+3. wav 为本次原始音频。comparison.deltaLU 为 B 减 A 的原始响度差。matchedA 和 matchedB 均用固定增益衰减，目标取较安静者且不高于 −21 LUFS，留至少 2 dB 采样峰值余量。按 K 加权、400 ms 窗和双门限估算，复核差值超过 0.2 LU 时不输出配对文件。静音、低于门限或短于 400 ms 看 matchUnavailable。无法据此判断偏好。
+4. sections 逐秒列出整体混音的线性 peak 与 rms。tailPeak 是最后松键后的峰值，endPeak 是末 50 ms 的峰值。若仍明显有声，加长尾音并重新做两版。保留原始电平用于检查动态。隔离渲染包含内置效果，排除用户模块机架和宿主效果。
+
+每次 1–128 个音符。note 为 0–127，velocity 为 1–127 的整数。start 非负，length 为正。units 默认 seconds，使用 beats 时以四分音符为一拍。速度默认跟随快照，可指定 20–300 BPM。支持和弦、不同音高重叠和同音衔接，拒绝同音交叠。尾音默认 1 秒，可设 0–15 秒。总长 0.05–30 秒，最多 576 万帧，支持 16–384 kHz 单声道或立体声。相位随机的音色建议重复测量。
 
 ### 0.4.10 多音区和力度检查
 

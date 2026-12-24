@@ -26,6 +26,7 @@
 #include "synth_gui_interface.h"
 #include "synth_parameters.h"
 #include "load_save.h"
+#include "fourier_transform.h"
 #include "user_module_rack.h"   // vital::UserModuleRack — the wire in the audio path
 // The remap curve of a connection lives on the connection's own processor, and
 // the fork's headers only forward-declare that class - synth_types.h holds a
@@ -51,6 +52,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <iterator>
 #include <set>
 #include <thread>
@@ -313,9 +315,9 @@ static bool stripUserModuleKeysFromFile (const juce::File& file)
     return file.replaceWithText (juce::String (after));
 }
 
-static json captureEngineState (VitalEngine& engine)
+static json captureEngineState (VitalEngine& engine, bool includeSample = true)
 {
-    json data = LoadSave::stateToJson (&engine, engine.getCriticalSection());
+    json data = LoadSave::stateToJson (&engine, engine.getCriticalSection(), includeSample);
     data["tuning"] = engine.getTuning()->stateToJson();
     return data;
 }
@@ -326,9 +328,10 @@ juce::String VitalEngine::stateToString()
 }
 
 static juce::String serialisePreset (VitalEngine& engine, const juce::File& target, juce::String& note,
-                                     preset_assets::AssetWriter* pending)
+                                     preset_assets::AssetWriter* pending, const juce::String& copyName = {})
 {
     json data = captureEngineState (engine);
+    if (copyName.isNotEmpty()) data["preset_name"] = copyName.toStdString();
    #if ERRA_FX_ONLY
     data["erra_plugin_kind"] = "effect";
    #endif
@@ -344,9 +347,10 @@ static juce::String serialisePreset (VitalEngine& engine, const juce::File& targ
     return juce::String (data.dump());
 }
 
-juce::String VitalEngine::stateToStringForFile (const juce::File& target, juce::String& note)
+juce::String VitalEngine::stateToStringForFile (const juce::File& target, juce::String& note,
+                                                const juce::String& copyName)
 {
-    return serialisePreset (*this, target, note, nullptr);
+    return serialisePreset (*this, target, note, nullptr, copyName);
 }
 
 namespace
@@ -493,6 +497,123 @@ const char* presetProblem (const json& doc, bool instrument)
 }
 }
 
+// Serum 2 always supplies three converted tables. Keep their editable groups
+// and playback buffers together. No live creator is touched during preparation.
+struct erra::PreparedTables
+{
+    struct Slot
+    {
+        vital::Wavetable table { vital::kNumOscillatorWaveFrames };
+        WavetableCreator creator { &table };
+    };
+    std::array<Slot, vital::kNumOscillators> slots;
+
+    void publish (VitalEngine& engine) noexcept
+    {
+        for (int i = 0; i < vital::kNumOscillators; ++i)
+            engine.getWavetableCreator (i)->swapPrepared (slots[(size_t) i].creator);
+    }
+};
+
+bool VitalEngine::applyWithRollback (const json& parsed, std::string& error, vital::Sample* prepared,
+                                     erra::PreparedTables* preparedTables)
+{
+    // Keep the original PCM (including float precision) and editable tables.
+    // Capture on the message thread before suspending the audio callback.
+    erra::ControlSnapshot prior;
+    prior.captureControls (*this);
+    auto info = save_info_;
+    auto* sample = getSample();
+    auto bank = sample ? sample->captureForAnalysis() : nullptr;
+    // Clone only metadata and shared pointers before suspending. Import
+    // preparation already decoded and filtered every non-empty sample.
+    auto incoming = prepared ? prepared->captureForAnalysis() : nullptr;
+    if (incoming && ! sample) { error = "Sampler is unavailable"; return false; }
+    const int selected = sample ? sample->selectedZone() : 0;
+    const auto sampleName = sample ? sample->getName() : std::string();
+    // A prepared set is published last, after all fallible steps. Until then
+    // the live tables are already the rollback copy.
+    if (preparedTables)
+        for (int i = 0; i < vital::kNumOscillators; ++i)
+            if (! getWavetableCreator (i)) { error = "Wavetable editor is unavailable"; return false; }
+    json tables;
+    if (! preparedTables && getWavetableCreator (0))
+        for (int i = 0; i < vital::kNumOscillators; ++i)
+            tables.push_back (getWavetableCreator (i)->stateToJson());
+
+    {
+        // SynthBase::loadFromJson resumes before propagating a JSON exception.
+        // Keep the callback suspended across both application and recovery.
+        struct Resume
+        {
+            ErraSynthAudioProcessor& owner;
+            bool suspended;
+            ~Resume() { owner.suspendProcessing (suspended); }
+        } resume { owner_, owner_.isSuspended() };
+        pauseProcessing (true);
+        getEngine()->allSoundsOff();
+        try
+        {
+            if (preparedTables)
+            {
+                // Only converter output, upgraded during preparation.
+                const auto& settings = parsed.at ("settings");
+                LoadSave::loadControls (this, settings);
+                LoadSave::loadModulations (this, settings.at ("modulations"));
+                if (! incoming) LoadSave::loadSample (this, settings.at ("sample"));
+                LoadSave::loadLfos (this, settings.at ("lfos"));
+                LoadSave::loadSaveState (save_info_, parsed);
+                checkOversampling();
+                if (incoming)
+                {
+                    sample->setName (prepared->getName());
+                    sample->applyForAnalysis (std::move (incoming));
+                }
+                // loadModulations enqueues the new routes. Wire them while the
+                // host is still suspended, after LFOs and oversampling are final.
+                // The first block should only have to service later live edits.
+                const juce::ScopedNoDenormals noDenormals;
+                processModulationChanges();
+                preparedTables->publish (*this);
+            }
+            else if (! LoadSave::jsonToState (this, save_info_, parsed))
+            {
+                // Version rejection precedes all writes.
+                error = "Preset was created with a newer version.";
+                return false;
+            }
+        }
+        catch (...)
+        {
+            try
+            {
+                processModulationChanges();
+                LoadSave::loadControls (this, prior.controls);
+                LoadSave::loadModulations (this, prior.mods);
+                if (bank)
+                {
+                    sample->applyForAnalysis (std::move (bank));
+                    sample->selectZone (selected);
+                    sample->setName (sampleName);
+                }
+                if (! preparedTables) LoadSave::loadWavetables (this, tables);
+                LoadSave::loadLfos (this, prior.lfos);
+                save_info_.swap (info);
+                checkOversampling();
+                if (preparedTables) processModulationChanges();
+                error = "Invalid preset data. Previous patch restored.";
+            }
+            catch (...)
+            {
+                error = "Preset import and recovery failed. Check the current patch before saving.";
+            }
+            return false;
+        }
+    }
+
+    return true;
+}
+
 bool VitalEngine::loadPresetFile (const juce::File& f, std::string& error,
                                   std::vector<juce::String>* notes,
                                   std::vector<juce::String>* dropped)
@@ -560,66 +681,7 @@ bool VitalEngine::loadPresetFile (const juce::File& f, std::string& error,
     }
     keepUserModuleState (parsed, getControls());
 
-    // Keep the original PCM (including float precision) and editable tables.
-    // Capture on the message thread before suspending the audio callback.
-    erra::ControlSnapshot prior;
-    prior.captureControls (*this);
-    auto info = save_info_;
-    auto* sample = getSample();
-    auto bank = sample ? sample->captureForAnalysis() : nullptr;
-    const int selected = sample ? sample->selectedZone() : 0;
-    const auto sampleName = sample ? sample->getName() : std::string();
-    json tables;
-    if (getWavetableCreator (0))
-        for (int i = 0; i < vital::kNumOscillators; ++i)
-            tables.push_back (getWavetableCreator (i)->stateToJson());
-
-    {
-        // SynthBase::loadFromJson resumes before propagating a JSON exception.
-        // Keep the callback suspended across both application and recovery.
-        struct Resume
-        {
-            ErraSynthAudioProcessor& owner;
-            bool suspended;
-            ~Resume() { owner.suspendProcessing (suspended); }
-        } resume { owner_, owner_.isSuspended() };
-        pauseProcessing (true);
-        getEngine()->allSoundsOff();
-        try
-        {
-            if (! LoadSave::jsonToState (this, save_info_, parsed))
-            {
-                // Version rejection precedes all writes.
-                error = "Preset was created with a newer version.";
-                return false;
-            }
-        }
-        catch (...)
-        {
-            try
-            {
-                processModulationChanges();
-                LoadSave::loadControls (this, prior.controls);
-                LoadSave::loadModulations (this, prior.mods);
-                if (bank)
-                {
-                    sample->applyForAnalysis (std::move (bank));
-                    sample->selectZone (selected);
-                    sample->setName (sampleName);
-                }
-                LoadSave::loadWavetables (this, tables);
-                LoadSave::loadLfos (this, prior.lfos);
-                save_info_.swap (info);
-                checkOversampling();
-                error = "Invalid preset data. Previous patch restored.";
-            }
-            catch (...)
-            {
-                error = "Preset import and recovery failed. Check the current patch before saving.";
-            }
-            return false;
-        }
-    }
+    if (! applyWithRollback (parsed, error)) return false;
 
    #if ERRA_FX_ONLY
     if (instrument && notes)
@@ -651,18 +713,21 @@ bool VitalEngine::loadPresetFile (const juce::File& f, std::string& error,
     return true;
 }
 
-bool VitalEngine::loadStateFromString (const juce::String& text)
+bool VitalEngine::loadStateDocument (json document, bool restoreSample)
 {
     try
     {
-        json json_data = json::parse (text.toStdString());
+        // Preserve tuning before handing off the validated document.
+        const bool hasTuning = document.count ("tuning") != 0;
+        json tuning;
+        if (hasTuning) tuning = std::move (document["tuning"]);
         // Project restore and undo suspend the owner directly, bypassing
         // pauseProcessing(). Drain here too, including on rollback.
         processModulationChanges();
-        if (! LoadSave::jsonToState (this, save_info_, json_data))
+        if (! LoadSave::jsonToState (this, save_info_, std::move (document), restoreSample))
             return false;
-        if (json_data.count ("tuning"))
-            getTuning()->jsonToState (json_data["tuning"]);
+        if (hasTuning)
+            getTuning()->jsonToState (tuning);
         return true;
     }
     catch (...)
@@ -729,6 +794,9 @@ ErraSynthAudioProcessor::~ErraSynthAudioProcessor()
     // %APPDATA%\ErraSynth\shutdown_trace_<pid>.log is the step that finished,
     // and the one after it is the one that never returned.
     ERRA_TRACE ("~processor enter");
+    cancelBankTrial();
+    if (bankPool_) bankPool_->removeAllJobs (true, -1);
+    cancelPendingUpdate();
     detachUserModuleChain();
     ERRA_TRACE ("~processor user module chain detached");
 
@@ -905,22 +973,24 @@ osundo::Snapshot ErraSynthAudioProcessor::snapshotNow()
     if (vital == nullptr)
         return state;
 
-    //  The same three strings getStateInformation() writes, in the same order.
-    //  Reading them here rather than through getStateInformation() keeps the AI
-    //  session id out of the snapshot: undoing a knob must not move the user
-    //  from one conversation to another.
-    auto engineState = captureEngineState (*vital);
+    // Private editor history only. Host saves use a complete document.
+    auto engineState = captureEngineState (*vital, false);
+    if (auto* sample = vital->getSample())
+    {
+        const auto* previous = undoHistory_.current();
+        state.sample = osundo::SampleState::capture (*sample, previous ? previous->sample : nullptr);
+    }
     state.modules = userModulesToJson (&engineState["settings"]);
     state.engine  = juce::String (engineState.dump());
     state.pattern = juce::String (notePattern_.toString());
     return state;
 }
 
-bool ErraSynthAudioProcessor::applyProjectState (const juce::String& engine,
+bool ErraSynthAudioProcessor::applyProjectState (std::string_view engine,
                                                  const juce::String& modules,
                                                  const juce::String& pattern,
                                                  const juce::String& aiId,
-                                                 bool adoptAiSession)
+                                                 bool adoptAiSession, const osundo::SampleState* undoSample)
 {
     if (vital == nullptr)
         return false;
@@ -928,10 +998,12 @@ bool ErraSynthAudioProcessor::applyProjectState (const juce::String& engine,
     const bool rackDiffers = modules != userModulesToJson()
                           || (adoptAiSession && ! missingUserModules().empty());
     std::vector<MissingUserModule> entries;
+    // Validate once, then move this same document into the engine.
     // Legacy projects may omit the rack and pattern.
+    json doc;
     try
     {
-        const auto doc = json::parse (engine.toStdString());
+        doc = json::parse (engine.begin(), engine.end());
         const auto& settings = doc.at ("settings");
         if (! doc.at ("synth_version").is_string() || doc.at ("synth_version").get<std::string>().empty()
             || ! settings.is_object() || ! settings.at ("modulations").is_array()
@@ -985,6 +1057,22 @@ bool ErraSynthAudioProcessor::applyProjectState (const juce::String& engine,
     }
     catch (const json::exception&) { return false; }
 
+    // Rebuild expired PCM outside the audio suspension window. Ordinary
+    // parameter undo reuses the live bank and never decodes or publishes.
+    auto* sample = vital->getSample();
+    std::unique_ptr<vital::Sample::Bank> incoming;
+    std::string incomingName;
+    if (undoSample)
+    {
+        if (! sample) return false;
+        try
+        {
+            incoming = undoSample->prepare (*sample);
+            if (incoming) incomingName = undoSample->name;
+        }
+        catch (...) { return false; }
+    }
+
     const bool patternDiffers = pattern.isNotEmpty()
                              && pattern != juce::String (notePattern_.toString());
     {
@@ -999,11 +1087,37 @@ bool ErraSynthAudioProcessor::applyProjectState (const juce::String& engine,
         // A host may supply the whole project before prepareToPlay. Initialising
         // afterwards would erase the restored controls, tables and connections.
         ensureVitalReady();
-        const auto backup = vital->stateToString();
-        if (! vital->loadStateFromString (engine))
+        // Rollback keeps a short-lived shared reference to the current
+        // float bank, avoiding a second PCM encode even for host restores.
+        auto backupBank = sample ? sample->captureForAnalysis() : nullptr;
+        const int selection = sample ? sample->selectedZone() : 0;
+        const auto backupName = sample ? sample->getName() : std::string();
+        auto backup = captureEngineState (*vital, false);
+        bool ok = vital->loadStateDocument (std::move (doc), undoSample == nullptr);
+        if (ok && incoming)
         {
-            if (! vital->loadStateFromString (backup))
-                juce::Logger::writeToLog ("Project restore and rollback failed");
+            try
+            {
+                sample->setName (incomingName);
+                sample->applyForAnalysis (std::move (incoming));
+                sample->selectZone (selection);
+            }
+            catch (...) { ok = false; }
+        }
+        if (! ok)
+        {
+            bool restored = vital->loadStateDocument (std::move (backup), false);
+            if (backupBank)
+            {
+                try
+                {
+                    sample->setName (backupName);
+                    sample->applyForAnalysis (std::move (backupBank));
+                    sample->selectZone (selection);
+                }
+                catch (...) { restored = false; }
+            }
+            if (! restored) juce::Logger::writeToLog ("Project restore and rollback failed");
             return false;
         }
         // Publish the missing entries and the live rack as one unit. Never
@@ -1058,11 +1172,12 @@ bool ErraSynthAudioProcessor::applyProjectState (const juce::String& engine,
 
 bool ErraSynthAudioProcessor::applySnapshot (const osundo::Snapshot& state)
 {
-    return applyProjectState (state.engine, state.modules, state.pattern, {}, false);
+    return applyProjectState (state.engine.toRawUTF8(), state.modules, state.pattern, {}, false, state.sample.get());
 }
 
 void ErraSynthAudioProcessor::beginUndoGesture()
 {
+    ++bankEpoch_;
     if (applyingUndoSnapshot_)
         return;
 
@@ -1142,6 +1257,7 @@ void ErraSynthAudioProcessor::commitUndoPoint()
 
 void ErraSynthAudioProcessor::armUndoCommit()
 {
+    ++bankEpoch_;
     //  A snapshot written back into the engine is not a new edit, and a preset
     //  load has its own commit point. A drag owns its step until mouseUp.
     if (applyingUndoSnapshot_ || undoGestureActive_ || inPresetLoad)
@@ -1206,6 +1322,7 @@ void ErraSynthAudioProcessor::timerCallback()
 
 bool ErraSynthAudioProcessor::undo()
 {
+    ++bankEpoch_;
     //  An edit still waiting to settle is part of what the user is looking at,
     //  so it lands on the stack before the cursor moves - otherwise this undo
     //  would step over it and lose the change they just made. A settle that is
@@ -1251,6 +1368,7 @@ bool ErraSynthAudioProcessor::undo()
 
 bool ErraSynthAudioProcessor::redo()
 {
+    ++bankEpoch_;
     //  Same as undo(): settle first. A committed edit here also drops the redo
     //  branch, which is correct - there is nothing to redo towards once the user
     //  has changed something else.
@@ -2354,6 +2472,7 @@ void ErraSynthAudioProcessor::queueHostNotification (const std::string& name, fl
 
 void ErraSynthAudioProcessor::handleAsyncUpdate()
 {
+    finishBankTrial();
     std::map<std::string, float> pending;
     {
         const juce::SpinLock::ScopedLockType lock (hostNotifyLock);
@@ -2651,9 +2770,8 @@ const juce::File& ErraSynthAudioProcessor::serumPresetsDir()
     const juce::String& setting = osui::UiSettings::get().serumDir();
     if (setting.isNotEmpty())
         candidates.add (setting);
-    if (const char* env = std::getenv("ERRA_SYNTH_SERUM_DIR"))
-        if (*env != 0)
-            candidates.add(juce::String::fromUTF8(env));
+    const auto envDir = juce::SystemStats::getEnvironmentVariable ("ERRA_SYNTH_SERUM_DIR", {});
+    if (envDir.isNotEmpty()) candidates.add (envDir);
     candidates.add(juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
                        .getChildFile("Xfer").getChildFile("Serum Presets").getFullPathName());
     candidates.add("D:/BaiduNetdiskDownload/Serum Presets/Serum Presets");
@@ -2686,9 +2804,8 @@ const juce::File& ErraSynthAudioProcessor::serum2PresetsDir()
     const juce::String& setting = osui::UiSettings::get().serum2Dir();
     if (setting.isNotEmpty())
         candidates.add (setting);
-    if (const char* env = std::getenv("ERRA_SYNTH_SERUM2_DIR"))
-        if (*env != 0)
-            candidates.add(juce::String::fromUTF8(env));
+    const auto envDir = juce::SystemStats::getEnvironmentVariable ("ERRA_SYNTH_SERUM2_DIR", {});
+    if (envDir.isNotEmpty()) candidates.add (envDir);
     candidates.add(juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
                        .getChildFile("Xfer").getChildFile("Serum 2 Presets").getFullPathName());
 
@@ -2723,11 +2840,7 @@ const juce::File& ErraSynthAudioProcessor::vitalPresetsDir()
 
     juce::String want = osui::UiSettings::get().vitalDir();
     if (want.isEmpty())
-    {
-        if (const char* env = std::getenv("ERRA_SYNTH_VITAL_DIR"))
-            if (*env != 0)
-                want = juce::String::fromUTF8(env);
-    }
+        want = juce::SystemStats::getEnvironmentVariable ("ERRA_SYNTH_VITAL_DIR", {});
     if (want.isEmpty())
         want = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
                    .getChildFile("Vital").getFullPathName();
@@ -2765,11 +2878,7 @@ const juce::File& ErraSynthAudioProcessor::erraSynthContentDir()
 
     juce::String want = osui::UiSettings::get().contentDir();
     if (want.isEmpty())
-    {
-        if (const char* env = std::getenv ("ERRA_SYNTH_CONTENT_DIR"))
-            if (*env != 0)
-                want = juce::String::fromUTF8 (env);
-    }
+        want = juce::SystemStats::getEnvironmentVariable ("ERRA_SYNTH_CONTENT_DIR", {});
     if (want.isEmpty())
         want = fallback;
 
@@ -4440,9 +4549,6 @@ bool ErraSynthAudioProcessor::importFxp (const juce::File& f)
     for (const auto& d : dropped) lastImportDropped.push_back (juce::String (d));
     splitMissingRefs (missing, lastImportMissing, lastImportAmbiguous);
 
-    // Loading asks the host to pause. A block already in flight keeps its
-    // sample bank through BankRead. Wavetables retain their own handoff.
-    // Do not hold the callback lock across the preset decoder.
     //  Serum has no concept of wasm modules, so the converter emits nothing for
     //  them - and loadControls() reads that silence as "reset to default", which
     //  zeroes every module parameter.  Same fill-in as loadPresetFile(): the rack
@@ -4487,16 +4593,8 @@ bool ErraSynthAudioProcessor::importFxp (const juce::File& f)
 }
 
 // Serum 2 .SerumPreset: XferJson container, zstd frame, CBOR body.
-bool ErraSynthAudioProcessor::importSerum2 (const juce::File& f)
+static fxp2vital::LibraryRoots serumImportRoots()
 {
-    ensureVitalReady();
-    if (vital == nullptr)
-        return failImport ("engine not ready");
-
-    serum2::Patch patch;
-    if (! serum2::parse (f, patch))
-        return failImport (patch.error.isNotEmpty() ? patch.error : juce::String ("not a readable .SerumPreset"));
-
     // A preset names its wavetables and its noise sample.  Wavetables live under
     // the pack's Tables/.  The noise samples do NOT live directly under Samples/:
     // that folder is the whole sample browser (Factory/, Factory Non-Tonal/,
@@ -4506,8 +4604,8 @@ bool ErraSynthAudioProcessor::importSerum2 (const juce::File& f)
     // Serum 2's references are written relative to that folder - some of them
     // climbing out of it with ".." - which is what LibraryRoots::boundary bounds.
     // The samples a preset does not ship are in the Serum 1 library.
-    const juce::File& s2root = serum2PresetsDir();
-    const juce::File& s1root = serumPresetsDir();
+    const juce::File& s2root = ErraSynthAudioProcessor::serum2PresetsDir();
+    const juce::File& s1root = ErraSynthAudioProcessor::serumPresetsDir();
     fxp2vital::LibraryRoots roots;
     roots.tables = s2root.getChildFile ("Tables");
     roots.noises = serum2NoiseRoot (s2root);
@@ -4516,24 +4614,41 @@ bool ErraSynthAudioProcessor::importSerum2 (const juce::File& f)
     roots.boundary = s2root;
     traceImport ("  noise root " + roots.noises.getFullPathName());
 
-    std::vector<std::string> missing;
-    serum2::Ctx ctx = serum2::convert (patch, roots, &missing);
-    traceImport ("  tables " + wavetableSummary (ctx.settings));
-    lastImportNotes.clear();
-    lastImportDropped.clear();
-    lastImportMissing.clear();
-    lastImportAmbiguous.clear();
-    for (const auto& n : ctx.notes) lastImportNotes.push_back (juce::String (n));
-    for (const auto& d : ctx.dropped) lastImportDropped.push_back (juce::String (d));
-    splitMissingRefs (missing, lastImportMissing, lastImportAmbiguous);
-    if (! missing.empty())
-        traceImport ("  missing refs " + juce::String ((int) missing.size()));
+    return roots;
+}
 
-    // serum2::convert produces the control values only, but LoadSave::jsonToState
-    // wants the same envelope a .vital file has: a synth_version plus the settings
-    // document. Without this it reads data["synth_version"] on a missing key and
-    // throws, which surfaced as "engine rejected the converted preset".
-    auto state = nlohmann::json::object();
+struct ErraSynthAudioProcessor::SerumImport
+{
+    juce::File file;
+    serum2::Ctx ctx;
+    std::vector<std::string> missing;
+    json state;
+    std::unique_ptr<vital::Sample> prepared;
+    std::unique_ptr<erra::PreparedTables> tables;
+    juce::String error;
+    ImportCallback complete;
+    std::shared_ptr<std::atomic<bool>> claim;
+    std::atomic<bool> ready { false };
+    uint64_t epoch = 0;
+
+    void read (const fxp2vital::LibraryRoots&, serum2::instrument::BankTrial*);
+};
+
+void ErraSynthAudioProcessor::SerumImport::read (const fxp2vital::LibraryRoots& roots,
+                                                 serum2::instrument::BankTrial* trial)
+{
+    const auto& f = file;
+    serum2::Patch patch;
+    if (! serum2::parse (f, patch))
+    {
+        error = patch.error.isNotEmpty() ? patch.error : juce::String ("not a readable .SerumPreset");
+        return;
+    }
+    // Conversion and rendering can overlap another instance or a live edit.
+    vital::FFT<vital::WaveFrame::kWaveformBits>::ScopedScratch scratch;
+    ctx = serum2::convert (patch, roots, &missing, trial);
+    if (trial && trial->cancelled()) return;
+    state = nlohmann::json::object();
     state["synth_version"] = "99999.9.9";   // same trick the .fxp path uses
     state["preset_name"] = f.getFileNameWithoutExtension().toStdString();
     state["preset_style"] = "";
@@ -4546,7 +4661,7 @@ bool ErraSynthAudioProcessor::importSerum2 (const juce::File& f)
     //  it is for, which is the question the style column answers.
     state["author"] = patch.presetAuthor().toStdString();
     state["comments"] = patch.presetDescription().toStdString();
-    state["settings"] = ctx.settings;
+    state["settings"] = std::move (ctx.settings);
     if (! state["settings"].count ("wavetables"))
         state["settings"]["wavetables"] = nlohmann::json::array();
     if (! state["settings"].count ("modulations"))
@@ -4556,9 +4671,144 @@ bool ErraSynthAudioProcessor::importSerum2 (const juce::File& f)
     if (! state["settings"].count ("lfos"))
         state["settings"]["lfos"] = nlohmann::json::array();
 
-    // Loading asks the host to pause. A block already in flight keeps its
-    // sample bank through BankRead. Wavetables retain their own handoff.
-    // Do not hold the callback lock across the preset decoder.
+    // Build ordinary Serum 2 samples on the same worker as expanded banks.
+    // The converter writes current-format PCM for both. Remove prepared PCM
+    // before migrating controls so that migration never copies the entire bank.
+    auto& settings = state.at ("settings");
+    auto& sample = settings.at ("sample");
+    if (sample.count ("zones") || sample.value ("length", 0) > 0)
+    {
+        const auto count = sample.count ("zones") ? sample.at ("zones").size() : size_t { 1 };
+        prepared = std::make_unique<vital::Sample>();
+        prepared->jsonToState (std::move (sample));
+        settings.erase ("sample");
+        if (count == 0 || prepared->zoneCount() != (int) count)
+            throw std::runtime_error ("incomplete sample bank");
+    }
+    if (trial && trial->cancelled()) return;
+    if (! settings.count ("frequency_shifter_on") || settings.count ("sub_octave"))
+        state = LoadSave::updateFromOldVersion (std::move (state));
+
+    const auto& sources = state.at ("settings").at ("wavetables");
+    if (! sources.is_array() || sources.size() != vital::kNumOscillators)
+        throw std::runtime_error ("incomplete Serum 2 wavetable set");
+    tables = std::make_unique<erra::PreparedTables>();
+    for (size_t i = 0; i < sources.size(); ++i)
+    {
+        if (trial && trial->cancelled()) return;
+        // jsonToState already renders the converted wavetable.
+        tables->slots[i].creator.jsonToState (sources.at (i));
+    }
+}
+
+bool ErraSynthAudioProcessor::canQueueSerum2 (const juce::File& file) const
+{
+   #if ERRA_FX_ONLY
+    juce::ignoreUnused (file);
+    return false;
+   #else
+    return serum2::looksLikeSerum2 (file);
+   #endif
+}
+
+void ErraSynthAudioProcessor::cancelBankTrial()
+{
+    ++bankEpoch_;
+    if (auto job = std::move (queuedBank_))
+    {
+        auto callback = std::move (job->complete);
+        if (! job->claim->exchange (true) && callback) callback (false, true);
+    }
+}
+
+void ErraSynthAudioProcessor::requestSerum2 (const juce::File& file, ImportCallback done,
+                                                std::shared_ptr<std::atomic<bool>> claim)
+{
+    cancelBankTrial();
+    if (! bankPool_) bankPool_ = std::make_unique<juce::ThreadPool> (1);
+    auto job = std::make_shared<SerumImport>();
+    job->file = file;
+    job->complete = std::move (done);
+    job->claim = claim ? std::move (claim) : std::make_shared<std::atomic<bool>> (false);
+    job->epoch = bankEpoch_.load();
+    const auto roots = serumImportRoots();
+    queuedBank_ = job;
+    setImportMessage ("Preparing " + file.getFileNameWithoutExtension());
+    // Only the larger sample budget is opt-in. Both paths use one worker per instance.
+    const bool expand = juce::SystemStats::getEnvironmentVariable ("ERRA_SYNTH_EXPERIMENTAL_BANKS", {}) == "1";
+    bankPool_->addJob ([this, job, roots, expand]
+    {
+        serum2::instrument::BankTrial trial;
+        trial.expand = expand;
+        trial.cancelled = [this, &job] { return bankEpoch_.load() != job->epoch || job->claim->load(); };
+        try
+        {
+            if (! trial.cancelled()) job->read (roots, &trial);
+        }
+        catch (const std::exception& e) { job->error = juce::String (e.what()); }
+        catch (...) { job->error = "Could not prepare Serum 2 preset"; }
+        job->ready.store (true, std::memory_order_release);
+        triggerAsyncUpdate();
+    });
+}
+
+void ErraSynthAudioProcessor::finishBankTrial()
+{
+    if (! queuedBank_ || ! queuedBank_->ready.load (std::memory_order_acquire)) return;
+    auto job = std::move (queuedBank_);
+    auto done = std::move (job->complete);
+    if (job->claim->exchange (true))
+    {
+        setImportMessage ("Preset load cancelled");
+        return;
+    }
+    if (job->epoch != bankEpoch_.load() || moduleEditBusy())
+    {
+        setImportMessage ("Preset load cancelled");
+        if (done) done (false, true);
+        return;
+    }
+    bool ok = false;
+    try
+    {
+        beginImport();
+        ok = applySerumImport (*job);
+        if (ok) commitUndoPoint();
+    }
+    catch (...) { ok = failImport ("Could not finish Serum 2 import. Check the current patch."); }
+    if (done) done (ok, false);
+}
+
+bool ErraSynthAudioProcessor::importSerum2 (const juce::File& f)
+{
+    SerumImport job;
+    job.file = f;
+    try { job.read (serumImportRoots(), nullptr); }
+    catch (const std::exception& e) { return failImport (juce::String (e.what())); }
+    catch (...) { return failImport ("Could not prepare Serum 2 preset"); }
+    return applySerumImport (job);
+}
+
+bool ErraSynthAudioProcessor::applySerumImport (SerumImport& job)
+{
+    if (job.error.isNotEmpty()) return failImport (job.error);
+    ensureVitalReady();
+    if (! vital) return failImport ("engine not ready");
+    const auto& f = job.file;
+    auto& state = job.state;
+    const auto& ctx = job.ctx;
+    const auto& missing = job.missing;
+    traceImport ("  tables " + wavetableSummary (state["settings"]));
+    lastImportNotes.clear();
+    lastImportDropped.clear();
+    lastImportMissing.clear();
+    lastImportAmbiguous.clear();
+    for (const auto& n : ctx.notes) lastImportNotes.push_back (juce::String (n));
+    for (const auto& d : ctx.dropped) lastImportDropped.push_back (juce::String (d));
+    splitMissingRefs (missing, lastImportMissing, lastImportAmbiguous);
+    if (! missing.empty())
+        traceImport ("  missing refs " + juce::String ((int) missing.size()));
+
     //  Serum has no concept of wasm modules, so the converter emits nothing for
     //  them - and loadControls() reads that silence as "reset to default", which
     //  zeroes every module parameter.  Same fill-in as loadPresetFile(): the rack
@@ -4568,7 +4818,12 @@ bool ErraSynthAudioProcessor::importSerum2 (const juce::File& f)
     bool ok = false;
     juce::String why;
     traceImport ("  engine load begin");
-    try { ok = vital->loadFromJson (state); }
+    try
+    {
+        std::string detail;
+        ok = vital->applyWithRollback (state, detail, job.prepared.get(), job.tables.get());
+        why = juce::String (detail);
+    }
     catch (const std::exception& e) { why = e.what(); ok = false; }
     catch (...) { why = "unknown exception"; ok = false; }
     traceImport ("  engine load end ok=" + juce::String (ok ? 1 : 0));
@@ -4628,13 +4883,8 @@ bool ErraSynthAudioProcessor::importVital (const juce::File& f)
 }
 
 // dispatch on content, not on the extension: presets get renamed constantly
-bool ErraSynthAudioProcessor::importPreset (const juce::File& f)
+void ErraSynthAudioProcessor::beginImport()
 {
-    if (! f.existsAsFile())
-        return failImport ("file not found");
-
-    traceImport ("start  " + f.getFileName());
-
     // The last gesture may still be waiting for its settle timer. Keep that
     // edit reachable when the next operation is a preset change.
     if (isTimerRunning() && ! undoGestureActive_)
@@ -4655,6 +4905,17 @@ bool ErraSynthAudioProcessor::importPreset (const juce::File& f)
     lastImportMissing.clear();
     lastImportAmbiguous.clear();
     missingWavetables = 0;
+}
+
+bool ErraSynthAudioProcessor::importPreset (const juce::File& f)
+{
+    cancelBankTrial();
+    if (! f.existsAsFile())
+        return failImport ("file not found");
+
+    traceImport ("start  " + f.getFileName());
+
+    beginImport();
 
     bool result = false;
     if (serum2::looksLikeSerum2 (f))
@@ -7202,27 +7463,23 @@ void ErraSynthAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
     // while saving a project, and a throw takes the host down with it
     try
     {
-        juce::MemoryOutputStream stream;
-        const auto snapshot = snapshotNow();
-        stream.writeString (snapshot.engine);
-        stream.writeString (snapshot.modules);
-        // Third segment: the piano roll's pattern. Not a host parameter (it
-        // would move 850/872, see §3.1) and not in the .fxp (ADR-3) - so this
-        // is the only place it survives, and a Serum .fxp handed to someone
-        // else loses it, deliberately.
-        stream.writeString (snapshot.pattern);
-        // Fourth segment: which AI conversation belongs to this project - an id,
-        // not the conversation. The messages live in
-        // %APPDATA%/ErraSynth/ai/sessions/<id>.json (AiSession.h says why): a
-        // thread is easily a megabyte, the host writes this blob on every
-        // autosave, and a project handed to somebody else should not carry the
-        // private half of a working session with it.
-        //
-        // Written even when the session is empty. An empty string means "saved
-        // by a build that did not have this", and that has to stay
-        // distinguishable from "this project has a session, it is just empty".
-        stream.writeString (aiSession_.id());
-        destData = stream.getMemoryBlock();
+        // Hosts can call from a different thread. Never consult undo state.
+        // JSON dump is already UTF-8. Write the same four NUL-terminated
+        // fields without converting megabytes of PCM through juce::String.
+        auto doc = captureEngineState (*vital);
+        const auto modules = userModulesToJson (&doc["settings"]);
+        const auto engine = doc.dump();
+        juce::MemoryBlock block;
+        {
+            juce::MemoryOutputStream stream (block, false);
+            stream.preallocate (engine.size() + modules.getNumBytesAsUTF8() + 1024);
+            stream.write (engine.c_str(), engine.size() + 1);
+            stream.writeString (modules);
+            stream.writeString (juce::String (notePattern_.toString()));
+            // Only the AI session id travels with a project.
+            stream.writeString (aiSession_.id());
+        }
+        destData.swapWith (block);
     }
     catch (...)
     {
@@ -7231,21 +7488,19 @@ void ErraSynthAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
 
 void ErraSynthAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
+    ++bankEpoch_;
     if (vital == nullptr || data == nullptr || sizeInBytes <= 0)
         return;
 
     if (static_cast<const char*> (data)[sizeInBytes - 1] != 0)
         return;
-    juce::MemoryInputStream stream (data, (size_t) sizeInBytes, false);
-
-    // readString() four times, not readEntireStreamAsString(): the blob now
-    // carries four NUL-terminated strings, and handing the engine the state
-    // with JSON stuck to the end would fail its own parse. The shape has to
-    // stay exactly this - a project saved before the pattern existed simply has
-    // no third string, and readString() on an exhausted stream returns empty,
-    // which is the signal for "leave the pattern alone". The same rule covers
-    // the fourth: empty there means the project predates the AI session.
-    const juce::String text    = stream.readString();
+    // The first field can be tens of MiB. Parse its bounded UTF-8 bytes
+    // directly. Older projects may lack the pattern or session fields.
+    const auto* start = static_cast<const char*> (data);
+    const auto* end = static_cast<const char*> (std::memchr (start, 0, (size_t) sizeInBytes));
+    if (! end || end == start) return;
+    const std::string_view text (start, (size_t) (end - start));
+    juce::MemoryInputStream stream (end + 1, (size_t) sizeInBytes - text.size() - 1, false);
     const juce::String modules = stream.readString();
     const juce::String pattern = stream.readString();
     const juce::String session = stream.readString();

@@ -72,14 +72,30 @@ namespace osui
     // One cursor per editor. The bar walks the full library, the browser walks
     // its filtered rows, but both must start from the same file. Converted FXP
     // patches can have an internal name unrelated to the file on disk.
-    class PresetSelection
+    class PresetSelection : public std::enable_shared_from_this<PresetSelection>
     {
     public:
-        bool load (ErraSynthAudioProcessor& proc, const juce::File& file)
+        // Return whether the request was accepted. A trial becomes the
+        // selection only when its entire bank has reached the engine.
+        bool load (ErraSynthAudioProcessor& proc, const juce::File& file,
+                   ErraSynthAudioProcessor::ImportCallback done = {})
         {
-            if (! proc.importPreset (file)) return false;
-            remember (proc, file);
-            return true;
+            if (proc.canQueueSerum2 (file))
+            {
+                proc.requestSerum2 (file, [weak = weak_from_this(), &proc, file, done] (bool ok, bool cancelled)
+                {
+                    if (auto self = weak.lock())
+                    {
+                        if (ok) self->remember (proc, file);
+                        if (done) done (ok, cancelled);
+                    }
+                });
+                return true;
+            }
+            const bool ok = proc.importPreset (file);
+            if (ok) remember (proc, file);
+            if (done) done (ok, false);
+            return ok;
         }
 
         void save (ErraSynthAudioProcessor& proc, const juce::File& file)
@@ -399,6 +415,7 @@ namespace osui
         void resetFilters (bool locateLoaded);
         void updateEmptyState();
         void toggleRailMode();
+        void finishRow (const juce::File&, bool loaded);
         void loadRow (int row);        // the only caller of importPreset here
         void keepLoadedRowVisible();
         void sizeResults();
@@ -1531,7 +1548,16 @@ namespace osui
         const int index = shown_[(size_t) row];
         const auto file = all_[(size_t) index].file;
         stopAudition();
-        if (! selection_->load (proc_, file))
+        selection_->load (proc_, file, [safe = juce::Component::SafePointer<PresetBrowserPage> (this), file]
+                          (bool loaded, bool cancelled)
+        {
+            if (safe && ! cancelled) safe->finishRow (file, loaded);
+        });
+    }
+
+    inline void PresetBrowserPage::finishRow (const juce::File& file, bool loaded)
+    {
+        if (! loaded)
         {
             error_ = "Could not load " + file.getFileName() + ". Check the file or refresh the library.";
             detail_->repaint();
@@ -1542,7 +1568,7 @@ namespace osui
         history_.removeString (path);
         history_.insert (0, path);
         if (history_.size() > 32) history_.remove (32);
-        loadedIndex_ = index;
+        loadedIndex_ = selection_->indexIn (all_);
         seenRevision_ = selection_->revision();
         keepLoadedRowVisible();
 

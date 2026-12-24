@@ -26,6 +26,10 @@ namespace serum2
         std::vector<std::string> notes;
         std::vector<std::string> dropped;
         std::vector<bool> lfoHzMode = std::vector<bool>(8, false);
+        // Serum 2 has two serial warps. Only the selected slot may own
+        // modulation of the oscillator's single distortion amount.
+        struct WarpBinding { int slot = 0; float scale = 1.0f; };
+        WarpBinding warp[3];
         std::vector<std::string> wavetableRefs = std::vector<std::string>(3);
         std::string sampleRef;
         json lfos = json::array();

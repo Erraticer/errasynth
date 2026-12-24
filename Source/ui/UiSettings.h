@@ -174,9 +174,9 @@ namespace osui
             // to write a preference - "does the AI stop auditioning when the
             // switch is off" can only be answered by a run with the switch off -
             // must not write it into the file the user's editor reads.
-            if (auto* override = std::getenv ("ERRA_SYNTH_SETTINGS_DIR");
-                override != nullptr && *override != 0)
-                return juce::File (juce::String (juce::CharPointer_UTF8 (override)));
+            // Read Windows paths as UTF-16, avoiding a code-page round trip.
+            const auto folderOverride = juce::SystemStats::getEnvironmentVariable ("ERRA_SYNTH_SETTINGS_DIR", {});
+            if (folderOverride.isNotEmpty()) return juce::File (folderOverride);
 
             return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
                        .getChildFile ("ErraSynth");

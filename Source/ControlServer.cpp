@@ -1,6 +1,7 @@
 #include "ControlServer.h"
 #include "ErraTrace.h"               // which teardown step froze the host
 #include "ControlServerInternal.h"
+#include "ControlParameterUnits.h"
 #include "PluginProcessor.h"
 #include "ui/UiSettings.h"           // the editor preferences, see the settings command
 
@@ -355,6 +356,26 @@ namespace errasynth_control
                                            ? juce::String (j["units"].get<std::string>()) : juce::String();
             if (const double hz = semitoneFrequencyHz (name, units, value); hz > 0.0)
                 j["hz"] = hz;
+            if (const auto* d = detailsFor (name))
+            {
+                const auto kind = parameterUnit (name, *d);
+                if (kind != ParamUnit::none)
+                {
+                    j["physical"] = physicalValue (kind, value);
+                    if (kind == ParamUnit::rate)
+                    {
+                        const auto sync = controls.find (rateSyncKey (name));
+                        if (sync != controls.end() && sync->second)
+                            j["freeRateActive"] = sync->second->value() == 0.0f;
+                    }
+                }
+                if (name.rfind ("lfo_", 0) == 0 && j.count ("labels"))
+                {
+                    const int index = (int) std::lround (value);
+                    if (index >= 0 && index < (int) j["labels"].size())
+                        j["currentLabel"] = j["labels"][index];
+                }
+            }
         }
 
         return j;
@@ -1467,7 +1488,7 @@ juce::String ControlServer::runFamilies (const Json& request, const Json& envelo
     const auto action = request.count ("action") && request["action"].is_string()
                           ? request["action"].get<std::string>() : std::string();
     const bool patch = cmd == "modules" || cmd == "analyze" || cmd == "analyzeIsolated" || cmd == "render" || cmd == "export"
-        || cmd == "set" || cmd == "setMany" || cmd == "setManyStrict" || cmd == "reset" || cmd == "mod"
+        || cmd == "set" || cmd == "setMany" || cmd == "setManyStrict" || cmd == "previewParameters" || cmd == "reset" || cmd == "mod"
         || cmd == "undo" || cmd == "redo" || cmd == "save" || cmd == "saveSnapshot"
         || cmd == "import" || (cmd == "preset" && action == "load")
         || (cmd == "library" && action.find ("wavetable_") == 0);

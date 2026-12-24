@@ -61,7 +61,11 @@ is written as its label, the exact string list prints. `controls` has the shape
 of the whole table: the family prefixes, the naming rule, the units that
 surprise. `globals` has the controls that do not mean what they read like.
 
-Group related changes with `set_many`. A gesture can drive several controls.
+Group related changes with strict `set_many`. Preview uncertain edits with
+`dryRun:true`, check valid and errors, then submit the corrected values.
+For envelope time, LFO rate and master level read `physical`. A bare value is
+raw. Use unit objects inside values, e.g. {"env_1_attack":{"ms":3}}.
+A gesture can drive several controls.
 Check each link in context. Tell the player which control to move and when.
 Distinguish built-in movement from any performance data they need to supply.
 
