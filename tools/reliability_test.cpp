@@ -164,6 +164,73 @@ int main()
 
     {
         using Sample = vital::Sample;
+        const bool sharing = juce::SystemStats::getEnvironmentVariable ("ERRA_SYNTH_SHARED_SAMPLES", {}) != "0";
+        constexpr int length = 16385;
+        std::vector<float> left (length, 0.125f), right (length, -0.375f);
+        Sample source;
+        source.loadSample (left.data(), right.data(), length, 48000);
+        CHECK (source.splitZone (0, 64) == 1);
+        const auto doc = source.stateToJson();
+        auto data = [] (Sample& s, int index = 0) { return Sample::BankRead (s)->data[index]; };
+        std::weak_ptr<Sample::SampleData> lifetime;
+        {
+            Sample a, b;
+            std::thread worker ([&] { a.jsonToState (doc); });
+            b.jsonToState (doc);
+            worker.join();
+            CHECK ((data (a) == data (b)) == sharing);
+            CHECK ((data (b) == data (b, 1)) == sharing);
+            // An unrelated single-zone import must never enter the shared index.
+            auto single = doc;
+            single["zones"].erase (1);
+            Sample isolated, second;
+            isolated.jsonToState (single);
+            second.jsonToState (single);
+            CHECK (isolated.zoneCount() == 1 && data (isolated) != data (second));
+            CHECK (data (isolated) != data (b));
+            lifetime = data (b);
+            const auto baseline = b.stateToJson();
+            auto undo = osundo::SampleState::capture (a, nullptr);
+            a.setZoneRoot (0, 40);
+            a.setZoneGain (0, 0.25f);
+            Sample::Edit trim;
+            trim.in = 0.25f;
+            a.setZoneEdit (0, trim);
+            CHECK (a.zone (0).root == 40 && a.zone (0).gain == 0.25f && a.zone (0).edit.in == 0.25f);
+            CHECK (b.stateToJson() == baseline);
+            a.setZoneSample (0, left.data(), length, 44100);
+            CHECK (data (a) != data (b) && ! data (a)->stereo);
+            auto saved = undo->prepare (a);
+            CHECK (saved);
+            a.applyForAnalysis (std::move (saved));
+            CHECK (a.stateToJson() == baseline && b.stateToJson() == baseline);
+
+            // Change just one unprobed value on the right. Identical names,
+            // lengths and sparse hashes must never make different PCM alias.
+            right[1] = 0.25f;
+            source.setZoneSample (0, left.data(), right.data(), length, 48000);
+            a.jsonToState (source.stateToJson());
+            CHECK (data (a) != data (b) && (data (a, 1) == data (b)) == sharing);
+            CHECK (data (a)->right_buffers[Sample::kUpsampleTimes][Sample::kBufferSamples + 1] > 0.0f);
+            CHECK (b.stateToJson() == baseline);
+            auto otherRate = doc;
+            otherRate["zones"][0]["sample_rate"] = 44100;
+            a.jsonToState (otherRate);
+            CHECK (data (a)->sample_rate == 44100 && data (a) != data (b));
+            auto invalid = doc;
+            invalid["zones"][1].erase ("samples");
+            bool rejected = false;
+            try { a.jsonToState (invalid); }
+            catch (...) { rejected = true; }
+            CHECK (rejected && data (a)->sample_rate == 44100 && b.stateToJson() == baseline);
+        }
+        CHECK (lifetime.expired());
+        std::puts (sharing ? "PASS shared zone identity, collision, isolation, rollback and release"
+                           : "PASS explicitly unshared zones, isolation, rollback and release");
+    }
+
+    {
+        using Sample = vital::Sample;
         using State = osundo::SampleState;
         Sample sample;
         constexpr int length = 32769;

@@ -6146,7 +6146,7 @@
        }
 -
 +
-@@ -261,95 +262,719 @@
+@@ -261,95 +262,793 @@
          current_size = next_size;
        }
      }
@@ -6162,6 +6162,77 @@
 +      if (right != nullptr)
 +        createBandLimitedBuffers(data->right_buffers, data->right_loop_buffers, right, size);
 +      return data;
++    }
++
++    // OpenSynth fork patch. Bounded, module-local index of immutable playback
++    // data. Each bank owns its edits and key map. Never used by playback.
++    std::shared_ptr<Sample::SampleData> sharedZoneData(const mono_float* left, const mono_float* right,
++                                                       int size, int sample_rate) {
++      using Data = Sample::SampleData;
++      if (size < 16384)
++        return makeSampleData(left, right, size, sample_rate);
++
++      // A sparse hash selects candidates only. Even on a collision or a long
++      // silent intro we require exact equality of every sample on both sides.
++      uint32_t key = static_cast<uint32_t>(size);
++      auto mix = [&](uint32_t value) { key = (key ^ value) * 16777619u; };
++      mix(sample_rate);
++      mix(right != nullptr);
++      auto probe = [&](const mono_float* samples) {
++        for (int i = 0; i < 64; ++i) {
++          uint32_t bits;
++          static_assert(sizeof(bits) == sizeof(mono_float), "Unexpected PCM format");
++          memcpy(&bits, samples + i * (size / 64), sizeof(bits));
++          mix(bits);
++        }
++      };
++      probe(left);
++      if (right) probe(right);
++
++      struct Entry {
++        uint32_t key = 0;
++        std::weak_ptr<Data> data;
++      };
++      struct Bucket {
++        std::mutex mutex;
++        Entry entries[4];
++        unsigned next = 0;
++      };
++      static Bucket buckets[256];
++      auto& bucket = buckets[key >> 24];
++      auto matches = [&](const auto& channel, const mono_float* pcm) {
++        const auto* native = channel[Sample::kUpsampleTimes].get() + Sample::kBufferSamples;
++        return memcmp(native, pcm, sizeof(mono_float) * size) == 0;
++      };
++
++      // Only weak references survive the last bank. Build outside the lock
++      // and check again in case another loader published the same data.
++      std::shared_ptr<Data> built;
++      for (;;) {
++        {
++          std::lock_guard<std::mutex> lock(bucket.mutex);
++          Entry* unused = nullptr;
++          for (auto& entry : bucket.entries) {
++            if (entry.data.expired()) {
++              unused = &entry;
++              continue;
++            }
++            if (entry.key != key) continue;
++            auto hit = entry.data.lock();
++            if (hit && hit->length == size && hit->sample_rate == sample_rate &&
++                hit->stereo == (right != nullptr) && matches(hit->left_buffers, left) &&
++                (!right || matches(hit->right_buffers, right)))
++              return hit;
++          }
++          if (built) {
++            auto& slot = unused ? *unused : bucket.entries[bucket.next++ % 4];
++            slot.key = key;
++            slot.data = built;
++            return built;
++          }
++        }
++        built = makeSampleData(left, right, size, sample_rate);
++      }
 +    }
 +
 +    // OpenSynth fork patch. What a key with no zone over it plays: silence, at
@@ -6807,6 +6878,9 @@
 +    auto next = std::make_unique<Bank>();
 +    next->silent = makeSilentData();
 +
++    const bool share = zones.size() > 1 &&
++        SystemStats::getEnvironmentVariable("ERRA_SYNTH_SHARED_SAMPLES", {}) != "0";
++    const auto make_zone = share ? sharedZoneData : makeSampleData;
 +    for (const json& entry : zones) {
 +      Zone zone = parseZoneFields(entry);
 +      if (entry.count("name"))
@@ -6816,7 +6890,7 @@
 +      readPcm(entry, pcm);
 +
 +      next->zones.push_back(zone);
-+      next->data.push_back(makeSampleData(pcm.left.get(), pcm.right.get(), pcm.length, pcm.sample_rate));
++      next->data.push_back(make_zone(pcm.left.get(), pcm.right.get(), pcm.length, pcm.sample_rate));
 +    }
 +
 +    publishBank(std::move(next), 0, true);
@@ -6926,7 +7000,7 @@
    }
  
    SampleSource::SampleSource() : Processor(kNumInputs, kNumOutputs), pan_amplitude_(0.0f), phase_inc_(0.0f),
-@@ -358,42 +983,122 @@
+@@ -358,42 +1057,122 @@
      last_quantized_transpose_ = 0.0f;
      sample_index_ = 0;
      sample_fraction_ = 0.0f;
@@ -7056,7 +7130,7 @@
        reset_value -= reset_offset;
      }
      
-@@ -412,23 +1117,26 @@
+@@ -412,23 +1191,26 @@
      else
        bounce_mask_ = 0;
  
@@ -7097,7 +7171,7 @@
        phase_mult.set(i, 1.0f / (1 << index));
      }
  
-@@ -438,14 +1146,19 @@
+@@ -438,14 +1220,19 @@
  
      poly_float* raw_output = output(kRaw)->buffer;
      poly_float current_fraction = sample_fraction_;
@@ -7120,7 +7194,7 @@
        poly_float index_phase = utils::max(adjusted, 0.0f) * phase_mult;
        poly_float fraction_phase = current_fraction * phase_mult;
        
-@@ -455,8 +1168,13 @@
+@@ -455,8 +1242,13 @@
  
        t = utils::maskLoad(t, poly_float(1.0f) - t, current_bounce);
  
@@ -7135,7 +7209,7 @@
  
        matrix interpolation_matrix = utils::getCatmullInterpolationMatrix(t);
        matrix value_matrix = utils::getValueMatrix(audio_buffers, start_indices);
-@@ -464,19 +1182,38 @@
+@@ -464,19 +1256,38 @@
        raw_output[i] = interpolation_matrix.multiplyAndSumRows(value_matrix);
        VITAL_ASSERT(utils::isContained(raw_output[i]));
  
@@ -7177,7 +7251,7 @@
      }
  
      bounce_mask_ = current_bounce;
-@@ -490,16 +1227,23 @@
+@@ -490,16 +1301,23 @@
      for (int i = 0; i < num_samples; ++i) {
        current_pan_amplitude += delta_pan_amplitude;
        poly_float level = utils::clamp(level_input[i], zero, max);

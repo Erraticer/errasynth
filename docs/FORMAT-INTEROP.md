@@ -17,6 +17,30 @@ Dispatch is by **file content**, not by extension: the first bytes decide which
 reader runs, and an unrecognised file is refused with a message rather than
 guessed at.
 
+## Multi-sample import and memory use
+
+In development builds from 0.4.21, two instances of the same plug-in module
+in one host process can reuse playback buffers when loading multi-zone banks.
+Zones of at least 16,384 frames are eligible. The loader checks the sample
+rate, channel count, length and all decoded PCM before reusing a buffer.
+Key ranges, root notes, levels, trims, modulation and undo remain independent.
+Projects still embed their samples. Separate plug-in processes have separate
+caches.
+
+Set these environment variables before launching the host or standalone app.
+Restart the entire host after changing them.
+
+| Variable | Default | Effect |
+|---|---|---|
+| `ERRA_SYNTH_SHARED_SAMPLES=0` | Sharing enabled | Disable buffer reuse for troubleshooting without changing which samples load. |
+| `ERRA_SYNTH_EXPERIMENTAL_BANKS=1` | Expansion disabled | Let interactive and single Agent imports retry an oversized Serum 2 multi-sample map if no standard instrument candidate loaded. |
+
+The experimental retry allows up to 256 MiB of playback buffers per bank.
+This limit excludes other plug-in memory, undo and host state. New imports
+can sound different and increase project size and save time. Existing projects
+restore their embedded state. Synchronous batch import retains the standard
+limit. Reopening an old project does not rerun the Serum 2 importer.
+
 ## What the containers actually are
 
 Both Serum formats are ordinary data containers, and both are readable with
