@@ -2,7 +2,7 @@
   "_comment": "站点上出现的每个数字都从这里来。build.py 会把它与 scripts/_acceptance.py 里实际生效的断言交叉核对 —— 对不上就构建失败。",
 
   "product": "ErraSynth",
-  "version": "0.4.20",
+  "version": "0.4.21",
   "platforms": "Windows 10 / 11 x64",
   "platforms_unavailable": "Linux",
   "formats": ["Standalone", "VST3", "VST2"],
@@ -26,27 +26,27 @@
   "_release_state_comment": "beta / source-open / public 三档，彼此独立，别合并：源码可见 ≠ 能公开下载（那由代码签名决定）≠ 允许被搜索引擎索引（那由 deploy.py --root 决定）。2026-12-13 白天进 source-open（公开仓 + tag v0.4.1 + 源码 Release，站点仍不出下载块）；当晚进 public —— 首页换成发布页、下载区直接指 GitHub Release 上的两个 exe、robots 改 Allow。**这一档的前提是三条同时成立**：仓库 public、Release 上有该版本的 exe、`installer_override` 与本文件 version 一致。公开安装包适用于 Windows x64，未签名。两份 SHA-256 分别对应发布清单中的合成器和 FX 文件。",
 
   "installer_override": {
-    "version": "0.4.20",
-    "commit": "13edbee",
+    "version": "0.4.21",
+    "commit": "02fc155",
     "fx": {
-      "name": "ErraSynth_FX_Setup_v0.4.20_13edbee.exe",
+      "name": "ErraSynth_FX_Setup_v0.4.21_02fc155.exe",
       "size": "47.9 MB",
-      "bytes": "50,209,431",
-      "sha256": "73a6dc5d02eedc7003bc93ae5eaf4a4b2724538a2ba89cce75fa11cc018b7da1"
+      "bytes": "50,209,558",
+      "sha256": "95031967fbced4896afb280b4ae491dd31ca8f01220d20b45ec872366fe3bb2b"
     },
     "synth": {
-      "name": "ErraSynth_Setup_v0.4.20_13edbee.exe",
+      "name": "ErraSynth_Setup_v0.4.21_02fc155.exe",
       "size": "75.9 MB",
-      "bytes": "79,587,096",
-      "sha256": "0e3a830894dc9cdca48dce64407d22c5b606b451e69e2e8943fb8161aaa4834a"
+      "bytes": "79,588,158",
+      "sha256": "e31a8d10323298efbbac4875617c3f80ef5479eacdde41277e0187a393a320de"
     }
   },
 
-  "release_tag": "v0.4.20",
+  "release_tag": "v0.4.21",
   "agent_bridge_version": "1.13.0",
   "source_assets": [
-    "errasynth-source-0.4.20.tar.gz",
-    "errasynth-vital-source-0.4.20.tar.gz"
+    "errasynth-source-0.4.21.tar.gz",
+    "errasynth-vital-source-0.4.21.tar.gz"
   ],
   "_release_tag_comment": "public 档的下载区把每个文件链到 GitHub Release 的资产上，不是链到仓库首页。Release 的 tag 必须与 version 对得上（build.py 会挡），资产名必须是 Release 上的真名 —— 那两个源码包由 scripts/pack-vital-source.sh 与 git archive 产出，命名规则是 errasynth-source-<ver>.tar.gz / errasynth-vital-source-<ver>.tar.gz，2026-12-13 按 api.github.com 的资产列表核过。发新版时这三处一起改：version、installer_override、release_tag + source_assets。",
 

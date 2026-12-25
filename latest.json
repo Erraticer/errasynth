@@ -1,5 +1,5 @@
 {
-  "version": "0.4.20",
+  "version": "0.4.21",
   "url": "https://errasynth.pages.dev/",
   "notes": "Read only by v0.4.0's update check (raw.githubusercontent.com/Erraticer/errasynth/main/latest.json); v0.4.1+ reads https://errasynth.pages.dev/version.json. Keep version in step with site/facts.json: site/build.py fails if they drift. See docs/UPDATES.md."
 }
