@@ -152,6 +152,23 @@ def stage(root):
 
     # --- 3. assets, referenced ones only ------------------------------------
     refs = set(REF_RE.findall(html))
+    guides = ("/guide/", "/zh/guide/")
+    if root == "release":
+        for route in guides:
+            if route not in refs:
+                return fail(f"missing home link to {route}")
+            rel = route.strip("/") + "/index.html"
+            with open(os.path.join(SITE, rel), encoding="utf-8") as guide:
+                page_html = guide.read()
+            if "{{" in page_html or "file://" in page_html:
+                return fail(f"unresolved guide: {rel}")
+            refs.add(rel)
+            for url in REF_RE.findall(page_html):
+                if url.startswith("/assets/") and ".." not in url:
+                    refs.add(url[1:])
+                elif not (url.startswith(("https://", "/#")) or url in (*guides, "/")):
+                    return fail(f"unexpected guide link: {url}")
+        refs.difference_update(guides)
     refs = {r.partition("?")[0] for r in refs if not re.match(r"^[a-z]+://", r)}
 
     # og:image points at an absolute URL; take the path part and ship the file
@@ -284,6 +301,15 @@ def stage(root):
     # page is the opposite: it is the whole point of having a domain.
     robots = ("User-agent: *\nDisallow: /\n" if root == "beta"
               else "User-agent: *\nAllow: /\n")
+    if root == "release":
+        origin = facts["site_url"].rstrip("/")
+        robots += f"Sitemap: {origin}/sitemap.xml\n"
+        with open(os.path.join(DIST, "sitemap.xml"), "w", encoding="utf-8", newline="\n") as sitemap:
+            sitemap.write('<?xml version="1.0" encoding="UTF-8"?>\n')
+            sitemap.write('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n')
+            for route in ("/", *guides):
+                sitemap.write(f"  <url><loc>{origin}{route}</loc></url>\n")
+            sitemap.write("</urlset>\n")
     open(os.path.join(DIST, "robots.txt"), "w",
          encoding="utf-8", newline="\n").write(robots)
 
@@ -296,7 +322,7 @@ def stage(root):
         print(f"  {ref}  {os.path.getsize(os.path.join(DIST, ref)):,} B")
     print(f"  robots.txt  {'Disallow: /' if root == 'beta' else 'Allow: /'}")
     print(f"  version.json  v{vdoc['version']} -> {vdoc['url']}")
-    print(f"  total       {total / 1024 / 1024:.2f} MB  ({len(copied) + 4} files)")
+    print(f"  total       {total / 1024 / 1024:.2f} MB  ({len(copied) + 4 + (root == 'release')} files)")
     print(f"\n  -> {DIST}")
     if zip_path:
         print(f"  -> {zip_path}  ({os.path.getsize(zip_path):,} B, "

@@ -19,17 +19,9 @@
 
 ## 1. 三句话版本
 
-1. **ErraSynth 是一个 Windows / macOS 的软件合成器**，引擎来自开源的
-   [vital](https://github.com/mtytel/vital)（GPLv3），界面、导入器和控制口是自己的。
-2. **它能把 Serum 1 / Serum 2 / vital 的预设直接读进来**，解析成真实的引擎状态，不是采样、
-   不是近似播放。
-3. **它的每一个参数都能从外部程序改** —— 本机一个 TCP socket，讲 JSON；所以脚本、
-   MCP 客户端、或者编辑器里那个 AI 页面，都能不碰鼠标地调音色、连调制、弹音符。
-
-**它不是**：Serum 的替代品（不读 Serum 的波表以外的东西，也不声称音质一致）、在线服务
-（没有账号、没有云端、没有订阅）、DAW（它是插件 + 独立版）。
-
-**价格：免费。** 不是"免费版"，是整份 GPLv3 自由软件，没有付费档、没有功能锁。
+1. **ErraSynth 是一款免费开源的波表合成器**，使用 [Vital](https://github.com/mtytel/vital) 的合成引擎，提供独立设计的编辑器、预设导入器和控制接口。可在独立版或 DAW 中手动设计音色。
+2. **支持导入 Vital 和部分 Serum 1 / 2 预设**。可映射的设置会转成可编辑的合成器状态。依赖的素材和引擎差异会影响听感，详见[导入范围](FORMAT-INTEROP.md)。
+3. **AI 功能可选**。Windows 乐器的内置对话需要配置支持工具调用的兼容端点、模型名和所需密钥，外部 Agent 可通过 [Agent Bridge](AGENT_QUICKSTART_ZH.md) 调整波表、调制与效果。模型能否直接听音频取决于模型及其客户端。使用第三方模型服务可能产生费用。
 
 ---
 
@@ -41,8 +33,9 @@
 | 版本 | 开发版 **0.4.21** | 见 CMakeLists.txt。公开版以 site/facts.json 为准 |
 | 构建标识 | 形如 `0ee938d` | 安装包文件名里带 commit 短 hash，用于对上是哪次构建 |
 | 许可 | **GPLv3**（整份产品） | 见 §9；引擎 fork 自 vital，所以必须 |
-| 平台 | **Windows 10 / 11（x64）**；macOS 有构建脚本 | **Linux 没有**，从未构建过 |
+| 平台 | Windows 10 / 11 x64 正式版，Apple Silicon Mac 实验版 | **Linux 没有**，从未构建过 |
 | 格式（Windows） | Standalone、**VST3**、**VST2** | 安装时可只装其中一部分 |
+| macOS 下载 | [Apple Silicon 实验版](https://github.com/Erraticer/errasynth/releases/tag/v0.4.15-macos-beta.1) | 仅 arm64，独立于 Windows 正式版 |
 | 格式（macOS） | Standalone、**VST3**、**AU** | **不出 VST2**（也借此避开 Steinberg 头文件的分发限制） |
 | 运行时控制项 | **855** | = 789 引擎本体 + 64 用户模块槽 + 2 零散控制 |
 | 引擎静态参数 | **877** | 静态定义数，含未注册到宿主的参数 |
@@ -54,9 +47,7 @@
 | 控制口 | `127.0.0.1`，从 **9765** 起找第一个空闲端口 | 多开实例会看到 9766、9767… |
 | 公开下载 | [v0.4.21](https://github.com/Erraticer/errasynth/releases/tag/v0.4.21) | Windows 合成器与 FX 安装包、源码 |
 
-> **数字怎么记才不出错**：对外说"**855 个控制项，全都能从外部改**"就够了。
-> 公开版引擎的静态定义数为 877。**不要**说 772 或 ~770 —— 那是旧文档里的错数，
-> 仓库里 `README.md` 和 `tools/errasynth.py` 的描述段都还留着它，属于已知陈旧文案。
+> 控制项数量请注明版本、产品和计数方式。编写脚本时应查询目标实例实际提供的参数。
 
 ---
 
@@ -105,7 +96,7 @@ ErraSynth 在**加载那一刻**把这三家解析成自己的引擎状态 —�
 > 引擎是 **Spotify Basic Pitch**（Apache-2.0，226 KB，随包装），两秒一个窗口、CPU 上约 13 ms。
 > 别人问"能认和弦/鼓吗"→ 回答"认单声部音符，混音里先框出你要的那一声部"。
 > 上一版内测包（`b33fad9`，10-23）里的 **MATCH（采样→预设）已经不在了**：回退点在
-> tag `match-final-20261024`，归档在 `D:/errasynth-archive/match-feature-20261024`。
+> tag `match-final-20261024`。
 > 有人问"MATCH 呢"→ 回答："那个方向放弃并归档了，同一页改成了采样转 MIDI，现在能用了。"
 
 **十页上的每一项，今天都能从控制口调到。** 这是设计约束，不是顺带实现的：
@@ -141,20 +132,20 @@ reverb 立体声宽度、EQ 的 dry/wet 等）。
 ### 6.1 AI 页面
 
 - 位置：标签栏第一页。
-- 需要什么：一个 **OpenAI 兼容的 HTTP 端点** + **你自己的 API key**。
-  **没有内置账号、没有中间服务、没有我们替你付的额度。** 不填就不联网。
+- 需要支持工具调用的 OpenAI 兼容 HTTP 端点、模型名和端点需要的密钥。可以连接本地服务或第三方服务，第三方服务的费用由用户承担。
 - 能做什么：读参数、改参数、连/断调制、换肤改色、弹音符试听、离线测量渲染结果、
   浏览与加载库里的预设和波表、让配置的生成服务出一段音频进采样槽。
-- 它发出的每个工具调用，都被翻译成和控制口同一条 JSON 行 —— 所以**手调能做到的事，
-  AI 也能做到，反之亦然**，包括范围钳制、枚举名称、调制连线。
+- 动作范围取决于当前工具列表。参数回读能确认数值，音频分析能提供测量结果，只有实际接收了音频的模型才可描述直接听到的效果。
 
-### 6.2 控制口（给脚本和 agent 用）
+### 6.2 外部 Agent 与脚本
 
+- Windows 乐器安装时可选 Agent Bridge。在 AI → EXTERNAL AGENT 选择 COPY PROMPT 供可运行本机命令的客户端使用，或选择 COPY MCP CONFIG 接入支持本地 MCP 的客户端。无需在合成器内另填模型密钥。
+- 先确定目标是乐器还是 FX，再核对端口和实例 ID。同一宿主可加载多个插件，单凭 PID 无法确认目标。详见[接入说明](AGENT_QUICKSTART_ZH.md)。
 - 协议：本机 `127.0.0.1` 上的 TCP，**换行分隔的 JSON**，一问一答。
 - 端口：从 `9765` 起找第一个空闲口；多个实例（独立版 + DAW 里的插件）各占一个。
   当前端口显示在 **SETTINGS ▸ DIAGNOSTICS** 的只读框里（可选中复制）。可用环境变量
   `ERRA_SYNTH_PORT` 指定起始端口。
-- 实例发现：每个运行中的实例在 `%APPDATA%\ErraSynth\instances\<pid>.json` 留一张卡。
+- Windows 实例发现使用 `%APPDATA%\ErraSynth\instances\` 下的实例卡。由客户端读取，避免公开实例卡或访问令牌。
 - 客户端（仓库自带，零依赖）：
   - `tools/errasynth.py` —— 命令行。`instances` / `info` / `list` / `get` / `set` /
     `setmany` / `reset` / `mod` / `import` / `note` / `pattern` / `settings` /
@@ -243,8 +234,7 @@ reverb 立体声宽度、EQ 的 dry/wet 等）。
 ### 安装
 
 - 安装器是**双语**（英文 / 简体中文）、带图标的正式安装器，不是压缩包糊一个 exe。
-- **未做代码签名** → Windows 首次运行会弹 SmartScreen：
-  「更多信息」→「仍要运行」。这是已知情况，不是中毒。
+- Windows 安装包未签名，系统可能提示风险。请核对官方发布来源和校验清单。
 - 默认装到 `C:\Program Files\ErraSynth`（管理员安装）；
   选"仅当前用户"时退到 `%LOCALAPPDATA%\Programs\ErraSynth`。
 - **VST3 装成 bundle**（`ErraSynth.vst3` 文件夹），放公共 VST3 目录，
@@ -305,17 +295,17 @@ Documents\ErraSynth\
 **要求**
 
 - Windows 10 / 11，**64 位**。宿主需要支持 VST3 或 VST2。
-- macOS：仓库里有 `build-macos.sh` 一键构建（Standalone / VST3 / AU，可出 universal）。
-  **⚠️ 但从未在真 Mac 上验证过，内测群也不发 mac 包。** 有人问 mac 版，照实说"要自己编"。
-- 不需要联网、不需要账号、不需要 iLok / 加密狗。
+- macOS 仅提供 [Apple Silicon 实验版](https://github.com/Erraticer/errasynth/releases/tag/v0.4.15-macos-beta.1)。压缩包包含乐器和 FX 的独立版、AU 和 VST3。未做 Developer ID 签名与 Apple 公证，系统可能拦截。真实 DAW 验证有限。
+- 该实验版不含 Windows 版的 Agent Bridge 安装器及音频转 MIDI 功能。本文其余功能说明以 Windows 乐器为准。
+- 手动合成和演奏可离线使用，无需 ErraSynth 账号或 iLok。启动更新检查和远程模型请求需要联网。
 
 **已知限制（照实说，不要粉饰）**
 
 | 限制 | 说明 |
 |---|---|
-| 未签名 | Windows SmartScreen / macOS Gatekeeper 会警告；这是没买证书，不是文件有问题 |
-| 没有 Linux | 从未构建过，不要承诺 |
-| 无 mac 成品包 | 有脚本、没验证 |
+| 签名与公证 | Windows 安装包未签名，Mac 实验版未做 Developer ID 签名和 Apple 公证。系统可能拦截。 |
+| Linux | 暂无公开构建 |
+| Mac 实验版 | 只提供 Apple Silicon 预览包，真实宿主兼容性有待验证。 |
 | Serum 2 导入有损 | macro / S2 LFO / FX bus 等引擎里没有对应物，会替代并记说明 |
 | 缺波表会缺料 | 预设只是"指向表"的清单；没装 Serum 的 Tables 就读不到 |
 | `.errawt` 不是通用的 | Vital 打不开我们的波表 |
@@ -330,10 +320,8 @@ Documents\ErraSynth\
 
 ## 11. 对外措辞纪律（这几条踩过坑）
 
-1. **控制项数字**：说 855（运行期）或 877（静态定义），**不说 772 / ~770**。
-   `README.md` 和 `tools/errasynth.py` 的描述字符串里那两个数是旧账，随发布前修。
-2. **平台**：Windows 是公开下载；macOS 是"一键脚本构建、未验证"；**Linux 永远写 untested**。
-   也不要写"macOS 安装包已发布"——仓库里一个 mac 产物都没有。
+1. **控制项数字**请区分 Windows 乐器的运行时控制项与引擎静态定义，数字沿用上方标明日期的实测记录。
+2. **平台**以 [site/facts.json](../site/facts.json) 为准。Windows 正式版与 Mac 实验版分别发布。Linux 暂无公开构建。
 3. **vital 的名字和 logo**：只能出现在署名句里，不能当品牌、不能进宣传素材
    （仓库里那批 `vital_*.svg` 是上游标记，不能上页面）。
 4. **Serum**：可以描述性地说"能导入 Serum 预设"，但每次都要带无关联声明；

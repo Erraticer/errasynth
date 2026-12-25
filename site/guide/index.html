@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ErraSynth quick start · Hear and edit a synth preset</title>
+<meta name="description" content="Compare two editable ErraSynth patches. Try the same attack edit manually, with the built-in AI or through Agent Bridge and MCP.">
+<link rel="canonical" href="https://errasynth.pages.dev/guide/">
+<link rel="alternate" hreflang="en" href="https://errasynth.pages.dev/guide/">
+<link rel="alternate" hreflang="zh-Hans" href="https://errasynth.pages.dev/zh/guide/">
+<link rel="alternate" hreflang="x-default" href="https://errasynth.pages.dev/guide/">
+<meta property="og:title" content="ErraSynth quick start · Hear and edit a synth preset">
+<meta property="og:description" content="Compare two editable ErraSynth patches. Try the same attack edit manually, with the built-in AI or through Agent Bridge and MCP.">
+<meta property="og:image" content="https://errasynth.pages.dev/assets/og.png">
+<meta property="og:url" content="https://errasynth.pages.dev/guide/">
+<link rel="icon" href="/assets/favicon.ico">
+<link rel="stylesheet" href="/assets/studio.css?v=415c">
+<link rel="stylesheet" href="/assets/guide.css?v=1">
+</head>
+<body>
+<header><div class="wrap bar">
+  <a class="brand" href="/"><img src="/assets/logo.png" alt="">ErraSynth</a>
+  <a href="/zh/guide/" lang="zh-Hans">中文</a>
+  <a class="small" href="/#download">Download ↓</a>
+</div></header>
+<main class="wrap">
+  <div class="eyebrow"><i></i>ErraSynth · QUICK START</div>
+  <h1>One note, two attacks</h1>
+  <p class="lead">Listen for the first instant of each note. A starts almost immediately. B takes 120 milliseconds to reach full level. Both use the same oscillator, pitch and velocity.</p>
+  <div class="pair">
+    <section>
+      <h2>A · 0.5 ms</h2>
+      <img src="/assets/attack/default.svg" width="400" height="100" alt="Peak amplitude in the first 250 ms">
+      <audio controls preload="metadata" aria-label="A · 0.5 ms" src="/assets/attack/default.wav"></audio>
+      <a href="/assets/attack/default.errasynth" download>↓ Download preset · default.errasynth</a>
+    </section>
+    <section>
+      <h2>B · 120 ms</h2>
+      <img src="/assets/attack/soft.svg" width="400" height="100" alt="Peak amplitude in the first 250 ms">
+      <audio controls preload="metadata" aria-label="B · 120 ms" src="/assets/attack/soft.wav"></audio>
+      <a href="/assets/attack/soft.errasynth" download>↓ Download preset · soft.errasynth</a>
+    </section>
+  </div>
+  <p class="note">ErraSynth 0.4.21 · MIDI 60 · 48 kHz. The plots show peak levels over the first 250 ms on the same scale. Both clips have the same 50 ms fade at the end.</p>
+  <section class="copy">
+    <h2>Try it by hand</h2>
+    <div>
+      <p>Open a fresh instance of the Windows instrument. Choose <strong>DEF</strong> to load the default sound. On <strong>OSC</strong>, hold a key on the on-screen keyboard.</p>
+      <p>Select <strong>ENV 1</strong>, raise <strong>ATTACK</strong> to 120 ms and play the same key. Try 400 ms for a more gradual swell. You can play and edit without an AI account.</p>
+    </div>
+  </section>
+  <section class="copy">
+    <h2>Ask an Agent</h2>
+    <div>
+      <p><strong>Built-in chat.</strong> In the Windows instrument’s AI tab, configure a compatible endpoint, a model that supports tool calls and any required key. Provider fees may apply.</p>
+      <p><strong>External Agent.</strong> Install Agent Bridge with the Windows instrument. Open AI → EXTERNAL AGENT. Use COPY PROMPT with a desktop client that can run local commands, or COPY MCP CONFIG with a local MCP client. Confirm the target instance before editing.</p>
+      <p>Try the prompt below on a fresh default patch. A parameter readback confirms the value. Listen yourself if your model cannot receive audio.</p>
+      <blockquote>Change only ENV 1 Attack to 120 ms. Read the value back. Leave the oscillator, modulation and effects untouched.</blockquote>
+    </div>
+  </section>
+  <section class="copy">
+    <h2>Engine and presets</h2>
+    <div>
+      <p>ErraSynth is a free, open-source wavetable synthesizer built on the Vital engine. It has its own editor, preset importers and Agent controls. Use the instrument to play notes or ErraSynth FX to process existing audio.</p>
+      <p>Vital presets and supported Serum 1 and 2 settings translate to editable patches. Missing assets and different modulation or FX routing can change the sound. Serum 2 support is partial. Enable PRESETS → Options → Show Serum 2 presets to browse them.</p>
+      <p><a href="https://github.com/Erraticer/errasynth/blob/main/docs/FORMAT-INTEROP.md">Import limits ↗</a></p>
+    </div>
+  </section>
+  <section class="copy">
+    <h2>Downloads</h2>
+    <div>
+      <p><a href="/#windows">Windows x64</a> · Standalone, VST3 and VST2. Installers are unsigned. Check the release source and published SHA-256 before installing.</p>
+      <p><a href="/#macos">Apple Silicon beta</a> · Standalone, AU and VST3. Limited DAW testing, no Developer ID signature or Apple notarization. macOS may block it. This beta omits audio-to-MIDI and the Windows Bridge installer.</p>
+    </div>
+  </section>
+</main>
+<footer><div class="wrap bar"><a class="brand" href="/">ErraSynth</a>
+<a href="https://github.com/Erraticer/errasynth">GitHub ↗</a>
+<a href="https://github.com/Erraticer/errasynth/blob/main/docs/AGENT_QUICKSTART_ZH.md">Agent Bridge · 中文 ↗</a></div></footer>
+</body></html>

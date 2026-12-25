@@ -25,6 +25,7 @@ channel.onchange = () => {
 channel.parentElement.hidden = false
 function translate(lang) {
   const zh = lang === 'zh'
+  document.getElementById('guide-link').href = zh ? '/zh/guide/' : '/guide/'
   root.lang = zh ? 'zh-Hans' : 'en'
   document.title = zh ? root.dataset.titleZh : title
   meta.content = zh ? meta.dataset.zhContent : desc

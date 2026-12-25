@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ErraSynth 入门 · 波表合成器试听、预设与 AI 调音</title>
+<meta name="description" content="试听并下载两个仅起音不同的 ErraSynth 预设。了解如何手动调节包络、配置内置 AI 或通过 Agent Bridge 与 MCP 接入外部助手。">
+<link rel="canonical" href="https://errasynth.pages.dev/zh/guide/">
+<link rel="alternate" hreflang="en" href="https://errasynth.pages.dev/guide/">
+<link rel="alternate" hreflang="zh-Hans" href="https://errasynth.pages.dev/zh/guide/">
+<link rel="alternate" hreflang="x-default" href="https://errasynth.pages.dev/guide/">
+<meta property="og:title" content="ErraSynth 入门 · 波表合成器试听、预设与 AI 调音">
+<meta property="og:description" content="试听并下载两个仅起音不同的 ErraSynth 预设。了解如何手动调节包络、配置内置 AI 或通过 Agent Bridge 与 MCP 接入外部助手。">
+<meta property="og:image" content="https://errasynth.pages.dev/assets/og.png">
+<meta property="og:url" content="https://errasynth.pages.dev/zh/guide/">
+<link rel="icon" href="/assets/favicon.ico">
+<link rel="stylesheet" href="/assets/studio.css?v=415c">
+<link rel="stylesheet" href="/assets/guide.css?v=1">
+</head>
+<body>
+<header><div class="wrap bar">
+  <a class="brand" href="/"><img src="/assets/logo.png" alt="">ErraSynth</a>
+  <a href="/guide/" lang="en">English</a>
+  <a class="small" href="/#download">免费下载 ↓</a>
+</div></header>
+<main class="wrap">
+  <div class="eyebrow"><i></i>ErraSynth · 快速入门</div>
+  <h1>同一个音，两种起音</h1>
+  <p class="lead">听听按下琴键的一瞬间。A 几乎立刻发声，B 用 120 毫秒渐入。两次使用相同的振荡器、音高和力度，只改变音量包络的起音时间。</p>
+  <div class="pair">
+    <section>
+      <h2>A · 0.5 ms</h2>
+      <img src="/assets/attack/default.svg" width="400" height="100" alt="前 250 毫秒的峰值包络">
+      <audio controls preload="metadata" aria-label="A · 0.5 ms" src="/assets/attack/default.wav"></audio>
+      <a href="/assets/attack/default.errasynth" download>↓ 下载预设 · default.errasynth</a>
+    </section>
+    <section>
+      <h2>B · 120 ms</h2>
+      <img src="/assets/attack/soft.svg" width="400" height="100" alt="前 250 毫秒的峰值包络">
+      <audio controls preload="metadata" aria-label="B · 120 ms" src="/assets/attack/soft.wav"></audio>
+      <a href="/assets/attack/soft.errasynth" download>↓ 下载预设 · soft.errasynth</a>
+    </section>
+  </div>
+  <p class="note">ErraSynth 0.4.21 · MIDI 60 · 48 kHz。两张图用相同比例展示前 250 毫秒的峰值。两段音频都在末尾加了 50 毫秒淡出。</p>
+  <section class="copy">
+    <h2>自己动手</h2>
+    <div>
+      <p>新开一个 Windows 乐器实例，点击 <strong>DEF</strong> 加载默认音色。在 <strong>OSC</strong> 页按住底部琴键，记住起音。</p>
+      <p>选中 <strong>ENV 1</strong>，将 <strong>ATTACK</strong> 调到 120 ms，再按同一个键。试试 400 ms，渐入感会更明显。手动演奏和编辑无需 AI 账号。</p>
+    </div>
+  </section>
+  <section class="copy">
+    <h2>交给 AI 调整</h2>
+    <div>
+      <p><strong>内置对话</strong>　在 Windows 乐器的 AI 页填入兼容端点、支持工具调用的模型名及服务要求的密钥。第三方服务可能收费。</p>
+      <p><strong>外部 Agent</strong>　安装 Windows 乐器时选上 Agent Bridge。打开 AI → EXTERNAL AGENT，能执行本机命令的客户端用 COPY PROMPT，支持本地 MCP 的客户端用 COPY MCP CONFIG。先核对要编辑的实例。</p>
+      <p>在新的默认音色上试试下面这句话。回读可以核对数值。如果模型无法接收音频，请自己试听。</p>
+      <blockquote>只把 ENV 1 的 Attack 改为 120 毫秒，回读确认数值，保留原来的振荡器、调制和效果器。</blockquote>
+    </div>
+  </section>
+  <section class="copy">
+    <h2>引擎与预设</h2>
+    <div>
+      <p>ErraSynth 是一款免费开源的波表合成器，基于 Vital 引擎，拥有独立的编辑器、预设导入器和 Agent 控制接口。演奏用乐器版，处理已有音轨用 ErraSynth FX。</p>
+      <p>可导入 Vital 和部分 Serum 1、Serum 2 预设。缺失素材、调制或效果器路由差异可能改变听感。Serum 2 仅部分兼容，默认隐藏，可在 PRESETS → Options → Show Serum 2 presets 中开启。</p>
+      <p><a href="https://github.com/Erraticer/errasynth/blob/main/docs/FORMAT-INTEROP.md">查看导入范围 ↗</a></p>
+    </div>
+  </section>
+  <section class="copy">
+    <h2>下载与兼容性</h2>
+    <div>
+      <p><a href="/#windows">Windows x64 正式版</a> · 独立版、VST3 和 VST2。安装包未签名，安装前请核对来源及公开的 SHA-256。</p>
+      <p><a href="/#macos">Apple Silicon 实验版</a> · 独立版、AU 和 VST3。真实宿主测试有限，尚无 Developer ID 签名与 Apple 公证，系统可能拦截。不含音频转 MIDI 及 Windows 版 Bridge 安装器。</p>
+    </div>
+  </section>
+</main>
+<footer><div class="wrap bar"><a class="brand" href="/">ErraSynth</a>
+<a href="https://github.com/Erraticer/errasynth">GitHub ↗</a>
+<a href="https://github.com/Erraticer/errasynth/blob/main/docs/AGENT_QUICKSTART_ZH.md">Agent Bridge · 中文 ↗</a></div></footer>
+</body></html>

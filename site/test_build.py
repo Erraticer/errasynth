@@ -135,3 +135,46 @@ class InstallerTests(unittest.TestCase):
     def test_reject_unknown_numeric_placeholder(self):
         self.template.write_text("{{WRONG_SHA256}}", encoding="utf8")
         self.assertEqual(self.render(), 1)
+
+
+class GuideTests(unittest.TestCase):
+    def stage(self, mode):
+        import deploy
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        dist = Path(tmp.name) / "dist"
+        with patch.object(deploy, "DIST", str(dist)), patch.object(deploy, "ZIP", str(dist)+".zip"), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(deploy.stage(mode), 0)
+        return dist
+
+    def test_release_routes_and_audio_pair(self):
+        import xml.etree.ElementTree as ET
+        import wave
+        dist = self.stage("release")
+        origin = json.loads((Path(build.SITE) / "facts.json").read_text("utf8"))["site_url"].rstrip("/")
+        self.assertIn(f"Sitemap: {origin}/sitemap.xml", (dist / "robots.txt").read_text("utf8"))
+        locations = [x.text for x in ET.parse(dist / "sitemap.xml").iterfind(".//{*}loc")]
+        self.assertEqual(locations, [origin + path for path in ("/", "/guide/", "/zh/guide/")])
+        for route in ("guide", "zh/guide"):
+            page = (dist / route / "index.html").read_text("utf8")
+            self.assertIn(f'rel="canonical" href="{origin}/{route}/"', page)
+            for lang in ("zh-Hans", "en"):
+                self.assertIn(f'hreflang="{lang}"', page)
+            for name in ("default", "soft"):
+                for suffix in ("wav", "svg", "errasynth"):
+                    self.assertIn(f'/assets/attack/{name}.{suffix}', page)
+        patches = []
+        folder = dist / "assets" / "attack"
+        for name in ("default", "soft"):
+            patches.append(json.loads((folder / (name+".errasynth")).read_text("utf8"))["settings"])
+            with wave.open(str(folder / (name+".wav"))) as clip:
+                self.assertEqual((clip.getframerate(), clip.getnchannels(), clip.getnframes()), (48000, 2, 64800))
+        self.assertEqual(set(patches[0]), set(patches[1]))
+        self.assertEqual([k for k in patches[0] if patches[0][k] != patches[1][k]], ["env_1_attack"])
+        self.assertLess(patches[0]["env_1_attack"], patches[1]["env_1_attack"])
+
+    def test_private_stage_excludes_guides(self):
+        dist = self.stage("beta")
+        self.assertIn("Disallow: /", (dist / "robots.txt").read_text("utf8"))
+        for path in ("guide", "zh", "assets/attack", "sitemap.xml"):
+            self.assertFalse((dist / path).exists())
