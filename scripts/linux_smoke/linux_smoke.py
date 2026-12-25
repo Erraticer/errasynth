@@ -132,7 +132,9 @@ def inspect_session(session, client, pid, port, home, mark):
             audio = session.analyze(seconds=0.5, isolated=True)
             break
         except client.ErraSynthError as err:
-            if err.code != "PATCH_BUSY" or attempt == 3:
+            # A mapped window can precede prepareToPlay. Only retry a read-only
+            # request when the snapshot was not acquired.
+            if err.code not in ("AUDIO_NOT_READY", "CALLBACK_BUSY", "PATCH_BUSY") or attempt == 3:
                 raise
             time.sleep(0.5)
     peak = audio["fullPeak"]
@@ -169,6 +171,14 @@ def standalone(app, src, home, env, log, mark):
     require(os.access(app, os.X_OK), "not_executable")
     require(shutil.which("xprop") and shutil.which("xwininfo"), "need_x11_utils")
     output("xwininfo", "-root", env=env)
+    # Xvfb supplies a display but no sound card. JUCE selects "default" and
+    # skips devices named "null". Keep the PCM and its config private to this
+    # child. The measured signal still comes from the synth's isolated render.
+    if os.environ.get("ERRA_SMOKE_NULL_PCM") == "1":
+        pcm = home / "smoke-alsa.conf"
+        pcm.write_text('pcm.default { type null hint { show on description "ErraSynth CI" } }\n',
+                       encoding="ascii")
+        env["ALSA_CONFIG_PATH"] = str(pcm)
     client = load_client(src)
     # Only this short-lived checker process looks in the private app profile.
     old = os.environ.get("XDG_CONFIG_HOME")
@@ -200,7 +210,15 @@ def standalone(app, src, home, env, log, mark):
             mark("hello")
             with client.Client(own[0].port) as session:
                 session.expected_instance_id = own[0].info["instanceId"]
-                result = inspect_session(session, client, app_process.pid, own[0].port, home, mark)
+                try:
+                    result = inspect_session(session, client, app_process.pid, own[0].port, home, mark)
+                except client.ErraSynthError as err:
+                    # Do not expose server messages, file names or instance data.
+                    allowed = ("AUDIO_NOT_READY", "CALLBACK_BUSY", "PATCH_BUSY", "SNAPSHOT_UNAVAILABLE",
+                               "INSTANCE_CLOSING", "STALE_INSTANCE", "TIMEOUT", "BAD_ARGUMENT",
+                               "UNAUTHORIZED", "COMMAND_FAILED", "PROTOCOL", "CONNECTION")
+                    raise Failed(err.code if err.code in allowed else "client_error") from None
+                result["audio_profile"] = "alsa_null" if "ALSA_CONFIG_PATH" in env else "system"
             require(app_process.poll() is None and visible(app_process.pid, env), "window_lost")
             return result
         finally:

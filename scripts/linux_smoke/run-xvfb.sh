@@ -19,5 +19,6 @@ here=$(cd "$(dirname "$0")" && pwd)
 [[ -f "$1/status.json" && -f tools/errasynth_client.py ]] || { echo 'Check build directory and project root' >&2; exit 2; }
 ulimit -c 0
 export LIBGL_ALWAYS_SOFTWARE=1
+export ERRA_SMOKE_NULL_PCM=1
 exec timeout -k 15s 420s xvfb-run -a -s '-screen 0 1920x1080x24 -nolisten tcp' \
   python3 -I -B "$here/linux_smoke.py" "$1" --scope "$scope" --output "$report_parent"
