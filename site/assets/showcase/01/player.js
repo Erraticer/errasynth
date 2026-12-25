@@ -22,6 +22,7 @@ for(const t of tracks){
   const key=stem+(i?'-b':'-a')
   v.pre=key+'.errasynth'
   v.audio=key+'.wav'
+  v.preview=key+'.ogg'
   const raw=Uint8Array.from(atob(v.ridges),c=>c.charCodeAt(0))
   v.ridges=Array.from({length:64},(_,k)=>raw.subarray(k*160,k*160+160))
   if(en){
@@ -116,6 +117,7 @@ function refresh(){
  set('copyStatus',localize('复制','Copy'))
  for (let i=0;i<2;i++)$(i?'b':'a').setAttribute('aria-pressed',String(i===side))
  link($('preset'),current.pre,current.filename,side?localize('预设 B','Preset B'):localize('预设 A','Preset A'));link($('midi'),t.mid,t.n+'.mid','MIDI')
+ link($('wav'),current.audio,current.filename.replace('.errasynth','.wav'),localize('下载 WAV','Download WAV')+' · '+(side?'B':'A'))
  if(!$('detail').hidden)explain(current)
  ridge();rows();progress()
 }
@@ -130,12 +132,23 @@ function stop(){
  src.onended=null;g.gain.cancelScheduledValues(now);g.gain.setValueAtTime(g.gain.value,now);g.gain.linearRampToValueAtTime(0,now+.018);src.stop(now+.022);voice=null
 }
 let intent=0,waiting=false
+const supportsOpus=Boolean(new Audio().canPlayType('audio/ogg; codecs="opus"'))
+async function decode(url){
+ const response=await fetch(url)
+ if(!response.ok)throw Error(response.status)
+ return ctx.decodeAudioData(await response.arrayBuffer())
+}
 function loadClip(v){
- if(!v.task)v.task=fetch(v.audio).then(response=>{
-  if(!response.ok)throw Error(response.status)
-  return response.arrayBuffer()
- }).then(bytes=>ctx.decodeAudioData(bytes)).then(buffer=>v.pcm=buffer).catch(e=>{v.task=null;throw e})
+ if(!v.task){
+  const request=supportsOpus?decode(v.preview).catch(()=>decode(v.audio)):decode(v.audio)
+  v.task=request.then(buffer=>v.pcm=buffer).catch(e=>{v.task=null;throw e})
+ }
  return v.task
+}
+function loading(on){
+ $('toggle').setAttribute('aria-busy',String(on))
+ if(on&&!run)$('toggle').innerHTML='<svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>'
+ else rows()
 }
 function cancelPlayback(){
  intent++
@@ -149,7 +162,7 @@ async function play(){
  const t=tracks[cur],clip=t.ab[side]
  if(run&&!clip.pcm){offset=position();stop();run=false}
  waiting=true;set('err','')
- $('toggle').setAttribute('aria-busy','true')
+ loading(true)
  try{
   ctx??=new AudioContext()
   const ready=ctx.resume()
@@ -169,7 +182,7 @@ async function play(){
  }catch(e){
   if(ticket===intent){cancelPlayback();set('err',localize('音频加载失败，请点击播放重试。','Audio unavailable. Press play to retry.'))}
  }finally{
-  if(ticket===intent){waiting=false;$('toggle').removeAttribute('aria-busy')}
+  if(ticket===intent){waiting=false;loading(false)}
  }
 }
 function toggle(){if(run||waiting)cancelPlayback();else play()}

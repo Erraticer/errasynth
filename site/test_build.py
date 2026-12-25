@@ -195,6 +195,7 @@ class GuideTests(unittest.TestCase):
                     preset = (media / f"{key}-{side}.errasynth").read_bytes()
                     self.assertEqual(preset, z.read("Presets/" + clip["filename"]))
                     self.assertEqual(json.loads(preset)["settings"]["macro_control_1"], 0)
+                    self.assertEqual((media / f"{key}-{side}.ogg").read_bytes()[:4], b"OggS")
                     self.assertEqual((media / f"{key}-{side}.wav").read_bytes()[:4], b"RIFF")
                     self.assertEqual((media / f"case-{i:02}{side}.mp4").read_bytes()[4:8], b"ftyp")
 

@@ -175,7 +175,7 @@ def stage(root):
         for key in ("skywire", "afterglow", "low-tide", "porcelain", "rift", "ferrite"):
             refs.add(f"{media}{key}.mid")
             for variant in "ab":
-                for extension in ("wav", "errasynth"):
+                for extension in ("wav", "ogg", "errasynth"):
                     refs.add(f"{media}{key}-{variant}.{extension}")
         for index in range(1, 7):
             for variant in "ab":
