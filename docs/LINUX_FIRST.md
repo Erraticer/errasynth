@@ -45,3 +45,13 @@ Use a separate test account and an empty project. Record the distro, CPU, deskto
 4. For VST3, point a Linux x86_64 test host at the bundle's parent directory. Check scanning, instrument identity, editor embedding, focus, resize, MIDI and audio, closing/reopening the editor, and saving/reloading the project. Record both the host and plugin window backends.
 
 Return the revision and patch digest, status.json, tool versions, first failing stage, first error with nearby lines, and minimal reproduction steps. Redact personal paths, project names and credentials. Do not include instance cards or private audio.
+
+## Headless checks after a source build
+
+Install x11-utils, xvfb and xauth. From the checkout root, run the following with the exact build directory printed by the helper. Use solo for an instrument-only build.
+
+```bash
+CXX=clang++ bash scripts/linux_smoke/run-xvfb.sh /path/to/erra-linux-XXXXXXXX both
+```
+
+Checks use a temporary home and Xvfb. They verify a visible window, the native control session, a preset round trip, audio rendering, and VST3 initialization in a minimal loader. Real-time audio devices, native Wayland sessions and DAW project recall require separate testing.

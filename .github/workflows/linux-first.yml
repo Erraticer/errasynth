@@ -25,7 +25,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends build-essential clang cmake ninja-build python3 git curl binutils pkg-config \
             libasound2-dev libfreetype-dev libfontconfig1-dev libgl1-mesa-dev libglu1-mesa-dev mesa-common-dev \
-            libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev xvfb xauth
+            libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev xvfb xauth x11-utils
       - name: Fetch the selected public commit
         shell: bash
         run: |
@@ -74,7 +74,26 @@ jobs:
                   excerpt += ' | ' + ' | '.join(x[:280] for x in lines[compiler[0]+1:compiler[0]+18] if 'note:' in x)
           else:
               excerpt = ' | '.join(line[:300] for line in lines[-6:])
-          print('::error title=Linux build failed::' + str(stage) + ' ' + excerpt.replace('%','%25').replace('\\r','%0D').replace('\\n','%0A'))
+          print('::error title=Linux build failed::' + str(stage) + ' ' + excerpt.replace('%','%25').replace('\r','%0D').replace('\n','%0A'))
           PY
           fi
-          exit "$rc"
+          if (( rc )); then exit "$rc"; fi
+          shopt -s nullglob
+          dirs=("$run"/erra-linux-*/)
+          [[ ${#dirs[@]} == 1 ]]
+          bash scripts/linux_smoke/run-xvfb.sh "${dirs[0]}" both "$run" >"$run/smoke.log" 2>&1 || rc=$?
+          python3 -I -B - "$run" "$rc" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json, pathlib, sys
+          root = pathlib.Path(sys.argv[1])
+          reports = list(root.glob('linux-smoke-*/summary.json'))
+          if len(reports) != 1:
+              print("::error title=Linux check::No single result from Xvfb")
+              sys.exit(1)
+          result = json.loads(reports[0].read_bytes())
+          proof = {k: {name: result.get(k, {}).get(name) for name in ('result','stage','reason')} for k in ('Standalone','VST3')}
+          proof.update(result=result.get('result'), stage=result.get('stage'), real_device='pending', DAW='pending', native_wayland='pending')
+          print("```json\n" + json.dumps(proof, indent=2) + "\n```")
+          if int(sys.argv[2]) or proof['result'] != 'passed' or any(proof[k]['result'] != 'passed' for k in ('Standalone','VST3')):
+              print('::error title=Linux runtime check::' + json.dumps(proof))
+              sys.exit(1)
+          PY
