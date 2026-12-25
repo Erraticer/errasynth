@@ -154,7 +154,7 @@ class GuideTests(unittest.TestCase):
         origin = json.loads((Path(build.SITE) / "facts.json").read_text("utf8"))["site_url"].rstrip("/")
         self.assertIn(f"Sitemap: {origin}/sitemap.xml", (dist / "robots.txt").read_text("utf8"))
         locations = [x.text for x in ET.parse(dist / "sitemap.xml").iterfind(".//{*}loc")]
-        self.assertEqual(locations, [origin + path for path in ("/", "/guide/", "/zh/guide/")])
+        self.assertEqual(locations, [origin + path for path in ("/", "/guide/", "/zh/guide/", "/showcase/", "/zh/showcase/")])
         for route in ("guide", "zh/guide"):
             page = (dist / route / "index.html").read_text("utf8")
             self.assertIn(f'rel="canonical" href="{origin}/{route}/"', page)
@@ -173,8 +173,33 @@ class GuideTests(unittest.TestCase):
         self.assertEqual([k for k in patches[0] if patches[0][k] != patches[1][k]], ["env_1_attack"])
         self.assertLess(patches[0]["env_1_attack"], patches[1]["env_1_attack"])
 
+    def test_showcase_variants_and_downloads(self):
+        import zipfile
+        dist = self.stage("release")
+        for lang in ("", "zh"):
+            page = (dist / lang / "showcase/index.html").read_text("utf8")
+            for forbidden in ("file://", "Desktop", "待发视频", "data:audio/"):
+                self.assertNotIn(forbidden, page)
+            self.assertIn('id="name">Skywire<', page)
+        media = dist / "assets/showcase/01"
+        data = (media / "tracks.js").read_text("utf8")
+        tracks = json.loads(data.removeprefix("const tracks = ").strip().removesuffix(";"))
+        self.assertEqual([t["n"] for t in tracks],
+                         ["Skywire", "Afterglow", "Low Tide", "Porcelain", "Rift", "Ferrite"])
+        with zipfile.ZipFile(media / "ErraSynth-Showcase-01.zip") as z:
+            for i, t in enumerate(tracks, 1):
+                key = t["id"]
+                self.assertEqual(z.read("MIDI/" + t["n"] + ".mid"), (media / (key + ".mid")).read_bytes())
+                self.assertEqual(len(t["ab"]), 2)
+                for side, clip in zip("ab", t["ab"]):
+                    preset = (media / f"{key}-{side}.errasynth").read_bytes()
+                    self.assertEqual(preset, z.read("Presets/" + clip["filename"]))
+                    self.assertEqual(json.loads(preset)["settings"]["macro_control_1"], 0)
+                    self.assertEqual((media / f"{key}-{side}.wav").read_bytes()[:4], b"RIFF")
+                    self.assertEqual((media / f"case-{i:02}{side}.mp4").read_bytes()[4:8], b"ftyp")
+
     def test_private_stage_excludes_guides(self):
         dist = self.stage("beta")
         self.assertIn("Disallow: /", (dist / "robots.txt").read_text("utf8"))
-        for path in ("guide", "zh", "assets/attack", "sitemap.xml"):
+        for path in ("guide", "zh", "assets/attack", "showcase", "assets/showcase", "sitemap.xml"):
             self.assertFalse((dist / path).exists())

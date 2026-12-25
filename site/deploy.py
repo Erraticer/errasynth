@@ -152,7 +152,7 @@ def stage(root):
 
     # --- 3. assets, referenced ones only ------------------------------------
     refs = set(REF_RE.findall(html))
-    guides = ("/guide/", "/zh/guide/")
+    guides = ("/guide/", "/zh/guide/", "/showcase/", "/zh/showcase/")
     if root == "release":
         for route in guides:
             if route not in refs:
@@ -169,6 +169,17 @@ def stage(root):
                 elif not (url.startswith(("https://", "/#")) or url in (*guides, "/")):
                     return fail(f"unexpected guide link: {url}")
         refs.difference_update(guides)
+        # The player requests these files only after a visitor selects a sound.
+        # List them explicitly to keep local working files out of the release.
+        media = "assets/showcase/01/"
+        for key in ("skywire", "afterglow", "low-tide", "porcelain", "rift", "ferrite"):
+            refs.add(f"{media}{key}.mid")
+            for variant in "ab":
+                for extension in ("wav", "errasynth"):
+                    refs.add(f"{media}{key}-{variant}.{extension}")
+        for index in range(1, 7):
+            for variant in "ab":
+                refs.add(f"{media}case-{index:02}{variant}.mp4")
     refs = {r.partition("?")[0] for r in refs if not re.match(r"^[a-z]+://", r)}
 
     # og:image points at an absolute URL; take the path part and ship the file

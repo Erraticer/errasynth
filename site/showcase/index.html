@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ErraSynth sound showcase · AI presets and recreations</title>
+<meta name="description" content="Compare six original synth patches before and after feedback. Copy prompts, download presets and MIDI, and watch six agent recreations.">
+<link rel="canonical" href="https://errasynth.pages.dev/showcase/">
+<link rel="alternate" hreflang="zh-Hans" href="https://errasynth.pages.dev/zh/showcase/">
+<link rel="alternate" hreflang="en" href="https://errasynth.pages.dev/showcase/">
+<meta property="og:title" content="ErraSynth sound showcase · AI presets and recreations">
+<meta property="og:description" content="Compare six original synth patches before and after feedback. Copy prompts, download presets and MIDI, and watch six agent recreations.">
+<meta property="og:image" content="https://errasynth.pages.dev/assets/og.png">
+<meta property="og:url" content="https://errasynth.pages.dev/showcase/">
+<link rel="icon" href="/assets/favicon.ico">
+<link rel="stylesheet" href="/assets/showcase/01/showcase.css">
+<script defer src="/assets/showcase/01/tracks.js"></script>
+<script defer src="/assets/showcase/01/player.js"></script>
+</head>
+<body><nav><a href="/" class="brand"><img alt="" src="/assets/logo.png">ErraSynth</a><span class="label">SOUND SHOWCASE　 /　 01</span><a id="lang" href="/zh/showcase/">中文</a><a class="pill" download="ErraSynth-Showcase-01.zip" href="/assets/showcase/01/ErraSynth-Showcase-01.zip"><span id="all"></span>Presets + MIDI</a></nav>
+<main>
+<div class="tabs" role="group" aria-label="Showcase"><button id="originalTab" aria-pressed="true" aria-controls="original">AI sound design</button><button id="archiveTab" aria-pressed="false" aria-controls="archive">Agent recreations</button></div>
+<div id="original">
+<section id="hero">
+<canvas id="terrain" aria-hidden="true"></canvas>
+<div id="front"><div id="tag" class="tag"></div><h1 id="name">Skywire</h1>
+<div class="controls"><button class="play" id="toggle" aria-label="Play"></button><div id="timeline"><canvas id="wave"></canvas><input id="scrub" type="range" aria-label="Playback position" min="0" max="1000" value="0"></div><span class="time" id="time"></span></div>
+<div class="ctl"><div role="group" aria-label="Compare presets" class="switch"><button id="a" aria-pressed="true">A · First pass</button><button id="b" aria-pressed="false">B · Revision</button></div><div><div class="listenCue"><div class="micro">Listen for</div><b id="focus"></b></div></div>
+<p id="err" role="alert"></p></div><div id="chartLabel">SPECTRUM　 /　 48 kHz</div>
+</section>
+<section id="design">
+<div id="brief"><header><span class="micro" id="promptKind">First prompt</span><button id="copyBrief"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h1"/></svg><span id="copyStatus">Copy</span></button></header>
+<div class="briefStack"><p id="briefText"></p><p id="briefReserve" aria-hidden="true"></p></div></div>
+<div class="line"><button id="inspect" aria-expanded="false" aria-controls="detail">Patch details<svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button><a download id="preset"></a><a download id="midi"></a></div></section>
+<section id="detail" hidden><div class="columns">
+<div><span class="micro">OSC　/　Wavetable keyframes</span><div id="osc"></div><br>
+<span class="micro">FX　/　Effects and base mix</span><div id="fx" class="fxs"></div></div>
+<div><span class="micro">MATRIX　/　Sources, targets and depth</span><div id="matrix"></div></div></div>
+<p id="conditions" class="hint"></p>
+<p class="hint">Windows · ErraSynth 0.4.21 · Agent Bridge 1.13.0 · 48 kHz / 16-bit stereo. Identical MIDI, Macro 1 at 0%, no external effects.</p>
+<p id="gain" class="hint"></p>
+</section>
+<div class="head"><h2>Listen</h2><span class="num">06 PAIRS</span><button id="auto" aria-pressed="false">Autoplay next</button></div>
+<div id="list"></div>
+</div>
+<section id="archive" hidden>
+<h2>Listen for one part</h2>
+<p class="hint">Pick out the target sound in the full mix, then hear a single ErraSynth preset designed by an external agent. Compare the attack, movement and release.</p>
+<div class="cases" id="cases" role="group" aria-label="Examples"></div>
+<div id="stage"><div>
+<video id="film" playsinline preload="metadata" aria-label="Reference comparison"></video>
+<p id="filmError" role="alert"></p>
+<div id="listen"><button id="ref">▶ Reference</button><button id="synth">▶ One preset</button><button id="pauseFilm">Pause</button><span id="clock" class="time"></span></div>
+</div><div>
+<span class="micro" id="caseHeader"></span><h2 id="caseName"></h2><p id="caseAbout"></p>
+<div class="prompt"><span class="micro">Prompt in the video</span><p><span id="casePrompt"></span><button id="copyCase">Copy prompt</button></p></div>
+<span class="micro">Setup shown in the video</span>
+<p class="hint">GPT-6.3 Astra · Codex<br>ErraSynth 0.4.15 development build · 48 kHz stereo</p>
+<p class="hint">The prompts summarize each task. Production involved scripts and several revisions. Only original presets are in the download.</p>
+</div></div></section>
+</main><footer>ErraSynth 0.4.21　/　Agent Bridge 1.13　/　48 kHz stereo<br>An AI agent controlled ErraSynth via scripts. A shows a prompt written from the first patch. B shows the feedback used for the revision.</footer>
+</body></html>

@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-Hans"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ErraSynth 音色试听 · AI 原创与外部 Agent 复刻</title>
+<meta name="description" content="对比六款音色的初稿和二轮迭代，复制提示词，下载预设与 MIDI。另有六组外部 Agent 复刻视频。">
+<link rel="canonical" href="https://errasynth.pages.dev/zh/showcase/">
+<link rel="alternate" hreflang="zh-Hans" href="https://errasynth.pages.dev/zh/showcase/">
+<link rel="alternate" hreflang="en" href="https://errasynth.pages.dev/showcase/">
+<meta property="og:title" content="ErraSynth 音色试听 · AI 原创与外部 Agent 复刻">
+<meta property="og:description" content="对比六款音色的初稿和二轮迭代，复制提示词，下载预设与 MIDI。另有六组外部 Agent 复刻视频。">
+<meta property="og:image" content="https://errasynth.pages.dev/assets/og.png">
+<meta property="og:url" content="https://errasynth.pages.dev/zh/showcase/">
+<link rel="icon" href="/assets/favicon.ico">
+<link rel="stylesheet" href="/assets/showcase/01/showcase.css">
+<script defer src="/assets/showcase/01/tracks.js"></script>
+<script defer src="/assets/showcase/01/player.js"></script>
+</head>
+<body><nav><a href="/" class="brand"><img alt="" src="/assets/logo.png">ErraSynth</a><span class="label">SOUND SHOWCASE　 /　 01</span><a id="lang" href="/showcase/">EN</a><a class="pill" download="ErraSynth-Showcase-01.zip" href="/assets/showcase/01/ErraSynth-Showcase-01.zip"><span id="all"></span>下载预设和 MIDI</a></nav>
+<main>
+<div class="tabs" role="group" aria-label="试听类型"><button id="originalTab" aria-pressed="true" aria-controls="original">AI 原创音色</button><button id="archiveTab" aria-pressed="false" aria-controls="archive">外部 Agent 复刻</button></div>
+<div id="original">
+<section id="hero">
+<canvas id="terrain" aria-hidden="true"></canvas>
+<div id="front"><div id="tag" class="tag"></div><h1 id="name">Skywire</h1>
+<div class="controls"><button class="play" id="toggle" aria-label="播放"></button><div id="timeline"><canvas id="wave"></canvas><input id="scrub" type="range" aria-label="播放位置" min="0" max="1000" value="0"></div><span class="time" id="time"></span></div>
+<div class="ctl"><div role="group" aria-label="切换预设版本" class="switch"><button id="a" aria-pressed="true">A · 初始生成</button><button id="b" aria-pressed="false">B · 二轮迭代</button></div><div><div class="listenCue"><div class="micro">对比试听</div><b id="focus"></b></div></div>
+<p id="err" role="alert"></p></div><div id="chartLabel">SPECTRUM　 /　 48 kHz</div>
+</section>
+<section id="design">
+<div id="brief"><header><span class="micro" id="promptKind">初始生成提示词</span><button id="copyBrief"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h1"/></svg><span id="copyStatus">复制</span></button></header>
+<div class="briefStack"><p id="briefText"></p><p id="briefReserve" aria-hidden="true"></p></div></div>
+<div class="line"><button id="inspect" aria-expanded="false" aria-controls="detail">设计与测试<svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button><a download id="preset"></a><a download id="midi"></a></div></section>
+<section id="detail" hidden><div class="columns">
+<div><span class="micro">OSC　/　波表关键帧</span><div id="osc"></div><br>
+<span class="micro">FX　/　已启用的效果器及基础混合量</span><div id="fx" class="fxs"></div></div>
+<div><span class="micro">MATRIX　/　调制源、目标与深度</span><div id="matrix"></div></div></div>
+<p id="conditions" class="hint"></p>
+<p class="hint">Windows · ErraSynth 0.4.21 · Agent Bridge 1.13.0 · 48 kHz / 16 bit 立体声。两版预设使用相同 MIDI，Macro 1 均为 0%，未加外部效果。</p>
+<p id="gain" class="hint"></p>
+</section>
+<div class="head"><h2>音色试听</h2><span class="num">06 PAIRS</span><button id="auto" aria-pressed="false">连续播放</button></div>
+<div id="list"></div>
+</div>
+<section id="archive" hidden>
+<h2>听参考里的一个声音</h2>
+<p class="hint">先在原曲里找到目标声部，再听外部 Agent 用 ErraSynth 单个预设做出的版本。原曲包含伴奏，比较时可以只关注起音、音色变化和尾音。</p>
+<div class="cases" id="cases" role="group" aria-label="复刻案例"></div>
+<div id="stage"><div>
+<video id="film" playsinline preload="metadata" aria-label="音色复刻演示"></video>
+<p id="filmError" role="alert"></p>
+<div id="listen"><button id="ref">▶ 原曲参考</button><button id="synth">▶ 单预设直出</button><button id="pauseFilm">暂停</button><span id="clock" class="time"></span></div>
+</div><div>
+<span class="micro" id="caseHeader"></span><h2 id="caseName"></h2><p id="caseAbout"></p>
+<div class="prompt"><span class="micro">片中参考提示词</span><p><span id="casePrompt"></span><button id="copyCase">复制提示词</button></p></div>
+<span class="micro">原片标注的测试环境</span>
+<p class="hint">GPT-6.3 Astra · Codex<br>ErraSynth 0.4.15 开发版 · 48 kHz 立体声</p>
+<p class="hint">片中提示词是任务摘要，制作过程包含脚本和多轮调整。下载包仅含原创音色。</p>
+</div></div></section>
+</main><footer>ErraSynth 0.4.21　/　Agent Bridge 1.13　/　48 kHz 立体声<br>AI 通过脚本调用 ErraSynth 制作。A 的提示词根据初稿整理，B 显示本次迭代的反馈。</footer>
+</body></html>

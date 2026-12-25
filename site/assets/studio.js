@@ -26,6 +26,8 @@ channel.parentElement.hidden = false
 function translate(lang) {
   const zh = lang === 'zh'
   document.getElementById('guide-link').href = zh ? '/zh/guide/' : '/guide/'
+  const showcase = document.getElementById('showcase-link')
+  if (showcase) showcase.href = zh ? showcase.dataset.zhHref : '/showcase/'
   root.lang = zh ? 'zh-Hans' : 'en'
   document.title = zh ? root.dataset.titleZh : title
   meta.content = zh ? meta.dataset.zhContent : desc
