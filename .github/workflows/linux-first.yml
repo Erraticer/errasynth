@@ -39,7 +39,7 @@ jobs:
         run: |
           set -euo pipefail
           run=$(mktemp -d "$RUNNER_TEMP/linux.XXXXXXXX")
-          flags=()
+          flags=(--jobs 3)
           if [[ $VST3 == true ]]; then flags+=(--vst3); fi
           rc=0
           xvfb-run -a python3 -I -B scripts/linux_first.py --output "$run" "${flags[@]}" >"$run/build.log" 2>&1 || rc=$?
@@ -66,9 +66,12 @@ jobs:
           root = Path(sys.argv[1])
           stage = next((json.loads(p.read_text()).get('stage') for p in root.glob('erra-linux-*/status.json')), 'bootstrap')
           lines = (root/'build.log').read_text(errors='replace').splitlines()
-          errors = [i for i, line in enumerate(lines) if re.search(r'(?:fatal )?error:|Error at |Error:|undefined reference|not found|FAILED:|Killed', line, re.I)]
+          compiler = [i for i, line in enumerate(lines) if re.search(r"error:|undefined reference", line) and not line.startswith("subprocess.")]
+          errors = compiler or [i for i, line in enumerate(lines) if re.search(r'(?:fatal )?error:|Error at |Error:|undefined reference|not found|FAILED:|Killed', line, re.I)]
           if errors:
-              excerpt = ' | '.join(lines[i][:300] for i in errors[:6])
+              excerpt = ' | '.join(lines[i][:300] for i in errors[:5])
+              if compiler:
+                  excerpt += ' | ' + ' | '.join(x[:280] for x in lines[compiler[0]+1:compiler[0]+18] if 'note:' in x)
           else:
               excerpt = ' | '.join(line[:300] for line in lines[-6:])
           print('::error title=Linux build failed::' + str(stage) + ' ' + excerpt.replace('%','%25').replace('\\r','%0D').replace('\\n','%0A'))
