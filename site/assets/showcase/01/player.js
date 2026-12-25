@@ -1,5 +1,9 @@
 'use strict'
+function mountSounds(view,tracks,previous={}){
+const host=view.host
 const en=document.documentElement.lang==='en'
+const events=new AbortController()
+const options={signal:events.signal}
 const localize=(zh,eng)=>en?eng:zh
 const assets='/assets/showcase/01/'
 const english={
@@ -33,10 +37,11 @@ for(const t of tracks){
  })
 }
 
-const $=id=>document.getElementById(id), dl='<svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>';
+const $=id=>view.getElementById(id), dl='<svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>';
 const sym=p=>'<svg viewBox="0 0 24 24"><path d="'+(p?'M5 4h5v16H5zM14 4h5v16h-5z':'M6 3L21 12 6 21Z')+'"/></svg>'
 const set=(id,v)=>$(id).textContent=v
-let cur=0,side=0,run=false,offset=0,start=0,ctx,voice,advance=false;
+let {cur=0,side=0,offset=0,advance=false}=previous
+let run=false,start=0,ctx,voice
 const time=t=>'0:'+String(Math.floor(t)).padStart(2,'0');
 function link(a,data,file,label){a.href=data;a.download=file;a.innerHTML=dl+(label||'');a.setAttribute('aria-label',localize('下载 ','Download ')+file)}
 $('all').innerHTML=dl
@@ -76,7 +81,7 @@ function ridge(){
 }
 function rows(){
  const t=tracks[cur]
- document.querySelectorAll('.tr').forEach((el,i)=>{
+ view.querySelectorAll('.tr').forEach((el,i)=>{
  const active=cur===i,playing=active&&run
  el.classList.toggle('on',active)
  el.querySelector('.icon').innerHTML=sym(playing)
@@ -106,7 +111,8 @@ for(const [btn,field,label] of [['copyBrief','briefText','copyStatus'],['copyCas
 }
 function refresh(){
  const t=tracks[cur]
- document.documentElement.style.setProperty('--ink',t.color)
+ const theme=host||document.documentElement
+ theme.style.setProperty('--ink',t.color)
  set('name',t.n); set('tag','0'+(cur+1)+'　/　'+t.c+'　·　'+t.bpm+' BPM')
  const current=t.ab[side]
  set('focus',t.focus)
@@ -257,17 +263,76 @@ film.onclick=$('pauseFilm').onclick=()=>{if(film.paused)playFilm();else film.pau
 function showArchive(show){
  if(show)cancelPlayback()
  film.pause()
- $('original').hidden=show;$('archive').hidden=!show;document.querySelector('footer').hidden=show
- document.querySelector('.pill').hidden=show
+ $('original').hidden=show;$('archive').hidden=!show;view.querySelector('footer').hidden=show
+ view.querySelector('.pill').hidden=show
  $('originalTab').setAttribute('aria-pressed',String(!show));$('archiveTab').setAttribute('aria-pressed',String(show))
  if(show&&!film.src)selectCase(0)
  if(!show)refresh()
 }
 
 $('originalTab').onclick=()=>showArchive(false);$('archiveTab').onclick=()=>showArchive(true)
-document.addEventListener('visibilitychange',()=>{if(document.hidden)film.pause()})
-document.addEventListener('keydown',e=>{if(e.code==='Space'&&!e.repeat&&e.target===document.body){e.preventDefault();if($('archive').hidden)toggle();else $('pauseFilm').click()}})
-window.addEventListener('resize',refresh)
-new ResizeObserver(ridge).observe($('terrain'))
-setInterval(()=>{if(run)progress()},50)
+document.addEventListener('visibilitychange',()=>{if(document.hidden)film.pause()},options)
+// The homepage keeps its native Space-to-scroll behavior.
+if(!host)document.addEventListener('keydown',e=>{
+ if(e.code==='Space'&&!e.repeat&&e.target===document.body){
+  e.preventDefault()
+  if($('archive').hidden)toggle()
+  else $('pauseFilm').click()
+ }
+},options)
+const observer=new ResizeObserver(refresh)
+observer.observe($('hero'))
+observer.observe($('list'))
+const timer=setInterval(()=>{if(run)progress()},50)
+$('auto').setAttribute('aria-pressed',String(advance))
 refresh()
+if(previous.details)$('inspect').click()
+if(previous.archive){
+ selectCase(previous.example)
+ showArchive(true)
+ if(previous.variant)cue(previous.variant,false)
+}
+return ()=>{
+ const saved={cur,side,offset:position(),advance,details:!$('detail').hidden,
+              archive:!$('archive').hidden,example,variant}
+ events.abort()
+ observer.disconnect()
+ clearInterval(timer)
+ cancelPlayback()
+ film.pause()
+ film.onerror=null
+ film.removeAttribute('src')
+ film.load()
+ if(ctx)ctx.close()
+ return saved
+}
+}
+
+function mountHomeSounds(host){
+ const shadow=host.attachShadow({mode:'open'})
+ const css=document.createElement('link')
+ css.rel='stylesheet'
+ css.href='/assets/showcase/01/showcase.css?v=home1'
+ const panel=document.createElement('div')
+ panel.className='embedded'
+ panel.hidden=true
+ let dispose,language
+ function render(){
+  const lang=document.documentElement.lang==='en'?'en':'zh'
+  if(lang===language)return
+  const saved=dispose?.()
+  const template=document.getElementById('sounds-'+lang)
+  panel.replaceChildren(template.content.cloneNode(true))
+  language=lang
+  // The player localizes track labels and caches decoded audio in place.
+  dispose=mountSounds(shadow,structuredClone(tracks),saved)
+ }
+ css.onload=()=>{panel.hidden=false;render()}
+ css.onerror=()=>{host.style.minHeight='0'}
+ shadow.append(css,panel)
+ new MutationObserver(()=>{if(!panel.hidden)render()}).observe(document.documentElement,{attributes:true,attributeFilter:['lang']})
+}
+
+const soundHost=document.getElementById('sound-player')
+if(soundHost)mountHomeSounds(soundHost)
+else mountSounds(document,tracks)

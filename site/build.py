@@ -170,6 +170,24 @@ def mac_release_values(facts, repo):
     }
 
 
+def showcase_markup(lang):
+    """Reuse the standalone controls without repeating its navigation on home."""
+    site = Path(SITE)
+    source = site / ("zh" if lang == "zh" else "") / "showcase" / "index.html"
+    html = source.read_text(encoding="utf8")
+    _, start, body = html.partition("<!-- player:start -->")
+    body, end, _ = body.partition("<!-- player:end -->")
+    if not start or not end:
+        raise ValueError(f"Missing sound player markers in {source}")
+    download = html.split('<a class="pill"', 1)[1].split("</a>", 1)[0]
+    download = '<a class="pill"' + download.replace('href="/assets/', 'href="assets/') + '</a>'
+    note = html.split("<footer>", 1)[1].split("</footer>", 1)[0]
+    body = body.replace("<h1 ", "<h3 ").replace("</h1>", "</h3>")
+    body = body.replace('<div class="head"><h2>音色试听</h2>', '<div class="head"><h2>音色列表</h2>')
+    body = body.replace('<div class="head"><h2>Listen</h2>', '<div class="head"><h2>Presets</h2>')
+    return body + download + '<footer>' + note + '</footer>'
+
+
 def build(check_only, verify_downloads=None, verify_mac=None):
     facts = json.load(open(os.path.join(SITE, "facts.json"), encoding="utf-8"))
     want = parse_acceptance()
@@ -546,6 +564,9 @@ def build(check_only, verify_downloads=None, verify_mac=None):
         html = raw
         for k, v in vals.items():
             html = html.replace("{{" + k + "}}", v)
+        if name == "index.template.html":
+            for lang in ("en", "zh"):
+                html = html.replace(f"<!-- sounds-{lang} -->", showcase_markup(lang))
         pages[name[: -len(".template.html")] + ".html"] = html
 
     width = max(len(k) for k in vals)

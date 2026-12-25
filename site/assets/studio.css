@@ -184,3 +184,16 @@ h2{font-size:30px}
 footer .bar{flex-wrap:wrap;height:auto;padding:24px 0}
 footer .brand{flex-basis:100%}
 }
+
+#showcase{padding-block:clamp(38px,4.5vw,76px) clamp(30px,3.5vw,52px);border-bottom:1px solid var(--line)}
+#showcase .heading{margin-bottom:24px}
+#showcase-page{font-size:14px;color:var(--accent)}
+#showcase-page:hover{color:white}
+#sound-player{display:block;min-height:520px}
+@media(max-width:700px){
+  #showcase .heading{margin-bottom:18px}
+  #showcase-page{font-size:13px}
+  #showcase .heading{gap:8px}
+  #showcase-title{font-size:clamp(23px,6vw,30px)}
+  #sound-player{min-height:870px}
+}

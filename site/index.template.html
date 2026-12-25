@@ -16,8 +16,10 @@
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="stylesheet" href="assets/studio.css?v=415c">
-<script defer src="assets/studio.js?v=showcase1"></script>
+<link rel="stylesheet" href="assets/studio.css?v=home1">
+<script defer src="assets/studio.js?v=home1"></script>
+<script defer fetchpriority="low" src="assets/showcase/01/tracks.js"></script>
+<script defer src="assets/showcase/01/player.js?v=home1"></script>
 </head>
 <body id="top">
 <header><div class="wrap bar">
@@ -41,7 +43,7 @@
       <h1>{{PRODUCT}}</h1>
       <p data-zh="三个波表振荡器，十种效果器。亲手调音，或用 AI 和脚本控制 {{CONTROLS}} 个参数。">Three wavetable oscillators. Ten effects. Control {{CONTROLS}} parameters by hand, with scripts or with AI.</p>
       <div class="actions"><a class="primary" href="#download"><span data-zh="免费下载">Free download</span> <span aria-hidden="true">↓</span></a>
-      <a class="more" id="showcase-link" href="/showcase/" data-zh-href="/zh/showcase/" data-zh="音色试听 ↗">Listen ↗</a></div>
+      <a class="more" id="showcase-link" href="#showcase" data-zh="音色试听 ↓">Listen ↓</a></div>
       <div class="meta" id="platform-tabs" aria-label="Downloads / 下载平台">
         <a href="#windows" id="tab-windows" aria-controls="windows">Windows x64 · v{{VERSION}}</a>
         <a class="mac-link" href="#macos" id="tab-macos" aria-controls="macos" data-zh="macOS 实验版 ↘">macOS beta ↘</a>
@@ -52,6 +54,15 @@
       <figcaption data-zh="{{PRODUCT}} · {{VERSION}}">{{PRODUCT}} · {{VERSION}}</figcaption>
     </figure>
   </div>
+</section>
+<section class="wrap" id="showcase" aria-labelledby="showcase-title">
+  <div class="heading">
+    <h2 id="showcase-title" data-zh="音色试听">Sound demos</h2>
+    <a class="more" id="showcase-page" href="/showcase/" data-zh-href="/zh/showcase/" data-zh="独立打开 ↗" target="_blank" rel="noopener">Open player ↗</a>
+  </div>
+  <div id="sound-player"></div>
+  <template id="sounds-en"><!-- sounds-en --></template>
+  <template id="sounds-zh"><!-- sounds-zh --></template>
 </section>
 <section class="gallery wrap" id="pages">
   <div class="heading"><h2 data-zh="探索合成器">Inside the synth</h2>

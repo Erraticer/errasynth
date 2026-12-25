@@ -16,8 +16,10 @@
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="stylesheet" href="assets/studio.css?v=415c">
-<script defer src="assets/studio.js?v=showcase1"></script>
+<link rel="stylesheet" href="assets/studio.css?v=home1">
+<script defer src="assets/studio.js?v=home1"></script>
+<script defer fetchpriority="low" src="assets/showcase/01/tracks.js"></script>
+<script defer src="assets/showcase/01/player.js?v=home1"></script>
 </head>
 <body id="top">
 <header><div class="wrap bar">
@@ -41,7 +43,7 @@
       <h1>ErraSynth</h1>
       <p data-zh="三个波表振荡器，十种效果器。亲手调音，或用 AI 和脚本控制 855 个参数。">Three wavetable oscillators. Ten effects. Control 855 parameters by hand, with scripts or with AI.</p>
       <div class="actions"><a class="primary" href="#download"><span data-zh="免费下载">Free download</span> <span aria-hidden="true">↓</span></a>
-      <a class="more" id="showcase-link" href="/showcase/" data-zh-href="/zh/showcase/" data-zh="音色试听 ↗">Listen ↗</a></div>
+      <a class="more" id="showcase-link" href="#showcase" data-zh="音色试听 ↓">Listen ↓</a></div>
       <div class="meta" id="platform-tabs" aria-label="Downloads / 下载平台">
         <a href="#windows" id="tab-windows" aria-controls="windows">Windows x64 · v0.4.21</a>
         <a class="mac-link" href="#macos" id="tab-macos" aria-controls="macos" data-zh="macOS 实验版 ↘">macOS beta ↘</a>
@@ -52,6 +54,97 @@
       <figcaption data-zh="ErraSynth · 0.4.21">ErraSynth · 0.4.21</figcaption>
     </figure>
   </div>
+</section>
+<section class="wrap" id="showcase" aria-labelledby="showcase-title">
+  <div class="heading">
+    <h2 id="showcase-title" data-zh="音色试听">Sound demos</h2>
+    <a class="more" id="showcase-page" href="/showcase/" data-zh-href="/zh/showcase/" data-zh="独立打开 ↗" target="_blank" rel="noopener">Open player ↗</a>
+  </div>
+  <div id="sound-player"></div>
+  <template id="sounds-en">
+<div class="tabs" role="group" aria-label="Showcase"><button id="originalTab" aria-pressed="true" aria-controls="original">AI sound design</button><button id="archiveTab" aria-pressed="false" aria-controls="archive">Agent recreations</button></div>
+<div id="original">
+<section id="hero">
+<canvas id="terrain" aria-hidden="true"></canvas>
+<div id="front"><div id="tag" class="tag"></div><h3 id="name">Skywire</h3>
+<div class="controls"><button class="play" id="toggle" aria-label="Play"></button><div id="timeline"><canvas id="wave"></canvas><input id="scrub" type="range" aria-label="Playback position" min="0" max="1000" value="0"></div><span class="time" id="time"></span></div>
+<div class="ctl"><div role="group" aria-label="Compare presets" class="switch"><button id="a" aria-pressed="true">A · First pass</button><button id="b" aria-pressed="false">B · Revision</button></div><div><div class="listenCue"><div class="micro">Listen for</div><b id="focus"></b></div></div>
+<p id="err" role="alert"></p></div><div id="chartLabel">SPECTRUM　 /　 48 kHz</div>
+</section>
+<section id="design">
+<div id="brief"><header><span class="micro" id="promptKind">First prompt</span><button id="copyBrief"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h1"/></svg><span id="copyStatus">Copy</span></button></header>
+<div class="briefStack"><p id="briefText"></p><p id="briefReserve" aria-hidden="true"></p></div></div>
+<div class="line"><button id="inspect" aria-expanded="false" aria-controls="detail">Patch details<svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button><a download id="preset"></a><a download id="midi"></a></div></section>
+<section id="detail" hidden><div class="columns">
+<div><span class="micro">OSC　/　Wavetable keyframes</span><div id="osc"></div><br>
+<span class="micro">FX　/　Effects and base mix</span><div id="fx" class="fxs"></div></div>
+<div><span class="micro">MATRIX　/　Sources, targets and depth</span><div id="matrix"></div></div></div>
+<p id="conditions" class="hint"></p>
+<p class="hint">Windows · ErraSynth 0.4.21 · Agent Bridge 1.13.0 · 48 kHz stereo · WAV 16-bit / Opus 224 kbps. Identical MIDI, Macro 1 at 0%, no external effects.</p>
+<p id="gain" class="hint"></p>
+<a id="wav" download style="color:var(--ink);display:inline-flex;gap:6px;align-items:center;margin-top:12px">Download WAV</a>
+</section>
+<div class="head"><h2>Presets</h2><span class="num">06 PAIRS</span><button id="auto" aria-pressed="false">Autoplay next</button></div>
+<div id="list"></div>
+</div>
+<section id="archive" hidden>
+<h2>Listen for one part</h2>
+<p class="hint">Pick out the target sound in the full mix, then hear a single ErraSynth preset designed by an external agent. Compare the attack, movement and release.</p>
+<div class="cases" id="cases" role="group" aria-label="Examples"></div>
+<div id="stage"><div>
+<video id="film" playsinline preload="metadata" aria-label="Reference comparison"></video>
+<p id="filmError" role="alert"></p>
+<div id="listen"><button id="ref">▶ Reference</button><button id="synth">▶ One preset</button><button id="pauseFilm">Pause</button><span id="clock" class="time"></span></div>
+</div><div>
+<span class="micro" id="caseHeader"></span><h2 id="caseName"></h2><p id="caseAbout"></p>
+<div class="prompt"><span class="micro">Prompt in the video</span><p><span id="casePrompt"></span><button id="copyCase">Copy prompt</button></p></div>
+<span class="micro">Setup shown in the video</span>
+<p class="hint">GPT-6.3 Astra · Codex<br>ErraSynth 0.4.15 development build · 48 kHz stereo</p>
+<p class="hint">The prompts summarize each task. Production involved scripts and several revisions. Only original presets are in the download.</p>
+</div></div></section>
+<a class="pill" download="ErraSynth-Showcase-01.zip" href="assets/showcase/01/ErraSynth-Showcase-01.zip"><span id="all"></span>Presets + MIDI</a><footer>ErraSynth 0.4.21　/　Agent Bridge 1.13　/　48 kHz stereo<br>An AI agent controlled ErraSynth via scripts. A shows a prompt written from the first patch. B shows the feedback used for the revision.</footer></template>
+  <template id="sounds-zh">
+<div class="tabs" role="group" aria-label="试听类型"><button id="originalTab" aria-pressed="true" aria-controls="original">AI 原创音色</button><button id="archiveTab" aria-pressed="false" aria-controls="archive">外部 Agent 复刻</button></div>
+<div id="original">
+<section id="hero">
+<canvas id="terrain" aria-hidden="true"></canvas>
+<div id="front"><div id="tag" class="tag"></div><h3 id="name">Skywire</h3>
+<div class="controls"><button class="play" id="toggle" aria-label="播放"></button><div id="timeline"><canvas id="wave"></canvas><input id="scrub" type="range" aria-label="播放位置" min="0" max="1000" value="0"></div><span class="time" id="time"></span></div>
+<div class="ctl"><div role="group" aria-label="切换预设版本" class="switch"><button id="a" aria-pressed="true">A · 初始生成</button><button id="b" aria-pressed="false">B · 二轮迭代</button></div><div><div class="listenCue"><div class="micro">对比试听</div><b id="focus"></b></div></div>
+<p id="err" role="alert"></p></div><div id="chartLabel">SPECTRUM　 /　 48 kHz</div>
+</section>
+<section id="design">
+<div id="brief"><header><span class="micro" id="promptKind">初始生成提示词</span><button id="copyBrief"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h1"/></svg><span id="copyStatus">复制</span></button></header>
+<div class="briefStack"><p id="briefText"></p><p id="briefReserve" aria-hidden="true"></p></div></div>
+<div class="line"><button id="inspect" aria-expanded="false" aria-controls="detail">设计与测试<svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button><a download id="preset"></a><a download id="midi"></a></div></section>
+<section id="detail" hidden><div class="columns">
+<div><span class="micro">OSC　/　波表关键帧</span><div id="osc"></div><br>
+<span class="micro">FX　/　已启用的效果器及基础混合量</span><div id="fx" class="fxs"></div></div>
+<div><span class="micro">MATRIX　/　调制源、目标与深度</span><div id="matrix"></div></div></div>
+<p id="conditions" class="hint"></p>
+<p class="hint">Windows · ErraSynth 0.4.21 · Agent Bridge 1.13.0 · 48 kHz 立体声 · WAV 16 bit / Opus 224 kbps。两版预设使用相同 MIDI，Macro 1 均为 0%，未加外部效果。</p>
+<p id="gain" class="hint"></p>
+<a id="wav" download style="color:var(--ink);display:inline-flex;gap:6px;align-items:center;margin-top:12px">下载原始 WAV</a>
+</section>
+<div class="head"><h2>音色列表</h2><span class="num">06 PAIRS</span><button id="auto" aria-pressed="false">连续播放</button></div>
+<div id="list"></div>
+</div>
+<section id="archive" hidden>
+<h2>听参考里的一个声音</h2>
+<p class="hint">先在原曲里找到目标声部，再听外部 Agent 用 ErraSynth 单个预设做出的版本。原曲包含伴奏，比较时可以只关注起音、音色变化和尾音。</p>
+<div class="cases" id="cases" role="group" aria-label="复刻案例"></div>
+<div id="stage"><div>
+<video id="film" playsinline preload="metadata" aria-label="音色复刻演示"></video>
+<p id="filmError" role="alert"></p>
+<div id="listen"><button id="ref">▶ 原曲参考</button><button id="synth">▶ 单预设直出</button><button id="pauseFilm">暂停</button><span id="clock" class="time"></span></div>
+</div><div>
+<span class="micro" id="caseHeader"></span><h2 id="caseName"></h2><p id="caseAbout"></p>
+<div class="prompt"><span class="micro">片中参考提示词</span><p><span id="casePrompt"></span><button id="copyCase">复制提示词</button></p></div>
+<span class="micro">原片标注的测试环境</span>
+<p class="hint">GPT-6.3 Astra · Codex<br>ErraSynth 0.4.15 开发版 · 48 kHz 立体声</p>
+<p class="hint">片中提示词是任务摘要，制作过程包含脚本和多轮调整。下载包仅含原创音色。</p>
+</div></div></section>
+<a class="pill" download="ErraSynth-Showcase-01.zip" href="assets/showcase/01/ErraSynth-Showcase-01.zip"><span id="all"></span>下载预设和 MIDI</a><footer>ErraSynth 0.4.21　/　Agent Bridge 1.13　/　48 kHz 立体声<br>AI 通过脚本调用 ErraSynth 制作。A 的提示词根据初稿整理，B 显示本次迭代的反馈。</footer></template>
 </section>
 <section class="gallery wrap" id="pages">
   <div class="heading"><h2 data-zh="探索合成器">Inside the synth</h2>

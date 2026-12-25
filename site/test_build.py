@@ -33,6 +33,9 @@ class InstallerTests(unittest.TestCase):
         self.manifest.write_text("".join(self.entries), encoding="utf8")
         self.template = self.root / "index.template.html"
         self.template.write_bytes((site / self.template.name).read_bytes())
+        for route in ("showcase/index.html", "zh/showcase/index.html"):
+            (self.root / route).parent.mkdir(parents=True)
+            (self.root / route).write_bytes((site / route).read_bytes())
 
     def render(self):
         (self.root / "facts.json").write_text(json.dumps(self.facts), encoding="utf8")
@@ -172,6 +175,19 @@ class GuideTests(unittest.TestCase):
         self.assertEqual(set(patches[0]), set(patches[1]))
         self.assertEqual([k for k in patches[0] if patches[0][k] != patches[1][k]], ["env_1_attack"])
         self.assertLess(patches[0]["env_1_attack"], patches[1]["env_1_attack"])
+
+    def test_home_player(self):
+        page = (Path(build.SITE) / "index.html").read_text("utf8")
+        self.assertIn('id="showcase-link" href="#showcase"', page)
+        self.assertLess(page.index('id="what"'), page.index('id="showcase"'))
+        self.assertLess(page.index('id="showcase"'), page.index('id="pages"'))
+        self.assertEqual(page.count("<h1"), 1)
+        for lang in ("en", "zh"):
+            body = build.showcase_markup(lang)
+            self.assertIn(body, page)
+            self.assertIn('id="toggle"', body)
+            self.assertIn('id="archiveTab"', body)
+            self.assertNotIn("<iframe", body)
 
     def test_showcase_variants_and_downloads(self):
         import zipfile
