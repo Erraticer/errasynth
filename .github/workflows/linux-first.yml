@@ -1,0 +1,77 @@
+name: ErraSynth Linux first build
+"on":
+  push:
+    branches: [feature/linux-first]
+permissions: {}
+concurrency:
+  group: erra-linux-first
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.repository == 'Erraticer/errasynth' && github.event.repository.private == false && github.ref == 'refs/heads/feature/linux-first'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    env:
+      CC: clang
+      CXX: clang++
+      GIT_TERMINAL_PROMPT: '0'
+      VST3: 'true'
+    steps:
+      - name: Check platform and prepare disposable runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -sm)" = "Linux x86_64"
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends build-essential clang cmake ninja-build python3 git curl binutils pkg-config \
+            libasound2-dev libfreetype-dev libfontconfig1-dev libgl1-mesa-dev libglu1-mesa-dev mesa-common-dev \
+            libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev xvfb xauth
+      - name: Fetch the selected public commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q
+          git fetch -q --no-tags --depth=1 https://github.com/Erraticer/errasynth.git "$GITHUB_SHA"
+          git checkout -q --detach "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Compile and verify ELF files
+        shell: bash
+        run: |
+          set -euo pipefail
+          run=$(mktemp -d "$RUNNER_TEMP/linux.XXXXXXXX")
+          flags=()
+          if [[ $VST3 == true ]]; then flags+=(--vst3); fi
+          rc=0
+          xvfb-run -a python3 -I -B scripts/linux_first.py --output "$run" "${flags[@]}" >"$run/build.log" 2>&1 || rc=$?
+          python3 -I -B - "$run" "$rc" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json, pathlib, re, sys
+          run = pathlib.Path(sys.argv[1])
+          data = {"exit":int(sys.argv[2]), "stage":"bootstrap", "native_audio":"pending", "host":"pending"}
+          for path in run.glob("erra-linux-*/status.json"):
+              meta = json.loads(path.read_bytes())
+              for key in ("stage", "status", "Standalone", "VST3"):
+                  if key in meta:
+                      data[key] = meta[key]
+          log = (run/"build.log").read_text(errors="replace")
+          hit = re.search(r'([A-Za-z0-9_.-]+[.](?:h|cpp|cc|hpp):[0-9]+:[0-9]+): (?:fatal )?error:', log)
+          if hit:
+              data["first_error"] = hit[1]
+          print("```json\n" + json.dumps(data, indent=2) + "\n```")
+          PY
+          if (( rc )); then
+            tail -n 70 "$run/build.log" | sed 's/^/  /'
+            python3 -I -B - "$run" <<'PY'
+          from pathlib import Path
+          import json, re, sys
+          root = Path(sys.argv[1])
+          stage = next((json.loads(p.read_text()).get('stage') for p in root.glob('erra-linux-*/status.json')), 'bootstrap')
+          lines = (root/'build.log').read_text(errors='replace').splitlines()
+          errors = [i for i, line in enumerate(lines) if re.search(r'(?:fatal )?error:|Error at |Error:|undefined reference|not found|FAILED:|Killed', line, re.I)]
+          if errors:
+              excerpt = ' | '.join(lines[i][:300] for i in errors[:6])
+          else:
+              excerpt = ' | '.join(line[:300] for line in lines[-6:])
+          print('::error title=Linux build failed::' + str(stage) + ' ' + excerpt.replace('%','%25').replace('\\r','%0D').replace('\\n','%0A'))
+          PY
+          fi
+          exit "$rc"

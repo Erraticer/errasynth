@@ -1,0 +1,11 @@
+diff --git a/src/synthesis/filters/phaser_filter.h b/src/synthesis/filters/phaser_filter.h
+--- a/src/synthesis/filters/phaser_filter.h
++++ b/src/synthesis/filters/phaser_filter.h
+@@ -17,6 +17,7 @@
+ #pragma once
+ 
+ #include "processor.h"
++#include "futils.h"
+ #include "synth_filter.h"
+ 
+ #include "one_pole_filter.h"
